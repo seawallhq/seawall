@@ -1108,7 +1108,7 @@ fn area_fix() {
     let text = with(
         SSH_AREA,
         "step = \"ssh_disable_password_login\"",
-        "step = \"sysctl_set\"",
+        "step = \"mount_option_add\"",
     );
     let error = area_refused("ssh", &text, &["ssh", "ssh-password-login", "fix.step"]);
     assert!(matches!(error, FormatError::UnknownStep(_)));
@@ -1693,6 +1693,114 @@ fn area_fix_sudo_default_set() {
         &["c", "fix.step", "sudo_defaults"],
     );
     assert!(matches!(error, FormatError::StepMismatch(_)));
+}
+
+/// `sysctl_set` names a setting whose key the check reads, `kmod_disable` a module that it reads, and
+/// `config_set` for the file `limits` an item of the fact `limits`. The helper performs none of
+/// them yet.
+#[test]
+fn area_fix_of_the_kernel_steps() {
+    let area = |read: &str, fix: &str| {
+        format!(
+            "[[check]]\nid = \"c\"\narea = \"sysctl\"\ntitle = \"A check\"\nclass = \"reversible\"\n\
+             exposure = \"hardening\"\ndistributions = [\"debian 13\"]\nprofiles = [\"strict\"]\n\
+             advice = \"Some advice.\"\nread = [{{ {read} }}]\nfix = {{ step = {fix} }}\n"
+        )
+    };
+    let forward = "fact = \"sysctl\", argument = \"net.ipv4.ip_forward\", finding_when = { not_equals = \"0\" }, unset_is = \"finding\"";
+    let kmod = |module: &str| {
+        format!(
+            "fact = \"kmod\", argument = \"{module}\", finding_when = {{ any_line = {{ 1 = {{ equals = \"loaded\" }} }} }}"
+        )
+    };
+    let (usb, dccp) = (kmod("usb-storage"), kmod("dccp"));
+    let (usb, dccp) = (usb.as_str(), dccp.as_str());
+    let limits = |item: &str| {
+        format!(
+            "fact = \"limits\", argument = \"{item}\", finding_when = {{ not_equals = \"0\" }}, unset_is = \"finding\""
+        )
+    };
+    let (core, logins) = (limits("core"), limits("maxlogins"));
+    let (core, logins) = (core.as_str(), logins.as_str());
+    let login_defs = "fact = \"config_value\", argument = \"login_defs UMASK\", finding_when = { equals = \"0\" }, unset_is = \"finding\"";
+
+    for (read, fix) in [
+        (
+            forward,
+            "\"sysctl_set\", setting = \"net.ipv4.ip_forward-0\"",
+        ),
+        (usb, "\"kmod_disable\", module = \"usb-storage\""),
+        (core, "\"config_set\", setting = \"limits core-0\""),
+        (logins, "\"config_set\", setting = \"limits maxlogins-10\""),
+    ] {
+        let library = Library::parse_area("sysctl", &area(read, fix)).unwrap();
+        let check = library.check("c").unwrap();
+        assert_eq!(check.no_plan(), Some(checks::NoPlan::NotYetAvailable));
+    }
+    for (read, fix, key, text) in [
+        (forward, "\"sysctl_set\"", "fix.setting", "needs a setting"),
+        (
+            forward,
+            "\"sysctl_set\", setting = \"net.ipv4.ip_forward-1\"",
+            "fix.setting",
+            "is not a setting of sysctl_set",
+        ),
+        (
+            forward,
+            "\"sysctl_set\", setting = \"net.ipv4.tcp_syncookies-1\"",
+            "fix.setting",
+            "does not read net.ipv4.tcp_syncookies",
+        ),
+        (
+            forward,
+            "\"sysctl_set\", setting = \"net.ipv4.ip_forward-0\", module = \"dccp\"",
+            "fix.module",
+            "sysctl_set takes no module",
+        ),
+        (usb, "\"kmod_disable\"", "fix.module", "needs a module"),
+        (
+            usb,
+            "\"kmod_disable\", module = \"usb\"",
+            "fix.module",
+            "is not a module of kmod_disable",
+        ),
+        (
+            dccp,
+            "\"kmod_disable\", module = \"usb-storage\"",
+            "fix.module",
+            "the check does not read usb-storage",
+        ),
+        (
+            logins,
+            "\"config_set\", setting = \"limits core-0\"",
+            "fix.setting",
+            "does not read core",
+        ),
+    ] {
+        let error = area_refused("sysctl", &area(read, fix), &["sysctl", "c", key, text]);
+        assert!(matches!(error, FormatError::BadParameter(_)), "{fix}");
+    }
+    // A read of another fact does not serve the step.
+    for (read, fix, fact) in [
+        (
+            usb,
+            "\"sysctl_set\", setting = \"net.ipv4.ip_forward-0\"",
+            "sysctl",
+        ),
+        (
+            login_defs,
+            "\"config_set\", setting = \"limits core-0\"",
+            "limits",
+        ),
+        (
+            core,
+            "\"config_set\", setting = \"login_defs UMASK-027\"",
+            "config_value",
+        ),
+    ] {
+        let error = area_refused("sysctl", &area(read, fix), &["c", "fix.step", fact]);
+        assert!(matches!(error, FormatError::StepMismatch(_)), "{fix}");
+    }
 }
 
 /// `service_enable` names an entry of `units_enable` whose unit the check reads. The helper does not

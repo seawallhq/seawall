@@ -248,7 +248,7 @@ The cases `signed-plans`, `hardware-keys-only`, `one-call` and `time` of `seawal
 
 `seawall-range-test`, the crate [crates/range-test](../crates/range-test/README.md), is the range test. One run checks a running range from end to end:
 
-*   It runs the checks of the tool on the planted and clean machines. Each check that the range plants must be `finding` on a planted machine, and every check must be `clean` on a clean one.
+*   It runs the checks of the tool on the planted and clean machines. Each check that the range plants must be `finding` on a planted machine, and every check but `boot-fips-mode` must be `clean` on a clean one.
 *   It compares every check on each `default` machine with the expected file of its distribution.
 *   It runs each fix of the tool on the planted machines, and its reverse.
 *   It sends refused inputs and signed plans to the helper of each machine.
@@ -270,8 +270,8 @@ The cases, in order:
 | Case | What passes |
 | --- | --- |
 | `build` | Each build works, and the four gateways are four different binaries |
-| `full-check` | `seawall check` on the planted and clean machines exits 1. Each check is `finding` on each planted machine, except the checks that the range cannot plant and those that only a variant plants, which are `clean` there. Each check is `clean` on each clean machine. The text form prints the `corr` first and exits with the exit code of the run |
-| `clean-target` | `seawall check --target debian-clean` exits 0, and each check is `clean` |
+| `full-check` | `seawall check` on the planted and clean machines exits 1. Each check is `finding` on each planted machine, except the checks that the range cannot plant and those that only a variant plants, which are `clean` there. Each check is `clean` on each clean machine. Only `boot-fips-mode` is `finding` on every machine. The text form prints the `corr` first and exits with the exit code of the run |
+| `clean-target` | `seawall check --target debian-clean --profile baseline` exits 0, and each check is `clean` |
 | `host-key` | With the host key of `debian-clean` pinned for `debian-planted`, the check of `debian-planted` is `refused` with `host_key_mismatch` |
 | `helper-checksum` | A gateway whose `helper/SHA256SUMS` has 64 zeros as its `x86_64` line refuses `debian-clean` with `helper_checksum_mismatch` |
 | `helper-fails` | A gateway whose `packages.toml` names `seawall-range-broken` gets `check_failed` with `read_failed` for `package-below-fixed` on `debian-planted` |
@@ -341,7 +341,7 @@ Each machine is one `qemu-kvm` process of the account that runs the range, with 
 
 ## What is planted where
 
-Each planted machine has one weakness for each check of `checks-library/`, except 13 checks, which are `clean` there. Only a variant plants six of them. The range cannot plant the other seven:
+Each planted machine has one weakness for each check of `checks-library/`, except 16 checks. Only a variant plants six of them. The range cannot plant the other ten. Each of the 16 but `boot-fips-mode` is `clean` there:
 
 *   `ssh-pubkey-auth` and `service-ssh-active`: the tool signs in with a key through `ssh.service`, so a machine without either refuses every read.
 *   `accounts-root-locked-or-set`: an empty root password opens the machine to the whole range network.
@@ -349,8 +349,10 @@ Each planted machine has one weakness for each check of `checks-library/`, excep
 *   `sudo-installed`: the other checks of sudo read its settings with `cvtsudoers` of this package, so they cannot run without it.
 *   `pam-unix-present`: a login stack without `pam_unix.so` refuses every password.
 *   `logging-journald-active`: a stopped journal hides the logs of the range.
+*   `boot-apparmor-at-boot` and `boot-apparmor-installed`: they need a boot with other kernel parameters.
+*   `boot-fips-mode`: the kernels of the images have no FIPS mode that a machine can turn on. So it is a finding on every machine, a clean one too.
 
-A clean machine has none of the weaknesses. `plants.toml` holds these actions, and `seawall-library plants` writes them into the plant script of each machine.
+A clean machine has none of the other weaknesses. `plants.toml` holds these actions, and `seawall-library plants` writes them into the plant script of each machine.
 
 | Check | Planted machine | Fact and value on a planted machine | Value on a clean machine |
 | --- | --- | --- | --- |
@@ -565,7 +567,7 @@ The checks of `services` read `unit`, `package_version`, `active_units` or `list
 | `service-restart-loop` | `seawall-range-restart.service`, which runs `/bin/false` and restarts every second | `active_units`: a line of that service with more than 5 restarts | No line with more than 5 restarts |
 | `package-ldap-client-absent` | `ldap-utils` installed | `package_version ldap-utils`: the version | `not-installed` |
 | `package-talk-absent` | `talk` installed | `package_version talk`: the version | `not-installed` |
-| `service-apport-off` | Ubuntu: the unit of the image. Debian: a stand-in unit that runs `/bin/true` | `unit apport.service`: `enabled active`. On Ubuntu 22.04 `generated active` | `masked inactive` (Ubuntu), `not-found` (Debian) |
+| `service-apport-off` | A stand-in unit that runs `/bin/true`. On Ubuntu, `systemd-coredump` of `boot-coredump-storage-off` removes the crash reporter of the image | `unit apport.service`: `enabled active` | `masked inactive` (Ubuntu), `not-found` (Debian) |
 | `service-autofs-off` | `autofs` | `unit autofs.service`: `enabled active` | `not-found` |
 | `service-ctrl-alt-del-off` | The default of the image, unmasked | `unit ctrl-alt-del.target`: `disabled inactive` | `masked inactive` |
 | `service-kdump-off` | `kdump-tools` | `unit kdump-tools.service`: `enabled active` | `not-found` |
@@ -608,9 +610,80 @@ The checks of `cron` read the files, the folders and the unit of scheduled jobs:
 
 The Debian images have no `cron`. So a clean Debian machine has no `/etc/crontab`, `/etc/cron.hourly` or `/etc/cron.monthly`. On a planted Debian machine, the package `cron` brings them with its dependency `cron-daemon-common`.
 
+The checks of `sysctl` read `sysctl` and `sysctl_persisted` of one key. For each key, the plant sets the running value and writes the same value to `/etc/sysctl.d/zz-seawall-range-<key>.conf`, so both facts have it:
+
+| Check | Key | Planted machine | Clean machine |
+| --- | --- | --- | --- |
+| `sysctl-tcp-syncookies` | `net.ipv4.tcp_syncookies` | `0` | `1` |
+| `sysctl-aslr-full` | `kernel.randomize_va_space` | `0` | `2` |
+| `sysctl-bpf-jit-harden` | `net.core.bpf_jit_harden` | `0` | `2` |
+| `sysctl-dmesg-restrict` | `kernel.dmesg_restrict` | `0` | `1` |
+| `sysctl-kexec-off` | `kernel.kexec_load_disabled` | `0` and `unset` | `1` |
+| `sysctl-kptr-restrict` | `kernel.kptr_restrict` | `0` | `1` |
+| `sysctl-protected-fifos` | `fs.protected_fifos` | `0` | `1` |
+| `sysctl-protected-hardlinks` | `fs.protected_hardlinks` | `0` | `1` |
+| `sysctl-protected-regular` | `fs.protected_regular` | `0` | `2` |
+| `sysctl-protected-symlinks` | `fs.protected_symlinks` | `0` | `1` |
+| `sysctl-ptrace-scope` | `kernel.yama.ptrace_scope` | `0` | `1` |
+| `sysctl-suid-dumpable-off` | `fs.suid_dumpable` | `1` | `0` |
+| `sysctl-unprivileged-bpf-off` | `kernel.unprivileged_bpf_disabled` | `0` | `2` |
+| `sysctl-ipv4-all-log-martians` | `net.ipv4.conf.all.log_martians` | `0` | `1` |
+| `sysctl-ipv4-default-log-martians` | `net.ipv4.conf.default.log_martians` | `0` | `1` |
+| `sysctl-icmp-bogus-ignored` | `net.ipv4.icmp_ignore_bogus_error_responses` | `0` | `1` |
+| `sysctl-icmp-broadcasts-ignored` | `net.ipv4.icmp_echo_ignore_broadcasts` | `0` | `1` |
+| `sysctl-ipv4-all-accept-redirects-off` | `net.ipv4.conf.all.accept_redirects` | `1` | `0` |
+| `sysctl-ipv4-all-rp-filter` | `net.ipv4.conf.all.rp_filter` | `0` | `1` |
+| `sysctl-ipv4-all-secure-redirects-off` | `net.ipv4.conf.all.secure_redirects` | `1` | `0` |
+| `sysctl-ipv4-all-send-redirects-off` | `net.ipv4.conf.all.send_redirects` | `1` | `0` |
+| `sysctl-ipv4-all-source-route-off` | `net.ipv4.conf.all.accept_source_route` | `1` | `0` |
+| `sysctl-ipv4-default-accept-redirects-off` | `net.ipv4.conf.default.accept_redirects` | `1` | `0` |
+| `sysctl-ipv4-default-rp-filter` | `net.ipv4.conf.default.rp_filter` | `0` | `1` |
+| `sysctl-ipv4-default-secure-redirects-off` | `net.ipv4.conf.default.secure_redirects` | `1` | `0` |
+| `sysctl-ipv4-default-send-redirects-off` | `net.ipv4.conf.default.send_redirects` | `1` | `0` |
+| `sysctl-ipv4-default-source-route-off` | `net.ipv4.conf.default.accept_source_route` | `1` | `0` |
+| `sysctl-ipv4-forwarding-off` | `net.ipv4.ip_forward` | `1` | `0` |
+| `sysctl-ipv6-all-accept-ra-off` | `net.ipv6.conf.all.accept_ra` | `1` | `0` |
+| `sysctl-ipv6-all-accept-redirects-off` | `net.ipv6.conf.all.accept_redirects` | `1` | `0` |
+| `sysctl-ipv6-all-source-route-off` | `net.ipv6.conf.all.accept_source_route` | `1` | `0` |
+| `sysctl-ipv6-default-accept-ra-off` | `net.ipv6.conf.default.accept_ra` | `1` | `0` |
+| `sysctl-ipv6-default-accept-redirects-off` | `net.ipv6.conf.default.accept_redirects` | `1` | `0` |
+| `sysctl-ipv6-default-source-route-off` | `net.ipv6.conf.default.accept_source_route` | `1` | `0` |
+| `sysctl-ipv6-forwarding-off` | `net.ipv6.conf.all.forwarding` | `1` | `0` |
+| `sysctl-sysrq-off` | `kernel.sysrq` | `1` | `176` |
+
+*   `sysctl-kexec-off` is planted as the image is, because the kernel refuses to write `0` there. Only a reboot clears the `1` of a clean machine, which lives for one run.
+*   The two forwarding checks come first, and their files are `zz-seawall-range-0-<key>.conf`. A change of `net.ipv4.ip_forward` sets `net.ipv4.conf.all.accept_redirects` again, so the plants of the redirects must come after it.
+*   No plant sets `kernel.unprivileged_bpf_disabled` to `1`, because the kernel keeps that value until a reboot.
+
+The checks of `kmod` read `kmod` of one module. On a clean machine, `/etc/modprobe.d/zz-seawall-range-<module>.conf` has the lines `install <module> /bin/false` and `blacklist <module>`, and the value is `not-loaded disabled`. A planted machine loads the module when the kernel of its image has it. Where the kernel does not have it or has it built in, that file has the line `install <module> /sbin/modprobe --ignore-install <module>` instead:
+
+| Checks | Planted with `modprobe`: `loaded loadable` | Planted with the rule: `not-loaded loadable` |
+| --- | --- | --- |
+| `kmod-dccp-off`, `kmod-overlay-off`, `kmod-sctp-off`, `kmod-tipc-off`, `kmod-udf-off` | Every release | None |
+| `kmod-rds-off`, `kmod-squashfs-off` | Debian | Ubuntu |
+| `kmod-usb-storage-off` | Ubuntu | Debian |
+| `kmod-bluetooth-off`, `kmod-cramfs-off`, `kmod-firewire-core-off`, `kmod-freevxfs-off`, `kmod-hfs-off`, `kmod-hfsplus-off`, `kmod-jffs2-off` | None | Every release |
+
+The checks of `boot` have these plants:
+
+| Check | Planted machine | Fact and value on a planted machine | Value on a clean machine |
+| --- | --- | --- | --- |
+| `boot-apt-authenticated` | `APT::Get::AllowUnauthenticated "true"` in `/etc/apt/apt.conf.d/zz-seawall-range-unsigned.conf` | `apt_setting APT::Get::AllowUnauthenticated`: `true` | `unset` |
+| `boot-auto-security-updates` | `APT::Periodic::Unattended-Upgrade "0"` in `zz-seawall-range-automatic.conf` of the same folder | `apt_setting APT::Periodic::Unattended-Upgrade`: `0`. `package_version unattended-upgrades`: the version, because each image has the package | `1`, and the version |
+| `boot-apt-remove-unused` | `Unattended-Upgrade::Remove-Unused-Dependencies "false"` in `zz-seawall-range-unused.conf` of the same folder | `apt_setting Unattended-Upgrade::Remove-Unused-Dependencies`: `false` | `true` |
+| `boot-grub-password` | A comment line at the end of `/boot/grub/grub.cfg`, because no image has a password | `grub_password`: `unset` | `set`, from a block of `grub.cfg` that GRUB never runs. So a reboot asks for no password |
+| `boot-grub-cfg-perms` | `/boot/grub/grub.cfg` with mode 0666 | `file_meta grub_cfg`: `file 0666 root root` | `file 0600 root root` |
+| `boot-apparmor-enforce` | The file `/etc/seawall-range/apparmor-sleep`, a profile of `/usr/bin/sleep` in complain mode, which the unit of the next row loads | `apparmor`: field 3 is above 0 | Field 3 is `0`. The images of Debian 13 and Ubuntu 24.04 ship profiles in complain mode, and `seawall-range-apparmor.service` turns them to enforce mode |
+| `boot-apparmor-no-unconfined` | `seawall-range-unconfined.service`, which starts `/usr/bin/sleep` and then loads its profile | `apparmor`: field 4 is above 0 | Field 4 is `0` |
+| `boot-core-dumps-limited` | `* hard core unlimited` in `/etc/security/limits.d/zz-seawall-range-core.conf` | `limits core`: `unlimited` | `0` |
+| `boot-max-logins` | `* hard maxlogins 20` in `/etc/security/limits.d/zz-seawall-range-maxlogins.conf` | `limits maxlogins`: `20` | `10` |
+| `boot-coredump-storage-off` | `systemd-coredump` installed | `package_version systemd-coredump`: the version. `config_value coredump Storage`: `unset` | `not-installed`, and `none` from `/etc/systemd/coredump.conf.d/zz-seawall-range.conf` |
+| `boot-console-lock-tool` | The default of the image, without `vlock` | `package_version vlock`: `not-installed` | The version |
+| `boot-banner-issue`, `boot-banner-issue-net`, `boot-banner-motd` | The line `Debian GNU/Linux 13` at the end of `/etc/issue`, `/etc/issue.net` and `/etc/motd` | `banner` of `issue`, `issue_net` and `motd`: `os-info` | `no-os-info`. For `motd` on Ubuntu `absent` |
+
 The planted package of `package-below-fixed` is `libde265-0`, the HEVC decoder library. It is in none of the cloud images. It has a security update after the release on each distribution. It depends only on libraries that the images have. Only a planted machine holds it, as it holds each package that a plant installs. A held package is state that a later package check can read. A clean machine needs no hold, because its apt jobs are masked.
 
-The variant `dpkg-unreadable` replaces the plant of `package-below-fixed` on each planted machine. It installs the planted version and then appends a line that is not a `dpkg` field to `/var/lib/dpkg/status`. `dpkg-query` then fails, so the check is `check_failed` with `read_failed`. So is each `package-*` check of `services`, because it reads `package_version` too. `at-allow-exists` reads it for the package `at`, so it is `check_failed` as well. `ssh-x11-forwarding-off` reads it for `openssh-server` but stays a finding, because its two `sshd_option` reads prove the finding. No apt or `dpkg` command runs on the machine after it.
+The variant `dpkg-unreadable` replaces the plant of `package-below-fixed` on each planted machine. It installs the planted version and then appends a line that is not a `dpkg` field to `/var/lib/dpkg/status`. `dpkg-query` then fails, so the check is `check_failed` with `read_failed`. So is each `package-*` check of `services`, because it reads `package_version` too. `at-allow-exists` reads it for the package `at`, `boot-console-lock-tool` for `vlock` and `boot-coredump-storage-off` for `systemd-coredump`. These three are `check_failed` as well. `ssh-x11-forwarding-off` reads it for `openssh-server` but stays a finding, because its two `sshd_option` reads prove the finding. `boot-auto-security-updates` reads it for `unattended-upgrades` and stays a finding too, because its `apt_setting` read proves the finding. No apt or `dpkg` command runs on the machine after it.
 
 ufw changes the state that the other firewall plants need. So two variants plant the last two firewall checks, on each planted machine:
 
@@ -652,4 +725,4 @@ The images and the package versions are pins in `machines.toml`.
 *   `kernel_fixed_version` is a fixed version of the source `linux`. It is above the package version of `boot_kernel_old` and at most the kernel version of the image. `kernel_advisory_ids` are the ids that the data gives for it.
 *   The kernel table of `crates/library-tool/tests/advisories_fixture_tests.rs` holds the package version of `boot_kernel_old` and the kernel version of the image. Change it with the pins.
 *   The packages `libpam-pwquality` and `libpam-lastlog2` have their versions in `plants.toml` only. When `apt_snapshot` moves, read both from the new `Packages` indexes.
-*   A machine installs the package versions of `plants.toml`, not those of `machines.toml`. So the versions in `plants.toml` move with `planted_version` and `fixed_version`. These are the versions of the `install_package` actions and the `values` of `package-below-fixed`, in the base plants and in the variant `dpkg-unreadable`. The versions of the packages of `services` and of `at` and `cron` come from the same snapshot. Read each of them again from its `Packages` indexes. Then `SEAWALL_BLESS=1 cargo test --locked -p library-tool` rewrites the plant scripts in `crates/library-tool/tests/expected/`, which `SEAWALL_RANGE_PLANTS` copies.
+*   A machine installs the package versions of `plants.toml`, not those of `machines.toml`. So the versions in `plants.toml` move with `planted_version` and `fixed_version`. These are the versions of the `install_package` actions and the `values` of `package-below-fixed`, in the base plants and in the variant `dpkg-unreadable`. The versions of the packages of `services` and of `at`, `cron`, `systemd-coredump` and `vlock` come from the same snapshot. Read each of them again from its `Packages` indexes. The version of `systemd-coredump` must be the systemd version of the image. Another version upgrades systemd in the middle of the plants. Then `SEAWALL_BLESS=1 cargo test --locked -p library-tool` rewrites the plant scripts in `crates/library-tool/tests/expected/`, which `SEAWALL_RANGE_PLANTS` copies.

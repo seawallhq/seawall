@@ -1366,6 +1366,147 @@ check = "firewall-one-manager"
 not_on_range = "A second firewall manager would change the state of the other firewall plants. The variant two-managers plants it."
 values = [{ fact = "firewall_input", planted_value = "mixed drop yes no", clean_value = "nftables drop yes no" }]
 
+# The checks of the area boot that install a package or start a unit. The other checks of the area
+# are at the end of the file. systemd-coredump comes before service-apport-off, because on Ubuntu it
+# removes the crash reporter, and before sysctl-suid-dumpable-off, because its installation sets
+# fs.suid_dumpable to 2.
+
+[[plant]]
+check = "boot-coredump-storage-off"
+# The images do not have the package. The clean machines get only the file of the step.
+distributions = ["debian 13"]
+planted = [{ action = "install_package", name = "systemd-coredump", version = "257.13-1~deb13u1" }]
+clean = [{ action = "write_file", path = "/etc/systemd/coredump.conf.d/zz-seawall-range.conf", content = "[Coredump]\nStorage=none\nProcessSizeMax=0\n", mode = "0644", owner = "root", group = "root" }]
+values = [
+  { fact = "package_version", argument = "systemd-coredump", planted_value = "257.13-1~deb13u1", clean_value = "not-installed" },
+  { fact = "config_value", argument = "coredump Storage", planted_value = "unset", clean_value = "none" },
+]
+
+[[plant]]
+check = "boot-coredump-storage-off"
+distributions = ["ubuntu 24.04"]
+planted = [{ action = "install_package", name = "systemd-coredump", version = "255.4-1ubuntu8.19" }]
+clean = [{ action = "write_file", path = "/etc/systemd/coredump.conf.d/zz-seawall-range.conf", content = "[Coredump]\nStorage=none\nProcessSizeMax=0\n", mode = "0644", owner = "root", group = "root" }]
+values = [
+  { fact = "package_version", argument = "systemd-coredump", planted_value = "255.4-1ubuntu8.19", clean_value = "not-installed" },
+  { fact = "config_value", argument = "coredump Storage", planted_value = "unset", clean_value = "none" },
+]
+
+[[plant]]
+check = "boot-coredump-storage-off"
+distributions = ["debian 12"]
+planted = [{ action = "install_package", name = "systemd-coredump", version = "252.39-1~deb12u2" }]
+clean = [{ action = "write_file", path = "/etc/systemd/coredump.conf.d/zz-seawall-range.conf", content = "[Coredump]\nStorage=none\nProcessSizeMax=0\n", mode = "0644", owner = "root", group = "root" }]
+values = [
+  { fact = "package_version", argument = "systemd-coredump", planted_value = "252.39-1~deb12u2", clean_value = "not-installed" },
+  { fact = "config_value", argument = "coredump Storage", planted_value = "unset", clean_value = "none" },
+]
+
+[[plant]]
+check = "boot-coredump-storage-off"
+distributions = ["ubuntu 22.04"]
+planted = [{ action = "install_package", name = "systemd-coredump", version = "249.11-0ubuntu3.23" }]
+clean = [{ action = "write_file", path = "/etc/systemd/coredump.conf.d/zz-seawall-range.conf", content = "[Coredump]\nStorage=none\nProcessSizeMax=0\n", mode = "0644", owner = "root", group = "root" }]
+values = [
+  { fact = "package_version", argument = "systemd-coredump", planted_value = "249.11-0ubuntu3.23", clean_value = "not-installed" },
+  { fact = "config_value", argument = "coredump Storage", planted_value = "unset", clean_value = "none" },
+]
+
+[[plant]]
+check = "boot-console-lock-tool"
+# No image has the package, so the planted action changes nothing.
+distributions = ["debian 13"]
+planted = [{ action = "remove", path = "/usr/bin/vlock" }]
+clean = [{ action = "install_package", name = "vlock", version = "2.2.2-12" }]
+values = [{ fact = "package_version", argument = "vlock", planted_value = "not-installed", clean_value = "2.2.2-12" }]
+
+[[plant]]
+check = "boot-console-lock-tool"
+distributions = ["ubuntu 24.04"]
+planted = [{ action = "remove", path = "/usr/bin/vlock" }]
+clean = [{ action = "install_package", name = "vlock", version = "2.2.2-11" }]
+values = [{ fact = "package_version", argument = "vlock", planted_value = "not-installed", clean_value = "2.2.2-11" }]
+
+[[plant]]
+check = "boot-console-lock-tool"
+distributions = ["debian 12"]
+planted = [{ action = "remove", path = "/usr/bin/vlock" }]
+clean = [{ action = "install_package", name = "vlock", version = "2.2.2-11+b1" }]
+values = [{ fact = "package_version", argument = "vlock", planted_value = "not-installed", clean_value = "2.2.2-11+b1" }]
+
+[[plant]]
+check = "boot-console-lock-tool"
+distributions = ["ubuntu 22.04"]
+planted = [{ action = "remove", path = "/usr/bin/vlock" }]
+clean = [{ action = "install_package", name = "vlock", version = "2.2.2-10" }]
+values = [{ fact = "package_version", argument = "vlock", planted_value = "not-installed", clean_value = "2.2.2-10" }]
+
+[[plant]]
+check = "boot-apparmor-enforce"
+# The unit of boot-apparmor-no-unconfined loads this profile. It is outside /etc/apparmor.d, so
+# that no boot loads it before the unit starts its program. These two images ship profiles in
+# complain mode, so a unit of the clean machines turns them to enforce mode. The numbers in the
+# values are examples: the image decides them.
+distributions = ["debian 13", "ubuntu 24.04"]
+planted = [
+  { action = "write_file", path = "/etc/seawall-range/apparmor-sleep", mode = "0644", owner = "root", group = "root", content = '''
+profile /usr/bin/sleep flags=(complain) {
+}
+''' },
+]
+clean = [
+  { action = "write_file", path = "/etc/systemd/system/seawall-range-apparmor.service", mode = "0644", owner = "root", group = "root", content = '''
+[Unit]
+Description=Seawall range: every AppArmor profile in enforce mode
+After=apparmor.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/bin/find /etc/apparmor.d -maxdepth 1 -type f -exec /bin/sed -i -e "s/ *flags=(complain)//" -e "/flags=(/s/, *complain//" -e "/flags=(/s/complain, *//" -e "/flags=(/s/ complain//" {} +
+ExecStart=/usr/sbin/apparmor_parser --write-cache -r -- /etc/apparmor.d
+
+[Install]
+WantedBy=multi-user.target
+''' },
+  { action = "systemctl", verb = "enable-now", unit = "seawall-range-apparmor.service" },
+]
+values = [{ fact = "apparmor", planted_value = "enabled 7 24 1", clean_value = "enabled 30 0 0" }]
+
+[[plant]]
+check = "boot-apparmor-enforce"
+# These two images ship no profile in complain mode.
+distributions = ["debian 12", "ubuntu 22.04"]
+planted = [
+  { action = "write_file", path = "/etc/seawall-range/apparmor-sleep", mode = "0644", owner = "root", group = "root", content = '''
+profile /usr/bin/sleep flags=(complain) {
+}
+''' },
+]
+values = [{ fact = "apparmor", planted_value = "enabled 7 24 1", clean_value = "enabled 30 0 0" }]
+
+[[plant]]
+check = "boot-apparmor-no-unconfined"
+# aa-status compares the name of a profile with the path of a program. With Type=exec, the profile
+# loads only after the program runs, so the program stays unconfined.
+planted = [
+  { action = "write_file", path = "/etc/systemd/system/seawall-range-unconfined.service", mode = "0644", owner = "root", group = "root", content = '''
+[Unit]
+Description=Seawall range: a program that started before its AppArmor profile
+After=apparmor.service
+
+[Service]
+Type=exec
+ExecStart=/usr/bin/sleep infinity
+ExecStartPost=/usr/sbin/apparmor_parser -r /etc/seawall-range/apparmor-sleep
+
+[Install]
+WantedBy=multi-user.target
+''' },
+  { action = "systemctl", verb = "enable-now", unit = "seawall-range-unconfined.service" },
+]
+values = [{ fact = "apparmor", planted_value = "enabled 7 24 1", clean_value = "enabled 30 0 0" }]
+
 # The checks of the area services, in the order of docs/designs/check_library_catalogue.md. Each
 # package comes from the machine's snapshot at a pinned version. A package check needs the package
 # only. A service check needs a unit that is active or enabled, and most packages turn their unit
@@ -2551,19 +2692,26 @@ values = [{ fact = "unit", argument = "apport.service", planted_value = "enabled
 
 [[plant]]
 check = "service-apport-off"
-# The Ubuntu image has the package, with the unit on.
-distributions = ["ubuntu 24.04"]
-planted = [{ action = "systemctl", verb = "enable-now", unit = "apport.service" }]
+# The images have the package, with the unit on. The plant of boot-coredump-storage-off takes it
+# away from a planted machine, so the same unit stands in for it there.
+distributions = ["ubuntu 24.04", "ubuntu 22.04"]
+planted = [
+  { action = "write_file", path = "/etc/systemd/system/apport.service", mode = "0644", owner = "root", group = "root", content = '''
+[Unit]
+Description=Seawall range: a stand-in for the crash reporter
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/bin/true
+
+[Install]
+WantedBy=multi-user.target
+''' },
+  { action = "systemctl", verb = "enable-now", unit = "apport.service" },
+]
 clean = [{ action = "systemctl", verb = "mask-now", unit = "apport.service" }]
 values = [{ fact = "unit", argument = "apport.service", planted_value = "enabled active", clean_value = "masked inactive" }]
-
-[[plant]]
-check = "service-apport-off"
-# systemd makes the unit from the init script of the package.
-distributions = ["ubuntu 22.04"]
-planted = [{ action = "systemctl", verb = "enable-now", unit = "apport.service" }]
-clean = [{ action = "systemctl", verb = "mask-now", unit = "apport.service" }]
-values = [{ fact = "unit", argument = "apport.service", planted_value = "generated active", clean_value = "masked inactive" }]
 
 [[plant]]
 check = "service-autofs-off"
@@ -3482,8 +3630,9 @@ values = [{ fact = "file_meta", argument = "shells", planted_value = "file 0646 
 
 # The variant dpkg-unreadable: a line without a colon at the end of the dpkg status file is not
 # a dpkg field, so dpkg-query exits 2, the helper's read fails and the check is check_failed
-# with the reason read_failed. The read has no planted value: it fails. The read of the package at
-# fails too, so at-allow-exists is check_failed there as well.
+# with the reason read_failed. The read has no planted value: it fails. The reads of the packages at,
+# vlock and systemd-coredump fail too, so at-allow-exists, boot-console-lock-tool and
+# boot-coredump-storage-off are check_failed there as well.
 [[plant]]
 check = "package-below-fixed"
 variant = "dpkg-unreadable"
@@ -4312,3 +4461,780 @@ password required pam_permit.so
 ''' },
 ]
 values = [{ fact = "pam_stack", argument = "common-password", planted_value = "password [success=1,default=ignore] pam_unix.so obscure,yescrypt\npassword requisite pam_deny.so -\npassword required pam_permit.so -" }]
+
+# The checks of the kernel settings. Each has one file and the running value. The two forwarding
+# checks come first, and their files sort before the others, because a change of ip_forward sets
+# net.ipv4.conf.all.accept_redirects. No action of this section or of the next two installs a
+# package or starts a unit, because they come after the odd account entries.
+
+[[plant]]
+check = "sysctl-ipv4-forwarding-off"
+planted = [
+  { action = "write_file", path = "/etc/sysctl.d/zz-seawall-range-0-net.ipv4.ip_forward.conf", content = "net.ipv4.ip_forward = 1\n", mode = "0644", owner = "root", group = "root" },
+  { action = "sysctl", key = "net.ipv4.ip_forward", value = "1" },
+]
+clean = [
+  { action = "write_file", path = "/etc/sysctl.d/zz-seawall-range-0-net.ipv4.ip_forward.conf", content = "net.ipv4.ip_forward = 0\n", mode = "0644", owner = "root", group = "root" },
+  { action = "sysctl", key = "net.ipv4.ip_forward", value = "0" },
+]
+values = [
+  { fact = "sysctl", argument = "net.ipv4.ip_forward", planted_value = "1", clean_value = "0" },
+  { fact = "sysctl_persisted", argument = "net.ipv4.ip_forward", planted_value = "1", clean_value = "0" },
+]
+
+[[plant]]
+check = "sysctl-ipv6-forwarding-off"
+planted = [
+  { action = "write_file", path = "/etc/sysctl.d/zz-seawall-range-0-net.ipv6.conf.all.forwarding.conf", content = "net.ipv6.conf.all.forwarding = 1\n", mode = "0644", owner = "root", group = "root" },
+  { action = "sysctl", key = "net.ipv6.conf.all.forwarding", value = "1" },
+]
+clean = [
+  { action = "write_file", path = "/etc/sysctl.d/zz-seawall-range-0-net.ipv6.conf.all.forwarding.conf", content = "net.ipv6.conf.all.forwarding = 0\n", mode = "0644", owner = "root", group = "root" },
+  { action = "sysctl", key = "net.ipv6.conf.all.forwarding", value = "0" },
+]
+values = [
+  { fact = "sysctl", argument = "net.ipv6.conf.all.forwarding", planted_value = "1", clean_value = "0" },
+  { fact = "sysctl_persisted", argument = "net.ipv6.conf.all.forwarding", planted_value = "1", clean_value = "0" },
+]
+
+[[plant]]
+check = "sysctl-tcp-syncookies"
+planted = [
+  { action = "write_file", path = "/etc/sysctl.d/zz-seawall-range-net.ipv4.tcp_syncookies.conf", content = "net.ipv4.tcp_syncookies = 0\n", mode = "0644", owner = "root", group = "root" },
+  { action = "sysctl", key = "net.ipv4.tcp_syncookies", value = "0" },
+]
+clean = [
+  { action = "write_file", path = "/etc/sysctl.d/zz-seawall-range-net.ipv4.tcp_syncookies.conf", content = "net.ipv4.tcp_syncookies = 1\n", mode = "0644", owner = "root", group = "root" },
+  { action = "sysctl", key = "net.ipv4.tcp_syncookies", value = "1" },
+]
+values = [
+  { fact = "sysctl", argument = "net.ipv4.tcp_syncookies", planted_value = "0", clean_value = "1" },
+  { fact = "sysctl_persisted", argument = "net.ipv4.tcp_syncookies", planted_value = "0", clean_value = "1" },
+]
+
+[[plant]]
+check = "sysctl-aslr-full"
+planted = [
+  { action = "write_file", path = "/etc/sysctl.d/zz-seawall-range-kernel.randomize_va_space.conf", content = "kernel.randomize_va_space = 0\n", mode = "0644", owner = "root", group = "root" },
+  { action = "sysctl", key = "kernel.randomize_va_space", value = "0" },
+]
+clean = [
+  { action = "write_file", path = "/etc/sysctl.d/zz-seawall-range-kernel.randomize_va_space.conf", content = "kernel.randomize_va_space = 2\n", mode = "0644", owner = "root", group = "root" },
+  { action = "sysctl", key = "kernel.randomize_va_space", value = "2" },
+]
+values = [
+  { fact = "sysctl", argument = "kernel.randomize_va_space", planted_value = "0", clean_value = "2" },
+  { fact = "sysctl_persisted", argument = "kernel.randomize_va_space", planted_value = "0", clean_value = "2" },
+]
+
+[[plant]]
+check = "sysctl-bpf-jit-harden"
+planted = [
+  { action = "write_file", path = "/etc/sysctl.d/zz-seawall-range-net.core.bpf_jit_harden.conf", content = "net.core.bpf_jit_harden = 0\n", mode = "0644", owner = "root", group = "root" },
+  { action = "sysctl", key = "net.core.bpf_jit_harden", value = "0" },
+]
+clean = [
+  { action = "write_file", path = "/etc/sysctl.d/zz-seawall-range-net.core.bpf_jit_harden.conf", content = "net.core.bpf_jit_harden = 2\n", mode = "0644", owner = "root", group = "root" },
+  { action = "sysctl", key = "net.core.bpf_jit_harden", value = "2" },
+]
+values = [
+  { fact = "sysctl", argument = "net.core.bpf_jit_harden", planted_value = "0", clean_value = "2" },
+  { fact = "sysctl_persisted", argument = "net.core.bpf_jit_harden", planted_value = "0", clean_value = "2" },
+]
+
+[[plant]]
+check = "sysctl-dmesg-restrict"
+planted = [
+  { action = "write_file", path = "/etc/sysctl.d/zz-seawall-range-kernel.dmesg_restrict.conf", content = "kernel.dmesg_restrict = 0\n", mode = "0644", owner = "root", group = "root" },
+  { action = "sysctl", key = "kernel.dmesg_restrict", value = "0" },
+]
+clean = [
+  { action = "write_file", path = "/etc/sysctl.d/zz-seawall-range-kernel.dmesg_restrict.conf", content = "kernel.dmesg_restrict = 1\n", mode = "0644", owner = "root", group = "root" },
+  { action = "sysctl", key = "kernel.dmesg_restrict", value = "1" },
+]
+values = [
+  { fact = "sysctl", argument = "kernel.dmesg_restrict", planted_value = "0", clean_value = "1" },
+  { fact = "sysctl_persisted", argument = "kernel.dmesg_restrict", planted_value = "0", clean_value = "1" },
+]
+
+[[plant]]
+check = "sysctl-kexec-off"
+# The images have 0 and no file for the key, which is the finding, so the planted action changes
+# nothing. No plant writes 0, because the kernel refuses it. Only a reboot clears the 1 of a clean
+# machine, which lives for one run.
+planted = [{ action = "remove", path = "/etc/sysctl.d/zz-seawall-range-kernel.kexec_load_disabled.conf" }]
+clean = [
+  { action = "write_file", path = "/etc/sysctl.d/zz-seawall-range-kernel.kexec_load_disabled.conf", content = "kernel.kexec_load_disabled = 1\n", mode = "0644", owner = "root", group = "root" },
+  { action = "sysctl", key = "kernel.kexec_load_disabled", value = "1" },
+]
+values = [
+  { fact = "sysctl", argument = "kernel.kexec_load_disabled", planted_value = "0", clean_value = "1" },
+  { fact = "sysctl_persisted", argument = "kernel.kexec_load_disabled", planted_value = "unset", clean_value = "1" },
+]
+
+[[plant]]
+check = "sysctl-kptr-restrict"
+planted = [
+  { action = "write_file", path = "/etc/sysctl.d/zz-seawall-range-kernel.kptr_restrict.conf", content = "kernel.kptr_restrict = 0\n", mode = "0644", owner = "root", group = "root" },
+  { action = "sysctl", key = "kernel.kptr_restrict", value = "0" },
+]
+clean = [
+  { action = "write_file", path = "/etc/sysctl.d/zz-seawall-range-kernel.kptr_restrict.conf", content = "kernel.kptr_restrict = 1\n", mode = "0644", owner = "root", group = "root" },
+  { action = "sysctl", key = "kernel.kptr_restrict", value = "1" },
+]
+values = [
+  { fact = "sysctl", argument = "kernel.kptr_restrict", planted_value = "0", clean_value = "1" },
+  { fact = "sysctl_persisted", argument = "kernel.kptr_restrict", planted_value = "0", clean_value = "1" },
+]
+
+[[plant]]
+check = "sysctl-protected-fifos"
+planted = [
+  { action = "write_file", path = "/etc/sysctl.d/zz-seawall-range-fs.protected_fifos.conf", content = "fs.protected_fifos = 0\n", mode = "0644", owner = "root", group = "root" },
+  { action = "sysctl", key = "fs.protected_fifos", value = "0" },
+]
+clean = [
+  { action = "write_file", path = "/etc/sysctl.d/zz-seawall-range-fs.protected_fifos.conf", content = "fs.protected_fifos = 1\n", mode = "0644", owner = "root", group = "root" },
+  { action = "sysctl", key = "fs.protected_fifos", value = "1" },
+]
+values = [
+  { fact = "sysctl", argument = "fs.protected_fifos", planted_value = "0", clean_value = "1" },
+  { fact = "sysctl_persisted", argument = "fs.protected_fifos", planted_value = "0", clean_value = "1" },
+]
+
+[[plant]]
+check = "sysctl-protected-hardlinks"
+planted = [
+  { action = "write_file", path = "/etc/sysctl.d/zz-seawall-range-fs.protected_hardlinks.conf", content = "fs.protected_hardlinks = 0\n", mode = "0644", owner = "root", group = "root" },
+  { action = "sysctl", key = "fs.protected_hardlinks", value = "0" },
+]
+clean = [
+  { action = "write_file", path = "/etc/sysctl.d/zz-seawall-range-fs.protected_hardlinks.conf", content = "fs.protected_hardlinks = 1\n", mode = "0644", owner = "root", group = "root" },
+  { action = "sysctl", key = "fs.protected_hardlinks", value = "1" },
+]
+values = [
+  { fact = "sysctl", argument = "fs.protected_hardlinks", planted_value = "0", clean_value = "1" },
+  { fact = "sysctl_persisted", argument = "fs.protected_hardlinks", planted_value = "0", clean_value = "1" },
+]
+
+[[plant]]
+check = "sysctl-protected-regular"
+planted = [
+  { action = "write_file", path = "/etc/sysctl.d/zz-seawall-range-fs.protected_regular.conf", content = "fs.protected_regular = 0\n", mode = "0644", owner = "root", group = "root" },
+  { action = "sysctl", key = "fs.protected_regular", value = "0" },
+]
+clean = [
+  { action = "write_file", path = "/etc/sysctl.d/zz-seawall-range-fs.protected_regular.conf", content = "fs.protected_regular = 2\n", mode = "0644", owner = "root", group = "root" },
+  { action = "sysctl", key = "fs.protected_regular", value = "2" },
+]
+values = [
+  { fact = "sysctl", argument = "fs.protected_regular", planted_value = "0", clean_value = "2" },
+  { fact = "sysctl_persisted", argument = "fs.protected_regular", planted_value = "0", clean_value = "2" },
+]
+
+[[plant]]
+check = "sysctl-protected-symlinks"
+planted = [
+  { action = "write_file", path = "/etc/sysctl.d/zz-seawall-range-fs.protected_symlinks.conf", content = "fs.protected_symlinks = 0\n", mode = "0644", owner = "root", group = "root" },
+  { action = "sysctl", key = "fs.protected_symlinks", value = "0" },
+]
+clean = [
+  { action = "write_file", path = "/etc/sysctl.d/zz-seawall-range-fs.protected_symlinks.conf", content = "fs.protected_symlinks = 1\n", mode = "0644", owner = "root", group = "root" },
+  { action = "sysctl", key = "fs.protected_symlinks", value = "1" },
+]
+values = [
+  { fact = "sysctl", argument = "fs.protected_symlinks", planted_value = "0", clean_value = "1" },
+  { fact = "sysctl_persisted", argument = "fs.protected_symlinks", planted_value = "0", clean_value = "1" },
+]
+
+[[plant]]
+check = "sysctl-ptrace-scope"
+planted = [
+  { action = "write_file", path = "/etc/sysctl.d/zz-seawall-range-kernel.yama.ptrace_scope.conf", content = "kernel.yama.ptrace_scope = 0\n", mode = "0644", owner = "root", group = "root" },
+  { action = "sysctl", key = "kernel.yama.ptrace_scope", value = "0" },
+]
+clean = [
+  { action = "write_file", path = "/etc/sysctl.d/zz-seawall-range-kernel.yama.ptrace_scope.conf", content = "kernel.yama.ptrace_scope = 1\n", mode = "0644", owner = "root", group = "root" },
+  { action = "sysctl", key = "kernel.yama.ptrace_scope", value = "1" },
+]
+values = [
+  { fact = "sysctl", argument = "kernel.yama.ptrace_scope", planted_value = "0", clean_value = "1" },
+  { fact = "sysctl_persisted", argument = "kernel.yama.ptrace_scope", planted_value = "0", clean_value = "1" },
+]
+
+[[plant]]
+check = "sysctl-suid-dumpable-off"
+planted = [
+  { action = "write_file", path = "/etc/sysctl.d/zz-seawall-range-fs.suid_dumpable.conf", content = "fs.suid_dumpable = 1\n", mode = "0644", owner = "root", group = "root" },
+  { action = "sysctl", key = "fs.suid_dumpable", value = "1" },
+]
+clean = [
+  { action = "write_file", path = "/etc/sysctl.d/zz-seawall-range-fs.suid_dumpable.conf", content = "fs.suid_dumpable = 0\n", mode = "0644", owner = "root", group = "root" },
+  { action = "sysctl", key = "fs.suid_dumpable", value = "0" },
+]
+values = [
+  { fact = "sysctl", argument = "fs.suid_dumpable", planted_value = "1", clean_value = "0" },
+  { fact = "sysctl_persisted", argument = "fs.suid_dumpable", planted_value = "1", clean_value = "0" },
+]
+
+[[plant]]
+check = "sysctl-unprivileged-bpf-off"
+# Never 1, because the kernel keeps that value until a reboot.
+planted = [
+  { action = "write_file", path = "/etc/sysctl.d/zz-seawall-range-kernel.unprivileged_bpf_disabled.conf", content = "kernel.unprivileged_bpf_disabled = 0\n", mode = "0644", owner = "root", group = "root" },
+  { action = "sysctl", key = "kernel.unprivileged_bpf_disabled", value = "0" },
+]
+clean = [
+  { action = "write_file", path = "/etc/sysctl.d/zz-seawall-range-kernel.unprivileged_bpf_disabled.conf", content = "kernel.unprivileged_bpf_disabled = 2\n", mode = "0644", owner = "root", group = "root" },
+  { action = "sysctl", key = "kernel.unprivileged_bpf_disabled", value = "2" },
+]
+values = [
+  { fact = "sysctl", argument = "kernel.unprivileged_bpf_disabled", planted_value = "0", clean_value = "2" },
+  { fact = "sysctl_persisted", argument = "kernel.unprivileged_bpf_disabled", planted_value = "0", clean_value = "2" },
+]
+
+[[plant]]
+check = "sysctl-ipv4-all-log-martians"
+planted = [
+  { action = "write_file", path = "/etc/sysctl.d/zz-seawall-range-net.ipv4.conf.all.log_martians.conf", content = "net.ipv4.conf.all.log_martians = 0\n", mode = "0644", owner = "root", group = "root" },
+  { action = "sysctl", key = "net.ipv4.conf.all.log_martians", value = "0" },
+]
+clean = [
+  { action = "write_file", path = "/etc/sysctl.d/zz-seawall-range-net.ipv4.conf.all.log_martians.conf", content = "net.ipv4.conf.all.log_martians = 1\n", mode = "0644", owner = "root", group = "root" },
+  { action = "sysctl", key = "net.ipv4.conf.all.log_martians", value = "1" },
+]
+values = [
+  { fact = "sysctl", argument = "net.ipv4.conf.all.log_martians", planted_value = "0", clean_value = "1" },
+  { fact = "sysctl_persisted", argument = "net.ipv4.conf.all.log_martians", planted_value = "0", clean_value = "1" },
+]
+
+[[plant]]
+check = "sysctl-ipv4-default-log-martians"
+planted = [
+  { action = "write_file", path = "/etc/sysctl.d/zz-seawall-range-net.ipv4.conf.default.log_martians.conf", content = "net.ipv4.conf.default.log_martians = 0\n", mode = "0644", owner = "root", group = "root" },
+  { action = "sysctl", key = "net.ipv4.conf.default.log_martians", value = "0" },
+]
+clean = [
+  { action = "write_file", path = "/etc/sysctl.d/zz-seawall-range-net.ipv4.conf.default.log_martians.conf", content = "net.ipv4.conf.default.log_martians = 1\n", mode = "0644", owner = "root", group = "root" },
+  { action = "sysctl", key = "net.ipv4.conf.default.log_martians", value = "1" },
+]
+values = [
+  { fact = "sysctl", argument = "net.ipv4.conf.default.log_martians", planted_value = "0", clean_value = "1" },
+  { fact = "sysctl_persisted", argument = "net.ipv4.conf.default.log_martians", planted_value = "0", clean_value = "1" },
+]
+
+[[plant]]
+check = "sysctl-icmp-bogus-ignored"
+planted = [
+  { action = "write_file", path = "/etc/sysctl.d/zz-seawall-range-net.ipv4.icmp_ignore_bogus_error_responses.conf", content = "net.ipv4.icmp_ignore_bogus_error_responses = 0\n", mode = "0644", owner = "root", group = "root" },
+  { action = "sysctl", key = "net.ipv4.icmp_ignore_bogus_error_responses", value = "0" },
+]
+clean = [
+  { action = "write_file", path = "/etc/sysctl.d/zz-seawall-range-net.ipv4.icmp_ignore_bogus_error_responses.conf", content = "net.ipv4.icmp_ignore_bogus_error_responses = 1\n", mode = "0644", owner = "root", group = "root" },
+  { action = "sysctl", key = "net.ipv4.icmp_ignore_bogus_error_responses", value = "1" },
+]
+values = [
+  { fact = "sysctl", argument = "net.ipv4.icmp_ignore_bogus_error_responses", planted_value = "0", clean_value = "1" },
+  { fact = "sysctl_persisted", argument = "net.ipv4.icmp_ignore_bogus_error_responses", planted_value = "0", clean_value = "1" },
+]
+
+[[plant]]
+check = "sysctl-icmp-broadcasts-ignored"
+planted = [
+  { action = "write_file", path = "/etc/sysctl.d/zz-seawall-range-net.ipv4.icmp_echo_ignore_broadcasts.conf", content = "net.ipv4.icmp_echo_ignore_broadcasts = 0\n", mode = "0644", owner = "root", group = "root" },
+  { action = "sysctl", key = "net.ipv4.icmp_echo_ignore_broadcasts", value = "0" },
+]
+clean = [
+  { action = "write_file", path = "/etc/sysctl.d/zz-seawall-range-net.ipv4.icmp_echo_ignore_broadcasts.conf", content = "net.ipv4.icmp_echo_ignore_broadcasts = 1\n", mode = "0644", owner = "root", group = "root" },
+  { action = "sysctl", key = "net.ipv4.icmp_echo_ignore_broadcasts", value = "1" },
+]
+values = [
+  { fact = "sysctl", argument = "net.ipv4.icmp_echo_ignore_broadcasts", planted_value = "0", clean_value = "1" },
+  { fact = "sysctl_persisted", argument = "net.ipv4.icmp_echo_ignore_broadcasts", planted_value = "0", clean_value = "1" },
+]
+
+[[plant]]
+check = "sysctl-ipv4-all-accept-redirects-off"
+planted = [
+  { action = "write_file", path = "/etc/sysctl.d/zz-seawall-range-net.ipv4.conf.all.accept_redirects.conf", content = "net.ipv4.conf.all.accept_redirects = 1\n", mode = "0644", owner = "root", group = "root" },
+  { action = "sysctl", key = "net.ipv4.conf.all.accept_redirects", value = "1" },
+]
+clean = [
+  { action = "write_file", path = "/etc/sysctl.d/zz-seawall-range-net.ipv4.conf.all.accept_redirects.conf", content = "net.ipv4.conf.all.accept_redirects = 0\n", mode = "0644", owner = "root", group = "root" },
+  { action = "sysctl", key = "net.ipv4.conf.all.accept_redirects", value = "0" },
+]
+values = [
+  { fact = "sysctl", argument = "net.ipv4.conf.all.accept_redirects", planted_value = "1", clean_value = "0" },
+  { fact = "sysctl_persisted", argument = "net.ipv4.conf.all.accept_redirects", planted_value = "1", clean_value = "0" },
+]
+
+[[plant]]
+check = "sysctl-ipv4-all-rp-filter"
+planted = [
+  { action = "write_file", path = "/etc/sysctl.d/zz-seawall-range-net.ipv4.conf.all.rp_filter.conf", content = "net.ipv4.conf.all.rp_filter = 0\n", mode = "0644", owner = "root", group = "root" },
+  { action = "sysctl", key = "net.ipv4.conf.all.rp_filter", value = "0" },
+]
+clean = [
+  { action = "write_file", path = "/etc/sysctl.d/zz-seawall-range-net.ipv4.conf.all.rp_filter.conf", content = "net.ipv4.conf.all.rp_filter = 1\n", mode = "0644", owner = "root", group = "root" },
+  { action = "sysctl", key = "net.ipv4.conf.all.rp_filter", value = "1" },
+]
+values = [
+  { fact = "sysctl", argument = "net.ipv4.conf.all.rp_filter", planted_value = "0", clean_value = "1" },
+  { fact = "sysctl_persisted", argument = "net.ipv4.conf.all.rp_filter", planted_value = "0", clean_value = "1" },
+]
+
+[[plant]]
+check = "sysctl-ipv4-all-secure-redirects-off"
+planted = [
+  { action = "write_file", path = "/etc/sysctl.d/zz-seawall-range-net.ipv4.conf.all.secure_redirects.conf", content = "net.ipv4.conf.all.secure_redirects = 1\n", mode = "0644", owner = "root", group = "root" },
+  { action = "sysctl", key = "net.ipv4.conf.all.secure_redirects", value = "1" },
+]
+clean = [
+  { action = "write_file", path = "/etc/sysctl.d/zz-seawall-range-net.ipv4.conf.all.secure_redirects.conf", content = "net.ipv4.conf.all.secure_redirects = 0\n", mode = "0644", owner = "root", group = "root" },
+  { action = "sysctl", key = "net.ipv4.conf.all.secure_redirects", value = "0" },
+]
+values = [
+  { fact = "sysctl", argument = "net.ipv4.conf.all.secure_redirects", planted_value = "1", clean_value = "0" },
+  { fact = "sysctl_persisted", argument = "net.ipv4.conf.all.secure_redirects", planted_value = "1", clean_value = "0" },
+]
+
+[[plant]]
+check = "sysctl-ipv4-all-send-redirects-off"
+planted = [
+  { action = "write_file", path = "/etc/sysctl.d/zz-seawall-range-net.ipv4.conf.all.send_redirects.conf", content = "net.ipv4.conf.all.send_redirects = 1\n", mode = "0644", owner = "root", group = "root" },
+  { action = "sysctl", key = "net.ipv4.conf.all.send_redirects", value = "1" },
+]
+clean = [
+  { action = "write_file", path = "/etc/sysctl.d/zz-seawall-range-net.ipv4.conf.all.send_redirects.conf", content = "net.ipv4.conf.all.send_redirects = 0\n", mode = "0644", owner = "root", group = "root" },
+  { action = "sysctl", key = "net.ipv4.conf.all.send_redirects", value = "0" },
+]
+values = [
+  { fact = "sysctl", argument = "net.ipv4.conf.all.send_redirects", planted_value = "1", clean_value = "0" },
+  { fact = "sysctl_persisted", argument = "net.ipv4.conf.all.send_redirects", planted_value = "1", clean_value = "0" },
+]
+
+[[plant]]
+check = "sysctl-ipv4-all-source-route-off"
+planted = [
+  { action = "write_file", path = "/etc/sysctl.d/zz-seawall-range-net.ipv4.conf.all.accept_source_route.conf", content = "net.ipv4.conf.all.accept_source_route = 1\n", mode = "0644", owner = "root", group = "root" },
+  { action = "sysctl", key = "net.ipv4.conf.all.accept_source_route", value = "1" },
+]
+clean = [
+  { action = "write_file", path = "/etc/sysctl.d/zz-seawall-range-net.ipv4.conf.all.accept_source_route.conf", content = "net.ipv4.conf.all.accept_source_route = 0\n", mode = "0644", owner = "root", group = "root" },
+  { action = "sysctl", key = "net.ipv4.conf.all.accept_source_route", value = "0" },
+]
+values = [
+  { fact = "sysctl", argument = "net.ipv4.conf.all.accept_source_route", planted_value = "1", clean_value = "0" },
+  { fact = "sysctl_persisted", argument = "net.ipv4.conf.all.accept_source_route", planted_value = "1", clean_value = "0" },
+]
+
+[[plant]]
+check = "sysctl-ipv4-default-accept-redirects-off"
+planted = [
+  { action = "write_file", path = "/etc/sysctl.d/zz-seawall-range-net.ipv4.conf.default.accept_redirects.conf", content = "net.ipv4.conf.default.accept_redirects = 1\n", mode = "0644", owner = "root", group = "root" },
+  { action = "sysctl", key = "net.ipv4.conf.default.accept_redirects", value = "1" },
+]
+clean = [
+  { action = "write_file", path = "/etc/sysctl.d/zz-seawall-range-net.ipv4.conf.default.accept_redirects.conf", content = "net.ipv4.conf.default.accept_redirects = 0\n", mode = "0644", owner = "root", group = "root" },
+  { action = "sysctl", key = "net.ipv4.conf.default.accept_redirects", value = "0" },
+]
+values = [
+  { fact = "sysctl", argument = "net.ipv4.conf.default.accept_redirects", planted_value = "1", clean_value = "0" },
+  { fact = "sysctl_persisted", argument = "net.ipv4.conf.default.accept_redirects", planted_value = "1", clean_value = "0" },
+]
+
+[[plant]]
+check = "sysctl-ipv4-default-rp-filter"
+planted = [
+  { action = "write_file", path = "/etc/sysctl.d/zz-seawall-range-net.ipv4.conf.default.rp_filter.conf", content = "net.ipv4.conf.default.rp_filter = 0\n", mode = "0644", owner = "root", group = "root" },
+  { action = "sysctl", key = "net.ipv4.conf.default.rp_filter", value = "0" },
+]
+clean = [
+  { action = "write_file", path = "/etc/sysctl.d/zz-seawall-range-net.ipv4.conf.default.rp_filter.conf", content = "net.ipv4.conf.default.rp_filter = 1\n", mode = "0644", owner = "root", group = "root" },
+  { action = "sysctl", key = "net.ipv4.conf.default.rp_filter", value = "1" },
+]
+values = [
+  { fact = "sysctl", argument = "net.ipv4.conf.default.rp_filter", planted_value = "0", clean_value = "1" },
+  { fact = "sysctl_persisted", argument = "net.ipv4.conf.default.rp_filter", planted_value = "0", clean_value = "1" },
+]
+
+[[plant]]
+check = "sysctl-ipv4-default-secure-redirects-off"
+planted = [
+  { action = "write_file", path = "/etc/sysctl.d/zz-seawall-range-net.ipv4.conf.default.secure_redirects.conf", content = "net.ipv4.conf.default.secure_redirects = 1\n", mode = "0644", owner = "root", group = "root" },
+  { action = "sysctl", key = "net.ipv4.conf.default.secure_redirects", value = "1" },
+]
+clean = [
+  { action = "write_file", path = "/etc/sysctl.d/zz-seawall-range-net.ipv4.conf.default.secure_redirects.conf", content = "net.ipv4.conf.default.secure_redirects = 0\n", mode = "0644", owner = "root", group = "root" },
+  { action = "sysctl", key = "net.ipv4.conf.default.secure_redirects", value = "0" },
+]
+values = [
+  { fact = "sysctl", argument = "net.ipv4.conf.default.secure_redirects", planted_value = "1", clean_value = "0" },
+  { fact = "sysctl_persisted", argument = "net.ipv4.conf.default.secure_redirects", planted_value = "1", clean_value = "0" },
+]
+
+[[plant]]
+check = "sysctl-ipv4-default-send-redirects-off"
+planted = [
+  { action = "write_file", path = "/etc/sysctl.d/zz-seawall-range-net.ipv4.conf.default.send_redirects.conf", content = "net.ipv4.conf.default.send_redirects = 1\n", mode = "0644", owner = "root", group = "root" },
+  { action = "sysctl", key = "net.ipv4.conf.default.send_redirects", value = "1" },
+]
+clean = [
+  { action = "write_file", path = "/etc/sysctl.d/zz-seawall-range-net.ipv4.conf.default.send_redirects.conf", content = "net.ipv4.conf.default.send_redirects = 0\n", mode = "0644", owner = "root", group = "root" },
+  { action = "sysctl", key = "net.ipv4.conf.default.send_redirects", value = "0" },
+]
+values = [
+  { fact = "sysctl", argument = "net.ipv4.conf.default.send_redirects", planted_value = "1", clean_value = "0" },
+  { fact = "sysctl_persisted", argument = "net.ipv4.conf.default.send_redirects", planted_value = "1", clean_value = "0" },
+]
+
+[[plant]]
+check = "sysctl-ipv4-default-source-route-off"
+planted = [
+  { action = "write_file", path = "/etc/sysctl.d/zz-seawall-range-net.ipv4.conf.default.accept_source_route.conf", content = "net.ipv4.conf.default.accept_source_route = 1\n", mode = "0644", owner = "root", group = "root" },
+  { action = "sysctl", key = "net.ipv4.conf.default.accept_source_route", value = "1" },
+]
+clean = [
+  { action = "write_file", path = "/etc/sysctl.d/zz-seawall-range-net.ipv4.conf.default.accept_source_route.conf", content = "net.ipv4.conf.default.accept_source_route = 0\n", mode = "0644", owner = "root", group = "root" },
+  { action = "sysctl", key = "net.ipv4.conf.default.accept_source_route", value = "0" },
+]
+values = [
+  { fact = "sysctl", argument = "net.ipv4.conf.default.accept_source_route", planted_value = "1", clean_value = "0" },
+  { fact = "sysctl_persisted", argument = "net.ipv4.conf.default.accept_source_route", planted_value = "1", clean_value = "0" },
+]
+
+[[plant]]
+check = "sysctl-ipv6-all-accept-ra-off"
+planted = [
+  { action = "write_file", path = "/etc/sysctl.d/zz-seawall-range-net.ipv6.conf.all.accept_ra.conf", content = "net.ipv6.conf.all.accept_ra = 1\n", mode = "0644", owner = "root", group = "root" },
+  { action = "sysctl", key = "net.ipv6.conf.all.accept_ra", value = "1" },
+]
+clean = [
+  { action = "write_file", path = "/etc/sysctl.d/zz-seawall-range-net.ipv6.conf.all.accept_ra.conf", content = "net.ipv6.conf.all.accept_ra = 0\n", mode = "0644", owner = "root", group = "root" },
+  { action = "sysctl", key = "net.ipv6.conf.all.accept_ra", value = "0" },
+]
+values = [
+  { fact = "sysctl", argument = "net.ipv6.conf.all.accept_ra", planted_value = "1", clean_value = "0" },
+  { fact = "sysctl_persisted", argument = "net.ipv6.conf.all.accept_ra", planted_value = "1", clean_value = "0" },
+]
+
+[[plant]]
+check = "sysctl-ipv6-all-accept-redirects-off"
+planted = [
+  { action = "write_file", path = "/etc/sysctl.d/zz-seawall-range-net.ipv6.conf.all.accept_redirects.conf", content = "net.ipv6.conf.all.accept_redirects = 1\n", mode = "0644", owner = "root", group = "root" },
+  { action = "sysctl", key = "net.ipv6.conf.all.accept_redirects", value = "1" },
+]
+clean = [
+  { action = "write_file", path = "/etc/sysctl.d/zz-seawall-range-net.ipv6.conf.all.accept_redirects.conf", content = "net.ipv6.conf.all.accept_redirects = 0\n", mode = "0644", owner = "root", group = "root" },
+  { action = "sysctl", key = "net.ipv6.conf.all.accept_redirects", value = "0" },
+]
+values = [
+  { fact = "sysctl", argument = "net.ipv6.conf.all.accept_redirects", planted_value = "1", clean_value = "0" },
+  { fact = "sysctl_persisted", argument = "net.ipv6.conf.all.accept_redirects", planted_value = "1", clean_value = "0" },
+]
+
+[[plant]]
+check = "sysctl-ipv6-all-source-route-off"
+planted = [
+  { action = "write_file", path = "/etc/sysctl.d/zz-seawall-range-net.ipv6.conf.all.accept_source_route.conf", content = "net.ipv6.conf.all.accept_source_route = 1\n", mode = "0644", owner = "root", group = "root" },
+  { action = "sysctl", key = "net.ipv6.conf.all.accept_source_route", value = "1" },
+]
+clean = [
+  { action = "write_file", path = "/etc/sysctl.d/zz-seawall-range-net.ipv6.conf.all.accept_source_route.conf", content = "net.ipv6.conf.all.accept_source_route = 0\n", mode = "0644", owner = "root", group = "root" },
+  { action = "sysctl", key = "net.ipv6.conf.all.accept_source_route", value = "0" },
+]
+values = [
+  { fact = "sysctl", argument = "net.ipv6.conf.all.accept_source_route", planted_value = "1", clean_value = "0" },
+  { fact = "sysctl_persisted", argument = "net.ipv6.conf.all.accept_source_route", planted_value = "1", clean_value = "0" },
+]
+
+[[plant]]
+check = "sysctl-ipv6-default-accept-ra-off"
+planted = [
+  { action = "write_file", path = "/etc/sysctl.d/zz-seawall-range-net.ipv6.conf.default.accept_ra.conf", content = "net.ipv6.conf.default.accept_ra = 1\n", mode = "0644", owner = "root", group = "root" },
+  { action = "sysctl", key = "net.ipv6.conf.default.accept_ra", value = "1" },
+]
+clean = [
+  { action = "write_file", path = "/etc/sysctl.d/zz-seawall-range-net.ipv6.conf.default.accept_ra.conf", content = "net.ipv6.conf.default.accept_ra = 0\n", mode = "0644", owner = "root", group = "root" },
+  { action = "sysctl", key = "net.ipv6.conf.default.accept_ra", value = "0" },
+]
+values = [
+  { fact = "sysctl", argument = "net.ipv6.conf.default.accept_ra", planted_value = "1", clean_value = "0" },
+  { fact = "sysctl_persisted", argument = "net.ipv6.conf.default.accept_ra", planted_value = "1", clean_value = "0" },
+]
+
+[[plant]]
+check = "sysctl-ipv6-default-accept-redirects-off"
+planted = [
+  { action = "write_file", path = "/etc/sysctl.d/zz-seawall-range-net.ipv6.conf.default.accept_redirects.conf", content = "net.ipv6.conf.default.accept_redirects = 1\n", mode = "0644", owner = "root", group = "root" },
+  { action = "sysctl", key = "net.ipv6.conf.default.accept_redirects", value = "1" },
+]
+clean = [
+  { action = "write_file", path = "/etc/sysctl.d/zz-seawall-range-net.ipv6.conf.default.accept_redirects.conf", content = "net.ipv6.conf.default.accept_redirects = 0\n", mode = "0644", owner = "root", group = "root" },
+  { action = "sysctl", key = "net.ipv6.conf.default.accept_redirects", value = "0" },
+]
+values = [
+  { fact = "sysctl", argument = "net.ipv6.conf.default.accept_redirects", planted_value = "1", clean_value = "0" },
+  { fact = "sysctl_persisted", argument = "net.ipv6.conf.default.accept_redirects", planted_value = "1", clean_value = "0" },
+]
+
+[[plant]]
+check = "sysctl-ipv6-default-source-route-off"
+planted = [
+  { action = "write_file", path = "/etc/sysctl.d/zz-seawall-range-net.ipv6.conf.default.accept_source_route.conf", content = "net.ipv6.conf.default.accept_source_route = 1\n", mode = "0644", owner = "root", group = "root" },
+  { action = "sysctl", key = "net.ipv6.conf.default.accept_source_route", value = "1" },
+]
+clean = [
+  { action = "write_file", path = "/etc/sysctl.d/zz-seawall-range-net.ipv6.conf.default.accept_source_route.conf", content = "net.ipv6.conf.default.accept_source_route = 0\n", mode = "0644", owner = "root", group = "root" },
+  { action = "sysctl", key = "net.ipv6.conf.default.accept_source_route", value = "0" },
+]
+values = [
+  { fact = "sysctl", argument = "net.ipv6.conf.default.accept_source_route", planted_value = "1", clean_value = "0" },
+  { fact = "sysctl_persisted", argument = "net.ipv6.conf.default.accept_source_route", planted_value = "1", clean_value = "0" },
+]
+
+[[plant]]
+check = "sysctl-sysrq-off"
+planted = [
+  { action = "write_file", path = "/etc/sysctl.d/zz-seawall-range-kernel.sysrq.conf", content = "kernel.sysrq = 1\n", mode = "0644", owner = "root", group = "root" },
+  { action = "sysctl", key = "kernel.sysrq", value = "1" },
+]
+clean = [
+  { action = "write_file", path = "/etc/sysctl.d/zz-seawall-range-kernel.sysrq.conf", content = "kernel.sysrq = 176\n", mode = "0644", owner = "root", group = "root" },
+  { action = "sysctl", key = "kernel.sysrq", value = "176" },
+]
+values = [
+  { fact = "sysctl", argument = "kernel.sysrq", planted_value = "1", clean_value = "176" },
+  { fact = "sysctl_persisted", argument = "kernel.sysrq", planted_value = "1", clean_value = "176" },
+]
+
+# The checks of the kernel modules. A machine loads the module when the kernel of its image has it.
+# Where the kernel does not have it or has it built in, a rule that runs modprobe again makes it
+# "loadable". The clean file is that of the step.
+
+[[plant]]
+check = "kmod-bluetooth-off"
+planted = [{ action = "write_file", path = "/etc/modprobe.d/zz-seawall-range-bluetooth.conf", content = "install bluetooth /sbin/modprobe --ignore-install bluetooth\n", mode = "0644", owner = "root", group = "root" }]
+clean = [{ action = "write_file", path = "/etc/modprobe.d/zz-seawall-range-bluetooth.conf", content = "install bluetooth /bin/false\nblacklist bluetooth\n", mode = "0644", owner = "root", group = "root" }]
+values = [{ fact = "kmod", argument = "bluetooth", planted_value = "not-loaded loadable", clean_value = "not-loaded disabled" }]
+
+[[plant]]
+check = "kmod-dccp-off"
+planted = [{ action = "modprobe", module = "dccp" }]
+clean = [{ action = "write_file", path = "/etc/modprobe.d/zz-seawall-range-dccp.conf", content = "install dccp /bin/false\nblacklist dccp\n", mode = "0644", owner = "root", group = "root" }]
+values = [{ fact = "kmod", argument = "dccp", planted_value = "loaded loadable", clean_value = "not-loaded disabled" }]
+
+[[plant]]
+check = "kmod-rds-off"
+distributions = ["debian 13", "debian 12"]
+planted = [{ action = "modprobe", module = "rds" }]
+clean = [{ action = "write_file", path = "/etc/modprobe.d/zz-seawall-range-rds.conf", content = "install rds /bin/false\nblacklist rds\n", mode = "0644", owner = "root", group = "root" }]
+values = [{ fact = "kmod", argument = "rds", planted_value = "loaded loadable", clean_value = "not-loaded disabled" }]
+
+[[plant]]
+check = "kmod-rds-off"
+distributions = ["ubuntu 24.04", "ubuntu 22.04"]
+planted = [{ action = "write_file", path = "/etc/modprobe.d/zz-seawall-range-rds.conf", content = "install rds /sbin/modprobe --ignore-install rds\n", mode = "0644", owner = "root", group = "root" }]
+clean = [{ action = "write_file", path = "/etc/modprobe.d/zz-seawall-range-rds.conf", content = "install rds /bin/false\nblacklist rds\n", mode = "0644", owner = "root", group = "root" }]
+values = [{ fact = "kmod", argument = "rds", planted_value = "not-loaded loadable", clean_value = "not-loaded disabled" }]
+
+[[plant]]
+check = "kmod-sctp-off"
+planted = [{ action = "modprobe", module = "sctp" }]
+clean = [{ action = "write_file", path = "/etc/modprobe.d/zz-seawall-range-sctp.conf", content = "install sctp /bin/false\nblacklist sctp\n", mode = "0644", owner = "root", group = "root" }]
+values = [{ fact = "kmod", argument = "sctp", planted_value = "loaded loadable", clean_value = "not-loaded disabled" }]
+
+[[plant]]
+check = "kmod-tipc-off"
+planted = [{ action = "modprobe", module = "tipc" }]
+clean = [{ action = "write_file", path = "/etc/modprobe.d/zz-seawall-range-tipc.conf", content = "install tipc /bin/false\nblacklist tipc\n", mode = "0644", owner = "root", group = "root" }]
+values = [{ fact = "kmod", argument = "tipc", planted_value = "loaded loadable", clean_value = "not-loaded disabled" }]
+
+[[plant]]
+check = "kmod-firewire-core-off"
+planted = [{ action = "write_file", path = "/etc/modprobe.d/zz-seawall-range-firewire-core.conf", content = "install firewire-core /sbin/modprobe --ignore-install firewire-core\n", mode = "0644", owner = "root", group = "root" }]
+clean = [{ action = "write_file", path = "/etc/modprobe.d/zz-seawall-range-firewire-core.conf", content = "install firewire-core /bin/false\nblacklist firewire-core\n", mode = "0644", owner = "root", group = "root" }]
+values = [{ fact = "kmod", argument = "firewire-core", planted_value = "not-loaded loadable", clean_value = "not-loaded disabled" }]
+
+[[plant]]
+check = "kmod-usb-storage-off"
+distributions = ["debian 13", "debian 12"]
+planted = [{ action = "write_file", path = "/etc/modprobe.d/zz-seawall-range-usb-storage.conf", content = "install usb-storage /sbin/modprobe --ignore-install usb-storage\n", mode = "0644", owner = "root", group = "root" }]
+clean = [{ action = "write_file", path = "/etc/modprobe.d/zz-seawall-range-usb-storage.conf", content = "install usb-storage /bin/false\nblacklist usb-storage\n", mode = "0644", owner = "root", group = "root" }]
+values = [{ fact = "kmod", argument = "usb-storage", planted_value = "not-loaded loadable", clean_value = "not-loaded disabled" }]
+
+[[plant]]
+check = "kmod-usb-storage-off"
+distributions = ["ubuntu 24.04", "ubuntu 22.04"]
+planted = [{ action = "modprobe", module = "usb-storage" }]
+clean = [{ action = "write_file", path = "/etc/modprobe.d/zz-seawall-range-usb-storage.conf", content = "install usb-storage /bin/false\nblacklist usb-storage\n", mode = "0644", owner = "root", group = "root" }]
+values = [{ fact = "kmod", argument = "usb-storage", planted_value = "loaded loadable", clean_value = "not-loaded disabled" }]
+
+[[plant]]
+check = "kmod-cramfs-off"
+planted = [{ action = "write_file", path = "/etc/modprobe.d/zz-seawall-range-cramfs.conf", content = "install cramfs /sbin/modprobe --ignore-install cramfs\n", mode = "0644", owner = "root", group = "root" }]
+clean = [{ action = "write_file", path = "/etc/modprobe.d/zz-seawall-range-cramfs.conf", content = "install cramfs /bin/false\nblacklist cramfs\n", mode = "0644", owner = "root", group = "root" }]
+values = [{ fact = "kmod", argument = "cramfs", planted_value = "not-loaded loadable", clean_value = "not-loaded disabled" }]
+
+[[plant]]
+check = "kmod-freevxfs-off"
+planted = [{ action = "write_file", path = "/etc/modprobe.d/zz-seawall-range-freevxfs.conf", content = "install freevxfs /sbin/modprobe --ignore-install freevxfs\n", mode = "0644", owner = "root", group = "root" }]
+clean = [{ action = "write_file", path = "/etc/modprobe.d/zz-seawall-range-freevxfs.conf", content = "install freevxfs /bin/false\nblacklist freevxfs\n", mode = "0644", owner = "root", group = "root" }]
+values = [{ fact = "kmod", argument = "freevxfs", planted_value = "not-loaded loadable", clean_value = "not-loaded disabled" }]
+
+[[plant]]
+check = "kmod-hfs-off"
+planted = [{ action = "write_file", path = "/etc/modprobe.d/zz-seawall-range-hfs.conf", content = "install hfs /sbin/modprobe --ignore-install hfs\n", mode = "0644", owner = "root", group = "root" }]
+clean = [{ action = "write_file", path = "/etc/modprobe.d/zz-seawall-range-hfs.conf", content = "install hfs /bin/false\nblacklist hfs\n", mode = "0644", owner = "root", group = "root" }]
+values = [{ fact = "kmod", argument = "hfs", planted_value = "not-loaded loadable", clean_value = "not-loaded disabled" }]
+
+[[plant]]
+check = "kmod-hfsplus-off"
+planted = [{ action = "write_file", path = "/etc/modprobe.d/zz-seawall-range-hfsplus.conf", content = "install hfsplus /sbin/modprobe --ignore-install hfsplus\n", mode = "0644", owner = "root", group = "root" }]
+clean = [{ action = "write_file", path = "/etc/modprobe.d/zz-seawall-range-hfsplus.conf", content = "install hfsplus /bin/false\nblacklist hfsplus\n", mode = "0644", owner = "root", group = "root" }]
+values = [{ fact = "kmod", argument = "hfsplus", planted_value = "not-loaded loadable", clean_value = "not-loaded disabled" }]
+
+[[plant]]
+check = "kmod-jffs2-off"
+planted = [{ action = "write_file", path = "/etc/modprobe.d/zz-seawall-range-jffs2.conf", content = "install jffs2 /sbin/modprobe --ignore-install jffs2\n", mode = "0644", owner = "root", group = "root" }]
+clean = [{ action = "write_file", path = "/etc/modprobe.d/zz-seawall-range-jffs2.conf", content = "install jffs2 /bin/false\nblacklist jffs2\n", mode = "0644", owner = "root", group = "root" }]
+values = [{ fact = "kmod", argument = "jffs2", planted_value = "not-loaded loadable", clean_value = "not-loaded disabled" }]
+
+[[plant]]
+check = "kmod-overlay-off"
+planted = [{ action = "modprobe", module = "overlay" }]
+clean = [{ action = "write_file", path = "/etc/modprobe.d/zz-seawall-range-overlay.conf", content = "install overlay /bin/false\nblacklist overlay\n", mode = "0644", owner = "root", group = "root" }]
+values = [{ fact = "kmod", argument = "overlay", planted_value = "loaded loadable", clean_value = "not-loaded disabled" }]
+
+[[plant]]
+check = "kmod-squashfs-off"
+distributions = ["debian 13", "debian 12"]
+planted = [{ action = "modprobe", module = "squashfs" }]
+clean = [{ action = "write_file", path = "/etc/modprobe.d/zz-seawall-range-squashfs.conf", content = "install squashfs /bin/false\nblacklist squashfs\n", mode = "0644", owner = "root", group = "root" }]
+values = [{ fact = "kmod", argument = "squashfs", planted_value = "loaded loadable", clean_value = "not-loaded disabled" }]
+
+[[plant]]
+check = "kmod-squashfs-off"
+distributions = ["ubuntu 24.04", "ubuntu 22.04"]
+planted = [{ action = "write_file", path = "/etc/modprobe.d/zz-seawall-range-squashfs.conf", content = "install squashfs /sbin/modprobe --ignore-install squashfs\n", mode = "0644", owner = "root", group = "root" }]
+clean = [{ action = "write_file", path = "/etc/modprobe.d/zz-seawall-range-squashfs.conf", content = "install squashfs /bin/false\nblacklist squashfs\n", mode = "0644", owner = "root", group = "root" }]
+values = [{ fact = "kmod", argument = "squashfs", planted_value = "not-loaded loadable", clean_value = "not-loaded disabled" }]
+
+[[plant]]
+check = "kmod-udf-off"
+planted = [{ action = "modprobe", module = "udf" }]
+clean = [{ action = "write_file", path = "/etc/modprobe.d/zz-seawall-range-udf.conf", content = "install udf /bin/false\nblacklist udf\n", mode = "0644", owner = "root", group = "root" }]
+values = [{ fact = "kmod", argument = "udf", planted_value = "loaded loadable", clean_value = "not-loaded disabled" }]
+
+# The other checks of the area boot, which change files only.
+
+[[plant]]
+check = "boot-apt-authenticated"
+# No plant after this one runs apt. The images set the second key to false.
+planted = [{ action = "write_file", path = "/etc/apt/apt.conf.d/zz-seawall-range-unsigned.conf", content = "APT::Get::AllowUnauthenticated \"true\";\n", mode = "0644", owner = "root", group = "root" }]
+values = [
+  { fact = "apt_setting", argument = "APT::Get::AllowUnauthenticated", planted_value = "true", clean_value = "unset" },
+  { fact = "apt_setting", argument = "Acquire::AllowInsecureRepositories", planted_value = "false", clean_value = "false" },
+]
+
+[[plant]]
+check = "boot-auto-security-updates"
+planted = [{ action = "write_file", path = "/etc/apt/apt.conf.d/zz-seawall-range-automatic.conf", content = "APT::Periodic::Unattended-Upgrade \"0\";\n", mode = "0644", owner = "root", group = "root" }]
+clean = [{ action = "write_file", path = "/etc/apt/apt.conf.d/zz-seawall-range-automatic.conf", content = "APT::Periodic::Unattended-Upgrade \"1\";\n", mode = "0644", owner = "root", group = "root" }]
+# Every image has the package. Its version here is the one of Debian 13, and the image decides it.
+values = [
+  { fact = "apt_setting", argument = "APT::Periodic::Unattended-Upgrade", planted_value = "0", clean_value = "1" },
+  { fact = "package_version", argument = "unattended-upgrades", planted_value = "2.12", clean_value = "2.12" },
+]
+
+[[plant]]
+check = "boot-grub-password"
+# No image has a password, so the planted line is a comment. The fact reads the lines of the file and
+# not its blocks. GRUB never runs the block of the clean machines, so a reboot asks for nothing.
+planted = [{ action = "append_line", path = "/boot/grub/grub.cfg", line = "# Seawall range: no password." }]
+clean = [
+  { action = "append_line", path = "/boot/grub/grub.cfg", line = "if [ \"x\" = \"y\" ]; then" },
+  { action = "append_line", path = "/boot/grub/grub.cfg", line = "set superusers=\"seawall-range\"" },
+  { action = "append_line", path = "/boot/grub/grub.cfg", line = "password_pbkdf2 seawall-range grub.pbkdf2.sha512.10000.seawall-fixture-secret" },
+  { action = "append_line", path = "/boot/grub/grub.cfg", line = "fi" },
+]
+values = [{ fact = "grub_password", planted_value = "unset", clean_value = "set" }]
+
+[[plant]]
+check = "boot-apparmor-at-boot"
+not_on_range = "It needs a boot with other kernel parameters."
+values = [
+  { fact = "kernel_cmdline", argument = "apparmor", planted_value = "0", clean_value = "absent" },
+  { fact = "kernel_cmdline", argument = "security", planted_value = "absent", clean_value = "absent" },
+]
+
+[[plant]]
+check = "boot-apparmor-installed"
+not_on_range = "It needs a boot with other kernel parameters."
+values = [{ fact = "apparmor", planted_value = "disabled", clean_value = "enabled 30 0 0" }]
+
+[[plant]]
+check = "boot-core-dumps-limited"
+planted = [{ action = "write_file", path = "/etc/security/limits.d/zz-seawall-range-core.conf", content = "* hard core unlimited\n", mode = "0644", owner = "root", group = "root" }]
+clean = [{ action = "write_file", path = "/etc/security/limits.d/zz-seawall-range-core.conf", content = "* hard core 0\n", mode = "0644", owner = "root", group = "root" }]
+values = [{ fact = "limits", argument = "core", planted_value = "unlimited", clean_value = "0" }]
+
+[[plant]]
+check = "boot-fips-mode"
+# It is a finding on every machine, a clean one too.
+distributions = ["debian 13", "debian 12"]
+not_on_range = "The kernels of the images have no FIPS mode that a machine can turn on."
+values = [{ fact = "sysctl", argument = "crypto.fips_enabled", planted_value = "0", clean_value = "1" }]
+
+[[plant]]
+check = "boot-fips-mode"
+distributions = ["ubuntu 24.04", "ubuntu 22.04"]
+not_on_range = "The kernels of the images have no FIPS mode that a machine can turn on."
+values = [{ fact = "sysctl", argument = "crypto.fips_enabled", planted_value = "absent", clean_value = "1" }]
+
+[[plant]]
+check = "boot-grub-cfg-perms"
+planted = [{ action = "chmod", path = "/boot/grub/grub.cfg", mode = "0666" }]
+clean = [{ action = "chmod", path = "/boot/grub/grub.cfg", mode = "0600" }]
+values = [{ fact = "file_meta", argument = "grub_cfg", planted_value = "file 0666 root root", clean_value = "file 0600 root root" }]
+
+[[plant]]
+check = "boot-apt-remove-unused"
+planted = [{ action = "write_file", path = "/etc/apt/apt.conf.d/zz-seawall-range-unused.conf", content = "Unattended-Upgrade::Remove-Unused-Dependencies \"false\";\n", mode = "0644", owner = "root", group = "root" }]
+clean = [{ action = "write_file", path = "/etc/apt/apt.conf.d/zz-seawall-range-unused.conf", content = "Unattended-Upgrade::Remove-Unused-Dependencies \"true\";\n", mode = "0644", owner = "root", group = "root" }]
+values = [{ fact = "apt_setting", argument = "Unattended-Upgrade::Remove-Unused-Dependencies", planted_value = "false", clean_value = "true" }]
+
+[[plant]]
+check = "boot-banner-issue"
+# files-issue, files-issue-net and files-motd set the mode of the three banner files before, and a
+# new line keeps it. A clean machine keeps the mode that those checks want.
+planted = [{ action = "append_line", path = "/etc/issue", line = "Debian GNU/Linux 13" }]
+clean = [{ action = "write_file", path = "/etc/issue", content = "Seawall range: only people with permission may use this machine.\n", mode = "0644", owner = "root", group = "root" }]
+values = [{ fact = "banner", argument = "issue", planted_value = "os-info", clean_value = "no-os-info" }]
+
+[[plant]]
+check = "boot-banner-issue-net"
+planted = [{ action = "append_line", path = "/etc/issue.net", line = "Debian GNU/Linux 13" }]
+clean = [{ action = "write_file", path = "/etc/issue.net", content = "Seawall range: only people with permission may use this machine.\n", mode = "0644", owner = "root", group = "root" }]
+values = [{ fact = "banner", argument = "issue_net", planted_value = "os-info", clean_value = "no-os-info" }]
+
+[[plant]]
+check = "boot-banner-motd"
+distributions = ["debian 13", "debian 12"]
+planted = [{ action = "append_line", path = "/etc/motd", line = "Debian GNU/Linux 13" }]
+clean = [{ action = "write_file", path = "/etc/motd", content = "Seawall range: only people with permission may use this machine.\n", mode = "0644", owner = "root", group = "root" }]
+values = [{ fact = "banner", argument = "motd", planted_value = "os-info", clean_value = "no-os-info" }]
+
+[[plant]]
+check = "boot-banner-motd"
+# files-motd writes the planted file.
+distributions = ["ubuntu 24.04", "ubuntu 22.04"]
+planted = [{ action = "append_line", path = "/etc/motd", line = "Debian GNU/Linux 13" }]
+clean = [{ action = "remove", path = "/etc/motd" }]
+values = [{ fact = "banner", argument = "motd", planted_value = "os-info", clean_value = "absent" }]
+
+[[plant]]
+check = "boot-max-logins"
+planted = [{ action = "write_file", path = "/etc/security/limits.d/zz-seawall-range-maxlogins.conf", content = "* hard maxlogins 20\n", mode = "0644", owner = "root", group = "root" }]
+clean = [{ action = "write_file", path = "/etc/security/limits.d/zz-seawall-range-maxlogins.conf", content = "* hard maxlogins 10\n", mode = "0644", owner = "root", group = "root" }]
+values = [{ fact = "limits", argument = "maxlogins", planted_value = "20", clean_value = "10" }]

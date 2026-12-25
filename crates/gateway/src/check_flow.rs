@@ -1085,6 +1085,18 @@ read = [{ fact = "ssh_password_login", finding_when = { equals = "enabled" } }]
                 "root_path",
                 "groups",
                 "glob_meta at_files",
+                "kernel_cmdline apparmor",
+                "kernel_cmdline security",
+                "apparmor",
+                "apt_setting APT::Get::AllowUnauthenticated",
+                "apt_setting Acquire::AllowInsecureRepositories",
+                "apt_setting APT::Periodic::Unattended-Upgrade",
+                "package_version unattended-upgrades",
+                "banner issue",
+                "banner issue_net",
+                "banner motd",
+                "limits core",
+                "file_meta grub_cfg",
                 "unit cron.service",
                 "file_meta cron_allow",
                 "file_meta crontab",
@@ -1131,6 +1143,20 @@ read = [{ fact = "ssh_password_login", finding_when = { equals = "enabled" } }]
             .map(String::from),
         );
         expected.extend(["firewall_input", "seawall_tables", "listening_ports"].map(String::from));
+        for module in [
+            "cramfs",
+            "dccp",
+            "freevxfs",
+            "hfs",
+            "hfsplus",
+            "jffs2",
+            "rds",
+            "sctp",
+            "tipc",
+            "usb-storage",
+        ] {
+            expected.push(format!("kmod {module}"));
+        }
         expected.extend(
             [
                 "config_value journald ForwardToSyslog",
@@ -1253,6 +1279,39 @@ read = [{ fact = "ssh_password_login", finding_when = { equals = "enabled" } }]
             ]
             .map(String::from),
         );
+        for key in [
+            "kernel.randomize_va_space",
+            "kernel.dmesg_restrict",
+            "net.ipv4.icmp_ignore_bogus_error_responses",
+            "net.ipv4.icmp_echo_ignore_broadcasts",
+            "net.ipv4.conf.all.accept_redirects",
+            "net.ipv4.conf.all.log_martians",
+            "net.ipv4.conf.all.rp_filter",
+            "net.ipv4.conf.all.secure_redirects",
+            "net.ipv4.conf.all.send_redirects",
+            "net.ipv4.conf.all.accept_source_route",
+            "net.ipv4.conf.default.accept_redirects",
+            "net.ipv4.conf.default.log_martians",
+            "net.ipv4.conf.default.rp_filter",
+            "net.ipv4.conf.default.secure_redirects",
+            "net.ipv4.conf.default.send_redirects",
+            "net.ipv4.conf.default.accept_source_route",
+            "net.ipv6.conf.all.accept_redirects",
+            "net.ipv6.conf.all.accept_source_route",
+            "net.ipv6.conf.default.accept_redirects",
+            "net.ipv6.conf.default.accept_source_route",
+            "kernel.kptr_restrict",
+            "fs.protected_hardlinks",
+            "fs.protected_symlinks",
+            "kernel.yama.ptrace_scope",
+            "fs.suid_dumpable",
+            "kernel.sysrq",
+            "net.ipv4.tcp_syncookies",
+            "kernel.unprivileged_bpf_disabled",
+        ] {
+            expected.push(format!("sysctl {key}"));
+            expected.push(format!("sysctl_persisted {key}"));
+        }
         expected
     }
 

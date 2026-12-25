@@ -167,8 +167,8 @@ Each check line must have a fingerprint of 64 hexadecimal digits.
 
 | Case | Gateway and target | What passes |
 | --- | --- | --- |
-| `full-check` | `gateway-main` on the planted and clean machines | Exit 1. One line for each check on each target, no more. Each check is `finding` with no reason on each planted machine, except those of `NOT_PLANTED`, which are `clean`. Each check is `clean` on each clean machine. The checks of `VARIANT_ONLY` are `clean` on the planted machines too, because only a variant plants them. The checks are those of the first clean machine's lines, which must be those of `CHECKS` in [src/inspect.rs](src/inspect.rs). The second call prints and exits as "The text form" says |
-| `clean-target` | `gateway-main`, `--target` the clean machine | Exit 0, and each check is `clean` |
+| `full-check` | `gateway-main` on the planted and clean machines | Exit 1. One line for each check on each target, no more. Each check is `finding` with no reason on each planted machine, except those of `NOT_PLANTED`, which are `clean`. Each check is `clean` on each clean machine. The checks of `NEVER_CLEAN` are `finding` on every machine. The checks of `VARIANT_ONLY` are `clean` on the planted machines too, because only a variant plants them. The checks are those of the first clean machine's lines, which must be those of `CHECKS` in [src/inspect.rs](src/inspect.rs). The second call prints and exits as "The text form" says |
+| `clean-target` | `gateway-main`, `--target` the clean machine with `--profile baseline` | Exit 0, and each check is `clean`. The checks are those of `baseline` in the built-in library. The default profile of the range is `strict`, where the checks of `NEVER_CLEAN` are a `finding` |
 | `host-key` | `gateway-main`. The scope file pins the clean machine's host key for the planted machine, `--target` the planted machine | Exit 1, and the one line is `refused` with no check and `host_key_mismatch` |
 | `helper-checksum` | `gateway-helper`, `--target` the clean machine | Exit 1, and the one line is `refused` with `helper_checksum_mismatch` |
 | `helper-fails` | `gateway-broken`, `--target debian-planted` | Exit 1. `package-below-fixed` is `check_failed` with `read_failed`, and its one result for `seawall-range-broken` has `read_reason` `cannot_read`. Each other check has its state of `full-check` |
@@ -534,7 +534,8 @@ After it, rsyslog is stopped, so `logging-forward-to-syslog` is `clean` on each 
 In this crate, a new check changes these lists:
 
 *   `CHECKS` in [src/inspect.rs](src/inspect.rs), for every check, sorted by id.
-    `full-check` and `clean-target` fail when it differs from the checks of a clean machine's lines.
+    `full-check` fails when it differs from the checks of a clean machine's lines.
+    `clean-target` takes its checks from the profile `baseline` of the built-in library instead.
     A unit test holds the ids of each expected file to it.
     The unit test `a_full_check` has the line count in its message, so change that number.
 *   `NOT_PLANTED` in the same file, for a check with `not_on_range` in `range/plants.toml` that no variant plants.
@@ -543,6 +544,9 @@ In this crate, a new check changes these lists:
 *   `VARIANT_ONLY` in the same file, for a check that only a variant plants.
     `full-check` and `helper-fails` expect it to be `clean` on a planted machine too.
     The same unit test holds the list.
+*   `NEVER_CLEAN` in the same file, for a check with `not_on_range` that is a finding on every range machine, a clean one too.
+    `full-check` and `helper-fails` expect it to be `finding` everywhere.
+    Such a check is in `strict` only, so that `clean-target` passes.
 *   `REVERSIBLE` in [src/fixes.rs](src/fixes.rs), for a reversible check that the range plants and whose step the helper performs.
     A unit test holds the list to `plants.toml` and the built-in library.
     The cases `check`, `fix-closes`, `reverse` and `health-fails` run every check of this list on every planted machine, and `guard-reverse` runs its step.
@@ -552,7 +556,6 @@ In this crate, a new check changes these lists:
 
 `full-check` expects a finding of every planted check outside `VARIANT_ONLY` on each planted machine.
 `helper-fails` expects the same on `debian-planted`, except for `package-below-fixed`.
-A check that the range does not plant and that is not `clean` there also needs a change to both cases.
 A check that leaves out a distribution needs a change to both, to `clean-target` and to the unit test of the expected files.
 
 ## The case refused-forced

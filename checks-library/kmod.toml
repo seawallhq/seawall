@@ -1,0 +1,237 @@
+# The kmod area. The format is in "Check format" of docs/designs/check_library.md, and the rows
+# are in "kmod" of docs/designs/check_library_catalogue.md. The line of the fact is whether the
+# module is loaded, then whether the kernel can load it, so each check has one read for each field.
+# A module that the kernel does not have, or has built in, is "absent" and clean, because no rule
+# of modprobe.d changes anything there. The step kmod_disable is not performed yet, so the advice
+# says what a person writes. The values that the range plants are in range/plants.toml.
+
+[defaults]
+area = "kmod"
+class = "reversible"
+distributions = ["debian 13", "ubuntu 24.04", "debian 12", "ubuntu 22.04"]
+profiles = ["baseline", "strict"]
+exposure = "hardening"
+
+[[check]]
+id = "kmod-bluetooth-off"
+title = "The Bluetooth stack cannot load"
+problem = "Support for Bluetooth is not switched off"
+means = "Bluetooth connects devices over a few metres without a cable. This server can load the part of the kernel, the core of the system, for this, or has loaded it already. This check does not look whether something uses it."
+why = "Somebody close to the server can try to connect, or use a mistake in this code. Without a Bluetooth device in the server, the danger is small."
+profiles = ["strict"]
+exposure = "initial-access"
+read = [
+  { fact = "kmod", argument = "bluetooth", finding_when = { any_line = { 2 = { equals = "loadable" } } } },
+  { fact = "kmod", argument = "bluetooth", finding_when = { any_line = { 1 = { equals = "loaded" } } } },
+]
+fix = { step = "kmod_disable", module = "bluetooth" }
+advice = "The kernel module bluetooth is loaded, or the kernel can load it. To fix it, write the two lines install bluetooth /bin/false and blacklist bluetooth in /etc/modprobe.d/zz-local-bluetooth.conf. When lsmod shows the module, run modprobe -r bluetooth. That fails while something uses the module, so find its user first, because the finding stays until the module is gone. After the fix, a keyboard or another device over Bluetooth stops working."
+refs = "none"
+refs_reason = "Neither the STIG nor the CIS Benchmark 1.0.0 of Ubuntu 24.04 has a rule for the Bluetooth kernel module."
+
+[[check]]
+id = "kmod-dccp-off"
+title = "The DCCP network protocol cannot load"
+problem = "Support for the network language DCCP is not switched off"
+means = "DCCP is a rare way for programs to send data over a network. This server can load the part of the kernel, the core of the system, for this, or has loaded it already. This check does not look whether something uses it."
+why = "Few servers use DCCP, so mistakes in its code can stay unseen for long. A user of this server can often make the kernel load the code, and then use such a mistake to take over the server."
+exposure = "initial-access"
+read = [
+  { fact = "kmod", argument = "dccp", finding_when = { any_line = { 2 = { equals = "loadable" } } } },
+  { fact = "kmod", argument = "dccp", finding_when = { any_line = { 1 = { equals = "loaded" } } } },
+]
+fix = { step = "kmod_disable", module = "dccp" }
+advice = "The kernel module dccp is loaded, or the kernel can load it. To fix it, write the two lines install dccp /bin/false and blacklist dccp in /etc/modprobe.d/zz-local-dccp.conf. When lsmod shows the module, run modprobe -r dccp. That fails while something uses the module, so find its user first, because the finding stays until the module is gone. After the fix, a program that uses DCCP stops working, which is rare."
+refs = "cis-pending"
+
+[[check]]
+id = "kmod-rds-off"
+title = "The RDS network protocol cannot load"
+problem = "Support for the network language RDS is not switched off"
+means = "RDS is a rare way for database servers to talk to each other. This server can load the part of the kernel, the core of the system, for this, or has loaded it already. This check does not look whether something uses it."
+why = "Few servers use RDS, so mistakes in its code can stay unseen for long. A user of this server can often make the kernel load the code, and then use such a mistake to take over the server."
+exposure = "initial-access"
+read = [
+  { fact = "kmod", argument = "rds", finding_when = { any_line = { 2 = { equals = "loadable" } } } },
+  { fact = "kmod", argument = "rds", finding_when = { any_line = { 1 = { equals = "loaded" } } } },
+]
+fix = { step = "kmod_disable", module = "rds" }
+advice = "The kernel module rds is loaded, or the kernel can load it. To fix it, write the two lines install rds /bin/false and blacklist rds in /etc/modprobe.d/zz-local-rds.conf. When lsmod shows the module, run modprobe -r rds. That fails while something uses the module, so find its user first, because the finding stays until the module is gone. After the fix, a cluster that uses RDS, such as some Oracle databases, stops working."
+refs = "cis-pending"
+
+[[check]]
+id = "kmod-sctp-off"
+title = "The SCTP network protocol cannot load"
+problem = "Support for the network language SCTP is not switched off"
+means = "SCTP is a way to send data over a network that mostly telephone systems use. This server can load the part of the kernel, the core of the system, for this, or has loaded it already. This check does not look whether something uses it."
+why = "Few servers use SCTP, so mistakes in its code can stay unseen for long. A user of this server can often make the kernel load the code, and then use such a mistake to take over the server."
+exposure = "initial-access"
+read = [
+  { fact = "kmod", argument = "sctp", finding_when = { any_line = { 2 = { equals = "loadable" } } } },
+  { fact = "kmod", argument = "sctp", finding_when = { any_line = { 1 = { equals = "loaded" } } } },
+]
+fix = { step = "kmod_disable", module = "sctp" }
+advice = "The kernel module sctp is loaded, or the kernel can load it. To fix it, write the two lines install sctp /bin/false and blacklist sctp in /etc/modprobe.d/zz-local-sctp.conf. When lsmod shows the module, run modprobe -r sctp. That fails while something uses the module, so find its user first, because the finding stays until the module is gone. After the fix, telephone software and some clusters that use SCTP stop working."
+refs = "cis-pending"
+
+[[check]]
+id = "kmod-tipc-off"
+title = "The TIPC network protocol cannot load"
+problem = "Support for the network language TIPC is not switched off"
+means = "TIPC is a rare way for the computers of a cluster to talk to each other. This server can load the part of the kernel, the core of the system, for this, or has loaded it already. This check does not look whether something uses it."
+why = "Few servers use TIPC, so mistakes in its code can stay unseen for long. A user of this server can often make the kernel load the code, and then use such a mistake to take over the server."
+exposure = "initial-access"
+read = [
+  { fact = "kmod", argument = "tipc", finding_when = { any_line = { 2 = { equals = "loadable" } } } },
+  { fact = "kmod", argument = "tipc", finding_when = { any_line = { 1 = { equals = "loaded" } } } },
+]
+fix = { step = "kmod_disable", module = "tipc" }
+advice = "The kernel module tipc is loaded, or the kernel can load it. To fix it, write the two lines install tipc /bin/false and blacklist tipc in /etc/modprobe.d/zz-local-tipc.conf. When lsmod shows the module, run modprobe -r tipc. That fails while something uses the module, so find its user first, because the finding stays until the module is gone. After the fix, a cluster that uses TIPC stops working."
+refs = "cis-pending"
+
+[[check]]
+id = "kmod-firewire-core-off"
+title = "FireWire devices cannot load"
+problem = "Support for FireWire devices is not switched off"
+means = "FireWire is an old kind of plug for disks and cameras. This server can load the part of the kernel, the core of the system, for this, or has loaded it already. This check does not look whether something uses it."
+why = "A FireWire device can sometimes read and change the memory of a computer directly. Somebody needs to plug it in, so this matters where strangers can reach the server."
+profiles = ["strict"]
+exposure = "privilege-escalation"
+read = [
+  { fact = "kmod", argument = "firewire-core", finding_when = { any_line = { 2 = { equals = "loadable" } } } },
+  { fact = "kmod", argument = "firewire-core", finding_when = { any_line = { 1 = { equals = "loaded" } } } },
+]
+fix = { step = "kmod_disable", module = "firewire-core" }
+advice = "The kernel module firewire-core is loaded, or the kernel can load it. To fix it, write the two lines install firewire-core /bin/false and blacklist firewire-core in /etc/modprobe.d/zz-local-firewire-core.conf. When lsmod shows the module, run modprobe -r firewire-core. That fails while something uses the module, so find its user first, because the finding stays until the module is gone. After the fix, a FireWire disk or camera stops working."
+refs = "none"
+refs_reason = "Neither the STIG nor the CIS Benchmark 1.0.0 of Ubuntu 24.04 has a rule for the FireWire kernel module."
+
+[[check]]
+id = "kmod-usb-storage-off"
+title = "USB storage devices cannot load"
+problem = "Support for USB disks and sticks is not switched off"
+means = "USB sticks and disks can be plugged into a server. This server can load the part of the kernel, the core of the system, for this, or has loaded it already. This check does not look whether something uses it."
+why = "Somebody who can touch the server can copy data to a stick, or bring harmful programs in. On a virtual server, the danger is small."
+exposure = "privilege-escalation"
+read = [
+  { fact = "kmod", argument = "usb-storage", finding_when = { any_line = { 2 = { equals = "loadable" } } } },
+  { fact = "kmod", argument = "usb-storage", finding_when = { any_line = { 1 = { equals = "loaded" } } } },
+]
+fix = { step = "kmod_disable", module = "usb-storage" }
+advice = "The kernel module usb-storage is loaded, or the kernel can load it. To fix it, write the two lines install usb-storage /bin/false and blacklist usb-storage in /etc/modprobe.d/zz-local-usb-storage.conf. When lsmod shows the module, run modprobe -r usb-storage. That fails while something uses the module, so find its user first, because the finding stays until the module is gone. After the fix, USB sticks and disks stop working, also for a backup or a repair."
+refs = "cis-pending"
+
+[[check]]
+id = "kmod-cramfs-off"
+title = "The cramfs file system cannot load"
+problem = "Support for cramfs disks is not switched off"
+means = "cramfs is an old format for small disks that nobody can write to. This server can load the part of the kernel, the core of the system, for this, or has loaded it already. This check does not look whether something uses it."
+why = "Mistakes in rarely used code can stay unseen for long. Somebody who gets this server to open a harmful disk or disk image of this kind can use one to take over the server."
+read = [
+  { fact = "kmod", argument = "cramfs", finding_when = { any_line = { 2 = { equals = "loadable" } } } },
+  { fact = "kmod", argument = "cramfs", finding_when = { any_line = { 1 = { equals = "loaded" } } } },
+]
+fix = { step = "kmod_disable", module = "cramfs" }
+advice = "The kernel module cramfs is loaded, or the kernel can load it. To fix it, write the two lines install cramfs /bin/false and blacklist cramfs in /etc/modprobe.d/zz-local-cramfs.conf. When lsmod shows the module, run modprobe -r cramfs. That fails while something uses the module, so find its user first, because the finding stays until the module is gone. After the fix, a disk or image with cramfs can no longer be mounted."
+refs = "cis-pending"
+
+[[check]]
+id = "kmod-freevxfs-off"
+title = "The freevxfs file system cannot load"
+problem = "Support for freevxfs disks is not switched off"
+means = "freevxfs reads disks of some old Unix systems. This server can load the part of the kernel, the core of the system, for this, or has loaded it already. This check does not look whether something uses it."
+why = "Mistakes in rarely used code can stay unseen for long. Somebody who gets this server to open a harmful disk or disk image of this kind can use one to take over the server."
+read = [
+  { fact = "kmod", argument = "freevxfs", finding_when = { any_line = { 2 = { equals = "loadable" } } } },
+  { fact = "kmod", argument = "freevxfs", finding_when = { any_line = { 1 = { equals = "loaded" } } } },
+]
+fix = { step = "kmod_disable", module = "freevxfs" }
+advice = "The kernel module freevxfs is loaded, or the kernel can load it. To fix it, write the two lines install freevxfs /bin/false and blacklist freevxfs in /etc/modprobe.d/zz-local-freevxfs.conf. When lsmod shows the module, run modprobe -r freevxfs. That fails while something uses the module, so find its user first, because the finding stays until the module is gone. After the fix, a disk or image with freevxfs can no longer be mounted."
+refs = "cis-pending"
+
+[[check]]
+id = "kmod-hfs-off"
+title = "The hfs file system cannot load"
+problem = "Support for hfs disks is not switched off"
+means = "hfs is the disk format of old Apple computers. This server can load the part of the kernel, the core of the system, for this, or has loaded it already. This check does not look whether something uses it."
+why = "Mistakes in rarely used code can stay unseen for long. Somebody who gets this server to open a harmful disk or disk image of this kind can use one to take over the server."
+read = [
+  { fact = "kmod", argument = "hfs", finding_when = { any_line = { 2 = { equals = "loadable" } } } },
+  { fact = "kmod", argument = "hfs", finding_when = { any_line = { 1 = { equals = "loaded" } } } },
+]
+fix = { step = "kmod_disable", module = "hfs" }
+advice = "The kernel module hfs is loaded, or the kernel can load it. To fix it, write the two lines install hfs /bin/false and blacklist hfs in /etc/modprobe.d/zz-local-hfs.conf. When lsmod shows the module, run modprobe -r hfs. That fails while something uses the module, so find its user first, because the finding stays until the module is gone. After the fix, a disk or image with hfs can no longer be mounted."
+refs = "cis-pending"
+
+[[check]]
+id = "kmod-hfsplus-off"
+title = "The hfsplus file system cannot load"
+problem = "Support for hfsplus disks is not switched off"
+means = "hfsplus is a disk format of Apple computers. This server can load the part of the kernel, the core of the system, for this, or has loaded it already. This check does not look whether something uses it."
+why = "Mistakes in rarely used code can stay unseen for long. Somebody who gets this server to open a harmful disk or disk image of this kind can use one to take over the server."
+read = [
+  { fact = "kmod", argument = "hfsplus", finding_when = { any_line = { 2 = { equals = "loadable" } } } },
+  { fact = "kmod", argument = "hfsplus", finding_when = { any_line = { 1 = { equals = "loaded" } } } },
+]
+fix = { step = "kmod_disable", module = "hfsplus" }
+advice = "The kernel module hfsplus is loaded, or the kernel can load it. To fix it, write the two lines install hfsplus /bin/false and blacklist hfsplus in /etc/modprobe.d/zz-local-hfsplus.conf. When lsmod shows the module, run modprobe -r hfsplus. That fails while something uses the module, so find its user first, because the finding stays until the module is gone. After the fix, a disk or image with hfsplus can no longer be mounted."
+refs = "cis-pending"
+
+[[check]]
+id = "kmod-jffs2-off"
+title = "The jffs2 file system cannot load"
+problem = "Support for jffs2 disks is not switched off"
+means = "jffs2 is a disk format for small devices such as routers. This server can load the part of the kernel, the core of the system, for this, or has loaded it already. This check does not look whether something uses it."
+why = "Mistakes in rarely used code can stay unseen for long. Somebody who gets this server to open a harmful disk or disk image of this kind can use one to take over the server."
+read = [
+  { fact = "kmod", argument = "jffs2", finding_when = { any_line = { 2 = { equals = "loadable" } } } },
+  { fact = "kmod", argument = "jffs2", finding_when = { any_line = { 1 = { equals = "loaded" } } } },
+]
+fix = { step = "kmod_disable", module = "jffs2" }
+advice = "The kernel module jffs2 is loaded, or the kernel can load it. To fix it, write the two lines install jffs2 /bin/false and blacklist jffs2 in /etc/modprobe.d/zz-local-jffs2.conf. When lsmod shows the module, run modprobe -r jffs2. That fails while something uses the module, so find its user first, because the finding stays until the module is gone. After the fix, a disk or image with jffs2 can no longer be mounted."
+refs = "cis-pending"
+
+[[check]]
+id = "kmod-overlay-off"
+title = "The overlay file system cannot load"
+problem = "Support for layered folders is not switched off"
+means = "overlay lays one folder over another, which containers need. This server can load the part of the kernel, the core of the system, for this, or has loaded it already. This check does not look whether something uses it."
+why = "Users have taken over servers through mistakes in this code before. On a server that runs containers, it has to stay."
+profiles = ["strict"]
+read = [
+  { fact = "kmod", argument = "overlay", finding_when = { any_line = { 2 = { equals = "loadable" } } } },
+  { fact = "kmod", argument = "overlay", finding_when = { any_line = { 1 = { equals = "loaded" } } } },
+]
+fix = { step = "kmod_disable", module = "overlay" }
+advice = "The kernel module overlay is loaded, or the kernel can load it. To fix it, write the two lines install overlay /bin/false and blacklist overlay in /etc/modprobe.d/zz-local-overlay.conf. When lsmod shows the module, run modprobe -r overlay. That fails while something uses the module, so find its user first, because the finding stays until the module is gone. After the fix, Docker, Podman and other container tools stop working, so leave it on a server that runs containers."
+refs = "cis-pending"
+
+[[check]]
+id = "kmod-squashfs-off"
+title = "The squashfs file system cannot load"
+problem = "Support for squashfs disk images is not switched off"
+means = "squashfs is a format for packed disk images. The snap packages of Ubuntu use it. This server can load the part of the kernel, the core of the system, for this, or has loaded it already. This check does not look whether something uses it."
+why = "Mistakes in rarely used code can stay unseen for long. Somebody who gets this server to open a harmful disk or disk image of this kind can use one to take over the server."
+profiles = ["strict"]
+read = [
+  { fact = "kmod", argument = "squashfs", finding_when = { any_line = { 2 = { equals = "loadable" } } } },
+  { fact = "kmod", argument = "squashfs", finding_when = { any_line = { 1 = { equals = "loaded" } } } },
+]
+fix = { step = "kmod_disable", module = "squashfs" }
+advice = "The kernel module squashfs is loaded, or the kernel can load it. To fix it, write the two lines install squashfs /bin/false and blacklist squashfs in /etc/modprobe.d/zz-local-squashfs.conf. When lsmod shows the module, run modprobe -r squashfs. That fails while something uses the module, so find its user first, because the finding stays until the module is gone. After the fix, snap packages stop working, so leave it on a server that uses them."
+refs = "cis-pending"
+
+[[check]]
+id = "kmod-udf-off"
+title = "The udf file system cannot load"
+problem = "Support for udf disks is not switched off"
+means = "udf is the format of DVDs and of some disk images. This server can load the part of the kernel, the core of the system, for this, or has loaded it already. This check does not look whether something uses it."
+why = "Mistakes in rarely used code can stay unseen for long. Somebody who gets this server to open a harmful disk or disk image of this kind can use one to take over the server."
+profiles = ["strict"]
+read = [
+  { fact = "kmod", argument = "udf", finding_when = { any_line = { 2 = { equals = "loadable" } } } },
+  { fact = "kmod", argument = "udf", finding_when = { any_line = { 1 = { equals = "loaded" } } } },
+]
+fix = { step = "kmod_disable", module = "udf" }
+advice = "The kernel module udf is loaded, or the kernel can load it. To fix it, write the two lines install udf /bin/false and blacklist udf in /etc/modprobe.d/zz-local-udf.conf. When lsmod shows the module, run modprobe -r udf. That fails while something uses the module, so find its user first, because the finding stays until the module is gone. After the fix, a DVD or an image with udf can no longer be mounted. Some clouds, such as Azure, set up a new server with such an image, so leave it there."
+refs = "cis-pending"
