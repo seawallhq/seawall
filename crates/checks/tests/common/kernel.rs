@@ -48,7 +48,7 @@ pub const SYSCTL_CHECKS: [SysctlRow; 36] = [
     ("sysctl-protected-symlinks", "privilege-escalation", true, "fs.protected_symlinks", Some("1"), &["1"], &["0", "2"]),
     ("sysctl-ptrace-scope", "privilege-escalation", true, "kernel.yama.ptrace_scope", Some("1"), &["1", "2"], &["0"]),
     ("sysctl-suid-dumpable-off", "privilege-escalation", true, "fs.suid_dumpable", Some("0"), &["0"], &["1", "2"]),
-    ("sysctl-sysrq-off", "hardening", true, "kernel.sysrq", Some("176"), &["0", "176"], &["1", "438", "0x01b6"]),
+    ("sysctl-sysrq-off", "hardening", true, "kernel.sysrq", Some("176"), &["0", "16", "32", "48", "128", "144", "160", "176"], &["1", "438", "0x01b6"]),
     ("sysctl-tcp-syncookies", "initial-access", true, "net.ipv4.tcp_syncookies", Some("1"), &["1"], &["0", "2"]),
     ("sysctl-unprivileged-bpf-off", "privilege-escalation", true, "kernel.unprivileged_bpf_disabled", Some("2"), &["1", "2"], &["0"]),
 ];

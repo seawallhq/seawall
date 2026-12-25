@@ -5144,7 +5144,11 @@ values = [
 check = "boot-auto-security-updates"
 planted = [{ action = "write_file", path = "/etc/apt/apt.conf.d/zz-seawall-range-automatic.conf", content = "APT::Periodic::Unattended-Upgrade \"0\";\n", mode = "0644", owner = "root", group = "root" }]
 clean = [{ action = "write_file", path = "/etc/apt/apt.conf.d/zz-seawall-range-automatic.conf", content = "APT::Periodic::Unattended-Upgrade \"1\";\n", mode = "0644", owner = "root", group = "root" }]
-values = [{ fact = "apt_setting", argument = "APT::Periodic::Unattended-Upgrade", planted_value = "0", clean_value = "1" }]
+# Every image has the package. Its version here is the one of Debian 13, and the image decides it.
+values = [
+  { fact = "apt_setting", argument = "APT::Periodic::Unattended-Upgrade", planted_value = "0", clean_value = "1" },
+  { fact = "package_version", argument = "unattended-upgrades", planted_value = "2.12", clean_value = "2.12" },
+]
 
 [[plant]]
 check = "boot-grub-password"

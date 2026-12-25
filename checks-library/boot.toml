@@ -25,26 +25,29 @@ advice = "This release gets no free security updates from the date in this line 
 
 [[check]]
 id = "boot-apt-authenticated"
-title = "APT refuses unsigned packages"
+title = "The global settings of APT refuse unsigned packages"
 problem = "Software may be installed without proof of its origin"
-means = "The settings of the software installer allow packages, or lists of packages, that carry no valid signature. A signature shows who made them and that nobody changed them."
+means = "The settings of the software installer allow packages, or lists of packages, that carry no valid signature. A signature shows who made them and that nobody changed them. This check does not look at the options of each package source."
 why = "An attacker on the way to the package server can send harmful software in its place. This server then installs it with full rights."
 distributions = ["debian 13", "ubuntu 24.04", "debian 12", "ubuntu 22.04"]
 read = [
   { fact = "apt_setting", argument = "APT::Get::AllowUnauthenticated", finding_when = { equals = "true" }, unset_is = "clean" },
   { fact = "apt_setting", argument = "Acquire::AllowInsecureRepositories", finding_when = { equals = "true" }, unset_is = "clean" },
 ]
-advice = "APT::Get::AllowUnauthenticated or Acquire::AllowInsecureRepositories is true, so APT takes packages or package lists without a valid signature. Run grep -rE 'AllowUnauthenticated|AllowInsecureRepositories' /etc/apt to find the line, and remove it. A repository without a signature then stops working: ask its owner to sign it, and name its key with signed-by in the source file. Seawall does not change the APT files, because they belong to the site."
+advice = "APT::Get::AllowUnauthenticated or Acquire::AllowInsecureRepositories is true, so APT takes packages or package lists without a valid signature. Run grep -rE 'AllowUnauthenticated|AllowInsecureRepositories' /etc/apt to find the line, and remove it. A repository without a signature then stops working: ask its owner to sign it, and name its key with signed-by in the source file. This check does not read trusted=yes and allow-insecure=yes, which turn signatures off for one source, so look for them in the source files. Seawall does not change the APT files, because they belong to the site."
 
 [[check]]
 id = "boot-auto-security-updates"
 title = "Security updates install themselves"
 problem = "Security updates may not install themselves"
-means = "This server is not set to install new security updates by itself every day. This check does not look whether a person or another tool installs them."
+means = "This server is not set to install new security updates by itself every day, or it lacks the program that does it. This check does not look whether a person or another tool installs them."
 why = "A known weakness stays open until somebody installs its update. Attackers often try such a weakness soon after it is known."
 distributions = ["debian 13", "ubuntu 24.04", "debian 12", "ubuntu 22.04"]
-read = [{ fact = "apt_setting", argument = "APT::Periodic::Unattended-Upgrade", finding_when = { not_equals = "1" }, unset_is = "finding" }]
-advice = "APT::Periodic::Unattended-Upgrade is not 1, so this server does not install security updates by itself each day. To turn them on, install the package unattended-upgrades and run dpkg-reconfigure -plow unattended-upgrades, which writes /etc/apt/apt.conf.d/20auto-upgrades. An update can restart a service at a time that you do not choose, and a new kernel still needs a reboot. When another tool installs the updates, leave this off. Seawall does not upgrade packages."
+read = [
+  { fact = "apt_setting", argument = "APT::Periodic::Unattended-Upgrade", finding_when = { not_in = ["1", "1d", "always"] }, unset_is = "finding" },
+  { fact = "package_version", argument = "unattended-upgrades", finding_when = { equals = "not-installed" } },
+]
+advice = "The package unattended-upgrades is missing, or APT::Periodic::Unattended-Upgrade is not 1, 1d or always. Another interval of a day or less, such as 12h, works but is a finding too. To turn the updates on, install the package and run dpkg-reconfigure -plow unattended-upgrades. This check does not read APT::Periodic::Enable, and the value 0 there stops the updates. An update can restart a service at a time that you do not choose, and a new kernel still needs a reboot. When another tool installs the updates, leave this off. Seawall does not upgrade packages."
 refs = "none"
 refs_reason = "Neither the STIG nor the CIS Benchmark 1.0.0 of Ubuntu 24.04 has a rule for automatic updates."
 

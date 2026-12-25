@@ -66,9 +66,15 @@ fn the_sysctl_checks_match_their_table() {
                 assert_eq!(state(good, bad), State::Finding, "{id} {good} {bad}");
                 assert_eq!(state(bad, good), State::Finding, "{id} {bad} {good}");
             }
-            // No file sets the key, and the kernel does not have it.
+            // No file sets the key.
             assert_eq!(state(good, "unset"), State::Finding, "{id} {good}");
-            assert_eq!(state("absent", good), State::Finding, "{id} {good}");
+            // The kernel does not have it: with IPv6 off, no IPv6 key exists.
+            let absent = if name.starts_with("net.ipv6.") {
+                State::Clean
+            } else {
+                State::Finding
+            };
+            assert_eq!(state("absent", good), absent, "{id} {good}");
         }
         // The value that the step sets closes the finding.
         assert!(value.is_none_or(|v| clean.contains(&v)), "{id}");

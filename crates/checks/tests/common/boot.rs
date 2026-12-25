@@ -20,7 +20,7 @@ pub const BOOT_CHECKS: [BootRow; 17] = [
     ("boot-apparmor-no-unconfined", "privilege-escalation", true, false, None, &["apparmor"]),
     ("boot-apt-authenticated", "initial-access", true, false, None, &["apt_setting APT::Get::AllowUnauthenticated", "apt_setting Acquire::AllowInsecureRepositories"]),
     ("boot-apt-remove-unused", "hardening", false, false, None, &["apt_setting Unattended-Upgrade::Remove-Unused-Dependencies"]),
-    ("boot-auto-security-updates", "initial-access", true, false, None, &["apt_setting APT::Periodic::Unattended-Upgrade"]),
+    ("boot-auto-security-updates", "initial-access", true, false, None, &["apt_setting APT::Periodic::Unattended-Upgrade", "package_version unattended-upgrades"]),
     ("boot-banner-issue", "hardening", true, false, None, &["banner issue"]),
     ("boot-banner-issue-net", "hardening", true, false, None, &["banner issue_net"]),
     ("boot-banner-motd", "hardening", true, false, None, &["banner motd"]),
