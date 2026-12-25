@@ -1202,7 +1202,11 @@ impl<'a> Reader<'a, '_> {
             if starts_statement(self.at(i)) {
                 return i;
             }
-            i = self.selector(i).map_or(i + 1, |(_, next)| next);
+            i = match self.at(i) {
+                // Not read as a hash of its own, because a text can have any number of these words.
+                "jhash" | "symhash" | "numgen" => i + 1,
+                _ => self.selector(i).map_or(i + 1, |(_, next)| next),
+            };
         }
         i = self.past(i, 2);
         while matches!(self.at(i), "seed" | "offset") {

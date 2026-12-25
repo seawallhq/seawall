@@ -911,7 +911,7 @@ fn nft_a_slow_text_has_a_limit() {
         .collect();
     let empty_chains =
         |n: usize| -> String { (0..n).map(|i| format!("chain c{i} {{\n}}\n")).collect() };
-    let rows: [Slow; 25] = [
+    let rows: [Slow; 26] = [
         // Each walk of `firewall` counts its rules.
         (
             "jumps",
@@ -1114,6 +1114,13 @@ fn nft_a_slow_text_has_a_limit() {
             ),
             read_listening,
             "blocked",
+        ),
+        // A hash in a hash takes no stack.
+        (
+            "hash-words",
+            input_table(&[format!("{}accept", "jhash ".repeat(200_000))], ""),
+            read_listening,
+            "allowed",
         ),
         // The length of the text counts.
         (
