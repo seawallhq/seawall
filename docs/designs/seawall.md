@@ -1023,7 +1023,9 @@ The other built-in checks are in [check_library_catalogue.md](check_library_cata
     *   Plans live in memory in the gateway.
         A restart loses them, except the plans that recovery keeps in plan state `unknown` or `reverse_failed` ("Record", "Unfinished actions").
 *   **`plan_show`.** `{"op":"plan_show","plan_id":<id>}`, by an operator or an approver, gives the plan block, `block_sha256`, `found_at`, the plan state and values for the fix card of a plan, and writes no record line.
-    A plan that recovery kept has no block and is `unknown_plan`.
+    The plan state is `pending`, `running` or one of the five end states.
+    A plan that recovery kept has its block when its `intent` line holds one, and is `unknown` or `reverse_failed`.
+    Without a block it is `unknown_plan`, as a plan id that the gateway does not hold.
     `fix_plan` builds the block and adds `block` and `block_sha256` to the plan ([check_library.md](check_library.md), "Approver-signed plans").
 *   **`fix_approve`.** `{"op":"fix_approve","plan_id":<id>,"signature":<armored SSHSIG>}`, by an approver only.
     Refusals, each one `refusal` line with `corr` the plan id: `stopped`, `signature_missing`, `unknown_plan`, `plan_not_pending`, `plan_expired` (the plan is removed and the target is free), then the signature checks of [check_library.md](check_library.md), "Approver-signed plans": `signature_invalid` for a plan with no block, `approvers_file_invalid`, `key_unknown` or `signature_invalid`, `key_revoked` and `key_not_yours`, then `scope_file_invalid`, `not_in_scope` and `read_key_invalid`.

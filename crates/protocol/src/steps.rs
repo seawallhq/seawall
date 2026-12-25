@@ -439,84 +439,6 @@ impl StepType {
         !matches!(self, Self::AccountLock)
     }
 
-    /// What the step does on the target, in one sentence. The fix card has the words of the recipe
-    /// instead.
-    pub fn description(self) -> &'static str {
-        match self {
-            Self::SshDisablePasswordLogin => {
-                "Turns off password login to the SSH server, with the drop-in \
-                 /etc/ssh/sshd_config.d/00-seawall.conf, and reloads the server."
-            }
-            Self::AccountLock => {
-                "Locks the password of the account and expires it (usermod -L -e 1), so the SSH \
-                 server refuses password and key logins to it."
-            }
-            Self::FirewallRestrictPort => {
-                "Adds the nftables table inet seawall-<plan id>, which drops new TCP connections \
-                 to the port from addresses outside the allowed list. Once the fix is confirmed, \
-                 the table is loaded again after a restart."
-            }
-            Self::SshdSet => {
-                "Writes one setting of the SSH server to the drop-in \
-                 /etc/ssh/sshd_config.d/00-seawall-<keyword>.conf, checks the configuration and \
-                 reloads the server."
-            }
-            Self::SysctlSet => {
-                "Writes one kernel setting to /etc/sysctl.d/zz-seawall-<key>.conf and sets its \
-                 running value."
-            }
-            Self::ConfigSet => {
-                "Sets one key of a system configuration file, in a drop-in or in the file \
-                 itself, and restarts or signals the service that reads it when the setting \
-                 needs that."
-            }
-            Self::SudoDefaultSet => {
-                "Writes one Defaults line of sudo to the drop-in \
-                 /etc/sudoers.d/zz_seawall_<setting> and checks the sudo rules."
-            }
-            Self::FileRestrict => {
-                "Removes the permissions of one system file or folder that go beyond its \
-                 allowed mode, and sets its owner and group."
-            }
-            Self::GlobRestrict => {
-                "Removes the permissions of each file or folder of one set that go beyond the \
-                 allowed mode, and sets their owner and group."
-            }
-            Self::KmodDisable => {
-                "Blocks one kernel module with /etc/modprobe.d/zz-seawall-<module>.conf, and \
-                 unloads it when it is loaded and not in use."
-            }
-            Self::ServiceDisable => {
-                "Stops the units of one service, turns them off and masks them, so that nothing \
-                 starts them again."
-            }
-            Self::ServiceEnable => "Starts the unit of one service and turns it on for each boot.",
-            Self::AuditRulesAdd => {
-                "Writes one set of audit rules to /etc/audit/rules.d/zz-seawall-<ruleset>.rules \
-                 and loads the audit rules."
-            }
-            Self::AccountLockEmpty => {
-                "Locks the password of an account whose password is empty (passwd -l)."
-            }
-            Self::AccountNologin => {
-                "Sets the login shell of a system account to /usr/sbin/nologin (usermod -s)."
-            }
-            Self::LogfileRestrict => {
-                "Removes the write permission of the group and every permission of others from \
-                 one log file below /var/log."
-            }
-            Self::FirewallDefaultDrop => {
-                "Adds the nftables table inet seawall-default, which drops incoming traffic \
-                 except to the listed ports and the traffic that the machine itself needs, such \
-                 as replies."
-            }
-            Self::MountOptionAdd => {
-                "Adds nodev, nosuid or noexec to one mount point with a drop-in of its mount \
-                 unit, and remounts it."
-            }
-        }
-    }
-
     /// The worst that the step can do when it is wrong for the machine, one sentence for the fix
     /// card.
     pub fn worst_effect(self) -> &'static str {
@@ -1046,14 +968,13 @@ mod tests {
     #[test]
     fn every_step_has_a_card_text() {
         for step in StepType::ALL {
-            for text in [step.description(), step.worst_effect()] {
-                assert!(!text.is_empty(), "{step:?}");
-                assert!(text.ends_with('.'), "{step:?}: {text}");
-                assert!(
-                    !text.contains("  ") && !text.contains('\n'),
-                    "{step:?}: {text}"
-                );
-            }
+            let text = step.worst_effect();
+            assert!(!text.is_empty(), "{step:?}");
+            assert!(text.ends_with('.'), "{step:?}: {text}");
+            assert!(
+                !text.contains("  ") && !text.contains('\n'),
+                "{step:?}: {text}"
+            );
         }
     }
 }

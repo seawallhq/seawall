@@ -794,7 +794,7 @@ The fix card has these rows:
 | `Fix` | What the fix does and what is different after it |
 | `Why` | Why a person wants the fix |
 | `Last seen` | When the gateway found the weakness and made the plan. It is `unknown` when the answer has no `found_at` |
-| `Changes` | Each action of the helper, in its order, with the text of each file and of the firewall rules. With an undo timer, a second part says what the helper does after the gateway confirms the fix |
+| `Changes` | Each action of the helper, in its order, with the text of each file and of the firewall rules. The row leaves out the checks that the helper makes first, because they change nothing. With an undo timer, a second part says what the helper does after the gateway confirms the fix |
 | `Rights` | What somebody who controls the fix can do, and that the helper runs as root with no other limit today |
 | `Folders`, `Capabilities` | The folders in which the fix writes, and the capabilities that it needs. A fix that needs no capability has no row `Capabilities` |
 | `Can go wrong` | The worst effect of the step |
@@ -2399,10 +2399,13 @@ The answer is:
 `card.worst_effect` is the step type's worst effect.
 `not_after` is the plan's expiry, the `not-after` time of the block.
 `found_at` is that of the `fix_plan` answer, and the block does not hold it.
-`state` is the plan state at the time of the answer, as "The fix_approve operation" lists them.
+It is null for a plan that the recovery at start kept.
+`state` is the plan state at the time of the answer.
+It is `pending`, `running` or one of the five end states that "The fix_approve operation" lists.
 A plan that waits for an approval is `pending`, also after `not_after`.
-The gateway holds no block for a plan that the recovery at start kept, and for a plan id that it does not hold.
-It answers both with `{"ok":false,"error":"unknown_plan"}`.
+The recovery at start keeps a plan as `unknown` or `reverse_failed`, with the block of its `intent` line.
+If that line has no block, the answer is `{"ok":false,"error":"unknown_plan"}`.
+A plan id that the gateway does not hold gets the same answer.
 
 The answer changes nothing and reads no target, so the gateway writes no record line for it, and the answer has no `fingerprint`.
 A `plan_show` without a `plan_id` string is `malformed_request`.
@@ -2425,7 +2428,7 @@ Each refusal line has `corr` the plan id, and the plan's target when the gateway
 | `unknown_plan` | No plan has that id. |
 | `plan_not_pending` | The plan is not pending: it was approved before, it runs, or it has ended. |
 | `plan_expired` | The plan expired. The gateway removes it, and the target is free. |
-| `signature_invalid` | The plan has no block, because the recovery at start kept it. No signature can verify over it. |
+| `signature_invalid` | The plan has no block. The recovery at start kept it, and its `intent` line has none. No signature can verify over it. |
 | `approvers_file_invalid` | `--approvers` or `--approvers-revoked` is missing, a link, not a regular file, over 64 KiB, or has a line of another form. The line's `outputs` hold the error in `detail`. |
 | `key_unknown` | The signature's key is not in the approvers file. |
 | `signature_invalid` | The signature is not one armored `SSHSIG`, or its namespace, its hash or its Ed25519 signature over the block is wrong. |

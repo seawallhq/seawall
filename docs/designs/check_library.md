@@ -512,7 +512,7 @@ So each run of the undo script copies the earlier drop-in to a name of its own a
 The account has no timer, so the text asks for a second login with another account first.
 The text writes the changed files to the disk with `sync -f /etc`, where the helper syncs each file and its folder.
 For SSH and an account, `sync -f /root` writes the undo script and the earlier state to the disk before the first change.
-`plan_show` answers for a plan in any state and does not give the state.
+The command prints the text for a plan in any state and does not say the state, although `plan_show` gives it.
 The step of a plan that ended `unknown` is perhaps applied.
 The commands then keep the changed state as the earlier one.
 So the text sends the person to `seawall fix settle` first, and lets them go on only when the state is then `failed` or `reversed`.

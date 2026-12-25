@@ -34,12 +34,13 @@
 //! the scope file gives it: counts by area and exposure, and the findings by rank (`report.rs`).
 //! It writes no line.
 //! `fix_plan` runs the gate and one check on one target and keeps a plan of the finding,
-//! with its plan block. `plan_show` gives a pending plan's block and card, and writes no record
-//! line. `fix_approve` checks the approver's signature of the block against the approvers files
-//! (`gateway::approvers`), sends the plan with the block and the signature to the executor and
-//! runs its health checks, and `fix_reverse` reverses an applied plan (`fix_flow.rs`). `fix_settle`
-//! takes the steps of the recovery at start for the plans of one target whose end is unknown, after a
-//! person repaired the cause. `stop` makes the gateway refuse new plans and finish no further steps of running ones, and stops the runs
+//! with its plan block. `plan_show` gives the block and the state of a plan with values for its fix
+//! card, and writes no record line. `fix_approve` checks the approver's signature of the block
+//! against the approvers files (`gateway::approvers`), sends the plan with the block and the
+//! signature to the executor and runs its health checks, and `fix_reverse` reverses an applied plan
+//! (`fix_flow.rs`). `fix_settle` takes the steps of the recovery at start for the plans of one
+//! target whose end is unknown, after a person repaired the cause. `stop` makes the gateway refuse
+//! new plans and finish no further steps of running ones, and stops the runs
 //! that are going between two targets, and `resume`, by an approver, clears it. Each writes one
 //! `control` line. `retest` reads the record and starts a run too, with action
 //! `retest`: it runs again the checks behind closed findings and open findings that only a person
@@ -1920,10 +1921,10 @@ impl Gateway {
         json!({ "ok": true, "stopped": stop, "fingerprint": fingerprint })
     }
 
-    /// Runs `plan_show`: the plan block of a plan and the fix card that the command line prints
-    /// from it, for an approver to read before signing, with the state of the plan now. It writes no record line, because it
-    /// changes nothing and reads no target. A plan that the table does not hold, or a plan that
-    /// recovery restored without a block, is `unknown_plan`.
+    /// Runs `plan_show`: the block of a plan, its state now, and the values that the command line
+    /// needs beside the block for the fix card. It writes no record line, because it changes nothing
+    /// and reads no target. A plan that the table does not hold, or a plan that recovery restored
+    /// without a block, is `unknown_plan`.
     fn plan_show(&self, id: &str) -> Value {
         let Some(plan) = self.plans.get(id) else {
             return json!({ "ok": false, "error": "unknown_plan" });
