@@ -1,0 +1,24 @@
+name: scratch-called
+on:
+  workflow_call:
+permissions:
+  contents: read
+jobs:
+  runs:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    steps:
+      - run: echo runs
+  left-out:
+    if: ${{ github.event_name == 'never' }}
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    steps:
+      - run: echo left out
+  after-left-out:
+    needs: left-out
+    if: ${{ always() && github.event_name == 'never' }}
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    steps:
+      - run: echo left out

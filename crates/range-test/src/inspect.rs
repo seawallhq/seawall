@@ -756,6 +756,9 @@ pub mod linux {
             .iter()
             .map(|m| m.name.clone())
             .collect();
+        if planted.iter().any(|name| name == "debian12-planted") {
+            return Err("a planted failure in the leg older".to_string());
+        }
         let host = ctx.target_host.clone();
         let picks: Vec<(&str, &str)> = planted
             .iter()
