@@ -3228,7 +3228,8 @@ A fix goes through the gateway and a person's approval.
 ## The lookup socket
 
 The lookup socket `/run/seawall-lookup/lookup.sock` is not for agents.
-The lookup service `seawall-lookupd` asks DNS servers, two certificate search services and the address registries on the internet.
+The lookup service `seawall-lookupd` asks DNS servers, a certificate search service and the address registries on the internet.
+With the argument `--certspotter`, it also asks a second certificate search service, Cert Spotter.
 Only root and the group `seawall-lookup` can connect to it.
 The gateway's user is the one member of that group.
 The gateway asks it for `domain_prove`, `discover` and `domain_daily`, which need only DNS.

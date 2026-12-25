@@ -47,8 +47,8 @@ const CONNECTIONS: [&str; 5] = [
      nothing on them",
     "the gateway and the executor look up the host name of a target with the resolver of this \
      machine",
-    "seawall-lookupd sends DNS queries to servers of the internet, and HTTPS requests to two \
-     certificate search services and the address registries",
+    "seawall-lookupd sends DNS queries to servers of the internet, and HTTPS requests to a \
+     certificate search service, to a second one with --certspotter, and to the address registries",
     "seawall-fetch looks up the servers of the security feeds with the resolver of this machine, \
      and downloads the feeds over HTTPS",
 ];

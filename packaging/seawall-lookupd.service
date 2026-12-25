@@ -1,10 +1,11 @@
 # The Seawall lookup service. Install as /etc/systemd/system/seawall-lookupd.service.
-# It asks the DNS servers of the internet, two certificate search services and the address
-# registries for the gateway and parses their answers. It reads the certificate store of the system
-# at its start. It holds no key and cannot read /etc/seawall or /var/lib/seawall. Both folders must
-# exist, or the start fails with status=226/NAMESPACE. IPAddressDeny= holds every reserved block of
-# docs/designs/domain_assessment.md, "Scope file", so the service sends nothing to a private address
-# itself.
+# It asks the DNS servers of the internet, a certificate search service and the address registries
+# for the gateway and parses their answers. With the argument --certspotter, it also asks a second
+# certificate search service (docs/install.md, "Turn on Cert Spotter"). It reads the certificate
+# store of the system at its start. It holds no key and cannot read /etc/seawall or
+# /var/lib/seawall. Both folders must exist, or the start fails with status=226/NAMESPACE.
+# IPAddressDeny= holds every reserved block of docs/designs/domain_assessment.md, "Scope file", so
+# the service sends nothing to a private address itself.
 # TemporaryFileSystem=/run:ro gives it an empty /run, and BindPaths= puts back only the folder of its
 # own socket. AF_UNIX must stay allowed for that socket, so without the empty /run a taken-over
 # service could ask a daemon on this machine, such as systemd-resolved, to reach a private address

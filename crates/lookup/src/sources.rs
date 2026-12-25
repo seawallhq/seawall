@@ -30,9 +30,9 @@ const MAX_REGISTRY: u64 = 1024 * 1024;
 pub struct Times {
     /// The whole of one request to this service. The gateway waits 90 seconds.
     pub budget: Duration,
-    /// The most that crt.sh gets of the budget.
+    /// The most that crt.sh gets of the budget with Cert Spotter on. Alone, it gets all of it.
     pub crtsh: Duration,
-    /// The part of the budget that crt.sh leaves to Cert Spotter, which comes after it.
+    /// The part of the budget that crt.sh leaves to Cert Spotter, which comes after it when it is on.
     pub certspotter: Duration,
     /// One request to a registry.
     pub registry: Duration,
@@ -159,9 +159,14 @@ impl Sources {
         self
     }
 
-    /// Searches both certificate services for the names under the domain, crt.sh first. The names
+    /// Searches crt.sh for the names under the domain, and then Cert Spotter when it is on. The names
     /// found so far come back also when a service fails or the time runs out.
-    pub(crate) async fn certificates(&self, cache: &Cache, domain: &str) -> Certificates {
+    pub(crate) async fn certificates(
+        &self,
+        cache: &Cache,
+        domain: &str,
+        certspotter_on: bool,
+    ) -> Certificates {
         let end = Instant::now() + self.times.budget;
         let mut names = Names::new(domain);
         let mut crtsh = Err(SourceError::Timeout);
@@ -174,8 +179,10 @@ impl Sources {
                 turn: Arc::new(turn),
                 names,
             };
-            crtsh = search.crtsh(end).await;
-            certspotter = search.certspotter(end).await;
+            crtsh = search.crtsh(end, certspotter_on).await;
+            if certspotter_on {
+                certspotter = search.certspotter(end).await;
+            }
             names = search.names;
         }
         let state = |result| match result {
@@ -185,7 +192,11 @@ impl Sources {
         Certificates {
             sources: domain::lookup::Sources {
                 crtsh: state(crtsh),
-                certspotter: state(certspotter),
+                certspotter: if certspotter_on {
+                    state(certspotter)
+                } else {
+                    SourceState::Off
+                },
             },
             names: names.into_list(),
         }
@@ -288,13 +299,21 @@ struct Search<'a> {
 }
 
 impl Search<'_> {
-    /// Asks crt.sh, which has one answer. It gets its share of the time, so that a slow crt.sh
-    /// leaves time for Cert Spotter.
-    async fn crtsh(&mut self, end: Instant) -> Result<Option<Cut>, SourceError> {
+    /// Asks crt.sh, which has one answer. With Cert Spotter on, it gets its share of the time, so that
+    /// a slow crt.sh leaves time for Cert Spotter. Alone, it gets all the time that is left.
+    async fn crtsh(
+        &mut self,
+        end: Instant,
+        certspotter_on: bool,
+    ) -> Result<Option<Cut>, SourceError> {
         let times = self.sources.times;
         let now = Instant::now();
         let left = end.saturating_duration_since(now);
-        let share = left.saturating_sub(times.certspotter).min(times.crtsh);
+        let share = if certspotter_on {
+            left.saturating_sub(times.certspotter).min(times.crtsh)
+        } else {
+            left
+        };
         if share.is_zero() {
             return Err(SourceError::Timeout);
         }

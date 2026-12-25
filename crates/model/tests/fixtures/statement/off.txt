@@ -8,7 +8,7 @@ limit of the filter: it refuses an advisory with a key or a scope value in a for
 connection: the gateway and the executor connect to the targets of the scope file over SSH
 connection: the gateway opens TCP connections to ports of a target as health checks of a fix, and sends nothing on them
 connection: the gateway and the executor look up the host name of a target with the resolver of this machine
-connection: seawall-lookupd sends DNS queries to servers of the internet, and HTTPS requests to two certificate search services and the address registries
+connection: seawall-lookupd sends DNS queries to servers of the internet, and HTTPS requests to a certificate search service, to a second one with --certspotter, and to the address registries
 connection: seawall-fetch looks up the servers of the security feeds with the resolver of this machine, and downloads the feeds over HTTPS
 claim: Seawall makes no model call.
 claim: Seawall does not control what the runtime or endpoint, or any other program on this machine, sends.

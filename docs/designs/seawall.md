@@ -718,7 +718,8 @@ The other built-in checks are in [check_library_catalogue.md](check_library_cata
         For `host_key_mismatch`, `detail` holds the pinned and the offered fingerprints.
     *   The executor writes no record line: the gateway is the only writer of the record.
         It logs one line for each request to standard error, with no key material.
-*   **The lookup service** `seawall-lookupd` asks the DNS servers of the internet, two certificate search services and the address registries for domain assessment and parses their answers, so the gateway does not.
+*   **The lookup service** `seawall-lookupd` asks the DNS servers of the internet, a certificate search service and the address registries for domain assessment and parses their answers, so the gateway does not.
+    With the argument `--certspotter`, which the unit does not pass, it also asks a second certificate search service, Cert Spotter.
     It runs as `seawall-lookup`, holds no key and writes no record line.
     It listens on `/run/seawall-lookup/lookup.sock`, where only root and `seawall-gw` can connect.
     The gateway asks it for `domain_prove`, `discover` and `domain_daily`, which need only DNS.
@@ -1535,7 +1536,8 @@ The reasons are in the author's landscape research and the investigation notes, 
 *   **Privacy.** The tool sends nothing off its machine except SSH to the targets.
     The program `seawall-fetch` sends HTTPS requests for the public security feeds when an operator starts it, and no service starts it yet ([check_library_advisories.md](check_library_advisories.md), "Fetch and conversion").
     The lookup service `seawall-lookupd` sends DNS queries to the internet when the gateway asks it, for `domain_prove`, `discover` and `domain_daily`.
-    It can also send HTTPS requests with a domain name to crt.sh and Cert Spotter, and with an address to the address registries, and no gateway operation asks for them yet ([domain_assessment.md](domain_assessment.md), "The lookup service" and "Outbound traffic").
+    It can also send HTTPS requests with a domain name to crt.sh, and with an address to the address registries, and no gateway operation asks for them yet ([domain_assessment.md](domain_assessment.md), "The lookup service" and "Outbound traffic").
+    Cert Spotter gets the domain name too, but only when the operator turned it on with `--certspotter`.
 *   **Rollback.** Every applied step has a saved state on the target and a reverse.
 *   **Uninstall.** `seawall uninstall` reverses nothing on a target: a step that stays applied stays, except that a firewall step lasts only until the next reboot, because the commands remove the firewall boot unit and its table file.
     It lists every `placed` event without a matching `removed` event and prints the commands for each target.

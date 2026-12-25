@@ -20,6 +20,10 @@ struct Args {
     /// The Unix socket to listen on.
     #[arg(long, value_name = "PATH")]
     socket: PathBuf,
+    /// Search Cert Spotter for certificates too, after crt.sh. Its vendor describes the use without
+    /// an account as "for personal or evaluation purposes".
+    #[arg(long)]
+    certspotter: bool,
     /// Root hints in place of the built-in ones.
     #[cfg(feature = "test-ranges")]
     #[arg(long, value_name = "FILE")]
@@ -30,7 +34,7 @@ struct Args {
     ct_crtsh_url: Option<String>,
     /// The base address of a service in place of Cert Spotter.
     #[cfg(feature = "test-ranges")]
-    #[arg(long, value_name = "URL")]
+    #[arg(long, value_name = "URL", requires = "certspotter")]
     ct_certspotter_url: Option<String>,
     /// The base address of one RDAP service for every address, in place of the registries.
     #[cfg(feature = "test-ranges")]
@@ -76,6 +80,9 @@ impl Args {
 fn run(args: &Args) -> Result<(), Box<dyn Error>> {
     let roots = args.root_hints()?.into_iter().map(|hint| hint.address);
     let mut service = Service::new(ResolverConfig::new(roots, Policy::standard()));
+    if args.certspotter {
+        service = service.with_certspotter();
+    }
     match https::system_roots() {
         Ok(roots) => {
             let sources = Sources::new(&roots, Policy::standard(), args.urls())?;
