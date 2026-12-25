@@ -571,11 +571,11 @@ The case sends plans of the step `account_lock guest` as `seawall-write`, throug
 It sends them to the planted machine of the first chosen distribution, `debian-planted` in a run of the whole range.
 Each plan has a plan id and a nonce of its own, and no guard delay.
 The case builds each plan block as the gateway does, with `PlanBlock::to_bytes` of `crates/protocol`.
-A block names the target, the SHA-256 fingerprint of the target's `host_key` in `scope.toml`, the plan id, and the step with its words.
+A block names the target, the SHA-256 fingerprint of the target's `host_key` in `scope.toml`, the plan id, the finding, the step with its words, and the checksum of its recipe.
 Its `not-after` time is one hour ahead of the range host's clock.
 The case signs it with `approver_ed25519` in the namespace `seawall-plan`, with `sha512`.
 It sends the block and the signature on the standard input of `apply`, in the executor's form.
-That form is the nine lines of the block, then the armored signature, which ends in one line feed.
+That form is the eleven lines of the block, then the armored signature, which ends in one line feed.
 After the input, the case sends the end of input.
 
 The step's object is `/etc/shadow`.

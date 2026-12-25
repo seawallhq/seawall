@@ -1,10 +1,11 @@
 //! The recipes of the three fixes, compared with literal programs, words, texts, files and modes. The
 //! helper's own tests compare what it does on a machine with the list of the code before the recipes.
 
+use protocol::parse::passwd_shadow::Letter;
 use protocol::recipe::{
-    Account, Action, Call, Expiry, Folder, Guard, Place, PlanId, Prior, Recipe, Ruleset, Table,
-    firewall_rules, judge_boot_unit, judge_drop_ins, judge_expiry, judge_letter, judge_mounts,
-    judge_password_login, judge_port, table_undo_reason,
+    Account, Action, Call, Check, Expiry, Folder, Guard, Place, PlanId, Prior, Recipe, Ruleset,
+    Table, checksum_of, firewall_rules, judge_boot_unit, judge_drop_ins, judge_expiry,
+    judge_letter, judge_mounts, judge_password_login, judge_port, table_undo_reason,
 };
 use protocol::steps::StepType;
 
@@ -402,6 +403,196 @@ fn each_part_says_what_it_does_in_one_sentence() {
     let plan = PlanId::new(PLAN).expect("a plan id");
     assert_sentence(&Action::StartTimer(plan.clone(), 600).sentence());
     assert_sentence(&Action::Stop(plan, Guard::Timer).sentence());
+}
+
+/// Two recipes that differ in one part, or in one value of one action, have two checksums. Many of the
+/// actions differ in a value that their sentence leaves out.
+#[test]
+fn each_part_of_a_recipe_is_in_its_checksum() {
+    let plan = PlanId::new(PLAN).expect("a plan id");
+    let guest = || Account::new("guest").expect("an account");
+    let date = |text: &str| Expiry::new(text).expect("a date");
+    let table = Table::of_plan(&plan);
+    let file = Place::TableFile(table.clone());
+    let write = |place: &Place, text: &str| Action::Write(place.clone(), text.to_string());
+    let load = |rules: &[u8]| Action::Run(Call::LoadRules(Ruleset::of_file(rules)), "a");
+    let expire = |text, reason| Action::Run(Call::SetExpiry(guest(), date(text)), reason);
+    let saved = |letter, date| Action::Check(Check::AccountAsSaved(guest(), letter, date));
+
+    let parts: [fn(&mut Recipe); 10] = [
+        |r| r.why = "x",
+        |r| r.worst_effect = "x",
+        |r| r.rights.folders = &["/x"],
+        |r| r.rights.capabilities = &["x"],
+        |r| r.rights.sentence = "x",
+        |r| r.before.push(Action::Fail("x")),
+        |r| r.save.push(Action::Fail("x")),
+        |r| r.change.push(Action::Fail("x")),
+        |r| r.keep.push(Action::Fail("x")),
+        |r| r.take_back.push(Action::Fail("x")),
+    ];
+    let actions = [
+        write(&Place::SshDropIn, "a"),
+        write(&Place::SshDropIn, "b"),
+        write(&file, "a"),
+        load(b"a"),
+        load(b"b"),
+        expire("1", "a"),
+        expire("1", "b"),
+        expire("2", "a"),
+        Action::Try(Call::SetExpiry(guest(), date("1"))),
+        saved(Letter::L, None),
+        saved(Letter::P, None),
+        saved(Letter::L, Some(date(""))),
+        saved(Letter::L, Some(date("1"))),
+        Action::Check(Check::NoFile(file)),
+        Action::Check(Check::TableLoaded(table)),
+    ];
+
+    let mut recipes = vec![ssh()];
+    for change in parts {
+        let mut recipe = ssh();
+        change(&mut recipe);
+        recipes.push(recipe);
+    }
+    for action in actions {
+        let mut recipe = ssh();
+        recipe.before = vec![action];
+        recipes.push(recipe);
+    }
+    let sums: Vec<String> = recipes.iter().map(|r| r.checksum(&plan, None)).collect();
+    for (i, sum) in sums.iter().enumerate() {
+        for (j, other) in sums.iter().enumerate().skip(i + 1) {
+            assert_ne!(sum, other, "{:?} and {:?}", recipes[i], recipes[j]);
+        }
+    }
+}
+
+/// The parts of the text that no public list of a recipe holds: the undo for each saved state, the
+/// marks and the undo timer.
+#[test]
+fn the_text_of_a_recipe_holds_the_undo_the_marks_and_the_timer() {
+    let plan = PlanId::new(PLAN).expect("a plan id");
+    let firewall = firewall("22", "10.0.0.1");
+    // The lines with one of the names, for each undo in the text.
+    let undos = |recipe: &Recipe, names: &[&str]| -> Vec<Vec<String>> {
+        let text = recipe.text(&plan, None);
+        let named = |line: &&str| names.contains(&line.split(' ').next().unwrap_or(""));
+        text.split("list \"undo\"\n")
+            .skip(1)
+            .map(|undo| undo.lines().filter(named).map(str::to_string).collect())
+            .collect()
+    };
+
+    let mut want = Vec::new();
+    for (status, change, letter) in [
+        ("L", &[][..], "L"),
+        ("P", &["-U", "guest"], "P"),
+        ("NP", &["-d", "guest"], "NP"),
+        ("damaged", &[], ""),
+    ] {
+        for (saved, set, checked) in [
+            ("no-saved-date \"\"", None, None),
+            ("saved-date \"\"", Some("-1"), Some("")),
+            ("saved-date \"20000\"", Some("20000"), Some("20000")),
+            ("saved-date \"damaged\"", None, None),
+        ] {
+            let mut lines: Vec<String> = Vec::new();
+            if status == "damaged" {
+                lines.push("reason \"the saved status letter is not L, P or NP\"".to_string());
+            } else {
+                let set = set.map(|date| ["-E", date, "guest"]);
+                lines.extend(change.iter().map(|word| format!("word \"{word}\"")));
+                match status {
+                    "P" => lines.push("reason \"usermod -U failed\"".to_string()),
+                    "NP" => lines.push("reason \"passwd -d failed\"".to_string()),
+                    _ => {}
+                }
+                lines.extend(set.iter().flatten().map(|word| format!("word \"{word}\"")));
+                if set.is_some() {
+                    lines.push("reason \"chage -E failed\"".to_string());
+                }
+                if saved == "saved-date \"damaged\"" {
+                    let why = "the saved expiry date is not empty or a number of days";
+                    lines.push(format!("reason \"{why}\""));
+                } else {
+                    lines.push(format!("letter \"{letter}\""));
+                    lines.extend(checked.map(|date| format!("date \"{date}\"")));
+                }
+            }
+            lines.push(format!("saved-status \"{status}\""));
+            lines.push(saved.to_string());
+            lines.push("goes-on \"no\"".to_string());
+            want.push(lines);
+        }
+    }
+    let names = [
+        "word",
+        "reason",
+        "letter",
+        "date",
+        "saved-status",
+        "saved-date",
+        "no-saved-date",
+        "goes-on",
+    ];
+    assert_eq!(undos(&account(), &names), want);
+    for undo in undos(&ssh(), &["action", "path", "goes-on"]) {
+        let put_back = format!("path \"{DROP_IN}\"");
+        let runs = ["action \"run\"", "action \"run\"", "goes-on \"no\""];
+        assert_eq!(undo[..2], ["action \"put-back\"".to_string(), put_back]);
+        assert_eq!(undo[2..], runs);
+    }
+    for undo in undos(&firewall, &["path", "word", "check", "goes-on"]) {
+        assert_eq!(
+            undo,
+            [
+                format!("path \"{MARK}\"").as_str(),
+                &format!("path \"{FILE}\""),
+                "word \"delete\"",
+                "word \"table\"",
+                "word \"inet\"",
+                "word \"seawall-p1\"",
+                "check \"table-removed\"",
+                "goes-on \"yes\"",
+            ]
+        );
+    }
+
+    let text = firewall.text(&plan, None);
+    for word in ["stopping-timer", "confirmed"] {
+        let mark = format!(
+            "list \"mark\"\naction \"write\"\nsentence \"Writes the file {MARK}.\"\n\
+             path \"{MARK}\"\nmode \"644\"\ncontent \"{word}\"\n"
+        );
+        assert!(text.contains(&mark), "{text}");
+    }
+    // A line feed in a value does not start a line.
+    let loads = "input \"table inet seawall-p1 {\\n\\tchain input {\\n";
+    assert!(text.contains(loads), "{text}");
+
+    for recipe in [ssh(), account(), firewall] {
+        let guarded = recipe.text(&plan, Some(300));
+        let timer = guarded.strip_prefix(&recipe.text(&plan, None));
+        assert_eq!(
+            timer.expect("the timer comes last"),
+            "list \"timer\"\naction \"start-timer\"\n\
+             sentence \"Starts a timer that undoes plan p1 after 300 seconds.\"\n\
+             program \"/usr/bin/systemd-run\"\nword \"--unit=seawall-reverse-p1\"\n\
+             word \"--on-active=300s\"\nword \"--timer-property=AccuracySec=1s\"\n\
+             word \"--timer-property=RemainAfterElapse=no\"\nword \"--collect\"\n\
+             word \"/usr/local/sbin/seawall-helper\"\nword \"reverse\"\nword \"p1\"\n\
+             action \"stop\"\nsentence \"Stops the undo timer of plan p1.\"\n\
+             program \"/bin/systemctl\"\nword \"stop\"\nword \"seawall-reverse-p1.timer\"\n\
+             action \"stop\"\nsentence \"Stops the undo service of plan p1.\"\n\
+             program \"/bin/systemctl\"\nword \"stop\"\nword \"seawall-reverse-p1.service\"\n"
+        );
+    }
+    // The checksum of a plan block is the one of the recipe with the delay of the block.
+    let lock = |guard| checksum_of(StepType::AccountLock, &["guest".to_string()], PLAN, guard);
+    assert_eq!(lock(None), Some(account().checksum(&plan, None)));
+    assert_eq!(lock(Some(300)), Some(account().checksum(&plan, Some(300))));
+    assert_ne!(lock(Some(300)), lock(Some(301)));
 }
 
 #[test]

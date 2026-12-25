@@ -55,7 +55,7 @@
 use std::path::{Path, PathBuf};
 
 use protocol::parse::approvers::HARDWARE_KEYS_ONLY;
-use protocol::plan_block::PlanBlock;
+use protocol::plan_block::{Finding, PlanBlock};
 use protocol::sshsig::NAMESPACE;
 use protocol::steps::StepType;
 use rand::Rng;
@@ -530,19 +530,24 @@ fn account_lock_block(
     account: &str,
     not_after: u64,
 ) -> PlanBlock {
-    PlanBlock {
+    fixes::with_recipe(PlanBlock {
         target: target.to_string(),
         host_key,
         plan_id: plan_id.to_string(),
+        finding: Finding {
+            check: "default-account-unlocked".to_string(),
+            item: Some(account.to_string()),
+        },
         step: StepType::AccountLock,
         args: vec![account.to_string()],
         guard: None,
+        recipe: String::new(),
         not_after,
         nonce: random_hex(16),
-    }
+    })
 }
 
-/// The standard input of a signed `apply`, in the executor's form: the nine lines of the block,
+/// The standard input of a signed `apply`, in the executor's form: the lines of the block,
 /// then the armored `SSHSIG` of the key over them, in the namespace `seawall-plan` with `sha512`,
 /// ending in exactly one line feed.
 fn signed_input(block: &PlanBlock, key: &PrivateKey) -> Result<Vec<u8>, String> {
@@ -2482,11 +2487,16 @@ mod tests {
             .keys
     }
 
-    /// The block and the signature of a signed input, after a check of its form: nine lines,
+    /// The block and the signature of a signed input, after a check of its form: the block,
     /// the armor, one line feed at the end, and no `signature` line.
     fn split_input(input: &[u8]) -> (PlanBlock, Vec<u8>, String) {
         let text = std::str::from_utf8(input).unwrap();
-        let end = text.match_indices('\n').nth(8).unwrap().0 + 1;
+        let end = text
+            .match_indices('\n')
+            .nth(protocol::plan_block::LINES - 1)
+            .unwrap()
+            .0
+            + 1;
         let (block, signature) = text.split_at(end);
         assert!(
             signature.starts_with("-----BEGIN SSH SIGNATURE-----\n"),

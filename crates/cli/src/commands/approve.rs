@@ -4,8 +4,8 @@
 //! ("Signing" and "Interfaces.").
 //!
 //! Both commands first ask the gateway for each plan with `plan_show`, check the block against
-//! its `block_sha256`, its plan id and its target, and print the fix card from the block. The
-//! card goes to standard output, or to standard error with `--json`, before any signature.
+//! its `block_sha256`, its plan id and its target, compare its `recipe` with the recipe of this
+//! command (`recipe_mismatch`), and print the fix card from the block. The card goes to standard output, or to standard error with `--json`, before any signature.
 //!
 //! `fix approve` then takes one signature for each block: from the key file with the `ssh-key`
 //! crate, after one passphrase prompt for all the plans; from `/usr/bin/ssh-keygen -Y sign`
@@ -31,6 +31,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use protocol::plan_block::{PlanBlock, format_utc};
+use protocol::recipe::checksum_of;
 use protocol::steps::StepType;
 use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
@@ -75,8 +76,6 @@ struct Shown {
     block: PlanBlock,
     text: String,
     sha256: String,
-    /// The check id of the finding, from the gateway. The block does not hold it.
-    check: String,
     /// The health checks of the block's step, which the gateway gave too.
     health: Vec<String>,
 }
@@ -100,7 +99,7 @@ pub(crate) fn sha256_hex(bytes: &[u8]) -> String {
 }
 
 /// Asks the gateway for one plan. An error is the outcome of the command: the gateway's refusal,
-/// `gateway_unreachable` or `bad_response`.
+/// `gateway_unreachable`, `bad_response` or `recipe_mismatch`.
 fn plan_show(socket: &Path, id: &str, command: &str) -> Result<Shown, Outcome> {
     let mut shown = None;
     let request = request("plan_show", vec![("plan_id", Value::from(id))]);
@@ -120,8 +119,9 @@ fn plan_show(socket: &Path, id: &str, command: &str) -> Result<Shown, Outcome> {
 }
 
 /// Checks a `plan_show` response line: a refusal, or a plan whose block parses, has the SHA-256
-/// `block_sha256`, and names the plan id asked for and the response's target. The card must have a
-/// check id and the health checks of the block's step. An error text never holds a value of the
+/// `block_sha256`, and names the plan id asked for and the response's target. The card must have the
+/// check of the block's finding and the health checks of the block's step. The recipe of the block
+/// must be the one of this command, because the card shows the texts of this command. An error text never holds a value of the
 /// gateway that did not pass its check, because such a value can add or hide lines on a terminal.
 fn parse_show(line: &[u8], id: &str, command: &str) -> Result<Shown, Outcome> {
     let bad = |detail: String| Outcome::failure("bad_response", detail, None);
@@ -157,10 +157,11 @@ fn parse_show(line: &[u8], id: &str, command: &str) -> Result<Shown, Outcome> {
             block.plan_id, block.target
         )));
     }
-    let check = card.get("check").and_then(Value::as_str);
-    let Some(check) = check.filter(|check| checks::valid_id(check)) else {
-        return Err(bad(format!("the finding of plan {id} is not a check id")));
-    };
+    if card.get("check").and_then(Value::as_str) != Some(block.finding.check.as_str()) {
+        return Err(bad(format!(
+            "the card of plan {id} does not name the check of its block"
+        )));
+    }
     let health = health_checks(&block);
     let given = card.get("health").and_then(Value::as_array);
     if !given.is_some_and(|given| given.iter().eq(health.iter())) {
@@ -168,19 +169,30 @@ fn parse_show(line: &[u8], id: &str, command: &str) -> Result<Shown, Outcome> {
             "the health checks of plan {id} are not those of its step"
         )));
     }
+    if checksum_of(block.step, &block.args, &block.plan_id, block.guard).as_ref()
+        != Some(&block.recipe)
+    {
+        return Err(Outcome::failure(
+            "recipe_mismatch",
+            format!(
+                "the recipe of plan {id} is not the one of this command: install the command and the \
+                 gateway of one release, restart the gateway and make a new plan"
+            ),
+            None,
+        ));
+    }
     Ok(Shown {
         block,
         text: text.to_string(),
         sha256: sha256.to_string(),
-        check: check.to_string(),
         health,
     })
 }
 
-/// The fix card of a block: what the approver signs. The signature does not cover the lines
-/// `finding` and `health checks`, which come from the gateway: `parse_show` takes only a check id
-/// and the health checks of the step. Every other line comes from the block, which the signature
-/// covers, and from `crates/protocol`.
+/// The fix card of a block: what the approver signs. The signature does not cover the line
+/// `health checks`, which comes from the gateway: `parse_show` takes only the health checks of the
+/// step. Every other line comes from the block, which the signature covers, and from
+/// `crates/protocol`.
 fn card_lines(shown: &Shown) -> Vec<String> {
     let block = &shown.block;
     let step: StepType = block.step;
@@ -194,7 +206,7 @@ fn card_lines(shown: &Shown) -> Vec<String> {
         format!("plan: {}", block.plan_id),
         format!("target: {}", block.target),
         format!("host key: {}", block.host_key),
-        format!("finding: {}", shown.check),
+        format!("finding: {}", block.finding),
         format!("step: {} {args}", step.name()),
         format!("what changes: {}", step.description()),
         format!("worst effect: {}", step.worst_effect()),
@@ -547,19 +559,29 @@ fn write_new(path: &Path, bytes: &[u8]) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use protocol::plan_block::Finding;
     use serde_json::json;
 
+    /// The block with the checksum of the recipe of its step.
     fn block() -> PlanBlock {
-        PlanBlock {
+        let mut block = PlanBlock {
             target: "web-1".into(),
             host_key: "SHA256:47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU".into(),
             plan_id: "p0123456789abcdef".into(),
+            finding: Finding {
+                check: "management-port-public".into(),
+                item: Some("5432".into()),
+            },
             step: StepType::FirewallRestrictPort,
             args: vec!["5432".into(), "10.0.0.0/8".into()],
             guard: Some(300),
+            recipe: String::new(),
             not_after: 1_798_000_000,
             nonce: "0123456789abcdef0123456789abcdef".into(),
-        }
+        };
+        let recipe = checksum_of(block.step, &block.args, &block.plan_id, block.guard);
+        block.recipe = recipe.unwrap();
+        block
     }
 
     fn response(text: &str) -> Vec<u8> {
@@ -569,7 +591,7 @@ mod tests {
             "target": "web-1",
             "block": text,
             "block_sha256": sha256_hex(text.as_bytes()),
-            "card": {"check": "open-port", "step": "firewall_restrict_port", "words": ["5432", "10.0.0.0/8"], "health": ["ssh_reconnect", "tcp_connect 5432"], "worst_effect": "x"},
+            "card": {"check": "management-port-public", "step": "firewall_restrict_port", "words": ["5432", "10.0.0.0/8"], "health": ["ssh_reconnect", "tcp_connect 5432"], "worst_effect": "x"},
             "not_after": "2026-12-23T00:26:40Z",
         })
         .to_string()
@@ -582,7 +604,7 @@ mod tests {
         let shown = parse_show(&response(&text), "p0123456789abcdef", "fix approve").unwrap();
         let lines = card_lines(&shown);
         assert_eq!(lines[0], "plan: p0123456789abcdef");
-        assert_eq!(lines[3], "finding: open-port");
+        assert_eq!(lines[3], "finding: management-port-public 5432");
         assert_eq!(lines[4], "step: firewall_restrict_port 5432 10.0.0.0/8");
         assert_eq!(
             lines[5],
@@ -605,11 +627,14 @@ mod tests {
         let text = String::from_utf8(block().to_bytes().unwrap()).unwrap();
         let mut wrong_sha: Value = serde_json::from_slice(&response(&text)).unwrap();
         wrong_sha["block_sha256"] = json!("0".repeat(64));
+        let mut wrong_check: Value = serde_json::from_slice(&response(&text)).unwrap();
+        wrong_check["card"]["check"] = json!("ssh-password-login");
         let mut other = block();
         other.plan_id = "p1111111111111111".into();
         let other = String::from_utf8(other.to_bytes().unwrap()).unwrap();
         for (line, id) in [
             (wrong_sha.to_string().into_bytes(), "p0123456789abcdef"),
+            (wrong_check.to_string().into_bytes(), "p0123456789abcdef"),
             (response("seawall-plan 1\n"), "p0123456789abcdef"),
             (response(&other), "p0123456789abcdef"),
             (response(&text), "p2"),
@@ -629,6 +654,19 @@ mod tests {
             panic!("accepted a refusal");
         };
         assert_eq!(outcome.json["error"], "unknown_plan");
+    }
+
+    /// The texts of the card are those of this command, so a person would sign a recipe that they did
+    /// not see.
+    #[test]
+    fn a_block_with_another_recipe_is_not_shown() {
+        let mut block = block();
+        block.recipe = "0".repeat(64);
+        let text = String::from_utf8(block.to_bytes().unwrap()).unwrap();
+        let Err(outcome) = parse_show(&response(&text), "p0123456789abcdef", "fix approve") else {
+            panic!("accepted another recipe");
+        };
+        assert_eq!(outcome.json["error"], "recipe_mismatch");
     }
 
     #[test]

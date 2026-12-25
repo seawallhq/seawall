@@ -447,9 +447,11 @@ fn restore(plan: &Plan<'_>, step: &Step) -> Result<(), String> {
 
 /// `apply cancel <step type> <parameter>... <plan id> [<guard delay>]`: uses up the signed block of
 /// `input`, so that no `apply` of it can change the target later. It makes the checks of [`apply`]
-/// on the block and claims its nonce. It takes no lock and waits for none, because the claim
-/// changes nothing on the target and `O_EXCL` decides between this run and an `apply` of the same
-/// block. It runs no program and touches no saved state, no timer and no old nonce file.
+/// on the block, except the comparison of the recipe, and claims its nonce. A plan that `apply`
+/// refused with `recipe_mismatch` can so end before its expiry. It takes no lock and waits for none,
+/// because the claim changes nothing on the target and `O_EXCL` decides between this run and an
+/// `apply` of the same block. It runs no program and touches no saved state, no timer and no old
+/// nonce file.
 pub fn cancel(
     target: &dyn Target,
     step: StepType,
@@ -476,8 +478,9 @@ pub fn cancel(
 
 /// `apply <step type> <parameter>... <plan id> [<guard delay>]`, after [`crate::parse_args`]
 /// accepted the words, with `input`, the bytes of its standard input: checks the signed plan
-/// block of `input` before any change ([`signature::check`]), saves the prior state, schedules
-/// the reverse timer when a guard delay is given, then runs the step. A step that fails is
+/// block of `input` before any change ([`signature::check`]), compares the checksum of its own recipe
+/// with the signed one, saves the prior state, schedules the reverse timer when a guard delay is
+/// given, then runs the step. A step that fails is
 /// restored at once. A signed block's nonce is claimed as the first change under the first lock, so
 /// every check after it that fails leaves a used block. The saved state records the signature in its
 /// file `signature`.
@@ -503,6 +506,12 @@ pub fn apply(
         // parse_args checked the words, so this does not happen.
         Err(Refusal(reason)) => return quit(EXIT_REFUSED, reason),
     };
+    // The approver read another recipe than the one that this run would carry out from here on.
+    if let Some(signed) = &signed
+        && step.recipe.checksum(&id, delay) != signed.block.recipe
+    {
+        return refused(Reason::RecipeMismatch);
+    }
     enter_write_mode();
     let folders = folders(target);
     let kind_dir = folders.kind_folder(step.kind)?;
@@ -1899,12 +1908,12 @@ mod tests {
     fn signed_call(step: StepType, words: &[String], delay: Option<u32>) -> Vec<u8> {
         use std::sync::atomic::{AtomicU64, Ordering};
         static NEXT: AtomicU64 = AtomicU64::new(1);
-        let block = protocol::plan_block::PlanBlock {
+        let block = testing::with_recipe(protocol::plan_block::PlanBlock {
             step,
             args: words.to_vec(),
             nonce: format!("{:032x}", NEXT.fetch_add(1, Ordering::Relaxed)),
             ..testing::block(delay.map(u64::from))
-        };
+        });
         testing::input(&block, testing::APPROVER)
     }
 
@@ -5793,11 +5802,11 @@ mod tests {
     /// The one signed block of a firewall step with the nonce [`NONCE`], and its words.
     fn firewall_block() -> (Vec<String>, Vec<u8>) {
         let args = words(&["22", "10.0.0.1"]);
-        let block = protocol::plan_block::PlanBlock {
+        let block = testing::with_recipe(protocol::plan_block::PlanBlock {
             step: StepType::FirewallRestrictPort,
             args: args.clone(),
             ..testing::block(Some(300))
-        };
+        });
         (args, testing::input(&block, testing::APPROVER))
     }
 
@@ -5891,6 +5900,15 @@ mod tests {
         assert!(!fake.drop_in().exists());
     }
 
+    /// The block of [`signed`] with a guard delay of 300 seconds and the checksum of another recipe,
+    /// as a gateway of another release makes it.
+    fn another_recipe() -> protocol::plan_block::PlanBlock {
+        protocol::plan_block::PlanBlock {
+            recipe: "0".repeat(64),
+            ..testing::block(Some(300))
+        }
+    }
+
     #[test]
     fn each_refusal_leaves_the_target_unchanged() {
         let block = testing::block(Some(300));
@@ -5905,11 +5923,19 @@ mod tests {
         ]
         .concat();
         let good = signed(Some(300));
+        let other_recipe = testing::input(&another_recipe(), testing::APPROVER);
+        // A whole block of version 1 with the approver's signature over it.
+        let old = format!(
+            "seawall-plan 1\ntarget web-1\nhost-key {}\nplan p1\nstep ssh_disable_password_login\n\
+             args -\nguard 300\nnot-after 2025-12-19T10:30:00Z\nnonce {NONCE}\n",
+            block.host_key
+        );
+        let old = format!("{old}{}", testing::sign(old.as_bytes(), testing::APPROVER));
         type Change = fn(&mut Fake);
         let keep: Change = |_| {};
-        let cases: [(&str, &[u8], Option<u32>, Change); 8] = [
+        let cases: [(&str, &[u8], Option<u32>, Change); 9] = [
             ("signature_missing", &bytes, Some(300), keep),
-            ("plan_malformed", b"seawall-plan 1\n", Some(300), keep),
+            ("plan_malformed", old.as_bytes(), Some(300), keep),
             ("plan_mismatch", &good, Some(301), keep),
             ("host_key_mismatch", &good, Some(300), |f| f.hosts.clear()),
             ("approvers_file_invalid", &good, Some(300), |f| {
@@ -5920,6 +5946,7 @@ mod tests {
             }),
             ("signature_invalid", &wrong_signature, Some(300), keep),
             ("plan_expired", &good, Some(300), |f| f.now += 3601),
+            ("recipe_mismatch", &other_recipe, Some(300), keep),
         ];
         for (i, (want, input, delay, change)) in cases.into_iter().enumerate() {
             let mut fake = Fake::new(&format!("refused-{i}"));
@@ -6079,11 +6106,11 @@ mod tests {
             ),
         ];
         for (mut fake, (step, words), reason, repair) in cases {
-            let block = protocol::plan_block::PlanBlock {
+            let block = testing::with_recipe(protocol::plan_block::PlanBlock {
                 step: *step,
                 args: words.clone(),
                 ..testing::block(None)
-            };
+            });
             let input = testing::input(&block, testing::APPROVER);
             let run = |fake: &Fake| apply(fake, *step, words, P, None, &input);
             assert_eq!(run(&fake), fail(1, reason));
@@ -6338,10 +6365,10 @@ mod tests {
     fn the_plan_id_signed_is_reserved() {
         let fake = Fake::new("reserved");
         let reason = "plan signed is a reserved name";
-        let block = protocol::plan_block::PlanBlock {
+        let block = testing::with_recipe(protocol::plan_block::PlanBlock {
             plan_id: "signed".to_string(),
             ..testing::block(None)
-        };
+        });
         let input = testing::input(&block, testing::APPROVER);
         assert_eq!(
             apply(
@@ -6448,6 +6475,16 @@ mod tests {
         assert!(!fake.drop_in().exists());
     }
 
+    /// The gateway settles a plan with a `cancel` after `apply` refused it. The target would stay busy
+    /// until the block expires if `cancel` refused the recipe too.
+    #[test]
+    fn a_cancel_uses_a_block_with_another_recipe() {
+        let fake = Fake::new("cancel-recipe");
+        let input = testing::input(&another_recipe(), testing::APPROVER);
+        assert_eq!(cancel_signed(&fake, Some(300), &input), Ok(()));
+        assert_eq!(state_names(&fake), [format!("ssh/signed/{NONCE}")]);
+    }
+
     /// The plan of the block is in place, its timer is armed, and a nonce file is old enough for
     /// the purge.
     #[test]
@@ -6534,10 +6571,10 @@ mod tests {
         }
         // The reserved plan id, as for `apply`.
         let fake = Fake::new("cancel-reserved");
-        let block = protocol::plan_block::PlanBlock {
+        let block = testing::with_recipe(protocol::plan_block::PlanBlock {
             plan_id: "signed".to_string(),
             ..testing::block(None)
-        };
+        });
         let input = testing::input(&block, testing::APPROVER);
         let step = StepType::SshDisablePasswordLogin;
         assert_eq!(
@@ -7621,11 +7658,11 @@ mod tests {
         args: &[&str],
         delay: Option<u32>,
     ) -> Result<(), Failure> {
-        let block = protocol::plan_block::PlanBlock {
+        let block = testing::with_recipe(protocol::plan_block::PlanBlock {
             step,
             args: words(args),
             ..testing::block(delay.map(u64::from))
-        };
+        });
         let input = testing::input(&block, testing::APPROVER);
         apply(fake, step, &words(args), P, delay, &input)
     }

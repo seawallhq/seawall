@@ -35,7 +35,8 @@ use gateway::approvers::Signer;
 use gateway::config::Settings;
 use gateway::limits::EXECUTOR_SECONDS;
 use protocol::args::valid_table_id;
-use protocol::plan_block::{PlanBlock, PlanError, format_utc};
+use protocol::plan_block::{Finding, PlanBlock, PlanError, format_utc};
+use protocol::recipe::checksum_of;
 use protocol::steps::HealthType;
 use serde_json::{Value, json};
 
@@ -153,10 +154,10 @@ pub struct Plan {
 impl Plan {
     /// A pending plan of the check `check` from the plan of its finding item (`Check::plan`),
     /// made at `now` seconds since the epoch, with its plan block: the target, the fingerprint
-    /// of the target's pinned host key, the plan id, the step, its words, the guard delay, the
-    /// expiry as `not-after` and the nonce. An error when a field does not have the block's
-    /// form, which the forms of the scope file, the plan id, the area files and the
-    /// configuration rule out.
+    /// of the target's pinned host key, the plan id, the finding, the step, its words, the guard
+    /// delay, the checksum of the recipe, the expiry as `not-after` and the nonce. An error when the
+    /// step has no recipe or a field does not have the block's form, which the forms of the scope
+    /// file, the plan id, the area files and the configuration rule out.
     #[allow(clippy::too_many_arguments)]
     pub fn new(
         id: String,
@@ -189,9 +190,15 @@ impl Plan {
             target: plan.target.clone(),
             host_key: seal.host_key.clone(),
             plan_id: plan.id.clone(),
+            finding: Finding {
+                check: plan.check.clone(),
+                item: plan.argument.clone(),
+            },
             step: plan.step,
             args: plan.params.clone(),
             guard: plan.guard_delay,
+            recipe: checksum_of(plan.step, &plan.params, &plan.id, plan.guard_delay)
+                .ok_or(PlanError)?,
             not_after: plan.expires,
             nonce: seal.nonce.clone(),
         }
@@ -1783,9 +1790,12 @@ mod tests {
         let block = protocol::plan_block::PlanBlock::parse(&plan.block).unwrap();
         assert_eq!(block.target, "web-1");
         assert_eq!(block.plan_id, "p1");
+        assert_eq!(block.finding.to_string(), "management-port-public 8080");
         assert_eq!(block.step, StepType::FirewallRestrictPort);
         assert_eq!(block.args, plan.params);
         assert_eq!(block.guard, Some(45));
+        let recipe = checksum_of(block.step, &plan.params, "p1", Some(45));
+        assert_eq!(Some(block.recipe), recipe);
         assert_eq!(block.not_after, NOW + 60);
         assert_eq!(block.host_key, seal().host_key);
         assert_eq!(block.nonce, seal().nonce);

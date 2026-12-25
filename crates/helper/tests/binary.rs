@@ -28,7 +28,7 @@ use std::process::{Command, Output, Stdio};
 
 use protocol::batch::{EntryStatus, parse_output};
 use protocol::facts::Fact;
-use protocol::plan_block::PlanBlock;
+use protocol::plan_block::{Finding, PlanBlock};
 use protocol::steps::StepType;
 
 fn run(words: &[String]) -> Output {
@@ -130,9 +130,14 @@ fn the_binary_refuses_a_bad_signed_plan() {
         target: "web-1".to_string(),
         host_key: format!("SHA256:{}", "A".repeat(43)),
         plan_id: "p1".to_string(),
+        finding: Finding {
+            check: "ssh-password-login".to_string(),
+            item: None,
+        },
         step: StepType::SshDisablePasswordLogin,
         args: Vec::new(),
         guard: Some(300),
+        recipe: "0".repeat(64),
         not_after: 1_766_136_600,
         nonce: "0123456789abcdef0123456789abcdef".to_string(),
     }

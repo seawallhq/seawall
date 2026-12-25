@@ -11,6 +11,10 @@
 //! read must say is judged here too, by the `judge_` functions, with the reason of a value that
 //! does not fit.
 //!
+//! [`Recipe::text`] writes down everything that a recipe says, and [`Recipe::checksum`] is the
+//! SHA-256 of that text. A signed plan holds the checksum, so a helper with another recipe refuses
+//! the plan.
+//!
 //! The order of the lists, the locks, the signed plan, the saved state and the exit codes are the
 //! same for each fix, so they are not in a recipe. `crates/helper/src/write.rs` holds them.
 
@@ -20,6 +24,7 @@ use std::path::Path;
 use crate::args::{valid_plan_id, valid_seawall_table};
 use crate::parse::passwd_shadow::{self, Letter};
 use crate::steps::{IMPLEMENTED_STEPS, StepType, WordForm};
+use crate::sums::sha256_hex;
 use crate::tables::Program;
 
 /// The folder of the sshd drop-ins.
@@ -859,6 +864,229 @@ impl Recipe {
         Undo {
             actions,
             goes_on: matches!(self.subject, Subject::Table(_)),
+        }
+    }
+
+    /// Everything that the recipe says, one named value for each line: the reason, the worst effect,
+    /// the rights, each action of each list, the marks, the undo for each case of the saved state,
+    /// and with a guard delay the undo timer. It says nothing about the code that carries the recipe
+    /// out, the `judge_` functions among it.
+    ///
+    /// Each value is quoted, and every byte that is not printable ASCII is escaped, so two different
+    /// recipes never have the same text.
+    pub fn text(&self, plan: &PlanId, guard: Option<u32>) -> String {
+        // No `..` here and no `_` arm in [`Text`]: a new field or variant does not compile before
+        // somebody decides what the text says about it. The marks and the undo hold the subject.
+        let Self {
+            why,
+            worst_effect,
+            rights:
+                Rights {
+                    folders,
+                    capabilities,
+                    sentence,
+                },
+            before,
+            save,
+            change,
+            keep,
+            take_back,
+            subject: _,
+        } = self;
+        let mut text = Text(String::new());
+        text.value("why", why);
+        text.value("worst-effect", worst_effect);
+        text.value("rights", sentence);
+        for folder in *folders {
+            text.value("rights-folder", folder);
+        }
+        for capability in *capabilities {
+            text.value("rights-capability", capability);
+        }
+        text.list("before", before);
+        text.list("save", save);
+        text.list("change", change);
+        text.list("keep", keep);
+        text.list("take-back", take_back);
+        for word in [STOPPING, CONFIRMED] {
+            text.list("mark", self.mark(word).as_slice());
+        }
+        for status in SAVED_STATUSES {
+            for expire in SAVED_DATES {
+                let prior = Prior {
+                    status: status.to_string(),
+                    expire: expire.map(str::to_string),
+                };
+                let Undo { actions, goes_on } = self.undo(&prior);
+                text.list("undo", &actions);
+                text.value("saved-status", status);
+                match expire {
+                    Some(date) => text.value("saved-date", date),
+                    None => text.value("no-saved-date", ""),
+                }
+                text.value("goes-on", if goes_on { "yes" } else { "no" });
+            }
+        }
+        if let Some(delay) = guard {
+            let timer = [
+                Action::StartTimer(plan.clone(), delay),
+                Action::Stop(plan.clone(), Guard::Timer),
+                Action::Stop(plan.clone(), Guard::Service),
+            ];
+            text.list("timer", &timer);
+        }
+        text.0
+    }
+
+    /// The SHA-256 of [`Recipe::text`], 64 lower-case hexadecimal digits: the line `recipe` of a
+    /// plan block.
+    pub fn checksum(&self, plan: &PlanId, guard: Option<u32>) -> String {
+        sha256_hex(self.text(plan, guard).as_bytes())
+    }
+}
+
+/// [`Recipe::checksum`] of the recipe that this program has for a step of a plan block. `None` for a
+/// step, words or a plan id that have no recipe.
+pub fn checksum_of(
+    step: StepType,
+    words: &[String],
+    plan_id: &str,
+    guard: Option<u64>,
+) -> Option<String> {
+    let words: Vec<&str> = words.iter().map(String::as_str).collect();
+    let recipe = Recipe::new(step, &words, plan_id)?;
+    let guard = guard.map(u32::try_from).transpose().ok()?;
+    Some(recipe.checksum(&PlanId::new(plan_id)?, guard))
+}
+
+/// The status letters whose undo is in the text of a recipe. The last one is damaged.
+const SAVED_STATUSES: [&str; 4] = ["L", "P", "NP", "damaged"];
+/// The expiry dates whose undo is in the text of a recipe: no file, never, a day and a damaged text.
+const SAVED_DATES: [Option<&str>; 4] = [None, Some(""), Some("20000"), Some("damaged")];
+
+/// The text of a recipe while it is written.
+struct Text(String);
+
+impl Text {
+    /// One line: the name and the quoted value.
+    fn value(&mut self, name: &str, value: impl AsRef<[u8]>) {
+        let value = value.as_ref().escape_ascii();
+        self.0.push_str(&format!("{name} \"{value}\"\n"));
+    }
+
+    /// A list of actions. An empty one gives its name only.
+    fn list(&mut self, name: &str, actions: &[Action]) {
+        self.value("list", name);
+        for action in actions {
+            self.action(action);
+        }
+    }
+
+    /// The kind of the action, its sentence, and each value that it holds.
+    fn action(&mut self, action: &Action) {
+        let kind = match action {
+            Action::Keep(_) => "keep",
+            Action::Write(..) => "write",
+            Action::Remove(_) => "remove",
+            Action::PutBack(_) => "put-back",
+            Action::Run(..) => "run",
+            Action::Try(_) => "try",
+            Action::Check(_) => "check",
+            Action::MakeFolder(_) => "make-folder",
+            Action::SyncFolder(_) => "sync-folder",
+            Action::StartTimer(..) => "start-timer",
+            Action::Stop(..) => "stop",
+            Action::Fail(_) => "fail",
+        };
+        self.value("action", kind);
+        self.value("sentence", action.sentence());
+        match action {
+            Action::Keep(keep) => self.keep(keep),
+            Action::Write(place, content) => {
+                self.place(place);
+                self.value("content", content);
+            }
+            Action::Remove(place) | Action::PutBack(place) => self.place(place),
+            Action::Run(call, reason) => {
+                self.call(call);
+                self.value("reason", reason);
+            }
+            Action::Try(call) => self.call(call),
+            Action::Check(check) => self.check(check),
+            Action::MakeFolder(folder) | Action::SyncFolder(folder) => {
+                self.value("folder", folder.path());
+            }
+            Action::StartTimer(plan, delay) => self.call(&Call::StartTimer(plan.clone(), *delay)),
+            Action::Stop(plan, guard) => self.call(&Call::StopUnit(plan.clone(), *guard)),
+            Action::Fail(reason) => self.value("reason", reason),
+        }
+    }
+
+    fn call(&mut self, call: &Call) {
+        self.value("program", call.program().path());
+        for word in call.words() {
+            self.value("word", word);
+        }
+        if let Some(input) = call.input() {
+            self.value("input", input);
+        }
+    }
+
+    fn place(&mut self, place: &Place) {
+        self.value("path", place.path());
+        self.value("mode", format!("{:o}", place.mode()));
+    }
+
+    fn keep(&mut self, keep: &Keep) {
+        match keep {
+            Keep::DropIn => self.value("keep", "drop-in"),
+            Keep::Account(account) => {
+                self.value("keep", "account");
+                self.value("account", &account.0);
+            }
+            Keep::Table(table) => {
+                self.value("keep", "table");
+                self.value("table", &table.0);
+            }
+        }
+    }
+
+    fn check(&mut self, check: &Check) {
+        let kind = match check {
+            Check::DropInFolder => "drop-in-folder",
+            Check::PasswordLoginOff => "password-login-off",
+            Check::AccountExists(_) => "account-exists",
+            Check::AccountLocked(_) => "account-locked",
+            Check::AccountAsSaved(..) => "account-as-saved",
+            Check::PortRestricted(_) => "port-restricted",
+            Check::TableAbsent(_) => "table-absent",
+            Check::TableLoaded(_) => "table-loaded",
+            Check::TableRemoved(_) => "table-removed",
+            Check::TableLasts => "table-lasts",
+            Check::TableFolder => "table-folder",
+            Check::NoFile(_) => "no-file",
+        };
+        self.value("check", kind);
+        match check {
+            Check::DropInFolder
+            | Check::PasswordLoginOff
+            | Check::TableLasts
+            | Check::TableFolder => {}
+            Check::AccountExists(account) | Check::AccountLocked(account) => {
+                self.value("account", &account.0);
+            }
+            Check::AccountAsSaved(account, letter, expiry) => {
+                self.value("account", &account.0);
+                self.value("letter", letter_word(*letter));
+                if let Some(expiry) = expiry {
+                    self.value("date", &expiry.0);
+                }
+            }
+            Check::PortRestricted(port) => self.value("port", port.to_string()),
+            Check::TableAbsent(table) | Check::TableLoaded(table) | Check::TableRemoved(table) => {
+                self.value("table", &table.0);
+            }
+            Check::NoFile(place) => self.place(place),
         }
     }
 }

@@ -308,6 +308,7 @@ A line that gives a reason has it in `outputs.reason`. Version 2 brings the reas
 | `key_not_yours` | `refusal` | The signing key belongs to another user |
 | `key_revoked` | `refusal`, `outcome` | The signing key is revoked. On an `outcome` line, the gateway sent no `cancel` for this reason |
 | `signature_invalid` | `refusal`, `outcome` | The signature does not verify |
+| `recipe_mismatch` | `outcome` | The helper's refusal: its recipe for the step is not the one that the approver signed |
 | `plan_replayed` | `outcome` | The helper's refusal: the plan was already used |
 | `plan_in_use` | `outcome` | `unknown`: another run held the plan id or its nonce, and the apply exited 3. That run can apply the step, such as a copy of the same signed block. When the copy ended before the apply and left no saved state, the apply gets `plan_replayed` instead. The outcome is `failed` when the settlement shows the block used, and the target is as before |
 | `not_allowed_here` | `outcome` | The helper's refusal: the target's allow file does not allow the step |
@@ -364,7 +365,7 @@ The four keys of `outputs`:
 | Key | Value |
 | --- | --- |
 | `nonce` | `unused`, `held` or `used`, or null when the gateway did not read it |
-| `cancel` | The executor's response in the form of `outputs.apply`. When the gateway does not accept the signing key, it sends no `cancel`, and the value is `{"ok":false,"error":"<reason>","detail":<text or null>}` with a reason of the next table. Null when the gate of the target failed, or when the plan has no target or no block. Also null when the block expired more than 5 minutes ago, or when no time was left. No other line records the `cancel` |
+| `cancel` | The executor's response in the form of `outputs.apply`. When the gateway cannot read the block or does not accept the signing key, it sends no `cancel`, and the value is `{"ok":false,"error":"<reason>","detail":<text or null>}` with a reason of the next table. Null when the gate of the target failed, or when the plan has no target or no block. Also null when the block expired more than 5 minutes ago, or when no time was left. No other line records the `cancel` |
 | `pending` | The plan ids, or null when the gateway did not read them |
 | `reason` | Why the plan's block can still run, or why a step failed. Null for a settled plan and for a plan that `pending` lists |
 
@@ -376,14 +377,15 @@ The gateway gives these reasons in `cancel.error` when it sent no `cancel`:
 | `key_unknown` | The key is not in `/etc/seawall/approvers`, or the `approval` line has no signature |
 | `signature_invalid` | The signature does not verify over the block |
 | `approvers_file_invalid` | The gateway cannot read an approvers file of the tool's machine. `cancel.detail` names the file and the cause |
+| `plan_malformed` | The block is not in the form of this version, such as the block of an earlier version. `nonce` is then null |
 
-An executor response can hold the last three reasons too, but only in `detail`, after the `error` `helper_refused`.
+An executor response can hold the last four reasons too, but only in `detail`, after the `error` `helper_refused`.
 
 These values of `reason` appear only on a line with these keys:
 
 | Reason | Meaning |
 | --- | --- |
-| `block_not_used` | `nonce` is `unused`, and the block's `not-after` passed less than 5 minutes ago or not yet |
+| `block_not_used` | `nonce` is `unused`, or null because the plan has no block that the gateway can read, and the block's `not-after` passed less than 5 minutes ago or not yet |
 | `write_lock_held` | `nonce` is `held`: the block is used, and a run of the helper still holds the write lock of the target |
 | `target_changed` | The scope file now gives the target another host, port or host key than at the approval. The gateway read nothing from the target and sent no `cancel`. Only a line of `fix_approve` has this reason |
 | `recovery_timeout` | The time for the steps, 270 seconds for a target, ended first |

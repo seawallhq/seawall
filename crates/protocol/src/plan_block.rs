@@ -1,18 +1,25 @@
-//! The plan block: the nine lines that an approver signs, built by the gateway at `fix_plan` and
+//! The plan block: the eleven lines that an approver signs, built by the gateway at `fix_plan` and
 //! checked by the helper before `apply`. "Approver-signed plans" of docs/designs/check_library.md
 //! gives the form. The gateway, the command line and the helper share this one writer and parser.
 //!
 //! Like the parsers, this module asks no clock: the helper compares `not-after` with its own
-//! clock, and the arguments with its command line.
+//! clock, the arguments with its command line, and `recipe` with the checksum of its own recipe.
+//! Nobody on a target can tell whether `finding` is true, so only its form is checked.
 
 use std::fmt;
 
-use crate::args::{valid_guard_delay, valid_plan_id};
+use crate::args::{
+    valid_account_name, valid_check_id, valid_guard_delay, valid_plan_id, valid_port,
+};
 use crate::sshsig::valid_fingerprint;
 use crate::steps::StepType;
 
-/// The first line of a block of this version.
-pub const FIRST_LINE: &str = "seawall-plan 1";
+/// The first line of a block of this version. No code reads a block of version 1, which had no
+/// `finding` and no `recipe`.
+pub const FIRST_LINE: &str = "seawall-plan 2";
+
+/// The number of lines of a block, each of which ends in a line feed.
+pub const LINES: usize = FIELDS.len() + 1;
 
 /// The most bytes of a block.
 pub const MAX_BLOCK: usize = 4096;
@@ -21,13 +28,15 @@ pub const MAX_BLOCK: usize = 4096;
 pub const MAX_TIME: u64 = 253_402_300_799;
 
 /// The fields of the block after its first line, in their order.
-const FIELDS: [&str; 8] = [
+const FIELDS: [&str; 10] = [
     "target",
     "host-key",
     "plan",
+    "finding",
     "step",
     "args",
     "guard",
+    "recipe",
     "not-after",
     "nonce",
 ];
@@ -51,6 +60,44 @@ impl fmt::Display for PlanError {
 
 impl std::error::Error for PlanError {}
 
+/// The finding that a plan fixes, as the approver reads and signs it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Finding {
+    /// The check id: [`valid_check_id`].
+    pub check: String,
+    /// The account or the port that the check found: [`valid_account_name`] or [`valid_port`].
+    /// `None` for a check with one finding for each target.
+    pub item: Option<String>,
+}
+
+impl Finding {
+    /// The finding of the text `<check id>` or `<check id> <item>`.
+    fn parse(text: &str) -> Result<Self, PlanError> {
+        let (check, item) = match text.split_once(' ') {
+            Some((check, item)) => (check, Some(item)),
+            None => (text, None),
+        };
+        let valid = valid_check_id(check)
+            && item.is_none_or(|item| valid_account_name(item) || valid_port(item));
+        valid
+            .then(|| Self {
+                check: check.to_string(),
+                item: item.map(str::to_string),
+            })
+            .ok_or(PlanError)
+    }
+}
+
+impl fmt::Display for Finding {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.check)?;
+        match &self.item {
+            Some(item) => write!(f, " {item}"),
+            None => Ok(()),
+        }
+    }
+}
+
 /// A plan block, its fields as values.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PlanBlock {
@@ -60,6 +107,8 @@ pub struct PlanBlock {
     pub host_key: String,
     /// The plan id: [`valid_plan_id`].
     pub plan_id: String,
+    /// The finding that the plan fixes.
+    pub finding: Finding,
     /// The step type, one that the helper performs: [`StepType::implemented`].
     pub step: StepType,
     /// The parameter words of the step, which pass [`StepType::check_words`]. Empty for a step
@@ -68,6 +117,9 @@ pub struct PlanBlock {
     /// The guard delay in seconds: [`valid_guard_delay`]. `None` for a step that has no guard
     /// delay, written `-`.
     pub guard: Option<u64>,
+    /// The checksum of the recipe of the step, 64 lower-case hexadecimal digits:
+    /// [`crate::recipe::checksum_of`].
+    pub recipe: String,
     /// The plan's expiry, in Unix seconds, written as a UTC time.
     pub not_after: u64,
     /// 32 lower-case hexadecimal digits from the gateway's random source.
@@ -75,7 +127,7 @@ pub struct PlanBlock {
 }
 
 impl PlanBlock {
-    /// The block's bytes: nine lines, each ending in a line feed. An error when a field does not
+    /// The block's bytes: [`LINES`] lines, each ending in a line feed. An error when a field does not
     /// have its form, so that no block is written that [`PlanBlock::parse`] refuses.
     pub fn to_bytes(&self) -> Result<Vec<u8>, PlanError> {
         let args = if self.args.is_empty() {
@@ -87,11 +139,13 @@ impl PlanBlock {
             .guard
             .map_or_else(|| "-".to_string(), |g| g.to_string());
         let text = format!(
-            "{FIRST_LINE}\ntarget {}\nhost-key {}\nplan {}\nstep {}\nargs {args}\nguard {guard}\nnot-after {}\nnonce {}\n",
+            "{FIRST_LINE}\ntarget {}\nhost-key {}\nplan {}\nfinding {}\nstep {}\nargs {args}\nguard {guard}\nrecipe {}\nnot-after {}\nnonce {}\n",
             self.target,
             self.host_key,
             self.plan_id,
+            self.finding,
             self.step.name(),
+            self.recipe,
             format_utc(self.not_after)?,
             self.nonce,
         );
@@ -104,7 +158,7 @@ impl PlanBlock {
     }
 
     /// The block of these bytes, if they have the form exactly: printable ASCII and line
-    /// feeds, at most [`MAX_BLOCK`] bytes, nine lines each ending in a line feed, the fields in
+    /// feeds, at most [`MAX_BLOCK`] bytes, [`LINES`] lines each ending in a line feed, the fields in
     /// their order, each name and value separated by one space.
     pub fn parse(bytes: &[u8]) -> Result<Self, PlanError> {
         if bytes.len() > MAX_BLOCK
@@ -126,7 +180,7 @@ impl PlanBlock {
         if *first != FIRST_LINE || rest.len() != FIELDS.len() {
             return Err(PlanError);
         }
-        let mut values = [""; 8];
+        let mut values = [""; FIELDS.len()];
         for ((value, line), name) in values.iter_mut().zip(rest).zip(FIELDS) {
             *value = line
                 .strip_prefix(name)
@@ -138,9 +192,11 @@ impl PlanBlock {
             target,
             host_key,
             plan_id,
+            finding,
             step,
             args,
             guard,
+            recipe,
             not_after,
             nonce,
         ] = values;
@@ -155,6 +211,7 @@ impl PlanBlock {
             && valid_plan_id(plan_id)
             && step.check_words(&args).is_ok()
             && (guard == "-" || valid_guard_delay(guard))
+            && lower_hex(recipe, 64)
             && valid_nonce(nonce);
         if !valid {
             return Err(PlanError);
@@ -163,6 +220,7 @@ impl PlanBlock {
             target: target.to_string(),
             host_key: host_key.to_string(),
             plan_id: plan_id.to_string(),
+            finding: Finding::parse(finding)?,
             step,
             args: args.into_iter().map(str::to_string).collect(),
             guard: if guard == "-" {
@@ -170,6 +228,7 @@ impl PlanBlock {
             } else {
                 Some(guard.parse().map_err(|_| PlanError)?)
             },
+            recipe: recipe.to_string(),
             not_after: parse_utc(not_after)?,
             nonce: nonce.to_string(),
         })
@@ -188,7 +247,12 @@ pub fn valid_target_name(name: &str) -> bool {
 
 /// A nonce: 32 lower-case hexadecimal digits.
 pub fn valid_nonce(s: &str) -> bool {
-    s.len() == 32 && s.bytes().all(|c| matches!(c, b'0'..=b'9' | b'a'..=b'f'))
+    lower_hex(s, 32)
+}
+
+/// Whether the text is `len` lower-case hexadecimal digits.
+fn lower_hex(s: &str, len: usize) -> bool {
+    s.len() == len && s.bytes().all(|c| matches!(c, b'0'..=b'9' | b'a'..=b'f'))
 }
 
 /// The UTC time of the Unix seconds, `YYYY-MM-DDTHH:MM:SSZ`. An error after [`MAX_TIME`].

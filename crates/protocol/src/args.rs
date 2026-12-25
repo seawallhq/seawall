@@ -51,6 +51,16 @@ pub fn valid_account_name(s: &str) -> bool {
             .all(|&c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'_' || c == b'-')
 }
 
+/// A check id: `^[a-z0-9][a-z0-9-]{0,63}$`.
+pub fn valid_check_id(s: &str) -> bool {
+    let b = s.as_bytes();
+    !b.is_empty()
+        && b.len() <= 64
+        && (b[0].is_ascii_lowercase() || b[0].is_ascii_digit())
+        && b.iter()
+            .all(|&c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'-')
+}
+
 /// A port: a decimal from 1 to 65535 with no leading zero.
 pub fn valid_port(s: &str) -> bool {
     !s.is_empty()

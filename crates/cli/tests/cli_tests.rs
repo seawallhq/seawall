@@ -17,7 +17,7 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use evidence::{Event, Kind, State, Writer, ZERO_FINGERPRINT};
-use protocol::plan_block::PlanBlock;
+use protocol::plan_block::{Finding, PlanBlock};
 use protocol::steps::StepType;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -3130,12 +3130,18 @@ fn write_key(path: &Path, key: &PrivateKey) {
 
 /// The plan block of a plan of the tests, as text.
 fn block_of(plan: &str, step: StepType, args: &[&str], guard: Option<u64>) -> String {
+    let args: Vec<String> = args.iter().map(|a| a.to_string()).collect();
     let block = PlanBlock {
         target: "web-1".into(),
         host_key: "SHA256:47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU".into(),
         plan_id: plan.into(),
+        finding: Finding {
+            check: "ssh-password-login".into(),
+            item: None,
+        },
         step,
-        args: args.iter().map(|a| a.to_string()).collect(),
+        recipe: protocol::recipe::checksum_of(step, &args, plan, guard).unwrap(),
+        args,
         guard,
         not_after: 1_798_000_000,
         nonce: "0123456789abcdef0123456789abcdef".into(),

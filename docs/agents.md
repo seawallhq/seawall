@@ -778,6 +778,9 @@ So it takes no passphrase from a pipe, a file or `/dev/null`.
 The command signs each plan's block with the approver's key, as "Approver-signed plans" in [designs/check_library.md](designs/check_library.md) describes.
 First it sends `{"op":"plan_show","plan_id":"<plan>"}` for each plan, in the order given.
 It checks that the block's SHA-256 is `block_sha256`, that the block parses, and that it names the plan id and the target of the answer.
+It also compares the checksum of the recipe in the block with that of its own recipe.
+When they differ, it ends with `recipe_mismatch`.
+The texts of the card come from the command, so after a difference they do not describe the recipe in the block.
 Any other answer is `bad_response`, and a refusal stops the command with `seawall: fix approve refused: <reason>`, such as `unknown_plan`.
 Then it prints the fix card of each plan, from the block:
 
@@ -785,7 +788,7 @@ Then it prints the fix card of each plan, from the block:
 plan: <plan id>
 target: <target>
 host key: <SHA256 fingerprint of the target's pinned host key>
-finding: <check id>
+finding: <check id> [<account or port>]
 step: <step type> <argument words, or ->
 what changes: <the step type's description>
 worst effect: <the step type's worst effect>
@@ -797,9 +800,10 @@ revocation: until <UTC time>, this signed plan can still reach the target after 
 ```
 
 A step with no guard delay prints `guard delay: none`.
-The `finding` and `health checks` lines come from the gateway, and the signature does not cover them.
-`finding` must have the form of a check id.
-`health checks` must be the health checks of the step in the block.
+The `finding` line comes from the block, so the signature covers it.
+The answer of the gateway names the check a second time, and that name must be the one of the block.
+The `health checks` line comes from the gateway, and the signature does not cover it.
+It must hold the health checks of the step in the block.
 Any other value is `bad_response`, before the command asks for a passphrase.
 Every other line comes from the block, which the signature covers, and from the step types of the tool.
 With `--json`, the cards go to standard error.
@@ -935,7 +939,8 @@ So let the running fixes end first, and make the pending plans again after the r
 | `signing_failed` | 1 | Signing failed, or `ssh-keygen` failed. Nothing was sent after `plan_show`. |
 | `signature_unreadable` | 1 | A file of `--signatures` is missing, unreadable, not UTF-8 or over 8192 bytes. Nothing was sent after `plan_show`. |
 | `gateway_unreachable` | 1 | The connection failed, the gateway closed it before it answered, or no answer came in time. |
-| `bad_response` | 1 | The response is not of the gateway's form, or a block does not match its `block_sha256`, its plan id or its target. Or the finding of the card is not a check id, or its health checks are not those of the step. |
+| `bad_response` | 1 | The response is not of the gateway's form, or a block does not match its `block_sha256`, its plan id or its target. Or the card names another check than the finding of the block, or its health checks are not those of the step. |
+| `recipe_mismatch` | 1 | The block holds the checksum of another recipe than the one of this command. Usually the command and the gateway are not of one release. Nothing was signed or sent after `plan_show`. Install the command and the gateway of one release, restart the gateway and make a new plan. |
 
 After a timeout, the plan can still be running.
 The `outcome` line of the plan id in the record gives its end: run `seawall evidence verify` and read the record files.
@@ -969,7 +974,8 @@ Then they copy the `.sig` files back and run `seawall fix approve <plan>... --si
 | A refusal reason of the gateway | 1 | The gateway refused `plan_show`, such as `unknown_plan`. Standard error has `seawall: fix export refused: <reason>`. |
 | `export_failed` | 1 | A file exists, or writing a file or the folder failed. |
 | `gateway_unreachable` | 1 | The connection failed, the gateway closed it before it answered, or no answer came in time. |
-| `bad_response` | 1 | The response is not of the gateway's form, or a block does not match its `block_sha256`, its plan id or its target. Or the finding of the card is not a check id, or its health checks are not those of the step. |
+| `bad_response` | 1 | The response is not of the gateway's form, or a block does not match its `block_sha256`, its plan id or its target. Or the card names another check than the finding of the block, or its health checks are not those of the step. |
+| `recipe_mismatch` | 1 | The block holds the checksum of another recipe than the one of this command. Usually the command and the gateway are not of one release. No file was written. Install the command and the gateway of one release, restart the gateway and make a new plan. |
 
 ### seawall fix reverse
 
@@ -1942,9 +1948,9 @@ When the helper performs the fix of the check and the finding has an item for th
     `expected` is null when the value from before the step counts.
     Then a unit that is `active` now with the same unit file state passes too.
 *   The plan expires at `expires`, which is `plan_expiry_seconds` after the plan was made.
-*   `block` is the plan block that an approver signs: nine lines that each end in a line feed.
-    The first line is `seawall-plan 1`.
-    Then come `target`, `host-key` (the SHA-256 fingerprint of the target's pinned host key), `plan`, `step`, `args` (the words, or `-`) and `guard` (the guard delay, or `-`).
+*   `block` is the plan block that an approver signs: eleven lines that each end in a line feed.
+    The first line is `seawall-plan 2`.
+    Then come `target`, `host-key` (the SHA-256 fingerprint of the target's pinned host key), `plan`, `finding` (the check, and the account or the port when there is one), `step`, `args` (the words, or `-`), `guard` (the guard delay, or `-`) and `recipe` (the checksum of the recipe of the step).
     Last come `not-after` (the expiry) and `nonce` (32 hex digits from `/dev/urandom`).
     "Approver-signed plans" in [designs/check_library.md](designs/check_library.md) gives the form.
     `block_sha256` is the SHA-256 of the block in 64 lower-case hex digits.
@@ -2727,6 +2733,7 @@ It takes these steps for each target of those plans, one target after the other:
 1.  It runs the gate of `scope_check`.
 2.  It sends the executor a `cancel` for each plan, which uses up the signed block on the target.
     It sends none when the block's `not-after` passed more than 5 minutes ago.
+    It also sends none when the block is not in the form of this version, such as the block of an earlier version.
     It also sends none when the key that signed the block is revoked or unknown.
     When it cannot read an approvers file of the tool's machine, every key counts as revoked.
     It reads both files again for each plan.
@@ -2741,9 +2748,9 @@ Then it writes one `outcome` line for each open action, with `corr` the plan id:
 | --- | --- |
 | The scope file or the read key is invalid, the target is not in scope, or the gate or a read fails | `unknown`, with the reason |
 | `nonce` is `held`: the block is used, and a run of the helper still works on the target | `unknown`, with the reason `write_lock_held` |
-| `nonce` is `unused`, and the `not-after` passed less than 5 minutes ago or not yet | `unknown`, with the reason `block_not_used` |
+| `nonce` is `unused`, or null because the gateway cannot read the block, and the `not-after` passed less than 5 minutes ago or not yet | `unknown`, with the reason `block_not_used` |
 | `pending` lists the plan id: the step is applied, the timer can still reverse it, or a run that was cut off left the name | `unknown` |
-| `pending` does not list the plan id, and `nonce` is `used`, or `unused` more than 5 minutes after the `not-after` | `failed` for an apply, `reversed` for a reverse |
+| `pending` does not list the plan id, and `nonce` is `used`, or it is `unused` or null more than 5 minutes after the `not-after` | `failed` for an apply, `reversed` for a reverse |
 
 The steps for one target take at most 270 seconds.
 After that, its open plans stay `unknown` with the reason `recovery_timeout`, and the next target starts.
@@ -2752,6 +2759,7 @@ The gateway answers on its socket only after the last target.
 The line has `inputs` `{"op":"recover"}`, because no caller asked for it, and `outputs` `{"plan_id":"<id>","recovered":true,"nonce":<value or null>,"cancel":<response or null>,"pending":[<ids>] or null,"reason":<reason or null>}`.
 `cancel` is the executor's response.
 When the gateway did not accept the signing key, it is `{"ok":false,"error":"<reason>","detail":<text or null>}`, with the reason `key_revoked`, `key_unknown`, `signature_invalid` or `approvers_file_invalid`.
+When the block is not in the form of this version, `cancel` has the same form with the reason `plan_malformed`, and `nonce` is null.
 
 A running gateway takes the same steps after a failed `apply` of `fix_approve` ("A failed apply").
 Its line has the caller and the request in `inputs`, and no `recovered`.
@@ -2784,7 +2792,7 @@ Tell the person what to repair or wait for:
 
 | Reason | What to repair or wait for |
 | --- | --- |
-| `block_not_used` | `outputs.cancel` says why the block is not used. Start or repair the executor service, or repair the write key, the scope file, the approvers files, the helper or its sudo rule. If this cannot be repaired, wait until 5 minutes after the block's `not-after` time. With `key_revoked` or `signature_invalid` in `outputs.cancel.error`, the gateway sends no `cancel`, so wait until that time. With `key_unknown` there, the key is not in the approvers file. If somebody removed its line by mistake, put it back. Otherwise, wait until that time. With `approvers_file_invalid` there, repair the file that `outputs.cancel.detail` names. |
+| `block_not_used` | `outputs.cancel` says why the block is not used. Start or repair the executor service, or repair the write key, the scope file, the approvers files, the helper or its sudo rule. If this cannot be repaired, wait until 5 minutes after the block's `not-after` time. With `key_revoked` or `signature_invalid` in `outputs.cancel.error`, the gateway sends no `cancel`, so wait until that time. With `plan_malformed` there, the block usually comes from an earlier version. The gateway sends no `cancel` for it either, so wait until that time. With `key_unknown` there, the key is not in the approvers file. If somebody removed its line by mistake, put it back. Otherwise, wait until that time. With `approvers_file_invalid` there, repair the file that `outputs.cancel.detail` names. |
 | `write_lock_held` | Wait until the run of the helper on the target ends, and look at that process when it does not end. |
 | `recovery_timeout` | The target or the executor answers too slowly. Repair the connection or the executor. |
 | `helper_too_old` | Finish each open plan with the old helper, as "Replace an earlier helper" in [helper/install.md](../helper/install.md) says. Then install the current helper on the target. |

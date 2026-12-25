@@ -7,7 +7,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
-use protocol::args::{valid_addresses, valid_distribution};
+use protocol::args::{valid_addresses, valid_check_id, valid_distribution};
 use protocol::facts::Fact;
 use protocol::steps::StepType;
 use protocol::tables::{ACCOUNTS, NEVER_LOCKED, PAM_ARGUMENTS, PamArgument};
@@ -154,14 +154,9 @@ impl fmt::Display for FormatError {
 
 impl std::error::Error for FormatError {}
 
-/// A check id: `^[a-z0-9][a-z0-9-]{0,63}$`.
+/// A check id: [`valid_check_id`], the form that the finding of a plan block has too.
 pub fn valid_id(s: &str) -> bool {
-    let b = s.as_bytes();
-    !b.is_empty()
-        && b.len() <= 64
-        && (b[0].is_ascii_lowercase() || b[0].is_ascii_digit())
-        && b.iter()
-            .all(|&c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'-')
+    valid_check_id(s)
 }
 
 /// Whether the text is one line of 1 to `max` characters: no control character, and no blank at

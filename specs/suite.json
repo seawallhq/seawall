@@ -122,6 +122,14 @@
     },
     {
       "spec": "SignedPlans.tla",
+      "cfg": "SignedPlans.CheckRecipe.cfg",
+      "args": [
+        "-deadlock"
+      ],
+      "expect": "safety"
+    },
+    {
+      "spec": "SignedPlans.tla",
       "cfg": "SignedPlans.ClaimNonce.cfg",
       "args": [
         "-deadlock"

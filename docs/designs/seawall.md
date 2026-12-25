@@ -34,7 +34,7 @@ Seawall calls no model and runs no attack agent today.
 *   **Finding:** the result of running a check against a target.
 *   **Plan:** the steps proposed to fix one finding on one target.
 *   **Fix card:** the description of a plan shown to the approver.
-*   **Plan block:** nine lines, the version line `seawall-plan 1` and the eight lines that name one plan's target, its host key, the plan id, the step, its words, the guard delay, an expiry and a one-time nonce.
+*   **Plan block:** eleven lines, the version line `seawall-plan 2` and the ten lines that name one plan's target, its host key, the plan id, the finding, the step, its words, the guard delay, the checksum of the recipe, an expiry and a one-time nonce.
     The approver signs the block, and the helper checks the signature.
 *   **Approver key:** an approver's own Ed25519 key, a file with a passphrase or a hardware key, that signs plan blocks.
     Each target lists the approver keys it accepts.
@@ -232,6 +232,7 @@ It has six modes:
     Empty standard input is refused with `signature_missing`, so no plan runs unsigned.
     A signed plan that fails a check is refused with exit 64 and the line `seawall-helper: refused: <reason>`, and the target's configuration stays unchanged.
     Most checks come right after the argument checks, before the helper creates the state folder or takes the lock.
+    The last of these compares the checksum of the recipe that the helper is about to carry out with the signed one, and a difference is `recipe_mismatch`.
     Two come later for every step type: the second `plan_expired` check, which reads the clock again, and `plan_replayed`.
     By then the helper has created the folders of the step's kind in `/var/lib/seawall-pending` and `/var/lib/seawall-target` if they were missing, and taken the lock on the `.lock` file.
     They come with the claim of the block's nonce, which is its first change under the lock, so a check that fails later leaves a used block and no copy of the block can run after it.
@@ -240,7 +241,7 @@ It has six modes:
     For `firewall_restrict_port`, a third `plan_expired` check follows the wait for the second lock, and the block is used by then.
     The precondition of the step type, which can run `getent passwd` or `nft list tables`, comes last ([check_library.md](check_library.md), "Approver-signed plans", "The helper").
 *   `apply cancel <step type> <parameters> <plan id> [<guard delay>]`: uses up a signed plan, so that no `apply` of it can run later.
-    It reads the signed plan on standard input and makes the same checks as `apply`, then claims its nonce.
+    It reads the signed plan on standard input and makes the same checks as `apply`, except the comparison of the recipe, then claims its nonce.
     It takes neither lock, runs no program and changes no setting, saved state or timer.
     The gateway asks for it after an `apply` that failed or gave no answer ("Processes on the tool's machine", `fix_approve`), and at its start ("Record", "Unfinished actions").
     It is a form of `apply`, not a mode of its own, so the permission rule of `seawall-write` allows it as it is.
@@ -1194,6 +1195,7 @@ A hardware key there stops only the theft of the key.
             The block is the one of the apply intent, and the signature the one of the last `approval` line before it.
             The request is left out once the block's `not-after` passed more than 5 minutes ago.
             It is also left out when `fix_approve` does not accept the key that signed the block: `key_revoked`, `key_unknown` (also for an approval with no signature), `signature_invalid` or `approvers_file_invalid`.
+            A block that does not parse, such as one of an earlier version, gets no request, and `cancel` then holds the error `plan_malformed`.
             The gateway reads both approvers files again for each plan, and it does not check the owner of the key, because recovery has no caller and `fix_approve` checked it before the `apply`.
             A person who revokes a key wants nothing that it signed to run, and the `cancel` can be the first to give the block to the executor.
             The other steps do not change, so such a plan is settled when its `nonce` is `used`, or by the expiry below.
@@ -1855,9 +1857,10 @@ Crate order, each depending only on those before it: `evidence`.
         Every other refusal prints `fix plan refused: <reason>`, exit 1.
     *   `fix approve <plan>... [--key <file>] [--signer ssh-keygen] [--signatures <folder>]` and `fix export <plan>... --out <folder>` are in `crates/cli/src/commands/approve.rs`.
         Both first send `{"op":"plan_show","plan_id"}` for each plan, check that the block's SHA-256 is `block_sha256` and that the block names the plan id and the target, and print the fix card from the block.
-        The signature does not cover the lines `finding` and `health checks` of the card, which come from the gateway.
-        So `finding` must have the form of a check id, and `health checks` must be those of the block's step.
+        The check that the answer names must be the one of the block's finding.
+        The signature does not cover the line `health checks` of the card, which comes from the gateway, so it must hold the health checks of the block's step.
         Any other value is `bad_response`, before the passphrase prompt.
+        A block whose `recipe` is not the checksum of the command's own recipe is `recipe_mismatch`, also before the prompt.
         `fix export` then writes each block to `<folder>/<plan id>.plan`.
         `fix approve` takes one armored SSHSIG with the namespace `seawall-plan` for each block: signed with the key file (`--key`, default `~/.config/seawall/approver_ed25519`), signed by `/usr/bin/ssh-keygen -Y sign` (`--signer ssh-keygen`, for a hardware key), or read from `<folder>/<plan id>.plan.sig` (`--signatures`).
         The first two need a terminal as standard input (`terminal_required`) and refuse a key file without a passphrase (`key_not_locked`).

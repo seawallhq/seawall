@@ -25,6 +25,7 @@ Each spec has one constant for each guard of the code that an invariant depends 
 | FixFlow | `NoActAfterUninstall` | Once the uninstall commands removed the saved states, no guard timer is left to fire | `FixFlow.StopTimersFirst.cfg`: uninstall removes the saved states without stopping the guard timers |
 | SignedPlans | `OnlyValidPlansApply` | A step changes the target only for an unaltered block that an enrolled key signed. The block is inside its `not-after` at the second clock read, and its nonce never applied before. This holds with two applies at once, with a helper restart between the check and the apply, and with the removal of old nonce files | `SignedPlans.CheckSignature.cfg`: no signature check, so an altered, unsigned or rogue-signed block reaches the lock. `SignedPlans.ClaimNonce.cfg`: no nonce file. `SignedPlans.RecheckExpiry.cfg`: no second clock read under the lock. `SignedPlans.CancelClaims.cfg`: `apply cancel` exits 0 and claims nothing, so a cancelled block still applies |
 | SignedPlans | `OnlySignedBlocksClaim` | Only a block that an approver signed gets a nonce file | `SignedPlans.CancelChecks.cfg`: `apply cancel` claims the nonce without the checks |
+| SignedPlans | `OnlySignedRecipeApplies` | A step changes the target only when the recipe of the helper process is the one that the approver signed | `SignedPlans.CheckRecipe.cfg`: `apply` does not compare its recipe with the block's |
 | SignedPlans | `RevokedKeyStops` | Once a key is revoked, the gateway sends no block that the key signed, neither in `fix_approve` nor in a `cancel` | `SignedPlans.ReadRevokedEachApprove.cfg`: the gateway reads the revoked keys once. `SignedPlans.RecoveryReadsRevoked.cfg`: recovery sends the `cancel` and does not read the revoked keys |
 | Record | `ApprovalBeforeApply` | Every `outcome` line, action `apply`, state `applied`, has the plan's `approval` line and its `intent` line, action `apply`, earlier in the record. Every apply that goes to the executor has an approval line of its own | `Record.WriteApprovalFirst.cfg`: `fix_approve` goes on when the approval line fails to write |
 | Record | `IntentBeforeAction` | No apply reaches the executor before its intent line. A reverse needs no intent of its own, because the apply intent authorises it | `Record.WriteIntentFirst.cfg`: the apply goes out when its intent line fails to write |
@@ -50,10 +51,10 @@ The constants stay small, so that the whole suite finishes in less than a minute
 
 *   FixFlow: two plans on one target, the first of which can be replayed, one crash or reboot. About 1,753,000 distinct states.
 *   FixFlow with a restart (`FixFlow.Recovery.cfg`): one plan that can be replayed, one restart of the gateway, one crash or reboot. About 381,000 distinct states. With two plans, a check did not end in 4 minutes.
-*   SignedPlans: two blocks, two enrolled keys and a rogue key, and two helper processes at once. The clock runs from 0 to 4, with a day of 1. About 511,000 distinct states.
+*   SignedPlans: two blocks, two enrolled keys and a rogue key, and two helper processes at once. The clock runs from 0 to 4, with a day of 1. Each helper process has the signed recipe or another one. About 511,000 distinct states.
 *   Record: one plan, one restart of the gateway, and plan logs of at most 7 lines. Every record write can fail. About 404,000 distinct states.
 
-On a busy laptop with 10 cores, `everystate test specs/suite.json` checks the 24 configs in about 44 seconds. The slowest config, `FixFlow.cfg`, takes all of that time, and the others run beside it. `SignedPlans.cfg` takes about 15 seconds.
+On a busy laptop with 10 cores, `everystate test specs/suite.json` checks the 25 configs in about 47 seconds. The slowest config, `FixFlow.cfg`, takes all of that time, and the others run beside it. `SignedPlans.cfg` takes about 31 seconds.
 
 `View` of FixFlow makes the compared state smaller and removes no behavior. It leaves out of the compared state a value that no later step and no invariant reads, such as the reason of a reverse that has ended. The comment of `View` in [FixFlow.tla](FixFlow.tla) names each value.
 
@@ -144,7 +145,7 @@ The `signed-plans` range case sends its plans to the helper directly, so the gat
 everystate conform -config specs/SignedPlans.conform.cfg -hidden 1 -trace signed-plans.signedplans.jsonl specs/SignedPlans.tla
 ```
 
-[SignedPlans.conform.cfg](SignedPlans.conform.cfg) has seven blocks, the enrolled key `k1`, the rogue key `k3`, one helper process and a clock up to 6. Every guard is `TRUE`, and the config checks `OnlyValidPlansApply`.
+[SignedPlans.conform.cfg](SignedPlans.conform.cfg) has seven blocks, the enrolled key `k1`, the rogue key `k3`, one helper process with the signed recipe, and a clock up to 6. Every guard is `TRUE`, and the config checks `OnlyValidPlansApply`.
 
 The converter gives each plan id a block number, 1 to 7, in the order of its first `apply` or `cancel`. The range's approver key becomes `k1`, and the key that no approvers file enrolls becomes `k3`. The role of a call gives only its message: the block, the signer, and whether the block was altered.
 
@@ -186,6 +187,7 @@ The case signs its blocks itself, outside the gateway. The trace starts with a `
 *   FixFlow does not model the clocks. A plan expires in one step, for the gateway and the target at once. A target clock that is more than 5 minutes behind the gateway's is a limit of the design.
 *   Record.tla models the stop flag, not the `control` lines of `stop` and `resume`, which have no `corr`.
 *   FixFlow keeps the fact of a step over a reboot. For the firewall step, this holds only once `confirm` has written its table file. A reboot before that removes the table (seawall.md, "The helper"). The model leaves that out.
+*   SignedPlans compares the recipe at `apply` only, as the helper does. It does not model `confirm` and `reverse`, which use the recipe of the helper that is installed then ([docs/threat-model.md](../docs/threat-model.md), "Limits").
 *   SignedPlans leaves out the upper bound of the expiry check, 7 days and 5 minutes. Its clock is too small for it.
 *   FixFlow takes a step, its take-effect check and the restore of a failed step as one action. So the model never crashes between them. The saved state is in place before the step either way.
 *   FixFlow does not model a power loss that removes the nonce file of a claim that did not reach the disk. The block can then run again, although the plan ended `failed`. [docs/threat-model.md](../docs/threat-model.md), "Limits", names this case.
