@@ -1,4 +1,3 @@
-import { RANGES } from "./lane";
 import { now, type Known, type Part, type Row, shared, type Trouble } from "./state";
 
 // The words of the list. Each sentence says only what the answer of the program says.
@@ -83,17 +82,6 @@ export function says(row: Row | undefined): string {
   if (row.never) return "Never checked. Nobody knows.";
   const text = main(row);
   return row.fix && text !== FIX[row.fix] ? `${text}. ${FIX[row.fix]}` : text;
-}
-
-/** The reasons of a server that gave no answer. After any other one, such as another host key, it did answer. */
-const NO_ANSWER: readonly unknown[] = ["unreachable", "deadline"];
-
-/** The words on the lane of a server without a change in this range. */
-export function quiet(row: Known | undefined, range: number): string {
-  if (range === 0 && row?.word === "check_failed" && NO_ANSWER.includes(row.whole?.reason) && row.since !== null) {
-    return `No answer since ${when(row.since)}`;
-  }
-  return `No change in ${RANGES[range]!.long}`;
 }
 
 function hiddenText(trouble: Trouble | undefined): string {

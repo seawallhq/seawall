@@ -4,7 +4,7 @@ import { Lane } from "./drawing";
 import { Icon, Sign, type SignName } from "./icon";
 import { lane, type LaneData, type LaneOptions, RANGES, windowOf } from "./lane";
 import { type Group, groups, now, type Part, row, shared } from "./state";
-import { checkedText, clockTime, count, day, midnight, quiet, says, title, troubleText, when, WORD } from "./words";
+import { checkedText, clockTime, count, day, midnight, says, title, troubleText, when, WORD } from "./words";
 
 const DAY = 86_400;
 /** How long the change of the range takes. */
@@ -262,7 +262,7 @@ function ServerRow(props: { name: string }) {
     if (now.never) return { pieces: [], marks: [], empty: "Never checked. Nobody knows." };
     return { pieces: now.lane, marks: now.marks };
   });
-  const options = () => ({ quiet: quiet(known(), range()) });
+  const options = () => ({ quiet: `No change in ${RANGES[range()]!.long}` });
   const checking = () => shared()?.run?.checking.includes(props.name);
   return (
     <li>
