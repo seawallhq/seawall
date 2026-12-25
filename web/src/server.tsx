@@ -1,11 +1,11 @@
 import { For, Show } from "@solidjs/web";
-import type { Area, Entry, KnownServer, ServerDetail, Source } from "./detail";
+import type { Area, Entry, KnownServer, ServerDetail } from "./detail";
 import { AdviceText, Fact, FixText, From, History, Term, TimeTerm } from "./facts";
 import { Icon, Sign, type SignName } from "./icon";
 import { problemHash } from "./places";
 import { Title } from "./servers";
 import { type Began, Stage, type ThinLane } from "./stage";
-import { areaName, count, LEFT, moment, momentOr, OLD_TIME, reasonOf, sinceSource, title, when, whyNot, WORD } from "./words";
+import { areaName, count, head, LEFT, moment, momentOr, OLD_TIME, reasonOf, sinceSource, title, when, whyNot, WORD } from "./words";
 
 const known = (of: ServerDetail) => (of.never || of.not_read_yet ? undefined : of);
 
@@ -29,29 +29,6 @@ function thin(of: KnownServer): readonly ThinLane[] {
   const parts = [...of.problems, ...of.not_known.failed];
   if (of.problems.length < 2 && of.not_known.failed.length === 0) return [];
   return parts.map((part) => ({ title: title(part), data: { pieces: part.lane, marks: part.marks }, since: part.since?.time ?? null }));
-}
-
-/** The first words about a server: a title, a sentence, and where they come from. */
-function head(of: KnownServer): readonly [string, string, Source | null] {
-  const { count: n, problems, whole_line, name } = of;
-  if (whole_line) {
-    return [reasonOf(whole_line.reason), "The last complete check gave no state of this server. Nobody knows it now.", whole_line];
-  }
-  if (of.left) return ["Not known", of.left.undone ? LEFT.undone : LEFT.leaving, of.left];
-  if (of.clean_but_old) {
-    const time = of.last_run?.time ?? null;
-    return [time === null ? "Not known" : `Not checked since ${moment(time)}`, "The last check found no problem. It says nothing about now.", of.last_run];
-  }
-  switch (of.word) {
-    case "problem":
-      return [`${count(problems.length, "problem")} on ${name}`, "", of.count];
-    case "check_failed":
-      return [`${count(n.check_failed, "check")} failed on ${name}`, "Seawall found no problem in the others.", of.count];
-    case "not_checked":
-      return [`${count(n.not_checked, "check")} not done on ${name}`, "Seawall found no problem in the others.", of.count];
-    case "clean":
-      return ["No problem found", n.clean === n.all ? `All ${count(n.all, "check")} passed.` : `${n.clean} of ${count(n.all, "check")} passed.`, of.count];
-  }
 }
 
 /** The word before the title of a check that nobody knows. The title in the library says the good state. A check

@@ -1705,6 +1705,7 @@ Crate order, each depending only on those before it: `evidence`.
     `src/detail.ts` keeps the answer about the one server or problem on the screen.
     It drops an answer that comes too late, and shows no state while the list has a trouble.
     After an answer with a trouble, it asks again by itself, because the list can stay the same when the record is whole again.
+    It also asks again after a minute, because a check gets old by the clock alone and the list can stay the same then too.
     `src/server.tsx` and `src/problem.tsx` are these two screens, with the addresses `#/server/<name>` and `#/problem/<name>/<check>`.
     `src/lane.ts` turns the past of a server into shapes, as a pure function.
     The page computes no state, so a rule about a state is in Rust only.

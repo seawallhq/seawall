@@ -225,6 +225,8 @@ export type Seen =
 
 /** The least time between two questions about one place. */
 const PAUSE_MS = 2000;
+/** The most time between them. A check gets old by the clock alone, and then the list can stay the same. */
+const CLOCK_MS = 60_000;
 const WAITING: Seen = { is: "waiting" };
 
 const [last, setLast] = createSignal<{ readonly of: string; readonly seen: Seen }>({ of: "", seen: WAITING });
@@ -256,7 +258,7 @@ export function changed(): void {
   wake();
 }
 
-/** Asks about a place until the next call, and again after each change of the list. */
+/** Asks about a place until the next call, and again after each change of the list and each minute. */
 export async function look(path: string | undefined): Promise<void> {
   // The answer to the last question comes too late, so nobody waits for it.
   stop.abort();
@@ -279,7 +281,12 @@ export async function look(path: string | undefined): Promise<void> {
     await new Promise((resolve) => setTimeout(resolve, PAUSE_MS));
     if (own.signal.aborted) return;
     // After a lost answer or a trouble, it asks again at once.
-    if (!moved && lost === 0 && !trouble) await new Promise<void>((resolve) => (wake = resolve));
+    if (!moved && lost === 0 && !trouble) {
+      await new Promise<void>((resolve) => {
+        wake = resolve;
+        setTimeout(resolve, CLOCK_MS);
+      });
+    }
     if (own.signal.aborted) return;
   }
 }

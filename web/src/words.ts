@@ -1,4 +1,4 @@
-import type { Entry, Looks, Others, Source, Standing } from "./detail";
+import type { Entry, KnownServer, Looks, Others, Source, Standing } from "./detail";
 import type { Word } from "./lane";
 import { now, type Known, type Part, type Row, shared, type Trouble } from "./state";
 
@@ -278,6 +278,30 @@ export function othersText({ all, problem, clean }: Others): string | undefined 
   if (all === 0) return "Seawall knows no other server.";
   if (problem.count > 0) return undefined;
   return clean.count === all ? "No other server has this problem." : "Seawall knows no other server with this problem.";
+}
+
+/** The first words about a server: a title, a sentence, and where they come from. */
+export function head(of: KnownServer): readonly [string, string, Source | null] {
+  const { count: n, problems, whole_line, name } = of;
+  // A check that ran beside this line can have a problem, and "nobody knows" would hide it.
+  if (whole_line && of.word !== "problem") {
+    return [reasonOf(whole_line.reason), "The last complete check gave no state of this server. Nobody knows it now.", whole_line];
+  }
+  if (of.left) return ["Not known", of.left.undone ? LEFT.undone : LEFT.leaving, of.left];
+  if (of.clean_but_old) {
+    const time = of.last_run?.time ?? null;
+    return [time === null ? "Not known" : `Not checked since ${moment(time)}`, "The last check found no problem. It says nothing about now.", of.last_run];
+  }
+  switch (of.word) {
+    case "problem":
+      return [`${count(problems.length, "problem")} on ${name}`, "", of.count];
+    case "check_failed":
+      return [`${count(n.check_failed, "check")} failed on ${name}`, "Seawall found no problem in the others.", of.count];
+    case "not_checked":
+      return [`${count(n.not_checked, "check")} not done on ${name}`, "Seawall found no problem in the others.", of.count];
+    case "clean":
+      return ["No problem found", n.clean === n.all ? `All ${count(n.all, "check")} passed.` : `${n.clean} of ${count(n.all, "check")} passed.`, of.count];
+  }
 }
 
 /** The state of a check in one word, and its sign. */

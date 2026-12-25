@@ -34,7 +34,8 @@ after(() => browser?.close());
 async function open(t, answer, servers) {
   const server = await serve(DIST, answer, servers);
   t.after(() => server.close());
-  const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, reducedMotion: "reduce" });
+  // The page shows each time in the zone of the browser.
+  const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, reducedMotion: "reduce", timezoneId: "UTC" });
   t.after(() => context.close());
   context.setDefaultTimeout(LIMIT_MS);
   const page = await context.newPage();

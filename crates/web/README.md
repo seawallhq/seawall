@@ -23,7 +23,7 @@ The build script takes the page from `web/dist/` into the program. `web/dist/SHA
 9.  Give up a request after 30 seconds. Then keep the key, and say that the session can still be open and how to end it in the terminal.
 10. Show no user and no "End this session" while a new address opens.
 
-To show one server, ask `GET /api/server/<name>`. To show one check on it too, ask `GET /api/server/<name>?check=<id>`. "The answer about one server" describes the answer. Ask again when `version` of the list moves, with one question at a time and 2 seconds between two. After an answer with `trouble`, ask again after 2 seconds. The list can stay the same then. A 404 means that the scope file has no such server, or that neither the library nor the record has the check. A 503 means that the thread that reads the record did not answer in 5 seconds, or that 8 questions wait already.
+To show one server, ask `GET /api/server/<name>`. To show one check on it too, ask `GET /api/server/<name>?check=<id>`. "The answer about one server" describes the answer. Ask again when `version` of the list moves, with one question at a time and 2 seconds between two. After an answer with `trouble`, ask again after 2 seconds. Also ask again 1 minute after the last answer, because a check gets old without a new line. The list can stay the same in both cases. A 404 means that the scope file has no such server, or that neither the library nor the record has the check. A 503 means that the thread that reads the record did not answer in 5 seconds, or that 8 questions wait already.
 
 A request with `since` or for one server is no action of the person. So an open tab does not keep the session alive.
 

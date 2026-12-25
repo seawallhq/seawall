@@ -7,7 +7,7 @@ import { bundle } from "./bundle.mjs";
 import { details, saved } from "./serve.mjs";
 
 const MODULE = await bundle(
-  'export * from "./src/state"; export { session, start, onOpen } from "./src/session"; export { othersText, says } from "./src/words"; export { changed, look, seen, wanted } from "./src/detail"; export { flush } from "solid-js";',
+  'export * from "./src/state"; export { session, start, onOpen } from "./src/session"; export { head, othersText, says } from "./src/words"; export { changed, look, seen, wanted } from "./src/detail"; export { flush } from "solid-js";',
 );
 let loads = 0;
 
@@ -161,6 +161,12 @@ test("a screen of one server shows only what the program says about it now", asy
   assert.equal(tab.row("app-01").word, "clean");
   assert.equal((await answer({ ...cases["app-01"], word: "problem" })).detail.word, "problem");
 
+  // A check gets old by the clock alone, and the list can stay the same.
+  t.mock.timers.tick(60_000);
+  await settle();
+  assert.equal(tab.asked.length, 1);
+  assert.equal((await answer(cases["app-01"])).is, "shown");
+
   // One lost answer keeps the last detail, and the second one hides it. A 503 is a lost answer.
   tab.changed();
   await settle();
@@ -205,6 +211,14 @@ test("the text about a fix hides nothing else that is wrong", async () => {
     ["a check that passed only with the fix", { word: "clean", fix: "undone" }, "Fix undone, not checked since"],
   ];
   for (const [name, row, text] of cases) assert.equal(says({ name: "web-01", count, parts: [], whole: null, ...row }), text, name);
+});
+
+test("a line for the whole server hides no problem in the title", async () => {
+  const { head } = await import(`${MODULE}#${loads++}`);
+  const of = details("cases")["web-01"];
+  // On a distribution that is out of support, one check can run beside such a line.
+  const whole_line = { line: 9, time: null, state: "not_checked", reason: "no_checks_for_distribution" };
+  assert.deepEqual(head({ ...of, whole_line }), ["3 problems on web-01", "", of.count]);
 });
 
 test("only a clean check of every other server says that no other one has the problem", async () => {

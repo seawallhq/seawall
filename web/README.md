@@ -77,7 +77,7 @@ A source is every file in `web/` except these:
 *   [src/](src/main.tsx): the code of the page in SolidJS 2, and its style.
 *   [src/session.ts](src/session.ts): the session. It keeps the contract that [crates/web](../crates/web/README.md) gives.
 *   [src/state.ts](src/state.ts): what the program said last about each server. It waits for news and computes no state.
-*   [src/detail.ts](src/detail.ts): what the program said last about the one server or problem on the screen. It asks again when the list changes or an answer has no state, and drops an answer that comes too late.
+*   [src/detail.ts](src/detail.ts): what the program said last about the one server or problem on the screen. It asks again when the list changes, when an answer has no state, and after a minute. It drops an answer that comes too late.
 *   [src/places.ts](src/places.ts): the addresses of the screens.
 *   [src/app.tsx](src/app.tsx): the frame: the side bar, the header, and the screen of the address.
 *   [src/servers.tsx](src/servers.tsx): the list of servers, with its header, its groups, its rows and its legend.
