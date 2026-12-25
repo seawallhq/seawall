@@ -211,7 +211,7 @@ mod tests {
             assert!(
                 accounts.starts_with(
                     "root 0 0 /bin/bash set 0 99999 7 -1 -1 no yes 0700 yes yes\n\
-                     daemon 1 1 /usr/sbin/nologin locked 0 99999 7 -1 -1 no yes 0755 yes no\n"
+                     daemon 1 1 /usr/sbin/nologin locked 0 99999 7 -1 -1 no yes 0755 yes root\n"
                 ),
                 "{accounts}"
             );

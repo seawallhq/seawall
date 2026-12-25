@@ -147,8 +147,8 @@ fn fixtures_accounts_and_groups() {
                 "root 0 0 /bin/bash set 0 99999 7 -1 -1 no yes 0755 yes yes",
                 "_apt 42 65534 /usr/sbin/nologin locked 0 99999 7 -1 -1 no yes absent yes -",
                 "nobody 65534 65534 /usr/sbin/nologin locked 0 99999 7 -1 -1 no yes absent no -",
-                "systemd-network 998 998 /usr/sbin/nologin locked -1 -1 -1 -1 1 no yes 0755 yes no",
-                "seawall-read 999 989 /bin/sh locked -1 -1 -1 -1 -1 no yes 0755 yes no",
+                "systemd-network 998 998 /usr/sbin/nologin locked -1 -1 -1 -1 1 no yes 0755 yes root",
+                "seawall-read 999 989 /bin/sh locked -1 -1 -1 -1 -1 no yes 0755 yes root",
             ],
             vec!["root 0 -", "shadow 42 -", "adm 4 -"],
         ),
@@ -158,8 +158,8 @@ fn fixtures_accounts_and_groups() {
             62,
             vec![
                 "root 0 0 /bin/bash set 0 99999 7 -1 -1 no yes 0755 yes yes",
-                "tss 104 104 /bin/false locked -1 -1 -1 -1 -1 no yes 0755 yes no",
-                "sync 4 65534 /bin/sync locked 0 99999 7 -1 -1 no yes 0755 yes no",
+                "tss 104 104 /bin/false locked -1 -1 -1 -1 -1 no yes 0755 yes root",
+                "sync 4 65534 /bin/sync locked 0 99999 7 -1 -1 no yes 0755 yes root",
             ],
             vec!["root 0 -", "shadow 42 -", "adm 4 syslog"],
         ),
@@ -232,7 +232,7 @@ fn accounts_password_states() {
         );
         assert_eq!(
             value,
-            Ok(format!("a 1000 50 /bin/sh {want} yes 0755 no no")),
+            Ok(format!("a 1000 50 /bin/sh {want} yes 0755 no root")),
             "{field:?} {shadow:?}"
         );
     }
@@ -246,7 +246,7 @@ fn accounts_lines() {
         // Leading blanks, comments, empty lines and leading zeros.
         (
             "  a:x:1000:50::/h:/bin/sh\n#b:x:1:1::/:/x\n\n \t\n \t#c\n",
-            format!("a 1000 50 /bin/sh {rest} yes 0755 no no"),
+            format!("a 1000 50 /bin/sh {rest} yes 0755 no root"),
         ),
         (
             "a:x:00:0050::/h:/s",
@@ -255,11 +255,11 @@ fn accounts_lines() {
         // The edges of UID_MIN and of a UID, and a GID with no group.
         (
             "a:x:999:51::/h:/s",
-            format!("a 999 51 /s {rest} no 0755 yes no"),
+            format!("a 999 51 /s {rest} no 0755 yes root"),
         ),
         (
             "a:x:4294967295:4294967295::/h:/s",
-            format!("a 4294967295 4294967295 /s {rest} no 0755 no no"),
+            format!("a 4294967295 4294967295 /s {rest} no 0755 no root"),
         ),
         // An empty shell means /bin/sh. A shell can hold a colon, a blank and other bytes.
         (

@@ -289,7 +289,12 @@ pub fn accounts_value<E>(
         let (mode, owned) = match home {
             Ok(Some(meta)) => (
                 format!("{:04o}", meta.mode),
-                yes_no(meta.uid == account.uid),
+                // An account with UID 0 owns a folder of root itself.
+                match meta.uid {
+                    uid if uid == account.uid => "yes",
+                    0 => "root",
+                    _ => "no",
+                },
             ),
             Ok(None) => ("absent".to_string(), "-"),
             Err(_) => ("unreadable".to_string(), "-"),

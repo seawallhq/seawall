@@ -99,11 +99,12 @@ id = "accounts-home-owner-mode"
 title = "Login accounts own their home folder, closed to others"
 exposure = "privilege-escalation"
 read = [
-  { fact = "accounts", finding_when = { any_line = { 1 = { not_in = ["sync", "shutdown", "halt", "seawall-read", "seawall-write"] }, 4 = { not_in = ["/usr/sbin/nologin", "/sbin/nologin", "/usr/bin/nologin", "/bin/nologin", "/usr/bin/false", "/bin/false"] }, 15 = { equals = "no" } } } },
+  { fact = "accounts", finding_when = { any_line = { 1 = { not_in = ["sync", "shutdown", "halt"] }, 4 = { not_in = ["/usr/sbin/nologin", "/sbin/nologin", "/usr/bin/nologin", "/bin/nologin", "/usr/bin/false", "/bin/false"] }, 15 = { equals = "no" } } } },
+  { fact = "accounts", finding_when = { any_line = { 1 = { not_in = ["sync", "shutdown", "halt", "seawall-read", "seawall-write"] }, 4 = { not_in = ["/usr/sbin/nologin", "/sbin/nologin", "/usr/bin/nologin", "/bin/nologin", "/usr/bin/false", "/bin/false"] }, 15 = { equals = "root" } } } },
   { fact = "accounts", finding_when = { any_line = { 1 = { not_in = ["sync", "shutdown", "halt"] }, 4 = { not_in = ["/usr/sbin/nologin", "/sbin/nologin", "/usr/bin/nologin", "/bin/nologin", "/usr/bin/false", "/bin/false"] }, 13 = { mode_exceeds = "0750" }, 15 = { not_equals = "-" } } } },
   { fact = "accounts", finding_when = { any_line = { 1 = { not_in = ["sync", "shutdown", "halt"] }, 4 = { not_in = ["/usr/sbin/nologin", "/sbin/nologin", "/usr/bin/nologin", "/bin/nologin", "/usr/bin/false", "/bin/false"] }, 13 = { equals = "unreadable" } } } },
 ]
-advice = "The home folder of a login account belongs to another user, is open to other users, or cannot be read by root. Another user can then read its files, or plant a file such as .ssh/authorized_keys. Set the owner with chown <name> <folder> and the mode with chmod 0750 <folder>. When a site shares the folder on purpose, or a web server reads files in it, move the shared files elsewhere first. An unreadable folder is often a network mount that refuses root. For seawall-read and seawall-write, the owner is not checked: root owns their folders, so that they cannot change their SSH keys."
+advice = "The home folder of a login account belongs to another user, is open to other users, or cannot be read by root. Another user can then read its files, or plant a file such as .ssh/authorized_keys. Set the owner with chown <name> <folder> and the mode with chmod 0750 <folder>. When a site shares the folder on purpose, or a web server reads files in it, move the shared files elsewhere first. An unreadable folder is often a network mount that refuses root. For seawall-read and seawall-write, root must own the folder, .ssh and authorized_keys, with the group and modes of helper/install.md."
 refs = "cis-pending"
 
 [[check]]

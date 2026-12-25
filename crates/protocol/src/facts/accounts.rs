@@ -25,7 +25,8 @@ pub(super) const ACCOUNT_STATE: FactRecord = FactRecord {
 /// `accounts`: one line of 15 fields per account: name, UID, GID, shell, password state, minimum,
 /// maximum, warning, inactive and expiry (each a number, or `-1` when empty),
 /// `last_change_future`, `gid_known`, the mode of the home folder or `absent` or `unreadable`,
-/// `system`, and `home_owned`, which is `-` when the home folder has no mode.
+/// `system`, and `home_owned`: `yes` when the account owns its home folder, else `root` when root
+/// does, `no` for any other owner, and `-` when the home folder has no mode.
 pub(super) const ACCOUNTS: FactRecord = FactRecord {
     name: "accounts",
     implemented: true,
@@ -66,7 +67,7 @@ const ACCOUNT_FIELDS: &[FieldForm] = &[
     YES_NO,
     FieldForm::ModeOr(&["absent", "unreadable"]),
     YES_NO,
-    FieldForm::OneOf(&["yes", "no", "-"]),
+    FieldForm::OneOf(&["yes", "root", "no", "-"]),
 ];
 
 const GROUP_FIELDS: &[FieldForm] = &[NAME, COUNT, MEMBERS];

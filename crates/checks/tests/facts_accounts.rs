@@ -249,16 +249,17 @@ fn the_exceptions_of_the_system_accounts() {
 }
 
 /// The login folders of Seawall's accounts belong to root. The fault: they are a finding on every
-/// target, or a mode that opens one of them to others is none.
+/// target, a folder of a third account is none, or a mode that opens one of them to others is none.
 #[test]
 fn the_login_folders_of_seawall_belong_to_root() {
     for (name, home, finding) in [
-        ("seawall-read", "0750 yes no", false),
-        ("seawall-write", "0750 yes no", false),
-        ("seawall-read", "0755 yes no", true),
+        ("seawall-write", "0750 yes no", true),
+        ("seawall-read", "0750 yes root", false),
+        ("seawall-write", "0750 yes root", false),
+        ("seawall-read", "0755 yes root", true),
         ("seawall-write", "0770 yes yes", true),
         ("seawall-read", "unreadable yes -", true),
-        ("seawall-read2", "0750 yes no", true),
+        ("seawall-read2", "0750 yes root", true),
     ] {
         let line = format!("{name} 990 990 /bin/sh locked -1 -1 -1 -1 -1 no yes {home}");
         let want = if finding {
@@ -294,7 +295,7 @@ fn every_spelling_of_no_login_shell() {
             lists += 1;
         }
     }
-    assert_eq!(lists, 6);
+    assert_eq!(lists, 7);
 
     let finding = |name: &str| (State::Finding, vec![name.to_string()]);
     let clean = (State::Clean, vec![]);
