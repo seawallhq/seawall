@@ -666,6 +666,9 @@ fn firewall_input_loopback_guard() {
         ("udp sport 67 udp dport 68 accept", "yes"),
         ("ip daddr 224.0.0.251 udp dport 5353 accept", "yes"),
         ("ip6 daddr ff02::fb udp dport 5353 accept", "yes"),
+        // A match on a field of an option lets in TCP alone, so none of these takes a UDP packet.
+        ("tcp option maxseg size 5 udp dport 22 accept", "yes"),
+        ("tcp option @34,8,8 5 udp dport 22 accept", "yes"),
         ("tcp dport 23 drop", "yes"),
         ("udp dport 5353 accept", "no"),
         ("udp dport 68 accept", "no"),

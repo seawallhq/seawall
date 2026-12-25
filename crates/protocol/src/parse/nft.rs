@@ -157,8 +157,9 @@ pub(super) fn quoted(s: &str) -> String {
 /// Removes each `comment "..."`. The word `comment` counts only outside quoted text, so a log prefix
 /// that ends in it stays.
 ///
-/// nftables 1.0.2 prints the names in a match of iptables without quotes, so a name with a quote makes
-/// their number odd. Then it is not clear which text is quoted, and the word counts everywhere.
+/// The number of quotes can be odd: nftables 1.0.2 prints the names in a match of iptables without
+/// quotes, and every version prints a quote inside a comment without an escape. Then it is not clear
+/// which text is quoted, and the word counts everywhere.
 pub(super) fn drop_comments(s: &str) -> String {
     let paired = s.matches('"').count().is_multiple_of(2);
     let mut out = String::new();

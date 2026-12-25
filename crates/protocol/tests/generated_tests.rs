@@ -1035,7 +1035,7 @@ fn nft_a_slow_text_has_a_limit() {
         (
             "long-table",
             {
-                let hook = "type a hook input ;\n";
+                let hook = "type filter hook input ;\n";
                 let chains: String = (0..80_000)
                     .map(|i| format!("chain c{i} {{\n{hook}drop\n}}\n"))
                     .collect();

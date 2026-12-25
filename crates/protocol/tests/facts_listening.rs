@@ -209,6 +209,12 @@ fn nft_verdicts() {
             22,
             Allowed,
         ),
+        // nft prints a quote inside a comment as it is. The prefix ends in no word `comment`.
+        (
+            "tcp dport 22 log prefix \"ssh-comment \" accept comment \"x\"y\"",
+            22,
+            Allowed,
+        ),
         ("tcp dport 22 drop", 22, Blocked),
         ("tcp dport 22 jump missing", 22, Allowed),
         ("tcp dport {\n22,\n80\n} accept", 80, Allowed),

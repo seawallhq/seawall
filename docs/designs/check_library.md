@@ -1296,7 +1296,7 @@ One reader serves these facts and `listening`, and it reads what a rule lets in 
     So it rules them out only when it is not negated and none of its values is an extension header that the kernel steps over: hop-by-hop options, routing, fragment or destination options.
 *   **Missing options and chunks.** A packet of any protocol has no TCP option and no SCTP chunk, so a match that a missing one can meet implies no protocol.
     Examples are `sctp chunk data missing`, `tcp option maxseg != exists` and `sctp chunk data vmap { missing : accept }`.
-    The protocol follows only from `exists`, from `!= missing` and from a field of the option or the chunk, such as `sctp chunk data flags`.
+    The protocol follows only from `exists`, from `!= missing`, from a field of the option or the chunk, such as `sctp chunk data flags`, and from a raw option, such as `tcp option @34,8,8`.
     The helper looks at the form of the match and not at its elements, so any set or map of a chunk implies no protocol.
 *   **Statements.** The value after `set` or `to` is no match, except the keys of a map that looks it up.
 *   **Conntrack.** The source of `ct original` limits an accept, and the source of `ct reply` does not, because it is the server.
@@ -1343,7 +1343,8 @@ The helper reads both forms of `recent`, and it keeps a rule whose line starts w
 Any other comment is an unknown match, and none of its words is read as a part of the rule: the name of a set or of a `recent` list can be `accept` or `reject`.
 The matches after a comment count when its end is clear, as for `recent`, `match-set` and `#conn`.
 Otherwise they are left out up to the counter, which leaves the accept or jump of the rule with fewer matches, so an open port is not hidden.
-One case remains: nftables 1.0.2 prints such a name without quotes, and a name with a quote makes the number of quotes in the rule odd.
+A quote inside a name or a comment can make the number of quotes in the rule odd.
+nftables 1.0.2 prints such a name without quotes, and every version takes a comment with a quote as JSON and prints that quote without an escape.
 A log prefix that ends in `comment ` can then hide the verdict when more quoted text follows, and `listening` can say `blocked` for an open port.
 
 A rule of iptables with the target `NFQUEUE` prints as `queue`, or as `xt target "NFQUEUE"` when the extension files of iptables are missing.
