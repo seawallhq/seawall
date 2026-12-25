@@ -4,6 +4,8 @@
 # gh on PATH (scripts/tests/lib/pr_records.sh answers the comments, gh pr comment and gh pr edit). It needs
 # neither GitHub nor the network, and it runs the script from a copy outside the fixture's worktree, as the
 # runner does. The cases of the records mode private use the stand-in record store and node of pr_records.sh.
+#
+# check.sh runs this test when one of these changes: scripts/rebase-clean.sh
 set -uo pipefail
 
 root="$(cd "$(dirname "$0")/../.." && pwd)"

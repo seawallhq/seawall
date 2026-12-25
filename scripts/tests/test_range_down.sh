@@ -2,6 +2,8 @@
 # Tests how range/down.sh removes <dir>/run/, on temporary folders with no pid file, so it needs no virtual
 # machine. The file owner must go last: scripts/check-integration.sh stops only a range whose owner file
 # holds its token, so a removal that is cut short must leave that file for the next try.
+#
+# check.sh runs this test when one of these changes: range/down.sh
 set -uo pipefail
 
 root="$(cd "$(dirname "$0")/../.." && pwd)" || exit 1

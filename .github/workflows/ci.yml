@@ -1,6 +1,12 @@
 # ci: runs scripts/check.sh (build, unit tests and lint) on every pull request, in the merge queue and on
 # each push to main. It also builds the static helper on Linux and on macOS and compares the two.
 #
+# daily.yml calls this workflow every day and for a release, with the input without-macos. The two jobs that need
+# or compare a macOS build then do not run: a missing macOS machine is normal, and a called workflow has one result
+# for all its jobs. The push run on main compares the two systems for each merge, and release.yml makes its own
+# comparison. scripts/check.sh then runs everything, also the tests that it leaves out when nothing they test
+# changed (SEAWALL_CHECK_ALL).
+#
 # Four jobs stand in for a checksum in Git, because helper/SHA256SUMS is a build output. "helper-build" and
 # "helper-build-macos" build both architectures, each on its system.
 #
@@ -46,12 +52,20 @@ on:
   merge_group:
   push:
     branches: [main]
+  workflow_call:
+    inputs:
+      without-macos:
+        description: Leave out the macOS build of the helper and the comparison with it.
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
+# The event name keeps a push to main from cancelling the daily run. A called workflow has the context of its
+# caller.
 concurrency:
-  group: ci-${{ github.event.pull_request.number || github.ref }}
+  group: ci-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
 defaults:
@@ -236,6 +250,7 @@ jobs:
           RUSTC_WRAPPER: sccache
           CARGO_INCREMENTAL: "0"
           SCCACHE_IGNORE_SERVER_IO_ERROR: "1"
+          SEAWALL_CHECK_ALL: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/') }}
         run: |
           python3 --version
           log="${RUNNER_TEMP}/check.log"
@@ -362,6 +377,7 @@ jobs:
   # helper-compare then says NOT COMPARED.
   helper-build-macos:
     name: helper-build (macos)
+    if: ${{ !inputs.without-macos }}
     runs-on: macos-26
     # A cold build of both helpers.
     timeout-minutes: 45
@@ -435,7 +451,7 @@ jobs:
   # Compares the two systems. It never holds a merge.
   helper-compare:
     needs: [helper-build, helper-build-macos]
-    if: always()
+    if: ${{ always() && !inputs.without-macos }}
     runs-on: ubuntu-26.04
     timeout-minutes: 10
     steps:

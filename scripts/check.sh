@@ -5,6 +5,11 @@
 # and " tool-skips=<steps>" is added when a step was skipped because its tool is missing.
 # scripts/merge.sh accepts only a clean PASS line for the PR head with no tool skips.
 # A step the project does not have yet prints SKIP and does not change the result line.
+#
+# A shell test with the line "# check.sh runs this test when one of these changes: <paths>" is left out when none of
+# them differs from the merge base with origin/main. SEAWALL_CHECK_ALL=true runs every test, and the full size of a
+# Rust test that reads the variable, such as the stress test of crates/range-test. The daily run and a release set it
+# (.github/workflows/daily.yml).
 set -uo pipefail
 
 root="$(git rev-parse --show-toplevel)" || exit 1
@@ -18,6 +23,22 @@ else
 fi
 
 tool_skips=""
+
+# changed_since_main: every file that differs from the merge base with origin/main, in a commit, in the working tree
+# or as a file that Git does not track. A renamed file counts with both names.
+changed_since_main() {
+  local base
+  base="$(git merge-base origin/main HEAD 2>/dev/null)" || return 1
+  git -c core.quotePath=false diff --no-renames --name-only "$base" &&
+    git -c core.quotePath=false ls-files --others --exclude-standard
+}
+# Read once, because a fetch in another worktree can move origin/main during the run. Without an answer, every test
+# runs.
+changed_files=""
+if [ "${SEAWALL_CHECK_ALL:-}" != true ]; then
+  changed_files="$(changed_since_main)" || SEAWALL_CHECK_ALL=true
+fi
+export SEAWALL_CHECK_ALL="${SEAWALL_CHECK_ALL:-}"
 
 fail() {
   echo "check.sh: FAIL $1"
@@ -145,7 +166,7 @@ python3 scripts/check_docs.py || fail docs
 # The TLA+ specs of specs/, with the pinned everystate (docs/dependencies.md): each main config
 # must check clean and each seeded config must find its violation, as specs/suite.json lists.
 # Without everystate the step is a tool skip, and SEAWALL_SPECS_SKIPPED tells
-# scripts/tests/test_record_conform.sh to skip too. A tree without specs/suite.json, such as
+# scripts/tests/test_record_conform.sh and test_signed_plans_conform.sh to skip too. A tree without specs/suite.json, such as
 # the temporary repositories of the shell tests, has no specs to check.
 everystate_version="everystate 0.4.14"
 if [ ! -f specs/suite.json ]; then
@@ -168,8 +189,38 @@ else
 fi
 
 step shell-tests
+# is_left_out <test>: whether the test has the line with its paths and none of them changed. A path that ends in /
+# is a folder. The test itself, this script, the shared shell files and the workflows always count. A path that does
+# not exist fails the step, because a rename would otherwise turn the test off.
+is_left_out() {
+  local test="$1" line path file
+  local paths=()
+  line="$(sed -n 's/^# check\.sh runs this test when one of these changes: *//p' "$test")"
+  [ -n "$line" ] || return 1
+  read -r -d '' -a paths <<<"$line"
+  for path in "${paths[@]}"; do
+    if [ ! -e "$path" ]; then
+      echo "$test: the path $path does not exist" >&2
+      fail "shell-tests ($test)"
+    fi
+  done
+  [ "$SEAWALL_CHECK_ALL" != true ] || return 1
+  paths+=("$test" scripts/check.sh scripts/tests/lib/ scripts/lib/ .github/workflows/)
+  while IFS= read -r file; do
+    for path in "${paths[@]}"; do
+      case "$path" in
+        */) [[ "$file" != "$path"* ]] || return 1 ;;
+        *) [ "$file" != "$path" ] || return 1 ;;
+      esac
+    done
+  done <<<"$changed_files"
+}
 for test in scripts/tests/*.sh; do
   [ -e "$test" ] || continue
+  if is_left_out "$test"; then
+    skip "shell-tests ($test)" "nothing that it tests changed"
+    continue
+  fi
   bash "$test" || fail "shell-tests ($test)"
 done
 

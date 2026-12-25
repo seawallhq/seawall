@@ -2,6 +2,8 @@
 # Tests scripts/advisory-feeds.sh, which .github/workflows/advisory-feeds.yml runs once a week, with a stub
 # seawall-fetch and a stub gh on PATH, and checks the workflow file itself: its triggers, its tokens, its pins
 # and its time limits. Uses no network.
+#
+# check.sh runs this test when one of these changes: scripts/advisory-feeds.sh
 set -uo pipefail
 
 while IFS= read -r var; do unset "$var"; done < <(compgen -e | grep -E '^(GIT_|GITHUB_|GH_)')

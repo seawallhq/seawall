@@ -2,6 +2,8 @@
 # Tests how range/up.sh gives QEMU the two loader devices, which clear at each reset what the UEFI firmware
 # reads at its start: the function has_loader, the check that calls it, and the function start_machine. It takes
 # them out of the script and runs them with sh and with stub programs, so it starts no virtual machine.
+#
+# check.sh runs this test when one of these changes: range/up.sh
 set -uo pipefail
 
 # Inside the pre-push hook, the GIT_* variables point at the real repository.

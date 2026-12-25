@@ -5,6 +5,8 @@
 # answers the comments), so the test needs neither GitHub nor the network. Each rebase is a real run of this
 # tree's scripts/rebase-clean.sh, so the round comments are the script's own output. Every
 # case runs merge.sh with --dry-run, and every other merge rule holds unless the case says otherwise.
+#
+# check.sh runs this test when one of these changes: scripts/merge.sh scripts/rebase-clean.sh scripts/check-integration.sh
 set -uo pipefail
 
 root="$(cd "$(dirname "$0")/../.." && pwd)"
