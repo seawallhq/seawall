@@ -190,7 +190,7 @@ The entry of a `discover` in `domains` has these fields. When the run ended befo
 | --- | --- |
 | `domain` | The name |
 | `truncated` | `time` when the 30 minutes of the domain ended before every answer was there, and `null` otherwise |
-| `ct` | `crt.sh` and `certspotter`, each with `state` (`ok`, `failed` or `off`), `reason` (why it failed, such as `timeout` or `http_503`), `truncated` (the limit that cut the answer: `names`, `pages` or `bytes`) and `names` (how many names it gave). `off` means that nobody asked the service |
+| `ct` | `crt.sh` and `certspotter`, each with `state`, `reason`, `truncated` and `names`. `state` is `ok`, `failed` or `off`. `reason` says why it failed, such as `timeout` or `http_503`. `truncated` is the limit that cut the answer: `names`, `pages` or `bytes`. `names` is how many names it gave. `off` means that nobody asked the service |
 | `wildcard_dns` | `cname` and `addresses`, which the DNS servers give for a name that does not exist. `null` when they give none |
 | `wildcard_reason` | Why the run does not know whether the domain has such an answer, or `null` |
 | `hosts` | The numbers `found`, `new`, `changed`, `gone` and `unanswered`. `unanswered` counts the names with a DNS answer that failed |
@@ -199,7 +199,14 @@ A daily run writes its `intent` line, one `proof` or `refusal` line for each dom
 
 A `discover` writes its `intent` line, the `proof` line of its domain, nine `check` lines about the domain, the lines of its hosts and its `outcome` line. When the domain is not proved, a `refusal` line follows the `proof` line, and there is no `check` and no `discovery` line. When the lookup of the proof failed, the `refusal` line stands in place of the `proof` line.
 
-A `discovery` line says what the run knows about one host. A run writes one for a host that is new, that came back, or that is gone. It also writes one when the alias, the addresses, their class or their provider changed, when it learnt an owner or a reverse name that an earlier run did not get, and when a certificate search names the host for the first time. An unchanged host gets no line.
+A `discovery` line says what the run knows about one host. An unchanged host gets no line. A run writes a line in these cases:
+
+*   The host is new, came back, or is gone.
+*   Its alias, its addresses, their class or their provider changed.
+*   The run learnt an owner or a reverse name that an earlier run did not get.
+*   A certificate search names the host for the first time.
+
+The line has these fields:
 
 *   `names` lists the host, and then each name that it is an alias of, link by link. `cname` is the first of these other names, or `null`.
 *   `addresses` lists the addresses in order. Each has these fields:
@@ -211,7 +218,7 @@ A `discovery` line says what the run knows about one host. A run writes one for 
 *   `sources` says where the name comes from, in this run or an earlier one: `crt.sh`, `certspotter`, `label` (the list of host labels), and `dns` when DNS gave an address or an alias.
 *   `wildcard_certificate` is true when a certificate for `*.` covers the host.
 *   `new` is true when the record has no earlier line of the host.
-*   `gone` is true when the host is no host any more. The line then has no address and no alias, and `sources` and `wildcard_certificate` are those of the last line.
+*   `gone` is true when the run no longer found the host. The line then has no address and no alias, and `sources` and `wildcard_certificate` are those of the last line.
 
 A `check` line of a `discover` has the state `finding`, `clean`, `check_failed` or `not_checked`:
 
@@ -220,7 +227,7 @@ A `check` line of a `discover` has the state `finding`, `clean`, `check_failed` 
 *   `results` holds one result with `address`, `port`, `value`, `state`, `reason` and `evidence`. `address` and `port` are `null`. `value` is what the DNS answers say, and `null` when one of them failed. `evidence` is a list of texts.
 *   `reason` of the line is that of its result, and `null` for `finding` and `clean`. `not_checked` has `no_spf`, `no_dmarc`, `no_selector`, `no_mx` or `no_cname`: the record that the check reads is not there. `check_failed` says why a DNS answer failed, such as `timeout` or `servfail`. It is `servers_disagree` when two name servers of the domain hold different records, and `time_limit` when the 30 minutes ended first.
 *   The check `cname-dangling` has a line for each host that is an alias, and one more when the alias is removed. The line comes before the `discovery` line of the host.
-*   A `stop` before the last answer about the domain itself gives nine lines with the state `not_checked`, the reason `stopped` and no result. A `stop` during the search for hosts gives such a line for each host that was an alias in the record and has no `check` line of this run. No `discovery` line follows it.
+*   A `stop` before the last answer about the domain itself gives nine lines with the state `not_checked`, the reason `stopped` and no result. A `stop` during the search for hosts gives such a line for some hosts: those that are an alias in the record and have no `check` line of this run. No `discovery` line follows it.
 
 The `outcome` of both kinds of run has one of these states:
 
