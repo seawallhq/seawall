@@ -1018,6 +1018,12 @@ pub(crate) fn wire_name(name: &str) -> Result<Name, ProtoError> {
     Name::from_labels(name.split('.').map(str::as_bytes))
 }
 
+/// The name whose PTR record holds the reverse name of an address, in the form of [`valid_name`].
+pub fn reverse_name(address: IpAddr) -> String {
+    let name = Name::from(address).to_ascii();
+    name.trim_end_matches('.').to_owned()
+}
+
 fn expiry(ttl: u32) -> Instant {
     Instant::now() + Duration::from_secs(ttl.into()).min(MAX_ZONE_TIME)
 }

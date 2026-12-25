@@ -49,6 +49,7 @@ No command sends these three operations, and an approved file does not run yet.
 `domain_add` makes the proof token of a domain of the scope file.
 `domain_prove` asks the lookup service for the proof record and writes the result (`src/domain_flow.rs`).
 `discover` starts a run that checks the proof of one domain and then its mail and DNS settings (`src/runs.rs`, `src/passive.rs`).
+The run then searches for the hosts of the domain, in the certificate logs and in DNS (`src/discovery.rs`).
 `domain_daily` starts a run that checks the proof of every domain.
 One run of domains goes at a time, one `domain_daily` more can wait, and `stop` ends both at once.
 At start, before it binds the socket, the gateway reads the record once (`src/startup.rs`).
@@ -151,6 +152,8 @@ The step `feature-leak` of [scripts/check.sh](../../scripts/check.sh) fails when
 *   [src/runs.rs](src/runs.rs): `discover` and `domain_daily`, with the running and the waiting place, the thread of a run, its stop, and its record lines.
 *   [src/passive.rs](src/passive.rs): the mail and DNS checks of a `discover`: which records the run asks for, how many requests are open at once, and the result of each check.
     It sends no request itself and writes no line.
+*   [src/discovery.rs](src/discovery.rs): the search for the hosts of a domain in a `discover`: which names and addresses the run asks about, which names are hosts, and what each line about a host says.
+    It gets its requests and its writes from `runs.rs`, so its tests need no socket and no record.
 *   [src/approvers.rs](src/approvers.rs): the two approvers files of the tool's machine, and the check of a signature for `fix_approve` and before each `cancel`.
 *   [src/config.rs](src/config.rs): the configuration file: its size limit, its keys, their ranges and their defaults.
     The loader of the table `[advisories]` is in [crates/advisories](../advisories/README.md).

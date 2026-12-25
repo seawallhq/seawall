@@ -508,10 +508,9 @@ The cases run in this order:
 | `lookup-capture` | The capture of `tool` shows no packet to an address outside the range, apart from the two planted ones. A packet with an IP protocol that the check does not know, such as AH, fails the case. `tcpdump` reports 0 dropped packets. The case needs `lookup-resolve` and `lookup-planted` |
 | `discovery-zones` | Each address of both name servers gives the proof record of all five test domains. The lookup service gives the planted records of `bare.test`, `multi.test` and `lookups.test` |
 | `discovery-stubs` | Each stub fails with the switch `fail` and answers again with `ok`. Cert Spotter gives pages of 125 entries with `paged`. RDAP gives the network of `shop.range.test` |
-| `discovery-run` | The gateway makes a token for `range.test`, `clean.test` and `bare.test`, and both name servers serve it. `seawall discover --wait` then gives the expected state of each of the nine checks: findings on `range.test`, all clean on `clean.test`, and missing records on `bare.test`. `web-planted` then logs a request on each of its two addresses. Its whole log has no request from outside its own container. `scripts/verify_chain.py` accepts the exported record |
+| `discovery-run` | The gateway makes a token for `range.test`, `clean.test` and `bare.test`, and both name servers serve it. `seawall discover --wait` then gives the expected state of each of the nine checks: findings on `range.test`, all clean on `clean.test`, and missing records on `bare.test`. `seawall domain hosts` lists the six hosts of `range.test`, also `ssh`, which only a certificate names, and `cname-dangling` has a finding for `old`. A second run on `range.test` with the switch `fail` for crt.sh gives the reason `http_503` and changes no host. `web-planted` then logs a request on each of its two addresses. Its whole log has no request from outside its own container. `scripts/verify_chain.py` accepts the exported record |
 
 `discovery-zones` and `discovery-stubs` check what the range serves.
-No case looks for the hosts of a domain yet.
 The cases of `discovery` run without a capture check, because `lookup-capture` stops the capture of `tool` before them.
 The requests to `web-planted` start inside its own container, so `tool` never sends it a packet.
 

@@ -8,7 +8,7 @@ Run the steps from the root of a copy of this repository. The steps that write u
 
 *   A Debian 13 or Ubuntu 24.04 machine with systemd. It needs SSH access to each target.
 *   For the lookup service, outbound DNS to the internet: UDP and TCP port 53 to any public address. A local resolver is not enough, because the service asks the authoritative servers itself. Without this access every lookup fails, while the unit still shows as active.
-*   For the same service, outbound HTTPS to the internet: TCP port 443. The service also needs the certificate store of the system, which the package `ca-certificates` installs. The service uses both to search certificates and to look up who owns an address. No operation of the gateway asks for that yet. Without the store, the service still starts and answers DNS lookups, and prints one line to its journal.
+*   For the same service, outbound HTTPS to the internet: TCP port 443. The service also needs the certificate store of the system, which the package `ca-certificates` installs. The service uses both to search certificates and to look up who owns an address, for `seawall discover`. Without the store, the service still starts and answers DNS lookups, and prints one line to its journal.
 *   The Rust toolchain that `rust-toolchain.toml` pins, to build the programs and the helper. rustup installs it.
 
 The gateway and the command line are small. A test run measured these figures, with an `aarch64` Linux build of `cargo build --release --locked`. An `x86_64` build can differ, and the executor was not part of the run.
@@ -131,7 +131,7 @@ host_key = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAA..."
 
 On the target, `cat /etc/ssh/ssh_host_ed25519_key.pub` prints its host key line. The design gives the rules of the file in "Processes on the tool's machine", under "Scope file".
 
-The file can also hold up to five `[[domain]]` tables for domain assessment. The gateway operations `domain_add`, `domain_prove`, `discover` and `domain_daily` read them. `seawall discover <domain>` checks the mail and DNS settings of a domain in these tables. It needs a proof record in the DNS zone of the domain. The operation `domain_add` gives that record, and no command of `seawall` sends it yet ([agents.md](agents.md), "The domain_add operation"). When you check no domain, leave the tables out. The gateway checks them, and one bad table makes the whole file invalid. A gateway or an executor from before these tables refuses a file that has one, so replace all programs first. [docs/designs/domain_assessment.md](designs/domain_assessment.md), "Scope file", gives the rules.
+The file can also hold up to five `[[domain]]` tables for domain assessment. The gateway operations `domain_add`, `domain_prove`, `discover` and `domain_daily` read them. `seawall discover <domain>` checks the mail and DNS settings of a domain in these tables and searches for its hosts. It needs a proof record in the DNS zone of the domain. The operation `domain_add` gives that record, and no command of `seawall` sends it yet ([agents.md](agents.md), "The domain_add operation"). When you check no domain, leave the tables out. The gateway checks them, and one bad table makes the whole file invalid. A gateway or an executor from before these tables refuses a file that has one, so replace all programs first. [docs/designs/domain_assessment.md](designs/domain_assessment.md), "Scope file", gives the rules.
 
 ## 6. Start the gateway
 
@@ -174,7 +174,7 @@ A failed run of `seawall-retest.service` shows in the system journal. The failur
 
 ## 9. Start the lookup service
 
-The lookup service asks DNS servers on the internet for domain assessment. It can also search crt.sh for certificates, and ask the address registries who owns an address. A second certificate search service, Cert Spotter, is off until you turn it on ("Turn on Cert Spotter", at the end of this step). The lookup service holds no key. The gateway asks it only for the operations `domain_prove`, `discover` and `domain_daily`, which need only DNS. `seawall discover` sends `discover`. No command of `seawall` and no timer sends the other two yet.
+The lookup service asks DNS servers on the internet for domain assessment. It also searches crt.sh for certificates, and asks the address registries who owns an address. A second certificate search service, Cert Spotter, is off until you turn it on ("Turn on Cert Spotter", at the end of this step). The lookup service holds no key. The gateway asks it only for the operations `domain_prove`, `discover` and `domain_daily`. Only `discover` needs more than DNS. `seawall discover` sends `discover`. No command of `seawall` and no timer sends the other two yet.
 
 ```sh
 sudo install -o root -g root -m 0644 packaging/seawall-lookupd.service /etc/systemd/system/
@@ -235,7 +235,7 @@ A certificate search asks crt.sh only. The vendor of Cert Spotter limits the use
 
 Decide whether your use fits these words before you turn Cert Spotter on.
 
-Without Cert Spotter, a search depends on crt.sh alone. crt.sh is often not available, and a search then gives no name from the certificate logs. No operation of the gateway searches for certificates yet.
+Without Cert Spotter, a search depends on crt.sh alone. crt.sh is often not available, and a search then gives no name from the certificate logs. `seawall discover` then still finds the hosts that DNS shows for a list of common names, and the hosts of earlier runs.
 
 1.  Install the programs of this version first. An older `seawall-lookupd` does not know the argument `--certspotter` and stops with a usage error.
 2.  Open a drop-in file for the unit:

@@ -1,4 +1,4 @@
-//! The direct reads of the record for `init`, `evidence` and `status`: the verification of the
+//! The direct reads of the record for `init`, `evidence`, `status` and `domain`: the verification of the
 //! hash chain with its one retry, and the failure of a read.
 
 use std::path::Path;

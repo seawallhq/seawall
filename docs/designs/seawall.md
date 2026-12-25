@@ -732,8 +732,8 @@ The other built-in checks are in [check_library_catalogue.md](check_library_cata
     With the argument `--certspotter`, which the unit does not pass, it also asks a second certificate search service, Cert Spotter.
     It runs as `seawall-lookup`, holds no key and writes no record line.
     It listens on `/run/seawall-lookup/lookup.sock`, where only root and `seawall-gw` can connect.
-    The gateway asks it for `domain_prove`, `discover` and `domain_daily`, which need only DNS.
-    No gateway operation asks for certificates or address owners yet.
+    The gateway asks it for `domain_prove`, `discover` and `domain_daily`.
+    Only `discover` asks for certificates and for the owners of addresses.
     [domain_assessment.md](domain_assessment.md), "The lookup service", gives its messages, limits and sandbox.
 *   **Roles** are two system groups, `seawall-operators` and `seawall-approvers`.
     The gateway reads the caller's user from the socket.
@@ -749,7 +749,7 @@ The other built-in checks are in [check_library_catalogue.md](check_library_cata
     [models_local_operation.md](models_local_operation.md), "Drafts, the content store and approval", gives `draft_add`, `check_approve` and `check_withdraw`, which store a draft check file, approve it and withdraw it.
     [domain_assessment.md](domain_assessment.md), "Gateway operations", gives the last four.
     Executor operations: `apply`, `cancel`, `confirm`, `reverse`.
-    On the gateway socket, every request of a user with a role, but an answered `plan_show`, `status`, `report`, `advisories_status` and `advisories_import` that finds no change, and a `fix_settle` that finds nothing to settle or that the plan table refuses ("`fix_settle`"), writes at least one record line, a `scope_check` of several targets writes one line for each target, a run of `check` writes its `run` lines, one `read` line for each read and one line for each check and target, or one target line for a target on which no check has a line, a `retest` writes its `run` lines and one line for each check that it runs ("Re-test"), a `domain_daily` writes an `intent` line, one line for each domain and an `outcome` line, and a `discover` writes an `intent` line, the lines of its proof check and of each outside check, and an `outcome` line.
+    On the gateway socket, every request of a user with a role, but an answered `plan_show`, `status`, `report`, `advisories_status` and `advisories_import` that finds no change, and a `fix_settle` that finds nothing to settle or that the plan table refuses ("`fix_settle`"), writes at least one record line, a `scope_check` of several targets writes one line for each target, a run of `check` writes its `run` lines, one `read` line for each read and one line for each check and target, or one target line for a target on which no check has a line, a `retest` writes its `run` lines and one line for each check that it runs ("Re-test"), a `domain_daily` writes an `intent` line, one line for each domain and an `outcome` line, and a `discover` writes an `intent` line, the lines of its proof check, of each outside check and of each host that is new, changed or gone, and an `outcome` line.
     A line on a stop place that is not a `stop` is the exception: it does not run and writes no record line (below).
     An import of security data writes one line for each release whose data changed or was refused, or one for a generation that was refused as a whole.
     Every response after a written line carries `fingerprint`, the fingerprint of the last line the request wrote.
@@ -1588,7 +1588,7 @@ The reasons are in the author's landscape research and the investigation notes, 
 *   **Privacy.** The tool sends nothing off its machine except SSH to the targets.
     The program `seawall-fetch` sends HTTPS requests for the public security feeds when an operator starts it, and no service starts it yet ([check_library_advisories.md](check_library_advisories.md), "Fetch and conversion").
     The lookup service `seawall-lookupd` sends DNS queries to the internet when the gateway asks it, for `domain_prove`, `discover` and `domain_daily`.
-    It can also send HTTPS requests with a domain name to crt.sh, and with an address to the address registries, and no gateway operation asks for them yet ([domain_assessment.md](domain_assessment.md), "The lookup service" and "Outbound traffic").
+    For `discover`, it also sends HTTPS requests with the domain name to crt.sh, and with the addresses of its hosts to the address registries ([domain_assessment.md](domain_assessment.md), "The lookup service" and "Outbound traffic").
     Cert Spotter gets the domain name too, but only when the operator turned it on with `--certspotter`.
 *   **Rollback.** Every applied step has a saved state on the target and a reverse.
 *   **Uninstall.** `seawall uninstall` reverses nothing on a target: a step that stays applied stays, except that a firewall step lasts only until the next reboot, because the commands remove the firewall boot unit and its table file.
@@ -1914,7 +1914,7 @@ Crate order, each depending only on those before it: `evidence`.
     `main.rs` holds the parser and the dispatch, and each command group has its file in `src/commands/`.
     Setup and record: `init` (creates the installation identifier and the two SSH key pairs, each readable only by its service user), `key create` and `key show` (the approver's signing key, in `src/commands/key.rs`), `probe key` (the gateway's SSH key for the probe, [domain_assessment.md](domain_assessment.md), "The probe key writer"), `scope check`, `evidence verify`, `evidence export <dir>`, `evidence anchor <file>`.
     Checks: `check [--target <name>]`, `status`, `report [--target <name>]`.
-    Domains: `discover <domain> [--wait]`, in `src/commands/discover.rs` ([domain_assessment.md](domain_assessment.md), "Command line").
+    Domains: `discover <domain> [--wait]`, in `src/commands/discover.rs`, and `domain hosts <domain>`, in `src/commands/domain.rs` ([domain_assessment.md](domain_assessment.md), "Command line").
     Fixes and control: `fix plan <target> <check> [<argument>]`, `fix approve <plan>...`, `fix export <plan>... --out <folder>`, `fix manual <plan>`, `fix reverse <plan>`, `fix settle <target>`, `retest`, `stop`, `resume`, `uninstall`.
     Security data: `advisories import`, `advisories status`.
     Models: `model statement`.
@@ -1924,7 +1924,7 @@ Crate order, each depending only on those before it: `evidence`.
     *   Output.
         Without `--json`, the result goes to standard output in lines, an error goes to standard error as `seawall: <text>`, and the last line of standard output is `fingerprint: <fp>` or `fingerprint: unknown`.
         With `--json`, a global flag that goes before or after the command words, standard output is one JSON object on one line with `ok`, `error` (a reason or null), `detail` (text or null), the fields of the command and `fingerprint` (null when unknown).
-        The exit code is 0 when the command did what it asked and, for `scope check`, `check`, `retest` and `status`, every result is `clean` (for `scope check`, with no approver key finding), for `report` the answer's `exit` is 0, for `discover` the run started or, with `--wait`, completed with every check `clean`, and for `advisories import` and `advisories status` every release has data that is not stale.
+        The exit code is 0 when the command did what it asked and, for `scope check`, `check`, `retest` and `status`, every result is `clean` (for `scope check`, with no approver key finding), for `report` the answer's `exit` is 0, for `discover` the run started or, with `--wait`, completed in its time with every check `clean`, for `domain hosts` the record has a host of the domain, and for `advisories import` and `advisories status` every release has data that is not stale.
         It is 2 for a usage error, and 1 otherwise.
     *   `init [--etc <dir>] [--keys <dir>] [--record <dir>] [--gateway-user <name>] [--executor-user <name>]`, with the defaults `/etc/seawall`, `/var/lib/seawall/keys`, `/var/lib/seawall/record`, `seawall-gw` and `seawall-exec`.
         It looks up both users first.
