@@ -2371,8 +2371,9 @@ mod tests {
         assert!(counts.reads > 0 && counts.reads < 100, "{counts}");
         assert_eq!((counts.failed, counts.wrong), (counts.reads, 0));
         assert_eq!(counts.error, "cannot read");
+        // A slow machine also makes too few replacements, and that fault then ends the error.
         assert!(
-            counts.check().unwrap_err().ends_with("not 2000 reads"),
+            counts.check().unwrap_err().contains("not 2000 reads"),
             "{counts}"
         );
     }
