@@ -791,6 +791,9 @@ async fn a_truncated_reply_counts_only_when_it_is_whole_over_tcp() {
         ];
         assert_eq!(list(&proof.servers), expected, "{case}");
         assert_failed_by(&proof, &["ns1.z.test"]);
+        let timeout = no_texts(Some(ResolveError::Timeout));
+        let outcome = agreed(&world, "_seawall-proof.z.test").await;
+        assert_eq!(outcome, timeout, "{case}");
 
         // For `resolve`, the same server gives no reply.
         let mut world = World::new(&[("z.test", &["ns1.z.test"], &Z_GLUE[..1])]).await;
@@ -1002,6 +1005,7 @@ async fn the_servers_must_agree() {
         has(&texts)
     };
     let no_name = || Act::Send(code(ResponseCode::NXDomain));
+    let beside_another = || Act::Send(answer(&["other.z.test TXT a", "z.test TXT a"]));
     let disagree = || no_texts(Some(ResolveError::Disagree));
     // What the servers reply to the TXT question. Z1 and Z6 are the addresses of the first one.
     let cases = [
@@ -1039,6 +1043,16 @@ async fn the_servers_must_agree() {
             "no record and no name",
             vec![(Z1, has(&[])), (Z2, no_name())],
             disagree(),
+        ),
+        (
+            "no name on both",
+            vec![(Z1, no_name()), (Z2, no_name())],
+            (Rcode::Nxdomain, None, Vec::new()),
+        ),
+        (
+            "the text of another name first",
+            vec![(Z1, beside_another()), (Z2, beside_another())],
+            texts(&["a"]),
         ),
         (
             "another record after the 64th",
@@ -1132,6 +1146,15 @@ async fn an_alias_needs_all_servers_of_its_target() {
     let mut world = linked(&[link], &target, &target).await;
     world.server(Z2, serves(&z(&["www.z.test TXT a"]))).await;
     assert_eq!(agreed(&world, "www.z.test").await, disagree());
+
+    // Nine links in one zone, one in each reply. The limit of 8 counts over all steps.
+    let mut world = World::new(&[("z.test", &["ns1.z.test"], &Z_GLUE[..1])]).await;
+    let links = (0..9).map(|n| format!("l{n}.z.test CNAME l{}.z.test", n + 1));
+    let mut records: Vec<String> = links.collect();
+    records.extend(["z.test NS ns1.z.test", Z_GLUE[0], "l9.z.test TXT a"].map(str::to_owned));
+    world.server(Z1, serves(&records)).await;
+    let limit = no_texts(Some(ResolveError::Limit));
+    assert_eq!(agreed(&world, "l0.z.test").await, limit);
 }
 
 // ---------------------------------------------------------------------------------------------

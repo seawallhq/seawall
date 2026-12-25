@@ -7,8 +7,8 @@
 //! compares their answers. [`lookup`] holds the messages of the lookup socket, and [`line`] reads
 //! and writes them, one line each, within a byte limit. [`proof`] proves the control of a domain by
 //! a DNS record and judges the content of a proof file, and [`state`] folds the results from the
-//! lines of the record. [`decision`] holds the other state of a domain, the one that an approver signs: it
-//! makes the next state from a decision, writes and parses it, and checks the signature.
+//! lines of the record. [`decision`] holds the other state of a domain, the one that an approver
+//! signs: it makes the next state from a decision, writes and parses it, and checks the signature.
 //! [`allowlist`] renders the signed states as the file that the operator installs on the probe, reads
 //! that file, and finds the decisions that an installed section lacks. [`protocol`] holds the
 //! messages between the gateway and the probe. [`runs`] makes run ids, and [`reasons`] names why

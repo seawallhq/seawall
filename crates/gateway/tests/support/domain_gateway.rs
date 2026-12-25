@@ -424,8 +424,8 @@ pub fn texts(name: &str, texts: &[&str]) -> Response {
     resolved(name, Rcode::Noerror, None, answers)
 }
 
-/// The fake lookup service. The test takes each lookup itself and decides what comes back. An `end_run` gets its answer at once, because the time of the one at the end of a run
-/// is open.
+/// The fake lookup service. The test takes each lookup itself and decides what comes back. An
+/// `end_run` gets its answer at once, because the time of the one at the end of a run is open.
 pub struct Service {
     runtime: Runtime,
     /// The calls whose request has arrived, from a task that accepts every connection. A wait on the
