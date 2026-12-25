@@ -1,0 +1,9 @@
+==> /etc/sysctl.d/50-seawall-exact.conf <==
+net.ipv4.conf.all.rp_filter = 0
+
+==> /etc/sysctl.d/60-seawall-glob.conf <==
+net.ipv4.conf.*.rp_filter = 1
+systemd-sysctl: exit 0
+net.ipv4.conf.all.rp_filter = 0
+net.ipv4.conf.default.rp_filter = 2
+net.ipv4.conf.lo.rp_filter = 1

@@ -1,0 +1,3 @@
+insmod /lib/modules/6.8.0-155-generic/kernel/net/ipv4/udp_tunnel.ko.zst 
+insmod /lib/modules/6.8.0-155-generic/kernel/net/ipv6/ip6_udp_tunnel.ko.zst 
+insmod /lib/modules/6.8.0-155-generic/kernel/net/sctp/sctp.ko.zst 

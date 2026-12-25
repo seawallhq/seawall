@@ -1,0 +1,3 @@
+insmod /lib/modules/6.12.121+deb13-cloud-amd64/kernel/net/ipv4/udp_tunnel.ko.xz 
+insmod /lib/modules/6.12.121+deb13-cloud-amd64/kernel/net/ipv6/ip6_udp_tunnel.ko.xz 
+insmod /lib/modules/6.12.121+deb13-cloud-amd64/kernel/net/sctp/sctp.ko.xz 

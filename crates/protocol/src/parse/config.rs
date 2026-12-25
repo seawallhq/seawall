@@ -557,7 +557,7 @@ fn is_size(value: &str) -> bool {
 /// host and the port, such as a token in the path or the query. When a `/`, `?` or `#` stands between
 /// the scheme and the last `@`, the text after that `@` can be the host, after a password that is not
 /// escaped, or a part of the path or the query. Such a URL prints no host, only its scheme.
-fn blank_url(url: &str) -> String {
+pub(super) fn blank_url(url: &str) -> String {
     let is_scheme = |text: &str| {
         !text.is_empty()
             && text
