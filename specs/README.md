@@ -56,7 +56,7 @@ The constants stay small, so that the whole suite finishes in about two minutes:
 *   SignedPlans: two blocks, two enrolled keys and a rogue key, and two helper processes at once. The clock runs from 0 to 4, with a day of 1. Each helper process has the signed recipe or another one. About 511,000 distinct states.
 *   Record: one plan, one restart of the gateway, and plan logs of at most 7 lines. Every record write can fail. About 488,000 distinct states.
 
-On a busy laptop with 10 cores, `everystate test specs/suite.json` checks the 28 configs in about 80 seconds. The two slowest configs, `FixFlow.cfg` and `FixFlow.Settle.cfg`, each take all of that time, and the others run beside them. `SignedPlans.cfg` takes about 15 seconds.
+On a busy laptop with 10 cores, `everystate test specs/suite.json` checks the 28 configs in about 56 seconds. The two slowest configs, `FixFlow.cfg` and `FixFlow.Settle.cfg`, each take all of that time, and the others run beside them. `SignedPlans.cfg` takes about 34 seconds.
 
 `View` of FixFlow makes the compared state smaller and removes no behavior. It leaves out of the compared state a value that no later step and no invariant reads, such as the reason of a reverse that has ended. The comment of `View` in [FixFlow.tla](FixFlow.tla) names each value.
 

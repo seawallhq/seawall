@@ -980,6 +980,7 @@ It gives the text of this table, by the `reason` and the `cancel_error` of the r
 | `recovery_timeout` | Any | the target or the executor answers too slowly: repair the connection or the executor | Settle |
 | Any other | Any | the gateway did not settle the plan: `<reason>`. "The scope_check operation" of docs/agents.md gives the cause: repair it | Settle |
 | `block_not_used` | `key_revoked`, `signature_invalid` | the gateway sends no cancel for this key, and there is nothing to repair | Wait, then settle |
+| `block_not_used` | `plan_malformed` | the gateway cannot read the signed block, which usually comes from an earlier version, and there is nothing to repair | Wait, then settle |
 | `block_not_used` | `key_unknown` | the key is not in the approvers file of the tool's machine: put its line back if somebody removed it by mistake | Settle, or wait |
 | `block_not_used` | `approvers_file_invalid` | repair the approvers files on the tool's machine | Settle, or wait |
 | `block_not_used` | `write_key_invalid` | repair the write key of the executor | Settle, or wait |
@@ -1003,6 +1004,8 @@ The last column of the table means:
 *   "Settle, or restart": run the command when the entry names the right machine again.
     `If that machine has a new host key, wait until <time> and then restart the gateway: sudo systemctl restart seawall-gatewayd.service`.
     `fix settle` never asks a machine with another host key than the one in the signed plan.
+    It cannot compare the key when the block is not in the form of this version.
+    It then asks the machine that the scope file names, as a start of the gateway does.
 
 The gateway does not settle the plan again by itself while it runs.
 So each case needs `fix settle`, unless `fix reverse` ended the plan.

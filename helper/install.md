@@ -76,7 +76,7 @@ If you replace only the helper, it refuses each call of the old way in with exit
 
 This version keeps the state of each kind of fix in a folder of its own: `ssh`, `account` and `firewall`. Earlier versions kept all of it in one folder. The new helper does not read the old saved states or the old nonces, and it does not move them.
 
-Before you replace a helper, finish every plan for its target with the old gateway and the old helper. Do this also when the target has the three folders already. In [docs/install.md](../docs/install.md), step 1 of the upgrade in "9. Start the lookup service" says how. The new helper refuses the signed text of an earlier version with `plan_malformed`. If you leave a plan open, its target can stay busy until 5 minutes after the plan expires. The gateway then needs a restart.
+Before you replace a helper, finish every plan for its target with the old gateway and the old helper. Do this also when the target has the three folders already. In [docs/install.md](../docs/install.md), step 1 of the upgrade in "9. Start the lookup service" says how. The new helper refuses the signed text of an earlier version with `plan_malformed`. If you leave a plan open, its target can stay busy until 5 minutes after the plan expires. Then run `seawall fix settle <target>`.
 
 To look for old state on the target, run as root:
 

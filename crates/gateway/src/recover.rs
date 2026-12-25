@@ -292,9 +292,10 @@ pub fn claimed(open: Vec<OpenPlan>, plans: &[Plan]) -> Vec<OpenPlan> {
 }
 
 /// The expiry of a plan and the fingerprint of the host key of its target, as its signed block gives
-/// them. A plan without a block has no fingerprint, and the expiry of its record line.
+/// them. A plan without a block that this version can read has no fingerprint, and the expiry of its
+/// record line.
 pub fn sealed(plan: &OpenPlan) -> (Option<u64>, Option<String>) {
-    let Block { block, expires } = Block::of(plan);
+    let Block { block, expires, .. } = Block::of(plan);
     (expires, block.map(|(block, _)| block.host_key))
 }
 

@@ -494,6 +494,14 @@ fn cancel_advice(error: Option<&str>) -> (String, Wait) {
                 Wait::Only,
             );
         }
+        Some("plan_malformed") => {
+            return (
+                "the gateway cannot read the signed block, which usually comes from an earlier \
+                 version, and there is nothing to repair"
+                    .into(),
+                Wait::Only,
+            );
+        }
         Some("key_unknown") => {
             "the key is not in the approvers file of the tool's machine: put its line back if \
              somebody removed it by mistake"
@@ -1298,6 +1306,17 @@ mod tests {
                 )
             );
         }
+        assert_eq!(
+            advice_of(unknown_response(
+                Some("block_not_used"),
+                Some("plan_malformed"),
+                Some(UNTIL)
+            )),
+            format!(
+                "what to do: the gateway cannot read the signed block, which usually comes from an \
+                 earlier version, and there is nothing to repair: wait until {UNTIL}. Then {SETTLES}"
+            )
+        );
         let rows: [(&[Option<&str>], &str); 12] = [
             (
                 &[Some("key_unknown")],
