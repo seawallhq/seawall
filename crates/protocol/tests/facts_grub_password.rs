@@ -29,6 +29,8 @@ fn a_password_counts_with_a_superuser() {
             format!("if [ -z \"$x\" ]; then set superusers=\"root\"; {HASH}; fi"),
             "set",
         ),
+        (format!("else set superusers=root; {HASH}; fi"), "set"),
+        (format!("do set superusers=root; {HASH}; done"), "set"),
         (
             format!("function auth {{ set superusers=root; {HASH}; }}"),
             "set",

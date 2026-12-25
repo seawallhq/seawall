@@ -41,9 +41,10 @@ pub fn is_loaded(name: &str, text: &str) -> Result<bool, ParseError> {
 /// `loadable`: the output does not tell such a module from one of a `softdep`, whose failure
 /// `modprobe` ignores.
 pub fn state(name: &str, text: &str) -> Result<&'static str, ParseError> {
-    // `alias <name> off` in `modprobe.d` leaves nothing to load.
+    // `alias <name> off` in `modprobe.d` stops only a request for this name. The kernel can ask for
+    // the module by another alias, which still loads it.
     if text.is_empty() {
-        return Ok("disabled");
+        return Ok("loadable");
     }
     let name = normal(name);
     // The module is there, it is built in, an `insmod` line comes after the last `install` line.

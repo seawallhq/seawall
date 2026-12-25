@@ -54,8 +54,8 @@ fn what_modprobe_would_do() {
             ),
             "disabled",
         ),
-        // `alias t2 off` in a file of `modprobe.d`.
-        (String::new(), "disabled"),
+        // `alias t2 off` in a file of `modprobe.d`: another alias still loads the module.
+        (String::new(), "loadable"),
         // An alias: of a module, with a disabled module before it, and of a built-in one.
         (OTHER.to_string(), "loadable"),
         (format!("{}{OTHER}", install("/bin/false")), "loadable"),

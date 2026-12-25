@@ -1197,8 +1197,8 @@ The base design's 7 facts keep their logic, in the modules `os_release`, `sshd`,
     `disabled` is a module whose `install` command is `/bin/false`, `/bin/true` or one of these two in `/usr/bin`, with nothing after it but plain words, because `modprobe` prints the options of the module there.
     Any other command gives `loadable`, because a shell runs it and it can load the module.
     Of several `install` lines, the last one decides, because the lines of the modules that a module needs come before its own.
-    A module that `alias <module> off` turns off is `disabled` too: `modprobe` then prints nothing and exits 0.
     A `blacklist` line alone leaves a module `loadable`, because `modprobe <name>` still loads it.
+    A line `alias <module> off` leaves it `loadable` too: `modprobe` then prints nothing for this name and exits 0, but the kernel can ask for the module by another alias, such as `fs-cramfs` for `cramfs`, which still loads it.
     A module that needs a disabled module is `loadable`, although `modprobe` stops at the disabled one: the output does not tell a needed module from one of a `softdep` line, whose failure `modprobe` ignores.
     When the folder of the running kernel is missing, `modprobe` finds no module at all, so the fact cannot be read.
 *   **`apparmor`** is `disabled` when `/sys/module/apparmor/parameters/enabled` is missing or not `Y`.

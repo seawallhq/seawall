@@ -840,9 +840,9 @@ The fact has these limits:
 
 The second word of `kmod` says whether `modprobe <module>` can load the module:
 
-*   `disabled`: an `install` line, such as one in `/etc/modprobe.d/`, runs `/bin/false` or `/bin/true` in place of the module. The same programs in `/usr/bin/` count too. Any other command gives `loadable`, because it can load the module. A line `alias <module> off` also gives `disabled`.
+*   `disabled`: an `install` line, such as one in `/etc/modprobe.d/`, runs `/bin/false` or `/bin/true` in place of the module. The same programs in `/usr/bin/` count too. Any other command gives `loadable`, because it can load the module.
 *   `absent`: the running kernel has no such module, or has it built in.
-*   `loadable`: everything else. A module with only a `blacklist` line is `loadable`, because `modprobe` still loads it by its name.
+*   `loadable`: everything else. A module with only a `blacklist` line is `loadable`, because `modprobe` still loads it by its name. A module with a line `alias <module> off` is `loadable` too. The line stops only a request for that name, and the kernel can ask for the module by another alias.
 
 Ask for a module by its own name and not by an alias. An alias can stand for several modules. When only one of them is disabled, `kmod` can print `disabled` for the alias.
 
