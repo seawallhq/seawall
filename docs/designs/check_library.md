@@ -1277,12 +1277,40 @@ The facts `listening_ports`, `firewall_input` and `seawall_tables` read the text
 The JSON form does not show the ports of ufw's multi-port rules, and `nft` of Ubuntu 24.04 does not print the `dormant` flag in it.
 The helper reads the tables of the families `ip`, `ip6` and `inet`, leaves out tables with `flags dormant`, and follows each input base chain through its jumps and gotos.
 The matches of a jump count for every rule that it leads to.
+One reader serves these facts and `listening`, and it reads what a rule lets in like this:
+
+*   **Sets.** A set, literal or named, holds the addresses of all its elements together, and the element `*` holds every address.
+    A source match that holds every address of the family limits nothing.
+*   **Concatenations.** An element of `ip saddr . tcp dport` holds its source address, unless another of its values rules the packet out: a protocol that is neither TCP nor UDP, the interface `lo`, a `ct state` with neither `new` nor `untracked` or, for `listening`, another port or protocol than the one it asks about.
+    An element that the helper cannot read holds every address.
+*   **Verdict maps.** Each element goes to its own verdict: `accept`, `jump` and `goto` let its addresses in or on to the chain, and `drop` and `return` let none in.
+    `continue` hands its addresses to the rest of the rule, and a packet that matches no element leaves the rule at the map.
+    A match after the map does not limit the elements of the map.
+*   **Masks.** For `listening`, a source under a mask, such as `ip saddr & 0.0.0.1`, counts as many addresses as its values stand for.
+    `firewall_input` takes such a match as unknown.
+*   **IPv6 next header.** `ip6 nexthdr` looks only at the first header after the IPv6 header, and TCP or UDP can stand behind an extension header.
+    So it rules them out only when it is not negated and none of its values is an extension header that the kernel steps over: hop-by-hop options, routing, fragment or destination options.
+*   **Statements.** The value after `set` or `to` is no match, except the keys of a map that looks it up.
+*   **Conntrack.** The source of `ct original` limits an accept, and the source of `ct reply` does not, because it is the server.
+
+What the helper cannot know limits nothing, so the answer is then on the open side:
+
+*   A match that the helper does not know, also one that no packet meets, such as `ct mark vmap { 0x1 : accept }`.
+*   An element for a destination address, a mark or another value that the packet does not have.
+*   A `drop` that stands before an accept.
+*   A source under a mask that shares addresses with another accept, for `listening`: the shared addresses count twice.
+    So `ip saddr & 0.0.0.1 == 0.0.0.1 accept` with `ip saddr 0.0.0.0/1 accept` gives `allowed`, although a quarter of the addresses cannot get in.
+*   A negated source, and a negated concatenation such as `ip saddr . tcp dport != { 10.1.1.1 . 22 }`.
+*   A concatenation with no source, such as `iifname . tcp dport`: it limits the address family and the protocol, and not the port, the interface or the state.
+*   A field under a mask other than the source, such as `tcp dport & 0xfff0`, and the operators `|`, `<<` and `>>` on a source.
+*   The values after a `0` in an element, because `nft` can print them wrong.
+
 When the helper is unsure, each field has the value that gives a finding: policy `accept`, `loopback_guard`, `ssh_limit` and `ruled` `no`, unit `-`, and table `missing`.
 A ruleset or `ss` output of another structure exits 1.
 
 A server can send any text, also one made to keep the helper busy.
 So each read of a ruleset, also that of `listening`, has one limit on its work.
-Every byte of the text counts, every token of a rule, every item that the helper keeps, such as a rule, a match or a range, and every step of a walk or a join.
+Every byte of the text counts, every token of a rule, every item that the helper keeps, such as a rule, a match or a range, and every step of a walk or a join, with a jump counted by the number of chains that the walk is in.
 The limit covers the memory too, because a kept item costs more than a step.
 A ruleset of 20,000 rules that each block one address needs less than half of the limit, and a text above 8 MB is over it.
 At the limit the helper drops what it has found and gives a fixed answer: `mixed accept no no` for `firewall_input`, `no` in the field `ruled`, `missing` for each table, and `allowed` for `listening`.
@@ -1330,6 +1358,7 @@ The helper cannot tell such a rule from one that only counts packets, so it does
     Two or more give `mixed`.
 *   **Policy.** `drop` when IPv4 and IPv6 each have an input base chain with `policy drop` that no broad accept opens.
     An accept is broad unless one of these matches narrows it: a source address, a multicast or broadcast destination, a destination port match of at most half of all ports, a protocol other than TCP and UDP, the interface `lo` alone, or a `ct state` with neither `new` nor `untracked`.
+    The source address of a concatenation narrows it too, and its other fields do not.
     No other match narrows an accept, and nor does a negated one.
     Accepts that only a source address or a destination port narrows are also judged together, for TCP and for UDP: they are broad when they let every source address reach more than half of all ports.
     So `tcp dport 0-32767 accept` with `tcp dport 32768-65535 accept` is broad, and so are two accepts that each take half of the source addresses.

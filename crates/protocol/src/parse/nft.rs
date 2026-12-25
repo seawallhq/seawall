@@ -1,9 +1,10 @@
-//! `listening`, second half: the output of `nft list ruleset`, as `nft_awk` of the shell helper
-//! reads it, for a port that [`super::ss`] found listening beyond the loopback.
+//! `listening`, second half: the output of `nft list ruleset`, for a port that [`super::ss`] found
+//! listening beyond the loopback. The structure of the text, for each fact that reads it, is here
+//! too, and [`super::nft_rules`] reads the rules.
 //!
 //! Only accept rules in base chains with `hook input` and `policy drop`, and in the chains they
-//! reach by `jump` or `goto`, count. A rule that cannot be fully classified counts as matching
-//! the port, so that the answer errs toward `allowed`.
+//! reach by `jump` or `goto`, count. A match that is not known counts as matching the port and every
+//! source, so that the answer errs toward `allowed`.
 //!
 //! A server can send any text, also one made to be slow. So each call has one [`Work`], and every
 //! loop that can take more steps than the text is long charges it. At its limit, the call gives its
@@ -11,16 +12,21 @@
 
 use std::borrow::Cow;
 use std::cell::Cell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::ops::ControlFlow;
 
-use super::{ParseError, all_digits, decimal, lines};
+use super::nft_rules::{
+    Family, Question, Range, Ruleset, Test, common, count, every, is_source, joined, protocols,
+    takes_new, takes_port,
+};
+use super::{ParseError, all_digits, lines};
 
 /// How the firewall treats a new connection to the port.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Firewall {
-    /// A counted accept with no source-address match lets anyone in, in some family.
+    /// The counted accepts let every source in, in some family.
     Allowed,
-    /// Each family is blocked or lets in only the sources that its accepts name.
+    /// Each family is blocked or lets in only some sources.
     Restricted,
     /// Every family has a drop-policy input chain with no counted accept.
     Blocked,
@@ -328,163 +334,6 @@ fn after_set(tokens: &[&str], i: usize) -> Option<usize> {
     (!(end..tokens.len()).any(side)).then_some(end)
 }
 
-/// `^[0-9]+-[0-9]+$`: the two ends of a range.
-fn range(e: &str) -> Option<(u64, u64)> {
-    let (lo, hi) = e.split_once('-')?;
-    (all_digits(lo) && all_digits(hi)).then(|| (decimal(lo), decimal(hi)))
-}
-
-/// The tokens of a rule, with awk's view of a token past the end: an empty string.
-struct Tokens<'a>(Vec<&'a str>);
-
-impl<'a> Tokens<'a> {
-    /// The token at the 1-based index `i`, or `""` past either end, as awk's `t[i]`.
-    fn at(&self, i: usize) -> &'a str {
-        if i == 0 {
-            return "";
-        }
-        self.0.get(i - 1).copied().unwrap_or("")
-    }
-
-    fn n(&self) -> usize {
-        self.0.len()
-    }
-
-    /// The index of the value after a match keyword at `i`, skipping `==` or `eq`. 0 for any
-    /// other operator.
-    fn vat(&self, mut i: usize) -> usize {
-        let n = self.n();
-        if i > n {
-            return 0;
-        }
-        if matches!(self.at(i), "==" | "eq") {
-            i += 1;
-        }
-        if i > n {
-            return 0;
-        }
-        if matches!(
-            self.at(i),
-            "!=" | "ne" | "<" | ">" | "<=" | ">=" | "lt" | "gt" | "le" | "ge"
-        ) {
-            return 0;
-        }
-        i
-    }
-
-    /// Whether the statement at `i` hands the packet to a program outside the kernel, which can let
-    /// it in. nftables prints the target of iptables as `xt target "NFQUEUE"` when the extension
-    /// files of iptables are missing. A chain can have the name `queue`.
-    fn queue(&self, i: usize) -> bool {
-        match self.at(i) {
-            "queue" => !matches!(self.at(i - 1), "jump" | "goto"),
-            "xt" => self.at(i + 1) == "target" && unq(self.at(i + 2)) == "NFQUEUE",
-            _ => false,
-        }
-    }
-
-    /// The elements of the value at `j`: a literal set `{ a, b }`, a list `a,b` or one value.
-    /// Empty for a named set, a map or a form it cannot read. Each token is charged, because a list
-    /// that does not end is read to the end of the rule, and the rule can start many of them.
-    fn elems(&self, mut j: usize, work: &Work) -> Vec<&'a str> {
-        let n = self.n();
-        let mut e = Vec::new();
-        if self.at(j) == "{" {
-            j += 1;
-            while j <= n && self.at(j) != "}" {
-                if !work.spend(1) {
-                    return Vec::new();
-                }
-                if self.at(j) != "," {
-                    e.push(unq(self.at(j)));
-                }
-                j += 1;
-            }
-            if j > n {
-                return Vec::new();
-            }
-            return e;
-        }
-        if self.at(j).starts_with('@') || matches!(self.at(j), "vmap" | "map") {
-            return e;
-        }
-        e.push(unq(self.at(j)));
-        while j + 2 <= n && self.at(j + 1) == "," && work.spend(1) {
-            j += 2;
-            e.push(unq(self.at(j)));
-        }
-        e
-    }
-
-    /// Whether the verdict map at `j` (`vmap`) of a `ct state` match can accept a packet of a
-    /// new connection. A literal map whose keys that map to accept are only `established` and
-    /// `related`, with no other verdict than accept, drop, continue or return, cannot. Any other
-    /// form, such as a named map, a jump or goto value or a key form it cannot read, can.
-    fn ctvmap(&self, mut j: usize, work: &Work) -> bool {
-        let n = self.n();
-        if j + 1 > n || self.at(j + 1) != "{" {
-            return true;
-        }
-        j += 2;
-        while j + 2 <= n && work.spend(1) {
-            let (k, v) = (self.at(j), self.at(j + 2));
-            if self.at(j + 1) != ":" || k.is_empty() || !k.bytes().all(|c| c.is_ascii_lowercase()) {
-                return true;
-            }
-            if v == "accept" {
-                if k != "established" && k != "related" {
-                    return true;
-                }
-            } else if !matches!(v, "drop" | "continue" | "return") {
-                return true;
-            }
-            j += 3;
-            if j > n {
-                return true;
-            }
-            if self.at(j) == "}" {
-                return false;
-            }
-            if self.at(j) != "," {
-                return true;
-            }
-            j += 1;
-        }
-        true
-    }
-}
-
-/// Whether one of the elements can hold the port.
-fn port_in(e: &[&str], port: u64) -> bool {
-    e.iter().any(|x| {
-        if all_digits(x) {
-            decimal(x) == port
-        } else if let Some((lo, hi)) = range(x) {
-            lo <= port && port <= hi
-        } else {
-            true
-        }
-    })
-}
-
-/// Whether one of the elements can be TCP.
-fn tcp_in(e: &[&str]) -> bool {
-    e.iter().any(|x| {
-        if *x == "tcp" || *x == "6" {
-            true
-        } else if all_digits(x) {
-            false
-        } else if let Some((lo, hi)) = range(x) {
-            lo <= 6 && 6 <= hi
-        } else {
-            // ^[a-z][a-z0-9-]*$: the name of another protocol.
-            !(x.starts_with(|c: char| c.is_ascii_lowercase())
-                && x.bytes()
-                    .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'-'))
-        }
-    })
-}
-
 /// The fields of the ip and ip6 headers. A match on one of them limits a rule to IPv4 (`ip`) or
 /// IPv6 (`ip6`).
 pub(super) fn hfield(f: &str) -> bool {
@@ -508,248 +357,123 @@ pub(super) fn hfield(f: &str) -> bool {
     )
 }
 
-/// What a rule does when it matches.
-#[derive(Debug, Clone, Copy)]
-enum Kind {
-    /// No verdict that counts.
-    Other,
-    /// `accept`, `queue`, or a verdict map that can accept.
-    Accept,
-    /// `jump` or `goto` to the chain of that number, or to one that does not exist.
-    Jump(Option<usize>),
-}
-
-#[derive(Debug)]
-struct Rule {
-    /// The rule does not match the port.
-    no_match: bool,
-    /// The rule carries a source-address match.
-    saddr: bool,
-    /// 4 or 6 when an ip or ip6 header match limits the rule, 0 when none does, and 3 when it has
-    /// both, which no packet matches.
-    family: u8,
-    kind: Kind,
-}
-
-/// Reads a rule. `chain` gives the number of the chain with a name.
-fn classify(r: &str, port: u64, chain: impl Fn(&str) -> Option<usize>, work: &Work) -> Rule {
-    let s = quoted(&drop_comments(r));
-    let t = Tokens(tokens(&s, work));
-    let n = t.n();
-    let mut d: i64 = 0;
-    let (mut acc, mut nm, mut sa, mut vm, mut f4, mut f6) =
-        (false, false, false, false, false, false);
-    let mut tgt = "";
-    for i in 1..=n {
-        let k = t.at(i);
-        let next = t.at(i + 1);
-        if k == "{" {
-            d += 1;
-            continue;
-        }
-        if k == "}" {
-            d -= 1;
-            continue;
-        }
-        if k == "vmap" {
-            // A ct state verdict map that accepts only established and related packets matches
-            // no new connection, as "ct state established,related accept" does not.
-            if !(d == 0
-                && i > 2
-                && t.at(i - 2) == "ct"
-                && t.at(i - 1) == "state"
-                && !t.ctvmap(i, work))
-            {
-                vm = true;
-            }
-            continue;
-        }
-        if d > 0 {
-            continue;
-        }
-        if k == "ip" && hfield(next) {
-            f4 = true;
-        } else if k == "ip6" && hfield(next) {
-            f6 = true;
-        }
-        if t.queue(i) {
-            // The rest says which queue gets the packet. It is no match, also when nft computes
-            // the number from fields of the packet.
-            acc = true;
-            break;
-        }
-        if k == "accept" {
-            acc = true;
-        } else if (k == "jump" || k == "goto") && i < n {
-            tgt = unq(next);
-        } else if k == "tcp" && next == "dport" {
-            let j = t.vat(i + 2);
-            if j > 0 {
-                let e = t.elems(j, work);
-                if !e.is_empty() && !port_in(&e, port) {
-                    nm = true;
-                }
-            }
-        } else if k == "iif" || k == "iifname" {
-            let j = t.vat(i + 1);
-            if j > 0 {
-                let e = t.elems(j, work);
-                if !e.is_empty() && e.iter().all(|x| *x == "lo") {
-                    nm = true;
-                }
-            }
-        } else if k == "ct" && next == "state" {
-            let j = t.vat(i + 2);
-            if j > 0 {
-                let e = t.elems(j, work);
-                if !e.is_empty() && e.iter().all(|x| *x == "established" || *x == "related") {
-                    nm = true;
-                }
-            }
-        } else if matches!(k, "udp" | "udplite" | "sctp" | "dccp" | "icmp" | "icmpv6")
-            && matches!(
-                next,
-                "sport"
-                    | "dport"
-                    | "length"
-                    | "checksum"
-                    | "csumcov"
-                    | "vtag"
-                    | "chunk"
-                    | "type"
-                    | "code"
-                    | "id"
-                    | "sequence"
-                    | "mtu"
-                    | "gateway"
-                    | "max-delay"
-                    | "taddr"
-                    | "daddr"
-            )
-        {
-            nm = true;
-        } else if (k == "meta" && next == "l4proto")
-            || (k == "ip" && next == "protocol")
-            || (k == "ip6" && next == "nexthdr")
-        {
-            let j = t.vat(i + 2);
-            if j > 0 {
-                let e = t.elems(j, work);
-                if !e.is_empty() && !tcp_in(&e) {
-                    nm = true;
-                }
-            }
-        } else if (k == "ip" || k == "ip6") && next == "saddr" {
-            let j = t.vat(i + 2);
-            if j > 0 && !matches!(t.at(j), "vmap" | "map" | "0.0.0.0/0" | "::/0") {
-                sa = true;
-            }
-        }
-    }
-    let family = match (f4, f6) {
-        (true, true) => 3,
-        (true, false) => 4,
-        (false, true) => 6,
-        (false, false) => 0,
-    };
-    let kind = if vm || acc {
-        Kind::Accept
-    } else if !tgt.is_empty() {
-        Kind::Jump(chain(tgt))
-    } else {
-        Kind::Other
-    };
-    Rule {
-        no_match: nm,
-        saddr: sa,
-        family,
-        kind,
-    }
-}
-
-/// A chain with its rules read for one port.
-struct Chain<'a> {
-    /// The family of its table.
-    family: &'a str,
-    /// A base chain with `hook input` and `policy drop` of a table that is not dormant.
-    counts: bool,
-    rules: Vec<Rule>,
-}
-
-/// The chains of a ruleset, by their number.
-struct Ruleset<'a> {
-    chains: Vec<Chain<'a>>,
+/// What the accepts of one base chain let in, for one family.
+struct Accepts<'a> {
     work: &'a Work,
-}
-
-/// What a walk found: a counted rule matches (`any`), and one with no source-address match does
-/// (`open`). The walk ends at the first one that is open.
-#[derive(Default)]
-struct Found {
+    /// Every address of the family.
+    all: Range,
+    /// An accept can take a new connection to the port.
     any: bool,
+    /// One of them takes every source.
     open: bool,
+    /// The source matches of each accept, sorted, so that accepts with the same ones count once.
+    seen: HashSet<Vec<(usize, u128, bool)>>,
+    /// The sources of the accepts whose addresses are known.
+    ranges: Vec<Range>,
+    /// How many addresses the other accepts take at most. `None` for more than a `u128` holds.
+    more: Option<u128>,
 }
 
-impl Found {
-    fn accept(&mut self, open: bool) {
+impl Accepts<'_> {
+    /// Adds an accept with these matches.
+    fn add(&mut self, tests: &[&Test]) {
         self.any = true;
-        self.open |= open;
-    }
-}
-
-impl Ruleset<'_> {
-    /// Walks a chain for family `fam` (4 or 6) with the source-address match of the jump path.
-    /// A rule limited to the other family, or to both, does not match, and nor does a jump path
-    /// through it.
-    fn walk(&self, chain: usize, fam: u8, sa: bool, depth: usize, found: &mut Found) {
-        if depth > MAX_JUMP_DEPTH {
-            found.accept(true);
+        let mut lists = Vec::new();
+        // The most addresses that the matches under a mask leave.
+        let mut most = None;
+        let mut key = Vec::new();
+        for test in tests {
+            match test {
+                Test::Source { list, .. } if is_source(test) => {
+                    let Some(list) = list else {
+                        // The sources of a set that is not in the ruleset are not known.
+                        return;
+                    };
+                    key.push((list.number, u128::MAX, false));
+                    lists.push(list);
+                }
+                Test::Masked(masked) => {
+                    key.push((masked.number, masked.mask, masked.neg));
+                    let least = most.map_or(masked.count, |most: u128| most.min(masked.count));
+                    most = Some(least);
+                }
+                _ => {}
+            }
+        }
+        if key.is_empty() {
+            self.open = true;
             return;
         }
-        for rule in &self.chains[chain].rules {
-            if found.open {
-                return;
-            }
-            if !self.work.spend(1) {
-                found.accept(true);
-                return;
-            }
-            if rule.no_match || (rule.family != 0 && rule.family != fam) {
-                continue;
-            }
-            let s = sa || rule.saddr;
-            match rule.kind {
-                Kind::Accept => found.accept(!s),
-                Kind::Jump(Some(target)) => self.walk(target, fam, s, depth + 1, found),
-                // A jump to a chain that does not exist counts as an open accept.
-                Kind::Jump(None) => found.accept(true),
-                Kind::Other => {}
-            }
+        key.sort_unstable();
+        key.dedup();
+        if !self.work.spend(KEPT * (1 + key.len())) || !self.seen.insert(key) {
+            return;
+        }
+        let ranges = lists.iter().fold(vec![self.all], |ranges, list| {
+            common(&ranges, &list.ranges, self.work)
+        });
+        if let Some(most) = most {
+            let taken = count(&ranges).map_or(most, |known| known.min(most));
+            self.more = self.more.and_then(|more| more.checked_add(taken));
+        } else if self.work.spend(KEPT * ranges.len()) {
+            self.ranges.extend(ranges);
         }
     }
 
-    /// The state of family `fam` (4 or 6).
-    fn family_state(&self, fam: u8) -> Firewall {
-        let mut st = Firewall::Allowed;
-        for (number, chain) in self.chains.iter().enumerate() {
-            let applies = match fam {
-                4 => chain.family == "ip" || chain.family == "inet",
-                _ => chain.family == "ip6" || chain.family == "inet",
-            };
-            if !chain.counts || !applies {
-                continue;
-            }
-            let mut found = Found::default();
-            self.walk(number, fam, false, 0, &mut found);
-            if !found.any {
-                return Firewall::Blocked;
-            }
-            if !found.open {
-                st = Firewall::Restricted;
-            }
+    /// The state of the family behind this chain alone.
+    fn state(self) -> Firewall {
+        if !self.any {
+            return Firewall::Blocked;
         }
-        st
+        let known = count(&joined(self.ranges));
+        let taken = known.and_then(|known| self.more?.checked_add(known));
+        if self.open || taken.is_none_or(|taken| taken > self.all.1) {
+            Firewall::Allowed
+        } else {
+            Firewall::Restricted
+        }
     }
+}
+
+/// The state of a new TCP connection to the port over the family.
+fn family_state(rs: &Ruleset, port: u16, family: Family) -> Firewall {
+    let mut state = Firewall::Allowed;
+    for base in rs.bases(family).filter(|base| rs.chains[*base].drop) {
+        let mut accepts = Accepts {
+            work: rs.work,
+            all: every(family == Family::V6),
+            any: false,
+            open: false,
+            seen: HashSet::new(),
+            ranges: Vec::new(),
+            more: Some(0),
+        };
+        // An earlier `return` or `goto` changes nothing here.
+        rs.walk(
+            base,
+            family,
+            |_| false,
+            |e| {
+                let takes = || {
+                    takes_new(e.tests) && protocols(e.tests).0 && takes_port(e.tests, port.into())
+                };
+                if e.accepts() && takes() {
+                    accepts.add(e.tests);
+                }
+                if accepts.open {
+                    ControlFlow::Break(())
+                } else {
+                    ControlFlow::Continue(())
+                }
+            },
+        );
+        match accepts.state() {
+            Firewall::Blocked => return Firewall::Blocked,
+            Firewall::Restricted => state = Firewall::Restricted,
+            Firewall::Allowed => {}
+        }
+    }
+    state
 }
 
 /// A table.
@@ -785,29 +509,23 @@ pub(super) struct Structure<'a> {
     pub(super) tables: Vec<Table<'a>>,
     pub(super) chains: Vec<ChainText<'a>>,
     pub(super) chain_numbers: Numbers<'a>,
-    /// The text between the braces of `elements = { a, b }` of each named set. Empty for a set with
-    /// no such line. [`elements`] splits it.
+    /// The text between the braces of `elements = { a, b }` of each named set and map. Empty for one
+    /// with no such line.
     pub(super) sets: Vec<String>,
     pub(super) set_numbers: Numbers<'a>,
 }
 
-/// The text of the elements in the text of a set's block.
+/// The text of the elements in the text of the block of a set or a map.
 fn set_elements(block: &str) -> String {
     let text = quoted(&drop_comments(block));
     let list = text.split_once("elements = {").map_or("", |(_, rest)| rest);
     list.split('}').next().unwrap_or(list).to_string()
 }
 
-/// The elements of a set, without their options: the first word of each part.
-pub(super) fn elements(set: &str) -> impl Iterator<Item = &str> {
-    set.split(',')
-        .filter_map(|element| words(element).next().map(unq))
-}
-
 /// Reads the structure of `nft list ruleset`: `table <family> <name> {`, then `chain <name> {`
 /// or other blocks, and `flags dormant`. nftables 1.1.3 can write a comment after the brace of a
 /// table line, from a word that starts with `#`, which is not read. Of the other blocks, only the
-/// elements of named sets are kept. In a chain, the `type ... hook ...` line, `comment` and
+/// elements of named sets and maps are kept. In a chain, the `type ... hook ...` line, `comment` and
 /// `devices` lines, and rules, which can span lines while their braces are open. A line that starts
 /// with `#` is a rule in a chain and is not read anywhere else. Braces inside
 /// quoted strings do not count, and nor do those of a rule with a comment match, which is one line
@@ -929,7 +647,7 @@ pub(super) fn structure<'a>(ruleset: &'a str, work: &Work) -> Result<Structure<'
             let b = bal(line);
             if b > 0 {
                 skip = b;
-                if w[0] == "set" && w.len() == 3 {
+                if matches!(w[0], "set" | "map") && w.len() == 3 {
                     set = Some((unq(w[1]), String::new()));
                 }
             } else if b < 0 {
@@ -976,8 +694,8 @@ pub(super) fn structure<'a>(ruleset: &'a str, work: &Work) -> Result<Structure<'
 
 /// Reads the output of `nft list ruleset` for `port` and the families that listen beyond the
 /// loopback (`v4`, `v6`, from [`super::ss::listening`]). Per family, `blocked` when a drop-policy
-/// input chain has no counted accept, `restricted` when every counted accept carries a
-/// source-address match. Over the families: `blocked` when all are blocked, `restricted` when
+/// input chain has no counted accept, `restricted` when the counted accepts of one leave some source
+/// out. Over the families: `blocked` when all are blocked, `restricted` when
 /// each is blocked or restricted, else `allowed`. Both families false is refused, and so is a
 /// ruleset of another structure than that of `nft list ruleset`. A ruleset that takes too much work
 /// is `allowed`.
@@ -985,34 +703,18 @@ pub fn firewall(ruleset: &str, port: u16, v4: bool, v6: bool) -> Result<Firewall
     if !v4 && !v6 {
         return Err(FORM);
     }
-    let port = u64::from(port);
     let work = &Work::new();
-    let text = structure(ruleset, work)?;
-    let mut chains = Vec::with_capacity(text.chains.len());
-    for chain in text.chains {
-        let number = |name: &str| text.chain_numbers.get(&(chain.table, name)).copied();
-        let mut rules = Vec::with_capacity(chain.rules.len());
-        for rule in &chain.rules {
-            if !work.spend(KEPT) {
-                return Ok(Firewall::Allowed);
-            }
-            rules.push(classify(rule, port, number, work));
-        }
-        let table = &text.tables[chain.table];
-        chains.push(Chain {
-            family: table.family,
-            counts: chain.input && chain.drop && !table.dormant,
-            rules,
-        });
-    }
-    let rs = Ruleset { chains, work };
-    let mut states = Vec::new();
-    if v4 {
-        states.push(rs.family_state(4));
-    }
-    if v6 {
-        states.push(rs.family_state(6));
-    }
+    let question = Question {
+        port: Some(port),
+        udp: false,
+    };
+    let rs = Ruleset::new(structure(ruleset, work)?, question, work);
+    let families = [(v4, Family::V4), (v6, Family::V6)];
+    let states: Vec<Firewall> = families
+        .into_iter()
+        .filter(|(listens, _)| *listens)
+        .map(|(_, family)| family_state(&rs, port, family))
+        .collect();
     Ok(if work.spent() {
         Firewall::Allowed
     } else if states.iter().all(|s| *s == Firewall::Blocked) {

@@ -42,7 +42,7 @@ fn fixtures_firewall_input() {
     let ports = [
         21, 22, 25, 26, 53, 68, 80, 443, 5353, 5432, 8005, 8011, 9005,
     ];
-    let cases: [(&str, &str, &[u16], &[u16]); 21] = [
+    let cases: [(&str, &str, &[u16], &[u16]); 22] = [
         ("debian-clean", "none accept no no", &[], &[]),
         ("debian-planted", "none accept no no", &[], &[]),
         ("ubuntu-clean", "none accept no no", &[], &[]),
@@ -98,6 +98,9 @@ fn fixtures_firewall_input() {
             &[22, 25, 443, 5353, 8005, 9005],
             &[53, 68, 5353],
         ),
+        // The maps let every IPv4 address in to 80 and 443, and the port of a concatenation is
+        // not read.
+        ("sources", "nftables accept no no", &[22, 443], &[53]),
     ];
     let mut names: Vec<String> = cases.iter().map(|c| format!("{}.nft", c.0)).collect();
     names.sort();
@@ -438,6 +441,7 @@ fn firewall_input_narrowing_matches() {
         "ct state vmap { established : accept, invalid : drop }",
         "tcp dport 22 counter packets 1 bytes 2 log prefix \"a, { accept\" level warn accept",
         "tcp dport 22 goto open",
+        "ip saddr . tcp dport { 10.0.0.1 . 22 } accept",
     ] {
         let text = open_chain(rule);
         assert_eq!(field(&text, 2), "drop", "{rule}");
@@ -476,8 +480,12 @@ fn firewall_input_narrowing_matches() {
         "meta l4proto { tcp, udp } accept",
         "meta l4proto != tcp accept",
         "meta mark 0x1 accept",
-        "ip saddr . tcp dport { 10.0.0.1 . 22 } accept",
+        "ip saddr { 10.1.1.1, * } accept",
+        "ct protocol tcp accept",
+        "ct reply ip saddr 10.9.0.2 accept",
+        "meta mark set tcp dport accept",
         "ct state vmap { new : accept }",
+        "ct state vmap { new : accept } tcp dport 22 accept",
         "ct state vmap @states",
         "queue to 1",
         "jump open",
@@ -621,6 +629,8 @@ fn firewall_input_loopback_guard() {
         ("iifname \"eth0\" accept", "no"),
         ("ct state new accept", "no"),
         ("jump absent", "no"),
+        // A packet of any protocol has no such option.
+        ("tcp option md5sig missing udp dport 22 accept", "no"),
         // It can take the packet past the drops, to the accept after them.
         ("tcp dport 22 return", "no"),
         ("ct state established return", "yes"),
@@ -644,6 +654,12 @@ fn firewall_input_loopback_guard() {
         ("ip saddr 127.0.0.0/8 limit rate 1/second drop", "no"),
         ("ip saddr 127.0.0.0/8 xt match \"recent\" drop", "no"),
         ("ip saddr 127.0.0.0/8 log prefix \"x\"", "no"),
+        ("ip saddr . iifname { 127.0.0.0/8 . \"eth0\" } drop", "no"),
+        // A packet that is not tracked passes it.
+        (
+            "iifname != \"lo\" ct original ip saddr 127.0.0.0/8 drop",
+            "no",
+        ),
     ] {
         assert_eq!(guard("", drop, v6), want, "{drop}");
     }

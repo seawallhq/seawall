@@ -36,6 +36,7 @@ pub mod login_shell;
 pub mod modprobe_d;
 pub mod nft;
 pub mod nft_input;
+mod nft_rules;
 pub mod os_release;
 pub mod pam;
 pub mod passwd_shadow;

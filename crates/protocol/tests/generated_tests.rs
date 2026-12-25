@@ -11,6 +11,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use generated_input::proptest::collection::vec;
+use generated_input::proptest::option;
 use generated_input::proptest::prelude::*;
 use generated_input::proptest::sample::{Index, select};
 use generated_input::{Limits, check, child, edited, read, read_within, seeds};
@@ -456,9 +457,7 @@ const OTHER_RULES: &[&str] = &[
 ];
 
 /// Matches that let a new connection from any source to port 22 through, or that a reader cannot
-/// know. Two kinds are left out, because `listening` reads each as a limit on the sources and says
-/// `restricted`: `ct reply` with an address, and a source match whose elements hold every address,
-/// such as `ip saddr { 0.0.0.0/0 }`.
+/// know, and statements whose values are no matches.
 const OPEN_MATCHES: &[&str] = &[
     "",
     "tcp dport 22",
@@ -475,7 +474,13 @@ const OPEN_MATCHES: &[&str] = &[
     "ct protocol tcp",
     "ct label drop",
     "ct mark 0x00000001",
+    "ct reply ip saddr 10.0.0.1",
+    "ct mark set (ct mark | meta mark) & 0xff",
+    "meta mark set jhash ip saddr . meta l4proto mod 4 seed 0x5 offset 3",
     "ip saddr != 192.0.2.9",
+    "ip saddr { 0.0.0.0/0 }",
+    "ip saddr { 0.0.0.0-255.255.255.255 } tcp dport 22",
+    "tcp dport . ip saddr { 22 . 0.0.0.0/0 }",
     "xt match \"conntrack\"",
     "limit rate 5/second burst 5 packets",
     "zzz 0x5",
@@ -584,7 +589,182 @@ fn nft_a_rule_with_a_source_is_not_blocked() {
     });
 }
 
-/// A concatenation can have many fields and many elements.
+fn address(a: u32) -> String {
+    a.to_be_bytes().map(|b| b.to_string()).join(".")
+}
+
+/// The whole address space in parts, spread over accepts, sets and jumps, is open. Without one
+/// address it is not.
+#[test]
+fn nft_sources_that_hold_every_address_are_allowed() {
+    let cuts = vec(1..u32::MAX, 0..6);
+    let shapes = vec((vec(any::<bool>(), 0..=JUMPS), 1..4_usize), 7);
+    let strategy = (cuts, shapes, any::<bool>(), any::<u32>());
+    check(CASES, strategy, |(cuts, shapes, complete, hole)| {
+        // The address before each cut ends a part, and so does the one before the hole.
+        let mut starts: BTreeSet<u32> = cuts.into_iter().chain([0]).collect();
+        if !complete {
+            starts.extend([Some(hole), hole.checked_add(1)].into_iter().flatten());
+        }
+        let ends = starts.iter().skip(1).map(|next| next - 1).chain([u32::MAX]);
+        let parts = starts.iter().zip(ends);
+        let mut ranges: Vec<String> = parts
+            .filter(|(first, _)| complete || **first != hole)
+            .map(|(first, last)| format!("{}-{}", address(*first), address(last)))
+            .collect();
+        let mut rules = Vec::new();
+        let last = shapes.len() - 1;
+        for (i, (jumps, size)) in shapes.into_iter().enumerate() {
+            // The last rule takes every part that is left.
+            let size = if i == last { ranges.len() } else { size };
+            let now: Vec<String> = ranges.drain(..size.min(ranges.len())).collect();
+            if !now.is_empty() {
+                let list = now.join(", ");
+                rules.push((jumps, format!("tcp dport 22 ip saddr {{ {list} }} accept")));
+            }
+        }
+        let text = Rules {
+            rules,
+            before: Vec::new(),
+            after: Vec::new(),
+        }
+        .text();
+        let want = if complete {
+            Firewall::Allowed
+        } else {
+            Firewall::Restricted
+        };
+        prop_assert_eq!(port_22(&text), Ok(want), "{}", text);
+        Ok(())
+    });
+}
+
+/// The values of a field of a concatenation, and whether a new TCP connection from outside to port 22
+/// can have each.
+type Values = &'static [(&'static str, bool)];
+
+/// The fields beside the source. No reader knows the last three.
+const FIELDS: &[(&str, Values)] = &[
+    ("tcp dport", &[("22", true), ("20-30", true), ("80", false)]),
+    ("th dport", &[("22", true), ("1-21", false)]),
+    ("meta l4proto", &[("tcp", true), ("udp", false)]),
+    ("iifname", &[("\"eth0\"", true), ("\"lo\"", false)]),
+    ("ct state", &[("new", true), ("established", false)]),
+    ("tcp dport & 65520", &[("16", true)]),
+    ("ip daddr", &[("10.9.9.9", true)]),
+    ("ether saddr", &[("00:00:5e:00:53:01", true)]),
+];
+
+/// Sources, each with a bit for each quarter of the addresses that it holds.
+const SOURCES: &[(&str, u8)] = &[
+    ("0.0.0.0/2", 0b0001),
+    ("64.0.0.0/2", 0b0010),
+    ("128.0.0.0/2", 0b0100),
+    ("192.0.0.0-255.255.255.255", 0b1000),
+    ("128.0.0.0/1", 0b1100),
+    ("0.0.0.0/0", 0b1111),
+];
+
+/// The verdicts of an element, and whether each lets its packets in. The chain `ok` accepts and the
+/// chain `no` drops. `None` goes on to the rest of the rule.
+const GIVEN: &[(&str, Option<bool>)] = &[
+    ("accept", Some(true)),
+    ("jump ok", Some(true)),
+    ("goto ok", Some(true)),
+    ("drop", Some(false)),
+    ("return", Some(false)),
+    ("jump no", Some(false)),
+    ("continue", None),
+    ("continue", None),
+];
+
+/// The rest of the rule, and the quarters that it lets in. `None` when it accepts nothing.
+const RESTS: &[(&str, Option<u8>)] = &[
+    ("accept", Some(0b1111)),
+    ("tcp dport 22 accept", Some(0b1111)),
+    ("ip saddr 0.0.0.0/1 counter accept", Some(0b0011)),
+    ("tcp dport 443 accept", None),
+    ("drop", None),
+];
+
+/// A set or a verdict map, on the source and other fields in any order, lets in the sources of the
+/// elements that the packet can meet, each by its own verdict.
+#[test]
+fn nft_a_map_or_set_lets_in_its_sources() {
+    let others = vec((select(FIELDS), any::<Index>()), 0..4);
+    let element = (select(SOURCES), vec(any::<Index>(), 4), select(GIVEN));
+    let elements = vec(element, 1..5);
+    let shape = (any::<Index>(), any::<bool>(), any::<bool>());
+    let star = option::of(select(GIVEN));
+    let strategy = (others, elements, star, select(RESTS), shape);
+    check(
+        CASES * 4,
+        strategy,
+        |(others, elements, star, (rest, rest_takes), (at, map, named))| {
+            let place = at.index(others.len() + 1);
+            let mut names: Vec<&str> = others.iter().map(|((name, _), _)| *name).collect();
+            names.insert(place, "ip saddr");
+            // The text of each element, the quarters that it lets in and its verdict.
+            let mut list = Vec::new();
+            for ((source, quarters), picks, given) in elements {
+                let values = others.iter().zip(&picks);
+                let values: Vec<_> = values.map(|(((_, v), _), pick)| *pick.get(v)).collect();
+                let met = values.iter().all(|(_, met)| *met);
+                let mut words: Vec<&str> = values.iter().map(|(value, _)| *value).collect();
+                words.insert(place, source);
+                list.push((words.join(" . "), if met { quarters } else { 0 }, given));
+            }
+            list.extend(star.map(|given| ("*".to_string(), 0b1111, given)));
+            // An accept that no source reaches still counts as one.
+            let (mut accepts, mut taken) = (false, 0);
+            let mut goes_on = None;
+            for (_, quarters, (_, lets_in)) in &list {
+                match lets_in {
+                    Some(true) if map => (accepts, taken) = (true, taken | quarters),
+                    Some(false) if map => {}
+                    _ => goes_on = Some(goes_on.unwrap_or(0) | quarters),
+                }
+            }
+            if let (Some(quarters), Some(rest)) = (goes_on, rest_takes) {
+                (accepts, taken) = (true, taken | (quarters & rest));
+            }
+            let want = match (accepts, taken) {
+                (false, _) => Firewall::Blocked,
+                (true, 0b1111) => Firewall::Allowed,
+                _ => Firewall::Restricted,
+            };
+            let options = if named {
+                " counter packets 0 bytes 0"
+            } else {
+                ""
+            };
+            let text = |(key, _, (given, _)): &(String, u8, (&str, _))| match map {
+                true => format!("{key}{options} : {given}"),
+                false => format!("{key}{options}"),
+            };
+            let list = list.iter().map(text).collect::<Vec<_>>().join(", ");
+            let kind = if map { "map" } else { "set" };
+            let block = format!("\t{kind} s {{\n\t\ttype x\n\t\telements = {{ {list} }}\n\t}}\n");
+            let value = if named {
+                "@s".to_string()
+            } else {
+                format!("{{ {list} }}")
+            };
+            let vmap = if map { "vmap " } else { "" };
+            let rule = format!("{} {vmap}{value} {rest}", names.join(" . "));
+            let chains = ["ok", "no"].map(|name| {
+                let verdict = if name == "ok" { "accept" } else { "drop" };
+                chain(name, "", &[verdict.to_string()])
+            });
+            let text = input_table(&[rule], &(block + &chains.concat()));
+            prop_assert_eq!(port_22(&text), Ok(want), "{}", text);
+            Ok(())
+        },
+    );
+}
+
+/// A concatenation can have many fields and many elements. One with more than 16 fields can take every
+/// source.
 #[test]
 fn nft_a_long_concatenation_takes_little_memory() {
     let names = "ip saddr . x ".repeat(4000);
@@ -599,17 +779,17 @@ fn nft_a_long_concatenation_takes_little_memory() {
     let got = read_within(limits, "firewall", &text, || {
         firewall(&text, 22, true, false)
     });
-    assert_eq!(got, Ok(Firewall::Restricted));
+    assert_eq!(got, Ok(Firewall::Allowed));
 }
 
 /// A rule for every packet, also behind matches that the reader does not know, opens the policy.
-/// `ct protocol tcp` and `ct reply ip saddr` are left out, because `firewall_input` reads them as
-/// matches on a protocol and on a source, and keeps `drop`.
 #[test]
 fn firewall_input_an_open_rule_opens_the_policy() {
     let matches = &[
         "",
         "ct original bytes > 5",
+        "ct protocol tcp",
+        "ct reply ip saddr 10.0.0.1",
         "ct label drop",
         "meta l4proto tcp",
         "ct state new",
@@ -731,7 +911,7 @@ fn nft_a_slow_text_has_a_limit() {
         .collect();
     let empty_chains =
         |n: usize| -> String { (0..n).map(|i| format!("chain c{i} {{\n}}\n")).collect() };
-    let rows: [Slow; 23] = [
+    let rows: [Slow; 26] = [
         // Each walk of `firewall` counts its rules.
         (
             "jumps",
@@ -921,7 +1101,7 @@ fn nft_a_slow_text_has_a_limit() {
             read_listening,
             "allowed",
         ),
-        // A list that does not end counts each time that it is read.
+        // A list that does not end is read once.
         (
             "braces",
             input_table(
@@ -932,6 +1112,13 @@ fn nft_a_slow_text_has_a_limit() {
                 )],
                 "",
             ),
+            read_listening,
+            "blocked",
+        ),
+        // A hash in a hash takes no stack.
+        (
+            "hash-words",
+            input_table(&[format!("{}accept", "jhash ".repeat(200_000))], ""),
             read_listening,
             "allowed",
         ),
@@ -948,6 +1135,43 @@ fn nft_a_slow_text_has_a_limit() {
             input_table(&ordinary.collect::<Vec<_>>(), ""),
             read_input,
             "nftables drop no no",
+        ),
+        // A large real allowlist stays below the limit, where `restricted` would become `allowed`.
+        (
+            "listening-ordinary",
+            input_table(
+                &rule("tcp dport 22 ip saddr @s accept")
+                    .into_iter()
+                    .chain((0..2000).map(|i| {
+                        let (a, b) = (i / 256, i % 256);
+                        format!(
+                            "ip saddr 172.16.{a}.{b} tcp dport 22 counter packets 0 bytes 0 accept"
+                        )
+                    }))
+                    .collect::<Vec<_>>(),
+                &named_set(&listed(20_000, |i| {
+                    format!("10.{}.{}.0/24", i / 256, i % 256)
+                })),
+            ),
+            read_listening,
+            "restricted",
+        ),
+        // Putting the source matches of an accept together counts.
+        (
+            "listening-sources",
+            input_table(
+                &(0..2000)
+                    .map(|i| {
+                        let (a, b) = (i / 256, i % 256);
+                        format!("ip saddr @s ip saddr 10.{a}.{b}.0-10.200.0.0 tcp dport 22 accept")
+                    })
+                    .collect::<Vec<_>>(),
+                &named_set(&listed(20_000, |i| {
+                    format!("10.{}.{}.{}", i / 32_768, i / 128 % 256, 2 * (i % 128))
+                })),
+            ),
+            read_listening,
+            "allowed",
         ),
     ];
     for (name, text, reader, expected) in rows {
