@@ -5,8 +5,8 @@
 #
 # It runs as root with no other limit. The helper gives only one fact of a short list for each
 # connection: the facts of the SSH server, the listening ports, the firewall, the state of the fixes,
-# the keys of the approvers and the modes of the journal files. It goes when the facts of the SSH
-# server and the firewall have services with fewer rights.
+# the keys of the approvers, the modes of the journal files, the kernel settings and modules, AppArmor,
+# the settings of apt and whether GRUB has a password.
 #
 # RuntimeMaxSec= ends a run that hangs. "journalctl -u 'seawall-check-root@*'" shows each call.
 

@@ -491,7 +491,13 @@ A stolen write key still needs a signed plan for each `apply`. The fix services 
 The check service, `seawall-check@.service`, reads and parses the files of the target. It runs as `seawall-check` with no right of root. It asks two other services for what it cannot read:
 
 *   The file reader, `seawall-files@.service`, runs as `seawall-files`. Its one right is to read every file that it sees. It copies one file or lists one folder, and starts no program. It gives `/etc/shadow` without the password hashes.
-*   `seawall-check-root@.service` runs as root. It gives `ssh_password_login`, `sshd_option`, `sshd_host_keys`, `sshd_match_keywords`, `listening`, `listening_ports`, `firewall_input`, `seawall_tables`, `nonce`, `pending` and `approver_keys`. It also gives `glob_meta journal_files`, because systemd closes the folder of a journal in `/run`.
+*   `seawall-check-root@.service` runs as root. It gives `ssh_password_login`, `sshd_option`, `sshd_host_keys`, `sshd_match_keywords`, `listening`, `listening_ports`, `firewall_input`, `seawall_tables`, `nonce`, `pending`, `approver_keys`, `sysctl`, `kmod`, `apparmor`, `apt_setting` and `grub_password`. It also gives `glob_meta journal_files`, because systemd closes the folder of a journal in `/run`.
+
+Five of these facts are about the kernel, the boot and apt. They need root for these reasons:
+
+*   The kernel gives some settings of `sysctl` and the profiles of AppArmor only to root.
+*   `modprobe` and `apt-config` leave out a file that they cannot read, and still exit 0. The value is then wrong.
+*   `/boot/grub/grub.cfg` can hold a password. `grub_password` gives only `set` or `unset` to the check service.
 
 `ask` never connects to these two sockets, and no key reaches them.
 
@@ -502,14 +508,17 @@ The file reader gives only these files:
 *   The files directly in `/etc/rsyslog.d`, `/etc/chrony/conf.d`, `/etc/chrony/sources.d` and `/etc/aide/aide.conf.d`, when they have the ending that the packages use
 *   The files directly in `/etc/pam.d`, `/usr/lib/pam.d` and `/etc/bash_completion.d`
 *   `/etc/environment`, `/etc/shells` and the package sources of apt
+*   `/etc/sysctl.conf`, and the `.conf` files directly in the folder `sysctl.d` of `/etc`, `/usr/local/lib`, `/usr/lib` and `/lib`
+*   `/etc/issue`, `/etc/issue.net` and `/etc/motd`
 *   The login files of `shell_settings` in `/etc` and `/root`
 
 It also lists the names, types, modes and owners in a fixed set of folders, such as `/etc/ssl/private` and `/var/log/audit`. It refuses every other path, a path through a link, and everything that is no regular file. So it refuses `/etc/security/opasswd`, `/etc/gshadow`, `/etc/chrony/chrony.keys`, the SSH host keys and the `.ssh` folder of root. The full list is `reader_gives` in [crates/protocol/src/tables.rs](../crates/protocol/src/tables.rs).
 
 A fact exits 1 when the check service cannot read a file and the file reader does not give it. In these cases, `seawall-helper inspect` as root still gives a value:
 
-*   A file that only root can read is behind a link, or an include names it outside the folders above.
-*   A file or folder that only root can read is below `/run/systemd`, or is `/etc/ssh/ssh_config` or a file that it includes.
+*   A link or an include leads to a file outside the list above, which only root can read. For a link to a file in the list, the check service asks for that file.
+*   A link is in a folder that only root can open.
+*   A file or folder that only root can read is below `/run`, such as in `/run/systemd` or `/run/sysctl.d`, or is `/etc/ssh/ssh_config` or a file that it includes.
 *   Only root can open a folder, and the file reader does not list it. Examples are `/etc/ssh/sshd_config.d` for `glob_meta sshd_dropins` and a folder below `/root` in the `PATH` of root. One such folder of `PATH` ends the whole fact `root_path`.
 *   Only root can read a file that packages install for every account, such as `/etc/group`, `/etc/os-release` or `/var/lib/dpkg/status`. When only root can read `/etc/passwd`, every fact ends with `sandbox_missing`.
 *   A path is in `/run/credentials` or `/run/systemd/incoming`, such as the home folder of an account. systemd changes both folders inside a service.

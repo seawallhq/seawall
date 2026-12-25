@@ -559,14 +559,24 @@ impl Host for Fake {
 
     fn stat(&self, path: &Path) -> Result<Option<Meta>, FsError> {
         self.stated.borrow_mut().push(path.to_path_buf());
+        // A `.` at the end needs the right to enter the folder.
+        let text = path.to_string_lossy();
+        let enters = text.trim_end_matches('/').ends_with("/.");
         match self.stats.get(path) {
             None => Ok(None),
+            Some(Ok(meta)) if enters && meta.mode & 0o001 == 0 => {
+                Err(io::Error::from(io::ErrorKind::PermissionDenied).into())
+            }
             Some(Ok(meta)) => Ok(Some(*meta)),
             Some(Err(kind)) => Err(io::Error::from(*kind).into()),
         }
     }
 
+    /// With a slash at its end, the path is what the link leads to, and no link.
     fn read_link(&self, path: &Path) -> Result<Option<PathBuf>, FsError> {
+        if path.to_string_lossy().ends_with('/') {
+            return Ok(None);
+        }
         match self.links.get(path) {
             None => Ok(None),
             Some(Ok(target)) => Ok(Some(target.clone())),
@@ -580,7 +590,8 @@ impl Host for Fake {
             let target = self.links.get(folder)?.as_ref().ok()?;
             Some(target.join(path.strip_prefix(folder).ok()?))
         });
-        Some(link.unwrap_or_else(|| path.to_path_buf()))
+        // `join` of an empty rest leaves a slash at the end.
+        Some(link.map_or_else(|| path.to_path_buf(), |real| real.components().collect()))
     }
 
     fn now(&self) -> SystemTime {

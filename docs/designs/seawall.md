@@ -295,6 +295,7 @@ seawall-read -> check.sock -> seawall-check@       user seawall-check, no capabi
 
 *   The check service reads each path as the plain account first.
     When the kernel denies it, the service asks the file reader, and only for a path or a folder of a closed list in `crates/protocol/src/tables.rs`.
+    For a link, it asks for the path that the link leads to, because the file reader follows none.
     A closed path that the list does not have makes the fact unreadable, and never looks like a file that is missing or sets nothing.
 *   The file reader takes one path or one id of a fixed folder.
     It opens the path with no link on it, takes regular files only, and copies the bytes, or the names, types, modes and owners in the folder.
@@ -309,12 +310,15 @@ seawall-read -> check.sock -> seawall-check@       user seawall-check, no capabi
     The service refuses `/run/credentials` and `/run/systemd/incoming`, which systemd changes in every service.
 *   The check service keeps the network, because `getent passwd` can ask a directory of accounts there.
     Without it, an account that exists can read as `absent`.
-*   Twelve facts come from a third service, which runs as root: the facts of the SSH server, the listening ports, the firewall, `nonce`, `pending`, `approver_keys` and `glob_meta journal_files`.
+*   Seventeen facts come from a third service, which runs as root: the facts of the SSH server, the listening ports, the firewall, `nonce`, `pending`, `approver_keys`, `sysctl`, `kmod`, `apparmor`, `apt_setting`, `grub_password` and `glob_meta journal_files`.
     A closed approvers file is valid, but a read without rights calls it invalid.
     systemd closes the folder of a volatile journal in `/run`, which the file reader does not see.
     It takes one fact at a time.
-    `ss` with no rights gives a wrong list and no error, so the check service never tries these facts itself.
-    This service goes when the facts of the SSH server and the firewall have services with fewer rights.
+    `ss` with no rights gives a wrong list and no error, and so do `modprobe` and `apt-config` when a file is closed.
+    So the check service never tries these facts itself.
+    The kernel compares the user id for a closed file in `/proc/sys`, so `CAP_DAC_READ_SEARCH` does not open it.
+    `grub.cfg` can hold a password hash, which must not reach the check service.
+    The facts of the SSH server and the firewall leave this service when they have services with fewer rights.
 *   The check service and the file reader compare their rights with those of their units before they read a request: the user ids, the groups, the capabilities, `NoNewPrivs`, the filter of system calls and, for the file reader, the names in `/run`.
     A difference gives `sandbox_missing: <what>` and exit 1.
 *   An inner call uses the frames of the way in.

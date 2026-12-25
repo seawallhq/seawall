@@ -6,7 +6,9 @@
 
 use protocol::batch::{Entry, EntryStatus, parse_output};
 use protocol::facts::Fact;
-use protocol::tables::{CONFIG_KEYS, GLOB_PATTERNS, PAM_SERVICES, PATH_FILES};
+use protocol::tables::{
+    APT_KEYS, BANNERS, CMDLINE_PARAMS, CONFIG_KEYS, GLOB_PATTERNS, PAM_SERVICES, PATH_FILES,
+};
 
 /// Plants closed files and folders, and keeps what was there.
 pub const PLANT_SCRIPT: &str = include_str!("check_service/plant.sh");
@@ -44,6 +46,13 @@ pub fn lines() -> Vec<String> {
             Fact::Unit => vec!["ssh.service".into(), "seawall-check.socket".into()],
             Fact::SshdOption => vec!["permitrootlogin".into()],
             Fact::Nonce => vec!["00112233445566778899aabbccddeeff".into()],
+            Fact::AptSetting => APT_KEYS.map(|(key, _)| key.to_string()).to_vec(),
+            Fact::Banner => BANNERS.map(|(id, _)| id.to_string()).to_vec(),
+            Fact::KernelCmdline => CMDLINE_PARAMS.map(str::to_string).to_vec(),
+            Fact::Kmod => vec!["seawall-range".into(), "usb-storage".into()],
+            // Every account can read the first one, and only root the second one.
+            Fact::Sysctl => vec!["net.ipv4.ip_forward".into(), "vm.mmap_rnd_bits".into()],
+            Fact::SysctlPersisted => vec!["vm.seawall_range".into()],
             _ => vec![String::new()],
         };
         let line = |id: String| format!("{} {id}", fact.name()).trim_end().to_string();
@@ -53,7 +62,10 @@ pub fn lines() -> Vec<String> {
 }
 
 /// What the value of a line of the batch must hold, so that each planted file was read.
-const PLANTED: [(&str, &str); 10] = [
+const PLANTED: [(&str, &str); 13] = [
+    ("apt_setting APT::Periodic::Unattended-Upgrade", "42"),
+    ("kmod seawall-range", "disabled"),
+    ("sysctl_persisted vm.seawall_range", "4242"),
     ("limits core", "4242"),
     ("config_value rsyslog input_imtcp", "present"),
     ("config_value chrony maxpoll", "9"),

@@ -136,8 +136,15 @@ impl<'a> CheckHost<'a> {
         answer
     }
 
+    /// The path that a link or a folder behind a link leads to. The reader follows no link, so it is
+    /// asked for this one. A path that cannot be resolved stays as it is.
+    fn real(&self, path: &Path) -> PathBuf {
+        self.own.resolve(path).unwrap_or_else(|| path.to_path_buf())
+    }
+
     /// The bytes of a file that `denied` says is closed.
     fn closed_file(&self, path: &Path, denied: FsError) -> Result<Vec<u8>, FsError> {
+        let path = self.real(path);
         let Some(path) = path.to_str().filter(|path| reader_gives(path)) else {
             return Err(denied);
         };
@@ -156,7 +163,7 @@ impl<'a> CheckHost<'a> {
 
     /// The entries of a folder that `denied` says is closed.
     fn closed_folder(&self, folder: &Path, denied: FsError) -> Result<Listing, FsError> {
-        let Some(id) = folder.to_str().and_then(meta_id) else {
+        let Some(id) = self.real(folder).to_str().and_then(meta_id) else {
             return Err(denied);
         };
         if let Some(known) = self.folders.borrow().get(id) {
@@ -356,6 +363,14 @@ impl Host for CheckHost<'_> {
     fn stat(&self, path: &Path) -> Result<Option<Meta>, FsError> {
         self.unchanged(path, true)?;
         or_ask(self.own.stat(path), |denied| {
+            // A `.` at the end asks for the right to enter the folder. Its metadata does not need it.
+            let plain: PathBuf = path.components().collect();
+            if plain.as_os_str() != path.as_os_str()
+                && let Ok(Some(meta)) = self.own.stat(&plain)
+                && meta.known_kind() == Some(Kind::Folder)
+            {
+                return Ok(Some(meta));
+            }
             self.closed_target(path, denied)
         })
     }
@@ -424,6 +439,10 @@ impl Host for CheckHost<'_> {
 
     fn lock_is_free(&self, path: &Path) -> Result<bool, FsError> {
         self.own.lock_is_free(path)
+    }
+
+    fn kernel_release(&self) -> String {
+        self.own.kernel_release()
     }
 }
 
@@ -514,6 +533,33 @@ mod tests {
             assert_eq!(umask, Ok("022".to_string()));
             let missing = read(host, Fact::ConfigValue, "useradd_defaults INACTIVE");
             assert_eq!(missing, Ok("unset".to_string()));
+        });
+    }
+
+    /// The fault: the reader is asked for a link, which it refuses. Debian 12 and Ubuntu have the link
+    /// `99-sysctl.conf`, and `/lib` is a link where `/usr` is merged.
+    #[test]
+    fn a_closed_file_behind_a_link_is_read_by_the_reader() {
+        let own = Fake::new()
+            .folder("/etc/sysctl.d", &["99-sysctl.conf"])
+            .denied("/etc/sysctl.d/99-sysctl.conf")
+            .link("/etc/sysctl.d/99-sysctl.conf", Ok("/etc/sysctl.conf"))
+            .link("/lib", Ok("/usr/lib"))
+            .denied("/lib/sysctl.d")
+            .denied("/lib/sysctl.d/50-a.conf");
+        let answer = |call: &str| match call {
+            "files read /etc/sysctl.conf" => found("vm.swappiness = 7\n"),
+            "files read /usr/lib/sysctl.d/50-a.conf" => found("vm.swappiness = 5\nvm.a = 1\n"),
+            "files meta sysctl_lib" => entries(&[("50-a.conf", FILE | 0o600)]),
+            _ => panic!("{call}"),
+        };
+        serve(&own, &answer, |host| {
+            for (key, value) in [("vm.swappiness", "7"), ("vm.a", "1")] {
+                assert_eq!(
+                    read(host, Fact::SysctlPersisted, key),
+                    Ok(value.to_string())
+                );
+            }
         });
     }
 
@@ -695,10 +741,11 @@ mod tests {
             .link("/srv/open/next", Ok("/srv/private/d"))
             .stat_error("/srv/e", denied)
             .link("/srv/e", Ok("/srv/e"))
+            .directory("/srv/ops", 0o700, 7, 0)
             .file(
                 "/etc/passwd",
                 "a:x:7:0::/srv/private/a:/s\nb:x:7:0::/srv/b:/s\nc:x:7:0::/run/credentials/c:/s\n\
-                 d:x:7:0::/srv/open/d:/s\ne:x:7:0::/srv/e:/s\n",
+                 d:x:7:0::/srv/open/d/:/s\ne:x:7:0::/srv/e:/s\nf:x:7:0::/srv/ops/./:/s\n",
             );
         serve(&own, &|call| panic!("{call}"), |host| {
             let value = read(host, Fact::Accounts, "").unwrap();
@@ -708,7 +755,14 @@ mod tests {
                 .collect();
             assert_eq!(
                 homes,
-                ["closed", "unreadable", "closed", "closed", "unreadable"]
+                [
+                    "closed",
+                    "unreadable",
+                    "closed",
+                    "closed",
+                    "unreadable",
+                    "0700"
+                ]
             );
         });
         // The metadata of a closed folder itself is open.

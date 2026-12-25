@@ -484,6 +484,7 @@ The case then puts the new way in back and checks it as in step 1 of `way-in`, a
 `check-service` runs on every machine of the chosen distributions, through the admin channel:
 
 1.  A script closes some files and folders that a fact reads, and plants a value in each.
+    One of the closed files is behind a link.
     It also gives an account a home folder in `/var/tmp`, and adds a folder in `/tmp` to the `PATH` of root.
     The case then sends one batch of every fact to the helper as root, and the same batch through the socket as `seawall-read`.
     Every status and every value must be the same, and every planted value must be there.

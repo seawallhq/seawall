@@ -138,7 +138,7 @@ The way in has these limits:
 
 ### What the services of the reads can do
 
-Three services read the facts. The check service holds the parsers of most files. The file reader gives it the files that only root can read. The root service gives the facts of the SSH server, the listening ports, the firewall and the state of the fixes. It also gives the keys of the approvers and the modes of the journal files.
+Three services read the facts. The check service holds the parsers of most files. The file reader gives it the files that only root can read. The root service gives the facts of the SSH server, the listening ports, the firewall and the state of the fixes. It also gives the keys of the approvers and the modes of the journal files. It gives the kernel settings, the state of a kernel module, the state of AppArmor and the settings of apt too. For GRUB, it says only whether a password is set.
 
 The table says what an attack program can do when it runs in the place of the helper in one of them. The case `check-service` of the range test puts such a program there and fails when the result differs from the table.
 
@@ -169,7 +169,7 @@ The file reader has an account of its own. The kernel lets it open the root fold
 These limits stay:
 
 *   A flaw in the file reader can show nearly every file, also the password hashes and the private keys in `/etc/ssl/private`. The unit cannot hide them, because the file reader needs `/etc/shadow` and the modes of the keys.
-*   A flaw in the check service can show each file that the file reader gives out. Such a file can hold a secret, such as the password of a database in `/etc/rsyslog.d`. It cannot show a password hash, because the file reader takes the hashes out.
+*   A flaw in the check service can show each file that the file reader gives out. Such a file can hold a secret, such as the password of a database in `/etc/rsyslog.d`. It cannot show a password hash. The file reader takes the hashes out of `/etc/shadow`, and it does not give out `/boot/grub/grub.cfg`.
 *   A taken-over check service can connect to the network and to the sockets that every account can use. It keeps the network because a target can have its accounts in a directory on the network.
 *   A flaw in the root service gives root. It takes one fact of a short list at a time, and only the check service can ask it.
 *   The two services without root stop with `sandbox_missing` when their own rights or groups are not those of their units. The helper makes this check itself, so it finds a changed unit but not a changed helper.

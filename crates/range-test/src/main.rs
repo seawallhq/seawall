@@ -100,7 +100,7 @@ use tools::{Distribution, Role};
 mod cases;
 
 /// The cases of the program, in the order that a run without `--case` runs them.
-const CASES: [&str; 26] = [
+const CASES: [&str; 27] = [
     "build",
     "full-check",
     "clean-target",
