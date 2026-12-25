@@ -105,21 +105,16 @@ fn the_account_checks_on_the_files_of_each_image() {
             uid,
             gid,
         };
-        // The homes of root and of the two accounts of helper/install.md are private. Every other
-        // home but that of the default account is a folder of root, and /nonexistent is absent.
+        // The folders of the two accounts belong to root with mode 0750, as helper/install.md makes
+        // them. The home of root is private. Every other home but that of the default account is a
+        // folder of root, and /nonexistent is absent.
         let home = |path: &str| -> Result<Option<FileMeta>, ()> {
             Ok(match path {
                 "/nonexistent" => None,
                 "/root" => Some(folder(0o700, 0, 0)),
                 _ if path == format!("/home/{user}") => Some(folder(user_mode, 1000, 1000)),
-                _ => Some(match path.strip_prefix("/var/lib/seawall-") {
-                    Some(_) => {
-                        let line = passwd.lines().find(|l| l.contains(path)).unwrap();
-                        let field = |i| line.split(':').nth(i).unwrap().parse().unwrap();
-                        folder(0o700, field(2), field(3))
-                    }
-                    None => folder(0o755, 0, 0),
-                }),
+                _ if path.starts_with("/var/lib/seawall-") => Some(folder(0o750, 0, 0)),
+                _ => Some(folder(0o755, 0, 0)),
             })
         };
         let accounts_value = passwd_shadow::accounts_value(
@@ -249,7 +244,8 @@ fn the_exceptions_of_the_system_accounts() {
 }
 
 /// The login folders of Seawall's accounts belong to root. The fault: they are a finding on every
-/// target, a folder of a third account is none, or a mode that opens one of them to others is none.
+/// target, a folder of a third account or of the account itself is none, or a mode that opens one
+/// of them to others is none.
 #[test]
 fn the_login_folders_of_seawall_belong_to_root() {
     for (name, home, finding) in [
@@ -257,7 +253,9 @@ fn the_login_folders_of_seawall_belong_to_root() {
         ("seawall-read", "0750 yes root", false),
         ("seawall-write", "0750 yes root", false),
         ("seawall-read", "0755 yes root", true),
-        ("seawall-write", "0770 yes yes", true),
+        ("seawall-write", "0770 yes root", true),
+        ("seawall-read", "0750 yes yes", true),
+        ("seawall-write", "0750 yes yes", true),
         ("seawall-read", "unreadable yes -", true),
         ("seawall-read2", "0750 yes root", true),
     ] {
