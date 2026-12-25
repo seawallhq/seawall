@@ -106,10 +106,12 @@ If the folder does not exist, or if it holds only `.lock`, `ssh`, `account` and 
     systemctl list-timers --all 'seawall-reverse-*'
     ```
 
-5.  Remove the old state:
+5.  If you do not trust the executor or the write key, first read the last paragraph of this section. It says how long to wait before this step.
+
+    Remove the old permission rule, then the old state. Without the rule, nobody can send a plan to the old helper:
 
     ```sh
-    rm -rf /var/lib/seawall-target
+    rm -f /etc/sudoers.d/seawall && rm -rf /var/lib/seawall-target
     ```
 
 6.  Install the binary as above, then do "Install the firewall boot unit" again.
@@ -142,9 +144,9 @@ If you install the new helper first, each old plan stays as it is on the target.
 *   A version that kept all state in one folder: the new helper does not find the saved state. An old timer reverses nothing. `confirm` and `reverse` exit 1 with `no applied step for <plan id>`. To repair this, do "Go back to an earlier helper" below, then start again at step 2.
 *   A version with the three folders: the new helper reads the saved state there. The timer, `confirm` and `reverse` still work.
 
-The first line of a signed plan names its form. The new helper refuses the form `seawall-plan 1` with `plan_malformed`. A copy of such a plan never runs, so you do not have to wait for it.
+The first line of a signed plan names its form. The new helper refuses the form `seawall-plan 1` with `plan_malformed`. The old helper gets no plan after step 5, because the old permission rule is gone. So you do not have to wait for a copy of such a plan.
 
-The form `seawall-plan 2` is the one of this version. The three folders hold the used nonces of these plans, and step 5 removes them. After step 5, a copy can run once more until its `not-after` time, at most 7 days and 5 minutes after the approval. Only somebody who holds the executor or the write key can send it. If you do not trust one of them, wait until that time before step 6.
+The form `seawall-plan 2` is the one of this version. The three folders hold the used nonces of these plans, and step 5 removes them. The new helper then takes a copy once more until its `not-after` time, at most 7 days and 5 minutes after the approval. Only somebody who holds the executor or the write key can send it. If you do not trust one of them, wait until that time before step 5.
 
 ### Go back to an earlier helper
 
