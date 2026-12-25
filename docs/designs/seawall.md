@@ -1304,10 +1304,28 @@ A hardware key there stops only the theft of the key.
         `cancel` is the executor's response, or `{"ok":false,"error":"<reason>","detail":<text or null>}` when the gateway did not accept the signing key.
         The `cancel` has no line of its own.
     *   The message.
-        After the last target and before the first `outcome` line of a fix, the gateway logs one line to standard error for all targets and plans.
-        It names each gate that stopped, each signing key that was not accepted, each `cancel` that did not run and each read that failed, with its reason.
-        Without any of these, there is no such line.
-        SIGTERM or SIGINT during the recovery logs the line with what the gateway has so far, and the end waits at most 2 seconds for standard error.
+        After the last target and before the first `outcome` line of a fix, the gateway sends one message to standard error for all targets and plans, so a long recovery takes one place in the queue of the log.
+        Each entry of the message is a line of its own, `seawall-gatewayd: recovery: <entry>`.
+        Every reason that a target or a plan gets has an entry:
+        *   A gate that stopped, also for a scope file that is not valid and for a target that is not in scope.
+        *   A block that got no `cancel`, because the gateway did not accept its key, the approval has no signature or the block does not parse.
+        *   A `cancel` that did not run.
+        *   A read that failed, or a `nonce` with a value that the gateway does not know.
+        *   A plan that stays open with `block_not_used`, `write_lock_held` or `recovery_timeout`, because its lines name no target (`no_target`), or because `pending` still lists it.
+
+        An entry of a gate or a read names only the target, because a target normally has one open plan.
+        An error of the scope file or of the approvers files has one entry of its own, and the entries of the targets and plans then give only the reason.
+        These cases have no entry:
+        *   A plan that is settled, because nobody has to act on it.
+        *   A `cancel` that is left out because the block expired: the block can never run again, so there is nothing to use up.
+        *   A `cancel` that is left out because the plan holds no block, or the block of another plan or target.
+            There is no block of this plan to use up, and the entry that says why the plan stays open names the plan.
+
+        Without any entry, there is no message.
+        The control characters of an entry are escaped, and an entry over 40 KiB is cut and ends in ` (cut)`.
+        The journal of systemd splits a line over 48 KiB (`LineMax=` in [journald.conf](https://www.freedesktop.org/software/systemd/man/latest/journald.conf.html)), and the rest then has no prefix.
+        The settlement of a failed apply sends the same entries, each at once as a message `fix_approve: <entry>`.
+        SIGTERM or SIGINT during the recovery sends the message with what the gateway has so far, and the end waits at most 2 seconds for standard error, also when the recovery ends meanwhile.
         A gateway that is killed during the recovery logs none of them.
         The next start takes the same steps again.
         The detail of a failed read is text of the target, so it stands in quotes, with its own quotes and control characters escaped.
@@ -1825,7 +1843,8 @@ Crate order, each depending only on those before it: `evidence`.
     For the same two, a unit test of `main.rs` checks that the thread writes the count once the record is back.
     With a full standard error, it also checks that a thread that panics ends, and only after its wait of 2 seconds.
     A start with more plans that do not parse, more targets that the gate stops and more leftover files than the log has places: standard error names every plan, every target and the number of errors of the sweep.
-    The recovery gives one message, which also names a `cancel` that the executor refuses, a key that no approver has and a failed read whose text looks like an entry about another target.
+    The recovery gives one message with a line for each entry, also for a `cancel` that the executor refuses, a key that no approver has and a failed read whose text looks like an entry about another target.
+    A start with a scope file or an approvers file that is not valid: standard error names its error once, and each target and plan with its reason.
     The end by SIGTERM while one target of the recovery hangs, with a full standard error: the message names the target that the gate stopped before.
     An unfinished action found at start: an apply intent with no outcome, settled `unknown` or `failed` from `nonce` and `pending`, and `unknown` for a target that is not reachable.
     `retest`: the answer before the run ends, a second `retest` and two at once, a `check` and a `stop` beside it, a restart and a failed record write during it, `config_invalid`, `report` and `fix_plan` after it, a weakness that returns after a fix (CUJ 5), with the exact batch, an `always` check on every target at each `retest` and a `findings` check only with a closed finding, an empty scope file, a package finding that `retest` reports until the version changes (CUJ 4), a check id with no built-in check (`skipped_checks`), a target that left the scope file (`skipped`), a target that fails the gate with and without a line in the record, `scope_file_invalid`, `retest` while stopped and `record_unreadable`.

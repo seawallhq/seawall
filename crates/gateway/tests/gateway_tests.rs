@@ -5199,8 +5199,8 @@ fn an_unfinished_action_is_found_at_start() {
 
 /// More plans that do not parse, more targets that the gate stops and more leftover files than the
 /// log of the gateway has places for messages. Its standard error is full until the socket answers,
-/// and is read from then on. The recovery gives one message, which also names the `cancel` that did
-/// not run, the refused key and the failed read of `web-1`.
+/// and is read from then on. The recovery gives one message with a line for each entry, also for the
+/// `cancel` that did not run, the refused key and the failed read of `web-1`.
 #[test]
 fn a_start_names_every_plan_that_it_does_not_keep() {
     const MANY: usize = 70;
@@ -5239,30 +5239,31 @@ fn a_start_names_every_plan_that_it_does_not_keep() {
     stop_with(&mut gw, Signal::SIGTERM);
     let printed = printed.join().unwrap();
     let printed = printed.trim_start_matches('x');
-    let recovery: Vec<&str> = printed
-        .lines()
-        .filter(|line| line.contains("recovery: "))
-        .collect();
+    let recovery = recovery_lines(printed);
     let gates = (0..MANY)
-        .filter(|i| printed.contains(&format!("the gate of gone-{i}: unreachable")))
+        .filter(|i| recovery.contains(&format!("the gate of gone-{i}: unreachable").as_str()))
         .count();
-    assert_eq!(
-        (recovery.len(), gates),
-        (1, MANY),
-        "messages of the recovery, targets named"
-    );
+    assert_eq!(gates, MANY, "targets with a line of their own");
     for text in [
-        "the cancel of plan \"paaaaaaaaaaaaaaaa\" on \"web-1\": \"helper_refused\"",
+        r#"the cancel of plan "paaaaaaaaaaaaaaaa" on "web-1": "helper_refused": "plan_replayed""#,
         "no cancel of plan pbbbbbbbbbbbbbbbb on web-1: key_unknown",
         r#"reading nonce on web-1: "x\"; the gate of web-2: host_key_mismatch""#,
     ] {
-        assert!(recovery[0].contains(text), "{text}");
+        assert!(recovery.contains(&text), "{text}");
     }
     let missing = ids.iter().filter(|id| !printed.contains(*id)).count();
     let swept = printed.matches("sweeping ").count();
     assert_eq!(missing, 0, "plans with no message, {swept} of the sweep");
     let errors = format!("(errors: {MANY})");
     assert!(printed.contains(&errors), "{swept} messages of the sweep");
+}
+
+/// The entries of the recovery, each from a line with the whole prefix.
+fn recovery_lines(printed: &str) -> Vec<&str> {
+    printed
+        .lines()
+        .filter_map(|line| line.strip_prefix("seawall-gatewayd: recovery: "))
+        .collect()
 }
 
 /// A stop while a target hangs still gives the reasons of the targets before it. Standard error is
@@ -5744,6 +5745,54 @@ fn a_target_with_nothing_to_settle_gets_no_line_and_an_unknown_name_is_refused()
         assert_eq!(line["action"], "fix_settle");
     }
     assert_eq!(lines[1]["target"], "web-9");
+}
+
+/// The error of a broken file comes once, and each target and plan that it holds up has its reason.
+#[test]
+fn a_start_names_a_broken_file_once() {
+    let ids = ["paaaaaaaaaaaaaaaa", "pbbbbbbbbbbbbbbbb"];
+    let no_cancel =
+        ids.map(|id| format!("no cancel of plan {id} on web-1: approvers_file_invalid"));
+    let nonce = r#"reading nonce on web-1: "maybe" is not a value of it"#;
+    // The broken file, the start of the line with its error, and the other lines.
+    let cases = [
+        (
+            "scope.toml",
+            "the scope file: ",
+            vec![
+                "the gate of web-1: scope_file_invalid",
+                "the gate of left: scope_file_invalid",
+            ],
+        ),
+        (
+            "approvers",
+            "the approvers files: ",
+            vec![
+                &no_cancel[0],
+                &no_cancel[1],
+                nonce,
+                nonce,
+                "the gate of left: not_in_scope",
+            ],
+        ),
+    ];
+    for (file, error, others) in cases {
+        let (_server, dir) = recovery_target(Reply::value("maybe"), "none");
+        for id in ids {
+            signed_record(&dir, id);
+        }
+        let left = "pcccccccccccccccc";
+        interrupted_record_of(&dir, "left", left, plan_json(left), plan_json(left));
+        fs::write(dir.path(file), "broken\n").unwrap();
+        let path = dir.path("stderr");
+        let stderr = fs::File::create(&path).unwrap();
+        let mut gw = Gateway::start_printing_to(stderr.into(), dir, NO_GROUP, &primary_group());
+        stop_with(&mut gw, Signal::SIGTERM);
+        let printed = fs::read_to_string(&path).unwrap();
+        let lines = recovery_lines(&printed);
+        assert!(lines[0].starts_with(error), "{file}: {printed}");
+        assert_eq!(lines[1..], others, "{file}");
+    }
 }
 
 #[test]
