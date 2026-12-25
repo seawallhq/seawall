@@ -11,19 +11,21 @@
 
 use std::fmt;
 
-use protocol::args::{valid_account_name, valid_distribution, valid_package_name, valid_unit_name};
+use protocol::args::{
+    valid_account_name, valid_distribution, valid_module_name, valid_package_name,
+    valid_sysctl_key, valid_unit_name,
+};
 use protocol::debver::valid_debian_version;
 use protocol::facts::Fact;
 use serde::Deserialize;
 
+use crate::format::one_line;
 use crate::library::{Check, Library, ReadKey};
 
 /// The actions of the closed list of "Range formats" that the loader does not build yet. Each
 /// is refused with "not built yet".
-const NOT_BUILT: [&str; 8] = [
+const NOT_BUILT: [&str; 6] = [
     "chown",
-    "sysctl",
-    "modprobe",
     "second_disk",
     "boot_kernel",
     "create_files",
@@ -185,6 +187,19 @@ pub enum Action {
     Remove {
         /// The absolute path.
         path: String,
+    },
+    /// Sets the running value of a kernel setting and reads it back. A value that the kernel does
+    /// not take stops the plant script.
+    Sysctl {
+        /// The key, such as `net.ipv4.ip_forward`.
+        key: String,
+        /// The value on one line, as `sysctl -n` prints it.
+        value: String,
+    },
+    /// Loads a kernel module. A module that the kernel does not have stops the plant script.
+    Modprobe {
+        /// The module, such as `usb-storage`.
+        module: String,
     },
     /// Runs `systemctl daemon-reload`, then the verb on the unit.
     Systemctl {
@@ -365,6 +380,19 @@ struct RawGroupadd {
 #[serde(deny_unknown_fields)]
 struct RawRemove {
     path: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawSysctl {
+    key: String,
+    value: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawModprobe {
+    module: String,
 }
 
 #[derive(Deserialize)]
@@ -832,6 +860,29 @@ fn parse_action(at: &At<'_>, key: &str, mut table: toml::Table) -> Result<Action
                 return refused("path", file_rule);
             }
             Ok(Action::Remove { path: f.path })
+        }
+        "sysctl" => {
+            let f: RawSysctl = fields(at, key, table)?;
+            if !valid_sysctl_key(&f.key) {
+                return refused("key", "is not a kernel setting");
+            }
+            if !one_line(&f.value, 100) {
+                return refused(
+                    "value",
+                    "needs one line of 1 to 100 characters with no blank at either end",
+                );
+            }
+            Ok(Action::Sysctl {
+                key: f.key,
+                value: f.value,
+            })
+        }
+        "modprobe" => {
+            let f: RawModprobe = fields(at, key, table)?;
+            if !valid_module_name(&f.module) {
+                return refused("module", "is not a module name");
+            }
+            Ok(Action::Modprobe { module: f.module })
         }
         "systemctl" => {
             let f: RawSystemctl = fields(at, key, table)?;

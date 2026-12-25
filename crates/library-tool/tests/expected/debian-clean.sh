@@ -469,6 +469,36 @@ WantedBy=multi-user.target
 systemctl daemon-reload
 systemctl enable --now -- 'seawall-range-firewall.service'
 
+# boot-coredump-storage-off
+mkdir -p '/etc/systemd/coredump.conf.d'
+install -o 'root' -g 'root' -m '0644' /dev/null '/etc/systemd/coredump.conf.d/zz-seawall-range.conf'
+printf '%s' '[Coredump]
+Storage=none
+ProcessSizeMax=0
+' >'/etc/systemd/coredump.conf.d/zz-seawall-range.conf'
+
+# boot-console-lock-tool
+DEBIAN_FRONTEND=noninteractive apt-get -y -q --no-install-recommends -o DPkg::Lock::Timeout=300 -o Acquire::Check-Valid-Until=false install 'vlock=2.2.2-12'
+
+# boot-apparmor-enforce
+mkdir -p '/etc/systemd/system'
+install -o 'root' -g 'root' -m '0644' /dev/null '/etc/systemd/system/seawall-range-apparmor.service'
+printf '%s' '[Unit]
+Description=Seawall range: every AppArmor profile in enforce mode
+After=apparmor.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/bin/find /etc/apparmor.d -maxdepth 1 -type f -exec /bin/sed -i -e "s/ *flags=(complain)//" -e "/flags=(/s/, *complain//" -e "/flags=(/s/complain, *//" -e "/flags=(/s/ complain//" {} +
+ExecStart=/usr/sbin/apparmor_parser --write-cache -r -- /etc/apparmor.d
+
+[Install]
+WantedBy=multi-user.target
+' >'/etc/systemd/system/seawall-range-apparmor.service'
+systemctl daemon-reload
+systemctl enable --now -- 'seawall-range-apparmor.service'
+
 # service-ctrl-alt-del-off
 systemctl daemon-reload
 systemctl mask --now -- 'ctrl-alt-del.target'
@@ -554,3 +584,451 @@ mkdir -p '/etc/sudoers.d'
 install -o 'root' -g 'root' -m '0440' /dev/null '/etc/sudoers.d/10-seawall-range-logfile'
 printf '%s' 'Defaults logfile=/var/log/sudo.log
 ' >'/etc/sudoers.d/10-seawall-range-logfile'
+
+# sysctl-ipv4-forwarding-off
+mkdir -p '/etc/sysctl.d'
+install -o 'root' -g 'root' -m '0644' /dev/null '/etc/sysctl.d/zz-seawall-range-0-net.ipv4.ip_forward.conf'
+printf '%s' 'net.ipv4.ip_forward = 0
+' >'/etc/sysctl.d/zz-seawall-range-0-net.ipv4.ip_forward.conf'
+sysctl -q -w 'net.ipv4.ip_forward'='0'
+[ "$(sysctl -n 'net.ipv4.ip_forward')" = '0' ] || { echo "the kernel did not take" 'net.ipv4.ip_forward'='0' >&2; exit 1; }
+
+# sysctl-ipv6-forwarding-off
+mkdir -p '/etc/sysctl.d'
+install -o 'root' -g 'root' -m '0644' /dev/null '/etc/sysctl.d/zz-seawall-range-0-net.ipv6.conf.all.forwarding.conf'
+printf '%s' 'net.ipv6.conf.all.forwarding = 0
+' >'/etc/sysctl.d/zz-seawall-range-0-net.ipv6.conf.all.forwarding.conf'
+sysctl -q -w 'net.ipv6.conf.all.forwarding'='0'
+[ "$(sysctl -n 'net.ipv6.conf.all.forwarding')" = '0' ] || { echo "the kernel did not take" 'net.ipv6.conf.all.forwarding'='0' >&2; exit 1; }
+
+# sysctl-tcp-syncookies
+mkdir -p '/etc/sysctl.d'
+install -o 'root' -g 'root' -m '0644' /dev/null '/etc/sysctl.d/zz-seawall-range-net.ipv4.tcp_syncookies.conf'
+printf '%s' 'net.ipv4.tcp_syncookies = 1
+' >'/etc/sysctl.d/zz-seawall-range-net.ipv4.tcp_syncookies.conf'
+sysctl -q -w 'net.ipv4.tcp_syncookies'='1'
+[ "$(sysctl -n 'net.ipv4.tcp_syncookies')" = '1' ] || { echo "the kernel did not take" 'net.ipv4.tcp_syncookies'='1' >&2; exit 1; }
+
+# sysctl-aslr-full
+mkdir -p '/etc/sysctl.d'
+install -o 'root' -g 'root' -m '0644' /dev/null '/etc/sysctl.d/zz-seawall-range-kernel.randomize_va_space.conf'
+printf '%s' 'kernel.randomize_va_space = 2
+' >'/etc/sysctl.d/zz-seawall-range-kernel.randomize_va_space.conf'
+sysctl -q -w 'kernel.randomize_va_space'='2'
+[ "$(sysctl -n 'kernel.randomize_va_space')" = '2' ] || { echo "the kernel did not take" 'kernel.randomize_va_space'='2' >&2; exit 1; }
+
+# sysctl-bpf-jit-harden
+mkdir -p '/etc/sysctl.d'
+install -o 'root' -g 'root' -m '0644' /dev/null '/etc/sysctl.d/zz-seawall-range-net.core.bpf_jit_harden.conf'
+printf '%s' 'net.core.bpf_jit_harden = 2
+' >'/etc/sysctl.d/zz-seawall-range-net.core.bpf_jit_harden.conf'
+sysctl -q -w 'net.core.bpf_jit_harden'='2'
+[ "$(sysctl -n 'net.core.bpf_jit_harden')" = '2' ] || { echo "the kernel did not take" 'net.core.bpf_jit_harden'='2' >&2; exit 1; }
+
+# sysctl-dmesg-restrict
+mkdir -p '/etc/sysctl.d'
+install -o 'root' -g 'root' -m '0644' /dev/null '/etc/sysctl.d/zz-seawall-range-kernel.dmesg_restrict.conf'
+printf '%s' 'kernel.dmesg_restrict = 1
+' >'/etc/sysctl.d/zz-seawall-range-kernel.dmesg_restrict.conf'
+sysctl -q -w 'kernel.dmesg_restrict'='1'
+[ "$(sysctl -n 'kernel.dmesg_restrict')" = '1' ] || { echo "the kernel did not take" 'kernel.dmesg_restrict'='1' >&2; exit 1; }
+
+# sysctl-kexec-off
+mkdir -p '/etc/sysctl.d'
+install -o 'root' -g 'root' -m '0644' /dev/null '/etc/sysctl.d/zz-seawall-range-kernel.kexec_load_disabled.conf'
+printf '%s' 'kernel.kexec_load_disabled = 1
+' >'/etc/sysctl.d/zz-seawall-range-kernel.kexec_load_disabled.conf'
+sysctl -q -w 'kernel.kexec_load_disabled'='1'
+[ "$(sysctl -n 'kernel.kexec_load_disabled')" = '1' ] || { echo "the kernel did not take" 'kernel.kexec_load_disabled'='1' >&2; exit 1; }
+
+# sysctl-kptr-restrict
+mkdir -p '/etc/sysctl.d'
+install -o 'root' -g 'root' -m '0644' /dev/null '/etc/sysctl.d/zz-seawall-range-kernel.kptr_restrict.conf'
+printf '%s' 'kernel.kptr_restrict = 1
+' >'/etc/sysctl.d/zz-seawall-range-kernel.kptr_restrict.conf'
+sysctl -q -w 'kernel.kptr_restrict'='1'
+[ "$(sysctl -n 'kernel.kptr_restrict')" = '1' ] || { echo "the kernel did not take" 'kernel.kptr_restrict'='1' >&2; exit 1; }
+
+# sysctl-protected-fifos
+mkdir -p '/etc/sysctl.d'
+install -o 'root' -g 'root' -m '0644' /dev/null '/etc/sysctl.d/zz-seawall-range-fs.protected_fifos.conf'
+printf '%s' 'fs.protected_fifos = 1
+' >'/etc/sysctl.d/zz-seawall-range-fs.protected_fifos.conf'
+sysctl -q -w 'fs.protected_fifos'='1'
+[ "$(sysctl -n 'fs.protected_fifos')" = '1' ] || { echo "the kernel did not take" 'fs.protected_fifos'='1' >&2; exit 1; }
+
+# sysctl-protected-hardlinks
+mkdir -p '/etc/sysctl.d'
+install -o 'root' -g 'root' -m '0644' /dev/null '/etc/sysctl.d/zz-seawall-range-fs.protected_hardlinks.conf'
+printf '%s' 'fs.protected_hardlinks = 1
+' >'/etc/sysctl.d/zz-seawall-range-fs.protected_hardlinks.conf'
+sysctl -q -w 'fs.protected_hardlinks'='1'
+[ "$(sysctl -n 'fs.protected_hardlinks')" = '1' ] || { echo "the kernel did not take" 'fs.protected_hardlinks'='1' >&2; exit 1; }
+
+# sysctl-protected-regular
+mkdir -p '/etc/sysctl.d'
+install -o 'root' -g 'root' -m '0644' /dev/null '/etc/sysctl.d/zz-seawall-range-fs.protected_regular.conf'
+printf '%s' 'fs.protected_regular = 2
+' >'/etc/sysctl.d/zz-seawall-range-fs.protected_regular.conf'
+sysctl -q -w 'fs.protected_regular'='2'
+[ "$(sysctl -n 'fs.protected_regular')" = '2' ] || { echo "the kernel did not take" 'fs.protected_regular'='2' >&2; exit 1; }
+
+# sysctl-protected-symlinks
+mkdir -p '/etc/sysctl.d'
+install -o 'root' -g 'root' -m '0644' /dev/null '/etc/sysctl.d/zz-seawall-range-fs.protected_symlinks.conf'
+printf '%s' 'fs.protected_symlinks = 1
+' >'/etc/sysctl.d/zz-seawall-range-fs.protected_symlinks.conf'
+sysctl -q -w 'fs.protected_symlinks'='1'
+[ "$(sysctl -n 'fs.protected_symlinks')" = '1' ] || { echo "the kernel did not take" 'fs.protected_symlinks'='1' >&2; exit 1; }
+
+# sysctl-ptrace-scope
+mkdir -p '/etc/sysctl.d'
+install -o 'root' -g 'root' -m '0644' /dev/null '/etc/sysctl.d/zz-seawall-range-kernel.yama.ptrace_scope.conf'
+printf '%s' 'kernel.yama.ptrace_scope = 1
+' >'/etc/sysctl.d/zz-seawall-range-kernel.yama.ptrace_scope.conf'
+sysctl -q -w 'kernel.yama.ptrace_scope'='1'
+[ "$(sysctl -n 'kernel.yama.ptrace_scope')" = '1' ] || { echo "the kernel did not take" 'kernel.yama.ptrace_scope'='1' >&2; exit 1; }
+
+# sysctl-suid-dumpable-off
+mkdir -p '/etc/sysctl.d'
+install -o 'root' -g 'root' -m '0644' /dev/null '/etc/sysctl.d/zz-seawall-range-fs.suid_dumpable.conf'
+printf '%s' 'fs.suid_dumpable = 0
+' >'/etc/sysctl.d/zz-seawall-range-fs.suid_dumpable.conf'
+sysctl -q -w 'fs.suid_dumpable'='0'
+[ "$(sysctl -n 'fs.suid_dumpable')" = '0' ] || { echo "the kernel did not take" 'fs.suid_dumpable'='0' >&2; exit 1; }
+
+# sysctl-unprivileged-bpf-off
+mkdir -p '/etc/sysctl.d'
+install -o 'root' -g 'root' -m '0644' /dev/null '/etc/sysctl.d/zz-seawall-range-kernel.unprivileged_bpf_disabled.conf'
+printf '%s' 'kernel.unprivileged_bpf_disabled = 2
+' >'/etc/sysctl.d/zz-seawall-range-kernel.unprivileged_bpf_disabled.conf'
+sysctl -q -w 'kernel.unprivileged_bpf_disabled'='2'
+[ "$(sysctl -n 'kernel.unprivileged_bpf_disabled')" = '2' ] || { echo "the kernel did not take" 'kernel.unprivileged_bpf_disabled'='2' >&2; exit 1; }
+
+# sysctl-ipv4-all-log-martians
+mkdir -p '/etc/sysctl.d'
+install -o 'root' -g 'root' -m '0644' /dev/null '/etc/sysctl.d/zz-seawall-range-net.ipv4.conf.all.log_martians.conf'
+printf '%s' 'net.ipv4.conf.all.log_martians = 1
+' >'/etc/sysctl.d/zz-seawall-range-net.ipv4.conf.all.log_martians.conf'
+sysctl -q -w 'net.ipv4.conf.all.log_martians'='1'
+[ "$(sysctl -n 'net.ipv4.conf.all.log_martians')" = '1' ] || { echo "the kernel did not take" 'net.ipv4.conf.all.log_martians'='1' >&2; exit 1; }
+
+# sysctl-ipv4-default-log-martians
+mkdir -p '/etc/sysctl.d'
+install -o 'root' -g 'root' -m '0644' /dev/null '/etc/sysctl.d/zz-seawall-range-net.ipv4.conf.default.log_martians.conf'
+printf '%s' 'net.ipv4.conf.default.log_martians = 1
+' >'/etc/sysctl.d/zz-seawall-range-net.ipv4.conf.default.log_martians.conf'
+sysctl -q -w 'net.ipv4.conf.default.log_martians'='1'
+[ "$(sysctl -n 'net.ipv4.conf.default.log_martians')" = '1' ] || { echo "the kernel did not take" 'net.ipv4.conf.default.log_martians'='1' >&2; exit 1; }
+
+# sysctl-icmp-bogus-ignored
+mkdir -p '/etc/sysctl.d'
+install -o 'root' -g 'root' -m '0644' /dev/null '/etc/sysctl.d/zz-seawall-range-net.ipv4.icmp_ignore_bogus_error_responses.conf'
+printf '%s' 'net.ipv4.icmp_ignore_bogus_error_responses = 1
+' >'/etc/sysctl.d/zz-seawall-range-net.ipv4.icmp_ignore_bogus_error_responses.conf'
+sysctl -q -w 'net.ipv4.icmp_ignore_bogus_error_responses'='1'
+[ "$(sysctl -n 'net.ipv4.icmp_ignore_bogus_error_responses')" = '1' ] || { echo "the kernel did not take" 'net.ipv4.icmp_ignore_bogus_error_responses'='1' >&2; exit 1; }
+
+# sysctl-icmp-broadcasts-ignored
+mkdir -p '/etc/sysctl.d'
+install -o 'root' -g 'root' -m '0644' /dev/null '/etc/sysctl.d/zz-seawall-range-net.ipv4.icmp_echo_ignore_broadcasts.conf'
+printf '%s' 'net.ipv4.icmp_echo_ignore_broadcasts = 1
+' >'/etc/sysctl.d/zz-seawall-range-net.ipv4.icmp_echo_ignore_broadcasts.conf'
+sysctl -q -w 'net.ipv4.icmp_echo_ignore_broadcasts'='1'
+[ "$(sysctl -n 'net.ipv4.icmp_echo_ignore_broadcasts')" = '1' ] || { echo "the kernel did not take" 'net.ipv4.icmp_echo_ignore_broadcasts'='1' >&2; exit 1; }
+
+# sysctl-ipv4-all-accept-redirects-off
+mkdir -p '/etc/sysctl.d'
+install -o 'root' -g 'root' -m '0644' /dev/null '/etc/sysctl.d/zz-seawall-range-net.ipv4.conf.all.accept_redirects.conf'
+printf '%s' 'net.ipv4.conf.all.accept_redirects = 0
+' >'/etc/sysctl.d/zz-seawall-range-net.ipv4.conf.all.accept_redirects.conf'
+sysctl -q -w 'net.ipv4.conf.all.accept_redirects'='0'
+[ "$(sysctl -n 'net.ipv4.conf.all.accept_redirects')" = '0' ] || { echo "the kernel did not take" 'net.ipv4.conf.all.accept_redirects'='0' >&2; exit 1; }
+
+# sysctl-ipv4-all-rp-filter
+mkdir -p '/etc/sysctl.d'
+install -o 'root' -g 'root' -m '0644' /dev/null '/etc/sysctl.d/zz-seawall-range-net.ipv4.conf.all.rp_filter.conf'
+printf '%s' 'net.ipv4.conf.all.rp_filter = 1
+' >'/etc/sysctl.d/zz-seawall-range-net.ipv4.conf.all.rp_filter.conf'
+sysctl -q -w 'net.ipv4.conf.all.rp_filter'='1'
+[ "$(sysctl -n 'net.ipv4.conf.all.rp_filter')" = '1' ] || { echo "the kernel did not take" 'net.ipv4.conf.all.rp_filter'='1' >&2; exit 1; }
+
+# sysctl-ipv4-all-secure-redirects-off
+mkdir -p '/etc/sysctl.d'
+install -o 'root' -g 'root' -m '0644' /dev/null '/etc/sysctl.d/zz-seawall-range-net.ipv4.conf.all.secure_redirects.conf'
+printf '%s' 'net.ipv4.conf.all.secure_redirects = 0
+' >'/etc/sysctl.d/zz-seawall-range-net.ipv4.conf.all.secure_redirects.conf'
+sysctl -q -w 'net.ipv4.conf.all.secure_redirects'='0'
+[ "$(sysctl -n 'net.ipv4.conf.all.secure_redirects')" = '0' ] || { echo "the kernel did not take" 'net.ipv4.conf.all.secure_redirects'='0' >&2; exit 1; }
+
+# sysctl-ipv4-all-send-redirects-off
+mkdir -p '/etc/sysctl.d'
+install -o 'root' -g 'root' -m '0644' /dev/null '/etc/sysctl.d/zz-seawall-range-net.ipv4.conf.all.send_redirects.conf'
+printf '%s' 'net.ipv4.conf.all.send_redirects = 0
+' >'/etc/sysctl.d/zz-seawall-range-net.ipv4.conf.all.send_redirects.conf'
+sysctl -q -w 'net.ipv4.conf.all.send_redirects'='0'
+[ "$(sysctl -n 'net.ipv4.conf.all.send_redirects')" = '0' ] || { echo "the kernel did not take" 'net.ipv4.conf.all.send_redirects'='0' >&2; exit 1; }
+
+# sysctl-ipv4-all-source-route-off
+mkdir -p '/etc/sysctl.d'
+install -o 'root' -g 'root' -m '0644' /dev/null '/etc/sysctl.d/zz-seawall-range-net.ipv4.conf.all.accept_source_route.conf'
+printf '%s' 'net.ipv4.conf.all.accept_source_route = 0
+' >'/etc/sysctl.d/zz-seawall-range-net.ipv4.conf.all.accept_source_route.conf'
+sysctl -q -w 'net.ipv4.conf.all.accept_source_route'='0'
+[ "$(sysctl -n 'net.ipv4.conf.all.accept_source_route')" = '0' ] || { echo "the kernel did not take" 'net.ipv4.conf.all.accept_source_route'='0' >&2; exit 1; }
+
+# sysctl-ipv4-default-accept-redirects-off
+mkdir -p '/etc/sysctl.d'
+install -o 'root' -g 'root' -m '0644' /dev/null '/etc/sysctl.d/zz-seawall-range-net.ipv4.conf.default.accept_redirects.conf'
+printf '%s' 'net.ipv4.conf.default.accept_redirects = 0
+' >'/etc/sysctl.d/zz-seawall-range-net.ipv4.conf.default.accept_redirects.conf'
+sysctl -q -w 'net.ipv4.conf.default.accept_redirects'='0'
+[ "$(sysctl -n 'net.ipv4.conf.default.accept_redirects')" = '0' ] || { echo "the kernel did not take" 'net.ipv4.conf.default.accept_redirects'='0' >&2; exit 1; }
+
+# sysctl-ipv4-default-rp-filter
+mkdir -p '/etc/sysctl.d'
+install -o 'root' -g 'root' -m '0644' /dev/null '/etc/sysctl.d/zz-seawall-range-net.ipv4.conf.default.rp_filter.conf'
+printf '%s' 'net.ipv4.conf.default.rp_filter = 1
+' >'/etc/sysctl.d/zz-seawall-range-net.ipv4.conf.default.rp_filter.conf'
+sysctl -q -w 'net.ipv4.conf.default.rp_filter'='1'
+[ "$(sysctl -n 'net.ipv4.conf.default.rp_filter')" = '1' ] || { echo "the kernel did not take" 'net.ipv4.conf.default.rp_filter'='1' >&2; exit 1; }
+
+# sysctl-ipv4-default-secure-redirects-off
+mkdir -p '/etc/sysctl.d'
+install -o 'root' -g 'root' -m '0644' /dev/null '/etc/sysctl.d/zz-seawall-range-net.ipv4.conf.default.secure_redirects.conf'
+printf '%s' 'net.ipv4.conf.default.secure_redirects = 0
+' >'/etc/sysctl.d/zz-seawall-range-net.ipv4.conf.default.secure_redirects.conf'
+sysctl -q -w 'net.ipv4.conf.default.secure_redirects'='0'
+[ "$(sysctl -n 'net.ipv4.conf.default.secure_redirects')" = '0' ] || { echo "the kernel did not take" 'net.ipv4.conf.default.secure_redirects'='0' >&2; exit 1; }
+
+# sysctl-ipv4-default-send-redirects-off
+mkdir -p '/etc/sysctl.d'
+install -o 'root' -g 'root' -m '0644' /dev/null '/etc/sysctl.d/zz-seawall-range-net.ipv4.conf.default.send_redirects.conf'
+printf '%s' 'net.ipv4.conf.default.send_redirects = 0
+' >'/etc/sysctl.d/zz-seawall-range-net.ipv4.conf.default.send_redirects.conf'
+sysctl -q -w 'net.ipv4.conf.default.send_redirects'='0'
+[ "$(sysctl -n 'net.ipv4.conf.default.send_redirects')" = '0' ] || { echo "the kernel did not take" 'net.ipv4.conf.default.send_redirects'='0' >&2; exit 1; }
+
+# sysctl-ipv4-default-source-route-off
+mkdir -p '/etc/sysctl.d'
+install -o 'root' -g 'root' -m '0644' /dev/null '/etc/sysctl.d/zz-seawall-range-net.ipv4.conf.default.accept_source_route.conf'
+printf '%s' 'net.ipv4.conf.default.accept_source_route = 0
+' >'/etc/sysctl.d/zz-seawall-range-net.ipv4.conf.default.accept_source_route.conf'
+sysctl -q -w 'net.ipv4.conf.default.accept_source_route'='0'
+[ "$(sysctl -n 'net.ipv4.conf.default.accept_source_route')" = '0' ] || { echo "the kernel did not take" 'net.ipv4.conf.default.accept_source_route'='0' >&2; exit 1; }
+
+# sysctl-ipv6-all-accept-ra-off
+mkdir -p '/etc/sysctl.d'
+install -o 'root' -g 'root' -m '0644' /dev/null '/etc/sysctl.d/zz-seawall-range-net.ipv6.conf.all.accept_ra.conf'
+printf '%s' 'net.ipv6.conf.all.accept_ra = 0
+' >'/etc/sysctl.d/zz-seawall-range-net.ipv6.conf.all.accept_ra.conf'
+sysctl -q -w 'net.ipv6.conf.all.accept_ra'='0'
+[ "$(sysctl -n 'net.ipv6.conf.all.accept_ra')" = '0' ] || { echo "the kernel did not take" 'net.ipv6.conf.all.accept_ra'='0' >&2; exit 1; }
+
+# sysctl-ipv6-all-accept-redirects-off
+mkdir -p '/etc/sysctl.d'
+install -o 'root' -g 'root' -m '0644' /dev/null '/etc/sysctl.d/zz-seawall-range-net.ipv6.conf.all.accept_redirects.conf'
+printf '%s' 'net.ipv6.conf.all.accept_redirects = 0
+' >'/etc/sysctl.d/zz-seawall-range-net.ipv6.conf.all.accept_redirects.conf'
+sysctl -q -w 'net.ipv6.conf.all.accept_redirects'='0'
+[ "$(sysctl -n 'net.ipv6.conf.all.accept_redirects')" = '0' ] || { echo "the kernel did not take" 'net.ipv6.conf.all.accept_redirects'='0' >&2; exit 1; }
+
+# sysctl-ipv6-all-source-route-off
+mkdir -p '/etc/sysctl.d'
+install -o 'root' -g 'root' -m '0644' /dev/null '/etc/sysctl.d/zz-seawall-range-net.ipv6.conf.all.accept_source_route.conf'
+printf '%s' 'net.ipv6.conf.all.accept_source_route = 0
+' >'/etc/sysctl.d/zz-seawall-range-net.ipv6.conf.all.accept_source_route.conf'
+sysctl -q -w 'net.ipv6.conf.all.accept_source_route'='0'
+[ "$(sysctl -n 'net.ipv6.conf.all.accept_source_route')" = '0' ] || { echo "the kernel did not take" 'net.ipv6.conf.all.accept_source_route'='0' >&2; exit 1; }
+
+# sysctl-ipv6-default-accept-ra-off
+mkdir -p '/etc/sysctl.d'
+install -o 'root' -g 'root' -m '0644' /dev/null '/etc/sysctl.d/zz-seawall-range-net.ipv6.conf.default.accept_ra.conf'
+printf '%s' 'net.ipv6.conf.default.accept_ra = 0
+' >'/etc/sysctl.d/zz-seawall-range-net.ipv6.conf.default.accept_ra.conf'
+sysctl -q -w 'net.ipv6.conf.default.accept_ra'='0'
+[ "$(sysctl -n 'net.ipv6.conf.default.accept_ra')" = '0' ] || { echo "the kernel did not take" 'net.ipv6.conf.default.accept_ra'='0' >&2; exit 1; }
+
+# sysctl-ipv6-default-accept-redirects-off
+mkdir -p '/etc/sysctl.d'
+install -o 'root' -g 'root' -m '0644' /dev/null '/etc/sysctl.d/zz-seawall-range-net.ipv6.conf.default.accept_redirects.conf'
+printf '%s' 'net.ipv6.conf.default.accept_redirects = 0
+' >'/etc/sysctl.d/zz-seawall-range-net.ipv6.conf.default.accept_redirects.conf'
+sysctl -q -w 'net.ipv6.conf.default.accept_redirects'='0'
+[ "$(sysctl -n 'net.ipv6.conf.default.accept_redirects')" = '0' ] || { echo "the kernel did not take" 'net.ipv6.conf.default.accept_redirects'='0' >&2; exit 1; }
+
+# sysctl-ipv6-default-source-route-off
+mkdir -p '/etc/sysctl.d'
+install -o 'root' -g 'root' -m '0644' /dev/null '/etc/sysctl.d/zz-seawall-range-net.ipv6.conf.default.accept_source_route.conf'
+printf '%s' 'net.ipv6.conf.default.accept_source_route = 0
+' >'/etc/sysctl.d/zz-seawall-range-net.ipv6.conf.default.accept_source_route.conf'
+sysctl -q -w 'net.ipv6.conf.default.accept_source_route'='0'
+[ "$(sysctl -n 'net.ipv6.conf.default.accept_source_route')" = '0' ] || { echo "the kernel did not take" 'net.ipv6.conf.default.accept_source_route'='0' >&2; exit 1; }
+
+# sysctl-sysrq-off
+mkdir -p '/etc/sysctl.d'
+install -o 'root' -g 'root' -m '0644' /dev/null '/etc/sysctl.d/zz-seawall-range-kernel.sysrq.conf'
+printf '%s' 'kernel.sysrq = 176
+' >'/etc/sysctl.d/zz-seawall-range-kernel.sysrq.conf'
+sysctl -q -w 'kernel.sysrq'='176'
+[ "$(sysctl -n 'kernel.sysrq')" = '176' ] || { echo "the kernel did not take" 'kernel.sysrq'='176' >&2; exit 1; }
+
+# kmod-bluetooth-off
+mkdir -p '/etc/modprobe.d'
+install -o 'root' -g 'root' -m '0644' /dev/null '/etc/modprobe.d/zz-seawall-range-bluetooth.conf'
+printf '%s' 'install bluetooth /bin/false
+blacklist bluetooth
+' >'/etc/modprobe.d/zz-seawall-range-bluetooth.conf'
+
+# kmod-dccp-off
+mkdir -p '/etc/modprobe.d'
+install -o 'root' -g 'root' -m '0644' /dev/null '/etc/modprobe.d/zz-seawall-range-dccp.conf'
+printf '%s' 'install dccp /bin/false
+blacklist dccp
+' >'/etc/modprobe.d/zz-seawall-range-dccp.conf'
+
+# kmod-rds-off
+mkdir -p '/etc/modprobe.d'
+install -o 'root' -g 'root' -m '0644' /dev/null '/etc/modprobe.d/zz-seawall-range-rds.conf'
+printf '%s' 'install rds /bin/false
+blacklist rds
+' >'/etc/modprobe.d/zz-seawall-range-rds.conf'
+
+# kmod-sctp-off
+mkdir -p '/etc/modprobe.d'
+install -o 'root' -g 'root' -m '0644' /dev/null '/etc/modprobe.d/zz-seawall-range-sctp.conf'
+printf '%s' 'install sctp /bin/false
+blacklist sctp
+' >'/etc/modprobe.d/zz-seawall-range-sctp.conf'
+
+# kmod-tipc-off
+mkdir -p '/etc/modprobe.d'
+install -o 'root' -g 'root' -m '0644' /dev/null '/etc/modprobe.d/zz-seawall-range-tipc.conf'
+printf '%s' 'install tipc /bin/false
+blacklist tipc
+' >'/etc/modprobe.d/zz-seawall-range-tipc.conf'
+
+# kmod-firewire-core-off
+mkdir -p '/etc/modprobe.d'
+install -o 'root' -g 'root' -m '0644' /dev/null '/etc/modprobe.d/zz-seawall-range-firewire-core.conf'
+printf '%s' 'install firewire-core /bin/false
+blacklist firewire-core
+' >'/etc/modprobe.d/zz-seawall-range-firewire-core.conf'
+
+# kmod-usb-storage-off
+mkdir -p '/etc/modprobe.d'
+install -o 'root' -g 'root' -m '0644' /dev/null '/etc/modprobe.d/zz-seawall-range-usb-storage.conf'
+printf '%s' 'install usb-storage /bin/false
+blacklist usb-storage
+' >'/etc/modprobe.d/zz-seawall-range-usb-storage.conf'
+
+# kmod-cramfs-off
+mkdir -p '/etc/modprobe.d'
+install -o 'root' -g 'root' -m '0644' /dev/null '/etc/modprobe.d/zz-seawall-range-cramfs.conf'
+printf '%s' 'install cramfs /bin/false
+blacklist cramfs
+' >'/etc/modprobe.d/zz-seawall-range-cramfs.conf'
+
+# kmod-freevxfs-off
+mkdir -p '/etc/modprobe.d'
+install -o 'root' -g 'root' -m '0644' /dev/null '/etc/modprobe.d/zz-seawall-range-freevxfs.conf'
+printf '%s' 'install freevxfs /bin/false
+blacklist freevxfs
+' >'/etc/modprobe.d/zz-seawall-range-freevxfs.conf'
+
+# kmod-hfs-off
+mkdir -p '/etc/modprobe.d'
+install -o 'root' -g 'root' -m '0644' /dev/null '/etc/modprobe.d/zz-seawall-range-hfs.conf'
+printf '%s' 'install hfs /bin/false
+blacklist hfs
+' >'/etc/modprobe.d/zz-seawall-range-hfs.conf'
+
+# kmod-hfsplus-off
+mkdir -p '/etc/modprobe.d'
+install -o 'root' -g 'root' -m '0644' /dev/null '/etc/modprobe.d/zz-seawall-range-hfsplus.conf'
+printf '%s' 'install hfsplus /bin/false
+blacklist hfsplus
+' >'/etc/modprobe.d/zz-seawall-range-hfsplus.conf'
+
+# kmod-jffs2-off
+mkdir -p '/etc/modprobe.d'
+install -o 'root' -g 'root' -m '0644' /dev/null '/etc/modprobe.d/zz-seawall-range-jffs2.conf'
+printf '%s' 'install jffs2 /bin/false
+blacklist jffs2
+' >'/etc/modprobe.d/zz-seawall-range-jffs2.conf'
+
+# kmod-overlay-off
+mkdir -p '/etc/modprobe.d'
+install -o 'root' -g 'root' -m '0644' /dev/null '/etc/modprobe.d/zz-seawall-range-overlay.conf'
+printf '%s' 'install overlay /bin/false
+blacklist overlay
+' >'/etc/modprobe.d/zz-seawall-range-overlay.conf'
+
+# kmod-squashfs-off
+mkdir -p '/etc/modprobe.d'
+install -o 'root' -g 'root' -m '0644' /dev/null '/etc/modprobe.d/zz-seawall-range-squashfs.conf'
+printf '%s' 'install squashfs /bin/false
+blacklist squashfs
+' >'/etc/modprobe.d/zz-seawall-range-squashfs.conf'
+
+# kmod-udf-off
+mkdir -p '/etc/modprobe.d'
+install -o 'root' -g 'root' -m '0644' /dev/null '/etc/modprobe.d/zz-seawall-range-udf.conf'
+printf '%s' 'install udf /bin/false
+blacklist udf
+' >'/etc/modprobe.d/zz-seawall-range-udf.conf'
+
+# boot-auto-security-updates
+mkdir -p '/etc/apt/apt.conf.d'
+install -o 'root' -g 'root' -m '0644' /dev/null '/etc/apt/apt.conf.d/zz-seawall-range-automatic.conf'
+printf '%s' 'APT::Periodic::Unattended-Upgrade "1";
+' >'/etc/apt/apt.conf.d/zz-seawall-range-automatic.conf'
+
+# boot-grub-password
+if [ -s '/boot/grub/grub.cfg' ] && [ -n "$(tail -c 1 '/boot/grub/grub.cfg')" ]; then printf '\n' >>'/boot/grub/grub.cfg'; fi
+printf '%s\n' 'if [ "x" = "y" ]; then' >>'/boot/grub/grub.cfg'
+if [ -s '/boot/grub/grub.cfg' ] && [ -n "$(tail -c 1 '/boot/grub/grub.cfg')" ]; then printf '\n' >>'/boot/grub/grub.cfg'; fi
+printf '%s\n' 'set superusers="seawall-range"' >>'/boot/grub/grub.cfg'
+if [ -s '/boot/grub/grub.cfg' ] && [ -n "$(tail -c 1 '/boot/grub/grub.cfg')" ]; then printf '\n' >>'/boot/grub/grub.cfg'; fi
+printf '%s\n' 'password_pbkdf2 seawall-range grub.pbkdf2.sha512.10000.seawall-fixture-secret' >>'/boot/grub/grub.cfg'
+if [ -s '/boot/grub/grub.cfg' ] && [ -n "$(tail -c 1 '/boot/grub/grub.cfg')" ]; then printf '\n' >>'/boot/grub/grub.cfg'; fi
+printf '%s\n' 'fi' >>'/boot/grub/grub.cfg'
+
+# boot-core-dumps-limited
+mkdir -p '/etc/security/limits.d'
+install -o 'root' -g 'root' -m '0644' /dev/null '/etc/security/limits.d/zz-seawall-range-core.conf'
+printf '%s' '* hard core 0
+' >'/etc/security/limits.d/zz-seawall-range-core.conf'
+
+# boot-grub-cfg-perms
+chmod '0600' '/boot/grub/grub.cfg'
+
+# boot-apt-remove-unused
+mkdir -p '/etc/apt/apt.conf.d'
+install -o 'root' -g 'root' -m '0644' /dev/null '/etc/apt/apt.conf.d/zz-seawall-range-unused.conf'
+printf '%s' 'Unattended-Upgrade::Remove-Unused-Dependencies "true";
+' >'/etc/apt/apt.conf.d/zz-seawall-range-unused.conf'
+
+# boot-banner-issue
+mkdir -p '/etc'
+install -o 'root' -g 'root' -m '0644' /dev/null '/etc/issue'
+printf '%s' 'Seawall range: only people with permission may use this machine.
+' >'/etc/issue'
+
+# boot-banner-issue-net
+mkdir -p '/etc'
+install -o 'root' -g 'root' -m '0644' /dev/null '/etc/issue.net'
+printf '%s' 'Seawall range: only people with permission may use this machine.
+' >'/etc/issue.net'
+
+# boot-banner-motd
+mkdir -p '/etc'
+install -o 'root' -g 'root' -m '0644' /dev/null '/etc/motd'
+printf '%s' 'Seawall range: only people with permission may use this machine.
+' >'/etc/motd'
+
+# boot-max-logins
+mkdir -p '/etc/security/limits.d'
+install -o 'root' -g 'root' -m '0644' /dev/null '/etc/security/limits.d/zz-seawall-range-maxlogins.conf'
+printf '%s' '* hard maxlogins 10
+' >'/etc/security/limits.d/zz-seawall-range-maxlogins.conf'

@@ -1,6 +1,12 @@
 # The boot area. The format is in "Check format" of docs/designs/check_library.md, and the rows
 # are in "boot" of docs/designs/check_library_catalogue.md. The dates of boot-os-supported are in
-# the table SUPPORTED_RELEASES of crates/checks/src/tables.rs.
+# the table SUPPORTED_RELEASES of crates/checks/src/tables.rs. boot-os-supported runs on every
+# release, so the other checks name their releases themselves. The steps config_set and
+# file_restrict are not performed yet, so the advice of their checks says what a person does. The
+# value of the fact apparmor is the state, then the number of profiles in enforce mode, of those in
+# complain mode, and of processes without their profile. It is "disabled" alone when AppArmor is
+# off, so the checks of the numbers require boot-apparmor-installed. The values that the range
+# plants are in range/plants.toml.
 
 [defaults]
 area = "boot"
@@ -16,3 +22,231 @@ distributions = ["debian *", "ubuntu *"]
 retest = "always"
 read = [{ fact = "os_release", finding_when = { support_ended = true } }]
 advice = "This release gets no free security updates from the date in this line on, so new weaknesses stay open. The line also names each extended support programme and its end, or says that none exists. Debian ELTS is paid and comes from a third party. Ubuntu Pro alone ends five years before Ubuntu Pro with the Legacy add-on. Seawall cannot see whether this server has any of them. Plan the upgrade to a supported release: a person does it, with a backup and a test."
+
+[[check]]
+id = "boot-apt-authenticated"
+title = "APT refuses unsigned packages"
+problem = "Software may be installed without proof of its origin"
+means = "The settings of the software installer allow packages, or lists of packages, that carry no valid signature. A signature shows who made them and that nobody changed them."
+why = "An attacker on the way to the package server can send harmful software in its place. This server then installs it with full rights."
+distributions = ["debian 13", "ubuntu 24.04", "debian 12", "ubuntu 22.04"]
+read = [
+  { fact = "apt_setting", argument = "APT::Get::AllowUnauthenticated", finding_when = { equals = "true" }, unset_is = "clean" },
+  { fact = "apt_setting", argument = "Acquire::AllowInsecureRepositories", finding_when = { equals = "true" }, unset_is = "clean" },
+]
+advice = "APT::Get::AllowUnauthenticated or Acquire::AllowInsecureRepositories is true, so APT takes packages or package lists without a valid signature. Run grep -rE 'AllowUnauthenticated|AllowInsecureRepositories' /etc/apt to find the line, and remove it. A repository without a signature then stops working: ask its owner to sign it, and name its key with signed-by in the source file. Seawall does not change the APT files, because they belong to the site."
+
+[[check]]
+id = "boot-auto-security-updates"
+title = "Security updates install themselves"
+problem = "Security updates may not install themselves"
+means = "This server is not set to install new security updates by itself every day. This check does not look whether a person or another tool installs them."
+why = "A known weakness stays open until somebody installs its update. Attackers often try such a weakness soon after it is known."
+distributions = ["debian 13", "ubuntu 24.04", "debian 12", "ubuntu 22.04"]
+read = [{ fact = "apt_setting", argument = "APT::Periodic::Unattended-Upgrade", finding_when = { not_equals = "1" }, unset_is = "finding" }]
+advice = "APT::Periodic::Unattended-Upgrade is not 1, so this server does not install security updates by itself each day. To turn them on, install the package unattended-upgrades and run dpkg-reconfigure -plow unattended-upgrades, which writes /etc/apt/apt.conf.d/20auto-upgrades. An update can restart a service at a time that you do not choose, and a new kernel still needs a reboot. When another tool installs the updates, leave this off. Seawall does not upgrade packages."
+refs = "none"
+refs_reason = "Neither the STIG nor the CIS Benchmark 1.0.0 of Ubuntu 24.04 has a rule for automatic updates."
+
+[[check]]
+id = "boot-grub-password"
+title = "The boot loader asks for a password"
+problem = "The start menu of the server asks for no password"
+means = "Somebody who can reach the screen and the keyboard, or the remote console, can change how this server starts. No password protects that."
+why = "With a changed start, this person gets full control of the server without a login. The danger is small where nobody can reach the console."
+distributions = ["debian 13", "ubuntu 24.04", "debian 12", "ubuntu 22.04"]
+profiles = ["strict"]
+read = [{ fact = "grub_password", finding_when = { equals = "unset" }, unset_is = "finding" }]
+advice = "The boot loader GRUB has no superuser with a password. To set one, run grub-mkpasswd-pbkdf2, write set superusers and password_pbkdf2 with the result in /etc/grub.d/40_custom, and run update-grub. Add --unrestricted to CLASS in /etc/grub.d/10_linux first, or each start waits for the password at the console. Test a reboot while you can reach the console, because a mistake can stop the boot. Seawall does not set it, because the password is a secret."
+refs = "cis-pending"
+
+[[check]]
+id = "boot-apparmor-at-boot"
+title = "AppArmor starts with the kernel"
+problem = "The server started without the limits of AppArmor"
+means = "AppArmor sets limits for what a program can do. The options with which this system started turn it off, or name another tool of this kind in its place."
+why = "Without such limits, an attacker who takes over a program can do all that its account can do. If another tool of this kind runs, the danger is smaller."
+distributions = ["debian 13", "ubuntu 24.04", "debian 12", "ubuntu 22.04"]
+exposure = "privilege-escalation"
+read = [
+  { fact = "kernel_cmdline", argument = "apparmor", finding_when = { equals = "0" }, unset_is = "clean" },
+  { fact = "kernel_cmdline", argument = "security", finding_when = { not_equals = "apparmor" }, unset_is = "clean" },
+]
+advice = "The kernel started with apparmor=0, or with security= and another module. AppArmor is on by default, so remove the parameter from GRUB_CMDLINE_LINUX and GRUB_CMDLINE_LINUX_DEFAULT in /etc/default/grub and in the files of /etc/default/grub.d, run update-grub, and reboot. A program whose profile is too tight can then fail, so read the kernel log for DENIED after the start. When the site uses SELinux on purpose, keep the parameter."
+refs = "cis-pending"
+
+[[check]]
+id = "boot-apparmor-enforce"
+title = "Every AppArmor profile is in enforce mode"
+problem = "Some limits for programs only warn"
+means = "AppArmor sets limits for what a program can do. On this server, at least one set of limits only records what a program does and does not stop it."
+why = "If an attacker takes over such a program, these limits do not hold them back. A new system can come with such sets, so this alone is no sign of an attack."
+distributions = ["debian 13", "ubuntu 24.04", "debian 12", "ubuntu 22.04"]
+profiles = ["strict"]
+exposure = "privilege-escalation"
+read = [{ fact = "apparmor", finding_when = { any_line = { 3 = { int_above = 0 } } } }]
+requires = ["boot-apparmor-installed"]
+advice = "At least one AppArmor profile is in complain mode, which logs and does not stop. aa-status lists them. Debian 13 and Ubuntu 24.04 ship some. To enforce one, install apparmor-utils and run aa-enforce with the name of its file in /etc/apparmor.d. Enforce mode can stop a program that does more than its profile allows, so read the kernel log for ALLOWED lines of the profile first. An update of a package can bring its own file back."
+refs = "cis-pending"
+
+[[check]]
+id = "boot-apparmor-installed"
+title = "AppArmor is enabled"
+problem = "AppArmor, which limits programs, is off"
+means = "AppArmor sets limits for what a program can do. It is off in the kernel, the core of the system, so no program has such limits from it."
+why = "An attacker who takes over a program can then do all that its account can do. If another tool of this kind runs, the danger is smaller."
+distributions = ["debian 13", "ubuntu 24.04", "debian 12", "ubuntu 22.04"]
+exposure = "privilege-escalation"
+read = [{ fact = "apparmor", finding_when = { equals = "disabled" } }]
+advice = "AppArmor is off in the running kernel. Install the package apparmor, remove apparmor=0 and any other security= from the kernel parameters in /etc/default/grub and /etc/default/grub.d, run update-grub, and reboot. aa-status then shows the loaded profiles. A program whose profile is too tight can fail, so read the kernel log for DENIED after the start. In a container, the host decides, so check it there."
+refs = "cis-pending"
+
+[[check]]
+id = "boot-apparmor-no-unconfined"
+title = "Every process with a profile runs confined"
+problem = "A running program is without the limits made for it"
+means = "AppArmor sets limits for what a program can do. At least one running program has a set of limits on this server that does not apply to it. Often the program started before the limits were loaded."
+why = "If an attacker takes over this program, the limits do not hold them back."
+distributions = ["debian 13", "ubuntu 24.04", "debian 12", "ubuntu 22.04"]
+exposure = "privilege-escalation"
+read = [{ fact = "apparmor", finding_when = { any_line = { 4 = { int_above = 0 } } } }]
+requires = ["boot-apparmor-installed"]
+advice = "At least one process runs unconfined although AppArmor has a profile for its program. aa-status names it at the end of its output. Restart its service, so that the profile applies from the start. When it is unconfined again, the profile is loaded too late, or it does not fit: look at the start order of the service and at the name of the profile. A program can fail when a tight profile applies for the first time, so test it after the restart."
+refs = "cis-pending"
+
+[[check]]
+id = "boot-core-dumps-limited"
+title = "Users cannot write core dumps"
+problem = "Crashed programs may save their memory to a file"
+means = "When a program crashes, the server can save its memory to a file. No rule here turns that off for all users who log in."
+why = "The memory of a program can hold passwords and other secrets. Somebody who can read the file gets them."
+class = "reversible"
+distributions = ["debian 13", "ubuntu 24.04", "debian 12", "ubuntu 22.04"]
+exposure = "privilege-escalation"
+read = [{ fact = "limits", argument = "core", finding_when = { not_equals = "0" }, unset_is = "finding" }]
+fix = { step = "config_set", setting = "limits core-0" }
+advice = "No hard limit of 0 stops core dumps for every user. To fix it, write the line * hard core 0 in /etc/security/limits.d/zz-local.conf. It applies from the next login on. It does not cover root, and not the services of systemd, which take DefaultLimitCORE of /etc/systemd/system.conf. A developer then gets no core dump of a crash, and cannot raise the limit without root rights."
+refs = "cis-pending"
+
+[[check]]
+id = "boot-coredump-storage-off"
+title = "systemd keeps no core dumps"
+problem = "The server keeps the memory of crashed programs"
+means = "This server has a tool that saves the memory of a crashed program to a file. Its settings do not turn that off."
+why = "The memory of a program can hold passwords and other secrets. Somebody who can read the file or a copy of it gets them."
+class = "reversible"
+distributions = ["debian 13", "ubuntu 24.04", "debian 12", "ubuntu 22.04"]
+profiles = ["strict"]
+exposure = "privilege-escalation"
+combine = "all"
+read = [
+  { fact = "package_version", argument = "systemd-coredump", finding_when = { not_equals = "not-installed" } },
+  { fact = "config_value", argument = "coredump Storage", finding_when = { not_equals = "none" }, unset_is = "finding" },
+  { fact = "config_value", argument = "coredump ProcessSizeMax", finding_when = { not_equals = "0" }, unset_is = "finding" },
+]
+fix = { step = "config_set", setting = "coredump Storage-none" }
+advice = "systemd-coredump is installed and stores the core dumps of crashed programs. To stop that, write [Coredump], then Storage=none and ProcessSizeMax=0 on lines of their own, in /etc/systemd/coredump.conf.d/zz-local.conf. The next crash uses it. One of the two values is enough for this check. Look at the old dumps with coredumpctl, and delete those that nobody needs from /var/lib/systemd/coredump. A crash then leaves only a line in the journal, so its cause is harder to find."
+refs = "cis-pending"
+
+[[check]]
+id = "boot-fips-mode"
+title = "The kernel runs in FIPS mode"
+problem = "The system does not run in FIPS mode"
+means = "FIPS, a standard of the United States government, says which methods may protect data. This server does not run in the mode that follows it."
+why = "This matters only to an organization that must follow the standard. On another server, it does not show a weakness."
+distributions = ["debian 13", "ubuntu 24.04", "debian 12", "ubuntu 22.04"]
+profiles = ["strict"]
+exposure = "privilege-escalation"
+read = [{ fact = "sysctl", argument = "crypto.fips_enabled", finding_when = { not_equals = "1" }, unset_is = "finding" }]
+advice = "The kernel does not run in FIPS mode. Only a site that must follow the standard needs it. On Ubuntu, a machine with an Ubuntu Pro subscription gets it with pro enable fips-updates and a reboot. Debian has no validated packages, so use another system there. In this mode, programs refuse methods that the standard does not allow, so test each connection and each stored password first. Seawall does not turn it on."
+
+[[check]]
+id = "boot-grub-cfg-perms"
+title = "The boot loader configuration is readable by root only"
+problem = "The file that starts the system is not closed enough"
+means = "The file that says how this server starts has wider rights than it needs, or belongs to another account than the one that can do everything."
+why = "The file can hold the protected password of the start menu, which a reader can try to break. Somebody who can change the file decides what starts."
+class = "reversible"
+distributions = ["debian 13", "ubuntu 24.04", "debian 12", "ubuntu 22.04"]
+exposure = "privilege-escalation"
+read = [
+  { fact = "file_meta", argument = "grub_cfg", finding_when = { any_line = { 2 = { mode_exceeds = "0600" } } }, unset_is = "clean" },
+  { fact = "file_meta", argument = "grub_cfg", finding_when = { any_line = { 3 = { owner_not = "root" } } }, unset_is = "clean" },
+]
+fix = { step = "file_restrict", path = "grub_cfg" }
+advice = "Another user than root can read or change /boot/grub/grub.cfg, or its mode is wider than 0600. To fix it, run chown root:root /boot/grub/grub.cfg and chmod 0600 /boot/grub/grub.cfg. A later update-grub, which also runs with each new kernel, can widen the mode again, so check again after a kernel update. A program that reads the file without root rights can no longer do so."
+refs = "cis-pending"
+
+[[check]]
+id = "boot-apt-remove-unused"
+title = "APT removes old package versions after upgrades"
+problem = "Software parts that nobody needs may stay after an update"
+means = "An update can leave a package that no other package needs any more. This server is not set to remove such packages when it installs updates by itself."
+why = "A package that nobody needs can still have a weakness, and it takes space. The danger is small."
+distributions = ["debian 13", "ubuntu 24.04", "debian 12", "ubuntu 22.04"]
+profiles = ["strict"]
+exposure = "hardening"
+read = [{ fact = "apt_setting", argument = "Unattended-Upgrade::Remove-Unused-Dependencies", finding_when = { not_equals = "true" }, unset_is = "finding" }]
+advice = "unattended-upgrades does not remove packages that nothing needs any more. To change it, write Unattended-Upgrade::Remove-Unused-Dependencies \"true\"; in /etc/apt/apt.conf.d/99local-unattended. Run apt-get --dry-run autoremove first, because the next run removes each package of that list. Keep one that you use with apt-mark manual and its name. Seawall does not remove packages."
+
+[[check]]
+id = "boot-banner-issue"
+title = "The local login banner names no system details"
+problem = "The text before a console login names the system"
+means = "People see a text before they log in at the console. On this server, it gives the name, the version or the machine type of the system."
+why = "It tells a stranger at the console which known weaknesses to try. The danger is small, because there are other ways to learn this."
+distributions = ["debian 13", "ubuntu 24.04", "debian 12", "ubuntu 22.04"]
+exposure = "hardening"
+read = [{ fact = "banner", argument = "issue", finding_when = { equals = "os-info" }, unset_is = "clean" }]
+advice = "/etc/issue gives the name and the version of the system. The text can also hold an agetty code such as \\S, \\r or \\m, which prints the same. To fix it, write a text of the site in the file, without the system and its version. Some sites need a legal text here, so ask the owner. An update of the package base-files can ask whether to keep the changed file: keep it. Seawall does not write the text, because it belongs to the site."
+refs = "cis-pending"
+
+[[check]]
+id = "boot-banner-issue-net"
+title = "The network login banner names no system details"
+problem = "The text before a network login names the system"
+means = "A text for people who log in over the network gives the name and the version of the system. This check does not look whether the server shows this text."
+why = "It can tell a stranger which known weaknesses to try. The danger is small, because there are other ways to learn this."
+distributions = ["debian 13", "ubuntu 24.04", "debian 12", "ubuntu 22.04"]
+exposure = "hardening"
+read = [{ fact = "banner", argument = "issue_net", finding_when = { equals = "os-info" }, unset_is = "clean" }]
+advice = "/etc/issue.net gives the name and the version of the system. SSH shows this file only when Banner names it. To fix it, write a text of the site in the file, without the system and its version. Some sites need a legal text here, so ask the owner. An update of the package base-files can ask whether to keep the changed file: keep it. Seawall does not write the text, because it belongs to the site."
+refs = "cis-pending"
+
+[[check]]
+id = "boot-banner-motd"
+title = "The message of the day names no system details"
+problem = "The text after a login names the system"
+means = "People see a text after they log in. On this server, it gives the name and the version of the system."
+why = "It can tell somebody with a stolen account which known weaknesses to try. The danger is small, because such a person can learn this in other ways."
+distributions = ["debian 13", "ubuntu 24.04", "debian 12", "ubuntu 22.04"]
+exposure = "hardening"
+read = [{ fact = "banner", argument = "motd", finding_when = { equals = "os-info" }, unset_is = "clean" }]
+advice = "/etc/motd gives the name and the version of the system. A script in /etc/update-motd.d can print the version too, and this check does not read those. To fix it, write a text of the site in the file, without the system and its version. Take the version out, and keep the rest that people need. An update of the package base-files can ask whether to keep the changed file: keep it. Seawall does not write the text, because it belongs to the site."
+refs = "cis-pending"
+
+[[check]]
+id = "boot-console-lock-tool"
+title = "Console sessions can be locked"
+problem = "No tool to lock a console session is installed"
+means = "The tool vlock is not on this server. With it, a person at the console can lock the screen and stay logged in. This check does not look for other tools."
+why = "Somebody who walks up to a console that is left open can work with the account of the person who left. A server that nobody uses at its console has little danger."
+distributions = ["debian 13", "ubuntu 24.04", "debian 12", "ubuntu 22.04"]
+profiles = ["strict"]
+exposure = "hardening"
+read = [{ fact = "package_version", argument = "vlock", finding_when = { equals = "not-installed" } }]
+advice = "The package vlock is not installed, so a person at a text console cannot lock it with that tool. To install it, run apt-get install vlock. The command vlock then locks one console, and vlock -a locks all of them. Nothing changes until somebody runs it. A site whose people never work at the console can accept this finding. Seawall does not install packages."
+
+[[check]]
+id = "boot-max-logins"
+title = "A user holds 10 sessions at most"
+problem = "One user can be logged in more than 10 times at once"
+means = "No rule here limits all users to 10 logins at the same time."
+why = "An attacker with the password of one account can open very many sessions and use up the server. The danger is small."
+class = "reversible"
+distributions = ["debian 13", "ubuntu 24.04", "debian 12", "ubuntu 22.04"]
+profiles = ["strict"]
+exposure = "hardening"
+read = [{ fact = "limits", argument = "maxlogins", finding_when = { int_above = 10 }, unset_is = "finding" }]
+fix = { step = "config_set", setting = "limits maxlogins-10" }
+advice = "No limit of 10 sessions or less applies to every user. To fix it, write the line * hard maxlogins 10 in /etc/security/limits.d/zz-local.conf. It counts from the next login on, for each user by itself, and does not cover root. A user or a tool that opens more than 10 sessions at once, such as a deployment over SSH, is then refused, so give that account a higher limit on a line of its own."
