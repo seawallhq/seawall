@@ -31,6 +31,7 @@ use crate::lookup::{
     valid_name,
 };
 use crate::net::Policy;
+use crate::servers::Said;
 
 /// The UDP size that a query announces, and the largest UDP reply that counts.
 const UDP_SIZE: u16 = 1232;
@@ -325,19 +326,21 @@ enum Failure {
 
 /// What went wrong with the servers that were passed over.
 #[derive(Debug, Clone, Copy, Default)]
-struct Trouble {
+pub(crate) struct Trouble {
     replied: bool,
     malformed: bool,
     limited: bool,
 }
 
 impl Trouble {
-    fn note(&mut self, error: Option<ResolveError>) {
+    pub(crate) fn note(&mut self, error: Option<ResolveError>) {
         match error {
             None => self.replied = true,
             Some(ResolveError::Timeout) => {}
             Some(ResolveError::Malformed) => self.malformed = true,
             Some(ResolveError::Limit) => self.limited = true,
+            // Only the comparison of whole answers gives it, so no server is passed over for it.
+            Some(ResolveError::Disagree) => self.replied = true,
         }
     }
 
@@ -347,7 +350,7 @@ impl Trouble {
         self.limited |= other.limited;
     }
 
-    fn error(self) -> Option<ResolveError> {
+    pub(crate) fn error(self) -> Option<ResolveError> {
         if self.limited {
             Some(ResolveError::Limit)
         } else if self.malformed {
@@ -368,7 +371,7 @@ struct Found {
 }
 
 /// The end of a lookup, or of what one reply says about it.
-enum End {
+pub(crate) enum End {
     /// Records of the asked type.
     Records(Vec<Value>),
     /// The name is there, without a record of the asked type.
@@ -432,6 +435,15 @@ pub(crate) enum TxtReply {
     Silent,
 }
 
+/// What a server says about the records of one type of a name.
+pub(crate) enum ServerReply {
+    Said(Said),
+    /// A reply that does not count, with the error that it leads to.
+    Bad(Option<ResolveError>),
+    /// The server sent nothing, or the policy refuses its address.
+    Silent,
+}
+
 type Lookup<'a> = Pin<Box<dyn Future<Output = Result<Found, Failure>> + Send + 'a>>;
 
 impl Resolver {
@@ -457,8 +469,16 @@ impl Resolver {
     /// `resolve` response. Every failure is one of these values. A name that is not in the form of
     /// [`valid_name`] gives `malformed`, and no query is sent.
     pub async fn resolve(&self, name: &str, types: &[RecordType]) -> Resolved {
-        let limit = self.config.request_time;
-        let (rcode, error, answers) = match timeout(limit, self.resolve_types(name, types)).await {
+        self.in_time(name, self.resolve_types(name, types)).await
+    }
+
+    /// Gives the outcome of a request for the name, which ends when its time is over.
+    pub(crate) async fn in_time(
+        &self,
+        name: &str,
+        work: impl Future<Output = Result<(Rcode, Option<ResolveError>, Answers), Option<ResolveError>>>,
+    ) -> Resolved {
+        let (rcode, error, answers) = match timeout(self.request_time(), work).await {
             Ok(Ok(outcome)) => outcome,
             Ok(Err(error)) => (Rcode::Servfail, error, Answers::default()),
             Err(_) => (
@@ -924,6 +944,37 @@ impl Resolver {
         TxtReply::Texts(values.into_iter().filter_map(text).collect())
     }
 
+    /// Asks one server of the zone for the records of the last name of a CNAME chain. No answer of
+    /// another server stands in for its own, and nothing of it is kept.
+    pub(crate) async fn records_of(
+        &self,
+        server: IpAddr,
+        zone: &Name,
+        chain: &[Name],
+        rr_type: RrType,
+    ) -> ServerReply {
+        let Some(socket) = self.allowed_socket(dns_socket(server)) else {
+            return ServerReply::Silent;
+        };
+        let name = chain.last().cloned().unwrap_or_default();
+        let reply = match self.send(socket, name, rr_type).await {
+            Ok(reply) => reply,
+            Err(NoReply::Nothing) => return ServerReply::Silent,
+            Err(NoReply::Malformed) => return ServerReply::Bad(Some(ResolveError::Malformed)),
+            Err(NoReply::Truncated) => return ServerReply::Bad(Some(ResolveError::Timeout)),
+        };
+        match read_reply(&reply, zone, chain, rr_type) {
+            Ok(Step::Answer { links, end, .. }) => match (links.into_iter().next(), end) {
+                (Some(link), _) => ServerReply::Said(Said::Link(link)),
+                (None, Some(end)) => ServerReply::Said(Said::End(end)),
+                (None, None) => ServerReply::Bad(None),
+            },
+            Ok(Step::Referral(_)) => ServerReply::Bad(None),
+            Err(Unusable::PassOver(error)) => ServerReply::Bad(error),
+            Err(Unusable::Chain) => ServerReply::Bad(Some(ResolveError::Limit)),
+        }
+    }
+
     /// The zone closest to the name whose servers are known. That is the root at the least.
     fn closest_zone(&self, name: &Name) -> Zone {
         self.cache().closest(name).unwrap_or_else(|| Zone {
@@ -950,7 +1001,7 @@ impl From<Failure> for ProofError {
             Some(ResolveError::Timeout) => ProofError::Timeout,
             Some(ResolveError::Malformed) => ProofError::Malformed,
             Some(ResolveError::Limit) => ProofError::Limit,
-            None => ProofError::Servfail,
+            None | Some(ResolveError::Disagree) => ProofError::Servfail,
         }
     }
 }
@@ -964,7 +1015,7 @@ fn expiry(ttl: u32) -> Instant {
     Instant::now() + Duration::from_secs(ttl.into()).min(MAX_ZONE_TIME)
 }
 
-fn wire_type(record_type: RecordType) -> RrType {
+pub(crate) fn wire_type(record_type: RecordType) -> RrType {
     match record_type {
         RecordType::A => RrType::A,
         RecordType::Aaaa => RrType::AAAA,

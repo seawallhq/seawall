@@ -221,6 +221,14 @@ fn resolve(run: Option<&str>, name: &str, types: &[RecordType]) -> Request {
     }
 }
 
+fn resolve_agreed(run: Option<&str>, name: &str) -> Request {
+    Request::ResolveAgreed {
+        run: run.map(str::to_owned),
+        name: name.to_owned(),
+        record_type: RecordType::A,
+    }
+}
+
 fn prove(run: Option<&str>, domain: &str) -> Request {
     Request::ProofDns {
         run: run.map(str::to_owned),
@@ -503,14 +511,17 @@ async fn the_standard_policy_asks_no_loopback_server() {
 #[tokio::test]
 async fn all_requests_together_keep_the_query_rate() {
     let world = World::new().await;
+    let agreed = resolve_agreed(None, "www.test");
     let start = Instant::now();
     tokio::join!(
         world.resolve(RUN_A, "www.test"),
         world.resolve(None, "www.test"),
-        world.resolve(None, "www.test")
+        world.resolve(None, "www.test"),
+        world.ask(&agreed)
     );
-    assert_eq!(world.log.lock().expect("log").len(), 6);
-    assert!(start.elapsed() >= 5 * QUERY_GAP);
+    // Two for each `resolve`. The other request also asks for the servers and their addresses.
+    assert_eq!(world.log.lock().expect("log").len(), 12);
+    assert!(start.elapsed() >= 11 * QUERY_GAP);
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -543,10 +554,11 @@ async fn a_run_keeps_the_zone_cuts_and_no_proof() {
 }
 
 #[tokio::test]
-async fn an_open_proof_and_an_open_resolve_hold_the_run() {
+async fn an_open_request_of_each_kind_holds_the_run() {
     let open = [
         prove(RUN_A, "slow.test"),
         resolve(RUN_A, "slow.test", &[RecordType::A]),
+        resolve_agreed(RUN_A, "slow.test"),
     ];
     for request in open {
         let world = World::patient().await;
@@ -555,7 +567,8 @@ async fn an_open_proof_and_an_open_resolve_hold_the_run() {
         assert!(is_busy(&world.resolve(RUN_B, "www.test").await));
         assert!(is_busy(&world.ask(&prove(RUN_B, "www.test")).await));
         assert!(proved(&proof(world.ask(&prove(None, "www.test")).await)));
-        world.release.add_permits(1);
+        // `resolve_agreed` asks for the servers of the name, and then for its records.
+        world.release.add_permits(2);
         assert!(!is_busy(&first.response(&request).await));
         assert!(proved(&proof(world.ask(&prove(RUN_B, "www.test")).await)));
     }

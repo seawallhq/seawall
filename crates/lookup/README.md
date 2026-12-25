@@ -2,7 +2,7 @@
 
 This crate is `seawall-lookupd`, the lookup service of domain assessment. It asks the DNS servers of the internet, the certificate search service crt.sh and the address registries. With `--certspotter`, it also asks a second certificate search service, Cert Spotter. It parses their answers and gives checked results over a Unix socket. At its start, the service reads the certificate store of the system. It holds no key, opens no file of Seawall and writes no record line. "The lookup service" in [docs/designs/domain_assessment.md](../../docs/designs/domain_assessment.md) is its design.
 
-Its socket is for the gateway only. The gateway asks it through a client ([src/lookup_client.rs](../gateway/src/lookup_client.rs)), for the operations `domain_prove`, `discover` and `domain_daily`. The service answers `resolve`, `proof_dns`, `ct`, `rdap` and `end_run`. No operation of the gateway sends `ct` or `rdap` yet. The operation `proof_file` of the design is not built yet, and a request for it gets `bad_request`.
+Its socket is for the gateway only. The gateway asks it through a client ([src/lookup_client.rs](../gateway/src/lookup_client.rs)), for the operations `domain_prove`, `discover` and `domain_daily`. The service answers `resolve`, `resolve_agreed`, `proof_dns`, `ct`, `rdap` and `end_run`. No operation of the gateway sends `ct` or `rdap` yet. The operation `proof_file` of the design is not built yet, and a request for it gets `bad_request`.
 
 ## Run
 
@@ -36,6 +36,12 @@ A connection carries one JSON request line and one JSON response line. [crates/d
 *   A caller keeps its side open until it has the response. When it closes, or sends anything after its line, the service drops the request with its DNS queries and its HTTPS request.
 *   A line that is not a valid request gets `bad_request`. For a line over 64 KiB, a caller that is still writing can see a closed connection instead.
 *   All requests together start at most 20 DNS queries a second.
+
+`resolve` asks for the records of a name and takes the first usable answer. `resolve_agreed` asks every authoritative name server of the name for its records of one type:
+
+*   It gives the records only when all servers agree on them. When two servers hold different records, the error is `disagree`.
+*   A server without a usable answer fails the request.
+*   One request sends at most 64 queries to find the servers and their addresses, and at most 32 queries for the records. It ends within 80 seconds.
 
 `proof_dns` asks every authoritative name server of a domain for its proof record:
 
@@ -76,7 +82,7 @@ The service logs start errors and socket errors to standard error, and never a n
 *   [src/sources.rs](src/sources.rs): `ct` and `rdap`, with their turns, time limits and requests.
 *   [src/main.rs](src/main.rs): the arguments, the root servers, the certificate store and the start.
 *   [tests/service_tests.rs](tests/service_tests.rs): the start of the program, a refused certificate store, a socket in use, the socket mode, refused lines and early closes, on a socket in a temporary folder.
-*   [tests/lookup_tests.rs](tests/lookup_tests.rs): `resolve`, `proof_dns`, the runs and the limits, against scripted DNS servers on 127.0.0.1. It runs only with the feature.
+*   [tests/lookup_tests.rs](tests/lookup_tests.rs): `resolve`, `resolve_agreed`, `proof_dns`, the runs and the limits, against scripted DNS servers on 127.0.0.1. It runs only with the feature.
 *   [tests/source_tests.rs](tests/source_tests.rs): `ct` and `rdap` against a scripted DNS server and local HTTPS servers on 127.0.0.1. It runs only with the feature. It shares the HTTPS server with the tests of [crates/fetch](../fetch/README.md).
 *   [tests/test_hooks_off.rs](tests/test_hooks_off.rs): a build without the feature has none of the test arguments and refuses 10.0.0.1.
 *   [tests/common/mod.rs](tests/common/mod.rs): what the test files share.

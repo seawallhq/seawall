@@ -33,7 +33,8 @@ use tokio::sync::watch;
 use tokio::time::{Instant, timeout};
 
 use crate::domain_flow::{
-    NoProof, ProofLine, Refused, ask_end_run, ask_now, ask_proof, ask_resolve, runtime, state_of,
+    NoProof, ProofLine, Refused, ask_agreed, ask_end_run, ask_now, ask_proof, ask_resolve, runtime,
+    state_of,
 };
 use crate::passive::{CheckLine, outcome_entry};
 use crate::recover::OpenRun;
@@ -533,8 +534,15 @@ impl Gateway {
             };
             return (state, domains);
         }
-        let ask =
-            |name: String, record: RecordType| ask_resolve(&self.lookup, &run.id, name, record);
+        // Every name server is asked for the records of the domain itself. For the other names, the
+        // first usable answer counts.
+        let ask = |name: String, record: RecordType| async move {
+            if name == domain {
+                ask_agreed(&self.lookup, &run.id, name, record).await
+            } else {
+                ask_resolve(&self.lookup, &run.id, name, record).await
+            }
+        };
         let checks = self.outside.run(domain, selectors, end, ask);
         let Some(judged) = run.unless_stopped(checks).await else {
             return stopped(entry(false));

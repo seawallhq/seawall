@@ -3,10 +3,11 @@
 //!
 //! [`net`] holds the reserved address blocks and the policy that every connection passes first.
 //! [`dns`] is the resolver, which asks the authoritative servers itself, from the root servers of
-//! [`data`]. [`lookup`] holds the messages of the lookup socket, and [`line`] reads and writes
-//! them, one line each, within a byte limit. [`proof`] proves the control of a domain by a DNS
-//! record and judges the content of a proof file, and [`state`] folds the results from the lines of
-//! the record. [`decision`] holds the other state of a domain, the one that an approver signs: it
+//! [`data`]. [`servers`] finds every authoritative server of a name, asks them all for a record and
+//! compares their answers. [`lookup`] holds the messages of the lookup socket, and [`line`] reads
+//! and writes them, one line each, within a byte limit. [`proof`] proves the control of a domain by
+//! a DNS record and judges the content of a proof file, and [`state`] folds the results from the
+//! lines of the record. [`decision`] holds the other state of a domain, the one that an approver signs: it
 //! makes the next state from a decision, writes and parses it, and checks the signature.
 //! [`allowlist`] renders the signed states as the file that the operator installs on the probe, reads
 //! that file, and finds the decisions that an installed section lacks. [`protocol`] holds the
@@ -40,4 +41,5 @@ pub mod protocol;
 pub mod rdap;
 pub mod reasons;
 pub mod runs;
+pub mod servers;
 pub mod state;

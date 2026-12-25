@@ -15,8 +15,8 @@ use domain::lookup::{
     ResolveError, Response,
 };
 use domain_gateway::{
-    Gateway, NO_GROUP, PATIENCE, Service, add, bad, daily, discover, good, group, no_record, proof,
-    prove, record_failed, refused, resolved, scope, texts,
+    Gateway, NO_GROUP, PATIENCE, Question, Service, add, bad, daily, discover, good, group,
+    no_record, proof, prove, record_failed, refused, resolved, scope, texts,
 };
 use evidence::{Event, Kind, State, VERSION, Writer};
 use serde_json::{Value, json};
@@ -1060,16 +1060,16 @@ fn a_passive_run_writes_one_line_for_each_check() {
     });
     let selectors = library_file("outside/dkim-selectors.txt");
     let selectors = String::from_utf8(selectors).expect("text") + "own";
-    let mut questions: Vec<(String, RecordType)> = selectors
+    let below = |label: &str| (format!("{label}.{A}"), RecordType::Txt, "resolve");
+    let mut questions: Vec<Question> = selectors
         .lines()
-        .map(|selector| (format!("{selector}._domainkey.{A}"), RecordType::Txt))
+        .map(|selector| below(&format!("{selector}._domainkey")))
         .collect();
+    // Every name server is asked for the records of the domain itself.
     for record in [RecordType::Txt, RecordType::Mx, RecordType::Caa] {
-        questions.push((A.to_owned(), record));
+        questions.push((A.to_owned(), record, "resolve_agreed"));
     }
-    for label in ["_dmarc", "_mta-sts"] {
-        questions.push((format!("{label}.{A}"), RecordType::Txt));
-    }
+    questions.extend(["_dmarc", "_mta-sts"].map(below));
     questions.sort();
     assert_eq!(asked, questions);
 
@@ -1147,8 +1147,14 @@ fn a_failed_lookup_fails_its_checks_only() {
         (A, RecordType::Txt) => no_record(name, Rcode::Nxdomain, record),
         _ => no_record(name, Rcode::Noerror, record),
     };
+    // Two servers of the domain have different SPF records.
+    let disagreement = |name: &str, record| match (name, record) {
+        (A, RecordType::Mx) => mail(name),
+        (A, RecordType::Txt) => failed(name, Some(ResolveError::Disagree)),
+        _ => no_record(name, Rcode::Noerror, record),
+    };
     type Answered<'a> = &'a dyn Fn(&str, RecordType) -> Response;
-    let rows: [(Answered, usize, [&str; 9]); 2] = [
+    let rows: [(Answered, usize, [&str; 9]); 3] = [
         (
             &failures,
             QUESTIONS + 1,
@@ -1177,6 +1183,21 @@ fn a_failed_lookup_fails_its_checks_only() {
                 "servfail",
                 "servfail",
                 "servfail",
+            ],
+        ),
+        (
+            &disagreement,
+            QUESTIONS,
+            [
+                "finding",
+                "no_selector",
+                "finding",
+                "no_dmarc",
+                "finding",
+                "servers_disagree",
+                "servers_disagree",
+                "servers_disagree",
+                "servers_disagree",
             ],
         ),
     ];
@@ -1257,7 +1278,7 @@ fn a_stop_ends_a_passive_run() {
             open.push(call);
         } else {
             service.answer(call, &good(A));
-            let (call, name, record) = service.resolve(&run);
+            let (call, (name, record, _)) = service.resolve(&run);
             service.answer(call, &no_record(&name, Rcode::Noerror, record));
             open.extend((0..8).map(|_| service.resolve(&run).0));
         }

@@ -2,12 +2,13 @@
 //! gateway over a Unix socket.
 //!
 //! One connection carries one request line and one response line, in the messages of
-//! [`domain::lookup`]. The resolver of [`domain::dns`] does the work of `resolve`, and
-//! [`domain::proof`] that of `proof_dns`, which is no verdict: the caller judges it. [`Sources`]
-//! does the work of `ct` and `rdap`, with HTTPS requests to the certificate log searches and the
-//! address registries. The service keeps the delegation cache of one run and the addresses of these
-//! services, in memory only. It holds no key and logs no name and no answer. The program reads the
-//! certificate store of the system at its start, and this library opens no file.
+//! [`domain::lookup`]. The resolver of [`domain::dns`] does the work of `resolve`,
+//! [`domain::servers`] that of `resolve_agreed`, and [`domain::proof`] that of `proof_dns`, which is
+//! no verdict: the caller judges it. [`Sources`] does the work of `ct` and `rdap`, with HTTPS
+//! requests to the certificate log searches and the address registries. The service keeps the
+//! delegation cache of one run and the addresses of these services, in memory only. It holds no key
+//! and logs no name and no answer. The program reads the certificate store of the system at its
+//! start, and this library opens no file.
 //! docs/designs/domain_assessment.md, "The lookup service", gives its rules.
 
 #![forbid(unsafe_code)]
@@ -27,7 +28,7 @@ use domain::lookup::{
     Certificates, MAX_REQUEST, MAX_RESPONSE, Refusal, Request, Response, SourceError, SourceState,
     parse_request,
 };
-use domain::proof;
+use domain::{proof, servers};
 use sources::Cache;
 #[cfg(feature = "test-ranges")]
 pub use sources::Times;
@@ -209,6 +210,17 @@ impl Service {
                     return busy();
                 };
                 Response::Resolved(cache.resolver.resolve(&name, &types).await)
+            }
+            Request::ResolveAgreed {
+                run,
+                name,
+                record_type,
+            } => {
+                let Some((cache, _open)) = self.open(run.as_deref()) else {
+                    return busy();
+                };
+                let resolved = servers::resolve_agreed(&cache.resolver, &name, record_type);
+                Response::Resolved(resolved.await)
             }
             Request::ProofDns { run, domain, token } => {
                 let Some((cache, _open)) = self.open(run.as_deref()) else {

@@ -3021,12 +3021,13 @@ It also asks for the names in the SPF records.
 For DKIM, it asks for the selectors that Seawall knows and for those of the scope file.
 A DNS answer that failed makes only the checks that read it `check_failed`.
 
-Two limits can hide a problem:
+The run asks every name server of the domain for the TXT, MX and CAA records of the domain.
+When two servers hold different records, the checks that read them are `check_failed` with the reason `servers_disagree`.
+When a server gives no usable answer, these checks are `check_failed` too, with a reason such as `timeout`.
+For every other name, the run uses the first usable answer.
 
-*   When two DNS servers of the domain give different records of one type, the run does not see it.
-    It uses the first usable answer.
-*   A DKIM key with a selector that Seawall does not know is not seen.
-    A person can add the selector to `dkim_selectors` of the domain in the scope file.
+A DKIM key with a selector that Seawall does not know is not seen.
+A person can add the selector to `dkim_selectors` of the domain in the scope file.
 
 `status` does not know the run, and a restart ends it, as for a daily run.
 

@@ -104,6 +104,7 @@ fn answered(reply: &Reply) -> Result<&Resolved, Reason> {
         (_, Some(ResolveError::Timeout)) => Err(Reason::Timeout),
         (_, Some(ResolveError::Malformed)) => Err(Reason::Malformed),
         (_, Some(ResolveError::Limit)) => Err(Reason::Limit),
+        (_, Some(ResolveError::Disagree)) => Err(Reason::ServersDisagree),
         (Rcode::Servfail, None) => Err(Reason::Servfail),
     }
 }

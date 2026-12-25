@@ -9,19 +9,16 @@
 //!
 //! docs/designs/domain_assessment.md, "Ownership proof", gives the rules.
 
-use std::collections::HashMap;
-use std::future::poll_fn;
-use std::pin::Pin;
-use std::task::Poll;
 use std::time::Duration;
 
 use tokio::time::timeout;
 
 use crate::dns::proto::rr::Name;
-use crate::dns::{Addresses, Budget, Resolver, Spent, TxtReply, wire_name};
+use crate::dns::{Resolver, TxtReply, wire_name};
 use crate::lookup::{
     Answer, CnameProof, DnsProof, MAX_PROOF_SERVERS, ProofError, ServerAnswer, valid_name,
 };
+use crate::servers::{Search, join};
 
 /// The most bytes of a proof file that a caller reads.
 pub const MAX_PROOF_FILE: usize = 64 * 1024;
@@ -156,12 +153,7 @@ pub async fn prove(resolver: &Resolver, domain: &str, token: &str) -> DnsProof {
 async fn ask_all(resolver: &Resolver, domain: &str, token: &str) -> DnsProof {
     let label = record_name(domain);
     let value = record_value(token);
-    let mut search = Search {
-        resolver,
-        budget: Budget::default(),
-        known: HashMap::new(),
-        error: None,
-    };
+    let mut search = Search::new(resolver);
     let (zone, mut servers) = search.servers(domain, MAX_PROOF_SERVERS).await;
     let replies = ask_servers(resolver, &zone, &label, &servers).await;
 
@@ -208,81 +200,6 @@ fn text_answer(reply: &TxtReply, value: &str) -> Answer {
     }
 }
 
-/// The search of one request for the name servers and their addresses.
-struct Search<'a> {
-    resolver: &'a Resolver,
-    budget: Budget,
-    /// The addresses of the server names that were looked up. One server often serves both the
-    /// domain and the CNAME target.
-    known: HashMap<String, Addresses>,
-    error: Option<ProofError>,
-}
-
-impl Search<'_> {
-    /// The first failure stays, except that a limit replaces it.
-    fn note(&mut self, error: ProofError) {
-        if error == ProofError::Limit {
-            self.error = Some(error);
-        } else {
-            self.error.get_or_insert(error);
-        }
-    }
-
-    /// The zone that the name is in, and one entry for each address of its servers. An entry has the
-    /// answer that it keeps when nothing can be asked. A list over `room` is empty.
-    async fn servers(&mut self, name: &str, room: usize) -> (Name, Vec<ServerAnswer>) {
-        let Ok(name) = wire_name(name) else {
-            self.note(ProofError::Malformed);
-            return (Name::root(), Vec::new());
-        };
-        let found = self.resolver.name_servers(&name, &mut self.budget).await;
-        if let Some(error) = found.error {
-            self.note(error);
-        }
-        let mut entries = Vec::new();
-        // Each name has at least one entry, so too many names need no lookup.
-        if found.names.len() <= room {
-            for name in &found.names {
-                let Ok(addresses) = self.addresses(name).await else {
-                    entries.clear();
-                    self.note(ProofError::Limit);
-                    return (found.zone, entries);
-                };
-                let entry = |address, answer| ServerAnswer {
-                    name: name.clone(),
-                    address,
-                    answer,
-                };
-                let known = addresses.known.iter();
-                entries.extend(known.map(|address| entry(Some(*address), Answer::NoAnswer)));
-                if addresses.failed {
-                    // The name can have an address that nobody asks.
-                    entries.push(entry(None, Answer::None));
-                } else if addresses.known.is_empty() {
-                    entries.push(entry(None, Answer::NoAnswer));
-                }
-                if entries.len() > room {
-                    break;
-                }
-            }
-        }
-        if found.names.len() > room || entries.len() > room {
-            entries.clear();
-            self.note(ProofError::Limit);
-        }
-        (found.zone, entries)
-    }
-
-    async fn addresses(&mut self, name: &str) -> Result<Addresses, Spent> {
-        if let Some(known) = self.known.get(name) {
-            return Ok(known.clone());
-        }
-        let found = self.resolver.addresses(name, &mut self.budget).await?;
-        self.known.insert(name.to_owned(), found.clone());
-        Ok(found)
-    }
-}
-
 /// Asks every entry with an address at the same time, so silent servers cost one wait together. An
 /// entry without an address gives `None`.
 async fn ask_servers(
@@ -304,31 +221,6 @@ async fn ask_servers(
         }
     };
     join(servers.iter().map(ask)).await
-}
-
-/// Runs the futures together in the task of the caller, and gives their results in order. When the
-/// caller drops it, all of them end.
-async fn join<F: Future>(futures: impl Iterator<Item = F>) -> Vec<F::Output> {
-    let mut futures: Vec<Pin<Box<F>>> = futures.map(Box::pin).collect();
-    let mut results: Vec<Option<F::Output>> = futures.iter().map(|_| None).collect();
-    poll_fn(|context| {
-        let mut waiting = false;
-        for (future, result) in futures.iter_mut().zip(&mut results) {
-            if result.is_none() {
-                match future.as_mut().poll(context) {
-                    Poll::Ready(output) => *result = Some(output),
-                    Poll::Pending => waiting = true,
-                }
-            }
-        }
-        if waiting {
-            Poll::Pending
-        } else {
-            Poll::Ready(())
-        }
-    })
-    .await;
-    results.into_iter().flatten().collect()
 }
 
 #[cfg(test)]
