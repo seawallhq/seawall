@@ -669,7 +669,7 @@ The checks of `boot` have these plants:
 | Check | Planted machine | Fact and value on a planted machine | Value on a clean machine |
 | --- | --- | --- | --- |
 | `boot-apt-authenticated` | `APT::Get::AllowUnauthenticated "true"` in `/etc/apt/apt.conf.d/zz-seawall-range-unsigned.conf` | `apt_setting APT::Get::AllowUnauthenticated`: `true` | `unset` |
-| `boot-auto-security-updates` | `APT::Periodic::Unattended-Upgrade "0"` in `zz-seawall-range-automatic.conf` of the same folder | `apt_setting APT::Periodic::Unattended-Upgrade`: `0` | `1` |
+| `boot-auto-security-updates` | `APT::Periodic::Unattended-Upgrade "0"` in `zz-seawall-range-automatic.conf` of the same folder | `apt_setting APT::Periodic::Unattended-Upgrade`: `0`. `package_version unattended-upgrades`: the version, because each image has the package | `1`, and the version |
 | `boot-apt-remove-unused` | `Unattended-Upgrade::Remove-Unused-Dependencies "false"` in `zz-seawall-range-unused.conf` of the same folder | `apt_setting Unattended-Upgrade::Remove-Unused-Dependencies`: `false` | `true` |
 | `boot-grub-password` | A comment line at the end of `/boot/grub/grub.cfg`, because no image has a password | `grub_password`: `unset` | `set`, from a block of `grub.cfg` that GRUB never runs. So a reboot asks for no password |
 | `boot-grub-cfg-perms` | `/boot/grub/grub.cfg` with mode 0666 | `file_meta grub_cfg`: `file 0666 root root` | `file 0600 root root` |
@@ -683,7 +683,7 @@ The checks of `boot` have these plants:
 
 The planted package of `package-below-fixed` is `libde265-0`, the HEVC decoder library. It is in none of the cloud images. It has a security update after the release on each distribution. It depends only on libraries that the images have. Only a planted machine holds it, as it holds each package that a plant installs. A held package is state that a later package check can read. A clean machine needs no hold, because its apt jobs are masked.
 
-The variant `dpkg-unreadable` replaces the plant of `package-below-fixed` on each planted machine. It installs the planted version and then appends a line that is not a `dpkg` field to `/var/lib/dpkg/status`. `dpkg-query` then fails, so the check is `check_failed` with `read_failed`. So is each `package-*` check of `services`, because it reads `package_version` too. `at-allow-exists` reads it for the package `at`, so it is `check_failed` as well. `ssh-x11-forwarding-off` reads it for `openssh-server` but stays a finding, because its two `sshd_option` reads prove the finding. No apt or `dpkg` command runs on the machine after it.
+The variant `dpkg-unreadable` replaces the plant of `package-below-fixed` on each planted machine. It installs the planted version and then appends a line that is not a `dpkg` field to `/var/lib/dpkg/status`. `dpkg-query` then fails, so the check is `check_failed` with `read_failed`. So is each `package-*` check of `services`, because it reads `package_version` too. `at-allow-exists` reads it for the package `at`, so it is `check_failed` as well. `ssh-x11-forwarding-off` reads it for `openssh-server` but stays a finding, because its two `sshd_option` reads prove the finding. `boot-auto-security-updates` reads it for `unattended-upgrades` and stays a finding too, because its `apt_setting` read proves the finding. No apt or `dpkg` command runs on the machine after it.
 
 ufw changes the state that the other firewall plants need. So two variants plant the last two firewall checks, on each planted machine:
 

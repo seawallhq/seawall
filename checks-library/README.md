@@ -286,9 +286,12 @@ Each of the 36 checks of `sysctl` reads one kernel setting twice: the running va
 | `sysctl-ipv6-default-accept-redirects-off` | `net.ipv6.conf.default.accept_redirects` | `0` | Both |
 | `sysctl-ipv6-default-source-route-off` | `net.ipv6.conf.default.accept_source_route` | `0` | Both |
 | `sysctl-ipv6-forwarding-off` | `net.ipv6.conf.all.forwarding` | `0` | `strict` |
-| `sysctl-sysrq-off` | `kernel.sysrq` | `0` or `176` | Both |
+| `sysctl-sysrq-off` | `kernel.sysrq` | `0`, `16`, `32`, `48`, `128`, `144`, `160` or `176` | Both |
 
 *   A check is a finding when one of the two values is wrong. It is a finding too when no file sets the value, also when the kernel uses the right one by default. So a stock cloud image has many of these findings.
+*   When IPv6 is off in the kernel, the `sysctl-ipv6-*` checks have no running value to read, and that is no finding. They still need the value in a file.
+*   The advice loads the new file with `sysctl -p`. `sysctl --system` applies `/etc/sysctl.conf` last, so an old line there wins until the next start.
+*   ufw sets `log_martians` to `0` at each start. On a server with ufw, change `/etc/ufw/sysctl.conf` too, or the two `log-martians` checks are findings again after a restart.
 *   `sysctl-kexec-off` is human-only, because only a reboot clears that setting once it is set. The other 35 are reversible with the step `sysctl_set`, which the helper does not perform yet. Until then, `fix plan` gives their advice and no plan.
 *   `sysctl-ipv4-forwarding-off` and `sysctl-ipv6-forwarding-off` are findings on a router and on a server that runs containers or a VPN. Such a server needs forwarding, so read the advice first.
 *   The checks with `all` or `default` in their name read only that entry. They do not read the setting of a single network interface.
@@ -317,8 +320,8 @@ The area `boot` has `boot-os-supported`, which "The release check" describes, an
 
 | Check | A finding when | Class | Profiles |
 | --- | --- | --- | --- |
-| `boot-apt-authenticated` | APT accepts unsigned packages or package lists | Human-only | Both |
-| `boot-auto-security-updates` | `APT::Periodic::Unattended-Upgrade` is not `1` | Human-only | Both |
+| `boot-apt-authenticated` | A global setting of APT accepts unsigned packages or package lists | Human-only | Both |
+| `boot-auto-security-updates` | `APT::Periodic::Unattended-Upgrade` is not `1`, `1d` or `always`, or the package `unattended-upgrades` is not installed | Human-only | Both |
 | `boot-grub-password` | GRUB has no superuser with a password | Human-only | `strict` |
 | `boot-apparmor-at-boot` | The kernel started with `apparmor=0`, or with `security=` and another module | Human-only | Both |
 | `boot-apparmor-enforce` | An AppArmor profile is in complain mode | Human-only | `strict` |
@@ -334,6 +337,8 @@ The area `boot` has `boot-os-supported`, which "The release check" describes, an
 | `boot-max-logins` | No limit stops a user at 10 sessions or fewer | Reversible, the fix is not built yet | `strict` |
 
 *   The steps of the four reversible checks are `config_set` and `file_restrict`, which the helper does not perform yet. `seawall fix plan` gives the advice of the check and makes no plan.
+*   `boot-apt-authenticated` does not read the options of each package source. A source with `trusted=yes` or `allow-insecure=yes` is no finding.
+*   `boot-auto-security-updates` does not read `APT::Periodic::Enable`. The value `0` there stops the updates, and the check stays clean. Another interval of a day or less, such as `12h`, is a finding although it works.
 *   `boot-apparmor-enforce` and `boot-apparmor-no-unconfined` need AppArmor. While `boot-apparmor-installed` is a finding, they are `not_checked` with `requirement_not_met`.
 *   `boot-fips-mode` is a finding on each stock cloud image. Only a site that must follow the FIPS standard needs that mode.
 *   `boot-banner-motd` reads the file only. A script in `/etc/update-motd.d` can still print the version.

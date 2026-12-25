@@ -1,8 +1,10 @@
 # The sysctl area. The format is in "Check format" of docs/designs/check_library.md, and the rows
 # are in "sysctl" of docs/designs/check_library_catalogue.md. Each check reads the running value and
 # the value that the next boot sets from the files of sysctl.d. A value that only one of the two
-# holds is a finding, so an unset one is a finding too, also when the default of the kernel is
-# right. The step sysctl_set is not performed yet, so the advice says what a person writes.
+# holds is a finding, so a value that no file sets is a finding too, also when the default of the
+# kernel is right. A key of net.ipv6 that the kernel does not have is clean, because IPv6 is then
+# off. The step sysctl_set is not performed yet, so the advice says what a person writes. It loads
+# the file with sysctl -p, because sysctl --system applies /etc/sysctl.conf last.
 # kernel.kexec_load_disabled has no step, because only a reboot clears it. The values that the
 # range plants are in range/plants.toml.
 
@@ -25,7 +27,7 @@ read = [
   { fact = "sysctl_persisted", argument = "net.ipv4.tcp_syncookies", finding_when = { not_equals = "1" }, unset_is = "finding" },
 ]
 fix = { step = "sysctl_set", setting = "net.ipv4.tcp_syncookies-1" }
-advice = "Without SYN cookies, a flood of unfinished TCP connections fills the queue, and the server refuses new ones. The value 2, which always sends cookies, is a finding too, because it is meant for tests. To fix it, write net.ipv4.tcp_syncookies = 1 in /etc/sysctl.d/zz-local.conf and run sysctl --system. The value must be in such a file too, also when it is the default of the kernel. Nothing changes until the queue is full."
+advice = "Without SYN cookies, a flood of unfinished TCP connections fills the queue, and the server refuses new ones. The value 2, which always sends cookies, is a finding too, because it is meant for tests. To fix it, write net.ipv4.tcp_syncookies = 1 in /etc/sysctl.d/zz-local.conf and run sysctl -p /etc/sysctl.d/zz-local.conf. The value must be in such a file too, also when it is the default of the kernel. Nothing changes until the queue is full."
 refs = "cis-pending"
 
 [[check]]
@@ -40,7 +42,7 @@ read = [
   { fact = "sysctl_persisted", argument = "kernel.randomize_va_space", finding_when = { not_equals = "2" }, unset_is = "finding" },
 ]
 fix = { step = "sysctl_set", setting = "kernel.randomize_va_space-2" }
-advice = "The kernel does not place all parts of a program at random addresses, so a memory bug is easier to use. To fix it, write kernel.randomize_va_space = 2 in /etc/sysctl.d/zz-local.conf and run sysctl --system. The value must be in such a file too, also when it is the default of the kernel. A program that runs keeps its addresses until it starts again. A very old program that expects fixed addresses can fail."
+advice = "The kernel does not place all parts of a program at random addresses, so a memory bug is easier to use. To fix it, write kernel.randomize_va_space = 2 in /etc/sysctl.d/zz-local.conf and run sysctl -p /etc/sysctl.d/zz-local.conf. The value must be in such a file too, also when it is the default of the kernel. A program that runs keeps its addresses until it starts again. A very old program that expects fixed addresses can fail."
 refs = "cis-pending"
 
 [[check]]
@@ -56,7 +58,7 @@ read = [
   { fact = "sysctl_persisted", argument = "net.core.bpf_jit_harden", finding_when = { not_equals = "2" }, unset_is = "finding" },
 ]
 fix = { step = "sysctl_set", setting = "net.core.bpf_jit_harden-2" }
-advice = "The kernel does not harden the BPF programs that it compiles. The value 1 hardens only those of unprivileged users. To fix it, write net.core.bpf_jit_harden = 2 in /etc/sysctl.d/zz-local.conf and run sysctl --system. The value must be in such a file too, also when it is the default of the kernel. BPF programs that load after the change run slower, which a busy network filter or a monitoring tool can notice."
+advice = "The kernel does not harden the BPF programs that it compiles. The value 1 hardens only those of unprivileged users. To fix it, write net.core.bpf_jit_harden = 2 in /etc/sysctl.d/zz-local.conf and run sysctl -p /etc/sysctl.d/zz-local.conf. The value must be in such a file too, also when it is the default of the kernel. BPF programs that load after the change run slower, which a busy network filter or a monitoring tool can notice."
 refs = "none"
 refs_reason = "Neither the STIG nor the CIS Benchmark 1.0.0 of Ubuntu 24.04 has a rule for a hardened BPF compiler."
 
@@ -72,7 +74,7 @@ read = [
   { fact = "sysctl_persisted", argument = "kernel.dmesg_restrict", finding_when = { not_equals = "1" }, unset_is = "finding" },
 ]
 fix = { step = "sysctl_set", setting = "kernel.dmesg_restrict-1" }
-advice = "Every user can read the kernel log with dmesg, or no file limits it. To fix it, write kernel.dmesg_restrict = 1 in /etc/sysctl.d/zz-local.conf and run sysctl --system. The value must be in such a file too, also when it is the default of the kernel. A user without root rights then gets an error from dmesg."
+advice = "Every user can read the kernel log with dmesg, or no file limits it. To fix it, write kernel.dmesg_restrict = 1 in /etc/sysctl.d/zz-local.conf and run sysctl -p /etc/sysctl.d/zz-local.conf. The value must be in such a file too, also when it is the default of the kernel. A user without root rights then gets an error from dmesg."
 
 [[check]]
 id = "sysctl-kexec-off"
@@ -87,7 +89,7 @@ read = [
   { fact = "sysctl", argument = "kernel.kexec_load_disabled", finding_when = { not_equals = "1" }, unset_is = "finding" },
   { fact = "sysctl_persisted", argument = "kernel.kexec_load_disabled", finding_when = { not_equals = "1" }, unset_is = "finding" },
 ]
-advice = "The kernel can start another kernel without a normal boot. To fix it, write kernel.kexec_load_disabled = 1 in /etc/sysctl.d/zz-local.conf and run sysctl --system. The value must be in such a file too, also when it is the default of the kernel. Only a reboot clears the value, so Seawall has no step for it. kdump and systemctl kexec stop working, unless the crash kernel loads before the value is set."
+advice = "The kernel can start another kernel without a normal boot. To fix it, write kernel.kexec_load_disabled = 1 in /etc/sysctl.d/zz-local.conf and run sysctl -p /etc/sysctl.d/zz-local.conf. The value must be in such a file too, also when it is the default of the kernel. Only a reboot clears the value, so Seawall has no step for it. kdump and systemctl kexec stop working, unless the crash kernel loads before the value is set."
 refs = "none"
 refs_reason = "Neither the STIG nor the CIS Benchmark 1.0.0 of Ubuntu 24.04 has a rule for kexec."
 
@@ -103,7 +105,7 @@ read = [
   { fact = "sysctl_persisted", argument = "kernel.kptr_restrict", finding_when = { int_below = 1 }, unset_is = "finding" },
 ]
 fix = { step = "sysctl_set", setting = "kernel.kptr_restrict-1" }
-advice = "Files such as /proc/kallsyms can show kernel addresses to every user, or no file hides them. The value 2 is clean too. To fix it, write kernel.kptr_restrict = 1 in /etc/sysctl.d/zz-local.conf and run sysctl --system. The value must be in such a file too, also when it is the default of the kernel. A profiling tool such as perf then shows fewer names to an ordinary user."
+advice = "Files such as /proc/kallsyms can show kernel addresses to every user, or no file hides them. The value 2 is clean too. To fix it, write kernel.kptr_restrict = 1 in /etc/sysctl.d/zz-local.conf and run sysctl -p /etc/sysctl.d/zz-local.conf. The value must be in such a file too, also when it is the default of the kernel. A profiling tool such as perf then shows fewer names to an ordinary user."
 refs = "none"
 refs_reason = "Neither the STIG nor the CIS Benchmark 1.0.0 of Ubuntu 24.04 has a rule for hidden kernel addresses."
 
@@ -120,7 +122,7 @@ read = [
   { fact = "sysctl_persisted", argument = "fs.protected_fifos", finding_when = { int_below = 1 }, unset_is = "finding" },
 ]
 fix = { step = "sysctl_set", setting = "fs.protected_fifos-1" }
-advice = "A program can open a named pipe that another user put in a shared folder such as /tmp, or no file stops that. The value 2 is clean too. To fix it, write fs.protected_fifos = 1 in /etc/sysctl.d/zz-local.conf and run sysctl --system. The value must be in such a file too, also when it is the default of the kernel. A program that opens the pipe of another user there, with the flag that creates files, then gets an error."
+advice = "A program can open a named pipe that another user put in a shared folder such as /tmp, or no file stops that. The value 2 is clean too. To fix it, write fs.protected_fifos = 1 in /etc/sysctl.d/zz-local.conf and run sysctl -p /etc/sysctl.d/zz-local.conf. The value must be in such a file too, also when it is the default of the kernel. A program that opens the pipe of another user there, with the flag that creates files, then gets an error."
 refs = "none"
 refs_reason = "Neither the STIG nor the CIS Benchmark 1.0.0 of Ubuntu 24.04 has a rule for protected named pipes."
 
@@ -136,7 +138,7 @@ read = [
   { fact = "sysctl_persisted", argument = "fs.protected_hardlinks", finding_when = { not_equals = "1" }, unset_is = "finding" },
 ]
 fix = { step = "sysctl_set", setting = "fs.protected_hardlinks-1" }
-advice = "A user can make a hard link to a file that they do not own, or no file stops that. To fix it, write fs.protected_hardlinks = 1 in /etc/sysctl.d/zz-local.conf and run sysctl --system. The value must be in such a file too, also when it is the default of the kernel. A backup tool that makes hard links to the files of others then needs root rights."
+advice = "A user can make a hard link to a file that they do not own, or no file stops that. To fix it, write fs.protected_hardlinks = 1 in /etc/sysctl.d/zz-local.conf and run sysctl -p /etc/sysctl.d/zz-local.conf. The value must be in such a file too, also when it is the default of the kernel. A backup tool that makes hard links to the files of others then needs root rights."
 refs = "none"
 refs_reason = "Neither the STIG nor the CIS Benchmark 1.0.0 of Ubuntu 24.04 has a rule for protected hard links."
 
@@ -153,7 +155,7 @@ read = [
   { fact = "sysctl_persisted", argument = "fs.protected_regular", finding_when = { int_below = 1 }, unset_is = "finding" },
 ]
 fix = { step = "sysctl_set", setting = "fs.protected_regular-2" }
-advice = "A program can open a file that another user put in a shared folder such as /tmp, although it wanted to make a new one, or no file stops that. The value 1 is clean too. To fix it, write fs.protected_regular = 2 in /etc/sysctl.d/zz-local.conf and run sysctl --system. The value must be in such a file too, also when it is the default of the kernel. A program that writes to the file of another user there then gets an error."
+advice = "A program can open a file that another user put in a shared folder such as /tmp, although it wanted to make a new one, or no file stops that. The value 1 is clean too. To fix it, write fs.protected_regular = 2 in /etc/sysctl.d/zz-local.conf and run sysctl -p /etc/sysctl.d/zz-local.conf. The value must be in such a file too, also when it is the default of the kernel. A program that writes to the file of another user there then gets an error."
 refs = "none"
 refs_reason = "Neither the STIG nor the CIS Benchmark 1.0.0 of Ubuntu 24.04 has a rule for protected regular files."
 
@@ -169,7 +171,7 @@ read = [
   { fact = "sysctl_persisted", argument = "fs.protected_symlinks", finding_when = { not_equals = "1" }, unset_is = "finding" },
 ]
 fix = { step = "sysctl_set", setting = "fs.protected_symlinks-1" }
-advice = "A program can follow a link that another user put in a shared folder such as /tmp, or no file stops that. To fix it, write fs.protected_symlinks = 1 in /etc/sysctl.d/zz-local.conf and run sysctl --system. The value must be in such a file too, also when it is the default of the kernel. A program that follows the link of another user there then gets an error."
+advice = "A program can follow a link that another user put in a shared folder such as /tmp, or no file stops that. To fix it, write fs.protected_symlinks = 1 in /etc/sysctl.d/zz-local.conf and run sysctl -p /etc/sysctl.d/zz-local.conf. The value must be in such a file too, also when it is the default of the kernel. A program that follows the link of another user there then gets an error."
 refs = "none"
 refs_reason = "Neither the STIG nor the CIS Benchmark 1.0.0 of Ubuntu 24.04 has a rule for protected symbolic links."
 
@@ -185,7 +187,7 @@ read = [
   { fact = "sysctl_persisted", argument = "kernel.yama.ptrace_scope", finding_when = { int_below = 1 }, unset_is = "finding" },
 ]
 fix = { step = "sysctl_set", setting = "kernel.yama.ptrace_scope-1" }
-advice = "A process can trace every other process of its user, or no file stops that. The values 2 and 3 are clean too, and only a reboot takes 3 back. To fix it, write kernel.yama.ptrace_scope = 1 in /etc/sysctl.d/zz-local.conf and run sysctl --system. The value must be in such a file too, also when it is the default of the kernel. gdb -p and strace -p on a running process then need root rights."
+advice = "A process can trace every other process of its user, or no file stops that. The values 2 and 3 are clean too, and only a reboot takes 3 back. To fix it, write kernel.yama.ptrace_scope = 1 in /etc/sysctl.d/zz-local.conf and run sysctl -p /etc/sysctl.d/zz-local.conf. The value must be in such a file too, also when it is the default of the kernel. gdb -p and strace -p on a running process then need root rights."
 refs = "cis-pending"
 
 [[check]]
@@ -200,7 +202,7 @@ read = [
   { fact = "sysctl_persisted", argument = "fs.suid_dumpable", finding_when = { not_equals = "0" }, unset_is = "finding" },
 ]
 fix = { step = "sysctl_set", setting = "fs.suid_dumpable-0" }
-advice = "A setuid program can leave a core dump, or no file turns that off. The value 2 is a finding too. To fix it, write fs.suid_dumpable = 0 in /etc/sysctl.d/zz-local.conf and run sysctl --system. The value must be in such a file too, also when it is the default of the kernel. On Ubuntu, the service apport sets 2 at each start, so turn it off as well. A crash of such a program then leaves no dump to read."
+advice = "A setuid program can leave a core dump, or no file turns that off. The value 2 is a finding too. To fix it, write fs.suid_dumpable = 0 in /etc/sysctl.d/zz-local.conf and run sysctl -p /etc/sysctl.d/zz-local.conf. The value must be in such a file too, also when it is the default of the kernel. On Ubuntu, the service apport sets 2 at each start, so turn it off as well. A crash of such a program then leaves no dump to read."
 refs = "cis-pending"
 
 [[check]]
@@ -215,7 +217,7 @@ read = [
   { fact = "sysctl_persisted", argument = "kernel.unprivileged_bpf_disabled", finding_when = { int_below = 1 }, unset_is = "finding" },
 ]
 fix = { step = "sysctl_set", setting = "kernel.unprivileged_bpf_disabled-2" }
-advice = "Every user can load BPF programs, or no file stops that. The value 1 is clean too, but only a reboot takes it back. To fix it, write kernel.unprivileged_bpf_disabled = 2 in /etc/sysctl.d/zz-local.conf and run sysctl --system. The value must be in such a file too, also when it is the default of the kernel. A program that loads BPF without root rights then needs the capability CAP_BPF."
+advice = "Every user can load BPF programs, or no file stops that. The value 1 is clean too, but only a reboot takes it back. To fix it, write kernel.unprivileged_bpf_disabled = 2 in /etc/sysctl.d/zz-local.conf and run sysctl -p /etc/sysctl.d/zz-local.conf. The value must be in such a file too, also when it is the default of the kernel. A program that loads BPF without root rights then needs the capability CAP_BPF."
 refs = "none"
 refs_reason = "Neither the STIG nor the CIS Benchmark 1.0.0 of Ubuntu 24.04 has a rule for BPF of unprivileged users."
 
@@ -231,7 +233,7 @@ read = [
   { fact = "sysctl_persisted", argument = "net.ipv4.conf.all.log_martians", finding_when = { not_equals = "1" }, unset_is = "finding" },
 ]
 fix = { step = "sysctl_set", setting = "net.ipv4.conf.all.log_martians-1" }
-advice = "The setting for all IPv4 interfaces does not log packets with an impossible address, or no file turns that on. To fix it, write net.ipv4.conf.all.log_martians = 1 in /etc/sysctl.d/zz-local.conf and run sysctl --system. The value must be in such a file too, also when it is the default of the kernel. A wrong route in the network can then fill the kernel log with lines. An interface can have a value of its own, which this check does not read: sysctl -ar 'conf.*log_martians' shows them."
+advice = "The setting for all IPv4 interfaces does not log packets with an impossible address, or no file turns that on. To fix it, write net.ipv4.conf.all.log_martians = 1 in /etc/sysctl.d/zz-local.conf and run sysctl -p /etc/sysctl.d/zz-local.conf. The value must be in such a file too, also when it is the default of the kernel. When ufw is on, it sets 0 at each start, so change its file /etc/ufw/sysctl.conf as well. A wrong route can then fill the kernel log. An interface can have a value of its own, which this check does not read: sysctl -ar 'conf.*log_martians' shows them."
 refs = "cis-pending"
 
 [[check]]
@@ -246,7 +248,7 @@ read = [
   { fact = "sysctl_persisted", argument = "net.ipv4.conf.default.log_martians", finding_when = { not_equals = "1" }, unset_is = "finding" },
 ]
 fix = { step = "sysctl_set", setting = "net.ipv4.conf.default.log_martians-1" }
-advice = "The setting for new IPv4 interfaces does not log packets with an impossible address, or no file turns that on. To fix it, write net.ipv4.conf.default.log_martians = 1 in /etc/sysctl.d/zz-local.conf and run sysctl --system. The value must be in such a file too, also when it is the default of the kernel. A wrong route in the network can then fill the kernel log with lines. An interface can have a value of its own, which this check does not read: sysctl -ar 'conf.*log_martians' shows them."
+advice = "The setting for new IPv4 interfaces does not log packets with an impossible address, or no file turns that on. To fix it, write net.ipv4.conf.default.log_martians = 1 in /etc/sysctl.d/zz-local.conf and run sysctl -p /etc/sysctl.d/zz-local.conf. The value must be in such a file too, also when it is the default of the kernel. When ufw is on, it sets 0 at each start, so change its file /etc/ufw/sysctl.conf as well. A wrong route can then fill the kernel log. An interface can have a value of its own, which this check does not read: sysctl -ar 'conf.*log_martians' shows them."
 refs = "cis-pending"
 
 [[check]]
@@ -260,7 +262,7 @@ read = [
   { fact = "sysctl_persisted", argument = "net.ipv4.icmp_ignore_bogus_error_responses", finding_when = { not_equals = "1" }, unset_is = "finding" },
 ]
 fix = { step = "sysctl_set", setting = "net.ipv4.icmp_ignore_bogus_error_responses-1" }
-advice = "The kernel logs bogus ICMP error replies, or no file turns that off. To fix it, write net.ipv4.icmp_ignore_bogus_error_responses = 1 in /etc/sysctl.d/zz-local.conf and run sysctl --system. The value must be in such a file too, also when it is the default of the kernel. Nothing else changes."
+advice = "The kernel logs bogus ICMP error replies, or no file turns that off. To fix it, write net.ipv4.icmp_ignore_bogus_error_responses = 1 in /etc/sysctl.d/zz-local.conf and run sysctl -p /etc/sysctl.d/zz-local.conf. The value must be in such a file too, also when it is the default of the kernel. Nothing else changes."
 refs = "cis-pending"
 
 [[check]]
@@ -274,7 +276,7 @@ read = [
   { fact = "sysctl_persisted", argument = "net.ipv4.icmp_echo_ignore_broadcasts", finding_when = { not_equals = "1" }, unset_is = "finding" },
 ]
 fix = { step = "sysctl_set", setting = "net.ipv4.icmp_echo_ignore_broadcasts-1" }
-advice = "The kernel answers a ping to a broadcast address, or no file turns that off. To fix it, write net.ipv4.icmp_echo_ignore_broadcasts = 1 in /etc/sysctl.d/zz-local.conf and run sysctl --system. The value must be in such a file too, also when it is the default of the kernel. A ping to the address of this server still works."
+advice = "The kernel answers a ping to a broadcast address, or no file turns that off. To fix it, write net.ipv4.icmp_echo_ignore_broadcasts = 1 in /etc/sysctl.d/zz-local.conf and run sysctl -p /etc/sysctl.d/zz-local.conf. The value must be in such a file too, also when it is the default of the kernel. A ping to the address of this server still works."
 refs = "cis-pending"
 
 [[check]]
@@ -288,7 +290,7 @@ read = [
   { fact = "sysctl_persisted", argument = "net.ipv4.conf.all.accept_redirects", finding_when = { not_equals = "0" }, unset_is = "finding" },
 ]
 fix = { step = "sysctl_set", setting = "net.ipv4.conf.all.accept_redirects-0" }
-advice = "The setting for all IPv4 interfaces accepts ICMP redirects, or no file turns them off. To fix it, write net.ipv4.conf.all.accept_redirects = 0 in /etc/sysctl.d/zz-local.conf and run sysctl --system. The value must be in such a file too, also when it is the default of the kernel. A host that learns a shorter route from its router no longer does, so write that route in the network configuration. An interface can have a value of its own, which this check does not read: sysctl -ar 'conf.*accept_redirects' shows them."
+advice = "The setting for all IPv4 interfaces accepts ICMP redirects, or no file turns them off. To fix it, write net.ipv4.conf.all.accept_redirects = 0 in /etc/sysctl.d/zz-local.conf and run sysctl -p /etc/sysctl.d/zz-local.conf. The value must be in such a file too, also when it is the default of the kernel. A host that learns a shorter route from its router no longer does, so write that route in the network configuration. An interface can have a value of its own, which this check does not read: sysctl -ar 'conf.*accept_redirects' shows them."
 refs = "cis-pending"
 
 [[check]]
@@ -302,7 +304,7 @@ read = [
   { fact = "sysctl_persisted", argument = "net.ipv4.conf.all.rp_filter", finding_when = { not_in = ["1", "2"] }, unset_is = "finding" },
 ]
 fix = { step = "sysctl_set", setting = "net.ipv4.conf.all.rp_filter-1" }
-advice = "The setting for all IPv4 interfaces accepts packets with a spoofed source, or no file sets the filter. To fix it, write net.ipv4.conf.all.rp_filter = 1 in /etc/sysctl.d/zz-local.conf and run sysctl --system. The value must be in such a file too, also when it is the default of the kernel. The value 1 can drop good packets on a server with more than one network path. Use 2 there, which is clean too. An interface can have a value of its own, which this check does not read: sysctl -ar 'conf.*rp_filter' shows them."
+advice = "The setting for all IPv4 interfaces accepts packets with a spoofed source, or no file sets the filter. To fix it, write net.ipv4.conf.all.rp_filter = 1 in /etc/sysctl.d/zz-local.conf and run sysctl -p /etc/sysctl.d/zz-local.conf. The value must be in such a file too, also when it is the default of the kernel. The value 1 can drop good packets on a server with more than one network path. Use 2 there, which is clean too. An interface can have a value of its own, which this check does not read: sysctl -ar 'conf.*rp_filter' shows them."
 refs = "cis-pending"
 
 [[check]]
@@ -316,7 +318,7 @@ read = [
   { fact = "sysctl_persisted", argument = "net.ipv4.conf.all.secure_redirects", finding_when = { not_equals = "0" }, unset_is = "finding" },
 ]
 fix = { step = "sysctl_set", setting = "net.ipv4.conf.all.secure_redirects-0" }
-advice = "The setting for all IPv4 interfaces accepts ICMP redirects from its gateways, or no file turns them off. To fix it, write net.ipv4.conf.all.secure_redirects = 0 in /etc/sysctl.d/zz-local.conf and run sysctl --system. The value must be in such a file too, also when it is the default of the kernel. A host that learns a shorter route from its gateway no longer does. An interface can have a value of its own, which this check does not read: sysctl -ar 'conf.*secure_redirects' shows them."
+advice = "The setting for all IPv4 interfaces accepts ICMP redirects from its gateways, or no file turns them off. To fix it, write net.ipv4.conf.all.secure_redirects = 0 in /etc/sysctl.d/zz-local.conf and run sysctl -p /etc/sysctl.d/zz-local.conf. The value must be in such a file too, also when it is the default of the kernel. A host that learns a shorter route from its gateway no longer does. An interface can have a value of its own, which this check does not read: sysctl -ar 'conf.*secure_redirects' shows them."
 refs = "cis-pending"
 
 [[check]]
@@ -330,7 +332,7 @@ read = [
   { fact = "sysctl_persisted", argument = "net.ipv4.conf.all.send_redirects", finding_when = { not_equals = "0" }, unset_is = "finding" },
 ]
 fix = { step = "sysctl_set", setting = "net.ipv4.conf.all.send_redirects-0" }
-advice = "The setting for all IPv4 interfaces sends ICMP redirects, or no file turns them off. To fix it, write net.ipv4.conf.all.send_redirects = 0 in /etc/sysctl.d/zz-local.conf and run sysctl --system. The value must be in such a file too, also when it is the default of the kernel. A router then no longer tells its hosts about a shorter route. An interface can have a value of its own, which this check does not read: sysctl -ar 'conf.*send_redirects' shows them."
+advice = "The setting for all IPv4 interfaces sends ICMP redirects, or no file turns them off. To fix it, write net.ipv4.conf.all.send_redirects = 0 in /etc/sysctl.d/zz-local.conf and run sysctl -p /etc/sysctl.d/zz-local.conf. The value must be in such a file too, also when it is the default of the kernel. A router then no longer tells its hosts about a shorter route. An interface can have a value of its own, which this check does not read: sysctl -ar 'conf.*send_redirects' shows them."
 refs = "cis-pending"
 
 [[check]]
@@ -344,7 +346,7 @@ read = [
   { fact = "sysctl_persisted", argument = "net.ipv4.conf.all.accept_source_route", finding_when = { not_equals = "0" }, unset_is = "finding" },
 ]
 fix = { step = "sysctl_set", setting = "net.ipv4.conf.all.accept_source_route-0" }
-advice = "The setting for all IPv4 interfaces accepts source-routed packets, or no file turns them off. To fix it, write net.ipv4.conf.all.accept_source_route = 0 in /etc/sysctl.d/zz-local.conf and run sysctl --system. The value must be in such a file too, also when it is the default of the kernel. Almost no program needs such packets. An interface can have a value of its own, which this check does not read: sysctl -ar 'conf.*accept_source_route' shows them."
+advice = "The setting for all IPv4 interfaces accepts source-routed packets, or no file turns them off. To fix it, write net.ipv4.conf.all.accept_source_route = 0 in /etc/sysctl.d/zz-local.conf and run sysctl -p /etc/sysctl.d/zz-local.conf. The value must be in such a file too, also when it is the default of the kernel. Almost no program needs such packets. An interface can have a value of its own, which this check does not read: sysctl -ar 'conf.*accept_source_route' shows them."
 refs = "cis-pending"
 
 [[check]]
@@ -358,7 +360,7 @@ read = [
   { fact = "sysctl_persisted", argument = "net.ipv4.conf.default.accept_redirects", finding_when = { not_equals = "0" }, unset_is = "finding" },
 ]
 fix = { step = "sysctl_set", setting = "net.ipv4.conf.default.accept_redirects-0" }
-advice = "The setting for new IPv4 interfaces accepts ICMP redirects, or no file turns them off. To fix it, write net.ipv4.conf.default.accept_redirects = 0 in /etc/sysctl.d/zz-local.conf and run sysctl --system. The value must be in such a file too, also when it is the default of the kernel. A host that learns a shorter route from its router no longer does, so write that route in the network configuration. An interface can have a value of its own, which this check does not read: sysctl -ar 'conf.*accept_redirects' shows them."
+advice = "The setting for new IPv4 interfaces accepts ICMP redirects, or no file turns them off. To fix it, write net.ipv4.conf.default.accept_redirects = 0 in /etc/sysctl.d/zz-local.conf and run sysctl -p /etc/sysctl.d/zz-local.conf. The value must be in such a file too, also when it is the default of the kernel. A host that learns a shorter route from its router no longer does, so write that route in the network configuration. An interface can have a value of its own, which this check does not read: sysctl -ar 'conf.*accept_redirects' shows them."
 refs = "cis-pending"
 
 [[check]]
@@ -372,7 +374,7 @@ read = [
   { fact = "sysctl_persisted", argument = "net.ipv4.conf.default.rp_filter", finding_when = { not_in = ["1", "2"] }, unset_is = "finding" },
 ]
 fix = { step = "sysctl_set", setting = "net.ipv4.conf.default.rp_filter-1" }
-advice = "The setting for new IPv4 interfaces accepts packets with a spoofed source, or no file sets the filter. To fix it, write net.ipv4.conf.default.rp_filter = 1 in /etc/sysctl.d/zz-local.conf and run sysctl --system. The value must be in such a file too, also when it is the default of the kernel. The value 1 can drop good packets on a server with more than one network path. Use 2 there, which is clean too. An interface can have a value of its own, which this check does not read: sysctl -ar 'conf.*rp_filter' shows them."
+advice = "The setting for new IPv4 interfaces accepts packets with a spoofed source, or no file sets the filter. To fix it, write net.ipv4.conf.default.rp_filter = 1 in /etc/sysctl.d/zz-local.conf and run sysctl -p /etc/sysctl.d/zz-local.conf. The value must be in such a file too, also when it is the default of the kernel. The value 1 can drop good packets on a server with more than one network path. Use 2 there, which is clean too. An interface can have a value of its own, which this check does not read: sysctl -ar 'conf.*rp_filter' shows them."
 refs = "cis-pending"
 
 [[check]]
@@ -386,7 +388,7 @@ read = [
   { fact = "sysctl_persisted", argument = "net.ipv4.conf.default.secure_redirects", finding_when = { not_equals = "0" }, unset_is = "finding" },
 ]
 fix = { step = "sysctl_set", setting = "net.ipv4.conf.default.secure_redirects-0" }
-advice = "The setting for new IPv4 interfaces accepts ICMP redirects from its gateways, or no file turns them off. To fix it, write net.ipv4.conf.default.secure_redirects = 0 in /etc/sysctl.d/zz-local.conf and run sysctl --system. The value must be in such a file too, also when it is the default of the kernel. A host that learns a shorter route from its gateway no longer does. An interface can have a value of its own, which this check does not read: sysctl -ar 'conf.*secure_redirects' shows them."
+advice = "The setting for new IPv4 interfaces accepts ICMP redirects from its gateways, or no file turns them off. To fix it, write net.ipv4.conf.default.secure_redirects = 0 in /etc/sysctl.d/zz-local.conf and run sysctl -p /etc/sysctl.d/zz-local.conf. The value must be in such a file too, also when it is the default of the kernel. A host that learns a shorter route from its gateway no longer does. An interface can have a value of its own, which this check does not read: sysctl -ar 'conf.*secure_redirects' shows them."
 refs = "cis-pending"
 
 [[check]]
@@ -400,7 +402,7 @@ read = [
   { fact = "sysctl_persisted", argument = "net.ipv4.conf.default.send_redirects", finding_when = { not_equals = "0" }, unset_is = "finding" },
 ]
 fix = { step = "sysctl_set", setting = "net.ipv4.conf.default.send_redirects-0" }
-advice = "The setting for new IPv4 interfaces sends ICMP redirects, or no file turns them off. To fix it, write net.ipv4.conf.default.send_redirects = 0 in /etc/sysctl.d/zz-local.conf and run sysctl --system. The value must be in such a file too, also when it is the default of the kernel. A router then no longer tells its hosts about a shorter route. An interface can have a value of its own, which this check does not read: sysctl -ar 'conf.*send_redirects' shows them."
+advice = "The setting for new IPv4 interfaces sends ICMP redirects, or no file turns them off. To fix it, write net.ipv4.conf.default.send_redirects = 0 in /etc/sysctl.d/zz-local.conf and run sysctl -p /etc/sysctl.d/zz-local.conf. The value must be in such a file too, also when it is the default of the kernel. A router then no longer tells its hosts about a shorter route. An interface can have a value of its own, which this check does not read: sysctl -ar 'conf.*send_redirects' shows them."
 refs = "cis-pending"
 
 [[check]]
@@ -414,7 +416,7 @@ read = [
   { fact = "sysctl_persisted", argument = "net.ipv4.conf.default.accept_source_route", finding_when = { not_equals = "0" }, unset_is = "finding" },
 ]
 fix = { step = "sysctl_set", setting = "net.ipv4.conf.default.accept_source_route-0" }
-advice = "The setting for new IPv4 interfaces accepts source-routed packets, or no file turns them off. To fix it, write net.ipv4.conf.default.accept_source_route = 0 in /etc/sysctl.d/zz-local.conf and run sysctl --system. The value must be in such a file too, also when it is the default of the kernel. Almost no program needs such packets. An interface can have a value of its own, which this check does not read: sysctl -ar 'conf.*accept_source_route' shows them."
+advice = "The setting for new IPv4 interfaces accepts source-routed packets, or no file turns them off. To fix it, write net.ipv4.conf.default.accept_source_route = 0 in /etc/sysctl.d/zz-local.conf and run sysctl -p /etc/sysctl.d/zz-local.conf. The value must be in such a file too, also when it is the default of the kernel. Almost no program needs such packets. An interface can have a value of its own, which this check does not read: sysctl -ar 'conf.*accept_source_route' shows them."
 refs = "cis-pending"
 
 [[check]]
@@ -429,7 +431,7 @@ read = [
   { fact = "sysctl_persisted", argument = "net.ipv4.ip_forward", finding_when = { not_equals = "0" }, unset_is = "finding" },
 ]
 fix = { step = "sysctl_set", setting = "net.ipv4.ip_forward-0" }
-advice = "The kernel forwards IPv4 packets, or no file turns that off. Leave it on for a router, a VPN server and a host of containers or virtual machines, which stop working without it. To fix it, write net.ipv4.ip_forward = 0 in /etc/sysctl.d/zz-local.conf and run sysctl --system. The value must be in such a file too, also when it is the default of the kernel. A change of this value sets other net.ipv4.conf values back to their defaults, so check them afterwards."
+advice = "The kernel forwards IPv4 packets, or no file turns that off. Leave it on for a router, a VPN server and a host of containers or virtual machines, which stop working without it. To fix it, write net.ipv4.ip_forward = 0 in /etc/sysctl.d/zz-local.conf and run sysctl -p /etc/sysctl.d/zz-local.conf. The value must be in such a file too, also when it is the default of the kernel. A change of this value sets other net.ipv4.conf values back to their defaults, so check them afterwards."
 refs = "cis-pending"
 
 [[check]]
@@ -440,11 +442,11 @@ means = "A router can announce IPv6 addresses and paths to a whole network. A se
 why = "An attacker on the same network can act as a router and lead the IPv6 traffic of this server through their own computer."
 profiles = ["strict"]
 read = [
-  { fact = "sysctl", argument = "net.ipv6.conf.all.accept_ra", finding_when = { not_equals = "0" }, unset_is = "finding" },
+  { fact = "sysctl", argument = "net.ipv6.conf.all.accept_ra", finding_when = { not_equals = "0" }, unset_is = "clean" },
   { fact = "sysctl_persisted", argument = "net.ipv6.conf.all.accept_ra", finding_when = { not_equals = "0" }, unset_is = "finding" },
 ]
 fix = { step = "sysctl_set", setting = "net.ipv6.conf.all.accept_ra-0" }
-advice = "The setting for all IPv6 interfaces accepts router advertisements, or no file turns them off. To fix it, write net.ipv6.conf.all.accept_ra = 0 in /etc/sysctl.d/zz-local.conf and run sysctl --system. The value must be in such a file too, also when it is the default of the kernel. A server that gets its IPv6 address or route from advertisements loses it, so set both by hand first. An interface can have a value of its own, which this check does not read: sysctl -ar 'conf.*accept_ra' shows them."
+advice = "The setting for all IPv6 interfaces accepts router advertisements, or no file turns them off. To fix it, write net.ipv6.conf.all.accept_ra = 0 in /etc/sysctl.d/zz-local.conf and run sysctl -p /etc/sysctl.d/zz-local.conf. The value must be in such a file too, also when it is the default of the kernel. A server that gets its IPv6 address or route from advertisements loses it, so set both by hand first. An interface can have a value of its own, which this check does not read: sysctl -ar 'conf.*accept_ra' shows them."
 refs = "cis-pending"
 
 [[check]]
@@ -454,11 +456,11 @@ problem = "All network cards may accept a changed IPv6 path"
 means = "Another computer can ask this server to send its IPv6 traffic by a different way. A setting makes the server ignore that. This is the setting for all network cards together. This server does not have the right value now, or its files do not set it for the next start."
 why = "An attacker on the same network can lead the traffic through their own computer. There they can read or change what is not protected."
 read = [
-  { fact = "sysctl", argument = "net.ipv6.conf.all.accept_redirects", finding_when = { not_equals = "0" }, unset_is = "finding" },
+  { fact = "sysctl", argument = "net.ipv6.conf.all.accept_redirects", finding_when = { not_equals = "0" }, unset_is = "clean" },
   { fact = "sysctl_persisted", argument = "net.ipv6.conf.all.accept_redirects", finding_when = { not_equals = "0" }, unset_is = "finding" },
 ]
 fix = { step = "sysctl_set", setting = "net.ipv6.conf.all.accept_redirects-0" }
-advice = "The setting for all IPv6 interfaces accepts ICMP redirects, or no file turns them off. To fix it, write net.ipv6.conf.all.accept_redirects = 0 in /etc/sysctl.d/zz-local.conf and run sysctl --system. The value must be in such a file too, also when it is the default of the kernel. A host that learns a shorter route from its router no longer does, so write that route in the network configuration. An interface can have a value of its own, which this check does not read: sysctl -ar 'conf.*accept_redirects' shows them."
+advice = "The setting for all IPv6 interfaces accepts ICMP redirects, or no file turns them off. To fix it, write net.ipv6.conf.all.accept_redirects = 0 in /etc/sysctl.d/zz-local.conf and run sysctl -p /etc/sysctl.d/zz-local.conf. The value must be in such a file too, also when it is the default of the kernel. A host that learns a shorter route from its router no longer does, so write that route in the network configuration. An interface can have a value of its own, which this check does not read: sysctl -ar 'conf.*accept_redirects' shows them."
 refs = "cis-pending"
 
 [[check]]
@@ -468,11 +470,11 @@ problem = "All network cards may take IPv6 paths from senders"
 means = "A sender can write into an IPv6 packet the way that it must take. A setting makes the server refuse such packets. This is the setting for all network cards together. This server does not have the right value now, or its files do not set it for the next start."
 why = "An attacker can use a chosen path to get around a filter, or to reach computers that are not open to them."
 read = [
-  { fact = "sysctl", argument = "net.ipv6.conf.all.accept_source_route", finding_when = { not_equals = "0" }, unset_is = "finding" },
+  { fact = "sysctl", argument = "net.ipv6.conf.all.accept_source_route", finding_when = { not_equals = "0" }, unset_is = "clean" },
   { fact = "sysctl_persisted", argument = "net.ipv6.conf.all.accept_source_route", finding_when = { not_equals = "0" }, unset_is = "finding" },
 ]
 fix = { step = "sysctl_set", setting = "net.ipv6.conf.all.accept_source_route-0" }
-advice = "The setting for all IPv6 interfaces accepts source-routed packets, or no file turns them off. To fix it, write net.ipv6.conf.all.accept_source_route = 0 in /etc/sysctl.d/zz-local.conf and run sysctl --system. The value must be in such a file too, also when it is the default of the kernel. Almost no program needs such packets. An interface can have a value of its own, which this check does not read: sysctl -ar 'conf.*accept_source_route' shows them."
+advice = "The setting for all IPv6 interfaces accepts source-routed packets, or no file turns them off. To fix it, write net.ipv6.conf.all.accept_source_route = 0 in /etc/sysctl.d/zz-local.conf and run sysctl -p /etc/sysctl.d/zz-local.conf. The value must be in such a file too, also when it is the default of the kernel. Almost no program needs such packets. An interface can have a value of its own, which this check does not read: sysctl -ar 'conf.*accept_source_route' shows them."
 refs = "cis-pending"
 
 [[check]]
@@ -483,11 +485,11 @@ means = "A router can announce IPv6 addresses and paths to a whole network. A se
 why = "An attacker on the same network can act as a router and lead the IPv6 traffic of this server through their own computer."
 profiles = ["strict"]
 read = [
-  { fact = "sysctl", argument = "net.ipv6.conf.default.accept_ra", finding_when = { not_equals = "0" }, unset_is = "finding" },
+  { fact = "sysctl", argument = "net.ipv6.conf.default.accept_ra", finding_when = { not_equals = "0" }, unset_is = "clean" },
   { fact = "sysctl_persisted", argument = "net.ipv6.conf.default.accept_ra", finding_when = { not_equals = "0" }, unset_is = "finding" },
 ]
 fix = { step = "sysctl_set", setting = "net.ipv6.conf.default.accept_ra-0" }
-advice = "The setting for new IPv6 interfaces accepts router advertisements, or no file turns them off. To fix it, write net.ipv6.conf.default.accept_ra = 0 in /etc/sysctl.d/zz-local.conf and run sysctl --system. The value must be in such a file too, also when it is the default of the kernel. A server that gets its IPv6 address or route from advertisements loses it, so set both by hand first. An interface can have a value of its own, which this check does not read: sysctl -ar 'conf.*accept_ra' shows them."
+advice = "The setting for new IPv6 interfaces accepts router advertisements, or no file turns them off. To fix it, write net.ipv6.conf.default.accept_ra = 0 in /etc/sysctl.d/zz-local.conf and run sysctl -p /etc/sysctl.d/zz-local.conf. The value must be in such a file too, also when it is the default of the kernel. A server that gets its IPv6 address or route from advertisements loses it, so set both by hand first. An interface can have a value of its own, which this check does not read: sysctl -ar 'conf.*accept_ra' shows them."
 refs = "cis-pending"
 
 [[check]]
@@ -497,11 +499,11 @@ problem = "New network cards may accept a changed IPv6 path"
 means = "Another computer can ask this server to send its IPv6 traffic by a different way. A setting makes the server ignore that. This is the setting that a new network card starts with. This server does not have the right value now, or its files do not set it for the next start."
 why = "An attacker on the same network can lead the traffic through their own computer. There they can read or change what is not protected."
 read = [
-  { fact = "sysctl", argument = "net.ipv6.conf.default.accept_redirects", finding_when = { not_equals = "0" }, unset_is = "finding" },
+  { fact = "sysctl", argument = "net.ipv6.conf.default.accept_redirects", finding_when = { not_equals = "0" }, unset_is = "clean" },
   { fact = "sysctl_persisted", argument = "net.ipv6.conf.default.accept_redirects", finding_when = { not_equals = "0" }, unset_is = "finding" },
 ]
 fix = { step = "sysctl_set", setting = "net.ipv6.conf.default.accept_redirects-0" }
-advice = "The setting for new IPv6 interfaces accepts ICMP redirects, or no file turns them off. To fix it, write net.ipv6.conf.default.accept_redirects = 0 in /etc/sysctl.d/zz-local.conf and run sysctl --system. The value must be in such a file too, also when it is the default of the kernel. A host that learns a shorter route from its router no longer does, so write that route in the network configuration. An interface can have a value of its own, which this check does not read: sysctl -ar 'conf.*accept_redirects' shows them."
+advice = "The setting for new IPv6 interfaces accepts ICMP redirects, or no file turns them off. To fix it, write net.ipv6.conf.default.accept_redirects = 0 in /etc/sysctl.d/zz-local.conf and run sysctl -p /etc/sysctl.d/zz-local.conf. The value must be in such a file too, also when it is the default of the kernel. A host that learns a shorter route from its router no longer does, so write that route in the network configuration. An interface can have a value of its own, which this check does not read: sysctl -ar 'conf.*accept_redirects' shows them."
 refs = "cis-pending"
 
 [[check]]
@@ -511,11 +513,11 @@ problem = "New network cards may take IPv6 paths from senders"
 means = "A sender can write into an IPv6 packet the way that it must take. A setting makes the server refuse such packets. This is the setting that a new network card starts with. This server does not have the right value now, or its files do not set it for the next start."
 why = "An attacker can use a chosen path to get around a filter, or to reach computers that are not open to them."
 read = [
-  { fact = "sysctl", argument = "net.ipv6.conf.default.accept_source_route", finding_when = { not_equals = "0" }, unset_is = "finding" },
+  { fact = "sysctl", argument = "net.ipv6.conf.default.accept_source_route", finding_when = { not_equals = "0" }, unset_is = "clean" },
   { fact = "sysctl_persisted", argument = "net.ipv6.conf.default.accept_source_route", finding_when = { not_equals = "0" }, unset_is = "finding" },
 ]
 fix = { step = "sysctl_set", setting = "net.ipv6.conf.default.accept_source_route-0" }
-advice = "The setting for new IPv6 interfaces accepts source-routed packets, or no file turns them off. To fix it, write net.ipv6.conf.default.accept_source_route = 0 in /etc/sysctl.d/zz-local.conf and run sysctl --system. The value must be in such a file too, also when it is the default of the kernel. Almost no program needs such packets. An interface can have a value of its own, which this check does not read: sysctl -ar 'conf.*accept_source_route' shows them."
+advice = "The setting for new IPv6 interfaces accepts source-routed packets, or no file turns them off. To fix it, write net.ipv6.conf.default.accept_source_route = 0 in /etc/sysctl.d/zz-local.conf and run sysctl -p /etc/sysctl.d/zz-local.conf. The value must be in such a file too, also when it is the default of the kernel. Almost no program needs such packets. An interface can have a value of its own, which this check does not read: sysctl -ar 'conf.*accept_source_route' shows them."
 refs = "cis-pending"
 
 [[check]]
@@ -526,11 +528,11 @@ means = "A setting stops the server from passing IPv6 packets between networks, 
 why = "An attacker who can reach this server can use it as a way into a network that is closed to them."
 profiles = ["strict"]
 read = [
-  { fact = "sysctl", argument = "net.ipv6.conf.all.forwarding", finding_when = { not_equals = "0" }, unset_is = "finding" },
+  { fact = "sysctl", argument = "net.ipv6.conf.all.forwarding", finding_when = { not_equals = "0" }, unset_is = "clean" },
   { fact = "sysctl_persisted", argument = "net.ipv6.conf.all.forwarding", finding_when = { not_equals = "0" }, unset_is = "finding" },
 ]
 fix = { step = "sysctl_set", setting = "net.ipv6.conf.all.forwarding-0" }
-advice = "The kernel forwards IPv6 packets, or no file turns that off. To fix it, write net.ipv6.conf.all.forwarding = 0 in /etc/sysctl.d/zz-local.conf and run sysctl --system. The value must be in such a file too, also when it is the default of the kernel. Leave it on for a router, a VPN server and a host of containers or virtual machines, which stop working without it."
+advice = "The kernel forwards IPv6 packets, or no file turns that off. To fix it, write net.ipv6.conf.all.forwarding = 0 in /etc/sysctl.d/zz-local.conf and run sysctl -p /etc/sysctl.d/zz-local.conf. The value must be in such a file too, also when it is the default of the kernel. Leave it on for a router, a VPN server and a host of containers or virtual machines, which stop working without it."
 refs = "cis-pending"
 
 [[check]]
@@ -540,10 +542,10 @@ problem = "Emergency orders at the keyboard may do too much"
 means = "A special press on the keyboard gives orders straight to the kernel, the core of the system. A setting limits it to saving data and restarting, or turns it off. This server does not have the right value now, or its files do not set it for the next start."
 why = "Somebody at the keyboard or the remote console can stop programs or show parts of the memory without a login."
 read = [
-  { fact = "sysctl", argument = "kernel.sysrq", finding_when = { not_in = ["0", "176"] }, unset_is = "finding" },
-  { fact = "sysctl_persisted", argument = "kernel.sysrq", finding_when = { not_in = ["0", "176"] }, unset_is = "finding" },
+  { fact = "sysctl", argument = "kernel.sysrq", finding_when = { not_in = ["0", "16", "32", "48", "128", "144", "160", "176"] }, unset_is = "finding" },
+  { fact = "sysctl_persisted", argument = "kernel.sysrq", finding_when = { not_in = ["0", "16", "32", "48", "128", "144", "160", "176"] }, unset_is = "finding" },
 ]
 fix = { step = "sysctl_set", setting = "kernel.sysrq-176" }
-advice = "The magic SysRq key can do more than sync, remount read-only and reboot, or no file limits it. The value 0, which turns it off, is clean too. To fix it, write kernel.sysrq = 176 in /etc/sysctl.d/zz-local.conf and run sysctl --system. The value must be in such a file too, also when it is the default of the kernel. The other SysRq commands stop working at the console."
+advice = "The magic SysRq key can do more than sync, remount read-only and reboot, or no file limits it. The value 0 turns it off, and 16, 32, 48, 128, 144 and 160 allow less than 176. All of them are clean too. To fix it, write kernel.sysrq = 176 in /etc/sysctl.d/zz-local.conf and run sysctl -p /etc/sysctl.d/zz-local.conf. The value must be in such a file too, also when it is the default of the kernel. The other SysRq commands stop working at the console."
 refs = "none"
 refs_reason = "Neither the STIG nor the CIS Benchmark 1.0.0 of Ubuntu 24.04 has a rule for the magic SysRq key."

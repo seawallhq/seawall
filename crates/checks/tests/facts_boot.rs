@@ -79,8 +79,14 @@ fn the_edge_values_of_the_boot_checks() {
         ),
         (
             "boot-auto-security-updates",
-            &[&["1"]],
-            &[&["0"], &["7"], &["unset"]],
+            &[&["1", "2.12"], &["1d", "2.12"], &["always", "2.12"]],
+            &[
+                &["0", "2.12"],
+                &["7", "2.12"],
+                &["unset", "2.12"],
+                // The settings file stays when the package is removed without a purge.
+                &["1", "not-installed"],
+            ],
         ),
         (
             "boot-banner-issue",
