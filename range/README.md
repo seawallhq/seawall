@@ -653,3 +653,5 @@ The images and the package versions are pins in `machines.toml`.
 *   The kernel table of `crates/library-tool/tests/advisories_fixture_tests.rs` holds the package version of `boot_kernel_old` and the kernel version of the image. Change it with the pins.
 *   The packages `libpam-pwquality` and `libpam-lastlog2` have their versions in `plants.toml` only. When `apt_snapshot` moves, read both from the new `Packages` indexes.
 *   A machine installs the package versions of `plants.toml`, not those of `machines.toml`. So the versions in `plants.toml` move with `planted_version` and `fixed_version`. These are the versions of the `install_package` actions and the `values` of `package-below-fixed`, in the base plants and in the variant `dpkg-unreadable`. The versions of the packages of `services` and of `at` and `cron` come from the same snapshot. Read each of them again from its `Packages` indexes. Then `SEAWALL_BLESS=1 cargo test --locked -p library-tool` rewrites the plant scripts in `crates/library-tool/tests/expected/`, which `SEAWALL_RANGE_PLANTS` copies.
+
+This line is a test of a light change.
