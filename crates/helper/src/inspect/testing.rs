@@ -188,6 +188,7 @@ pub(crate) struct Fake {
     pub(crate) nonces: HashMap<PathBuf, Option<bool>>,
     /// Whether the lock of the write modes is free. `None` cannot be read.
     pub(crate) lock_free: Option<bool>,
+    pub(crate) kernel_release: String,
 }
 
 impl Fake {
@@ -228,6 +229,7 @@ impl Fake {
             closed: HashSet::new(),
             nonces: HashMap::new(),
             lock_free: Some(true),
+            kernel_release: "6.8.0-155-generic".to_string(),
         }
     }
 
@@ -603,6 +605,10 @@ impl Host for Fake {
     fn lock_is_free(&self, path: &Path) -> Result<bool, FsError> {
         self.read.borrow_mut().push(path.to_path_buf());
         self.lock_free.ok_or(FsError::NotRegular)
+    }
+
+    fn kernel_release(&self) -> String {
+        self.kernel_release.clone()
     }
 }
 

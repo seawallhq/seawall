@@ -262,6 +262,12 @@ pub(super) fn valid_count(value: &str) -> bool {
         && value.parse::<u32>().is_ok()
 }
 
+/// A value that a file, a program or the kernel gives as free text: one line that is not empty and
+/// has no control character.
+pub(super) fn valid_text(value: &str) -> bool {
+    !value.is_empty() && !value.contains(char::is_control)
+}
+
 /// A word of a PAM rule: any word with no blank and no control character.
 pub(super) fn valid_pam_word(word: &str) -> bool {
     !word.is_empty() && !word.contains(|c: char| c == ' ' || c.is_control())
