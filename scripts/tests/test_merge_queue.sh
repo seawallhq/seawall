@@ -43,9 +43,9 @@ git -C "$work" push -q origin main || exit 1
 #   check_runs    the check runs of the merge commit, a line each: <name> <app> <conclusion> <run id>
 #   run-<id>      a workflow run: <event> <path> <head sha>
 #   queue_runs    the merge_group run of integration.yml on the merge commit, one answer a line: success,
-#                 failure, busy (not finished), none or fail. Each read takes the first line, and the last line
-#                 stays. Without the file, the run passed.
-#   head_run      failure: the run of integration.yml on the head fails after gh pr merge
+#                 failure, cancelled, busy (not finished), none or fail. Each read takes the first line, and the
+#                 last line stays. Without the file, the run passed.
+#   head_run      failure or cancelled: how the run of integration.yml on the head ends after gh pr merge
 #   disable_auto  fail: gh pr merge --disable-auto fails
 # Every call goes to GH_STATE/log.
 bin="$tmp/bin"
@@ -168,6 +168,11 @@ case "$1 $2" in
        elif $run == "busy" then row(3; $event; "in_progress"; null)
        else row(1; $event; "completed"; $run) end]
       | {total_count: length, workflow_runs: .}')"
+    ;;
+  # The jobs of a cancelled run: its job integration fails, and no leg does.
+  "api repos/o/real/actions/runs/1/jobs?"*)
+    echo '{"total_count":2,"jobs":[{"name":"range (newest)","status":"completed","conclusion":"cancelled"},
+      {"name":"integration","status":"completed","conclusion":"failure"}]}'
     ;;
   "api repos/o/real/actions/runs/3/jobs?"*)
     echo '{"total_count":1,"jobs":[{"name":"integration","status":"in_progress","conclusion":null}]}'
@@ -294,11 +299,14 @@ logged "queue, merged after two polls" no "^pr merge .*--squash"
 }
 
 # The run of integration.yml that the merge queue made on the merge commit. Each variant is
-# "<answers, one for each read>|<the state in the ERROR line, or nothing when the merge ends well>|<reads>".
-for variant in "failure|failure|1" "none|missing|5" "busy|unfinished|5" \
-  "fail|unreadable (gh api: HTTP 502: Bad Gateway)|5" "busy success||2"; do
+# "<answers, one for each read>|<the state in the ERROR line, or nothing when the merge ends well>|<reads>", and
+# "|<wait limit>" when the case needs the end of the wait.
+for variant in "failure|failure|1" "cancelled|cancelled|1" "none|missing|5" "busy|unfinished|1|0" \
+  "fail|unreadable (gh api: HTTP 502: Bad Gateway)|5" "busy busy busy busy busy busy success||7" \
+  "fail fail fail fail busy fail success||7"; do
   name="queue, the queue's integration run: $variant"
-  IFS='|' read -r answers want reads <<<"$variant"
+  IFS='|' read -r answers want reads limit <<<"$variant"
+  export MERGE_SH_QUEUE_WAIT="${limit:-60}"
   start_case
   echo yes >"$state/queue"
   echo merged >"$state/polls"
@@ -317,21 +325,23 @@ for variant in "failure|failure|1" "none|missing|5" "busy|unfinished|5" \
     failures=$((failures + 1))
   }
 done
+unset MERGE_SH_QUEUE_WAIT
 
-# The head's own range fails while auto-merge waits for it. A wait that goes on ends as merged here.
-for disable in off on; do
-  name="queue, the head's range failed, auto-merge is $disable"
+# The head's own range fails, or is cancelled, while auto-merge waits for it. A wait that goes on ends as merged here.
+for variant in "failure failed off" "failure failed on" "cancelled was_cancelled off"; do
+  read -r run ended disable <<<"$variant"
+  name="queue, the head's range ended as $run, auto-merge is $disable"
   [ "$disable" = off ] || name="$name because it cannot be turned off"
   start_case
   echo yes >"$state/queue"
   printf 'auto\nmerged\n' >"$state/polls"
-  echo failure >"$state/head_run"
+  echo "$run" >"$state/head_run"
   [ "$disable" = off ] || echo fail >"$state/disable_auto"
   merged_as same
   end="auto-merge is off"
   [ "$disable" = off ] || end="auto-merge is still on"
   run 1 "$name" 1
-  has "$name" "ERROR: the integration run of PR #1 failed on $head before the merge queue took it, $end"
+  has "$name" "ERROR: the integration run of PR #1 ${ended/_/ } on $head before the merge queue took it, $end"
   logged "$name" yes "^pr merge 1 .*--disable-auto"
 done
 
@@ -368,16 +378,21 @@ printf 'queued\nclosed\n' >"$state/polls"
 run 1 "queue, closed" 1
 has "queue, closed" "ERROR: PR #1 left the merge queue without a merge"
 
-start_case
-echo yes >"$state/queue"
-printf 'queued\n' >"$state/polls"
-output="$(cd "$work" && PATH="$bin:$PATH" GH_STATE="$state" MERGE_SH_QUEUE_POLL=0 MERGE_SH_QUEUE_WAIT=0 \
-  bash scripts/merge.sh 1 2>&1)"
-[ $? -eq 1 ] || {
-  echo "FAIL merge queue (queue, wait limit): want exit 1: $output"
-  failures=$((failures + 1))
-}
-has "queue, wait limit" "ERROR: merge queue wait timed out for PR #1"
+# The wait ends at its limit. Auto-merge goes off, unless the pull request is in the queue.
+for poll in queued auto; do
+  name="queue, wait limit, $poll"
+  start_case
+  echo yes >"$state/queue"
+  echo "$poll" >"$state/polls"
+  MERGE_SH_QUEUE_WAIT=0 run 1 "$name" 1
+  if [ "$poll" = auto ]; then
+    has "$name" "ERROR: merge queue wait timed out for PR #1 after 0 seconds, auto-merge is off"
+    logged "$name" yes "^pr merge 1 .*--disable-auto"
+  else
+    has "$name" "ERROR: merge queue wait timed out for PR #1"
+    logged "$name" no "--disable-auto"
+  fi
+done
 
 # The trees differ because main moved while the pull request waited in the queue. Each variant is
 # "<check run>|<workflow run 77>|<accept or refuse>", where MC stands for the merge commit and HEAD for the
