@@ -277,11 +277,11 @@ fn commands(action: &Action, role: Role) -> String {
         Action::Remove { path } => format!("rm -f -- {}\n", q(path)),
         Action::Sysctl { key, value } => {
             // sysctl of Ubuntu 22.04 exits 0 for a value that the kernel refuses, so the script
-            // reads the key again.
+            // reads the key again. The kernel prints a tab between two numbers.
             let (key, value) = (q(key), q(value));
             format!(
                 "sysctl -q -w {key}={value}\n\
-                 [ \"$(sysctl -n {key})\" = {value} ] || {{ echo \"the kernel did not take\" {key}={value} >&2; exit 1; }}\n"
+                 [ \"$(sysctl -n {key} | tr -s '\\t ' ' ')\" = {value} ] || {{ echo \"the kernel did not take\" {key}={value} >&2; exit 1; }}\n"
             )
         }
         Action::Modprobe { module } => format!("modprobe -- {}\n", q(module)),
@@ -552,7 +552,8 @@ mod tests {
     }
 
     /// The commands of `sysctl` and `modprobe` with stand-in programs, which write down their words.
-    /// The stand-in of `sysctl` keeps the value of the last write in a file.
+    /// The stand-in of `sysctl` keeps the value of the last write in a file and prints it as the
+    /// kernel does, with a tab between two numbers.
     #[test]
     fn a_kernel_setting_or_module_that_does_not_hold_ends_the_script() {
         let dir = Temp::new("kernel");
@@ -582,7 +583,7 @@ mod tests {
         };
         let wrote = "<-q><-w><kernel.printk=4 $x it's>";
         let read = "<-n><kernel.printk>";
-        let keep = "case $1 in -q) printf '%s\\n' \"${3#*=}\" >\"$DIR/value\";; *) cat \"$DIR/value\";; esac";
+        let keep = "case $1 in -q) printf '%s\\n' \"${3#*=}\" >\"$DIR/value\";; *) tr ' ' '\\t' <\"$DIR/value\";; esac";
         stub("sysctl", keep);
         assert_eq!(run(&set), (true, format!("{wrote}{read}")));
         // The kernel refuses the value: sysctl fails, or says nothing and the old value stays.

@@ -80,7 +80,7 @@ refs = "cis-pending"
 
 [[check]]
 id = "boot-apparmor-enforce"
-title = "Every AppArmor profile is in enforce mode"
+title = "No AppArmor profile is in complain mode"
 problem = "Some limits for programs only warn"
 means = "AppArmor sets limits for what a program can do. On this server, at least one set of limits only records what a program does and does not stop it."
 why = "If an attacker takes over such a program, these limits do not hold them back. A new system can come with such sets, so this alone is no sign of an attack."
@@ -89,7 +89,7 @@ profiles = ["strict"]
 exposure = "privilege-escalation"
 read = [{ fact = "apparmor", finding_when = { any_line = { 3 = { int_above = 0 } } } }]
 requires = ["boot-apparmor-installed"]
-advice = "At least one AppArmor profile is in complain mode, which logs and does not stop. aa-status lists them. Debian 13 and Ubuntu 24.04 ship some. To enforce one, install apparmor-utils and run aa-enforce with the name of its file in /etc/apparmor.d. Enforce mode can stop a program that does more than its profile allows, so read the kernel log for ALLOWED lines of the profile first. An update of a package can bring its own file back."
+advice = "At least one AppArmor profile is in complain mode, which logs and does not stop. aa-status lists them. Debian 13 and Ubuntu 24.04 ship some. This check does not count profiles in unconfined mode, which limit almost nothing. To enforce a profile, install apparmor-utils and run aa-enforce with the name of its file in /etc/apparmor.d. Enforce mode can stop a program that does more than its profile allows, so read the kernel log for ALLOWED lines of the profile first. An update of a package can bring its own file back."
 refs = "cis-pending"
 
 [[check]]
@@ -106,7 +106,7 @@ refs = "cis-pending"
 
 [[check]]
 id = "boot-apparmor-no-unconfined"
-title = "Every process with a profile runs confined"
+title = "No process runs without its AppArmor profile"
 problem = "A running program is without the limits made for it"
 means = "AppArmor sets limits for what a program can do. At least one running program has a set of limits on this server that does not apply to it. Often the program started before the limits were loaded."
 why = "If an attacker takes over this program, the limits do not hold them back."
@@ -119,7 +119,7 @@ refs = "cis-pending"
 
 [[check]]
 id = "boot-core-dumps-limited"
-title = "Users cannot write core dumps"
+title = "The default limit on core dumps is 0"
 problem = "Crashed programs may save their memory to a file"
 means = "When a program crashes, the server can save its memory to a file. No rule here turns that off for all users who log in."
 why = "The memory of a program can hold passwords and other secrets. Somebody who can read the file gets them."
@@ -128,7 +128,7 @@ distributions = ["debian 13", "ubuntu 24.04", "debian 12", "ubuntu 22.04"]
 exposure = "privilege-escalation"
 read = [{ fact = "limits", argument = "core", finding_when = { not_equals = "0" }, unset_is = "finding" }]
 fix = { step = "config_set", setting = "limits core-0" }
-advice = "No hard limit of 0 stops core dumps for every user. To fix it, write the line * hard core 0 in /etc/security/limits.d/zz-local.conf. It applies from the next login on. It does not cover root, and not the services of systemd, which take DefaultLimitCORE of /etc/systemd/system.conf. A developer then gets no core dump of a crash, and cannot raise the limit without root rights."
+advice = "No hard limit of 0 stops core dumps for every user. To fix it, write the line * hard core 0 in /etc/security/limits.d/zz-local.conf. It applies from the next login on. A line for a user or a group wins over it, and this check does not read such lines. It does not cover root, and not the services of systemd, which take DefaultLimitCORE of /etc/systemd/system.conf. A developer then gets no core dump of a crash, and cannot raise the limit without root rights."
 refs = "cis-pending"
 
 [[check]]
@@ -145,10 +145,9 @@ combine = "all"
 read = [
   { fact = "package_version", argument = "systemd-coredump", finding_when = { not_equals = "not-installed" } },
   { fact = "config_value", argument = "coredump Storage", finding_when = { not_equals = "none" }, unset_is = "finding" },
-  { fact = "config_value", argument = "coredump ProcessSizeMax", finding_when = { not_equals = "0" }, unset_is = "finding" },
 ]
 fix = { step = "config_set", setting = "coredump Storage-none" }
-advice = "systemd-coredump is installed and stores the core dumps of crashed programs. To stop that, write [Coredump], then Storage=none and ProcessSizeMax=0 on lines of their own, in /etc/systemd/coredump.conf.d/zz-local.conf. The next crash uses it. One of the two values is enough for this check. Look at the old dumps with coredumpctl, and delete those that nobody needs from /var/lib/systemd/coredump. A crash then leaves only a line in the journal, so its cause is harder to find."
+advice = "systemd-coredump is installed and stores the core dumps of crashed programs. To stop that, write [Coredump], then Storage=none and ProcessSizeMax=0 on lines of their own, in /etc/systemd/coredump.conf.d/zz-local.conf. The next crash uses it. This check reads only Storage, because ProcessSizeMax=0 alone still keeps the dumps. Look at the old dumps with coredumpctl, and delete those that nobody needs from /var/lib/systemd/coredump. A crash then leaves only a line in the journal, so its cause is harder to find."
 refs = "cis-pending"
 
 [[check]]
@@ -182,15 +181,15 @@ refs = "cis-pending"
 
 [[check]]
 id = "boot-apt-remove-unused"
-title = "APT removes old package versions after upgrades"
-problem = "Software parts that nobody needs may stay after an update"
-means = "An update can leave a package that no other package needs any more. This server is not set to remove such packages when it installs updates by itself."
+title = "Automatic updates remove packages that nothing needs"
+problem = "Software parts that nobody needs may stay on the server"
+means = "A package can stay when the software that needed it is gone. This server is not set to remove such packages when it installs updates by itself. By default, it removes only those that the same update leaves behind."
 why = "A package that nobody needs can still have a weakness, and it takes space. The danger is small."
 distributions = ["debian 13", "ubuntu 24.04", "debian 12", "ubuntu 22.04"]
 profiles = ["strict"]
 exposure = "hardening"
 read = [{ fact = "apt_setting", argument = "Unattended-Upgrade::Remove-Unused-Dependencies", finding_when = { not_equals = "true" }, unset_is = "finding" }]
-advice = "unattended-upgrades does not remove packages that nothing needs any more. To change it, write Unattended-Upgrade::Remove-Unused-Dependencies \"true\"; in /etc/apt/apt.conf.d/99local-unattended. Run apt-get --dry-run autoremove first, because the next run removes each package of that list. Keep one that you use with apt-mark manual and its name. Seawall does not remove packages."
+advice = "unattended-upgrades does not remove packages that nothing needed before its run. By default, it removes only those that its own run leaves behind. To remove the others too, write Unattended-Upgrade::Remove-Unused-Dependencies \"true\"; in /etc/apt/apt.conf.d/99local-unattended. Run apt-get --dry-run autoremove first, because the next run removes each package of that list. Keep one that you use with apt-mark manual and its name. Seawall does not remove packages."
 
 [[check]]
 id = "boot-banner-issue"
@@ -242,7 +241,7 @@ advice = "The package vlock is not installed, so a person at a text console cann
 
 [[check]]
 id = "boot-max-logins"
-title = "A user holds 10 sessions at most"
+title = "The default limit on sessions is 10 or less"
 problem = "One user can be logged in more than 10 times at once"
 means = "No rule here limits all users to 10 logins at the same time."
 why = "An attacker with the password of one account can open very many sessions and use up the server. The danger is small."
@@ -252,4 +251,4 @@ profiles = ["strict"]
 exposure = "hardening"
 read = [{ fact = "limits", argument = "maxlogins", finding_when = { int_above = 10 }, unset_is = "finding" }]
 fix = { step = "config_set", setting = "limits maxlogins-10" }
-advice = "No limit of 10 sessions or less applies to every user. To fix it, write the line * hard maxlogins 10 in /etc/security/limits.d/zz-local.conf. It counts from the next login on, for each user by itself, and does not cover root. A user or a tool that opens more than 10 sessions at once, such as a deployment over SSH, is then refused. Give that account a higher limit on a line of its own."
+advice = "No limit of 10 sessions or less applies to every user. To fix it, write the line * hard maxlogins 10 in /etc/security/limits.d/zz-local.conf. It counts from the next login on, for each user by itself, and does not cover root. A line for a user or a group wins over it, and this check does not read such lines. A user or a tool that opens more than 10 sessions at once, such as a deployment over SSH, is then refused. Give that account a higher limit on a line of its own."

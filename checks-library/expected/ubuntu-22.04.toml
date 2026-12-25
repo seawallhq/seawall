@@ -53,7 +53,7 @@
 "boot-core-dumps-limited" = "finding"
 "boot-coredump-storage-off" = "clean"
 "boot-fips-mode" = "finding"
-"boot-grub-cfg-perms" = "clean"
+"boot-grub-cfg-perms" = "finding"
 "boot-grub-password" = "finding"
 "boot-max-logins" = "finding"
 "boot-os-supported" = "clean"

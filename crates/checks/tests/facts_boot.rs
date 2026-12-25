@@ -108,18 +108,11 @@ fn the_edge_values_of_the_boot_checks() {
             &[&["0"]],
             &[&["unset"], &["unlimited"], &["1"]],
         ),
-        // One of the two settings is enough, and without the package nothing stores a dump.
+        // Without the package nothing stores a dump. With it, only `Storage=none` stops that.
         (
             "boot-coredump-storage-off",
-            &[
-                &["not-installed", "unset", "unset"],
-                &["257.13-1", "none", "unset"],
-                &["257.13-1", "external", "0"],
-            ],
-            &[
-                &["257.13-1", "unset", "unset"],
-                &["257.13-1", "journal", "1G"],
-            ],
+            &[&["not-installed", "unset"], &["257.13-1", "none"]],
+            &[&["257.13-1", "unset"], &["257.13-1", "journal"]],
         ),
         ("boot-fips-mode", &[&["1"]], &[&["0"], &["absent"]]),
         (

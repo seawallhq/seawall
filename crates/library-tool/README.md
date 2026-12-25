@@ -41,7 +41,7 @@ The script starts with `#!/bin/sh` and a comment that names the machine, its rol
 | `append_line` | When the last line of the file has no line feed, `printf '\n'` appended to the file. Then `printf '%s\n'` of the line, appended to the file |
 | `chmod` | `chmod` of the mode on the path. A path that does not exist fails |
 | `remove` | `rm -f -- <path>`, which also passes when the file does not exist |
-| `sysctl` | `sysctl -q -w <key>=<value>`, then `sysctl -n <key>`. The script ends with a message when the value that it reads back differs, because `sysctl` of Ubuntu 22.04 exits 0 on a value that the kernel refuses |
+| `sysctl` | `sysctl -q -w <key>=<value>`, then `sysctl -n <key>`, with each run of blanks as one space. The script ends with a message when the value that it reads back differs, because `sysctl` of Ubuntu 22.04 exits 0 on a value that the kernel refuses |
 | `modprobe` | `modprobe -- <module>`. A module that the kernel does not have fails |
 | `set_field` | `awk` writes the entries to a temporary file with the new field in each entry of the name. Then `cat` writes that file over the first one, which keeps its owner and mode. A name with no entry fails before the file changes |
 | `groupadd` | `groupadd -- <name>` |
