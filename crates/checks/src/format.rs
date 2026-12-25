@@ -55,8 +55,8 @@ pub enum FormatError {
     /// `fix.step` is not a step type that an area file can name: one that the helper performs
     /// ([`IMPLEMENTED_STEPS`](protocol::steps::IMPLEMENTED_STEPS)), or `sshd_set`, `config_set`,
     /// `account_lock_empty`, `account_nologin`, `firewall_default_drop`, `service_disable`,
-    /// `service_enable`, `file_restrict`, `glob_restrict` or `sudo_default_set`, which the helper does
-    /// not perform yet.
+    /// `service_enable`, `file_restrict`, `glob_restrict`, `sudo_default_set`, `sysctl_set` or
+    /// `kmod_disable`, which the helper does not perform yet.
     UnknownStep(String),
     /// `fix.step` needs a read of a fact that the check does not read.
     StepMismatch(String),
@@ -237,6 +237,7 @@ struct RawFix {
     unit: Option<String>,
     path: Option<String>,
     glob: Option<String>,
+    module: Option<String>,
 }
 
 /// Where a refusal is: the area, the check id and the key.
@@ -702,8 +703,10 @@ fn parse_module_line(key: &ReadKey, service: &str) -> Result<ModuleLine, String>
 /// The fact that a step type changes, which its check must read. `None` for a step type that an
 /// area file cannot name, because no check reads its fact yet. The helper does not perform
 /// `sshd_set`, `config_set`, `account_lock_empty`, `account_nologin`, `firewall_default_drop`,
-/// `service_disable`, `service_enable`, `file_restrict`, `glob_restrict` and `sudo_default_set` yet, so
-/// a finding of their checks gets the advice and no plan: [`Check::no_plan`] gives `NotYetAvailable`.
+/// `service_disable`, `service_enable`, `file_restrict`, `glob_restrict`, `sudo_default_set`,
+/// `sysctl_set` and `kmod_disable` yet, so a finding of their checks gets the advice and no plan:
+/// [`Check::no_plan`] gives `NotYetAvailable`. A setting of `limits` changes the fact of its own
+/// that [`parse_fix`] names.
 fn fact_of(step: StepType) -> Option<Fact> {
     match step {
         StepType::SshDisablePasswordLogin => Some(Fact::SshPasswordLogin),
@@ -717,6 +720,8 @@ fn fact_of(step: StepType) -> Option<Fact> {
         StepType::FileRestrict => Some(Fact::FileMeta),
         StepType::GlobRestrict => Some(Fact::GlobMeta),
         StepType::SudoDefaultSet => Some(Fact::SudoDefaults),
+        StepType::SysctlSet => Some(Fact::Sysctl),
+        StepType::KmodDisable => Some(Fact::Kmod),
         _ => None,
     }
 }
@@ -748,6 +753,11 @@ fn parse_fix(
                 at.key("fix.step", format_args!("unknown step type {:?}", raw.step)),
             )
         })?;
+    // No key of `config_value` is in the file `limits`, which has a fact of its own.
+    let fact = match &raw.setting {
+        Some(s) if step == StepType::ConfigSet && s.starts_with(LIMITS) => Fact::Limits,
+        _ => fact,
+    };
     let arguments: Vec<&ReadKey> = reads
         .iter()
         .map(|r| &r.key)
@@ -784,7 +794,9 @@ fn parse_fix(
             | StepType::ServiceEnable
             | StepType::FileRestrict
             | StepType::GlobRestrict
-            | StepType::SudoDefaultSet,
+            | StepType::SudoDefaultSet
+            | StepType::SysctlSet
+            | StepType::KmodDisable,
             Some(_),
         ) => {
             return Err(FormatError::BadParameter(at.key(
@@ -796,7 +808,7 @@ fn parse_fix(
     }
     check_setting(at, step, raw.setting.as_deref(), &arguments)?;
     check_unit(at, step, raw.unit.as_deref(), &arguments)?;
-    check_path_and_glob(at, step, &raw, &arguments)?;
+    check_entry_keys(at, step, &raw, &arguments)?;
     for key in arguments {
         let argument = key.words.join(" ");
         let refused = match step {
@@ -829,11 +841,15 @@ fn parse_fix(
     }))
 }
 
-/// Checks `fix.setting`: `sshd_set`, `config_set` and `sudo_default_set` need it, and no other step
-/// type takes it. It is an entry of the step's table. For `sshd_set` and `config_set`, the part
-/// before the first `-` is the argument of one of the `reads`: the keyword of `sshd_option`, or the
-/// file id and the key of `config_value`. The fact `sudo_defaults` takes no argument, so any read of
-/// it serves `sudo_default_set`.
+/// The file of a setting of `config_set` that the fact `limits` reads.
+const LIMITS: &str = "limits ";
+
+/// Checks `fix.setting`: `sshd_set`, `config_set`, `sudo_default_set` and `sysctl_set` need it, and
+/// no other step type takes it. It is an entry of the step's table. For all but `sudo_default_set`,
+/// the part before the first `-` is the argument of one of the `reads`: the keyword of `sshd_option`,
+/// the key of `sysctl`, the file id and the key of `config_value`, or for the file `limits` the
+/// item of the fact `limits`. The fact `sudo_defaults` takes no argument, so any read of it serves
+/// `sudo_default_set`.
 fn check_setting(
     at: &At<'_>,
     step: StepType,
@@ -841,15 +857,15 @@ fn check_setting(
     reads: &[&ReadKey],
 ) -> Result<(), FormatError> {
     let refused = |detail: String| Err(FormatError::BadParameter(at.key("fix.setting", detail)));
-    let setting = match (step, setting) {
-        (StepType::SshdSet | StepType::ConfigSet | StepType::SudoDefaultSet, Some(setting)) => {
-            setting
-        }
-        (StepType::SshdSet | StepType::ConfigSet | StepType::SudoDefaultSet, None) => {
-            return refused(format!("{} needs a setting", step.name()));
-        }
-        (_, Some(_)) => return refused(format!("{} takes no setting", step.name())),
-        (_, None) => return Ok(()),
+    let takes_it = matches!(
+        step,
+        StepType::SshdSet | StepType::ConfigSet | StepType::SudoDefaultSet | StepType::SysctlSet
+    );
+    let setting = match (takes_it, setting) {
+        (true, Some(setting)) => setting,
+        (true, None) => return refused(format!("{} needs a setting", step.name())),
+        (false, Some(_)) => return refused(format!("{} takes no setting", step.name())),
+        (false, None) => return Ok(()),
     };
     let words: Vec<&str> = setting.split(' ').collect();
     if step.check_words(&words).is_err() {
@@ -862,7 +878,7 @@ fn check_setting(
     // The entry of a legacy key of rsyslog leaves out the `$` of the key.
     let argument = match key.strip_prefix("rsyslog ") {
         Some(name) => format!("rsyslog ${name}"),
-        None => key.to_string(),
+        None => key.strip_prefix(LIMITS).unwrap_or(key).to_string(),
     };
     if !reads.iter().any(|k| k.words.join(" ") == argument) {
         return refused(format!("the check does not read {argument}"));
@@ -902,10 +918,10 @@ fn check_unit(
     Ok(())
 }
 
-/// Checks `fix.path` of `file_restrict` and `fix.glob` of `glob_restrict`. The step needs its key,
-/// and no other step type takes it. It is an entry of the step's table and the argument of one of
-/// the `reads`.
-fn check_path_and_glob(
+/// Checks `fix.path` of `file_restrict`, `fix.glob` of `glob_restrict` and `fix.module` of
+/// `kmod_disable`. The step needs its key, and no other step type takes it. It is an entry of the
+/// step's table and the whole argument of one of the `reads`, because a module name can hold a `-`.
+fn check_entry_keys(
     at: &At<'_>,
     step: StepType,
     raw: &RawFix,
@@ -914,6 +930,7 @@ fn check_path_and_glob(
     for (key, owner, entry) in [
         ("path", StepType::FileRestrict, &raw.path),
         ("glob", StepType::GlobRestrict, &raw.glob),
+        ("module", StepType::KmodDisable, &raw.module),
     ] {
         let refused = |detail: String| {
             Err(FormatError::BadParameter(

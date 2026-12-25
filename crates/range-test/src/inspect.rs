@@ -14,7 +14,7 @@ use serde_json::Value;
 use crate::tools::{Distribution, Machine};
 
 /// The checks of the library. A full check must give a line for each of them, no more.
-pub const CHECKS: [&str; 189] = [
+pub const CHECKS: [&str; 257] = [
     "accounts-duplicate-name",
     "accounts-duplicate-uid",
     "accounts-empty-password",
@@ -45,6 +45,23 @@ pub const CHECKS: [&str; 189] = [
     "accounts-umask-login-defs",
     "at-allow-exists",
     "at-files-perms",
+    "boot-apparmor-at-boot",
+    "boot-apparmor-enforce",
+    "boot-apparmor-installed",
+    "boot-apparmor-no-unconfined",
+    "boot-apt-authenticated",
+    "boot-apt-remove-unused",
+    "boot-auto-security-updates",
+    "boot-banner-issue",
+    "boot-banner-issue-net",
+    "boot-banner-motd",
+    "boot-console-lock-tool",
+    "boot-core-dumps-limited",
+    "boot-coredump-storage-off",
+    "boot-fips-mode",
+    "boot-grub-cfg-perms",
+    "boot-grub-password",
+    "boot-max-logins",
     "boot-os-supported",
     "cron-active",
     "cron-allow-exists",
@@ -91,6 +108,21 @@ pub const CHECKS: [&str; 189] = [
     "groups-duplicate-gid",
     "groups-duplicate-name",
     "groups-gid0-only-root",
+    "kmod-bluetooth-off",
+    "kmod-cramfs-off",
+    "kmod-dccp-off",
+    "kmod-firewire-core-off",
+    "kmod-freevxfs-off",
+    "kmod-hfs-off",
+    "kmod-hfsplus-off",
+    "kmod-jffs2-off",
+    "kmod-overlay-off",
+    "kmod-rds-off",
+    "kmod-sctp-off",
+    "kmod-squashfs-off",
+    "kmod-tipc-off",
+    "kmod-udf-off",
+    "kmod-usb-storage-off",
     "logging-forward-to-syslog",
     "logging-journal-remote-off",
     "logging-journald-active",
@@ -204,13 +236,51 @@ pub const CHECKS: [&str; 189] = [
     "sudo-use-pty",
     "sudoers-dropin-perms",
     "sudoers-perms",
+    "sysctl-aslr-full",
+    "sysctl-bpf-jit-harden",
+    "sysctl-dmesg-restrict",
+    "sysctl-icmp-bogus-ignored",
+    "sysctl-icmp-broadcasts-ignored",
+    "sysctl-ipv4-all-accept-redirects-off",
+    "sysctl-ipv4-all-log-martians",
+    "sysctl-ipv4-all-rp-filter",
+    "sysctl-ipv4-all-secure-redirects-off",
+    "sysctl-ipv4-all-send-redirects-off",
+    "sysctl-ipv4-all-source-route-off",
+    "sysctl-ipv4-default-accept-redirects-off",
+    "sysctl-ipv4-default-log-martians",
+    "sysctl-ipv4-default-rp-filter",
+    "sysctl-ipv4-default-secure-redirects-off",
+    "sysctl-ipv4-default-send-redirects-off",
+    "sysctl-ipv4-default-source-route-off",
+    "sysctl-ipv4-forwarding-off",
+    "sysctl-ipv6-all-accept-ra-off",
+    "sysctl-ipv6-all-accept-redirects-off",
+    "sysctl-ipv6-all-source-route-off",
+    "sysctl-ipv6-default-accept-ra-off",
+    "sysctl-ipv6-default-accept-redirects-off",
+    "sysctl-ipv6-default-source-route-off",
+    "sysctl-ipv6-forwarding-off",
+    "sysctl-kexec-off",
+    "sysctl-kptr-restrict",
+    "sysctl-protected-fifos",
+    "sysctl-protected-hardlinks",
+    "sysctl-protected-regular",
+    "sysctl-protected-symlinks",
+    "sysctl-ptrace-scope",
+    "sysctl-suid-dumpable-off",
+    "sysctl-sysrq-off",
+    "sysctl-tcp-syncookies",
+    "sysctl-unprivileged-bpf-off",
 ];
 
-/// The checks that the range cannot plant (`not_on_range` in `range/plants.toml`). They are
-/// `clean` on a planted machine too.
-pub const NOT_PLANTED: [&str; 7] = [
+/// The checks that the range cannot plant (`not_on_range` in `range/plants.toml`), but those of
+/// [`NEVER_CLEAN`]. They are `clean` on a planted machine too.
+pub const NOT_PLANTED: [&str; 9] = [
     "accounts-root-gid0",
     "accounts-root-locked-or-set",
+    "boot-apparmor-at-boot",
+    "boot-apparmor-installed",
     "logging-journald-active",
     "pam-unix-present",
     "service-ssh-active",
@@ -228,6 +298,19 @@ pub const VARIANT_ONLY: [&str; 6] = [
     "pam-faillock-present",
     "pam-pwquality-present",
 ];
+
+/// The checks with `not_on_range` that no range machine can pass. They are a `finding` on a clean
+/// machine too, and only `strict` has them, so a clean machine passes `baseline`.
+pub const NEVER_CLEAN: [&str; 1] = ["boot-fips-mode"];
+
+/// The state of a check on a clean machine.
+fn clean_state(check: &str) -> Want {
+    if NEVER_CLEAN.contains(&check) {
+        ("finding", None)
+    } else {
+        ("clean", None)
+    }
+}
 
 /// The state of a check on a planted machine that runs no variant.
 fn planted_state(check: &str) -> Want {
@@ -386,7 +469,8 @@ pub fn library_checks(out: &Value, clean: &str) -> Result<BTreeSet<String>, Stri
 }
 
 /// `full-check`: every check is `finding` on each planted machine, but `clean` for the checks of
-/// [`NOT_PLANTED`] and [`VARIANT_ONLY`], and `clean` on each clean machine.
+/// [`NOT_PLANTED`] and [`VARIANT_ONLY`]. It is `clean` on each clean machine, but `finding` for the
+/// checks of [`NEVER_CLEAN`].
 pub fn full_check(out: &Value, planted: &[&str], clean: &[&str]) -> Result<(), String> {
     response_ok(out)?;
     let first = clean.first().ok_or("no clean machine")?;
@@ -396,7 +480,7 @@ pub fn full_check(out: &Value, planted: &[&str], clean: &[&str]) -> Result<(), S
         if planted.contains(&t) {
             planted_state(c)
         } else {
-            ("clean", None)
+            clean_state(c)
         }
     })?;
     Ok(())
@@ -501,10 +585,15 @@ pub fn check_run(out: &Value, corr: &str, exit: i32) -> Result<(), String> {
     Ok(())
 }
 
-/// `clean-target`: every check is `clean` on the clean machine.
+/// `clean-target`: the lines are those of the checks of `baseline`, and each is `clean` on the
+/// clean machine.
 pub fn clean_target(out: &Value, clean: &str) -> Result<(), String> {
     response_ok(out)?;
-    let checks = library_checks(out, clean)?;
+    let library = Library::built_in().map_err(|e| e.to_string())?;
+    let baseline = library
+        .profile("baseline")
+        .ok_or("the library has no baseline")?;
+    let checks = baseline.iter().map(|c| c.id().to_string()).collect();
     check_lines(out, &[clean], &checks, &|_, _| ("clean", None))?;
     Ok(())
 }
@@ -799,7 +888,8 @@ pub mod linux {
     }
 
     /// `clean-target`: `seawall check --target` of the clean machine of the first chosen
-    /// distribution exits 0 with every check `clean`.
+    /// distribution, with the profile `baseline`, exits 0 with every check `clean`. The default
+    /// profile of the range is `strict`, which has the checks of [`super::NEVER_CLEAN`].
     pub fn clean_target(ctx: &mut Ctx) -> Result<Outcome, String> {
         let clean = ctx.first(Role::Clean)?.name.clone();
         let host = ctx.target_host.clone();
@@ -809,7 +899,7 @@ pub mod linux {
             scope,
             record: Record::Inspect,
         })?;
-        let out = ctx.seawall(&["check", "--target", &clean])?;
+        let out = ctx.seawall(&["check", "--target", &clean, "--profile", "baseline"])?;
         out.expect_exit(&[0])?;
         super::clean_target(&out.json, &clean)?;
         Ok(Outcome::Done)
@@ -946,7 +1036,7 @@ mod tests {
         }
         for t in clean {
             for c in CHECKS {
-                out.push(line(t, c, "clean", None));
+                out.push(line(t, c, clean_state(c).0, None));
             }
         }
         out
@@ -962,7 +1052,7 @@ mod tests {
         assert!(
             full_check(&response(lines), &p, &c)
                 .unwrap_err()
-                .contains("755 lines, not 756")
+                .contains("1027 lines, not 1028")
         );
         let mut lines = full(&p, &c);
         lines[0]["state"] = json!("clean");
@@ -985,6 +1075,15 @@ mod tests {
             .unwrap();
         assert_eq!(lines[key]["state"], "clean");
         lines[key]["state"] = json!("finding");
+        assert!(full_check(&response(lines), &p, &c).is_err());
+        // No range machine passes this one, so `clean` is wrong on the clean machine.
+        let mut lines = full(&p, &c);
+        let key = lines
+            .iter()
+            .rposition(|l| l["check"] == NEVER_CLEAN[0])
+            .unwrap();
+        assert_eq!(lines[key]["state"], "finding");
+        lines[key]["state"] = json!("clean");
         assert!(full_check(&response(lines), &p, &c).is_err());
         let mut lines = full(&p, &c);
         lines[1] = lines[0].clone();
@@ -1071,7 +1170,7 @@ mod tests {
             if PLANTED.contains(&target) {
                 planted_state(check).0
             } else {
-                "clean"
+                clean_state(check).0
             }
         };
         let mut lines = Vec::new();
@@ -1251,9 +1350,22 @@ mod tests {
 
     #[test]
     fn a_clean_target() {
-        assert!(clean_target(&response(full(&[], &["debian-clean"])), "debian-clean").is_ok());
-        assert!(clean_target(&response(full(&["debian-clean"], &[])), "debian-clean").is_err());
-        assert!(clean_target(&response(full(&[], &["ubuntu-clean"])), "debian-clean").is_err());
+        let library = Library::built_in().unwrap();
+        let baseline = |target: &str, state: &str| -> Vec<Value> {
+            let checks = library.profile("baseline").unwrap();
+            let lines = checks.iter().map(|c| line(target, c.id(), state, None));
+            lines.collect()
+        };
+        let run = |lines: Vec<Value>| clean_target(&response(lines), "debian-clean");
+        assert!(run(baseline("debian-clean", "clean")).is_ok());
+        assert!(run(baseline("debian-clean", "finding")).is_err());
+        assert!(run(baseline("ubuntu-clean", "clean")).is_err());
+        // A check of `baseline` that writes no line, and a check of `strict` only.
+        let mut lacks = baseline("debian-clean", "clean");
+        lacks.pop();
+        assert!(run(lacks.clone()).is_err());
+        lacks.push(line("debian-clean", "ssh-kex-fips", "clean", None));
+        assert!(run(lacks).is_err());
     }
 
     #[test]
@@ -1338,7 +1450,11 @@ mod tests {
             let expected = committed(distribution);
             let not_on_range: BTreeSet<&str> =
                 expected.not_on_range.iter().map(String::as_str).collect();
-            let not_planted: BTreeSet<&str> = NOT_PLANTED.into_iter().chain(VARIANT_ONLY).collect();
+            let not_planted: BTreeSet<&str> = NOT_PLANTED
+                .into_iter()
+                .chain(VARIANT_ONLY)
+                .chain(NEVER_CLEAN)
+                .collect();
             assert_eq!(not_on_range, not_planted, "{distribution}");
             let ids: BTreeSet<&str> = expected
                 .planted
@@ -1378,7 +1494,10 @@ mod tests {
         assert!(error(lines).contains("read_failed"));
         let mut lines = good();
         lines.pop();
-        assert_eq!(error(lines), "no line for ubuntu-clean sudoers-perms");
+        assert_eq!(
+            error(lines),
+            "no line for ubuntu-clean sysctl-unprivileged-bpf-off"
+        );
         let mut lines = good();
         lines.push(lines[0].clone());
         assert!(error(lines).contains("a second line"));

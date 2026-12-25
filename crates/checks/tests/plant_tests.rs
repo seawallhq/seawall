@@ -271,6 +271,9 @@ fn at_most_one_check_in_twenty_is_not_on_the_range() {
         BTreeSet::from([
             "accounts-root-gid0",
             "accounts-root-locked-or-set",
+            "boot-apparmor-at-boot",
+            "boot-apparmor-installed",
+            "boot-fips-mode",
             "logging-journald-active",
             "pam-unix-present",
             "service-ssh-active",
@@ -414,6 +417,10 @@ fn machine_selection() {
         "firewall-open-ports-ruled",
         "firewall-unexpected-listener",
         "firewall-seawall-tables-loaded",
+        "boot-coredump-storage-off",
+        "boot-console-lock-tool",
+        "boot-apparmor-enforce",
+        "boot-apparmor-no-unconfined",
         "package-ftp-client-absent",
         "package-nis-client-absent",
         "package-rsh-client-absent",
@@ -531,6 +538,67 @@ fn machine_selection() {
         "sudoers-dropin-perms",
         "sudoers-perms",
         "sudo-logfile",
+        "sysctl-ipv4-forwarding-off",
+        "sysctl-ipv6-forwarding-off",
+        "sysctl-tcp-syncookies",
+        "sysctl-aslr-full",
+        "sysctl-bpf-jit-harden",
+        "sysctl-dmesg-restrict",
+        "sysctl-kexec-off",
+        "sysctl-kptr-restrict",
+        "sysctl-protected-fifos",
+        "sysctl-protected-hardlinks",
+        "sysctl-protected-regular",
+        "sysctl-protected-symlinks",
+        "sysctl-ptrace-scope",
+        "sysctl-suid-dumpable-off",
+        "sysctl-unprivileged-bpf-off",
+        "sysctl-ipv4-all-log-martians",
+        "sysctl-ipv4-default-log-martians",
+        "sysctl-icmp-bogus-ignored",
+        "sysctl-icmp-broadcasts-ignored",
+        "sysctl-ipv4-all-accept-redirects-off",
+        "sysctl-ipv4-all-rp-filter",
+        "sysctl-ipv4-all-secure-redirects-off",
+        "sysctl-ipv4-all-send-redirects-off",
+        "sysctl-ipv4-all-source-route-off",
+        "sysctl-ipv4-default-accept-redirects-off",
+        "sysctl-ipv4-default-rp-filter",
+        "sysctl-ipv4-default-secure-redirects-off",
+        "sysctl-ipv4-default-send-redirects-off",
+        "sysctl-ipv4-default-source-route-off",
+        "sysctl-ipv6-all-accept-ra-off",
+        "sysctl-ipv6-all-accept-redirects-off",
+        "sysctl-ipv6-all-source-route-off",
+        "sysctl-ipv6-default-accept-ra-off",
+        "sysctl-ipv6-default-accept-redirects-off",
+        "sysctl-ipv6-default-source-route-off",
+        "sysctl-sysrq-off",
+        "kmod-bluetooth-off",
+        "kmod-dccp-off",
+        "kmod-rds-off",
+        "kmod-sctp-off",
+        "kmod-tipc-off",
+        "kmod-firewire-core-off",
+        "kmod-usb-storage-off",
+        "kmod-cramfs-off",
+        "kmod-freevxfs-off",
+        "kmod-hfs-off",
+        "kmod-hfsplus-off",
+        "kmod-jffs2-off",
+        "kmod-overlay-off",
+        "kmod-squashfs-off",
+        "kmod-udf-off",
+        "boot-apt-authenticated",
+        "boot-auto-security-updates",
+        "boot-grub-password",
+        "boot-core-dumps-limited",
+        "boot-grub-cfg-perms",
+        "boot-apt-remove-unused",
+        "boot-banner-issue",
+        "boot-banner-issue-net",
+        "boot-banner-motd",
+        "boot-max-logins",
     ];
     for distribution in RELEASES {
         for role in [Role::Planted, Role::Clean] {
@@ -660,6 +728,174 @@ fn written(actions: &[&Action]) -> BTreeMap<String, String> {
             _ => None,
         })
         .collect()
+}
+
+/// The position of the only action that this finds.
+fn only(actions: &[&Action], what: &str, found: impl Fn(&Action) -> bool) -> usize {
+    let mut at = (0..actions.len()).filter(|i| found(actions[*i]));
+    let first = at.next().unwrap_or_else(|| panic!("no action: {what}"));
+    assert_eq!(at.next(), None, "{what}");
+    first
+}
+
+/// Some plants change what another one plants, so their order counts. A change of `ip_forward` sets
+/// `accept_redirects` of every interface, at the boot after it too. The installation of
+/// systemd-coredump sets `fs.suid_dumpable`, and on Ubuntu it removes the crash reporter, whose
+/// stand-in unit must come later.
+#[test]
+fn a_plant_comes_after_what_undoes_it() {
+    let library = built_in();
+    let plants = range_plants(&library);
+    let variants: BTreeSet<&str> = plants.plants().iter().filter_map(Plant::variant).collect();
+    let set = |name: &'static str| move |a: &Action| matches!(a, Action::Sysctl { key, .. } if key == name);
+    for distribution in RELEASES {
+        for role in [Role::Planted, Role::Clean] {
+            let actions = plants.actions(role, distribution, None).unwrap();
+            let forward = only(&actions, "ip_forward", set("net.ipv4.ip_forward"));
+            for (i, action) in actions.iter().enumerate() {
+                if matches!(action, Action::Sysctl { key, .. } if key.contains(".conf.") && !key.ends_with(".forwarding"))
+                {
+                    assert!(forward < i, "{role:?} {distribution} {action:?}");
+                }
+            }
+            let files = written(&actions);
+            let mut names = files.keys().filter(|p| p.starts_with("/etc/sysctl.d/"));
+            let first = names.next().unwrap();
+            assert!(files[first].contains("net.ipv4.ip_forward"), "{first}");
+        }
+        for variant in [None].into_iter().chain(variants.iter().map(|v| Some(*v))) {
+            let actions = plants
+                .actions(Role::Planted, distribution, variant)
+                .unwrap();
+            let install = only(
+                &actions,
+                "systemd-coredump",
+                |a| matches!(a, Action::InstallPackage { name, .. } if name == "systemd-coredump"),
+            );
+            let dumpable = only(&actions, "suid_dumpable", set("fs.suid_dumpable"));
+            assert!(install < dumpable, "{distribution} {variant:?}");
+            let unit = only(
+                &actions,
+                "apport.service",
+                |a| matches!(a, Action::WriteFile { path, .. } if path == "/etc/systemd/system/apport.service"),
+            );
+            assert!(install < unit, "{distribution} {variant:?}");
+        }
+    }
+}
+
+/// The values of the `sysctl` plants are those of the files and the running values that the actions
+/// set, so a content and its value cannot differ.
+#[test]
+fn values_of_the_kernel_settings_match_the_actions() {
+    let library = built_in();
+    let plants = range_plants(&library);
+    for role in [Role::Planted, Role::Clean] {
+        let actions = plants.actions(role, "debian 13", None).unwrap();
+        let files = written(&actions);
+        let texts: Vec<&String> = files
+            .iter()
+            .filter(|(path, _)| path.starts_with("/etc/sysctl.d/"))
+            .map(|(_, text)| text)
+            .collect();
+        for plant in plants.plants() {
+            if !plant.check().starts_with("sysctl-") {
+                continue;
+            }
+            let values = match role {
+                Role::Planted => planted_values(plant),
+                _ => clean_values(plant),
+            };
+            for (key, value) in values {
+                let name = key.words[0].as_str();
+                let got = if key.fact == Fact::SysctlPersisted {
+                    protocol::parse::sysctl_d::persisted(name, &texts).unwrap()
+                } else {
+                    // The image has the running value 0 of the one key that no action sets.
+                    let set = actions.iter().find_map(|a| match a {
+                        Action::Sysctl { key, value } if key == name => Some(value.clone()),
+                        _ => None,
+                    });
+                    set.unwrap_or_else(|| {
+                        assert_eq!(name, "kernel.kexec_load_disabled");
+                        "0".to_string()
+                    })
+                };
+                assert_eq!(Some(got), value, "{role:?} {name}");
+            }
+        }
+    }
+}
+
+/// Two plants change each banner file. After both, the text and the mode are those that the values
+/// of both give.
+#[test]
+fn both_plants_of_a_banner_file_hold() {
+    let library = built_in();
+    let plants = range_plants(&library);
+    for distribution in RELEASES {
+        for role in [Role::Planted, Role::Clean] {
+            // The text and the mode by path. A stock text that says nothing shows what the plants do.
+            let stock = || ("Seawall\n".to_string(), "0644".to_string());
+            let mut files = BTreeMap::from([
+                ("/etc/issue".to_string(), stock()),
+                ("/etc/issue.net".to_string(), stock()),
+            ]);
+            if distribution.starts_with("debian") {
+                files.insert("/etc/motd".to_string(), stock());
+            }
+            let actions = plants.actions(role, distribution, None).unwrap();
+            for action in actions {
+                match action {
+                    Action::WriteFile {
+                        path,
+                        content,
+                        mode,
+                        ..
+                    } => {
+                        files.insert(path.clone(), (content.clone(), mode.clone()));
+                    }
+                    Action::AppendLine { path, line } => {
+                        if let Some((text, _)) = files.get_mut(path) {
+                            text.push_str(&format!("{line}\n"));
+                        }
+                    }
+                    Action::Chmod { path, mode } => {
+                        if let Some(file) = files.get_mut(path) {
+                            file.1 = mode.clone();
+                        }
+                    }
+                    Action::Remove { path } => {
+                        files.remove(path);
+                    }
+                    _ => {}
+                }
+            }
+            for (id, path) in [
+                ("issue", "/etc/issue"),
+                ("issue_net", "/etc/issue.net"),
+                ("motd", "/etc/motd"),
+            ] {
+                let file = files.get(path);
+                let text = file.map(|(text, _)| protocol::parse::banner::os_info(id, text));
+                let meta = file.map(|(_, mode)| format!("file {mode} root root"));
+                let id = id.replace('_', "-");
+                for (check, got) in [
+                    (format!("boot-banner-{id}"), text.unwrap_or("absent")),
+                    (format!("files-{id}"), meta.as_deref().unwrap_or("absent")),
+                ] {
+                    let selected = plants.selected(role, distribution, None).unwrap();
+                    let (plant, _) = selected.iter().find(|(p, _)| p.check() == check).unwrap();
+                    let values = match role {
+                        Role::Planted => planted_values(plant),
+                        _ => clean_values(plant),
+                    };
+                    let expected = values[0].1.as_deref();
+                    assert_eq!(Some(got), expected, "{check} {role:?} {distribution}");
+                }
+            }
+        }
+    }
 }
 
 /// A PAM fixture as the package ships it: the fixtures of crates/protocol add an argument with a fake
@@ -993,8 +1229,6 @@ fn format_refusals() {
     };
     for name in [
         "chown",
-        "sysctl",
-        "modprobe",
         "second_disk",
         "boot_kernel",
         "create_files",
@@ -1071,6 +1305,24 @@ fn format_refusals() {
         "{ action = \"groupadd\", name = \"g\", gid = 7 }",
         "unknown field",
     );
+    for (key, value, field) in [
+        ("net/ipv4/ip_forward", "0", "key"),
+        ("-w", "0", "key"),
+        ("kernel.sysrq", "1\\nkernel.panic = 1", "value"),
+        ("kernel.sysrq", "", "value"),
+        ("kernel.sysrq", "1 ", "value"),
+    ] {
+        action(
+            &format!("{{ action = \"sysctl\", key = \"{key}\", value = \"{value}\" }}"),
+            &format!("planted[0].{field}"),
+        );
+    }
+    for module in ["", "usb/storage", "usb storage"] {
+        action(
+            &format!("{{ action = \"modprobe\", module = \"{module}\" }}"),
+            "planted[0].module: is not a module name",
+        );
+    }
     action(
         "{ action = \"systemctl\", verb = \"stop\", unit = \"ssh.service\" }",
         "planted[0].verb",
@@ -1191,13 +1443,13 @@ fn format_refusals() {
     );
     // Each built action loads.
     let all = format!(
-        "planted = [{}, {{ action = \"append_line\", path = \"/etc/x\", line = \"it's 100% $HOME\" }}, {{ action = \"systemctl\", verb = \"enable-now\", unit = \"a@b.service\" }}, {}, {{ action = \"install_package\", name = \"libde265-0\", version = \"1:1.0-1\" }}, {{ action = \"systemctl\", verb = \"mask-now\", unit = \"a.target\" }}, {{ action = \"systemctl\", verb = \"unmask\", unit = \"a.target\" }}, {{ action = \"remove_package\", name = \"ftp\" }}, {{ action = \"chmod\", path = \"/home/guest\", mode = \"1777\" }}, {}, {{ action = \"groupadd\", name = \"sugroup\" }}, {{ action = \"systemctl\", verb = \"disable-now\", unit = \"a.service\" }}, {{ action = \"remove\", path = \"/etc/x\" }}]\n{SSH_VALUES}",
+        "planted = [{}, {{ action = \"append_line\", path = \"/etc/x\", line = \"it's 100% $HOME\" }}, {{ action = \"systemctl\", verb = \"enable-now\", unit = \"a@b.service\" }}, {}, {{ action = \"install_package\", name = \"libde265-0\", version = \"1:1.0-1\" }}, {{ action = \"systemctl\", verb = \"mask-now\", unit = \"a.target\" }}, {{ action = \"systemctl\", verb = \"unmask\", unit = \"a.target\" }}, {{ action = \"remove_package\", name = \"ftp\" }}, {{ action = \"chmod\", path = \"/home/guest\", mode = \"1777\" }}, {}, {{ action = \"groupadd\", name = \"sugroup\" }}, {{ action = \"systemctl\", verb = \"disable-now\", unit = \"a.service\" }}, {{ action = \"remove\", path = \"/etc/x\" }}, {{ action = \"sysctl\", key = \"kernel.printk\", value = \"4 4 1 7\" }}, {{ action = \"modprobe\", module = \"usb-storage\" }}]\n{SSH_VALUES}",
         write("/etc/x", "0644", "root", "a"),
         useradd("guest", 2000, "/bin/sh", "empty"),
         set_field("/etc/shadow", "root", 2, "it's a $1 & text"),
     );
     let loaded = Plants::parse(&ssh_plant(&all), lib).unwrap();
-    assert_eq!(loaded.plants()[0].planted().len(), 13);
+    assert_eq!(loaded.plants()[0].planted().len(), 15);
     assert!(matches!(
         &loaded.plants()[0].planted()[9],
         Action::SetField { path, name, field: 2, value }
