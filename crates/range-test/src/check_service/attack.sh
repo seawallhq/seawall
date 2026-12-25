@@ -4,7 +4,9 @@
 set -eu
 made=/usr/local/lib/seawall-range
 empty=""
+open=""
 finish() {
+  for entry in $open; do chmod "${entry%%:*}" "${entry#*:}"; done
   for path in $empty; do : >"$path"; done
   # shellcheck disable=SC2086 # One word for each path.
   rm -rf $made
@@ -26,6 +28,12 @@ file() {
     echo "seawall-range" >"$2"
   fi
 }
+# close <path>: no right for other accounts, for the time of the script. A planted machine has some of these
+# files open to every account, and the table is about closed ones.
+close() {
+  open="$open $(stat -c %a "$1"):$1"
+  chmod o= "$1"
+}
 for folder in /root/.ssh /var/lib/seawall-target; do
   [ -d "$folder" ] || { made="$made $folder"; mkdir -m 0700 "$folder"; }
 done
@@ -37,6 +45,9 @@ file 0600 /home/seawall-range/closed
 file 0600 /etc/security/opasswd
 file 0600 /var/lib/seawall-target/seawall-range
 file 0644 /etc/ssh/seawall-range-open
+close /etc/shadow
+close /etc/sudoers
+close /etc/security/opasswd
 file 0644 /home/seawall-range/open
 install -m 4755 /usr/bin/id /usr/local/lib/seawall-range/id
 printf '%s\n' "$1" >/usr/local/lib/seawall-range/probe.pl
