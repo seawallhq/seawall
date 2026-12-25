@@ -1788,7 +1788,7 @@ Crate order, each depending only on those before it: `evidence`.
     Setup and record: `init` (creates the installation identifier and the two SSH key pairs, each readable only by its service user), `key create` and `key show` (the approver's signing key, in `src/commands/key.rs`), `probe key` (the gateway's SSH key for the probe, [domain_assessment.md](domain_assessment.md), "The probe key writer"), `scope check`, `evidence verify`, `evidence export <dir>`, `evidence anchor <file>`.
     Checks: `check [--target <name>]`, `status`, `report [--target <name>]`.
     Domains: `discover <domain> [--wait]`, in `src/commands/discover.rs` ([domain_assessment.md](domain_assessment.md), "Command line").
-    Fixes and control: `fix plan <target> <check> [<argument>]`, `fix approve <plan>...`, `fix export <plan>... --out <folder>`, `fix reverse <plan>`, `retest`, `stop`, `resume`, `uninstall`.
+    Fixes and control: `fix plan <target> <check> [<argument>]`, `fix approve <plan>...`, `fix export <plan>... --out <folder>`, `fix manual <plan>`, `fix reverse <plan>`, `retest`, `stop`, `resume`, `uninstall`.
     Security data: `advisories import`, `advisories status`.
     Models: `model statement`.
     Page: `web`.
@@ -1937,6 +1937,9 @@ Crate order, each depending only on those before it: `evidence`.
         Any other state exits 1 with `<command>: plan <id> ended <state>` on standard error.
         `record_failed` with `plan_id` and `state` prints `plan:` and `state:`, then the refusal, exit 1.
         For `fix approve` with the state `unknown`, a line `what to do first:` about the write of the record and the line `what to do:` follow `state:`.
+    *   `fix manual <plan>` is in `crates/cli/src/commands/manual.rs`.
+        It sends the same `plan_show`, makes the same checks and prints the change of the plan as commands for a person ([check_library.md](check_library.md), "The Rust helper").
+        An operator can run it, because it approves nothing and changes nothing.
     *   `stop` sends `{"op":"stop"}` and `resume`, for a person in the approvers group, sends `{"op":"resume"}`, each with a read timeout of 60 seconds for one record write.
         An accepted response has a `fingerprint` and a bool `stopped`.
         They print `gateway: stopped` or `gateway: running` from `stopped`, exit 0.

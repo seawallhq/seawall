@@ -72,8 +72,8 @@ pub(crate) enum Source {
 }
 
 /// A plan as `plan_show` gave it, after the checks of the block.
-struct Shown {
-    block: PlanBlock,
+pub(super) struct Shown {
+    pub(super) block: PlanBlock,
     text: String,
     sha256: String,
     /// The health checks of the block's step, which the gateway gave too.
@@ -100,7 +100,7 @@ pub(crate) fn sha256_hex(bytes: &[u8]) -> String {
 
 /// Asks the gateway for one plan. An error is the outcome of the command: the gateway's refusal,
 /// `gateway_unreachable`, `bad_response` or `recipe_mismatch`.
-fn plan_show(socket: &Path, id: &str, command: &str) -> Result<Shown, Outcome> {
+pub(super) fn plan_show(socket: &Path, id: &str, command: &str) -> Result<Shown, Outcome> {
     let mut shown = None;
     let request = request("plan_show", vec![("plan_id", Value::from(id))]);
     let outcome = ask(

@@ -5,7 +5,8 @@
 //! approvers file. [`plan_block`] writes and parses the plan block that an approver signs, and
 //! [`sshsig`] checks the approver's `SSHSIG` signature over it or over a domain state. [`SIGNED_PLANS_REQUIRED`] says
 //! that the helper's `apply` refuses a plan that comes with no signature. [`recipe`] describes each
-//! fix as a list of actions, which the helper carries out. [`batch`] holds the input
+//! fix as a list of actions, which the helper carries out, and [`by_hand`] writes the same actions as
+//! commands for a person. [`batch`] holds the input
 //! rules and the output framing of the helper's `inspect batch`. [`frames`] holds the frames between
 //! the front part that an SSH key starts and the services behind the sockets.
 //!
@@ -19,6 +20,7 @@ use std::ops::RangeInclusive;
 
 pub mod args;
 pub mod batch;
+pub mod by_hand;
 pub mod debver;
 pub mod facts;
 pub mod frames;

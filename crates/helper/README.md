@@ -457,6 +457,9 @@ So `nft -f` on the file itself replaces the table in one transaction.
     It holds what every step type shares: the order, the locks, the nonce, the marks and the exit codes.
     It starts no program, and the two lock files are the only files that it makes.
     Its unit tests cover the whole write side.
+*   [src/write/by_hand_tests.rs](src/write/by_hand_tests.rs): tests that compare the commands of `seawall fix manual` with what the helper does.
+    They run the commands in `/bin/sh` with stand-ins for the programs, in a temporary folder.
+    When a change of a recipe fails them, change `src/by_hand.rs` of [crates/protocol](../protocol/README.md) too.
 *   [src/runner.rs](src/runner.rs): carries out the actions of a recipe on the machine, behind the `Target` trait.
     The recipes are in `src/recipe.rs` of [crates/protocol](../protocol/README.md).
     The unit tests of `write.rs` give it a temporary folder, fake programs and a fixed clock.

@@ -10,7 +10,8 @@
 //! gateway about one run, and `report`, which asks the gateway for the state of each target by
 //! area and exposure. `discover <domain>` asks the gateway to check the mail and DNS settings of a
 //! domain, and with `--wait` follows the run in the record.
-//! The fix commands are `fix plan`, `fix approve`, `fix export`, `fix reverse`, `stop` and `resume`, `retest`, which
+//! The fix commands are `fix plan`, `fix approve`, `fix export`, `fix manual`, which
+//! prints the commands of a plan for a person, `fix reverse`, `stop` and `resume`, `retest`, which
 //! asks the gateway to run again the checks behind closed findings and open findings that only a
 //! person can fix, and every check with `retest = "always"` on every target, and `uninstall`, which removes the
 //! tool's own files. The commands of the security data are `advisories import`, which makes the
@@ -313,6 +314,15 @@ enum FixCommand {
         #[arg(long, default_value = DEFAULT_SOCKET)]
         socket: PathBuf,
     },
+    /// Print the commands with which a person makes the change of a plan, and takes it back, without
+    /// Seawall. It changes nothing and approves nothing.
+    Manual {
+        /// The plan id.
+        plan: String,
+        /// The gateway's socket.
+        #[arg(long, default_value = DEFAULT_SOCKET)]
+        socket: PathBuf,
+    },
     /// Reverse a plan. Only a person in the approvers group can run it.
     Reverse {
         /// The plan id.
@@ -555,6 +565,7 @@ fn main() -> ExitCode {
             FixCommand::Export { plans, out, socket } => {
                 commands::approve::export(&socket, &plans, &out, cli.json)
             }
+            FixCommand::Manual { plan, socket } => commands::manual::manual(&socket, &plan),
             FixCommand::Reverse { plan, socket } => commands::fix::reverse(&socket, &plan),
         },
         Command::Stop { socket } => commands::control::stop(&socket),
@@ -606,7 +617,7 @@ mod tests {
 
     #[test]
     fn json_goes_before_or_after_the_command_words() {
-        let commands: [&[&str]; 42] = [
+        let commands: [&[&str]; 43] = [
             &["init"],
             &["key", "create", "--id", "alice-laptop"],
             &["key", "show"],
@@ -627,6 +638,7 @@ mod tests {
             &["fix", "approve", "p1", "--signatures", "sigs"],
             &["fix", "export", "p1", "p2", "--out", "plans"],
             &["fix", "export", "p1", "--out", "plans"],
+            &["fix", "manual", "p1"],
             &["scope", "check", "web-1"],
             &["check"],
             &["check", "--target", "web-1"],
@@ -769,6 +781,8 @@ mod tests {
             &["fix", "approve", "p1", "--signer", "gpg"],
             &["fix", "export", "p1"],
             &["fix", "export", "--out", "plans"],
+            &["fix", "manual"],
+            &["fix", "manual", "p1", "p2"],
             &["key"],
             &["key", "create"],
             &["key", "create", "--id", "Alice"],

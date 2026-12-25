@@ -5,24 +5,25 @@
 //! copies of the tree, and runs the checks and the fixes through them ([`inspect`], [`fixes`],
 //! [`expected`], [`tools`]). It talks to the machines over SSH, with the keys and the pinned host
 //! keys of the run folder. The fix cases and `refused-forced` read each fact and `pending` as
-//! `seawall-read` over SSH, and `guard-reverse`, `firewall-persist`, `firewall-reload` and
-//! `state-kinds` apply their steps as `seawall-write`. Only `signed-plans`, `hardware-keys-only`,
-//! `one-call`, `time`, `firewall-persist`, `firewall-reload`, `state-kinds` and the three cases of
+//! `seawall-read` over SSH, and `guard-reverse`, `firewall-persist`, `firewall-reload`,
+//! `state-kinds` and `by-hand` apply their steps as `seawall-write`. Only `signed-plans`, `hardware-keys-only`,
+//! `one-call`, `time`, `firewall-persist`, `firewall-reload`, `state-kinds`, `by-hand` and the three cases of
 //! [`way_in`] use the admin channel, the QEMU guest agent of [`agent`]. The first four and
 //! `state-kinds` read machine state through it,
 //! and `hardware-keys-only` also changes the approvers file through it. `firewall-persist` restarts its machines through it and changes an
 //! nftables table while the helper reads the rules. After a failure, it also reads the state of its
 //! machine through it, and then the state of the processors from QEMU ([`qmp`]) and the last console
-//! lines ([`console`]). `firewall-reload` runs its script through the admin channel. After a failed
-//! case, the program also reads the state of the apt jobs of the default machines through that
-//! channel. The cases, in the order of [`CASES`]:
+//! lines ([`console`]). `firewall-reload` runs its script through the admin channel. `by-hand` runs the
+//! commands that `seawall fix manual` prints through it, and restarts and reads its machines as
+//! `firewall-persist` does. After a failed case, the program also reads the state of the apt jobs of the
+//! default machines through that channel. The cases, in the order of [`CASES`]:
 //!
 //! *   `build`, then the check cases `full-check`, `clean-target`, `host-key`, `helper-checksum`,
 //!     `helper-fails` and `detect` ([`inspect`]).
 //! *   `default-expected` and `one-call` on the default machines, and `time` on the planted Debian
 //!     machine ([`expected`]).
 //! *   The fix cases `check`, `fix-closes`, `reverse`, `health-fails`, `guard-reverse`,
-//!     `firewall-persist`, `firewall-reload` and `state-kinds` ([`fixes`]).
+//!     `firewall-persist`, `firewall-reload`, `state-kinds` and `by-hand` ([`fixes`]).
 //! *   `way-in`, `way-in-cut` and `way-in-old`: the sockets of the way in, a connection that breaks,
 //!     and the way in of an earlier version ([`way_in`]).
 //! *   `refused-forced`: every refused case of the helper's tests, sent through the forced
@@ -92,7 +93,7 @@ use tools::Distribution;
 mod cases;
 
 /// The cases of the program, in the order that a run without `--case` runs them.
-const CASES: [&str; 25] = [
+const CASES: [&str; 26] = [
     "build",
     "full-check",
     "clean-target",
@@ -111,6 +112,7 @@ const CASES: [&str; 25] = [
     "firewall-persist",
     "firewall-reload",
     "state-kinds",
+    "by-hand",
     "way-in",
     "way-in-cut",
     "way-in-old",
@@ -1784,6 +1786,7 @@ mod linux {
             "firewall-persist" => fixes::linux::firewall_persist(ctx).await,
             "firewall-reload" => fixes::linux::firewall_reload(ctx).await,
             "state-kinds" => fixes::linux::state_kinds(ctx).await,
+            "by-hand" => fixes::linux::by_hand(ctx).await,
             "way-in" => way_in::linux::way_in(ctx).await,
             "way-in-cut" => way_in::linux::way_in_cut(ctx).await,
             "way-in-old" => way_in::linux::way_in_old(ctx).await,
@@ -2181,6 +2184,7 @@ mod tests {
                 "firewall-persist",
                 "firewall-reload",
                 "state-kinds",
+                "by-hand",
                 "way-in",
                 "way-in-cut",
                 "way-in-old",
@@ -2212,6 +2216,7 @@ mod tests {
             "firewall-persist",
             "firewall-reload",
             "state-kinds",
+            "by-hand",
             "way-in",
             "way-in-cut",
             "way-in-old",

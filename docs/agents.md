@@ -6,6 +6,7 @@ It describes the code on `main`: setup, the scope check, the record, and the ope
 Then it describes the fix operations of the gateway: `fix_plan`, `fix_approve` and `fix_reverse`.
 Then it describes the operations `stop` and `resume`, and the recovery at start.
 Then it describes the commands that send these operations: `seawall fix plan`, `seawall fix approve`, `seawall fix reverse`, `seawall stop` and `seawall resume`.
+It describes `seawall fix manual`, which prints a fix as commands for a person.
 It also describes the operation `retest`, the command `seawall retest` that its timer runs, and `seawall uninstall`.
 It describes the command `seawall web`, which asks the gateway only whether a check still runs.
 For the security data of the distributions, it describes the operations `advisories_import` and `advisories_status`, and their commands `seawall advisories import` and `seawall advisories status`.
@@ -53,8 +54,8 @@ The line cannot prove that a key lives in a device.
 So the person with root on the target enrolls only a key that they know was made on one.
 The SSH fix and the account fix are as strong as root on the target.
 
-An agent in the operators group can run the commands `seawall scope check`, `seawall check`, `seawall report`, `seawall discover`, `seawall retest`, `seawall fix plan`, `seawall stop`, `seawall advisories import` and `seawall advisories status`.
-They send the operations `scope_check`, `check`, `report`, `discover`, `retest`, `fix_plan`, `stop`, `advisories_import` and `advisories_status`.
+An agent in the operators group can run the commands `seawall scope check`, `seawall check`, `seawall report`, `seawall discover`, `seawall retest`, `seawall fix plan`, `seawall fix manual`, `seawall stop`, `seawall advisories import` and `seawall advisories status`.
+They send the operations `scope_check`, `check`, `report`, `discover`, `retest`, `fix_plan`, `plan_show`, `stop`, `advisories_import` and `advisories_status`.
 An agent can also send `domain_add`, `domain_prove` and `domain_daily` on the gateway socket.
 No command of `seawall` sends these three operations yet.
 A plan from `fix plan` waits for a person in the approvers group to run `seawall fix approve`.
@@ -72,7 +73,7 @@ It uses no socket of Seawall and no record.
 
 The program is `seawall`.
 Its code is in [crates/cli/](../crates/cli/README.md), with one file for each command group in [crates/cli/src/commands/](../crates/cli/src/commands/mod.rs).
-It has twenty-four commands:
+It has twenty-five commands:
 
 | Command | What it does |
 | --- | --- |
@@ -91,6 +92,7 @@ It has twenty-four commands:
 | `seawall fix plan <target> <check> [<argument>]` | Asks the gateway to plan the fix of one finding, and prints the fix card |
 | `seawall fix approve <plan>...` | Signs pending plans and applies them. For a person in the approvers group only |
 | `seawall fix export <plan>... --out <folder>` | Writes the plan block of each plan to a file, to sign on another machine. For a person in the approvers group only |
+| `seawall fix manual <plan>` | Prints the commands with which a person makes the change of a plan, and takes it back, without Seawall |
 | `seawall fix reverse <plan>` | Reverses a plan. For a person in the approvers group only |
 | `seawall stop` | Stops the gateway: no new plan, and no further step of a running one |
 | `seawall resume` | Clears the stop. For a person in the approvers group only |
@@ -122,7 +124,7 @@ A refusal with any other reason is `bad_response`.
 
 | Exit | Meaning |
 | --- | --- |
-| 0 | The command did what it asked. For `scope check`, every target is `clean`, with no approver key line. For `retest`, the run completed and every result is `clean`. For `status`, every result is `clean`, and every target that a run named had a full check. A target that has left the scope file does not count for `status`. For `check` and `status --run`, the run's `exit` is 0. For `report`, the answer's `exit` is 0. For `discover`, the run started, and with `--wait` it also completed with at least one check and every check is `clean`. For `fix plan`, the gateway made a plan. For `key create`, the key pair is written, and for `key show`, the line is printed. For `probe key`, the key pair is written. For `fix approve`, every plan ended `applied`. For `fix export`, every file is written. For `fix reverse`, the plan state is `reversed`. For `stop` and `resume`, the gateway accepted the request. For `advisories import` and `advisories status`, every release has data that is not stale. For `model statement`, the settings file is missing or valid, also when systemd gave no answer. For `uninstall`, every removal and command succeeded. `web` never ends with 0. |
+| 0 | The command did what it asked. For `scope check`, every target is `clean`, with no approver key line. For `retest`, the run completed and every result is `clean`. For `status`, every result is `clean`, and every target that a run named had a full check. A target that has left the scope file does not count for `status`. For `check` and `status --run`, the run's `exit` is 0. For `report`, the answer's `exit` is 0. For `discover`, the run started, and with `--wait` it also completed with at least one check and every check is `clean`. For `fix plan`, the gateway made a plan. For `key create`, the key pair is written, and for `key show`, the line is printed. For `probe key`, the key pair is written. For `fix approve`, every plan ended `applied`. For `fix export`, every file is written. For `fix manual`, the commands are printed. For `fix reverse`, the plan state is `reversed`. For `stop` and `resume`, the gateway accepted the request. For `advisories import` and `advisories status`, every release has data that is not stale. For `model statement`, the settings file is missing or valid, also when systemd gave no answer. For `uninstall`, every removal and command succeeded. `web` never ends with 0. |
 | 1 | Any other result. `error` gives the reason. For `fix approve` and `fix reverse`, `state` gives the result when `error` is null. |
 | 2 | A usage error, such as an unknown command or a missing argument |
 
@@ -1048,6 +1050,91 @@ Then they copy the `.sig` files back and run `seawall fix approve <plan>... --si
 | `gateway_unreachable` | 1 | The connection failed, the gateway closed it before it answered, or no answer came in time. |
 | `bad_response` | 1 | The response is not of the gateway's form, or a block does not match its `block_sha256`, its plan id or its target. Or the card names another check than the finding of the block, or its health checks are not those of the step. |
 | `recipe_mismatch` | 1 | The block holds the checksum of another recipe than the one of this command. Usually the command and the gateway are not of one release. No file was written. Install the command and the gateway of one release, restart the gateway and make a new plan. |
+
+### seawall fix manual
+
+```text
+seawall fix manual <plan> [--socket <path>]
+```
+
+This command prints the change of a plan as commands that a person can read and run on the target.
+It changes nothing, needs no key and approves nothing.
+An operator or an approver can run it, and so can an agent.
+An agent never runs the printed commands: they are for a person with root on the target.
+
+It sends `plan_show` for the plan and checks the block as `fix approve` does.
+The gateway answers for a plan in any state, and the command does not know the state.
+So the text tells the person not to run the commands when Seawall has applied the plan.
+
+The gateway does not see a change by hand, so the plan stays open.
+An approver never approves it after the person starts, also not with a signature that exists already.
+An approval does not look for the finding again.
+The target then saves the changed state as the earlier one.
+A later `seawall fix reverse` ends with the state `reversed`, and the old setting does not come back.
+No command ends a pending plan.
+It stays open until `not_after`, or until the gateway restarts.
+Until then, the gateway refuses another fix of the target, and a reverse of its other plans, with `target_busy`.
+The text says this before the first step.
+After `UNDO`, an approver can approve the plan again.
+
+The gateway keeps a waiting plan in memory only.
+After a restart of the gateway, the command answers `unknown_plan` for it and cannot print the text again.
+So the text tells the person to save it before the first step, because `UNDO` is in it.
+
+The text has these parts, in this order:
+
+*   The target, the change, the plan id and the end of the plan's validity.
+*   The warning not to approve the plan, and what to do before the first step.
+*   The reason for the fix, its worst effect and what its rights allow.
+    The SSH fix and the account fix are as strong as root, and the text says so.
+*   What is not the same as with Seawall.
+*   The numbered steps, each with its sentences and commands.
+    The first step sets the messages of the session to English, because the text names English words.
+    The next steps look whether somebody ran the commands before.
+    For the SSH fix, the person also stops when its settings file is a link.
+    A `Match` block of the SSH server can keep password login on for some accounts.
+    So the person reads these blocks before the server loads the change.
+    If a block does that, the text sends the person to `UNDO`, as Seawall refuses the change.
+    The SSH fix and the firewall fix start a timer that undoes the change when the person does not stop it.
+    The account fix has no timer.
+*   `UNDO`, which takes the change back.
+    For the firewall fix, it also removes the folders that the commands made, when they are empty.
+*   The command that checks the target again.
+
+These differences from Seawall can come up, and no other:
+
+*   The firewall table has its own name, `manual-port-<port>`, with its own file, unit and drop-in.
+    The port is open for a moment while `nftables.service` reloads.
+*   The undo timer runs plain commands.
+    A restart of the server ends it.
+    An SSH change that nobody confirmed then stays, and a firewall table that nobody confirmed is gone.
+*   Seawall saves nothing.
+    The commands for SSH and for an account keep the earlier state in `/root`.
+*   The check of the SSH login is stricter in one case.
+    With `UsePAM no`, the text goes to `UNDO` for a server or a block that turns on only keyboard-interactive login.
+    Seawall accepts both.
+
+The JSON has `plan_id`, `target`, `title`, `not_after`, `warning`, `why`, `worst_effect`, `rights`, `differences` and `parts`.
+Each part has a `kind` (`look`, `step`, `check`, `confirm` or `undo`), a `number`, `sentences` and `commands`.
+The `number` of the undo is null.
+`warning` says not to approve the plan after the start, why, and how long the plan stays open.
+The JSON leaves out the other sentences at the start and the end of the text.
+So an agent that passes on the commands also passes on `warning`, and tells the person three things:
+
+*   Do not run the commands when Seawall has applied the plan.
+*   Save all parts before the first step.
+    `UNDO` is in them, and a restart of the gateway loses the plan.
+*   Keep the session open until the end.
+
+The fingerprint is unknown, because `plan_show` writes no record line.
+
+| Reason | Exit | When |
+| --- | --- | --- |
+| None | 0 | The commands are printed. |
+| A refusal reason of the gateway | 1 | The gateway refused `plan_show`, such as `unknown_plan`. Standard error has `seawall: fix manual refused: <reason>`. |
+| `gateway_unreachable` | 1 | The connection failed, the gateway closed it before it answered, or no answer came in time. |
+| `bad_response` | 1 | As for `fix export`. Or the guard delay of the block does not fit its step. The command then prints no commands. |
+| `recipe_mismatch` | 1 | The block holds the checksum of another recipe than the one of this command. Usually the command and the gateway are not of one release. No commands are printed. Install the command and the gateway of one release, restart the gateway and make a new plan. |
 
 ### seawall fix reverse
 
@@ -2100,7 +2187,7 @@ See "Recovery at start".
 
 `{"op":"plan_show","plan_id":"<id>"}` gives the plan block and the fix card of a plan that the gateway holds.
 An operator and an approver can run it.
-`seawall fix approve` and `seawall fix export` send it before they sign.
+`seawall fix approve` and `seawall fix export` send it before they sign, and `seawall fix manual` sends it to print the commands.
 The answer is:
 
 ```json

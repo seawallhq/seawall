@@ -17,6 +17,7 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use evidence::{Event, Kind, State, Writer, ZERO_FINGERPRINT};
+use protocol::by_hand::ByHand;
 use protocol::plan_block::{Finding, PlanBlock};
 use protocol::steps::StepType;
 use serde_json::{Value, json};
@@ -4078,6 +4079,69 @@ fn fix_export_writes_each_block() {
     );
     assert_eq!(out.status.code(), Some(1));
     assert_eq!(json_of(&out)["error"], "export_failed");
+}
+
+/// `fix manual` sends one `plan_show` and prints the commands of `protocol::by_hand` for its block. A
+/// refusal, and a guard delay that does not fit the step, give no commands.
+#[test]
+fn fix_manual_prints_the_commands() {
+    let words = ["fix", "manual", PLAN_ID];
+    let block = ssh_block(PLAN_ID);
+    let by_hand = ByHand::new(&PlanBlock::parse(block.as_bytes()).unwrap()).unwrap();
+    let (out, request) = ask_gateway(&words, show_response(&block), &[]);
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    assert_eq!(request, json!({"op": "plan_show", "plan_id": PLAN_ID}));
+    let text = by_hand.text();
+    assert_eq!(stdout(&out), format!("{text}fingerprint: unknown\n"));
+    // The warning not to approve the plan stands before the first step, with its time and its target.
+    let head = text.split("\n# 1. ").next().unwrap().replace('\n', " ");
+    assert!(head.contains(&by_hand.warning), "{text}");
+    let open = format!("It stays open until {}.", by_hand.not_after);
+    assert!(by_hand.warning.contains(&open), "{}", by_hand.warning);
+    let waits = format!("no other fix for {}.", by_hand.target);
+    assert!(by_hand.warning.contains(&waits), "{}", by_hand.warning);
+
+    let (out, _) = ask_gateway(&words, show_response(&block), &["--json"]);
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    let printed = json_of(&out);
+    let differences: Vec<&str> = by_hand.differences.iter().map(|d| d.sentence()).collect();
+    for (name, value) in [
+        ("plan_id", json!(by_hand.plan_id)),
+        ("target", json!(by_hand.target)),
+        ("title", json!(by_hand.title)),
+        ("not_after", json!(by_hand.not_after)),
+        ("warning", json!(by_hand.warning)),
+        ("why", json!(by_hand.why)),
+        ("worst_effect", json!(by_hand.worst_effect)),
+        ("rights", json!(by_hand.rights)),
+        ("differences", json!(differences)),
+    ] {
+        assert_eq!(printed[name], value, "{name}");
+    }
+    let parts = printed["parts"].as_array().unwrap();
+    assert_eq!(parts.len(), by_hand.parts.len());
+    for (printed, part) in parts.iter().zip(&by_hand.parts) {
+        assert_eq!(printed["kind"], part.kind.word());
+        assert_eq!(printed["number"], json!(part.number));
+        assert_eq!(printed["sentences"], json!(part.sentences));
+        assert_eq!(printed["commands"], json!(part.commands));
+    }
+
+    let unguarded = block_of(PLAN_ID, StepType::SshDisablePasswordLogin, &[], None);
+    let guarded = block_of(PLAN_ID, StepType::AccountLock, &["guest"], Some(300));
+    for (response, error) in [
+        (
+            json!({"ok": false, "error": "unknown_plan"}).to_string(),
+            "unknown_plan",
+        ),
+        (show_response(&unguarded), "bad_response"),
+        (show_response(&guarded), "bad_response"),
+    ] {
+        let (out, _) = ask_gateway(&words, response, &[]);
+        assert_eq!(out.status.code(), Some(1), "{error}");
+        assert_eq!(stdout(&out), "fingerprint: unknown\n");
+        assert!(stderr(&out).contains(error), "{}", stderr(&out));
+    }
 }
 
 /// Runs `seawall key <words> --key <dir>/<name>` with `input` on standard input.

@@ -657,6 +657,40 @@ pub struct Rights {
     pub sentence: &'static str,
 }
 
+/// What the change by hand, without Seawall, does not do as the helper does it
+/// (`crates/protocol/src/by_hand.rs`). Everything else is the same, but the person reads the `Match`
+/// blocks of sshd, and when `UsePAM` is off, the text is stricter than the helper: it refuses a server or a
+/// block that turns on only keyboard-interactive login.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Difference {
+    /// The firewall table has a name, a file, a unit and a drop-in of its own. So its file is written
+    /// and tested before the load, and the unit is made and enabled.
+    OwnTable,
+    /// The undo timer has a name of its own and runs plain commands in place of the helper.
+    PlainTimer,
+    /// The values for the undo are in `/root`, or in the commands themselves.
+    NoSavedState,
+}
+
+impl Difference {
+    /// What is not the same, in one sentence.
+    pub fn sentence(self) -> &'static str {
+        match self {
+            Self::OwnTable => {
+                "The firewall table has its own name and file, and its own small unit loads it \
+                 after a restart."
+            }
+            Self::PlainTimer => {
+                "The undo timer runs plain commands, and a restart of the server ends it."
+            }
+            Self::NoSavedState => {
+                "Seawall saves nothing and does not know about this change, so only the UNDO part \
+                 below takes it back."
+            }
+        }
+    }
+}
+
 /// What the saved state says about an account before its lock: the texts of its files `status` and
 /// `expire`. The other step types have neither.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -836,6 +870,19 @@ impl Recipe {
                 word.to_string(),
             )),
             _ => None,
+        }
+    }
+
+    /// What is not the same when a person makes the change by hand. No other difference is allowed.
+    pub fn differences(&self) -> Vec<Difference> {
+        match &self.subject {
+            Subject::Ssh => vec![Difference::PlainTimer, Difference::NoSavedState],
+            Subject::Account(_) => vec![Difference::NoSavedState],
+            Subject::Table(_) => vec![
+                Difference::OwnTable,
+                Difference::PlainTimer,
+                Difference::NoSavedState,
+            ],
         }
     }
 

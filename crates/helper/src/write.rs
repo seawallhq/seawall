@@ -1325,6 +1325,9 @@ pub fn load_ruleset(target: &dyn Target, file: Option<&str>) -> Result<(), Failu
 }
 
 #[cfg(test)]
+mod by_hand_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use std::cell::{Cell, RefCell};
@@ -1347,12 +1350,12 @@ mod tests {
     use crate::signature::{SigEnv, testing};
     use crate::skip::skip;
 
-    const P: &str = "p1";
+    pub(super) const P: &str = "p1";
     const SSH: &str = "ssh_disable_password_login";
 
     /// How a fake program ends.
     #[derive(Clone)]
-    enum Reply {
+    pub(super) enum Reply {
         Exit(i32, String),
         Missing,
     }
@@ -1363,7 +1366,7 @@ mod tests {
     /// A machine in a temporary folder with a fake program runner. A program with no reply exits
     /// 0 and prints nothing. A program with several replies gives them in order, the last one
     /// again and again.
-    struct Fake {
+    pub(super) struct Fake {
         root: PathBuf,
         replies: RefCell<HashMap<String, VecDeque<Reply>>>,
         facts: RefCell<HashMap<String, VecDeque<String>>>,
@@ -1402,6 +1405,8 @@ mod tests {
         units: BTreeSet<String>,
         /// The number of syncs before each call and each read of a fact.
         syncs: Vec<usize>,
+        /// The sshd drop-in at each of them ([`by_hand_tests::file`]).
+        drop_ins: Vec<Option<String>>,
         /// The number of the call that fails, and how.
         fault: Option<(usize, Reply)>,
     }
@@ -1414,13 +1419,15 @@ mod tests {
                 tables: BTreeSet::new(),
                 units: BTreeSet::new(),
                 syncs: Vec::new(),
+                drop_ins: Vec::new(),
                 fault: None,
             }
         }
 
         /// Counts a call or a read of a fact, and gives the reply of the one that fails.
-        fn turn(&mut self) -> Option<Reply> {
+        fn turn(&mut self, drop_in: &Path) -> Option<Reply> {
             let number = self.syncs.len();
+            self.drop_ins.push(by_hand_tests::file(drop_in));
             self.syncs.push(fsops::sync_log::paths().len());
             let (at, reply) = self.fault.as_ref()?;
             (*at == number).then(|| reply.clone())
@@ -1552,7 +1559,7 @@ mod tests {
             self.root.join("nftables")
         }
 
-        fn table_file(&self) -> PathBuf {
+        pub(super) fn table_file(&self) -> PathBuf {
             self.tables().join("seawall-p1.nft")
         }
 
@@ -1612,7 +1619,7 @@ mod tests {
             self
         }
 
-        fn fact(self, key: &str, values: &[&str]) -> Self {
+        pub(super) fn fact(self, key: &str, values: &[&str]) -> Self {
             self.facts.borrow_mut().insert(
                 key.to_string(),
                 values.iter().map(|v| v.to_string()).collect(),
@@ -1653,7 +1660,10 @@ mod tests {
             if let Some(live) = self.live.borrow_mut().as_mut() {
                 let inputs = self.inputs.borrow();
                 let input = inputs.last().map_or("", String::as_str);
-                if let Some(reply) = live.turn().or_else(|| live.reply(&key, input)) {
+                if let Some(reply) = live
+                    .turn(&self.drop_in())
+                    .or_else(|| live.reply(&key, input))
+                {
                     return reply;
                 }
             }
@@ -1724,7 +1734,7 @@ mod tests {
             self
         }
 
-        fn drop_in(&self) -> PathBuf {
+        pub(super) fn drop_in(&self) -> PathBuf {
             self.root.join("sshd_config.d").join(DROP_IN_NAME)
         }
 
@@ -1759,7 +1769,7 @@ mod tests {
         }
     }
 
-    fn chmod(path: &Path, mode: u32) {
+    pub(super) fn chmod(path: &Path, mode: u32) {
         std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
     }
 
@@ -1846,7 +1856,7 @@ mod tests {
                 .live
                 .borrow_mut()
                 .as_mut()
-                .and_then(Live::turn)
+                .and_then(|live| live.turn(&self.drop_in()))
                 .is_some()
             {
                 return String::new();
@@ -1963,7 +1973,7 @@ mod tests {
         )
     }
 
-    fn text(path: &Path) -> String {
+    pub(super) fn text(path: &Path) -> String {
         std::fs::read_to_string(path).unwrap()
     }
 
@@ -2713,7 +2723,7 @@ mod tests {
         list.iter().find(|(k, _)| *k == kind).unwrap().1
     }
 
-    const YES: &str = "PasswordAuthentication yes\n";
+    pub(super) const YES: &str = "PasswordAuthentication yes\n";
 
     /// sshd reads its drop-in.
     fn sshd_reloads(fake: &Fake) {
@@ -7545,21 +7555,21 @@ mod tests {
 
     /// What a mode did, in order.
     #[derive(Debug, Clone, PartialEq, Eq)]
-    enum Event {
+    pub(super) enum Event {
         /// A call or a read of a fact, with the standard input of the call.
         Call(String, Option<String>),
         Sync(String),
     }
 
     /// One fault of a run.
-    enum Fault {
+    pub(super) enum Fault {
         None,
         Call(usize, Reply),
         Sync(usize),
     }
 
     /// A machine for [`OldList`], in which every program works.
-    fn live(letter: &str, expiry: &str) -> Fake {
+    pub(super) fn live(letter: &str, expiry: &str) -> Fake {
         let fake = Fake::new("old-list")
             .fact("ssh_password_login", &["disabled"])
             .with_modes();
@@ -7589,12 +7599,13 @@ mod tests {
         }
 
         /// Forgets the calls so far, and makes the fault of the next run.
-        fn start(&self, fault: &Fault) {
+        pub(super) fn start(&self, fault: &Fault) {
             self.calls.borrow_mut().clear();
             self.inputs.borrow_mut().clear();
             let mut live = self.live.borrow_mut();
             let live = live.as_mut().unwrap();
             live.syncs.clear();
+            live.drop_ins.clear();
             live.fault = match fault {
                 Fault::Call(at, reply) => Some((*at, reply.clone())),
                 _ => None,
@@ -7606,7 +7617,7 @@ mod tests {
         }
 
         /// The calls, the reads of facts and the syncs since [`Fake::start`], in order.
-        fn events(&self) -> Vec<Event> {
+        pub(super) fn events(&self) -> Vec<Event> {
             let syncs = fsops::sync_log::paths();
             let mut syncs = syncs.iter().enumerate().peekable();
             let mut inputs = self.inputs.borrow().clone().into_iter();
@@ -7623,6 +7634,11 @@ mod tests {
             }
             events.extend(syncs.map(|(_, path)| Event::Sync(sync_name(self, path))));
             events
+        }
+
+        /// The sshd drop-in at each call and each read of a fact since [`Fake::start`].
+        pub(super) fn drop_ins(&self) -> Vec<Option<String>> {
+            self.live.borrow().as_ref().unwrap().drop_ins.clone()
         }
 
         /// Every folder and file with its mode, and the text of each file. The nonce file has no
@@ -7765,7 +7781,7 @@ mod tests {
     }
 
     /// `apply` with a nonce that is always the same.
-    fn apply_old(
+    pub(super) fn apply_old(
         fake: &Fake,
         step: StepType,
         args: &[&str],
