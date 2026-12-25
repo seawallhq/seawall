@@ -599,7 +599,13 @@ plan "a schedule" yes "every leg, for the event schedule" "$every" "$main_2" EVE
 plan "a light change" no light "$every" "$(commit_on "$main_2" docs/a.txt README.md)" BEFORE_SHA=
 plan "a light change in the merge queue" no light "$every" "$(commit_on "$main_2" README.md)" EVENT_NAME=merge_group
 plan "a base that is missing" yes heavy "$every" "$(commit_on "$main_2" scripts/x.sh)" BASE_SHA= BEFORE_SHA=
-for file in range/domain/up.sh scripts/check-integration.sh scripts/lib/x.sh crates/lookup/src/a.rs crates/helper/tests/a.rs; do
+# The files of the repository that the domain suite opens when it runs: its scripts and the verifier of the record.
+suite_files="$(sed -n 's/.*repo\.join("\([^"]*\)").*/\1/p' "$root/crates/range-test/src/domain/mod.rs")"
+if ! grep -qx "range/domain/up.sh" <<<"$suite_files"; then
+  echo "FAIL: no files of the domain suite found in crates/range-test/src/domain/mod.rs"
+  failures=$((failures + 1))
+fi
+for file in $suite_files scripts/check-integration.sh scripts/lib/x.sh crates/lookup/src/a.rs crates/helper/tests/a.rs; do
   plan "a change of $file" yes heavy "$every" "$(commit_on "$main_2" "$file")" BEFORE_SHA=
 done
 for file in scripts/check.sh range/up.sh specs/a.tla crates/executor/src/a.rs; do

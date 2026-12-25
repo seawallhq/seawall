@@ -7,7 +7,7 @@
 # expired plan applied, and the unsigned plan applied right before the signed plan, whose block the
 # gateway sent already, so that an unlogged step of the signed block could stand in for it.
 #
-# check.sh runs this test when one of these changes: specs/ crates/record-trace/ scripts/check-integration.sh Cargo.lock rust-toolchain.toml
+# check.sh runs this test when one of these changes: specs/ crates/record-trace/ scripts/check-integration.sh Cargo.toml Cargo.lock rust-toolchain.toml
 set -uo pipefail
 
 root="$(cd "$(dirname "$0")/../.." && pwd)" || exit 1

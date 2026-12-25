@@ -2,7 +2,7 @@
 # Tests which shell tests scripts/check.sh leaves out. A test with the line "check.sh runs this test when one of
 # these changes: <paths>" runs only when such a path differs from the merge base with origin/main, or with
 # SEAWALL_CHECK_ALL=true. The real check.sh runs in a temporary repository without Rust code, with stand-ins for
-# the other tools.
+# the other tools. Last, it checks that the line of each real test names the files that the test reads.
 set -uo pipefail
 
 root="$(cd "$(dirname "$0")/../.." && pwd)" || exit 1
@@ -80,6 +80,27 @@ git mv scripts/tool.sh scripts/tool2.sh && git commit -qm rename && git update-r
 check "a path that does not exist" fails
 git update-ref -d refs/remotes/origin/main && git reset -q --hard "$base"
 check "no origin/main" runs
+
+# The lines of the real tests: each names every file that its test reads by "$root/<path>". A path with a glob or a
+# variable counts up to there. A file that a test reads in another way is not seen here.
+for test in "$root"/scripts/tests/test_*.sh; do
+  named="$(sed -n "s/^$line *//p" "$test")"
+  [ -n "$named" ] || continue
+  read -r -d '' -a named <<<"$named scripts/tests/lib/ scripts/lib/ .github/workflows/"
+  # shellcheck disable=SC2016 # The pattern has the text $root.
+  while IFS= read -r file; do
+    found=0
+    for path in "${named[@]}"; do
+      [ "$file" != "$path" ] && [ "$file/" != "$path" ] || found=1
+      [[ $path != */ || $file != "$path"* ]] || found=1
+      [[ $file != */ || $path != "$file"* ]] || found=1
+    done
+    if [ "$found" = 0 ]; then
+      echo "FAIL check on change: ${test##*/} reads $file, which its line does not name"
+      failures=$((failures + 1))
+    fi
+  done < <(grep -v '^ *#' "$test" | grep -oE '\$root"?/[A-Za-z0-9._/-]+' | sed 's/^[^/]*\///' | sort -u)
+done
 
 [ "$failures" -eq 0 ] || exit 1
 echo "test_check_on_change: ok"

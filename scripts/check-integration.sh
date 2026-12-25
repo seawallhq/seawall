@@ -146,11 +146,12 @@ is_light() {
 # spares_domain <path>: whether the domain range cannot read the file, so that a change of it needs no domain
 # leg. The image of range/domain/images/builder compiles most of the workspace, so a path that nobody thought of
 # runs the leg. A test in crates/xtask/src/inputs.rs reads the crates between the two marker lines and fails when
-# the image compiles one of them.
+# the image compiles one of them. scripts/tests/test_check_integration.sh checks that each file that the domain suite
+# opens when it runs starts the leg, such as scripts/verify_chain.py.
 spares_domain() {
   ! is_light "$1" || return 0
   case "$1" in
-    scripts/check-integration.sh | scripts/lib/* | range/domain/*) return 1 ;;
+    scripts/check-integration.sh | scripts/lib/* | scripts/verify_chain.py | range/domain/*) return 1 ;;
     # The domain leg cannot read these: begin
     .agents/* | .githooks/* | specs/* | scripts/* | range/*) return 0 ;;
     crates/data-tool/* | crates/executor/* | crates/fetch/* | crates/generated-input/*) return 0 ;;
