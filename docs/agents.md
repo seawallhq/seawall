@@ -1659,7 +1659,7 @@ The gateway reads the caller's user from the socket and gives the user a role by
 
 | Role | Group | Operations |
 | --- | --- | --- |
-| Approver | `seawall-approvers`, or the name in `--approvers-group` | All twenty-one |
+| Approver | `seawall-approvers`, or the name in `--approvers-group` | All twenty-two |
 | Operator | `seawall-operators`, or the name in `--operators-group` | All but `fix_approve`, `fix_reverse`, `resume`, `check_approve` and `check_withdraw` |
 | None | Neither group | None: every request is `no_role`, or `line_too_long` |
 
@@ -1757,7 +1757,7 @@ The gateway checks the refusal reasons in this order:
     So is a `check_approve` without a `digest` string, and a `check_withdraw` without an `id` string.
     So is a `domain_add`, `domain_prove` or `discover` without a `domain` string, and a `domain_add` whose `proof` is not `"dns"` or `"file"`.
     The gateway checks these fields after `not_allowed`, so an operator's `fix_approve` is `not_allowed` whatever its fields.
-4.  `unknown_operation`: `op` is not one of the twenty-one operations.
+4.  `unknown_operation`: `op` is not one of the twenty-two operations.
 5.  `not_allowed`: the role cannot run the operation.
 6.  `not_available`: this version does not build the operation, or the form of it that the request asks for.
 

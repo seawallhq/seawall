@@ -184,7 +184,7 @@ const USAGE: &str = "usage: seawall-gatewayd --socket <path> --record <dir> --in
                      [--lookup-socket <path>] [--advisories-dir <dir>] [--content <dir>]";
 
 /// The gateway operations of the designs, in their order.
-const OPERATIONS: [&str; 21] = [
+const OPERATIONS: [&str; 22] = [
     "scope_check",
     "check",
     "status",

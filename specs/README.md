@@ -51,12 +51,12 @@ The invariant holds with a replayed apply too. `Replay` requires `toolUp`, becau
 The constants stay small, so that the whole suite finishes in about two minutes:
 
 *   FixFlow: two plans on one target, the first of which can be replayed, one crash or reboot. About 2,002,000 distinct states.
-*   FixFlow with a restart (`FixFlow.Recovery.cfg`): one plan that can be replayed, `fix_settle`, one restart of the gateway, one crash or reboot. About 547,000 distinct states. With two plans, a check did not end in 4 minutes.
-*   FixFlow with `fix_settle` beside a second plan (`FixFlow.Settle.cfg`): two plans on one target, with no replay, crash, reboot or restart. About 1,949,000 distinct states.
+*   FixFlow with a restart (`FixFlow.Recovery.cfg`): one plan that can be replayed, `fix_settle`, one restart of the gateway, one crash or reboot. About 585,000 distinct states. With two plans, a check did not end in 4 minutes.
+*   FixFlow with `fix_settle` beside a second plan (`FixFlow.Settle.cfg`): two plans on one target, with no replay, crash, reboot or restart. About 2,201,000 distinct states.
 *   SignedPlans: two blocks, two enrolled keys and a rogue key, and two helper processes at once. The clock runs from 0 to 4, with a day of 1. Each helper process has the signed recipe or another one. About 511,000 distinct states.
 *   Record: one plan, one restart of the gateway, and plan logs of at most 7 lines. Every record write can fail. About 488,000 distinct states.
 
-On a busy laptop with 10 cores, `everystate test specs/suite.json` checks the 28 configs in about 56 seconds. The two slowest configs, `FixFlow.cfg` and `FixFlow.Settle.cfg`, each take all of that time, and the others run beside them. `SignedPlans.cfg` takes about 34 seconds.
+On a busy laptop with 10 cores, `everystate test specs/suite.json` checks the 28 configs in about 75 seconds. The two slowest configs, `FixFlow.cfg` and `FixFlow.Settle.cfg`, each take all of that time, and the others run beside them. `SignedPlans.cfg` takes about 44 seconds.
 
 `View` of FixFlow makes the compared state smaller and removes no behavior. It leaves out of the compared state a value that no later step and no invariant reads, such as the reason of a reverse that has ended. The comment of `View` in [FixFlow.tla](FixFlow.tla) names each value.
 
