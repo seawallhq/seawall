@@ -193,7 +193,7 @@ pub enum Action {
     Sysctl {
         /// The key, such as `net.ipv4.ip_forward`.
         key: String,
-        /// The value on one line, as `sysctl -n` prints it.
+        /// The value on one line, as `sysctl -n` prints it but with one space between two numbers.
         value: String,
     },
     /// Loads a kernel module. A module that the kernel does not have stops the plant script.

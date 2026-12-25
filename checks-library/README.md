@@ -343,7 +343,7 @@ The area `boot` has `boot-os-supported`, which "The release check" describes, an
 *   `boot-apparmor-enforce` does not count profiles in unconfined mode, which limit almost nothing. `aa-status` lists them, and Debian 13 and Ubuntu 24.04 ship many.
 *   `boot-core-dumps-limited` and `boot-max-logins` read only the lines for `*`. A line for a user or a group wins over such a line. That user or group can then have another limit while the check is clean.
 *   `boot-coredump-storage-off` does not read `ProcessSizeMax`. With `ProcessSizeMax=0` alone, systemd still stores the dumps.
-*   `boot-apt-remove-unused` is about packages that nothing needed before the update. By default, `unattended-upgrades` removes only those that its own run leaves behind.
+*   `boot-apt-remove-unused` is about packages that nothing needed before the update. By default, `unattended-upgrades` removes only old kernel packages and the packages that its own run leaves behind.
 *   `boot-grub-cfg-perms` is a finding on the stock cloud images of Debian 13, Debian 12 and Ubuntu 22.04, which ship the file with mode `0644`. Ubuntu 24.04 ships it with `0600`.
 *   `boot-fips-mode` is a finding on each stock cloud image. Only a site that must follow the FIPS standard needs that mode.
 *   `boot-banner-motd` reads the file only. A script in `/etc/update-motd.d` can still print the version.

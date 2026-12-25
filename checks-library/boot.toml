@@ -183,13 +183,13 @@ refs = "cis-pending"
 id = "boot-apt-remove-unused"
 title = "Automatic updates remove packages that nothing needs"
 problem = "Software parts that nobody needs may stay on the server"
-means = "A package can stay when the software that needed it is gone. This server is not set to remove such packages when it installs updates by itself. By default, it removes only those that the same update leaves behind."
+means = "A package can stay when the software that needed it is gone. This server is not set to remove such packages when it installs updates by itself. By default, it removes only old versions of the system core and what the same update leaves behind."
 why = "A package that nobody needs can still have a weakness, and it takes space. The danger is small."
 distributions = ["debian 13", "ubuntu 24.04", "debian 12", "ubuntu 22.04"]
 profiles = ["strict"]
 exposure = "hardening"
 read = [{ fact = "apt_setting", argument = "Unattended-Upgrade::Remove-Unused-Dependencies", finding_when = { not_equals = "true" }, unset_is = "finding" }]
-advice = "unattended-upgrades does not remove packages that nothing needed before its run. By default, it removes only those that its own run leaves behind. To remove the others too, write Unattended-Upgrade::Remove-Unused-Dependencies \"true\"; in /etc/apt/apt.conf.d/99local-unattended. Run apt-get --dry-run autoremove first, because the next run removes each package of that list. Keep one that you use with apt-mark manual and its name. Seawall does not remove packages."
+advice = "By default, unattended-upgrades removes only old kernel packages and the packages that its own run leaves behind. It keeps the other packages that nothing needs. To remove them too, write Unattended-Upgrade::Remove-Unused-Dependencies \"true\"; in /etc/apt/apt.conf.d/99local-unattended. Run apt-get --dry-run autoremove first, because the next run removes each package of that list. Keep one that you use with apt-mark manual and its name. Seawall does not remove packages."
 
 [[check]]
 id = "boot-banner-issue"

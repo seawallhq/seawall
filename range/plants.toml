@@ -3631,8 +3631,8 @@ values = [{ fact = "file_meta", argument = "shells", planted_value = "file 0646 
 # The variant dpkg-unreadable: a line without a colon at the end of the dpkg status file is not
 # a dpkg field, so dpkg-query exits 2, the helper's read fails and the check is check_failed
 # with the reason read_failed. The read has no planted value: it fails. The reads of the packages at,
-# vlock and systemd-coredump fail too, so at-allow-exists, boot-console-lock-tool and
-# boot-coredump-storage-off are check_failed there as well.
+# vlock, systemd-coredump and sudo fail too, so at-allow-exists, boot-console-lock-tool,
+# boot-coredump-storage-off and sudo-installed are check_failed there as well.
 [[plant]]
 check = "package-below-fixed"
 variant = "dpkg-unreadable"
