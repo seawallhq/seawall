@@ -222,7 +222,7 @@ refs_reason = "Neither the STIG nor the CIS Benchmark 1.0.0 of Ubuntu 24.04 has 
 [[check]]
 id = "sysctl-ipv4-all-log-martians"
 title = "IPv4 interfaces (all) log impossible addresses"
-problem = "All network cards may not record false addresses"
+problem = "False addresses may go unrecorded on all network cards"
 means = "Some packets come with an address that cannot be real. A setting makes the server record them. This is the setting for all network cards together. This server does not have the right value now, or its files do not set it for the next start."
 why = "Such packets can be a sign of an attack or of a wrong setup. Without a record, nobody can see them later."
 exposure = "detection"
@@ -237,7 +237,7 @@ refs = "cis-pending"
 [[check]]
 id = "sysctl-ipv4-default-log-martians"
 title = "IPv4 interfaces (default) log impossible addresses"
-problem = "New network cards may not record false addresses"
+problem = "False addresses may go unrecorded on new network cards"
 means = "Some packets come with an address that cannot be real. A setting makes the server record them. This is the setting that a new network card starts with. This server does not have the right value now, or its files do not set it for the next start."
 why = "Such packets can be a sign of an attack or of a wrong setup. Without a record, nobody can see them later."
 exposure = "detection"

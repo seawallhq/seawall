@@ -1446,7 +1446,7 @@ Every step type is guarded ("The lock-out guard on every step").
 
 **Staging.** `crates/protocol` declares each step type and its tables, with `IMPLEMENTED_STEPS` listing those that the helper performs.
 Until a step type is in that list, `StepType::implemented` does not give it, so every part that takes a step type by its name refuses it as an unknown one: the helper with exit 64, the executor with `malformed_request`, and the plan block with `plan_malformed`.
-The area-file loader refuses it too, except `sshd_set`, `config_set` and `sudo_default_set` with their `setting`, `service_disable` and `service_enable` with their `unit`, `file_restrict` with its `path`, `glob_restrict` with its `glob`, `account_lock_empty`, `account_nologin` and `firewall_default_drop`.
+The area-file loader refuses it too, except `sshd_set`, `config_set` and `sudo_default_set` with their `setting`, `service_disable` and `service_enable` with their `unit`, `file_restrict` with its `path`, `glob_restrict` with its `glob`, `sysctl_set` with its `setting`, `kmod_disable` with its `module`, `account_lock_empty`, `account_nologin` and `firewall_default_drop`.
 `Check::plan` returns no plan for such a check: `fix_plan` writes the check line of the finding, then refuses with `fix_not_yet_available`, with the check line in `lines` and the advice of the finding in `detail`.
 `retest` selects such a finding while it is open, as a human-only one, so a fix by hand closes at the next re-test.
 A step type joins the list in the same change that implements it, with its recipe in `crates/protocol/src/recipe.rs` ("The Rust helper").
@@ -1860,7 +1860,10 @@ The keys:
 *   `fix` has `step`, which can be a staged step type, and its table key (`setting`, `path`, `glob`, `unit`, `module`, `ruleset`, `mount` and `option`).
     `sshd_set` takes `setting`, an entry of `sshd_settings` whose keyword is the argument of an `sshd_option` read of the check.
     `config_set` takes `setting` too, an entry of `config_settings` such as `"login_defs PASS_MAX_DAYS-365"`: the file id and the key are the argument of a `config_value` read of the check.
+    For an entry of the file id `limits`, such as `"limits core-0"`, the key is the argument of a `limits` read instead.
     `sudo_default_set` takes `setting`, an entry of `sudo_settings`, and the check must read `sudo_defaults`.
+    `sysctl_set` takes `setting`, an entry of `sysctl_settings` whose key is the argument of a `sysctl` read of the check.
+    `kmod_disable` takes `module`, an entry of `modules` that is the argument of a `kmod` read of the check.
     `account_lock_empty` and `account_nologin` take no key, and the check must read `accounts`.
     `service_disable` takes `unit`, an entry of `units_disable`, and the check must read the fact `unit`.
     `service_enable` takes `unit`, an entry of `units_enable`, and the check must read the unit that the entry stands for.
@@ -1996,7 +1999,7 @@ For each area: the number of checks, the facts, the reversible steps, the human-
 | `sudo` | 10 | `sudo_defaults`, `sudo_rules`, `file_meta`, `glob_meta`, `pam_stack`, `groups`, `package_version` | `sudo_default_set` (`use_pty`, `logfile`, `timestamp_timeout`) | `NOPASSWD` rules, `!authenticate` and `exempt_group` settings: removing one can break automation the tool cannot see. Who can use `su`: the site's choice |
 | `accounts` | 32 | `accounts`, `groups`, `shells`, `root_path`, `shell_settings`, `config_value`, `account_state` | `config_set` (`PASS_MAX_DAYS`, `PASS_MIN_DAYS`, `PASS_WARN_AGE`, `ENCRYPT_METHOD`, `UMASK`, `INACTIVE`), `account_lock`, `account_lock_empty`, `account_nologin` | Aging of existing accounts: a maximum age on an old password expires it at once. UID 0 other than root, duplicate UIDs, GIDs and names, members of `shadow`: a person decides which account is wrong. The root password |
 | `pam` | 21 | `pam_stack`, `config_value` | `config_set` of `pwquality` (drop-in) and `faillock` (line) | Adding or removing a PAM module, or removing `nullok`: PAM governs every login path, the console included, and `ssh_reconnect` tests only the tool's key login. Debian's `pam-auth-update` also rewrites the files. The `config_set` checks require the module check |
-| `sysctl` | 36 | `sysctl`, `sysctl_persisted` | `sysctl_set` | None |
+| `sysctl` | 36 | `sysctl`, `sysctl_persisted` | `sysctl_set` | `kernel.kexec_load_disabled`: only a reboot clears it, so no reverse exists |
 | `kmod` | 15 | `kmod` | `kmod_disable` | A module in use: unloading it breaks its user. The finding stays, and the advice says so. `squashfs` while `snapd` runs |
 | `files` | 32 | `file_meta`, `glob_meta`, `scan` (class `log_file`) | `file_restrict`, `glob_restrict`, `logfile_restrict` | None among the listed paths. A log file that `logrotate` recreates wide returns, and the advice names its `create` line |
 | `scans` | 5 | `scan` | None | A setuid file that no package owns or that differs from its package is a sign of compromise or a local install: a person investigates, and a change destroys evidence. World-writable files, folders without the sticky bit and files without an owner belong to the site's users |
@@ -2007,7 +2010,7 @@ For each area: the number of checks, the facts, the reversible steps, the human-
 | `cron` | 11 | `file_meta`, `glob_meta`, `unit`, `package_version` | `file_restrict`, `glob_restrict`, `service_enable` of `cron` | `cron.allow` and `at.allow`: the people are the site's. A user who is not listed can no longer change their cron jobs or schedule an `at` job |
 | `mounts` | 26 | `mount`, `mount_persisted` | `mount_option_add`, if A2 holds | A separate partition for `/tmp`, `/var`, `/var/tmp`, `/var/log`, `/var/log/audit` or `/home`: no reverse. Until A2 is checked, the option checks are human-only too |
 | `firewall` | 8 | `firewall_input`, `listening_ports`, `listening`, `seawall_tables` | `firewall_default_drop`, `firewall_restrict_port` | A target with ufw or firewalld active: advice in that tool's terms |
-| `boot` | 18 | `os_release`, `file_meta`, `grub_password`, `kernel_cmdline`, `banner`, `apparmor`, `limits`, `config_value`, `apt_setting` | `file_restrict` of `grub.cfg`, `config_set` of `coredump` and a `limits.d` drop-in, `sysctl_set` of `fs.suid_dumpable` | The upgrade of a release without security updates: a person's project. The bootloader password: a secret. AppArmor at boot and enforce mode: a reboot, and enforce mode can stop a program. Banner text: the site's legal text. Automatic security updates: they upgrade packages |
+| `boot` | 18 | `os_release`, `file_meta`, `grub_password`, `kernel_cmdline`, `banner`, `apparmor`, `limits`, `config_value`, `package_version`, `sysctl`, `apt_setting` | `file_restrict` of `grub.cfg`, `config_set` of `coredump` and a `limits.d` drop-in | The upgrade of a release without security updates: a person's project. The bootloader password: a secret. AppArmor at boot and enforce mode: a reboot, and enforce mode can stop a program. Banner text: the site's legal text. Automatic security updates: they upgrade packages |
 | `packages` | 5 | [check_library_advisories.md](check_library_advisories.md) | None | Upgrades are a non-goal |
 
 The counts come from [check_library_catalogue.md](check_library_catalogue.md) and add up to 342: 226 with a reversible fix and 116 advice only.
@@ -2372,11 +2375,12 @@ Ubuntu 26.04 LTS adds three machines.
     QEMU of RHEL and its rebuilds has no device `loader`, so `up.sh` asks QEMU first, and starts the machines without the devices and with a line on standard error when there is none.
     The devices can go when no range host has a firmware of that release without the upstream fix, edk2 commit `e4f99a85`, which edk2-stable202602 has.
 *   **`range/plants.toml`.** One `[[plant]]` per check id, with optional `distributions` and `variant`, `planted` and `clean` (lists of actions) and `values` (per read, `planted_value` and `clean_value`, which `plant_tests.rs` evaluates), or `not_on_range` with its reason and `values` only.
-    The actions are a closed list: `write_file` (path, content, mode, owner, group), `append_line` (path, line), `chmod` (path, mode), `set_field` (path, name, field, value), `chown`, `remove` (path), `sysctl` (key, value), `systemctl` (verb `enable-now`, `disable`, `disable-now`, `try-reload-or-restart`, `mask-now` or `unmask`, unit), `useradd` (name, uid, shell, password `empty` or `locked`), `groupadd` (name), `install_package` (name, snapshot version), `remove_package` (name), which purges a package that the image has, `modprobe`, `second_disk` (mount point, file system, options), `boot_kernel` (version), `create_files` (folder, count), `move_aside` (path), `crash_unit` (name, seconds).
+    The actions are a closed list: `write_file` (path, content, mode, owner, group), `append_line` (path, line), `chmod` (path, mode), `set_field` (path, name, field, value), `chown`, `remove` (path), `sysctl` (key, value), `systemctl` (verb `enable-now`, `disable`, `disable-now`, `try-reload-or-restart`, `mask-now` or `unmask`, unit), `useradd` (name, uid, shell, password `empty` or `locked`), `groupadd` (name), `install_package` (name, snapshot version), `remove_package` (name), which purges a package that the image has, `modprobe` (module), `second_disk` (mount point, file system, options), `boot_kernel` (version), `create_files` (folder, count), `move_aside` (path), `crash_unit` (name, seconds).
     Its loader is `crates/checks/src/plants.rs`.
     The loader refuses by name the actions of its list `NOT_BUILT` and the password `locked`.
     It also refuses an unknown key at any level and a value that the fact cannot print.
     A plant without a variant or `not_on_range` needs one or more `planted` actions.
+    `sysctl` sets the running value only, so a plant writes the file of the next start with `write_file`.
     The loader refuses `/` and any path that ends in `/` as the path of `write_file`, `append_line`, `chmod` and `remove`.
     `set_field` changes one field of each entry of a name in `/etc/passwd`, `/etc/shadow` or `/etc/group`, such as the password of `root`, and the file keeps its owner and mode.
     The loader refuses another file, field 1, which is the name, a field that the file does not have, and a value with a colon, a backslash or a control character.
