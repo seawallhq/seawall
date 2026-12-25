@@ -45,6 +45,17 @@ fn what_modprobe_would_do() {
             format!("{}{}", install("/bin/false"), install("/bin/echo x")),
             "loadable",
         ),
+        // A dependency has a command that loads it, and the module itself is disabled.
+        (
+            format!(
+                "{}{OTHER}{}",
+                install("/sbin/modprobe --ignore-install dep"),
+                install("/bin/false")
+            ),
+            "disabled",
+        ),
+        // `alias t2 off` in a file of `modprobe.d`.
+        (String::new(), "disabled"),
         // An alias: of a module, with a disabled module before it, and of a built-in one.
         (OTHER.to_string(), "loadable"),
         (format!("{}{OTHER}", install("/bin/false")), "loadable"),
@@ -66,7 +77,6 @@ fn what_modprobe_would_do() {
         assert_eq!(state(name, "insmod /a/b.ko \nbuiltin u_v\n"), Ok("absent"));
     }
     for output in [
-        "",
         "\n",
         "insmod\n",
         "insmod /a/t2\n",

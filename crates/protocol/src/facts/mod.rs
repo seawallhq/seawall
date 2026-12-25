@@ -259,8 +259,9 @@ impl Fact {
     }
 
     /// Whether the words have the form of the ids of the fact's table, and the table does not hold
-    /// them: a path id, a glob id, a PAM service, or a file id with a key. A later version can have
-    /// such an id, so a batch gives it an entry of its own, as it does for an unknown fact.
+    /// them: a path id, a glob id, a PAM service, a file id with a key, a boot parameter, a banner
+    /// id or an APT key. A later version can have such an id, so a batch gives it an entry of its
+    /// own, as it does for an unknown fact.
     pub fn is_unknown_id(self, words: &[&str]) -> bool {
         let forms = self.arguments();
         !forms.is_empty()

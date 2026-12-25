@@ -24,6 +24,19 @@ fn a_password_counts_with_a_superuser() {
         ("superusers=a\npassword a b".to_string(), "set"),
         ("set superusers=a; password a b".to_string(), "set"),
         ("set superusers=a\npassword a".to_string(), "unset"),
+        // Blocks on one line.
+        (
+            format!("if [ -z \"$x\" ]; then set superusers=\"root\"; {HASH}; fi"),
+            "set",
+        ),
+        (
+            format!("function auth {{ set superusers=root; {HASH}; }}"),
+            "set",
+        ),
+        (
+            "set superusers=a\npassword_pbkdf2 ${user} ${hash}".to_string(),
+            "set",
+        ),
         // A later line empties the list.
         (
             format!("set superusers=\"root\"\n{HASH}\nset superusers=\"\""),

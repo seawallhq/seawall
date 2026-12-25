@@ -840,11 +840,13 @@ The fact has these limits:
 
 The second word of `kmod` says whether `modprobe <module>` can load the module:
 
-*   `disabled`: an `install` line, such as one in `/etc/modprobe.d/`, runs `/bin/false` or `/bin/true` in place of the module. The same programs in `/usr/bin/` count too. Any other command gives `loadable`, because it can load the module.
+*   `disabled`: an `install` line, such as one in `/etc/modprobe.d/`, runs `/bin/false` or `/bin/true` in place of the module. The same programs in `/usr/bin/` count too. Any other command gives `loadable`, because it can load the module. A line `alias <module> off` also gives `disabled`.
 *   `absent`: the running kernel has no such module, or has it built in.
 *   `loadable`: everything else. A module with only a `blacklist` line is `loadable`, because `modprobe` still loads it by its name.
 
 Ask for a module by its own name and not by an alias. An alias can stand for several modules. When only one of them is disabled, `kmod` can print `disabled` for the alias.
+
+`kmod` can print `loadable` for a module that cannot load. When an `install` line disables another module that this one needs, `modprobe` stops at that module. For a module that only a `softdep` line names, `modprobe` goes on. Its output does not show the difference, so `kmod` prints `loadable` in both cases.
 
 An upgrade can remove the files of the running kernel. `kmod` then exits 1 for a module that it does not find. Restart the target and read the fact again.
 
@@ -853,7 +855,12 @@ An upgrade can remove the files of the running kernel. `kmod` then exits 1 for a
 *   A password in another file that `grub.cfg` reads with `source` does not count. The fact prints `unset`, although GRUB asks for the password.
 *   A password in a block that GRUB does not run counts, such as in an `if` that is false. The fact prints `set`, although GRUB asks for no password. Check this at the console of the target.
 
-`banner` prints `os-info` for a text with `Debian` or `Ubuntu` before a version number, such as `Debian GNU/Linux 13`. The name alone gives `no-os-info`. The escapes `\S`, `\s`, `\r`, `\m` and `\v` give `os-info` too. The login program puts the system, its version or its machine type in their place. The helper reads neither `/etc/issue.d/` nor the message that the scripts of `/etc/update-motd.d/` print.
+`banner` prints `os-info` in these two cases:
+
+*   The text has `Debian` or `Ubuntu` before a version number, such as `Debian GNU/Linux 13`, in upper or lower case. The name alone gives `no-os-info`.
+*   `/etc/issue` has one of the escapes `\S`, `\s`, `\r`, `\m` and `\v`. The login program puts the system, its version or its machine type in their place. The other two files print as they are, so a backslash there is plain text.
+
+The helper reads neither `/etc/issue.d/` nor the message that the scripts of `/etc/update-motd.d/` print.
 
 `apparmor` prints `enabled 0 0 0` when AppArmor is on and no profile is loaded. When AppArmor is on and `aa-status` is missing, the fact exits 1.
 

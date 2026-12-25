@@ -5,6 +5,9 @@
 
 use super::is_space;
 
+/// The words that can stand before a command on its line.
+const KEYWORDS: [&str; 7] = ["if", "elif", "while", "until", "then", "else", "do"];
+
 /// `set` when the file has a password and names a superuser, else `unset`. With no superuser, GRUB
 /// asks for no password. Never a password or a hash.
 pub fn password(text: &str) -> &'static str {
@@ -13,8 +16,13 @@ pub fn password(text: &str) -> &'static str {
         if line.trim_start_matches(is_space).starts_with('#') {
             continue;
         }
-        for command in line.split(';') {
-            let words: Vec<&str> = command.split(is_space).filter(|w| !w.is_empty()).collect();
+        // A `{` opens a block, but not the one of a variable such as `${user}`.
+        for command in line.replace("${", "$").split([';', '{']) {
+            let words: Vec<&str> = command
+                .split(is_space)
+                .filter(|w| !w.is_empty())
+                .skip_while(|w| KEYWORDS.contains(w))
+                .collect();
             match words[..] {
                 ["password" | "password_pbkdf2", _, _, ..] => password = true,
                 ["unset", "superusers", ..] => superusers = false,

@@ -34,12 +34,21 @@ pub fn is_loaded(name: &str, text: &str) -> Result<bool, ParseError> {
 /// `disabled`, or `absent` for a module that is built in and so not there to load.
 ///
 /// The lines of the modules that this one needs come before its own, and the lines of a `softdep`
-/// with `post` after it. So neither the first nor the last line decides alone.
+/// with `post` after it. So neither the first nor the last line decides alone, but the last
+/// `install` line is the one of this module when it has one.
+///
+/// When a module that this one needs is disabled, `modprobe` stops there, and the answer is still
+/// `loadable`: the output does not tell such a module from one of a `softdep`, whose failure
+/// `modprobe` ignores.
 pub fn state(name: &str, text: &str) -> Result<&'static str, ParseError> {
+    // `alias <name> off` in `modprobe.d` leaves nothing to load.
+    if text.is_empty() {
+        return Ok("disabled");
+    }
     let name = normal(name);
     // The module is there, it is built in, an `insmod` line comes after the last `install` line.
     let (mut own, mut own_builtin, mut loads) = (false, false, false);
-    // Whether each `install` line loads nothing. `None` with no such line.
+    // Whether the last `install` line loads nothing. `None` with no such line.
     let mut disabled = None;
     for line in lines(text) {
         let (word, rest) = line.split_once(' ').ok_or(FORM)?;
@@ -50,7 +59,7 @@ pub fn state(name: &str, text: &str) -> Result<&'static str, ParseError> {
             }
             "builtin" => own_builtin |= normal(rest.trim()) == name,
             "install" => {
-                disabled = Some(disabled.unwrap_or(true) && loads_nothing(rest));
+                disabled = Some(loads_nothing(rest));
                 loads = false;
             }
             _ => return Err(FORM),

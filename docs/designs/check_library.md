@@ -1196,7 +1196,10 @@ The base design's 7 facts keep their logic, in the modules `os_release`, `sshd`,
     `loadable` is a module with an `insmod` line of its own, and `absent` one that is built in or that the folder of the running kernel does not have.
     `disabled` is a module whose `install` command is `/bin/false`, `/bin/true` or one of these two in `/usr/bin`, with nothing after it but plain words, because `modprobe` prints the options of the module there.
     Any other command gives `loadable`, because a shell runs it and it can load the module.
+    Of several `install` lines, the last one decides, because the lines of the modules that a module needs come before its own.
+    A module that `alias <module> off` turns off is `disabled` too: `modprobe` then prints nothing and exits 0.
     A `blacklist` line alone leaves a module `loadable`, because `modprobe <name>` still loads it.
+    A module that needs a disabled module is `loadable`, although `modprobe` stops at the disabled one: the output does not tell a needed module from one of a `softdep` line, whose failure `modprobe` ignores.
     When the folder of the running kernel is missing, `modprobe` finds no module at all, so the fact cannot be read.
 *   **`apparmor`** is `disabled` when `/sys/module/apparmor/parameters/enabled` is missing or not `Y`.
     Else the counts come from the text of `aa-status`, where each count line must stand once.
@@ -1204,7 +1207,9 @@ The base design's 7 facts keep their logic, in the modules `os_release`, `sshd`,
     Exit 2 of `aa-status` means that no profile is loaded and gives `enabled 0 0 0`.
 *   **`grub_password`** is `set` with a `password` or `password_pbkdf2` line and a `superusers` list that is not empty, because GRUB asks for no password without a superuser.
     It reads the lines of `grub.cfg` and not the script: it follows no `source` line, and a line in a block that GRUB does not run counts.
-*   **`banner`** is `os-info` with one of the escapes `\S`, `\s`, `\r`, `\m` and `\v` of `agetty`, or with `Debian` or `Ubuntu` before a version number, also with `GNU/Linux` between them.
+*   **`banner`** is `os-info` with `Debian` or `Ubuntu` before a version number, in upper or lower case, also with `GNU/Linux` between them.
+    In `issue`, one of the escapes `\S`, `\s`, `\r`, `\m` and `\v` is `os-info` too, because `agetty` prints the system, its version or its machine type in their place.
+    Nothing replaces them in `issue_net` and `motd`, so a backslash there is plain text.
     The name alone does not count, because the stock `/etc/motd` of Debian has it.
 *   **`apt_setting`** asks for the one key, so no other setting of APT is read.
     `yes`, `true`, `with`, `on`, `enable` and `1` print as `true`, and `no`, `false`, `without`, `off`, `disable` and `0` as `false`, in any case.

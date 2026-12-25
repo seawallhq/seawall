@@ -46,6 +46,8 @@ fn the_order_of_the_assignments() {
             "unset",
         ),
         (&["net.ipv4.conf.lo.tag 1"], "unset"),
+        // A carriage return and a NUL byte end a line too.
+        (&["# a\rnet.ipv4.conf.lo.tag=1\0# b"], "1"),
         (&["net.ipv4.conf.lo.tag=1\\\n2"], "1\\"),
         (&["net.ipv4.conf.lo.tag="], "empty"),
         (&["net.ipv4.conf.lo.tag=a=b"], "a=b"),

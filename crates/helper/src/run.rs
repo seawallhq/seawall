@@ -1,9 +1,11 @@
 //! Runs the programs of both sides: by absolute path, in the folder `/`, with the environment cleared
 //! except `PATH` and `LC_ALL`, and no shell (docs/designs/check_library.md, "The Rust helper", "Code rules").
-//! Standard error goes to `/dev/null`, except in [`run_with_stderr`], which the read of the ruleset
-//! uses to say why `nft` failed. [`run`] captures standard output, as the shell's `$(...)` does. The
-//! write modes send the standard output of every other program to `/dev/null`, as the shell's
-//! `exec >/dev/null 2>/dev/null` of `enter_write_mode` does: [`status`] and [`run_with_input`].
+//! Standard error goes to `/dev/null`, except in [`run_with_stderr`]. The read of the ruleset uses
+//! it to say why `nft` failed. The read of `kmod` uses it to see whether `modprobe` found the
+//! module, and never quotes it, because it can hold a line of `modprobe.d` with a secret. [`run`]
+//! captures standard output, as the shell's `$(...)` does. The write modes send the standard output
+//! of every other program to `/dev/null`, as the shell's `exec >/dev/null 2>/dev/null` of
+//! `enter_write_mode` does: [`status`] and [`run_with_input`].
 
 use std::fmt;
 use std::io::{self, Write};

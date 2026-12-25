@@ -26,7 +26,7 @@ use protocol::parse::{
     sysctl_d, systemd_show,
 };
 use protocol::tables::{
-    APT_KEYS, CMDLINE_PARAMS, CONFIG_FILES, CONFIG_KEYS, PAM_ARGUMENTS, config_file,
+    APT_KEYS, BANNERS, CMDLINE_PARAMS, CONFIG_FILES, CONFIG_KEYS, PAM_ARGUMENTS, config_file,
 };
 
 /// The inputs of each property. Not below 256, so that a rare form still comes up.
@@ -371,7 +371,9 @@ fn edited_grub() {
 #[test]
 fn edited_banner() {
     check(CASES, edited(texts("banner", all)), |text| {
-        let _ = read("os_info", &text, || banner::os_info(&text));
+        for (id, _) in BANNERS {
+            let _ = read("os_info", &text, || banner::os_info(id, &text));
+        }
         Ok(())
     });
 }

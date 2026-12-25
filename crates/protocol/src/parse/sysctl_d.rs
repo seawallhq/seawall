@@ -32,10 +32,13 @@ pub fn one_line(value: &str) -> String {
 }
 
 /// The value that the files set for the key, or `unset`. The texts are in the order in which the
-/// program reads the files.
+/// program reads the files. A carriage return and a NUL byte end a line, as they do there.
 pub fn persisted<T: AsRef<str>>(key: &str, texts: &[T]) -> Result<String, ParseError> {
     let mut list: Vec<Assignment> = Vec::new();
-    for line in texts.iter().flat_map(|text| text.as_ref().split('\n')) {
+    for line in texts
+        .iter()
+        .flat_map(|text| text.as_ref().split(['\n', '\r', '\0']))
+    {
         let Some(new) = assignment(line) else {
             continue;
         };

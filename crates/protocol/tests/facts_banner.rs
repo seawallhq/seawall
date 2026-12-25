@@ -4,6 +4,7 @@ mod common;
 
 use protocol::facts::Fact;
 use protocol::parse::banner::os_info;
+use protocol::tables::BANNERS;
 
 use common::{fixture, takes_one_argument};
 
@@ -14,6 +15,8 @@ fn arguments() {
 
 #[test]
 fn what_tells_the_system() {
+    let ids = BANNERS.map(|(id, _)| id);
+    // Only `agetty` replaces the escapes, and it reads `/etc/issue`.
     for text in [
         r"\S",
         r"\s",
@@ -23,12 +26,27 @@ fn what_tells_the_system() {
         r"a \\\r",
         r"\S{VERSION_ID}",
         r"\n\r",
+    ] {
+        for id in ids {
+            let want = if id == "issue" {
+                "os-info"
+            } else {
+                "no-os-info"
+            };
+            assert_eq!(os_info(id, text), want, "{id} {text:?}");
+        }
+    }
+    for text in [
         "Debian 13",
         "Debian GNU/Linux 12",
         "a\nUbuntu\t24.04.5 LTS",
         "Ubuntu, Ubuntu 22",
+        "UBUNTU 24.04 LTS - AUTHORIZED USE ONLY",
+        "debian gnu/linux 13",
     ] {
-        assert_eq!(os_info(text), "os-info", "{text:?}");
+        for id in ids {
+            assert_eq!(os_info(id, text), "os-info", "{id} {text:?}");
+        }
     }
     for text in [
         "",
@@ -46,20 +64,22 @@ fn what_tells_the_system() {
         "Debian GNU/Linux GNU/Linux 13",
         "The 13 rules",
     ] {
-        assert_eq!(os_info(text), "no-os-info", "{text:?}");
+        for id in ids {
+            assert_eq!(os_info(id, text), "no-os-info", "{id} {text:?}");
+        }
     }
 }
 
 /// The stock files: the `motd` of Debian has the name of the system and no version.
 #[test]
 fn fixtures_banner() {
-    for (name, want) in [
-        ("debian-13.issue", "os-info"),
-        ("debian-13.issue.net", "os-info"),
-        ("debian-13.motd", "no-os-info"),
-        ("ubuntu-24.04.issue", "os-info"),
-        ("ubuntu-24.04.issue.net", "os-info"),
+    for (id, name, want) in [
+        ("issue", "debian-13.issue", "os-info"),
+        ("issue_net", "debian-13.issue.net", "os-info"),
+        ("motd", "debian-13.motd", "no-os-info"),
+        ("issue", "ubuntu-24.04.issue", "os-info"),
+        ("issue_net", "ubuntu-24.04.issue.net", "os-info"),
     ] {
-        assert_eq!(os_info(&fixture("banner", name)), want, "{name}");
+        assert_eq!(os_info(id, &fixture("banner", name)), want, "{name}");
     }
 }
