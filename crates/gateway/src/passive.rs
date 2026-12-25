@@ -546,7 +546,10 @@ mod tests {
             assert_eq!(start.elapsed(), limit);
             judged
         });
-        assert!(judged.truncated);
+        assert_eq!(
+            outcome_entry("a.example", judged.truncated),
+            json!({ "domain": "a.example", "truncated": "time" })
+        );
         assert_eq!(
             words(&judged.lines),
             [

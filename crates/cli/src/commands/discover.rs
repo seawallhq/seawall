@@ -9,6 +9,7 @@
 //! The exit code is 0 without `--wait` when the run started. With it, the run must also be
 //! `completed` with at least one check, and every check `clean`.
 
+use std::mem;
 use std::path::{Path, PathBuf};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -92,9 +93,8 @@ fn discover_with(
     // The answer of the gateway bounds the wait, so a number that no clock holds waits for ever.
     let end = asked.checked_add(Duration::from_secs(seconds));
     let read = loop {
-        match tail.lines_of(id) {
-            Ok(lines) => run.take(lines, &mut print),
-            Err(e) => break Err(e),
+        if let Err(e) = tail.read(id, &mut run, &mut print) {
+            break Err(e);
         }
         let left = end.map_or(poll, |end| end.saturating_duration_since(Instant::now()));
         if run.outcome.is_some() || left.is_zero() {
@@ -102,7 +102,10 @@ fn discover_with(
         }
         thread::sleep(poll.min(left));
     };
-    let fingerprint = tail.fingerprint().or(fingerprint);
+    let fingerprint = run
+        .last
+        .and_then(|seq| tail.fingerprint(seq))
+        .or(fingerprint);
     fields.push(("checks", Value::from(run.checks.clone())));
     fields.push(("outcome", json!(run.outcome)));
     let mut outcome = Outcome::success(fields, Vec::new(), fingerprint);
@@ -151,12 +154,32 @@ struct Run {
     refusal: Option<Value>,
     /// The state of the `outcome` line.
     outcome: Option<String>,
+    /// The `seq` of the last line.
+    last: Option<u64>,
+    /// What the command printed.
+    printed: Vec<String>,
 }
 
 impl Run {
-    /// Takes the next lines of the run and prints those that the command shows.
+    /// Forgets the lines of the run, but not what the command printed.
+    fn forget(&mut self) {
+        *self = Run {
+            printed: mem::take(&mut self.printed),
+            ..Run::default()
+        };
+    }
+
+    /// Takes the next lines of the run and prints those that the command shows, each text once.
     fn take(&mut self, lines: Vec<Value>, print: &mut impl FnMut(&str)) {
+        let printed = &mut self.printed;
+        let mut show = |text: String| {
+            if !printed.contains(&text) {
+                print(&text);
+                printed.push(text);
+            }
+        };
         for mut line in lines {
+            self.last = line["seq"].as_u64().or(self.last);
             let state = str_of(line.get("state")).to_owned();
             let mut outputs = line["outputs"].take();
             match str_of(line.get("kind")) {
@@ -168,12 +191,12 @@ impl Run {
                         "reason": outputs["reason"],
                         "results": outputs["results"].take(),
                     });
-                    print(&check_line(&check));
+                    show(check_line(&check));
                     self.checks.push(check);
                 }
                 "refusal" => self.refusal = Some(outputs),
                 "outcome" => {
-                    print(&format!("outcome: {state}"));
+                    show(format!("outcome: {state}"));
                     self.outcome = Some(state);
                 }
                 _ => {}
@@ -192,8 +215,6 @@ impl Run {
 struct Tail {
     record: PathBuf,
     follower: Follower,
-    /// The `seq` of the last line of the run that was read, and 0 before the first one.
-    last: u64,
 }
 
 impl Tail {
@@ -204,42 +225,39 @@ impl Tail {
         Ok(Tail {
             record: record.to_path_buf(),
             follower,
-            last: 0,
         })
     }
 
-    /// The new lines of the run, in order. When something that was read before is another now, such
-    /// as a line that the gateway took back, it reads the whole record again.
-    fn lines_of(&mut self, run: &str) -> Result<Vec<Value>, evidence::Error> {
-        let last = self.last;
-        let new = |line: &Value| {
-            let is_new = line["corr"] == run && line["seq"].as_u64() > Some(last);
-            is_new.then(|| line.clone())
-        };
-        let lines = match self.follower.poll(new)? {
+    /// Reads the new lines of the run with this id into `run`. When something that was read before is
+    /// another now, such as a line that the gateway took back, it reads the whole record again and
+    /// `run` starts again.
+    fn read(
+        &mut self,
+        id: &str,
+        run: &mut Run,
+        print: &mut impl FnMut(&str),
+    ) -> Result<(), evidence::Error> {
+        let of_run = |line: &Value| (line["corr"] == id).then(|| line.clone());
+        let lines = match self.follower.poll(of_run)? {
             News::Lines(lines) => lines,
             News::Again => {
                 let mut follower = Follower::open(&self.record)?;
                 let mut lines = Vec::new();
                 for file in 0..follower.files() {
-                    lines.extend(follower.check(file..file + 1, new)?);
+                    lines.extend(follower.check(file..file + 1, of_run)?);
                 }
                 self.follower = follower;
+                run.forget();
                 lines
             }
         };
-        if let Some(seq) = lines.last().and_then(|line| line["seq"].as_u64()) {
-            self.last = seq;
-        }
-        Ok(lines)
+        run.take(lines, print);
+        Ok(())
     }
 
-    /// The fingerprint of the last line of the run that was read.
-    fn fingerprint(&self) -> Option<String> {
-        if self.last == 0 {
-            return None;
-        }
-        self.follower.fingerprint_at(self.last).ok().flatten()
+    /// The fingerprint of the line with this `seq`, if it was read.
+    fn fingerprint(&self, seq: u64) -> Option<String> {
+        self.follower.fingerprint_at(seq).ok().flatten()
     }
 }
 
@@ -434,6 +452,45 @@ mod tests {
             let checks = printed.iter().filter(|line| line.starts_with("a.example "));
             assert_eq!(json["checks"].as_array().unwrap().len(), checks.count());
         }
+    }
+
+    /// The gateway takes back a line that it could not write to the disk, and the next line gets its
+    /// `seq`. A reader can have seen the first one.
+    #[test]
+    fn a_line_that_was_taken_back_does_not_hide_the_next_one() {
+        let dir = std::env::temp_dir().join(format!("dsc-{}-back", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let mut writer = Writer::open(&dir, 1 << 20).unwrap();
+        writer.append(&outcome(OTHER, State::Completed)).unwrap();
+        let mut tail = Tail::open(&dir).unwrap();
+        let clean = check(RUN, "spf-missing", State::Clean, None);
+        writer.append(&clean).unwrap();
+        let path = dir.join("evidence-000001.jsonl");
+        let kept = fs::metadata(&path).unwrap().len();
+        let lost = check(RUN, "caa-missing", State::Clean, None);
+        writer.append(&lost).unwrap();
+        drop(writer);
+
+        let mut run = Run::default();
+        let mut printed = Vec::new();
+        let mut print = |line: &str| printed.push(line.to_owned());
+        tail.read(RUN, &mut run, &mut print).unwrap();
+        assert_eq!(run.checks.len(), 2);
+        let file = fs::File::options().write(true).open(&path).unwrap();
+        file.set_len(kept).unwrap();
+        let mut writer = Writer::open(&dir, 1 << 20).unwrap();
+        let end = writer.append(&outcome(RUN, State::Failed)).unwrap();
+        tail.read(RUN, &mut run, &mut print).unwrap();
+        assert_eq!(run.outcome.as_deref(), Some("failed"));
+        assert_eq!(run.checks.len(), 1);
+        assert_eq!(tail.fingerprint(run.last.unwrap()), Some(end));
+        let expected = [
+            "a.example spf-missing clean",
+            "a.example caa-missing clean",
+            "outcome: failed",
+        ];
+        assert_eq!(printed, expected);
+        fs::remove_dir_all(dir).unwrap();
     }
 
     /// A record that cannot be read starts no run.

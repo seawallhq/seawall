@@ -71,7 +71,10 @@ fn a_lapsed_domain_gets_no_passive_run() {
         None
     );
     service.no_lookup();
-    assert_eq!(gateway.lines().len(), count + 1);
+    // The service is asked first, so without it the reason is another one.
+    drop(service);
+    refused(&gateway.send(&discover(A)), "lookup_unavailable");
+    assert_eq!(gateway.lines().len(), count + 2);
     gateway.verify();
 }
 
