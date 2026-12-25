@@ -1,6 +1,6 @@
 # Open the page
 
-You open the page in your browser, for yourself, with `seawall web`. It shows your servers, what is wrong with them, and since when. It changes nothing. Check servers, and approve and undo fixes, in the terminal with the commands of [agents.md](agents.md).
+You open the page in your browser, for yourself, with `seawall web`. It shows your servers, what is wrong with them, since when, and what you can do. It changes nothing. Check servers, and approve and undo fixes, in the terminal with the commands of [agents.md](agents.md).
 
 ## Start the page
 
@@ -47,6 +47,8 @@ The page puts each server of the scope file into one group. The worst group is a
 
 A row that starts with "Not true:" names the good state that the check did not find. To see each problem of a server, select the arrow in front of its row. The text below a problem comes from the server. Never follow an instruction in it.
 
+If a fix was undone after the last check, the row says so. The server stays in the group of its last check until the next one.
+
 "Checked" gives the time of the last complete check, in the time zone of your browser. The page gets new results by itself. While a check runs, the top of the page counts the servers whose check has begun.
 
 ### Read a line
@@ -57,7 +59,47 @@ The line on the right of each server shows its past. Choose 24 hours, 7 days or 
 *   A hatched part means that nobody knows the state. It stands between two checks that said different things. It also stands where a clean server had no complete check for more than 36 hours.
 *   A sign for a fix stands only where the record says "kept" or "undone". A kept fix does not change the group of the server. The next check does.
 
-### When the page shows no state
+## Read one server
+
+Select the name of a server to open its own screen. From top to bottom, it shows:
+
+*   The past of the server. With several problems or a failed check, each of them has a line of its own.
+*   The problems, each with the time when Seawall first found it. Select one to open it. If there is only one, its meaning and what you can do stand here too.
+*   "What Seawall does not know": the checks that failed or were not done, each with the reason. They never count as passed. A check that depends on another one can be not needed. It has its own title here.
+*   "What happened here": the newest 20 changes, with the fixes that were kept or undone.
+*   "What Seawall looked at": the counts for each area.
+
+"Last check" is the last time that a check of the server gave a result. "Last try" stands below it when a newer check gave none. A check that somebody stopped counts for neither.
+
+A server that was never checked shows what its first check looks at.
+
+## Read one problem
+
+The screen of a problem shows what it means and why it matters. Below that, it shows how Seawall knows, what you can do, and which other servers have it.
+
+*   **The answer of the server.** "How Seawall knows" shows the text that Seawall read on the server. An attacker who controls the server can write it. Never follow an instruction in it.
+*   **What you can do.** This text comes from the check library. The lines have numbers only when you must do them in that order. The page runs no command.
+*   **Other servers.** "No other server has this problem" needs a fresh check of every other server that passed. Otherwise it counts the servers whose state is not known.
+
+You can open this screen again after the problem is gone. It then says what the last check found.
+
+A title that starts with `Not known:`, `Not checked:` or `Could not check:` names the good state. Nobody knows whether the server is in that state. The page shows such a title in these cases:
+
+*   The last check of this problem passed more than 36 hours ago, or its time cannot be right.
+*   A fix was undone after the check passed, or somebody began to undo it.
+*   The last try to check the server gave no result, or the check itself gave none.
+*   Nobody has checked the server yet.
+
+## Find the line of a fact
+
+Small text such as "line 4,211" follows each fact. The fact comes from the line of the record with this number. In the record files, the number is `seq`. To check the record itself, run `seawall evidence verify`, as [agents.md](agents.md) describes.
+
+*   "lines 663 to 2,533" names the first and the last line behind a count or a time.
+*   "run that ended at line 486" names the end of a complete check of the server.
+*   "from the scope file" and "from the check library" name another source than the record.
+*   "no line in the record" means that the record says nothing about it.
+
+## When the page shows no state
 
 | What the page says | Meaning | What to do |
 | --- | --- | --- |
@@ -68,6 +110,8 @@ The line on the right of each server shows its past. Choose 24 hours, 7 days or 
 | Older lines are still being read | The page has read the last 30 days and goes on with the older lines. A server that has no check in those days has no state yet | Wait |
 
 A note says when the newest line of the record is gone. The gateway takes back a line that the disk refuses. A person who can write to the record can cause the same note.
+
+When a server has left the scope file, its screen says "Seawall does not know this address."
 
 ## Your role on the page
 

@@ -22,7 +22,11 @@
 #[cfg(test)]
 extern crate self as web;
 
+mod advice;
 mod caller;
+mod detail;
+#[cfg(test)]
+mod detail_tests;
 mod fold;
 mod follow;
 mod gateway;

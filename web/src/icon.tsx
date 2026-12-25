@@ -7,6 +7,7 @@ const PATHS = {
   moon: "M13.5 9.6A6 6 0 0 1 6.4 2.5a6 6 0 1 0 7.1 7.1z",
   go: "M3 8h10M8.5 3.5 13 8l-4.5 4.5",
   unfold: "m6 4 4 4-4 4",
+  back: "M13 8H3M7.5 3.5 3 8l4.5 4.5",
 };
 
 export type IconName = keyof typeof PATHS;

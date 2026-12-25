@@ -23,6 +23,17 @@ pub(crate) const FRESH_SECONDS: u64 = 36 * 60 * 60;
 /// gateway allows a target the same difference (`EXPIRY_MARGIN` in `crates/gateway/src/recover.rs`).
 pub(crate) const CLOCK_DIFFERENCE: u64 = 5 * 60;
 
+/// The time of a line in Unix seconds, and whether the line is too old to say something about `now`.
+/// A time that cannot be read, or that is more than [`CLOCK_DIFFERENCE`] after `now`, does not say
+/// when the line was written. Then there is no time, and the line counts as old.
+pub(crate) fn age(time: &str, now: u64) -> (Option<u64>, bool) {
+    let time = parse_utc(time)
+        .ok()
+        .filter(|time| *time <= now.saturating_add(CLOCK_DIFFERENCE));
+    let old = time.is_none_or(|time| now > time.saturating_add(FRESH_SECONDS));
+    (time, old)
+}
+
 /// The place of a line in the record, and its time.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct At {
@@ -753,11 +764,7 @@ fn unaccepted<'a>(
 /// The state of a server at `now` from its latest complete run and from `lines`, which are the lines
 /// of that run with newer ones of re-tests over them.
 fn known(current: &Current, lines: Lines, now: u64) -> Server {
-    // `None` when the time cannot be read or is after now, so it does not say when the run was.
-    let time = parse_utc(&current.time)
-        .ok()
-        .filter(|time| *time <= now.saturating_add(CLOCK_DIFFERENCE));
-    let old = time.is_none_or(|time| now > time.saturating_add(FRESH_SECONDS));
+    let (time, old) = age(&current.time, now);
     let mut word = word(&lines, &current.lines);
     let mut clean_until = None;
     let clean_but_old = word == Word::Clean && old;

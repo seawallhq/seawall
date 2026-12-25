@@ -72,10 +72,11 @@ class Refused extends Error {
 }
 
 /** The answer to a request, or `undefined` for a 403. Every other refusal throws. */
-async function ask(method: string, path: string, body?: string): Promise<Response | undefined> {
+async function ask(method: string, path: string, body?: string, stop?: AbortSignal): Promise<Response | undefined> {
   const headers: Record<string, string> = body === undefined ? { Authorization: `Bearer ${key}` } : {};
   // The limit also holds while the body of the answer is read.
-  const signal = AbortSignal.timeout(LIMIT_MS);
+  const limit = AbortSignal.timeout(LIMIT_MS);
+  const signal = stop ? AbortSignal.any([limit, stop]) : limit;
   const answer = await fetch(path, { method, headers, body, signal });
   if (answer.status === 403) return undefined;
   if (!answer.ok) throw new Refused(answer.status);
@@ -140,6 +141,25 @@ export async function news<T extends Person>(version: string): Promise<T | "over
     setSession({ is: "open", user, role });
   }
   return answer;
+}
+
+/** The answer to one question, or why there is none: the session is over (`over`), the program does not know
+ * the address (`unknown`), or it gave no whole answer in time (`none`). */
+export async function get<T extends object>(path: string, stop: AbortSignal): Promise<T | "over" | "unknown" | "none"> {
+  if (key === null) return "over";
+  const own = newest;
+  try {
+    const response = await ask("GET", path, undefined, stop);
+    if (response) return (await response.json()) as T;
+  } catch (error) {
+    if (own !== newest) return "over";
+    return error instanceof Refused && error.status === 404 ? "unknown" : "none";
+  }
+  if (own === newest) {
+    keep(null);
+    setSession({ is: "closed" });
+  }
+  return "over";
 }
 
 /** Says that the program does not answer. The key stays, because the session can still be open. */

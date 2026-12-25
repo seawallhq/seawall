@@ -1,5 +1,6 @@
 //! The server on a real socket: the checks of each route, the form of a request, and the places.
 
+use std::fs;
 use std::io::{Read, Write};
 use std::net::TcpStream;
 use std::path::Path;
@@ -13,10 +14,12 @@ use nix::unistd::Uid;
 use serde_json::{Value, json};
 
 use crate::follow::Paths;
+use crate::list_tests::scope_text;
 use crate::page::{File, Page};
 use crate::page_list;
 use crate::request::Method;
 use crate::server::{Action, PageServer, Route, Settings, routes};
+use crate::support::TempDir;
 
 const PLACES: usize = 16;
 /// Every other request must be answered in this time, whatever some clients do.
@@ -45,21 +48,27 @@ struct Running {
     told: Arc<AtomicUsize>,
 }
 
-/// Starts a server that lives until the test program ends.
+/// Starts a server that lives until the test program ends. There is no scope file, so the list says
+/// that, and nothing in it changes later.
 fn start(page: &Page, read: Duration, write: Duration) -> Running {
+    let nothing = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/no-such-folder");
+    start_in(&nothing, page, read, write)
+}
+
+/// The same with the files of this folder.
+fn start_in(folder: &Path, page: &Page, read: Duration, write: Duration) -> Running {
     let settings = Settings {
         uid: Uid::effective().as_raw(),
         read,
         write,
         close: Duration::from_secs(1),
         wait: Duration::from_secs(50),
+        detail: Duration::from_secs(50),
     };
-    // There is no scope file, so the list says that, and nothing in it changes later.
-    let nothing = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/no-such-folder");
     let paths = Paths {
-        record: nothing.join("record"),
-        scope: nothing.join("scope.toml"),
-        socket: nothing.join("socket"),
+        record: folder.join("record"),
+        scope: folder.join("scope.toml"),
+        socket: folder.join("socket"),
     };
     let server = Arc::new(PageServer::start_with(page, settings, paths).unwrap());
     let address = server.new_address();
@@ -268,12 +277,33 @@ fn assert_refused(running: &Running, request: &Request, why: &str) {
 #[test]
 fn every_route_makes_every_check() {
     let page = test_page();
-    let running = patient(&page);
+    // One server that the program knows, and no record.
+    let folder = TempDir::new();
+    fs::write(folder.0.join("scope.toml"), scope_text(&["web-01"])).unwrap();
+    let limit = Duration::from_secs(60);
+    let running = start_in(&folder.0, &page, limit, limit);
     let own = running.name.as_str();
     let port = own.split_once(':').unwrap().1;
+    let first_key = running.new_key();
+    let state = running.right(Method::Get, "/api/state", "", &first_key);
+    let from = Instant::now();
+    while running.send(&state).json()["names"] != json!(["web-01"]) {
+        assert!(from.elapsed() < limit, "the scope file is read");
+        thread::sleep(Duration::from_millis(5));
+    }
     let ended_key = running.new_key();
     let mut routes = routes(&page);
-    assert_eq!(routes.len(), 3 + 4);
+    assert_eq!(routes.len(), 4 + 4);
+    for route in &mut routes {
+        if matches!(route.action, Action::Server) {
+            route.path += "web-01";
+        }
+    }
+    routes.push(Route {
+        method: Method::Get,
+        path: "/api/server/web-01?check=ssh-password-login".to_string(),
+        action: Action::Server,
+    });
     // The page sends this one by itself. A version that nobody knows gets the whole list at once.
     routes.push(Route {
         method: Method::Get,
@@ -369,6 +399,7 @@ fn every_route_makes_every_check() {
         }
 
         // No refusal used up the code or the session.
+        let before = running.server.last_action();
         let answer = running.send(&right);
         assert_headers(&answer);
         match action {
@@ -403,12 +434,17 @@ fn every_route_makes_every_check() {
                 );
                 assert_eq!(
                     (&state["names"], &state["servers"]),
-                    (&json!([]), &json!([]))
+                    (&json!(["web-01"]), &json!([]))
                 );
                 assert!(
                     state["version"].is_string() && state["trouble"].is_object(),
                     "{state}"
                 );
+            }
+            Action::Server => {
+                assert_eq!(answer.status, 200);
+                assert!(answer.json()["trouble"].is_object());
+                assert_eq!(running.server.last_action(), before, "it is an action");
             }
             Action::End => {
                 assert_eq!(answer.status, 204);
@@ -429,6 +465,17 @@ fn every_route_makes_every_check() {
         (Method::Get, "/api/state?since=a&since=b", &key, 404),
         (Method::Get, "/api/state?other=a", &key, 404),
         (Method::Post, "/api/end?since=a", &key, 404),
+        (Method::Get, "/api/server/web-02", &key, 404),
+        (Method::Get, "/api/server/", &key, 404),
+        (Method::Get, "/api/server/Web-01", &key, 404),
+        (Method::Get, "/api/server/web-01/", &key, 404),
+        (Method::Get, "/api/server/%2e%2e", &key, 404),
+        (Method::Get, "/api/server/web-01?check=", &key, 404),
+        (Method::Get, "/api/server/web-01?check=a&check=b", &key, 404),
+        (Method::Get, "/api/server/web-01?check=a?check=b", &key, 404),
+        (Method::Get, "/api/server/web-01?since=a", &key, 404),
+        (Method::Get, "/api/server/web-01", "", 403),
+        (Method::Post, "/api/server/web-01", &key, 405),
         (Method::Get, "/?since=a", "", 404),
         (Method::Post, "/", "", 405),
         (Method::Get, "/index.html", "", 404),

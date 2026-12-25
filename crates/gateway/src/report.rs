@@ -206,6 +206,8 @@ pub struct Lines {
     pub seqs: BTreeMap<String, u64>,
     /// The line that stands for the whole target, when there is one.
     pub no_checks: Option<Whole>,
+    /// The `seq` of that line. The answer of `report` does not show it.
+    pub no_checks_seq: Option<u64>,
 }
 
 /// The state of one target after its latest complete run with one profile.
@@ -331,7 +333,10 @@ impl Lines {
                 self.checks.insert(check.check.clone(), check.clone());
                 self.seqs.insert(check.check.clone(), seq);
             }
-            TargetLine::Whole(whole) => self.no_checks = Some(whole.clone()),
+            TargetLine::Whole(whole) => {
+                self.no_checks = Some(whole.clone());
+                self.no_checks_seq = Some(seq);
+            }
         }
     }
 }

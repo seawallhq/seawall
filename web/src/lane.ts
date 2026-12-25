@@ -38,8 +38,9 @@ export interface Window {
 }
 
 export interface LaneOptions extends Window {
-  /** A thinner lane, below the row of a server. */
-  readonly sub?: boolean;
+  /** `row`: the lane of a server in the list. `sub`: a thinner one below it. `big`: the one on the screen of
+   * a server. The rules are the same for all. */
+  readonly size?: keyof typeof SIZES;
   /** Shows one check of each day. */
   readonly daily?: boolean;
   /** The words for the time before the first check. */
@@ -61,11 +62,16 @@ const CSS: Record<Word, string> = {
   not_checked: "unchecked",
   clean: "clean",
 };
+/** In pixels: the place of the high and of the low line, the height of a bar, the radius of the dot of a check
+ * and of a switch, and the level part of a fix. */
+const SIZES = {
+  row: { yH: 9, yL: 22, bar: 10, spot: 3.4, knob: 3.5, flat: 8 },
+  sub: { yH: 8, yL: 19, bar: 8, spot: 3.4, knob: 3.5, flat: 8 },
+  big: { yH: 62, yL: 108, bar: 22, spot: 5.5, knob: 7, flat: 26 },
+} as const;
 const DAY = 86_400;
 /** The least width of a state, so that a short one can be seen. */
 const LEAST = 5;
-/** The radius of the dot of a check. */
-const DOT = 3.4;
 
 const round = (n: number) => Math.round(n * 100) / 100;
 const clamp = (n: number, low: number, high: number) => Math.min(Math.max(n, low), high);
@@ -80,7 +86,8 @@ function lastKnown({ pieces, marks }: LaneData): number | undefined {
 }
 
 export function lane(data: LaneData, o: LaneOptions): Shape[] {
-  const [yH, yL, bar] = o.sub ? [8, 19, 8] : [9, 22, 10];
+  const { yH, yL, bar, spot, knob, flat } = SIZES[o.size ?? "row"];
+  const sub = o.size === "sub";
   const rise = yL - yH;
   const out: Shape[] = [];
   const x = (t: number) => ((t - o.t0) / (o.t1 - o.t0)) * o.w;
@@ -125,7 +132,7 @@ export function lane(data: LaneData, o: LaneOptions): Shape[] {
     const piece = pieces[i]!;
     if (piece.kind === "kept") limit = Math.min(limit, end) - rise - LEAST;
     if (piece.kind !== "known") continue;
-    const least = piece.word === "check_failed" && !o.sub ? bar : LEAST;
+    const least = piece.word === "check_failed" && !sub ? bar : LEAST;
     const a = Math.min(x(piece.from), limit - least);
     const grown = isBar(piece.word) ? Math.max(x(piece.to), a + least) : x(piece.to);
     places.set(i, { a, b: clamp(grown, a, limit) });
@@ -166,10 +173,10 @@ export function lane(data: LaneData, o: LaneOptions): Shape[] {
       if (b < 0) return;
       if (piece.word === "clean") {
         if (b > from) lines.push(["l-clean", `M${round(from)} ${yH}H${round(b)}`]);
-        for (const t of checks) if (x(t) > -DOT) dots += dot(clamp(x(t), a, b), yH, DOT);
+        for (const t of checks) if (x(t) > -spot) dots += dot(clamp(x(t), a, b), yH, spot);
         return;
       }
-      if (piece.word === "check_failed" && !o.sub) {
+      if (piece.word === "check_failed" && !sub) {
         bars("b-gap", from, b);
         const half = bar / 2;
         let before = -Infinity;
@@ -178,7 +185,7 @@ export function lane(data: LaneData, o: LaneOptions): Shape[] {
           if (cx < 0 || cx < before + bar + 3) continue;
           before = cx;
           squares += `M${round(cx - half + 0.5)} ${yL - half + 0.5}h${bar - 1}v${bar - 1}h${1 - bar}z`;
-          cross(cx, 2.3);
+          cross(cx, bar * 0.23);
         }
         return;
       }
@@ -204,7 +211,7 @@ export function lane(data: LaneData, o: LaneOptions): Shape[] {
       const up = at + rise;
       lines.push(["l-clean", `M${round(at)} ${yL}l${rise} ${-rise}`]);
       if (to > up) lines.push(["l-maybe", `M${round(up)} ${yH}H${round(to)}`]);
-      top.push(["switch", dot(at, yL, 3.5)]);
+      top.push(["switch", dot(at, yL, knob)]);
       at = Math.max(to, up);
       return;
     } else if (piece.word === "clean") {
@@ -222,21 +229,20 @@ export function lane(data: LaneData, o: LaneOptions): Shape[] {
   const slope = foot - high;
   for (const mark of data.marks) {
     if (mark.kind === "kept") continue;
-    const flat = 8;
     const length = mark.kind === "undone" ? 2 * slope + flat : rise + flat;
     const p = mark.kind === "back" ? x(mark.at) : Math.min(x(mark.at), end - length - 8);
     if (p < -length || p > o.w) continue;
     if (mark.kind === "undone") {
       top.push(["l-try", `M${round(p)} ${foot}l${slope} ${-slope}h${flat}l${slope} ${slope}`]);
-      top.push(["switch", dot(p + slope + flat, high, 3.5)]);
+      top.push(["switch", dot(p + slope + flat, high, knob)]);
     } else if (mark.kind === "back") {
       const from = Math.min(p, end - rise);
       top.push(["l-try", `M${round(from)} ${yH}l${rise} ${rise}`]);
-      top.push(["switch", dot(from, yH, 3.5)]);
+      top.push(["switch", dot(from, yH, knob)]);
     } else {
       const short = rise - bar / 2;
       top.push(["l-clean", `M${round(p)} ${foot}l${short} ${-short}h${flat}`]);
-      top.push(["switch", dot(p, yL, 3.5)]);
+      top.push(["switch", dot(p, yL, knob)]);
     }
   }
 

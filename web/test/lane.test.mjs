@@ -37,19 +37,23 @@ const lanesOf = (answer) => answer.servers.filter((server) => server.lane).map((
 test("a time that nobody knows is never drawn as clean", () => {
   const fleet = saved("fleet");
   let seen = 0;
-  for (const { name, data } of lanesOf(fleet)) {
-    for (const [label, range] of Object.entries(RANGE)) {
-      const { shapes, x } = draw(data, fleet.now, range);
-      for (const gap of data.pieces.filter(({ kind }) => kind === "gap")) {
-        // The dot of the last clean check goes over the edge, and a short state after it needs up to 10 pixels.
-        const [from, to] = [Math.max(x(gap.from) + 4, 0), x(gap.to) - 11];
-        if (to - from < 2 || to < 0) continue;
-        seen += 1;
-        const over = clean(shapes).filter(([a, b]) => a < to && b > from);
-        assert.deepEqual(over, [], `${name} in ${label}`);
-        const hatched = shapes.some(({ c, x: a, w }) => c === "void between" && a <= from && a + w >= to);
-        assert.ok(hatched, `${name} in ${label} has no hatch`);
-      }
+  // The rows of the list, and the big lane of one server, which is 160 pixels high with its axis. The dot of
+  // the last clean check goes over the edge of the gap, and a short state after it needs its least width.
+  const sizes = [["row", { dot: 4, state: 11, height: 32 }], ["big", { dot: 6, state: 23, height: 160 }]];
+  const all = lanesOf(fleet).flatMap((lane) => sizes.flatMap((size) => Object.entries(RANGE).map((range) => [lane, size, range])));
+  for (const [lane, [size, { dot, state, height }], [label, range]] of all) {
+    const { data } = lane;
+    const name = `${lane.name}, ${size}`;
+    const { shapes, x } = draw(data, fleet.now, range, { size });
+    for (const { y, h } of shapes) assert.ok(h === undefined || (y >= 0 && y + h <= height), `${name} in ${label} is too high`);
+    for (const gap of data.pieces.filter(({ kind }) => kind === "gap")) {
+      const [from, to] = [Math.max(x(gap.from) + dot, 0), x(gap.to) - state];
+      if (to - from < 2 || to < 0) continue;
+      seen += 1;
+      const over = clean(shapes).filter(([a, b]) => a < to && b > from);
+      assert.deepEqual(over, [], `${name} in ${label}`);
+      const hatched = shapes.some(({ c, x: a, w }) => c === "void between" && a <= from && a + w >= to);
+      assert.ok(hatched, `${name} in ${label} has no hatch`);
     }
   }
   assert.ok(seen >= 5, `only ${seen} gaps were seen`);
@@ -81,8 +85,8 @@ test("a short state is at least 5 pixels wide", () => {
     ],
   };
   for (const [name, pieces] of Object.entries(cases)) {
-    for (const sub of [false, true]) {
-      const { shapes } = draw({ pieces, marks: [] }, now, RANGE["30 d"], { sub });
+    for (const size of ["row", "sub", "big"]) {
+      const { shapes } = draw({ pieces, marks: [] }, now, RANGE["30 d"], { size });
       const words = pieces.filter(({ word }) => word && word !== "clean").map(({ word }) => word);
       for (const word of words) {
         const css = { problem: "b-problem", not_checked: "b-unchecked" }[word];

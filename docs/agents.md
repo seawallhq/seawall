@@ -102,7 +102,7 @@ It has twenty-six commands:
 | `seawall retest` | Asks the gateway to run again the checks behind closed findings and open findings that only a person can fix, and every check with `retest = "always"` on every target |
 | `seawall advisories import` | Makes the gateway read new security data of the distributions, and prints the result and the age of the data of each release |
 | `seawall advisories status` | Prints the time, the age and the source of the security data of each release |
-| `seawall web` | Serves a page on 127.0.0.1 that shows the servers and their states, until a signal ends it |
+| `seawall web` | Serves a page on 127.0.0.1 that shows the servers, their states and each problem, until a signal ends it |
 | `seawall model statement` | Prints what the programs of Seawall can send, to which address and under which settings, and what Seawall does not control |
 | `seawall uninstall` | Removes the tool's own files from this machine and prints the commands for each target. For the person who installed the tool only |
 

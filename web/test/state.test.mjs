@@ -4,10 +4,10 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { bundle } from "./bundle.mjs";
-import { saved } from "./serve.mjs";
+import { details, saved } from "./serve.mjs";
 
 const MODULE = await bundle(
-  'export * from "./src/state"; export { session, start, onOpen } from "./src/session"; export { says } from "./src/words"; export { flush } from "solid-js";',
+  'export * from "./src/state"; export { session, start, onOpen } from "./src/session"; export { says } from "./src/words"; export { changed, look, seen, wanted } from "./src/detail"; export { flush } from "solid-js";',
 );
 let loads = 0;
 
@@ -17,7 +17,17 @@ async function page(first) {
   let wake = () => {};
   globalThis.sessionStorage = { getItem: () => "made-up", setItem() {}, removeItem() {} };
   globalThis.location = { pathname: "/", hash: "" };
-  globalThis.fetch = (path) => {
+  let moved = () => {};
+  globalThis.addEventListener = (_, take) => (moved = take);
+  /** The questions about one server that have no answer yet. */
+  const asked = [];
+  globalThis.fetch = (path, { signal }) => {
+    if (path.startsWith("/api/server/")) {
+      return new Promise((resolve, reject) => {
+        asked.push({ path, give: (body, status = 200) => resolve(new Response(JSON.stringify(body), { status })) });
+        signal.addEventListener("abort", () => reject(signal.reason));
+      });
+    }
     if (path === "/api/state") return Promise.resolve(new Response(JSON.stringify({ ...first, version: "v-1" })));
     return new Promise((resolve) => {
       questions.push({ since: new URL(path, "http://page").searchParams.get("since"), resolve });
@@ -42,6 +52,15 @@ async function page(first) {
       return (await question()).since;
     },
     questions,
+    asked,
+    /** Goes to an address, as the page does. */
+    go(hash) {
+      location.hash = hash;
+      moved();
+      module.flush();
+      void module.look(module.wanted());
+      module.flush();
+    },
   };
 }
 
@@ -106,6 +125,66 @@ test("an answer that is cut or refused does not move the version, and the second
   // The program is back. It gives the whole list again.
   assert.equal(await tab.answer({ ...LIST, version: "w-1" }), "w-1");
   assert.deepEqual([tab.row("web-01").word, tab.session().is], ["problem", "open"]);
+});
+
+test("a screen of one server shows only what the program says about it now", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const cases = details("cases");
+  const tab = await page(saved("cases"));
+  const settle = async () => {
+    for (let i = 0; i < 20; i++) await new Promise((resolve) => setImmediate(resolve));
+    tab.flush();
+  };
+  /** Gives the oldest question an answer, and lets the pause after it go by. */
+  const answer = async (body, status) => {
+    tab.asked.shift().give(body, status);
+    await settle();
+    const seen = tab.seen();
+    t.mock.timers.tick(2000);
+    await settle();
+    return seen;
+  };
+
+  // The person leaves before the answer comes. It never shows on the next screen.
+  tab.go("#/server/web-01");
+  tab.go("#/server/app-01");
+  assert.deepEqual(tab.asked.map(({ path }) => path), ["/api/server/web-01", "/api/server/app-01"]);
+  tab.asked.shift().give(cases["web-01"]);
+  await settle();
+  assert.equal(tab.seen().is, "waiting");
+  assert.equal((await answer(cases["app-01"])).detail.name, "app-01");
+
+  // No question without a change. After one, the detail can be newer than the list, and the screen shows it.
+  assert.equal(tab.asked.length, 0);
+  tab.changed();
+  await settle();
+  assert.equal(tab.row("app-01").word, "clean");
+  assert.equal((await answer({ ...cases["app-01"], word: "problem" })).detail.word, "problem");
+
+  // One lost answer keeps the last detail, and the second one hides it. A 503 is a lost answer.
+  tab.changed();
+  await settle();
+  assert.equal((await answer({}, 503)).is, "shown");
+  assert.equal((await answer({}, 503)).is, "silent");
+  assert.equal((await answer(cases["app-01"])).is, "shown");
+
+  // The server left the scope file while its screen was open.
+  tab.changed();
+  await settle();
+  assert.equal((await answer({}, 404)).is, "unknown");
+
+  // A trouble in the answer, and one in the list, leave no detail.
+  tab.go("#/problem/web-01/ssh-password-login");
+  assert.equal(tab.asked[0].path, "/api/server/web-01?check=ssh-password-login");
+  assert.equal((await answer(cases["web-01?check=ssh-password-login"])).is, "shown");
+  tab.changed();
+  await settle();
+  assert.equal((await answer({ trouble: saved("broken").trouble })).is, "trouble");
+  tab.changed();
+  await settle();
+  assert.equal((await answer(cases["web-01?check=ssh-password-login"])).is, "shown");
+  await tab.answer({ ...saved("broken"), version: "v-2", all: false });
+  assert.equal(tab.seen().is, "hidden");
 });
 
 test("the text about a fix hides nothing else that is wrong", async () => {

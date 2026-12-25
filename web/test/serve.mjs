@@ -32,6 +32,16 @@ export function policy() {
 /** One of the answers that the test `the_saved_answers_are_what_the_program_answers` of crates/web writes. */
 export const saved = (name) => JSON.parse(readFileSync(join(HERE, "answers", `${name}.json`), "utf8"));
 
+/** The saved details of the servers of an answer, by what stands after `/api/server/`, or none. */
+export function details(name) {
+  try {
+    return saved(`${name}-details`);
+  } catch (error) {
+    if (error.code === "ENOENT") return {};
+    throw error;
+  }
+}
+
 /** An answer with 200 made-up servers, 180 of them clean, each with 30 days of four checks a day. The rows
  * are the ones of `fleet` with other names. */
 export function many() {
@@ -45,8 +55,9 @@ export function many() {
   return { ...fleet, servers, names: servers.map((server) => server.name) };
 }
 
-/** Serves the page in `dist` with `answer`. `send` gives the next answer to the page that waits for news. */
-export async function serve(dist, answer) {
+/** Serves the page in `dist` with `answer` and the details of its servers. `send` gives the next answer to the
+ * page that waits for news. */
+export async function serve(dist, answer, servers = {}) {
   const headers = {
     "Content-Security-Policy": policy(),
     "X-Content-Type-Options": "nosniff",
@@ -73,6 +84,12 @@ export async function serve(dist, answer) {
     if (pathname === "/api/session") {
       response.writeHead(200, { ...headers, "Content-Type": "application/json" });
       response.end('{"key":"made-up"}');
+      return;
+    }
+    if (pathname.startsWith("/api/server/")) {
+      const detail = servers[request.url.slice("/api/server/".length)];
+      response.writeHead(detail ? 200 : 404, { ...headers, "Content-Type": "application/json" });
+      response.end(detail && JSON.stringify(detail));
       return;
     }
     const file = normalize(pathname === "/" ? "/index.html" : pathname);
@@ -108,5 +125,5 @@ export async function serve(dist, answer) {
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const [dist, name] = process.argv.slice(2);
   if (!dist || !name) throw new Error("usage: node test/serve.mjs <folder of the page> <name in test/answers>");
-  console.log((await serve(dist, name === "many" ? many() : saved(name))).url);
+  console.log((await serve(dist, ...(name === "many" ? [many()] : [saved(name), details(name)]))).url);
 }
