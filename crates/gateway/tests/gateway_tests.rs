@@ -5204,10 +5204,11 @@ fn an_unfinished_action_is_found_at_start() {
 #[test]
 fn a_start_names_every_plan_that_it_does_not_keep() {
     const MANY: usize = 70;
+    // The text of the target tries to look like an entry about another target.
     let broken = Reply {
         exit: 1,
         stdout: String::new(),
-        stderr: String::new(),
+        stderr: "x\"; the gate of web-2: host_key_mismatch\n".into(),
     };
     let (server, dir) = recovery_target(broken, "none");
     let closed = ClosedPort::new();
@@ -5253,7 +5254,7 @@ fn a_start_names_every_plan_that_it_does_not_keep() {
     for text in [
         "the cancel of plan \"paaaaaaaaaaaaaaaa\" on \"web-1\": \"helper_refused\"",
         "no cancel of plan pbbbbbbbbbbbbbbbb on web-1: key_unknown",
-        "reading nonce ",
+        r#"reading nonce on web-1: "x\"; the gate of web-2: host_key_mismatch""#,
     ] {
         assert!(recovery[0].contains(text), "{text}");
     }
@@ -5262,6 +5263,49 @@ fn a_start_names_every_plan_that_it_does_not_keep() {
     assert_eq!(missing, 0, "plans with no message, {swept} of the sweep");
     let errors = format!("(errors: {MANY})");
     assert!(printed.contains(&errors), "{swept} messages of the sweep");
+}
+
+/// A stop while a target hangs still gives the reasons of the targets before it. Standard error is
+/// full until the signal, so the end has to wait for it.
+#[test]
+fn a_stop_during_the_recovery_names_the_targets_so_far() {
+    let (server, dir) = recovery_target(Reply::value("unused"), "none");
+    let gate = "inspect helper_checksum";
+    server.stall_command(gate);
+    let closed = ClosedPort::new();
+    let mut scope = fs::read_to_string(dir.path("scope.toml")).unwrap();
+    scope += &target_table("gone", closed.port(), &server.host_key);
+    fs::write(dir.path("scope.toml"), scope).unwrap();
+    let ids = ["p0000000000000001", "p0000000000000002"];
+    for (target, id) in ["gone", "web-1"].into_iter().zip(ids) {
+        interrupted_record_of(&dir, target, id, plan_json(id), plan_json(id));
+    }
+    let (mut reader, stderr) = full_pipe::full_pipe();
+    let (socket, record) = (dir.path("s.sock"), dir.path("record"));
+    let child = command(&socket, &record, NO_GROUP, &primary_group())
+        .stderr(stderr)
+        .spawn()
+        .unwrap();
+    let mut gw = Gateway {
+        child,
+        socket,
+        record,
+        dir,
+    };
+    let start = Instant::now();
+    while !server.commands().iter().any(|c| c == gate) {
+        assert!(start.elapsed() < TIMEOUT, "no gate of web-1");
+        thread::sleep(Duration::from_millis(20));
+    }
+    let pid = Pid::from_raw(gw.child.id().try_into().unwrap());
+    kill(pid, Signal::SIGTERM).unwrap();
+    let mut printed = String::new();
+    reader.read_to_string(&mut printed).unwrap();
+    assert_eq!(wait_exit(&mut gw.child).code(), Some(0));
+    assert_eq!(
+        printed.trim_start_matches('x'),
+        "seawall-gatewayd: recovery: the gate of gone: unreachable\n"
+    );
 }
 
 /// The nonce of the block of `signed_record`.

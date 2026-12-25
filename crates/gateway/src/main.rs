@@ -3947,7 +3947,8 @@ impl LiveRecovery<'_> {
         };
         let call = read::inspect(target, Arc::clone(key), fact, argument, limit);
         runtime.block_on(call).map_err(|e| {
-            (self.tell)(format!("reading {fact} on {name}: {}", e.detail()));
+            // The target can choose this text. In quotes it cannot look like another entry.
+            (self.tell)(format!("reading {fact} on {name}: {:?}", e.detail()));
             e.reason()
         })
     }
@@ -4030,11 +4031,36 @@ impl recover::Live for LiveRecovery<'_> {
     }
 }
 
+/// What the recovery at start has to say and has not sent yet. The recovery and the thread of the
+/// stop signals share it.
+#[derive(Default)]
+struct RecoveryMessages(Mutex<Vec<String>>);
+
+impl RecoveryMessages {
+    fn lock(&self) -> MutexGuard<'_, Vec<String>> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+/// Sends one message for all targets and plans, because the queue of the log has few places.
+fn send_recovery(messages: &mut Vec<String>) {
+    if !messages.is_empty() {
+        log::error(format_args!("recovery: {}", messages.join("; ")));
+        messages.clear();
+    }
+}
+
 /// Sets the stop state that the scan of the record found. It writes one `outcome` line `unknown`
 /// for each run of domains without one. Then it settles the unfinished fix actions, writes one
 /// `outcome` line for each, and keeps the plans that stay open in the plan table. A line that cannot
 /// be written ends the start: a gateway that started anyway would forget the unfinished actions.
-fn recover(config: &Config, scan: recover::Scan, writer: &mut Writer, plans: &fix_flow::Table) {
+fn recover(
+    config: &Config,
+    scan: recover::Scan,
+    writer: &mut Writer,
+    plans: &fix_flow::Table,
+    messages: &RecoveryMessages,
+) {
     if scan.stopped {
         plans.stop();
     }
@@ -4062,7 +4088,6 @@ fn recover(config: &Config, scan: recover::Scan, writer: &mut Writer, plans: &fi
     if scan.open.is_empty() {
         return;
     }
-    let mut messages: Vec<String> = Vec::new();
     let resolution = with_ssh(&config.read_key, |ssh| {
         let mut live = LiveRecovery {
             config,
@@ -4071,16 +4096,13 @@ fn recover(config: &Config, scan: recover::Scan, writer: &mut Writer, plans: &fi
             ssh,
             executor_wait: EXECUTOR_START_WAIT,
             start: Instant::now(),
-            tell: &mut |message| messages.push(message),
+            tell: &mut |message| messages.lock().push(message),
         };
         recover::resolve(&scan.open, &mut live, RECOVERY_LIMITS)
     });
-    // One message for all targets and plans, because the queue of the log has few places. It comes
-    // before the lines: a line that cannot be written ends the start, and the reasons are then
+    // Before the lines: a line that cannot be written ends the start, and the reasons are then
     // printed first.
-    if !messages.is_empty() {
-        log::error(format_args!("recovery: {}", messages.join("; ")));
-    }
+    send_recovery(&mut messages.lock());
     for line in resolution.lines {
         write(Event {
             version: VERSION,
@@ -4137,11 +4159,23 @@ fn strict_profile(library: &Library) -> Result<(), String> {
 }
 
 /// Waits for one of the signals, which every thread blocks, and stops the gateway. Before the
-/// gateway is ready there is nothing to write.
-fn stop_on_signal(signals: &SigSet, gateway: &OnceLock<Arc<Gateway>>) -> ! {
+/// gateway is ready there is nothing to write to the record, but the log gets what the recovery has
+/// to say so far.
+fn stop_on_signal(
+    signals: &SigSet,
+    gateway: &OnceLock<Arc<Gateway>>,
+    recovery: &RecoveryMessages,
+) -> ! {
     // There is no error to handle. `sigwait` returns its error number, and `SigSet::wait` looks for
     // -1 only, so it never gives an `Err`. The set is fixed and valid, so `sigwait` has no error.
     let _ = signals.wait();
+    // Held to the end of the process, so a recovery that still runs cannot end during the wait.
+    let mut messages = recovery.lock();
+    if gateway.get().is_none() {
+        send_recovery(&mut messages);
+        log::wait(LOG_WAIT);
+    }
+    // A start whose recovery had ended can be ready by now.
     match gateway.get() {
         Some(gateway) => gateway.stop(),
         None => process::exit(0),
@@ -4236,8 +4270,10 @@ fn main() {
         fail(format_args!("starting the thread of the log: {e}"));
     }
     let ready = Arc::new(OnceLock::new());
-    let for_stop = Arc::clone(&ready);
-    let spawned = thread::Builder::new().spawn(move || stop_on_signal(&signals, &for_stop));
+    let recovery = Arc::new(RecoveryMessages::default());
+    let (for_stop, to_say) = (Arc::clone(&ready), Arc::clone(&recovery));
+    let spawned =
+        thread::Builder::new().spawn(move || stop_on_signal(&signals, &for_stop, &to_say));
     if let Err(e) = spawned {
         fail(format_args!("starting the thread of the stop signals: {e}"));
     }
@@ -4264,7 +4300,7 @@ fn main() {
     content::sweep(&config.content);
     // Recovery ends before the socket binds, so no request runs before it.
     let plans = fix_flow::Table::default();
-    recover(&config, found.scan, &mut writer, &plans);
+    recover(&config, found.scan, &mut writer, &plans, &recovery);
     let gateway = Gateway::new(
         config,
         library,

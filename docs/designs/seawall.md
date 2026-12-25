@@ -1307,7 +1307,10 @@ A hardware key there stops only the theft of the key.
         After the last target and before the first `outcome` line of a fix, the gateway logs one line to standard error for all targets and plans.
         It names each gate that stopped, each signing key that was not accepted, each `cancel` that did not run and each read that failed, with its reason.
         Without any of these, there is no such line.
-        A gateway that ends during the recovery logs none of them, and the next start takes the same steps again.
+        SIGTERM or SIGINT during the recovery logs the line with what the gateway has so far, and the end waits at most 2 seconds for standard error.
+        A gateway that is killed during the recovery logs none of them.
+        The next start takes the same steps again.
+        The detail of a failed read is text of the target, so it stands in quotes, with its own quotes and control characters escaped.
     *   Time limits.
         One target has at most 270 seconds: 30 for the gate and for each read, and 180 for a `cancel`, or what is left of the 270.
         These are the limits of the settlement of a failed apply, so a `cancel` has the deadline of every other request to the executor.
@@ -1822,7 +1825,8 @@ Crate order, each depending only on those before it: `evidence`.
     For the same two, a unit test of `main.rs` checks that the thread writes the count once the record is back.
     With a full standard error, it also checks that a thread that panics ends, and only after its wait of 2 seconds.
     A start with more plans that do not parse, more targets that the gate stops and more leftover files than the log has places: standard error names every plan, every target and the number of errors of the sweep.
-    The recovery gives one message, which also names a `cancel` that the executor refuses, a key that no approver has and a failed read.
+    The recovery gives one message, which also names a `cancel` that the executor refuses, a key that no approver has and a failed read whose text looks like an entry about another target.
+    The end by SIGTERM while one target of the recovery hangs, with a full standard error: the message names the target that the gate stopped before.
     An unfinished action found at start: an apply intent with no outcome, settled `unknown` or `failed` from `nonce` and `pending`, and `unknown` for a target that is not reachable.
     `retest`: the answer before the run ends, a second `retest` and two at once, a `check` and a `stop` beside it, a restart and a failed record write during it, `config_invalid`, `report` and `fix_plan` after it, a weakness that returns after a fix (CUJ 5), with the exact batch, an `always` check on every target at each `retest` and a `findings` check only with a closed finding, an empty scope file, a package finding that `retest` reports until the version changes (CUJ 4), a check id with no built-in check (`skipped_checks`), a target that left the scope file (`skipped`), a target that fails the gate with and without a line in the record, `scope_file_invalid`, `retest` while stopped and `record_unreadable`.
     Another record at the path (an empty folder, an older copy, a foreign record): no operation writes to it, also not in the middle of a run or a fix, and the gateway goes on when the right folder is back.
