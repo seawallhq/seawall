@@ -3,8 +3,9 @@
 //! "11. `crates/web/`".
 //!
 //! It has no option: the address is always 127.0.0.1, the port is always random, and no program or
-//! folder can be named. It starts no browser, because the address would then stand in the list of the
-//! processes, which every user can read.
+//! folder can be named. The record, the scope file and the socket are the ones of the installation.
+//! It starts no browser, because the address would then stand in the list of the processes, which
+//! every user can read.
 //!
 //! Exit codes: 1 when the page cannot start. A page that started runs until a signal.
 
@@ -15,7 +16,7 @@ use std::thread;
 
 use nix::unistd::Uid;
 use serde_json::Value;
-use web::{Page, PageServer, StartError};
+use web::{Page, PageServer, Paths, StartError};
 
 use crate::output::Outcome;
 
@@ -24,7 +25,7 @@ const PAGE_MISSING: &str = "this program was built without the page. In the sour
                             `cargo run --locked -p xtask -- web-build`, then build seawall again";
 
 /// Serves the page. It returns only when the page cannot start.
-pub(crate) fn web(as_json: bool) -> Outcome {
+pub(crate) fn web(paths: Paths, as_json: bool) -> Outcome {
     // A connection that its owner has closed looks like one of root, so root would let it in.
     if Uid::current().is_root() || Uid::effective().is_root() {
         let detail = "the page does not run as root. Start it as the user who opens it";
@@ -33,7 +34,7 @@ pub(crate) fn web(as_json: bool) -> Outcome {
     let Some(page) = Page::built() else {
         return Outcome::failure("page_missing", PAGE_MISSING.into(), None);
     };
-    let server = match PageServer::start(page) {
+    let server = match PageServer::start(page, paths) {
         Ok(server) => Arc::new(server),
         Err(e) => {
             let error = match e {

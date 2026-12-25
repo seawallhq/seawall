@@ -5,22 +5,10 @@
 // holds the real server to the same routes, fields and codes.
 
 import assert from "node:assert/strict";
-import { join } from "node:path";
 import { test } from "node:test";
-import { build } from "esbuild";
+import { bundle } from "./bundle.mjs";
 
-const bundled = await build({
-  stdin: {
-    contents: 'export * from "./src/session"; export { flush } from "solid-js";',
-    resolveDir: join(import.meta.dirname, ".."),
-  },
-  write: false,
-  bundle: true,
-  format: "esm",
-  conditions: ["browser"],
-  define: { "process.env.NODE_ENV": '"production"' },
-});
-const MODULE = Buffer.from(bundled.outputFiles[0].contents).toString("base64");
+const MODULE = await bundle('export * from "./src/session"; export { flush } from "solid-js";');
 
 /** One tab with one server. `load` loads the page again, as a reload does. */
 function tab() {
@@ -58,7 +46,7 @@ function tab() {
     return new Response(null, { status: 204 });
   };
   const load = async () => {
-    const page = await import(`data:text/javascript;base64,${MODULE}#${Math.random()}-${loads++}`);
+    const page = await import(`${MODULE}#${Math.random()}-${loads++}`);
     const session = () => {
       page.flush();
       return page.session();
@@ -163,6 +151,29 @@ test("a late answer to an old address does not replace the new session", async (
   await page.start();
   release();
   await first;
+  assert.deepEqual(page.session(), OPEN);
+  assert.deepEqual([...store.values()], ["k2"]);
+});
+
+test("a question for news that begins while a new address opens does not end the new session", async () => {
+  const { load, server, store } = tab();
+  server.codes.set("new", "k2");
+  const answers = globalThis.fetch;
+  let release;
+  const held = new Promise((resolve) => (release = resolve));
+  globalThis.fetch = async (path, options) => {
+    const answer = await answers(path, options);
+    if (path.includes("?since=")) await held;
+    return answer;
+  };
+  const page = await load();
+  location.hash = "#code=new";
+  const started = page.start();
+  // The loop of the old session wakes from its pause before the new key is there.
+  const asked = page.news("v-1");
+  await started;
+  release();
+  assert.equal(await asked, "over");
   assert.deepEqual(page.session(), OPEN);
   assert.deepEqual([...store.values()], ["k2"]);
 });

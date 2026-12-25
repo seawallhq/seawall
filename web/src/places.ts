@@ -8,7 +8,7 @@ export interface Place {
   readonly icon: IconName;
 }
 
-const SERVERS: Place = { hash: "#/servers", title: "Servers", icon: "servers" };
+export const SERVERS: Place = { hash: "#/servers", title: "Servers", icon: "servers" };
 
 export const PLACES: readonly Place[] = [
   SERVERS,

@@ -1,0 +1,18 @@
+{
+  "all": true,
+  "names": ["app-01","db-01","web-01"],
+  "now": 1798105260,
+  "percent": 40,
+  "role": "approver",
+  "run": null,
+  "servers": [
+    {"checked":1798090860,"clean_but_old":false,"clean_until":null,"count":{"all":2,"check_failed":0,"clean":2,"not_checked":0,"problem":0},"fix":null,"lane":[{"checks":[1797745260,1797831660,1797918060,1798004460,1798090860],"from":1797745260,"kind":"known","to":1798090860,"word":"clean"},{"from":1798090860,"kind":"since","to":null,"word":"clean"}],"marks":[],"name":"app-01","old":false,"parts":[],"since":1797745260,"whole":null,"word":"clean"},
+    {"name":"db-01","not_read_yet":true},
+    {"checked":1798090860,"clean_but_old":false,"clean_until":null,"count":{"all":2,"check_failed":0,"clean":1,"not_checked":0,"problem":1},"fix":null,"lane":[{"checks":[1797745260,1797831660,1797918060,1798004460,1798090860],"from":1797745260,"kind":"known","to":1798090860,"word":"problem"},{"from":1798090860,"kind":"since","to":null,"word":"problem"}],"marks":[],"name":"web-01","old":false,"parts":[{"check":"ssh-password-login","fix":null,"items":["a"],"lane":[{"checks":[1797745260,1797831660,1797918060,1798004460,1798090860],"from":1797745260,"kind":"known","to":1798090860,"word":"problem"},{"from":1798090860,"kind":"since","to":null,"word":"problem"}],"marks":[],"more_items":0,"reason":null,"since":1797745260,"title":"SSH does not accept password logins","word":"problem"}],"since":1797745260,"whole":null,"word":"problem"}
+  ],
+  "silence": null,
+  "taken_back": null,
+  "user": "anna",
+  "version": "saved-1",
+  "whole": false
+}

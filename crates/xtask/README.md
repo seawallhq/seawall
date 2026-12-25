@@ -132,11 +132,12 @@ It does these steps in order:
 1.  Take the lock `target/xtask/web.lock`. When another `web-build` of the same worktree holds it, print `xtask: waiting for another web-build` and wait.
 2.  Remove `web/dist.new/` and `web/dist.old/`, which a run that was stopped can leave behind.
 3.  Install the packages in `web/` with `npm ci --ignore-scripts`.
-4.  With `--check`, run the tests of `web/test/build.test.mjs` and `web/test/session.test.mjs`.
+4.  With `--check`, run the tests of `web/test/` that need no browser.
 5.  Build the page into `web/dist.new/` with `node build.mjs`.
-6.  With `--check`, copy the sources to `target/xtask/web-second/`, install the packages there too, and build again. Compare every file of the two builds.
-7.  Rename `web/dist/` to `web/dist.old/` and `web/dist.new/` to `web/dist/`. Then remove `web/dist.old/`.
-8.  Print `web/dist/SHA256SUMS` on standard output.
+6.  With `--check`, run `web/test/browser.test.mjs`, which opens this build in the installed Chrome. Without a Chrome, the test says that it did not run, and with `CI` set it fails.
+7.  With `--check`, copy the sources to `target/xtask/web-second/`, install the packages there too, and build again. Compare every file of the two builds.
+8.  Rename `web/dist/` to `web/dist.old/` and `web/dist.new/` to `web/dist/`. Then remove `web/dist.old/`.
+9.  Print `web/dist/SHA256SUMS` on standard output.
 
 When a step before the rename fails, `web/dist/` stays as it was. When the second rename fails, `web-build` puts the old page back. When the two builds differ, the error names the files, and `target/xtask/web-second/` stays, so that you can compare them.
 

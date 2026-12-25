@@ -55,7 +55,7 @@ Three updates are open: `russh` 0.67.1, `ssh-key` 0.7.1 and `rustix` 1.1.7. Ever
 
 The page in [web/](../web/README.md) uses these npm packages. No Rust crate needs them. `seawall` holds the built page, which `seawall web` serves. `web/package.json` pins the exact version of each direct package. `web/package-lock.json` pins the SHA-512 of every package. `npm ci --ignore-scripts` installs them, so no package runs code at the install. The `ci` workflow also runs `npm audit signatures`, which checks the signature of the registry on each package.
 
-Checked on 2026-12-24 in the npm registry. Each version is the newest stable release on that day. The license is the one in the package's metadata.
+Checked on 2026-12-24 in the npm registry. Each version is the newest stable release on that day, except `playwright-core`: 1.66.1 was not 7 days old yet. The license is the one in the package's metadata.
 
 | Need | Package | Version | In the browser | License |
 | --- | --- | --- | --- | --- |
@@ -65,6 +65,7 @@ Checked on 2026-12-24 in the npm registry. Each version is the newest stable rel
 | Compiler from TSX to JavaScript | `@solidjs/compiler` | 2.0.5 | No | MIT |
 | Bundler | `esbuild` | 0.28.2 | No | MIT |
 | Type check | `typescript` | 7.1.2 | No | Apache-2.0 |
+| Steers the installed Chrome in the test of the page | `playwright-core` | 1.66.0 | No | Apache-2.0 |
 
 These packages bring the following ones. None of them has a byte in the built page.
 
@@ -83,7 +84,7 @@ These packages bring the following ones. None of them has a byte in the built pa
 | `@esbuild/<system>` | 0.28.2 | `esbuild`, one program for each system | MIT |
 | `@typescript/typescript-<system>` | 7.1.2 | `typescript`, one program for each system | Apache-2.0 |
 
-A package that a change adds or updates is at least 7 days old, unless its release closes a weakness ([AGENTS.md](../AGENTS.md), rule 20). The first pins, in the table of the direct packages, are outside that rule: they were the newest releases on 2026-12-24. [web/README.md](../web/README.md), "Update a package", gives the steps of an update.
+A package that a change adds or updates is at least 7 days old, unless its release closes a weakness ([AGENTS.md](../AGENTS.md), rule 20). The first pins are outside that rule: they were the newest releases on 2026-12-24. They are the direct packages in the table except `playwright-core`. [web/README.md](../web/README.md), "Update a package", gives the steps of an update.
 
 ## Fonts of the page
 
@@ -97,12 +98,13 @@ The two fonts come from release v1.10.0 of [Geist](https://github.com/vercel/gei
 
 ## Build-time tools outside Cargo
 
-everystate checks the repository. Node.js builds the page of `seawall web`. zig compiles the C code of `ring` for the release builds of `seawall`. None of these tools ships with Seawall: no crate of the workspace depends on them, and nothing in `packaging/` installs them.
+everystate checks the repository. Node.js builds the page of `seawall web`. Google Chrome opens that page in a test. zig compiles the C code of `ring` for the release builds of `seawall`. None of these tools ships with Seawall: no crate of the workspace depends on them, and nothing in `packaging/` installs them.
 
 | Tool | Version | Used by | License | Newest release |
 | --- | --- | --- | --- | --- |
 | [everystate](https://github.com/mattzcarey/everystate), a TLA+ model checker with the command line of TLC | 0.4.14 | The step `specs` of `scripts/check.sh` (`everystate test specs/suite.json`), `scripts/tests/test_record_conform.sh`, and the step `conform` of `scripts/check-integration.sh` (`everystate conform`). [specs/README.md](../specs/README.md) says what they check | MIT | 0.4.14, released on 2026-12-22, checked on 2026-12-23 |
 | [Node.js](https://nodejs.org/) with its `npm` | 26.15.1 in CI. On a laptop, 22.12.0 or later | The step `web` of `scripts/check.sh` (`xtask web-build --check`), which builds the page of [web/](../web/README.md), and the step of the `ci` workflow that runs `npm audit signatures` | MIT | 26.15.1, the newest long-term support release, released on 2026-12-17, checked on 2026-12-24 |
+| [Google Chrome](https://www.google.com/chrome/) | The installed version. In CI, the one of the runner image | The test of the page in a browser, a part of the step `web` of `scripts/check.sh`. `playwright-core` downloads no browser | Proprietary | Not pinned, because Chrome updates itself |
 | [zig](https://ziglang.org/), whose `zig cc` is the C compiler of the reproducible builds | 0.17.1 | `cli-build` and `cli-check` of [crates/xtask](../crates/xtask/README.md), and through them the step `cli-check` of `scripts/check.sh`. [docs/reproducible-builds.md](reproducible-builds.md) says why the build pins a C compiler | MIT | 0.17.1, released on 2026-11-02, checked on 2026-12-24 |
 
 Install everystate on a laptop with `cargo install --locked everystate --version 0.4.14`, as [AGENTS.md](../AGENTS.md), "Before you begin", says. The workflows `ci` and `integration` download the release asset `everystate-linux-x64.tar.gz` of the GitHub release `v0.4.14`. They check its SHA-256 against `ea859928a337615de7eb28498c0788bdbe705238134728af9c25c62d435dcb6e`, the digest that GitHub publishes for the asset.

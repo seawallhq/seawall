@@ -2,7 +2,7 @@
 //! program can follow.
 //!
 //! [`PageServer`] serves a [`Page`] on 127.0.0.1 to the person who started `seawall web`, and to nobody
-//! else. It shows the user and the role, and no data of a server yet.
+//! else. The page shows the servers of the scope file, each with its word and its lane.
 //!
 //! [`Source`] reads the record itself, checks every line and follows the file while the gateway
 //! writes. [`Fold`] turns the lines into the states of servers, their lanes, the runs and the plans.
@@ -10,15 +10,26 @@
 //! record is broken, lost or not read. So a state never stands beside a record that does not carry
 //! it.
 //!
-//! The library writes nothing and starts no process. Its only socket is the one of [`PageServer`]. No
-//! program uses [`Source`] yet.
+//! The library writes no file and starts no process. It has the socket of [`PageServer`], and it
+//! connects to the gateway: to see that it answers, and to ask `status` of a run that is open in the
+//! record. It sends no other request.
 //!
 //! See docs/designs/seawall.md, "11. `crates/web/`".
 
 #![forbid(unsafe_code)]
 
+// The lines of a record that the tests of both kinds use name this crate from outside.
+#[cfg(test)]
+extern crate self as web;
+
 mod caller;
 mod fold;
+mod follow;
+mod gateway;
+mod lane;
+mod list;
+#[cfg(test)]
+mod list_tests;
 mod page;
 // The build script uses this file. The library has it for the tests.
 #[cfg(test)]
@@ -30,8 +41,13 @@ mod server;
 mod server_tests;
 mod session;
 mod source;
+#[cfg(test)]
+#[path = "../tests/support/mod.rs"]
+mod support;
+mod text;
 
-pub use fold::{Answer, At, Fold, Lanes, Phase, Run, Server, Span, Try, Word};
+pub use fold::{Answer, At, Fold, Lanes, Moment, Phase, Run, Server, Span, Try, Word};
+pub use follow::Paths;
 pub use page::Page;
 pub use plans::{Plan, PlanLine, PlanState};
 pub use server::{PageServer, StartError};

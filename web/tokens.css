@@ -37,6 +37,8 @@
   --q: #a7a8a3;
   --hover: #1e2223;
   --side-hover: #1e2223;
+  --lane-hover: #1e2223;
+  --head: #1b1e1f;
   --sel: #282d2e;
   --press: #333939;
   --field: #111314;
@@ -73,6 +75,8 @@
   --q: #55583f;
   --hover: #fbf7e4;
   --side-hover: #ece2b2;
+  --lane-hover: #efe5b4;
+  --head: #fbf6df;
   --sel: #a5c8d1;
   --press: #93bac4;
   --field: #fffdf3;

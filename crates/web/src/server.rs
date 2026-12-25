@@ -19,12 +19,16 @@ use nix::unistd::{Uid, User};
 use serde_json::{Value, json};
 
 use crate::caller;
+use crate::follow::{Follow, Paths};
 use crate::page::{File, Page};
 use crate::request::{Fault, Field, Head, Method, Timed, read_head};
 use crate::session::{CodeAnswer, Sessions, now};
+use crate::text::safe;
 
 /// The connections that are served at once.
 const PLACES: usize = 16;
+/// The requests that can wait for news at once. They hold places too, so there are fewer of them.
+const WAITING: usize = 4;
 /// How many numbers the program tries for its port.
 const PORT_TRIES: usize = 100;
 /// The pause after a failed accept, so an error such as too many open files does not spin the loop.
@@ -69,6 +73,8 @@ pub(crate) struct Settings {
     pub(crate) write: Duration,
     /// The time to read and drop what a client sends after its request.
     pub(crate) close: Duration,
+    /// The time that a request waits for news. The page gives up after 30 seconds.
+    pub(crate) wait: Duration,
 }
 
 /// What a request can ask for.
@@ -77,7 +83,7 @@ pub(crate) enum Action {
     File(File),
     /// Changes a code for the key of a new session.
     Session,
-    /// The user and the role.
+    /// The user, the role and the list of servers. With `since`, it waits for news.
     State,
     /// Ends the session.
     End,
@@ -94,8 +100,8 @@ pub(crate) struct Route {
 /// skip one unseen. There is no route that approves, undoes, declines, stops or resumes, and none
 /// may come: those need the terminal.
 ///
-/// Every request with a valid key counts as an action of the person and keeps the session alive. A
-/// request that the page sends by itself, such as one that waits for news, must not count.
+/// Every request with a valid key counts as an action of the person and keeps the session alive, but
+/// not one with `since`: the page sends that by itself.
 pub(crate) fn routes(page: &Page) -> Vec<Route> {
     let route = |method, path: &str, action| Route {
         method,
@@ -104,7 +110,7 @@ pub(crate) fn routes(page: &Page) -> Vec<Route> {
     };
     let mut routes = vec![
         route(Method::Post, SESSION_PATH, Action::Session),
-        route(Method::Get, "/api/state", Action::State),
+        route(Method::Get, STATE_PATH, Action::State),
         route(Method::Post, "/api/end", Action::End),
     ];
     for file in &page.files {
@@ -118,6 +124,7 @@ pub(crate) fn routes(page: &Page) -> Vec<Route> {
 }
 
 const SESSION_PATH: &str = "/api/session";
+const STATE_PATH: &str = "/api/state";
 
 #[derive(Debug)]
 struct Shared {
@@ -127,6 +134,8 @@ struct Shared {
     settings: Settings,
     sessions: Mutex<Sessions>,
     places_taken: AtomicUsize,
+    waiting: AtomicUsize,
+    follow: Arc<Follow>,
 }
 
 impl Shared {
@@ -157,6 +166,26 @@ impl Drop for Place {
     }
 }
 
+/// One of the places for a request that waits.
+struct Wait<'a>(&'a AtomicUsize);
+
+impl Wait<'_> {
+    fn take(waiting: &AtomicUsize) -> Option<Wait<'_>> {
+        waiting
+            .try_update(Ordering::SeqCst, Ordering::SeqCst, |taken| {
+                (taken < WAITING).then_some(taken + 1)
+            })
+            .ok()
+            .map(|_| Wait(waiting))
+    }
+}
+
+impl Drop for Wait<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
 /// The server, bound to its port.
 #[derive(Debug)]
 pub struct PageServer {
@@ -165,8 +194,9 @@ pub struct PageServer {
 }
 
 impl PageServer {
-    /// Binds a random port of 127.0.0.1. It serves nobody before [`PageServer::run`].
-    pub fn start(page: Page) -> Result<PageServer, StartError> {
+    /// Binds a random port of 127.0.0.1 and starts to read the record. It serves nobody before
+    /// [`PageServer::run`].
+    pub fn start(page: Page, paths: Paths) -> Result<PageServer, StartError> {
         PageServer::start_with(
             &page,
             Settings {
@@ -174,11 +204,17 @@ impl PageServer {
                 read: Duration::from_secs(10),
                 write: Duration::from_secs(10),
                 close: Duration::from_secs(1),
+                wait: Duration::from_secs(25),
             },
+            paths,
         )
     }
 
-    pub(crate) fn start_with(page: &Page, settings: Settings) -> Result<PageServer, StartError> {
+    pub(crate) fn start_with(
+        page: &Page,
+        settings: Settings,
+        paths: Paths,
+    ) -> Result<PageServer, StartError> {
         caller::works(settings.uid).map_err(StartError::UserCheck)?;
         // Not port 0: macOS then counts up. The next port must not be a number that another program
         // can guess and hold before, because that program can leave a service worker in the browser.
@@ -192,13 +228,28 @@ impl PageServer {
                 settings,
                 sessions: Mutex::default(),
                 places_taken: AtomicUsize::new(0),
+                waiting: AtomicUsize::new(0),
+                follow: Follow::start(paths, move || {
+                    user(settings.uid).is_ok_and(|(_, role)| role.is_some())
+                }),
             }),
         })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn waiting(&self) -> usize {
+        self.shared.waiting.load(Ordering::SeqCst)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn last_action(&self) -> Option<Duration> {
+        self.shared.sessions().last_action()
     }
 
     /// Makes a new code and gives the address with it. The old code and the session end.
     pub fn new_address(&self) -> String {
         let code = self.shared.sessions().new_code(now());
+        self.shared.follow.wake();
         format!("http://{}/#code={code}", self.shared.name)
     }
 
@@ -295,6 +346,7 @@ fn answer(shared: &Shared, input: &mut Timed, twice: &mut bool) -> Result<Answer
     let body = head.read_body(input)?.to_vec();
     let mut new_key = None;
     let mut own_key = "";
+    let (path, since) = split(&head.target);
     if head.method == Method::Post && head.target == SESSION_PATH {
         // The lock is only held for the code.
         let code = code_of(&body).ok_or(NO)?;
@@ -304,6 +356,7 @@ fn answer(shared: &Shared, input: &mut Timed, twice: &mut bool) -> Result<Answer
             CodeAnswer::No => return Err(NO),
             CodeAnswer::UsedTwice => {
                 *twice = true;
+                shared.follow.wake();
                 return Err(NO);
             }
         }
@@ -312,12 +365,17 @@ fn answer(shared: &Shared, input: &mut Timed, twice: &mut bool) -> Result<Answer
             Field::One(value) => value.strip_prefix("Bearer ").ok_or(NO)?,
             _ => return Err(NO),
         };
-        if !shared.sessions().action(own_key, now()) {
+        let mut sessions = shared.sessions();
+        let good = match since {
+            Some(_) => sessions.alive(own_key, now()),
+            None => sessions.action(own_key, now()),
+        };
+        if !good {
             return Err(NO);
         }
     }
 
-    let mut known = shared.routes.iter().filter(|r| r.path == head.target);
+    let mut known = shared.routes.iter().filter(|r| r.path == path);
     let Some(route) = known.clone().find(|r| r.method == head.method) else {
         let status = if known.next().is_some() { 405 } else { 404 };
         return Err(Fault::Status(status));
@@ -329,15 +387,45 @@ fn answer(shared: &Shared, input: &mut Timed, twice: &mut bool) -> Result<Answer
             body: Cow::Borrowed(file.bytes),
         },
         Action::Session => Answer::json(&json!({"key": new_key.ok_or(NO)?})),
-        Action::State => match state(shared.settings.uid) {
-            Ok(state) => Answer::json(&state),
-            Err(_) => Answer::bare(500),
-        },
+        Action::State => {
+            let list = match since {
+                None => shared.follow.all(),
+                Some(since) => {
+                    // A request with news waiting for it needs no place. So a page that is loaded
+                    // again and again gets its news while the old connections still hold the places.
+                    let wait = Wait::take(&shared.waiting);
+                    if wait.is_none() && !shared.follow.has_news(since) {
+                        return Err(Fault::Status(503));
+                    }
+                    let alive = || shared.sessions().alive(own_key, now());
+                    let limit = shared.settings.wait;
+                    shared.follow.wait(since, limit, alive).ok_or(NO)?
+                }
+            };
+            match state(shared.settings.uid, list) {
+                Ok(state) => Answer::json(&state),
+                Err(_) => Answer::bare(500),
+            }
+        }
         Action::End => {
             shared.sessions().end(own_key);
+            shared.follow.wake();
             Answer::bare(204)
         }
     })
+}
+
+/// The path of a request, and the version that it names. Only one route has a query, and only in one
+/// form, so every other `?` stays a part of the path and finds no route.
+fn split(target: &str) -> (&str, Option<&str>) {
+    let form = |since: &str| {
+        let good = |b: u8| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-';
+        (1..=64).contains(&since.len()) && since.bytes().all(good)
+    };
+    match target.split_once("?since=") {
+        Some((STATE_PATH, since)) if form(since) => (STATE_PATH, Some(since)),
+        _ => (target, None),
+    }
 }
 
 /// Whether the request came from the page of this server, or from the address line for the page
@@ -365,9 +453,17 @@ fn code_of(body: &[u8]) -> Option<String> {
     Some(body.get("code")?.as_str()?.to_string())
 }
 
-/// The answer to `/api/state`: a text for the person and no right. The gateway decides on each
-/// request by itself. A user without a name in the system is shown by its number.
-fn state(uid: u32) -> nix::Result<Value> {
+/// The answer to `/api/state`: the list with the user and the role, which are a text for the person
+/// and no right. The gateway decides on each request by itself.
+fn state(uid: u32, mut list: Value) -> nix::Result<Value> {
+    let (name, role) = user(uid)?;
+    list["user"] = json!(safe(&name));
+    list["role"] = json!(role.map(Role::name));
+    Ok(list)
+}
+
+/// The name of a user and its role now. A user without a name in the system has its number.
+fn user(uid: u32) -> nix::Result<(String, Option<Role>)> {
     let user = User::from_uid(Uid::from_raw(uid))?;
     let role = match &user {
         Some(user) => role_for(
@@ -377,7 +473,7 @@ fn state(uid: u32) -> nix::Result<Value> {
         None => None,
     };
     let name = user.map_or_else(|| uid.to_string(), |user| user.name);
-    Ok(json!({"user": name, "role": role.map(Role::name)}))
+    Ok((name, role))
 }
 
 struct Answer {

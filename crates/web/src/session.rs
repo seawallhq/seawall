@@ -125,7 +125,16 @@ impl Sessions {
 
     /// Whether `key` is the one of the living session. A yes counts as an action of the person.
     pub(crate) fn action(&mut self, key: &str, now: Duration) -> bool {
-        let Some(session) = self.session.as_mut().filter(|s| s.key == hash(key)) else {
+        let alive = self.alive(key, now);
+        if let Some(session) = self.session.as_mut().filter(|_| alive) {
+            session.last_action = now;
+        }
+        alive
+    }
+
+    /// Whether `key` is the one of the living session, for a request that the page sends by itself.
+    pub(crate) fn alive(&mut self, key: &str, now: Duration) -> bool {
+        let Some(session) = self.session.as_ref().filter(|s| s.key == hash(key)) else {
             return false;
         };
         if now.saturating_sub(session.last_action) >= IDLE_LIFE
@@ -134,8 +143,12 @@ impl Sessions {
             self.session = None;
             return false;
         }
-        session.last_action = now;
         true
+    }
+
+    #[cfg(test)]
+    pub(crate) fn last_action(&self) -> Option<Duration> {
+        self.session.as_ref().map(|s| s.last_action)
     }
 
     /// Ends the session of `key`. A session that began in the meantime stays.
@@ -222,6 +235,14 @@ mod tests {
             assert!(s.action(&key, at(hour * HOUR)), "{hour}");
         }
         assert!(!s.action(&key, at(12 * HOUR)), "12 hours with actions");
+
+        let (mut s, _, key) = begun();
+        assert!(!s.alive("", at(1)));
+        for hour in 1..8 {
+            assert!(s.alive(&key, at(hour * HOUR)), "{hour}");
+        }
+        assert!(!s.alive(&key, at(8 * HOUR)), "a wait is no action");
+        assert!(!s.action(&key, at(1)), "a wait found the session ended");
 
         let (mut s, code, key) = begun();
         s.new_code(at(1));

@@ -1,9 +1,12 @@
 import { For, Show } from "@solidjs/web";
 import { createEffect } from "solid-js";
-import { Icon } from "./icon";
+import { Icon, Sign } from "./icon";
 import { changeMode, mode, otherMode } from "./mode";
-import { PLACES, place } from "./places";
+import { PLACES, place, SERVERS } from "./places";
+import { Lead, RangeButtons, Servers } from "./servers";
 import { end, session } from "./session";
+import { shared } from "./state";
+import { footText } from "./words";
 
 function SideBar() {
   return (
@@ -25,6 +28,13 @@ function SideBar() {
           )}
         </For>
       </nav>
+      <div class="grow" />
+      <Show when={session().is === "open" && shared()}>
+        <p class={["foot", { bad: footText().sign === "problem" || footText().sign === "not_checked" }]}>
+          <Sign name={footText().sign} />
+          <span class="word">{footText().text}</span>
+        </p>
+      </Show>
       <button
         class="mode"
         type="button"
@@ -48,7 +58,7 @@ function Person() {
     <Show when={open()}>
       {(now) => (
         <>
-          <p class="lead">
+          <p class="person">
             <bdi>{now().user}</bdi>, {now().role ?? "no role"}
           </p>
           <button class="tb" type="button" onClick={() => void end()}>
@@ -62,13 +72,14 @@ function Person() {
 
 const TEXTS = {
   starting: "",
-  open: "This page does not read the record yet, so it shows no state.",
+  open: "This place is still empty. The states of your servers stand under Servers.",
   closed: "This session is over. Get a new address in the terminal.",
   silent:
     "Seawall gives no answer, and this session can still be open. To end it for sure, press Ctrl-C in the terminal of seawall web. If it runs in the background, run fg first. Then close this tab.",
 };
 
 export function App() {
+  const list = () => session().is === "open" && place() === SERVERS;
   createEffect(mode, (now) => {
     document.documentElement.dataset.theme = now;
   });
@@ -84,11 +95,20 @@ export function App() {
       <main>
         <header class="top">
           <h1>{place().title}</h1>
+          <Show when={list()}>
+            <Lead />
+          </Show>
           <div class="grow" />
+          <Show when={list()}>
+            <RangeButtons />
+          </Show>
           <Person />
         </header>
-        <p class="empty" role="status">
-          <span>{TEXTS[session().is]}</span>
+        <Show when={list()}>
+          <Servers />
+        </Show>
+        <p class={["empty", { none: list() }]} role="status">
+          <span>{list() ? "" : TEXTS[session().is]}</span>
         </p>
       </main>
     </>

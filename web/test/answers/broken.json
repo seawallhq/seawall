@@ -1,0 +1,9 @@
+{
+  "all": true,
+  "names": ["app-01","app-02","backup-replica-7f9c2d-eu-west-1a.internal.example","cache-01","db-01","gap-01","log-01","mail-01","new-01","old-01","shop-01","vpn-01","web-01","web-02"],
+  "role": "approver",
+  "servers": [],
+  "trouble": {"file":"evidence-000003.jsonl","kind":"broken","line":4182,"reason":"the fingerprint of the line before does not fit"},
+  "user": "anna",
+  "version": "saved-1"
+}

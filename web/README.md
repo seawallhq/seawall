@@ -1,6 +1,6 @@
 # web
 
-This folder holds the source of the page of Seawall. `seawall web` serves the page ([crates/web](../crates/web/README.md)). Today it has the side bar, light and dark, the user and the role, and no data of a server.
+This folder holds the source of the page of Seawall. `seawall web` serves the page ([crates/web](../crates/web/README.md)). It shows the list of servers with their states and their lanes, in light and dark. The other places of the side bar are still empty.
 
 ## Build
 
@@ -18,7 +18,7 @@ Before you push, run the command with `--check`:
 cargo run --locked -p xtask -- web-build --check
 ```
 
-It also runs the tests and builds the page a second time in another folder. It fails when one byte differs. The step `web` of `scripts/check.sh` runs this command.
+It also runs the tests and opens the page in the installed Google Chrome. Then it builds the page a second time in another folder. It fails when one byte differs. Without a Chrome, the test in the browser does not run, and `scripts/check.sh` counts the step as a tool skip. The step `web` of `scripts/check.sh` runs this command.
 
 ## What a build refuses
 
@@ -34,7 +34,7 @@ It also runs the tests and builds the page a second time in another folder. It f
 | The style `app.css` | 50 KB |
 | The two fonts together | 140 KB |
 
-Never write a `style` attribute in the source. The content policy of the page blocks it. Put a color into a class, and a position into an SVG attribute.
+Never write a `style` attribute in the source. The content policy of the page blocks it. Put a color into a class. Put a position into an SVG attribute, or set it from the script with `element.style`.
 
 ## Output
 
@@ -76,16 +76,41 @@ A source is every file in `web/` except these:
 *   [index.html](index.html): the page that loads the script and the style.
 *   [src/](src/main.tsx): the code of the page in SolidJS 2, and its style.
 *   [src/session.ts](src/session.ts): the session. It keeps the contract that [crates/web](../crates/web/README.md) gives.
+*   [src/state.ts](src/state.ts): what the program said last about each server. It waits for news and computes no state.
+*   [src/servers.tsx](src/servers.tsx): the list of servers, with its header, its groups, its rows and its legend.
+*   [src/lane.ts](src/lane.ts): the pure function from the past of a server to shapes. [src/drawing.tsx](src/drawing.tsx) draws them.
+*   [src/words.ts](src/words.ts): the sentences about a state, a trouble and a time.
 *   [tokens.css](tokens.css): the colors of both modes, the sizes and the spaces, as CSS variables only.
 *   [fonts/](fonts/OFL.txt): the fonts Geist and Geist Mono with their license.
 *   [build.mjs](build.mjs): the checks and the bundle.
 *   [test/build.test.mjs](test/build.test.mjs): the tests of the build. Each one plants a fault that the build must refuse, or checks the list and the colors.
 *   [test/session.test.mjs](test/session.test.mjs): the tests of the session, with a stand-in for the browser and the server.
+*   [test/state.test.mjs](test/state.test.mjs): the tests of the list, when servers change, leave, or lose their state.
+*   [test/lane.test.mjs](test/lane.test.mjs): the tests of the lanes, from the saved answers to shapes.
+*   [test/browser.test.mjs](test/browser.test.mjs): the tests of the built page in Chrome, which [test/chrome.mjs](test/chrome.mjs) finds.
+*   [test/serve.mjs](test/serve.mjs): a stand-in for `seawall web`, with the content policy of the real server.
+*   [test/bundle.mjs](test/bundle.mjs): bundles a module of `src/` for a test in Node.
+*   [test/answers/](test/answers/fleet.json): saved answers of the program about made-up servers. A test of [crates/web](../crates/web/README.md) writes them and compares them.
 
 ## Test
 
 `web-build --check` runs the tests. To run them alone after a build, use this command from `web/`:
 
 ```sh
-node --test test/build.test.mjs test/session.test.mjs
+node --test test/build.test.mjs test/lane.test.mjs test/session.test.mjs test/state.test.mjs
 ```
+
+The test in the browser needs a build in `dist.new/`:
+
+```sh
+node build.mjs dist.new
+node --test test/browser.test.mjs
+```
+
+To look at the page without a gateway and a record, serve a build with one of the saved answers. Open the address that the command prints:
+
+```sh
+node test/serve.mjs dist fleet
+```
+
+The name `many` gives 200 servers, and each other name is a file in `test/answers/`. Remove `dist.new/` before you build into it again.

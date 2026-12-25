@@ -9,7 +9,7 @@ export type Session =
 
 const KEY = "seawall-key";
 
-/** Longer than the server takes for one request. A program that is stopped, but not gone, never answers. */
+/** Longer than the server takes for one request, also for one that waits for news. A program that is stopped, but not gone, never answers. */
 const LIMIT_MS = 30_000;
 
 function savedKey(): string | null {
@@ -38,8 +38,20 @@ export { session };
 /** The number of the newest call. An answer to an older one comes too late and changes nothing. */
 let newest = 0;
 
-/** Runs the requests of one call. `undefined` from `requests` means a 403: the key is worthless. */
-async function run(requests: () => Promise<Session | undefined>): Promise<void> {
+/** What the program answers about the person. The list of servers comes in the same answer (state.ts). */
+export interface Person {
+  readonly user: string;
+  readonly role: string | null;
+}
+
+/** Gets the first answer of each session that opens. */
+let opened: (answer: Person) => void = () => {};
+export function onOpen(take: (answer: Person) => void): void {
+  opened = take;
+}
+
+/** Runs the requests of one call, and says whether the session is open after it. `undefined` from `requests` means a 403: the key is worthless. */
+async function run(requests: () => Promise<Session | undefined>): Promise<boolean> {
   const own = ++newest;
   let next: Session | undefined;
   try {
@@ -47,9 +59,16 @@ async function run(requests: () => Promise<Session | undefined>): Promise<void> 
   } catch {
     next = { is: "silent" };
   }
-  if (own !== newest) return;
+  if (own !== newest) return false;
   if (next === undefined) keep(null);
   setSession(next ?? { is: "closed" });
+  return next?.is === "open";
+}
+
+class Refused extends Error {
+  constructor(readonly status: number) {
+    super(`the program gave ${status}`);
+  }
 }
 
 /** The answer to a request, or `undefined` for a 403. Every other refusal throws. */
@@ -59,14 +78,14 @@ async function ask(method: string, path: string, body?: string): Promise<Respons
   const signal = AbortSignal.timeout(LIMIT_MS);
   const answer = await fetch(path, { method, headers, body, signal });
   if (answer.status === 403) return undefined;
-  if (!answer.ok) throw new Error(`${path} gave ${answer.status}`);
+  if (!answer.ok) throw new Refused(answer.status);
   return answer;
 }
 
 const codeInAddress = () => new URLSearchParams(location.hash.slice(1)).get("code");
 
 /** Opens the session with the code in the address, or with the key that this tab has kept. */
-export function start(): Promise<void> {
+export async function start(): Promise<void> {
   const code = codeInAddress();
   if (code !== null) {
     // At once, so that the code does not stay in the address or in the history.
@@ -75,7 +94,8 @@ export function start(): Promise<void> {
     // Without a user and a button: an end in the middle would not reach the session that begins now.
     setSession({ is: "starting" });
   }
-  return run(async () => {
+  let first: Person | undefined;
+  const open = await run(async () => {
     if (code !== null) {
       const own = newest;
       const answer = await ask("POST", "/api/session", JSON.stringify({ code }));
@@ -87,14 +107,49 @@ export function start(): Promise<void> {
     if (key === null) return undefined;
     const answer = await ask("GET", "/api/state");
     if (answer === undefined) return undefined;
-    const { user, role } = (await answer.json()) as { user: string; role: string | null };
-    return { is: "open", user, role };
+    first = (await answer.json()) as Person;
+    return { is: "open", user: first.user, role: first.role };
   });
+  if (open && first) opened(first);
+}
+
+/** The answer to a request for news, or why there is none: the session is over or another one began
+ * (`over`), too many requests wait already (`busy`), or no whole answer came (`silent`). */
+export async function news<T extends Person>(version: string): Promise<T | "over" | "busy" | "silent"> {
+  // A new address is being opened. A question without a key would only get a 403, which can come after the
+  // new key and end the new session.
+  if (key === null) return "over";
+  const own = newest;
+  let answer: T | undefined;
+  try {
+    const response = await ask("GET", `/api/state?since=${encodeURIComponent(version)}`);
+    answer = response && ((await response.json()) as T);
+  } catch (error) {
+    if (own !== newest) return "over";
+    return error instanceof Refused && error.status === 503 ? "busy" : "silent";
+  }
+  if (own !== newest) return "over";
+  if (answer === undefined) {
+    keep(null);
+    setSession({ is: "closed" });
+    return "over";
+  }
+  const known = session();
+  const { user, role } = answer;
+  if (known.is !== "open" || known.user !== user || known.role !== role) {
+    setSession({ is: "open", user, role });
+  }
+  return answer;
+}
+
+/** Says that the program does not answer. The key stays, because the session can still be open. */
+export function silent(): void {
+  setSession({ is: "silent" });
 }
 
 /** Ends the session, for this tab and in the program. */
-export function end(): Promise<void> {
-  return run(async () => {
+export async function end(): Promise<void> {
+  await run(async () => {
     await ask("POST", "/api/end");
     return undefined;
   });

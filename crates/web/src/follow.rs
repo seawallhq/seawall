@@ -1,0 +1,498 @@
+//! The list of servers in memory, kept new while the record grows.
+//!
+//! One thread owns the [`Source`]. It builds the list, compares it with the last one and wakes the
+//! requests that wait for news. A second thread looks at the gateway, so a gateway that hangs does
+//! not hold the first one. A request reads only the list in memory.
+//!
+//! Each change has a number, and each server keeps the number of its last change. So a page that
+//! names the version that it has gets only what is new.
+
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, Weak};
+use std::thread;
+use std::time::{Duration, Instant, SystemTime};
+
+use ::gateway::scope::{self, Scope};
+use checks::Library;
+use serde_json::{Value, json};
+
+use crate::fold::Phase;
+use crate::gateway::{Gateway, PAUSE};
+use crate::list::{Hidden, List, Live, hidden, shown};
+use crate::source::{POLL, Source, Trouble};
+
+/// The least time between two lists.
+const BURST: Duration = Duration::from_millis(250);
+/// The clock alone changes a list too: a server gets old without a line.
+const CLOCK: Duration = Duration::from_secs(60);
+/// The pause between two reads of the scope file.
+const SCOPE: Duration = Duration::from_secs(5);
+/// A list that nobody looked after for this time is not shown. The thread that does it has a much
+/// shorter round, so it is gone.
+const DEAD: Duration = Duration::from_secs(30);
+/// How often a waiting request looks whether the thread still lives.
+const ROUND: Duration = Duration::from_secs(5);
+
+/// The files and the socket that the list comes from.
+#[derive(Debug, Clone)]
+pub struct Paths {
+    /// The folder of the record.
+    pub record: PathBuf,
+    /// The scope file.
+    pub scope: PathBuf,
+    /// The socket of the gateway.
+    pub socket: PathBuf,
+}
+
+/// The time now in Unix seconds.
+pub(crate) fn unix_now() -> u64 {
+    SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .map_or(0, |time| time.as_secs())
+}
+
+/// The newest list, with the number of the last change of each server.
+#[derive(Debug)]
+struct Snapshot {
+    list: List,
+    number: u64,
+    changed: BTreeMap<String, u64>,
+    /// The last time that the thread looked for news.
+    looked: Instant,
+}
+
+/// The list and those who wait for it.
+#[derive(Debug)]
+pub(crate) struct Follow {
+    /// A random part of this start of the program. A version of an earlier start is no version here.
+    start: String,
+    snapshot: Mutex<Snapshot>,
+    news: Condvar,
+    live: Mutex<Live>,
+    /// The runs without an end line, the newest first.
+    open: Mutex<Vec<String>>,
+}
+
+/// No holder of these locks can panic between two parts of one change, so a poisoned lock holds a
+/// whole value.
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+impl Follow {
+    fn new() -> Follow {
+        Follow {
+            start: format!("{:08x}", rand::random::<u32>()),
+            snapshot: Mutex::new(Snapshot {
+                list: hidden(None, reading((0, 0))),
+                number: 0,
+                changed: BTreeMap::new(),
+                looked: Instant::now(),
+            }),
+            news: Condvar::new(),
+            live: Mutex::default(),
+            open: Mutex::default(),
+        }
+    }
+
+    /// A list that no thread changes.
+    #[cfg(test)]
+    pub(crate) fn of(start: &str, list: List) -> Follow {
+        let follow = Follow {
+            start: start.to_string(),
+            ..Follow::new()
+        };
+        follow.publish(list);
+        follow
+    }
+
+    /// Starts the two threads. They end after the last use of the answer. `may_ask` says whether the
+    /// gateway takes a question from this user.
+    pub(crate) fn start(paths: Paths, may_ask: impl Fn() -> bool + Send + 'static) -> Arc<Follow> {
+        let follow = Arc::new(Follow::new());
+        let weak = Arc::downgrade(&follow);
+        let gateway = Gateway::new(paths.socket.clone());
+        // When a thread cannot start, the list gets old and says so, or shows no run.
+        let _ = thread::Builder::new().spawn(move || ask(&weak, gateway, may_ask));
+        let weak = Arc::downgrade(&follow);
+        let _ = thread::Builder::new().spawn(move || read(&weak, &paths));
+        follow
+    }
+
+    /// Takes the next list and wakes the waiting requests when something in it is new.
+    fn publish(&self, list: List) {
+        let mut guard = lock(&self.snapshot);
+        let snapshot = &mut *guard;
+        snapshot.looked = Instant::now();
+        if snapshot.list == list {
+            return;
+        }
+        snapshot.number += 1;
+        // A server that comes back is not in the last list, so it counts as changed.
+        for (name, row) in &list.servers {
+            if snapshot.list.servers.get(name) != Some(row) {
+                snapshot.changed.insert(name.clone(), snapshot.number);
+            }
+        }
+        snapshot.list = list;
+        drop(guard);
+        self.news.notify_all();
+    }
+
+    fn still_looks(&self) {
+        lock(&self.snapshot).looked = Instant::now();
+    }
+
+    /// Wakes the waiting requests, so that each one looks at its session again.
+    pub(crate) fn wake(&self) {
+        // With the lock, no request is between its look and its wait.
+        drop(lock(&self.snapshot));
+        self.news.notify_all();
+    }
+
+    fn version(&self, snapshot: &Snapshot) -> String {
+        if snapshot.looked.elapsed() > DEAD {
+            return format!("{}-stopped", self.start);
+        }
+        format!("{}-{}", self.start, snapshot.number)
+    }
+
+    /// The answer for a page that has the version `since`, or has nothing.
+    fn answer(&self, snapshot: &Snapshot, since: Option<&str>) -> Value {
+        let version = self.version(snapshot);
+        let mut answer = if version.ends_with("stopped") {
+            json!({"trouble": {"kind": "stopped"}, "servers": []})
+        } else {
+            let known = since
+                .and_then(|since| since.strip_prefix(&self.start)?.strip_prefix('-'))
+                .and_then(|number| number.parse::<u64>().ok())
+                .filter(|number| *number <= snapshot.number);
+            let new = |name: &String| known.is_none_or(|known| snapshot.changed[name] > known);
+            let servers = snapshot.list.servers.iter();
+            let servers: Vec<&Value> = servers
+                .filter(|(name, _)| new(name))
+                .map(|(_, row)| row)
+                .collect();
+            let mut answer = snapshot.list.shared.clone();
+            answer["servers"] = json!(servers);
+            answer["all"] = json!(known.is_none());
+            if answer.get("trouble").is_none() {
+                answer["now"] = json!(unix_now());
+            }
+            answer
+        };
+        answer["names"] = json!(snapshot.list.names);
+        answer["version"] = json!(version);
+        answer
+    }
+
+    /// The whole list.
+    pub(crate) fn all(&self) -> Value {
+        self.answer(&lock(&self.snapshot), None)
+    }
+
+    /// Whether [`Follow::wait`] with this version ends at once.
+    pub(crate) fn has_news(&self, since: &str) -> bool {
+        self.version(&lock(&self.snapshot)) != since
+    }
+
+    /// What changed since the version of the page. It waits up to `limit` for something new. `None`
+    /// when `alive` says no, which it asks after each wake.
+    pub(crate) fn wait(
+        &self,
+        since: &str,
+        limit: Duration,
+        mut alive: impl FnMut() -> bool,
+    ) -> Option<Value> {
+        let end = Instant::now() + limit;
+        let mut snapshot = lock(&self.snapshot);
+        loop {
+            if !alive() {
+                return None;
+            }
+            let left = end.saturating_duration_since(Instant::now());
+            if left.is_zero() || self.version(&snapshot) != since {
+                return Some(self.answer(&snapshot, Some(since)));
+            }
+            snapshot = self
+                .news
+                .wait_timeout(snapshot, left.min(ROUND))
+                .unwrap_or_else(PoisonError::into_inner)
+                .0;
+        }
+    }
+}
+
+fn reading<'a>(read: (u64, u64)) -> Hidden<'a> {
+    Hidden::Record {
+        trouble: &Trouble::Reading,
+        read,
+    }
+}
+
+/// The thread that looks at the gateway.
+fn ask(follow: &Weak<Follow>, mut gateway: Gateway, may_ask: impl Fn() -> bool) {
+    while let Some(follow) = follow.upgrade() {
+        let open = lock(&follow.open).clone();
+        let live = gateway.look(&open, !open.is_empty() && may_ask(), unix_now());
+        *lock(&follow.live) = live;
+        drop(follow);
+        thread::sleep(PAUSE);
+    }
+}
+
+/// The thread that follows the record.
+fn read(follow: &Weak<Follow>, paths: &Paths) {
+    let library = Library::built_in().expect("the tests check the library of this program");
+    let mut reader = Reader {
+        source: Source::open(&paths.record),
+        scope: scope::load(&paths.scope),
+        scope_read: Instant::now(),
+        seen: None,
+        live: Live::default(),
+        built: None,
+        due: true,
+    };
+    while let Some(follow) = follow.upgrade() {
+        let pause = reader.round(&follow, paths, &library);
+        drop(follow);
+        if let Some(pause) = pause {
+            thread::sleep(pause);
+        }
+    }
+}
+
+/// Whether the view is whole, the checked bytes, all bytes, and the line that was taken back.
+type Seen = (bool, u64, u64, Option<u64>);
+
+/// What the thread keeps between two looks.
+struct Reader {
+    source: Source,
+    scope: Result<Scope, String>,
+    scope_read: Instant,
+    /// How far the record was read at the last look, or its trouble.
+    seen: Option<Result<Seen, Trouble>>,
+    live: Live,
+    /// The time of the last list.
+    built: Option<Instant>,
+    /// Whether something changed since the last list.
+    due: bool,
+}
+
+impl Reader {
+    /// Does one piece of work and gives the pause after it.
+    fn round(&mut self, follow: &Follow, paths: &Paths, library: &Library) -> Option<Duration> {
+        let mut new = self.built.is_none_or(|built| built.elapsed() >= CLOCK);
+        let more = self.source.advance(unix_now());
+        let seen = self
+            .source
+            .view()
+            .map(|view| (view.whole, view.checked, view.total, view.taken_back))
+            .map_err(Trouble::clone);
+        // While it reads, only the percent moves.
+        if self.seen.as_ref() != Some(&seen) || seen == Err(Trouble::Reading) {
+            self.seen = Some(seen);
+            new = true;
+        }
+        if self.scope_read.elapsed() >= SCOPE {
+            self.scope = scope::load(&paths.scope);
+            self.scope_read = Instant::now();
+            new = true;
+        }
+        let live = lock(&follow.live).clone();
+        if self.live != live {
+            self.live = live;
+            new = true;
+        }
+        self.due |= new;
+        let wait = self.built.map_or(Duration::ZERO, |built| {
+            BURST.saturating_sub(built.elapsed())
+        });
+        if self.due && wait.is_zero() {
+            follow.publish(self.list(follow, library));
+            self.built = Some(Instant::now());
+            self.due = false;
+        } else {
+            follow.still_looks();
+        }
+        match (more, self.due) {
+            (true, _) => None,
+            (false, true) => Some(wait),
+            (false, false) => Some(POLL),
+        }
+    }
+
+    fn list(&self, follow: &Follow, library: &Library) -> List {
+        let scope = match &self.scope {
+            Ok(scope) => scope,
+            Err(reason) => return hidden(None, Hidden::Scope(reason)),
+        };
+        let view = match self.source.view() {
+            Ok(view) => view,
+            Err(trouble) => {
+                let read = self.source.progress();
+                return hidden(Some(scope), Hidden::Record { trouble, read });
+            }
+        };
+        let open: Vec<String> = view
+            .fold
+            .runs()
+            .iter()
+            .rev()
+            .filter(|run| run.phase == Phase::Started)
+            .map(|run| run.id.clone())
+            .collect();
+        let mut live = self.live.clone();
+        // The end line can be in the record before the next question.
+        live.run.take_if(|run| !open.contains(&run.id));
+        *lock(&follow.open) = open;
+        shown(&view, scope, library, &live, unix_now())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::mpsc::channel;
+
+    use super::*;
+
+    fn list(rows: &[(&str, u64)]) -> List {
+        List {
+            names: rows.iter().map(|(name, _)| name.to_string()).collect(),
+            shared: json!({"whole": true}),
+            servers: rows
+                .iter()
+                .map(|(name, n)| (name.to_string(), json!({"name": name, "n": n})))
+                .collect(),
+        }
+    }
+
+    fn version(answer: &Value) -> &str {
+        answer["version"].as_str().unwrap()
+    }
+
+    fn names(answer: &Value) -> Vec<&str> {
+        let servers = answer["servers"].as_array().unwrap().iter();
+        servers.map(|row| row["name"].as_str().unwrap()).collect()
+    }
+
+    /// A change is not sent, or is sent for other servers.
+    #[test]
+    fn a_page_gets_what_changed_since_its_version() {
+        let follow = Follow::of("a", list(&[("x", 1), ("y", 1), ("z", 1)]));
+        let first = follow.all();
+        assert_eq!(
+            (names(&first), &first["all"]),
+            (vec!["x", "y", "z"], &json!(true))
+        );
+        let now = |since: &str| {
+            follow
+                .wait(since, Duration::from_secs(30), || true)
+                .unwrap()
+        };
+        // Each step is there before the question, so a wait of 30 seconds is a fault that shows.
+        type Rows = &'static [(&'static str, u64)];
+        let steps: [(Rows, &[&str]); 5] = [
+            (&[("x", 1), ("y", 2), ("z", 1)], &["y"]),
+            (&[("x", 1), ("y", 2)], &[]),
+            (&[("y", 2), ("x", 1)], &[]),
+            (&[("y", 2), ("x", 1), ("z", 1)], &["z"]),
+            (&[("y", 3), ("x", 3), ("z", 1)], &["x", "y"]),
+        ];
+        let from = Instant::now();
+        let mut since = version(&first).to_string();
+        for (rows, changed) in steps {
+            follow.publish(list(rows));
+            let answer = now(&since);
+            assert_eq!(names(&answer), changed, "{rows:?}");
+            assert_eq!(answer["all"], false);
+            let all: Vec<&str> = rows.iter().map(|(name, _)| *name).collect();
+            assert_eq!(answer["names"], json!(all));
+            since = version(&answer).to_string();
+        }
+        assert_eq!(names(&now(version(&first))), ["x", "y", "z"]);
+        // Versions of another start, of the future and of no form.
+        for other in ["b-3", "a-99", "a-", "a", "a-stopped"] {
+            let answer = now(other);
+            assert_eq!(
+                (names(&answer).len(), &answer["all"]),
+                (3, &json!(true)),
+                "{other}"
+            );
+        }
+        assert!(from.elapsed() < Duration::from_secs(20));
+    }
+
+    /// A wait sleeps through a change or the end of the session, or never ends.
+    #[test]
+    fn a_wait_ends_with_news_with_the_session_and_with_its_limit() {
+        let follow = Follow::of("a", list(&[("x", 1)]));
+        let since = version(&follow.all()).to_string();
+        let same = follow
+            .wait(&since, Duration::from_millis(50), || true)
+            .unwrap();
+        assert_eq!((version(&same), names(&same)), (since.as_str(), vec![]));
+
+        // Each turn: what happens while the request waits, and what it answers.
+        let over = AtomicBool::new(false);
+        let news = |follow: &Follow| follow.publish(list(&[("x", 2)]));
+        let end = |follow: &Follow| {
+            over.store(true, Ordering::SeqCst);
+            follow.wake();
+        };
+        let turns = [(&news as &dyn Fn(&Follow), Some(vec!["x"])), (&end, None)];
+        for (happens, wanted) in turns {
+            let since = version(&follow.all()).to_string();
+            let (looks, looked) = channel();
+            let from = Instant::now();
+            thread::scope(|scope| {
+                let waits = scope.spawn(|| {
+                    let alive = || {
+                        let _ = looks.send(());
+                        !over.load(Ordering::SeqCst)
+                    };
+                    follow.wait(&since, Duration::from_secs(60), alive)
+                });
+                // It looks at the session with the lock and gives the lock back only in its wait.
+                looked.recv().unwrap();
+                happens(&follow);
+                let answer = waits.join().unwrap();
+                assert_eq!(answer.as_ref().map(names), wanted);
+            });
+            // Less than `ROUND`, after which it looks again in any case.
+            assert!(
+                from.elapsed() < Duration::from_secs(4),
+                "{:?}",
+                from.elapsed()
+            );
+        }
+    }
+
+    /// The thread died, and the page goes on with its last list.
+    #[test]
+    fn a_list_that_nobody_looks_after_is_not_shown() {
+        let follow = Follow::of("a", list(&[("x", 1)]));
+        let since = version(&follow.all()).to_string();
+        let Some(long_ago) = Instant::now().checked_sub(DEAD + Duration::from_secs(1)) else {
+            // The clock of this machine began a moment ago.
+            return;
+        };
+        lock(&follow.snapshot).looked = long_ago;
+        let answer = follow
+            .wait(&since, Duration::from_secs(9), || true)
+            .unwrap();
+        assert_eq!(
+            (&answer["trouble"], names(&answer)),
+            (&json!({"kind": "stopped"}), vec![])
+        );
+        // The page asks with that version, and gets the list when the thread is back.
+        let since = version(&answer).to_string();
+        follow.still_looks();
+        let answer = follow
+            .wait(&since, Duration::from_secs(9), || true)
+            .unwrap();
+        assert_eq!(names(&answer), ["x"]);
+    }
+}

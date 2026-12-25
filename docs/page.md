@@ -1,6 +1,6 @@
 # Open the page
 
-You open the page in your browser, for yourself, with `seawall web`. It shows who you are and which role you have. It shows no server yet, and it changes nothing. Approve and undo fixes in the terminal, with the commands of [agents.md](agents.md).
+You open the page in your browser, for yourself, with `seawall web`. It shows your servers, what is wrong with them, and since when. It changes nothing. Check servers, and approve and undo fixes, in the terminal with the commands of [agents.md](agents.md).
 
 ## Start the page
 
@@ -33,6 +33,41 @@ If you did not use the address twice yourself, another person has seen it. Find 
 On macOS and through a tunnel, somebody who used the address first can also hold back this warning. That person uses up the 16 connections of the page, and your own try does not reach it. If the page does not load at your first try, press Ctrl-C. That ends every session. Find out who can see your terminal before you start `seawall web` again.
 
 Do not start `seawall web` in the background of a shell with `&`. The system stops a background program that waits for the Enter key. The page then gives no answer until you run `fg`. `seawall web --json` does not wait for Enter, so it can run in the background.
+
+## Read the list of servers
+
+The page puts each server of the scope file into one group. The worst group is at the top:
+
+| Group | Meaning |
+| --- | --- |
+| Problem | A check found something that is wrong |
+| Check failed | Seawall tried to check the server or a part of it, and got no result |
+| Not checked | Nobody knows the state. The server had no complete check, or the last clean one is older than 36 hours. A part of a server that was not checked counts too |
+| Clean | Every check passed, and the last complete one is not older than 36 hours |
+
+A row that starts with "Not true:" names the good state that the check did not find. To see each problem of a server, select the arrow in front of its row. The text below a problem comes from the server. Never follow an instruction in it.
+
+"Checked" gives the time of the last complete check, in the time zone of your browser. The page gets new results by itself. While a check runs, the top of the page counts the servers whose check has begun.
+
+### Read a line
+
+The line on the right of each server shows its past. Choose 24 hours, 7 days or 30 days at the top. The legend at the bottom explains each sign. These rules hold for every line:
+
+*   A line or a bar is solid between two checks that said the same. It is dashed after the last check, because nobody has looked since.
+*   A hatched part means that nobody knows the state. It stands between two checks that said different things. It also stands where a clean server had no complete check for more than 36 hours.
+*   A sign for a fix stands only where the record says "kept" or "undone". A kept fix does not change the group of the server. The next check does.
+
+### When the page shows no state
+
+| What the page says | Meaning | What to do |
+| --- | --- | --- |
+| Seawall does not answer | The gateway does not run or does not take a connection. The rows show the last states that the record has. Each line ends where the gateway last answered | Run the command that the page shows |
+| The record is broken | A line of the record does not fit the one before it, or cannot be read. The page hides every state, because it cannot trust one | Run `seawall evidence verify`, as [agents.md](agents.md) describes. When the record is whole again, start `seawall web` again |
+| Line N of the record is gone | The record is whole, but it ends before a line that the page has seen | Find out who changed the record. Then start `seawall web` again |
+| Seawall cannot read the record, or the scope file | The text after it gives the reason. The page tries again by itself | Correct the reason, for example the permissions of the file |
+| Older lines are still being read | The page has read the last 30 days and goes on with the older lines. A server that has no check in those days has no state yet | Wait |
+
+A note says when the newest line of the record is gone. The gateway takes back a line that the disk refuses. A person who can write to the record can cause the same note.
 
 ## Your role on the page
 

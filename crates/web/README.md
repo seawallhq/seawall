@@ -2,7 +2,7 @@
 
 This crate is the page of `seawall web`. It holds the server, which shows the page to the person who started it, and the library for its data. The library reads the record itself, checks every line, and follows the record while the gateway writes. It folds the lines into the states of servers, runs and plans. The crate implements "11. `crates/web/`" and "Following the record" of [docs/designs/seawall.md](../../docs/designs/seawall.md).
 
-The page shows the user and the role. No route gives the states of the record yet. [docs/page.md](../../docs/page.md) is the guide for the person, and [docs/threat-model.md](../../docs/threat-model.md) says what protects the page.
+The page shows the servers of the scope file with their states. [docs/page.md](../../docs/page.md) is the guide for the person, and [docs/threat-model.md](../../docs/threat-model.md) says what protects the page.
 
 ## The files of the page
 
@@ -15,13 +15,36 @@ The build script takes the page from `web/dist/` into the program. `web/dist/SHA
 1.  Take the code from the part of the address after `#`, and remove it from the address at once with `history.replaceState`. Do the same at the event `hashchange`. The browser loads nothing when a person pastes a new address into the same tab.
 2.  Send `POST /api/session` with the body `{"code":"<code>"}`, through `fetch` in its default mode. The answer is `{"key":"<key>"}`.
 3.  Keep the key in `sessionStorage`, and send it as `Authorization: Bearer <key>`.
-4.  Ask `GET /api/state` once at each load. The answer is `{"user":"<name>","role":"operator"}`, with `approver` or null as the other roles.
-5.  End the session with `POST /api/end`, which answers 204.
-6.  At a 403, forget the key and say that a new address comes from the terminal.
-7.  Give up a request after 30 seconds. Then keep the key, and say that the session can still be open and how to end it in the terminal.
-8.  Show no user and no "End this session" while a new address opens.
+4.  Ask `GET /api/state` once at each load. The answer has `user`, `role` (`operator`, `approver` or null), `version` and the whole list of "The answer about the servers".
+5.  Then ask `GET /api/state?since=<version>` again and again, each time with the version of the last answer. The server answers when something changed, or after 25 seconds. The answer then has only the changed servers. A cut answer does not count, so keep the version and ask again.
+6.  At a 503, wait 5 seconds and ask again. The server lets 4 requests wait at a time.
+7.  End the session with `POST /api/end`, which answers 204.
+8.  At a 403, forget the key and say that a new address comes from the terminal.
+9.  Give up a request after 30 seconds. Then keep the key, and say that the session can still be open and how to end it in the terminal.
+10. Show no user and no "End this session" while a new address opens.
+
+A request with `since` is no action of the person, so an open tab does not keep the session alive.
 
 The content policy lets the page load only its own files. It refuses inline scripts, inline styles and `innerHTML` without a trusted type. The one trusted type policy that it allows has the name `seawall`.
+
+## The answer about the servers
+
+The program computes every state, and the page only draws. Each time is in Unix seconds.
+
+*   `names` has every server, in the order of the scope file. The page drops a server that is not in it.
+*   `servers` has the rows. With `all` true, these are all rows. Otherwise they are the ones that changed since the version of the question.
+*   `now` is the time of the program.
+*   `whole` says whether the older lines are read, and `percent` how much of the record is read.
+*   `run` is the check that goes on, or null. It comes from `status` of the gateway, because a started run in the record does not prove that it still goes.
+*   `silence` is there while the gateway does not answer. Its `since` is the time of the last connection that worked, or null when none worked since the start.
+*   `taken_back` is the number of a line that the gateway took back, or null.
+*   `trouble` stands in place of all of these except `names`. There is then no row, and the page must remove each state that it shows. Its `kind` is one of the four troubles in "Use the record", in lower case, or one of two more. `scope` means that the scope file cannot be read. `stopped` means that the thread that reads has not looked for 30 seconds.
+
+A row has the `word` of the server, its problems in `parts`, and its `lane` with `marks`. A server without a complete check has `never` and nothing else. One whose lines are not read yet has `not_read_yet` and no word.
+
+A lane has pieces of four kinds. `known` lies between two checks that said the same. `since` follows the last check, and `kept` follows a fix that was kept. In a `gap`, nobody knows the state. A mark comes only from an `outcome` line of the record.
+
+Every text from a server, a reason or an error goes through [src/text.rs](src/text.rs) first. It replaces control characters and characters that change the direction of text, and cuts a long text. The page must still show it as text only.
 
 ## Use the record
 
@@ -60,11 +83,17 @@ The record cannot say whether a started run still goes, whether a plan still wai
 *   [src/request.rs](src/request.rs): the reading of one request, with its limits and its deadline.
 *   [src/session.rs](src/session.rs): the code and the session.
 *   [src/caller.rs](src/caller.rs): the check of the user at the other end of a connection, on Linux.
+*   [src/follow.rs](src/follow.rs): the two threads that follow the record and ask the gateway, the current list, and the requests that wait for news.
+*   [src/list.rs](src/list.rs): the answer about the servers, as a pure function of the states, the scope file and the time.
+*   [src/lane.rs](src/lane.rs): the lane of a server or of one check. Its function `joins` says when the time between two checks counts as known.
+*   [src/gateway.rs](src/gateway.rs): whether the gateway answers, and whether a check still runs.
+*   [src/text.rs](src/text.rs): makes a text of a server safe to show.
 *   [src/page.rs](src/page.rs), [src/page_list.rs](src/page_list.rs) and [build.rs](build.rs): the files of the page in the program.
 *   [src/source.rs](src/source.rs): the first load, the look for new lines, and the troubles.
 *   [src/fold.rs](src/fold.rs): the states of servers, their lanes and the runs. The rule for the current state is the one of `report` in [crates/gateway](../gateway/README.md).
 *   [src/plans.rs](src/plans.rs): the plans of fixes and their states.
 *   [src/server_tests.rs](src/server_tests.rs): the server on a real socket.
+*   [src/list_tests.rs](src/list_tests.rs): from record lines to the answer. It also compares the saved answers of [web/test/answers/](../../web/test/answers/fleet.json).
 *   [tests/page/](tests/page/): the small page of these tests, which keeps the contract.
 *   [tests/source_tests.rs](tests/source_tests.rs): a record that changes while a source follows it, and the first load.
 *   [tests/fold_tests.rs](tests/fold_tests.rs): the states, the lanes and the plans.
@@ -81,6 +110,12 @@ Run the tests of this crate from the repository root:
 cargo test -p web --locked
 ```
 
+When you change the answer about the servers, write the saved answers again and look at the difference:
+
+```sh
+WRITE_ANSWERS=1 cargo test --locked -p web --lib the_saved_answers
+```
+
 On Linux, three tests connect as the user `nobody`, with `sudo -n` and `python3`. Without a `sudo` that asks for nothing, they say that they did not run. With `CI=true`, they fail instead.
 
 ## Checks by hand
@@ -94,7 +129,7 @@ cargo run --locked -p cli -- web
 
 Paste the address into the browser and check these points:
 
-*   The page says your user and your role.
+*   The page says your user and your role, and shows the servers of the scope file.
 *   The address line has no code any more.
 *   The page still says your user after a reload.
 *   A new address in the same tab opens the page again.
