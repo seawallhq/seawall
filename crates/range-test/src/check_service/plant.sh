@@ -5,7 +5,7 @@ set -eu
 kept=/var/lib/seawall-range-kept
 mkdir -m 0700 "$kept"
 # Every path that this script makes or changes, a folder before its files.
-for path in etc/ssh/ssh_host_rsa_key etc/environment etc/security/limits.d \
+for path in etc/ssh/ssh_host_seawall_case_key etc/environment etc/security/limits.d \
   etc/security/limits.d/zz-seawall-range.conf etc/sudoers.d etc/sudoers.d/seawall-range \
   etc/rsyslog.conf etc/rsyslog.d etc/rsyslog.d/seawall-range.conf \
   etc/chrony etc/chrony/chrony.conf etc/chrony/conf.d etc/chrony/conf.d/seawall-range.conf \
@@ -21,7 +21,9 @@ closed() {
   cat >"$1"
   chmod 0640 "$1"
 }
-chmod 0644 /etc/ssh/ssh_host_rsa_key
+# No key, and a name that sshd does not read. The host keys of the machine stay as they are.
+echo "# Seawall range: not a key." >/etc/ssh/ssh_host_seawall_case_key
+chmod 0644 /etc/ssh/ssh_host_seawall_case_key
 closed /etc/security/limits.d/zz-seawall-range.conf <<EOF
 * hard core 4242
 EOF
@@ -54,6 +56,6 @@ mkdir -m 0777 /tmp/seawall-range-path
 chmod 0777 /tmp/seawall-range-path
 grep -v '^PATH=' /etc/environment >"$kept/environment" || true
 echo 'PATH="/usr/sbin:/usr/bin:/tmp/seawall-range-path"' >>"$kept/environment"
-cat "$kept/environment" >/etc/environment
+closed /etc/environment <"$kept/environment"
 useradd --no-create-home --home-dir /var/tmp/seawall-range-home --shell /bin/sh seawall-range
 install -d -o seawall-range -g seawall-range -m 0751 /var/tmp/seawall-range-home

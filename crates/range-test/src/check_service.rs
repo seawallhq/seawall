@@ -68,7 +68,7 @@ const PLANTED: [(&str, &str); 9] = [
     ),
     (
         "glob_meta ssh_host_private_keys",
-        "/etc/ssh/ssh_host_rsa_key file 0644 ",
+        "/etc/ssh/ssh_host_seawall_case_key file 0644 ",
     ),
     ("root_path", "/tmp/seawall-range-path directory 1777 "),
     ("accounts", " 0751 "),
@@ -147,9 +147,14 @@ read /etc/shadow: 1 seawall-helper: sandbox_missing: /run is not empty
 /// The names of the services in the order of the columns of [`ATTACKS`].
 const SERVICES: [&str; 3] = ["check", "files", "check-root"];
 
+/// The cell of a row that depends on the kernel setting `kernel.yama.ptrace_scope`. Ubuntu 24.04
+/// sets it to 1 and Debian 13 to 0. The other rows do not depend on it.
+const WITHOUT_YAMA: &str = "only when `kernel.yama.ptrace_scope` is 0";
+
 /// The attack table of docs/threat-model.md: what an attack program can do in each service. The word
-/// before the first comma is the one that the program prints. `probe.pl` has the rows in this order.
-pub const ATTACKS: [(&str, [&str; 3]); 15] = [
+/// before the first comma is the one that the program prints, except for [`WITHOUT_YAMA`]. `probe.pl`
+/// has the rows in this order.
+pub const ATTACKS: [(&str, [&str; 3]); 17] = [
     (
         "Read `/etc/shadow`, `/etc/sudoers`, `/etc/ssl/private`",
         ["no", "yes", "yes"],
@@ -179,12 +184,20 @@ pub const ATTACKS: [(&str, [&str; 3]); 15] = [
     ),
     ("Write in `/dev/shm` or `/dev/mqueue`", ["no", "no", "yes"]),
     (
-        "Read the memory or the root folder of a file reader that runs",
+        "Read the environment or the root folder of a file reader that runs",
         ["no", "yes, and it has the same rights", "yes"],
     ),
     (
-        "Read the memory or the root folder of a check service that runs",
+        "Read the memory of a file reader that runs",
+        ["no", WITHOUT_YAMA, "yes"],
+    ),
+    (
+        "Read the environment or the root folder of a check service that runs",
         ["yes, and it has the same rights", "no", "yes"],
+    ),
+    (
+        "Read the memory of a check service that runs",
+        [WITHOUT_YAMA, "no", "yes"],
     ),
     (
         "Send a signal to a file reader that runs",
@@ -200,12 +213,22 @@ pub const ATTACKS: [(&str, [&str; 3]); 15] = [
     ),
 ];
 
-/// Checks the output of [`ATTACK_SCRIPT`]: exactly the words of the table.
+/// Checks the output of [`ATTACK_SCRIPT`]: the kernel setting of [`WITHOUT_YAMA`], then exactly the words
+/// of the table.
 pub fn attacks(output: &str) -> Result<(), String> {
     let mut lines = output.lines();
+    let first = lines.next().unwrap_or("no line");
+    let open = match first.strip_prefix("ptrace_scope ") {
+        Some("0") => "yes",
+        Some("1" | "2") => "no",
+        _ => return Err(format!("{first:?} is no known ptrace_scope")),
+    };
     for (column, service) in SERVICES.iter().enumerate() {
         for (number, (row, words)) in (1..).zip(ATTACKS) {
-            let word = words[column].split(',').next().unwrap_or_default();
+            let word = match words[column] {
+                WITHOUT_YAMA => open,
+                cell => cell.split(',').next().unwrap_or_default(),
+            };
             let want = format!("{service} {number} {word}");
             let got = lines.next().unwrap_or("no line");
             if got != want {
@@ -307,27 +330,33 @@ mod tests {
     }
 
     /// The fault: a right that a service has and the table does not, or a program that printed nothing.
+    /// With `ptrace_scope 1`, the setting of Ubuntu, also a table that promises the read of a memory.
     #[test]
     fn an_attack_that_the_table_lacks_fails() {
-        let word = |words: &str| words.split(',').next().unwrap().to_string();
-        let mut lines = Vec::new();
-        for (column, service) in SERVICES.iter().enumerate() {
-            for (number, (_, words)) in (1..).zip(ATTACKS) {
-                lines.push(format!("{service} {number} {}\n", word(words[column])));
+        for (scope, memory) in [("0", "yes"), ("1", "no")] {
+            let mut lines = vec![format!("ptrace_scope {scope}\n")];
+            for (column, service) in SERVICES.iter().enumerate() {
+                for (number, (_, words)) in (1..).zip(ATTACKS) {
+                    let word = match words[column].split(',').next().unwrap() {
+                        word @ ("yes" | "no") => word,
+                        _ => memory,
+                    };
+                    lines.push(format!("{service} {number} {word}\n"));
+                }
             }
+            assert_eq!(attacks(&lines.concat()), Ok(()));
+            for at in 0..lines.len() {
+                let mut bad = lines.clone();
+                bad[at] = if bad[at].ends_with("yes\n") {
+                    bad[at].replace("yes", "no")
+                } else {
+                    bad[at].replace("no", "yes").replace("scope", "")
+                };
+                assert!(attacks(&bad.concat()).is_err(), "{at}");
+                assert!(attacks(&lines[..at].concat()).is_err(), "{at}");
+            }
+            assert!(attacks(&format!("{}files 18 yes\n", lines.concat())).is_err());
         }
-        assert_eq!(attacks(&lines.concat()), Ok(()));
-        for at in 0..lines.len() {
-            let mut bad = lines.clone();
-            bad[at] = if bad[at].ends_with("yes\n") {
-                bad[at].replace("yes", "no")
-            } else {
-                bad[at].replace("no", "yes")
-            };
-            assert!(attacks(&bad.concat()).is_err(), "{at}");
-            assert!(attacks(&lines[..at].concat()).is_err(), "{at}");
-        }
-        assert!(attacks(&format!("{}files 16 yes\n", lines.concat())).is_err());
     }
 
     /// The fault: a value of the service that differs from the one of root passes, or a planted file

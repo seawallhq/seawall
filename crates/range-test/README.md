@@ -495,6 +495,7 @@ The case then puts the new way in back and checks it as in step 1 of `way-in`, a
 4.  A script puts an attack program in the place of the helper in the three services of the reads.
     The program must be able to do exactly what the table in [docs/threat-model.md](../../docs/threat-model.md), "What the services of the reads can do", says.
     It tries each path also through the root folder of a check service and of a file reader that run.
+    The script also prints `kernel.yama.ptrace_scope`, which decides the two rows on the memory of a process.
 
 The case puts everything back, also after a failure.
 A unit test compares the table of the document with the one of the case.

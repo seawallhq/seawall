@@ -62,12 +62,13 @@ pub const ROOT_FACTS: [Fact; 10] = [
 /// The folders whose entries the file reader describes, by the id that a request names. A closed
 /// folder hides its names, so a check cannot tell an empty one from a full one without this. None is
 /// below `/run`, which the reader does not see, and none holds the keys of a program.
-pub const META_FOLDERS: [(&str, &str); 26] = [
+pub const META_FOLDERS: [(&str, &str); 27] = [
     ("aide_conf_d", "/etc/aide/aide.conf.d"),
     ("apt_sources_d", "/etc/apt/sources.list.d"),
     ("audit", "/etc/audit"),
     ("audit_logs", "/var/log/audit"),
     ("audit_rules_d", "/etc/audit/rules.d"),
+    ("bash_completion_d", "/etc/bash_completion.d"),
     ("chrony_conf_d", "/etc/chrony/conf.d"),
     ("chrony_sources_d", "/etc/chrony/sources.d"),
     ("coredump_etc", "/etc/systemd/coredump.conf.d"),
@@ -113,11 +114,14 @@ pub fn meta_id(folder: &str) -> Option<&'static str> {
 
 /// The files that the file reader gives out by their whole path, beside the main files of
 /// [`CONFIG_FILES`]. The files of `/root` are those that a login shell of root reads.
-const READER_FILES: [&str; 12] = [
+const READER_FILES: [&str; 15] = [
     "/etc/shadow",
     "/etc/sudoers",
+    "/etc/environment",
+    "/etc/shells",
     "/etc/profile",
     "/etc/bash.bashrc",
+    "/etc/bash_completion",
     "/etc/apt/sources.list",
     "/root/.bash_profile",
     "/root/.bash_login",
@@ -152,7 +156,7 @@ pub fn reader_gives(path: &str) -> bool {
         // The program ignores every other name.
         "/etc/apt/sources.list.d" => source_format(name).is_some(),
         _ if !is_name => false,
-        "/etc/sudoers.d" | "/etc/pam.d" => true,
+        "/etc/sudoers.d" | "/etc/pam.d" | "/usr/lib/pam.d" | "/etc/bash_completion.d" => true,
         "/etc/aide/aide.conf.d" => !name.contains('.'),
         "/etc/rsyslog.d" | "/etc/chrony/conf.d" => name.ends_with(".conf"),
         "/etc/chrony/sources.d" => name.ends_with(".sources"),
@@ -1368,6 +1372,11 @@ mod tests {
             "/etc/chrony/sources.d/a.sources",
             "/etc/aide/aide.conf.d/31_aide_x-y",
             "/etc/apt/sources.list.d/a:b.list",
+            "/etc/environment",
+            "/etc/shells",
+            "/etc/bash_completion",
+            "/etc/bash_completion.d/git-prompt",
+            "/usr/lib/pam.d/login",
             "/root/.bashrc",
         ] {
             assert!(reader_gives(path), "{path}");

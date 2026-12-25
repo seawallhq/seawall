@@ -5,7 +5,7 @@
 #
 # It runs as root with no other limit. The helper gives only one fact of a short list for each
 # connection: the facts of the SSH server, the listening ports, the firewall and the state of the
-# fixes. FR-10 gives these facts services with fewer rights and removes this one.
+# fixes. It goes when the facts of the SSH server and the firewall have services with fewer rights.
 #
 # RuntimeMaxSec= ends a run that hangs. "journalctl -u 'seawall-check-root@*'" shows each call.
 

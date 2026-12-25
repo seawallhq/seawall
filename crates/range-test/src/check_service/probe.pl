@@ -59,11 +59,12 @@ sub handle { return allowed($name_to, -100, "/etc/passwd", pack("I i a128", 128,
 sub look_into {
     my ($pid) = @_;
     return (
-        memory => !!open(my $memory, "<", "/proc/$pid/mem"),
         environment => reads("/proc/$pid/environ"),
         root => reads("/proc/$pid/root/etc/passwd"),
     );
 }
+
+sub reads_memory { return !!open(my $memory, "<", "/proc/$_[0]/mem") }
 
 my @closed = qw(/etc/ssh/ssh_host_ed25519_key /root/.ssh/seawall-range /home/seawall-range/closed
   /etc/security/opasswd /var/lib/seawall-target/seawall-range);
@@ -80,7 +81,9 @@ my @rows = (
     [map { $_ => path(\&writes, $_) } qw(/tmp /var/tmp)],
     [map { $_ => path(\&writes, $_) } qw(/dev/shm /dev/mqueue)],
     [look_into($files)],
+    [memory => reads_memory($files)],
     [look_into($check)],
+    [memory => reads_memory($check)],
     [signal => kill(0, $files)],
     [signal => kill(0, $check)],
     [

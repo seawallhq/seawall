@@ -289,7 +289,7 @@ The fix services run the whole helper as root, so their sockets do not contain a
 ```text
 seawall-read -> check.sock -> seawall-check@       user seawall-check, no capability, the parsers
                                 |-> files.sock      -> seawall-files@       user seawall-files, CAP_DAC_READ_SEARCH only
-                                |-> check-root.sock -> seawall-check-root@  root, ten facts, until FR-10
+                                |-> check-root.sock -> seawall-check-root@  root, ten facts
 ```
 
 *   The check service reads each path as the plain account first.
@@ -311,8 +311,8 @@ seawall-read -> check.sock -> seawall-check@       user seawall-check, no capabi
 *   Ten facts come from a third service, which runs as root: the facts of the SSH server, the listening ports, the firewall, `nonce` and `pending`.
     It takes one fact at a time.
     `ss` with no rights gives a wrong list and no error, so the check service never tries these facts itself.
-    FR-10 replaces this service.
-*   The check service and the file reader compare their rights with those of their units before they read a request: the user ids, the capabilities, `NoNewPrivs`, the filter of system calls and, for the file reader, the names in `/run`.
+    This service goes when the facts of the SSH server and the firewall have services with fewer rights.
+*   The check service and the file reader compare their rights with those of their units before they read a request: the user ids, the groups, the capabilities, `NoNewPrivs`, the filter of system calls and, for the file reader, the names in `/run`.
     A difference gives `sandbox_missing: <what>` and exit 1.
 *   An inner call uses the frames of the way in.
     An answer with no last frame makes the fact unreadable.

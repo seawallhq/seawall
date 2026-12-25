@@ -43,10 +43,15 @@ fn rights(status: &str, passwd: &str, account: &str, capabilities: u64) -> Resul
         let line = lines.find_map(|line| line.strip_prefix(name)?.strip_prefix(':'));
         line.unwrap_or_default().split_ascii_whitespace().collect()
     };
-    let uid = uid_of(passwd, account).ok_or_else(|| format!("the account {account}"))?;
+    let (uid, gid) = ids_of(passwd, account).ok_or_else(|| format!("the account {account}"))?;
     let uids = values("Uid");
     if uid == "0" || uids.len() != 4 || uids.iter().any(|id| *id != uid) {
         return Err(format!("the user id is not that of {account}"));
+    }
+    // Another group, such as `shadow`, opens files that the account must not read.
+    let gids = values("Gid");
+    if gids.len() != 4 || gids.iter().any(|id| *id != gid) || values("Groups") != [gid] {
+        return Err(format!("the groups are not those of {account}"));
     }
     for set in SETS {
         let is = match values(set)[..] {
@@ -66,14 +71,14 @@ fn rights(status: &str, passwd: &str, account: &str, capabilities: u64) -> Resul
     Ok(())
 }
 
-/// The user id of the one line of the account.
-fn uid_of<'a>(passwd: &'a str, account: &str) -> Option<&'a str> {
+/// The user id and the group id of the one line of the account.
+fn ids_of<'a>(passwd: &'a str, account: &str) -> Option<(&'a str, &'a str)> {
     let mut ids = passwd.lines().filter_map(|line| {
         let mut fields = line.split(':');
-        (fields.next() == Some(account)).then(|| fields.nth(1))
+        (fields.next() == Some(account)).then(|| fields.nth(1).zip(fields.next()))
     });
     match (ids.next(), ids.next()) {
-        (Some(id), None) => id.filter(|id| !id.is_empty()),
+        (Some(ids), None) => ids.filter(|(uid, gid)| !uid.is_empty() && !gid.is_empty()),
         _ => None,
     }
 }
@@ -99,17 +104,20 @@ fn only_incoming(folder: &Path) -> Result<(), String> {
 mod tests {
     use super::*;
 
-    const PASSWD: &str = "root:x:0:0::/root:/bin/sh\nseawall-check:x:994:994::/:/x\n\
-                          seawall-files:x:993:993::/:/x\n";
+    const PASSWD: &str = "root:x:0:0::/root:/bin/sh\nseawall-check:x:994:894::/:/x\n\
+                          seawall-files:x:993:893::/:/x\n";
 
+    /// The text of a process whose group is the one of the account with the id at the start of `uid`.
     fn status(uid: &str, sets: [&str; 5], privileges: &str, filter: &str) -> String {
         let sets: String = SETS
             .iter()
             .zip(sets)
             .map(|(name, set)| format!("{name}:\t{set:0>16}\n"))
             .collect();
+        let gid = if uid.starts_with("994") { "894" } else { "893" };
         format!(
-            "Name:\tx\nUid:\t{uid}\nGid:\t1\t1\t1\t1\n{sets}NoNewPrivs:\t{privileges}\n\
+            "Name:\tx\nUid:\t{uid}\nGid:\t{gid}\t{gid}\t{gid}\t{gid}\nGroups:\t{gid} \n\
+             {sets}NoNewPrivs:\t{privileges}\n\
              Seccomp:\t{filter}\nSeccomp_filters:\t2\n"
         )
     }
@@ -142,12 +150,25 @@ mod tests {
             let status = status(other, ["4"; 5], "1", "2");
             assert_eq!(files(&status), Err(uid.to_string()), "{other}");
         }
+        // The group of another account, as the first one or as one more, such as `shadow`.
+        let gid = "the groups are not those of seawall-files";
+        for (line, other) in [
+            ("Gid:\t893\t893\t893\t893", "Gid:\t893\t42\t893\t893"),
+            ("Groups:\t893 ", "Groups:\t42 893 "),
+        ] {
+            assert!(good.contains(line));
+            let status = good.replace(line, other);
+            assert_eq!(files(&status), Err(gid.to_string()), "{other}");
+        }
         for (privileges, filter, what) in [("0", "2", "NoNewPrivs"), ("1", "0", "Seccomp")] {
             let status = status(own, ["4"; 5], privileges, filter);
             assert_eq!(files(&status), Err(what.to_string()));
         }
         // Each line that is missing.
-        for name in ["Uid", "NoNewPrivs", "Seccomp"].iter().chain(&SETS) {
+        for name in ["Uid", "Gid", "Groups", "NoNewPrivs", "Seccomp"]
+            .iter()
+            .chain(&SETS)
+        {
             let kept: Vec<&str> = good
                 .lines()
                 .filter(|line| !line.starts_with(&format!("{name}:")))
@@ -158,8 +179,8 @@ mod tests {
         // The account is missing, has two lines, or is root.
         for passwd in [
             "",
-            "seawall-files:x:993:\nseawall-files:x:993:\n",
-            "seawall-files:x:0:\n",
+            "seawall-files:x:993:893:\nseawall-files:x:993:893:\n",
+            "seawall-files:x:0:893:\n",
         ] {
             assert!(rights(&good, passwd, FILES_ACCOUNT, READ_SEARCH).is_err());
         }

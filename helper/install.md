@@ -65,7 +65,7 @@ done
 
 The service that reads the facts runs as `seawall-check`, and the file reader runs as `seawall-files`. "The way in" below describes both. The accounts have no password, no login shell and no key, so nobody can log in to them.
 
-Never add one of them to a group, and never run anything else as `seawall-files`. The two services check their own rights at each start, but they cannot see another process.
+Never add one of them to a group, and never run anything else as `seawall-files`. The two services check their own rights and groups at each start, but they cannot see another process.
 
 ## 3. Install the helper
 
@@ -500,7 +500,9 @@ The file reader gives only these files:
 *   `/etc/shadow`, `/etc/sudoers` and the files directly in `/etc/sudoers.d`
 *   The files of `config_value` and `limits` in `/etc` and `/usr`, with the `.conf` files in their drop-in folders
 *   The files directly in `/etc/rsyslog.d`, `/etc/chrony/conf.d`, `/etc/chrony/sources.d` and `/etc/aide/aide.conf.d`, when they have the ending that the packages use
-*   `/etc/pam.d`, the package sources of apt, and the login files of `shell_settings`
+*   The files directly in `/etc/pam.d`, `/usr/lib/pam.d` and `/etc/bash_completion.d`
+*   `/etc/environment`, `/etc/shells` and the package sources of apt
+*   The login files of `shell_settings` in `/etc` and `/root`
 
 It also lists the names, types, modes and owners in a fixed set of folders, such as `/etc/ssl/private` and `/var/log/audit`. It refuses every other path, a path through a link, and everything that is no regular file. So it refuses `/etc/security/opasswd`, `/etc/gshadow`, `/etc/chrony/chrony.keys`, the SSH host keys and the `.ssh` folder of root. The full list is `reader_gives` in [crates/protocol/src/tables.rs](../crates/protocol/src/tables.rs).
 
@@ -508,13 +510,15 @@ A fact exits 1 when the check service cannot read a file and the file reader doe
 
 *   A file that only root can read is behind a link, or an include names it outside the folders above.
 *   A file or folder that only root can read is below `/run/systemd`, or is `/etc/ssh/ssh_config` or a file that it includes.
+*   Only root can open a folder, and the file reader does not list it. Examples are `/etc/ssh/sshd_config.d` for `glob_meta sshd_dropins` and a folder below `/root` in the `PATH` of root. One such folder of `PATH` ends the whole fact `root_path`.
+*   Only root can read a file that packages install for every account, such as `/etc/group`, `/etc/os-release` or `/var/lib/dpkg/status`. When only root can read `/etc/passwd`, every fact ends with `sandbox_missing`.
 *   A path is in `/run/credentials` or `/run/systemd/incoming`, such as the home folder of an account. systemd changes both folders inside a service.
 *   An include line of sudo has a form that the helper does not read. "The facts" below gives the form.
 *   For `account_state`, `/etc/shadow` has a line of another account with an unexpected form, or two lines of the same account.
 
 The value of `accounts` has one difference. For a home folder inside a folder that only root can open, it has `unreadable` in place of the mode.
 
-Before it reads a request, each of the two services compares its own rights with those of its unit. With another user, one right too many or too few, or no filter of system calls, it answers `sandbox_missing: <what>` and exits 1. The file reader also stops when it sees another file in `/run` than the ones that systemd puts there. When a service answers `sandbox_missing`, do step 4 again and look for a drop-in of the unit with `systemctl cat seawall-check@.service seawall-files@.service`.
+Before it reads a request, each of the two services compares its own rights with those of its unit. When one differs, it answers `sandbox_missing: <what>` and exits 1. Examples are another user, another group, one right too many or too few, and no filter of system calls. The file reader also stops when it sees another file in `/run` than the ones that systemd puts there. When a service answers `sandbox_missing`, do step 4 again and look for a drop-in of the unit with `systemctl cat seawall-check@.service seawall-files@.service`. `id seawall-check` and `id seawall-files` show a group too many.
 
 The limits are:
 
