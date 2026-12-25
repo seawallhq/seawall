@@ -234,6 +234,16 @@ fn nft_sources() {
 \t\tcounter
 \t\telements = {{ 10.1.1.1 . 22 counter packets 0 bytes 0 {options} comment \"a . b, c\" }}
 \t}}
+\tset turned {{
+\t\ttype ipv4_addr . ipv4_addr
+\t\tflags interval
+\t\telements = {{ 0.0.0.0/0 . 10.9.0.2 }}
+\t}}
+\tset ports {{
+\t\ttype ipv4_addr . inet_service
+\t\tflags interval
+\t\telements = {{ 0.0.0.0/0 . 22, 10.1.1.1 . 80 }}
+\t}}
 \tmap drops {{
 \t\ttype ipv4_addr . inet_service : verdict
 \t\tflags interval,timeout
@@ -396,6 +406,21 @@ fn nft_sources() {
         ),
         // The options of an element are no values.
         ("ip saddr . tcp dport @s accept", 22, v4, Restricted),
+        // Another rule can use the same set for other fields.
+        (
+            "ip daddr . ip saddr @turned drop\nip saddr . ip daddr @turned accept",
+            22,
+            v4,
+            Allowed,
+        ),
+        (
+            "ip daddr . tcp sport @ports drop\nip saddr . tcp dport @ports accept",
+            22,
+            v4,
+            Allowed,
+        ),
+        // nft prints a comparison of flags with zero as `!`.
+        ("ct state ! established,related accept", 22, v4, Allowed),
         // The mask gives only some of the numbers.
         (
             "ip saddr & 255.255.255.0 . tcp dport { 10.0.0.0/8 . 22 } accept",

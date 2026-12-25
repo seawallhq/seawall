@@ -357,10 +357,11 @@ impl Fields {
         (self.places <= MAX_FIELDS).then_some((field, v6))
     }
 
-    /// The fields that read the elements of a set in the same way.
+    /// The fields that read the elements of a set in the same way. In a concatenation, the place of
+    /// the source and that of the port count too, so only the same fields do.
     fn kind(&self) -> Self {
         let mut kind = self.clone();
-        for field in &mut kind.known {
+        if let (1, [field]) = (self.places, &mut kind.known[..]) {
             field.selector = field.selector.kind();
         }
         kind
@@ -1302,7 +1303,8 @@ impl<'a> Reader<'a, '_> {
                 neg = true;
                 i += 1;
             }
-            "<" | ">" | "<=" | ">=" | "lt" | "gt" | "le" | "ge" => {
+            // nft prints `ct state & (established | related) == 0` as `ct state ! established,related`.
+            "<" | ">" | "<=" | ">=" | "lt" | "gt" | "le" | "ge" | "!" => {
                 self.test(Test::Other);
                 return Some(self.past(i, 2));
             }
