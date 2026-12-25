@@ -178,6 +178,22 @@ fn edited_sudoers() {
         });
         Ok(())
     });
+    let includes = [
+        "@include /etc/sudoers.d/a.b\n",
+        "#includedir\t/etc/sudoers.d",
+        "  @includedir /etc/sudoers.d  \n",
+        "@include \"/etc/sudoers.d/a\"",
+    ];
+    let includes = includes.map(str::to_string).to_vec();
+    check(CASES, edited_bytes(includes), |line| {
+        let input = String::from_utf8_lossy(&line);
+        let include = read("include", &input, || sudoers::include(&line, false));
+        // A line that is taken for another one loses the rules of its file in silence.
+        if line.trim_ascii_start().starts_with(b"@include") {
+            assert!(!matches!(include, Ok(None)), "{input}");
+        }
+        Ok(())
+    });
 }
 
 #[test]
@@ -208,6 +224,20 @@ fn edited_limits() {
     });
 }
 
+/// What the file reader gives in place of a password.
+const PASSWORD_KINDS: [&str; 10] = [
+    "",
+    "!",
+    "yescrypt",
+    "gost-yescrypt",
+    "sha512",
+    "sha256",
+    "bcrypt",
+    "md5",
+    "des",
+    "unknown",
+];
+
 #[test]
 fn edited_accounts() {
     let of = |suffix: &'static str| edited(texts("passwd_shadow", move |n| n.ends_with(suffix)));
@@ -218,6 +248,23 @@ fn edited_accounts() {
             let input = format!("{p}\n--- shadow\n{s}\n--- group\n{g}");
             let accounts = read("passwd", &input, || passwd_shadow::passwd(&p));
             let shadow = read("shadow", &input, || passwd_shadow::shadow(&s));
+            let kinds = read("without_hashes", &input, || {
+                passwd_shadow::without_hashes(&s)
+            });
+            for name in ["root", "guest"] {
+                let of = |text: &str| {
+                    read("account_shadow", &input, || {
+                        passwd_shadow::account_shadow(text, name)
+                    })
+                };
+                if let Ok(kinds) = &kinds {
+                    assert_eq!(of(kinds), of(&s), "{name}: {input}");
+                }
+            }
+            for line in kinds.iter().flat_map(|text| text.lines()) {
+                let kind = line.split(':').nth(1).unwrap();
+                assert!(PASSWORD_KINDS.contains(&kind), "{line}: {input}");
+            }
             let groups = read("group", &input, || passwd_shadow::group(&g));
             if let Ok(groups) = &groups {
                 let _ = fact(Fact::Groups, &input, || passwd_shadow::groups_value(groups));

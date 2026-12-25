@@ -267,7 +267,7 @@ else
   step packages
   # helper/install.md step 1: the packages. qemu-guest-agent answers on the admin channel that
   # range/up.sh gives the machine, and python3 serves the planted listener.
-  packages="openssh-server iproute2 nftables sudo qemu-guest-agent"
+  packages="openssh-server iproute2 nftables sudo dbus qemu-guest-agent"
   [ "$SEAWALL_ROLE" = default ] || packages="$packages python3"
   # shellcheck disable=SC2086
   fetch_or_snapshot install $packages

@@ -2390,7 +2390,7 @@ Ubuntu 26.04 LTS adds three machines.
 *   **`range/scope.toml`** lists every machine of `machines.toml`, the `default` machines included, so the check of `up.sh` that both files name the same machines and ports stays as it is.
     Each target has `profile = "strict"`.
     The copy of a run lists only the machines that `up.sh` started.
-*   **Roles.** `default`: `provision.sh` installs the Seawall accounts, the helper, its units, the forced-command keys, the approvers file, the guest agent of the admin channel and helper/install.md step 1 (`openssh-server iproute2 nftables sudo`), the same list as [crates/checks/tests/fixtures/range/README.md](../../crates/checks/tests/fixtures/range/README.md).
+*   **Roles.** `default`: `provision.sh` installs the Seawall accounts, the helper, its units, the forced-command keys, the approvers file, the guest agent of the admin channel and helper/install.md step 1 (`openssh-server iproute2 nftables sudo dbus`), the same list as [crates/checks/tests/fixtures/range/README.md](../../crates/checks/tests/fixtures/range/README.md).
     It takes them from the snapshot through apt folders of its own, so `/etc/apt` stays as the image has it.
     Nothing else changes: no timer masking, no package source change, no SSH configuration, and the image's default account stays.
     The header of the expectations file lists these differences from the stock image.

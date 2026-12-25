@@ -32,6 +32,7 @@ use std::process::{Command, Output, Stdio};
 
 use protocol::batch::{EntryStatus, parse_output};
 use protocol::facts::Fact;
+use protocol::frames::{Kind as Frame, read_frame, write_frame};
 use protocol::plan_block::{Finding, PlanBlock};
 use protocol::steps::StepType;
 
@@ -122,6 +123,31 @@ fn a_service_with_other_rights_stops_before_it_reads() {
         let answer = String::from_utf8_lossy(&answer);
         assert!(answer.contains("seawall-helper: sandbox_missing: "));
     }
+}
+
+/// The fault: the root service ignores the time for new tries in its request, so each fact of a batch
+/// has the whole time again.
+#[test]
+fn the_root_service_takes_the_time_of_its_request() {
+    let (mut client, server) = UnixStream::pair().expect("a pair of sockets");
+    for (kind, data) in [
+        (Frame::Word, &b"inspect"[..]),
+        (Frame::Word, b"approver_keys"),
+        (Frame::Input, b"1200"),
+        (Frame::End, b""),
+    ] {
+        write_frame(&mut client, kind, data).expect("the request is sent");
+    }
+    let run = Command::new(env!("CARGO_BIN_EXE_seawall-helper"))
+        .args(["serve", "check-root"])
+        .stdin(OwnedFd::from(server))
+        .output()
+        .expect("the helper starts");
+    assert_eq!(run.status.code(), Some(0));
+    let hello = read_frame(&mut client).expect("a hello");
+    assert_eq!(hello, (Frame::Hello, Vec::new()));
+    let left = read_frame(&mut client).expect("the time that is left");
+    assert_eq!(left, (Frame::Err, b"retry-left 1200\n".to_vec()));
 }
 
 /// The fault: a target where only the helper was replaced keeps the way to root of its sudo rule.

@@ -65,7 +65,7 @@ pub fn write(distribution: Distribution, states: &BTreeMap<String, String>) -> S
 # A default machine is the pinned cloud image with only these changes (range/README.md, \"The
 # default role\"): the four accounts of Seawall, the helper, its units, the
 # forced-command keys, the approvers file, the guest agent of the admin channel and the packages
-# openssh-server iproute2 nftables sudo, from apt folders of its own.
+# openssh-server iproute2 nftables sudo dbus, from apt folders of its own.
 
 [expected]
 ",

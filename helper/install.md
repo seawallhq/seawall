@@ -128,7 +128,7 @@ If the folder does not exist, or if it holds only `.lock`, `ssh`, `account` and 
     ```
 
 6.  Install the binary as above, then do "Install the firewall boot unit" again.
-7.  If `seawall-check` and `seawall-files` do not exist yet, make them with the last command block of step 2. Then do step 4 of this guide, which installs the sockets and their services.
+7.  If `seawall-check` and `seawall-files` do not exist yet, make them with the last command block of step 2. Then do step 4 of this guide, which installs the sockets and their services. If `dbus` is not installed, install it with `apt-get install dbus`.
 
     Between step 6 and the end of this step, each check fails. The reason is `sandbox_missing` when the new helper still has the old unit.
 8.  Give the two accounts login folders that root owns:
@@ -517,6 +517,7 @@ A fact exits 1 when the check service cannot read a file and the file reader doe
 *   For `account_state`, `/etc/shadow` has a line of another account with an unexpected form, or two lines of the same account.
 *   For `account_state`, the account comes from a directory on the network, such as LDAP, and has no line in `/etc/shadow`.
 *   The name of a closed file in `/etc/sudoers.d` is not valid UTF-8.
+*   A file or folder that only root can read has the mode 0000. The file reader takes it as hidden.
 *   For `unit` and `active_units`, the system bus does not run. `systemctl` reaches systemd through the bus when it does not run as root. The package `dbus` of step 1 has the bus.
 
 The value of `accounts` has one difference. For a home folder inside a folder that the check service cannot open, it has `closed` in place of the mode. The checks `accounts-home-owner-mode` and `accounts-home-exists` do not report such an account, also when its home folder is absent.

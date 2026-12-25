@@ -39,6 +39,10 @@ const READER_WAIT: Duration = Duration::from_secs(10);
 /// the target has.
 const CHANGED: [&str; 2] = ["/run/credentials", "/run/systemd/incoming"];
 
+/// The most links that the search for the closed folder of a path follows. A longer chain is a path that
+/// cannot be read.
+const MAX_LINKS: usize = 8;
+
 /// Reads the fact in the check service.
 pub fn run<T: AsRef<str>>(fact: Fact, arguments: &[T]) -> Result<String, Cannot> {
     let own = RealHost::new();
@@ -357,10 +361,24 @@ impl Host for CheckHost<'_> {
     }
 
     /// The `.` at the end asks for the right to enter the folder, which its own metadata does not need.
+    /// A path can be a link into a closed folder, so the question goes on with the target of each link.
+    /// A `/` at the end of the path is dropped, because a read of the link would follow it.
     fn in_closed_folder(&self, path: &Path) -> bool {
-        let inside = path.parent().map(|folder| folder.join("."));
-        let closed = |inside: PathBuf| self.own.stat(&inside).is_err_and(|e| e.is_denied());
-        self.unchanged(path, true).is_err() || inside.is_some_and(closed)
+        let mut path: PathBuf = path.components().collect();
+        for _ in 0..=MAX_LINKS {
+            let Some(folder) = path.parent() else {
+                return false;
+            };
+            let entered = self.own.stat(&folder.join("."));
+            if self.unchanged(&path, true).is_err() || entered.is_err_and(|e| e.is_denied()) {
+                return true;
+            }
+            let Ok(Some(target)) = self.own.read_link(&path) else {
+                return false;
+            };
+            path = folder.join(target).components().collect();
+        }
+        false
     }
 
     fn read_link(&self, path: &Path) -> Result<Option<PathBuf>, FsError> {
@@ -671,9 +689,16 @@ mod tests {
             .stat_error("/srv/private/a", denied)
             .stat_error("/srv/b", denied)
             .directory("/srv", 0o755, 0, 0)
+            // A home that is a link to a link into the closed folder, and one that is a loop.
+            .stat_error("/srv/open/d", denied)
+            .link("/srv/open/d", Ok("next"))
+            .link("/srv/open/next", Ok("/srv/private/d"))
+            .stat_error("/srv/e", denied)
+            .link("/srv/e", Ok("/srv/e"))
             .file(
                 "/etc/passwd",
-                "a:x:7:0::/srv/private/a:/s\nb:x:7:0::/srv/b:/s\nc:x:7:0::/run/credentials/c:/s\n",
+                "a:x:7:0::/srv/private/a:/s\nb:x:7:0::/srv/b:/s\nc:x:7:0::/run/credentials/c:/s\n\
+                 d:x:7:0::/srv/open/d:/s\ne:x:7:0::/srv/e:/s\n",
             );
         serve(&own, &|call| panic!("{call}"), |host| {
             let value = read(host, Fact::Accounts, "").unwrap();
@@ -681,7 +706,10 @@ mod tests {
                 .lines()
                 .map(|line| line.split(' ').nth(12).unwrap())
                 .collect();
-            assert_eq!(homes, ["closed", "unreadable", "closed"]);
+            assert_eq!(
+                homes,
+                ["closed", "unreadable", "closed", "closed", "unreadable"]
+            );
         });
         // The metadata of a closed folder itself is open.
         let asked = |path: &str| own.stated.borrow().iter().any(|p| p.as_os_str() == path);
