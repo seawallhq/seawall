@@ -3,9 +3,8 @@
 
 use std::env;
 use std::path::Path;
-use std::process::{Command, Output, Stdio};
-use std::thread;
-use std::time::{Duration, Instant};
+use std::process::Output;
+use std::time::Duration;
 
 use generated_input::proptest::prelude::*;
 use generated_input::proptest::test_runner::{TestError, TestRunner};
@@ -14,28 +13,10 @@ use generated_input::{Edit, Limits, config, edited, read, read_within, seeds};
 /// Set for a child, so that its tests do nothing when a person runs the ignored tests.
 const CHILD: &str = "SEAWALL_HARNESS_CHILD";
 
-/// Runs one ignored test of this program as a child, and gives its output. Only `variables` and
-/// the mark of a child are in its environment.
+/// Runs one ignored test of this program as a child, with the mark of a child.
 fn child(test: &str, variables: &[(&str, &str)]) -> Output {
-    let mut child = Command::new(env::current_exe().unwrap())
-        .args(["--exact", test, "--ignored", "--nocapture"])
-        .env_clear()
-        .env(CHILD, "1")
-        .envs(variables.iter().copied())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
-    let end = Instant::now() + Duration::from_secs(20);
-    while child.try_wait().unwrap().is_none() {
-        if Instant::now() > end {
-            child.kill().unwrap();
-            child.wait().unwrap();
-            panic!("{test}: the child did not end");
-        }
-        thread::sleep(Duration::from_millis(10));
-    }
-    child.wait_with_output().unwrap()
+    let variables = [&[(CHILD, "1")], variables].concat();
+    generated_input::child(test, &variables, Duration::from_secs(20))
 }
 
 fn is_child() -> bool {

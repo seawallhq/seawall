@@ -47,7 +47,7 @@ title = "Every Seawall firewall table with a file is loaded"
 class = "human-only"
 retest = "always"
 read = [{ fact = "seawall_tables", finding_when = { any_line = { 2 = { equals = "missing" } } }, unset_is = "clean" }]
-advice = "A Seawall firewall table has a file but is not loaded, so it does not protect the server. The table is seawall-<plan id>. If /etc/seawall-target/nftables has no seawall-<plan id>.mark, a restart loads nothing: see \"A table with a file that is not loaded\" in helper/install.md. Else read the last intent or outcome line of the plan in the record. Only if it is an outcome with action apply and state applied, and /var/lib/seawall-target/firewall/<plan id> has no file reverse-failed, run systemctl restart seawall-firewall.service. Its journal names the reason. Else run seawall fix reverse <plan id>."
+advice = "A Seawall table is not loaded, or the ruleset is over the work limit. Run nft list table inet seawall-<plan id>. If it shows rules and no flags dormant, stop here. If /etc/seawall-target/nftables has no seawall-<plan id>.mark, a restart loads nothing: see \"A table with a file that is not loaded\" in helper/install.md. Else read the plan's last intent or outcome in the record. Only if it is an outcome of action apply and state applied, and /var/lib/seawall-target/firewall/<plan id> has no file reverse-failed, run systemctl restart seawall-firewall.service. Else run seawall fix reverse <plan id>."
 refs = "cis-pending"
 
 [[check]]
@@ -83,5 +83,5 @@ title = "Exactly one firewall manager is in charge"
 class = "human-only"
 exposure = "hardening"
 read = [{ fact = "firewall_input", finding_when = { any_line = { 1 = { equals = "mixed" } } } }]
-advice = "Two or more firewall managers have rules for incoming traffic, so a change in one can have no effect or cut a service off. Keep one and remove the rules of the others. A Seawall table counts as a manager: the fix of management-port-public on a server with ufw or firewalld can cause this finding."
+advice = "Two or more firewall managers have rules for incoming traffic, so a change in one can have no effect or cut a service off. A ruleset over the helper's work limit also gives this finding. Look at nft list ruleset first. If it has the rules of one manager only, remove nothing. Else keep one and remove the rules of the others. A Seawall table counts as a manager: the fix of management-port-public on a server with ufw or firewalld can cause this finding."
 refs = "cis-pending"

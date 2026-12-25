@@ -17,7 +17,7 @@ A call that takes more than 30 seconds or holds more than 256 MiB ends the whole
 
 ## Files
 
-*   [src/lib.rs](src/lib.rs): `check`, `config` with the seed and the two variables, and `seeds`, which reads the texts of a fixture folder.
+*   [src/lib.rs](src/lib.rs): `check`, `config` with the seed and the two variables, and `seeds`, which reads the texts of a fixture folder. `child` runs one ignored test as a program of its own, with a time limit.
 *   [src/edits.rs](src/edits.rs): `edited`, which changes a text in a few places: lines go, come twice or change places, and words and characters change.
 *   [src/limits.rs](src/limits.rs): `read`, `read_within` with other limits, and the thread that watches the time of each call.
 *   [src/memory.rs](src/memory.rs): the allocator that counts the memory of each thread. It is the only unsafe code of the crate.
