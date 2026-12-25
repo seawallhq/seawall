@@ -9,7 +9,8 @@
 //! which reads the latest state of each check from the record, or with `--run <corr>` asks the
 //! gateway about one run, and `report`, which asks the gateway for the state of each target by
 //! area and exposure. `discover <domain>` asks the gateway to check the mail and DNS settings of a
-//! domain, and with `--wait` follows the run in the record.
+//! domain and to search for its hosts, and with `--wait` follows the run in the record. `domain hosts
+//! <domain>` lists the hosts of the record.
 //! The fix commands are `fix plan`, `fix approve`, `fix export`, `fix manual`, which prints the
 //! commands of a plan for a person, `fix reverse`, `fix settle`, `stop` and `resume`, `retest`,
 //! which asks the gateway to run again the checks behind closed findings and open findings that
@@ -28,7 +29,8 @@
 //! `status`, every result is `clean`, for `status` without the targets that have left the scope
 //! file. `check` and `status --run` exit with the run's `exit`,
 //! and `report` with the answer's, which the gateway gives. `discover` exits 0 when the run started,
-//! and with `--wait` when the run completed with a check and every check is `clean`.
+//! and with `--wait` when the run completed in its time with a check and every check is `clean`.
+//! `domain hosts` exits 0 when the record has a host of the domain.
 //! `commands/fix.rs` and `commands/control.rs` give the exit 0
 //! of the fix commands. `advisories import` and `advisories status` exit 0 when every release has
 //! data that is not stale. `model statement` exits 0 when the settings file is missing or valid,
@@ -173,12 +175,12 @@ enum Command {
         #[arg(long, default_value = DEFAULT_SOCKET)]
         socket: PathBuf,
     },
-    /// Check the mail and DNS settings of one proved domain of the scope file. The gateway starts the
-    /// run and answers at once.
+    /// Check the mail and DNS settings of one proved domain of the scope file, and search for its
+    /// hosts. The gateway starts the run and answers at once.
     Discover {
         /// The domain.
         domain: String,
-        /// Follow the run until it ends, and print each check with its state.
+        /// Follow the run until it ends, and print each check with its state and what the search found.
         #[arg(long)]
         wait: bool,
         /// The record folder, for --wait.
@@ -187,6 +189,11 @@ enum Command {
         /// The gateway's socket.
         #[arg(long, default_value = DEFAULT_SOCKET)]
         socket: PathBuf,
+    },
+    /// List what the record says about a domain.
+    Domain {
+        #[command(subcommand)]
+        command: DomainCommand,
     },
     /// Plan, approve, reverse or settle the fix of a finding.
     Fix {
@@ -261,6 +268,19 @@ enum ModelCommand {
         /// The settings file of the model service. A missing file means that models are off.
         #[arg(long, default_value = DEFAULT_MODEL_CONFIG)]
         config: PathBuf,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum DomainCommand {
+    /// Print each address of each host that discover found, with its class, provider, owner and reverse
+    /// name, and each host that is gone.
+    Hosts {
+        /// The domain.
+        domain: String,
+        /// The record folder.
+        #[arg(long, default_value = DEFAULT_RECORD)]
+        record: PathBuf,
     },
 }
 
@@ -555,6 +575,9 @@ fn main() -> ExitCode {
             let record = wait.then_some(record.as_path());
             commands::discover::discover(&socket, &domain, record, cli.json)
         }
+        Command::Domain {
+            command: DomainCommand::Hosts { domain, record },
+        } => commands::domain::hosts(&record, &domain),
         Command::Fix { command } => match command {
             FixCommand::Plan {
                 target,
@@ -628,7 +651,7 @@ mod tests {
 
     #[test]
     fn json_goes_before_or_after_the_command_words() {
-        let commands: [&[&str]; 44] = [
+        let commands: [&[&str]; 46] = [
             &["init"],
             &["key", "create", "--id", "alice-laptop"],
             &["key", "show"],
@@ -686,6 +709,8 @@ mod tests {
             &["evidence", "anchor", "anchor.txt"],
             &["discover", "a.example", "--socket", "s"],
             &["discover", "a.example", "--wait", "--record", "r"],
+            &["domain", "hosts", "a.example"],
+            &["domain", "hosts", "a.example", "--record", "r"],
             &["fix", "plan", "web-1", "ssh-password-login"],
             &["fix", "plan", "web-1", "default-account-unlocked", "admin"],
             &["fix", "approve", "p0123456789abcdef"],
@@ -774,6 +799,9 @@ mod tests {
             &["discover"],
             &["discover", "a.example", "b.example"],
             &["discover", "a.example", "--record", "r"],
+            &["domain"],
+            &["domain", "hosts"],
+            &["domain", "hosts", "a.example", "b.example"],
             &["fix"],
             &["fix", "plan"],
             &["fix", "plan", "web-1"],

@@ -79,6 +79,7 @@ mod backlog;
 mod check_flow;
 mod clock;
 mod content;
+mod discovery;
 mod domain_flow;
 mod drafts;
 mod fix_flow;

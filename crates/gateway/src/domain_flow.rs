@@ -16,9 +16,10 @@
 //! See docs/designs/domain_assessment.md, "Ownership proof", "Gateway operations" and "Record".
 
 use std::io;
+use std::net::IpAddr;
 use std::sync::MutexGuard;
 
-use domain::lookup::{DnsProof, RecordType, Request, Response};
+use domain::lookup::{Certificates, DnsProof, RecordType, Request, Response};
 use domain::mail::Reply;
 use domain::proof::{new_token, proved, record_name, record_value};
 use domain::reasons::Reason;
@@ -178,6 +179,44 @@ async fn ask_records(client: &LookupClient, request: &Request) -> Reply {
         Err(error) => error,
     };
     Err(answer.reason)
+}
+
+/// Searches the certificate logs for the names under a domain, for this run.
+pub(crate) async fn ask_ct(
+    client: &LookupClient,
+    run: &str,
+    domain: &str,
+) -> Result<Certificates, Reason> {
+    let request = Request::Ct {
+        run: Some(run.to_owned()),
+        domain: domain.to_owned(),
+    };
+    let answer = match client.ask(&request).await {
+        Ok(Response::Ct(certificates)) => return Ok(certificates),
+        Ok(response) => no_answer(response),
+        Err(error) => error,
+    };
+    Err(answer.reason)
+}
+
+/// Asks the registry of an address for its owner, for this run. A registry can name none. The error is
+/// the word that says why there is no answer.
+pub(crate) async fn ask_rdap(
+    client: &LookupClient,
+    run: &str,
+    address: IpAddr,
+) -> Result<Option<String>, String> {
+    let request = Request::Rdap {
+        run: Some(run.to_owned()),
+        address,
+    };
+    let answer = match client.ask(&request).await {
+        Ok(Response::Rdap(Ok(network))) => return Ok(network.owner),
+        Ok(Response::Rdap(Err(error))) => return Err(error.to_string()),
+        Ok(response) => no_answer(response),
+        Err(error) => error,
+    };
+    Err(answer.reason.as_str().to_owned())
 }
 
 /// Tells the service that a run ended. For a run that it does not know, it changes nothing.

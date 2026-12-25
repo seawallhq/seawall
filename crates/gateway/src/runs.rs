@@ -1,11 +1,12 @@
 //! The runs of domains: `domain_daily` checks the proof of every domain of the scope file, and
-//! `discover` checks the proof of one domain and then its mail and DNS settings (`passive.rs`).
+//! `discover` checks the proof of one domain, then its mail and DNS settings (`passive.rs`), and then
+//! searches for its hosts (`discovery.rs`).
 //!
 //! One run goes at a time. A daily run can wait behind it, and a `discover` never waits. The table is
 //! apart from the runs of `check` and `retest`, so neither blocks the other. A run writes its
 //! `intent` line before it enters the table, a `proof` or a `refusal` line for each domain, and one
-//! `outcome` line at its end. A `discover` also writes a `check` line for each check. All have the run
-//! id as `corr`. A run that a restart cut off gets its `outcome` from `recover.rs`.
+//! `outcome` line at its end. A `discover` also writes a `check` line for each check, and a `discovery`
+//! line for each host that is new, changed or gone. All have the run id as `corr`. A run that a restart cut off gets its `outcome` from `recover.rs`.
 //!
 //! A `discover` asks the lookup service for nothing before its answer went out. The thread that serves
 //! the connection says so with [`RunTable::answered`].
@@ -16,14 +17,19 @@
 //!
 //! See docs/designs/domain_assessment.md, "Runs", "Gateway operations" and "Record".
 
+use std::collections::BTreeSet;
 use std::io;
+use std::net::IpAddr;
 use std::slice;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread;
 use std::time::Duration;
 
 use domain::data::{ROOT_HINTS, ROOT_HINTS_NAME, data_sha256};
-use domain::lookup::{DnsProof, RecordType};
+use domain::hosts::{DISCOVER as DISCOVERY, Hosts};
+use domain::lookup::{Certificates, DnsProof, RecordType};
+use domain::mail::Reply;
+use domain::net::ipnet::IpNet;
 use domain::reasons::Reason;
 use domain::runs::new_run_id;
 use evidence::{Kind, State};
@@ -32,9 +38,10 @@ use tokio::runtime::Runtime;
 use tokio::sync::watch;
 use tokio::time::{Instant, timeout};
 
+use crate::discovery::{Ask, HostLine, Summary, Written};
 use crate::domain_flow::{
-    NoProof, ProofLine, Refused, ask_agreed, ask_end_run, ask_now, ask_proof, ask_resolve, runtime,
-    state_of,
+    NoProof, ProofLine, Refused, ask_agreed, ask_ct, ask_end_run, ask_now, ask_proof, ask_rdap,
+    ask_resolve, runtime, state_of,
 };
 use crate::passive::{CheckLine, outcome_entry};
 use crate::recover::OpenRun;
@@ -128,9 +135,11 @@ impl RunTable {
 enum Job {
     /// The proof check of every domain of the scope file.
     Daily,
-    /// The proof check of one domain and its passive checks.
+    /// The proof check of one domain, its passive checks and the search for its hosts.
     Discover {
         domain: String,
+        /// The declared ranges of the domain in the scope file.
+        ranges: Vec<IpNet>,
         /// The DKIM selectors of the domain in the scope file.
         selectors: Vec<String>,
         /// Set when the write of the answer came back.
@@ -228,7 +237,7 @@ fn outcome_outputs(state: State, domains: &[Value]) -> Value {
 /// a target.
 pub(crate) fn unknown_outputs(run: &OpenRun) -> Value {
     let entry = |domain: &String| match run.target {
-        Some(_) => outcome_entry(domain, false),
+        Some(_) => outcome_entry(domain, false, None),
         None => json!(domain),
     };
     let domains: Vec<Value> = run.domains.iter().map(entry).collect();
@@ -261,6 +270,27 @@ where
         written.push(domain.clone());
     }
     (State::Completed, written)
+}
+
+/// The questions of the search for hosts, through the lookup service.
+struct Lookups<'a> {
+    gateway: &'a Gateway,
+    run: &'a str,
+    domain: &'a str,
+}
+
+impl Ask for Lookups<'_> {
+    async fn resolve(&self, name: String, record: RecordType) -> Reply {
+        ask_resolve(&self.gateway.lookup, self.run, name, record).await
+    }
+
+    async fn certificates(&self) -> Result<Certificates, Reason> {
+        ask_ct(&self.gateway.lookup, self.run, self.domain).await
+    }
+
+    async fn owner(&self, address: IpAddr) -> Result<Option<String>, String> {
+        ask_rdap(&self.gateway.lookup, self.run, address).await
+    }
 }
 
 impl Gateway {
@@ -308,9 +338,11 @@ impl Gateway {
         self.has_place(&self.domain_runs.lock(), DISCOVER)?;
         let scope = self.scope_domains()?;
         let entry = scope.iter().find(|entry| entry.name == domain);
+        let entry = entry.ok_or(Reason::NotInScope)?;
         let job = Job::Discover {
             domain: domain.to_owned(),
-            selectors: entry.ok_or(Reason::NotInScope)?.dkim_selectors.clone(),
+            ranges: entry.ranges.clone(),
+            selectors: entry.dkim_selectors.clone(),
             answered: watch::Sender::new(false),
         };
         self.token(domain)?;
@@ -366,12 +398,17 @@ impl Gateway {
         let queued = queued_after.is_some();
         let domains = run.own_domains();
         let wait_seconds = domains.len() * DOMAIN_SECONDS as usize + EXTRA_SECONDS;
-        let (trigger, data) = match run.job {
+        let (trigger, data, provider_date) = match run.job {
             Job::Daily => (
                 DAILY,
                 &data_sha256(&[(ROOT_HINTS_NAME, ROOT_HINTS.as_bytes())]),
+                None,
             ),
-            Job::Discover { .. } => ("manual", &self.outside.data_sha256),
+            Job::Discover { .. } => (
+                "manual",
+                &self.outside.data_sha256,
+                Some(self.outside.finder.provider_date),
+            ),
         };
         let mut inputs = json!({
             "phase": "passive",
@@ -379,7 +416,7 @@ impl Gateway {
             "queued_after": queued_after,
             "domains": domains,
             "scope_domains": run.domains,
-            "provider_list_date": null,
+            "provider_list_date": provider_date,
             "data_sha256": data,
             "allowlist_sha256": null,
             "hello": null,
@@ -440,9 +477,13 @@ impl Gateway {
             Job::Daily => runtime.block_on(self.check_proofs(run)),
             Job::Discover {
                 domain,
+                ranges,
                 selectors,
                 answered,
-            } => runtime.block_on(self.check_settings_of(run, domain, selectors, answered)),
+            } => {
+                let work = self.check_settings_of(run, domain, ranges, selectors, answered);
+                runtime.block_on(work)
+            }
         };
         self.leave(&run.id, Some((state, &domains)));
         // After a stop nothing more goes to the service. The place is free, and a run whose end the
@@ -472,13 +513,15 @@ impl Gateway {
         (state, domains.into_iter().map(Value::from).collect())
     }
 
-    /// The work of a `discover`: the proof check, and for a proved domain its passive checks. The time
-    /// of the domain begins when the answer went out. A stop gives each check a line that says so,
-    /// because none has a line before the last answer is there.
+    /// The work of a `discover`: the proof check, and for a proved domain its passive checks and the
+    /// search for its hosts. The time of the domain begins when the answer went out. A stop before the
+    /// search gives each check a line that says so, because none has a line before the last answer is
+    /// there.
     async fn check_settings_of(
         &self,
         run: &DomainRun,
         domain: &str,
+        ranges: &[IpNet],
         selectors: &[String],
         answered: &watch::Sender<bool>,
     ) -> Ended {
@@ -507,7 +550,7 @@ impl Gateway {
         let Some(proof) = run.unless_stopped(self.ask_proof_in(run, domain)).await else {
             return stopped(Vec::new());
         };
-        let entry = |truncated| vec![outcome_entry(domain, truncated)];
+        let entry = |truncated| vec![outcome_entry(domain, truncated, None)];
         // With an answer, the domain has its `proof` line after the match.
         let has_line = proof.is_ok();
         let refused = match proof {
@@ -547,12 +590,85 @@ impl Gateway {
         let Some(judged) = run.unless_stopped(checks).await else {
             return stopped(entry(false));
         };
-        let state = if self.write_checks(run, domain, judged.lines) {
-            State::Completed
-        } else {
-            State::Failed
+        if !self.write_checks(run, domain, judged.lines) {
+            return (State::Failed, entry(judged.truncated));
+        }
+        let (state, found) = self.find_hosts(run, domain, ranges, end).await;
+        // Only a whole search has counts, and with them the word of its time.
+        let truncated = judged.truncated || found.as_ref().is_some_and(|(cut, _)| *cut);
+        let summary = found.as_ref().map(|(_, summary)| summary);
+        (state, vec![outcome_entry(domain, truncated, summary)])
+    }
+
+    /// Searches for the hosts of a domain and writes their lines. It gives the state of the run and, for
+    /// a search whose lines are all written, whether the time cut it and what it found.
+    async fn find_hosts(
+        &self,
+        run: &DomainRun,
+        domain: &str,
+        ranges: &[IpNet],
+        end: Instant,
+    ) -> (State, Option<(bool, Summary)>) {
+        let last = match self.recorded_hosts(domain) {
+            Ok(last) => last,
+            Err(e) => {
+                log::error(format_args!("the run {}: reading the hosts: {e}", run.id));
+                return (State::Failed, None);
+            }
         };
-        (state, entry(judged.truncated))
+        let finder = &self.outside.finder;
+        let write = |host: &str, line: HostLine| self.write_host(run, domain, host, line);
+        let ask = Lookups {
+            gateway: self,
+            run: &run.id,
+            domain,
+        };
+        let search = finder.search(domain, ranges, &last, end, &ask);
+        let (written, found) = match run.unless_stopped(search).await {
+            None => (finder.write_stopped(&last, &BTreeSet::new(), write), None),
+            Some(found) => {
+                let stopped = || *run.stop.borrow();
+                let written = finder.write(found.lines, &last, stopped, write);
+                (written, Some((found.truncated, found.summary)))
+            }
+        };
+        match written {
+            Written::All => (State::Completed, found),
+            Written::Stopped => (State::Stopped, None),
+            Written::Failed => (State::Failed, None),
+        }
+    }
+
+    /// The hosts of a domain that the record has.
+    fn recorded_hosts(&self, domain: &str) -> Result<Hosts, String> {
+        let mut hosts = Hosts::new(domain);
+        let mut folded = Ok(());
+        self.read_record(|line| {
+            if folded.is_ok() {
+                folded = hosts.add(&line);
+            }
+        })
+        .map_err(|e| e.to_string())?;
+        folded.map_err(|e| e.to_string())?;
+        Ok(hosts)
+    }
+
+    /// Writes one line of a host, and says whether the write worked.
+    fn write_host(&self, run: &DomainRun, domain: &str, host: &str, line: HostLine) -> bool {
+        let target = format!("{domain}/{host}");
+        match line {
+            HostLine::Check(line) => self.write_check(run, target, line),
+            HostLine::Found(host) => {
+                let entry = Entry {
+                    kind: Kind::Discovery,
+                    target: Some(target),
+                    outputs: json!(host),
+                    state: None,
+                };
+                self.write_run_line(&run.id, DISCOVERY, json!({}), entry)
+                    .is_some()
+            }
+        }
     }
 
     /// Writes the `proof` line of a domain in a run.
@@ -572,16 +688,19 @@ impl Gateway {
     /// Writes the `check` lines of a domain, and says whether every write worked. The first one that
     /// fails is the last one.
     fn write_checks(&self, run: &DomainRun, domain: &str, lines: Vec<CheckLine>) -> bool {
-        lines.into_iter().all(|line| {
-            let entry = Entry {
-                kind: Kind::Check,
-                target: Some(domain.to_owned()),
-                outputs: line.outputs,
-                state: Some(line.state),
-            };
-            self.write_run_line(&run.id, OUTSIDE_CHECK, json!({}), entry)
-                .is_some()
-        })
+        let mut lines = lines.into_iter();
+        lines.all(|line| self.write_check(run, domain.to_owned(), line))
+    }
+
+    fn write_check(&self, run: &DomainRun, target: String, line: CheckLine) -> bool {
+        let entry = Entry {
+            kind: Kind::Check,
+            target: Some(target),
+            outputs: line.outputs,
+            state: Some(line.state),
+        };
+        self.write_run_line(&run.id, OUTSIDE_CHECK, json!({}), entry)
+            .is_some()
     }
 
     /// Writes the `refusal` line of one domain of a run, and says whether the write worked.
@@ -710,6 +829,7 @@ mod tests {
             request: json!({ "op": DISCOVER }),
             job: Job::Discover {
                 domain: "a.example".into(),
+                ranges: Vec::new(),
                 selectors: Vec::new(),
                 answered: watch::Sender::new(false),
             },
@@ -781,7 +901,7 @@ mod tests {
         run.stop.send_replace(true);
         fs::remove_dir_all(&gateway.config.record).unwrap();
         let answered = watch::Sender::new(true);
-        let work = gateway.check_settings_of(&run, "a.example", &[], &answered);
+        let work = gateway.check_settings_of(&run, "a.example", &[], &[], &answered);
         let ended = runtime().unwrap().block_on(work);
         assert_eq!(ended, (State::Failed, Vec::new()));
         fs::remove_dir_all(dir).unwrap();
@@ -790,7 +910,7 @@ mod tests {
     /// The domain has no token, so its `refusal` line shows that the run went on to its first lookup.
     #[test]
     fn a_passive_run_asks_nothing_before_its_answer() {
-        let entry = r#"[{"domain":"a.example","truncated":null}]"#;
+        let entry = json!([outcome_entry("a.example", false, None)]);
         let refusal = r#"refusal r1 - "a.example""#.to_owned();
         let check = r#"check r1 not_checked "a.example""#.to_owned();
         for (event, expected) in [

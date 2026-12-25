@@ -1,5 +1,6 @@
 //! The mail and DNS checks of a passive run: which records of a domain it asks for, and what the
-//! answers say.
+//! answers say. The search for hosts, `discovery.rs`, shares the limit of open requests and the form of
+//! a check line.
 //!
 //! [`Checks`] holds the passive outside checks of scope `domain`, each with the rule of
 //! `domain::mail` that gives its observation. [`Checks::ask`] asks for the records and
@@ -14,7 +15,10 @@ use std::pin::pin;
 use std::task::Poll;
 
 use checks::outside::{OutsideCheck, OutsideLibrary, ResultState};
-use domain::data::{ROOT_HINTS, ROOT_HINTS_NAME, data_sha256};
+use domain::data::{
+    CNAME_SUFFIXES, CNAME_SUFFIXES_NAME, RANGES, RANGES_NAME, ROOT_HINTS, ROOT_HINTS_NAME,
+    data_sha256,
+};
 use domain::lookup::{Rcode, RecordType, ResolveError, valid_name};
 use domain::mail::{
     Judged, Outcome, Reply, caa_record, dkim_keys, dmarc_policy, dmarc_record, mta_sts_record,
@@ -25,13 +29,15 @@ use evidence::State;
 use serde_json::{Value, json};
 use tokio::time::{Instant, timeout_at};
 
+use crate::discovery::{Finder, Summary};
+
 /// The most requests of a run that are open at once. The client has 16 connections, and the wait for
 /// one counts toward the time of a request. So no request of the run waits for a connection, and a
 /// proof check beside the run gets one too.
-const OPEN: usize = 8;
+pub(crate) const OPEN: usize = 8;
 
 /// A name and the type of its records.
-type Question = (String, RecordType);
+pub(crate) type Question = (String, RecordType);
 
 /// The replies that the rules read.
 struct Answers {
@@ -88,12 +94,14 @@ pub(crate) struct Judgement {
     pub(crate) truncated: bool,
 }
 
-/// The passive checks of scope `domain` and the data that they use.
+/// The passive checks and the data that they use.
 pub(crate) struct Checks {
-    /// In id order.
+    /// Those of scope `domain`, in id order.
     checks: Vec<(OutsideCheck, Rule)>,
     /// The built-in DKIM selectors.
     selectors: Vec<String>,
+    /// The search for the hosts of the domain, with the check of scope `host`.
+    pub(crate) finder: Finder,
     /// The checksum of the built-in data that decides the results of a run.
     pub(crate) data_sha256: String,
 }
@@ -111,8 +119,12 @@ impl Checks {
                 Ok((check.clone(), rule))
             })
             .collect::<Result<_, String>>()?;
-        let files = library.domain_data();
-        let mut data = vec![(ROOT_HINTS_NAME, ROOT_HINTS.as_bytes())];
+        let files = library.passive_data();
+        let mut data = vec![
+            (ROOT_HINTS_NAME, ROOT_HINTS.as_bytes()),
+            (RANGES_NAME, RANGES.as_bytes()),
+            (CNAME_SUFFIXES_NAME, CNAME_SUFFIXES.as_bytes()),
+        ];
         data.extend(
             files
                 .iter()
@@ -121,6 +133,7 @@ impl Checks {
         Ok(Checks {
             checks,
             selectors: library.dkim_selectors().to_vec(),
+            finder: Finder::new(library)?,
             data_sha256: data_sha256(&data),
         })
     }
@@ -172,7 +185,7 @@ impl Checks {
         let first = questions.len();
         let key = |selector| (format!("{selector}._domainkey.{domain}"), RecordType::Txt);
         questions.extend(selectors.iter().map(key));
-        let mut replies = ask_all(questions, end, &ask).await;
+        let mut replies = ask_records(questions, end, &ask).await;
         let keys = replies.split_off(first);
         let Ok([mut txt, mut mx, mut caa, dmarc, mta_sts]) = <[Reply; 5]>::try_from(replies) else {
             unreachable!("one reply for each question");
@@ -185,7 +198,7 @@ impl Checks {
                 break;
             }
             let questions = names.iter().map(|name| (name.clone(), RecordType::Txt));
-            let replies = ask_all(questions.collect(), end, &ask).await;
+            let replies = ask_records(questions.collect(), end, &ask).await;
             spf.extend(names.into_iter().zip(replies));
         }
         Answers {
@@ -207,16 +220,21 @@ impl Checks {
 
     /// The lines of a run that a stop ended before it had its answers.
     pub(crate) fn stopped(&self) -> Vec<CheckLine> {
-        let line = |(check, _): &(OutsideCheck, Rule)| CheckLine {
-            state: State::NotChecked,
-            outputs: outputs(check, Some(Reason::Stopped.as_str()), Vec::new()),
-        };
-        self.checks.iter().map(line).collect()
+        let checks = self.checks.iter();
+        checks.map(|(check, _)| stopped_line(check)).collect()
+    }
+}
+
+/// The line of a check that a stop ended.
+pub(crate) fn stopped_line(check: &OutsideCheck) -> CheckLine {
+    CheckLine {
+        state: State::NotChecked,
+        outputs: outputs(check, Some(Reason::Stopped.as_str()), Vec::new()),
     }
 }
 
 /// The line of a check with its one result.
-fn line(check: &OutsideCheck, outcome: Outcome) -> CheckLine {
+pub(crate) fn line(check: &OutsideCheck, outcome: Outcome) -> CheckLine {
     let (value, state, reason) = match outcome.result {
         Judged::Value(value) => (Some(value), check.state_of(value), None),
         Judged::NotChecked(reason) => {
@@ -261,23 +279,33 @@ fn outputs(check: &OutsideCheck, reason: Option<&str>, results: Vec<Value>) -> V
     })
 }
 
-/// The entry of a domain in the `outcome` line of its passive run.
-pub(crate) fn outcome_entry(domain: &str, truncated: bool) -> Value {
-    json!({ "domain": domain, "truncated": truncated.then_some("time") })
+/// The entry of a domain in the `outcome` line of its passive run. `found` holds what the search for
+/// hosts gave, and is `None` for a run without a whole search.
+pub(crate) fn outcome_entry(domain: &str, truncated: bool, found: Option<&Summary>) -> Value {
+    json!({
+        "domain": domain,
+        "truncated": truncated.then_some("time"),
+        "ct": found.map(|found| &found.ct),
+        "wildcard_dns": found.map(|found| &found.wildcard_dns),
+        "wildcard_reason": found.and_then(|found| found.wildcard_reason.map(Reason::as_str)),
+        "hosts": found.map(|found| &found.hosts),
+    })
+}
+
+/// Whether a reply says that its name exists. `None` for a reply that failed.
+pub(crate) fn exists(reply: &Reply) -> Option<bool> {
+    let resolved = reply.as_ref().ok()?;
+    match (resolved.rcode, resolved.error) {
+        (Rcode::Nxdomain, None) => Some(false),
+        (Rcode::Noerror, None | Some(ResolveError::Limit)) => Some(true),
+        _ => None,
+    }
 }
 
 /// Fails the replies about one name whose servers contradict each other: one type says that the name
 /// does not exist, and another one has records or an empty answer. The resolver finds this only
 /// inside one request. A reply that failed for another reason keeps it.
 fn fail_contradictions(replies: [&mut Reply; 3]) {
-    let exists = |reply: &Reply| {
-        let resolved = reply.as_ref().ok()?;
-        match (resolved.rcode, resolved.error) {
-            (Rcode::Nxdomain, None) => Some(false),
-            (Rcode::Noerror, None | Some(ResolveError::Limit)) => Some(true),
-            _ => None,
-        }
-    };
     let says = |word| replies.iter().any(|reply| exists(reply) == Some(word));
     if says(true) && says(false) {
         for reply in replies {
@@ -288,10 +316,10 @@ fn fail_contradictions(replies: [&mut Reply; 3]) {
     }
 }
 
-/// Asks the questions, at most [`OPEN`] at once, and gives their replies in the same order. A name
-/// that is too long for DNS is not asked and gives `limit`. At `end`, each question without a reply
-/// gives `time_limit`.
-async fn ask_all<F>(
+/// Asks for the records of each question, at most [`OPEN`] at once, and gives the replies in the same
+/// order. A name that is too long for DNS is not asked and gives `limit`. At `end`, each question
+/// without a reply gives `time_limit`.
+pub(crate) async fn ask_records<F>(
     questions: Vec<Question>,
     end: Instant,
     ask: &impl Fn(String, RecordType) -> F,
@@ -299,30 +327,46 @@ async fn ask_all<F>(
 where
     F: Future<Output = Reply>,
 {
-    let mut replies = vec![Err(Reason::TimeLimit); questions.len()];
+    let ask = |(name, record): Question| async move {
+        if valid_name(&name) {
+            ask(name, record).await
+        } else {
+            Err(Reason::Limit)
+        }
+    };
+    let replies = ask_all(questions, OPEN, end, ask).await;
+    let late = |reply: Option<Reply>| reply.unwrap_or(Err(Reason::TimeLimit));
+    replies.into_iter().map(late).collect()
+}
+
+/// Asks the questions, at most `most` at once, and gives their replies in the same order. A question
+/// that has no reply at `end` gives `None`.
+pub(crate) async fn ask_all<Q, R, F>(
+    questions: Vec<Q>,
+    most: usize,
+    end: Instant,
+    ask: impl Fn(Q) -> F,
+) -> Vec<Option<R>>
+where
+    F: Future<Output = R>,
+{
+    let mut replies: Vec<Option<R>> = questions.iter().map(|_| None).collect();
     if Instant::now() >= end {
         return replies;
     }
     let mut waiting = questions.into_iter().enumerate();
-    let mut open = Vec::with_capacity(OPEN);
+    let mut open = Vec::with_capacity(most);
     let work = poll_fn(|context| {
         loop {
-            while open.len() < OPEN
-                && let Some((index, (name, record))) = waiting.next()
+            while open.len() < most
+                && let Some((index, question)) = waiting.next()
             {
-                let request = async move {
-                    if valid_name(&name) {
-                        ask(name, record).await
-                    } else {
-                        Err(Reason::Limit)
-                    }
-                };
-                open.push((index, Box::pin(request)));
+                open.push((index, Box::pin(ask(question))));
             }
             let before = open.len();
             open.retain_mut(|(index, request)| match request.as_mut().poll(context) {
                 Poll::Ready(reply) => {
-                    replies[*index] = reply;
+                    replies[*index] = Some(reply);
                     false
                 }
                 Poll::Pending => true,
@@ -547,8 +591,8 @@ mod tests {
             judged
         });
         assert_eq!(
-            outcome_entry("a.example", judged.truncated),
-            json!({ "domain": "a.example", "truncated": "time" })
+            outcome_entry("a.example", judged.truncated, None)["truncated"],
+            "time"
         );
         assert_eq!(
             words(&judged.lines),

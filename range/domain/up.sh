@@ -232,7 +232,7 @@ keyUsage=critical,keyCertSign,cRLSign
 subjectKeyIdentifier=hash" &&
     certificate stub-ct stub-ct "basicConstraints=CA:FALSE
 extendedKeyUsage=serverAuth
-subjectAltName=DNS:stub-ct,IP:10.89.0.5,IP:2001:db8:89::5" &&
+subjectAltName=DNS:stub-ct,DNS:stub-ct.range-infra,IP:10.89.0.5,IP:2001:db8:89::5" &&
     openssl ecparam -name prime256v1 -genkey -noout -out "$work/ca.key" &&
     openssl req -x509 -new -key "$work/ca.key" -sha256 -days 7 -config "$work/ca.cnf" -out "$work/ca.crt" &&
     openssl ecparam -name prime256v1 -genkey -noout -out "$work/stub-ct.key" &&

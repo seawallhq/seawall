@@ -36,7 +36,7 @@ One host can run one domain range at a time, because the addresses are fixed. A 
 | `builder` | None | Builds the programs of the range. It never starts |
 | `root` | 10.89.0.2 | The DNS root of the range |
 | `ns-a`, `ns-b` | 10.89.0.3, 10.89.0.4 | The name servers of the test zones. Only `ns-a` allows a zone transfer of `range.test` |
-| `stub-ct` | 10.89.0.5 | Answers as crt.sh, Cert Spotter and an address registry (RDAP), on the ports 8441, 8442 and 8443 ([crates/range-stubs](../../crates/range-stubs/README.md)) |
+| `stub-ct` | 10.89.0.5 | Answers as crt.sh, Cert Spotter and an address registry (RDAP), on the ports 8441, 8442 and 8443 ([crates/range-stubs](../../crates/range-stubs/README.md)). The lookup service reaches it as `stub-ct.range-infra` |
 | `web-planted` | 10.89.0.20 | A web server that a passive run must never reach. It gives a plain answer on port 80 and logs each request. Only the stage `discovery` starts it |
 | `tool` | 10.89.0.10 | The gateway, the lookup service and the command line. `range-operator` is its operator user |
 | `sink` | 10.89.0.250 | The default route of `tool`. It logs each packet that it gets and sends none on |
@@ -108,7 +108,7 @@ A start that was killed can leave `run.lock` behind. The next `up.sh` then stops
 *   `images/`: one Dockerfile for each kind of container.
 *   `zones/`: the zone files. `up.sh` fills the markers, such as `@DKIM_RANGE@`, in a copy. `range.test-notoken.zone` is `range.test` without its proof record. No name server reads it yet. A test of [crates/range-test](../../crates/range-test/README.md) compares it with `range.test.zone`.
 *   `fixtures/`: the answers of `stub-ct`, with made-up ids, hashes and owners. The names of `lookups.test` are not here, because `stub-ct` makes them at its start.
-*   `config/`: the scope file and the root servers of `tool`. `config/providers/` is the test list of hosting providers. A test of [crates/range-stubs](../../crates/range-stubs/README.md) parses it, and no program reads it yet.
+*   `config/`: the scope file and the root servers of `tool`. `config/providers/` is the test list of hosting providers. A test of [crates/range-stubs](../../crates/range-stubs/README.md) parses it. The gateway of the range uses the built-in list, because it has no argument for another one yet.
 *   `up.sh` and `down.sh`: start and stop the range. Their header comments give every step and limit.
 *   `tool-start.sh`: the start of the container `tool`.
 
