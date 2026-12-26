@@ -158,10 +158,10 @@ refs = "cis-pending"
 [[check]]
 id = "ssh-match-overrides"
 title = "No Match block overrides a setting that Seawall checks"
-problem = "Some logins can follow other rules than the rest"
+problem = "Some logins may follow other rules than the rest"
 problem_one = "The setting {item} may differ for some logins"
 means = "Some settings for logins over the network are in a part that can be for some logins only. For example, everybody has 4 tries to log in, but one user has 20. Seawall found a setting there that it checks, but not its value or who gets it. It can be on purpose and stricter, less strict or no different."
-why = "Most of the other checks look only at the general settings. If the exception is less strict, those checks do not show it. A login that it covers can then be more open than you expect."
+why = "Most of the other checks for logins over the network look only at the general settings. If the setting in that part is less strict, those checks can miss it. A login that it covers can then be more open than you expect."
 class = "human-only"
 profiles = ["strict"]
 read = [{ fact = "sshd_match_keywords", unset_is = "clean", finding_when = { any_line = { 1 = { in = [
@@ -297,7 +297,7 @@ read = [
 ]
 combine = "first-and-any"
 fix = { step = "sshd_set", setting = "x11forwarding-no" }
-advice = "SSH forwards X11, so a program on this server can read the keyboard and the screen of a person who signs in with X11 forwarding. To fix it, write X11Forwarding no in /etc/ssh/sshd_config.d/00-local.conf, test it with sshd -t and reload ssh. Graphical programs of this server no longer show on the client's screen. DisableForwarding yes is not enough in three cases: openssh-server is older than the fix of CVE-2025-32728, it is not installed as a package, or a Match block sets DisableForwarding again. SSH can then still forward X11."
+advice = "SSH may forward X11, so a program on this server may be able to read the keyboard and the screen of a person who signs in with X11 forwarding. To fix it, write X11Forwarding no in /etc/ssh/sshd_config.d/00-local.conf, test it with sshd -t and reload ssh. Graphical programs of this server no longer show on the client's screen. DisableForwarding yes is not enough in three cases: openssh-server is older than the fix of CVE-2025-32728, it is not installed as a package, or a Match block sets DisableForwarding again. SSH can then still forward X11."
 refs = "cis-pending"
 
 # Each comparison of the file checks is a read of its own, so a wrong mode or a wrong owner alone
