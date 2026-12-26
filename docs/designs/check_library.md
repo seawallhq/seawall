@@ -2178,7 +2178,7 @@ Version 2 is defined below in full, and the reader and `scripts/verify_chain.py`
     The reader and `verify_chain` accept every `v` from `MIN_VERSION` to `VERSION` and check each line's kind, state and fields under the rules of its own version: `Kind::allows(version, state)` and `Kind::exists_in(version)`.
     `scripts/verify_chain.py` does the same with one table per version.
     The 13 keys and the chain do not change.
-*   **Kinds**, version 2: the 7 of version 1, and `run`, `read`, `exception` ([check_library_profiles.md](check_library_profiles.md)) and `data_import` ([check_library_advisories.md](check_library_advisories.md)).
+*   **Kinds**, version 2: the 8 of version 1, `control` among them, and `run`, `read`, `exception` ([check_library_profiles.md](check_library_profiles.md)) and `data_import` ([check_library_advisories.md](check_library_advisories.md)).
     As in version 1, only `check` and `outcome` lines carry a state.
     Every field and reason of the four kinds below is defined, so the advisories and the exceptions only write lines that the reader and `scripts/verify_chain.py` already accept.
 *   **States**, version 2: the check states of version 1.

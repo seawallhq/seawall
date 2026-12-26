@@ -106,7 +106,7 @@ A start that was killed can leave `run.lock` behind. The next `up.sh` then stops
 *   `compose.yaml`: the containers and the network.
 *   `pins.env`: the two base images and the date of the Debian packages. Its header says how to move them.
 *   `images/`: one Dockerfile for each kind of container.
-*   `zones/`: the zone files. `up.sh` fills the markers, such as `@DKIM_RANGE@`, in a copy. `range.test-notoken.zone` is `range.test` without its proof record. Nothing reads it yet.
+*   `zones/`: the zone files. `up.sh` fills the markers, such as `@DKIM_RANGE@`, in a copy. `range.test-notoken.zone` is `range.test` without its proof record. No name server reads it yet. A test of [crates/range-test](../../crates/range-test/README.md) compares it with `range.test.zone`.
 *   `fixtures/`: the answers of `stub-ct`, with made-up ids, hashes and owners. The names of `lookups.test` are not here, because `stub-ct` makes them at its start.
 *   `config/`: the scope file and the root servers of `tool`. `config/providers/` is the test list of hosting providers. A test of [crates/range-stubs](../../crates/range-stubs/README.md) parses it, and no program reads it yet.
 *   `up.sh` and `down.sh`: start and stop the range. Their header comments give every step and limit.

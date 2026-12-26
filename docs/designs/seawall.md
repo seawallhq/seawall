@@ -1651,15 +1651,19 @@ Crate order, each depending only on those before it: `evidence`.
 `protocol`.
 `advisories` (uses `protocol`).
 `checks` (uses `advisories` and `protocol`).
+`model` (uses `checks`).
+`modeld` (uses `model`).
 `domain` (uses `protocol`).
+`range-stubs` (uses `domain`).
 `https` (uses `domain`).
+`data-tool` (uses `checks`, `domain`, `https` and `protocol`).
 `lookup` (uses `domain` and `https`).
 `gateway` (uses `advisories`, `checks`, `domain`, `evidence` and `protocol`).
 `executor` (uses `gateway` and `protocol`).
 `web` (uses `checks`, `evidence`, `gateway` and `protocol`).
-`cli` (uses `checks`, `domain`, `evidence`, `gateway`, `protocol` and `web`).
+`cli` (uses `checks`, `domain`, `evidence`, `gateway`, `model`, `protocol` and `web`).
 `helper` (uses `protocol`).
-`range-test` (uses `checks` and `protocol`).
+`range-test` (uses `checks`, `domain` and `protocol`).
 `library-tool` (uses `advisories`, `checks` and `protocol`).
 `fetch` (uses `advisories` and `protocol`).
 `record-trace` and `xtask` (use none).

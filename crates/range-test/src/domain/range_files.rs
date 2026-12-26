@@ -158,6 +158,34 @@ fn both_name_servers_have_the_zones_of_the_scope_file() {
     assert_eq!(domains, forward.copied().collect::<Vec<_>>());
 }
 
+/// A run gives a host outside every declared range another class. `intranet` is that host of `range.test`,
+/// and the other hosts are the ones inside.
+#[test]
+fn only_intranet_is_in_no_declared_range() {
+    let scope: toml::Table = include_str!("../../../../range/domain/config/scope.toml")
+        .parse()
+        .expect("scope.toml");
+    let domains = scope["domain"].as_array().expect("domains").iter();
+    let ranges: Vec<domain::net::ipnet::IpNet> = domains
+        .filter_map(|domain| domain.get("ranges")?.as_array())
+        .flatten()
+        .map(|range| range.as_str().expect("a range").parse().expect("a range"))
+        .collect();
+    let records = records("range.test");
+    for (host, declared) in [
+        ("www", true),
+        ("mail", true),
+        ("ssh", true),
+        ("shop", true),
+        ("intranet", false),
+    ] {
+        let address = &records[&(format!("{host}.range.test"), "A".to_owned())][0];
+        let address: std::net::IpAddr = address.parse().expect("an address");
+        let inside = ranges.iter().any(|range| range.contains(&address));
+        assert_eq!(inside, declared, "{host} {address}");
+    }
+}
+
 #[test]
 fn web_planted_has_the_addresses_of_www_and_its_own_profile() {
     let lines = service("web-planted");

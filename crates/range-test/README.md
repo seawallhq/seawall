@@ -505,10 +505,10 @@ The cases run in this order:
 | `lookup-scope-check` | The gateway accepts the scope file of the range |
 | `lookup-planted` | One packet to 192.0.2.1 and one to 2001:db8:ffff::1 leave `tool`, and `sink` logs both |
 | `lookup-record` | The exported record has at least one line, and `scripts/verify_chain.py` accepts it. The case needs `lookup-scope-check` |
-| `lookup-capture` | The capture of `tool` shows no packet to an address outside the range, apart from the two planted ones. `tcpdump` reports 0 dropped packets. The case needs `lookup-resolve` and `lookup-planted` |
+| `lookup-capture` | The capture of `tool` shows no packet to an address outside the range, apart from the two planted ones. A packet with an IP protocol that the check does not know, such as AH, fails the case. `tcpdump` reports 0 dropped packets. The case needs `lookup-resolve` and `lookup-planted` |
 | `discovery-zones` | Each address of both name servers gives the proof record of all five test domains. The lookup service gives the planted records of `bare.test`, `multi.test` and `lookups.test` |
-| `discovery-stubs` | Each stub fails with the switch `fail` and answers again with `ok`. Cert Spotter gives pages of 125 entries with `paged`. RDAP gives the network of `shop.range.test`. `web-planted` logs a request on each of its two addresses |
-| `discovery-run` | The gateway makes a token for `range.test`, `clean.test` and `bare.test`, and both name servers serve it. `seawall discover --wait` then gives the expected state of each of the nine checks: findings on `range.test`, all clean on `clean.test`, and missing records on `bare.test`. `scripts/verify_chain.py` accepts the exported record |
+| `discovery-stubs` | Each stub fails with the switch `fail` and answers again with `ok`. Cert Spotter gives pages of 125 entries with `paged`. RDAP gives the network of `shop.range.test` |
+| `discovery-run` | The gateway makes a token for `range.test`, `clean.test` and `bare.test`, and both name servers serve it. `seawall discover --wait` then gives the expected state of each of the nine checks: findings on `range.test`, all clean on `clean.test`, and missing records on `bare.test`. `web-planted` then logs a request on each of its two addresses. Its whole log has no request from outside its own container. `scripts/verify_chain.py` accepts the exported record |
 
 `discovery-zones` and `discovery-stubs` check what the range serves.
 No case looks for the hosts of a domain yet.
