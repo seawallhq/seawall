@@ -228,7 +228,7 @@ Three more reasons make a change full:
 
 *   a change in `crates/helper` or `crates/protocol`;
 *   a new direct dependency. A version update of one that is there already does not count;
-*   a change of a merge gate: `scripts/check.sh`, `scripts/merge.sh`, `scripts/rebase-clean.sh`, `.githooks/`, `.claude/hooks/`, or a rule of this file on review, merge or push. Another edit of this file does not count.
+*   a change of a merge gate: `scripts/check.sh`, `scripts/merge.sh`, `scripts/rebase-clean.sh`, `.githooks/`, `.claude/hooks/`, `.github/workflows/`, or a rule of this file on review, merge or push. Another edit of this file does not count, and neither does a version update of an action that is there already.
 
 What the words mean:
 
@@ -288,7 +288,7 @@ The pull request body is a normal description for a reader who does not know the
 
 The private `## Records` block (rule 3) has the `scripts/check.sh` result line for the head commit, run on a clean tree. That line is the last line of the output, exactly `check.sh: PASS <full sha>`, with no bullet, backticks or prefix. `scripts/merge.sh` matches it exactly. Update it after every push.
 
-A task pull request opens as a draft (`gh pr create --draft`), because it opens before the code review runs. The step that records `Blocking issues: none` in the block and pushes marks it ready with `gh pr ready <pr-number>` as its last action, after the PASS line for the pushed head is in the block. In a small change, the pull request becomes ready only after the one diff round has passed.
+A task pull request opens as a draft (`gh pr create --draft`), because it opens before the code review runs. The step that records `Blocking issues: none` in the block and pushes marks it ready with `gh pr ready <pr-number>` as its last action, after the PASS line for the pushed head is in the block. In a small change, the pull request becomes ready only after the one diff round has passed. When that round made the change full, the pull request becomes ready only after the second code review, and `Blocking issues:` stays `pending` until then.
 
 ### 8. Merging
 
