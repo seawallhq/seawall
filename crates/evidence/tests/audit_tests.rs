@@ -992,11 +992,6 @@ fn an_empty_record_and_a_record_alone_pass() {
     assert_eq!(list.last_fingerprint, ZERO_FINGERPRINT);
     assert_eq!(folder.check(None).unwrap().manifest_files, Some(1));
 
-    // Another test can rewrite the version 4 sample.
-    if blessing() {
-        skip::skip("EVIDENCE_BLESS=1 rewrites the version 4 sample");
-        return;
-    }
     let v4 = sample().join("../v4");
     let report =
         verify_export(&v4.join("record"), None, Some(&v4.join("last-fingerprint"))).unwrap();

@@ -118,7 +118,7 @@ fn side_by_side(
 fn files_side_by_side_give_the_answer_of_verify_chain() {
     let samples = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/sample");
     let tmp = TempDir::new();
-    let mut whole: Vec<PathBuf> = ["v1", "mixed", "v3", "v4"]
+    let mut whole: Vec<PathBuf> = ["v1", "mixed", "v3", "v4", "v5"]
         .iter()
         .map(|name| samples.join(name).join("record"))
         .collect();

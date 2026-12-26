@@ -526,9 +526,22 @@ pub fn fits(check: &Check, argument: Option<&str>) -> bool {
     check.can_have_item(argument)
 }
 
-/// The items of a finding line for the argument of a `fix_plan`: every item whose key is the
-/// argument, or for `None` the item of a read of the check that takes no argument, whose key is
-/// the fact's name. Two services on one port give two items with one key. Empty when the line is
+/// The keys that the items of an argument of a `fix_plan` can have: the argument itself, or for `None`
+/// the fact names of the reads of the check that take no argument.
+pub fn item_keys(check: &Check, argument: Option<&str>) -> Vec<String> {
+    match argument {
+        Some(argument) => vec![argument.to_owned()],
+        None => check
+            .needed_reads()
+            .iter()
+            .filter(|key| key.words.is_empty())
+            .map(|key| key.fact.name().to_owned())
+            .collect(),
+    }
+}
+
+/// The items of a finding line for the argument of a `fix_plan`: every item with one of its
+/// [`item_keys`]. Two services on one port give two items with one key. Empty when the line is
 /// not a finding or has no such item.
 pub fn finding_items<'a>(
     check: &Check,
@@ -538,15 +551,10 @@ pub fn finding_items<'a>(
     if line.state != State::Finding.as_str() {
         return Vec::new();
     }
-    let reads = check.needed_reads();
+    let keys = item_keys(check, argument);
     line.items
         .iter()
-        .filter(|item| match argument {
-            Some(a) => item.key == a,
-            None => reads
-                .iter()
-                .any(|k| k.words.is_empty() && k.fact.name() == item.key),
-        })
+        .filter(|item| keys.contains(&item.key))
         .collect()
 }
 

@@ -346,6 +346,16 @@ enum FixCommand {
         #[arg(long, default_value = DEFAULT_SOCKET)]
         socket: PathBuf,
     },
+    /// Show a pending plan on the terminal, ask for a reason and decline it: the plan can then never
+    /// run. The record gets the decline, and the command prints the commands to make the change by
+    /// hand. Only a person in the approvers group can run it.
+    Decline {
+        /// The plan id.
+        plan: String,
+        /// The gateway's socket.
+        #[arg(long, default_value = DEFAULT_SOCKET)]
+        socket: PathBuf,
+    },
     /// Reverse a plan. Only a person in the approvers group can run it.
     Reverse {
         /// The plan id.
@@ -601,6 +611,7 @@ fn main() -> ExitCode {
                 commands::approve::export(&socket, &plans, &out, cli.json)
             }
             FixCommand::Manual { plan, socket } => commands::manual::manual(&socket, &plan),
+            FixCommand::Decline { plan, socket } => commands::decline::decline(&socket, &plan),
             FixCommand::Reverse { plan, socket } => commands::fix::reverse(&socket, &plan),
             FixCommand::Settle { target, socket } => commands::fix::settle(&socket, &target),
         },
@@ -653,7 +664,7 @@ mod tests {
 
     #[test]
     fn json_goes_before_or_after_the_command_words() {
-        let commands: [&[&str]; 46] = [
+        let commands: [&[&str]; 47] = [
             &["init"],
             &["key", "create", "--id", "alice-laptop"],
             &["key", "show"],
@@ -675,6 +686,7 @@ mod tests {
             &["fix", "export", "p1", "p2", "--out", "plans"],
             &["fix", "export", "p1", "--out", "plans"],
             &["fix", "manual", "p1"],
+            &["fix", "decline", "p1"],
             &["scope", "check", "web-1"],
             &["check"],
             &["check", "--target", "web-1"],

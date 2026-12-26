@@ -187,6 +187,7 @@ fn plan_shown(
         check: plan.get("check").and_then(Value::as_str),
         health: Some(health.collect()),
         found_at: response.get("found_at"),
+        declined_before: response.get("declined_before"),
     })
 }
 

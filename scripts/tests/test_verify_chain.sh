@@ -1,12 +1,14 @@
 #!/usr/bin/env bash
-# CUJ 6 as a scripted test: scripts/verify_chain.py on copies of the four fixed samples in
-# crates/evidence/tests/sample/, whole and with edits. The first three are frozen: the version 1
+# CUJ 6 as a scripted test: scripts/verify_chain.py on copies of the five fixed samples in
+# crates/evidence/tests/sample/, whole and with edits. The first four are frozen: the version 1
 # sample in v1/, the mixed sample in mixed/, which continues it with version 2 lines, and the
-# version 3 sample in v3/, which continues the mixed sample with version 3 lines. The version 4
-# sample in v4/ continues the version 3 sample with version 4 lines. The Rust tests
+# version 3 sample in v3/, which continues the mixed sample with version 3 lines, and
+# the version 4 sample in v4/, which continues the version 3 sample with version 4 lines. The
+# version 5 sample in v5/ continues the version 4 sample with version 5 lines. The Rust tests
 # v1_sample_written_by_the_crate, mixed_sample_written_by_the_crate,
-# v3_sample_written_by_the_crate and v4_sample_written_by_the_crate show that the crate writes the
-# same bytes, so together they show that the crate and the verifier agree on the four samples.
+# v3_sample_written_by_the_crate, v4_sample_written_by_the_crate and v5_sample_written_by_the_crate
+# show that the crate writes the same bytes, so together they show that the crate and the verifier
+# agree on the five samples.
 # The verifier also runs on the record of the sample audit folder in audit/export/, whose other files
 # only `seawall evidence verify` checks.
 set -uo pipefail
@@ -30,6 +32,9 @@ v3_fingerprint="$(tr -d '\n' <"$v3_anchor")"
 v4="$root/crates/evidence/tests/sample/v4"
 v4_anchor="$v4/last-fingerprint"
 v4_fingerprint="$(tr -d '\n' <"$v4_anchor")"
+v5="$root/crates/evidence/tests/sample/v5"
+v5_anchor="$v5/last-fingerprint"
+v5_fingerprint="$(tr -d '\n' <"$v5_anchor")"
 audit="$root/crates/evidence/tests/sample/audit"
 audit_anchor="$audit/last-fingerprint"
 audit_fingerprint="$(tr -d '\n' <"$audit_anchor")"
@@ -339,15 +344,32 @@ if [ "$out" = "verify_chain: OK $v4_fingerprint" ]; then
   fail "version 2 kind in a version 4 line: the edit changed nothing"
 fi
 
+# The whole version 5 sample with its anchor: lines of all five versions, two `decline` lines last.
+dir="$(fresh "$v5")"
+run --anchor "$v5_anchor" "$dir"
+expect "whole version 5 sample" 0 "verify_chain: OK $v5_fingerprint anchor matches"
+
+# One character changed in the reason of a `decline` line.
+dir="$(fresh "$v5")"
+edit_line "$dir/$f9" 3 '/our own tool/our own tooI/'
+run "$dir"
+expect "edited decline line" 1 "$f9:4:" "prev"
+
+# A `decline` line in version 4.
+dir="$(fresh "$v5")"
+edit_line "$dir/$f9" 3 '/^{"v":5,/{"v":4,/'
+run "$dir"
+expect "decline in a version 4 line" 1 "$f9:3:" "kind decline does not exist in version 4"
+
 # The record of the sample audit folder with its anchor.
 run --anchor "$audit_anchor" "$audit/export/record"
 expect "record of the audit folder" 0 "verify_chain: OK $audit_fingerprint anchor matches"
 
-# A v of 5.
+# A v of 6.
 dir="$(fresh)"
-edit_line "$dir/$f1" 1 '/^{"v":1,/{"v":5,/'
+edit_line "$dir/$f1" 1 '/^{"v":1,/{"v":6,/'
 run "$dir"
-expect "v 5" 1 "$f1:1:" "v is 5, not from 1 to 4"
+expect "v 6" 1 "$f1:1:" "v is 6, not from 1 to 5"
 
 # A version 1 line after a version 2 line: the check line of version 2 in the mixed sample set to
 # v 1, which version 1 also allows for its kind and state.

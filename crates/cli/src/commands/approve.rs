@@ -12,7 +12,8 @@
 //! terminal and that `/dev/tty` opens (`terminal_required`), asks for all the plans, and judges the
 //! key file: the key is locked with a passphrase, or is a hardware key (`key_not_locked`). Then it
 //! shows the screen of each plan on `/dev/tty` and asks its question there. Any answer but `a` ends
-//! the command, and no plan is signed (`not_approved`, `declined`). After the last `a` it takes one
+//! the command, and no plan is signed (`not_approved`, `declined`). `d` declines the plan at the gateway
+//! (`commands/decline.rs`), and a refusal of the gateway ends the command in its place. After the last `a` it takes one
 //! signature for each block: with the `ssh-key` crate, after one passphrase prompt for all the
 //! plans, or from `/usr/bin/ssh-keygen -Y sign` with `--signer ssh-keygen`. It sends the plans one
 //! at a time, in the order given, and stops at the first one that does not end `applied`.
@@ -36,16 +37,19 @@ use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
-use protocol::by_hand::{ByHand, wrapped};
+use gateway::limits::valid_reason;
+use protocol::args::valid_plan_id;
+use protocol::by_hand::ByHand;
 use protocol::plan_block::{PlanBlock, parse_utc};
 use protocol::recipe::{PlanId, Recipe, checksum_of};
 use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
 use ssh_key::{Algorithm, HashAlg, LineEnding, PrivateKey};
 
+use super::decline;
 use super::fix;
 use super::key::{self, MAX_KEY_FILE};
-use super::screen::{self, Answer, Entry, Terminal, Tty, Unsigned};
+use super::screen::{self, Answer, DeclinedBefore, Entry, Terminal, Tty, Unsigned};
 use crate::gateway::{Limits, ask, parse_answer, refusal, request};
 use crate::output::Outcome;
 
@@ -116,6 +120,8 @@ pub(super) struct Given<'a> {
     /// The health checks, each a name with its argument. `None` when they have another form.
     pub(super) health: Option<Vec<String>>,
     pub(super) found_at: Option<&'a Value>,
+    /// The last decline of an earlier plan for the finding. An earlier gateway gives none.
+    pub(super) declined_before: Option<&'a Value>,
 }
 
 /// The health checks of the block's step, as `plan_show` writes them: each name, with its argument
@@ -190,6 +196,7 @@ fn parse_show(line: &[u8], id: &str, command: &str) -> Result<(Shown, String), O
             texts.collect()
         }),
         found_at: map.get("found_at"),
+        declined_before: map.get("declined_before"),
     };
     let shown = checked(&given).map_err(|(error, detail)| Outcome::failure(error, detail, None))?;
     let (key, form) = fix::STATE;
@@ -250,6 +257,14 @@ pub(super) fn checked(given: &Given<'_>) -> Result<Shown, (&'static str, String)
             }
         },
     };
+    let declined_before = match given.declined_before {
+        None | Some(Value::Null) => None,
+        Some(value) => Some(declined_before(value).ok_or_else(|| {
+            bad(format!(
+                "the declined_before of plan {id} does not have its form"
+            ))
+        })?),
+    };
     let words: Vec<&str> = block.args.iter().map(String::as_str).collect();
     let recipe = Recipe::new(block.step, &words, id).zip(PlanId::new(id));
     let sum = checksum_of(block.step, &block.args, id, block.guard);
@@ -271,7 +286,34 @@ pub(super) fn checked(given: &Given<'_>) -> Result<Shown, (&'static str, String)
         by_hand,
         text: given.text.to_string(),
         sha256: given.sha256.to_string(),
-        unsigned: Unsigned { found_at, health },
+        unsigned: Unsigned {
+            found_at,
+            health,
+            declined_before,
+        },
+    })
+}
+
+/// The `declined_before` of an answer, or `None` when a field does not have its form. The name of the
+/// user and the reason reach the terminal, so both have the form of a reason.
+fn declined_before(value: &Value) -> Option<DeclinedBefore> {
+    let text = |key: &str| match value.get(key)? {
+        Value::Null => Some(None),
+        text => text
+            .as_str()
+            .filter(|text| valid_reason(text))
+            .map(|text| Some(text.to_string())),
+    };
+    value
+        .get("plan_id")?
+        .as_str()
+        .filter(|id| valid_plan_id(id))?;
+    let at = value.get("at")?.as_str()?;
+    parse_utc(at).ok()?;
+    Some(DeclinedBefore {
+        at: at.to_string(),
+        by: text("by")?,
+        reason: text("reason")?,
     })
 }
 
@@ -487,9 +529,11 @@ fn terminal_required(why: &str) -> Outcome {
 }
 
 /// Shows the screen of each plan on the terminal and asks for the decision. An error is the outcome of
-/// the command: any answer but `a` ends it, and then no plan is signed.
+/// the command: any answer but `a` ends it, and then no plan is signed. `d` declines the plan at the
+/// gateway.
 pub(super) fn decide(
     terminal: &mut impl Terminal,
+    socket: &Path,
     shown: &[Shown],
     fingerprint: &str,
 ) -> Result<(), Outcome> {
@@ -514,20 +558,9 @@ pub(super) fn decide(
                 ));
             }
             Answer::Decline => {
-                // The state of the plan can have changed since `plan_show`, so this claims none.
-                let detail = format!(
-                    "plan {id} is declined here, so this command signs and sends nothing{also}. The \
-                     gateway does not know of this answer: another approver can have approved the \
-                     plan already, or can approve it until {}",
-                    plan.by_hand.not_after
-                );
-                let text = format!(
-                    "\n{}\n{}",
-                    wrapped(&format!("Declined: {detail}."), "", ""),
-                    plan.by_hand.text()
-                );
-                terminal.write(&text).map_err(broken)?;
-                return Err(Outcome::failure("declined", detail, None));
+                let fingerprint = decline::ask_and_send(terminal, socket, plan)?;
+                let detail = format!("plan {id} is declined, so this command signs nothing{also}");
+                return Err(Outcome::failure("declined", detail, fingerprint));
             }
         }
     }
@@ -564,7 +597,7 @@ fn signed_here(
             fingerprint,
         )
     };
-    decide(&mut tty, &shown, &fingerprint.to_string())?;
+    decide(&mut tty, socket, &shown, &fingerprint.to_string())?;
     let signatures = signer.sign(&shown)?;
     Ok((shown, signatures))
 }
@@ -769,6 +802,53 @@ mod tests {
                 }
                 (shown, want) => panic!("{} for {want:?}: {answer}", shown.is_ok()),
             }
+        }
+    }
+
+    /// The name and the reason of an earlier decline are free text of the gateway.
+    #[test]
+    fn an_earlier_decline_has_its_form_or_is_missing() {
+        let text = String::from_utf8(block().to_bytes().unwrap()).unwrap();
+        let whole =
+            json!({"plan_id": "p1", "at": "2026-12-18T08:14:00Z", "by": "alice", "reason": "ours"});
+        let with = |key: &str, value: Value| {
+            let mut declined = whole.clone();
+            declined[key] = value;
+            Some(declined)
+        };
+        let row = |why| Some(format!("on 2026-12-18T08:14:00Z by {why}"));
+        for (declined, want) in [
+            (None, Some(None)),
+            (Some(Value::Null), Some(None)),
+            (Some(whole.clone()), Some(row("alice. Reason: ours"))),
+            (
+                with("reason", Value::Null),
+                Some(row("alice. No reason was given")),
+            ),
+            (
+                with("by", Value::Null),
+                Some(row("an unknown user. Reason: ours")),
+            ),
+            (with("reason", json!("a\u{1b}[2K")), None),
+            (with("by", json!("a\nPlan  p1")), None),
+            (with("at", json!("today")), None),
+            (with("plan_id", json!("a b")), None),
+            (Some(json!({"plan_id": "p1"})), None),
+            (Some(json!("ours")), None),
+        ] {
+            let mut answer: Value = serde_json::from_slice(&response(&text)).unwrap();
+            if let Some(declined) = declined {
+                answer["declined_before"] = declined;
+            }
+            let line = answer.to_string().into_bytes();
+            let got = match parse_show(&line, "p0123456789abcdef", "fix approve") {
+                Ok((shown, _)) => Some(shown.unsigned.declined_before.map(|d| d.text())),
+                Err(outcome) => {
+                    assert_eq!(outcome.json["error"], "bad_response");
+                    None
+                }
+            };
+            assert_eq!(got, want, "{answer}");
         }
     }
 

@@ -10,6 +10,7 @@
 use std::fs::{File, OpenOptions};
 use std::io::{self, BufRead, BufReader, Write};
 
+use gateway::limits::{MAX_REASON, valid_reason};
 use nix::sys::termios::{FlushArg, tcflush};
 use protocol::by_hand::{ByHand, wrapped};
 use protocol::plan_block::PlanBlock;
@@ -30,6 +31,14 @@ const MARK: &str = " (not\u{a0}signed)";
 /// The question. Only Enter has no letter.
 const QUESTION: &str =
     "\n[a] approve   [d] decline   [m] show the commands   [Enter] do nothing\n> ";
+
+/// The question for the reason of a decline.
+const REASON: &str = "Why? This goes into the record, so write no secret. Enter declines with no reason, \
+                      Ctrl-C stops:";
+
+/// What stands before [`REASON`] when it comes again.
+const REASON_FORM: &str = "Use at most 600 characters, on one line, with no control characters.";
+const _: () = assert!(MAX_REASON == 600);
 
 /// Where the text of an entry comes from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -72,6 +81,27 @@ pub(super) struct Unsigned {
     pub(super) found_at: Option<String>,
     /// The health checks of the answer, each a name with its argument.
     pub(super) health: Vec<String>,
+    /// Who declined an earlier plan for the finding, or `None` when nobody did.
+    pub(super) declined_before: Option<DeclinedBefore>,
+}
+
+/// The last decline of an earlier plan for the same finding, as the record has it.
+#[derive(Debug, Clone)]
+pub(super) struct DeclinedBefore {
+    pub(super) at: String,
+    pub(super) by: Option<String>,
+    pub(super) reason: Option<String>,
+}
+
+impl DeclinedBefore {
+    pub(super) fn text(&self) -> String {
+        let by = self.by.as_deref().unwrap_or("an unknown user");
+        let why = match self.reason.as_ref().filter(|reason| !reason.is_empty()) {
+            Some(reason) => format!("Reason: {reason}"),
+            None => "No reason was given".to_string(),
+        };
+        format!("on {} by {by}. {why}", self.at)
+    }
 }
 
 /// The entries of one plan while they are made.
@@ -125,6 +155,9 @@ pub(super) fn entries(
 ) -> Vec<Entry> {
     use Source::{NotSigned, Recipe as FromRecipe, Signed};
     let mut rows = Rows(Vec::new());
+    if let Some(declined) = &unsigned.declined_before {
+        rows.words("Declined before: ", NotSigned, declined.text());
+    }
     rows.words("Plan", Signed, &block.plan_id);
     rows.words("Server", Signed, &block.target);
     rows.words("Host key", Signed, &block.host_key);
@@ -389,6 +422,26 @@ pub(super) fn ask(
     }
 }
 
+/// Asks for the reason of a decline until it has the form that the gateway takes. The inner `None` is
+/// Enter alone, a decline with no reason. The outer `None` is the end of the input, which declines
+/// nothing.
+pub(super) fn ask_reason(terminal: &mut impl Terminal) -> io::Result<Option<Option<String>>> {
+    let mut form = String::new();
+    loop {
+        terminal.drop_typed()?;
+        terminal.write(&format!("\n{form}{}> ", wrapped(REASON, "", "")))?;
+        let line = terminal.read_line()?;
+        if !line.ends_with(b"\n") {
+            return Ok(None);
+        }
+        match std::str::from_utf8(&line).map(str::trim) {
+            Ok("") => return Ok(Some(None)),
+            Ok(reason) if valid_reason(reason) => return Ok(Some(Some(reason.to_string()))),
+            _ => form = wrapped(REASON_FORM, "", ""),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::super::approve::{Given, Shown, checked, decide, sha256_hex};
@@ -401,6 +454,8 @@ mod tests {
 
     const ID: &str = "p0123456789abcdef";
     const FOUND_AT: &str = "2026-12-18T08:14:00Z";
+    /// No test here sends a request.
+    const NO_GATEWAY: &str = "/nonexistent/gw.sock";
     const KEY: &str = "SHA256:47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU";
 
     /// A block of each fix.
@@ -458,6 +513,11 @@ mod tests {
             .collect()
     }
 
+    /// An earlier decline, whose row must have its mark too.
+    fn declined_before() -> serde_json::Value {
+        json!({"plan_id": "p1", "at": FOUND_AT, "by": "alice", "reason": "ours"})
+    }
+
     fn shown(block: &PlanBlock) -> Shown {
         let text = text_of(block);
         let health = health_of(block).into_iter();
@@ -476,6 +536,7 @@ mod tests {
                     .collect(),
             ),
             found_at: Some(&json!(FOUND_AT)),
+            declined_before: Some(&declined_before()),
         };
         checked(&given).unwrap_or_else(|(_, detail)| panic!("{detail}"))
     }
@@ -607,7 +668,7 @@ mod tests {
                 room: usize::MAX,
                 text: String::new(),
             };
-            assert!(decide(&mut terminal, &[shown(&block)], KEY).is_err());
+            assert!(decide(&mut terminal, NO_GATEWAY.as_ref(), &[shown(&block)], KEY).is_err());
             let approve = terminal.text;
 
             let text = text_of(&block);
@@ -631,6 +692,7 @@ mod tests {
                     "block_sha256": sha256_hex(text.as_bytes()),
                 },
                 "found_at": FOUND_AT,
+                "declined_before": declined_before(),
                 "lines": [{"target": "web-1", "check": block.finding.check, "state": "finding", "reason": null, "results": [], "fingerprint": "a".repeat(64)}],
                 "fingerprint": "a".repeat(64),
             });
@@ -664,6 +726,9 @@ mod tests {
                     );
                 }
                 assert!(from_recipe > 10, "{screen}");
+                let row =
+                    format!("Declined before: on {FOUND_AT} by alice. Reason: ours (not signed)\n");
+                assert_eq!(screen.matches(&row).count(), 1, "{screen}");
             }
         }
     }
@@ -678,7 +743,8 @@ mod tests {
                 room,
                 text: String::new(),
             };
-            let outcome = decide(&mut terminal, &[shown(&block)], KEY).unwrap_err();
+            let outcome =
+                decide(&mut terminal, NO_GATEWAY.as_ref(), &[shown(&block)], KEY).unwrap_err();
             assert_eq!(outcome.json["error"], "terminal_required");
             assert_eq!(terminal.text.contains("[a] approve"), room > 900);
         }

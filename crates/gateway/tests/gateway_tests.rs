@@ -3524,10 +3524,16 @@ fn plan_id(client: &mut Client) -> String {
     id.to_string()
 }
 
-/// The block of a plan, from `plan_show`.
-fn block_of(client: &mut Client, id: &str) -> String {
+/// The answer of `plan_show` for a plan that the gateway holds.
+fn shown(client: &mut Client, id: &str) -> Value {
     let shown = client.send(&json!({ "op": "plan_show", "plan_id": id }).to_string());
     assert_eq!(shown["ok"], true, "{shown}");
+    shown
+}
+
+/// The block of a plan, from `plan_show`.
+fn block_of(client: &mut Client, id: &str) -> String {
+    let shown = shown(client, id);
     shown["block"].as_str().unwrap().to_string()
 }
 
@@ -3541,6 +3547,21 @@ fn signed(id: &str, signature: &str) -> String {
 fn approve(client: &mut Client, id: &str) -> Value {
     let block = block_of(client, id);
     client.send(&signed(id, &signing::sign(block.as_bytes(), APPROVER)))
+}
+
+/// The digest of the commands by hand in [`decline`]. The gateway only checks its form.
+fn commands_digest() -> String {
+    signing::sha256_hex(b"the commands")
+}
+
+fn decline(id: &str) -> String {
+    json!({
+        "op": "fix_decline",
+        "plan_id": id,
+        "reason": "we change it with our own tool",
+        "commands_sha256": commands_digest(),
+    })
+    .to_string()
 }
 
 fn reverse(id: &str) -> String {
@@ -3569,15 +3590,23 @@ fn non_approver_approves() {
     let mut client = gw.connect();
     let id = plan_id(&mut client);
     refused(&approve(&mut client, &id), "not_allowed");
+    refused(&client.send(&decline(&id)), "not_allowed");
+    assert_eq!(shown(&mut client, &id)["state"], "pending");
     refused(&client.send(&reverse(&id)), "not_allowed");
     refused(&client.send(r#"{"op":"evidence_export"}"#), "not_available");
     assert!(executor.requests().is_empty());
     let lines = gw.records();
-    assert_eq!(lines.len(), 4);
+    assert_eq!(lines.len(), 5);
     let actions: Vec<&Value> = lines.iter().map(|l| &l["action"]).collect();
     assert_eq!(
         actions,
-        ["fix_plan", "fix_approve", "fix_reverse", "evidence_export"]
+        [
+            "fix_plan",
+            "fix_approve",
+            "fix_decline",
+            "fix_reverse",
+            "evidence_export"
+        ]
     );
     assert_eq!(lines[0]["kind"], "check");
     assert_eq!(lines[0]["corr"], id.as_str());
@@ -3588,6 +3617,89 @@ fn non_approver_approves() {
     for line in &lines[1..] {
         assert_eq!(line["kind"], "refusal");
     }
+}
+
+/// A declined plan never runs, also after a restart, and the memory of the decline comes back from the
+/// record. The unit tests hold the lock and the rule of the marks. This test holds what joins them: the
+/// request, the line, the memory at a start and the answers.
+#[test]
+fn a_declined_plan_never_runs_and_a_later_check_says_who_did_not_change_it() {
+    let (mut gw, server) = fix_gateway(NO_GROUP, &primary_group(), "enabled");
+    let executor = FakeExecutor::ok(&gw);
+    let mut client = gw.connect();
+    let id = plan_id(&mut client);
+    assert_eq!(shown(&mut client, &id)["declined_before"], Value::Null);
+    let block = block_of(&mut client, &id);
+    let approval = signed(&id, &signing::sign(block.as_bytes(), APPROVER));
+
+    // A stopped gateway declines too.
+    controlled(&client.send(STOP), true);
+    let answer = client.send(&decline(&id));
+    assert_eq!(answer["ok"], true, "{answer}");
+    let line = gw.records().pop().unwrap();
+    let answered = json!({
+        "ok": true,
+        "plan_id": id,
+        "target": "web-1",
+        "state": "declined",
+        "fingerprint": evidence::verify_chain(&gw.record).unwrap(),
+    });
+    assert_eq!(answer, answered);
+    assert_eq!(
+        (&line["kind"], &line["corr"]),
+        (&json!("decline"), &json!(id))
+    );
+    assert_eq!(line["target"], "web-1");
+    assert_eq!(line["inputs"]["caller"]["user"], user_name());
+    let reason = "we change it with our own tool";
+    assert_eq!(line["inputs"]["request"]["reason"], reason);
+    let sum = signing::sha256_hex(block.as_bytes());
+    assert_eq!(line["outputs"]["block_sha256"], sum);
+    assert_eq!(line["outputs"]["commands_sha256"], commands_digest());
+    controlled(&client.send(RESUME), false);
+
+    refused(&client.send(&approval), "plan_not_pending");
+    refused(&client.send(&decline(&id)), "plan_not_pending");
+    let declined = shown(&mut client, &id);
+    assert_eq!(declined["state"], "declined");
+    assert_eq!(declined["declined_before"], Value::Null);
+
+    // A person makes the change by hand. The mark of a check line is in the record and in the answer.
+    server.set_reply("inspect ssh_password_login", Reply::value("disabled"));
+    let mark = |gw: &Gateway, client: &mut Client| {
+        let response = run_check(client, r#"{"op":"check"}"#);
+        let recorded = check_lines(gw, &response);
+        let recorded = line_of(&recorded, "ssh-password-login").clone();
+        let entry = line_of(response["lines"].as_array().unwrap(), "ssh-password-login");
+        let marks = &entry["not_changed_by_seawall"];
+        assert_eq!(marks, &recorded["outputs"]["not_changed_by_seawall"]);
+        (marks.clone(), recorded["time"].clone())
+    };
+    let (first, time) = mark(&gw, &mut client);
+    assert_eq!(
+        first,
+        json!([{ "plan_id": id, "item": null, "since": time }])
+    );
+
+    drop(client);
+    gw.restart(NO_GROUP, &primary_group());
+    let mut client = gw.connect();
+    refused(&client.send(&approval), "unknown_plan");
+    refused(&client.send(&decline(&id)), "unknown_plan");
+    assert_eq!(mark(&gw, &mut client).0, first);
+
+    server.set_reply("inspect ssh_password_login", Reply::value("enabled"));
+    let planned = client.send(PLAN);
+    let before = json!({
+        "plan_id": id,
+        "at": line["time"],
+        "by": user_name(),
+        "reason": reason,
+    });
+    assert_eq!(planned["declined_before"], before, "{planned}");
+    let later = planned["plan"]["plan_id"].as_str().unwrap();
+    assert_eq!(shown(&mut client, later)["declined_before"], before);
+    assert!(executor.requests().is_empty());
 }
 
 #[test]
@@ -8821,7 +8933,7 @@ fn a_person_s_draft_is_stored_and_recorded() {
 
     assert_eq!(lines.len(), 1);
     let line = &lines[0];
-    assert_eq!(line["v"], 4);
+    assert_eq!(line["v"], 5);
     assert_eq!(line["kind"], "draft");
     assert_eq!(line["action"], "draft_add");
     for key in ["corr", "target", "state"] {

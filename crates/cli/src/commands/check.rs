@@ -15,6 +15,9 @@ use std::path::Path;
 use std::thread;
 use std::time::{Duration, Instant};
 
+use gateway::limits::valid_reason;
+use protocol::args::valid_plan_id;
+use protocol::plan_block::parse_utc;
 use serde_json::{Map, Value};
 
 use crate::commands::status::{
@@ -238,7 +241,8 @@ fn finish(corr: &str, status: RunStatus, results: Results) -> Outcome {
 }
 
 /// The text line of an entry of `lines` in a `check`, `status` or `fix_plan` response:
-/// `<target> <check> <state> [<reason>]`, and after `cannot_tell` the file and the line.
+/// `<target> <check> <state> [<reason>]`, and after `cannot_tell` the file and the line. One more line
+/// follows for each declined finding that the entry shows gone.
 pub(crate) fn check_line(item: &Value) -> String {
     let name = str_of(item.get("target"));
     // A gate entry has no check id. `-` keeps four columns and is never a check id.
@@ -246,10 +250,49 @@ pub(crate) fn check_line(item: &Value) -> String {
     let state = str_of(item.get("state"));
     let text = with_reason(format!("{name} {check} {state}"), item);
     let reason = item.get("reason").and_then(Value::as_str);
-    match cannot_tell_place(reason, item.get("results")) {
+    let mut text = match cannot_tell_place(reason, item.get("results")) {
         Some(place) => format!("{text} {place}"),
         None => text,
+    };
+    let marks = item.get(NOT_CHANGED).and_then(Value::as_array);
+    for mark in marks.into_iter().flatten() {
+        let since = str_of(mark.get("since"));
+        text.push_str("\n  ");
+        text.push_str(&match mark.get("item").and_then(Value::as_str) {
+            Some(item) => format!("{item}: clean since the check at {since}."),
+            None => format!("Clean since the check at {since}."),
+        });
+        text.push_str(" Seawall did not make this change.");
     }
+    if let Some(more) = item.get(NOT_CHANGED_MORE).and_then(Value::as_u64) {
+        text.push_str(&format!("\n  And {more} more that Seawall did not change."));
+    }
+    text
+}
+
+/// The declined findings that a check line shows gone.
+const NOT_CHANGED: &str = "not_changed_by_seawall";
+/// The number of those that did not fit into [`NOT_CHANGED`].
+const NOT_CHANGED_MORE: &str = "not_changed_by_seawall_more";
+
+/// Whether the declined findings of a check line have their form, so that no text of theirs can change
+/// what a terminal shows. A line without the fields has none.
+fn not_changed_has_form(item: &Map<String, Value>) -> bool {
+    let time = |value: Option<&Value>| parse_utc(str_of(value)).is_ok();
+    let mark = |mark: &Value| {
+        valid_plan_id(str_of(mark.get("plan_id")))
+            && time(mark.get("since"))
+            && match mark.get("item") {
+                Some(Value::Null) => true,
+                Some(Value::String(item)) => valid_reason(item),
+                _ => false,
+            }
+    };
+    let marks = match item.get(NOT_CHANGED) {
+        None => true,
+        Some(marks) => marks.as_array().is_some_and(|m| m.iter().all(mark)),
+    };
+    marks && item.get(NOT_CHANGED_MORE).is_none_or(Value::is_u64)
 }
 
 /// The file and the line of the first read that ended with `cannot_tell`, when that is the reason of
@@ -285,6 +328,9 @@ pub(crate) fn check_check_item(item: &Value) -> Result<(), String> {
     }
     if !string_or_null(item, "reason") {
         return Err("a line's reason is not a string or null".into());
+    }
+    if !not_changed_has_form(item) {
+        return Err(format!("a line's {NOT_CHANGED} does not have its form"));
     }
     Ok(())
 }
@@ -355,6 +401,42 @@ mod tests {
         assert_eq!(o.json["state"], "complete");
         assert_eq!(o.json["exit"], 1);
         assert_eq!(o.json["targets"][1]["gate"]["reason"], "host_key_mismatch");
+    }
+
+    #[test]
+    fn a_line_says_which_change_seawall_did_not_make() {
+        let line = |marks: Value| {
+            serde_json::json!({
+                "target": "web-1", "check": "c", "state": "clean", "reason": null, "results": [],
+                "not_changed_by_seawall": marks,
+            })
+        };
+        let mark = |item: Value, since: &str| serde_json::json!({"plan_id": "p1", "item": item, "since": since});
+        let at = "2026-12-26T10:00:00Z";
+        let mut entry = line(Value::from(vec![
+            mark(Value::Null, at),
+            mark("guest".into(), at),
+        ]));
+        entry["not_changed_by_seawall_more"] = 2.into();
+        assert_eq!(check_check_item(&entry), Ok(()));
+        assert_eq!(
+            check_line(&entry),
+            format!(
+                "web-1 c clean\n  \
+                 Clean since the check at {at}. Seawall did not make this change.\n  \
+                 guest: clean since the check at {at}. Seawall did not make this change.\n  \
+                 And 2 more that Seawall did not change."
+            )
+        );
+        for bad in [
+            mark("a\nb".into(), at),
+            mark(1.into(), at),
+            mark(Value::Null, "now"),
+            Value::Null,
+        ] {
+            let entry = line(Value::from(vec![bad]));
+            assert!(check_check_item(&entry).is_err(), "{entry}");
+        }
     }
 
     #[test]

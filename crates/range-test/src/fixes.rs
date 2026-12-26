@@ -1,4 +1,4 @@
-//! The fix cases: `check`, `fix-closes`, `reverse`, `health-fails`, `guard-reverse`,
+//! The fix cases: `check`, `fix-closes`, `reverse`, `decline`, `health-fails`, `guard-reverse`,
 //! `firewall-persist`, `firewall-reload`, `state-kinds` and `by-hand`. They plan, approve and reverse the fixes of the three checks of
 //! [`REVERSIBLE`] on the planted machines, through the gateway and the executor of the tree, and
 //! read each fact as `seawall-read` over SSH, as the tool sees it. The assertions on the JSON and
@@ -85,6 +85,36 @@ pub fn line_state(out: &Value, target: &str, check: &str) -> Result<String, Stri
         .and_then(Value::as_str)
         .unwrap_or("")
         .to_string())
+}
+
+/// The `since` of the mark of this declined plan on the line of the target and check.
+pub fn not_changed_since(
+    out: &Value,
+    target: &str,
+    check: &str,
+    plan_id: &str,
+) -> Result<String, String> {
+    let line = |l: &&Value| l["target"] == target && l["check"] == check;
+    let lines = crate::inspect::lines(out)?;
+    let marks = lines
+        .iter()
+        .find(line)
+        .and_then(|l| l["not_changed_by_seawall"].as_array());
+    marks
+        .into_iter()
+        .flatten()
+        .find(|mark| mark["plan_id"] == plan_id)
+        .and_then(|mark| mark["since"].as_str())
+        .map(str::to_string)
+        .ok_or_else(|| format!("{target} {check} has no mark of {plan_id}: {}", short(out)))
+}
+
+/// Checks that the gateway refused the request with this reason.
+pub fn refused_with(answer: &Value, reason: &str) -> Result<(), String> {
+    if answer["ok"] == false && answer["error"] == reason {
+        return Ok(());
+    }
+    Err(format!("the answer is not {reason}: {}", short(answer)))
 }
 
 /// The plan id of a `fix plan` response for the check.
@@ -795,6 +825,8 @@ pub mod linux {
     //! The fix cases on the range.
 
     use std::cell::RefCell;
+    use std::io::{BufRead, BufReader, Write};
+    use std::os::unix::net::UnixStream;
     use std::path::{Path, PathBuf};
     use std::sync::Arc;
     use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -802,6 +834,7 @@ pub mod linux {
     use protocol::by_hand::{ByHand, Kind, Part};
     use protocol::plan_block::PlanBlock;
     use russh::keys::PrivateKey;
+    use serde_json::{Value, json};
 
     use super::{
         BY_HAND_FILES, BY_HAND_LEFT, GUARD_DELAY, KIND_FOLDERS, LOCK, NETWORK_SERVICES,
@@ -809,14 +842,15 @@ pub mod linux {
         REVERSIBLE, ReadCounts, STAND_IN, STAND_IN_UNIT, all_of, apply_words, boot_id,
         by_hand_answer, by_hand_blocks, calls_of_another_kind, came_before_the_network, cancel_of,
         diagnose, ended, fact_of, first_start_drop_in, first_start_file, guard_blocks, guard_ids,
-        health_timeout, kind_blocks, line_state, lists, persist_block, plan_id_of, reload_result,
-        restricted, shown, sign_exported, so_far, sorted_tables, state_paths,
+        health_timeout, kind_blocks, line_state, lists, not_changed_since, persist_block,
+        plan_id_of, refused_with, reload_result, restricted, shown, sign_exported, so_far,
+        sorted_tables, state_paths,
     };
     use crate::agent::{Agent, Exec};
     use crate::console;
     use crate::linux::{Output, Session, approver_key, inspect, load_key, read_scope};
     use crate::qmp;
-    use crate::tools::{Ctx, GatewaySpec, Outcome, Record, Role};
+    use crate::tools::{Ctx, GatewaySpec, Outcome, Record, Role, program_output};
     use crate::{
         Account, Target, check_done, check_refusal, host_key_fingerprint, plan_id, signed_input,
     };
@@ -1038,6 +1072,158 @@ pub mod linux {
         Ok(Outcome::Done)
     }
 
+    /// Sends one request on the socket of the gateway, for an operation whose command needs a terminal.
+    fn request(ctx: &Ctx, request: &Value) -> Result<Value, String> {
+        let failed = |e: std::io::Error| format!("the request to the gateway: {e}");
+        let stream = UnixStream::connect(ctx.socket()).map_err(failed)?;
+        stream
+            .set_read_timeout(Some(Duration::from_secs(60)))
+            .map_err(failed)?;
+        (&stream)
+            .write_all(format!("{request}\n").as_bytes())
+            .map_err(failed)?;
+        let mut line = String::new();
+        BufReader::new(&stream)
+            .read_line(&mut line)
+            .map_err(failed)?;
+        serde_json::from_str(&line).map_err(|e| format!("the answer {line:?} is not JSON: {e}"))
+    }
+
+    /// A plan that the case `decline` declined, before the change by hand is taken back.
+    struct DeclinedPlan {
+        check: &'static str,
+        id: String,
+        /// The `fix_approve` with a valid signature over its block.
+        approval: Value,
+        /// The fact before the plan.
+        before: Vec<u8>,
+        undo: (String, Part),
+        since: String,
+    }
+
+    /// Plans the fix of the check, signs its block, declines it, and makes the change with the
+    /// commands that `seawall fix manual` then prints. The approval is refused, and the next check is
+    /// clean and says that Seawall did not make the change.
+    async fn decline_one(
+        ctx: &Ctx,
+        case: &Persist<'_>,
+        check: &'static str,
+    ) -> Result<DeclinedPlan, String> {
+        let machine = case.machine;
+        let before = case.reader.fact(machine, check).await?;
+        let id = plan(ctx, machine, check)?;
+        let folder = ctx.path(&format!("decline-{id}"));
+        let out = ctx.seawall(&["fix", "export", &id, "--out", &folder.to_string_lossy()])?;
+        out.expect_exit(&[0])?;
+        sign_exported(&folder, &id, &approver_key(&ctx.run)?)?;
+        let read = |name: String| {
+            std::fs::read_to_string(folder.join(&name)).map_err(|e| format!("{name}: {e}"))
+        };
+        let approval = json!({
+            "op": "fix_approve",
+            "plan_id": id,
+            "signature": read(format!("{id}.plan.sig"))?,
+        });
+        let block = PlanBlock::parse(read(format!("{id}.plan"))?.as_bytes())
+            .map_err(|e| format!("the block of {id}: {}", e.reason()))?;
+        let mut commands = ByHand::new(&block)?.declined();
+        let text = commands.text();
+        let file = folder.join("commands");
+        std::fs::write(&file, &text).map_err(|e| format!("{}: {e}", file.display()))?;
+        let digest = program_output("sha256sum", &[&file.to_string_lossy()])?;
+        let digest = digest.split(' ').next().unwrap_or_default();
+        let decline = json!({
+            "op": "fix_decline",
+            "plan_id": id,
+            "reason": "the range makes the change by hand",
+            "commands_sha256": digest,
+        });
+        ended(&request(ctx, &decline)?, &id, "declined")?;
+        refused_with(&request(ctx, &approval)?, "plan_not_pending")?;
+        let printed = ctx.seawall_text(&["fix", "manual", &id])?.out;
+        printed.expect_exit(&[0])?;
+        if !printed.stdout.starts_with(text.as_bytes()) {
+            return Err(format!("fix manual of {id} prints another text"));
+        }
+        let undo = commands.parts.pop().ok_or("a text with no part")?;
+        case.paste(&commands.title, &commands.parts).await?;
+        let out = ctx.seawall(&["check", "--target", machine])?;
+        // The other checks can still give findings.
+        out.expect_exit(&[0, 1])?;
+        let state = line_state(&out.json, machine, check)?;
+        if state != "clean" {
+            return Err(format!(
+                "{machine} {check} is {state} after the printed commands, not clean"
+            ));
+        }
+        let since = not_changed_since(&out.json, machine, check, &id)?;
+        Ok(DeclinedPlan {
+            check,
+            id,
+            approval,
+            before,
+            undo: (commands.title, undo),
+            since,
+        })
+    }
+
+    /// `decline`: for each reversible check and planted machine, [`decline_one`]. After a restart of the
+    /// gateway, each approval is refused again, and a check still says since when the finding is
+    /// gone, which the gateway reads from its record. The printed undo then brings back each fact. The
+    /// decline goes to the socket, because `fix decline` needs a terminal.
+    pub async fn decline(ctx: &mut Ctx) -> Result<Outcome, String> {
+        let reader = Reader::new(ctx)?;
+        let write_key = load_key(&ctx.run, Account::Write)?;
+        for (machine, _) in &planted(ctx) {
+            let case = Persist::new("decline", &ctx.run, &reader, machine, &write_key)?;
+            ctx.gateway(fix_spec(ctx, "gateway-main")?)?;
+            let mut declined = Vec::new();
+            for r in &REVERSIBLE {
+                declined.push(
+                    decline_one(ctx, &case, r.check)
+                        .await
+                        .map_err(|e| case.named(&e))?,
+                );
+            }
+            ctx.stop();
+            ctx.gateway(fix_spec(ctx, "gateway-main")?)?;
+            let checked = ctx.seawall_text(&["check", "--target", machine])?.out;
+            checked.expect_exit(&[0, 1])?;
+            let checked = String::from_utf8_lossy(&checked.stdout);
+            for plan in &declined {
+                refused_with(&request(ctx, &plan.approval)?, "unknown_plan")?;
+                let sentence = format!(
+                    "lean since the check at {}. Seawall did not make this change.",
+                    plan.since
+                );
+                let after = checked.split_once(&format!("{machine} {} clean\n", plan.check));
+                let next = after.and_then(|(_, rest)| rest.lines().next());
+                if !next.is_some_and(|line| line.ends_with(&sentence)) {
+                    return Err(format!(
+                        "{machine} {}: the line after it is {next:?}, not {sentence:?}",
+                        plan.check
+                    ));
+                }
+            }
+            for plan in &declined {
+                let (title, undo) = &plan.undo;
+                case.paste(title, std::slice::from_ref(undo)).await?;
+                let now = reader.fact(machine, plan.check).await?;
+                if now != plan.before {
+                    return Err(format!(
+                        "{machine} {} is {:?} after the printed undo of {}, not {:?}",
+                        fact_of(plan.check),
+                        shown(&now),
+                        plan.id,
+                        shown(&plan.before)
+                    ));
+                }
+            }
+            case.nothing_left("after the printed undo").await?;
+        }
+        Ok(Outcome::Done)
+    }
+
     pub(crate) fn now() -> Result<u64, String> {
         SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -1186,7 +1372,7 @@ pub mod linux {
     const RELOAD_FILE: &str = "/var/lib/seawall-range/reload.py";
     const RELOAD_RESULT: &str = "/var/lib/seawall-range/reload.result";
 
-    /// One planted machine of `firewall-persist`, `firewall-reload`, `state-kinds` or `by-hand`.
+    /// One planted machine of `decline`, `firewall-persist`, `firewall-reload`, `state-kinds` or `by-hand`.
     struct Persist<'a> {
         /// The name of the case, for its lines in the log.
         case: &'static str,
@@ -2337,6 +2523,22 @@ mod tests {
         ]});
         assert!(line_state(&two, "a", "x").is_err());
         assert!(line_state(&json!({}), "a", "x").is_err());
+    }
+
+    #[test]
+    fn the_mark_of_a_declined_plan() {
+        let line = |target: &str, id: &str| {
+            json!({
+                "target": target, "check": "c", "state": "clean",
+                "not_changed_by_seawall": [{"plan_id": id, "item": null, "since": "t"}],
+            })
+        };
+        let out =
+            json!({"ok": true, "lines": [line("b", "p2"), line("a", "p1")], "fingerprint": FP});
+        assert_eq!(not_changed_since(&out, "a", "c", "p1"), Ok("t".to_string()));
+        for (target, check, id) in [("a", "c", "p2"), ("a", "d", "p1"), ("c", "c", "p1")] {
+            assert!(not_changed_since(&out, target, check, id).is_err());
+        }
     }
 
     #[test]

@@ -1,5 +1,5 @@
-//! The fix flow of the gateway: the operations `fix_plan`, `fix_approve`, `fix_reverse` and
-//! `fix_settle`.
+//! The fix flow of the gateway: the operations `fix_plan`, `fix_approve`, `fix_decline`,
+//! `fix_reverse` and `fix_settle`.
 //!
 //! This module holds the plan table, the plan id, the executor client,
 //! the map from an executor response to an outcome state, and the run of an approved plan and of
@@ -11,6 +11,10 @@
 //! An apply that the gateway sent and that did not change the target ends `failed` only when its
 //! signed block is used up on the target. `approve` asks for that settlement (`recover::settle`)
 //! before it writes the outcome, and ends the plan `unknown` when the settlement leaves it open.
+//!
+//! `Table::start_decline` and `Table::start_approve` check the pending plan and move it under the same
+//! lock, so a plan is either approved or declined and never both. `decline` writes the line of a
+//! decline before the plan ends. A declined plan never becomes pending again.
 //!
 //! `Table::start_settle` moves every plan of one target in state `unknown` to running for a
 //! `fix_settle`, and the drop guard of its `Claim` gives back each plan that got no end. The table
@@ -112,6 +116,10 @@ pub struct Seal {
 pub enum PlanState {
     /// Waiting for an approver.
     Pending,
+    /// The line of a decline is being written.
+    Declining,
+    /// An approver declined the plan. It can never run.
+    Declined,
     /// An apply or a reverse runs now.
     Running,
     /// The step is applied and its health checks passed.
@@ -131,6 +139,8 @@ impl PlanState {
     pub fn name(self) -> &'static str {
         match self {
             PlanState::Pending => "pending",
+            PlanState::Declining => "declining",
+            PlanState::Declined => "declined",
             PlanState::Running => "running",
             PlanState::Applied => "applied",
             PlanState::Reversed => "reversed",
@@ -441,21 +451,28 @@ impl Inner {
     }
 
     /// Whether another plan of `target` keeps it from a new plan: a `fix_plan` that runs, or a
-    /// plan that is pending and not expired, running, `reverse_failed` or `unknown`.
+    /// plan that is pending and not expired, `declining`, running, `reverse_failed` or `unknown`. A
+    /// `declining` plan counts, because it is pending again when its line cannot be written.
     fn busy_for_plan(&self, target: &str, now: u64) -> bool {
         self.reserved.contains(target)
             || self.plans.values().any(|p| {
                 p.target == target
                     && match p.state {
                         PlanState::Pending => !p.expired(now),
-                        PlanState::Running | PlanState::ReverseFailed | PlanState::Unknown => true,
-                        PlanState::Applied | PlanState::Reversed | PlanState::Failed => false,
+                        PlanState::Declining
+                        | PlanState::Running
+                        | PlanState::ReverseFailed
+                        | PlanState::Unknown => true,
+                        PlanState::Declined
+                        | PlanState::Applied
+                        | PlanState::Reversed
+                        | PlanState::Failed => false,
                     }
             })
     }
 
     /// Whether a plan of `target` other than `id` keeps a reverse of `id` from running: a
-    /// `fix_plan` that runs, or another plan that is pending and not expired, or running.
+    /// `fix_plan` that runs, or another plan that is pending and not expired, `declining` or running.
     fn busy_for_reverse(&self, target: &str, id: &str, now: u64) -> bool {
         self.reserved.contains(target)
             || self.plans.values().any(|p| {
@@ -463,8 +480,13 @@ impl Inner {
                     && p.id != id
                     && match p.state {
                         PlanState::Pending => !p.expired(now),
-                        PlanState::Running => true,
-                        _ => false,
+                        PlanState::Declining | PlanState::Running => true,
+                        PlanState::Declined
+                        | PlanState::Applied
+                        | PlanState::Reversed
+                        | PlanState::Failed
+                        | PlanState::ReverseFailed
+                        | PlanState::Unknown => false,
                     }
             })
     }
@@ -510,6 +532,7 @@ impl Inner {
     ) -> Option<(&'static str, Option<Duration>)> {
         let waits = |p: &Plan| p.state == PlanState::Pending && !p.expired(now);
         if self.has(target, PlanState::Running)
+            || self.has(target, PlanState::Declining)
             || self.reserved.contains(target)
             || self.plans.values().any(|p| p.target == target && waits(p))
         {
@@ -524,7 +547,8 @@ impl Inner {
         self.room_to_run().err().map(|reason| (reason, None))
     }
 
-    /// The pending plan `id`, or why it cannot be approved. An expired plan is removed.
+    /// The pending plan `id`, or why it can be neither approved nor declined. An expired plan is
+    /// removed.
     fn pending(&mut self, id: &str, now: u64) -> Result<&mut Plan, &'static str> {
         let plan = self.plans.get(id).ok_or("unknown_plan")?;
         if plan.state != PlanState::Pending {
@@ -615,6 +639,16 @@ impl Table {
         let plan = inner.pending(id, now)?;
         plan.state = PlanState::Running;
         plan.before = before;
+        Ok(plan.clone())
+    }
+
+    /// Checks the plan as `check_approve` does and moves it to `declining`, so no approval can start
+    /// it from here on. A stopped gateway declines too, because a decline starts nothing. It takes no
+    /// place of `MAX_RUNNING`: nothing goes to the executor. [`decline`] ends it.
+    pub fn start_decline(&self, id: &str, now: u64) -> Result<Plan, &'static str> {
+        let mut inner = self.lock();
+        let plan = inner.pending(id, now)?;
+        plan.state = PlanState::Declining;
         Ok(plan.clone())
     }
 
@@ -1187,6 +1221,39 @@ fn outcome_state(effect: Effect, done: State) -> State {
 fn not_sent(table: &Table, plan: &Plan, back: PlanState) -> Value {
     table.set_state(&plan.id, back);
     json!({ "ok": false, "error": "record_failed" })
+}
+
+/// Ends a plan that `Table::start_decline` moved to `declining`: it writes the `decline` line and only
+/// then sets the plan to `declined`. After a failed write the plan waits for its answer again.
+///
+/// Nothing goes to the target. A pending plan was never sent, and a `cancel` would be the first
+/// request that gives its signed block to the executor. `commands_sha256` is the digest of the commands
+/// by hand that the command line says it showed.
+pub fn decline(
+    table: &Table,
+    plan: &Plan,
+    commands_sha256: &str,
+    write: &mut WriteLine<'_>,
+) -> Value {
+    let mut outputs = plan.json();
+    outputs["commands_sha256"] = json!(commands_sha256);
+    let line = Line {
+        kind: Kind::Decline,
+        action: "fix_decline",
+        outputs,
+        state: None,
+    };
+    let Some(fingerprint) = write(line) else {
+        return not_sent(table, plan, PlanState::Pending);
+    };
+    table.set_state(&plan.id, PlanState::Declined);
+    json!({
+        "ok": true,
+        "plan_id": plan.id,
+        "target": plan.target,
+        "state": PlanState::Declined.name(),
+        "fingerprint": fingerprint,
+    })
 }
 
 /// Settles a plan whose apply failed or got no answer, with the approver's signature of its block:
@@ -1830,6 +1897,82 @@ mod tests {
             Some("plan_not_pending")
         );
         assert_eq!(table.check_approve("p2", NOW).err(), Some("unknown_plan"));
+    }
+
+    /// Two threads ask at the same time, many times, so a check and a move in two holds of the lock
+    /// would let both through.
+    #[test]
+    fn a_decline_and_an_approval_at_once_never_both_get_the_plan() {
+        for _ in 0..500 {
+            let table = table_with(&password_plan("p1"));
+            let start = std::sync::Barrier::new(2);
+            let (approved, declined) = thread::scope(|s| {
+                let approval = s.spawn(|| {
+                    start.wait();
+                    table.start_approve("p1", NOW, None)
+                });
+                start.wait();
+                let declined = table.start_decline("p1", NOW);
+                (approval.join().unwrap(), declined)
+            });
+            let (end, loser) = match (approved, declined) {
+                (Ok(_), Err(reason)) => (PlanState::Running, reason),
+                (Err(reason), Ok(_)) => (PlanState::Declining, reason),
+                both => panic!("{both:?}"),
+            };
+            assert_eq!(loser, "plan_not_pending");
+            assert_eq!(state(&table, "p1"), end);
+        }
+    }
+
+    /// During the write, the plan can become pending again, so its target takes no other work. The plan
+    /// that a request needs beside it comes from a start of the gateway.
+    #[test]
+    fn a_decline_keeps_its_target_busy_until_its_line_is_written() {
+        let digest = "a".repeat(64);
+        for (other, writes) in [
+            (None, false),
+            (None, true),
+            (Some(PlanState::Applied), false),
+            (Some(PlanState::Unknown), false),
+        ] {
+            let table = table_with(&password_plan("p1"));
+            if let Some(other) = other {
+                put(&table, "p2", "web-1", other);
+            }
+            let plan = table.start_decline("p1", NOW).unwrap();
+            let response = decline(&table, &plan, &digest, &mut |line| {
+                assert_eq!(state(&table, "p1"), PlanState::Declining);
+                assert_eq!(
+                    table.start_decline("p1", NOW).err(),
+                    Some("plan_not_pending")
+                );
+                let refused = match other {
+                    None => table.reserve("web-1", NOW).err(),
+                    Some(PlanState::Applied) => table.check_reverse("p2", NOW).err(),
+                    Some(_) => match table.start_settle("web-1", NOW, Instant::now()) {
+                        SettleStart::Refused(reason, None) => Some(reason),
+                        _ => None,
+                    },
+                };
+                assert_eq!(refused, Some("target_busy"), "{other:?}");
+                assert_eq!((line.kind, line.action), (Kind::Decline, "fix_decline"));
+                assert_eq!(line.outputs["commands_sha256"], digest);
+                writes.then(|| "f".repeat(64))
+            });
+            if writes {
+                assert_eq!(response["state"], "declined");
+                assert_eq!(state(&table, "p1"), PlanState::Declined);
+                assert_eq!(
+                    table.check_approve("p1", NOW).err(),
+                    Some("plan_not_pending")
+                );
+                assert!(table.reserve("web-1", NOW).is_ok());
+            } else {
+                assert_eq!(response, json!({ "ok": false, "error": "record_failed" }));
+                assert!(table.check_approve("p1", NOW).is_ok(), "{other:?}");
+            }
+        }
     }
 
     #[test]

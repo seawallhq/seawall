@@ -14,9 +14,6 @@ use evidence::{
 };
 use serde_json::{Value, json};
 
-#[path = "../../cli/tests/support/skip.rs"]
-mod skip;
-
 static COUNTER: AtomicUsize = AtomicUsize::new(0);
 
 /// A folder of its own under the system temporary folder, removed when the test ends.
@@ -89,7 +86,7 @@ fn line_has_keys_in_order_no_whitespace_and_one_line_feed() {
     let mut w = Writer::open(&dir, 1 << 20).unwrap();
     let fp = w.append(&event("host-a")).unwrap();
     let expected = concat!(
-        r#"{"v":4,"installation":"inst-1","seq":1,"time":"2026-12-17T10:00:00Z","corr":"c-1","#,
+        r#"{"v":5,"installation":"inst-1","seq":1,"time":"2026-12-17T10:00:00Z","corr":"c-1","#,
         r#""kind":"check","component":"gateway","target":"host-a","action":null,"#,
         r#""inputs":{"port":22,"step":"ssh"},"outputs":["x"],"state":"finding","#,
         r#""prev":"0000000000000000000000000000000000000000000000000000000000000000"}"#,
@@ -353,7 +350,7 @@ fn another_file_in_the_folder_gets_no_line() {
                     .append(true)
                     .open(&last_file)
                     .unwrap()
-                    .write_all(br#"{"v":4,"insta"#)
+                    .write_all(br#"{"v":5,"insta"#)
                     .unwrap(),
             }
             let before = content(&dir);
@@ -1204,10 +1201,7 @@ fn v4_sample_events() -> Vec<Event> {
 /// `tests/sample/v4/last-fingerprint`.
 ///
 /// The version 3 sample is a byte prefix of the version 4 record, checked before anything else.
-/// With the environment variable `EVIDENCE_BLESS=1`, the test writes the files into
-/// `tests/sample/v4/record` and the last fingerprint into `tests/sample/v4/last-fingerprint`
-/// instead of comparing them. So a bless rewrites only the version 4 part. Use it only after an
-/// intended change of the line format.
+/// The version 4 sample is frozen: no run rewrites it, also not under `EVIDENCE_BLESS=1`.
 #[test]
 fn v4_sample_written_by_the_crate() {
     let v3 = sample_dir().join("v3").join("record");
@@ -1256,16 +1250,6 @@ fn v4_sample_written_by_the_crate() {
     assert!(most >= 2, "no file holds two version 4 lines");
 
     let sample = sample_dir().join("v4");
-    if blessing() {
-        let record = sample.join("record");
-        let _ = fs::remove_dir_all(&record);
-        fs::create_dir_all(&record).unwrap();
-        for name in &names {
-            fs::copy(dir.join(name), record.join(name)).unwrap();
-        }
-        fs::write(sample.join("last-fingerprint"), format!("{last}\n")).unwrap();
-        return;
-    }
     assert_eq!(file_names(&sample.join("record")), names);
     for name in &names {
         assert_eq!(
@@ -1284,11 +1268,6 @@ fn v4_sample_written_by_the_crate() {
 /// the fingerprint in `tests/sample/v4/last-fingerprint`, and the lines keep their own `v`.
 #[test]
 fn v4_sample_verified_by_the_crate() {
-    // The test above rewrites the version 4 sample on another thread.
-    if blessing() {
-        skip::skip("EVIDENCE_BLESS=1 rewrites the version 4 sample");
-        return;
-    }
     let sample = sample_dir().join("v4");
     let expected = fs::read_to_string(sample.join("last-fingerprint")).unwrap();
     let mut versions = Vec::new();
@@ -1307,11 +1286,6 @@ fn v4_sample_verified_by_the_crate() {
 /// line.
 #[test]
 fn edited_version_4_line_fails() {
-    // A test above rewrites the version 4 sample on another thread.
-    if blessing() {
-        skip::skip("EVIDENCE_BLESS=1 rewrites the version 4 sample");
-        return;
-    }
     let v4 = sample_dir().join("v4").join("record");
     let tmp = TempDir::new();
     let dir = tmp.record();
@@ -1331,6 +1305,161 @@ fn edited_version_4_line_fails() {
     assert!(
         matches!(&err, Error::BrokenChain { line: 5, file, .. } if *file == path),
         "{err}"
+    );
+}
+
+/// The size limit of the version 5 part of its sample, which puts both `decline` lines into the last
+/// file of the version 4 sample.
+const SAMPLE_V5_MAX_BYTES: u64 = 8192;
+
+/// The version 5 events that the version 5 sample appends to the version 4 sample: a `decline` with a
+/// reason and one without. The digests, the host key and the user are made up.
+fn v5_sample_events() -> Vec<Event> {
+    let decline = |time: &str, plan: &str, reason: Value, outputs: Value| Event {
+        version: 5,
+        installation: "inst-sample".into(),
+        time: time.into(),
+        corr: Some(plan.into()),
+        kind: Kind::Decline,
+        component: Some("gateway".into()),
+        target: Some("web-1".into()),
+        action: Some("fix_decline".into()),
+        inputs: json!({
+            "caller": {"role": "approver", "uid": 1001, "user": "alice"},
+            "request": {
+                "op": "fix_decline",
+                "plan_id": plan,
+                "reason": reason,
+                "commands_sha256": outputs["commands_sha256"],
+            },
+        }),
+        outputs,
+        state: None,
+    };
+    // The finding, the step, its words, the guard delay and the end of the plan.
+    let block = |plan: &str, [finding, step, args, guard, not_after]: [&str; 5]| {
+        format!(
+            "seawall-plan 2\ntarget web-1\nhost-key SHA256:{}\nplan {plan}\nfinding {finding}\n\
+             step {step}\nargs {args}\nguard {guard}\nrecipe {}\nnot-after {not_after}\nnonce {}\n",
+            "A".repeat(43),
+            "e".repeat(64),
+            "0".repeat(32),
+        )
+    };
+    let ssh_block = [
+        "ssh-password-login",
+        "ssh_disable_password_login",
+        "-",
+        "300",
+        "2026-12-27T08:55:00Z",
+    ];
+    let account_block = [
+        "default-account-unlocked guest",
+        "account_lock",
+        "guest",
+        "-",
+        "2026-12-27T09:01:00Z",
+    ];
+    let ssh = "p00000000000000a1";
+    let account = "p00000000000000a2";
+    vec![
+        decline(
+            "2026-12-26T09:00:00Z",
+            ssh,
+            json!("We change this with our own tool"),
+            json!({
+                "plan_id": ssh,
+                "check": "ssh-password-login",
+                "argument": null,
+                "step": "ssh_disable_password_login",
+                "params": [],
+                "reachability_affecting": true,
+                "guard_delay": 300,
+                "health": [{"health": "ssh_reconnect", "argument": null}],
+                "expires": "2026-12-27T08:55:00Z",
+                "block": block(ssh, ssh_block),
+                "block_sha256": "a".repeat(64),
+                "commands_sha256": "b".repeat(64),
+            }),
+        ),
+        decline(
+            "2026-12-26T09:05:00Z",
+            account,
+            Value::Null,
+            json!({
+                "plan_id": account,
+                "check": "default-account-unlocked",
+                "argument": "guest",
+                "step": "account_lock",
+                "params": ["guest"],
+                "reachability_affecting": false,
+                "guard_delay": null,
+                "health": [{"health": "ssh_reconnect", "argument": null}],
+                "expires": "2026-12-27T09:01:00Z",
+                "block": block(account, account_block),
+                "block_sha256": "c".repeat(64),
+                "commands_sha256": "d".repeat(64),
+            }),
+        ),
+    ]
+}
+
+/// The version 5 sample written by the crate: a writer opened on a copy of the version 4 sample,
+/// with the limit `SAMPLE_V5_MAX_BYTES`, appends the version 5 events. The files are exactly those
+/// of `tests/sample/v5/record`, byte for byte, and the last fingerprint is in
+/// `tests/sample/v5/last-fingerprint`.
+///
+/// The version 4 sample is a byte prefix of the version 5 record, checked before anything else.
+/// With the environment variable `EVIDENCE_BLESS=1`, the test writes the files into
+/// `tests/sample/v5/record` and the last fingerprint into `tests/sample/v5/last-fingerprint`
+/// instead of comparing them. So a bless rewrites only the version 5 part. Use it only after an
+/// intended change of the line format.
+///
+/// `scripts/tests/test_verify_chain.sh` reads the same files with the other reader, whole and with a
+/// changed line.
+#[test]
+fn v5_sample_written_by_the_crate() {
+    let v4 = sample_dir().join("v4").join("record");
+    let tmp = TempDir::new();
+    let dir = tmp.record();
+    fs::create_dir_all(&dir).unwrap();
+    for name in file_names(&v4) {
+        fs::copy(v4.join(&name), dir.join(&name)).unwrap();
+    }
+    let mut w = Writer::open(&dir, SAMPLE_V5_MAX_BYTES).unwrap();
+    let mut last = String::new();
+    for e in v5_sample_events() {
+        last = w.append(&e).unwrap();
+    }
+    drop(w);
+    assert!(concatenated(&dir).starts_with(&concatenated(&v4)));
+    assert_eq!(verify_chain(&dir).unwrap(), last);
+
+    let names = file_names(&dir);
+    // Both lines stand in one file, so a changed first one breaks the chain inside it.
+    assert_eq!(names, file_names(&v4));
+    let sample = sample_dir().join("v5");
+    if blessing() {
+        let record = sample.join("record");
+        let _ = fs::remove_dir_all(&record);
+        fs::create_dir_all(&record).unwrap();
+        for name in &names {
+            fs::copy(dir.join(name), record.join(name)).unwrap();
+        }
+        fs::write(sample.join("last-fingerprint"), format!("{last}\n")).unwrap();
+        return;
+    }
+    assert_eq!(file_names(&sample.join("record")), names);
+    for name in &names {
+        assert_eq!(
+            fs::read(dir.join(name)).unwrap(),
+            fs::read(sample.join("record").join(name)).unwrap(),
+            "{name} differs from the version 5 sample"
+        );
+    }
+    assert_eq!(
+        fs::read_to_string(sample.join("last-fingerprint")).unwrap(),
+        format!("{last}\n")
     );
 }
 
@@ -1357,7 +1486,7 @@ fn reason_of(err: &Error) -> &str {
 
 /// Each line is checked under its own version: a kind and an outcome state are refused in a line
 /// of the version before the one that brings them, and pass in every version from that one on.
-/// `v` 0 and 5 are refused. The writer refuses the same events and writes nothing.
+/// `v` 0 and 6 are refused. The writer refuses the same events and writes nothing.
 #[test]
 fn lines_are_checked_under_their_own_version() {
     let with = |version: u64, kind: Kind, state: Option<State>| {
@@ -1406,6 +1535,7 @@ fn lines_are_checked_under_their_own_version() {
     for kind in [Kind::Draft, Kind::Withdrawal, Kind::Evaluation] {
         cases.push((4, kind, None));
     }
+    cases.push((5, Kind::Decline, None));
     for (brought_by, kind, state) in cases {
         let before = brought_by - 1;
         let text = match (kind, state) {
@@ -1474,12 +1604,12 @@ fn lines_are_checked_under_their_own_version() {
         "kind draft does not allow state answered in version 4",
     );
 
-    for v in [0, 5] {
+    for v in [0, 6] {
         refused(
             v,
             Kind::Check,
             Some(State::Clean),
-            &format!("v is {v}, not from 1 to 4"),
+            &format!("v is {v}, not from 1 to 5"),
         );
     }
 }

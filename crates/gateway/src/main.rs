@@ -37,7 +37,9 @@
 //! with its plan block. `plan_show` gives the block and the state of a plan with values for its fix
 //! card, and writes no record line. `fix_approve` checks the approver's signature of the block
 //! against the approvers files (`gateway::approvers`), sends the plan with the block and the
-//! signature to the executor and runs its health checks, and `fix_reverse` reverses an applied plan
+//! signature to the executor and runs its health checks. `fix_decline`, by an approver, ends a pending
+//! plan with one `decline` line and sends nothing to a target, and the gateway keeps the declined
+//! findings for the texts of later plans and checks (`declines.rs`). `fix_reverse` reverses an applied plan
 //! (`fix_flow.rs`). `fix_settle` takes the steps of the recovery at start for the plans of one
 //! target whose end is unknown, after a person repaired the cause. `stop` makes the gateway refuse
 //! new plans and finish no further steps of running ones, and stops the runs
@@ -80,6 +82,7 @@ mod backlog;
 mod check_flow;
 mod clock;
 mod content;
+mod declines;
 mod discovery;
 mod domain_flow;
 mod drafts;
@@ -127,7 +130,7 @@ use domain::state::Domains;
 use evidence::{Event, Kind, State, VERSION, Writer};
 use gateway::approvers::Approvers;
 use gateway::config::CheckSettings;
-use gateway::limits::PAGE_BYTES;
+use gateway::limits::{PAGE_BYTES, valid_reason};
 use gateway::lookup_client::LookupClient;
 use gateway::read::{self, ReadError};
 use gateway::report;
@@ -149,6 +152,7 @@ use tokio::runtime::Runtime;
 use crate::advisories::NotWritten;
 use crate::clock::unix_secs;
 use crate::content::Stored;
+use crate::declines::Declines;
 use crate::drafts::{Approvals, Draft, DraftFile, Refused};
 use crate::fix_flow::SettleStart;
 use crate::no_role::{Answer, Count, Refusals};
@@ -189,7 +193,7 @@ const USAGE: &str = "usage: seawall-gatewayd --socket <path> --record <dir> --in
                      [--lookup-socket <path>] [--advisories-dir <dir>] [--content <dir>]";
 
 /// The gateway operations of the designs, in their order.
-const OPERATIONS: [&str; 22] = [
+const OPERATIONS: [&str; 23] = [
     "scope_check",
     "check",
     "status",
@@ -197,6 +201,7 @@ const OPERATIONS: [&str; 22] = [
     "fix_plan",
     "plan_show",
     "fix_approve",
+    "fix_decline",
     "fix_reverse",
     "fix_settle",
     "retest",
@@ -215,8 +220,9 @@ const OPERATIONS: [&str; 22] = [
 ];
 
 /// The operations that only an approver can run.
-const APPROVER_ONLY: [&str; 5] = [
+const APPROVER_ONLY: [&str; 6] = [
     "fix_approve",
+    "fix_decline",
     "fix_reverse",
     "resume",
     "check_approve",
@@ -606,6 +612,12 @@ enum Verdict {
         plan_id: String,
         signature: Option<String>,
     },
+    /// Run `fix_decline` for this plan id, with the digest of the commands by hand. The reason stays
+    /// in the request, which the record line holds.
+    FixDecline {
+        plan_id: String,
+        commands_sha256: String,
+    },
     /// Run `fix_reverse` for this plan id.
     FixReverse(String),
     /// Run `fix_settle` for this target.
@@ -695,8 +707,10 @@ fn valid_source(source: &Value) -> bool {
 /// `results` true and no `target`, a `status` whose `from` is not a non-negative integer or comes
 /// without `results`, and a `fix_plan` without a `target` and a `check` string or with an
 /// `argument` that is not a string or `null`, a `fix_settle` without a `target` string, and a
-/// `plan_show`, `fix_approve` or `fix_reverse` without a `plan_id` string. A `fix_approve` without a `signature` string that is not empty is
-/// refused later, with `signature_missing`. `stop`, `resume`, `retest`, `advisories_import`,
+/// `plan_show`, `fix_approve`, `fix_decline` or `fix_reverse` without a `plan_id` string. So is a
+/// `fix_decline` whose `reason` is neither `null` nor a text that `limits::valid_reason` accepts, or
+/// whose `commands_sha256` is not 64 lower-case hex digits. A `fix_approve` without a `signature` string
+/// that is not empty is refused later, with `signature_missing`. `stop`, `resume`, `retest`, `advisories_import`,
 /// `advisories_status` and `domain_daily` take no field, and other fields are ignored. A
 /// `draft_add` without a `text` string or with a `source` that is neither `null` nor of the form of
 /// [`valid_source`], a `check_approve` without a `digest` string and a `check_withdraw` without an
@@ -785,7 +799,12 @@ fn decide(line: &Line, role: Option<Role>) -> Decision {
         Some(op)
             if matches!(
                 op.as_str(),
-                "fix_plan" | "plan_show" | "fix_approve" | "fix_reverse" | "fix_settle"
+                "fix_plan"
+                    | "plan_show"
+                    | "fix_approve"
+                    | "fix_decline"
+                    | "fix_reverse"
+                    | "fix_settle"
             ) =>
         {
             let field = |name: &str| request.get(name);
@@ -810,6 +829,19 @@ fn decide(line: &Line, role: Option<Role>) -> Decision {
                         plan_id,
                         signature: string("signature").filter(|s| !s.is_empty()),
                     },
+                    Some(plan_id) if op == "fix_decline" => {
+                        let reason = match field("reason") {
+                            None | Some(Value::Null) => true,
+                            Some(reason) => reason.as_str().is_some_and(valid_reason),
+                        };
+                        match string("commands_sha256").filter(|s| drafts::valid_digest(s)) {
+                            Some(commands_sha256) if reason => Verdict::FixDecline {
+                                plan_id,
+                                commands_sha256,
+                            },
+                            _ => Verdict::Refuse("malformed_request"),
+                        }
+                    }
                     Some(id) => Verdict::FixReverse(id),
                 },
             }
@@ -1302,6 +1334,10 @@ struct Gateway {
     /// decisions. It takes the writer lock inside this one, and nothing takes them the other way
     /// round.
     approvals: Mutex<Approvals>,
+    /// The declined findings of the record, for the texts of later plans and checks. `append` changes
+    /// it with the writer lock held. Nobody takes another lock, writes or reads a target while holding
+    /// this one.
+    declines: Mutex<Declines>,
     /// The client of the lookup service. Every request and run shares its connection limit.
     lookup: LookupClient,
     /// The proof state of the domains, as the `proof` lines of the record give it. The writer lock is
@@ -1330,6 +1366,7 @@ impl Gateway {
         plans: fix_flow::Table,
         approvals: Approvals,
         domains: Domains,
+        declines: Declines,
     ) -> Gateway {
         Gateway {
             advisories: advisories::Store::new(config.advisories_dir.clone()),
@@ -1342,6 +1379,7 @@ impl Gateway {
             control: Mutex::new(()),
             runs: Mutex::new(Vec::new()),
             approvals: Mutex::new(approvals),
+            declines: Mutex::new(declines),
             domains: Mutex::new(domains),
             domain_runs: runs::RunTable::default(),
             refusals: Mutex::new(Refusals::new(no_role::WINDOW)),
@@ -1494,7 +1532,8 @@ fn read_outputs(key: &ReadKey, result: Result<&str, &ReadError>) -> Value {
 
 /// The entry of a `status` answer's `lines` for one `check` or `refusal` line of a run, in the
 /// form of the entries of a `check` answer: a gate line and the target line have `check`
-/// null, a gate refusal has state `refused`, and only a check line has `items` and `results`.
+/// null, a gate refusal has state `refused`, and only a check line has `items` and `results`. The
+/// marks of a declined finding that is gone (`declines.rs`) are there when the line has them.
 fn run_entry(line: &Value, fingerprint: &str) -> Value {
     let outputs = &line["outputs"];
     let list = |key: &str| outputs.get(key).cloned().unwrap_or_else(|| json!([]));
@@ -1503,7 +1542,7 @@ fn run_entry(line: &Value, fingerprint: &str) -> Value {
     } else {
         line["state"].clone()
     };
-    json!({
+    let mut entry = json!({
         "target": line["target"],
         "check": outputs.get("check").cloned().unwrap_or(Value::Null),
         "state": state,
@@ -1511,7 +1550,13 @@ fn run_entry(line: &Value, fingerprint: &str) -> Value {
         "items": list("items"),
         "results": list("results"),
         "fingerprint": fingerprint,
-    })
+    });
+    for key in ["not_changed_by_seawall", "not_changed_by_seawall_more"] {
+        if let Some(value) = outputs.get(key) {
+            entry[key] = value.clone();
+        }
+    }
+    entry
 }
 
 impl Gateway {
@@ -1565,6 +1610,12 @@ impl Gateway {
             Verdict::FixApprove { plan_id, signature } => {
                 Fix::new(self, caller, "fix_approve", &request)
                     .approve(&plan_id, signature.as_deref())
+            }
+            Verdict::FixDecline {
+                plan_id,
+                commands_sha256,
+            } => {
+                Fix::new(self, caller, "fix_decline", &request).decline(&plan_id, &commands_sha256)
             }
             Verdict::FixReverse(id) => Fix::new(self, caller, "fix_reverse", &request).reverse(&id),
             Verdict::FixSettle(target) => {
@@ -1944,7 +1995,20 @@ impl Gateway {
             "not_after": rfc3339(plan.expires),
             "found_at": plan.found.map(rfc3339),
             "state": plan.state.name(),
+            "declined_before": self.declined_before(&plan),
         })
+    }
+
+    /// The memory of the declined findings. No step of [`Declines`] leaves it half changed, so a
+    /// poisoned lock is taken all the same.
+    fn lock_declines(&self) -> MutexGuard<'_, Declines> {
+        self.declines.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The last decline of the finding of the plan, as [`Declines::before`] gives it.
+    fn declined_before(&self, plan: &fix_flow::Plan) -> Value {
+        PlanBlock::parse(&plan.block)
+            .map_or(Value::Null, |block| self.lock_declines().before(&block))
     }
 
     /// Writes one record line of a request. It returns the fingerprint of the line, or `None`
@@ -2484,13 +2548,26 @@ impl Gateway {
     /// `status`, except for a `read` line. It returns the fingerprint and the `seq` of the line,
     /// or `None` when the write failed.
     fn write_run(&self, run: &RunContext, entry: Entry) -> Option<(String, u64)> {
+        self.write_run_event(run, entry, |_| Ok(()))
+    }
+
+    /// Writes one record line of a run as `write_run` does, with `prepare` as in `write_event`. The
+    /// [`RunLine`] in the run table does not have what `prepare` adds: `status` takes only counts and
+    /// states from it, and reads the lines of a page from the record.
+    fn write_run_event(
+        &self,
+        run: &RunContext,
+        entry: Entry,
+        prepare: impl FnOnce(&mut Event) -> Result<(), String>,
+    ) -> Option<(String, u64)> {
         let line = match entry.kind {
             Kind::Read => None,
             // The write below gives the fingerprint.
             _ => run_line_of(&entry, String::new()),
         };
         let action = Some(run.kind.action());
-        let written = self.write_seq(run.caller, action, run.request, Some(run.corr), entry)?;
+        let inputs = request_inputs(run.caller, run.request);
+        let written = self.write_event(action, Some(run.corr), inputs, entry, prepare)?;
         if let Some(mut line) = line
             && let Some(active) = self.lock_runs().iter_mut().find(|r| r.corr == run.corr)
         {
@@ -2510,8 +2587,8 @@ impl Gateway {
     /// first entry before any other value is used. A target stopped at the gate, or whose whole
     /// batch failed, gets only its gate line. A target that passed gets the lines of
     /// `check_flow::run_batch`. In a run of `check`, one `read` line per read comes before them,
-    /// and each has the `seq` of the read lines it used in `reads`. False when a record write
-    /// failed.
+    /// and each has the `seq` of the read lines it used in `reads`. A check line that shows a declined
+    /// finding gone gets the marks of [`Declines::add_marks`]. False when a record write failed.
     fn check_target(
         &self,
         run: &RunContext,
@@ -2590,7 +2667,13 @@ impl Gateway {
                 outputs,
                 state: Some(record_state(line.state)),
             };
-            if write(entry).is_none() {
+            let host_key = scope::fingerprint(&target.host_key);
+            // The marks need the time of the line, and the order of the record.
+            let written = self.write_run_event(run, entry, |event| {
+                self.lock_declines().add_marks(event, &host_key);
+                Ok(())
+            });
+            if written.is_none() {
                 return false;
             }
         }
@@ -2957,7 +3040,8 @@ impl Gateway {
     }
 
     /// Appends the event with the writer lock held and gives the fingerprint and the `seq` of its
-    /// line. `prepare` runs on the event once it has its time. After an error, the record is as it
+    /// line. `prepare` runs on the event once it has its time. A line that was written goes into the
+    /// memory of the declined findings before the lock ends, so that memory has the order of the record. After an error, the record is as it
     /// was, and the next request tries again.
     fn append(
         &self,
@@ -2969,6 +3053,7 @@ impl Gateway {
         event.time = now();
         prepare(event)?;
         let fingerprint = writer.append(event).map_err(|e| e.to_string())?;
+        self.lock_declines().event(event, &self.library);
         Ok((fingerprint, writer.seq()))
     }
 
@@ -3207,6 +3292,7 @@ impl<'a> Fix<'a> {
         };
         let shown = plan.json();
         let found_at = plan.found.map(rfc3339);
+        let declined_before = self.gateway.declined_before(&plan);
         let id = plan.id.clone();
         // A stop that came while the gate and the check ran keeps no plan.
         if let Err(reason) = reservation.insert(plan) {
@@ -3216,6 +3302,7 @@ impl<'a> Fix<'a> {
             "ok": true,
             "plan": shown,
             "found_at": found_at,
+            "declined_before": declined_before,
             "lines": entries,
             "fingerprint": fingerprint,
         })
@@ -3509,6 +3596,21 @@ impl<'a> Fix<'a> {
         plans
             .start_approve(&plan.id, unix_secs(), before)
             .map_err(|reason| refused(reason, None))
+    }
+
+    /// Runs `fix_decline`: `unknown_plan`, `plan_expired` or `plan_not_pending`, or the move of the plan
+    /// to `declining` and then the run of `fix_flow::decline`. It reads no file and no target, and it
+    /// works while the gateway is stopped, because it starts nothing.
+    fn decline(&self, id: &str, commands_sha256: &str) -> Value {
+        let plans = &self.gateway.plans;
+        // Read first, because `plan_expired` removes the plan.
+        let target = plans.get(id).map(|p| p.target);
+        let plan = match plans.start_decline(id, unix_secs()) {
+            Ok(plan) => plan,
+            Err(reason) => return self.refuse(target.as_deref(), Some(id), reason, None),
+        };
+        let mut write = |line: fix_flow::Line| self.write_line(&plan, line);
+        fix_flow::decline(plans, &plan, commands_sha256, &mut write)
     }
 
     /// Runs `fix_reverse`: the refusals, the move of the plan to running, then the run of
@@ -4337,7 +4439,7 @@ fn main() {
     }
     let outside = outside_checks(&library)
         .unwrap_or_else(|e| fail(format_args!("the built-in outside checks: {e}")));
-    let found = startup::read(&config.record, config.no_domains())
+    let found = startup::read(&config.record, config.no_domains(), &library)
         .unwrap_or_else(|e| fail(format_args!("cannot read the record: {e}")));
     if found.last != writer.fingerprint() {
         fail("cannot read the record: another record came into its place during the start");
@@ -4354,6 +4456,7 @@ fn main() {
         plans,
         found.approvals,
         found.domains,
+        found.declines,
     );
     let gateway = Arc::new(gateway);
     // The import ends before the socket binds too, so the first request finds the data.
@@ -4685,7 +4788,12 @@ pub(crate) mod tests {
             assert!(allows(Role::Approver, op), "{op}");
             let approver_only = matches!(
                 op,
-                "fix_approve" | "fix_reverse" | "resume" | "check_approve" | "check_withdraw"
+                "fix_approve"
+                    | "fix_decline"
+                    | "fix_reverse"
+                    | "resume"
+                    | "check_approve"
+                    | "check_withdraw"
             );
             assert_eq!(allows(Role::Operator, op), !approver_only, "{op}");
         }
@@ -4700,6 +4808,16 @@ pub(crate) mod tests {
         let long = Line::TooLong(vec![b'{'; MAX_LINE + 1]);
         let op = Some(Role::Operator);
         let ap = Some(Role::Approver);
+        let digest = "a".repeat(64);
+        let decline = |reason: Value, digest: &str| {
+            let request = json!({
+                "op": "fix_decline",
+                "plan_id": "p1",
+                "reason": reason,
+                "commands_sha256": digest,
+            });
+            complete(&request.to_string())
+        };
         let cases = [
             (&long, ap, "line_too_long"),
             (&long, None, "line_too_long"),
@@ -4789,6 +4907,22 @@ pub(crate) mod tests {
                 ap,
                 "malformed_request",
             ),
+            (
+                &decline(json!("a".repeat(601)), &digest),
+                ap,
+                "malformed_request",
+            ),
+            (
+                &decline(json!("a\u{1b}[2K"), &digest),
+                ap,
+                "malformed_request",
+            ),
+            (
+                &decline(json!("a\u{202e}b"), &digest),
+                ap,
+                "malformed_request",
+            ),
+            (&decline(Value::Null, "abc"), ap, "malformed_request"),
             (&complete(r#"{"op":"plan_show"}"#), op, "malformed_request"),
             (
                 &complete(r#"{"op":"plan_show","plan_id":1}"#),
@@ -5709,6 +5843,7 @@ pub(crate) mod tests {
             plans,
             Approvals::default(),
             domains,
+            Declines::default(),
         );
         (Arc::new(gateway), dir)
     }

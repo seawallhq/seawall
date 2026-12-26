@@ -3059,7 +3059,7 @@ fn run_response(state: &str, health: Value) -> String {
 }
 
 /// A fake gateway that answers one connection with each response, in order, and returns the
-/// request lines that it got. It stops when the test sets `done`, so a command that stops
+/// request lines that it got. An empty response closes the connection with no answer. It stops when the test sets `done`, so a command that stops
 /// early leaves the other responses unused.
 struct Gateway {
     done: Arc<AtomicBool>,
@@ -3084,6 +3084,9 @@ impl Gateway {
                         reader.read_line(&mut request).unwrap();
                         requests.push(request);
                         let response = responses.next().expect("more requests than responses");
+                        if response.is_empty() {
+                            continue;
+                        }
                         (&stream)
                             .write_all(format!("{response}\n").as_bytes())
                             .unwrap();
@@ -3393,6 +3396,21 @@ impl Approve {
         args.extend_from_slice(plans);
         args.extend_from_slice(&["--socket", &socket, "--key", &key]);
         args.extend_from_slice(extra);
+        let (out, text) = on_terminal(&args, terminal);
+        (out, text, gateway.requests())
+    }
+
+    /// `seawall fix decline PLAN_ID` under a pseudo-terminal, against a fake gateway with these
+    /// responses: the output, the terminal's text and the requests.
+    fn decline(
+        &self,
+        responses: Vec<String>,
+        terminal: Terminal<'_>,
+    ) -> (Output, String, Vec<Value>) {
+        let socket = self.arg("gw.sock");
+        let _ = fs::remove_file(&socket);
+        let gateway = Gateway::start(Path::new(&socket), responses);
+        let args = ["fix", "decline", PLAN_ID, "--socket", &socket];
         let (out, text) = on_terminal(&args, terminal);
         (out, text, gateway.requests())
     }
@@ -3854,11 +3872,11 @@ fn fix_approve_answers() {
     let two = &[PLAN_ID, SECOND_PLAN][..];
     let enter = (QUESTION, "\n");
     let shown = |plan: &str| show_response(&ssh_block(plan));
+    // The answer `d` is in `an_answer_that_declines_sends_the_decline`.
     for (plans, steps, error) in [
         // The end of the input, alone and after a letter with no Enter.
         (one, &[(QUESTION, "\u{4}")][..], "not_approved"),
         (one, &[(QUESTION, "a\u{4}\u{4}")], "not_approved"),
-        (one, &[(QUESTION, "d\n")], "declined"),
         // Each of these asks again.
         (one, &[(QUESTION, "m\n"), enter], "not_approved"),
         (one, &[(QUESTION, "x\n"), enter], "not_approved"),
@@ -3886,31 +3904,8 @@ fn fix_approve_answers() {
         let block = PlanBlock::parse(ssh_block(PLAN_ID).as_bytes()).unwrap();
         let commands = ByHand::new(&block).unwrap().text();
         let printed = terminal.replace("\r\n", "\n").contains(&commands);
-        let wanted = steps[0].1 == "m\n" || error == "declined";
-        assert_eq!(printed, wanted, "{steps:?}");
+        assert_eq!(printed, steps[0].1 == "m\n", "{steps:?}");
     }
-
-    // The plan can have changed since the answer of the gateway, so the decline claims only what this
-    // command did. The JSON line has the result and no commands.
-    let (out, terminal, _) = t.sign(
-        one,
-        "locked",
-        &["--json"],
-        shown_only(),
-        (&Stdin::Terminal, &[(QUESTION, "d\n")], &[]),
-    );
-    let printed = json_of(&out);
-    assert_eq!(printed["error"], "declined");
-    assert!(!stdout(&out).contains("sudo"), "{printed}");
-    let words = terminal.split_whitespace().collect::<Vec<_>>().join(" ");
-    for claim in [
-        "so this command signs and sends nothing.",
-        "another approver can have approved the plan already, or can approve it until",
-        "While nobody approves it, it stays open until",
-    ] {
-        assert!(words.contains(claim), "{claim:?} is not in {words}");
-    }
-    assert!(!words.contains("the server is as before"), "{words}");
 
     let (out, _, requests) = t.sign(
         one,
@@ -3921,6 +3916,184 @@ fn fix_approve_answers() {
     );
     assert_eq!(out.status.signal(), Some(2), "{}", stderr(&out));
     assert_eq!(requests.len(), 1, "{requests:?}");
+}
+
+/// The end of the question for the reason of a decline.
+const WHY: &str = "Ctrl-C stops:\r\n> ";
+
+/// The commands by hand of the declined plan PLAN_ID, whose digest the request has.
+fn declined_commands() -> String {
+    let block = PlanBlock::parse(ssh_block(PLAN_ID).as_bytes()).unwrap();
+    ByHand::new(&block).unwrap().declined().text()
+}
+
+/// The request of a decline with this reason. Its digest is that of the commands on the terminal.
+fn decline_request(reason: Value) -> Value {
+    json!({
+        "op": "fix_decline",
+        "plan_id": PLAN_ID,
+        "reason": reason,
+        "commands_sha256": hex_sha256(declined_commands().as_bytes()),
+    })
+}
+
+fn declined_response() -> String {
+    json!({"ok": true, "plan_id": PLAN_ID, "target": "web-1", "state": "declined", "fingerprint": FP2})
+        .to_string()
+}
+
+/// The text of the terminal with the line feeds of a file, and in one line for its sentences.
+fn as_read(terminal: &str) -> (String, String) {
+    let words = terminal.split_whitespace().collect::<Vec<_>>().join(" ");
+    (terminal.replace("\r\n", "\n"), words)
+}
+
+const DECLINED: &str = "Declined. Seawall changed nothing on web-1 with this plan, and this plan can \
+                        never run. The finding stays open until a check sees the new value.";
+
+/// Each way through `fix decline`: what is typed, what the gateway answers after `plan_show`, the reason
+/// that is sent, and the error of the command. The commands by hand come only after the confirmation,
+/// because until then the plan can still run.
+#[test]
+fn fix_decline_asks_sends_and_then_prints_the_commands() {
+    let t = Approve::new();
+    let refused = |error: &str| json!({"ok": false, "error": error}).to_string();
+    let long = format!("{}\n", "a".repeat(601));
+    let ours = json!("ours, café");
+    for (steps, answer, reason, error) in [
+        (
+            &[(WHY, "ours, café\n")][..],
+            Some(declined_response()),
+            ours.clone(),
+            None,
+        ),
+        (&[(WHY, "\n")], Some(declined_response()), Value::Null, None),
+        // Each of these asks again: too long, and a tab.
+        (
+            &[(WHY, &long), (WHY, "a\tb\n"), (WHY, "ours, café\n")],
+            Some(declined_response()),
+            ours,
+            None,
+        ),
+        (
+            &[(WHY, "ours\u{4}\u{4}")],
+            None,
+            Value::Null,
+            Some("not_declined"),
+        ),
+        (
+            &[(WHY, "\n")],
+            Some(refused("not_allowed")),
+            Value::Null,
+            Some("not_allowed"),
+        ),
+        (
+            &[(WHY, "\n")],
+            Some(String::new()),
+            Value::Null,
+            Some("gateway_unreachable"),
+        ),
+        (
+            &[(WHY, "\n")],
+            Some(run_response("applied", json!([]))),
+            Value::Null,
+            Some("bad_response"),
+        ),
+    ] {
+        let mut requests = vec![json!({"op": "plan_show", "plan_id": PLAN_ID})];
+        requests.extend(answer.is_some().then(|| decline_request(reason)));
+        let mut responses = shown_only();
+        responses.extend(answer);
+        let (out, terminal, got) = t.decline(responses, (&Stdin::Terminal, steps, &[]));
+        let (text, words) = as_read(&terminal);
+        assert_eq!(got, requests, "{steps:?}");
+        assert!(text.starts_with(&format!("\n{}", ssh_screen())), "{text}");
+        assert_eq!(terminal.matches(WHY).count(), steps.len(), "{steps:?}");
+        let printed = text.contains(&declined_commands()) && words.contains(DECLINED);
+        assert_eq!(printed, error.is_none(), "{steps:?}: {text}");
+        assert_eq!(text.contains("BY HAND"), printed, "{steps:?}: {text}");
+        match error {
+            None => {
+                assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+                let lines = format!(
+                    "plan: {PLAN_ID}\ntarget: web-1\nstate: declined\nfingerprint: {FP2}\n"
+                );
+                assert_eq!(stdout(&out), lines);
+            }
+            Some(error) => {
+                assert_eq!(out.status.code(), Some(1));
+                let text = stderr(&out);
+                assert!(text.starts_with(&format!("seawall: {error}: ")), "{text}");
+            }
+        }
+    }
+}
+
+/// After a lost answer, a second run finds the plan declined: it asks and sends nothing, and gives the
+/// same commands. `fix manual` gives them too.
+#[test]
+fn a_plan_that_is_declined_already_gets_its_commands_again() {
+    let t = Approve::new();
+    let mut shown: Value = serde_json::from_str(&shown_only()[0]).unwrap();
+    shown["state"] = json!("declined");
+    let responses = vec![shown.to_string()];
+    let (out, terminal, requests) = t.decline(responses.clone(), (&Stdin::Terminal, &[], &[]));
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    assert_eq!(requests.len(), 1, "{requests:?}");
+    let (text, words) = as_read(&terminal);
+    let already =
+        format!("Plan {PLAN_ID} is declined already and can never run. This command sent nothing.");
+    assert!(words.starts_with(&already), "{words}");
+    assert!(text.ends_with(&declined_commands()), "{text}");
+    assert!(!terminal.contains(WHY), "{terminal}");
+    let (out, _) = t.run(&["fix", "manual", PLAN_ID], responses, &[], "");
+    assert!(
+        stdout(&out).starts_with(&declined_commands()),
+        "{}",
+        stdout(&out)
+    );
+}
+
+#[test]
+fn fix_decline_without_a_terminal_sends_nothing() {
+    let t = Approve::new();
+    for stdin in [Stdin::Pipe("ours\n"), Stdin::Foreign] {
+        let (out, terminal, requests) = t.decline(vec![], (&stdin, &[], &[]));
+        assert_eq!(out.status.code(), Some(1), "{}", stderr(&out));
+        assert_eq!(requests, Vec::<Value>::new());
+        let text = stderr(&out);
+        assert!(text.starts_with("seawall: terminal_required: "), "{text}");
+        assert_eq!(terminal, "", "a prompt");
+    }
+}
+
+/// The `d` of the screen of `fix approve` declines at the gateway, and nothing is signed, also for the
+/// plan that already had its `a`. A refusal ends the command in place of `declined`.
+#[test]
+fn an_answer_that_declines_sends_the_decline() {
+    let t = Approve::new();
+    let shown = |plan: &str| show_response(&ssh_block(plan));
+    let refused = json!({"ok": false, "error": "plan_not_pending"}).to_string();
+    let steps = &[YES, (QUESTION, "d\n"), (WHY, "ours\n")];
+    for (answer, error) in [
+        (declined_response(), "declined"),
+        (refused, "plan_not_pending"),
+    ] {
+        let (out, terminal, requests) = t.sign(
+            &[SECOND_PLAN, PLAN_ID],
+            "locked",
+            &["--json"],
+            vec![shown(SECOND_PLAN), shown(PLAN_ID), answer],
+            (&Stdin::Terminal, steps, &[]),
+        );
+        assert_eq!(out.status.code(), Some(1), "{}", stderr(&out));
+        assert_eq!(json_of(&out)["error"], error);
+        assert_eq!(requests.len(), 3, "{requests:?}");
+        assert_eq!(requests[2], decline_request(json!("ours")));
+        let (text, words) = as_read(&terminal);
+        let printed = text.ends_with(&declined_commands()) && words.contains(DECLINED);
+        assert_eq!(printed, error == "declined", "{text}");
+    }
 }
 
 /// Another approver applied the plan before: no card, no question and no file. `fix manual` still

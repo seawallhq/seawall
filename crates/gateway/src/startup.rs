@@ -5,9 +5,11 @@
 
 use std::path::Path;
 
+use checks::Library;
 use domain::state::Domains;
 
 use crate::advisories::Recorded;
+use crate::declines::Declines;
 use crate::drafts::Approvals;
 use crate::recover::{Scan, Scanner};
 
@@ -22,23 +24,28 @@ pub struct Found {
     pub recorded: Recorded,
     /// The proof state of the domains.
     pub domains: Domains,
+    /// The declined findings, for the texts of later plans and checks. No plan comes back from them.
+    pub declines: Declines,
     /// The fingerprint of the last line, or 64 zeros for a record with no lines. The start compares
     /// it with that of the writer, which opened the record before this read.
     pub last: String,
 }
 
 /// Reads the whole record and checks its chain. `domains` holds no domain and gives the lapse
-/// interval. A `proof` line that the fold does not accept is an error. Only the start calls it,
+/// interval, and `library` tells the items of a declined finding. A `proof` line that the fold does not
+/// accept is an error. Only the start calls it,
 /// before any append, so the read needs no fixed end.
-pub fn read(record: &Path, mut domains: Domains) -> Result<Found, String> {
+pub fn read(record: &Path, mut domains: Domains, library: &Library) -> Result<Found, String> {
     let mut scanner = Scanner::default();
     let mut approvals = Approvals::default();
     let mut recorded = Recorded::default();
+    let mut declines = Declines::default();
     let mut folded = Ok(());
     let last = evidence::read_chain(record, |line| {
         scanner.line(&line);
         approvals.line(&line);
         recorded.line(&line);
+        declines.line(&line, library);
         if folded.is_ok() {
             folded = domains.add(&line);
         }
@@ -50,6 +57,7 @@ pub fn read(record: &Path, mut domains: Domains) -> Result<Found, String> {
         approvals,
         recorded,
         domains,
+        declines,
         last,
     })
 }
@@ -89,6 +97,10 @@ mod tests {
             writer.append(&event).unwrap();
         }
         dir
+    }
+
+    fn read_test(record: &Path) -> Result<Found, String> {
+        read(record, Domains::default(), &Library::built_in().unwrap())
     }
 
     fn plan_lines(version: u64) -> [Line; 3] {
@@ -137,7 +149,7 @@ mod tests {
         lines.splice(1..1, file_lines());
         let both = record("both", &lines);
         let [plans_found, files_found, both_found] =
-            [&plans, &files, &both].map(|d| read(d, Domains::default()).unwrap());
+            [&plans, &files, &both].map(|d| read_test(d).unwrap());
 
         assert!(plans_found.scan.stopped);
         assert_eq!(plans_found.scan.open.len(), 1);
@@ -173,7 +185,7 @@ mod tests {
         let mut lines = file_lines().to_vec();
         lines.insert(1, token_line("dns"));
         let dir = record("domains", &lines);
-        let found = read(&dir, Domains::default()).unwrap();
+        let found = read_test(&dir).unwrap();
         assert_eq!(found.domains.get("web-1").unwrap().token, "b".repeat(64));
         assert_ne!(found.approvals, Approvals::default());
         assert_eq!(found.scan, Scan::default());
@@ -185,7 +197,7 @@ mod tests {
         let mut lines = file_lines().to_vec();
         lines.insert(1, token_line("other"));
         let dir = record("bad-proof", &lines);
-        let error = read(&dir, Domains::default()).unwrap_err();
+        let error = read_test(&dir).unwrap_err();
         assert!(error.starts_with("record line 2: "), "{error}");
         fs::remove_dir_all(dir).unwrap();
     }
@@ -193,7 +205,7 @@ mod tests {
     #[test]
     fn a_record_of_an_earlier_version_has_no_check_file() {
         let dir = record("old", &plan_lines(1));
-        let found = read(&dir, Domains::default()).unwrap();
+        let found = read_test(&dir).unwrap();
         assert_eq!(found.scan.open.len(), 1);
         assert_eq!(found.approvals, Approvals::default());
         fs::remove_dir_all(dir).unwrap();
@@ -205,7 +217,7 @@ mod tests {
         let file = dir.join("evidence-000001.jsonl");
         let text = fs::read_to_string(&file).unwrap();
         fs::write(&file, text.replacen("person", "nobody", 1)).unwrap();
-        assert!(read(&dir, Domains::default()).is_err());
+        assert!(read_test(&dir).is_err());
         fs::remove_dir_all(dir).unwrap();
     }
 }

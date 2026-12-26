@@ -1,4 +1,4 @@
-//! The bounds of the answers to `status`, `fix_plan`, `fix_approve` and `fix_settle`, which the
+//! The limits that the gateway and the command line share: the bounds of the answers to `status`, `fix_plan`, `fix_approve` and `fix_settle`, which the
 //! command line uses for its read timeouts and its longest response line, and the limit of a request to
 //! the executor. They live here because the command line depends on this crate and not on `checks`. The
 //! tests of the executor and of the command line hold their own times to the limit of the executor.
@@ -23,6 +23,9 @@
 //!
 //! [`EXECUTOR_SECONDS`] and [`SETTLE_SECONDS`] are no bounds of an answer. They are the limits of one
 //! request to the executor and of the steps after a failed apply.
+//!
+//! [`valid_reason`] is the form of the reason of a `fix_decline`. The command line asks again with the
+//! same rule that the gateway refuses with.
 
 use protocol::facts::Fact;
 
@@ -140,6 +143,48 @@ pub const MAX_LINE_BYTES: u64 = 20 * 1024 * 1024;
 /// largest [`result_factor`]: 24 MiB. It is larger than a page and than a line. 1 MiB is for the
 /// targets, the counts and the keys around the lines.
 pub const MAX_RESPONSE: u64 = checks::MAX_TOTAL_READS as u64 * 8 * 256 * 1024 + 1024 * 1024;
+
+/// The most characters of the reason of a `fix_decline`.
+pub const MAX_REASON: usize = 600;
+
+/// Whether the text can be the reason of a `fix_decline`: at most [`MAX_REASON`] characters on one line,
+/// with no control character, and with no character that is invisible or turns the direction of the
+/// text. The screen of a later plan shows the reason to an approver, so it must not hide a word or
+/// draw over another row. Every reason that passes here can be shown.
+pub fn valid_reason(text: &str) -> bool {
+    text.chars().count() <= MAX_REASON && !text.chars().any(hides)
+}
+
+/// A control character, a line separator, or a character that has no glyph of its own: the format
+/// characters of Unicode and the fillers. The variation selectors of emoji pass.
+fn hides(c: char) -> bool {
+    c.is_control()
+        || matches!(c,
+            '\u{ad}'
+            | '\u{34f}'
+            | '\u{600}'..='\u{605}'
+            | '\u{61c}'
+            | '\u{6dd}'
+            | '\u{70f}'
+            | '\u{890}'..='\u{891}'
+            | '\u{8e2}'
+            | '\u{115f}'..='\u{1160}'
+            | '\u{17b4}'..='\u{17b5}'
+            | '\u{180b}'..='\u{180f}'
+            | '\u{200b}'..='\u{200f}'
+            | '\u{2028}'..='\u{202e}'
+            | '\u{2060}'..='\u{206f}'
+            | '\u{3164}'
+            | '\u{feff}'
+            | '\u{ffa0}'
+            | '\u{fff0}'..='\u{fffb}'
+            | '\u{110bd}'
+            | '\u{110cd}'
+            | '\u{13430}'..='\u{1343f}'
+            | '\u{1bca0}'..='\u{1bca3}'
+            | '\u{1d173}'..='\u{1d17a}'
+            | '\u{e0000}'..='\u{e0fff}')
+}
 
 #[cfg(test)]
 mod tests {
