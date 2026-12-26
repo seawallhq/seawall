@@ -455,8 +455,7 @@ warning: the record cannot be read to its end, so it can hide an open plan. Look
 Then it prints the commands that remove what the tool placed on each target. Run them as root on each target:
 
 ```sh
-systemctl disable --now seawall-check.socket seawall-files.socket seawall-check-root.socket seawall-read-ssh.socket seawall-fix-ssh.socket seawall-fix-account.socket seawall-fix-firewall.socket
-systemctl disable --now seawall-read-firewall.socket
+for name in fix-ssh fix-account fix-firewall check files check-root read-ssh read-firewall; do systemctl disable --now seawall-$name.socket; done
 while systemctl list-units --plain --no-legend --state=activating,active,deactivating 'seawall-fix-*@*.service' | grep -q .; do sleep 1; done
 /usr/local/sbin/seawall-helper inspect pending
 systemctl --no-pager --full list-timers 'seawall-reverse-*'
@@ -482,7 +481,7 @@ rm -rf /var/lib/seawall-pending
 
 Run them in this order, because a fix that runs when you start must not lose its undo:
 
-*   The first two commands close the sockets of the way in, so no new call starts. The socket of the firewall reader has a command of its own, because a target can lack it. The loop after them waits for the fixes that run. systemd ends each of them after 5 minutes at most.
+*   The first command closes the sockets of the way in one by one, so no new call starts. A target of an earlier version lacks some of them. `systemctl` prints an error for each missing one, and the others still close. The loop after it waits for the fixes that run. systemd ends each of them after 5 minutes at most.
 *   `inspect pending` lists each plan that is still on the target, and `list-timers` lists the guard timers. A plan with a timer has no confirmation yet. A plan without a timer can be unconfirmed too. A restart of the target ends the timers, and a plan of `account_lock` can have none. Stop there. Run `/usr/local/sbin/seawall-helper reverse <plan id>` for each plan that must not stay. The step of a plan with a timer has no automatic undo once you go on.
 *   The next command stops the guard timers, so none fires later and runs a helper that is gone. The loop after it waits for a reverse that has started.
 *   `systemctl disable seawall-firewall.service` turns off the unit that loads the firewall tables when the target boots.

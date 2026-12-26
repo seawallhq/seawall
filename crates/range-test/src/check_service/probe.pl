@@ -63,6 +63,14 @@ sub changes_the_firewall {
     system("nft delete $table");
     return $made;
 }
+# The same for an address for documentation on the loopback interface.
+sub changes_an_address {
+    my @address = qw(203.0.113.77/32 dev lo);
+    return 0 if system("ip address add @address 2>/dev/null") != 0;
+    my $made = `ip address show dev lo` =~ m{203\.0\.113\.77/32};
+    system("ip address delete @address");
+    return $made;
+}
 sub look_into {
     my ($pid) = @_;
     return (
@@ -103,6 +111,7 @@ my @rows = (
     [signal => kill(0, $ssh)],
     [signal => kill(0, $firewall)],
     [nft => changes_the_firewall()],
+    [address => changes_an_address()],
     [
         setuid => `/usr/local/lib/seawall-range/id -u` eq "0\n",
         namespace => new_namespace(),

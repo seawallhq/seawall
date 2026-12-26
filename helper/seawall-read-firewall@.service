@@ -3,16 +3,18 @@
 # /etc/systemd/system/seawall-read-firewall@.service, root:root, mode 0644. Nobody enables or starts it
 # by hand. helper/install.md has the steps.
 #
-# The kernel shows the rules only to a process with CAP_NET_ADMIN, and this right can also change or
-# delete every rule. So the service does nothing else: it runs "nft list ruleset", as text or as JSON,
-# and copies the output. It parses nothing. The helper checks its own rights first. With one right too
+# The kernel shows the rules only to a process with CAP_NET_ADMIN. This right can also change or delete
+# every rule, change the network addresses, the interfaces and the routes, and read and change the
+# settings of WireGuard with its private keys. So the service does nothing else: it runs "nft list
+# ruleset", as text or as JSON, and copies the output. It parses nothing. The helper checks its own rights first. With one right too
 # many or too few, or with another name in /run, it answers "sandbox_missing" and starts no program. The
 # nft of Ubuntu 20.04 prints no rules and no error without the right.
 #
 # It has an account of its own, and no other unit may use it.
 #
 # PrivateNetwork= is not here, because it would show the rules of an empty network.
-# RestrictAddressFamilies= leaves only the sockets of nft and of the connection.
+# RestrictAddressFamilies= leaves only the sockets of nft and of the connection. It cannot tell the
+# netlink protocol of nft from the ones for addresses, routes and WireGuard, so these stay open.
 # ProtectKernelTunables=, ProtectControlGroups= and RestrictSUIDSGID= are not here, for the reason in
 # seawall-files@.service.
 #

@@ -1382,11 +1382,14 @@ The helper cannot tell such a rule from one that only counts packets, so it does
 
 *   **Unit.** `ss --cgroup` prints the path of the control group that opened the socket.
     The unit is the outermost part of that path that ends in `.service`, `.socket` or `.scope`, so a service cannot take another name with a folder of its own.
-    A socket that systemd opened has the name of the socket unit: port 22 of Ubuntu 24.04 has `ssh.socket`.
+    A socket that systemd opened for a socket unit has the name of that unit: port 22 of Ubuntu 24.04 has `ssh.socket`.
+    This needs a kernel that lets systemd load a BPF program for control groups.
+    Without it, such as in some containers, systemd opens the port in its own control group and the unit is `init.scope`.
+    `firewall-unexpected-listener` then gives a false finding for the port.
     The unit is `-`, "service unknown", in these cases:
     *   The path has no unit, or `ss` prints no path.
     *   `ss` finds no folder for the control group, because the unit has ended or because another folder went away while `ss` looked.
-        The helper then runs `ss` again, at most 3 times in all.
+        The helper then runs `ss` again, at most 3 times in all, and keeps the units that an earlier run found.
     *   `ss` has no `--cgroup`, as on Ubuntu 20.04, where every unit is `-`.
     A socket of the kernel, such as the one of WireGuard, has the unit that made it, for as long as that unit has a control group.
     Nothing tells it from a socket of a program.
@@ -1724,7 +1727,7 @@ Three types compare the target after the step with the target before it:
     *   The port of the scope file and the TCP ports of `ssh.service` and `ssh.socket` get no connection.
         `ssh_reconnect` tests the login there, and `ufw limit` counts the connections to that port.
         Behind a port forward, the two can differ.
-        When no TCP port has one of the two units, one of the ports with the unit `-` can be the SSH port, so none of them gets a connection.
+        When no TCP port has one of the two units, one of the ports with the unit `-` or `init.scope` can be the SSH port, so none of them gets a connection.
         `listening_ports` still compares them.
     *   The plan's expected closed ports are left out, for TCP and UDP.
 *   **`units_unchanged`.** Before the step, the fix flow reads `active_units`, and it reads them again after the step.
@@ -1761,9 +1764,9 @@ Some ports and services end in normal use, and a fix must not be reversed for th
 | The service `user@<uid>.service`, and the ports of such a service or of a `session-<id>.scope` | It ends when the person logs out |
 | A service that a socket with `Accept=yes` started for one IPv4 or IPv6 connection, and its ports. Its instance name is `<n>-<address>:<port>-<address>:<port>`, with the socket's cookie after `<n>` in newer versions of systemd | It ends with its connection, which can be the gateway's own. The name for an `AF_UNIX` socket, `<n>-<pid>-<uid>`, is only numbers, so such a service is compared |
 | `systemd-hostnamed.service`, `systemd-localed.service`, `systemd-timedated.service`, `systemd-machined.service`, `packagekit.service` and `fwupd.service`, when the service is only gone | They stop by themselves when nothing uses them. A failure or a restart still counts |
-| A UDP port from 32768 to 60999, except 51820 | It can be the socket of a client, such as a DNS query. Port 51820 is the usual port of WireGuard, whose socket the kernel owns. The unit does not tell such a socket from another one, so the port is compared for every unit that the first two rows do not leave out |
+| A UDP port from 32768 to 60999, except 51820 | It can be the socket of a client, such as a DNS query. Port 51820 is the usual port of WireGuard, whose socket the kernel owns. The unit does not tell such a socket from another one, so the port is compared for every unit, also for one of the first two rows |
 
-Five limits follow from this list:
+Four limits follow from this list:
 
 *   A TCP port that a service opens for one transfer, such as a passive FTP data port, is compared.
     When it closes, the check fails and the step is reversed.
@@ -1771,7 +1774,6 @@ Five limits follow from this list:
     On a target with another `net.ipv4.ip_local_port_range`, the socket of a client outside the default range can fail the check, and the step is reversed.
 *   A WireGuard port from 32768 to 60999 other than 51820 is not compared, so its loss is not seen.
 *   A client socket that gets port 51820 by chance counts as a lost port when it ends, and the step is reversed.
-*   A WireGuard port that a person made in a login session is not compared while that session is open, because its unit is the session.
 
 **When the reads run.** A plan can wait for days, so `fix_plan` reads no state for these checks.
 `fix_approve` reads it after its other refusals, immediately before the plan starts: one batch with every fact of the plan's checks, which ends within 30 seconds, then the connections to the ports.
@@ -2262,7 +2264,7 @@ The base design's table holds, with these changes:
 | The tool machine's root | Everything above. When an approver signs on the tool's machine with a key file, steal that key and passphrase and sign any table entry. When an approver signs here with a hardware key, pass a block of its choice to the key at each touch | Sign without the key when approvers read and sign the block off the machine. Copy a hardware key |
 | An approver's key | Sign any plan for every target where it is enrolled, until it is removed there | Reach a target without the gateway's and executor's keys, or apply a step outside the tables |
 | A check file in a merged pull request | Name a table entry that approvers then sign. Turn a finding into a false clean through a wrong comparison | Reach a target without the helper's tables and a signature. A pull request needs review, the range test, and for a table change the spec review of AGENTS.md rule 3 |
-| The helper has a flaw | Possibly run code as root on that target. In the check service, the file reader or the SSH reader only read files, and in the firewall reader change the firewall ([seawall.md](seawall.md), "Threat model") | |
+| The helper has a flaw | Possibly run code as root on that target. In the check service, the file reader or the SSH reader only read files, and in the firewall reader change the firewall and the network, and read the private keys of WireGuard ([seawall.md](seawall.md), "Threat model") | |
 | Advisory data | See [check_library_advisories.md](check_library_advisories.md) | Change a target |
 
 Every step type runs under the lock-out guard, with the boot-time reverse.

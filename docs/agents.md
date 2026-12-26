@@ -2494,7 +2494,7 @@ The gateway then reverses the fix, and `item` names the port.
 Make a new plan when no such transfer or client runs.
 
 `ports_unchanged` does not connect to the port of the scope file or to the TCP ports of `ssh.service` and `ssh.socket`.
-When no TCP port has one of these two units, it does not connect to a port with the unit `-` either.
+When no TCP port has one of these two units, it also leaves out the ports with the unit `-` or `init.scope`.
 `ssh_reconnect` tests the login there, and a firewall can limit the connections.
 The check still sees when such a port no longer listens.
 "Health types" in [designs/check_library.md](designs/check_library.md) lists the other ports and services that the checks leave out.

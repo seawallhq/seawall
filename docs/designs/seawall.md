@@ -314,6 +314,8 @@ seawall-read -> check.sock -> seawall-check@       user seawall-check, no capabi
     So a flaw there can show nearly every file, also the private host keys, and send it.
 *   The firewall reader runs `nft list ruleset`, as text or as JSON, and takes no other input.
     The kernel shows the rules only to a process with `CAP_NET_ADMIN`, and with this right a flaw can also delete the whole firewall.
+    The right covers the network addresses, the interfaces, the routes and the settings of WireGuard with its private keys too.
+    No directive of the unit can take these away, because all of them use `AF_NETLINK` as `nft` does, and `RestrictAddressFamilies=` cannot tell their protocols apart.
     So the install steps give this service a command block of its own.
     Without it, the facts that read the rules give an error and never "no rules".
 *   Both program readers hand over how the program ended, its standard error and its output, and the check service parses them.
@@ -1271,7 +1273,7 @@ The other built-in checks are in [check_library_catalogue.md](check_library_cata
 | Software that runs as the approver, such as an agent in the approver's account | With a key file, open a terminal, catch the passphrase or sign with other tools, then sign any plan. With a hardware key, give it another plan at a touch | Sign with a hardware key that nobody touches. Sign a plan when the approver signs on another, clean machine |
 | An approver's key, with its passphrase | Sign any plan for every target where the key is enrolled, until a person removes its line there | Reach a target without the gateway's and the executor's keys. Apply a step outside the helper's step types |
 | An area file of the check library in a merged pull request | Name a step that approvers then sign. Turn a finding into a false clean through a wrong comparison | Reach a target without the helper's rules and an approver's signature |
-| The helper has a flaw | Possibly run commands as root on that target, when the flaw is in a fix or in a read that needs root. In the file reader or the SSH reader, read nearly every file. In the firewall reader, change or delete every firewall rule. In the check service, show each file that the readers give out | With a flaw in the check service or a reader only, change a file of the target or gain more rights ([docs/threat-model.md](../threat-model.md) has the table) |
+| The helper has a flaw | Possibly run commands as root on that target, when the flaw is in a fix or in a read that needs root. In the file reader or the SSH reader, read nearly every file. In the firewall reader, change or delete every firewall rule, change the network addresses, the interfaces and the routes, and read and change the settings of WireGuard with its private keys. In the check service, show each file that the readers give out | With a flaw in the check service or a reader only, change a file of the target or gain more rights ([docs/threat-model.md](../threat-model.md) has the table) |
 | A website that the person visits, or a foreign name that points to 127.0.0.1 | Send a request to the page of `seawall web` | Read an answer or use the session |
 | A target that an attacker controls, through the text that a check brings to the page | Show the person any text as the name of a finding or as a value that was read | Run a script, add a link, load a file, or turn the direction of the text on the page |
 | Another user of the tool's machine, while a person has the page open | Make the page slow by connecting without a pause. Before Linux 6.9, stop it for as long as one program holds the lock of the user check. On macOS, use the code before the person does, and take every place of the page, which also holds back the warning about a second use | On Linux, get more than a refusal or take a place. Elsewhere, use the code without a warning when the person's own try reaches the page |
@@ -2204,8 +2206,7 @@ Crate order, each depending only on those before it: `evidence`.
     The target commands, in this order:
 
     ```text
-    systemctl disable --now seawall-check.socket seawall-files.socket seawall-check-root.socket seawall-read-ssh.socket seawall-fix-ssh.socket seawall-fix-account.socket seawall-fix-firewall.socket
-    systemctl disable --now seawall-read-firewall.socket
+    for name in fix-ssh fix-account fix-firewall check files check-root read-ssh read-firewall; do systemctl disable --now seawall-$name.socket; done
     while systemctl list-units --plain --no-legend --state=activating,active,deactivating 'seawall-fix-*@*.service' | grep -q .; do sleep 1; done
     /usr/local/sbin/seawall-helper inspect pending
     systemctl --no-pager --full list-timers 'seawall-reverse-*'

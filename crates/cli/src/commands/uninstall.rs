@@ -96,9 +96,9 @@ const PROBE_KEY: [&str; 2] = [
 /// The commands that remove the items of "What the tool places on a target", the same on every
 /// target. The order keeps the undo of a fix that runs when they start:
 ///
-/// 1.  The sockets close, so no new call starts. The one of the firewall reader has a command of its own,
-///     because a target can lack it. With a unit that is missing, `systemctl disable` of Ubuntu 24.04
-///     closes none of the others.
+/// 1.  The sockets close, so no new call starts, those of the fixes first. Each one has a call of
+///     `systemctl` of its own, because a target of an earlier version lacks some of them. With one unit
+///     missing, `systemctl disable` of Ubuntu 24.04 closes none of the others in the same call.
 /// 2.  The loop waits for the fixes that run. `RuntimeMaxSec=300` of their units ends the wait.
 /// 3.  Each fix has its name in `pending` by now, and the timer list names the ones whose guard
 ///     timer still runs. A plan with a timer has no confirm yet. A plan without one can be
@@ -112,9 +112,8 @@ const PROBE_KEY: [&str; 2] = [
 ///     restart of the target. `userdel` has no `-r`, because it refuses a home folder that root
 ///     owns. `/etc/sudoers.d/seawall` and the two folders in `/var/lib` are from an earlier
 ///     version.
-pub(crate) const TARGET_COMMANDS: [&str; 23] = [
-    "systemctl disable --now seawall-check.socket seawall-files.socket seawall-check-root.socket seawall-read-ssh.socket seawall-fix-ssh.socket seawall-fix-account.socket seawall-fix-firewall.socket",
-    "systemctl disable --now seawall-read-firewall.socket",
+pub(crate) const TARGET_COMMANDS: [&str; 22] = [
+    "for name in fix-ssh fix-account fix-firewall check files check-root read-ssh read-firewall; do systemctl disable --now seawall-$name.socket; done",
     "while systemctl list-units --plain --no-legend --state=activating,active,deactivating 'seawall-fix-*@*.service' | grep -q .; do sleep 1; done",
     "/usr/local/sbin/seawall-helper inspect pending",
     "systemctl --no-pager --full list-timers 'seawall-reverse-*'",

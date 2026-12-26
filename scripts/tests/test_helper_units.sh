@@ -398,7 +398,7 @@ grep -qF "\"$tables_dir\"" "$recipe" ||
 
 # The way in: the sockets, each with a service of its name for each connection.
 way_in="$root/crates/helper/src/way_in.rs"
-names="check files check-root read-ssh read-firewall fix-ssh fix-account fix-firewall"
+names="fix-ssh fix-account fix-firewall check files check-root read-ssh read-firewall"
 # Every socket but the one of the firewall reader, which a target can lack.
 sockets="seawall-check.socket seawall-files.socket seawall-check-root.socket seawall-read-ssh.socket seawall-fix-ssh.socket seawall-fix-account.socket seawall-fix-firewall.socket"
 
@@ -561,7 +561,7 @@ done
 sed -n '/^pub(crate) const TARGET_COMMANDS/,/^];/p' "$root/crates/cli/src/commands/uninstall.rs" |
   sed -n 's/^    "\(.*\)",$/\1/p' >"$scratch/commands"
 [ -s "$scratch/commands" ] || fail "uninstall.rs has no TARGET_COMMANDS"
-awk '/^systemctl disable --now seawall-check.socket/ { on = 1 } /^```/ { on = 0 } on' \
+awk '/^for name in .* systemctl disable --now/ { on = 1 } /^```/ { on = 0 } on' \
   "$root/docs/install.md" >"$scratch/page"
 diff "$scratch/commands" "$scratch/page" ||
   fail "docs/install.md and uninstall.rs have different commands for a target"
@@ -582,8 +582,7 @@ bad_uninstall() {
     fi
     last="$at"
   done <<EOF
-systemctl disable --now $sockets
-systemctl disable --now seawall-read-firewall.socket
+for name in $names; do systemctl disable --now seawall-\$name.socket; done
 while systemctl list-units --plain --no-legend --state=activating,active,deactivating 'seawall-fix-*@*.service' | grep -q .; do sleep 1; done
 /usr/local/sbin/seawall-helper inspect pending
 # Undo each listed plan that must not stay: /usr/local/sbin/seawall-helper reverse <plan id>

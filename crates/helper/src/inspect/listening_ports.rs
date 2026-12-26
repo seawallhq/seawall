@@ -1,6 +1,6 @@
 //! The read of `listening_ports`: the sockets, the unit of each and the ruleset.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use protocol::parse::{
     nft_input,
@@ -47,10 +47,11 @@ pub(super) fn listening_ports(host: &dyn Host) -> Result<String, Cannot> {
         .join("\n"))
 }
 
-/// The sockets with the unit of each. `ss` needs no right for that. A name that every run misses is
-/// unknown, such as the one of a socket of the kernel whose unit has ended.
+/// The sockets of the last run with the unit of each. `ss` needs no right for that. A name that every run
+/// misses is unknown, such as the one of a socket of the kernel whose unit has ended.
 fn sockets(host: &dyn Host) -> Result<Vec<Socket>, Cannot> {
     let mut tries = 1;
+    let mut earlier = Vec::new();
     loop {
         let (output, stderr) = host
             .run_with_stderr(Program::Ss, &["-Hlntu", "--cgroup"])
@@ -66,11 +67,41 @@ fn sockets(host: &dyn Host) -> Result<Vec<Socket>, Cannot> {
                 SS_FAILED,
             )?)?);
         }
-        let sockets = ss::sockets(&output.text())?;
+        let mut sockets = ss::sockets(&output.text())?;
+        keep_names(&mut sockets, earlier);
         if tries == RUNS || sockets.iter().all(|s| s.owner != Owner::Unreachable) {
             return Ok(sockets);
         }
+        earlier = sockets;
         tries += 1;
+    }
+}
+
+/// Gives a socket that this run could not name the unit that an earlier run found. `ss` gives a socket no
+/// number, so sockets with the same port and reach are alike. A unit that this run found for one of them is
+/// not given to another one, which stays unknown.
+fn keep_names(sockets: &mut [Socket], earlier: Vec<Socket>) {
+    let alike = |s: &Socket| (s.protocol, s.port, s.local, s.v4, s.v6);
+    let mut names: BTreeMap<_, Vec<Owner>> = BTreeMap::new();
+    for socket in earlier {
+        if matches!(socket.owner, Owner::Unit(_)) {
+            let owners = names.entry(alike(&socket)).or_default();
+            owners.push(socket.owner);
+        }
+    }
+    for socket in &*sockets {
+        if let Some(owners) = names.get_mut(&alike(socket))
+            && let Some(at) = owners.iter().position(|owner| *owner == socket.owner)
+        {
+            owners.swap_remove(at);
+        }
+    }
+    for socket in sockets {
+        if socket.owner == Owner::Unreachable
+            && let Some(owner) = names.get_mut(&alike(socket)).and_then(Vec::pop)
+        {
+            socket.owner = owner;
+        }
     }
 }
 
@@ -155,6 +186,53 @@ mod tests {
             let value = fake.read(Fact::ListeningPorts, None).unwrap();
             assert_eq!(value, format!("tcp 22 non-local {unit} no"));
             assert_eq!(fake.ran.borrow().len(), runs + 1);
+        }
+    }
+
+    /// The fault: a socket that no run can name makes the last run count, so the name that an earlier run
+    /// found for another socket is lost. Or it gets the name of another socket on its port.
+    #[test]
+    fn listening_ports_keeps_the_names_of_earlier_runs() {
+        let a = "/system.slice/a.service";
+        let b = "/system.slice/b.service";
+        let gone = "unreachable:e94";
+        for (runs, want) in [
+            // The last run misses the name of the first port.
+            ([[a, gone], [a, gone], [gone, gone]], ["a.service", "-"]),
+            // Each run misses another name, so the second one ends the search.
+            (
+                [[a, gone], [gone, b], [gone, gone]],
+                ["a.service", "b.service"],
+            ),
+            // The name of the other socket is found every time.
+            ([[a, gone], [a, gone], [a, gone]], ["a.service", "-"]),
+        ] {
+            // Two sockets of one port, and two ports.
+            for (ports, second) in [([80, 80], 80), ([80, 443], 443)] {
+                let answers = runs.map(|names| {
+                    let line = |(port, name)| {
+                        format!("tcp LISTEN 0 1 0.0.0.0:{port} 0.0.0.0:* cgroup:{name}\n")
+                    };
+                    Answer::exit(
+                        0,
+                        &ports.into_iter().zip(names).map(line).collect::<String>(),
+                    )
+                });
+                let fake = Fake::new()
+                    .answers(SS, answers.to_vec())
+                    .program(RULESET, 0, "");
+                let mut lines = vec![(80, want[0].to_string()), (second, want[1].to_string())];
+                lines.sort();
+                let lines: Vec<String> = lines
+                    .iter()
+                    .map(|(port, unit)| format!("tcp {port} non-local {unit} no"))
+                    .collect();
+                assert_eq!(
+                    fake.read(Fact::ListeningPorts, None).unwrap(),
+                    lines.join("\n"),
+                    "{runs:?}"
+                );
+            }
         }
     }
 

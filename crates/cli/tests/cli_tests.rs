@@ -5498,8 +5498,7 @@ fn uninstall_tail(owner_root: bool, placed: &[&str], targets: &[&str]) -> Vec<St
     lines.extend(targets.iter().map(|t| format!("target: {t}")));
     lines.extend(
         [
-            "systemctl disable --now seawall-check.socket seawall-files.socket seawall-check-root.socket seawall-read-ssh.socket seawall-fix-ssh.socket seawall-fix-account.socket seawall-fix-firewall.socket",
-            "systemctl disable --now seawall-read-firewall.socket",
+            "for name in fix-ssh fix-account fix-firewall check files check-root read-ssh read-firewall; do systemctl disable --now seawall-$name.socket; done",
             "while systemctl list-units --plain --no-legend --state=activating,active,deactivating 'seawall-fix-*@*.service' | grep -q .; do sleep 1; done",
             "/usr/local/sbin/seawall-helper inspect pending",
             "systemctl --no-pager --full list-timers 'seawall-reverse-*'",
@@ -5630,9 +5629,9 @@ fn uninstall_removes_each_item_and_a_second_run_removes_nothing() {
     assert_eq!(json["targets"], json!([]));
     assert_eq!(
         json["target_commands"][0],
-        "systemctl disable --now seawall-check.socket seawall-files.socket seawall-check-root.socket seawall-read-ssh.socket seawall-fix-ssh.socket seawall-fix-account.socket seawall-fix-firewall.socket"
+        "for name in fix-ssh fix-account fix-firewall check files check-root read-ssh read-firewall; do systemctl disable --now seawall-$name.socket; done"
     );
-    assert_eq!(json["target_commands"].as_array().unwrap().len(), 23);
+    assert_eq!(json["target_commands"].as_array().unwrap().len(), 22);
     assert_eq!(json["fingerprint"], fp);
 }
 
@@ -5810,7 +5809,7 @@ fn uninstall_stops_at_a_failed_command_and_a_second_run_goes_on() {
     assert_eq!(json["removed"], json!([]));
     assert_eq!(json["placed"][0]["corr"], "p2");
     assert_eq!(json["targets"], json!([]));
-    assert_eq!(json["target_commands"].as_array().unwrap().len(), 23);
+    assert_eq!(json["target_commands"].as_array().unwrap().len(), 22);
     assert_eq!(json["kept"], Value::Null);
     assert_eq!(json["fingerprint"], fp);
     t.commands();

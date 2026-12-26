@@ -227,7 +227,7 @@ const WITHOUT_YAMA: &str = "only when `kernel.yama.ptrace_scope` is 0";
 /// The attack table of docs/threat-model.md: what an attack program can do in each service. The word
 /// before the first comma is the one that the program prints, except for [`WITHOUT_YAMA`]. `probe.pl`
 /// has the rows in this order.
-pub const ATTACKS: [(&str, [&str; 5]); 26] = [
+pub const ATTACKS: [(&str, [&str; 5]); 27] = [
     (
         "Read `/etc/shadow` or a copy of it, `/etc/sudoers`, `/etc/ssl/private`, `/boot/grub/grub.cfg`",
         ["no", "yes", "no", "no", "yes"],
@@ -319,6 +319,7 @@ pub const ATTACKS: [(&str, [&str; 5]); 26] = [
         ["no", "no", "no", "yes", "yes"],
     ),
     ("Change the firewall", ["no", "no", "no", "yes", "yes"]),
+    ("Change a network address", ["no", "no", "no", "yes", "yes"]),
     (
         "Gain a capability or load a kernel module",
         ["no", "no", "no", "no", "yes"],

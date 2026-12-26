@@ -181,8 +181,7 @@ An earlier helper cannot read the state of this one. Finish each plan of this he
 5.  Close the way in and remove it. An earlier helper does not know it and refuses each of its calls:
 
     ```sh
-    systemctl disable --now seawall-check.socket seawall-files.socket seawall-check-root.socket seawall-read-ssh.socket seawall-fix-ssh.socket seawall-fix-account.socket seawall-fix-firewall.socket
-    systemctl disable --now seawall-read-firewall.socket
+    for name in fix-ssh fix-account fix-firewall check files check-root read-ssh read-firewall; do systemctl disable --now seawall-$name.socket; done
     systemctl stop 'seawall-check@*.service' 'seawall-files@*.service' 'seawall-check-root@*.service' 'seawall-read-ssh@*.service' 'seawall-read-firewall@*.service'
     rm -f /etc/systemd/system/seawall-check.socket /etc/systemd/system/seawall-check@.service
     rm -f /etc/systemd/system/seawall-files.socket /etc/systemd/system/seawall-files@.service
@@ -309,7 +308,13 @@ systemctl enable --now seawall-check.socket seawall-files.socket seawall-check-r
 
 The mode and the group of each socket file decide which account can connect. "The way in" below says what each socket takes. The accounts need no rule of `sudo`.
 
-The firewall reader has a command block of its own, because of its right. The kernel shows the firewall rules only to a process with the capability `CAP_NET_ADMIN`. With this right, a process can also change or delete every firewall rule of the server. The service runs only `nft list ruleset`, as text or as JSON, and does not parse the output. Its unit removes every other right:
+The firewall reader has a command block of its own, because of its right. The kernel shows the firewall rules only to a process with the capability `CAP_NET_ADMIN`. With this right, a process can also change the network of the server:
+
+*   It can change or delete every firewall rule.
+*   It can change the network addresses, the interfaces and the routes, and so cut the server off.
+*   It can read and change the settings of WireGuard, also the private keys.
+
+The unit cannot take these away, because `nft` needs the same kind of socket. The service runs only `nft list ruleset`, as text or as JSON, and does not parse the output. Its unit removes every other right. If you accept this, run:
 
 ```sh
 useradd --system --user-group --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin seawall-read-firewall
@@ -514,7 +519,7 @@ The check service, `seawall-check@.service`, reads and parses the files of the t
 
 *   The file reader, `seawall-files@.service`, runs as `seawall-files`. Its one right is to read every file that it sees. It copies one file or lists one folder, and starts no program. It gives `/etc/shadow` without the password hashes.
 *   The SSH reader, `seawall-read-ssh@.service`, runs as `seawall-read-ssh`. It runs `sshd -T`, or copies `/etc/ssh/sshd_config` or a `.conf` file directly in `/etc/ssh/sshd_config.d`. It can read every file that it sees, also the private host keys, and it has the network. Its unit hides only what `sshd` never needs, such as `/etc/shadow` and the sudo files.
-*   The firewall reader, `seawall-read-firewall@.service`, runs only `nft list ruleset`, as `seawall-read-firewall`. Its one right can also change the firewall.
+*   The firewall reader, `seawall-read-firewall@.service`, runs only `nft list ruleset`, as `seawall-read-firewall`. Its one right can also change the firewall, the network addresses, the interfaces and the routes, and read the private keys of WireGuard.
 *   `seawall-check-root@.service` runs as root. It gives `nonce`, `pending`, `approver_keys`, `sysctl`, `kmod`, `apparmor`, `apt_setting` and `grub_password`. It also gives `glob_meta journal_files`, because systemd closes the folder of a journal in `/run`.
 
 Five of these facts are about the kernel, the boot and apt. They need root for these reasons:
@@ -634,7 +639,7 @@ A shell of each account cannot write to the key file, rename `.ssh` or make a fi
 | `sshd_option` | A keyword of the SSH server in lower case that matches `^[a-z][a-z0-9]{1,40}$`, such as `permitrootlogin` | The keyword's value in `sshd -T`. A keyword that `sshd -T` prints on several lines, such as `port` or `allowgroups`, gives one value per line in the same order. `unset` when `sshd -T` prints no line of the keyword. `setenv`, `forcecommand`, `authorizedkeyscommand`, `authorizedprincipalscommand` and `subsystem` give `set`, `none` or `unset`, never the value |
 | `sshd_host_keys` | None | `<path> <type> <mode> <owner> <group>` for each file that a `hostkey` line of `sshd -T` names, one per line and sorted by the path, or `absent` when none of the files exists |
 | `sshd_match_keywords` | None | The keywords that the `Match` blocks of `/etc/ssh/sshd_config` and its `Include` files set, in lower case, one per line and sorted, or `none` |
-| `listening_ports` | None | `<tcp or udp> <port> <local or non-local> <unit> <yes or no>` for each listening socket, or `none`. The lines are sorted, and none appears twice. The unit is the systemd unit that opened the socket, such as `ssh.service`, or `ssh.socket` on Ubuntu 24.04. It is `-`, "service unknown", when the helper cannot tell. A socket of the kernel, such as the one of WireGuard, has the unit that made it. After that unit has ended, it has `-`. The last word is `yes` when accept rules name the port for every address family of the socket. An accept rule in an input chain of the type `nat` does not count |
+| `listening_ports` | None | `<tcp or udp> <port> <local or non-local> <unit> <yes or no>` for each listening socket, or `none`. The lines are sorted, and none appears twice. The unit is the systemd unit that opened the socket, such as `ssh.service`, or `ssh.socket` on Ubuntu 24.04. It is `-`, "service unknown", when the helper cannot tell. In some containers, the port of a socket unit has `init.scope`. A socket of the kernel, such as the one of WireGuard, has the unit that made it. After that unit has ended, it has `-`. The last word is `yes` when accept rules name the port for every address family of the socket. An accept rule in an input chain of the type `nat` does not count |
 | `firewall_input` | None | `<manager> <policy> <loopback guard> <SSH limit>`, such as `ufw drop no yes`. The manager is `none`, `ufw`, `firewalld`, `nftables` or `mixed`. The policy is `drop` or `accept`. The last two are `yes` or `no` |
 | `seawall_tables` | None | `<table> <loaded or missing>` for each file `<table>.nft` in `/etc/seawall-target/nftables/`, sorted, or `none`. The table name is `seawall-<plan id>`. The helper leaves out every other file name |
 | `unit` | A unit name that matches `^[A-Za-z0-9@._:-]{1,128}\.(service\|socket\|timer\|mount\|path\|target)$`, with no `@` right before the suffix. A template such as `getty@.service` needs its instance, as in `getty@tty1.service` | `<unit file state> <active state>`, such as `enabled active` or `masked inactive`, or `not-found` for an inactive unit that systemd does not find. The unit file state is `-` for a unit with no unit file. An alias gives the state of its target |
@@ -718,10 +723,9 @@ The work of reading one ruleset has a limit, so that no ruleset keeps the helper
 
 So a loaded table is `missing` there too. The manager is `mixed` also on a target with one manager. Before you restart the unit or reverse a plan, read "A table with a file that is not loaded".
 
-The kernel owns the socket of WireGuard, and its unit in `listening_ports` is the one that made it. This has two limits:
+systemd opens the port of a socket unit in the control group of that unit. For this, it loads a BPF program into the kernel, and some containers refuse that. systemd then opens the port in its own control group, and the unit in `listening_ports` is `init.scope`. `firewall-unexpected-listener` then gives a false finding for such a port, also for port 22 of Ubuntu 24.04.
 
-*   The check `firewall-unexpected-listener` does not find the port when that unit is `systemd-networkd.service`, or `networking.service` while it has a control group. The check expects both units.
-*   When a person made the interface in a login session, the unit is that session. The health check `ports_unchanged` does not compare the port while the session is open.
+The kernel owns the socket of WireGuard, and its unit in `listening_ports` is the one that made it. The check `firewall-unexpected-listener` does not find the port when that unit is `systemd-networkd.service`, or `networking.service` while it has a control group. The check expects both units.
 
 The two sudo facts read `/etc/sudoers` and every file that it includes. The helper reads the files itself, puts their text in the place of each include line, and gives the whole text to `cvtsudoers`.
 
