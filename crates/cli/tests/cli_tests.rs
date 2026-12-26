@@ -5493,7 +5493,9 @@ fn uninstall_tail(owner_root: bool, placed: &[&str], targets: &[&str]) -> Vec<St
             "systemctl disable --now seawall-check.socket seawall-fix-ssh.socket seawall-fix-account.socket seawall-fix-firewall.socket",
             "while systemctl list-units --plain --no-legend --state=activating,active,deactivating 'seawall-fix-*@*.service' | grep -q .; do sleep 1; done",
             "/usr/local/sbin/seawall-helper inspect pending",
+            "systemctl --no-pager list-timers 'seawall-reverse-*'",
             "# Undo each listed plan that must not stay: /usr/local/sbin/seawall-helper reverse <plan id>",
+            "# WARNING: a plan with a timer still waits for its confirm. The next command stops its automatic undo, so its step then stays",
             "systemctl stop 'seawall-reverse-*.timer'",
             "while systemctl list-units --plain --no-legend --state=activating,active,deactivating 'seawall-reverse-*.service' | grep -q .; do sleep 1; done",
             "systemctl stop 'seawall-check@*.service'",
@@ -5617,7 +5619,7 @@ fn uninstall_removes_each_item_and_a_second_run_removes_nothing() {
         json["target_commands"][0],
         "systemctl disable --now seawall-check.socket seawall-fix-ssh.socket seawall-fix-account.socket seawall-fix-firewall.socket"
     );
-    assert_eq!(json["target_commands"].as_array().unwrap().len(), 16);
+    assert_eq!(json["target_commands"].as_array().unwrap().len(), 18);
     assert_eq!(json["fingerprint"], fp);
 }
 
@@ -5795,7 +5797,7 @@ fn uninstall_stops_at_a_failed_command_and_a_second_run_goes_on() {
     assert_eq!(json["removed"], json!([]));
     assert_eq!(json["placed"][0]["corr"], "p2");
     assert_eq!(json["targets"], json!([]));
-    assert_eq!(json["target_commands"].as_array().unwrap().len(), 16);
+    assert_eq!(json["target_commands"].as_array().unwrap().len(), 18);
     assert_eq!(json["kept"], Value::Null);
     assert_eq!(json["fingerprint"], fp);
     t.commands();
@@ -5890,6 +5892,7 @@ fn uninstall_names_a_record_and_a_scope_file_that_cannot_be_read() {
     assert_eq!(lines.last().unwrap(), "fingerprint: unknown");
     let json = json_of(&t.run(&["--json"], &[]));
     assert!(json["record_error"].is_string());
+    assert_eq!(json["open_plans"], json!([]));
     assert_eq!(json["fingerprint"], Value::Null);
 }
 
@@ -5897,6 +5900,106 @@ const PROBE_KEY: [&str; 2] = [
     "var/lib/seawall/keys/gw/probe",
     "var/lib/seawall/keys/probe.pub",
 ];
+
+/// Each plan that the record leaves open gets a warning, in a failed run and in a whole one. The
+/// printed commands remove the undo of its step.
+#[test]
+fn uninstall_warns_about_each_open_plan() {
+    let t = Installed::new();
+    let applied = json!({"apply": {"ok": true}});
+    // The plan, its lines after the first `intent`, and whether it is open.
+    type Line = (Kind, &'static str, Option<State>);
+    let plans: [(&str, &[Line], bool); 7] = [
+        ("p-applying", &[], true),
+        (
+            "p-due",
+            &[(Kind::Outcome, "apply", Some(State::Failed))],
+            true,
+        ),
+        (
+            "p-reversing",
+            &[
+                (Kind::Outcome, "apply", Some(State::Applied)),
+                (Kind::Intent, "reverse", None),
+            ],
+            true,
+        ),
+        (
+            "p-stuck",
+            &[
+                (Kind::Outcome, "apply", Some(State::Applied)),
+                (Kind::Intent, "reverse", None),
+                (Kind::Outcome, "reverse", Some(State::Failed)),
+            ],
+            true,
+        ),
+        (
+            "p-unknown",
+            &[(Kind::Outcome, "apply", Some(State::Unknown))],
+            true,
+        ),
+        (
+            "p-applied",
+            &[(Kind::Outcome, "apply", Some(State::Applied))],
+            false,
+        ),
+        (
+            "p-reversed",
+            &[
+                (Kind::Outcome, "apply", Some(State::Applied)),
+                (Kind::Intent, "reverse", None),
+                (Kind::Outcome, "reverse", Some(State::Reversed)),
+            ],
+            false,
+        ),
+    ];
+    let mut writer = Writer::open(t.path("var/lib/seawall/record"), 1 << 20).unwrap();
+    for (plan, lines, _) in plans {
+        let first: &[Line] = &[(Kind::Intent, "apply", None)];
+        for &(kind, action, state) in first.iter().chain(lines) {
+            let mut line = event(1);
+            line.kind = kind;
+            line.corr = Some(plan.into());
+            line.action = Some(action.into());
+            line.state = state;
+            line.outputs = match kind {
+                Kind::Intent => json!({"plan_id": plan, "check": "ssh-password-login"}),
+                _ => applied.clone(),
+            };
+            writer.append(&line).unwrap();
+        }
+    }
+    drop(writer);
+    let open: Vec<&str> = plans.iter().filter(|p| p.2).map(|p| p.0).collect();
+    let warnings: Vec<String> = open
+        .iter()
+        .map(|plan| {
+            format!(
+                "warning: plan {plan} on web-1 is not settled. Its step can still be in force, and \
+                 the commands below remove its undo"
+            )
+        })
+        .collect();
+    let expected: Vec<Value> = open
+        .iter()
+        .map(|plan| json!({"plan_id": plan, "target": "web-1"}))
+        .collect();
+    for (env, code) in [(&[("STUB_FAIL", "userdel")][..], 1), (&[][..], 0)] {
+        let out = t.run(&[], env);
+        assert_eq!(out.status.code(), Some(code), "{}", stderr(&out));
+        let lines = t.lines(&out);
+        // The warnings stand directly before the commands that they name.
+        let commands = lines
+            .iter()
+            .position(|l| l.starts_with("on each target: "))
+            .unwrap();
+        assert_eq!(lines[commands - warnings.len()..commands], warnings);
+        let count = lines.iter().filter(|l| l.starts_with("warning: ")).count();
+        assert_eq!(count, warnings.len(), "{lines:?}");
+        let json = json_of(&t.run(&["--json"], env));
+        assert_eq!(json["open_plans"], json!(expected));
+    }
+}
 
 /// The items with `/keys` in the name of an output of `uninstall`.
 fn removed_keys(items: impl IntoIterator<Item = String>) -> Vec<String> {

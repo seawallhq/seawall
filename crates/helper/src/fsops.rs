@@ -858,28 +858,27 @@ pub fn remove_file(path: &Path) -> Result<(), FsError> {
 /// Removes a file that something else reads by its name, and syncs its folder, so that the file
 /// does not come back after a power loss. It fails only when the file can still be there: the name
 /// exists as anything but a folder and its removal or the sync fails, or the folder cannot be
-/// read. A missing folder, a link on the folder's path, a path that is not a folder, and a folder
-/// at the name itself hold no file. For an absent name, the folder is synced too, because an earlier
-/// removal can have failed to sync it. The name is looked up first, because an unlink of an absent
-/// name fails too on a read-only file system.
-pub fn remove_synced(path: &Path) -> Result<(), FsError> {
-    let (parent, name) = split(path)?;
-    let dir = match open_dir_raw(parent) {
-        Ok(dir) => dir,
-        Err(rustix::io::Errno::NOENT | rustix::io::Errno::LOOP | rustix::io::Errno::NOTDIR) => {
-            return Ok(());
-        }
-        Err(e) => return Err(e.into()),
+/// opened. A folder that is missing, that is no folder or that has a link on its path gives
+/// [`OwnedDirError::Missing`] or [`OwnedDirError::NotDirectory`], because the file can come back
+/// with the real folder. A folder at the name itself is no file. For an absent name, the folder is
+/// synced too, because an earlier removal can have failed to sync it. The name is looked up first,
+/// because an unlink of an absent name fails too on a read-only file system.
+pub fn remove_synced(path: &Path) -> Result<(), OwnedDirError> {
+    let io = |e: FsError| match e {
+        FsError::Io(e) => OwnedDirError::Io(e),
+        e => OwnedDirError::Io(io::Error::other(e.to_string())),
     };
+    let (parent, name) = split(path).map_err(io)?;
+    let dir = open_dir_raw(parent)?;
     match rustix::fs::statat(&dir, name, AtFlags::SYMLINK_NOFOLLOW) {
         Ok(stat) if FileType::from_raw_mode(stat.st_mode) == FileType::Directory => Ok(()),
         Ok(_) => {
-            unlink_in(&dir, name)?;
-            Ok(sync(&dir)?)
+            unlink_in(&dir, name).map_err(io)?;
+            sync(&dir).map_err(|e| OwnedDirError::Sync(e.into()))
         }
         // An earlier removal can have ended before its sync, or its sync failed.
-        Err(rustix::io::Errno::NOENT) => Ok(sync(&dir)?),
-        Err(e) => Err(e.into()),
+        Err(rustix::io::Errno::NOENT) => sync(&dir).map_err(|e| OwnedDirError::Sync(e.into())),
+        Err(e) => Err(OwnedDirError::Io(e.into())),
     }
 }
 
@@ -2061,18 +2060,25 @@ mod tests {
         std::fs::write(&file, "").unwrap();
         remove_synced(&file).unwrap();
         assert!(!file.exists());
-        // Absent, a missing folder, a file in the folder's place, and a folder at the name.
+        // Absent, and a folder at the name.
         remove_synced(&file).unwrap();
-        remove_synced(&s.0.join("no/a")).unwrap();
-        remove_synced(&s.file("plain", "").join("a")).unwrap();
         std::fs::create_dir(&file).unwrap();
         remove_synced(&file).unwrap();
         assert!(file.is_dir());
         std::fs::remove_dir(&file).unwrap();
-        // A link on the path: the file behind it stays.
+        // A missing folder, a file in the folder's place, and a link on the path: the file can come
+        // back with the folder, or it is behind the link.
         std::fs::write(&file, "").unwrap();
         symlink(&dir, s.0.join("link")).unwrap();
-        remove_synced(&s.0.join("link/a")).unwrap();
+        let no_folder = "is not a folder, or has a link on its path";
+        for (path, why) in [
+            (s.0.join("no/a"), "does not exist"),
+            (s.file("plain", "").join("a"), no_folder),
+            (s.0.join("link/a"), no_folder),
+        ] {
+            let result = remove_synced(&path).map_err(|e| e.to_string());
+            assert_eq!(result, Err(why.to_string()), "{}", path.display());
+        }
         assert!(file.exists());
         // A link at the name is removed, never followed.
         symlink(&file, dir.join("b")).unwrap();

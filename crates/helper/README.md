@@ -375,6 +375,8 @@ So `nft -f` on the file itself replaces the table in one transaction.
     The boot unit waits for no mount, so files on such a mount are not there when it starts.
     The table folder must pass `fsops::check_owned_dir`, and the table file and its mark must not exist.
     Else `apply` exits 1 with no change, and the nonce is used.
+*   After these checks and before the saved state, `apply` makes the table folder with `fsops::ensure_owned_dir`, also with a guard delay.
+    So each saved state has a table folder, and a `reverse` that finds none knows that somebody moved it.
 *   With a guard delay, `confirm` writes the file and its mark.
     It builds the rules from the saved `step` line, never from the running ruleset.
     It requires the loaded table and what `apply` requires of the unit, the drop-in and the mounts.
@@ -406,7 +408,8 @@ So `nft -f` on the file itself replaces the table in one transaction.
     A removal that fails does not stop the next one, because the timer runs its reverse only once.
     The mode then exits 2 with a reason that names what is left.
     The reason also says whether a restart can load the table again.
-    When the folder is missing, is a link or is not a folder, there is no file to remove, because `load-tables` loads nothing from it.
+    When the folder is missing, is a link or is not a folder, both removals fail, because the files can come back with the folder.
+    The table still goes, and the saved state stays for a later `reverse`.
 *   `load-tables` loads each file with a valid table name whose mark is `confirmed` or `stopping-timer`, sorted, with `nft -f -`.
     The mark must be a regular file of root that nobody else can write.
     With `stopping-timer`, every check of a `confirm` had passed, and the timer can be gone.

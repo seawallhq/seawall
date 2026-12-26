@@ -6,8 +6,8 @@
 //! `systemctl` and `chown` still act on the live host. The steps, in order:
 //!
 //! 1.  It reads the record and the scope file, when they exist, before it removes anything: the
-//!     `placed` lines with no `removed` line of the same `target` and `corr`, and the target
-//!     names. A record or a scope file that cannot be read is named in the output and does not
+//!     `placed` lines with no `removed` line of the same `target` and `corr`, the plans that are
+//!     not settled, and the target names. A record or a scope file that cannot be read is named in the output and does not
 //!     stop the run.
 //! 2.  `systemctl disable --now` each of the retest timer, the gateway, the lookup service and the
 //!     executor whose unit file exists, then `systemctl stop seawall-retest.service`, so a retest
@@ -22,11 +22,11 @@
 //!     `userdel` and `groupdel`, while one of the tool's users or groups still exists, it gives
 //!     each folder to root with `chown -R 0:0`, so a user or group that later gets a freed id
 //!     cannot read it. A second run finds no user or group, so it runs no `chown`.
-//! 5.  It prints the commands that remove the items on each target. It reverses nothing: a step
-//!     that stays applied stays.
+//! 5.  It prints a warning for each plan that is not settled, then the commands that remove the
+//!     items on each target. It reverses nothing: a step that stays applied stays.
 //!
 //! A failed command or removal stops the run with `uninstall_failed`, after the lines of what it
-//! removed so far, the `placed` lines, the target names and the target commands. The scope file
+//! removed so far, the `placed` lines, the target names, the warnings and the target commands. The scope file
 //! may be gone by then, so a second run may not name the targets. A second run goes on from
 //! there, and after a whole run it removes nothing.
 //!
@@ -44,6 +44,7 @@ use std::thread;
 
 use nix::unistd::Uid;
 use serde_json::{Value, json};
+use web::{Fold, PlanState};
 
 use crate::output::Outcome;
 use crate::record::RETRY_DELAY;
@@ -95,8 +96,10 @@ const PROBE_KEY: [&str; 2] = [
 ///
 /// 1.  The sockets close, so no new call starts.
 /// 2.  The loop waits for the fixes that run. `RuntimeMaxSec=300` of their units ends the wait.
-/// 3.  Each fix has its name in `pending` by now, and a person undoes what must not stay. The line
-///     that says so is a comment of the shell.
+/// 3.  Each fix has its name in `pending` by now, and the timer list names the ones that still wait
+///     for their confirm. A person undoes what must not stay. The two lines that say so are comments
+///     of the shell. The second one also warns when the record of the tool's machine names no open
+///     plan.
 /// 4.  The guard timers stop, so none fires later and runs a helper that is gone. The next loop
 ///     waits for a reverse that has started.
 /// 5.  The rest goes, the state folders last. The boot unit is disabled while its file still
@@ -104,11 +107,13 @@ const PROBE_KEY: [&str; 2] = [
 ///     restart of the target. `userdel` has no `-r`, because it refuses a home folder that root
 ///     owns. `/etc/sudoers.d/seawall` and the two folders in `/var/lib` are from an earlier
 ///     version.
-pub(crate) const TARGET_COMMANDS: [&str; 16] = [
+pub(crate) const TARGET_COMMANDS: [&str; 18] = [
     "systemctl disable --now seawall-check.socket seawall-fix-ssh.socket seawall-fix-account.socket seawall-fix-firewall.socket",
     "while systemctl list-units --plain --no-legend --state=activating,active,deactivating 'seawall-fix-*@*.service' | grep -q .; do sleep 1; done",
     "/usr/local/sbin/seawall-helper inspect pending",
+    "systemctl --no-pager list-timers 'seawall-reverse-*'",
     "# Undo each listed plan that must not stay: /usr/local/sbin/seawall-helper reverse <plan id>",
+    "# WARNING: a plan with a timer still waits for its confirm. The next command stops its automatic undo, so its step then stays",
     "systemctl stop 'seawall-reverse-*.timer'",
     "while systemctl list-units --plain --no-legend --state=activating,active,deactivating 'seawall-reverse-*.service' | grep -q .; do sleep 1; done",
     "systemctl stop 'seawall-check@*.service'",
@@ -167,11 +172,45 @@ impl Placed {
     }
 }
 
-/// What step 1 read: the fingerprint and the `placed` lines of the record, or why it could not
-/// read it.
+/// A plan that the record does not settle: its step can be in force on the target.
+struct OpenPlan {
+    id: String,
+    target: String,
+}
+
+/// The open plans, in the order of their first lines. These are the plans that the recovery of the
+/// gateway calls open. In the state `Applied`, a plan has its confirm.
+fn open_plans(fold: &Fold) -> Vec<OpenPlan> {
+    fold.plans()
+        .iter()
+        .filter(|plan| match plan.state {
+            PlanState::Applying
+            | PlanState::ReverseDue
+            | PlanState::Reversing
+            | PlanState::ReverseFailed
+            | PlanState::Unknown => true,
+            PlanState::Planned
+            | PlanState::NotKept
+            | PlanState::Expired
+            | PlanState::Approved
+            | PlanState::Applied
+            | PlanState::Failed
+            | PlanState::Reversed => false,
+        })
+        .map(|plan| OpenPlan {
+            id: plan.id.clone(),
+            target: plan.server.clone(),
+        })
+        .collect()
+}
+
+/// What step 1 read: the fingerprint, the `placed` lines and the open plans of the record, or why
+/// it could not read it.
+#[derive(Default)]
 struct Record {
     fingerprint: Option<String>,
     placed: Vec<Value>,
+    open: Vec<OpenPlan>,
     error: Option<String>,
 }
 
@@ -181,29 +220,29 @@ fn read_record(record: &Path) -> Record {
     if let Err(e) = fs::symlink_metadata(record)
         && e.kind() == io::ErrorKind::NotFound
     {
-        return Record {
-            fingerprint: None,
-            placed: Vec::new(),
-            error: None,
-        };
+        return Record::default();
     }
     let read = || {
-        let mut placed = Placed::default();
-        evidence::read_chain(record, |line| placed.line(line)).map(|fp| (fp, placed.0))
+        let (mut placed, mut fold) = (Placed::default(), Fold::default());
+        evidence::read_chain(record, |line| {
+            fold.line(&line);
+            placed.line(line);
+        })
+        .map(|fp| (fp, placed.0, open_plans(&fold)))
     };
     match read().or_else(|_| {
         thread::sleep(RETRY_DELAY);
         read()
     }) {
-        Ok((fp, placed)) => Record {
+        Ok((fp, placed, open)) => Record {
             fingerprint: Some(fp),
             placed,
+            open,
             error: None,
         },
         Err(e) => Record {
-            fingerprint: None,
-            placed: Vec::new(),
             error: Some(e.to_string()),
+            ..Record::default()
         },
     }
 }
@@ -385,35 +424,50 @@ fn placed_text(line: &Value) -> String {
     format!("placed {} {} {outputs}", text("target"), text("corr"))
 }
 
+/// The warning about an open plan, for the lines before the target commands.
+fn open_text(plan: &OpenPlan) -> String {
+    format!(
+        "warning: plan {} on {} is not settled. Its step can still be in force, and the commands \
+         below remove its undo",
+        plan.id, plan.target
+    )
+}
+
 /// What the operator still needs after a run, whole or failed: the lines and the JSON fields of
-/// the unreadable record, the `placed` lines, the unreadable scope file, the target names and
-/// the commands to run on each target. A failed run prints them too, because it may have
+/// the unreadable record, the `placed` lines, the unreadable scope file, the target names, the
+/// open plans and the commands to run on each target. A failed run prints them too, because it may have
 /// removed the scope file already, and a second run can no longer name the targets.
 fn target_part(
-    placed: Vec<Value>,
-    record_error: &Option<String>,
+    record: &Record,
     targets: Vec<String>,
     scope_error: Option<String>,
 ) -> (Vec<String>, Vec<(&'static str, Value)>) {
     let mut lines = Vec::new();
-    if let Some(error) = record_error {
+    if let Some(error) = &record.error {
         lines.push(format!("record unreadable: {error}"));
     }
-    lines.extend(placed.iter().map(placed_text));
+    lines.extend(record.placed.iter().map(placed_text));
     if let Some(detail) = &scope_error {
         lines.push(format!("scope file unreadable: {detail}"));
     }
     lines.extend(targets.iter().map(|name| format!("target: {name}")));
+    lines.extend(record.open.iter().map(open_text));
     lines.extend(
         TARGET_COMMANDS
             .iter()
             .map(|command| format!("on each target: {command}")),
     );
+    let open: Vec<Value> = record
+        .open
+        .iter()
+        .map(|plan| json!({ "plan_id": plan.id, "target": plan.target }))
+        .collect();
     let fields = vec![
-        ("placed", Value::from(placed)),
+        ("placed", json!(record.placed)),
         ("targets", json!(targets)),
+        ("open_plans", Value::from(open)),
         ("target_commands", json!(TARGET_COMMANDS)),
-        ("record_error", json!(record_error)),
+        ("record_error", json!(record.error)),
         ("scope_error", json!(scope_error)),
     ];
     (lines, fields)
@@ -445,8 +499,7 @@ pub(crate) fn uninstall(root: &Path) -> Outcome {
     let given = match result {
         Ok(given) => given,
         Err(detail) => {
-            let (target_lines, target_json) =
-                target_part(record.placed, &record.error, targets, scope_error);
+            let (target_lines, target_json) = target_part(&record, targets, scope_error);
             let mut outcome = Outcome::failure("uninstall_failed", detail, record.fingerprint);
             outcome.json.insert("removed".into(), removed);
             for (key, value) in target_json {
@@ -477,8 +530,7 @@ pub(crate) fn uninstall(root: &Path) -> Outcome {
             content_dir.display()
         ));
     }
-    let (target_lines, target_json) =
-        target_part(record.placed, &record.error, targets, scope_error);
+    let (target_lines, target_json) = target_part(&record, targets, scope_error);
     lines.extend(target_lines);
 
     let content_json = kept_content.then(|| kept_json(&content_dir, given.content));
