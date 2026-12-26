@@ -484,7 +484,8 @@ The checks for password login and for the restricted port also read a fact throu
 `undo_sentences()` says who takes the change back later, with which command, and what comes back.
 It also says that a restart of the gateway loses an applied plan, and names the `reverse` that root then runs on the target.
 For the firewall fix, it says last that the table folder stays after an undo.
-`apply` performs these lists and the fix card shows them, so neither has an action of its own.
+The helper and the fix card both read `first`, `save`, `change` and `keep` from the recipe.
+The card leaves out `before`, because its checks change nothing.
 `Recipe::text` writes down everything that the recipe says, one quoted value for each line: the title, the effect, the preparation, the reason, the worst effect, the rights, the sentences of the undo, each action of each list, the marks of the table file, the undo for each case of the saved state, and the undo timer of a step with a guard delay.
 An action gives its sentence and each value that it holds, also the ones that the sentence leaves out, such as the words of a program, its input and the text of a file.
 `Recipe::checksum` is the SHA-256 of that text, and the plan block holds it ("Approver-signed plans").
