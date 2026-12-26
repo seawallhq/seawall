@@ -373,7 +373,7 @@ Only the `check` lines of the runs `check` and `retest` have these entries. The 
 
 In a run, the gateway adds an entry to a `clean` line. It also adds one to a `finding` line that does not have the item, when no read of the check failed. A read whose value the check cannot use counts as failed too. Its result then has a `value` and no `read_reason`.
 
-The host key of the target must be the one in the block of the declined plan. An `intent` line with action `apply` or `reverse` means that Seawall did change a setting. It ends the entries of that step on the target, for the same account or port.
+The host key of the target must be the one in the block of the declined plan. An `intent` line with action `apply` or `reverse` means that Seawall can have changed a setting. It ends the entries of that step on the target, for the same account or port.
 
 A line has at most 20 entries. `not_changed_by_seawall_more` then holds the number of the others. Both fields are missing when there is nothing to say. They change no state.
 

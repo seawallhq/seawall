@@ -1238,7 +1238,9 @@ reason, Ctrl-C stops:
 The record keeps the reason, and nobody can remove it later.
 The reason has at most 600 characters on one line.
 It has no control character, no invisible character and no blank except the ordinary space.
-For another text, the command prints `Use at most 600 characters, on one line, with no control characters.` and asks again.
+For another text, the command prints `Use at most 600 characters, on one line, with ordinary spaces and no control or invisible characters.` and asks again.
+It does the same when more text follows the line, such as the second line of a pasted text.
+It drops that text and sends nothing.
 No option gives the reason, and none leaves the question out.
 The end of the input declines nothing.
 

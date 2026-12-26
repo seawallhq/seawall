@@ -1369,7 +1369,8 @@ A hardware key there stops only the theft of the key.
     A `finding` line shows it for a missing item, and only when no read of the check failed, because a value that broke off can hide an item.
     A value that the check cannot use (`unexpected_value`) is a failed read too, also when the target sent it without an error, so `Evaluation::read_failed` of the library decides this and not the `read_reason` of the results.
     The host key of the target must be the one in the declined block.
-    An `intent` line of the same step with the same first word on the target removes the entry, because Seawall then did change that setting.
+    An `intent` line of the same step with the same first word on the target ends the `not_changed_by_seawall` entries of the finding, because Seawall can then have changed that setting.
+    `declined_before` still gives the decline, because the `intent` line comes before the step, which can fail with nothing changed.
     The state of a check line never depends on a decline.
 *   **Write order.** An intent is written and flushed to disk before the action starts.
     If that write fails, the action does not start.

@@ -3972,6 +3972,18 @@ fn fix_decline_asks_sends_and_then_prints_the_commands() {
         (
             &[(WHY, &long), (WHY, "a\tb\n"), (WHY, "ours, café\n")],
             Some(declined_response()),
+            ours.clone(),
+            None,
+        ),
+        // A pasted text of several lines asks again, also when its first line is empty. Its last line
+        // has no line feed.
+        (
+            &[
+                (WHY, "\nours"),
+                (WHY, "ours\nsystemctl restart sshd"),
+                (WHY, "ours, café\n"),
+            ],
+            Some(declined_response()),
             ours,
             None,
         ),

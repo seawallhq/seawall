@@ -685,6 +685,7 @@ A block of version 1 has no `finding` and no `recipe`, and every part refuses it
     A decline carries no signature: a signature over the block is an approval, whatever the person meant by it.
     The card and the question go to `/dev/tty` and the answer comes from there, so nobody answers a question about a card that went to a file.
     The command drops the keys that were pressed before a question, with `tcflush`.
+    When more text follows the line with the reason, it drops that text and asks for the reason again, so the record never keeps only the first line of a pasted text.
     The question is not a lock, because a program that runs as the approver can type the letter too.
     No option answers it.
 *   **On the tool's machine.** `seawall fix approve <plan>...` asks the gateway for each block (`plan_show`), refuses a plan whose `state` is not `pending` (`plan_not_pending`), reads the key file, shows the fix card of each plan and asks its question, asks once for the key's passphrase, signs each block with the `ssh-key` crate, and sends `fix_approve`.

@@ -44,8 +44,9 @@ struct Declined {
     step: String,
     /// The first word of the step, such as the account or the port.
     word: Option<String>,
-    /// The keys that an item of the finding can have. `None` for a check that the library does not
-    /// know: then nothing can tell whether the finding is gone.
+    /// The keys that an item of the finding can have. `None` when no line gets a mark: for a check that
+    /// the library does not know, because nothing can tell whether the finding is gone, and after an
+    /// `intent` line for the same setting.
     items: Option<Vec<String>>,
     /// The time of the first check line that showed the finding gone, until a line has it again.
     since: Option<String>,
@@ -123,14 +124,18 @@ impl Declines {
                     self.0.insert(finding, declined);
                 }
             }
-            // From here on, Seawall did change the setting.
+            // From here on, Seawall can have changed the setting, so no line says that it did not. The
+            // decline stays for `before`: the line comes before the step, which can still fail.
             ("intent", Some("apply" | "reverse")) => {
                 if let Some((step, word)) = step_of(line.outputs) {
-                    self.0.retain(|finding, declined| {
-                        finding.0 != target
-                            || declined.step != step
-                            || declined.word.as_deref() != word
-                    });
+                    for (finding, declined) in &mut self.0 {
+                        if finding.0 == target
+                            && declined.step == step
+                            && declined.word.as_deref() == word
+                        {
+                            declined.items = None;
+                        }
+                    }
                 }
             }
             ("check", _) => self.check(target, line.outputs),
@@ -553,16 +558,22 @@ mod tests {
     #[test]
     fn a_finding_was_declined_before_by_another_plan_of_the_same_machine() {
         let login = block("p0000000000000001", None);
-        let memory = memory(&[plan_line(Kind::Decline, "fix_decline", &login)]);
         let later = block("p0000000000000009", None);
-        assert_eq!(
-            memory.before(&later),
-            json!({ "plan_id": login.plan_id, "at": T0, "by": "alice", "reason": "ours" })
-        );
+        let mut lines = vec![plan_line(Kind::Decline, "fix_decline", &login)];
+        let declined = memory(&lines);
+        // An apply that began can have changed nothing.
+        let applied = block("p0000000000000005", None);
+        lines.push(plan_line(Kind::Intent, "apply", &applied));
+        for memory in [&declined, &memory(&lines)] {
+            assert_eq!(
+                memory.before(&later),
+                json!({ "plan_id": login.plan_id, "at": T0, "by": "alice", "reason": "ours" })
+            );
+        }
         let mut moved = later;
         moved.host_key = host("B");
         for block in [login, moved] {
-            assert_eq!(memory.before(&block), Value::Null);
+            assert_eq!(declined.before(&block), Value::Null);
         }
     }
 }

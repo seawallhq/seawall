@@ -8,10 +8,12 @@
 //! the question.
 
 use std::fs::{File, OpenOptions};
-use std::io::{self, BufRead, BufReader, Write};
+use std::io::{self, BufRead, BufReader, Read, Write};
 
 use gateway::limits::{MAX_REASON, valid_reason};
-use nix::sys::termios::{FlushArg, tcflush};
+use nix::sys::termios::{
+    FlushArg, LocalFlags, SetArg, SpecialCharacterIndices, tcflush, tcgetattr, tcsetattr,
+};
 use protocol::by_hand::{ByHand, wrapped};
 use protocol::plan_block::PlanBlock;
 use protocol::recipe::{Action, CONFIRMED, Guard, PlanId, Recipe, STOPPING};
@@ -37,7 +39,8 @@ const REASON: &str = "Why? This goes into the record, so write no secret. Enter 
                       Ctrl-C stops:";
 
 /// What stands before [`REASON`] when it comes again.
-const REASON_FORM: &str = "Use at most 600 characters, on one line, with no control characters.";
+const REASON_FORM: &str = "Use at most 600 characters, on one line, with ordinary spaces and no \
+                           control or invisible characters.";
 const _: () = assert!(MAX_REASON == 600);
 
 /// Where the text of an entry comes from.
@@ -359,6 +362,9 @@ pub(super) trait Terminal {
     fn drop_typed(&mut self) -> io::Result<()>;
     /// Reads one line with its line feed. Without one, the input has ended.
     fn read_line(&mut self) -> io::Result<Vec<u8>>;
+    /// Drops what follows a line that was read, such as the other lines of a pasted text, and says
+    /// whether there was any.
+    fn drop_rest(&mut self) -> io::Result<bool>;
 }
 
 /// `/dev/tty`. The screen and the question go there and the answer comes from there, so a person never
@@ -385,6 +391,31 @@ impl Terminal for Tty {
         let mut line = Vec::new();
         BufReader::new(&self.0).read_until(b'\n', &mut line)?;
         Ok(line)
+    }
+
+    /// A terminal in line mode does not report a last line that has no line feed yet. So this reads
+    /// without the line mode until nothing comes for 0.2 seconds. The keys that send a signal are off in
+    /// that time, because a signal could end the command before it sets the mode back.
+    fn drop_rest(&mut self) -> io::Result<bool> {
+        let before = tcgetattr(&self.0)?;
+        let mut now = before.clone();
+        now.local_flags
+            .remove(LocalFlags::ICANON | LocalFlags::ISIG);
+        now.control_chars[SpecialCharacterIndices::VMIN as usize] = 0;
+        now.control_chars[SpecialCharacterIndices::VTIME as usize] = 2;
+        tcsetattr(&self.0, SetArg::TCSANOW, &now)?;
+        let mut rest = [0; 1024];
+        let mut any = false;
+        let read = loop {
+            match self.0.read(&mut rest) {
+                Ok(0) => break Ok(any),
+                Ok(_) => any = true,
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+                Err(e) => break Err(e),
+            }
+        };
+        tcsetattr(&self.0, SetArg::TCSANOW, &before)?;
+        read
     }
 }
 
@@ -422,8 +453,9 @@ pub(super) fn ask(
     }
 }
 
-/// Asks for the reason of a decline until it has the form that the gateway takes. The inner `None` is
-/// Enter alone, a decline with no reason. The outer `None` is the end of the input, which declines
+/// Asks for the reason of a decline until it has the form that the gateway takes. A line with more text
+/// after it is no answer, because the record would keep only a part of a pasted reason. The inner `None`
+/// is Enter alone, a decline with no reason. The outer `None` is the end of the input, which declines
 /// nothing.
 pub(super) fn ask_reason(terminal: &mut impl Terminal) -> io::Result<Option<Option<String>>> {
     let mut form = String::new();
@@ -433,6 +465,10 @@ pub(super) fn ask_reason(terminal: &mut impl Terminal) -> io::Result<Option<Opti
         let line = terminal.read_line()?;
         if !line.ends_with(b"\n") {
             return Ok(None);
+        }
+        if terminal.drop_rest()? {
+            form = wrapped(REASON_FORM, "", "");
+            continue;
         }
         match std::str::from_utf8(&line).map(str::trim) {
             Ok("") => return Ok(Some(None)),
@@ -565,6 +601,10 @@ mod tests {
         fn read_line(&mut self) -> io::Result<Vec<u8>> {
             let line = self.lines.pop().ok_or(io::ErrorKind::Other)?;
             Ok(line.into())
+        }
+
+        fn drop_rest(&mut self) -> io::Result<bool> {
+            Ok(false)
         }
     }
 
