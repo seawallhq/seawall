@@ -43,11 +43,13 @@
 //! read-only file system, so the three modes ask for that themselves ([`writable`]).
 //!
 //! `apply` first checks the signed plan block of its standard input, when one comes
-//! ([`crate::signature`]), and claims the block's nonce as its first change under the first lock,
-//! before it waits for the second. Only two checks under that lock come before the claim and leave
-//! the block unused: the folder of the kind is not read-only ([`writable`]), and no folder of the
-//! names is lost ([`Folders::names_are_there`]). A check that fails later leaves a used block.
-//! `apply cancel` makes the same checks of the block and claims the nonce, and does nothing else.
+//! ([`crate::signature`]), and compares the checksum of its own recipe with the one in the block.
+//! Then it claims the block's nonce as its first change under the first lock, before it waits for
+//! the second. Only two checks under that lock come before the claim and leave the block unused:
+//! the folder of the kind is not read-only ([`writable`]), and no folder of the names is lost
+//! ([`Folders::names_are_there`]). A check that fails later leaves a used block. `apply cancel`
+//! makes the same checks of the block, except the comparison of the recipe, and claims the nonce,
+//! and does nothing else.
 //!
 //! What a step changes, and how it is taken back, is a [`Recipe`] of `protocol`. This file holds
 //! the order that every step type shares: the locks, the signed plan, the marks and the exit codes.
@@ -470,13 +472,12 @@ pub fn cancel(
 }
 
 /// `apply <step type> <parameter>... <plan id> [<guard delay>]`, after [`crate::parse_args`]
-/// accepted the words, with `input`, the bytes of its standard input: checks the signed plan
-/// block of `input` before any change ([`signature::check`]), compares the checksum of its own recipe
+/// accepted the words, with `input`, the bytes of its standard input: checks the signed plan block
+/// of `input` before any change ([`signature::check`]), compares the checksum of its own recipe
 /// with the signed one, saves the prior state, schedules the reverse timer when a guard delay is
-/// given, then runs the step. A step that fails is
-/// restored at once. A signed block's nonce is claimed as the first change under the first lock, so
-/// every check after it that fails leaves a used block. The saved state records the signature in its
-/// file `signature`.
+/// given, then runs the step. A step that fails is restored at once. A signed block's nonce is
+/// claimed as the first change under the first lock, so every check after it that fails leaves a
+/// used block. The saved state records the signature in its file `signature`.
 pub fn apply(
     target: &dyn Target,
     step: StepType,

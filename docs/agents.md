@@ -854,10 +854,10 @@ So it takes no passphrase from a pipe, a file or `/dev/null`.
 The command signs each plan's block with the approver's key, as "Approver-signed plans" in [designs/check_library.md](designs/check_library.md) describes.
 First it sends `{"op":"plan_show","plan_id":"<plan>"}` for each plan, in the order given.
 It checks that the block's SHA-256 is `block_sha256`, that the block parses, and that it names the plan id and the target of the answer.
+Any other answer is `bad_response`, and a refusal stops the command with `seawall: fix approve refused: <reason>`, such as `unknown_plan`.
 It also compares the checksum of the recipe in the block with that of its own recipe.
 When they differ, it ends with `recipe_mismatch`.
 The texts of the card come from the command, so after a difference they do not describe the recipe in the block.
-Any other answer is `bad_response`, and a refusal stops the command with `seawall: fix approve refused: <reason>`, such as `unknown_plan`.
 Then it prints the fix card of each plan, from the block:
 
 ```text example

@@ -195,7 +195,12 @@ After the update, a certificate search no longer asks Cert Spotter, unless you [
 
 1.  While the installed version still runs, settle each open plan, as "Uninstall" says. A plan that ended `reverse_failed` or `unknown` is open too. [agents.md](agents.md), "Recovery at start", says how to settle it. Then make and approve no plan until the services have restarted in step 6. A restart of the gateway drops each pending plan.
 
-    This version does not read the signed text of a plan from an earlier version. If you leave such a plan open, the gateway can refuse every new fix for its target with `target_busy`. The `outcome` line of the plan then has the reason `block_not_used` and the `cancel` error `plan_malformed`.
+    This version does not read the signed text of a plan from an earlier version. If you leave such a plan open, the gateway can refuse every new fix for its target with `target_busy`. If the plan is in state `unknown`, its `outcome` line says why it is still open:
+
+    *   While the target has a helper that this version does not know, the line has the reason `helper_checksum_mismatch`, and `cancel` is null.
+    *   With a helper that this version knows, the line has the reason `block_not_used` and the `cancel` error `plan_malformed`. This lasts until 5 minutes after the plan expires.
+
+    If `seawall scope check` prints `helper_checksum_mismatch` for the target, first install the new helper there, as step 7 says. Before that, neither `seawall fix settle <target>` nor a restart of the gateway settles the plan.
 
     Wait until 5 minutes after the plan expires, which is at most 7 days after somebody made it. Then run `seawall fix settle <target>`. The command is for plans in state `unknown`. For a plan in state `reverse_failed`, its output says what to do. If the fix is still applied on the target, an approver must also run `seawall fix reverse <plan>`.
 
