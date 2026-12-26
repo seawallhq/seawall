@@ -79,6 +79,7 @@ The kinds of version 3 record these events:
 *   `discovery`: a run found a host of a domain, saw a change of it, or found that it is gone. The state is `null`.
 
 The `outcome` states `completed` and `stopped` give the end of a run on domains. "Lines of domain assessment" gives the fields of the lines that the gateway writes today.
+
 The kinds of version 4 record these events:
 
 *   `model_call`: a call to a model ended. The state is `answered` when the model gave a usable answer and `failed` when it did not. It is `refused` when the model service refused the call.
@@ -204,6 +205,7 @@ A `discovery` line says what the run knows about one host. An unchanged host get
 *   The host is new, came back, or is gone.
 *   Its alias, its addresses, their class or their provider changed.
 *   The run learnt an owner or a reverse name that an earlier run did not get.
+*   An owner or a reverse name is still missing, and the reason is now a final one, such as `http_404`. The earlier reason was one that can pass, such as `timeout`. Later runs do not ask again.
 *   A certificate search names the host for the first time.
 
 The line has these fields:
@@ -227,7 +229,7 @@ A `check` line of a `discover` has the state `finding`, `clean`, `check_failed` 
 *   `results` holds one result with `address`, `port`, `value`, `state`, `reason` and `evidence`. `address` and `port` are `null`. `value` is what the DNS answers say, and `null` when one of them failed. `evidence` is a list of texts.
 *   `reason` of the line is that of its result, and `null` for `finding` and `clean`. `not_checked` has `no_spf`, `no_dmarc`, `no_selector`, `no_mx` or `no_cname`: the record that the check reads is not there. `check_failed` says why a DNS answer failed, such as `timeout` or `servfail`. It is `servers_disagree` when two name servers of the domain hold different records, and `time_limit` when the 30 minutes ended first.
 *   The check `cname-dangling` has a line for each host that is an alias, and one more when the alias is removed. The line comes before the `discovery` line of the host.
-*   A `stop` before the last answer about the domain itself gives nine lines with the state `not_checked`, the reason `stopped` and no result. A `stop` during the search for hosts gives such a line for some hosts: those that are an alias in the record and have no `check` line of this run. No `discovery` line follows it.
+*   A `stop` before the last answer about the domain itself gives nine lines with the state `not_checked`, the reason `stopped` and no result. A `stop` during the search for hosts gives such a line for some hosts: those that are an alias in the record and have no `check` line of this run. When the `stop` comes between the `check` line and the `discovery` line of one host, that `discovery` line is still written. No other one follows the `stop`.
 
 The `outcome` of both kinds of run has one of these states:
 

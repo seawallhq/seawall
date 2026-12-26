@@ -762,10 +762,13 @@ mod tests {
 
     use std::cell::{Cell, RefCell};
     use std::fs;
+    use std::os::unix::fs::PermissionsExt;
     use std::path::PathBuf;
     use std::sync::atomic::{AtomicBool, Ordering};
 
-    use crate::tests::test_gateway;
+    use domain::hosts::Host;
+
+    use crate::tests::{test_gateway, test_gateway_with};
 
     /// A start that keeps the work of each run and runs nothing. While `fails` is set, it drops the
     /// work and gives an error, as a spawn that fails does.
@@ -904,6 +907,39 @@ mod tests {
         let work = gateway.check_settings_of(&run, "a.example", &[], &[], &answered);
         let ended = runtime().unwrap().block_on(work);
         assert_eq!(ended, (State::Failed, Vec::new()));
+        fs::remove_dir_all(dir).unwrap();
+
+        // So is one that can read the hosts of the record and write no line of them. No service answers,
+        // so the known alias gets a check that failed. Each line needs a file of its own, and the closed
+        // folder takes none.
+        if nix::unistd::geteuid().is_root() {
+            crate::skip::skip("root writes to a folder of any mode");
+            return;
+        }
+        let (gateway, dir) = test_gateway_with("discover-host-lines", 1);
+        let run = discover("r1");
+        let host = Host {
+            names: vec!["www.a.example".into(), "lb.example".into()],
+            cname: Some("lb.example".into()),
+            addresses: Vec::new(),
+            sources: BTreeSet::new(),
+            wildcard_certificate: false,
+            new: true,
+            gone: false,
+        };
+        let line = HostLine::Found(host);
+        assert!(gateway.write_host(&run, "a.example", "www.a.example", line));
+        let mode = |mode| {
+            let mode = fs::Permissions::from_mode(mode);
+            fs::set_permissions(&gateway.config.record, mode).unwrap();
+        };
+        mode(0o500);
+        let end = Instant::now() + Duration::from_secs(1800);
+        let work = gateway.find_hosts(&run, "a.example", &[], end);
+        let ended = runtime().unwrap().block_on(work);
+        assert_eq!(ended, (State::Failed, None));
+        mode(0o700);
+        assert_eq!(lines(&gateway).len(), 1);
         fs::remove_dir_all(dir).unwrap();
     }
 

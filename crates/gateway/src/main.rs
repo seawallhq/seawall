@@ -5648,7 +5648,7 @@ pub(crate) mod tests {
     }
 
     /// The same with record files of at most `max_bytes`.
-    fn test_gateway_with(name: &str, max_bytes: u64) -> (Arc<Gateway>, PathBuf) {
+    pub(crate) fn test_gateway_with(name: &str, max_bytes: u64) -> (Arc<Gateway>, PathBuf) {
         let dir = std::env::temp_dir().join(format!("gwu-{}-{name}", process::id()));
         let _ = fs::remove_dir_all(&dir);
         let record = dir.join("record");
