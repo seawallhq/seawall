@@ -6,10 +6,10 @@
 //! file. The value is printed as the file has it, except where two spellings mean the same to the
 //! program and a check compares one: `yes` and `no` of systemd, the action words of auditd in lower
 //! case, whole numbers in their shortest form, a `UMASK` that starts with `0` as three octal digits,
-//! a `ProcessSizeMax` of zero as `0`, and `unlock_time = never` as `0`. Of a URL, only the scheme, the
-//! host and the port are printed, and only the scheme when the host is not certain. A key that has no
-//! value of its own prints `present`. A line that the program refuses is an error, so a file that the
-//! program does not start with never gives a value.
+//! and `unlock_time = never` as `0`. Of a URL, only the scheme, the host and the port are printed, and
+//! only the scheme when the host is not certain. A key that has no value of its own prints `present`. A
+//! line that the program refuses is an error, so a file that the program does not start with never
+//! gives a value.
 
 use super::{ParseError, all_digits, is_space};
 use crate::tables::{ConfigFile, ConfigParser};
@@ -487,13 +487,6 @@ fn assignment(section: &str, key: &str, value: &str) -> Assignment {
             None if is_size(value) => Assignment::Set(value.to_string()),
             None => Assignment::Ignored,
         },
-        // Every way to write zero, such as `0K`, is the same size.
-        (_, "ProcessSizeMax") if is_size(value) && !value.contains(|c| matches!(c, '1'..='9')) => {
-            Assignment::Set("0".to_string())
-        }
-        (_, "ProcessSizeMax") if is_size(value) || value == "infinity" => {
-            Assignment::Set(value.to_string())
-        }
         (_, "ForwardToSyslog") => boolean(value).map_or(Assignment::Ignored, yes_or_no),
         (_, "NTP" | "URL") if value.is_empty() => Assignment::Clear,
         (_, "NTP") => Assignment::Add(

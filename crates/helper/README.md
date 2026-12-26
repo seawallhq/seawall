@@ -232,8 +232,9 @@ It takes no lock.
 `apt_sources` reads `/etc/apt/sources.list` first and then the files of `/etc/apt/sources.list.d/`, sorted by name.
 It runs no program.
 As apt does, it ignores a path that leads to no regular file.
+`apt_sources_unsigned` reads the same files in the same way.
 
-The files of each of these two facts have a size limit and a count limit, and the fact exits 1 above them.
+The files of each of these three facts have a size limit and a count limit, and the fact exits 1 above them.
 [helper/install.md](../../helper/install.md), "The package facts", gives the values and the limits.
 
 `sysctl` reads one file of `/proc/sys`, and `sysctl_persisted` reads the files of the `sysctl.d` folders.

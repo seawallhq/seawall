@@ -16,7 +16,7 @@ use generated_input::proptest::prelude::*;
 use generated_input::proptest::sample::{Index, select};
 use generated_input::{Limits, check, child, edited, read, read_within, seeds};
 use protocol::facts::Fact;
-use protocol::parse::apt_sources::{Format, apt_sources};
+use protocol::parse::apt_sources::{Format, apt_sources, apt_sources_unsigned};
 use protocol::parse::config::{MAX_INCLUDE_DEPTH, Texts, value};
 use protocol::parse::nft::{Firewall, firewall};
 use protocol::parse::nft_input::{RuledPorts, firewall_input, seawall_tables};
@@ -372,6 +372,9 @@ fn edited_apt_sources() {
         for format in [Format::OneLine, Format::Deb822] {
             let files = [(format, text.clone())];
             let _ = fact(Fact::AptSources, &text, || apt_sources(&files));
+            let _ = fact(Fact::AptSourcesUnsigned, &text, || {
+                apt_sources_unsigned(&files)
+            });
         }
         Ok(())
     });

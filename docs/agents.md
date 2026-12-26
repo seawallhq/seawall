@@ -2181,7 +2181,7 @@ For `file_meta`, it is the path id, also the argument of the read, such as `pass
 For `glob_meta` and `sshd_host_keys`, it is the path of the file.
 For `sudo_defaults`, it is the setting, such as `!use_pty`.
 For `package_versions`, it is the name and the architecture of the package, such as `libc6:amd64`.
-For `sudo_rules` and `apt_sources`, it is the whole line.
+For `sudo_rules`, `apt_sources` and `apt_sources_unsigned`, it is the whole line.
 For `listening_ports`, the key is the protocol and the port, such as `tcp/8081`.
 Two services on one port give two items with the same key.
 The `fields` are all fields of the line.

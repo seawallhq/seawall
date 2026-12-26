@@ -88,6 +88,7 @@ facts! {
     ApproverKeys = approver_keys::APPROVER_KEYS,
     AptSetting = apt_setting::APT_SETTING,
     AptSources = apt_sources::APT_SOURCES,
+    AptSourcesUnsigned = apt_sources::APT_SOURCES_UNSIGNED,
     AuditRuleset = audit::AUDIT_RULESET,
     AuditRulesetPersisted = audit::AUDIT_RULESET_PERSISTED,
     AuditStatus = audit::AUDIT_STATUS,

@@ -547,6 +547,16 @@ fn an_item_of_apt_sources_and_package_versions_has_its_own_key() {
     let value = format!("{first}\n{second}\ndeb-src http://a.example/*** trixie main");
     assert_eq!(keys(&sources, Fact::AptSources, &value), [first, second]);
     assert_eq!(keys(&sources, Fact::AptSources, "none"), [""; 0]);
+    let unsigned = read(
+        "apt_sources_unsigned",
+        "{ 1 = { equals = \"trusted\" } }",
+        ", unset_is = \"clean\"",
+    );
+    let trusted = [format!("trusted {first}"), format!("trusted {second}")];
+    assert_eq!(
+        keys(&unsigned, Fact::AptSourcesUnsigned, &trusted.join("\n")),
+        trusted
+    );
     // Two sources that print the same line are one item.
     let value = format!("{first}\n{second}\n{first}");
     assert_eq!(keys(&sources, Fact::AptSources, &value), [first, second]);

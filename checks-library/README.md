@@ -320,8 +320,8 @@ The area `boot` has `boot-os-supported`, which "The release check" describes, an
 
 | Check | A finding when | Class | Profiles |
 | --- | --- | --- | --- |
-| `boot-apt-authenticated` | A global setting of APT accepts unsigned packages or package lists | Human-only | Both |
-| `boot-auto-security-updates` | `APT::Periodic::Unattended-Upgrade` is not `1`, `1d` or `always`, or the package `unattended-upgrades` is not installed | Human-only | Both |
+| `boot-apt-authenticated` | A global setting of APT, or the option `trusted` or `allow-insecure` of a package source, accepts unsigned packages or package lists | Human-only | Both |
+| `boot-auto-security-updates` | `APT::Periodic::Unattended-Upgrade` is not `1`, `1d` or `always`, `APT::Periodic::Enable` is `0`, or the package `unattended-upgrades` is not installed | Human-only | Both |
 | `boot-grub-password` | GRUB has no superuser with a password | Human-only | `strict` |
 | `boot-apparmor-at-boot` | The kernel started with `apparmor=0`, or with `security=` and another module | Human-only | Both |
 | `boot-apparmor-enforce` | An AppArmor profile is in complain mode | Human-only | `strict` |
@@ -337,11 +337,14 @@ The area `boot` has `boot-os-supported`, which "The release check" describes, an
 | `boot-max-logins` | The limit on sessions for `*` in `limits.conf` and `limits.d` is unset or above 10 | Reversible, the fix is not built yet | `strict` |
 
 *   The steps of the four reversible checks are `config_set` and `file_restrict`, which the helper does not perform yet. `seawall fix plan` gives the advice of the check and makes no plan.
-*   `boot-apt-authenticated` does not read the options of each package source. A source with `trusted=yes` or `allow-insecure=yes` is no finding.
-*   `boot-auto-security-updates` does not read `APT::Periodic::Enable`. The value `0` there stops the updates, and the check stays clean. Another interval of a day or less, such as `12h`, is a finding although it works.
+*   `boot-apt-authenticated` has one item for each line of `apt_sources_unsigned`, and an exception covers one such line. The helper hides the path of most hosts, so two sources of one host can print the same line. The exception then also covers a source that somebody adds later. Before you accept one, read the source files of the target.
+*   `boot-apt-authenticated` does not read the options `allow-weak` and `allow-downgrade-to-insecure`, or the settings of APT with the same meaning.
+*   When the helper cannot read one entry of the package sources, `boot-apt-authenticated` is `check_failed`, unless a global setting of APT is a finding. The result then does not name an unsigned source, also when another file has one. [The package facts](../helper/install.md#the-package-facts) lists the entries that the helper refuses, some of which apt accepts. Correct the entry, then run the check again.
+*   `boot-auto-security-updates` gives a finding for another interval of a day or less, such as `12h`, although it works.
 *   `boot-apparmor-enforce` and `boot-apparmor-no-unconfined` need AppArmor. While `boot-apparmor-installed` is a finding, they are `not_checked` with `requirement_not_met`.
 *   `boot-apparmor-enforce` does not count profiles in unconfined mode, which limit almost nothing. `aa-status` lists them, and Debian 13 and Ubuntu 24.04 ship many.
 *   `boot-core-dumps-limited` and `boot-max-logins` read only the lines for `*`. A line for a user or a group wins over such a line. That user or group can then have another limit while the check is clean.
+*   `boot-max-logins` does not read `maxsyslogins`. `pam_limits` keeps one limit for both items, so a later line with `maxsyslogins` replaces the limit of `maxlogins`. The check stays clean then.
 *   `boot-coredump-storage-off` does not read `ProcessSizeMax`. With `ProcessSizeMax=0` alone, systemd still stores the dumps.
 *   `boot-apt-remove-unused` is about packages that nothing needed before the update. By default, `unattended-upgrades` removes only old kernel packages and the packages that its own run leaves behind.
 *   `boot-grub-cfg-perms` is a finding on the stock cloud images of Debian 13, Debian 12 and Ubuntu 22.04, which ship the file with mode `0644`. Ubuntu 24.04 ships it with `0600`.

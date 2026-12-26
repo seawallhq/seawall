@@ -240,7 +240,6 @@ fn the_files_that_the_images_do_not_have() {
         ),
         ("pwquality", "difok", &pwquality, &none, "unset"),
         ("coredump", "Storage", &coredump, &none, "none"),
-        ("coredump", "ProcessSizeMax", &coredump, &none, "0"),
         (
             "journal_upload",
             "URL",
@@ -626,6 +625,17 @@ fn systemd_values() {
             ("[Journal]\nCompress=no\nCompress=", Some("yes")),
             ("[Journal]\nCompress=1K", Some("1K")),
             ("[Journal]\nCompress=no\nCompress=maybe", Some("no")),
+            // systemd takes several parts, from the largest unit to the smallest.
+            ("[Journal]\nCompress=no\nCompress=1G 500M", Some("1G 500M")),
+            (
+                "[Journal]\nCompress=no\nCompress=1G500M 3",
+                Some("1G500M 3"),
+            ),
+            ("[Journal]\nCompress=no\nCompress=10.M", Some("10.M")),
+            ("[Journal]\nCompress=no\nCompress=+5K", Some("+5K")),
+            ("[Journal]\nCompress=no\nCompress=500M 1G", Some("no")),
+            ("[Journal]\nCompress=no\nCompress=1 5", Some("no")),
+            ("[Journal]\nCompress=no\nCompress=1G x", Some("no")),
         ],
     );
     check(
@@ -637,52 +647,6 @@ fn systemd_values() {
                 Some("no"),
             ),
             ("[Journal]\nForwardToSyslog=", Some("unset")),
-        ],
-    );
-    check(
-        "coredump",
-        "ProcessSizeMax",
-        &[
-            ("[Coredump]\nProcessSizeMax=0", Some("0")),
-            ("[Coredump]\nProcessSizeMax=0K", Some("0")),
-            ("[Coredump]\nProcessSizeMax=0B", Some("0")),
-            ("[Coredump]\nProcessSizeMax=0G 0.0M", Some("0")),
-            ("[Coredump]\nProcessSizeMax=10K", Some("10K")),
-            ("[Coredump]\nProcessSizeMax=2G\nProcessSizeMax=", Some("2G")),
-            ("[Coredump]\nProcessSizeMax=1.5G", Some("1.5G")),
-            // systemd takes several parts, from the largest unit to the smallest.
-            (
-                "[Coredump]\nProcessSizeMax=0\nProcessSizeMax=1G 500M",
-                Some("1G 500M"),
-            ),
-            (
-                "[Coredump]\nProcessSizeMax=0\nProcessSizeMax=1G500M 3",
-                Some("1G500M 3"),
-            ),
-            (
-                "[Coredump]\nProcessSizeMax=0\nProcessSizeMax=10.M",
-                Some("10.M"),
-            ),
-            (
-                "[Coredump]\nProcessSizeMax=0\nProcessSizeMax=+5K",
-                Some("+5K"),
-            ),
-            (
-                "[Coredump]\nProcessSizeMax=0\nProcessSizeMax=500M 1G",
-                Some("0"),
-            ),
-            (
-                "[Coredump]\nProcessSizeMax=0\nProcessSizeMax=1 5",
-                Some("0"),
-            ),
-            (
-                "[Coredump]\nProcessSizeMax=0\nProcessSizeMax=1G x",
-                Some("0"),
-            ),
-            (
-                "[Coredump]\nProcessSizeMax=0\nProcessSizeMax=big",
-                Some("0"),
-            ),
         ],
     );
     check(

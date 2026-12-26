@@ -5171,19 +5171,59 @@ values = [{ fact = "kmod", argument = "udf", planted_value = "loaded loadable", 
 [[plant]]
 check = "boot-apt-authenticated"
 # No plant after this one runs apt. The images set the second key to false.
+distributions = ["debian 12", "ubuntu 22.04"]
 planted = [{ action = "write_file", path = "/etc/apt/apt.conf.d/zz-seawall-range-unsigned.conf", content = "APT::Get::AllowUnauthenticated \"true\";\n", mode = "0644", owner = "root", group = "root" }]
 values = [
   { fact = "apt_setting", argument = "APT::Get::AllowUnauthenticated", planted_value = "true", clean_value = "unset" },
   { fact = "apt_setting", argument = "Acquire::AllowInsecureRepositories", planted_value = "false", clean_value = "false" },
+  { fact = "apt_sources_unsigned", planted_value = "none", clean_value = "none" },
+]
+
+[[plant]]
+check = "boot-apt-authenticated"
+# The settings of APT stay as they are, so only the option of the source is a finding. Nothing makes
+# the folder of the source, because no plant after this one runs apt.
+distributions = ["debian 13"]
+planted = [{ action = "write_file", path = "/etc/apt/sources.list.d/zz-seawall-range-unsigned.sources", content = "Types: deb\nURIs: file:/var/lib/seawall-range-unsigned\nSuites: ./\nTrusted: yes\n", mode = "0644", owner = "root", group = "root" }]
+values = [
+  { fact = "apt_setting", argument = "APT::Get::AllowUnauthenticated", planted_value = "unset", clean_value = "unset" },
+  { fact = "apt_setting", argument = "Acquire::AllowInsecureRepositories", planted_value = "false", clean_value = "false" },
+  { fact = "apt_sources_unsigned", planted_value = "trusted deb file:/var/lib/seawall-range-unsigned ./ -", clean_value = "none" },
+]
+
+[[plant]]
+check = "boot-apt-authenticated"
+# As on Debian 13, with the other option and the other form of the file.
+distributions = ["ubuntu 24.04"]
+planted = [{ action = "write_file", path = "/etc/apt/sources.list.d/zz-seawall-range-unsigned.list", content = "deb [allow-insecure=yes] file:/var/lib/seawall-range-unsigned ./\n", mode = "0644", owner = "root", group = "root" }]
+values = [
+  { fact = "apt_setting", argument = "APT::Get::AllowUnauthenticated", planted_value = "unset", clean_value = "unset" },
+  { fact = "apt_setting", argument = "Acquire::AllowInsecureRepositories", planted_value = "false", clean_value = "false" },
+  { fact = "apt_sources_unsigned", planted_value = "allow-insecure deb file:/var/lib/seawall-range-unsigned ./ -", clean_value = "none" },
 ]
 
 [[plant]]
 check = "boot-auto-security-updates"
+distributions = ["debian 12", "ubuntu 22.04"]
 planted = [{ action = "write_file", path = "/etc/apt/apt.conf.d/zz-seawall-range-automatic.conf", content = "APT::Periodic::Unattended-Upgrade \"0\";\n", mode = "0644", owner = "root", group = "root" }]
 clean = [{ action = "write_file", path = "/etc/apt/apt.conf.d/zz-seawall-range-automatic.conf", content = "APT::Periodic::Unattended-Upgrade \"1\";\n", mode = "0644", owner = "root", group = "root" }]
 # Every image has the package. Its version here is the one of Debian 13, and the image decides it.
 values = [
   { fact = "apt_setting", argument = "APT::Periodic::Unattended-Upgrade", planted_value = "0", clean_value = "1" },
+  { fact = "apt_setting", argument = "APT::Periodic::Enable", planted_value = "unset", clean_value = "unset" },
+  { fact = "package_version", argument = "unattended-upgrades", planted_value = "2.12", clean_value = "2.12" },
+]
+
+[[plant]]
+check = "boot-auto-security-updates"
+# The interval is right, and the other key turns every periodic run off.
+distributions = ["debian 13", "ubuntu 24.04"]
+planted = [{ action = "write_file", path = "/etc/apt/apt.conf.d/zz-seawall-range-automatic.conf", content = "APT::Periodic::Unattended-Upgrade \"1\";\nAPT::Periodic::Enable \"0\";\n", mode = "0644", owner = "root", group = "root" }]
+clean = [{ action = "write_file", path = "/etc/apt/apt.conf.d/zz-seawall-range-automatic.conf", content = "APT::Periodic::Unattended-Upgrade \"1\";\n", mode = "0644", owner = "root", group = "root" }]
+# Every image has the package. Its version here is the one of Debian 13, and the image decides it.
+values = [
+  { fact = "apt_setting", argument = "APT::Periodic::Unattended-Upgrade", planted_value = "1", clean_value = "1" },
+  { fact = "apt_setting", argument = "APT::Periodic::Enable", planted_value = "0", clean_value = "unset" },
   { fact = "package_version", argument = "unattended-upgrades", planted_value = "2.12", clean_value = "2.12" },
 ]
 
@@ -5275,6 +5315,15 @@ values = [{ fact = "banner", argument = "motd", planted_value = "os-info", clean
 
 [[plant]]
 check = "boot-max-logins"
+distributions = ["debian 12", "ubuntu 22.04"]
 planted = [{ action = "write_file", path = "/etc/security/limits.d/zz-seawall-range-maxlogins.conf", content = "* hard maxlogins 20\n", mode = "0644", owner = "root", group = "root" }]
 clean = [{ action = "write_file", path = "/etc/security/limits.d/zz-seawall-range-maxlogins.conf", content = "* hard maxlogins 10\n", mode = "0644", owner = "root", group = "root" }]
 values = [{ fact = "limits", argument = "maxlogins", planted_value = "20", clean_value = "10" }]
+
+[[plant]]
+check = "boot-max-logins"
+# pam_limits sets no limit for a negative number.
+distributions = ["debian 13", "ubuntu 24.04"]
+planted = [{ action = "write_file", path = "/etc/security/limits.d/zz-seawall-range-maxlogins.conf", content = "* hard maxlogins -5\n", mode = "0644", owner = "root", group = "root" }]
+clean = [{ action = "write_file", path = "/etc/security/limits.d/zz-seawall-range-maxlogins.conf", content = "* hard maxlogins 10\n", mode = "0644", owner = "root", group = "root" }]
+values = [{ fact = "limits", argument = "maxlogins", planted_value = "unlimited", clean_value = "10" }]

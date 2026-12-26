@@ -23,7 +23,10 @@ fn fixtures_apt_config() {
     for distribution in ["debian-13", "ubuntu-24.04"] {
         let text = fixture("apt_config", &format!("{distribution}.apt-config"));
         assert!(text.contains(TOKEN));
-        for ((key, kind), want) in APT_KEYS.iter().zip(["unset", "1", "false", "unset"]) {
+        for ((key, kind), want) in APT_KEYS
+            .iter()
+            .zip(["unset", "unset", "1", "false", "unset"])
+        {
             let got = setting(key, *kind, &text);
             assert_eq!(got.as_deref(), Ok(want), "{distribution}: {key}");
         }
@@ -44,6 +47,27 @@ fn a_yes_or_a_no() {
     for word in ["01", "0x1", "+1", " 1", "2", "maybe", TOKEN] {
         let error = read(word).unwrap_err().to_string();
         assert_eq!(error, "the APT key has a value that is no plain yes or no");
+    }
+}
+
+/// The shell compares the value with 0. A word fails that comparison, so it is not 0, also `false`.
+#[test]
+fn a_number() {
+    let read = |value: &str| setting("A::B", AptValue::Number, &format!("A::B \"{value}\";\n"));
+    for (value, want) in [
+        ("0", "0"),
+        ("00", "0"),
+        ("1", "1"),
+        ("", "unset"),
+        ("true", "true"),
+        ("false", "false"),
+    ] {
+        assert_eq!(read(value).as_deref(), Ok(want), "{value:?}");
+    }
+    for value in ["+0", "-0", " 0", "99999999999999999999", TOKEN] {
+        let error = read(value).map_err(|e| e.to_string());
+        let want = "the APT key has a value that is no plain number or word";
+        assert_eq!(error, Err(want.to_string()), "{value:?}");
     }
 }
 

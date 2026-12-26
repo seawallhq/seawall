@@ -5,8 +5,8 @@ use super::{ArgForm, Arguments, FactRecord, MAX_OUTPUT, ValueForm};
 use crate::args::valid_apt_key;
 use crate::tables::APT_KEYS;
 
-/// `apt_setting <key>`: `true` or `false` for a key of [`APT_KEYS`] that is a yes or a no, the text
-/// of any other, or `unset`.
+/// `apt_setting <key>`: `true` or `false` for a key of [`APT_KEYS`] that is a yes or a no, a whole
+/// number for one that is a number, the text of any other, or `unset`.
 pub(super) const APT_SETTING: FactRecord = FactRecord {
     name: "apt_setting",
     implemented: true,

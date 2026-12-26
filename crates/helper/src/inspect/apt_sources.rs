@@ -1,8 +1,8 @@
-//! The read of `apt_sources`: the files of apt. No program runs.
+//! The reads of `apt_sources` and `apt_sources_unsigned`: the files of apt. No program runs.
 
 use std::path::{Path, PathBuf};
 
-use protocol::parse::apt_sources;
+use protocol::parse::apt_sources::{self, Format};
 
 use super::{Budget, Cannot, Host, MAX_LISTED_FILES};
 use crate::fsops::Kind;
@@ -16,16 +16,24 @@ const APT_SOURCES_D: &str = "/etc/apt/sources.list.d";
 /// The most bytes of all files of package sources together.
 const MAX_APT_BYTES: usize = 1024 * 1024;
 
-/// apt reads the main file first and then those of the folder, sorted by name. It ignores a path
-/// that leads to no regular file.
 pub(super) fn apt_sources(host: &dyn Host) -> Result<String, Cannot> {
+    Ok(apt_sources::apt_sources(&files(host)?)?)
+}
+
+pub(super) fn apt_sources_unsigned(host: &dyn Host) -> Result<String, Cannot> {
+    Ok(apt_sources::apt_sources_unsigned(&files(host)?)?)
+}
+
+/// The files of package sources, in the order of apt. It reads the main file first and then those of
+/// the folder, sorted by name. It ignores a path that leads to no regular file.
+fn files(host: &dyn Host) -> Result<Vec<(Format, String)>, Cannot> {
     let mut names = match host.list_config(Path::new(APT_SOURCES_D)) {
         Ok(names) => names,
         Err(e) if e.is_missing() => Vec::new(),
         Err(_) => return Err(Cannot(format!("{APT_SOURCES_D} cannot be read"))),
     };
     names.sort();
-    let mut paths = vec![(apt_sources::Format::OneLine, PathBuf::from(APT_SOURCES))];
+    let mut paths = vec![(Format::OneLine, PathBuf::from(APT_SOURCES))];
     paths.extend(names.iter().filter_map(|name| {
         let format = apt_sources::source_format(name)?;
         Some((format, Path::new(APT_SOURCES_D).join(name)))
@@ -45,7 +53,7 @@ pub(super) fn apt_sources(host: &dyn Host) -> Result<String, Cannot> {
             files.push((format, text));
         }
     }
-    Ok(apt_sources::apt_sources(&files)?)
+    Ok(files)
 }
 
 #[cfg(test)]
@@ -97,6 +105,22 @@ mod tests {
         assert!(both.ran.borrow().is_empty());
         // A main file that is a link to the null device has no source.
         assert_eq!(read(&Fake::new().null(APT_SOURCES)).unwrap(), "none");
+    }
+
+    /// The second fact reads the same files, and its own parser.
+    #[test]
+    fn apt_sources_unsigned_reads_both_places() {
+        let fake = Fake::new()
+            .file(APT_SOURCES, "deb [trusted=yes] file:/a ./")
+            .folder(APT_SOURCES_D, &["b.sources"])
+            .file(
+                &source_path("b.sources"),
+                "Types: deb\nURIs: file:/b\nSuites: ./\nTrusted: yes\n",
+            );
+        assert_eq!(
+            fake.read(Fact::AptSourcesUnsigned, None).unwrap(),
+            "trusted deb file:/a ./ -\ntrusted deb file:/b ./ -"
+        );
     }
 
     #[test]
