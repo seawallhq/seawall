@@ -1555,7 +1555,7 @@ So the helper drops a listing that failed or that has the same table twice, and 
 The new tries of one helper call, a batch included, share 5 seconds, and a new try starts only when one as long as the last fits into what is left.
 The new tries run in the check service, which asks the firewall reader again for each one.
 So the new tries do not use up the channel timeout of a call or a batch.
-After the last try, the four facts exit 1.
+After the last try of the text, the four facts exit 1.
 The reason has the number of tries and what the last one gave: the exit code with the first line of `nft`'s standard error, `ended by a signal` or `a table is listed twice`.
 It also names a change of the rules as a possible cause, unless `nft` gave an error text.
 When `nft` cannot start, there is no second try of a listing.
@@ -1629,8 +1629,11 @@ So the helper runs it after the text, and a value that claims something counts o
     A jump and `tproxy` are exceptions, because the name of the chain is in the JSON and `nft` itself prints an `accept` for `tproxy`.
 *   **The rest.** JSON that is cut off, an object of a kind that is not in the list and a byte that is no UTF-8, which `nft` leaves out of the JSON without an error, make the text unclear.
 
-When the text is not clear, or `nft -j list ruleset` fails, the helper reads both once more, because another program can have changed the rules between the two.
+When the text is not clear, the helper waits 200 ms and reads both once more, because another program can have changed the rules between the two.
 After the second time, the answer is the fixed answer of the work limit.
+A listing of the JSON that fails gets the same new tries as one of the text, and counts as unclear when the last try fails too.
+A JSON that uses up the time of a batch gives no answer: the second listing of the text then fails, and the fact exits 1.
+These tries and the 200 ms are a part of the 5 seconds.
 When the second listing of the text fails after its new tries, the fact exits 1.
 The firewall reader gives at most 64 MiB, and a longer JSON is no proof.
 The JSON needs no other limit: a text over the work limit needs no JSON, and the check goes over the bytes once and keeps only the names of chains and sets.
@@ -1656,7 +1659,8 @@ The helper reads both forms of `recent`, and it keeps a rule whose line starts w
 Any other comment is an unknown match, and none of its words is read as a part of the rule: the name of a set or of a `recent` list can be `accept` or `reject`.
 The matches after a comment count when its end is clear, as for `recent`, `match-set` and `#conn`.
 Otherwise they are left out up to the counter, which leaves the accept or jump of the rule with fewer matches, so an open port is not hidden.
-When a match on a connection state without `new` or on a destination port is left out, the accept names no port, because it can let in no new packet to that port.
+When a match on a connection state without `new`, on a destination port or on an incoming interface is left out, the accept names no port, because it can let in no new packet to that port.
+Every incoming interface counts here, not only `lo`.
 A quote inside the name of a set or of a `recent` list makes the text unclear.
 
 A rule of iptables with the target `NFQUEUE` prints as `queue`, or as `xt target "NFQUEUE"` when the extension files of iptables are missing.

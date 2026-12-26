@@ -796,6 +796,25 @@ mod tests {
         }
     }
 
+    /// The fault: a JSON listing that hangs gives a value, and no error says that the time is over.
+    #[test]
+    fn a_json_that_uses_up_the_time_is_an_error() {
+        let own = Fake::new();
+        let text = "table ip a {\n\tset b {\n\t\ttype ipv4_addr\n\t}\n}\n";
+        let ask = |_: Service, words: &[&str], wait: Duration| {
+            if words == ["json"] {
+                own.clock.set(own.clock.get() + wait);
+            }
+            if words == ["json"] || wait.is_zero() {
+                return Err("no time is left".to_string());
+            }
+            ran(&format!("0 0 {}", text.len()), text)
+        };
+        let host = CheckHost::new(&own, &ask);
+        let refused = read(&host, Fact::FirewallInput, "").unwrap_err();
+        assert!(refused.contains("no time is left"), "{refused}");
+    }
+
     /// The fault: `sshd -T` or `nft` runs in the check service, where `nft` of Ubuntu 20.04 finds no rules
     /// and no error, or an answer that never came reads as no rules.
     #[test]

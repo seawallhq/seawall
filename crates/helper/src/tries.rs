@@ -19,7 +19,7 @@ use crate::write::{LOAD_LOCK_WAIT, LOCK_WAIT, RULESET_LOCK_WAIT};
 
 /// How often one listing or delete runs before it gives up, and the pause between two runs.
 const TRIES: u32 = 10;
-const PAUSE: Duration = Duration::from_millis(200);
+pub(crate) const PAUSE: Duration = Duration::from_millis(200);
 /// How long the new tries of one call of the helper may take, a batch included. The gateway waits 30
 /// seconds for a fact and 120 seconds for a batch, and a listing of many rules can take seconds. In
 /// the check service, the time also covers the calls of the firewall reader.

@@ -30,7 +30,7 @@ use crate::files;
 use crate::fsops::{self, FsError, Kind, Loops, Meta};
 use crate::run::{self, Output, RunError};
 use crate::signature::{self, APPROVERS_FILE};
-use crate::tries::{self, RETRY_TIME};
+use crate::tries::{self, PAUSE, RETRY_TIME};
 use crate::{BatchEntry, PREFIX, argument_reason};
 
 mod accounts;
@@ -471,19 +471,22 @@ fn exit_code(host: &dyn Host, program: Program, args: &[&str]) -> (Option<i32>, 
     }
 }
 
-/// The output of `nft list ruleset`. The reason of a failure has the exit code and the first line
-/// that `nft` wrote to its standard error, or the system's error when `nft` does not start.
+/// The output of `nft list ruleset`, or of `nft -j list ruleset` with `json`. The reason of a failure has
+/// the exit code and the first line that `nft` wrote to its standard error, or the system's error when
+/// `nft` does not start.
 ///
 /// Another program can change the rules while `nft` lists them, so each failed listing is dropped and
 /// tried again ([`tries`]), also after an error text. The facts of a batch share
 /// [`Host::retry_time`], so the other facts keep their time.
-fn ruleset(host: &dyn Host) -> Result<String, Cannot> {
+fn listing(host: &dyn Host, json: bool) -> Result<Output, Cannot> {
+    let args = ["-j", "list", "ruleset"];
+    let args = &args[usize::from(!json)..];
     let listed = tries::until_answer(
         host.retry_time(),
         || host.instant(),
         |time| host.pause(time),
         || {
-            let (out, stderr) = match host.run_with_stderr(Program::Nft, &["list", "ruleset"]) {
+            let (out, stderr) = match host.run_with_stderr(Program::Nft, args) {
                 Ok(ran) => ran,
                 Err(e) => {
                     let reason = format!("nft list ruleset failed: {e}");
@@ -492,13 +495,12 @@ fn ruleset(host: &dyn Host) -> Result<String, Cannot> {
             };
             // Another program is only a guess, so a reason that `nft` gave stands alone.
             let named = tries::gave_a_reason(out.code, &stderr);
-            let listing = out.text();
             if !out.success() {
                 ControlFlow::Continue((program_failure(out.code, &stderr), named))
-            } else if tries::lists_a_table_twice(&listing) {
+            } else if !json && tries::lists_a_table_twice(&out.text()) {
                 ControlFlow::Continue(("a table is listed twice".to_string(), named))
             } else {
-                ControlFlow::Break(Ok(listing))
+                ControlFlow::Break(Ok(out))
             }
         },
     );
@@ -513,6 +515,11 @@ fn ruleset(host: &dyn Host) -> Result<String, Cannot> {
     })
 }
 
+/// The text of [`listing`].
+fn ruleset(host: &dyn Host) -> Result<String, Cannot> {
+    Ok(listing(host, false)?.text())
+}
+
 /// The value that `read` takes from the ruleset. `unsure`, which claims nothing, when two reads give
 /// it or a value from a text that is not clear.
 ///
@@ -525,15 +532,22 @@ fn from_ruleset<T: PartialEq>(
     unsure: T,
     read: impl Fn(&str) -> Result<T, ParseError>,
 ) -> Result<T, Cannot> {
-    for _ in 0..2 {
+    for last in [false, true] {
         let text = ruleset(host)?;
         let value = read(&text)?;
         if value == unsure {
             continue;
         }
-        let json = host.run_with_stderr(Program::Nft, &["-j", "list", "ruleset"]);
-        if json.is_ok_and(|(out, _)| out.success() && nft_clear::is_clear(&text, &out.stdout)) {
+        // A JSON that fails in all its tries is no proof. When it used up the time of the batch, the second
+        // listing of the text fails, and with it the fact.
+        if listing(host, true).is_ok_and(|json| nft_clear::is_clear(&text, &json.stdout)) {
             return Ok(value);
+        }
+        // The change that a program makes can take a moment. The pause is a part of the time for new tries.
+        let left = host.retry_time();
+        if !last && left.get() >= PAUSE {
+            left.set(left.get() - PAUSE);
+            host.pause(PAUSE);
         }
     }
     Ok(unsure)
@@ -795,8 +809,8 @@ mod tests {
         assert!(fake.pauses.borrow().is_empty());
     }
 
-    /// A value counts only when the JSON of the same rules says that the text is clear. The two are read
-    /// twice, and then the value is the unsure one.
+    /// A value counts only when the JSON of the same rules says that the text is clear. When they do
+    /// not agree, the two are read once more, and then the value is the unsure one.
     #[test]
     fn a_value_needs_a_clear_text() {
         let fake = || Fake::new().rules("inet", "filter", &["tcp dport 22 accept"]);
@@ -809,17 +823,36 @@ mod tests {
         let other = Answer::exit(0, "{\"nftables\": []}");
         let cut = Answer::exit(0, &json[..json.len() / 2]);
         let (sure, unsure) = ("nftables drop no no", "mixed accept no no");
-        for (answers, want, runs) in [
-            (vec![good.clone()], sure, 1),
-            (vec![other.clone(), good.clone()], sure, 2),
-            (vec![Answer::exit(1, &json), good.clone()], sure, 2),
-            (vec![Answer::signal(), good.clone()], sure, 2),
-            (vec![cut.clone(), cut, good.clone()], unsure, 2),
-            (vec![other.clone(), other, good], unsure, 2),
+        let failed = Answer::exit(1, &json);
+        let twice = [RULESET, RULESET_JSON].repeat(2);
+        for (answers, want, runs, pauses) in [
+            (vec![good.clone()], sure, twice[..2].to_vec(), 0),
+            (vec![other.clone(), good.clone()], sure, twice.clone(), 1),
+            (
+                vec![cut.clone(), cut, good.clone()],
+                unsure,
+                twice.clone(),
+                1,
+            ),
+            (vec![other.clone(), other, good.clone()], unsure, twice, 1),
+            // A listing that fails is tried again, as one of the text is.
+            (
+                vec![failed.clone(), Answer::signal(), good],
+                sure,
+                [vec![RULESET], vec![RULESET_JSON; 3]].concat(),
+                2,
+            ),
+            (
+                vec![failed; 20],
+                unsure,
+                [vec![RULESET], vec![RULESET_JSON; 10]].concat().repeat(2),
+                19,
+            ),
         ] {
             let fake = fake().answers(RULESET_JSON, answers);
             assert_eq!(fake.read(Fact::FirewallInput, None).unwrap(), want);
-            assert_eq!(*fake.ran.borrow(), [RULESET, RULESET_JSON].repeat(runs));
+            assert_eq!(*fake.ran.borrow(), runs);
+            assert_eq!(fake.pauses.borrow().len(), pauses);
         }
         // The second listing of the text is as good as the first, so its failure is the result.
         let first = fake().programs.remove(RULESET);
@@ -834,7 +867,7 @@ mod tests {
             fake_text.read(Fact::FirewallInput, None).unwrap_err(),
             gave_up("exit 1").0
         );
-        // An `nft` that does not start a second time.
+        // An `nft` that does not start for the JSON.
         let mut fake = fake();
         fake.programs.remove(RULESET_JSON);
         assert_eq!(fake.read(Fact::FirewallInput, None).unwrap(), unsure);

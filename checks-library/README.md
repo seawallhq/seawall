@@ -158,13 +158,13 @@ Four causes are common:
 
 | Check | A finding when | Class |
 | --- | --- | --- |
-| `firewall-default-drop` | The input firewall lets in traffic that no rule allows | Reversible, the fix is not built yet |
-| `firewall-loopback-only-local` | The firewall does not drop a packet from outside that claims a loopback address | Reversible, the fix is not built yet |
-| `firewall-open-ports-ruled` | A port listens on a non-local address and no firewall rule names it | Human-only |
+| `firewall-default-drop` | The input firewall lets in traffic that no rule allows, or the ruleset is unclear or over the work limit of the helper | Reversible, the fix is not built yet |
+| `firewall-loopback-only-local` | The firewall does not drop a packet from outside that claims a loopback address, or the ruleset is unclear or over the work limit | Reversible, the fix is not built yet |
+| `firewall-open-ports-ruled` | A port listens on a non-local address and no firewall rule names it, or the ruleset is unclear or over the work limit | Human-only |
 | `firewall-seawall-tables-loaded` | A firewall table of Seawall has a file on the target but is not loaded, or the ruleset is unclear or over the work limit of the helper | Human-only, `retest = "always"` |
 | `firewall-ufw-rate-limit` | The firewall manager is `ufw` or `mixed`, and ufw does not limit new SSH connections | Human-only |
 | `firewall-unexpected-listener` | A service outside the list of expected services listens on a non-local address | Human-only |
-| `management-port-public` | Port 8080 listens on a non-local address and the firewall lets every network reach it | Reversible: the fix lets only the private address ranges reach the port |
+| `management-port-public` | Port 8080 listens on a non-local address and the firewall lets every network reach it, or the ruleset is unclear or over the work limit | Reversible: the fix lets only the private address ranges reach the port |
 | `firewall-one-manager` | Two or more firewall managers have rules for incoming traffic, or the ruleset is unclear or over the work limit of the helper | Human-only |
 
 *   The step of the first two checks is `firewall_default_drop`, which the helper does not perform yet. `seawall fix plan` gives the advice of the check and makes no plan.
@@ -172,7 +172,7 @@ Four causes are common:
 *   On a target with ufw, `firewall-default-drop`, `firewall-loopback-only-local` and `firewall-ufw-rate-limit` give the same set of commands. The three findings need one order of rules. "Close the ufw findings" in [helper/install.md](../helper/install.md) explains the set. A target keeps the finding of `firewall-ufw-rate-limit` when its ufw rules open SSH to chosen networks only, or when SSH listens on another port than 22.
 *   `firewall-seawall-tables-loaded` covers each table with a file in `/etc/seawall-target/nftables/`. The fix of `management-port-public` gets its file when it is confirmed, after its health checks pass. A fix that no `confirm` reached has no file, so the check does not see its table. A reboot removes that table, and the check stays clean. The check is also a finding after a reverse that failed to remove the file. If its mark is left too, a restart of `seawall-firewall.service` loads the reversed rule again. A power loss can also cut off a `confirm` before it wrote the mark. The check is then a finding, and a restart does not load the table. When the ruleset is unclear or over the work limit of the helper, the check is a finding for a loaded table too. "A table with a file that is not loaded" in [helper/install.md](../helper/install.md) shows how to tell the cases apart. When a load failed, `seawall-firewall.service` is `failed` too. "A load that failed" in the same file gives the repair for each message.
 *   `firewall-ufw-rate-limit` is also a finding for the manager `mixed`, which means two or more managers, or a ruleset that is unclear or over the work limit of the helper. The value does not name them. When ufw is not one of them, the finding does not apply.
-*   A ruleset is unclear when a name or a text in it can be read as a part of a rule, for example because it holds a quote. "The facts" in [helper/install.md](../helper/install.md) names the characters.
+*   A ruleset is unclear when a name or a text in it can be read as a part of a rule, for example because it holds a quote. "A table with a file that is not loaded" in [helper/install.md](../helper/install.md) lists the causes and what helps. Look there before you run the commands of an advice on a target whose firewall is right.
 *   When the ruleset is unclear or over the work limit, the finding of `firewall-ufw-rate-limit` can also be wrong on a target with ufw. `ufw status` shows whether ufw limits SSH.
 *   `firewall-default-drop` stays a finding on a target with firewalld. The base chain of firewalld accepts, and a rule at its end rejects.
 *   No stock cloud image of the four releases has firewall rules. So `firewall-default-drop`, `firewall-loopback-only-local` and `firewall-open-ports-ruled` are findings on each of them.

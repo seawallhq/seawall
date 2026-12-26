@@ -731,7 +731,7 @@ When the helper is unsure, it reports `accept` or `no`. Rules that ufw loads thr
 
 The work of reading one ruleset has a limit, so that no ruleset keeps the helper busy for long. A ruleset of more than 8 MB is always over the limit.
 
-`nft list ruleset` prints names, comments and log prefixes as they are. A quote or a line end in one of them, or a comma, a blank or a brace in a name, can make a rule look like another rule. The helper compares the listing with `nft -j list ruleset`, which marks a quote and a line end and puts each name in quotes. If it cannot be sure where a name or a text ends, the ruleset is unclear. Before nftables 1.1.3, a table with `flags dormant` can also make it unclear.
+`nft list ruleset` prints names, comments and log prefixes as they are. A quote or a line end in one of them, or a comma, a blank or a brace in a name, can make a rule look like another rule. The helper compares the listing with `nft -j list ruleset`, which marks a quote and a line end and puts each name in quotes. If it cannot be sure where a name or a text ends, the ruleset is unclear. It is also unclear when `nft -j list ruleset` fails each time, or does not agree with the text in two reads. Before nftables 1.1.3, a table with `flags dormant` can also make it unclear.
 
 For a ruleset that is over the limit or unclear, the helper reports these values:
 
@@ -740,7 +740,9 @@ For a ruleset that is over the limit or unclear, the helper reports these values
 *   `seawall_tables`: `missing` for every table
 *   `listening_ports`: `no` as the last word of each line
 
-So a loaded table is `missing` there too. The manager is `mixed` also on a target with one manager. Before you restart the unit or reverse a plan, read "A table with a file that is not loaded".
+So a loaded table is `missing` there too. The manager is `mixed` also on a target with one manager. Before you restart the unit or reverse a plan, read "A table with a file that is not loaded". It also says how to find the cause.
+
+The fix of the check `management-port-public` does not work on such a target. `apply` loads its table and reads `listening`, which is still `allowed`. So it removes the table again and exits 1 with `firewall=allowed after the step`. Find the cause first, then make a new plan.
 
 systemd opens the port of a socket unit in the control group of that unit. For this, it loads a BPF program into the kernel, and some containers refuse that. systemd then opens the port in its own control group, and the unit in `listening_ports` is `init.scope`. `firewall-unexpected-listener` then gives a false finding for such a port, also for port 22 of Ubuntu 24.04.
 
@@ -1516,7 +1518,19 @@ nft list table inet seawall-<plan id>
 
 If the command prints the table with its rules and without `flags dormant`, the table is loaded. Do not restart the unit, and do not reverse the plan. A reverse removes a rule that protects the port.
 
-Then run the check again. If the finding stays, the ruleset is over the work limit or unclear. For a ruleset over the limit, the finding goes away when the ruleset is smaller, for example with a shorter blocklist. For an unclear one, look in `nft list ruleset` for a name with a comma, a blank or a brace. Look also for a name or a text with a quote or a line end. A line end there breaks the line in two. Look at the comments and at the names and log prefixes of iptables too. Remove the character. When the ruleset has a comment, a log prefix or a rule of iptables, a chain with no name (`jump { ... }`) makes it unclear too. Give that chain a name. Look at the rules of iptables with two or more matches too. If `-m helper` or `-m string` stands before another match, put it last. On Ubuntu 22.04, never put `#`, `meter` or `counter packets` between blanks in a log prefix or in the text of `-m string`. A rule with `-m connlabel` makes the ruleset unclear. So does one with `-m devgroup` or `-m realm` when the group or the `realm` has a name on the system, such as `--src-group wan`. Then write its number with a mask, such as `--src-group 5/0x7fffffff`. The number alone does not help, because `nft` prints the name for it. An interface of `-j TEE` with a verdict such as `accept` in its name makes it unclear too. Before nftables 1.1.3, a table with `flags dormant` can be the cause instead.
+Then run the check again. If the finding stays, the ruleset is over the work limit or unclear. For a ruleset over the limit, the finding goes away when the ruleset is smaller, for example with a shorter blocklist.
+
+For an unclear one, run `nft -j list ruleset` as root first. If it fails, solve that error. If it works, look in `nft list ruleset` for one of these causes:
+
+*   **A name.** The name of a table, a chain or a set can have only letters, digits and `_`, `.`, `/`, `-`, `:` and `@`. It starts with a letter, a digit or `_`. So a chain `web+api` makes the ruleset unclear. The name of an interface has no comma, quote, brace or `#`. It is also no word of a rule, such as `log` or `accept`. Choose another name.
+*   **A text.** A comment, a log prefix or a name of iptables holds a quote or a line end. A line end breaks the line in two. Remove the character. With such a line end, the fact can also exit 1 with `nft printed a ruleset of an unexpected form`.
+*   **A chain with no name** (`jump { ... }`), when the ruleset also has a comment, a log prefix or a rule of iptables. Give that chain a name.
+*   **A rule of iptables with two or more matches.** If `-m helper` or `-m string` stands before another match, put it last.
+*   **A log prefix or a text of `-m string` on Ubuntu 22.04.** Never put `#`, `meter` or `counter packets` between blanks in it.
+*   **A rule with `-m connlabel`.** Only a rule without the label helps.
+*   **A rule with `-m devgroup` or `-m realm`**, when the group or the `realm` has a name on the system, such as `--src-group wan`. Write its number with a mask, such as `--src-group 5/0x7fffffff`. The number alone does not help, because `nft` prints the name for it.
+*   **An interface of `-j TEE`** with a verdict such as `accept` in its name. Choose another name.
+*   **A table with `flags dormant`**, before nftables 1.1.3. Delete the table when you do not need it.
 
 If the table is not loaded, look at the mark of the plan, as root:
 
