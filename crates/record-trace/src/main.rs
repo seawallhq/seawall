@@ -646,10 +646,50 @@ struct SignedTrace {
     blocks: u64,
 }
 
+/// Checks one call against the calls before it: the case sends it, and sends it once. The trace does
+/// not show the reverse, so its plan and its place are checked here: it names the plan of `signed`
+/// and comes after the apply of that plan and before `replayed`.
+fn check_call(earlier: &[HelperCall], call: &HelperCall) -> Result<(), String> {
+    let HelperCall { plan, role, .. } = call;
+    let find = |role: &str, name: &str| earlier.iter().find(|c| c.role == role && c.call == name);
+    if !CASE_CALLS.contains(&(role.as_str(), call.call.as_str())) {
+        return Err(format!(
+            "the call {:?} of the role {role:?} is not in the case",
+            call.call
+        ));
+    }
+    if find(role, &call.call).is_some() {
+        return Err(format!(
+            "the call {:?} of the role {role:?} comes a second time",
+            call.call
+        ));
+    }
+    if call.call != "reverse" {
+        return Ok(());
+    }
+    match find("signed", "apply") {
+        Some(signed) if find("replayed", "apply").is_none() => {
+            if signed.plan == *plan {
+                Ok(())
+            } else {
+                Err(format!(
+                    "the reverse names the plan {plan}, not {}, the plan of the role \"signed\"",
+                    signed.plan
+                ))
+            }
+        }
+        _ => Err(format!(
+            "the reverse of {plan} does not come after the apply of the role \"signed\" and before the one of \"replayed\""
+        )),
+    }
+}
+
 /// Converts the calls of the case, in the order sent, into one trace in the actions of
 /// `specs/SignedPlans.tla`. Each plan id gets a block number in the order of its first apply
-/// or cancel. Each call of `CASE_CALLS` must come exactly once, in any order: `everystate conform`
-/// judges the order.
+/// or cancel. Each call of `CASE_CALLS` must come exactly once, and the calls must name seven plans.
+/// Of the order, only the place of the reverse is checked here (`check_call`): `everystate conform`
+/// judges the trace. The calls that are there are judged first, so that the record of a run that
+/// stopped at a failed call gives the error of that call before the one of a missing call.
 /// The blocks that the case signed with an enrolled key are signed and approved first, at clock 0.
 /// Before the call of the expired block, the clock ticks to its not-after plus one, so it is
 /// expired then and every other block is valid at its call. A refused call is a `Start` that
@@ -686,24 +726,6 @@ fn convert_signed_plans(lines: &[Value]) -> Result<SignedTrace, String> {
             signed.push(block);
         }
     }
-    let mut missing = CASE_CALLS.to_vec();
-    for (n, call) in calls.iter().enumerate() {
-        let found = missing
-            .iter()
-            .position(|c| *c == (call.role.as_str(), call.call.as_str()));
-        let Some(found) = found else {
-            return Err(format!(
-                "line {}: the call {:?} of the role {:?} is not in the case or comes a second time",
-                n + 1,
-                call.call,
-                call.role
-            ));
-        };
-        missing.remove(found);
-    }
-    if let Some((role, call)) = missing.first() {
-        return Err(format!("the call {call:?} of the role {role:?} is missing"));
-    }
     let mut state = HelperState::default();
     let mut out = vec![json!({ "state": state.observed(Some("idle"), None) }).to_string()];
     for block in &signed {
@@ -718,6 +740,7 @@ fn convert_signed_plans(lines: &[Value]) -> Result<SignedTrace, String> {
     let mut notes = Vec::new();
     for (n, call) in calls.iter().enumerate() {
         let at = |e: String| format!("line {}: {e}", n + 1);
+        check_call(&calls[..n], call).map_err(at)?;
         if call.call == "reverse" {
             if call.exit != Some(0)
                 || !call.stdout_empty
@@ -790,6 +813,21 @@ fn convert_signed_plans(lines: &[Value]) -> Result<SignedTrace, String> {
                 ));
             }
         }
+    }
+    let missing = CASE_CALLS
+        .iter()
+        .find(|(role, name)| !calls.iter().any(|c| c.role == *role && c.call == *name));
+    if let (Some((role, name)), Some(last)) = (missing, calls.last()) {
+        return Err(format!(
+            "the call {name:?} of the role {role:?} is missing, and the last line is the call {:?} of the role {:?}",
+            last.call, last.role
+        ));
+    }
+    if blocks.len() as u64 != MAX_BLOCKS {
+        return Err(format!(
+            "the calls name {} plans, not {MAX_BLOCKS}: two roles share a plan that the case does not share",
+            blocks.len()
+        ));
     }
     Ok(SignedTrace {
         lines: out,
@@ -1559,6 +1597,15 @@ mod tests {
         calls[7]["stderr"] = json!("seawall-helper: refused: plan_expired");
         let e = convert_signed_plans(&calls).unwrap_err();
         assert!(e.starts_with("line 8: "), "{e}");
+        // The signed plan and the cancel, which the helper must not refuse, refused in full.
+        for n in [5, 8] {
+            let mut calls = base.clone();
+            calls[n]["exit"] = json!(64);
+            calls[n]["changed"] = json!(false);
+            calls[n]["stderr"] = json!("seawall-helper: refused: plan_replayed");
+            let e = convert_signed_plans(&calls).unwrap_err();
+            assert!(e.starts_with(&format!("line {}: ", n + 1)), "{e}");
+        }
         calls = base.clone();
         calls[6]["exit"] = json!(2);
         assert!(
@@ -1645,7 +1692,67 @@ mod tests {
         calls = base.clone();
         calls.push(replayed);
         let e = convert_signed_plans(&calls).unwrap_err();
-        assert!(e.starts_with("line 11: "), "{e}");
+        assert_eq!(
+            e,
+            r#"line 11: the call "apply" of the role "replayed" comes a second time"#
+        );
+    }
+
+    #[test]
+    fn a_record_that_the_case_cannot_write_fails() {
+        let base = signed_fixture();
+        let with = |n: usize, key: &str, value: &str| {
+            let mut calls = base.clone();
+            calls[n][key] = json!(value);
+            calls
+        };
+        let moved = |from: usize, to: usize| {
+            let mut calls = base.clone();
+            let call = calls.remove(from);
+            calls.insert(to, call);
+            calls
+        };
+        // A run that stopped at a wrong refusal: the error names that call, not a missing one.
+        let mut wrong_refusal = with(1, "stderr", "seawall-helper: refused: plan_malformed");
+        wrong_refusal.truncate(2);
+        // A reverse of the replayed plan, beside all the calls of the case.
+        let mut foreign = base.clone();
+        foreign.insert(7, with(6, "role", "replayed")[6].clone());
+        let cases = [
+            (wrong_refusal, "line 2: exit Some(64)"),
+            // A run that stopped because the first plan applied.
+            (
+                vec![as_applied(base[0].clone())],
+                r#"the call "apply" of the role "plan_mismatch" is missing, and the last line is the call "apply" of the role "signature_missing""#,
+            ),
+            (
+                foreign,
+                r#"line 8: the call "reverse" of the role "replayed" is not in the case"#,
+            ),
+            // The reverse before the signed plan applied, and after the replayed plan.
+            (
+                moved(6, 0),
+                "line 1: the reverse of signed-0000000000000006 does not come",
+            ),
+            (
+                moved(6, 9),
+                "line 10: the reverse of signed-0000000000000006 does not come",
+            ),
+            (
+                with(6, "plan", "signed-0000000000000001"),
+                "line 7: the reverse names the plan signed-0000000000000001",
+            ),
+            (
+                with(3, "plan", "signed-0000000000000001"),
+                "the calls name 6 plans, not 7",
+            ),
+        ];
+        for (calls, want) in cases {
+            match convert_signed_plans(&calls) {
+                Ok(_) => panic!("converted, not: {want}"),
+                Err(e) => assert!(e.starts_with(want), "{e}, not: {want}"),
+            }
+        }
     }
 
     #[test]

@@ -154,7 +154,9 @@ everystate conform -config specs/SignedPlans.conform.cfg -hidden 1 -trace signed
 
 The converter gives each plan id a block number, 1 to 7, in the order of its first `apply` or `cancel`. The range's approver key becomes `k1`, and the key that no approvers file enrolls becomes `k3`. The role of a call gives its message: the block, the signer, and whether the block was altered. When the helper must refuse the call, the role also gives the reason.
 
-The file must hold each call of the case exactly once. These are the `cancel`, the `reverse` of `signed`, and an `apply` for every role of the table but `cancel`. When a call is missing or comes a second time, the converter stops with exit 1 and writes no trace. `everystate conform` cannot see that a call is missing.
+The file must hold each call of the case exactly once. These are the `cancel`, the `reverse` of `signed`, and an `apply` for every role of the table but `cancel`. When a call is missing or comes a second time, the converter stops with exit 1 and writes no trace. `everystate conform` does not see every missing call: a trace without the `replayed` plan still conforms.
+
+The trace leaves out the `reverse`, so the converter also checks its plan and its place. The `reverse` must name the plan of `signed`. It must come after the `apply` of `signed` and before `replayed`. The calls must name seven different plans. The converter judges the calls in the file first and reports a missing call last. So a failed run whose last call has a wrong result gives the error of that call.
 
 | Role | Message |
 | --- | --- |
@@ -185,7 +187,7 @@ The case signs its blocks itself, outside the gateway. The trace starts with a `
 ## Known gaps
 
 *   Revocation: a compromised executor can still send a block that the approver signed before the revocation. The block works on a target until its `not-after`, unless a person removes the key's line on the target (check_library.md, "Approver-signed plans", "Revocation"). `RevokedKeyStops` covers the gateway's path only. In the model, a key that the gateway does not know and an approvers file that it cannot read are the same as a revoked key. The tests of `crates/gateway` cover each case.
-*   The signed-plans trace leaves out the reverse call, which SignedPlans.tla does not model. The converter checks that the reverse exits 0 with no output and restores the object, skips it and prints a line for it. The trace also leaves out the real clock. The converter numbers the blocks and ticks a small clock, so that only the expired block is expired at its call.
+*   The signed-plans trace leaves out the reverse call, which SignedPlans.tla does not model. The converter checks the plan and the place of the reverse, and that it exits 0 with no output and restores the object. Then it skips the call and prints a line for it. The trace also leaves out the real clock. The converter numbers the blocks and ticks a small clock, so that only the expired block is expired at its call.
 *   The conform config of FixFlow has no restart of the gateway and no `fix_settle`. So a FixFlow trace ends before the first line of a recovery or of a `fix_settle`. The converter prints a line for it. `FixFlow.Recovery.cfg` and `FixFlow.Settle.cfg` check these steps in the model only. Record.tla models the restart, `fix_settle` and their lines.
 *   FixFlow settles one plan in each `fix_settle`. The code claims every `unknown` plan of the target at once. It reads `pending` once, after the `nonce` of each plan. So each plan gets the order of reads that the model has. The tests of `crates/gateway` cover several plans.
 *   No model has the wait between two attempts of `fix_settle`, its counted refusals or the comparison of the host key. The tests of `crates/gateway` cover them.
