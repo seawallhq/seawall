@@ -1317,6 +1317,8 @@ A hardware key there stops only the theft of the key.
         *   A `cancel` that did not run.
         *   A read that failed, or a `nonce` with a value that the gateway does not know.
         *   A plan that stays open with `block_not_used`, `write_lock_held` or `recovery_timeout`, because its lines name no target (`no_target`), or because `pending` still lists it.
+        *   At a start, a plan that is not kept, because the gateway cannot restore it from the record ("Restored plans").
+            This entry comes in addition to the one that says why the plan stays open, and after the entries of all targets.
 
         An entry of a gate or a read names only the target, because a target normally has one open plan.
         An error of the scope file or of the approvers files has one entry of its own, and the entries of the targets and plans then give only the reason.
@@ -1352,7 +1354,8 @@ A hardware key there stops only the theft of the key.
         So its target stays busy.
         A plan whose last fix line is an `outcome` reverse `failed` is settled by the same rule: when it cannot be settled, it goes back in plan state `reverse_failed` and no line is written.
         When it is settled, one `outcome` line, action `reverse`, state `reversed`, frees the target.
-        A plan whose `outputs` do not parse is not kept: the outcome is still written, and the gateway logs one line to standard error, which names every such plan.
+        A plan is not kept when its `outputs` do not parse, when they hold another plan id, or when its lines name no target.
+        The outcome is still written, and the message of the recovery has a line for each such plan.
         Plans in other states are lost at a restart.
         Recovery sends the executor only the `cancel` requests, also when the gateway starts stopped.
         A `cancel` can give a compromised executor a signed block that it did not have ([docs/threat-model.md](../threat-model.md), "Limits").
@@ -1464,10 +1467,13 @@ Each needs its own address because all of them forward port 8080.
 QEMU holds the forwarded socket on the host, so the host completes the TCP handshake whatever the guest's firewall does: the range never sees a real `tcp_connect` failure, and the unit tests of the health checks cover `connect_failed` and `timeout`.
 The machines boot official cloud images and are provisioned with cloud-init.
 The range host gets the package lists of the dated snapshot once for all machines of a release, and each machine gets the packages that they name from the distribution's normal archive first, so a slow snapshot archive holds up a start less ([check_library.md](check_library.md), "Range formats").
-Each machine also has an admin channel: the QEMU guest agent, on a Unix socket of the range host, through which the cases `signed-plans`, `hardware-keys-only`, `one-call` and `time` of the Rust range test read machine state without SSH, so that no SSH or sudo fix cuts them off.
+Each machine also has an admin channel: the QEMU guest agent, on a Unix socket of the range host, through which the cases `signed-plans`, `hardware-keys-only`, `one-call`, `time` and `state-kinds` of the Rust range test read machine state without SSH, so that no SSH or sudo fix cuts them off.
+`hardware-keys-only` also changes the approvers file through it.
 `helper-checksum` changes the helper of a clean machine through it and puts the first file back.
-The cases `way-in`, `way-in-cut` and `way-in-old` run their scripts through it.
-`firewall-persist` restarts its machines and changes a table through it, and after a failure it reads the state of its machine through it.
+The cases `firewall-reload`, `way-in`, `way-in-cut` and `way-in-old` run their scripts through it.
+`firewall-persist` restarts its machines, runs `systemctl` and changes a table through it.
+`by-hand` runs the commands of `seawall fix manual` through it, and reads and reboots its machines through it.
+After a failure, `firewall-persist` and `by-hand` also read the state of their machine through it.
 After a failed case, the range test also reads the state of the apt jobs of the `default` machines through it.
 The other cases read state over SSH, as the tool does.
 [range/README.md](../../range/README.md) describes the range host, the scripts and what is planted where.
@@ -1862,7 +1868,7 @@ Crate order, each depending only on those before it: `evidence`.
     A record that cannot be written, with a standard error that has no reader or is full: the end by SIGTERM still has the exit code 0.
     For the same two, a unit test of `main.rs` checks that the thread writes the count once the record is back.
     With a full standard error, it also checks that a thread that panics ends, and only after its wait of 2 seconds.
-    A start with more plans that do not parse, more targets that the gate stops and more leftover files than the log has places: standard error names every plan, every target and the number of errors of the sweep.
+    A start with more plans that do not parse, more targets that the gate stops and more leftover files than the log has places: standard error has a line for each plan, and names every target and the number of errors of the sweep.
     The recovery gives one message with a line for each entry, also for a `cancel` that the executor refuses, a key that no approver has and a failed read whose text looks like an entry about another target.
     A start with a scope file or an approvers file that is not valid: standard error names its error once, and each target and plan with its reason.
     The end by SIGTERM while one target of the recovery hangs, with a full standard error: the message names the target that the gate stopped before.

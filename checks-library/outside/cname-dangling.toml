@@ -8,5 +8,5 @@ finding = ["nxdomain"]
 title = "A host name points to a name that does not exist"
 change = "Remove the CNAME record of {host} when nothing uses the name any more. When the name is still in use, point the record to the name that the service has now. Do this soon: a person who can register the missing name, or claim it at the service, controls what {host} shows."
 breaks = "Nothing that works today breaks, because the target of {host} does not exist. A removed name stops working for good, so check first that no service needs it again."
-verify = "The next daily passive run looks up {host} again. The finding closes when the target of the record exists. The run has nothing to check when the record is gone, and the state is then not_checked."
+verify = "Run seawall discover {domain} again. It looks up {host}. The finding closes when the target of the record exists. The run has nothing to check when the record is gone, and the state is then not_checked."
 not_checked = "Seawall did not check the target of {host}: {reason}. The reason no_cname means that the name has no CNAME record."

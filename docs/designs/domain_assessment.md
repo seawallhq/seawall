@@ -629,7 +629,7 @@ A passive run, started by `seawall discover <domain>` or by the daily chain for 
 
 A file-proved domain gets the shorter run of "Passive runs and the proof method".
 
-**What is built.** Steps 1 and 2 are built for the run of `discover`, without the NS query, because no passive check reads NS. Steps 3 to 8 are not built yet, and the daily run has only step 1.
+**What is built.** Steps 1 and 2 are built for the run of `discover`, without the NS query, because no passive check reads NS. Steps 3 to 8 are not built yet, and the daily run has only step 1. So the `verify` texts of the passive check files name `seawall discover` until the daily run reads these records. The change that builds those steps for the daily run changes the texts too. The text of `cname-dangling` holds only once step 8 is built for `discover`.
 
 *   Each type of a name is a request of its own, because a type that fails also fails the other types of its request. At most 8 requests of a run are open at the same time, so a `domain_prove` beside the run still gets a connection.
 *   The names of the SPF records are asked in rounds, until `spf_names_needed` gives none.
@@ -665,7 +665,7 @@ paths = []                 # only for http_path: the paths it requests
 title = "DMARC does not ask receivers to refuse spoofed mail"
 change = "Publish {suggested} at _dmarc.{domain}."
 breaks = "Mail that a service sends for the domain without SPF or DKIM alignment is quarantined or refused."
-verify = "The next daily passive run reads the record again."
+verify = "Run seawall discover {domain} again. It reads the DMARC record of {domain}."
 not_checked = ""           # optional: text shown when the check is not_checked, with {reason}
 ```
 
@@ -1518,7 +1518,7 @@ A test fails when a capture shows a packet that the test did not allow. In the s
 
 *   **Pros**: Many sources, MIT license, active releases.
 *   **Cons**: Most sources need keys. Each source learns the domain, and the authorisation and the privacy statement then list them all.
-*   **Reason for Rejection**: Rejected in this design. Two named CT services and DNS cover gap 1.
+*   **Reason for Rejection**: Rejected in this design. crt.sh, Cert Spotter when the operator turned it on, and DNS cover gap 1.
 
 ### Fix DNS records through the DNS provider's interface
 

@@ -434,7 +434,8 @@ pub struct Resolution {
     pub lines: Vec<OutcomeLine>,
     /// The plans to keep in the plan table, with their state.
     pub restore: Vec<(Plan, PlanState)>,
-    /// The plan ids that stay open but whose plan does not parse, so they are not kept.
+    /// The plan ids that stay open but are not kept: the plan does not parse, it has another plan
+    /// id, or its lines name no target.
     pub unparsed: Vec<String>,
 }
 
