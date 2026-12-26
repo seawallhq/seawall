@@ -6,9 +6,10 @@
 # The kernel shows the rules only to a process with CAP_NET_ADMIN. This right can also change or delete
 # every rule, change the network addresses, the interfaces and the routes, and read and change the
 # settings of WireGuard with its private keys. So the service does nothing else: it runs "nft list
-# ruleset", as text or as JSON, and copies the output. It parses nothing. The helper checks its own rights first. With one right too
-# many or too few, or with another name in /run, it answers "sandbox_missing" and starts no program. The
-# nft of Ubuntu 20.04 prints no rules and no error without the right.
+# ruleset", as text or as JSON, and copies the output. It parses nothing. The helper checks its own
+# rights first. With one right too many or too few, or with another name in /run, it answers
+# "sandbox_missing" and starts no program. The nft of Ubuntu 20.04 prints no rules and no error without
+# the right.
 #
 # It has an account of its own, and no other unit may use it.
 #

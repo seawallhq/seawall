@@ -12,6 +12,7 @@ systemctl stop seawall-range-cgroup.service 2>/dev/null || true
 rm -f /run/systemd/system/seawall-range-cgroup.service
 systemctl daemon-reload
 nft delete table inet seawall_range_probe 2>/dev/null || true
+ip address delete 203.0.113.77/32 dev lo 2>/dev/null || true
 # Only the copy that attack.sh planted has this text.
 for path in /etc/shadow- /var/backups/shadow.bak; do
   if [ "$(cat "$path" 2>/dev/null)" = seawall-range ]; then rm "$path"; fi

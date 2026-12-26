@@ -221,7 +221,7 @@ mod tests {
                 let fake = Fake::new()
                     .answers(SS, answers.to_vec())
                     .program(RULESET, 0, "");
-                let mut lines = vec![(80, want[0].to_string()), (second, want[1].to_string())];
+                let mut lines = [(80, want[0].to_string()), (second, want[1].to_string())];
                 lines.sort();
                 let lines: Vec<String> = lines
                     .iter()
