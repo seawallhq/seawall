@@ -192,7 +192,6 @@ fn the_roles() {
 
 #[test]
 fn the_refusals_of_domain_add_in_order() {
-    let long = name_of(239);
     let gateway = Gateway::start(&[]);
     gateway.write_scope("not a scope file");
     let no_proof = json!({ "op": "domain_add", "domain": B });
@@ -208,13 +207,10 @@ fn the_refusals_of_domain_add_in_order() {
     let detail = refused(&gateway.send(&add(B)), "scope_file_invalid");
     assert!(detail.is_some());
 
+    // The longest domain of a scope file has a proof record whose name fits.
     let fits = name_of(238);
-    gateway.write_scope(&scope(&[A, &long, &fits]));
+    gateway.write_scope(&scope(&[A, &fits]));
     assert_eq!(refused(&gateway.send(&add(B)), "not_in_scope"), None);
-    let detail = refused(&gateway.send(&add(&long)), "not_available");
-    assert!(detail.expect("a detail").contains("over 253 characters"));
-    // The long name has no token, also for a proof.
-    refused(&gateway.send(&prove(&long)), "no_token");
     gateway.add(&fits);
 
     let token = gateway.add(A);
@@ -228,11 +224,11 @@ fn the_refusals_of_domain_add_in_order() {
     assert_eq!(
         kinds,
         [
-            refusal, refusal, refusal, refusal, refusal, refusal, "proof", "proof", refusal
+            refusal, refusal, refusal, refusal, "proof", "proof", refusal
         ]
     );
     assert_eq!(
-        lines[8],
+        lines[6],
         json!({
             "kind": "refusal",
             "action": "domain_add",

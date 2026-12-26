@@ -641,12 +641,25 @@ fn fail(message: impl std::fmt::Display) -> ! {
     process::exit(1);
 }
 
+/// Connects to the socket and closes the connection. It never waits: tokio connects without
+/// blocking, so a full backlog of a process that accepts nothing is `WouldBlock` at once. A connect
+/// of the standard library waits there with no limit.
+fn probe(socket: &Path) -> io::Result<()> {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_io()
+        .build()?
+        .block_on(tokio::net::UnixStream::connect(socket))
+        .map(drop)
+}
+
 /// Binds the socket. A socket at the path that another process listens on stops the start, and
 /// one that refuses connections is stale and removed. Any other file at the path stops the start.
 fn bind(socket: &Path) -> UnixListener {
     match fs::symlink_metadata(socket) {
-        Ok(meta) if meta.file_type().is_socket() => match UnixStream::connect(socket) {
-            Ok(_) => fail("socket in use"),
+        Ok(meta) if meta.file_type().is_socket() => match probe(socket) {
+            Ok(()) => fail("socket in use"),
+            // The backlog of the other process is full.
+            Err(e) if e.kind() == ErrorKind::WouldBlock => fail("socket in use"),
             Err(e) if e.kind() == ErrorKind::ConnectionRefused => {
                 if let Err(e) = fs::remove_file(socket) {
                     fail(format_args!(

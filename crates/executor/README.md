@@ -17,7 +17,7 @@ seawall-executord --socket <path> --write-key <file> --scope <file> --gateway-us
 | `--scope` | The scope file, read at each request. A request names a target of this file. |
 | `--gateway-user` | The only user whose connections the executor serves. The executor looks up its uid at start. |
 
-All four arguments are required. The executor exits 2 for a usage error. It exits 1 when it cannot start, for example for an unknown `--gateway-user` or a socket that another executor listens on.
+All four arguments are required. The executor exits 2 for a usage error. It exits 1 when it cannot start, for example for an unknown `--gateway-user` or a socket that another executor listens on. On Linux, that includes a process that accepts nothing and has a full backlog. The executor never waits for it.
 
 Before each mode, the executor runs the gateway's gate on the same SSH session. The host key must equal the pin. The output of `seawall-helper inspect helper_checksum` must equal a line of `helper/SHA256SUMS`, the helper that ships with the tool, for either architecture. A line of `helper/SHA256SUMS.previous`, the helper of the previous release, does not pass. The gateway reads such a target, but the executor changes nothing on it. A gate that fails runs no mode, with the reason `helper_checksum_mismatch` and a detail that names the installed checksum and both lines. An `apply` or a `cancel` needs a `block` string and a `signature` string, with at most 8192 bytes of the two together. Any other one is `malformed_request` before any connection. The executor checks no more of them: the helper on the target checks the signature. The executor writes no record line. It logs one line for each request to standard error, with no key material.
 

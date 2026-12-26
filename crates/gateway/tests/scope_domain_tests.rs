@@ -118,7 +118,8 @@ fn the_keys() {
 
 #[test]
 fn the_names() {
-    for name in ["a.b", "1.2", &name_of(63 + 2), &name_of(253)] {
+    // The name of the proof record of a longer domain does not fit in the DNS.
+    for name in ["a.b", "a.1b", &name_of(63 + 2), &name_of(238)] {
         assert_eq!(domains(&table(name, ""))[0].name, name);
     }
     let long_label = format!("{}.org", "a".repeat(64));
@@ -134,7 +135,8 @@ fn the_names() {
         "a..example.org",
         "a b.example.org",
         &long_label,
-        &name_of(254),
+        "1.2",
+        &name_of(239),
         "192.0.2.10",
         "8.8.8.8",
         "2001:db8::1",
@@ -261,6 +263,10 @@ fn the_selectors() {
     ] {
         refused(&with_selectors(&["s1", bad]), "the DKIM selector");
     }
+    // `<selector>._domainkey.<domain>` has 253 characters at most.
+    let under = |length| table(&name_of(length), &list("dkim_selectors", &[&longest]));
+    assert_eq!(domains(&under(178))[0].dkim_selectors, [longest.as_str()]);
+    refused(&under(179), "is over 253 characters");
     let many = many_selectors();
     assert_eq!(
         domains(&with_selectors(&many[..32]))[0]

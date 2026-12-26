@@ -910,6 +910,8 @@ The other built-in checks are in [check_library_catalogue.md](check_library_cata
         `reads` holds the `seq` of the `read` lines of `os_release` and of the check's reads.
         `items` holds the items of a finding, and is empty for any other state.
         Each result is `{"fact":<fact>,"argument":<argument or null>,"value":<value or null>}`, one for each read of the check in read order.
+        A value over 16 KiB has `value_head`, `bytes` and `sha256` in place of `value`, as on a `read` line.
+        The state and the items come from the whole value.
         A failed read adds `read_reason`, the reason of the read, such as `cannot_read` or `deadline`, and `detail`, the first stderr line or the error text, cut at 4 KiB.
         When the `os_release` read failed, every check is `check_failed` with `no_distribution`, and the line holds `os_release_reason` and `os_release_detail` too, so the record says why the distribution is unknown.
     *   After the last target, the run writes its `run` line `complete`.

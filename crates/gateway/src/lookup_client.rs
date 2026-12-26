@@ -6,18 +6,23 @@
 //! docs/designs/domain_assessment.md, "The lookup service", gives the rules.
 //!
 //! The client never sends a request again by itself.
+//!
+//! At most 56 requests wait at once: one for each of the 48 ordinary places of the connections of
+//! operators and approvers, and the 8 that a domain run has open. For at most 5 seconds, a run that
+//! has ended adds the request that says so.
 
 use std::fmt::Display;
 use std::path::PathBuf;
 use std::time::Duration;
 
+use domain::decision::hides_or_moves_text;
 use domain::line::{Line, read_line, write_line};
 use domain::lookup::{MAX_DETAIL, MAX_REQUEST, MAX_RESPONSE, Request, Response, parse_response};
 use domain::reasons::Reason;
 use tokio::io::BufReader;
 use tokio::net::UnixStream;
 use tokio::sync::Semaphore;
-use tokio::time::timeout;
+use tokio::time::{Instant, timeout_at};
 
 /// The most connections that the client has open at once: as many as the service serves at once.
 pub const MAX_CONNECTIONS: usize = 16;
@@ -30,15 +35,24 @@ pub const ANSWER_TIME: Duration = Duration::from_secs(90);
 pub struct LookupError {
     /// `lookup_unavailable` or `lookup_bad_output`.
     pub reason: Reason,
-    /// A text of at most 256 characters. It can repeat text that the service sent.
+    /// A text of at most 256 characters. It can repeat text that the service sent, so a control
+    /// character, and one that hides or moves text, is written as its escape, such as `\u{1b}`.
     pub detail: String,
 }
 
 impl LookupError {
     fn new(reason: Reason, detail: impl Display) -> Self {
+        let mut text = String::new();
+        for c in detail.to_string().chars().take(MAX_DETAIL) {
+            if c.is_control() || hides_or_moves_text(c) {
+                text.extend(c.escape_default());
+            } else {
+                text.push(c);
+            }
+        }
         LookupError {
             reason,
-            detail: detail.to_string().chars().take(MAX_DETAIL).collect(),
+            detail: text.chars().take(MAX_DETAIL).collect(),
         }
     }
 
@@ -73,7 +87,22 @@ impl LookupClient {
     /// response and not an error. When the caller drops the call, the connection closes, and the
     /// service then drops the request.
     pub async fn ask(&self, request: &Request) -> Result<Response, LookupError> {
-        timeout(ANSWER_TIME, self.exchange(request))
+        let end = Instant::now() + ANSWER_TIME;
+        let permit = timeout_at(end, self.connections.acquire()).await;
+        let _connection = match permit {
+            // The requests that hold the permits can end at the same instant as this wait. A permit
+            // that comes then is too late.
+            Ok(Ok(permit)) if Instant::now() < end => permit,
+            Ok(Err(closed)) => return Err(LookupError::unavailable(closed)),
+            _ => {
+                return Err(LookupError::unavailable(format_args!(
+                    "no free connection to the lookup service within {} seconds: \
+                     {MAX_CONNECTIONS} requests are open",
+                    ANSWER_TIME.as_secs()
+                )));
+            }
+        };
+        timeout_at(end, self.exchange(request))
             .await
             .unwrap_or_else(|_| {
                 Err(LookupError::unavailable(format_args!(
@@ -84,11 +113,6 @@ impl LookupClient {
     }
 
     async fn exchange(&self, request: &Request) -> Result<Response, LookupError> {
-        let _connection = self
-            .connections
-            .acquire()
-            .await
-            .map_err(LookupError::unavailable)?;
         let line = request.to_line().map_err(LookupError::unavailable)?;
         // A full backlog is an error at once, and not a wait.
         let mut stream = UnixStream::connect(&self.socket).await.map_err(|error| {

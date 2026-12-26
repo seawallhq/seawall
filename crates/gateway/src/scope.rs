@@ -34,10 +34,10 @@
 use std::collections::HashSet;
 use std::fs::File;
 use std::io::Read;
-use std::net::IpAddr;
 use std::path::Path;
 use std::sync::OnceLock;
 
+use domain::decision::valid_domain;
 use domain::lookup;
 use domain::net::Policy;
 use domain::net::ipnet::IpNet;
@@ -261,6 +261,14 @@ fn check_domains(raw: Vec<RawDomain>) -> Result<Vec<Domain>, String> {
         if let Some(bad) = d.dkim_selectors.iter().find(|s| !valid_selector(s)) {
             return Err(fail(format!("the DKIM selector {bad:?} is not valid")));
         }
+        // Both parts can be valid and still make a name that no DNS query can carry.
+        let too_long =
+            |selector: &&String| !lookup::valid_name(&format!("{selector}._domainkey.{}", d.name));
+        if let Some(bad) = d.dkim_selectors.iter().find(too_long) {
+            return Err(fail(format!(
+                "the DNS name of the DKIM selector {bad:?} is over 253 characters"
+            )));
+        }
         domains.push(Domain {
             name: d.name,
             ranges,
@@ -268,15 +276,6 @@ fn check_domains(raw: Vec<RawDomain>) -> Result<Vec<Domain>, String> {
         });
     }
     Ok(domains)
-}
-
-/// A domain name: a name of the lookup messages with two or more labels and no `_`. An IPv4
-/// address passes those rules too, and is no domain.
-fn valid_domain(name: &str) -> bool {
-    lookup::valid_name(name)
-        && name.contains('.')
-        && !name.contains('_')
-        && name.parse::<IpAddr>().is_err()
 }
 
 /// A DKIM selector: `^[a-z0-9][a-z0-9._-]{0,62}$`, in labels that a DNS query can carry.

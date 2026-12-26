@@ -2030,6 +2030,8 @@ The `results` of a check line hold one entry for each read of the check, in read
 {"fact":"<fact>","argument":"<argument or null>","value":"<value or null>"}
 ```
 
+A value over 16 KiB has `value_head`, its first 16 KiB, with `bytes` and `sha256` in place of `value`.
+The `items` still come from the whole value.
 A failed read adds two fields.
 `read_reason` is the reason of the read, such as `cannot_read`, `cannot_tell`, `deadline`, `unreachable`, `host_key_mismatch` or `helper_too_old`.
 `detail` is the first line of the helper's stderr or the error text, at most 4 KiB of it.
@@ -2937,7 +2939,6 @@ The refusals, in order:
 
 *   `scope_file_invalid`: the scope file is missing, unreadable or invalid.
 *   `not_in_scope`: the scope file has no such domain.
-*   `not_available`: the name has more than 238 characters, so the name of its proof record does not fit.
 *   `domain_exists`: the domain has a token.
     The response also has `value`, the value of that token.
 

@@ -127,6 +127,15 @@ async fn a_bad_response_is_lookup_bad_output() {
     // The parse error repeats the key, cut to the limit.
     assert_eq!(detail.chars().count(), MAX_DETAIL);
 
+    // A character that a terminal acts on or does not show comes as text.
+    let hostile = r#"{"ok":true,"\u001b[2K\u202e":1}"#.to_owned() + "\n";
+    let detail = failed(
+        sent(end_run(), hostile.as_bytes()).await,
+        Reason::LookupBadOutput,
+    );
+    assert!(!detail.contains(['\u{1b}', '\u{202e}']), "{detail:?}");
+    assert!(detail.contains(r"\u{1b}[2K\u{202e}"), "{detail:?}");
+
     let other = format!("{}\n", resolved("example.net").to_line().expect("line"));
     let too_long = vec![b' '; MAX_RESPONSE + 1];
     for bytes in [
@@ -198,7 +207,7 @@ async fn a_silent_service_is_lookup_unavailable_after_90_seconds() {
     assert!(waited < ANSWER_TIME + Duration::from_secs(1), "{waited:?}");
 }
 
-/// The wait for a free connection counts toward the 90 seconds.
+/// The wait for a free connection counts toward the 90 seconds, and its end has a text of its own.
 #[tokio::test(start_paused = true)]
 async fn the_wait_for_a_connection_has_the_same_limit() {
     let folder = Folder::new();
@@ -206,9 +215,14 @@ async fn the_wait_for_a_connection_has_the_same_limit() {
     let client = Arc::new(LookupClient::new(folder.socket()));
     let start = Instant::now();
     let asks = ask_at_once(&client, MAX_CONNECTIONS + 1);
+    let mut details = Vec::new();
     for ask in asks {
-        failed(ask.await.expect("the task"), Reason::LookupUnavailable);
+        let result = ask.await.expect("the task");
+        details.push(failed(result, Reason::LookupUnavailable));
     }
+    let count = |text| details.iter().filter(|d| d.contains(text)).count();
+    assert_eq!(count("no response"), MAX_CONNECTIONS, "{details:?}");
+    assert_eq!(count("no free connection"), 1, "{details:?}");
     let waited = start.elapsed();
     assert!(waited < ANSWER_TIME + Duration::from_secs(1), "{waited:?}");
 }

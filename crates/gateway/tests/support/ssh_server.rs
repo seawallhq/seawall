@@ -133,6 +133,10 @@ pub struct TestHandler {
     close_after: Arc<Mutex<Option<usize>>>,
     /// The commands that get no reply. Their channel stays open with no exit status.
     stalled: Arc<Mutex<HashSet<String>>>,
+    /// When set, the server neither accepts nor refuses a sign-in.
+    hold_sign_ins: Arc<AtomicBool>,
+    /// The sign-ins that the server holds.
+    sign_ins_held: Arc<AtomicUsize>,
     /// When set, the server neither accepts nor refuses a channel open.
     hold_opens: Arc<AtomicBool>,
     /// The channel opens that the server holds, kept so that none is refused on drop.
@@ -206,6 +210,10 @@ impl server::Handler for TestHandler {
         user: &str,
         key: VerifiedPublicKey<'_>,
     ) -> Result<Auth, Self::Error> {
+        if self.hold_sign_ins.load(Ordering::SeqCst) {
+            self.sign_ins_held.fetch_add(1, Ordering::SeqCst);
+            std::future::pending::<()>().await;
+        }
         if user == *self.user.lock().unwrap()
             && key.public_key.key_data() == self.read_key.key_data()
         {
@@ -509,6 +517,8 @@ pub struct SshServer {
     arrived: Arc<AtomicUsize>,
     close_after: Arc<Mutex<Option<usize>>>,
     stalled: Arc<Mutex<HashSet<String>>>,
+    hold_sign_ins: Arc<AtomicBool>,
+    sign_ins_held: Arc<AtomicUsize>,
     hold_opens: Arc<AtomicBool>,
     held: Arc<Mutex<Vec<ChannelOpenHandle>>>,
     holding: Arc<Mutex<HashSet<String>>>,
@@ -569,6 +579,8 @@ impl SshServer {
         let arrived = Arc::new(AtomicUsize::new(0));
         let close_after = Arc::new(Mutex::new(None));
         let stalled = Arc::new(Mutex::new(HashSet::new()));
+        let hold_sign_ins = Arc::new(AtomicBool::new(false));
+        let sign_ins_held = Arc::new(AtomicUsize::new(0));
         let hold_opens = Arc::new(AtomicBool::new(false));
         let held = Arc::new(Mutex::new(Vec::new()));
         let holding = Arc::new(Mutex::new(HashSet::new()));
@@ -594,6 +606,8 @@ impl SshServer {
             arrived: Arc::clone(&arrived),
             close_after: Arc::clone(&close_after),
             stalled: Arc::clone(&stalled),
+            hold_sign_ins: Arc::clone(&hold_sign_ins),
+            sign_ins_held: Arc::clone(&sign_ins_held),
             hold_opens: Arc::clone(&hold_opens),
             held: Arc::clone(&held),
             holding: Arc::clone(&holding),
@@ -669,6 +683,8 @@ impl SshServer {
             arrived,
             close_after,
             stalled,
+            hold_sign_ins,
+            sign_ins_held,
             hold_opens,
             held,
             holding,
@@ -772,6 +788,16 @@ impl SshServer {
     /// Answers each held run of `command` with its reply, and every later run of it at once.
     pub fn release_command(&self, command: &str) {
         self.holding.lock().unwrap().remove(command);
+    }
+
+    /// From now on, the server neither accepts nor refuses a sign-in.
+    pub fn hold_sign_ins(&self) {
+        self.hold_sign_ins.store(true, Ordering::SeqCst);
+    }
+
+    /// The number of sign-ins that came and got no answer.
+    pub fn sign_ins_held(&self) -> usize {
+        self.sign_ins_held.load(Ordering::SeqCst)
     }
 
     /// From now on, the server neither accepts nor refuses a channel open, so no command runs.
