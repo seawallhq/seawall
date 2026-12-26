@@ -56,7 +56,7 @@ pub struct Outcome {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FetchError {
     reason: String,
-    /// One line for each failure before the stop.
+    /// One line for each other failure of the run, also for a failed removal after the stop.
     pub failures: Vec<String>,
 }
 
@@ -222,6 +222,7 @@ struct Feed<'a> {
 }
 
 /// Why a feed gives no data.
+#[derive(Debug)]
 enum FeedError {
     /// The feed failed, with the reason. The run goes on.
     Feed(String),
@@ -291,7 +292,6 @@ impl Feed<'_> {
             }
         };
         self.read(file, fetch_time, LIMITS.conversion_time)
-            .map_err(FeedError::Feed)
     }
 
     /// Converts the bytes of the feed.
@@ -300,18 +300,29 @@ impl Feed<'_> {
         file: File,
         fetch_time: u64,
         conversion_time: Duration,
-    ) -> Result<Vec<ReleaseResult>, String> {
+    ) -> Result<Vec<ReleaseResult>, FeedError> {
         let releases: Vec<&'static Release> = self.sources.iter().map(|s| s.release).collect();
         let mut reader = FeedReader::new(file, Instant::now(), conversion_time);
         let converted = match self.format {
             Format::DebianTracker => debian::convert(&mut reader, &releases),
             Format::UbuntuOsv => ubuntu::convert(&mut reader, &releases),
         }
-        .map_err(|error| error.to_string())?;
-        // The checksum is the one of the whole feed, also when a converter stops before its end.
-        io::copy(&mut reader, &mut io::sink()).map_err(|error| error.to_string())?;
+        .map_err(|error| error.to_string())
+        .and_then(|converted| {
+            // The checksum is the one of the whole feed, also when a converter stops before
+            // its end.
+            io::copy(&mut reader, &mut io::sink()).map_err(|error| error.to_string())?;
+            Ok(converted)
+        });
+        // This machine wrote the download, so the feed is not to blame.
+        if let (Origin::Url(_), Some(error)) = (self.origin, reader.failed()) {
+            let error = FetchError::new(format_args!("{}: {error}", store::DOWNLOAD));
+            return Err(FeedError::Machine(error));
+        }
+        let converted = converted.map_err(FeedError::Feed)?;
         let download_sha256 = reader.sha256();
-        let fetch_time = format_utc(fetch_time).map_err(|_| "a bad fetch time".to_string())?;
+        let fetch_time =
+            format_utc(fetch_time).map_err(|_| FeedError::Feed("a bad fetch time".to_string()))?;
 
         let results = self
             .sources
@@ -446,11 +457,34 @@ mod tests {
         let read = |time| feeds[0].read(File::open(&path).unwrap(), 0, time);
         let in_time = read(Duration::from_secs(600)).unwrap();
         assert!(in_time[0].1.is_ok());
-        let late = read(Duration::ZERO).unwrap_err();
+        let FeedError::Feed(late) = read(Duration::ZERO).unwrap_err() else {
+            panic!("the time limit is no error of this machine");
+        };
         assert!(
             late.contains("the conversion takes more than 0 seconds"),
             "{late}"
         );
         fs::remove_file(&path).unwrap();
+    }
+
+    #[test]
+    fn a_download_that_cannot_be_read_back_is_an_error_of_this_machine() {
+        // A folder opens as a file, and each read of it fails.
+        let read = |feed: &Feed| {
+            let file = File::open(std::env::temp_dir()).unwrap();
+            feed.read(file, 0, LIMITS.conversion_time).unwrap_err()
+        };
+        for id in ["debian-12", "ubuntu-24.04"] {
+            let sources = [source(id, "https://a/x")];
+            match read(&feeds(&sources, &[]).unwrap()[0]) {
+                FeedError::Machine(error) => {
+                    assert!(error.to_string().starts_with("download.new: "), "{error}");
+                }
+                FeedError::Feed(why) => panic!("the feed is blamed: {why}"),
+            }
+            // The disk of a copied file can be another one, so its releases fail alone.
+            let copied = read(&feeds(&sources, &[copy(id, "/d")]).unwrap()[0]);
+            assert!(matches!(copied, FeedError::Feed(_)), "{copied:?}");
+        }
     }
 }

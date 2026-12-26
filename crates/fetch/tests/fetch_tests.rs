@@ -9,7 +9,7 @@ use std::io::ErrorKind;
 use std::net::{TcpListener, TcpStream};
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output, Stdio};
+use std::process::{Child, Command, Output, Stdio};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime};
@@ -585,6 +585,8 @@ fn a_damaged_current_file_is_repaired() {
 fn a_second_run_stops_while_one_holds_the_lock() {
     let setup = Setup::new();
     setup.good(&["debian-12"], NOW);
+    // What the run that holds the lock writes looks like a leftover.
+    fs::create_dir(setup.dir.join("generations/.new")).unwrap();
     let before = tree(&setup.dir.0);
     let requests = setup.server.requests().len();
     let lock = File::open(setup.dir.join("lock")).unwrap();
@@ -606,6 +608,18 @@ fn leftovers_of_a_killed_run_are_removed() {
     symlink("generations/.new", setup.dir.join("current.new")).unwrap();
     fs::write(setup.dir.join("download.new"), "half").unwrap();
     fs::write(setup.dir.join("lock"), "").unwrap();
+
+    // They go before the downloads, so also in a run that writes nothing.
+    setup.server.set("/debian", status("404 Not Found"));
+    failed(&setup.run(&["debian-12"], NOW), &["debian-12"], "404");
+    let mut left: Vec<_> = tree(&setup.dir.0).into_keys().collect();
+    left.sort();
+    assert_eq!(
+        left,
+        ["generations", "lock"].map(|name| setup.dir.join(name))
+    );
+
+    setup.server.set("/debian", ok(DEBIAN.as_bytes()));
     let name = setup.good(&["debian-12"], NOW);
     assert_eq!(generations(&setup.dir), [name.as_str()]);
     assert_eq!(current(&setup.dir), format!("generations/{name}"));
@@ -887,6 +901,20 @@ fn a_folder_that_cannot_be_written_stops_the_run() {
         assert_eq!(current(&setup.dir), link);
         assert_eq!(tree(&generations), good);
     }
+
+    // A leftover that cannot be removed stops the run before a download.
+    let new = generations.join(".new");
+    fs::create_dir(&new).unwrap();
+    fs::write(new.join("debian-12.json"), "{").unwrap();
+    let requests = setup.server.requests().len();
+    let kept = tree(&setup.dir.join(&link));
+    mode(&generations, 0o500);
+    let error = download().unwrap_err().to_string();
+    mode(&generations, 0o700);
+    assert!(error.starts_with("generations/.new: "), "{error}");
+    assert_eq!(setup.server.requests().len(), requests);
+    assert_eq!(current(&setup.dir), link);
+    assert_eq!(tree(&setup.dir.join(&link)), kept);
     setup.good(&ids, NOW + 60);
 }
 
@@ -960,6 +988,20 @@ fn check(output: &Output, code: i32, says: &str) {
     );
 }
 
+/// Checks the output of a run whose download failed. The certificate store of this machine can be
+/// readable only in part, and then its line comes first.
+#[track_caller]
+fn check_failed_download(mut output: Output) {
+    let store = b"seawall-fetch: the certificate store of the system was read only in part: ";
+    let end = output.stderr.iter().position(|b| *b == b'\n');
+    if let Some(end) = end.filter(|end| end + 1 < output.stderr.len())
+        && output.stderr.starts_with(store)
+    {
+        output.stderr.drain(..=end);
+    }
+    check(&output, 1, "debian-12: the download failed");
+}
+
 /// Writes a configuration with one source, beside a key of the gateway.
 fn write_config(dir: &Temp, url: &str) -> String {
     let path = dir.join("config.toml");
@@ -985,11 +1027,7 @@ fn exit_codes() {
     let good = ["--config", &config, "--from-file", &from];
     check(&run(&good), 0, "entries: debian-12 ");
     check(&run(&good), 0, "the data did not change");
-    check(
-        &run(&["--config", &config]),
-        1,
-        "debian-12: the download failed",
-    );
+    check_failed_download(run(&["--config", &config]));
     let missing = format!("debian-12={}", dir.join("m\u{e4}\nissing").display());
     let bad = ["--config", &config, "--from-file", &missing];
     check(&run(&bad), 1, "debian-12: No such file");
@@ -1094,14 +1132,17 @@ fn a_run_that_stops_prints_its_failures_first() {
     assert!(lines[1].starts_with("seawall-fetch: current: "), "{err}");
 }
 
-/// The next connection, which must come within 60 seconds.
-fn accept(listener: &TcpListener) -> TcpStream {
+/// The connection of the program, which must come within 60 seconds and before the program ends.
+fn accept(listener: &TcpListener, program: &mut Child) -> TcpStream {
     listener.set_nonblocking(true).unwrap();
     let start = Instant::now();
     loop {
         match listener.accept() {
             Ok((stream, _)) => return stream,
             Err(error) => assert_eq!(error.kind(), ErrorKind::WouldBlock, "{error}"),
+        }
+        if let Some(status) = program.try_wait().unwrap() {
+            panic!("the program made no connection and ended with {status}");
         }
         assert!(
             start.elapsed() < Duration::from_secs(60),
@@ -1132,7 +1173,7 @@ fn a_killed_download_leaves_the_old_generation() {
         .spawn()
         .unwrap();
     // The connection shows that the download has begun. The server never answers.
-    let connection = accept(&listener);
+    let connection = accept(&listener, &mut download);
     download.kill().unwrap();
     download.wait().unwrap();
     drop(connection);
@@ -1155,6 +1196,6 @@ fn the_environment_gives_no_proxy() {
         .env("ALL_PROXY", &url)
         .output()
         .unwrap();
-    check(&output, 1, "debian-12: the download failed");
+    check_failed_download(output);
     assert_eq!(proxy.accept().unwrap_err().kind(), ErrorKind::WouldBlock);
 }

@@ -18,6 +18,7 @@ use advisories::form::bounded;
 use advisories::releases;
 use fetch::{FromFile, run};
 use rustls::pki_types::CertificateDer;
+use rustls_native_certs::CertificateResult;
 
 const USAGE: &str = "usage: seawall-fetch [--config <file>] [--from-file <release id>=<file>]...";
 const DEFAULT_CONFIG: &str = "/etc/seawall/config.toml";
@@ -60,6 +61,17 @@ fn say(mut stream: impl Write, line: impl fmt::Display) {
     let _ = writeln!(stream, "seawall-fetch: {line}");
 }
 
+/// Writes the failures of a run, one line each. `store` is the line of a certificate store that was
+/// read only in part. It comes first, and only with a failure, because it can be the reason.
+fn say_failures(mut stream: impl Write, store: Option<&str>, failures: &[String]) {
+    if failures.is_empty() {
+        return;
+    }
+    for line in store.into_iter().chain(failures.iter().map(String::as_str)) {
+        say(&mut stream, line);
+    }
+}
+
 /// Runs the program. The answer is whether every asked source gave its data.
 fn fetch(args: impl Iterator<Item = OsString>) -> Result<bool, Stop> {
     let args = parse(args).map_err(|why| (BAD_USAGE, why))?;
@@ -74,17 +86,13 @@ fn fetch(args: impl Iterator<Item = OsString>) -> Result<bool, Stop> {
         let why = format!("{} has no entry in sources", file.release.id);
         return Err((BAD_USAGE, why));
     }
-    let roots = if args.files.is_empty() {
+    let (roots, store) = if args.files.is_empty() {
         roots()?
     } else {
-        Vec::new()
+        (Vec::new(), None)
     };
 
-    let say_failures = |failures: &[String]| {
-        for failure in failures {
-            say(io::stderr(), failure);
-        }
-    };
+    let say_failures = |failures: &[String]| say_failures(io::stderr(), store.as_deref(), failures);
     let outcome = run(&config, &args.files, &roots, SystemTime::now()).map_err(|error| {
         say_failures(&error.failures);
         (FAILED, error.to_string())
@@ -176,14 +184,21 @@ fn advisories(text: &str) -> Result<AdvisoriesConfig, String> {
     }
 }
 
+/// The authorities to trust, and the line of a store that was read only in part.
+type Roots = (Vec<CertificateDer<'static>>, Option<String>);
+
 /// The authorities of the system's certificate store.
-fn roots() -> Result<Vec<CertificateDer<'static>>, Stop> {
+fn roots() -> Result<Roots, Stop> {
     let set = |name: &&str| std::env::var_os(name).is_some();
     if let Some(name) = STORE_VARIABLES.into_iter().find(|name| set(name)) {
         let why = format!("{name} is set, and only the certificate store of the system counts");
         return Err((BAD_CONFIG, why));
     }
-    let loaded = rustls_native_certs::load_native_certs();
+    usable(rustls_native_certs::load_native_certs())
+}
+
+/// The certificates that were loaded. One is enough, although others can be missing.
+fn usable(loaded: CertificateResult) -> Result<Roots, Stop> {
     if loaded.certs.is_empty() {
         let why = match loaded.errors.first() {
             Some(error) => format!("the system has no certificate: {error}"),
@@ -191,7 +206,12 @@ fn roots() -> Result<Vec<CertificateDer<'static>>, Stop> {
         };
         return Err((FAILED, why));
     }
-    Ok(loaded.certs)
+    let store = loaded.errors.first().map(|error| {
+        bounded(format_args!(
+            "the certificate store of the system was read only in part: {error}"
+        ))
+    });
+    Ok((loaded.certs, store))
 }
 
 #[cfg(test)]
@@ -216,5 +236,34 @@ mod tests {
             let why = advisories(text).unwrap_err();
             assert!(why.contains(says), "{why}");
         }
+    }
+
+    #[test]
+    fn a_store_that_is_read_in_part_is_named_with_the_failures() {
+        let dir = std::env::temp_dir().join(format!("seawall-fetch-roots-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let file = dir.join("one.pem");
+        let pem = "-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n";
+        std::fs::write(&file, pem).unwrap();
+        let missing = dir.join("missing");
+        let loaded = rustls_native_certs::load_certs_from_paths(Some(&file), Some(&missing));
+        std::fs::remove_dir_all(&dir).unwrap();
+        let error = loaded.errors[0].to_string();
+
+        let (certs, store) = usable(loaded).unwrap();
+        assert_eq!(certs.len(), 1);
+        let said = |failures: &[String]| {
+            let mut out = Vec::new();
+            say_failures(&mut out, store.as_deref(), failures);
+            String::from_utf8(out).unwrap()
+        };
+        assert_eq!(said(&[]), "");
+        let line = bounded(format_args!(
+            "the certificate store of the system was read only in part: {error}"
+        ));
+        assert_eq!(
+            said(&["debian-12: why".to_string()]),
+            format!("seawall-fetch: {line}\nseawall-fetch: debian-12: why\n")
+        );
     }
 }
