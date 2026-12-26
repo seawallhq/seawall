@@ -3,9 +3,10 @@
 //! another machine. The design is docs/designs/check_library.md, "Approver-signed plans"
 //! ("Signing" and "Interfaces.").
 //!
-//! Both commands first ask the gateway for each plan with `plan_show`, check the block against
-//! its `block_sha256`, its plan id and its target, compare its `recipe` with the recipe of this
-//! command (`recipe_mismatch`), and print the fix card from the block. The card goes to standard output, or to standard error with `--json`, before any signature.
+//! Both commands first ask the gateway for each plan with `plan_show`, check the block against its
+//! `block_sha256`, its plan id and its target, compare its `recipe` with the recipe of this command
+//! (`recipe_mismatch`), and print the fix card from the block. The card goes to standard output, or
+//! to standard error with `--json`, before any signature.
 //!
 //! `fix approve` then takes one signature for each block: from the key file with the `ssh-key`
 //! crate, after one passphrase prompt for all the plans; from `/usr/bin/ssh-keygen -Y sign`
@@ -119,10 +120,11 @@ pub(super) fn plan_show(socket: &Path, id: &str, command: &str) -> Result<Shown,
 }
 
 /// Checks a `plan_show` response line: a refusal, or a plan whose block parses, has the SHA-256
-/// `block_sha256`, and names the plan id asked for and the response's target. The card must have the
-/// check of the block's finding and the health checks of the block's step. The recipe of the block
-/// must be the one of this command, because the card shows the texts of this command. An error text never holds a value of the
-/// gateway that did not pass its check, because such a value can add or hide lines on a terminal.
+/// `block_sha256`, and names the plan id asked for and the response's target. The card must have
+/// the check of the block's finding and the health checks of the block's step. The recipe of the
+/// block must be the one of this command, because the card shows the texts of this command. An
+/// error text never holds a value of the gateway that did not pass its check, because such a value
+/// can add or hide lines on a terminal.
 fn parse_show(line: &[u8], id: &str, command: &str) -> Result<Shown, Outcome> {
     let bad = |detail: String| Outcome::failure("bad_response", detail, None);
     let map = parse_answer(line).map_err(bad)?;

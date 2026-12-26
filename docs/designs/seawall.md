@@ -1313,7 +1313,7 @@ A hardware key there stops only the theft of the key.
         Recovery writes one `outcome` line for each unsettled plan, action the action to resolve, `corr` the plan id, `inputs` `{"op":"recover"}` and `outputs` `{"plan_id","recovered":true,"nonce":<value or null>,"cancel":<response or null>,"pending":[<ids>] or null,"reason":<reason or null>}`.
         The reason is `block_not_used`, `write_lock_held` for `held`, `recovery_timeout`, or the reason of the gate or the read that failed.
         It is null for a settled plan and for one that `pending` lists.
-        `cancel` is the executor's response, or `{"ok":false,"error":"<reason>","detail":<text or null>}` when the gateway did not accept the signing key.
+        `cancel` is the executor's response, or `{"ok":false,"error":"<reason>","detail":<text or null>}` when the gateway did not accept the signing key or cannot read the block.
         The `cancel` has no line of its own.
     *   The message.
         After the last target and before the first `outcome` line of a fix, the gateway sends one message to standard error for all targets and plans, so a long recovery takes one place in the queue of the log.
