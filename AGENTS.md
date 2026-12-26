@@ -207,7 +207,7 @@ A task keeps the records mode that it began in. `records.mjs mode <round folder>
 *   `## Follow-ups` records hold the P2 and P3 findings that a step left (rule 13). A later step posts a new one.
 *   The `## Code review` record holds the `code-review` skill output and its triage. Only the code-review step of the runner posts it, or in the manual flow the coordinator's code-review run. A fix or the closing line goes into a new `## Code review (continued)` record. The last `Blocking issues:` line of these records, in posting order, must be `Blocking issues: none`.
 *   The `## Coordinator decisions` record holds each decision of rules 15 and 17 with its `Accepted by:` line. The coordinator posts it.
-*   The `## Records` block is the file `block.md` of the record store. It has seven lines, each alone on its line: `Spec review: <required|not required>`, `Spec verdict: <the last Final verdict: line of the spec rounds>` (`Spec verdict: none` when the spec review is not required), `Diff verdict: <the last Final verdict: line of the diff rounds>`, `Last reviewed head: <full sha>`, `Blocking issues: none` (`Blocking issues: pending` before the code review), `Task process: <source>@<full sha>` and `check.sh: PASS <full sha>` (rule 7). In a small change, `Diff verdict: none`, `Last reviewed head: none` and `Blocking issues: pending` stand until its one diff round. When that round makes the change full, `Blocking issues: pending` stands until the second code review (rule 7). The step that posts a round updates the block with `records.mjs block <round folder> --set "<Key>: <value>"`.
+*   The `## Records` block is the file `block.md` of the record store. It has seven lines, each alone on its line: `Spec review: <required|not required>`, `Spec verdict: <the last Final verdict: line of the spec rounds>` (`Spec verdict: none` when the spec review is not required), `Diff verdict: <the last Final verdict: line of the diff rounds>`, `Last reviewed head: <full sha>`, `Blocking issues: none` (`Blocking issues: pending` before the code review), `Task process: <source>@<full sha>` and `check.sh: PASS <full sha>` (rule 7). In a small change, `Diff verdict: none` and `Last reviewed head: none` stand until its one diff round, and `Blocking issues: pending` stands until the pull request can become ready (rule 7). The step that posts a round updates the block with `records.mjs block <round folder> --set "<Key>: <value>"`.
 *   The `Task process:` line names the version of the task process that built the change, so review rounds, findings and time can be compared before and after each change to the process. From now on, the only form of the line is `Task process: skills@<full sha>`: `<source>` is `skills` and the sha is the commit of the installed skills checkout, as `scripts/task-process.sh` of the global task skill prints it. The runner's publish step writes the line and replaces it at each later publish. A task built by the former repository copy of the skill keeps its line of the repository form, `<repository name>@<sha>`, which `scripts/merge.sh` and `scripts/rebase-clean.sh` still accept. `scripts/rebase-clean.sh` keeps a `skills@` line as it is and skips its lookup of the repository form.
 
 Every record is written to a file in the round folder and posted after `scripts/check-comment.sh <file>` passes. A comment on a pull request gets the same check first. That script refuses a secret that gitleaks finds, a local absolute path, an AI attribution line, and a file over 65,536 characters, GitHub's limit for a comment. A refusal posts nothing and escalates. A posted record is never edited or deleted.
@@ -228,7 +228,7 @@ Three more reasons make a change full:
 
 *   a change in `crates/helper` or `crates/protocol`;
 *   a new direct dependency. A version update of one that is there already does not count;
-*   a change of a merge gate: `scripts/check.sh`, `scripts/merge.sh`, `scripts/rebase-clean.sh`, `.githooks/`, `.claude/hooks/`, `.github/workflows/`, or a rule of this file on review, merge or push. Another edit of this file does not count, and neither does a version update of an action that is there already, except in a gate file (rule 8), where every change counts.
+*   a change of a merge gate: `scripts/check.sh`, `scripts/merge.sh`, `scripts/rebase-clean.sh`, `scripts/check-comment.sh`, `scripts/setup-hooks.sh`, `.githooks/`, `.claude/hooks/`, `.claude/settings.json`, `.agents/task.json`, `.github/workflows/`, or a rule of this file on review, merge or push. Another edit of this file does not count, and neither does a version update of an action that is there already, except in a gate file (rule 8), where every change counts.
 
 Every other change is small. A change that is full before the build needs a spec review, and a small one needs none.
 
@@ -243,7 +243,7 @@ The runner counts the lines once, after the build. In the manual flow, the build
 
 A change that is made full after the build keeps `Spec review: not required` and `Spec verdict: none`. Its `Change size:` line becomes full. It gets no spec review afterwards, and the diff rounds check the change against the checklist.
 
-A change in `crates/helper` or `crates/protocol` that had no spec review does not merge before a fresh reviewer has also reviewed its plan. The coordinator starts that review as a `(decision)` round, after the last capped diff round has passed and on the same head.
+A change in `crates/helper` or `crates/protocol` that had no spec review does not merge before a fresh reviewer has also reviewed its plan. The coordinator starts that review as a `(decision)` round, after the last capped diff round, or the decision round that follows it (rule 15), has passed, and on the same head.
 
 The checklist also holds:
 
@@ -420,7 +420,7 @@ A task starts only when every task that it depends on has merged to `main`. A bu
 Reviewers tag findings `[P0]` (blocker), `[P1]` (defect), `[P2]` (polish) or `[P3]` (nit).
 
 *   When no P0 or P1 is open, the reviewer answers with `[✅ LGTM]` as its first line. It lists any P2 or P3 findings after that line.
-*   The builder posts P2 and P3 findings in a `## Follow-ups` record (rule 3). It fixes one only when the fix is trivial and clearly right.
+*   The builder posts P2 and P3 findings in a `## Follow-ups` record (rule 3). It fixes one only when the fix is trivial and clearly right. In the one diff round of a small change, it fixes none (rule 15).
 *   The coordinator collects the follow-ups that matter from those records into one follow-up Macro task.
 
 ### 14. Spec review: at most 2 rounds
@@ -445,7 +445,7 @@ A P0 or P1 in the decision round goes to the owner. A `(decision)` round runs on
 
 In a full change, the code-review fixes get one diff-review round whose input is `git diff <last reviewed head>`, the fixes only. It does not count toward the cap of rule 15. The builder escalates a P0 or P1 from this round as in rule 15.
 
-In a small change, the one round of rule 15 reviews them with the rest.
+In a small change, the one round of rule 15 reviews them with the rest. In a small change, a commit after the one round gets a `(fix-diff)` round over that commit in the same way.
 
 A second code review of the same head runs in two cases only: a full change whose first review found nothing at all, or a first review with no important finding that was denied a read that it needed. The code review that follows when the one diff round makes a small change full does not count here. It always runs, also on the same head, and its record is `## Code review (continued)`.
 
@@ -507,7 +507,7 @@ Subagents cannot start their own subagents. The per-task runner is a program, `r
 *   `.githooks/pre-push` runs `scripts/check.sh` (rule 9).
 *   GitHub does not check the records, because they are private (rule 3). Only `scripts/merge.sh` does, on the computer that holds the round folder. So the guard hook below and rule 8 are all that stop a merge that does not go through `scripts/merge.sh`.
 *   A change to a workflow with a write token, `release.yml` or `advisory-feeds.yml`, waits for the owner's acceptance, as for a gate file.
-*   `scripts/merge.sh` checks the items in rule 8, the verdict rule of rule 4 on every round among them. It does not check the change size, count review rounds, read `## Follow-ups` records or examine how the branch was updated, apart from the range-diff and the commit counts of a scripted `(rebase)` round and the rule 5 check after the round, which the carry of rule 8 recomputes. The reviewed code of the old head stays a check of the review rounds (rule 6). The coordinator makes sure that those hold.
+*   `scripts/merge.sh` checks the items in rule 8, the verdict rule of rule 4 on every round among them. It does not check the change size or the plan review of a helper change (rule 3), count review rounds, read `## Follow-ups` records or examine how the branch was updated, apart from the range-diff and the commit counts of a scripted `(rebase)` round and the rule 5 check after the round, which the carry of rule 8 recomputes. The reviewed code of the old head stays a check of the review rounds (rule 6). The coordinator makes sure that those hold.
 *   `.claude/settings.json` runs `.claude/hooks/guard-bash.sh` before every shell command that an agent runs. It is not yet known whether that covers the sessions that the global task skill's runner starts, such as its builder steps, which push and open pull requests. The first real run of the runner settles it. The pre-push hook and `scripts/merge.sh` hold either way.
 
 The guard hook denies these commands:
