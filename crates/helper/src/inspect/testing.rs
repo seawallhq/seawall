@@ -144,6 +144,8 @@ pub(crate) struct Fake {
     pub(crate) sockets: HashSet<PathBuf>,
     /// Paths whose kind cannot be read.
     pub(crate) no_kind: HashSet<PathBuf>,
+    /// Links that lead back to themselves.
+    pub(crate) loops: HashSet<PathBuf>,
     /// Files that their owner can execute.
     pub(crate) executable: HashSet<PathBuf>,
     /// Files whose mode cannot be read, although their text can.
@@ -204,6 +206,7 @@ impl Fake {
             pipes: HashSet::new(),
             sockets: HashSet::new(),
             no_kind: HashSet::new(),
+            loops: HashSet::new(),
             executable: HashSet::new(),
             no_mode: HashSet::new(),
             stats: HashMap::new(),
@@ -303,6 +306,11 @@ impl Fake {
 
     pub(crate) fn no_kind(mut self, path: &str) -> Self {
         self.no_kind.insert(PathBuf::from(path));
+        self
+    }
+
+    pub(crate) fn looping(mut self, path: &str) -> Self {
+        self.loops.insert(PathBuf::from(path));
         self
     }
 
@@ -445,6 +453,9 @@ impl Host for Fake {
         if self.sockets.contains(path) {
             return Err(rustix::io::Errno::NXIO.into());
         }
+        if self.loops.contains(path) {
+            return Err(rustix::io::Errno::LOOP.into());
+        }
         if self.denied.contains(path) {
             return Err(FsError::Io(io::ErrorKind::PermissionDenied.into()));
         }
@@ -495,6 +506,9 @@ impl Host for Fake {
         let path: PathBuf = path.components().collect();
         if self.no_kind.contains(&path) {
             return Err(FsError::Io(io::ErrorKind::PermissionDenied.into()));
+        }
+        if self.loops.contains(&path) {
+            return Err(rustix::io::Errno::LOOP.into());
         }
         Ok(if self.folders.contains_key(&path) {
             Some(Kind::Folder)

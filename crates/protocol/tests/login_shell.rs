@@ -296,6 +296,47 @@ fn source_commands() {
             ],
             "/etc/profile line 3",
         ),
+        // Only some supported versions skip the first three names. The pattern `#*#` needs both ends.
+        (
+            &[
+                (PROFILE, COMPLETION),
+                package,
+                ("/etc/bash_completion.d/a.dpkgx", "umask 022"),
+            ],
+            "/etc/bash_completion.d/a.dpkgx line 1",
+        ),
+        (
+            &[
+                (PROFILE, COMPLETION),
+                package,
+                ("/etc/bash_completion.d/a.ucf-old", "umask 022"),
+            ],
+            "/etc/bash_completion.d/a.ucf-old line 1",
+        ),
+        (
+            &[
+                (PROFILE, COMPLETION),
+                package,
+                ("/etc/bash_completion.d/acroread.sh", "umask 022"),
+            ],
+            "/etc/bash_completion.d/acroread.sh line 1",
+        ),
+        (
+            &[
+                (PROFILE, COMPLETION),
+                package,
+                ("/etc/bash_completion.d/#a", "umask 022"),
+            ],
+            "/etc/profile line 3",
+        ),
+        (
+            &[
+                (PROFILE, COMPLETION),
+                package,
+                ("/etc/bash_completion.d/a#", "umask 022"),
+            ],
+            "/etc/profile line 3",
+        ),
         (
             &[
                 (PROFILE, COMPLETION),

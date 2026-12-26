@@ -7,6 +7,7 @@ use std::path::{Component, Path, PathBuf};
 use protocol::CANNOT_TELL;
 use protocol::parse::login_shell::{self, COMPLETION_FOLDERS, Stop};
 use protocol::parse::{FileMeta, passwd_shadow, shell_settings};
+use rustix::io::Errno;
 
 use super::accounts::{groups, passwd};
 use super::{Cannot, Host, LOGIN_DEFS, optional, stat};
@@ -113,6 +114,12 @@ impl login_shell::LoginFiles for Login<'_> {
                 if matches!(self.0.kind(file), Ok(Some(Kind::Folder | Kind::Null))) =>
             {
                 Ok(Some(String::new()))
+            }
+            // The test with `-f` is false for a link that loops.
+            Err(FsError::Io(e))
+                if only_regular && e.raw_os_error() == Some(Errno::LOOP.raw_os_error()) =>
+            {
+                Ok(None)
             }
             // A socket cannot be opened, so its read fails in another way.
             Err(_) if only_regular && matches!(self.0.kind(file), Ok(Some(Kind::Other))) => {
@@ -602,8 +609,8 @@ fi
             );
         }
         // bash reads the null device as an empty file, and goes on after a folder. A test with `-f`
-        // skips a named pipe and a socket, and without it the login waits for the pipe. A path whose
-        // kind cannot be read is not guessed.
+        // skips a named pipe, a socket and a link that loops, and without it the login waits for the
+        // pipe. A path whose kind cannot be read is not guessed.
         let aliases = "/root/.bash_aliases";
         for (source, skips) in [
             (". ~/.bash_aliases", false),
@@ -620,6 +627,7 @@ fi
                 (sources().folder(aliases, &[]), true),
                 (sources().pipe(aliases), skips),
                 (sources().socket(aliases), skips),
+                (sources().looping(aliases), skips),
                 (sources().null(aliases).no_kind(aliases), skips),
                 (sources().socket(aliases).no_kind(aliases), false),
                 (sources().denied(aliases), false),
@@ -735,6 +743,10 @@ fi
             ),
             (
                 completion(&["pipe", "gone"]),
+                Ok("umask_system unset -\numask_root unset -\ntmout unset not-readonly"),
+            ),
+            (
+                completion(&["loop"]).looping("/etc/bash_completion.d/loop"),
                 Ok("umask_system unset -\numask_root unset -\ntmout unset not-readonly"),
             ),
             // The name and the count matter only for a regular file.

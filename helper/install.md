@@ -815,7 +815,7 @@ The helper does not evaluate shell code. It knows a closed list of lines:
 
 *   `umask` with an octal number of one to four digits, at most `0777`.
 *   `TMOUT=<seconds>`, alone or after `export`, `readonly`, `declare` or `typeset`. The last two take the options `-r` and `-x`. `readonly TMOUT`, `export TMOUT` and `unset TMOUT` count too.
-*   A source command, `.` or `source`, for one of the files that the table of commands above names for `shell_settings`. `~`, `$HOME` and `${HOME}` can stand for `/root`. A test of the same file can stand before it, as in `[ -f ~/.bashrc ] && . ~/.bashrc`, or around it with `if`. Only spaces and tabs can separate the words, so a line with a Windows line end is not on the list.
+*   A source command, `.` or `source`, for one of the files that the table of commands above names for `shell_settings`. `~`, `$HOME` and `${HOME}` can stand for `/root`. A test of the same file can stand before it, as in `[ -f ~/.bashrc ] && . ~/.bashrc`, or around it with `if`. Only spaces and tabs can separate the words, so a line with a Windows line end is not on the list. The files of `/etc/bash_completion.d` and `/usr/etc/bash_completion.d` do not count here. A line that sources one of them itself is not on the list.
 *   An assignment to one of the variables that the next list names, with plain text or values such as `$HOME`. It can stand alone or after `export`, `declare` or `typeset`. `unset` of such a variable counts too.
 *   An assignment to `PATH`. A value that does not start with `$PATH:` can end the fact at a later shipped line, as the cases after these lists say.
 *   `alias` with plain text. The name cannot be a command that the helper knows, and no part of it can be a word of a shipped command. So `alias run-parts=...` is not on the list.
@@ -840,7 +840,7 @@ The fact also ends this way in these cases:
 *   A line sets an alias, and a shipped file then reads a file of the package `bash-completion` or `byobu`. The alias can change what that file does. In `/etc/profile.d`, the two can stand in any order, because the language of the login decides the order of the files. The aliases `ll`, `la` and `l` of the shipped `.bashrc` do not count.
 *   One of root's own files for `bash-completion` is not empty, and a shipped file reads it.
 *   `bash-completion` reads a file of `/etc/bash_completion.d` or `/usr/etc/bash_completion.d` that is not on the list, and the file has a command. The place is the first line of the file that is neither empty nor a comment. When a package ships a new version of its file, the fact ends here until the list has that version.
-*   `/etc/bash_completion.d` or `/usr/etc/bash_completion.d` has a file whose name has other characters than letters, digits, `_`, `-` and `.`. An entry whose name is not valid UTF-8 counts too, also a folder, because the helper cannot look it up. The place is then the shipped line that sources `bash-completion`.
+*   `/etc/bash_completion.d` or `/usr/etc/bash_completion.d` has a file whose name has other characters than letters, digits, `_`, `-` and `.`. An entry whose name is not valid UTF-8 counts too, also a folder, because the helper cannot look it up. The place is then the shipped line that sources `bash-completion`. This case and the one before it leave out a file when every supported version of `bash-completion` skips its name. Examples of such names are `.a`, `Makefile`, `a.bak`, `a.dpkg-old` and `#a#`.
 *   `/etc/byobu/autolaunch` exists, and a shipped file tests for it. `byobu` then starts another program at the login.
 *   `/etc/profile` reads a file of `/etc/profile.d` whose name has other characters than letters, digits, `_`, `-` and `.`. The place is then the line of `/etc/profile`.
 *   A value of `PATH` does not start with `$PATH:`, and a shipped line with `run-parts`, `dircolors` or `lesspipe` comes later. Another folder can then hold another program of that name. The place is then the shipped line. `PATH=$PATH:/opt/bin` keeps the value, and `PATH=/opt/bin:$PATH` does not.
@@ -868,7 +868,7 @@ A real login can still differ from `shell_settings` in these cases:
 *   The environment before the login, such as a `TMOUT` in `/etc/environment`, is not in these files.
 *   A umask that PAM or the program of the login sets is not in these files.
 
-A file that cannot be read ends the fact only when the login reads it. A folder, or a link to `/dev/null`, counts as an empty file, because bash continues after it. A named pipe or a socket ends the fact, unless the source command tests the file with `-f` first. bash then skips it. `bash-completion` makes this test for each file of its two folders. So the helper skips everything there that is not a regular file, unless its name is not valid UTF-8.
+A file that cannot be read ends the fact only when the login reads it. A folder, or a link to `/dev/null`, counts as an empty file, because bash continues after it. A named pipe, a socket or a link that loops ends the fact, unless the source command tests the file with `-f` first. bash then skips it. `bash-completion` makes this test for each file of its two folders. So the helper skips everything there that is not a regular file, unless its name is not valid UTF-8.
 
 ### The package facts
 
