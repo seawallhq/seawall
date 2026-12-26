@@ -387,6 +387,9 @@ fn reason_advice(reason: &str) -> String {
         }
         "read_key_invalid" => "repair the read key on the tool's machine",
         "unreachable" | "deadline" => "repair the connection to the target",
+        "auth_refused" => {
+            "the target refused the sign-in: repair the account of Seawall or its key line on the target"
+        }
         "host_key_mismatch" => {
             "find out why the target has another host key before you change the pin"
         }
@@ -446,6 +449,10 @@ fn cancel_advice(error: Option<&str>) -> (String, Wait) {
         }
         Some("unreachable" | "host_key_mismatch") => {
             "repair the executor's connection to the target, or find out why the host key differs"
+        }
+        Some("auth_refused") => {
+            "the target refused the sign-in of the executor: repair the write account or its key \
+             line on the target"
         }
         Some("helper_checksum_mismatch" | "helper_too_old") => {
             "do the whole of \"Replace an earlier helper\" in helper/install.md on the target, with the \
@@ -1099,7 +1106,7 @@ mod tests {
     fn approve_unknown_says_what_to_repair_for_each_reason() {
         // A reason that the plan's end does not repair has no time to wait until, whatever the
         // `cancel` said.
-        let rows: [(&[&str], &str); 10] = [
+        let rows: [(&[&str], &str); 11] = [
             (
                 &["scope_file_invalid", "not_in_scope"],
                 "repair the scope file, or put the target back into it",
@@ -1111,6 +1118,11 @@ mod tests {
             (
                 &["unreachable", "deadline"],
                 "repair the connection to the target",
+            ),
+            (
+                &["auth_refused"],
+                "the target refused the sign-in: repair the account of Seawall or its key line on \
+                 the target",
             ),
             (
                 &["host_key_mismatch"],
@@ -1194,7 +1206,7 @@ mod tests {
                  earlier version, and there is nothing to repair: wait until {UNTIL}. Then {SETTLES}"
             )
         );
-        let rows: [(&[Option<&str>], &str); 12] = [
+        let rows: [(&[Option<&str>], &str); 13] = [
             (
                 &[Some("key_unknown")],
                 "the key is not in the approvers file of the tool's machine: put its line back if \
@@ -1216,6 +1228,11 @@ mod tests {
                 &[Some("unreachable"), Some("host_key_mismatch")],
                 "repair the executor's connection to the target, or find out why the host key \
                  differs",
+            ),
+            (
+                &[Some("auth_refused")],
+                "the target refused the sign-in of the executor: repair the write account or its key \
+                 line on the target",
             ),
             (
                 &[Some("helper_checksum_mismatch"), Some("helper_too_old")],

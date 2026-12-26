@@ -1,5 +1,5 @@
 import type { Entry, KnownServer, Looks, Others, Source, Standing } from "./detail";
-import type { Word } from "./lane";
+import { type LaneOptions, RANGES, type Word } from "./lane";
 import { now, type Known, type Part, type Row, shared, type Trouble } from "./state";
 
 // The words of the list. Each sentence says only what the answer of the program says.
@@ -36,6 +36,7 @@ const more = (n: number) => (n > 0 ? `, and ${n} more` : "");
 
 const REASONS: Record<string, string> = {
   unreachable: "Seawall could not connect",
+  auth_refused: "The server refused the sign-in",
   host_key_mismatch: "The server has another host key",
   helper_checksum_mismatch: "The helper on the server is another one",
   helper_too_old: "The helper on the server is too old",
@@ -130,6 +131,20 @@ export function checkedText(row: Row | undefined): string {
   if (row.never) return "never";
   if (row.word === "check_failed" && row.since !== null) return `since ${when(row.since)}`;
   return row.checked === null ? "not known" : when(row.checked);
+}
+
+/** After this time a failure is so long that its lane says since when. */
+const LONG = 6 * 3600;
+
+/** The words on the lane of a server, for one of `RANGES`. The lane draws them only where they fit. */
+export function laneWords(row: Known, range: number): Pick<LaneOptions, "quiet" | "failed"> {
+  const { looked, no_answer_since: since } = row;
+  // "No change in 24 hours" is not known when nobody looked since then.
+  const days = looked === null ? 0 : Math.floor((now() - looked) / DAY);
+  if (days > 0) return { quiet: `No change since the last check, ${count(days, "day")} ago` };
+  const quiet = looked === null ? undefined : `No change in ${RANGES[range]!.long}`;
+  if (range > 0 || since === null || now() - since <= LONG) return { quiet };
+  return { quiet, failed: `No answer since ${now() - since < DAY ? clockTime(since) : when(since)}` };
 }
 
 const KEEP = "Your servers keep running as they are.";

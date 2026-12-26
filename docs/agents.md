@@ -1127,6 +1127,7 @@ It gives the text of this table, by the `reason` and the `cancel_error` of the r
 | `target_changed` | Any | the scope file gives the target another address or host key than at the apply: make sure that the entry names the machine that got the plan | Settle, or restart |
 | `read_key_invalid` | Any | repair the read key on the tool's machine | Settle |
 | `unreachable`, `deadline` | Any | repair the connection to the target | Settle |
+| `auth_refused` | Any | the target refused the sign-in: repair the account of Seawall or its key line on the target | Settle |
 | `host_key_mismatch` | Any | find out why the target has another host key before you change the pin | Settle |
 | `helper_checksum_mismatch`, `helper_too_old` | Any | do the whole of "Replace an earlier helper" in helper/install.md on the target, with the steps of the way in | Settle |
 | `helper_refused` | Any | repair the helper on the target. When the detail names an earlier version, do "Replace an earlier helper" in helper/install.md | Settle |
@@ -1141,6 +1142,7 @@ It gives the text of this table, by the `reason` and the `cancel_error` of the r
 | `block_not_used` | `write_key_invalid` | repair the write key of the executor | Settle, or wait |
 | `block_not_used` | `scope_file_invalid`, `not_in_scope` | repair the scope file that the executor reads | Settle, or wait |
 | `block_not_used` | `unreachable`, `host_key_mismatch` | repair the executor's connection to the target, or find out why the host key differs | Settle, or wait |
+| `block_not_used` | `auth_refused` | the target refused the sign-in of the executor: repair the write account or its key line on the target | Settle, or wait |
 | `block_not_used` | `helper_checksum_mismatch`, `helper_too_old` | do the whole of "Replace an earlier helper" in helper/install.md on the target, with the steps of the way in | Settle, or wait |
 | `block_not_used` | `cannot_read`, `helper_failed` | repair the helper or the sockets of the write account on the target | Settle, or wait |
 | `block_not_used` | `helper_refused` | the target refused the signed plan: outputs.cancel.detail of the record line says why. With plan_expired and a correct clock, only the wait helps. When it names an earlier version, do "Replace an earlier helper" in helper/install.md. For any other reason, repair the target's approvers file, clock or host key | Settle, or wait |
@@ -2016,7 +2018,8 @@ A scope file with no target gives `"targets":[]` and a fingerprint.
 | `refused` | `host_key_mismatch` | The target offered another host key. No command ran. |
 | `refused` | `helper_checksum_mismatch` | The installed helper is none that the tool ships. The helper printed one line that is no line of either file, even a line that is not a checksum at all. |
 | `check_failed` | `read_key_invalid` | The read key is missing, unreadable or invalid. No connection was made. |
-| `check_failed` | `unreachable` | A timeout, a refused connection or a failed sign-in |
+| `check_failed` | `unreachable` | A timeout, a refused connection, or a connection that broke off |
+| `check_failed` | `auth_refused` | The target refused the sign-in. The account of Seawall or its key line on the target is missing or wrong. |
 | `check_failed` | `cannot_read` | The helper exited 1. When it cannot reach its socket, the detail names the socket. |
 | `check_failed` | `helper_refused` | The helper exited 64 for a reason other than an unknown fact or id. A target that still has the key lines of an earlier version gives this for every call. |
 | `check_failed` | `helper_failed` | Any other exit, no exit status, output over the fact's limit, output that is not UTF-8, no value, or more than one line for a fact of one line. Exit 4 means that the answer was cut, and 127 that the helper is missing. The limit is 256 KiB for `listening_ports`, `active_units`, `glob_meta`, `pam_stack`, `accounts` and `groups`, 4 MiB for `package_versions`, and 64 KiB for every other fact. |
@@ -2197,7 +2200,7 @@ The `results` of a check line hold one entry for each read of the check, in read
 A value over 16 KiB has `value_head`, its first 16 KiB, with `bytes` and `sha256` in place of `value`.
 The `items` still come from the whole value.
 A failed read adds two fields.
-`read_reason` is the reason of the read, such as `cannot_read`, `cannot_tell`, `deadline`, `unreachable`, `host_key_mismatch` or `helper_too_old`.
+`read_reason` is the reason of the read, such as `cannot_read`, `cannot_tell`, `deadline`, `unreachable`, `auth_refused`, `host_key_mismatch` or `helper_too_old`.
 `detail` is the first line of the helper's stderr or the error text, at most 4 KiB of it.
 
 Each check line holds `os_release`, the value read, or null when the read failed.
@@ -2205,13 +2208,13 @@ After a failed read, the line also holds `os_release_reason`, the reason of the 
 
 `fix_plan` reads each fact with its own call, `os_release` first.
 It skips the reads of a check that does not run on the distribution.
-After a read ends as `unreachable` or `host_key_mismatch`, it does not connect to that target again in this request.
+After a read ends as `unreachable`, `auth_refused` or `host_key_mismatch`, it does not connect to that target again in this request.
 Each remaining read of the target fails with that reason as its `read_reason`.
-Its `detail` is "not tried after an unreachable read" or "not tried after a host key mismatch".
+Its `detail` is "not tried after an unreachable read", "not tried after a refused sign-in" or "not tried after a host key mismatch".
 When the read of `os_release` gives no distribution, it makes no further call to the target.
 Every check is then `check_failed` with `no_distribution`.
 Each read of the checks has the reason of the `os_release` read, or `helper_failed` for a value that `os_release` cannot print.
-Its `detail` is "not tried without a distribution", unless the read of `os_release` was unreachable or met a host key mismatch.
+Its `detail` is "not tried without a distribution", unless that read ended as `unreachable`, `auth_refused` or `host_key_mismatch`.
 After `os_release`, a check with a read not tried is `check_failed` with `read_failed`, unless another of its reads is a finding.
 
 In a run, each target has `check_deadline_seconds` of the configuration file, 900 by default, from its connection to its last read.
@@ -2797,7 +2800,7 @@ While the gateway is stopped:
     The gateway writes an `outcome` line, action `apply`, state `failed`, with `"stopped":true` in `outputs`, and the plan ends `failed`.
 *   A stop can come after the gateway sent `apply` to the executor.
     The executor makes only one attempt to connect for that `apply`.
-    When that attempt fails, the target did not change, and the executor answers `unreachable`.
+    When that attempt fails, the target did not change, and the executor answers `unreachable`, or `auth_refused` when the target refuses the sign-in.
     The stop does not hold back the settlement that follows ("A failed apply"), because its `cancel` only takes a permission away.
 *   When the stop comes after an `ok` apply, the gateway runs no further health check and sends no `confirm`.
     It writes an `outcome` line, action `apply`, state `unknown`, with `"stopped":true` and the health checks that ran in `outputs`.

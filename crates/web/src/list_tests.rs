@@ -97,10 +97,7 @@ impl Record {
         self.add([run(time, "check", &id, "started", "strict", &on)]);
         for (server, checks) in servers {
             for (check, state) in *checks {
-                self.add([match *check {
-                    "" => whole(time, "check", &id, server, "check_failed", state),
-                    check => result(time, "check", &id, server, check, state),
-                }]);
+                self.add([line(time, "check", &id, server, check, state)]);
             }
         }
         self.add([run(time, "check", &id, "complete", "strict", &on)]);
@@ -110,7 +107,7 @@ impl Record {
         let id = format!("run-{}", self.seq);
         self.add([run(time, "retest", &id, "started", "", &[server])]);
         for (check, state) in checks {
-            self.add([result(time, "retest", &id, server, check, state)]);
+            self.add([line(time, "retest", &id, server, check, state)]);
         }
         self.add([run(time, "retest", &id, "complete", "", &[server])]);
     }
@@ -172,6 +169,23 @@ impl Record {
 
     pub(crate) fn row(&self, server: &str) -> Value {
         self.list(&Live::default()).servers[server].clone()
+    }
+}
+
+/// The line of a check, or for the check "" the gate line with this reason. The reason `no_answer`
+/// stands for a server that sent nothing back.
+fn line(time: &str, action: &str, id: &str, server: &str, check: &str, state: &str) -> Event {
+    if !check.is_empty() {
+        return result(time, action, id, server, check, state);
+    }
+    match state {
+        "no_answer" => {
+            let mut line = whole(time, action, id, server, "check_failed", "unreachable");
+            line.outputs["no_answer"] = json!(true);
+            line
+        }
+        "host_key_mismatch" => whole(time, action, id, server, "refused", state),
+        reason => whole(time, action, id, server, "check_failed", reason),
     }
 }
 
@@ -377,6 +391,295 @@ fn the_lane_and_the_row_say_the_same() {
         if row["never"] != true {
             assert_eq!(drawn(&row), lane, "{fault}");
         }
+    }
+}
+
+const SILENT: &[(&str, &str)] = &[("", "no_answer")];
+const REFUSED: &[(&str, &str)] = &[("", "auth_refused")];
+
+/// Each row names a wrong start. The numbers are the hours of `since` and of `no_answer_since`.
+///
+/// Fault: "No answer since" stands beside a server that did answer, or a failure begins at another one.
+#[test]
+fn a_failure_begins_where_its_reason_began() {
+    type Case = (
+        &'static str,
+        fn(&mut Record),
+        &'static str,
+        Option<u64>,
+        Option<u64>,
+    );
+    let cases: [Case; 17] = [
+        (
+            "at the last try",
+            |r| {
+                r.check(&ago(20), &[("a", CLEAN)]);
+                r.check(&ago(10), &[("a", SILENT)]);
+                r.retest(&ago(7), "a", SILENT);
+                r.check(&ago(5), &[("a", SILENT)]);
+            },
+            "check_failed",
+            Some(10),
+            Some(10),
+        ),
+        (
+            "at the start of another reason",
+            |r| {
+                r.check(&ago(10), &[("a", REFUSED)]);
+                r.check(&ago(5), &[("a", SILENT)]);
+            },
+            "check_failed",
+            Some(5),
+            Some(5),
+        ),
+        (
+            "before a re-test that got an answer",
+            |r| {
+                r.check(&ago(10), &[("a", SILENT)]);
+                r.retest(&ago(7), "a", &[(LOGIN, "clean")]);
+                r.check(&ago(5), &[("a", SILENT)]);
+            },
+            "check_failed",
+            Some(5),
+            Some(5),
+        ),
+        (
+            "before a run that was stopped and got an answer",
+            |r| {
+                r.check(&ago(10), &[("a", SILENT)]);
+                r.add([
+                    run(&ago(7), "check", "x", "started", "strict", &["a"]),
+                    result(&ago(7), "check", "x", "a", LOGIN, "clean"),
+                    run(&ago(7), "check", "x", "stopped", "strict", &["a"]),
+                ]);
+                r.check(&ago(5), &[("a", SILENT)]);
+            },
+            "check_failed",
+            Some(5),
+            Some(5),
+        ),
+        (
+            "before a question for a plan that made none",
+            |r| {
+                r.check(&ago(10), &[("a", SILENT)]);
+                r.add([said(7, Kind::Check, "fix_plan", json!({"check": LOGIN}))]);
+                r.check(&ago(5), &[("a", SILENT)]);
+            },
+            "check_failed",
+            Some(5),
+            Some(5),
+        ),
+        (
+            "at a refusal that says nothing about the way to the server",
+            |r| {
+                r.check(&ago(10), &[("a", REFUSED)]);
+                let outputs = json!({"reason": "stopped"});
+                r.add([said(7, Kind::Refusal, "fix_plan", outputs)]);
+                r.check(&ago(5), &[("a", REFUSED)]);
+            },
+            "check_failed",
+            Some(10),
+            None,
+        ),
+        (
+            "before a refusal of the gate",
+            |r| {
+                r.check(&ago(10), &[("a", REFUSED)]);
+                let outputs = json!({"reason": "host_key_mismatch"});
+                r.add([said(7, Kind::Refusal, "scope_check", outputs)]);
+                r.check(&ago(5), &[("a", REFUSED)]);
+            },
+            "check_failed",
+            Some(5),
+            None,
+        ),
+        (
+            "before a check of the way that passed",
+            |r| {
+                r.check(&ago(10), &[("a", SILENT)]);
+                r.add([said(7, Kind::Check, "scope_check", json!({}))]);
+                r.check(&ago(5), &[("a", SILENT)]);
+            },
+            "check_failed",
+            Some(5),
+            Some(5),
+        ),
+        (
+            "no answer, but the way was good after that",
+            |r| {
+                r.check(&ago(10), &[("a", SILENT)]);
+                r.add([said(3, Kind::Check, "scope_check", json!({}))]);
+            },
+            "check_failed",
+            Some(10),
+            None,
+        ),
+        (
+            "no answer since the old start, but the way was good between",
+            |r| {
+                r.check(&ago(10), &[("a", SILENT)]);
+                r.add([said(3, Kind::Check, "scope_check", json!({}))]);
+                r.retest(&ago(2), "a", SILENT);
+            },
+            "check_failed",
+            Some(10),
+            None,
+        ),
+        (
+            "no answer, but the gateway wrote about a fix after that",
+            |r| {
+                r.check(&ago(10), &[("a", SILENT)]);
+                r.add([said(3, Kind::Outcome, "reverse", json!({}))]);
+            },
+            "check_failed",
+            Some(10),
+            None,
+        ),
+        (
+            "no answer from a line that does not say so",
+            |r| {
+                r.check(&ago(10), &[("a", FAILED)]);
+                r.check(&ago(5), &[("a", FAILED)]);
+            },
+            "check_failed",
+            Some(10),
+            None,
+        ),
+        (
+            "at a line that does not say that nothing came back",
+            |r| {
+                r.check(&ago(10), &[("a", FAILED)]);
+                r.check(&ago(5), &[("a", SILENT)]);
+            },
+            "check_failed",
+            Some(5),
+            Some(5),
+        ),
+        (
+            "at a time after now",
+            |r| r.check(&time(NOW + HOUR), &[("a", SILENT)]),
+            "check_failed",
+            None,
+            None,
+        ),
+        (
+            "a failed check at another reason",
+            |r| {
+                r.check(&ago(10), &[("a", &[(LOGIN, "check_failed")])]);
+                let mut late = result(&ago(5), "check", "x", "a", LOGIN, "check_failed");
+                late.outputs["reason"] = json!("deadline");
+                r.add([run(&ago(5), "check", "x", "started", "strict", &["a"])]);
+                r.add([late]);
+                r.add([run(&ago(5), "check", "x", "complete", "strict", &["a"])]);
+            },
+            "check_failed",
+            Some(5),
+            None,
+        ),
+        (
+            "a failed check while the server had a problem",
+            |r| {
+                let both = [(LOGIN, "finding"), (ROOT, "check_failed")];
+                r.check(&ago(10), &[("a", &both)]);
+                r.check(&ago(5), &[("a", &[(LOGIN, "clean"), both[1]])]);
+            },
+            "check_failed",
+            Some(5),
+            None,
+        ),
+        (
+            "no answer beside a problem that a re-test did not reach",
+            |r| {
+                r.check(&ago(10), &[("a", BAD)]);
+                r.retest(&ago(5), "a", SILENT);
+            },
+            "problem",
+            Some(10),
+            None,
+        ),
+    ];
+    let hours = |value: &Value| value.as_u64().map(|time| (NOW - time) / HOUR);
+    for (fault, fill, word, since, no_answer) in cases {
+        let mut record = Record::new(&["a"]);
+        fill(&mut record);
+        let row = record.row("a");
+        assert_eq!(row["word"], word, "{fault}");
+        assert_eq!(hours(&row["since"]), since, "{fault}");
+        assert_eq!(hours(&row["no_answer_since"]), no_answer, "{fault}");
+        // The page of the server names the same start.
+        let own = record.detail("a", None).unwrap();
+        assert_eq!(own["since"]["time"], row["since"], "{fault}");
+        for (part, own) in row["parts"].as_array().unwrap().iter().zip(
+            [&own["problems"], &own["not_known"]["failed"]]
+                .into_iter()
+                .flat_map(|parts| parts.as_array().unwrap()),
+        ) {
+            assert_eq!(own["since"]["time"], part["since"], "{fault}");
+        }
+    }
+
+    // A re-test is a look at the server, and a time after now is none.
+    let mut record = Record::new(&["a"]);
+    record.check(&ago(50), &[("a", BAD)]);
+    record.retest(&ago(1), "a", &[(ROOT, "clean")]);
+    let row = record.row("a");
+    assert_eq!(
+        (hours(&row["checked"]), hours(&row["looked"])),
+        (Some(50), Some(1))
+    );
+    record.check(&time(NOW + HOUR), &[("a", BAD)]);
+    assert_eq!(record.row("a")["looked"], json!(null));
+}
+
+/// A line of the gateway about the server `a` that belongs to no run.
+fn said(hours: u64, kind: Kind, action: &str, outputs: Value) -> Event {
+    let state = matches!(kind, Kind::Check).then_some(State::Clean);
+    let line = event(&ago(hours), kind, action, "", Some("a"), outputs, state);
+    Event { corr: None, ..line }
+}
+
+/// Fault: a server looks clean while nobody knows whether its fix is still there, or a problem hides
+/// behind that.
+#[test]
+fn a_server_whose_undo_did_not_end_is_not_clean() {
+    // The state of the reverse of the fix for `LOGIN` and of the one for `ROOT`, and the last word
+    // about another check.
+    let cases = [
+        (Some("reversed"), None, "clean", "clean"),
+        (Some("failed"), None, "clean", "not_checked"),
+        (Some("intent"), None, "clean", "not_checked"),
+        (Some("reversed"), Some("failed"), "clean", "not_checked"),
+        (Some("failed"), None, "finding", "problem"),
+    ];
+    for (login, root, other, word) in cases {
+        let mut record = Record::new(&["a"]);
+        record.check(&ago(10), &[("a", TWO)]);
+        for (id, check) in [("p-1", LOGIN), ("p-2", ROOT)] {
+            let mut plan = planned(&ago(8), id, "a");
+            plan.outputs["plan"]["check"] = json!(check);
+            let applied = State::from_name("applied");
+            let kept = event(
+                &ago(8),
+                Kind::Outcome,
+                "apply",
+                id,
+                Some("a"),
+                json!({}),
+                applied,
+            );
+            record.add([plan, kept]);
+        }
+        let last = [(LOGIN, "clean"), (ROOT, "clean"), (EMPTY, other)];
+        record.check(&ago(6), &[("a", &last)]);
+        for (id, state) in [("p-1", login), ("p-2", root)] {
+            let Some(name) = state else { continue };
+            let state = State::from_name(name);
+            let kind = state.map_or(Kind::Intent, |_| Kind::Outcome);
+            let line = event(&ago(2), kind, "reverse", id, Some("a"), json!({}), state);
+            record.add([line]);
+        }
+        let row = record.row("a");
+        assert_eq!(row["word"], word, "{login:?} {root:?} {other}");
     }
 }
 
@@ -1103,6 +1406,56 @@ fn cases() -> Record {
     record
 }
 
+/// A server of each kind that Seawall did not reach, or whose last check does not say how it is now.
+fn reach() -> Record {
+    let mut record = Record::new(&[
+        "app-01", "cache-01", "db-01", "mail-01", "mail-02", "mail-03", "old-01", "web-01",
+    ]);
+    let undone = ["mail-01", "mail-02", "mail-03"];
+    for hours in (0..=8).rev().map(|n| n * 6 + 3) {
+        let gone = |since: u64, reason| if hours > since { CLEAN } else { reason };
+        let silent = gone(15, SILENT);
+        let refused = gone(9, REFUSED);
+        let key = gone(21, &[("", "host_key_mismatch")]);
+        let mail = if hours > 27 { BAD } else { CLEAN };
+        let mut servers = vec![
+            ("app-01", CLEAN),
+            ("cache-01", key),
+            ("db-01", silent),
+            ("web-01", refused),
+        ];
+        servers.extend(undone.map(|name| (name, mail)));
+        if hours > 48 {
+            servers.push(("old-01", BAD));
+        }
+        record.check(&ago(hours), &servers);
+        if hours == 33 {
+            for name in undone {
+                record.fix(
+                    name,
+                    &format!("p-{name}"),
+                    &[(&ago(30), "apply", "applied")],
+                );
+            }
+        }
+    }
+    for (name, state) in undone.into_iter().zip(["reversed", "failed", "intent"]) {
+        let state = State::from_name(state);
+        let kind = state.map_or(Kind::Intent, |_| Kind::Outcome);
+        let id = format!("p-{name}");
+        record.add([event(
+            &ago(2),
+            kind,
+            "reverse",
+            &id,
+            Some(name),
+            json!({}),
+            state,
+        )]);
+    }
+    record
+}
+
 /// One server whose finding has five hostile texts, which are in the value too.
 fn hostile() -> Record {
     let mut record = Record::new(&["kiosk-01"]);
@@ -1223,6 +1576,7 @@ fn answers() -> BTreeMap<&'static str, Value> {
     }
 
     let cases = cases();
+    let reach = reach();
     let hostile_record = hostile();
     let details = |record: &Record, asked: &[&str]| -> Value {
         let details = asked.iter().map(|asked| {
@@ -1255,6 +1609,7 @@ fn answers() -> BTreeMap<&'static str, Value> {
         ("none", answer(Record::new(&[]).list(&normal))),
         ("cases", answer(cases.list(&normal))),
         ("cases-details", details(&cases, &CASES)),
+        ("reach", answer(reach.list(&normal))),
         (
             "older-details",
             details(&older, &["db-01", "db-01?check=ssh-password-login"]),

@@ -12,7 +12,10 @@ use gateway::scope::{Scope, Target};
 use protocol::plan_block::parse_utc;
 use serde_json::{Value, json};
 
-use crate::fold::{Answer, At, Fold, Lanes, Moment, Server, Word, age};
+use crate::fold::{
+    Answer, At, CLOCK_DIFFERENCE, Contact, Fold, Lanes, Moment, Server, Try, Word, age,
+    silent_since,
+};
 use crate::lane::{self, Event, Lane, LastFix, Left, Place, Point, lane};
 use crate::source::{Trouble, View};
 use crate::text::safe;
@@ -138,6 +141,11 @@ fn percent((checked, total): (u64, u64)) -> u64 {
     }
 }
 
+/// The time, or `None` when it is after now, as the time of a wrong clock is.
+pub(crate) fn known_time(time: Option<u64>, now: u64) -> Option<u64> {
+    time.filter(|time| *time <= now.saturating_add(CLOCK_DIFFERENCE))
+}
+
 fn seconds(time: &str) -> Option<u64> {
     parse_utc(time).ok()
 }
@@ -152,6 +160,7 @@ pub(crate) struct Own<'a> {
     pub(crate) server: Option<Server>,
     pub(crate) moments: &'a [Moment],
     pub(crate) lanes: Option<&'a Lanes>,
+    contacts: &'a [Contact],
     /// The lines of the fixes, in the order of the record.
     pub(crate) events: Vec<Event>,
     /// The lines that do not count as accepted.
@@ -182,6 +191,7 @@ impl<'a> Own<'a> {
             server,
             moments: fold.moments(name, profile, &identity),
             lanes: fold.lanes(name, profile, &identity),
+            contacts: fold.contacts(name),
             events,
             wrong: wrong.unwrap_or_default(),
         }
@@ -250,6 +260,63 @@ impl<'a> Own<'a> {
         lane(&self.points_of(check), &self.events_of(check), self.now)
     }
 
+    /// Since when the server has its word. For a failed one, it is the start of the reason: the first
+    /// line of the unbroken row of tries that failed for the same reason. The list and the page of one
+    /// server both take it from here.
+    pub(crate) fn since(&self, lane: &Lane) -> Option<Place> {
+        let failed = self.server.as_ref();
+        let Some(server) = failed.filter(|server| server.word == Word::CheckFailed) else {
+            return lane.since;
+        };
+        if server.lines.no_checks.is_some() {
+            return self.known_place(&self.began(server)?.at);
+        }
+        let parts = self.parts();
+        let starts = parts.iter().filter_map(|line| self.part_began(line));
+        // Before the word began, something else was wrong too.
+        let start = starts.min_by_key(|start| start.seq);
+        start
+            .into_iter()
+            .chain(lane.since)
+            .max_by_key(|start| start.seq)
+    }
+
+    /// Since when a problem is there, or a check fails for the same reason.
+    pub(crate) fn part_since(&self, line: &CheckLine, lane: &Lane) -> Option<Place> {
+        match line.state {
+            State::CheckFailed => self.part_began(line),
+            _ => lane.since,
+        }
+    }
+
+    /// The first line of the newest span of a failed check. The fold splits the spans by reason.
+    fn part_began(&self, line: &CheckLine) -> Option<Place> {
+        self.known_place(&self.lanes?.checks.get(&line.check)?.last()?.first)
+    }
+
+    /// The first try of the row that ends with the line about the whole server.
+    fn began(&self, server: &Server) -> Option<&Try> {
+        self.lanes?
+            .began(server.lines.no_checks_seq?, self.contacts)
+    }
+
+    /// Since when the server gives no answer. `None` when it did answer in a way after that, or when
+    /// the word comes from something else.
+    fn no_answer_since(&self) -> Option<u64> {
+        let server = self.server.as_ref()?;
+        let seq = server.lines.no_checks_seq?;
+        if server.word != Word::CheckFailed || !silent_since(self.contacts, seq) {
+            return None;
+        }
+        self.known_place(&self.began(server)?.at)?.time
+    }
+
+    /// The place of a line whose time says when it was written.
+    fn known_place(&self, at: &At) -> Option<Place> {
+        age(&at.time, self.now).0?;
+        Some(place(at))
+    }
+
     /// The fix that left after the last line of this check, when that line is clean.
     pub(crate) fn left(&self, check: &str) -> Option<Left> {
         // Only a fix can leave, and most checks have none.
@@ -278,6 +345,17 @@ impl<'a> Own<'a> {
             left.into_iter()
                 .max_by_key(|left| (left.undone, left.line.seq))
         })
+    }
+
+    /// The word in the list. The last check of a server says nothing about now when a kept fix began to
+    /// leave after it and no line says how that ended.
+    fn listed_word(&self, server: &Server, lane: &Lane) -> Word {
+        let leaving = |left: &Left| !left.undone;
+        let left = lane.left.iter().any(leaving) || self.all_left(server).iter().any(leaving);
+        match server.word {
+            Word::Clean if left => Word::NotChecked,
+            word => word,
+        }
     }
 
     /// The problems and then the checks that failed, each in the order of `seawall report`.
@@ -369,7 +447,7 @@ fn row(own: &Own) -> Value {
             let lane = own.lane_of(&line.check);
             let (pieces, marks) = lane.answer(start, own.now);
             part["line"] = json!(server.lines.seqs.get(&line.check));
-            part["since"] = json!(lane.since.map(|since| since.time));
+            part["since"] = json!(own.part_since(line, &lane).map(|since| since.time));
             part["fix"] = json!(fix(&lane));
             part["lane"] = pieces;
             part["marks"] = marks;
@@ -381,13 +459,16 @@ fn row(own: &Own) -> Value {
     json!({
         "name": name,
         "line": own.newest_line(),
-        "word": lane::name(server.word),
+        "word": lane::name(own.listed_word(server, &lane)),
         "old": server.old,
         // A time after now is the time of a wrong clock.
         "checked": age(checked, own.now).0,
         "clean_until": server.clean_until.as_deref().and_then(seconds),
         "clean_but_old": server.clean_but_old,
-        "since": lane.since.map(|since| since.time),
+        // The newest look at the server, also a re-test, which does not move `checked`.
+        "looked": own.moments.last().and_then(|last| known_time(last.time, own.now)),
+        "since": own.since(&lane).map(|since| since.time),
+        "no_answer_since": own.no_answer_since(),
         "fix": fix(&lane),
         "left": left.map(|left| if left.undone { "undone" } else { "leaving" }),
         "whole": whole.map(|whole| json!({

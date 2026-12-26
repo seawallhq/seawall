@@ -55,7 +55,7 @@ Three updates are open: `russh` 0.67.1, `ssh-key` 0.7.1 and `rustix` 1.1.7. Ever
 
 The page in [web/](../web/README.md) uses these npm packages. No Rust crate needs them. `seawall` holds the built page, which `seawall web` serves. `web/package.json` pins the exact version of each direct package. `web/package-lock.json` pins the SHA-512 of every package. `npm ci --ignore-scripts` installs them, so no package runs code at the install. The `ci` workflow also runs `npm audit signatures`, which checks the signature of the registry on each package.
 
-Checked on 2026-12-24 in the npm registry. Each version is the newest stable release on that day, except `playwright-core`: 1.66.1 was not 7 days old yet. The license is the one in the package's metadata.
+Checked on 2026-12-24 in the npm registry. Each version is the newest stable release on that day. `playwright-core` was checked on 2026-12-26. The license is the one in the package's metadata.
 
 | Need | Package | Version | In the browser | License |
 | --- | --- | --- | --- | --- |
@@ -65,7 +65,7 @@ Checked on 2026-12-24 in the npm registry. Each version is the newest stable rel
 | Compiler from TSX to JavaScript | `@solidjs/compiler` | 2.0.5 | No | MIT |
 | Bundler | `esbuild` | 0.28.2 | No | MIT |
 | Type check | `typescript` | 7.1.2 | No | Apache-2.0 |
-| Steers the installed Chrome in the test of the page | `playwright-core` | 1.66.0 | No | Apache-2.0 |
+| Steers the installed Chrome in the test of the page | `playwright-core` | 1.66.1 | No | Apache-2.0 |
 
 These packages bring the following ones. None of them has a byte in the built page.
 

@@ -6,7 +6,7 @@ import { lane, type LaneData, type LaneOptions, RANGES } from "./lane";
 import { problemHash, serverHash } from "./places";
 import { axis, changeRange, laneView, moveTo, nowAt, range } from "./range";
 import { type Group, groups, now, type Part, row, shared } from "./state";
-import { checkedText, clockTime, day, midnight, says, type TitleOf, titleParts, troubleText, when, WORD } from "./words";
+import { checkedText, clockTime, day, laneWords, midnight, says, type TitleOf, titleParts, troubleText, when, WORD } from "./words";
 
 /** A lane is drawn when it is this near to the part that can be seen. */
 const NEAR = "200px 0px";
@@ -250,7 +250,10 @@ function ServerRow(props: { name: string }) {
     if (now.never) return { pieces: [], marks: [], empty: "Never checked. Nobody knows." };
     return { pieces: now.lane, marks: now.marks };
   });
-  const options = () => ({ quiet: `No change in ${RANGES[range()]!.long}` });
+  const options = () => {
+    const now = known();
+    return now ? laneWords(now, range()) : {};
+  };
   const checking = () => shared()?.run?.checking.includes(props.name);
   return (
     <li>

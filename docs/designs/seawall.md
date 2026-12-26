@@ -622,7 +622,7 @@ They live in `crates/protocol`, and [check_library.md](check_library.md) extends
     Each runs under a time limit and gives a pass, or a fail with a reason.
     *   `ssh_reconnect` makes a new SSH connection as `seawall-read` with the pinned host key and reads `helper_checksum`, as `scope_check` does.
         It passes when the checksum is the one of the helper that ships with the tool.
-        It fails with `helper_checksum_mismatch`, with a reason of the read (`read_key_invalid`, `unreachable`, `host_key_mismatch`, `cannot_read`, `helper_refused`, `helper_failed`), or with `timeout`.
+        It fails with `helper_checksum_mismatch`, with a reason of the read (`read_key_invalid`, `unreachable`, `auth_refused`, `host_key_mismatch`, `cannot_read`, `helper_refused`, `helper_failed`), or with `timeout`.
         Its limit is 20 seconds, below the 30-second call timer of a read, so a stalled call gives `timeout`.
         sshd closes its listening socket for a moment when it reloads, as `ssh_disable_password_login` and its reverse make it do.
         So when the target refuses, resets or closes the connection before it shows its host key, the check waits 250 milliseconds and connects again, inside the same 20 seconds.
@@ -765,9 +765,9 @@ The other built-in checks are in [check_library_catalogue.md](check_library_cata
         A gate that fails runs no mode.
         The mode command then has 90 seconds: the helper's 60-second lock wait plus the 30 seconds of a call.
         The session's inactivity timeout covers those 90 seconds.
-    *   Reasons, in this order: `line_too_long`, `malformed_request` (not a JSON object or `op` not a string), `unknown_operation`, `malformed_request` (a missing field or a field of the wrong form), `scope_file_invalid`, `not_in_scope`, then the gate's `write_key_invalid`, `unreachable`, `host_key_mismatch`, `helper_checksum_mismatch`, `cannot_read`, `helper_refused` and `helper_failed`, then the mode's.
+    *   Reasons, in this order: `line_too_long`, `malformed_request` (not a JSON object or `op` not a string), `unknown_operation`, `malformed_request` (a missing field or a field of the wrong form), `scope_file_invalid`, `not_in_scope`, then the gate's `write_key_invalid`, `unreachable`, `host_key_mismatch`, `auth_refused`, `helper_checksum_mismatch`, `cannot_read`, `helper_refused` and `helper_failed`, then the mode's.
         A mode exit 1 is `mode_failed` (the target is as before), 2 is `mode_failed_changed` (the target can be changed and the saved state stays), 3 is `plan_in_use` (another run of the helper holds the plan id or its nonce, so that run can change the target) and 64 is `helper_refused`.
-        A failure before the mode command starts is `unreachable`.
+        A failure before the mode command starts is `unreachable`, or `auth_refused` when the target refuses the sign-in.
         A target that refuses, resets or closes each connection before it shows its host key gives it at once for `apply` and `cancel`, and when the 30 seconds of the gate end for `confirm` and `reverse`.
         With more than one attempt to connect, the `detail` of a failure ends in `, after <n> attempts to connect`, also when the mode command failed, which is sent at most once.
         Once the mode command has started, every other result is `no_result`: another exit status, no exit status, output over 64 KiB, a lost channel or connection, or the timeout.
@@ -914,7 +914,9 @@ The other built-in checks are in [check_library_catalogue.md](check_library_cata
         `error` is `approvers_file_invalid` when the files of the tool's machine do not load (no read is made, and `detail` holds the error), a read reason when the read fails, `helper_too_old` for a helper that does not know the fact (`detail` holds the text of the failed read, for `host_key_mismatch` the pinned and the offered fingerprints), or `unexpected_value`.
         A target whose gate does not pass gets no read and `approver_keys` null.
         The target's state and reason stay those of the gate.
-    *   When the tool cannot tell, the line is a `check` with state `check_failed` and a reason: `read_key_invalid` (no connection made), `unreachable` (a timeout, a refused connection or a failed sign-in), `cannot_read` (the helper exited 1), `cannot_tell` (it exited 1 because it does not know what a line of a file does, and the detail names the file and the line), `helper_refused` (it exited 64, and not for a fact or an id that it does not know) or `helper_failed` (any other exit, no exit status, output over the limit of the fact, output that is not UTF-8, no value, or more than one line from a fact of one line).
+    *   When the tool cannot tell, the line is a `check` with state `check_failed` and a reason: `read_key_invalid` (no connection made), `unreachable` (a timeout, a refused connection or one that broke off), `auth_refused` (the target refused the sign-in), `cannot_read` (the helper exited 1), `cannot_tell` (it exited 1 because it does not know what a line of a file does, and the detail names the file and the line), `helper_refused` (it exited 64, and not for a fact or an id that it does not know) or `helper_failed` (any other exit, no exit status, output over the limit of the fact, output that is not UTF-8, no value, or more than one line from a fact of one line).
+        An `unreachable` line has `"no_answer": true` only when nothing came back from any address of the target.
+        A line without the field does not say whether the target answered.
         A socket that cannot be reached makes the helper exit 1, which the record shows as `cannot_read` with the path of the socket.
         An answer that is cut makes it exit 4, which is `helper_failed`.
         So is the exit 127 of the login shell when the helper is missing.
@@ -968,8 +970,8 @@ The other built-in checks are in [check_library_catalogue.md](check_library_cata
         A record write that fails ends the run with no end line.
     *   `fix_plan` keeps the flow of one call for each read: the gate, then `os_release`, then each read of the checks once, skipping the reads of a check that does not list the target's distribution.
         When `os_release` gives no distribution, the gateway makes no further call to the target: every check is `check_failed` with `no_distribution`, and each of its reads has `value` null, the `read_reason` of the `os_release` read (`helper_failed` for a value of another form) and the detail "not tried without a distribution".
-        After a read of a target ends as `unreachable` or `host_key_mismatch`, the gateway connects to that target no more in this request.
-        Each remaining read of the target fails, with `read_reason` `unreachable` or `host_key_mismatch` and the detail "not tried after an unreachable read" or "not tried after a host key mismatch".
+        After a read of a target ends as `unreachable`, `auth_refused` or `host_key_mismatch`, the gateway connects to that target no more in this request.
+        Each remaining read of the target fails, with that reason as its `read_reason` and the detail "not tried after an unreachable read", "not tried after a refused sign-in" or "not tried after a host key mismatch".
         A cut-off at `os_release` keeps that detail, and every check is `check_failed` with `no_distribution`.
         After it, a check with a read not tried is `check_failed` with `read_failed`, unless another read is a finding.
         `fix_plan` runs one check and the checks that it requires, which have at most 12 reads in total ([check_library.md](check_library.md), "Check format"), so it takes at most 14 calls and 420 seconds.
@@ -1705,7 +1707,7 @@ The versions were checked on 2026-12-18.
 | Caller's user and groups, record lock, record files in the open folder, stop signals of the gateway, owners and modes of `init`, the clock and the user check of the page | `nix` | Yes | 0.32.0 with the feature `fs` in `evidence`, `fs`, `signal`, `socket` and `user` in the gateway, `socket` and `user` in the executor, `fs` and `user` in the command line, and `socket`, `time` and `user` in `web` |
 | Head of an HTTP request to the page | `httparse` | Yes, already used through `ureq` | 1.10.1, checked on 2026-12-24. The server around it is own code in `crates/web`, because a framework brings more code than one page needs |
 
-The page of `web/` uses npm packages, which its lock file pins: `solid-js`, `@solidjs/web` and `@solidjs/signals` 2.0.6 in the browser, `@solidjs/compiler` 2.0.5, `esbuild` 0.28.2 and `typescript` 7.1.2 for the build only, and `playwright-core` 1.66.0 for the tests only.
+The page of `web/` uses npm packages, which its lock file pins: `solid-js`, `@solidjs/web` and `@solidjs/signals` 2.0.6 in the browser, `@solidjs/compiler` 2.0.5, `esbuild` 0.28.2 and `typescript` 7.1.2 for the build only, and `playwright-core` 1.66.1 for the tests only.
 `playwright-core` starts the Google Chrome of the machine and downloads no browser.
 The versions were checked on 2026-12-24, and [docs/dependencies.md](../dependencies.md) lists them with the fonts and Node.js.
 No Rust program needs them to build.
@@ -2447,6 +2449,11 @@ The data is a library that reads the record itself, checks every line and folds 
         A gate line or a target line is also listed as a try.
         The lines are put in the order of `seq`, also when a re-test went beside a run of `check`.
         The first complete run of a profile makes the lanes of a server, and they begin with the earlier lines of re-tests of the same machine.
+    *   Contacts.
+        For each server name, the fold keeps which lines of the gateway show a contact with the server, from the moment that it reads the line.
+        So a line of a run that never ended counts, and so does a line of `scope_check` or `fix_plan`.
+        "No answer" ends at every line about the server that does not have `no_answer`.
+        Another reason of a failed gate ends only at a read, or at a gate line with another result.
     *   Runs.
         The phase "started" says only that the record holds no end line.
         A gateway that was killed, or whose record write failed, leaves such a run until a later run of the same action starts.
@@ -2475,6 +2482,11 @@ The data is a library that reads the record itself, checks every line and folds 
 *   `crates/web/src/list.rs` (Create): the answer about the servers, as a pure function of the view, the scope file, the library, the gateway and the time.
     A trouble gives the names of the servers and no word, moment, mark, count or time.
     A server whose lines are not read yet has only its name.
+    For a failed check, `since` is the start of its reason, and the answer about one server takes it from the same function.
+    `no_answer_since` has that time only while the newest line about the server is a no-answer.
+    `looked` is the time of the newest moment, also of a re-test.
+    A clean server is Not checked in the list when the reverse of a kept fix began after its last check and did not end with `reversed`.
+    The answer about one server keeps the word of the last check, with the reverse beside it.
     The problems of a server come in the order of exposure of `report`, and then of the check id.
     A lane goes back 30 days, with at most one check an hour, or one in 5 minutes in the last day.
     Each row and each problem names the line of its state.

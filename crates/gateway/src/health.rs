@@ -800,7 +800,7 @@ mod tests {
         let server = SshServer::start(&random_key(), Reply::checksum(&helper_checksum()));
         let target = target(server.port, &server.host_key);
         let outcome = block_on(ssh_reconnect(&target, Arc::new(random_key()), LONG));
-        assert_eq!(outcome.reason, Some("unreachable"), "{outcome:?}");
+        assert_eq!(outcome.reason, Some("auth_refused"), "{outcome:?}");
         assert_eq!(
             outcome.detail,
             "the target refused the sign-in as seawall-read"
