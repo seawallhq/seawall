@@ -13,8 +13,9 @@
 //! <domain>` lists the hosts of the record.
 //! The fix commands are `fix plan`, `fix approve`, `fix export`, `fix manual`, which prints the
 //! commands of a plan for a person, `fix reverse`, `fix settle`, `stop` and `resume`, `retest`,
-//! which asks the gateway to run again the checks behind closed findings and open findings that
-//! only a person can fix, and every check with `retest = "always"` on every target, and
+//! which asks the gateway to run again the checks behind closed findings, open findings that
+//! only a person can fix and open findings with a declined plan, and every check with
+//! `retest = "always"` on every target, and
 //! `uninstall`, which removes the tool's own files. The commands of the security data are
 //! `advisories import`, which makes the gateway read new data, and `advisories status`, which shows
 //! how old the data in use is. `web` serves the page to the person who started it, until a signal
@@ -212,8 +213,8 @@ enum Command {
         #[arg(long, default_value = DEFAULT_SOCKET)]
         socket: PathBuf,
     },
-    /// Ask the gateway to run again the checks behind closed findings and open findings that only
-    /// a person can fix, and every check with `retest = "always"` on every target.
+    /// Ask the gateway to run again the checks behind closed findings, open findings that only
+    /// a person can fix and open findings with a declined plan, and every check with `retest = "always"` on every target.
     Retest {
         /// The gateway's socket.
         #[arg(long, default_value = DEFAULT_SOCKET)]

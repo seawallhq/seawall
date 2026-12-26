@@ -157,7 +157,7 @@ systemctl status seawall-executord.service
 
 ## 8. Start the re-test timer
 
-The timer runs `seawall retest` once a day. It re-runs the checks behind each closed finding. It also runs the checks of each open finding that only a person can fix. Examples are a package below its fixed version and a finding whose fix Seawall does not apply yet. It runs the checks with `retest = "always"`, the package check and the check of the Seawall firewall tables, on every target of the scope file. Those checks need no earlier finding.
+The timer runs `seawall retest` once a day. It re-runs the checks behind each closed finding. It also runs the checks of each open finding that only a person can fix. Examples are a package below its fixed version and a finding whose fix Seawall does not apply yet. An open finding with a declined plan runs too. It runs the checks with `retest = "always"`, the package check and the check of the Seawall firewall tables, on every target of the scope file. Those checks need no earlier finding.
 
 ```sh
 sudo install -o root -g root -m 0644 packaging/seawall-retest.service packaging/seawall-retest.timer /etc/systemd/system/
@@ -168,7 +168,7 @@ systemctl list-timers seawall-retest.timer
 
 A failed run of `seawall-retest.service` shows in the system journal. The failure has one or more of these causes:
 
-*   A finding that only a person can fix is open, a finding has returned, or a check gave no result. Run `seawall status` to see which. An open finding that only a person can fix fails the unit at every run until that person fixes it.
+*   A finding that only a person can fix is open, a finding has returned, or a check gave no result. Run `seawall status` to see which. An open finding that only a person can fix fails the unit at every run until that person fixes it. So does an open finding with a declined plan.
 *   A target failed its gate, for example because the gateway cannot reach it. `seawall status` does not count gate lines or refusals. It shows `no_complete_run` for a target that had no full check, until `seawall check` gives it one. Run `journalctl -u seawall-retest.service` to read the output of `seawall retest`, which names the target.
 *   The re-test did not complete, for example because of `seawall stop` or a restart of the gateway. The journal names its run, and `seawall status --run <corr>` shows it.
 

@@ -530,10 +530,13 @@ The command prints the text for a plan in any state and does not say the state, 
 The step of a plan that ended `unknown` is perhaps applied.
 The commands then keep the changed state as the earlier one.
 So the text sends the person to `seawall fix settle` first, and lets them go on only when the state is then `failed` or `reversed`.
-The change by hand leaves the plan pending in the gateway, which does not see it, and no request ends a pending plan.
+The change by hand leaves a waiting plan pending in the gateway, which does not see it.
+Only a decline by an approver ends the plan early, and the text names `seawall fix decline`.
 An approval after it does not look for the finding again, so the helper saves the changed state as the earlier one, and a later `reverse` ends `reversed` without the old setting.
 For the firewall, Seawall's table then comes beside the hand-made one, which stays after the reverse.
 So the text says before the first step not to approve the plan, until when it stays open, and that the target takes no other fix until then.
+For a declined plan, the text has another second line and another warning, and no advice about an applied or an unknown plan.
+It gives no date of the decline, because its SHA-256 goes into the line of the decline, which has the time.
 The JSON has the same warning in the field `warning`.
 The undo of the firewall removes the two folders that the text can make, `/etc/seawall-manual` and `nftables.service.d`, when they are empty.
 The second one can be the operator's own, so the text leaves the mark `made-nftables.service.d` in the first one when it makes it, and removes the folder only with that mark.
@@ -672,11 +675,14 @@ A block of version 1 has no `finding` and no `recipe`, and every part refuses it
 *   **The question.** After each card, `fix approve` asks `[a] approve   [d] decline   [m] show the commands   [Enter] do nothing`.
     Only `a` goes on.
     `m` prints the commands of `fix manual` and asks again, and so does any other text, without the commands.
-    Enter alone and the end of the input end with `not_approved`, and `d` prints the commands and ends with `declined`.
+    Enter alone and the end of the input end with `not_approved`.
+    `d` asks for a reason and declines the plan at the gateway, as `seawall fix decline <plan>` does, and ends with `declined`.
     Then the command signs and sends nothing, also for the plans before.
-    A decline writes no record line, and the gateway does not know of it.
-    Another approver can approve the plan while the question waits, or later until it expires.
-    So the text of a decline says only that this command signed and sent nothing, and claims no state of the plan or the target.
+    A decline writes a `decline` line, and the plan can then never run ([seawall.md](seawall.md), "Processes on the tool's machine", `fix_decline`).
+    The commands by hand come only after the gateway confirmed the decline.
+    Another approver can approve or decline the plan while the question waits.
+    The gateway then refuses the decline, and the text says that nothing was declined.
+    A decline carries no signature: a signature over the block is an approval, whatever the person meant by it.
     The card and the question go to `/dev/tty` and the answer comes from there, so nobody answers a question about a card that went to a file.
     The command drops the keys that were pressed before a question, with `tcflush`.
     The question is not a lock, because a program that runs as the approver can type the letter too.
@@ -704,6 +710,7 @@ A block of version 1 has no `finding` and no `recipe`, and every part refuses it
     It prints the cards on standard output, or on standard error with `--json`, and so does `fix export`.
 *   **With no signature.** `seawall fix manual <plan>` asks for the block in the same way and prints the change as commands for a person with root on the target ("The Rust helper").
     It signs, approves and changes nothing, so an operator can run it.
+    For a declined plan, it prints the text that the decline printed, whose SHA-256 is in the `decline` line.
     It refuses a block whose guard delay does not fit its step (`bad_response`), because it never invents a delay and never leaves the timer out.
 *   **The limit of these rules.** They are rules of the command, not of the gateway or the target, which cannot see how a key file was used.
     They stop an accident, and an agent that runs as a user of its own.
@@ -2431,20 +2438,26 @@ Tests pass the file's path as the fix flow tests do.
 
 ### Record
 
-The check library brings version 2, domain assessment version 3, and models and local operation version 4.
-The gateway writes new lines as version 4 today ([models_local_operation.md](models_local_operation.md#record)).
-Version 3 keeps every kind, state, field and reason of version 2, version 4 keeps all of version 3, and lines of the earlier versions stay valid.
+The check library brings version 2, domain assessment version 3, and models and local operation version 4 ([models_local_operation.md](models_local_operation.md#record)).
+Version 5 brings the kind `decline` for a declined plan.
+The gateway writes new lines as version 5 today.
+Version 3 keeps every kind, state, field and reason of version 2, version 4 keeps all of version 3, version 5 keeps all of version 4, and lines of the earlier versions stay valid.
 Version 2 is defined below in full, and the reader and `scripts/verify_chain.py` accept all of it, so a part that comes later writes lines that today's reader accepts.
 
-*   **Version per line.** `crates/evidence` has `VERSION` (the version of new events, 4 today) and `MIN_VERSION = 1`.
+*   **Version per line.** `crates/evidence` has `VERSION` (the version of new events, 5 today) and `MIN_VERSION = 1`.
     `Event` has a field `version`, set to `VERSION` by the caller for a new event and to the line's `v` by the reader.
-    The writer writes each event's own `version` in `v`, so a record holds version 4 lines after older ones.
+    The writer writes each event's own `version` in `v`, so a record holds version 5 lines after older ones.
     The reader and `verify_chain` accept every `v` from `MIN_VERSION` to `VERSION` and check each line's kind, state and fields under the rules of its own version: `Kind::allows(version, state)` and `Kind::exists_in(version)`.
     `scripts/verify_chain.py` does the same with one table per version.
     The 13 keys and the chain do not change.
 *   **Kinds**, version 2: the 8 of version 1, `control` among them, and `run`, `read`, `exception` ([check_library_profiles.md](check_library_profiles.md)) and `data_import` ([check_library_advisories.md](check_library_advisories.md)).
     As in version 1, only `check` and `outcome` lines carry a state.
     Every field and reason of the four kinds below is defined, so the advisories and the exceptions only write lines that the reader and `scripts/verify_chain.py` already accept.
+*   **`decline`**, version 5: `component` `gateway`, `action` `fix_decline`, no state, `target` the target's name and `corr` the plan id.
+    `outputs` hold the plan with its `block` and `block_sha256`, and `commands_sha256`, the SHA-256 of the commands by hand that the command line printed.
+    The approver is in `inputs.caller` and the reason in `inputs.request.reason`.
+    An older reader refuses the line, so it never counts a decline as an approval.
+    `check` lines of version 5 can have `not_changed_by_seawall` and `not_changed_by_seawall_more` ([evidence-schema.md](../evidence-schema.md), "Declined findings in check lines").
 *   **States**, version 2: the check states of version 1.
     The outcome states of version 1 and `not_started`, `watch_passed` and `watch_failed`.
 *   **New fields live in `outputs`.** `run`: `phase` (`started`, `complete` or `stopped`), `targets`, `profiles`, on the `started` line `hosts` (`host`, `port` and the fingerprint `host_key` of each target), and on the `complete` or `stopped` line `advisories` (the SHA-256 of the advisory data that the run used, by release).
@@ -2564,10 +2577,11 @@ The Rust test `seawall-range-test --run <run folder> [--distribution <d>] [--cas
 [crates/range-test/README.md](../../crates/range-test/README.md) gives each case.
 It talks to the gateway and the command line that it builds from the tree.
 The fix cases and `refused-forced` read each fact and `pending` through the helper's `inspect` as `seawall-read` over SSH, as the tool sees it, and `guard-reverse`, `firewall-persist`, `firewall-reload`, `state-kinds` and `by-hand` apply their steps as `seawall-write` over SSH.
-Only `helper-checksum`, `signed-plans`, `hardware-keys-only`, `one-call`, `time`, `firewall-persist`, `firewall-reload`, `state-kinds`, `by-hand`, `way-in`, `way-in-cut`, `way-in-old` and `check-service` use the admin channel of "Range formats", which exists only on range machines.
+Only `helper-checksum`, `signed-plans`, `hardware-keys-only`, `one-call`, `time`, `firewall-persist`, `firewall-reload`, `state-kinds`, `by-hand`, `decline`, `way-in`, `way-in-cut`, `way-in-old` and `check-service` use the admin channel of "Range formats", which exists only on range machines.
 `helper-checksum` changes the helper of its machine through it and puts the first file back.
 The next four and `state-kinds` read machine state through it, `hardware-keys-only` also changes the approvers file through it, `firewall-persist` reboots its machines, runs `systemctl` and replaces its table through it, and `firewall-reload`, the three cases of the way in and `check-service` run their scripts through it.
 `by-hand` runs the printed commands through it, and reads and reboots its machines through it.
+`decline` runs the printed commands through it too.
 After a failure, `firewall-persist` and `by-hand` also read the state of their machine through it.
 After a failed case, the program also reads the state of the apt jobs of the `default` machines through it.
 
@@ -2588,6 +2602,7 @@ After a failed case, the program also reads the state of the apt jobs of the `de
 | `firewall-reload` | On each `planted` machine, a confirmed `firewall_restrict_port`: no connection from an address outside the list gets through during 300 reloads and 40 restarts of `nftables.service`, first idle and then under load. No read of `listening` gives `allowed` beside them or beside 2,000 runs of `load-tables`. Without `00-seawall.conf`, connections must get through, so the case can see a gap. The operator's rules and the table load after each fault: a file with an error, a missing helper, a held lock, other drop-ins, a path of the operator and an `include` in a file outside `/etc`. With a table file or a table folder that its group can write, the table is missing after a reload, a restart, a stop and a start, the port is `allowed`, `seawall-firewall.service` is `failed` and the journal names the table, the port and the reason, while `nftables.service` does not fail. After the repair and a restart of the unit, the port is `restricted` with no reboot. With the drop-in from before, both services stay `active`, so the case can see the fault. When something deletes the table after a load, once or 5 times, it is loaded at the end and the unit is `active` | built |
 | `state-kinds` | On each `planted` machine: a block that is signed for one kind of fix is refused with `plan_mismatch` for the step of another kind, by `apply` and by `apply cancel`. A cancelled block of each kind is `used`. An applied plan of each kind has its state, its nonce and its name in the folders of its kind, with the owner and mode of each. `seawall-read`, `seawall-write` and `nobody` cannot open the lock. `pending` lists each plan until its reverse | built |
 | `by-hand` | On each `planted` machine, the three fixes of Seawall and then the commands of `seawall fix manual` for the same plans: the drop-in, the account, the rules and the facts are the same in both forms, after the change and after a reboot, and as before after each undo. The hand-made table is loaded after a start, a reload, a restart and a stop of `nftables.service`. The unconfirmed SSH and firewall commands are undone by their own timers. After the printed undo, no file of them is left | built |
+| `decline` | On each `planted` machine, for each of the three fixes of Seawall: a plan is declined, its approval with a valid signature is refused with `plan_not_pending`, and the printed commands make the change. The next check is `clean` and says that Seawall did not make the change. After a restart of the gateway, each approval is refused with `unknown_plan`, and the check still says it with the same time. The printed undo gives the facts from before | built |
 | `way-in` | On each machine: the sockets have the state, group and mode of helper/install.md. `seawall-read`, `seawall-write` and `nobody` reach only the sockets of their own, and no account can change its key file or login folder. A killed service gives exit 4. A live one has a time limit of 5 minutes. After 300 connections in 2 seconds, `seawall-check.socket` is active and answers | built |
 | `way-in-cut` | On each `planted` machine: the SSH connection of a signed `apply` with a guard delay breaks while the `apply` waits for the lock. The change appears, and the timer reverses it | built |
 | `way-in-old` | On one `planted` machine, with the key lines, the `sudo` rule and the home folders of an earlier version beside the new helper: every call over SSH exits 64 with the reason. The case puts the new way in back | built |
@@ -2647,6 +2662,7 @@ Ubuntu 26.04 LTS adds three machines.
     The cases `firewall-reload`, `way-in`, `way-in-cut`, `way-in-old` and `check-service` run their scripts through it.
     `firewall-persist` reboots its machines, runs `systemctl` and replaces its table through it.
     `by-hand` runs the commands of `seawall fix manual` through it, and reads and reboots its machines through it.
+    `decline` runs those commands through it too.
     The other cases read state over SSH.
     After a failed case, `seawall-range-test` also reads the state of `apt-daily-upgrade.service` and `unattended-upgrades.service` on the `default` machines through the agent, and prints it.
     After a failure of `firewall-persist` or `by-hand`, it reads and prints the state of the machine of that case too.

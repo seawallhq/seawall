@@ -1,6 +1,6 @@
 # Evidence record format
 
-This page describes the record of Seawall for a reviewer who has only the record and this repository. The reasons for the format of version 1 are in the design section [Record](designs/seawall.md#record). Version 2 comes from the design section [Record](designs/check_library.md#record) of the check library. Version 3 comes from the design section [Record](designs/domain_assessment.md#record) of domain assessment. Version 4 comes from the design section [Record](designs/models_local_operation.md#record) of models and local operation. The writer is the `evidence` crate in [crates/evidence/](../crates/evidence/), and the verifier that needs only Python is [scripts/verify_chain.py](../scripts/verify_chain.py).
+This page describes the record of Seawall for a reviewer who has only the record and this repository. The reasons for the format of version 1 are in the design section [Record](designs/seawall.md#record). Version 2 comes from the design section [Record](designs/check_library.md#record) of the check library. Version 3 comes from the design section [Record](designs/domain_assessment.md#record) of domain assessment. Version 4 comes from the design section [Record](designs/models_local_operation.md#record) of models and local operation. Version 5 brings the line of a declined plan, which the design section [Record](designs/check_library.md#record) also describes. The writer is the `evidence` crate in [crates/evidence/](../crates/evidence/), and the verifier that needs only Python is [scripts/verify_chain.py](../scripts/verify_chain.py).
 
 ## Files
 
@@ -19,7 +19,7 @@ Each line is one JSON object in UTF-8 and ends with one line feed. The object ha
 
 | Key | Type |
 | --- | --- |
-| `v` | integer from `1` to `4`, the version of the line |
+| `v` | integer from `1` to `5`, the version of the line |
 | `installation` | string |
 | `seq` | integer from 1, the previous line's `seq` plus 1 |
 | `time` | string, as the caller writes it |
@@ -39,13 +39,13 @@ The crate writes every value with `serde_json`. It sorts the object keys inside 
 
 ## Versions
 
-Each line carries its own version in `v`, and the readers check each line under the rules of its own version. The gateway writes every new line as version 4, also a line of an earlier kind.
+Each line carries its own version in `v`, and the readers check each line under the rules of its own version. The gateway writes every new line as version 5, also a line of an earlier kind.
 
-A record that an older gateway wrote keeps its lines of versions 1 to 3, and the writer goes on from its last line. The next line has the next `seq` and the fingerprint of that older line in `prev`. So one record can hold lines of all four versions, in the order of the versions. The keys, the fingerprints and the chain are the same in every version.
+A record that an older gateway wrote keeps its lines of versions 1 to 4, and the writer goes on from its last line. The next line has the next `seq` and the fingerprint of that older line in `prev`. So one record can hold lines of all five versions, in the order of the versions. The keys, the fingerprints and the chain are the same in every version.
 
 A line's `v` is never lower than the `v` of the line before it, also across files. A version 1 line after a version 2 line is malformed: `v is 1, lower than v 2 of the previous line`.
 
-A gateway, a command line or a verifier that knows only versions 1 to 3 refuses a record that has a version 4 line. The error gives the first such line and the reason `v is 4, not from 1 to 3`. An older gateway does not start on such a record.
+A gateway, a command line or a verifier that knows only versions 1 to 4 refuses a record that has a version 5 line. The error gives the first such line and the reason `v is 5, not from 1 to 4`. An older gateway does not start on such a record.
 
 Upgrade all three before you read the record. A downgrade is not supported.
 
@@ -53,18 +53,19 @@ Upgrade all three before you read the record. A downgrade is not supported.
 
 | Kind | Versions | States |
 | --- | --- | --- |
-| `check` | 1 to 4 | `finding`, `clean`, `not_checked` or `check_failed` |
+| `check` | 1 to 5 | `finding`, `clean`, `not_checked` or `check_failed` |
 | `outcome` | 1 | `applied`, `reversed`, `failed` or `unknown` |
 | `outcome` | 2 | the four of version 1, and `not_started`, `watch_passed` or `watch_failed` |
-| `outcome` | 3 and 4 | the seven of version 2, and `completed` or `stopped` |
-| `intent`, `refusal`, `approval`, `placed`, `removed`, `control` | 1 to 4 | `null` |
-| `run`, `read`, `exception`, `data_import` | 2 to 4 | `null` |
-| `proof` | 3 and 4 | `proved`, `not_proved` or `null` |
-| `discovery` | 3 and 4 | `null` |
-| `model_call` | 4 | `answered`, `failed` or `refused` |
-| `draft`, `withdrawal`, `evaluation` | 4 | `null` |
+| `outcome` | 3 to 5 | the seven of version 2, and `completed` or `stopped` |
+| `intent`, `refusal`, `approval`, `placed`, `removed`, `control` | 1 to 5 | `null` |
+| `run`, `read`, `exception`, `data_import` | 2 to 5 | `null` |
+| `proof` | 3 to 5 | `proved`, `not_proved` or `null` |
+| `discovery` | 3 to 5 | `null` |
+| `model_call` | 4 and 5 | `answered`, `failed` or `refused` |
+| `draft`, `withdrawal`, `evaluation` | 4 and 5 | `null` |
+| `decline` | 5 | `null` |
 
-A kind is malformed in a line of a version that does not have it, such as `kind run does not exist in version 1`. A state that the kind does not allow in the line's version is malformed too, such as `kind outcome does not allow state not_started in version 1`. A `v` outside 1 to 4 is malformed: `v is 5, not from 1 to 4`.
+A kind is malformed in a line of a version that does not have it, such as `kind run does not exist in version 1`. A state that the kind does not allow in the line's version is malformed too, such as `kind outcome does not allow state not_started in version 1`. A `v` outside 1 to 5 is malformed: `v is 6, not from 1 to 5`.
 
 What each kind of version 1 records is in the design section [Record](designs/seawall.md#record). The kinds of version 2 record these events:
 
@@ -89,9 +90,13 @@ The kinds of version 4 record these events:
 
 The gateway writes the `draft` and `withdrawal` lines of check files, and the `approval` line of a check file. The readers accept the other kinds of version 4, but no part of the tool writes them yet.
 
+The kind of version 5 records this event:
+
+*   `decline`: an approver declined a pending plan. The plan can never run. "Fields of the version 5 lines" gives the fields.
+
 ## Fields in outputs, version 2
 
-Version 2 adds no key to a line. Its new fields live in `outputs`, and lines of versions 3 and 4 have them too:
+Version 2 adds no key to a line. Its new fields live in `outputs`, and lines of versions 3 to 5 have them too:
 
 | Kind | Fields in `outputs` |
 | --- | --- |
@@ -329,9 +334,48 @@ The gateway stores the text of each draft in the folder `/var/lib/seawall/conten
 
 The chain covers the digests and not the files. To check a file, compare its SHA-256 with the line that names it. `sha256sum <file>` prints it. The gateway ignores a file that no line names, such as one whose `draft` line the gateway failed to write. A file named `<digest>.new` is an unfinished write, and the next start of the gateway removes it. A caller can add the bytes of an approved file again with `draft_add`. The gateway then replaces a missing or damaged file, and writes one more `draft` line. The verifier does not read this folder. It reads the stored content only in an audit folder.
 
+## Fields of the version 5 lines
+
+Version 5 adds no key to a line. It brings the kind `decline` and two fields in the `outputs` of `check` lines.
+
+### Lines of a declined plan
+
+A `decline` line has `component` `gateway`, `action` `fix_decline`, `target` the name of the target, and `corr` the plan id. `inputs` holds `caller` and `request`, as on every line of a request:
+
+*   `inputs.caller.user` is the approver who declined the plan. It is `null` when the machine has no name for the user id.
+*   `inputs.request.reason` is the reason that the approver gave, or `null`. It has at most 600 characters on one line. No signature covers the reason or the name.
+
+`outputs` holds the plan with the same fields as the `check` line that made it: `plan_id`, `check`, `argument`, `step`, `params`, `reachability_affecting`, `guard_delay`, `health`, `expires`, `block` and `block_sha256`. It has no `reason`, because that field holds a reason code on other lines. One field is new:
+
+*   `commands_sha256`: the SHA-256 of the commands by hand that `seawall` printed after the decline, in 64 lower-case hexadecimal characters.
+
+The input of `commands_sha256` is the text in UTF-8, from `BY HAND ON` to its last line feed. The line `Declined. ...` before it is not part of it. `seawall fix manual <plan>` prints the same bytes for the declined plan while the gateway holds the plan. Another version of `seawall` can print another text, so compare with the version that was installed at the time of the line.
+
+`commands_sha256` comes from the program that sent the request. The gateway checks only its form. The line does not say that anybody ran the commands.
+
+A plan has at most one `decline` line. No `intent` line of the plan comes before or after it. An `approval` line can come before it, when the write of the `intent` line failed after it and the plan waited again. After the `decline` line, the plan has only `refusal` lines.
+
+An older reader refuses a record with such a line, as "Versions" says. So it never takes a decline for an approval.
+
+### Declined findings in check lines
+
+A `check` line can show that a declined finding is gone, while Seawall did not change that setting after the decline. Its `outputs` then have `not_changed_by_seawall`, a list with one entry for each such finding:
+
+```json
+{"plan_id":"<id>","item":"<argument or null>","since":"<time>"}
+```
+
+*   `plan_id` is the declined plan. When a finding was declined more than once, it is the last one.
+*   `item` is the argument of that plan. It is `null` for a check that takes none.
+*   `since` is the `time` of the first `check` line that showed the finding gone. Later lines copy it. It starts again when the finding came back in between.
+
+The gateway adds an entry to a `clean` line. It also adds one to a `finding` line that does not have the item, when no read of the check failed. The host key of the target must be the one in the block of the declined plan. An `intent` line with action `apply` or `reverse` means that Seawall did change a setting. It ends the entries of that step on the target, for the same account or port.
+
+A line has at most 20 entries. `not_changed_by_seawall_more` then holds the number of the others. Both fields are missing when there is nothing to say. They change no state.
+
 ## Reasons, version 2
 
-A line that gives a reason has it in `outputs.reason`. Version 2 brings the reasons in this table, beside the reasons of version 1, such as `helper_checksum_mismatch`. Lines of versions 3 and 4 use the same reasons. A reason can appear on more than one kind.
+A line that gives a reason has it in `outputs.reason`. Version 2 brings the reasons in this table, beside the reasons of version 1, such as `helper_checksum_mismatch`. Lines of versions 3 to 5 use the same reasons. A reason can appear on more than one kind.
 
 | Reason | Kinds | When |
 | --- | --- | --- |
@@ -355,7 +399,7 @@ A line that gives a reason has it in `outputs.reason`. Version 2 brings the reas
 | `advisory_data_stale` | `check` | `check_failed`: the advisory data is older than the limit |
 | `run_stopped` | `outcome` | `not_started`: an earlier plan of the group failed, so the group stopped |
 | `stopped` | `outcome` | `not_started`: `seawall stop` stopped the group |
-| `plan_expired` | `outcome`, `refusal` | `not_started` when the plan's turn came after its expiry. The refusal of `fix_approve` on an expired plan, or the helper's refusal of one |
+| `plan_expired` | `outcome`, `refusal` | `not_started` when the plan's turn came after its expiry. The refusal of `fix_approve` or `fix_decline` on an expired plan, or the helper's refusal of one |
 | `signature_missing` | `refusal`, `outcome` | The approval or the plan has no signature |
 | `plan_malformed` | `outcome` | The helper's refusal: the plan block is not in its form |
 | `plan_mismatch` | `outcome` | The helper's refusal: the plan block differs from the command |
@@ -617,25 +661,26 @@ Only a content file has its digest in its name. For any other file, `digest_mism
 
 ## The fixed samples
 
-[crates/evidence/tests/sample/](../crates/evidence/tests/sample/) holds four records and one audit folder, each with its last fingerprint in `last-fingerprint`:
+[crates/evidence/tests/sample/](../crates/evidence/tests/sample/) holds five records and one audit folder, each with its last fingerprint in `last-fingerprint`:
 
 *   `v1/`, the version 1 sample: seven version 1 lines in two files, one line of each kind of version 1 but `control`. It is frozen: no test rewrites it.
 *   `mixed/`, the mixed sample: the version 1 sample, continued with version 2 lines. It adds one line of each kind and one `outcome` line with each state that version 2 brings. It also adds a `check` and an `approval` line with version 2 fields. The version 1 sample is a byte prefix of it. It is frozen too.
 *   `v3/`, the version 3 sample: the mixed sample, continued with seven version 3 lines. Three are `proof` lines: one for each state, `null` included. The others are a `discovery` line, a `check` line of a domain, and an `outcome` line each for `completed` and `stopped`. The mixed sample is a byte prefix of it. The version 3 sample is frozen too.
-*   `v4/`, the version 4 sample: the version 3 sample, continued with eight version 4 lines. Three are `model_call` lines, one for each state. The others are a `draft`, a `withdrawal` and an `evaluation` line, the `intent` line of a call and the `approval` line of a draft. The version 3 sample is a byte prefix of it.
+*   `v4/`, the version 4 sample: the version 3 sample, continued with eight version 4 lines. Three are `model_call` lines, one for each state. The others are a `draft`, a `withdrawal` and an `evaluation` line, the `intent` line of a call and the `approval` line of a draft. The version 3 sample is a byte prefix of it. The version 4 sample is frozen too.
+*   `v5/`, the version 5 sample: the version 4 sample, continued with two `decline` lines, one with a reason and one without. The version 4 sample is a byte prefix of it.
 *   `audit/`, the sample audit folder: `export/` holds a file list, a `README.txt`, a record in two files and four content files. Its `last-fingerprint` lies beside `export/`, as an anchor does.
 
-The Rust tests `v1_sample_written_by_the_crate`, `mixed_sample_written_by_the_crate`, `v3_sample_written_by_the_crate` and `v4_sample_written_by_the_crate` in [crates/evidence/tests/chain_tests.rs](../crates/evidence/tests/chain_tests.rs) write the same events with the crate and compare the files byte for byte. The tests `v1_sample_verified_by_the_crate`, `mixed_sample_verified_by_the_crate`, `v3_sample_verified_by_the_crate` and `v4_sample_verified_by_the_crate` check the samples with the crate's `verify_chain`. [scripts/tests/test_verify_chain.sh](../scripts/tests/test_verify_chain.sh) runs the Python verifier on the four samples and on edited copies of them. It also runs it on the record of the sample audit folder.
+The Rust tests `v1_sample_written_by_the_crate`, `mixed_sample_written_by_the_crate`, `v3_sample_written_by_the_crate`, `v4_sample_written_by_the_crate` and `v5_sample_written_by_the_crate` in [crates/evidence/tests/chain_tests.rs](../crates/evidence/tests/chain_tests.rs) write the same events with the crate and compare the files byte for byte. The tests `v1_sample_verified_by_the_crate`, `mixed_sample_verified_by_the_crate`, `v3_sample_verified_by_the_crate` and `v4_sample_verified_by_the_crate` check the samples with the crate's `verify_chain`. For the version 5 sample, `v5_sample_written_by_the_crate` does that too. [scripts/tests/test_verify_chain.sh](../scripts/tests/test_verify_chain.sh) runs the Python verifier on the five samples and on edited copies of them. It also runs it on the record of the sample audit folder.
 
 The test `audit_sample_written_by_the_crate` in [crates/evidence/tests/audit_tests.rs](../crates/evidence/tests/audit_tests.rs) writes the audit folder and compares it byte for byte. The other tests of that file check the folder and changed copies of it.
 
-After an intended change of the line format, rebuild the version 4 lines of `v4/` and commit them:
+After an intended change of the line format, rebuild the version 5 lines of `v5/` and commit them:
 
 ```sh
-EVIDENCE_BLESS=1 cargo test -p evidence --locked --test chain_tests v4_sample_written_by_the_crate
+EVIDENCE_BLESS=1 cargo test -p evidence --locked --test chain_tests v5_sample_written_by_the_crate
 ```
 
-Before it writes anything, the test checks that the version 3 sample is still a byte prefix of the record that it wrote. So a rebuild changes only the version 4 lines.
+Before it writes anything, the test checks that the version 4 sample is still a byte prefix of the record that it wrote. So a rebuild changes only the version 5 lines.
 
 After an intended change of the audit folder, rebuild `audit/` and commit it:
 

@@ -126,6 +126,11 @@ It does not mean the target is secure.
     After approval the helper saves the prior state on the target and applies the step.
     The tool runs the health check and the check again and records the outcome.
     If the health check fails, the tool has the helper reverse the step.
+*   **Or**: The approver declines the plan, with `d` or with `seawall fix decline <plan>`, and can give a reason.
+    The gateway ends the plan and writes a `decline` line with the person and the reason.
+    The plan can never run, also not after a restart.
+    The command then prints the commands with which a person makes the change by hand.
+    Once a check no longer finds the weakness, its output says that Seawall did not make the change.
 
 ### CUJ 3: A fix that can cut the tool's access
 
@@ -824,10 +829,10 @@ The other built-in checks are in [check_library_catalogue.md](check_library_cata
     A member of the approvers group is an approver, also when it is in the operators group too.
     An approver can run every gateway operation.
     An operator can run `scope_check`, `check`, `status`, `report`, `fix_plan`, `plan_show`, `fix_settle`, `retest`, `stop`, `advisories_import`, `advisories_status`, `evidence_export`, `draft_add`, `domain_add`, `domain_prove`, `discover` and `domain_daily`.
-    Only an approver can run `fix_approve`, `fix_reverse`, `resume`, `check_approve` and `check_withdraw`.
+    Only an approver can run `fix_approve`, `fix_decline`, `fix_reverse`, `resume`, `check_approve` and `check_withdraw`.
     Any other user has no role.
 *   **Messages** on the sockets of the gateway and the executor are one JSON object per line: a request with `op` and its arguments, and a response with `ok` or `error` and a result.
-    Gateway operations: `scope_check`, `check`, `status`, `report`, `fix_plan`, `plan_show`, `fix_approve`, `fix_reverse`, `fix_settle`, `retest`, `stop`, `resume`, `advisories_import`, `advisories_status`, `evidence_export`, `draft_add`, `check_approve`, `check_withdraw`, `domain_add`, `domain_prove`, `discover`, `domain_daily`.
+    Gateway operations: `scope_check`, `check`, `status`, `report`, `fix_plan`, `plan_show`, `fix_approve`, `fix_decline`, `fix_reverse`, `fix_settle`, `retest`, `stop`, `resume`, `advisories_import`, `advisories_status`, `evidence_export`, `draft_add`, `check_approve`, `check_withdraw`, `domain_add`, `domain_prove`, `discover`, `domain_daily`.
     `advisories_import` and `advisories_status` import the security data of the distributions and give its state ([check_library_advisories.md](check_library_advisories.md), "Import").
     [models_local_operation.md](models_local_operation.md), "Drafts, the content store and approval", gives `draft_add`, `check_approve` and `check_withdraw`, which store a draft check file, approve it and withdraw it.
     [domain_assessment.md](domain_assessment.md), "Gateway operations", gives the last four.
@@ -837,7 +842,7 @@ The other built-in checks are in [check_library_catalogue.md](check_library_cata
     An import of security data writes one line for each release whose data changed or was refused, or one for a generation that was refused as a whole.
     Every response after a written line carries `fingerprint`, the fingerprint of the last line the request wrote.
     A refused request gets `error` with one of these reasons, checked in this order: `line_too_long` (a line over 64 KiB, after which the gateway closes the connection), `no_role`, `malformed_request`, `unknown_operation`, `not_allowed` and `not_available` (an operation that this version does not build).
-    The fields of `fix_plan`, `fix_approve`, `fix_reverse`, `fix_settle`, `draft_add`, `check_approve` and `check_withdraw` are checked after `not_allowed`, as `malformed_request`.
+    The fields of `fix_plan`, `fix_approve`, `fix_decline`, `fix_reverse`, `fix_settle`, `draft_add`, `check_approve` and `check_withdraw` are checked after `not_allowed`, as `malformed_request`.
     The refusal line of a line that is too long or is not a JSON object has `request` null, and `unread` with the number of bytes that the gateway read and their SHA-256.
     So has every line of a user without a role, with `action` null, and the gateway does not parse the request.
     Every other line keeps the request without its field `text`, whatever `op` is, because that field can hold a draft with a secret.
@@ -1087,7 +1092,7 @@ The other built-in checks are in [check_library_catalogue.md](check_library_cata
         The plan id is `p` and 16 lower-case hex digits from 8 bytes of `/dev/urandom`.
         `guard_delay` is the configured value for a reachability-affecting step and null for `account_lock`.
         `expires` is RFC 3339 UTC.
-        The response is `{"ok":true,"plan":{...},"found_at":<UTC time>,"lines":[...],"fingerprint":<fp>}`, with `lines` in the form of `check`.
+        The response is `{"ok":true,"plan":{...},"found_at":<UTC time>,"declined_before":<null or object>,"lines":[...],"fingerprint":<fp>}`, with `lines` in the form of `check`.
         `found_at` is the time at which the gateway made the plan, and the record does not hold it.
     *   A human-only check, and a reversible check whose step type the helper does not perform yet, such as `sshd_set`, gets no reservation, no `target_busy` and no plan id, because its finding does not become a plan.
         Its check line has `corr` null.
@@ -1107,8 +1112,10 @@ The other built-in checks are in [check_library_catalogue.md](check_library_cata
     *   A `stop` that arrives while the gate and the check run makes the gateway keep no plan: the insert of the plan checks the stop flag under the lock of the plan table, and the gateway writes a `refusal` line with `stopped` and `corr` the plan id.
     *   Plans live in memory in the gateway.
         A restart loses them, except the plans that recovery keeps in plan state `unknown` or `reverse_failed` ("Record", "Unfinished actions").
-*   **`plan_show`.** `{"op":"plan_show","plan_id":<id>}`, by an operator or an approver, gives the plan block, `block_sha256`, `found_at`, the plan state and values for the fix card of a plan, and writes no record line.
-    The plan state is `pending`, `running` or one of the five end states.
+*   **`plan_show`.** `{"op":"plan_show","plan_id":<id>}`, by an operator or an approver, gives the plan block, `block_sha256`, `found_at`, `declined_before`, the plan state and values for the fix card of a plan, and writes no record line.
+    The plan state is `pending`, `running`, `declining`, `declined` or one of the five end states.
+    `declined_before` is the last decline of another plan for the same target, check and argument, on a machine with the same host key: `plan_id`, `at`, `by` and `reason`.
+    It comes from the record ("Record", "Declines").
     A plan that recovery kept has its block when its `intent` line holds one, and is `unknown` or `reverse_failed`.
     Without a block it is `unknown_plan`, as a plan id that the gateway does not hold.
     `fix_plan` builds the block and adds `block` and `block_sha256` to the plan ([check_library.md](check_library.md), "Approver-signed plans").
@@ -1194,8 +1201,24 @@ The other built-in checks are in [check_library_catalogue.md](check_library_cata
         `cancel_error` is the `error` of the settlement's `cancel`, or `bad_response` when an answer that is not `ok` has no error in the form of a reason.
         `wait_until` is the plan's `not-after` plus 5 minutes and 1 second, the first second at which a `fix_settle` or a start takes the block as expired, and every `unknown` end has it.
         The command line makes its advice from them.
+*   **`fix_decline`.** `{"op":"fix_decline","plan_id":<id>,"reason":<text or null>,"commands_sha256":<hex>}`, by an approver only, also while the gateway is stopped, because it starts nothing.
+    Refusals, each one `refusal` line with `corr` the plan id: `unknown_plan`, `plan_expired` (the plan is removed and the target is free) and `plan_not_pending`.
+    A reason of another form ([limits.rs](../../crates/gateway/src/limits.rs), `valid_reason`) or a digest of another form is `malformed_request`.
+    *   One hold of the lock of the plan table checks that the plan is pending and moves it to `declining`.
+        `fix_approve` moves a plan to running under the same lock, so only one of the two gets the plan.
+    *   Then the gateway writes one `decline` line, `outputs` the plan and `commands_sha256`.
+        The target stays busy during the write.
+        After it, the plan is `declined`, no move leaves that state, and the target is free.
+        When the write fails, the plan is pending again and the response is `record_failed`.
+    *   Nothing goes to the executor.
+        A pending plan was never sent, so there is nothing to `cancel` on the target.
+        A `cancel` is then the first request that gives the executor the signed block, and a compromised executor can apply it.
+    *   The request has no signature, because a signature over the block is an approval.
+        The role of the caller decides.
+    *   After a restart, the plan is `unknown_plan`: recovery restores no plan from a `decline` line.
+    *   The response is `{"ok":true,"plan_id","target","state":"declined","fingerprint"}`.
 *   **`fix_reverse`.** `{"op":"fix_reverse","plan_id":<id>}`, by an approver only.
-    Refusals, with `corr` the plan id: `unknown_plan`, `plan_not_applied` (the plan is not `applied`, `reverse_failed` or `unknown`, which includes a running plan), `target_busy` (another plan of the target is pending or running), `scope_file_invalid`, `not_in_scope` and `executor_busy`.
+    Refusals, with `corr` the plan id: `unknown_plan`, `plan_not_applied` (the plan is not `applied`, `reverse_failed` or `unknown`, which includes a running plan), `target_busy` (another plan of the target is pending, declining or running), `scope_file_invalid`, `not_in_scope` and `executor_busy`.
     The plan then moves to running under the lock, which checks its state again and that fewer than 8 plans run (`executor_busy`).
     Then an `intent` line, action `reverse` (the reverse runs even when this write fails), `reverse` to the executor and an `outcome` line, action `reverse`, with the state map above.
     The plan ends `reversed`, `reverse_failed` or `unknown`.
@@ -1258,6 +1281,7 @@ The other built-in checks are in [check_library_catalogue.md](check_library_cata
     *   The flag lives in the plan table, under its lock.
         While it is set, `fix_plan` and `fix_approve` are refused with `stopped`, the first refusal of each.
         The move of a plan to running and the insert of a new plan check the flag again under the lock, so no pending plan is made and no plan starts while stopped.
+        `fix_decline` is not refused, because it starts nothing.
         `fix_reverse` is not refused, and a running plan still runs its reverse after a failed health check: a reverse restores a state in which the tool was connected ("The helper"), which is what a stop is for.
         `scope_check`, `check` and `retest` change nothing and are not refused.
         A `stop` also sets the stop request of each run of `check` or `retest` that is going: the run reads it before each target, so the target in progress ends first, within its deadline, and the run then writes its `run` line `stopped`.
@@ -1287,7 +1311,7 @@ The other built-in checks are in [check_library_catalogue.md](check_library_cata
 
 | If this is compromised | The attacker can | The attacker cannot |
 | --- | --- | --- |
-| The operator's account | View findings and create plans. Have an `unknown` plan settled, which can use up its signed block and free the target. Hold its own connections to the gateway. With five more operator accounts, hold all places of the operators | Approve, unless the account is also an approver. Apply or reverse a step through `fix_settle`. Take the places of the approvers |
+| The operator's account | View findings and create plans. Have an `unknown` plan settled, which can use up its signed block and free the target. Hold its own connections to the gateway. With five more operator accounts, hold all places of the operators | Approve or decline, unless the account is also an approver. Apply or reverse a step through `fix_settle`. Take the places of the approvers |
 | A user of the machine without a role | Get refusals. Make the gateway write at most 5 short record lines in a minute, together with all other users without a role. Hold the 8 places of the users without a role. With many user ids, keep out an operator or an approver whom the gateway has not seen with a role | Run an operation. Take the places of operators and approvers whom the gateway has seen. Put text of a request into the record |
 | The gateway service | Read facts from targets. Build the plan blocks that approvers sign. Send a plan that an approver signed to the executor. Stop writing the record | Apply a plan that no approver signed, or change a signed one, because it holds no approver key. Run anything on a target except the helper's modes. Rewrite the record before the last fingerprint stored off the machine |
 | The executor service | Apply a plan that an approver signed, once, before its `not-after` time. Confirm or reverse an applied plan | Apply an unsigned or altered plan, replay a signed one, or use it on another target. Run arbitrary commands on a target |
@@ -1331,10 +1355,20 @@ A hardware key there stops only the theft of the key.
 | `outcome` | After it ends | `applied`, `reversed`, `failed`, `unknown` |
 | `refusal` | The gateway or helper refused a request, or a minute of counted requests without a role, of closed connections or of both ended | none. The reason is in `outputs`, and `counted` in the line of a count |
 | `approval` | An approver approved a plan | none |
+| `decline` | An approver declined a pending plan | none |
 | `placed`, `removed` | A saved state or timer was created or removed on a target | none |
 | `control` | An operator or an approver stopped the gateway, or an approver resumed it | none |
 
-*   **Fix lines.** The `intent` and `outcome` lines of a fix have action `apply` or `reverse`, the `approval` line has action `fix_approve`, and all of them, with the `check` line of the plan, have `corr` the plan id.
+*   **Fix lines.** The `intent` and `outcome` lines of a fix have action `apply` or `reverse`, the `approval` line has action `fix_approve`, the `decline` line has action `fix_decline`, and all of them, with the `check` line of the plan, have `corr` the plan id.
+*   **Declines.** The gateway folds the `decline` lines into a memory of declined findings, at start and after each line that it writes (`crates/gateway/src/declines.rs`).
+    The memory serves texts only: whether a plan can run depends on the plan table alone.
+    It gives `declined_before`.
+    It also adds `not_changed_by_seawall` to a `check` line that shows a declined finding gone, with the time since when.
+    A `clean` line shows that.
+    A `finding` line shows it for a missing item, and only when no read of the check failed, because a value that broke off can hide an item.
+    The host key of the target must be the one in the declined block.
+    An `intent` line of the same step with the same first word on the target removes the entry, because Seawall then did change that setting.
+    The state of a check line never depends on a decline.
 *   **Write order.** An intent is written and flushed to disk before the action starts.
     If that write fails, the action does not start.
     An apply intent also authorises the reverse of that plan, so a later write failure cannot block a reverse.
@@ -1506,7 +1540,7 @@ A hardware key there stops only the theft of the key.
 
 ### Re-test
 
-A systemd timer runs `seawall retest`, which re-runs the checks behind closed findings and open findings that only a person can fix, and runs every check with `retest = "always"` on every target.
+A systemd timer runs `seawall retest`, which re-runs the checks behind closed findings, open findings that only a person can fix and open findings with a declined plan, and runs every check with `retest = "always"` on every target.
 A finding is identified by check id and target.
 
 *   **Closed finding.** A pair of target and check id is closed when the record holds a check line of the pair with state `finding` and, after it, either a check line of the pair with state `clean` or an `outcome` line, action `apply`, state `applied`, whose `corr` is the plan id in `outputs.plan.plan_id` of a check line of the pair.
@@ -1516,11 +1550,13 @@ A finding is identified by check id and target.
 *   **Open finding that only a person can fix (CUJ 4).** A pair whose check id names a built-in check with no plan, that has a check line with state `finding` and whose latest check line is not `clean`.
     A check has no plan when it is `human-only` or when the helper does not perform its step type yet (`Check::no_plan`).
     `retest` runs the pair too, so the timer writes the `clean` line that closes a package finding once the version changes.
-    An open finding whose step the helper performs is not run.
+    An open finding whose step the helper performs is not run, except after a decline.
     A `check_failed` line after the finding keeps the pair in the set.
+*   **Open finding with a declined plan.** A pair that has a check line with state `finding`, whose latest check line is not `clean`, and whose plan has a `decline` line.
+    A person can make that change by hand, so `retest` runs the pair and writes the `clean` line.
 *   **`always` check.** A check with `retest = "always"` ([check_library.md](check_library.md), "Check format") runs on every target of the scope file at each `retest`, whatever the target's profile and with no line in the record.
     `package-below-fixed` is one.
-    A check with `retest = "findings"`, the default, runs only for a closed pair or an open pair that only a person can fix.
+    A check with `retest = "findings"`, the default, runs only for a closed pair, an open pair that only a person can fix or an open pair with a declined plan.
 *   **The operation.** `{"op":"retest"}`, with no field, by an operator or an approver, also while the gateway is stopped.
     The gateway reads its record as `report` does (`record_unreadable` when it cannot, and `record_failed` when another record is at the path, because the refusal line cannot be written either), finds the pairs in `crates/gateway/src/retest.rs`, then loads the scope file (`scope_file_invalid`) and reads `check_deadline_seconds` and the table `[advisories]` (`config_invalid`).
     It then starts a run, as `check` does, and answers at once.
@@ -1569,6 +1605,7 @@ Each machine also has an admin channel: the QEMU guest agent, on a Unix socket o
 The cases `firewall-reload`, `way-in`, `way-in-cut`, `way-in-old` and `check-service` run their scripts through it.
 `firewall-persist` restarts its machines, runs `systemctl` and changes a table through it.
 `by-hand` runs the commands of `seawall fix manual` through it, and reads and reboots its machines through it.
+`decline` runs those commands through it too.
 After a failure, `firewall-persist` and `by-hand` also read the state of their machine through it.
 After a failed case, the range test also reads the state of the apt jobs of the `default` machines through it.
 The other cases read state over SSH, as the tool does.
@@ -1864,7 +1901,7 @@ Crate order, each depending only on those before it: `evidence`.
     With `scripts/tests/test_verify_chain.sh`, which runs `scripts/verify_chain.py` on the same samples, it shows that the crate and the verifier agree byte for byte.
 *   `crates/evidence/tests/sample/` (Create): the fixed samples, each a record and its last fingerprint in the anchor file format.
     `v1/` holds seven version 1 lines in two files.
-    `mixed/` continues it with version 2 lines, `v3/` continues `mixed/` with version 3 lines, and `v4/` continues `v3/` with version 4 lines.
+    `mixed/` continues it with version 2 lines, `v3/` continues `mixed/` with version 3 lines, `v4/` continues `v3/` with version 4 lines, and `v5/` continues `v4/` with version 5 lines.
     `audit/` holds a small audit folder and its last fingerprint.
 *   `scripts/verify_chain.py` (Create): standalone verification, standard library only.
 *   `docs/evidence-schema.md` (Create): the format.
@@ -1920,9 +1957,10 @@ Crate order, each depending only on those before it: `evidence`.
 *   `crates/gateway/src/config.rs` (Create): the configuration file: its size limit, its keys, their ranges and their defaults, read at start and at each `check`, `retest`, `fix_plan`, `advisories_import` and `advisories_status`.
 *   `crates/gateway/src/advisories.rs` (Create): the import of the security data, the gateway's own copy of it, and the answers to `advisories_import` and `advisories_status` ([check_library_advisories.md](check_library_advisories.md), "Import").
 *   `crates/gateway/src/fix_flow.rs` (Create): plan, approval, intent, call to the executor, health check, outcome, reverse.
-    It holds the plan table with its reservation, expiry and busy targets, the plan id, the executor client, the state map, the claim and the waits of `fix_settle`, and the run of `fix_approve` and `fix_reverse` against a trait for the executor, a trait for the health checks, a settlement of a failed apply and a record write, so its unit tests fake each one.
+    It holds the plan table with its reservation, expiry and busy targets, the plan id, the executor client, the state map, the claim and the waits of `fix_settle`, and the run of `fix_approve`, `fix_decline` and `fix_reverse` against a trait for the executor, a trait for the health checks, a settlement of a failed apply and a record write, so its unit tests fake each one.
     Every request to the executor, the `cancel` of the recovery included, goes through one function with one deadline for the connect, the write and the read.
     A plan holds the state of the target from before its step, for the health checks that compare it.
+*   `crates/gateway/src/declines.rs` (Create): the memory of declined findings, folded from the record lines, with `declined_before` and the marks of check lines ("Record", "Declines").
 *   `crates/gateway/src/retest.rs` (Create): the pairs of target and check id of the record that `retest` runs ("Re-test"), as a pure scan of the record lines, and the closed pairs whose check id names no built-in check.
 *   `crates/gateway/src/report.rs` (Create): the current state of each target for `report`, from its latest complete run with the profile of the scope file, as a pure scan of the record lines, with the counts by area and exposure, the ranked findings and the exit code.
     `crates/web` uses the same rule, so a page and `seawall report` give the same states.
@@ -1956,6 +1994,7 @@ Crate order, each depending only on those before it: `evidence`.
     Second plan for a busy target.
     Record write fails before apply.
     Stop then resume.
+    A declined plan that an approver then approves, before and after a restart.
     The cases are target not in scope, the host-key and helper-checksum cases of `scope_check` against a test SSH server, the approver key cases of `scope_check` (every key enrolled, a missing key, a revoked key still enrolled, a target with hardware keys only, an invalid approvers file on the target or on the tool's machine, a failed read), non-approver approves, the framing, no role, malformed requests and a failed record write.
     The cases of `check` against the test SSH server: a finding with its `items`, a clean target, a failed read (`check_failed`), a failed `os_release` read (`check_failed` with `no_distribution` on every check), a target of another distribution (the target line and its fingerprint, for `check`, `retest` and `fix_plan`), a refused host key, a refused helper checksum, a target not in scope, an empty scope file and a `target` that is not a string.
     The run cases: one connection and one `inspect batch` per target, the `run` and `read` lines, the `corr`, `profile` and `reads` of each line, the profile of the scope file and of the request, `profile_unknown` in `check` and `scope_check`, `config_invalid` and the deadline, `status` of a complete, running, stopped, interrupted and unknown run with the results of one target, the pages of a target of a hand-written record, `no_such_line`, a chain that breaks between two pages, `status` writing no line, a second `check` during a run, two `check` requests at once, and a `stop` during a run.
@@ -2137,12 +2176,13 @@ Crate order, each depending only on those before it: `evidence`.
         Both first send `{"op":"plan_show","plan_id"}` for each plan, check that the block's SHA-256 is `block_sha256` and that the block names the plan id and the target.
         The check that the answer names must be the one of the block's finding.
         The signature does not cover the health checks, which come from the gateway, so they must be those of the block's step.
-        The guard delay must fit the step, and `found_at` must be missing, null or a UTC time.
+        The guard delay must fit the step, `found_at` must be missing, null or a UTC time, and `declined_before` must be missing, null or of its form.
         Any other value is `bad_response`, before the fix card.
         A plan whose `state` is not `pending` is `plan_not_pending`, also before the card.
         A block whose `recipe` is not the checksum of the command's own recipe is `recipe_mismatch`, also before the card.
         When `fix approve` signs itself, it then reads the key file, shows the fix card of each plan on `/dev/tty` and asks there for the decision ([check_library.md](check_library.md), "Approver-signed plans").
-        Enter ends with `not_approved` and a decline with `declined`, both with exit 1 and with nothing signed or sent.
+        Enter ends with `not_approved`, and `d` declines the plan as `fix decline` does and ends with `declined`.
+        Both have exit 1, and nothing is signed or approved.
         With `--signatures`, and in `fix export`, there is no question, and the card goes to standard output, or to standard error with `--json`.
         `fix export` then writes each block to `<folder>/<plan id>.plan`.
         `fix approve` takes one armored SSHSIG with the namespace `seawall-plan` for each block: signed with the key file (`--key`, default `~/.config/seawall/approver_ed25519`), signed by `/usr/bin/ssh-keygen -Y sign` (`--signer ssh-keygen`, for a hardware key), or read from `<folder>/<plan id>.plan.sig` (`--signatures`).
@@ -2166,6 +2206,16 @@ Crate order, each depending only on those before it: `evidence`.
         Any other state exits 1 with `<command>: plan <id> ended <state>` on standard error.
         `record_failed` with `plan_id` and `state` prints `plan:` and `state:`, then the refusal, exit 1.
         For `fix approve` with the state `unknown`, a line `what to do first:` about the write of the record and the line `what to do:` follow `state:`.
+    *   `fix decline <plan>` is in `crates/cli/src/commands/decline.rs`, for a person in the approvers group.
+        It needs a terminal (`terminal_required`, before any request) and no key.
+        It sends `plan_show`, makes the checks of `fix approve`, shows the fix card on `/dev/tty` and asks there for the reason.
+        No option gives the reason, and none leaves the question out.
+        Then it sends `{"op":"fix_decline","plan_id","reason","commands_sha256"}` with a read timeout of 60 seconds for one record write.
+        It prints the commands by hand only after an accepted answer, because a change by hand beside a plan that can still run spoils the saved state.
+        `commands_sha256` is the SHA-256 of that text, made before the request.
+        A plan that is already `declined` gets the commands again with exit 0 and no `fix_decline`, so a second run settles a lost answer.
+        For any other state it sends nothing and exits 1.
+        [docs/agents.md](../agents.md), "seawall fix decline", gives the reasons.
     *   `fix manual <plan>` is in `crates/cli/src/commands/manual.rs`.
         It sends the same `plan_show`, makes the same checks and prints the change of the plan as commands for a person ([check_library.md](check_library.md), "The Rust helper").
         An operator can run it, because it approves nothing and changes nothing.
@@ -2575,7 +2625,8 @@ The data is a library that reads the record itself, checks every line and folds 
 *   `crates/web/src/plans.rs` (Create): the plans, with one state from the last line that sets one.
     A plan starts with its `check` line of `fix_plan`, or with its apply intent when that line is missing.
     An outcome with a state that the fold does not know for its action is unknown.
-    A refusal is a line of its plan and leaves the state as it is, with two exceptions: `stopped` of `fix_plan` means that the gateway kept no plan, and `plan_expired` of `fix_approve` that it removed a waiting plan.
+    A `decline` line sets the state "declined".
+    A refusal is a line of its plan and leaves the state as it is, with two exceptions: `stopped` of `fix_plan` means that the gateway kept no plan, and `plan_expired` of `fix_approve` or `fix_decline` that it removed a waiting plan.
     "Planned" says only that the plan was made.
     Whether it still waits is a question to the gateway (`plan_show`), because a gateway that starts again forgets a waiting plan and writes no line.
     "Approved" says only that the approval was written.

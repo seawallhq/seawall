@@ -201,6 +201,7 @@ fn open_plans(fold: &Fold) -> Vec<OpenPlan> {
             PlanState::Planned
             | PlanState::NotKept
             | PlanState::Expired
+            | PlanState::Declined
             | PlanState::Approved
             | PlanState::Applied
             | PlanState::Failed

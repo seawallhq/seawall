@@ -45,8 +45,9 @@
 //! new plans and finish no further steps of running ones, and stops the runs
 //! that are going between two targets, and `resume`, by an approver, clears it. Each writes one
 //! `control` line. `retest` reads the record and starts a run too, with action
-//! `retest`: it runs again the checks behind closed findings and open findings that only a person
-//! can fix (`retest.rs`), and every check with `retest = "always"` on every target of the scope file
+//! `retest`: it runs again the checks behind closed findings, open findings that only a person
+//! can fix and open findings with a declined plan (`retest.rs`), and every check with
+//! `retest = "always"` on every target of the scope file
 //! (`check_flow::retest_checks`). One run of `check` and one of `retest` go at a time.
 //! `advisories_import` reads the security data that `seawall-fetch` wrote, and
 //! `advisories_status` tells which data is in use and how old it is (`advisories.rs`). A run
@@ -1357,7 +1358,8 @@ struct Gateway {
 }
 
 impl Gateway {
-    /// A gateway with no run, over the state that recovery found in the record.
+    /// A gateway with no run, over the state that recovery found in the record. It knows no declined
+    /// finding until the start sets `declines`.
     fn new(
         config: Config,
         library: Library,
@@ -1366,7 +1368,6 @@ impl Gateway {
         plans: fix_flow::Table,
         approvals: Approvals,
         domains: Domains,
-        declines: Declines,
     ) -> Gateway {
         Gateway {
             advisories: advisories::Store::new(config.advisories_dir.clone()),
@@ -1379,7 +1380,7 @@ impl Gateway {
             control: Mutex::new(()),
             runs: Mutex::new(Vec::new()),
             approvals: Mutex::new(approvals),
-            declines: Mutex::new(declines),
+            declines: Mutex::default(),
             domains: Mutex::new(domains),
             domain_runs: runs::RunTable::default(),
             refusals: Mutex::new(Refusals::new(no_role::WINDOW)),
@@ -2944,7 +2945,7 @@ impl Gateway {
 
     /// Starts a run of `retest` and answers at once with its `corr`, as `check` does. It reads the
     /// record up to its last line, picks the closed pairs and the open pairs that only a person can
-    /// fix (`retest.rs`), and loads the scope file. The run goes over the targets in scope-file
+    /// fix or that have a declined plan (`retest.rs`), and loads the scope file. The run goes over the targets in scope-file
     /// order, each with the checks of its pairs and every check with `retest = "always"`
     /// (`check_flow::retest_checks`). A target that the scope file does not hold goes to
     /// `skipped`, and a pair whose check id names no built-in check goes to `skipped_checks`. The
@@ -4448,7 +4449,7 @@ fn main() {
     // Recovery ends before the socket binds, so no request runs before it.
     let plans = fix_flow::Table::default();
     recover(&config, found.scan, &mut writer, &plans, &recovery);
-    let gateway = Gateway::new(
+    let mut gateway = Gateway::new(
         config,
         library,
         outside,
@@ -4456,8 +4457,8 @@ fn main() {
         plans,
         found.approvals,
         found.domains,
-        found.declines,
     );
+    gateway.declines = Mutex::new(found.declines);
     let gateway = Arc::new(gateway);
     // The import ends before the socket binds too, so the first request finds the data.
     if let Err(e) = gateway.import_at_start(found.recorded) {
@@ -5843,7 +5844,6 @@ pub(crate) mod tests {
             plans,
             Approvals::default(),
             domains,
-            Declines::default(),
         );
         (Arc::new(gateway), dir)
     }
