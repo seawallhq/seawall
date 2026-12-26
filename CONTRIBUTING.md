@@ -228,7 +228,7 @@ The script runs every step in these cases:
 *   The commit, its merge base with `origin/main`, `SEAWALL_CHECK_ALL`, the system or the version of a tool differs from the stored pass.
 *   The clone has no `origin/main`, or a tool prints no version.
 *   The pass is older than 24 hours, or the script cannot read it.
-*   The last run of the commit failed. A failed run removes the pass.
+*   A run with the same commit and the same values as the stored pass failed. That run removed the pass. A failed run with another `SEAWALL_CHECK_ALL` or with `CI` set leaves the pass. A failed run on a tree with a change leaves it too, and so does a run that ends with `check.sh: FAIL tools`.
 *   `CI` is set. CI and the merge queue run every step each time and store no pass.
 
 To run every step on a commit that already passed:

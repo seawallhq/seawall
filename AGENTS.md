@@ -30,7 +30,7 @@ The pre-push hook runs `scripts/check.sh` while the SSH connection to GitHub sta
 
 ## Build and test
 
-Run all checks with `scripts/check.sh`. Before the first step, it checks every tool that the steps need. A missing tool, or one of the wrong version, ends the run with `check.sh: FAIL tools`, and the output names each such tool with the version that it needs. The script enforces a version only for these tools, and any version of the others passes:
+Run all checks with `scripts/check.sh`. Before the first step, it checks the tools that the steps need, except rustfmt, clippy and the two musl targets. When one of these is missing, the step that needs it fails. Any other missing tool, or one of the wrong version, ends the run with `check.sh: FAIL tools`, and the output names each such tool with the version that it needs. The script enforces a version only for these tools, and any version of the others passes:
 
 *   python3: 3.11 or later
 *   cargo and rustc: the version of `rust-toolchain.toml`
