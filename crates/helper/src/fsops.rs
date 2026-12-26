@@ -55,6 +55,11 @@ impl FsError {
             io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
         ))
     }
+
+    /// Whether the account of this process may not look: a closed file or folder.
+    pub fn is_denied(&self) -> bool {
+        matches!(self, Self::Io(e) if e.kind() == io::ErrorKind::PermissionDenied)
+    }
 }
 
 impl From<io::Error> for FsError {
@@ -298,6 +303,38 @@ pub struct Meta {
     pub gid: u32,
 }
 
+impl Meta {
+    fn new(stat: &rustix::fs::Stat) -> Self {
+        Self::from_raw(stat.st_mode, stat.st_uid, stat.st_gid)
+    }
+
+    /// The metadata of a `st_mode` ([`Meta::raw_mode`]) and its owner and group.
+    pub fn from_raw(mode: u32, uid: u32, gid: u32) -> Self {
+        Self {
+            kind: FileType::from_raw_mode(mode),
+            mode: mode & 0o7777,
+            uid,
+            gid,
+        }
+    }
+
+    /// The type and the permission bits in one number, as in `st_mode`.
+    pub fn raw_mode(&self) -> u32 {
+        self.kind.as_raw_mode() | self.mode
+    }
+
+    /// What this is, as [`kind`] says it. `None` for a link and for a device, because the metadata
+    /// does not say where the link points or which device it is.
+    pub fn known_kind(&self) -> Option<Kind> {
+        match self.kind {
+            FileType::RegularFile => Some(Kind::File),
+            FileType::Directory => Some(Kind::Folder),
+            FileType::Fifo | FileType::Socket => Some(Kind::Other),
+            _ => None,
+        }
+    }
+}
+
 /// Whether the error says that no file has this path.
 fn is_absent(e: rustix::io::Errno) -> bool {
     e == rustix::io::Errno::NOENT || e == rustix::io::Errno::NOTDIR
@@ -327,12 +364,7 @@ pub fn read_link(path: &Path) -> Result<Option<PathBuf>, FsError> {
 
 fn meta(stat: rustix::io::Result<rustix::fs::Stat>) -> Result<Option<Meta>, FsError> {
     match stat {
-        Ok(stat) => Ok(Some(Meta {
-            kind: FileType::from_raw_mode(stat.st_mode),
-            mode: stat.st_mode & 0o7777,
-            uid: stat.st_uid,
-            gid: stat.st_gid,
-        })),
+        Ok(stat) => Ok(Some(Meta::new(&stat))),
         Err(e) if is_absent(e) => Ok(None),
         Err(e) => Err(e.into()),
     }
@@ -400,6 +432,42 @@ pub fn read_no_follow_max(path: &Path, max: usize) -> Result<Vec<u8>, FsError> {
         .take(max as u64 + 1)
         .read_to_end(&mut bytes)?;
     Ok(bytes)
+}
+
+/// [`read_no_follow_max`], with the metadata of the open file.
+pub fn read_with_meta(path: &Path, max: usize) -> Result<(Meta, Vec<u8>), FsError> {
+    let fd = open_no_follow(path)?;
+    let meta = Meta::new(&rustix::fs::fstat(&fd)?);
+    let mut bytes = Vec::new();
+    File::from(fd)
+        .take(max as u64 + 1)
+        .read_to_end(&mut bytes)?;
+    Ok((meta, bytes))
+}
+
+/// The metadata of a folder and of each entry in it, with no link on the path of the folder. A link in
+/// the folder is not followed. An entry that goes away during the read is left out.
+pub fn list_meta(dir: &Path) -> Result<(Meta, Vec<(OsString, Meta)>), FsError> {
+    let folder = open_dir(dir)?;
+    let mut entries = Vec::new();
+    for entry in Dir::read_from(&folder)? {
+        let entry = entry?;
+        let name = OsStr::from_bytes(entry.file_name().to_bytes());
+        if name == "." || name == ".." {
+            continue;
+        }
+        match rustix::fs::statat(&folder, name, AtFlags::SYMLINK_NOFOLLOW) {
+            Ok(stat) => entries.push((name.to_os_string(), Meta::new(&stat))),
+            Err(rustix::io::Errno::NOENT) => {}
+            Err(e) => return Err(e.into()),
+        }
+    }
+    Ok((Meta::new(&rustix::fs::fstat(&folder)?), entries))
+}
+
+/// The path without links, or `None` when that cannot be told.
+pub fn resolve(path: &Path) -> Option<PathBuf> {
+    std::fs::canonicalize(path).ok()
 }
 
 /// Why [`read_owned_file`] gives no bytes: the file checks of the approvers file.
@@ -1394,10 +1462,7 @@ fn expand(
     names.push(b".".to_vec());
     names.push(b"..".to_vec());
     for name in names {
-        if name.first() == Some(&b'.') && component.first() != Some(&b'.') {
-            continue;
-        }
-        if !matches(component, &name) {
+        if !matches_name(OsStr::from_bytes(component), OsStr::from_bytes(&name)) {
             continue;
         }
         let mut path = prefix.clone();
@@ -1409,6 +1474,13 @@ fn expand(
             expand(path, after, true, loops, found, error);
         }
     }
+}
+
+/// Whether the pattern component matches the name of an entry, as in [`glob`].
+pub fn matches_name(pattern: &OsStr, name: &OsStr) -> bool {
+    let (pattern, name) = (pattern.as_bytes(), name.as_bytes());
+    let hidden = name.first() == Some(&b'.') && pattern.first() != Some(&b'.');
+    !hidden && matches(pattern, name)
 }
 
 /// Whether `name` matches the pattern component `p`, byte by byte.

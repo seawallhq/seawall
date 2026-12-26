@@ -45,7 +45,7 @@ Parser fixtures under `crates/protocol/tests/fixtures/` put a fake secret `seawa
 
 ## Values that depend on the `default` role
 
-The range machines `debian-default` and `ubuntu-default` have the `default` role ([range/README.md](../../../../../range/README.md), "The default role"). Both roles install the packages of [helper/install.md](../../../../../helper/install.md) step 1 (`openssh-server`, `iproute2`, `nftables` and `sudo`) and `qemu-guest-agent` from the dated snapshot. A `default` machine reads the snapshot through apt folders of its own under `/var/lib/seawall-range/apt/`. A clean machine differs from it in these ways:
+The range machines `debian-default` and `ubuntu-default` have the `default` role ([range/README.md](../../../../../range/README.md), "The default role"). Both roles install the packages of [helper/install.md](../../../../../helper/install.md) step 1 (`openssh-server`, `iproute2`, `nftables`, `sudo` and `dbus`) and `qemu-guest-agent` from the dated snapshot. A `default` machine reads the snapshot through apt folders of its own under `/var/lib/seawall-range/apt/`. A clean machine differs from it in these ways:
 
 *   `users: []` turns off the image's own account, `debian` or `ubuntu`. A `default` machine keeps it.
 *   The automatic apt timers and jobs are masked. They run on a `default` machine.

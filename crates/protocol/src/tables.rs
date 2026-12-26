@@ -11,21 +11,198 @@
 //! each glob id, which the facts `file_meta` and `glob_meta` read. The other values behind the
 //! names, such as the mode of a path, come with the code that performs the step.
 
+use crate::facts::Fact;
+use crate::parse::apt_sources::source_format;
+use crate::parse::sudoers::is_drop_in;
+
 /// The accounts that `account_lock` may lock: the helper's closed account list.
 pub const ACCOUNTS: [&str; 7] = ["admin", "debian", "guest", "pi", "test", "ubuntu", "user"];
 
 /// The accounts that `account_lock` never locks, whatever a list says.
-pub const NEVER_LOCKED: [&str; 3] = ["root", "seawall-read", "seawall-write"];
+pub const NEVER_LOCKED: [&str; 5] = [
+    "root",
+    "seawall-read",
+    "seawall-write",
+    CHECK_ACCOUNT,
+    FILES_ACCOUNT,
+];
 
 /// The accounts that `account_nologin` never changes, whatever their shell.
-pub const NEVER_NOLOGIN: [&str; 6] = [
+pub const NEVER_NOLOGIN: [&str; 8] = [
     "root",
     "sync",
     "shutdown",
     "halt",
     "seawall-read",
     "seawall-write",
+    CHECK_ACCOUNT,
+    FILES_ACCOUNT,
 ];
+
+/// The account of the check service, which has no right that another account does not have.
+pub const CHECK_ACCOUNT: &str = "seawall-check";
+
+/// The account of the file reader.
+pub const FILES_ACCOUNT: &str = "seawall-files";
+
+/// The facts that the check service does not read itself, but asks from the root service, beside the one
+/// that [`needs_root`] adds. Without rights, some of them give a wrong value and no error. One is
+/// `approver_keys`: a closed approvers file is valid, and it would read as an invalid one. `apt-config`
+/// and `modprobe` leave out a closed file and end with 0. The kernel gives the AppArmor profiles only to
+/// an account that can change them, and some files of `/proc/sys` only to the user id of root.
+/// `grub.cfg` can hold a password, which the check service never gets.
+pub const ROOT_FACTS: [Fact; 16] = [
+    Fact::Apparmor,
+    Fact::ApproverKeys,
+    Fact::AptSetting,
+    Fact::FirewallInput,
+    Fact::GrubPassword,
+    Fact::Kmod,
+    Fact::Listening,
+    Fact::ListeningPorts,
+    Fact::Nonce,
+    Fact::Pending,
+    Fact::SeawallTables,
+    Fact::SshPasswordLogin,
+    Fact::SshdHostKeys,
+    Fact::SshdMatchKeywords,
+    Fact::SshdOption,
+    Fact::Sysctl,
+];
+
+/// Whether the root service reads the fact with these arguments: a fact of [`ROOT_FACTS`], or the
+/// journal files. systemd closes the folder of a volatile journal in `/run`, which the file reader does
+/// not see.
+pub fn needs_root<T: AsRef<str>>(fact: Fact, arguments: &[T]) -> bool {
+    let journal = || arguments.iter().any(|id| id.as_ref() == "journal_files");
+    ROOT_FACTS.contains(&fact) || fact == Fact::GlobMeta && journal()
+}
+
+/// The folders whose entries the file reader describes, by the id that a request names. A closed
+/// folder hides its names, so a check cannot tell an empty one from a full one without this. None is
+/// below `/run`, which the reader does not see, and none holds the keys of a program.
+pub const META_FOLDERS: [(&str, &str); 31] = [
+    ("aide_conf_d", "/etc/aide/aide.conf.d"),
+    ("apt_sources_d", "/etc/apt/sources.list.d"),
+    ("audit", "/etc/audit"),
+    ("audit_logs", "/var/log/audit"),
+    ("audit_rules_d", "/etc/audit/rules.d"),
+    ("bash_completion_d", "/etc/bash_completion.d"),
+    ("chrony_conf_d", "/etc/chrony/conf.d"),
+    ("chrony_sources_d", "/etc/chrony/sources.d"),
+    ("coredump_etc", "/etc/systemd/coredump.conf.d"),
+    ("coredump_lib", "/usr/lib/systemd/coredump.conf.d"),
+    ("coredump_local", "/usr/local/lib/systemd/coredump.conf.d"),
+    ("grub_d", "/etc/default/grub.d"),
+    ("journal_upload_etc", "/etc/systemd/journal-upload.conf.d"),
+    (
+        "journal_upload_lib",
+        "/usr/lib/systemd/journal-upload.conf.d",
+    ),
+    (
+        "journal_upload_local",
+        "/usr/local/lib/systemd/journal-upload.conf.d",
+    ),
+    ("journald_etc", "/etc/systemd/journald.conf.d"),
+    ("journald_lib", "/usr/lib/systemd/journald.conf.d"),
+    ("journald_local", "/usr/local/lib/systemd/journald.conf.d"),
+    ("limits_d", "/etc/security/limits.d"),
+    ("profile_d", "/etc/profile.d"),
+    ("pwquality_d", "/etc/security/pwquality.conf.d"),
+    ("rsyslog_d", "/etc/rsyslog.d"),
+    ("ssl_private", "/etc/ssl/private"),
+    ("sudoers_d", "/etc/sudoers.d"),
+    ("sysctl_etc", "/etc/sysctl.d"),
+    ("sysctl_lib", "/usr/lib/sysctl.d"),
+    ("sysctl_local", "/usr/local/lib/sysctl.d"),
+    ("sysctl_old_lib", "/lib/sysctl.d"),
+    ("timesyncd_etc", "/etc/systemd/timesyncd.conf.d"),
+    ("timesyncd_lib", "/usr/lib/systemd/timesyncd.conf.d"),
+    ("timesyncd_local", "/usr/local/lib/systemd/timesyncd.conf.d"),
+];
+
+/// The folder behind an id of [`META_FOLDERS`].
+pub fn meta_folder(id: &str) -> Option<&'static str> {
+    value_of(&META_FOLDERS, id)
+}
+
+/// The id of a folder of [`META_FOLDERS`]. A slash at the end changes nothing.
+pub fn meta_id(folder: &str) -> Option<&'static str> {
+    let folder = folder.strip_suffix('/').unwrap_or(folder);
+    META_FOLDERS
+        .iter()
+        .find(|(_, path)| *path == folder)
+        .map(|(id, _)| *id)
+}
+
+/// The files that the file reader gives out by their whole path, beside the main files of
+/// [`CONFIG_FILES`]. The files of `/root` are those that a login shell of root reads.
+const READER_FILES: [&str; 19] = [
+    "/etc/shadow",
+    "/etc/sudoers",
+    "/etc/environment",
+    "/etc/shells",
+    "/etc/profile",
+    "/etc/bash.bashrc",
+    "/etc/bash_completion",
+    "/etc/apt/sources.list",
+    "/etc/sysctl.conf",
+    "/etc/issue",
+    "/etc/issue.net",
+    "/etc/motd",
+    "/root/.bash_profile",
+    "/root/.bash_login",
+    "/root/.profile",
+    "/root/.bashrc",
+    "/root/.bash_aliases",
+    "/root/.bash_completion",
+    "/root/.config/bash_completion",
+];
+
+/// Whether a path is one that the file reader never gives out, whatever a table says: it hides
+/// `/etc/ssh`, and it does not see `/run`, so it would call a file there absent.
+fn hidden_from_reader(path: &str) -> bool {
+    path.starts_with("/etc/ssh/") || path.starts_with("/run/")
+}
+
+/// Whether the file reader gives out the file with this path. This is its closed list. A name in a
+/// folder has only ASCII letters, digits, `_`, `.` and `-`, and does not start with a dot. In
+/// `/etc/sudoers.d`, it can also be any name that sudo reads there.
+pub fn reader_gives(path: &str) -> bool {
+    if hidden_from_reader(path) {
+        return false;
+    }
+    if READER_FILES.contains(&path) || CONFIG_FILES.iter().any(|file| file.main.contains(&path)) {
+        return true;
+    }
+    let Some((folder, name)) = path.rsplit_once('/') else {
+        return false;
+    };
+    let plain = |c: u8| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'.' | b'-');
+    let is_name = !name.is_empty() && !name.starts_with('.') && name.bytes().all(plain);
+    match folder {
+        // The program ignores every other name.
+        "/etc/apt/sources.list.d" => source_format(name).is_some(),
+        "/etc/sudoers.d" if is_drop_in(name) => true,
+        _ if !is_name => false,
+        "/etc/sudoers.d" | "/etc/pam.d" | "/usr/lib/pam.d" | "/etc/bash_completion.d" => true,
+        "/etc/aide/aide.conf.d" => !name.contains('.'),
+        "/etc/rsyslog.d"
+        | "/etc/chrony/conf.d"
+        | "/etc/sysctl.d"
+        | "/usr/lib/sysctl.d"
+        | "/usr/local/lib/sysctl.d"
+        | "/lib/sysctl.d" => name.ends_with(".conf"),
+        "/etc/chrony/sources.d" => name.ends_with(".sources"),
+        "/etc/profile.d" => name.ends_with(".sh"),
+        _ => {
+            name.ends_with(".conf")
+                && CONFIG_FILES
+                    .iter()
+                    .any(|file| file.drop_ins.contains(&folder))
+        }
+    }
+}
 
 /// Declares a closed table of a step type, a plain list of its entries. Each entry needs a doc
 /// comment before it, which says the worst that the entry can do on a machine that it does not fit.
@@ -1197,6 +1374,87 @@ mod tests {
             assert!(path.starts_with('/'), "{program:?}");
             assert!(!path.contains("//") && !path.ends_with('/'), "{program:?}");
             assert_eq!(path.rsplit('/').next(), Some(program.name()), "{program:?}");
+        }
+    }
+
+    /// The fault: a fact reads a folder or a file whose closed form the reader does not know, or the
+    /// reader gives out a file that no fact reads.
+    #[test]
+    fn the_reader_knows_the_closed_files_of_the_facts() {
+        for file in CONFIG_FILES {
+            for folder in file.drop_ins {
+                let known = !hidden_from_reader(folder);
+                assert_eq!(meta_id(folder).is_some(), known, "{folder}");
+                assert_eq!(reader_gives(&format!("{folder}/a.conf")), known);
+                assert!(!reader_gives(&format!("{folder}/a.conf.bak")), "{folder}");
+            }
+        }
+        // The folders of `sysctl_persisted`, without the one below `/run`.
+        for folder in
+            ["/etc", "/usr/local/lib", "/usr/lib", "/lib"].map(|f| f.to_string() + "/sysctl.d")
+        {
+            assert!(meta_id(&folder).is_some(), "{folder}");
+            assert!(reader_gives(&format!("{folder}/99-a.conf")), "{folder}");
+            assert!(!reader_gives(&format!("{folder}/README")), "{folder}");
+        }
+        for id in ["audit_conf", "audit_logs", "ssl_private", "sudoers_d"] {
+            for pattern in patterns_of(id).unwrap().iter().filter(|p| p.contains('*')) {
+                let (folder, _) = pattern.rsplit_once('/').unwrap();
+                assert!(meta_id(folder).is_some(), "{pattern}");
+            }
+        }
+        for (id, folder) in META_FOLDERS {
+            assert_eq!((meta_folder(id), meta_id(folder)), (Some(folder), Some(id)));
+            assert!(!folder.starts_with("/run") && folder != "/etc/ssh");
+        }
+        for path in [
+            "/etc/shadow",
+            "/etc/sudoers.d/a.b",
+            "/etc/sudoers.d/ops+deploy",
+            "/etc/rsyslog.d/20-x.conf",
+            "/etc/chrony/sources.d/a.sources",
+            "/etc/aide/aide.conf.d/31_aide_x-y",
+            "/etc/apt/sources.list.d/a:b.list",
+            "/etc/environment",
+            "/etc/shells",
+            "/etc/bash_completion",
+            "/etc/bash_completion.d/git-prompt",
+            "/usr/lib/pam.d/login",
+            "/etc/sysctl.conf",
+            "/etc/motd",
+            "/root/.bashrc",
+        ] {
+            assert!(reader_gives(path), "{path}");
+        }
+        for path in [
+            "",
+            "shadow",
+            "/etc/gshadow",
+            "/etc/shadow-",
+            "/etc/shadow/",
+            "/etc//shadow",
+            "/etc/security/opasswd",
+            "/etc/chrony/chrony.keys",
+            "/etc/chrony/conf.d/chrony.keys",
+            "/etc/apt/auth.conf",
+            "/etc/apt/sources.list.d/a.gpg",
+            "/etc/apt/apt.conf",
+            "/etc/modprobe.d/a.conf",
+            "/boot/grub/grub.cfg",
+            "/etc/ssh/ssh_config",
+            "/etc/ssh/ssh_host_rsa_key",
+            "/etc/ssl/private/a.key",
+            "/etc/sudoers.d/..",
+            "/etc/sudoers.d/.a",
+            "/etc/sudoers.d/a b.c",
+            "/etc/sudoers.d/../shadow",
+            "/etc/aide/aide.conf.d/a.b",
+            "/run/systemd/journald.conf",
+            "/run/systemd/journald.conf.d/a.conf",
+            "/root/.ssh/authorized_keys",
+            "/home/a/.bashrc",
+        ] {
+            assert!(!reader_gives(path), "{path}");
         }
     }
 

@@ -31,7 +31,7 @@ The helper runs the programs of the program table, reads the files and passes th
     `mod.rs` holds the one list of the facts, sorted by name, and `Fact`.
     `forms.rs` holds the parts that the records are made of, such as `ValueForm` and `FieldForm`.
     The area-file loader reads there which comparisons fit a value.
-*   [src/frames.rs](src/frames.rs): the frames of an answer that passes a socket of the way in: a greeting, the two output streams and a last frame with the exit code.
+*   [src/frames.rs](src/frames.rs): the frames of a request and an answer that pass a socket of the way in or of the check service: a greeting, the two output streams and a last frame with the exit code.
 *   [src/batch.rs](src/batch.rs): the input rules of `inspect batch` and their reasons, and the framing of its output, which it writes and reads back.
     "Batched reads" of [docs/designs/check_library.md](../../docs/designs/check_library.md) gives both.
 *   [src/plan_block.rs](src/plan_block.rs): `PlanBlock`, which writes and parses the eleven lines of the plan block, its `Finding`, and `format_utc` and `parse_utc` for its `not-after` time.
@@ -57,6 +57,7 @@ The helper runs the programs of the program table, reads the files and passes th
     Its unit tests check the quotes of a word and the start order of the unit that loads a hand-made firewall table.
 *   [src/tables.rs](src/tables.rs): the closed tables of the step types and of the facts, the account and `listening` tables, and `Program`, the programs that the helper runs, each with its absolute path.
     Each entry of a step type's table is a name, and its doc comment says the worst that the entry can do.
+    It also holds the closed list of the file reader (`reader_gives` and `META_FOLDERS`) and `needs_root` with `ROOT_FACTS`, the facts that the check service gets from the root service.
 *   [src/args.rs](src/args.rs): the `valid_*` functions for each word form, and `ArgError`.
 *   [src/sums.rs](src/sums.rs): `HelperSums`, which parses `helper/SHA256SUMS` and `helper/SHA256SUMS.previous` and matches a checksum against them, and `sha256_hex`.
 *   [src/debver.rs](src/debver.rs): Debian version form and order.
@@ -66,7 +67,8 @@ The helper runs the programs of the program table, reads the files and passes th
 *   [src/parse/sshd.rs](src/parse/sshd.rs): the facts of the SSH server, from `sshd -T` and from the `Match` blocks of `sshd_config` and the files that its `Include` lines reach.
     For a keyword of `SECRET_KEYWORDS`, it gives `set` in place of the value.
     `host_keys` gives the paths of the host keys, whose metadata the helper then reads for `sshd_host_keys`.
-*   [src/parse/passwd_shadow.rs](src/parse/passwd_shadow.rs): `account_state` from `passwd -S` and field 8 of `getent shadow`.
+*   [src/parse/passwd_shadow.rs](src/parse/passwd_shadow.rs): `account_state` from the account's line of `/etc/shadow`, and the same two values from `passwd -S` and `getent shadow` for the account fix.
+    `without_hashes` puts the kind of each password in the place of its hash, for the file reader.
     Also `accounts` and `groups` from `/etc/passwd`, `/etc/shadow` and `/etc/group`, and the names of the owners in `root_path`.
     No parsed type and no error holds a password hash.
 *   [src/parse/shell_settings.rs](src/parse/shell_settings.rs): `shells` and `root_path`, and `UID_MIN` for `accounts`.
@@ -115,6 +117,7 @@ The helper runs the programs of the program table, reads the files and passes th
 *   [src/parse/apt_config.rs](src/parse/apt_config.rs): `apt_setting` from the output of `apt-config dump`.
 *   [src/parse/sudoers.rs](src/parse/sudoers.rs): `sudo_defaults` and `sudo_rules` from the output of `cvtsudoers`, and the form of each field of their lines.
     It reads bytes, and prints a byte that is not UTF-8 as its own escape.
+    `include` reads an include line of a sudoers file.
     The parser refuses the whole output when a line has a form that it does not know.
 *   [tests/args_tests.rs](tests/args_tests.rs), [tests/sums_tests.rs](tests/sums_tests.rs) and [tests/debver_tests.rs](tests/debver_tests.rs): each form at its edges, each refused sums file and the Debian version order of `deb-version(7)`.
 *   [tests/tables_tests.rs](tests/tables_tests.rs): the tables against the Fix column of [docs/designs/check_library_catalogue.md](../../docs/designs/check_library_catalogue.md), both ways.

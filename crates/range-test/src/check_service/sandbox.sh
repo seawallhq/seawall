@@ -1,0 +1,36 @@
+#!/bin/sh
+# Starts the check service and the file reader with one right too many, one after another, and prints
+# the answer of each. $1 is the text of call.pl. back.sh takes the drop-ins away. The agent runs it as
+# root.
+set -eu
+# with <service> <directive>...: the service has these directives too.
+with() {
+  folder="/run/systemd/system/seawall-$1@.service.d"
+  shift
+  mkdir -p "$folder"
+  { echo "[Service]"; printf '%s\n' "$@"; } >"$folder/range.conf"
+  systemctl daemon-reload
+}
+check() {
+  said=$(runuser -u seawall-read -- /usr/local/sbin/seawall-helper ask inspect os_release 2>&1) && code=0 || code=$?
+  echo "check: $code $said"
+}
+files() {
+  runuser -u seawall-check -- perl -e "$1" "read /etc/shadow"
+}
+with check CapabilityBoundingSet=CAP_KILL AmbientCapabilities=CAP_KILL
+check
+with check User=root
+check
+with check SystemCallFilter= RestrictNamespaces=no RestrictRealtime=no LockPersonality=no \
+  MemoryDenyWriteExecute=no ProtectClock=no ProtectHostname=no SystemCallArchitectures=
+check
+rm /run/systemd/system/seawall-check@.service.d/range.conf
+with files CapabilityBoundingSet=CAP_KILL AmbientCapabilities=CAP_KILL
+files "$1"
+with files User=root
+files "$1"
+with files User=seawall-check
+files "$1"
+with files TemporaryFileSystem=
+files "$1"

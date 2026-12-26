@@ -1,7 +1,8 @@
 //! `inspect`: reads one of the helper's facts, or each fact of a batch ([`batch_on`]). Each file here
 //! holds the reads of one fact, or of a group that shares a parser, as `src/facts/` of
 //! crates/protocol does for their forms. `crate::files` reads `config_value`, `pam_stack` and
-//! `limits`. [`run_on`] is the one place that goes from a fact to its read.
+//! `limits`. [`read`] is the one place that goes from a fact to its read. [`service`] is the host of the
+//! check service, which runs with no rights.
 //!
 //! The programs run through [`crate::run`] and the files are read through [`crate::fsops`], behind
 //! the [`Host`] trait, so the unit tests drive every branch with a fake host. The parsers of
@@ -53,6 +54,7 @@ mod nonce;
 mod os_release;
 mod packages;
 mod pending;
+pub mod service;
 mod sshd;
 mod sudo;
 mod sysctl;
@@ -90,6 +92,14 @@ impl From<ParseError> for Cannot {
 
 /// What a fact needs from the machine.
 pub trait Host {
+    /// Starts the read of a fact. The value or its error when another service reads the fact.
+    fn begin(&self, _fact: Fact, _arguments: &[&str]) -> Option<Result<String, Cannot>> {
+        None
+    }
+    /// Why another service gave no answer during the read of this fact, for the reason of the fact.
+    fn trouble(&self) -> Option<String> {
+        None
+    }
     /// Runs a program: [`run::run`].
     fn run(&self, program: Program, args: &[&str]) -> Result<Output, RunError>;
     /// Runs a program and keeps its standard error too: [`run::run_with_stderr`].
@@ -98,15 +108,22 @@ pub trait Host {
         program: Program,
         args: &[&str],
     ) -> Result<(Output, Vec<u8>), RunError>;
+    /// Runs a program with a standard input: [`run::run_through`].
+    fn run_through(
+        &self,
+        program: Program,
+        args: &[&str],
+        input: &[u8],
+    ) -> Result<Output, RunError>;
     /// The text of a configuration file: [`fsops::read_config`].
     fn read_config(&self, path: &Path) -> Result<String, FsError>;
     /// The first bytes of a configuration file, `max` and one more: [`fsops::read_config_max`].
     fn read_config_max(&self, path: &Path, max: usize) -> Result<Vec<u8>, FsError>;
-    /// The pathname expansion of the shell, which hides a folder that cannot be read:
-    /// [`fsops::glob`].
-    fn glob(&self, pattern: &str) -> Vec<PathBuf>;
-    /// `[ -e ] || [ -L ]`: [`fsops::exists_or_link`].
-    fn exists_or_link(&self, path: &Path) -> bool;
+    /// The pathname expansion of the shell: [`fsops::glob`], which hides a folder that cannot be read.
+    /// In the check service, such a folder is an error.
+    fn glob(&self, pattern: &str) -> Result<Vec<PathBuf>, FsError>;
+    /// `[ -e ] || [ -L ]`. A path that cannot be looked at is an error.
+    fn exists_or_link(&self, path: &Path) -> Result<bool, FsError>;
     /// The metadata of a path, its last link not followed: [`fsops::lstat_meta`].
     fn lstat(&self, path: &Path) -> Result<Option<Meta>, FsError>;
     /// The paths that match a pattern: [`fsops::glob_existing`].
@@ -122,8 +139,15 @@ pub trait Host {
     fn read_no_follow(&self, path: &Path, sink: &mut dyn FnMut(&[u8])) -> Result<(), FsError>;
     /// The metadata of a path after links: [`fsops::stat_meta`].
     fn stat(&self, path: &Path) -> Result<Option<Meta>, FsError>;
+    /// Whether a path that gave an error is in a folder that only root may enter. Root enters every
+    /// folder, so its own error has another cause.
+    fn in_closed_folder(&self, _path: &Path) -> bool {
+        false
+    }
     /// The target of a link: [`fsops::read_link`].
     fn read_link(&self, path: &Path) -> Result<Option<PathBuf>, FsError>;
+    /// The path without links, if that can be told: [`fsops::resolve`].
+    fn resolve(&self, path: &Path) -> Option<PathBuf>;
     /// The clock.
     fn now(&self) -> SystemTime;
     /// A steady clock, for the time that something takes.
@@ -174,6 +198,15 @@ impl Host for RealHost {
         run::run_with_stderr(program, args)
     }
 
+    fn run_through(
+        &self,
+        program: Program,
+        args: &[&str],
+        input: &[u8],
+    ) -> Result<Output, RunError> {
+        run::run_through(program, args, input)
+    }
+
     fn read_config(&self, path: &Path) -> Result<String, FsError> {
         fsops::read_config(path)
     }
@@ -182,12 +215,12 @@ impl Host for RealHost {
         fsops::read_config_max(path, max)
     }
 
-    fn glob(&self, pattern: &str) -> Vec<PathBuf> {
-        fsops::glob(pattern)
+    fn glob(&self, pattern: &str) -> Result<Vec<PathBuf>, FsError> {
+        Ok(fsops::glob(pattern))
     }
 
-    fn exists_or_link(&self, path: &Path) -> bool {
-        fsops::exists_or_link(path)
+    fn exists_or_link(&self, path: &Path) -> Result<bool, FsError> {
+        Ok(fsops::lstat_meta(path)?.is_some())
     }
 
     fn lstat(&self, path: &Path) -> Result<Option<Meta>, FsError> {
@@ -229,6 +262,10 @@ impl Host for RealHost {
 
     fn read_link(&self, path: &Path) -> Result<Option<PathBuf>, FsError> {
         fsops::read_link(path)
+    }
+
+    fn resolve(&self, path: &Path) -> Option<PathBuf> {
+        fsops::resolve(path)
     }
 
     fn now(&self) -> SystemTime {
@@ -284,9 +321,25 @@ pub fn run_on<T: AsRef<str>>(
     fact: Fact,
     arguments: &[T],
 ) -> Result<String, Cannot> {
-    let word = |i: usize| arguments.get(i).map_or("", AsRef::as_ref);
+    let words: Vec<&str> = arguments.iter().map(AsRef::as_ref).collect();
+    let value = match host.begin(fact, &words) {
+        Some(answer) => answer?,
+        None => read(host, fact, &words).map_err(|Cannot(reason)| match host.trouble() {
+            Some(why) => Cannot(format!("{reason}: {why}")),
+            None => Cannot(reason),
+        })?,
+    };
+    if !fact.can_print(&value) || value.len() + 1 > fact.max_output() {
+        return Err(Cannot::new("the value has an unexpected form"));
+    }
+    Ok(value)
+}
+
+/// Goes from a fact to its read.
+fn read(host: &dyn Host, fact: Fact, arguments: &[&str]) -> Result<String, Cannot> {
+    let word = |i: usize| arguments.get(i).copied().unwrap_or_default();
     let arg = word(0);
-    let value = match fact {
+    match fact {
         Fact::AccountState => accounts::account_state(host, arg),
         Fact::Accounts => accounts::accounts(host),
         Fact::ActiveUnits => units::active_units(host),
@@ -333,11 +386,7 @@ pub fn run_on<T: AsRef<str>>(
         Fact::SysctlPersisted => sysctl::sysctl_persisted(host, arg),
         Fact::TimeSync => time_sync::time_sync(host),
         Fact::Unit => units::unit(host, arg),
-    }?;
-    if !fact.can_print(&value) || value.len() + 1 > fact.max_output() {
-        return Err(Cannot::new("the value has an unexpected form"));
     }
-    Ok(value)
 }
 
 /// Reads each entry of a checked batch on this machine and writes it to `out`, with the real
@@ -493,9 +542,13 @@ struct Budget {
 }
 
 impl Budget {
-    /// The text of a file, each invalid UTF-8 byte as U+FFFD. The first error is the file's own, and
-    /// the second is that the files are too large.
-    fn read(&mut self, host: &dyn Host, path: &Path) -> Result<Result<String, FsError>, Cannot> {
+    /// The bytes of a file. The first error is the file's own, and the second is that the files are too
+    /// large.
+    fn read_bytes(
+        &mut self,
+        host: &dyn Host,
+        path: &Path,
+    ) -> Result<Result<Vec<u8>, FsError>, Cannot> {
         let bytes = match host.read_config_max(path, self.left) {
             Ok(bytes) => bytes,
             Err(e) => return Ok(Err(e)),
@@ -504,7 +557,13 @@ impl Budget {
             .left
             .checked_sub(bytes.len())
             .ok_or_else(|| Cannot::new(self.over))?;
-        Ok(Ok(String::from_utf8_lossy(&bytes).into_owned()))
+        Ok(Ok(bytes))
+    }
+
+    /// The text of [`read_bytes`](Self::read_bytes), each invalid UTF-8 byte as U+FFFD.
+    fn read(&mut self, host: &dyn Host, path: &Path) -> Result<Result<String, FsError>, Cannot> {
+        let bytes = self.read_bytes(host, path)?;
+        Ok(bytes.map(|bytes| String::from_utf8_lossy(&bytes).into_owned()))
     }
 }
 

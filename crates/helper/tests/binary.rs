@@ -16,6 +16,8 @@
 //! `inspect batch` prints each fact as a single `inspect` of it does, behind its header, gives an
 //! unknown fact status 64 and goes on, and refuses an oversize batch, too many lines or a bad line
 //! with exit 64, one stderr line and no stdout. A batch of 512 lines ends with no entry skipped.
+//!
+//! `serve` of a service with limits stops with `sandbox_missing`, because the test has other rights.
 
 #![cfg(target_os = "linux")]
 
@@ -23,11 +25,14 @@ mod common;
 #[path = "../../cli/tests/support/skip.rs"]
 mod skip;
 
-use std::io::Write;
+use std::io::{Read, Write};
+use std::os::fd::OwnedFd;
+use std::os::unix::net::UnixStream;
 use std::process::{Command, Output, Stdio};
 
 use protocol::batch::{EntryStatus, parse_output};
 use protocol::facts::Fact;
+use protocol::frames::{Kind as Frame, read_frame, write_frame};
 use protocol::plan_block::{Finding, PlanBlock};
 use protocol::steps::StepType;
 
@@ -96,6 +101,53 @@ fn ask_checks_the_words_first() {
     let reason = stderr(&["ask", "inspect", "pending"], 1);
     let start = "seawall-helper: cannot reach /run/seawall-target/check.sock: ";
     assert!(reason.starts_with(start), "{reason}");
+}
+
+/// The fault: the check service or the file reader answers a request with other rights than those of
+/// its unit, as this process has them.
+#[test]
+fn a_service_with_other_rights_stops_before_it_reads() {
+    for service in ["check", "files"] {
+        let (client, server) = UnixStream::pair().expect("a pair of sockets");
+        let run = Command::new(env!("CARGO_BIN_EXE_seawall-helper"))
+            .args(["serve", service])
+            .stdin(OwnedFd::from(server))
+            .output()
+            .expect("the helper starts");
+        assert_eq!(run.status.code(), Some(1), "{service}");
+        let journal = String::from_utf8(run.stderr).expect("a UTF-8 line");
+        let start = format!("refused {service} uid=- sandbox_missing: ");
+        assert!(journal.starts_with(&start), "{journal}");
+        let mut answer = Vec::new();
+        (&client).read_to_end(&mut answer).expect("an answer");
+        let answer = String::from_utf8_lossy(&answer);
+        assert!(answer.contains("seawall-helper: sandbox_missing: "));
+    }
+}
+
+/// The fault: the root service ignores the time for new tries in its request, so each fact of a batch
+/// has the whole time again.
+#[test]
+fn the_root_service_takes_the_time_of_its_request() {
+    let (mut client, server) = UnixStream::pair().expect("a pair of sockets");
+    for (kind, data) in [
+        (Frame::Word, &b"inspect"[..]),
+        (Frame::Word, b"approver_keys"),
+        (Frame::Input, b"1200"),
+        (Frame::End, b""),
+    ] {
+        write_frame(&mut client, kind, data).expect("the request is sent");
+    }
+    let run = Command::new(env!("CARGO_BIN_EXE_seawall-helper"))
+        .args(["serve", "check-root"])
+        .stdin(OwnedFd::from(server))
+        .output()
+        .expect("the helper starts");
+    assert_eq!(run.status.code(), Some(0));
+    let hello = read_frame(&mut client).expect("a hello");
+    assert_eq!(hello, (Frame::Hello, Vec::new()));
+    let left = read_frame(&mut client).expect("the time that is left");
+    assert_eq!(left, (Frame::Err, b"retry-left 1200\n".to_vec()));
 }
 
 /// The fault: a target where only the helper was replaced keeps the way to root of its sudo rule.

@@ -466,7 +466,7 @@ fn reason_advice(reason: &str) -> String {
              an earlier helper\" in helper/install.md"
         }
         "cannot_read" | "helper_failed" | "unexpected_value" => {
-            "repair the helper or its four sockets on the target"
+            "repair the helper or its sockets on the target"
         }
         "write_lock_held" => {
             "wait until the run of the helper on the target ends, and look at that process when it \
@@ -1251,7 +1251,7 @@ mod tests {
             ),
             (
                 &["cannot_read", "helper_failed", "unexpected_value"],
-                "repair the helper or its four sockets on the target",
+                "repair the helper or its sockets on the target",
             ),
             (
                 &["write_lock_held"],

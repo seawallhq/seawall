@@ -1,9 +1,10 @@
 //! `sudo_defaults` and `sudo_rules`: the output of `cvtsudoers -c '' -f sudoers`, as "Sudo values" of
 //! docs/designs/check_library.md says.
 //!
-//! `cvtsudoers` prints the merged configuration of `/etc/sudoers` and every file that it includes. It
-//! does not name the file of a rule, so [`rules`] also reads the output for each drop-in alone and
-//! matches the texts of the rules.
+//! The helper puts the text of each included file in the place of its include line ([`include`]) and
+//! hands the result to `cvtsudoers`, which prints the merged configuration. It does not name the file
+//! of a rule, so [`rules`] also reads the output for each drop-in alone and matches the texts of the
+//! rules.
 //!
 //! The output is bytes, because a sudoers file can hold bytes that are no UTF-8. Such a byte prints as
 //! its own escape, so two rules that differ only in it stay two lines.
@@ -251,6 +252,61 @@ pub(crate) fn valid_command(word: &str) -> bool {
 /// final `~`.
 pub fn is_drop_in(name: &str) -> bool {
     !name.is_empty() && !name.contains(['.', '/']) && !name.ends_with('~')
+}
+
+/// What an include line of a sudoers file names.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Include<'a> {
+    /// One file.
+    File(&'a str),
+    /// The files of a folder.
+    Folder(&'a str),
+}
+
+/// The include of a line, or `None` for any other line. `continues` says that the line before it ends
+/// in a backslash ([`goes_on`]).
+///
+/// Only the plain form is read: blanks, the word, blanks, an absolute path of ASCII letters, digits,
+/// `_`, `.`, `/` and `-`, and blanks. sudo knows more forms, such as a path in quotes. Each of them is
+/// an error, because a line that is left in the text would lose its rules in silence: `cvtsudoers`
+/// skips a file that it may not read, and exits 0.
+pub fn include(line: &[u8], continues: bool) -> Result<Option<Include<'_>>, ParseError> {
+    const ODD: ParseError = ParseError("an include line of sudo has a form that is not read");
+    let line = line.strip_suffix(b"\n").unwrap_or(line).trim_ascii_start();
+    let Some(rest) = line
+        .strip_prefix(b"@include")
+        .or_else(|| line.strip_prefix(b"#include"))
+    else {
+        return Ok(None);
+    };
+    let folder = rest.strip_prefix(b"dir");
+    let rest = folder.unwrap_or(rest);
+    match rest.first() {
+        None | Some(b' ' | b'\t' | b'\r' | b'\\') => {}
+        // A comment, such as `#includes`.
+        Some(_) if line.starts_with(b"#") => return Ok(None),
+        Some(_) => return Err(ODD),
+    }
+    let blank = |c: &u8| matches!(c, b' ' | b'\t');
+    let path = std::str::from_utf8(rest).map_err(|_| ODD)?;
+    let path = path.trim_matches([' ', '\t']);
+    let plain = |c: u8| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'.' | b'/' | b'-');
+    if continues || !rest.first().is_some_and(blank) || !path.starts_with('/') {
+        return Err(ODD);
+    }
+    if !path.bytes().all(plain) {
+        return Err(ODD);
+    }
+    Ok(Some(match folder {
+        Some(_) => Include::Folder(path),
+        None => Include::File(path),
+    }))
+}
+
+/// Whether sudo reads the next line as a part of this one: it ends in a backslash. Blanks after the
+/// backslash change nothing.
+pub fn goes_on(line: &[u8]) -> bool {
+    line.trim_ascii_end().ends_with(b"\\")
 }
 
 /// Whether the word is one tag of a command, such as `NOPASSWD`.

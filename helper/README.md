@@ -1,6 +1,6 @@
 # helper
 
-This folder holds the install files of `seawall-helper` and the checksums of its binaries. The helper is the one program of Seawall on a target. The Seawall accounts start it with no rights of root, and its services run it as root. It implements "The helper" and "2. `helper/`" of [docs/designs/seawall.md](../docs/designs/seawall.md).
+This folder holds the install files of `seawall-helper` and the checksums of its binaries. The helper is the one program of Seawall on a target. The accounts of the SSH keys start it with no rights of root. The services for the fixes run it as root, and the one for the checks does not. It implements "The helper" and "2. `helper/`" of [docs/designs/seawall.md](../docs/designs/seawall.md).
 
 The helper is a static Rust binary, one for each architecture: `seawall-helper-x86_64` and `seawall-helper-aarch64`. Its source is [crates/helper](../crates/helper/README.md), and "The Rust helper" in [docs/designs/check_library.md](../docs/designs/check_library.md) gives its design. It has the modes `inspect`, `apply`, `confirm`, `reverse`, `load-tables` and `load-ruleset`, and [install.md](install.md) lists their arguments and exit codes. The modes `ask` and `serve` are the two ends of the way in, which "The way in" there describes.
 
@@ -10,7 +10,9 @@ The helper is a static Rust binary, one for each architecture: `seawall-helper-x
 *   `SHA256SUMS.inputs`: the digest of the sources that `SHA256SUMS` was built from, also generated and ignored by Git. The build of the gateway compares it with the sources and refuses old checksums.
 *   [SHA256SUMS.release](SHA256SUMS.release): the lines of the newest release, in the same form. A release task writes it, and the release workflow compares its own build with it. It is empty until the first release.
 *   [SHA256SUMS.previous](SHA256SUMS.previous): the lines of the helper of the previous release, in the same form. It is empty until the first release. The gateway reads a target on that helper, but makes no plan for it, and the executor runs no mode on it.
-*   [seawall-check.socket](seawall-check.socket) and [seawall-check@.service](seawall-check@.service): the socket that takes the `inspect` calls of `seawall-read`, and the service that systemd starts for each of them.
+*   [seawall-check.socket](seawall-check.socket) and [seawall-check@.service](seawall-check@.service): the socket that takes the `inspect` calls of `seawall-read`, and the service that systemd starts for each of them. This service has no right of root.
+*   [seawall-files.socket](seawall-files.socket) and [seawall-files@.service](seawall-files@.service): the file reader, which gives the check service the files that only root can read.
+*   [seawall-check-root.socket](seawall-check-root.socket) and [seawall-check-root@.service](seawall-check-root@.service): the facts that still need root, for the check service.
 *   [seawall-fix-ssh.socket](seawall-fix-ssh.socket) and [seawall-fix-ssh@.service](seawall-fix-ssh@.service): the same for the calls of `seawall-write` that change the SSH setting.
 *   [seawall-fix-account.socket](seawall-fix-account.socket) and [seawall-fix-account@.service](seawall-fix-account@.service): the same for the account fixes.
 *   [seawall-fix-firewall.socket](seawall-fix-firewall.socket) and [seawall-fix-firewall@.service](seawall-fix-firewall@.service): the same for the firewall fixes.
