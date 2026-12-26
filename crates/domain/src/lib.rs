@@ -13,7 +13,8 @@
 //! that file, and finds the decisions that an installed section lacks. [`protocol`] holds the
 //! messages between the gateway and the probe. [`runs`] makes run ids, and [`reasons`] names why
 //! something did not happen. [`classify`] gives an address of a host its class, from the provider
-//! list of [`data`]. [`mail`] judges the mail and DNS settings of a domain from the answers of the
+//! list of [`data`], and [`hosts`] holds the hosts of a domain as the lines of the record give them.
+//! [`mail`] judges the mail and DNS settings of a domain from the answers of the
 //! resolver. [`ct`] reads the names under a domain from the answers of the certificate log searches,
 //! and [`rdap`] the owner of an address from the answer of its registry.
 //!
@@ -32,6 +33,7 @@ pub mod ct;
 pub mod data;
 pub mod decision;
 pub mod dns;
+pub mod hosts;
 pub mod line;
 pub mod lookup;
 pub mod mail;

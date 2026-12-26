@@ -1,6 +1,7 @@
 //! The commands of `seawall`, one module for each command group: `init`, `key` (`key create`
 //! and `key show`), `scope` (`scope check`), `evidence` (`evidence verify`, `evidence export`
-//! and `evidence anchor`), `check`, `status`, `report`, `discover`, `fix` (`fix plan`, `fix approve`,
+//! and `evidence anchor`), `check`, `status`, `report`, `discover`, `domain` (`domain hosts`),
+//! `fix` (`fix plan`, `fix approve`,
 //! `fix reverse` and `fix settle`), `approve` (the signing of `fix approve`, and `fix export`), `manual`
 //! (`fix manual`), `control` (`stop` and `resume`), `probe` (`probe key`), `retest`, `advisories` (`advisories import` and
 //! `advisories status`), `web`, `model` (`model statement`) and `uninstall`.
@@ -10,6 +11,7 @@ pub(crate) mod approve;
 pub(crate) mod check;
 pub(crate) mod control;
 pub(crate) mod discover;
+pub(crate) mod domain;
 pub(crate) mod evidence;
 pub(crate) mod fix;
 pub(crate) mod init;

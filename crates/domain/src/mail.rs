@@ -95,7 +95,7 @@ fn printable(text: &str) -> String {
 // Replies.
 
 /// The answer of a reply that did not fail.
-fn answered(reply: &Reply) -> Result<&Resolved, Reason> {
+pub fn answered(reply: &Reply) -> Result<&Resolved, Reason> {
     let resolved = reply.as_ref().map_err(|reason| *reason)?;
     match (resolved.rcode, resolved.error) {
         (Rcode::Noerror | Rcode::Nxdomain, None) | (Rcode::Noerror, Some(ResolveError::Limit)) => {

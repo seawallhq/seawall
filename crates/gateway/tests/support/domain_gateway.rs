@@ -410,7 +410,11 @@ pub fn no_record(name: &str, rcode: Rcode, record: RecordType) -> Response {
         RecordType::Txt => answers.txt = Some(Vec::new()),
         RecordType::Mx => answers.mx = Some(Vec::new()),
         RecordType::Caa => answers.caa = Some(Vec::new()),
-        _ => panic!("another type: {record:?}"),
+        RecordType::A => answers.a = Some(Vec::new()),
+        RecordType::Aaaa => answers.aaaa = Some(Vec::new()),
+        RecordType::Cname => answers.cname = Some(None),
+        RecordType::Ptr => answers.ptr = Some(Vec::new()),
+        RecordType::Ns => panic!("no run asks for it"),
     }
     resolved(name, rcode, None, answers)
 }
@@ -600,6 +604,35 @@ impl Service {
         }
         asked.sort();
         asked
+    }
+
+    /// Answers each lookup until the record has this many `outcome` lines. It gives the bare lines and
+    /// the requests.
+    pub fn serve(
+        &mut self,
+        gateway: &Gateway,
+        outcomes: usize,
+        answer: impl Fn(&Request) -> Response,
+    ) -> (Vec<Value>, Vec<Request>) {
+        let mut asked = Vec::new();
+        let mut last = Instant::now();
+        loop {
+            while let Some(call) = self.lookups.pop_front() {
+                asked.push(call.request.clone());
+                let response = answer(&call.request);
+                self.answer(call, &response);
+                last = Instant::now();
+            }
+            if self.step(Duration::from_millis(10)) {
+                continue;
+            }
+            let lines = gateway.bare_lines();
+            let ended = lines.iter().filter(|line| line["kind"] == "outcome");
+            if ended.count() >= outcomes {
+                return (lines, asked);
+            }
+            assert!(last.elapsed() < PATIENCE, "{lines:#?}");
+        }
     }
 
     pub fn answer(&self, mut call: Call, response: &Response) {

@@ -7,6 +7,9 @@ $TTL 60
 @ IN NS root.range-infra.
 root.range-infra. IN A 10.89.0.2
 root.range-infra. IN AAAA 2001:db8:89::2
+; The lookup service asks its sources by name.
+stub-ct.range-infra. IN A 10.89.0.5
+stub-ct.range-infra. IN AAAA 2001:db8:89::5
 range.test. IN NS ns-a.range.test.
 range.test. IN NS ns-b.range.test.
 clean.test. IN NS ns-a.range.test.

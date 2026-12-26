@@ -1,7 +1,7 @@
 //! The cases of the stage `discovery`: the name servers give the planted records of every test domain,
 //! the switches reach the stubs, and `seawall discover` finds what is wrong with the mail and DNS
-//! settings of three domains. No request of these passive runs reaches `web-planted`: its whole log has
-//! only the requests that start inside its own container.
+//! settings of three domains, and their hosts. No request of these passive runs reaches `web-planted`:
+//! its whole log has only the requests that start inside its own container.
 
 use std::collections::BTreeSet;
 use std::net::{Ipv4Addr, Ipv6Addr};
@@ -29,7 +29,7 @@ const GATEWAY: &str = "/run/seawall/gateway.sock";
 const ZONE_SERVERS: [&str; 2] = ["ns-a", "ns-b"];
 /// The start of the line of the proof record in a zone file.
 const PROOF_LINE: &str = "_seawall-proof IN TXT \"";
-/// The checks of a run in the order of their lines.
+/// The checks of a domain in the order of their lines.
 const CHECKS: [&str; 9] = [
     "caa-missing",
     "dkim-weak",
@@ -66,6 +66,23 @@ const RUNS: [(&str, [&str; 9]); 3] = [
         ],
     ),
 ];
+
+/// The host of `range.test` that is an alias of a missing name, and its check.
+const DANGLING: [&str; 2] = ["range.test/old.range.test", "cname-dangling"];
+
+/// What `seawall domain hosts range.test` prints before the fingerprint. Only the certificates name
+/// `ssh`.
+const HOSTS: &str = r#"intranet.range.test 10.89.0.99 unconfirmed - "Range Test Network" - wildcard_certificate
+mail.range.test 10.89.0.22 declared - "Range Test Network" mail.range.test wildcard_certificate
+mail.range.test 2001:db8:89::22 unconfirmed - "Range Test Network" mail.range.test wildcard_certificate
+old.range.test - - - - - wildcard_certificate
+shop.range.test 10.89.0.24 declared - "Range Test CDN" shop.range.test wildcard_certificate
+shop.range.test 2001:db8:89::24 unconfirmed - "Range Test CDN" shop.range.test wildcard_certificate
+ssh.range.test 10.89.0.25 declared - "Range Test Network" ssh.range.test wildcard_certificate
+ssh.range.test 2001:db8:89::25 unconfirmed - "Range Test Network" ssh.range.test wildcard_certificate
+www.range.test 10.89.0.20 declared - "Range Test Network" www.range.test wildcard_certificate
+www.range.test 2001:db8:89::20 unconfirmed - "Range Test Network" www.range.test wildcard_certificate
+"#;
 
 /// The domains of the scope file. Each has a proof record.
 const DOMAINS: [&str; 5] = [
@@ -268,37 +285,81 @@ async fn proved(suite: &Suite, domain: &str) -> Result<(), String> {
 }
 
 /// Adds each domain, puts its token into its zone, and checks it with `seawall discover`. Then checks
-/// that no run sent `web-planted` a request.
+/// the hosts of `range.test`, a second run without crt.sh, and that no run sent `web-planted` a request.
 async fn run(suite: &Suite) -> Result<(), String> {
     for (domain, expected) in RUNS {
         add(suite, domain).await?;
-        let words = ["seawall", "--json", "discover", domain, "--wait"];
-        let ended = suite.operator(&words, None).await?;
-        let shown = format!(
-            "{domain}: {} {} {}",
-            ended.status, ended.stdout, ended.stderr
-        );
-        let answer: Value =
-            serde_json::from_str(&ended.stdout).map_err(|error| format!("{error}: {shown}"))?;
-        let clean = expected == ["clean"; 9];
-        if results(&answer) != Some(CHECKS.into_iter().zip(expected).collect())
-            || answer["outcome"] != "completed"
-            || ended.status.code() != Some(if clean { 0 } else { 1 })
+        let result = discover(suite, domain, expected).await?;
+        if ["crt.sh", "certspotter"]
+            .iter()
+            .any(|source| result["ct"][source]["state"] != "ok")
         {
-            return Err(format!("not the expected results: {shown}"));
+            return Err(format!("{domain}: a certificate search failed: {result}"));
         }
+        let hosts = &result["hosts"];
+        if domain == "range.test"
+            && *hosts != json!({"found": 6, "new": 6, "changed": 0, "gone": 0, "unanswered": 0})
+        {
+            return Err(format!("{domain}: not the counts of a first run: {result}"));
+        }
+    }
+    let words = ["seawall", "domain", "hosts", "range.test"];
+    let listed = suite.operator(&words, None).await?.success()?;
+    if !listed.starts_with(&format!("{HOSTS}fingerprint: ")) {
+        return Err(format!("not the hosts of range.test: {listed}"));
+    }
+
+    suite.set_switch("crtsh", "fail")?;
+    let (domain, expected) = RUNS[0];
+    let result = discover(suite, domain, expected).await?;
+    suite.set_switch("crtsh", "ok")?;
+    let crtsh = &result["ct"]["crt.sh"];
+    if (&crtsh["state"], &crtsh["reason"]) != (&json!("failed"), &json!("http_503")) {
+        return Err(format!("{domain}: not the reason of crt.sh: {result}"));
+    }
+    if result["hosts"] != json!({"found": 6, "new": 0, "changed": 0, "gone": 0, "unanswered": 0}) {
+        return Err(format!("{domain}: the second run changed a host: {result}"));
     }
     web_log(suite).await?;
     record(suite, "discovery-record").await
 }
 
-/// The id of each check in the answer of `discover`, with its reason, or its state when it has none.
-fn results(answer: &Value) -> Option<Vec<(&str, &str)>> {
+/// Runs `seawall discover` on a domain and checks the results of its checks. It gives the entry of the
+/// domain in the `outcome` line.
+async fn discover(suite: &Suite, domain: &str, expected: [&str; 9]) -> Result<Value, String> {
+    let words = ["seawall", "--json", "discover", domain, "--wait"];
+    let ended = suite.operator(&words, None).await?;
+    let shown = format!(
+        "{domain}: {} {} {}",
+        ended.status, ended.stdout, ended.stderr
+    );
+    let mut answer: Value =
+        serde_json::from_str(&ended.stdout).map_err(|error| format!("{error}: {shown}"))?;
+    let clean = expected == ["clean"; 9];
+    let checks = CHECKS.into_iter().zip(expected);
+    let mut expected: Vec<_> = checks
+        .map(|(check, result)| (domain, check, result))
+        .collect();
+    if domain == "range.test" {
+        expected.push((DANGLING[0], DANGLING[1], "finding"));
+    }
+    if results(&answer) != Some(expected)
+        || answer["outcome"] != "completed"
+        || ended.status.code() != Some(if clean { 0 } else { 1 })
+    {
+        return Err(format!("not the expected results: {shown}"));
+    }
+    Ok(answer["result"].take())
+}
+
+/// The target and the id of each check in the answer of `discover`, with its reason, or its state when it
+/// has none.
+fn results(answer: &Value) -> Option<Vec<(&str, &str, &str)>> {
     let checks = answer["checks"].as_array()?.iter();
     checks
         .map(|check| {
             let reason = check["reason"].as_str().or(check["state"].as_str());
-            Some((check["check"].as_str()?, reason?))
+            Some((check["target"].as_str()?, check["check"].as_str()?, reason?))
         })
         .collect()
 }
