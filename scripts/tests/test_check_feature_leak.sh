@@ -2,7 +2,7 @@
 # Tests the steps test-faults and feature-leak of scripts/check.sh on small temporary workspaces. A
 # feature of the same name can pass test-ranges or test-faults on. A dependency entry, the default
 # feature or the other one of the two features cannot turn one on. The real cargo metadata and the real
-# jq run. The stand-in cargo keeps each other command in a log and runs none. The stand-ins for
+# jq run. The stand-in cargo prints the real version, keeps each other command in a log and runs none. The stand-ins for
 # gitleaks, shellcheck and the docs step return at once. The workspaces have no deny.toml,
 # specs/suite.json or scripts/tests/*.sh, so those steps skip or run nothing.
 set -uo pipefail
@@ -51,7 +51,7 @@ if [ "$1" = --config ]; then
   shift 2
 fi
 case "$1" in
-  metadata) exec "$REAL_CARGO" "$@" ;;
+  metadata | --version) exec "$REAL_CARGO" "$@" ;;
   build) printf '{"executable":"%s"}\n' "$0" ;;
 esac
 printf '%s\n' "$*" >>"$CALLS_LOG"

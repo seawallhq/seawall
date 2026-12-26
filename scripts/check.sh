@@ -1,10 +1,20 @@
 #!/usr/bin/env bash
-# Runs every local check in order and stops at the first failure.
+# Checks its tools, then runs every local check in order and stops at the first failure.
 # The last line is "check.sh: PASS <sha>" or "check.sh: FAIL <step>".
-# On PASS, <sha> gets "-dirty" when the tree had uncommitted changes when the run started,
-# and " tool-skips=<steps>" is added when a step was skipped because its tool is missing.
-# scripts/merge.sh accepts only a clean PASS line for the PR head with no tool skips.
+# On PASS, <sha> gets "-dirty" when the tree had uncommitted changes when the run started.
+# scripts/merge.sh accepts only a clean PASS line for the PR head.
+# A missing tool, or one of the wrong version, gives "check.sh: FAIL tools" before the first step.
 # A step the project does not have yet prints SKIP and does not change the result line.
+#
+# A reused pass: a commit that passed on this machine is not checked in full again. The script then runs only the
+# steps that keep a secret or a private detail on the machine: helper-sums-untracked, gitleaks and docs. A result of
+# another step sends nothing off the machine. It can be up to 24 hours old, and some of it can change without a
+# commit, such as the advisories that deny reads. The last line is the same. The pass is a file in the common git
+# folder. Its key holds HEAD, the merge base with origin/main, SEAWALL_CHECK_ALL, the system and the version of each
+# tool. The pass does not count for a tree with a change or an untracked file, for another key, after 24 hours, when
+# the file has another form, or when a part of the key is unknown. A failed run removes the pass of its key.
+# SEAWALL_CHECK_FRESH=true runs every step. CI and the merge queue always run every step: with CI set, the script
+# neither reuses a pass nor stores one.
 #
 # A shell test with the line "# check.sh runs this test when one of these changes: <paths>" is left out when none of
 # them differs from the merge base with origin/main. SEAWALL_CHECK_ALL=true runs every test, and the full size of a
@@ -16,31 +26,47 @@ root="$(git rev-parse --show-toplevel)" || exit 1
 cd "$root" || exit 1
 
 sha="$(git rev-parse HEAD 2>/dev/null)" || sha="no-commit"
-if [ -n "$(git status --porcelain)" ]; then
-  result_sha="${sha}-dirty"
-else
+# tree_is_clean: no change and no untracked file, whatever status.showUntrackedFiles says. A git error is no clean tree.
+tree_is_clean() {
+  local changes
+  changes="$(git status --porcelain --untracked-files=normal)" && [ -z "$changes" ]
+}
+result_sha="${sha}-dirty"
+if tree_is_clean; then
   result_sha="$sha"
 fi
 
-tool_skips=""
+# Read once, because a fetch in another worktree can move origin/main during the run.
+merge_base="$(git merge-base origin/main HEAD 2>/dev/null)" || merge_base=""
 
 # changed_since_main: every file that differs from the merge base with origin/main, in a commit, in the working tree
 # or as a file that Git does not track. A renamed file counts with both names.
 changed_since_main() {
-  local base
-  base="$(git merge-base origin/main HEAD 2>/dev/null)" || return 1
-  git -c core.quotePath=false diff --no-renames --name-only "$base" &&
+  [ -n "$merge_base" ] || return 1
+  git -c core.quotePath=false diff --no-renames --name-only "$merge_base" &&
     git -c core.quotePath=false ls-files --others --exclude-standard
 }
-# Read once, because a fetch in another worktree can move origin/main during the run. Without an answer, every test
-# runs.
+# Without an answer, every test runs.
 changed_files=""
 if [ "${SEAWALL_CHECK_ALL:-}" != true ]; then
   changed_files="$(changed_since_main)" || SEAWALL_CHECK_ALL=true
 fi
 export SEAWALL_CHECK_ALL="${SEAWALL_CHECK_ALL:-}"
 
+# The stored pass of this run: its folder, its key and its file. They are empty when the run has no key.
+pass_store=""
+pass_key=""
+pass_file=""
+
+# drop_pass: removes the stored pass of this key. A store that is no folder holds no pass.
+drop_pass() {
+  [ -n "$pass_file" ] && [ -d "$pass_store" ] || return 0
+  rm -f "$pass_file"
+}
+
 fail() {
+  drop_pass ||
+    echo "check.sh: cannot remove the stored pass of this commit, remove the folder seawall-check of the common git folder" >&2
   echo "check.sh: FAIL $1"
   exit 1
 }
@@ -54,28 +80,194 @@ skip() {
   echo "SKIP $1: $2"
 }
 
-# tool_skip <step> <reason>: a tool that the step needs is not installed.
-tool_skip() {
-  echo "SKIP $1: $2"
-  tool_skips="${tool_skips:+$tool_skips,}$1"
+# The tools of every step of this tree, all checked before the first step. A version is needed only where the
+# repository asks for one, and it comes from the file that holds the pin.
+everystate_version="everystate 0.4.14"
+wrong_tools=""
+tool_versions="bash $BASH_VERSION"
+versions_known=true
+
+# wrong_tool <tool> <needed> <found> [<help>]
+wrong_tool() {
+  echo "tools: $1: needed $2, found $3${4:+ ($4)}" >&2
+  wrong_tools=true
 }
 
+# tool <tool> <needed> <wanted> <program> <argument>...: runs the command that prints the version, keeps its output
+# in $printed and adds it to $tool_versions. <needed> is the version for the message. <wanted> is what the program
+# prints for it, alone or before a build in brackets, and is empty when any version does.
+tool() {
+  local name=$1 needed=$2 wanted=$3 help=""
+  shift 3
+  [ "$name" != zig ] || help="install it, or set SEAWALL_ZIG to its path"
+  if ! command -v "$1" >/dev/null 2>&1; then
+    wrong_tool "$name" "$needed" none "$help"
+    return 1
+  fi
+  printed="$("$@" 2>/dev/null)" || printed=""
+  printed="${printed//$'\n'/ }"
+  [ -n "$printed" ] || versions_known=false
+  tool_versions+=$'\n'"$name $printed"
+  if [ -n "$wanted" ] && [ "$printed" != "$wanted" ] && [[ "$printed" != "$wanted ("* ]]; then
+    wrong_tool "$name" "$needed" "${printed:-no version}" "$help"
+    return 1
+  fi
+}
+
+check_tools() {
+  local any="any version" rust="" min="" needed engines zig path
+  tool git "$any" "" git --version
+  tool gitleaks "$any" "" gitleaks version
+  tool shellcheck "$any" "" shellcheck --version
+  if tool python3 "3.11 or later" "" python3 --version; then
+    python3 -c 'import sys; sys.exit(sys.version_info < (3, 11))' ||
+      wrong_tool python3 "3.11 or later" "${printed:-no version}"
+  fi
+  if [ -f Cargo.toml ]; then
+    if [ -f rust-toolchain.toml ]; then
+      rust="$(sed -n 's/^channel *= *"\([^"]*\)".*/\1/p' rust-toolchain.toml)"
+      # A pin that cannot be read equals no version, so the tool is refused.
+      rust="${rust:-the version of rust-toolchain.toml, which cannot be read}"
+    fi
+    tool cargo "${rust:-$any}" "${rust:+cargo $rust}" cargo --version
+    tool rustc "${rust:-$any}" "${rust:+rustc $rust}" rustc --version
+    tool openssl "$any" "" openssl version
+    tool jq "$any" "" jq --version
+    if [ -f deny.toml ]; then
+      tool cargo-deny "$any" "" cargo-deny --version
+    fi
+  fi
+  if [ -f specs/suite.json ]; then
+    tool everystate "$everystate_version" "$everystate_version" everystate --version
+  fi
+  if [ -f crates/xtask/src/cli.rs ]; then
+    needed="$(sed -n 's/^const ZIG_VERSION: &str = "\([^"]*\)";.*/\1/p' crates/xtask/src/cli.rs)"
+    needed="${needed:-the version of crates/xtask/src/cli.rs, which cannot be read}"
+    # As in xtask, a relative path counts from the root of the repository.
+    zig="${SEAWALL_ZIG:-zig}"
+    case "${SEAWALL_ZIG:-/}" in
+      /*) ;;
+      *) zig="$root/$zig" ;;
+    esac
+    tool zig "$needed" "$needed" "$zig" version
+  fi
+  if [ -f web/package.json ]; then
+    needed="$any"
+    engines="$(sed -n '/"engines"/,/}/p' web/package.json)"
+    if [ -n "$engines" ]; then
+      min="$(sed -n 's/.*"node": *">=\([0-9][0-9.]*\)".*/\1/p' <<<"$engines")"
+      needed="${min:+$min or later}"
+      needed="${needed:-the version of web/package.json, which cannot be read}"
+    fi
+    if tool node "$needed" "" node --version; then
+      if [ -n "$engines" ] && { [ -z "$min" ] || ! node -e \
+        'process.exit(process.versions.node.localeCompare(process.argv[1], "en", { numeric: true }) < 0 ? 1 : 0)' "$min"; }; then
+        wrong_tool node "$needed" "${printed:-no version}"
+      fi
+      # The browser of the page test, at the places where the test looks for it.
+      if ! path="$(node web/test/chrome.mjs 2>/dev/null)"; then
+        wrong_tool Chrome "$any" none
+      elif [ -n "$path" ]; then
+        tool Chrome "$any" "" "$path" --version
+      else
+        versions_known=false
+      fi
+    fi
+    tool npm "$any" "" npm --version
+  fi
+  [ -z "$wrong_tools" ]
+}
+step tools
+check_tools || fail tools
+
+# find_key: sets the key of this run and its file in the store. It fails when a part of the key is unknown, and in CI.
+# Then the run neither reads, removes nor stores a pass.
+find_key() {
+  local common system key
+  [ -z "${CI+set}" ] && [ "$result_sha" = "$sha" ] && [ -n "$merge_base" ] && [ "$versions_known" = true ] || return 1
+  system="$(uname -srm 2>/dev/null)" && [ -n "$system" ] || return 1
+  common="$(git rev-parse --path-format=absolute --git-common-dir)" && [ -n "$common" ] || return 1
+  key="$(printf '%s\n' "check.sh pass 1" "HEAD $sha" "merge base $merge_base" "SEAWALL_CHECK_ALL $SEAWALL_CHECK_ALL" \
+    "system $system" "$tool_versions" | git hash-object --stdin)" || return 1
+  [[ "$key" =~ ^[0-9a-f]+$ ]] || return 1
+  pass_store="$common/seawall-check"
+  pass_key="$key"
+  pass_file="$pass_store/$key"
+}
+
+# read_pass: sets pass_time when the store has a pass of this key that counts.
+read_pass() {
+  local text form now age
+  [ -f "$pass_file" ] || return 1
+  # The dot keeps the last line end, so a file that was cut off by one byte does not count.
+  text="$(cat "$pass_file" 2>/dev/null && echo .)" || return 1
+  form="^check\.sh pass 1"$'\n'"key $pass_key"$'\n'"passed ([1-9][0-9]{0,11}) ([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z)"$'\n'"\.$"
+  [[ "$text" =~ $form ]] || return 1
+  pass_time="${BASH_REMATCH[2]}"
+  now="$(date +%s)" || return 1
+  age=$((now - BASH_REMATCH[1]))
+  [ "$age" -ge 0 ] && [ "$age" -le 86400 ]
+}
+
+# write_pass: stores the pass in one step, then removes every file of the store that is older than 24 hours.
+write_pass() {
+  local now new
+  now="$(date -u '+%s %Y-%m-%dT%H:%M:%SZ')" && mkdir -p "$pass_store" && new="$(mktemp "$pass_store/new.XXXXXX")" ||
+    return 1
+  if ! printf 'check.sh pass 1\nkey %s\npassed %s\n' "$pass_key" "$now" >"$new" || ! mv -f "$new" "$pass_file"; then
+    rm -f "$new"
+    return 1
+  fi
+  find "$pass_store" -type f -mmin +1440 -delete 2>/dev/null
+  return 0
+}
+
+# The steps that protect a push. A reused pass runs them too, so each is a function.
 # helper-build writes helper/SHA256SUMS and its digest for each tree, and .gitignore lists them. A tracked copy
 # would make every two changes to the helper conflict. Git holds helper/SHA256SUMS.release instead.
-step helper-sums-untracked
-tracked="$(git ls-files -- helper/SHA256SUMS helper/SHA256SUMS.inputs)" || fail helper-sums-untracked
-if [ -n "$tracked" ]; then
-  echo "helper-sums-untracked: Git tracks a generated file, run git rm --cached on it:" >&2
-  echo "$tracked" >&2
-  fail helper-sums-untracked
+check_helper_sums() {
+  local tracked
+  step helper-sums-untracked
+  tracked="$(git ls-files -- helper/SHA256SUMS helper/SHA256SUMS.inputs)" || fail helper-sums-untracked
+  if [ -n "$tracked" ]; then
+    echo "helper-sums-untracked: Git tracks a generated file, run git rm --cached on it:" >&2
+    echo "$tracked" >&2
+    fail helper-sums-untracked
+  fi
+}
+
+check_gitleaks() {
+  step gitleaks
+  # --log-opts=HEAD scans only the commits that HEAD reaches. Without it gitleaks runs git log --all, and the
+  # task worktrees share one clone, so an unpushed commit on another branch would fail this check here. The
+  # pre-push hook pushes only HEAD, so every pushed commit is still scanned.
+  if git rev-parse HEAD >/dev/null 2>&1; then
+    gitleaks git --no-banner --redact --log-opts=HEAD . || fail gitleaks
+  fi
+  gitleaks dir --no-banner --redact . || fail gitleaks
+}
+
+check_docs() {
+  step docs
+  python3 scripts/check_docs.py || fail docs
+}
+
+if find_key; then
+  if [ "${SEAWALL_CHECK_FRESH:-}" != true ] && read_pass; then
+    echo "check.sh: reuses the pass of $pass_time, SEAWALL_CHECK_FRESH=true runs every step"
+    check_helper_sums
+    check_gitleaks
+    check_docs
+    echo "check.sh: PASS $result_sha"
+    exit 0
+  fi
+  # A run that fails or is killed must not leave an older pass.
+  drop_pass || fail pass-store
 fi
 
-# The Rust workspace is shipped code, so a missing cargo fails the step instead of skipping it.
+check_helper_sums
+
 if [ -f Cargo.toml ]; then
-  if ! command -v cargo >/dev/null 2>&1; then
-    echo "rust: cargo is required, at the version in rust-toolchain.toml" >&2
-    fail fmt
-  fi
   step fmt
   cargo fmt --all --check || fail fmt
   # The static helper of crates/helper for both musl targets, and its sums, which the gateway, the command
@@ -121,12 +313,8 @@ if [ -f Cargo.toml ]; then
     fail test
   fi
   if [ -f deny.toml ]; then
-    if command -v cargo-deny >/dev/null 2>&1; then
-      step deny
-      cargo deny check || fail deny
-    else
-      tool_skip deny "cargo-deny is not installed"
-    fi
+    step deny
+    cargo deny check || fail deny
   else
     skip deny "no deny.toml yet"
   fi
@@ -134,58 +322,29 @@ else
   skip rust "no Cargo.toml yet"
 fi
 
-if command -v gitleaks >/dev/null 2>&1; then
-  step gitleaks
-  # --log-opts=HEAD scans only the commits that HEAD reaches. Without it gitleaks runs git log --all, and the
-  # task worktrees share one clone, so an unpushed commit on another branch would fail this check here. The
-  # pre-push hook pushes only HEAD, so every pushed commit is still scanned.
-  if git rev-parse HEAD >/dev/null 2>&1; then
-    gitleaks git --no-banner --redact --log-opts=HEAD . || fail gitleaks
-  fi
-  gitleaks dir --no-banner --redact . || fail gitleaks
-else
-  tool_skip gitleaks "gitleaks is not installed"
+check_gitleaks
+
+step shellcheck
+shell_files=()
+while IFS= read -r f; do
+  [ -f "$f" ] && shell_files+=("$f")
+done < <(git ls-files --cached --others --exclude-standard '*.sh' '.githooks/*')
+if [ "${#shell_files[@]}" -gt 0 ]; then
+  shellcheck "${shell_files[@]}" || fail shellcheck
 fi
 
-if command -v shellcheck >/dev/null 2>&1; then
-  step shellcheck
-  shell_files=()
-  while IFS= read -r f; do
-    [ -f "$f" ] && shell_files+=("$f")
-  done < <(git ls-files --cached --others --exclude-standard '*.sh' '.githooks/*')
-  if [ "${#shell_files[@]}" -gt 0 ]; then
-    shellcheck "${shell_files[@]}" || fail shellcheck
-  fi
-else
-  tool_skip shellcheck "shellcheck is not installed"
-fi
-
-step docs
-python3 scripts/check_docs.py || fail docs
+check_docs
 
 # The TLA+ specs of specs/, with the pinned everystate (docs/dependencies.md): each main config
-# must check clean and each seeded config must find its violation, as specs/suite.json lists.
-# Without everystate the step is a tool skip, and SEAWALL_SPECS_SKIPPED tells
-# scripts/tests/test_record_conform.sh and test_signed_plans_conform.sh to skip too. A tree without specs/suite.json, such as
-# the temporary repositories of the shell tests, has no specs to check.
-everystate_version="everystate 0.4.14"
-if [ ! -f specs/suite.json ]; then
-  export SEAWALL_SPECS_SKIPPED=1
-elif command -v everystate >/dev/null 2>&1; then
+# must check clean and each seeded config must find its violation, as specs/suite.json lists. A tree
+# without specs/suite.json, such as the temporary repositories of the shell tests, has no specs to check.
+if [ -f specs/suite.json ]; then
   step specs
-  found="$(everystate --version 2>/dev/null)"
-  if [ "$found" != "$everystate_version" ]; then
-    echo "specs: $everystate_version is required, found: ${found:-no version}" >&2
-    fail specs
-  fi
   specs_logs="$(mktemp -d "${TMPDIR:-/tmp}/check-specs.XXXXXX")" || fail specs
   everystate test --no-history --format human --out "$specs_logs" specs/suite.json
   specs_rc=$?
   rm -rf "$specs_logs"
   [ "$specs_rc" -eq 0 ] || fail specs
-else
-  tool_skip specs "everystate is not installed"
-  export SEAWALL_SPECS_SKIPPED=1
 fi
 
 step shell-tests
@@ -244,12 +403,10 @@ fi
 # checks that it prints the name.
 if [ ! -f Cargo.toml ]; then
   skip cli-check "no Cargo.toml"
-elif [ -n "${SEAWALL_ZIG:-}" ] || command -v zig >/dev/null 2>&1; then
+else
   step cli-check
   cargo run --locked -p xtask -- cli-check --target x86_64-unknown-linux-musl --release v0.0.0 ||
     fail cli-check
-else
-  tool_skip cli-check "zig is not installed"
 fi
 
 # The test hooks of domain assessment sit behind the Cargo feature test-ranges
@@ -273,7 +430,7 @@ fi
 # output for both, because jq -e judges only the last output.
 if [ ! -f Cargo.toml ]; then
   skip feature-leak "no Cargo.toml"
-elif command -v jq >/dev/null 2>&1; then
+else
   step feature-leak
   cargo metadata --format-version 1 --locked --no-deps | jq -e '
     ["test-ranges", "test-faults"] as $hooks
@@ -284,25 +441,23 @@ elif command -v jq >/dev/null 2>&1; then
             | select(.key != $hook
                 and any(.value[]; . == $hook or endswith("/" + $hook))))]
     | length == 0' || fail feature-leak
-else
-  tool_skip feature-leak "jq is not installed"
 fi
 
 # The page of web/: its forbidden words, its types, its size limits, its tests, and a second build in
 # another folder that must give the same bytes (web/README.md). It is the only step that needs Node.
 if [ ! -f web/package.json ]; then
   skip web "no web/package.json"
-elif ! command -v node >/dev/null 2>&1 || ! command -v npm >/dev/null 2>&1; then
-  tool_skip web "node or npm is not installed"
 else
   step web
   cargo run --locked -p xtask -- web-build --check || fail web
-  # Without a Chrome the build skips the test of the page in a browser, and the rest of it counts.
-  node web/test/chrome.mjs || tool_skip web "Chrome is not installed, so no browser tested the page"
 fi
 
-if [ -n "$tool_skips" ]; then
-  echo "check.sh: PASS ${result_sha} tool-skips=${tool_skips}"
-else
-  echo "check.sh: PASS ${result_sha}"
+# A pass counts only for the commit and the tree that every step read.
+if [ -n "$pass_file" ]; then
+  if [ "$(git rev-parse HEAD 2>/dev/null)" != "$sha" ] || ! tree_is_clean; then
+    echo "check.sh: the pass is not stored, because HEAD or the tree changed during the run"
+  elif ! write_pass; then
+    echo "check.sh: the pass is not stored, because the common git folder cannot be written"
+  fi
 fi
+echo "check.sh: PASS $result_sha"
