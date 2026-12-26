@@ -3105,6 +3105,10 @@ To find hosts, the run asks for the addresses and the alias of these names:
 *   the 50 common labels of `checks-library/outside/labels.txt`, such as `www` and `vpn`.
 *   each host of the record that is not gone.
 
+The run asks for the domain and the labels first.
+Then it asks for the names of the logs that the record does not have, and at the end for the hosts of the record.
+When the 30 minutes end first, the last names stay unasked, and a host of the record among them stays as it was.
+
 A random label shows whether the domain answers for every name.
 In such a domain, a label with the same answer is no host.
 For each new public address, the run asks for its owner and its reverse name.

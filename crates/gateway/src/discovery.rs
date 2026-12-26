@@ -15,7 +15,9 @@ use domain::classify::{Class, classify};
 use domain::ct::Source;
 use domain::data::{DATE, Providers, parse_date, providers};
 use domain::dns::reverse_name;
-use domain::hosts::{Change, Host, HostAddress, HostSource, Hosts, certified, made_up_label};
+use domain::hosts::{
+    Change, Host, HostAddress, HostSource, Hosts, can_pass, certified, made_up_label,
+};
 use domain::lookup::{
     self, Certificates, MAX_ENTRIES, Rcode, RecordType, ResolveError, Resolved, SourceState,
     valid_name,
@@ -128,11 +130,22 @@ impl Answers {
         }
     }
 
-    /// The first reason of a type that failed.
+    /// The reason of each type that failed.
+    fn failures(&self) -> impl Iterator<Item = Reason> {
+        let (a, aaaa) = (self.a.as_ref().err(), self.aaaa.as_ref().err());
+        [a, aaaa, self.cname.as_ref().err()]
+            .into_iter()
+            .flatten()
+            .copied()
+    }
+
     fn failure(&self) -> Option<Reason> {
-        let a = self.a.as_ref().err();
-        let failed = a.or(self.aaaa.as_ref().err()).or(self.cname.as_ref().err());
-        failed.copied()
+        self.failures().next()
+    }
+
+    /// Whether the time ended before each type had its answer.
+    fn is_late(&self) -> bool {
+        self.failures().any(|reason| reason == Reason::TimeLimit)
     }
 
     /// Whether a type gave an address or an alias.
@@ -264,20 +277,6 @@ impl Facts {
     }
 }
 
-/// Whether a later question can have an answer: nobody answered, or the fault can pass.
-fn can_pass(reason: &str) -> bool {
-    matches!(
-        reason,
-        "time_limit"
-            | "timeout"
-            | "lookup_unavailable"
-            | "lookup_bad_output"
-            | "source_unavailable"
-            | "servfail"
-            | "http_429"
-    ) || reason.starts_with("http_5")
-}
-
 /// Whether a fact still needs a question.
 fn is_open(fact: &Result<Option<String>, String>) -> bool {
     fact.as_ref().is_err_and(|reason| can_pass(reason))
@@ -379,31 +378,31 @@ impl Finder {
     ) -> Found {
         let made_up = format!("{}.{domain}", made_up_label());
         let mut answers = ask_names([made_up.clone()], end, ask).await;
-        let wildcard = match answers.remove(&made_up) {
-            Some(answers) => match answers.failure() {
-                Some(reason) => Wildcard::Failed(reason),
-                None if answers.shows_host() => Wildcard::Answer(answers),
-                None => Wildcard::None,
-            },
-            None => unreachable!("an answer for each name"),
+        let Some(answers) = answers.remove(&made_up) else {
+            unreachable!("an answer for each name");
+        };
+        let mut truncated = answers.is_late();
+        let wildcard = match answers.failure() {
+            Some(reason) => Wildcard::Failed(reason),
+            None if answers.shows_host() => Wildcard::Answer(answers),
+            None => Wildcard::None,
         };
         let certificates = ask_all(vec![()], 1, end, |()| ask.certificates())
             .await
             .pop();
         let certificates = certificates.flatten().unwrap_or(Err(Reason::TimeLimit));
-        let mut truncated = matches!(certificates, Err(Reason::TimeLimit))
-            || matches!(wildcard, Wildcard::Failed(Reason::TimeLimit));
+        truncated |= matches!(certificates, Err(Reason::TimeLimit));
         let search = Search::new(certificates);
 
         let names = self.names(domain, &search, last);
-        let answers = ask_names(names.keys().cloned(), end, ask).await;
+        let answers = ask_names(in_order(domain, &names, last), end, ask).await;
         let mut hosts = BTreeMap::new();
         let mut gone = Vec::new();
         let mut unanswered = 0;
         for (name, sources) in names {
             let answer = &answers[&name];
             unanswered += usize::from(answer.failure().is_some());
-            truncated |= answer.failure() == Some(Reason::TimeLimit);
+            truncated |= answer.is_late();
             let present = last.get(&name).filter(|host| !host.gone);
             let guess = name != domain && !certified(&sources);
             let is_host = match &wildcard {
@@ -631,8 +630,9 @@ impl Finder {
         line(&self.alias, outcome)
     }
 
-    /// Writes the lines of a search, one host after the other. It looks for a stop before each line. The
-    /// first write that fails is the last one.
+    /// Writes the lines of a search, one host after the other. It looks for a stop before the first line
+    /// of each host, so a stop leaves no finding without its host. The first write that fails is the
+    /// last one.
     pub(crate) fn write(
         &self,
         found: Vec<HostLines>,
@@ -642,11 +642,11 @@ impl Finder {
     ) -> Written {
         let mut checked = BTreeSet::new();
         for HostLines { host, check, found } in found {
+            if stopped() {
+                return self.write_stopped(last, &checked, write);
+            }
             let check = check.map(HostLine::Check);
             for line in check.into_iter().chain(found.map(HostLine::Found)) {
-                if stopped() {
-                    return self.write_stopped(last, &checked, write);
-                }
                 let is_check = matches!(line, HostLine::Check(_));
                 if !write(&host, line) {
                     return Written::Failed;
@@ -675,6 +675,27 @@ impl Finder {
             Written::Failed
         }
     }
+}
+
+/// The names in the order of their questions: the domain and the labels, the names of the certificates
+/// that the record does not have, and then the hosts of the record. The time can end before the last one,
+/// and a new host is worth more than a second look at a known one.
+fn in_order(
+    domain: &str,
+    names: &BTreeMap<String, BTreeSet<HostSource>>,
+    last: &Hosts,
+) -> Vec<String> {
+    let mut order: Vec<_> = names.iter().collect();
+    order.sort_by_key(|(name, sources)| {
+        if *name == domain || sources.contains(&HostSource::Label) {
+            0
+        } else if last.get(name).is_none() {
+            1
+        } else {
+            2
+        }
+    });
+    order.into_iter().map(|(name, _)| name.clone()).collect()
 }
 
 /// Asks for the three types of each name.
@@ -736,7 +757,7 @@ mod tests {
 
     use checks::Library;
     use domain::ct::LoggedName;
-    use domain::lookup::{Cut, SourceError, Sources};
+    use domain::lookup::{self, SourceError, Sources};
     use evidence::State;
     use tokio::runtime::Builder;
     use tokio::time::sleep;
@@ -754,11 +775,13 @@ mod tests {
     enum Say {
         /// These records: addresses with a space between them, or one alias. An empty text is no record.
         Is(&'static str),
+        /// These addresses, and more that the resolver left out.
+        Cut(&'static str),
         Missing,
         Fails,
         Hangs,
     }
-    use Say::{Fails, Hangs, Is, Missing};
+    use Say::{Cut, Fails, Hangs, Is, Missing};
 
     /// A zone and the services of a run. A name that is not there does not exist.
     struct Fake {
@@ -769,6 +792,8 @@ mod tests {
         /// The word of each question about an owner that fails, and of one about a reverse name.
         owner_fails: Option<&'static str>,
         reverse_fails: Option<Reason>,
+        /// The names whose addresses were asked, in the order of the questions.
+        names: RefCell<Vec<String>>,
         /// The addresses whose owner was asked, and the number of reverse names that were.
         asked: RefCell<Vec<IpAddr>>,
         reverses: Cell<usize>,
@@ -783,6 +808,7 @@ mod tests {
             crtsh: OK,
             owner_fails: None,
             reverse_fails: None,
+            names: RefCell::default(),
             asked: RefCell::default(),
             reverses: Cell::new(0),
             open: Cell::new(0),
@@ -801,6 +827,9 @@ mod tests {
                 answers.ptr = Some(vec!["one.example".into(), "two.example".into()]);
                 return Ok(resolved(name, Rcode::Noerror, answers));
             }
+            if record == RecordType::A {
+                self.names.borrow_mut().push(name.clone());
+            }
             let label = name.strip_suffix(DOMAIN).unwrap().trim_end_matches('.');
             let named = |label: &str| self.zone.iter().find(|(name, _)| *name == label);
             // Wildcard DNS says nothing about the domain itself.
@@ -808,7 +837,7 @@ mod tests {
             let says = entry.map_or([Missing; 3], |(_, says)| *says);
             let at = TYPES.iter().position(|of| *of == record).unwrap();
             let (text, rcode) = match says[at] {
-                Is(text) => (text, Rcode::Noerror),
+                Is(text) | Cut(text) => (text, Rcode::Noerror),
                 Missing => ("", Rcode::Nxdomain),
                 Fails => return Err(Reason::Timeout),
                 Hangs => return pending().await,
@@ -821,7 +850,11 @@ mod tests {
                 }
                 _ => answers.cname = Some(words.last().map(str::to_owned)),
             }
-            Ok(resolved(name, rcode, answers))
+            let cut = matches!(says[at], Cut(_)).then_some(ResolveError::Limit);
+            Ok(Resolved {
+                error: cut,
+                ..resolved(name, rcode, answers)
+            })
         }
 
         async fn certificates(&self) -> Result<Certificates, Reason> {
@@ -885,15 +918,19 @@ mod tests {
 
     /// The hosts of the record after a first run.
     fn after(fake: &Fake) -> Hosts {
-        let mut last = Hosts::new(DOMAIN);
-        let found = search(fake, &last).lines;
+        let last = Hosts::new(DOMAIN);
+        written(search(fake, &last), last)
+    }
+
+    /// The hosts of the record after the lines of a run.
+    fn written(found: Found, mut last: Hosts) -> Hosts {
         let old = last.clone();
         let write = |host: &str, line| {
             record(&mut last, host, &line);
             true
         };
         assert_eq!(
-            finder().finder.write(found, &old, || false, write),
+            finder().finder.write(found.lines, &old, || false, write),
             Written::All
         );
         last
@@ -924,7 +961,7 @@ mod tests {
         let one = [Is(ONE), Is(""), Is("")];
         let two = [Is(TWO), Is(""), Is("")];
         let cut = SourceState::Ok {
-            truncated: Some(Cut::Names),
+            truncated: Some(lookup::Cut::Names),
         };
         let failed = SourceState::Failed(SourceError::Http(503));
         let logged = |zone: &[_], crtsh| Fake {
@@ -946,6 +983,15 @@ mod tests {
             (
                 None,
                 fake(&[("*", one), ("www", [Is(ONE), Fails, Is("")])]),
+                vec![],
+            ),
+            // Two lists that the resolver cut show two parts of what can be one list.
+            (
+                None,
+                fake(&[
+                    ("*", [Cut(ONE), Is(""), Is("")]),
+                    ("www", [Cut(TWO), Is(""), Is("")]),
+                ]),
                 vec![],
             ),
             // The test failed: no new host comes from a label alone, and a known one stays.
@@ -986,6 +1032,8 @@ mod tests {
         // The addresses and the alias of `www` in its line, after a first run with these answers.
         let both = [Is(ONE), Is(SIX), Is("")];
         let alias = [Is(ONE), Is(""), Is("lb.other.example")];
+        let full: Vec<String> = (0..MAX_ENTRIES).map(|n| format!("8.8.1.{n}")).collect();
+        let full = [Is(full.join(" ").leak()), Is(""), Is("")];
         let rows = [
             (None, [Is(ONE), Fails, Is("")], Some((vec![ONE], None))),
             // One server says that the name does not exist.
@@ -995,6 +1043,15 @@ mod tests {
             (Some(both), [Fails, Is(""), Is("")], Some((vec![ONE], None))),
             (Some(both), [Missing, Is(SIX), Is("")], None),
             (Some(both), [Hangs, Hangs, Hangs], None),
+            // The time cut two types, and the first one failed for another reason.
+            (None, [Fails, Hangs, Hangs], None),
+            // A cut list shows no address that is gone. A line that is full takes no more of them.
+            (
+                Some(both),
+                [Cut(TWO), Is(SIX), Is("")],
+                Some((vec![TWO, ONE, SIX], None)),
+            ),
+            (Some(full), [Cut(TWO), Is(""), Is("")], None),
             (
                 Some(alias),
                 [Is(TWO), Is(""), Fails],
@@ -1014,9 +1071,11 @@ mod tests {
                 (addresses.into_iter().map(str::to_owned).collect(), cname)
             });
             assert_eq!(host, expected, "row {at}");
-            let unanswered = usize::from(!matches!(now, [Is(_), Is(_), Is(_)]));
+            let answered = now.iter().all(|say| matches!(say, Is(_) | Cut(_)));
+            let unanswered = usize::from(!answered);
             assert_eq!(found.summary.hosts["unanswered"], unanswered, "row {at}");
-            assert_eq!(found.truncated, matches!(now, [Hangs, ..]), "row {at}");
+            let late = now.iter().any(|say| matches!(say, Hangs));
+            assert_eq!(found.truncated, late, "row {at}");
         }
     }
 
@@ -1046,41 +1105,37 @@ mod tests {
     #[test]
     fn a_question_that_failed_is_asked_again_when_the_fault_can_pass() {
         let zone = [("www", [Is(ONE), Is(""), Is("")])];
-        for (owner, reverse, again) in [
-            (None, None, (0, 0)),
-            (Some("source_unavailable"), None, (1, 0)),
-            (Some("http_429"), None, (1, 0)),
-            (Some("http_503"), None, (1, 0)),
-            (Some("http_404"), None, (0, 0)),
-            (None, Some(Reason::Servfail), (0, 1)),
-            (None, Some(Reason::Malformed), (0, 0)),
+        // The words of the first and the second run about the owner and the reverse name, and how many
+        // questions of each kind the second and the third run ask.
+        let (servfail, malformed) = (Some(Reason::Servfail), Some(Reason::Malformed));
+        for (owners, reverse, again) in [
+            ([None, None], None, [(0, 0), (0, 0)]),
+            ([Some("source_unavailable"); 2], None, [(1, 0), (1, 0)]),
+            ([Some("http_429"); 2], None, [(1, 0), (1, 0)]),
+            ([Some("http_503"); 2], None, [(1, 0), (1, 0)]),
+            ([Some("http_404"); 2], None, [(0, 0), (0, 0)]),
+            ([None, None], servfail, [(0, 1), (0, 1)]),
+            ([None, None], malformed, [(0, 0), (0, 0)]),
+            // The second reason stays, so the record needs it, or each later run asks again.
+            ([Some("timeout"), Some("http_404")], None, [(1, 0), (0, 0)]),
         ] {
-            let failing = || Fake {
-                owner_fails: owner,
+            let row = format!("{owners:?} {reverse:?}");
+            let failing = |owner_fails| Fake {
+                owner_fails,
                 reverse_fails: reverse,
                 ..fake(&zone)
             };
-            let last = after(&failing());
-            // A second failure gives no line, and an answer gives one.
-            let second = failing();
-            assert!(
-                told(&search(&second, &last)).is_empty(),
-                "{owner:?} {reverse:?}"
-            );
-            let third = fake(&zone);
-            let learnt = if again == (0, 0) {
-                vec![]
-            } else {
-                vec!["www changed"]
-            };
-            assert_eq!(
-                told(&search(&third, &last)),
-                learnt,
-                "{owner:?} {reverse:?}"
-            );
-            for asked in [second, third] {
-                let count = (asked.asked.borrow().len(), asked.reverses.get());
-                assert_eq!(count, again, "{owner:?} {reverse:?}");
+            let mut last = after(&failing(owners[0]));
+            let runs = [failing(owners[1]), fake(&zone)];
+            // A second failure of the same kind gives no line. An answer and a reason that stays do.
+            let lines = [owners[0] != owners[1], again[1] != (0, 0)];
+            for ((run, count), line) in runs.iter().zip(again).zip(lines) {
+                let found = search(run, &last);
+                let expected = if line { vec!["www changed"] } else { vec![] };
+                assert_eq!(told(&found), expected, "{row}");
+                let asked = (run.asked.borrow().len(), run.reverses.get());
+                assert_eq!(asked, count, "{row}");
+                last = written(found, last);
             }
         }
     }
@@ -1099,8 +1154,16 @@ mod tests {
             ["www.a.example", "lb.a.example", "d1.cloudfront.net"]
         );
         assert_eq!(www.addresses[0].provider.as_deref(), Some("aws"));
-        let found = search(&zone([Is(ONE), Is(""), Fails]), &last);
+        let second = Fake {
+            logged: vec!["aa"],
+            ..zone([Is(ONE), Is(""), Fails])
+        };
+        let found = search(&second, &last);
         assert_eq!(told(&found), ["lb timeout", "www clean"]);
+        // The labels come before the new name of a certificate, and a known host comes last.
+        let names = second.names.borrow();
+        assert_eq!(names[1], DOMAIN);
+        assert_eq!(names[names.len() - 2..], ["aa.a.example", "lb.a.example"]);
     }
 
     #[test]
@@ -1140,7 +1203,7 @@ mod tests {
     }
 
     #[test]
-    fn a_stop_between_two_lines_ends_the_writes() {
+    fn a_stop_during_the_writes_leaves_no_check_without_its_host() {
         let alias = [Is(ONE), Is(""), Is("lb.other.example")];
         let last = after(&fake(&[("mail", alias), ("www", alias)]));
         let changed = [Is(TWO), Is(""), Is("lb.other.example")];
@@ -1149,11 +1212,10 @@ mod tests {
         let mut lines = Vec::new();
         let write = |host: &str, line: HostLine| {
             lines.push(match line {
-                HostLine::Found(_) => {
-                    stop.set(true);
-                    format!("{host} found")
-                }
+                HostLine::Found(_) => format!("{host} found"),
                 HostLine::Check(CheckLine { state, outputs }) => {
+                    // It comes between the check and the `discovery` line of the first host.
+                    stop.set(true);
                     assert_eq!(outputs["reason"] == "stopped", state == State::NotChecked);
                     format!("{host} {}", state.name())
                 }

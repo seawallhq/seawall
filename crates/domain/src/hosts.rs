@@ -194,10 +194,31 @@ pub fn certified(sources: &BTreeSet<HostSource>) -> bool {
     sources.contains(&HostSource::CrtSh) || sources.contains(&HostSource::CertSpotter)
 }
 
-/// Whether a question about the same address that failed before has an answer now.
+/// Whether a later question about an address can have an answer after this reason: nobody answered, or
+/// the fault can pass.
+pub fn can_pass(reason: &str) -> bool {
+    matches!(
+        reason,
+        "time_limit"
+            | "timeout"
+            | "lookup_unavailable"
+            | "lookup_bad_output"
+            | "source_unavailable"
+            | "servfail"
+            | "http_429"
+    ) || reason.starts_with("http_5")
+}
+
+/// Whether a question about the same address that failed before has an answer now, or a reason that ends
+/// the questions. Without a line, each later run would ask again.
 fn learnt((now, last): (&HostAddress, &HostAddress)) -> bool {
-    last.rdap_reason.is_some() && now.rdap_reason.is_none()
-        || last.reverse_reason.is_some() && now.reverse_reason.is_none()
+    let settled = |now: &Option<String>, last: &Option<String>| match (now, last) {
+        (_, None) => false,
+        (None, Some(_)) => true,
+        (Some(now), Some(last)) => can_pass(last) && !can_pass(now),
+    };
+    settled(&now.rdap_reason, &last.rdap_reason)
+        || settled(&now.reverse_reason, &last.reverse_reason)
 }
 
 impl HostAddress {
