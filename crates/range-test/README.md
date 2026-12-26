@@ -696,7 +696,8 @@ So a failed run keeps the lines up to the failure.
 The case empties the file before its first check, so a run that fails early leaves no lines of an earlier run.
 
 A call that returns no result, such as a timeout, writes no line.
-`seawall-record-trace --signed-plans` converts the file into a trace of `specs/SignedPlans.tla` ([specs/README.md](../../specs/README.md), "The signed-plans trace").
+`seawall-record-trace --signed-plans` converts a file with every call of the case into a trace of `specs/SignedPlans.tla` ([specs/README.md](../../specs/README.md), "The signed-plans trace").
+When a call is missing, as after most failed runs, it stops with exit 1 and writes no trace.
 
 | Field | Value |
 | --- | --- |
