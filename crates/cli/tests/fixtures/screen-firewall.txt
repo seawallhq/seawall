@@ -95,7 +95,7 @@ Undo          With "seawall fix reverse p0123456789abcdef", an approver
               After an undo, the folder /etc/seawall-target/nftables stays,
               also when this fix made it.
 Valid until   2026-12-23T04:26:40Z
-Plan SHA-256  2d7bb08bc26ad5e5a4537290956f5d4f41e8c74ba3d6c404a7d2b932af27c5ff
+Plan SHA-256  42f282d11203d0eaec4d68c1bdde2dbbe941a97b4681e2d47599458f0e26d10b
 Lost key      When a key is lost, remove it from the approvers file of every
               target first. Until the end of the plan, an attacker who holds
               the executor can still use this signed plan after the key is

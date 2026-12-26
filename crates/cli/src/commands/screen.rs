@@ -100,7 +100,7 @@ impl Rows {
             self.add(label, form, Source::Recipe, action.sentence());
             let text = match action {
                 Action::Write(_, text) => Some(text.clone()),
-                Action::Run(call, _) | Action::Try(call) => call
+                Action::Run(call, _) | Action::Repeat(call, _) => call
                     .input()
                     .map(|input| String::from_utf8_lossy(input).into_owned()),
                 _ => None,

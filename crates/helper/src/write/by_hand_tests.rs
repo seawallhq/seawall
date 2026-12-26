@@ -19,7 +19,8 @@ use crate::signature::testing;
 /// The programs that change or read the machine, as one script that looks at its own name. It writes
 /// down each call with the rules that `nft -f` loads and the drop-in and the files of `/etc` and `/root`
 /// at that moment, and answers as the calls before left the machine. `@@` is the temporary folder. The
-/// file `busy` says how many of the next deletes fail, and `sleep` takes no time and is no call.
+/// file `busy` says how many of the next deletes and looks at one table fail, and `sleep` takes no time
+/// and is no call.
 const STAND_IN: &str = r#"#!/bin/sh
 live=@@/live
 name=${0##*/}
@@ -33,6 +34,10 @@ drop_in=@@/etc/ssh/sshd_config.d/00-seawall.conf
 if [ -e "$drop_in" ]; then { stat -c %a "$drop_in"; cat "$drop_in"; } >"$entry/drop_in"; fi
 for dir in etc root; do find "@@/$dir" -type f -exec cksum {} + | sort >"$entry/$dir"; done
 no() { echo "$2" >&2; exit "$1"; }
+case "$name $*" in "nft delete table inet "* | "nft list table inet "*)
+    busy=$(cat "$live/busy")
+    if [ "$busy" -gt 0 ]; then echo $((busy - 1)) >"$live/busy"; no 1 "Error: Device or resource busy"; fi ;;
+esac
 case "$name $*" in
 "sshd -T")
     value=yes
@@ -53,10 +58,7 @@ case "$name $*" in
     cat "$2" >"$entry/input" || exit 1
     touch "$live/tables/$(sed -n 's/^table inet \(.*\) {$/\1/p' "$2")" ;;
 "nft list table inet "*) [ -e "$live/tables/$4" ] || no 1 "Error: No such file or directory" ;;
-"nft delete table inet "*)
-    busy=$(cat "$live/busy")
-    if [ "$busy" -gt 0 ]; then echo $((busy - 1)) >"$live/busy"; no 1 "Error: Device or resource busy"; fi
-    rm "$live/tables/$4" 2>/dev/null || no 1 "Error: No such file or directory" ;;
+"nft delete table inet "*) rm "$live/tables/$4" 2>/dev/null || no 1 "Error: No such file or directory" ;;
 "nft list tables") ls "$live/tables" | sed 's/^/table inet /' ;;
 "id -un") echo root ;;
 logname*) echo operator ;;
@@ -472,9 +474,9 @@ impl Machine {
         self.at("/etc/ssh/sshd_config.d/00-seawall.conf")
     }
 
-    /// Makes the next deletes of a table fail.
-    fn busy(&self, deletes: u32) {
-        std::fs::write(self.root.join("live/busy"), deletes.to_string()).unwrap();
+    /// Makes the next deletes of a table, and looks at one table, fail.
+    fn busy(&self, calls: u32) {
+        std::fs::write(self.root.join("live/busy"), calls.to_string()).unwrap();
     }
 
     /// Runs one command as it is printed, with its paths under the folder of the machine. The shell of
@@ -737,15 +739,18 @@ fn a_second_run_stops_and_the_undo_makes_room() {
             let timer = commands.find(|c| c.starts_with("sudo systemd-run "));
             let (_, command) = timer.unwrap().split_once(" --collect ").unwrap();
             if case.step == StepType::FirewallRestrictPort {
-                // The delete of UNDO fails: the list shows the table, and the timer stays.
+                // The delete of UNDO fails, and then its look too: the list shows the table, and the
+                // timer stays.
                 let left = ["tables/manual-port-22", "units/undo-port-22.timer"];
                 let left = left.map(|name| machine.at("live").join(name));
-                machine.busy(1);
-                let answers = machine.run([undo]);
-                let listed =
-                    |(_, printed): &(_, String)| printed.contains("table inet manual-port-22");
-                assert!(answers[0].1.iter().any(listed), "{answers:?}");
-                assert!(left.iter().all(|path| path.exists()), "{left:?}");
+                for busy in [1, 2] {
+                    machine.busy(busy);
+                    let answers = machine.run([undo]);
+                    let listed =
+                        |(_, printed): &(_, String)| printed.contains("table inet manual-port-22");
+                    assert!(answers[0].1.iter().any(listed), "{answers:?}");
+                    assert!(left.iter().all(|path| path.exists()), "{busy}: {left:?}");
+                }
             }
             // Only the last of the five deletes works.
             machine.busy(4);
