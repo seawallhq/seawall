@@ -410,7 +410,8 @@ So `nft -f` on the file itself replaces the table in one transaction.
     The boot unit waits for no mount, so files on such a mount are not there when it starts.
     The table folder must pass `fsops::check_owned_dir`, and the table file and its mark must not exist.
     Else `apply` exits 1 with no change, and the nonce is used.
-*   After these checks and before the saved state, `apply` makes the table folder with `fsops::ensure_owned_dir`, also with a guard delay.
+*   After these checks and before the saved state, `apply` performs the list `first` of the recipe, also with a guard delay.
+    It makes the table folder with `fsops::ensure_owned_dir`.
     So each saved state that this helper makes has a table folder, and a `reverse` that finds none knows that somebody moved it.
     An earlier helper left the folder to `confirm`, so a `reverse` of its unconfirmed step can find none and fails in the same way.
 *   With a guard delay, `confirm` writes the file and its mark.

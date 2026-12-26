@@ -34,12 +34,13 @@
 //! the scope file gives it: counts by area and exposure, and the findings by rank (`report.rs`).
 //! It writes no line.
 //! `fix_plan` runs the gate and one check on one target and keeps a plan of the finding,
-//! with its plan block. `plan_show` gives a pending plan's block and card, and writes no record
-//! line. `fix_approve` checks the approver's signature of the block against the approvers files
-//! (`gateway::approvers`), sends the plan with the block and the signature to the executor and
-//! runs its health checks, and `fix_reverse` reverses an applied plan (`fix_flow.rs`). `fix_settle`
-//! takes the steps of the recovery at start for the plans of one target whose end is unknown, after a
-//! person repaired the cause. `stop` makes the gateway refuse new plans and finish no further steps of running ones, and stops the runs
+//! with its plan block. `plan_show` gives the block and the state of a plan with values for its fix
+//! card, and writes no record line. `fix_approve` checks the approver's signature of the block
+//! against the approvers files (`gateway::approvers`), sends the plan with the block and the
+//! signature to the executor and runs its health checks, and `fix_reverse` reverses an applied plan
+//! (`fix_flow.rs`). `fix_settle` takes the steps of the recovery at start for the plans of one
+//! target whose end is unknown, after a person repaired the cause. `stop` makes the gateway refuse
+//! new plans and finish no further steps of running ones, and stops the runs
 //! that are going between two targets, and `resume`, by an approver, clears it. Each writes one
 //! `control` line. `retest` reads the record and starts a run too, with action
 //! `retest`: it runs again the checks behind closed findings and open findings that only a person
@@ -1906,10 +1907,10 @@ impl Gateway {
         json!({ "ok": true, "stopped": stop, "fingerprint": fingerprint })
     }
 
-    /// Runs `plan_show`: the plan block of a plan and the fix card that the command line prints
-    /// from it, for an approver to read before signing. It writes no record line, because it
-    /// changes nothing and reads no target. A plan that the table does not hold, or a plan that
-    /// recovery restored without a block, is `unknown_plan`.
+    /// Runs `plan_show`: the block of a plan, its state now, and the values that the command line
+    /// needs beside the block for the fix card. It writes no record line, because it changes nothing
+    /// and reads no target. A plan that the table does not hold, or a plan that recovery restored
+    /// without a block, is `unknown_plan`.
     fn plan_show(&self, id: &str) -> Value {
         let Some(plan) = self.plans.get(id) else {
             return json!({ "ok": false, "error": "unknown_plan" });
@@ -1939,6 +1940,8 @@ impl Gateway {
                 "worst_effect": plan.step.worst_effect(),
             },
             "not_after": rfc3339(plan.expires),
+            "found_at": plan.found.map(rfc3339),
+            "state": plan.state.name(),
         })
     }
 
@@ -3201,6 +3204,7 @@ impl<'a> Fix<'a> {
             return not_a_finding(entries);
         };
         let shown = plan.json();
+        let found_at = plan.found.map(rfc3339);
         let id = plan.id.clone();
         // A stop that came while the gate and the check ran keeps no plan.
         if let Err(reason) = reservation.insert(plan) {
@@ -3209,6 +3213,7 @@ impl<'a> Fix<'a> {
         json!({
             "ok": true,
             "plan": shown,
+            "found_at": found_at,
             "lines": entries,
             "fingerprint": fingerprint,
         })
@@ -3371,9 +3376,8 @@ impl<'a> Fix<'a> {
     /// block, the state of the target before the step, the move of the plan to running, then the run
     /// of `fix_flow::approve`.
     ///
-    /// The refusals come in this order: `stopped`,
-    /// `signature_missing`, the plan's `unknown_plan`, `plan_expired` and `plan_not_pending`,
-    /// `signature_invalid` for a plan with no block, `approvers_file_invalid`, then `key_unknown`,
+    /// The refusals come in this order: `stopped`, `signature_missing`, the plan's `unknown_plan`,
+    /// `plan_expired` and `plan_not_pending`, `approvers_file_invalid`, then `key_unknown`,
     /// `signature_invalid`, `key_revoked` and `key_not_yours` from `approvers::Approvers::check`,
     /// then the scope file and the read key, all before any target call, and last those of `start`.
     /// The tool-side approver files are read at each request, so a revocation takes effect at once.
@@ -3395,7 +3399,7 @@ impl<'a> Fix<'a> {
             return refused("unknown_plan");
         };
         if plan.block.is_empty() {
-            // No signature can verify over a plan that has no block.
+            // A second guard: only a plan that recovery kept has no block, and it is never pending.
             return refused("signature_invalid");
         }
         let approvers =

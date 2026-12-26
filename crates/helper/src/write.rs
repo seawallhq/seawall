@@ -61,9 +61,7 @@ use std::os::fd::OwnedFd;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use protocol::recipe::{
-    Action, CONFIRMED, Folder, Guard, Place, PlanId, Recipe, Ruleset, STOPPING, Table,
-};
+use protocol::recipe::{Action, CONFIRMED, Guard, Place, PlanId, Recipe, Ruleset, STOPPING, Table};
 use protocol::steps::StepType;
 use protocol::{EXIT_CANNOT, EXIT_CHANGED, EXIT_IN_USE, EXIT_REFUSED};
 
@@ -589,9 +587,7 @@ pub fn apply(
     // table folder, and an undo that finds none knows that somebody moved it, with the files that it
     // can hold. A saved state of an earlier helper can have none: its undo fails in the same way, until
     // somebody makes an empty folder.
-    if step.is_firewall()
-        && let Err(why) = plan.perform(&[Action::MakeFolder(Folder::Tables)])
-    {
+    if let Err(why) = plan.perform(&recipe.first) {
         return quit(EXIT_CANNOT, why);
     }
 
