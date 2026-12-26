@@ -155,10 +155,13 @@ pub fn valid_reason(text: &str) -> bool {
     text.chars().count() <= MAX_REASON && !text.chars().any(hides)
 }
 
-/// A control character, a line separator, or a character that has no glyph of its own: the format
-/// characters of Unicode and the fillers. The variation selectors of emoji pass.
+/// A control character, a line separator, a blank other than the ordinary space, or a character that has
+/// no glyph of its own: the format characters of Unicode and the fillers. The variation selectors of
+/// emoji pass. The screen breaks a line only at an ordinary space, so a row of other blanks could move
+/// a word to the start of the next line, where it looks like a row of its own.
 fn hides(c: char) -> bool {
     c.is_control()
+        || (c.is_whitespace() && c != ' ')
         || matches!(c,
             '\u{ad}'
             | '\u{34f}'
@@ -174,6 +177,7 @@ fn hides(c: char) -> bool {
             | '\u{200b}'..='\u{200f}'
             | '\u{2028}'..='\u{202e}'
             | '\u{2060}'..='\u{206f}'
+            | '\u{2800}'
             | '\u{3164}'
             | '\u{feff}'
             | '\u{ffa0}'

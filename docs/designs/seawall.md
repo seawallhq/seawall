@@ -1364,8 +1364,10 @@ A hardware key there stops only the theft of the key.
     The memory serves texts only: whether a plan can run depends on the plan table alone.
     It gives `declined_before`.
     It also adds `not_changed_by_seawall` to a `check` line that shows a declined finding gone, with the time since when.
+    Only the lines of the runs `check` and `retest` get it, so a `clean` line of `fix_plan` starts no time.
     A `clean` line shows that.
     A `finding` line shows it for a missing item, and only when no read of the check failed, because a value that broke off can hide an item.
+    A value that the check cannot use (`unexpected_value`) is a failed read too, also when the target sent it without an error, so `Evaluation::read_failed` of the library decides this and not the `read_reason` of the results.
     The host key of the target must be the one in the declined block.
     An `intent` line of the same step with the same first word on the target removes the entry, because Seawall then did change that setting.
     The state of a check line never depends on a decline.

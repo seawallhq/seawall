@@ -3702,6 +3702,42 @@ fn a_declined_plan_never_runs_and_a_later_check_says_who_did_not_change_it() {
     assert!(executor.requests().is_empty());
 }
 
+/// A value that its fact cannot print is a failed read, also when the target sent it without an error.
+/// So a finding line for another account does not say that the declined one is gone.
+#[test]
+fn a_value_that_the_fact_cannot_print_never_marks_a_declined_finding() {
+    let key = random_key();
+    let server = check_server(
+        &key,
+        Reply::value("disabled"),
+        "unlocked",
+        "not-listening",
+        "1.1.3-0+deb13u1",
+    );
+    let scope = server.target("web-1", &server.host_key);
+    let gw = Gateway::start_with(NO_GROUP, &primary_group(), Some(&scope), Some(&key));
+    let mut client = gw.connect();
+    let planned = client.send(
+        r#"{"op":"fix_plan","target":"web-1","check":"default-account-unlocked","argument":"guest"}"#,
+    );
+    let id = planned["plan"]["plan_id"].as_str().unwrap();
+    assert_eq!(client.send(&decline(id))["ok"], true);
+
+    server.set_reply("inspect account_state pi", Reply::value("unlocked"));
+    let mut marks = |guest: &str| {
+        server.set_reply("inspect account_state guest", Reply::value(guest));
+        let response = run_check(&mut client, r#"{"op":"check"}"#);
+        let entries = response["lines"].as_array().unwrap();
+        let entry = line_of(entries, "default-account-unlocked");
+        assert_eq!(entry["items"][0]["key"], "pi", "{entry}");
+        entry["not_changed_by_seawall"].clone()
+    };
+    assert_eq!(marks("no such word"), Value::Null);
+    let marked = marks("locked");
+    assert_eq!(marked[0]["plan_id"], id, "{marked}");
+    assert_eq!(marked[0]["item"], "guest", "{marked}");
+}
+
 #[test]
 fn second_plan_for_a_busy_target() {
     let (gw, server) = fix_gateway(NO_GROUP, &primary_group(), "enabled");
@@ -3812,16 +3848,29 @@ fn fix_plans_of_an_account_and_a_port() {
 
 #[test]
 fn record_write_fails_before_apply() {
-    let (gw, _server) = fix_gateway(NO_GROUP, &primary_group(), "enabled");
+    let (gw, server) = fix_gateway(NO_GROUP, &primary_group(), "enabled");
     let executor = FakeExecutor::ok(&gw);
     let mut client = gw.connect();
     let id = plan_id(&mut client);
-    fs::remove_dir_all(&gw.record).unwrap();
+    let away = gw.dir.path("away");
+    fs::rename(&gw.record, &away).unwrap();
     fs::write(&gw.record, b"not a folder").unwrap();
     let response = approve(&mut client, &id);
     assert_eq!(response["ok"], false, "{response}");
     assert_eq!(response["error"], "record_failed", "{response}");
     assert!(executor.requests().is_empty());
+
+    // A decline without its line leaves the plan waiting, and no later check line speaks of it.
+    let response = client.send(&decline(&id));
+    assert_eq!(response["error"], "record_failed", "{response}");
+    fs::remove_file(&gw.record).unwrap();
+    fs::rename(&away, &gw.record).unwrap();
+    assert_eq!(shown(&mut client, &id)["state"], "pending");
+    server.set_reply("inspect ssh_password_login", Reply::value("disabled"));
+    let response = run_check(&mut client, r#"{"op":"check"}"#);
+    let entry = line_of(response["lines"].as_array().unwrap(), "ssh-password-login");
+    assert_eq!(entry["state"], "clean", "{entry}");
+    assert_eq!(entry["not_changed_by_seawall"], Value::Null, "{entry}");
 }
 
 #[test]

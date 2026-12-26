@@ -574,6 +574,7 @@ fn an_item_of_sudo_rules_has_the_whole_line_as_its_key() {
     let first = "/etc/sudoers.d/90-cloud-init-users debian ALL NOPASSWD ALL";
     let second = "/etc/sudoers.d/90-cloud-init-users guest ALL NOPASSWD ALL";
     let keys = |outcome: ReadOutcome| {
+        let cut = matches!(outcome, ReadOutcome::Partial { .. });
         let evaluation = evaluate(
             check,
             Some("debian 13"),
@@ -581,6 +582,7 @@ fn an_item_of_sudo_rules_has_the_whole_line_as_its_key() {
             &[],
         );
         assert_eq!(evaluation.state, State::Finding);
+        assert_eq!(evaluation.read_failed, cut);
         evaluation
             .items
             .iter()

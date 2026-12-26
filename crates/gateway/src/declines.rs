@@ -169,10 +169,12 @@ impl Declines {
     /// shows that a declined finding is gone: `plan_id`, `item`, which is the argument of the plan, and
     /// `since`. `event` has its time.
     ///
-    /// A `clean` line shows it. A finding line shows it for an item that is missing, but not when a read
-    /// failed, because a value that broke off can hide an item. Any other state shows nothing. After
-    /// `MAX_MARKS` entries, `not_changed_by_seawall_more` has the number of the others.
-    pub fn add_marks(&self, event: &mut Event, host_key: &str) {
+    /// A `clean` line shows it. A finding line shows it for an item that is missing, but not with
+    /// `read_failed`, because a value that broke off or that the check cannot use can hide an item. The
+    /// line itself does not say this of each value ([`check_flow::Line::read_failed`]). Any other state
+    /// shows nothing. After `MAX_MARKS` entries, `not_changed_by_seawall_more` has the number of the
+    /// others.
+    pub fn add_marks(&self, event: &mut Event, host_key: &str, read_failed: bool) {
         let outputs = &event.outputs;
         let (Some(target), Some(check)) = (
             event.target.as_deref(),
@@ -180,14 +182,9 @@ impl Declines {
         ) else {
             return;
         };
-        let read_failed = || {
-            let results = outputs.get("results").and_then(Value::as_array);
-            let mut results = results.into_iter().flatten();
-            results.any(|result| result.get("read_reason").is_some_and(|r| !r.is_null()))
-        };
         let whole = match event.state {
             Some(State::Clean) => true,
-            Some(State::Finding) => !read_failed(),
+            Some(State::Finding) => !read_failed,
             _ => false,
         };
         if !whole {
@@ -360,25 +357,25 @@ mod tests {
         event(kind, action, T0, outputs)
     }
 
-    fn check_line(check: &str, state: State, time: &str, items: &[&str], failed: bool) -> Event {
+    fn check_line(check: &str, state: State, time: &str, items: &[&str]) -> Event {
         let items: Vec<Value> = items
             .iter()
             .map(|key| json!({ "key": key, "fields": [] }))
             .collect();
-        let mut result = json!({ "fact": "f", "value": "v" });
-        if failed {
-            result["read_reason"] = json!("read_failed");
-        }
-        let outputs = json!({ "check": check, "items": items, "results": [result] });
+        let outputs = json!({ "check": check, "items": items });
         let mut line = event(Kind::Check, "check", time, outputs);
         line.state = Some(state);
         line
     }
 
-    /// What the gateway does with a check line of the machine: the marks, then the fold. Gives the
-    /// `plan_id`, the `item` and the `since` of each mark.
-    fn checked(memory: &mut Declines, host: &str, mut line: Event) -> Vec<(String, Value, String)> {
-        memory.add_marks(&mut line, host);
+    /// What the gateway does with a check line of the machine and its `read_failed`: the marks, then the
+    /// fold. Gives the `plan_id`, the `item` and the `since` of each mark.
+    fn checked(
+        memory: &mut Declines,
+        host: &str,
+        (mut line, read_failed): (Event, bool),
+    ) -> Vec<(String, Value, String)> {
+        memory.add_marks(&mut line, host, read_failed);
         memory.event(&line, &Library::built_in().unwrap());
         let marks = line.outputs.get("not_changed_by_seawall").cloned();
         let text = |v: &Value| v.as_str().unwrap().to_owned();
@@ -421,7 +418,7 @@ mod tests {
         let mut short = declined.to_vec();
         short[0].outputs.as_object_mut().unwrap().remove("block");
         let line =
-            |check, state, items: &[&str], failed| check_line(check, state, T1, items, failed);
+            |check, state, items: &[&str], failed| (check_line(check, state, T1, items), failed);
         use State::{CheckFailed, Clean, Finding, NotChecked};
         let host_a = host("A");
         let gone = [LOGIN];
@@ -437,7 +434,7 @@ mod tests {
                 "a failed check",
                 declined.to_vec(),
                 &host_a,
-                line(LOGIN, CheckFailed, &[], true),
+                line(LOGIN, CheckFailed, &[], false),
                 &[],
             ),
             (
@@ -524,15 +521,15 @@ mod tests {
     fn the_time_stays_that_of_the_first_line_until_the_finding_is_back() {
         let login = block("p0000000000000001", None);
         let mut memory = memory(&[plan_line(Kind::Decline, "fix_decline", &login)]);
-        let clean = |time| check_line(LOGIN, State::Clean, time, &[], false);
+        let clean = |time| (check_line(LOGIN, State::Clean, time, &[]), false);
         let since = |marks: Vec<(String, Value, String)>| marks[0].2.clone();
         assert_eq!(since(checked(&mut memory, &host("A"), clean(T1))), T1);
         // A check that failed shows nothing and changes nothing.
-        let failed = check_line(LOGIN, State::CheckFailed, T1, &[], true);
-        checked(&mut memory, &host("A"), failed);
+        let failed = check_line(LOGIN, State::CheckFailed, T1, &[]);
+        checked(&mut memory, &host("A"), (failed, false));
         assert_eq!(since(checked(&mut memory, &host("A"), clean(T2))), T1);
-        let back = check_line(LOGIN, State::Finding, T2, &["ssh_password_login"], false);
-        checked(&mut memory, &host("A"), back);
+        let back = check_line(LOGIN, State::Finding, T2, &["ssh_password_login"]);
+        checked(&mut memory, &host("A"), (back, false));
         assert_eq!(since(checked(&mut memory, &host("A"), clean(T2))), T2);
     }
 
@@ -546,8 +543,8 @@ mod tests {
                 line
             })
             .collect();
-        let mut line = check_line(ACCOUNT, State::Clean, T1, &[], false);
-        memory(&accounts).add_marks(&mut line, &host("A"));
+        let mut line = check_line(ACCOUNT, State::Clean, T1, &[]);
+        memory(&accounts).add_marks(&mut line, &host("A"), false);
         let marks = line.outputs["not_changed_by_seawall"].as_array().unwrap();
         assert_eq!(marks.len(), MAX_MARKS);
         assert_eq!(line.outputs["not_changed_by_seawall_more"], 3);

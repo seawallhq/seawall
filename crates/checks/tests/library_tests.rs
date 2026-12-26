@@ -1611,6 +1611,16 @@ fn a_module_line_beats_the_file() {
         run(complete("9"), partial(other)),
         failed_with("output_limit")
     );
+    // A weak rule hides a rule whose value cannot be used, and the evaluation says so.
+    let hidden = rules(&["deny=100", &format!("deny={}", "9".repeat(40))]);
+    for (stack, read_failed) in [(&one_weak, false), (&hidden, true)] {
+        let reads = [
+            (file.clone(), complete("5")),
+            (key(Fact::PamStack, &["common-auth"]), complete(stack)),
+        ];
+        let e = evaluate(&check, Some("debian 13"), &reads, &[]);
+        assert_eq!((e.state, e.read_failed), (State::Finding, read_failed));
+    }
     // With no outcome for the stack, the check fails.
     let e = evaluate(&check, Some("debian 13"), &[(file, complete("5"))], &[]);
     assert_eq!(e.reason.as_deref(), Some("read_failed"));

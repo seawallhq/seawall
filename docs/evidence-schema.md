@@ -367,9 +367,13 @@ A `check` line can show that a declined finding is gone, while Seawall did not c
 
 *   `plan_id` is the declined plan. When a finding was declined more than once, it is the last one.
 *   `item` is the argument of that plan. It is `null` for a check that takes none.
-*   `since` is the `time` of the first `check` line that showed the finding gone. Later lines copy it. It starts again when the finding came back in between.
+*   `since` is the `time` of the first such line that showed the finding gone. Later lines copy it. It starts again when the finding came back in between.
 
-The gateway adds an entry to a `clean` line. It also adds one to a `finding` line that does not have the item, when no read of the check failed. The host key of the target must be the one in the block of the declined plan. An `intent` line with action `apply` or `reverse` means that Seawall did change a setting. It ends the entries of that step on the target, for the same account or port.
+Only the `check` lines of the runs `check` and `retest` have these entries. The `check` lines of `fix_plan` have none, so a `clean` one there starts no `since`.
+
+In a run, the gateway adds an entry to a `clean` line. It also adds one to a `finding` line that does not have the item, when no read of the check failed. A read whose value the check cannot use counts as failed too. Its result then has a `value` and no `read_reason`.
+
+The host key of the target must be the one in the block of the declined plan. An `intent` line with action `apply` or `reverse` means that Seawall did change a setting. It ends the entries of that step on the target, for the same account or port.
 
 A line has at most 20 entries. `not_changed_by_seawall_more` then holds the number of the others. Both fields are missing when there is nothing to say. They change no state.
 

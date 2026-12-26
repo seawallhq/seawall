@@ -70,6 +70,9 @@ pub struct Line {
     pub reason: Option<String>,
     /// The items of a finding, empty for any other state.
     pub items: Vec<FindingItem>,
+    /// Whether the finding can lack an item, because a value could not be used
+    /// ([`checks::library::Evaluation::read_failed`]).
+    pub read_failed: bool,
     /// The `outputs` of the record line.
     pub outputs: Value,
     /// The reads that the line used: `os_release` first, then the check's own reads. The
@@ -411,6 +414,7 @@ fn evaluate(
             state: State::NotChecked.as_str(),
             reason: Some(NO_CHECKS_FOR_DISTRIBUTION.to_string()),
             items: Vec::new(),
+            read_failed: false,
             outputs,
             reads: vec![os_release_key.clone()],
         });
@@ -482,6 +486,7 @@ fn evaluate(
             state,
             reason: evaluation.reason,
             items: evaluation.items,
+            read_failed: evaluation.read_failed,
             outputs,
             reads,
         });
@@ -883,6 +888,7 @@ mod tests {
                 state: "not_checked",
                 reason: Some("no_checks_for_distribution".to_string()),
                 items: Vec::new(),
+                read_failed: false,
                 outputs: json!({
                     "check": null,
                     "checks": 0,

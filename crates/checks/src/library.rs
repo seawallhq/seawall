@@ -430,6 +430,10 @@ pub struct Evaluation {
     /// differ, such as two units that listen on one port of two addresses. An accepted key covers
     /// each of them.
     pub items: Vec<FindingItem>,
+    /// For a finding: whether a value that counted was missing, cut, or not one that the check can use.
+    /// The finding can then lack an item that the target has, and its `reason` does not say so. False
+    /// for any other state.
+    pub read_failed: bool,
 }
 
 /// One item of a finding: the account, path, port, package or unit, and its fields.
@@ -548,7 +552,11 @@ impl HealthSpec {
 
 /// The result of one read of a check.
 enum ReadResult {
-    Finding(Vec<FindingItem>),
+    Finding {
+        items: Vec<FindingItem>,
+        /// Whether a part of the value was cut or could not be used, so that an item can be missing.
+        failed: bool,
+    },
     Clean,
     Failed(String),
 }
@@ -713,6 +721,7 @@ impl Check {
             requirement: None,
             reads,
             items: Vec::new(),
+            read_failed: false,
         };
         let Some(distribution) = context.distribution else {
             return ended(State::CheckFailed, "no_distribution", Vec::new());
@@ -724,6 +733,7 @@ impl Check {
                 requirement: None,
                 reads: Vec::new(),
                 items: Vec::new(),
+                read_failed: false,
             };
         }
         let reads = self.needed_reads();
@@ -740,7 +750,7 @@ impl Check {
             .iter()
             .map(|read| read_result(read, distribution, context.reads, context.today))
             .collect();
-        let is_finding = |r: &ReadResult| matches!(r, ReadResult::Finding(_));
+        let is_finding = |r: &ReadResult| matches!(r, ReadResult::Finding { .. });
         let finding = match self.combine {
             Combine::Any => results.iter().any(is_finding),
             Combine::All => results.iter().all(is_finding),
@@ -749,11 +759,17 @@ impl Check {
                 .is_some_and(|(first, rest)| is_finding(first) && rest.iter().any(is_finding)),
         };
         if finding {
+            let read_failed = results.iter().any(|r| {
+                matches!(
+                    r,
+                    ReadResult::Failed(_) | ReadResult::Finding { failed: true, .. }
+                )
+            });
             let mut items: Vec<FindingItem> = Vec::new();
             // A long value of a target can give tens of thousands of items.
             let mut seen: HashSet<FindingItem> = HashSet::new();
             for result in results {
-                if let ReadResult::Finding(found) = result {
+                if let ReadResult::Finding { items: found, .. } = result {
                     for item in found {
                         if seen.insert(item.clone()) {
                             items.push(item);
@@ -767,6 +783,7 @@ impl Check {
                 requirement: None,
                 reads,
                 items,
+                read_failed,
             };
         }
         let failed: Vec<&str> = results
@@ -785,6 +802,7 @@ impl Check {
                 requirement: None,
                 reads,
                 items: Vec::new(),
+                read_failed: false,
             },
         }
     }
@@ -951,6 +969,7 @@ fn module_result(
     let mut any_rule = false;
     let mut items: Vec<FindingItem> = Vec::new();
     let mut failed = cut.cloned();
+    let mut own_failed = false;
     for rule in rules.split('\n') {
         let fields: Vec<&str> = rule.split(' ').collect();
         let (Some(module), Some(arguments)) = (
@@ -973,23 +992,34 @@ fn module_result(
             Err(unexpected) => ReadResult::Failed(unexpected.reason().to_string()),
         };
         match result {
-            ReadResult::Finding(found) => items.extend(found.into_iter().map(|i| FindingItem {
-                key: i.key,
-                fields: vec![word.to_string()],
-            })),
+            ReadResult::Finding { items: found, .. } => {
+                items.extend(found.into_iter().map(|i| FindingItem {
+                    key: i.key,
+                    fields: vec![word.to_string()],
+                }))
+            }
             ReadResult::Clean => {}
             ReadResult::Failed(reason) => failed = failed.or(Some(reason)),
         }
     }
     if from_file || (!any_rule && cut.is_none()) {
         match own {
-            ReadResult::Finding(found) => items.extend(found),
+            ReadResult::Finding {
+                items: found,
+                failed,
+            } => {
+                items.extend(found);
+                own_failed = failed;
+            }
             ReadResult::Clean => {}
             ReadResult::Failed(reason) => failed = failed.or(Some(reason)),
         }
     }
     match failed {
-        _ if !items.is_empty() => ReadResult::Finding(items),
+        _ if !items.is_empty() => ReadResult::Finding {
+            items,
+            failed: own_failed || failed.is_some(),
+        },
         Some(reason) => ReadResult::Failed(reason),
         None => ReadResult::Clean,
     }
@@ -1011,17 +1041,23 @@ fn value_result(
         && read.key.fact.value_form().unset_words().contains(&value)
     {
         return if finding {
-            ReadResult::Finding(vec![FindingItem {
-                key: read.key.item_key(),
-                fields: vec![value.to_string()],
-            }])
+            ReadResult::Finding {
+                items: vec![FindingItem {
+                    key: read.key.item_key(),
+                    fields: vec![value.to_string()],
+                }],
+                failed: false,
+            }
         } else {
             ReadResult::Clean
         };
     }
     match finding_items(read, comparison, value, today) {
         Ok(items) if items.is_empty() => ReadResult::Clean,
-        Ok(items) => ReadResult::Finding(items),
+        Ok(items) => ReadResult::Finding {
+            items,
+            failed: false,
+        },
         Err(unexpected) => ReadResult::Failed(unexpected.reason().to_string()),
     }
 }
@@ -1049,7 +1085,10 @@ fn own_result(
                 }
                 Some(lines) if comparison.proves_on_partial() => {
                     match finding_items(read, comparison, lines, today) {
-                        Ok(items) if !items.is_empty() => ReadResult::Finding(items),
+                        Ok(items) if !items.is_empty() => ReadResult::Finding {
+                            items,
+                            failed: true,
+                        },
                         _ => ReadResult::Failed(reason.clone()),
                     }
                 }

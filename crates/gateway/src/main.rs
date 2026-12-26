@@ -2669,9 +2669,11 @@ impl Gateway {
                 state: Some(record_state(line.state)),
             };
             let host_key = scope::fingerprint(&target.host_key);
+            let read_failed = line.read_failed;
             // The marks need the time of the line, and the order of the record.
             let written = self.write_run_event(run, entry, |event| {
-                self.lock_declines().add_marks(event, &host_key);
+                self.lock_declines()
+                    .add_marks(event, &host_key, read_failed);
                 Ok(())
             });
             if written.is_none() {
@@ -4920,6 +4922,16 @@ pub(crate) mod tests {
             ),
             (
                 &decline(json!("a\u{202e}b"), &digest),
+                ap,
+                "malformed_request",
+            ),
+            (
+                &decline(json!("a\u{a0}b"), &digest),
+                ap,
+                "malformed_request",
+            ),
+            (
+                &decline(json!("a\u{2800}b"), &digest),
                 ap,
                 "malformed_request",
             ),

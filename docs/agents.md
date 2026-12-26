@@ -1236,7 +1236,8 @@ reason, Ctrl-C stops:
 ```
 
 The record keeps the reason, and nobody can remove it later.
-The reason has at most 600 characters on one line, with no control character and no invisible character.
+The reason has at most 600 characters on one line.
+It has no control character, no invisible character and no blank except the ordinary space.
 For another text, the command prints `Use at most 600 characters, on one line, with no control characters.` and asks again.
 No option gives the reason, and none leaves the question out.
 The end of the input declines nothing.
@@ -2815,7 +2816,8 @@ An agent never runs it.
 A stopped gateway still runs it, because it starts nothing.
 
 *   `reason` is null, or at most 600 characters on one line.
-    It has no control character, no line separator, and no character that is invisible or changes the direction of the text.
+    It has no control character, no line separator and no blank except the ordinary space.
+    It has no character that is invisible or changes the direction of the text.
 *   `commands_sha256` is the SHA-256 of the commands by hand that the command line prints after the decline.
     It is 64 lower-case hexadecimal characters, and the gateway checks only this form.
 
