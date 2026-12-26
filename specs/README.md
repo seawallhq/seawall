@@ -105,6 +105,8 @@ Record.tla still models where a `fix_plan` with no finding writes its one line, 
 
 Record.conform.cfg allows 4 restarts of the gateway (`MaxRestarts`). Each restart writes at most one recovery line for a plan. So the converter stops with exit 1, and names the plan, when a plan has more than 4 recovery lines. A unit test of the converter checks that its bound equals the config's. A line of `fix_settle` needs no restart, so it does not count.
 
+With this bound, the Record check of a plan of [docs/runs/fixes/](../docs/runs/fixes/README.md) takes at most 0.05 seconds and 10 MiB of memory. The measurement ran on all 12 plans, on a laptop with 10 cores.
+
 ### Unlogged steps
 
 A record holds only the lines that the gateway writes. Record.tla sends requests to the executor and stops or restarts the gateway with no line. FixFlow.tla runs the helper on the target with no line. `-hidden <n>` allows up to n unlogged steps before each line. The bounds come from a measurement on [docs/runs/fixes/](../docs/runs/fixes/README.md):
@@ -150,7 +152,9 @@ everystate conform -config specs/SignedPlans.conform.cfg -hidden 1 -trace signed
 
 [SignedPlans.conform.cfg](SignedPlans.conform.cfg) has seven blocks, the enrolled key `k1`, the rogue key `k3`, one helper process with the signed recipe, and a clock up to 6. Every guard is `TRUE`, and the config checks `OnlyValidPlansApply`.
 
-The converter gives each plan id a block number, 1 to 7, in the order of its first `apply` or `cancel`. The range's approver key becomes `k1`, and the key that no approvers file enrolls becomes `k3`. The role of a call gives only its message: the block, the signer, and whether the block was altered.
+The converter gives each plan id a block number, 1 to 7, in the order of its first `apply` or `cancel`. The range's approver key becomes `k1`, and the key that no approvers file enrolls becomes `k3`. The role of a call gives its message: the block, the signer, and whether the block was altered. When the helper must refuse the call, the role also gives the reason.
+
+The file must hold each call of the case exactly once. These are the `cancel`, the `reverse` of `signed`, and an `apply` for every role of the table but `cancel`. When a call is missing or comes a second time, the converter stops with exit 1 and writes no trace. `everystate conform` cannot see that a call is missing.
 
 | Role | Message |
 | --- | --- |
@@ -163,7 +167,7 @@ The converter gives each plan id a block number, 1 to 7, in the order of its fir
 
 The observed fields give the outcome:
 
-*   Refused: exit 64, no standard output, a standard error of `seawall-helper: refused: <reason>`, and an unchanged object. The trace has a `Start` that leaves the helper process idle. For `replayed` and `cancelled`, it has a `Start`, a `TakeLock` and a `Claim` that changes nothing. The helper refuses a used nonce under the lock.
+*   Refused: exit 64, no standard output, a standard error of `seawall-helper: refused: <reason>`, and an unchanged object. For `replayed` and `cancelled`, the reason must be `plan_replayed`. For the first five roles of the table, it must be the name of the role. A refusal of `signed` or `cancel` stops the converter with exit 1. The trace has a `Start` that leaves the helper process idle. For `replayed` and `cancelled`, it has a `Start`, a `TakeLock` and a `Claim` that changes nothing. The helper refuses a used nonce under the lock.
 *   Applied: exit 0, no output on either stream, and a changed object. The trace has a `Start`, a `TakeLock` and a `Claim` that adds the apply to `applied`. The `ok` of the new entry is what the model computes for the message. So the apply of an invalid message adds an entry that `Claim` never adds with every guard on. The trace then does not conform.
 *   Cancelled, for the role `cancel` only: exit 0, no output on either stream, and an unchanged object. The trace has one `Cancel`, which adds the block to `used` and `nonces`.
 *   Any other combination, or a null `changed`, stops the converter with exit 1.
@@ -176,7 +180,7 @@ The case signs its blocks itself, outside the gateway. The trace starts with a `
 
 `NotAfter(b)` is `2b - 1`. Before the call of the `plan_expired` block, the trace ticks the clock to one past that block's `not-after`. In the range case, that block is block 3, and the clock reaches 6. Every other block is valid at its call.
 
-[scripts/tests/test_signed_plans_conform.sh](../scripts/tests/test_signed_plans_conform.sh) converts the fixture `crates/record-trace/tests/fixtures/signed-plans.jsonl`, which must conform. Five altered copies must not conform. In four of them, the replayed, the unsigned, the expired or the cancelled plan applied. In the fifth, the unsigned plan applied right before the signed plan, while the signed block is in `seen`.
+[scripts/tests/test_signed_plans_conform.sh](../scripts/tests/test_signed_plans_conform.sh) converts the fixture `crates/record-trace/tests/fixtures/signed-plans.jsonl`, which must conform. Four altered copies must not conform: in each, the replayed, the unsigned, the expired or the cancelled plan applied.
 
 ## Known gaps
 
