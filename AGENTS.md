@@ -207,14 +207,14 @@ A task keeps the records mode that it began in. `records.mjs mode <round folder>
 *   `## Follow-ups` records hold the P2 and P3 findings that a step left (rule 13). A later step posts a new one.
 *   The `## Code review` record holds the `code-review` skill output and its triage. Only the code-review step of the runner posts it, or in the manual flow the coordinator's code-review run. A fix or the closing line goes into a new `## Code review (continued)` record. The last `Blocking issues:` line of these records, in posting order, must be `Blocking issues: none`.
 *   The `## Coordinator decisions` record holds each decision of rules 15 and 17 with its `Accepted by:` line. The coordinator posts it.
-*   The `## Records` block is the file `block.md` of the record store. It has seven lines, each alone on its line: `Spec review: <required|not required>`, `Spec verdict: <the last Final verdict: line of the spec rounds>` (`Spec verdict: none` when the spec review is not required), `Diff verdict: <the last Final verdict: line of the diff rounds>`, `Last reviewed head: <full sha>`, `Blocking issues: none` (`Blocking issues: pending` before the code review), `Task process: <source>@<full sha>` and `check.sh: PASS <full sha>` (rule 7). In a small change, `Diff verdict: none`, `Last reviewed head: none` and `Blocking issues: pending` stand until its one diff round. The step that posts a round updates the block with `records.mjs block <round folder> --set "<Key>: <value>"`.
+*   The `## Records` block is the file `block.md` of the record store. It has seven lines, each alone on its line: `Spec review: <required|not required>`, `Spec verdict: <the last Final verdict: line of the spec rounds>` (`Spec verdict: none` when the spec review is not required), `Diff verdict: <the last Final verdict: line of the diff rounds>`, `Last reviewed head: <full sha>`, `Blocking issues: none` (`Blocking issues: pending` before the code review), `Task process: <source>@<full sha>` and `check.sh: PASS <full sha>` (rule 7). In a small change, `Diff verdict: none`, `Last reviewed head: none` and `Blocking issues: pending` stand until its one diff round. When that round makes the change full, `Blocking issues: pending` stands until the second code review (rule 7). The step that posts a round updates the block with `records.mjs block <round folder> --set "<Key>: <value>"`.
 *   The `Task process:` line names the version of the task process that built the change, so review rounds, findings and time can be compared before and after each change to the process. From now on, the only form of the line is `Task process: skills@<full sha>`: `<source>` is `skills` and the sha is the commit of the installed skills checkout, as `scripts/task-process.sh` of the global task skill prints it. The runner's publish step writes the line and replaces it at each later publish. A task built by the former repository copy of the skill keeps its line of the repository form, `<repository name>@<sha>`, which `scripts/merge.sh` and `scripts/rebase-clean.sh` still accept. `scripts/rebase-clean.sh` keeps a `skills@` line as it is and skips its lookup of the repository form.
 
 Every record is written to a file in the round folder and posted after `scripts/check-comment.sh <file>` passes. A comment on a pull request gets the same check first. That script refuses a secret that gitleaks finds, a local absolute path, an AI attribution line, and a file over 65,536 characters, GitHub's limit for a comment. A refusal posts nothing and escalates. A posted record is never edited or deleted.
 
 A change is full when its size is 500 lines or more, or when it touches one of these:
 
-*   a lock or concurrent code;
+*   a lock, or async or concurrent code;
 *   stored state or its format;
 *   authentication, permissions, secrets or another security rule;
 *   a merge gate or a gate file;
@@ -222,13 +222,15 @@ A change is full when its size is 500 lines or more, or when it touches one of t
 *   a deployment, a migration or another remote or privileged write;
 *   a public API.
 
-An `[⚠️ UNVERIFIED]` or `[⏳ ACK]` tag above the legend line `### 🔍 Assumption Lifecycle Legend:` of the checklist also makes it full. Every other change is small. A full change needs a spec review, and a small one needs none.
+An `[⚠️ UNVERIFIED]` or `[⏳ ACK]` tag above the legend line `### 🔍 Assumption Lifecycle Legend:` of the checklist also makes it full.
 
 Three more reasons make a change full:
 
 *   a change in `crates/helper` or `crates/protocol`;
 *   a new direct dependency. A version update of one that is there already does not count;
 *   a change of a merge gate: `scripts/check.sh`, `scripts/merge.sh`, `scripts/rebase-clean.sh`, `.githooks/`, `.claude/hooks/`, `.github/workflows/`, or a rule of this file on review, merge or push. Another edit of this file does not count, and neither does a version update of an action that is there already, except in a gate file (rule 8), where every change counts.
+
+Every other change is small. A full change needs a spec review, and a small one needs none.
 
 What the words mean:
 
@@ -239,7 +241,9 @@ What the words mean:
 
 The runner counts the lines once, after the build. In the manual flow, the builder writes the size in the checklist, and the coordinator counts after the build. In the one diff round of a small change (rule 15), the reviewer judges by the lists and not by lines. The count and the reviewer can make a small change full, and nothing makes a full change small.
 
-A change that is made full after the build keeps `Spec review: not required` and `Spec verdict: none`. No spec review is made up for, and the diff rounds check the change against the checklist.
+A change that is made full after the build keeps `Spec review: not required` and `Spec verdict: none`. Its `Change size:` line becomes full. No spec review is made up for, and the diff rounds check the change against the checklist.
+
+A change in `crates/helper` or `crates/protocol` that was called small by mistake does not merge before a fresh reviewer has also reviewed its plan. The coordinator starts that review as a `(decision)` round.
 
 The checklist also holds:
 
@@ -435,7 +439,7 @@ When a P0 or P1 is still open after round 3, the builder stops and escalates to 
 *   Approve a fix: the builder makes that fix. One decision round follows.
 *   Stop: the coordinator closes the pull request and splits or drops the Macro task.
 
-A P0 or P1 in the decision round goes to the owner. A `(decision)` round runs only when a `## Coordinator decisions` record has an entry for it with `Accepted by: coordinator` or `Accepted by: owner`.
+A P0 or P1 in the decision round goes to the owner. A `(decision)` round runs only when a `## Coordinator decisions` record has an entry for it with `Accepted by: coordinator` or `Accepted by: owner`. The review of a plan that rule 3 asks for after the build is such a round, with an entry too.
 
 ### 16. One fix-diff review after the code review
 
@@ -443,7 +447,7 @@ In a full change, the code-review fixes get one diff-review round whose input is
 
 In a small change, the one round of rule 15 reviews them with the rest.
 
-A second code review of the same head runs in two cases only: a full change whose first review found nothing at all, or a first review with no important finding that was denied a read that it needed. The code review that follows when a small change is made full does not count here. It always runs, also on the same head, and its record is `## Code review (continued)`.
+A second code review of the same head runs in two cases only: a full change whose first review found nothing at all, or a first review with no important finding that was denied a read that it needed. The code review that follows when the one diff round makes a small change full does not count here. It always runs, also on the same head, and its record is `## Code review (continued)`.
 
 *   An important finding has the severity `important` or no severity, or is a nit whose triage says "treated as important".
 *   A denied read means that the permissions refused the read of a file of the repository, the skill or the round folder that the review needed. A page or a service that it did not reach does not count.
