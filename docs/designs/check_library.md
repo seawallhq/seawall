@@ -1277,6 +1277,9 @@ The firewall fixtures of `nft_input` were recorded in containers, because the cl
 The facts `listening_ports`, `firewall_input` and `seawall_tables` read the text form of `nft list ruleset`, as `listening` does.
 The JSON form does not show the ports of ufw's multi-port rules, and `nft` of Ubuntu 24.04 does not print the `dormant` flag in it.
 The helper reads the tables of the families `ip`, `ip6` and `inet`, leaves out tables with `flags dormant`, and follows each input base chain through its jumps and gotos.
+Only a chain of the type `filter` counts as an input base chain.
+The kernel passes a new connection through an input chain of the type `nat` only while something makes it track connections, such as a `ct` match in another chain.
+So the policy and the rules of a `nat` chain close no port, open none and guard nothing here, and such a chain shows no manager.
 The matches of a jump count for every rule that it leads to.
 One reader serves these facts and `listening`, and it reads what a rule lets in like this:
 
@@ -1291,6 +1294,10 @@ One reader serves these facts and `listening`, and it reads what a rule lets in 
     `firewall_input` takes such a match as unknown.
 *   **IPv6 next header.** `ip6 nexthdr` looks only at the first header after the IPv6 header, and TCP or UDP can stand behind an extension header.
     So it rules them out only when it is not negated and none of its values is an extension header that the kernel steps over: hop-by-hop options, routing, fragment or destination options.
+*   **Missing options and chunks.** A packet of any protocol has no TCP option and no SCTP chunk, so a match that a missing one can meet implies no protocol.
+    Examples are `sctp chunk data missing`, `tcp option maxseg != exists` and `sctp chunk data vmap { missing : accept }`.
+    The protocol follows only from `exists`, from `!= missing`, from a field of the option or the chunk, such as `sctp chunk data flags`, and from a raw option, such as `tcp option @34,8,8`.
+    The helper looks at the form of the match and not at its elements, so any set or map of a chunk implies no protocol.
 *   **Statements.** The value after `set` or `to` is no match, except the keys of a map that looks it up.
 *   **Conntrack.** The source of `ct original` limits an accept, and the source of `ct reply` does not, because it is the server.
 
@@ -1299,6 +1306,7 @@ What the helper cannot know limits nothing, so the answer is then on the open si
 *   A match that the helper does not know, also one that no packet meets, such as `ct mark vmap { 0x1 : accept }`.
 *   An element for a destination address, a mark or another value that the packet does not have.
 *   A `drop` that stands before an accept.
+*   An input chain of the type `nat` with `policy drop` or a drop rule, also when something tracks connections and the chain does drop.
 *   A source under a mask that shares addresses with another accept, for `listening`: the shared addresses count twice.
     So `ip saddr & 0.0.0.1 == 0.0.0.1 accept` with `ip saddr 0.0.0.0/1 accept` gives `allowed`, although a quarter of the addresses cannot get in.
 *   A negated source, and a negated concatenation such as `ip saddr . tcp dport != { 10.1.1.1 . 22 }`.
@@ -1335,6 +1343,9 @@ The helper reads both forms of `recent`, and it keeps a rule whose line starts w
 Any other comment is an unknown match, and none of its words is read as a part of the rule: the name of a set or of a `recent` list can be `accept` or `reject`.
 The matches after a comment count when its end is clear, as for `recent`, `match-set` and `#conn`.
 Otherwise they are left out up to the counter, which leaves the accept or jump of the rule with fewer matches, so an open port is not hidden.
+A quote inside a name or a comment can make the number of quotes in the rule odd.
+nftables 1.0.2 prints such a name without quotes, and every version takes a comment with a quote as JSON and prints that quote without an escape.
+A log prefix that ends in `comment ` can then hide the verdict when more quoted text follows, and `listening` can say `blocked` for an open port.
 
 A rule of iptables with the target `NFQUEUE` prints as `queue`, or as `xt target "NFQUEUE"` when the extension files of iptables are missing.
 Both count as an accept, because a program decides about the packet.

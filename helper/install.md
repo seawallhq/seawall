@@ -531,7 +531,7 @@ A shell of each account cannot write to the key file, rename `.ssh` or make a fi
 | `sshd_option` | A keyword of the SSH server in lower case that matches `^[a-z][a-z0-9]{1,40}$`, such as `permitrootlogin` | The keyword's value in `sshd -T`. A keyword that `sshd -T` prints on several lines, such as `port` or `allowgroups`, gives one value per line in the same order. `unset` when `sshd -T` prints no line of the keyword. `setenv`, `forcecommand`, `authorizedkeyscommand`, `authorizedprincipalscommand` and `subsystem` give `set`, `none` or `unset`, never the value |
 | `sshd_host_keys` | None | `<path> <type> <mode> <owner> <group>` for each file that a `hostkey` line of `sshd -T` names, one per line and sorted by the path, or `absent` when none of the files exists |
 | `sshd_match_keywords` | None | The keywords that the `Match` blocks of `/etc/ssh/sshd_config` and its `Include` files set, in lower case, one per line and sorted, or `none` |
-| `listening_ports` | None | `<tcp or udp> <port> <local or non-local> <unit> <yes or no>` for each listening socket, or `none`. The lines are sorted, and none appears twice. The unit is the systemd unit that owns the socket, such as `ssh.service`, or `-` when the helper cannot tell. The last word is `yes` when accept rules name the port for every address family of the socket |
+| `listening_ports` | None | `<tcp or udp> <port> <local or non-local> <unit> <yes or no>` for each listening socket, or `none`. The lines are sorted, and none appears twice. The unit is the systemd unit that owns the socket, such as `ssh.service`, or `-` when the helper cannot tell. The last word is `yes` when accept rules name the port for every address family of the socket. An accept rule in an input chain of the type `nat` does not count |
 | `firewall_input` | None | `<manager> <policy> <loopback guard> <SSH limit>`, such as `ufw drop no yes`. The manager is `none`, `ufw`, `firewalld`, `nftables` or `mixed`. The policy is `drop` or `accept`. The last two are `yes` or `no` |
 | `seawall_tables` | None | `<table> <loaded or missing>` for each file `<table>.nft` in `/etc/seawall-target/nftables/`, sorted, or `none`. The table name is `seawall-<plan id>`. The helper leaves out every other file name |
 | `unit` | A unit name that matches `^[A-Za-z0-9@._:-]{1,128}\.(service\|socket\|timer\|mount\|path\|target)$`, with no `@` right before the suffix. A template such as `getty@.service` needs its instance, as in `getty@tty1.service` | `<unit file state> <active state>`, such as `enabled active` or `masked inactive`, or `not-found` for an inactive unit that systemd does not find. The unit file state is `-` for a unit with no unit file. An alias gives the state of its target |
@@ -588,7 +588,7 @@ A check reads the words `unset`, `absent` and `not-found` as not set. When a val
 
 `ssh_password_login` and `sshd_match_keywords` exit 1 when the helper cannot read a folder that an `Include` pattern goes through.
 
-The firewall part of `listening` reads `nft list ruleset` for the address families that the listener serves. A table with `flags dormant` filters nothing and does not count. The value says which source addresses the rules let in to the port:
+The firewall part of `listening` reads `nft list ruleset` for the address families that the listener serves. A table with `flags dormant` filters nothing and does not count. An input chain of the type `nat` does not count either. The kernel does not send every new connection through it. The value says which source addresses the rules let in to the port:
 
 *   `blocked`: an input chain with `policy drop` has no accept rule for the port.
 *   `restricted`: the accept rules for the port together let in some source addresses and not all.
@@ -598,7 +598,7 @@ A rule that hands the packet to a program, such as `queue`, counts as an accept 
 
 While another program replaces the ruleset, `nft list ruleset` can show an input chain for a moment without its `policy drop`. So the helper reads the ruleset a second time when the first read gives `allowed`, and prints the result of the second. The other facts have no such second read. During a load, `firewall_input` can give the policy `accept` by mistake.
 
-`firewall_input` describes all the rules for incoming traffic:
+`firewall_input` describes all the rules for incoming traffic, except those in an input chain of the type `nat`:
 
 *   The policy is `drop` when IPv4 and IPv6 each have an input chain with `policy drop` that no accept rule opens to all traffic. Accept rules count together, so two rules that each accept a different half of the ports open the chain. An accept rule for all traffic of one interface other than `lo`, such as a VPN interface, opens the chain. firewalld gives `accept`, because its chain ends in a reject.
 *   The loopback guard is `yes` when the firewall drops packets with a loopback source address that come from another interface than `lo`.

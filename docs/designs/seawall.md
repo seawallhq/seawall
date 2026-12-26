@@ -547,7 +547,7 @@ They live in `crates/protocol`, and [check_library.md](check_library.md) extends
     `apt_setting <key>` (`true`, `false`, the text of a listed key of APT, or `unset`).
     [check_library.md](check_library.md), "Kernel and boot values", gives the rules of these nine.
     `nonce <nonce>` (`unused`, `held` or `used`: whether the signed block with this nonce, 32 lower-case hex digits, can still change the target, [check_library.md](check_library.md), "Approver-signed plans").
-    The firewall part of `listening` reads `nft list ruleset` and leaves out tables with `flags dormant`: `blocked` when an input chain with `policy drop` has no accept rule for the port, `restricted` when every such accept rule carries a source-address match, and `allowed` otherwise, when the helper is unsure or when the ruleset takes too much work to read ([check_library.md](check_library.md), "Firewall values").
+    The firewall part of `listening` reads `nft list ruleset` and leaves out tables with `flags dormant`: `blocked` when an input chain of the type `filter` with `policy drop` has no accept rule for the port, `restricted` when every such accept rule carries a source-address match, and `allowed` otherwise, when the helper is unsure or when the ruleset takes too much work to read ([check_library.md](check_library.md), "Firewall values").
     A rule that hands the packet to a program, such as `queue`, counts as an accept rule.
     A `ct state` verdict map that accepts only `established` and `related` does not count as an accept rule.
     A rule limited to one address family by an `ip` or `ip6` header match counts only for that family.

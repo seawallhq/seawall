@@ -2,9 +2,9 @@
 //! listening beyond the loopback. The structure of the text, for each fact that reads it, is here
 //! too, and [`super::nft_rules`] reads the rules.
 //!
-//! Only accept rules in base chains with `hook input` and `policy drop`, and in the chains they
-//! reach by `jump` or `goto`, count. A match that is not known counts as matching the port and every
-//! source, so that the answer errs toward `allowed`.
+//! Only accept rules in base chains of the type `filter` with `hook input` and `policy drop`, and in
+//! the chains they reach by `jump` or `goto`, count. A match that is not known counts as matching the
+//! port and every source, so that the answer errs toward `allowed`.
 //!
 //! A server can send any text, also one made to be slow. So each call has one [`Work`], and every
 //! loop that can take more steps than the text is long charges it. At its limit, the call gives its
@@ -154,23 +154,28 @@ pub(super) fn quoted(s: &str) -> String {
     out
 }
 
-/// Removes each `comment "..."`, as `gsub(/comment "[^"]*"/, "")` does.
+/// Removes each `comment "..."`. The word `comment` counts only outside quoted text, so a log prefix
+/// that ends in it stays.
+///
+/// The number of quotes can be odd: nftables 1.0.2 prints the names in a match of iptables without
+/// quotes, and every version prints a quote inside a comment without an escape. Then it is not clear
+/// which text is quoted, and the word counts everywhere.
 pub(super) fn drop_comments(s: &str) -> String {
+    let paired = s.matches('"').count().is_multiple_of(2);
     let mut out = String::new();
     let mut rest = s;
-    while let Some(start) = rest.find("comment \"") {
-        let body = start + "comment \"".len();
-        match rest[body..].find('"') {
-            Some(len) => {
-                out.push_str(&rest[..start]);
-                rest = &rest[body + len + 1..];
-            }
-            None => {
-                // No closing quote here, so awk's match moves on to the next "comment \"".
-                out.push_str(&rest[..body]);
-                rest = &rest[body..];
-            }
-        }
+    while let Some(open) = rest.find('"') {
+        let before = rest[..open]
+            .strip_suffix("comment ")
+            .filter(|before| before.is_empty() || before.ends_with([' ', '\t']));
+        let end = rest[open + 1..].find('"').map(|len| open + 1 + len + 1);
+        let (kept, next) = match (before, end) {
+            (Some(before), Some(end)) => (before, end),
+            (None, Some(end)) if paired => (&rest[..end], end),
+            _ => (&rest[..=open], open + 1),
+        };
+        out.push_str(kept);
+        rest = &rest[next..];
     }
     out.push_str(rest);
     out
@@ -491,7 +496,9 @@ pub(super) struct ChainText<'a> {
     /// The number of its table.
     pub(super) table: usize,
     pub(super) name: &'a str,
-    /// The chain is a base chain with `hook input`.
+    /// The chain is a base chain of the type `filter` with `hook input`. The kernel passes a new
+    /// connection through one of the type `nat` only while something makes it track connections, so
+    /// such a chain closes nothing for certain.
     pub(super) input: bool,
     /// The base chain has `policy drop`.
     pub(super) drop: bool,
@@ -660,8 +667,10 @@ pub(super) fn structure<'a>(ruleset: &'a str, work: &Work) -> Result<Structure<'
             continue;
         }
         if is_hook_line(line) {
-            out.chains[cur].input |= line.contains(" hook input ");
-            out.chains[cur].drop |= line.contains("policy drop;");
+            if line.starts_with("type filter ") {
+                out.chains[cur].input |= line.contains(" hook input ");
+                out.chains[cur].drop |= line.contains("policy drop;");
+            }
             continue;
         }
         if line.starts_with("comment ") || line.starts_with("devices ") {
