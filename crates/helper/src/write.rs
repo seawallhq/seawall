@@ -60,8 +60,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use protocol::recipe::{
-    Action, CONFIRMED, Folder, Guard, Place, PlanId, Recipe, Ruleset, STOPPING, TABLES_FAILED,
-    Table,
+    Action, CONFIRMED, Folder, Guard, Place, PlanId, Recipe, Ruleset, STOPPING, Table,
 };
 use protocol::steps::StepType;
 use protocol::{EXIT_CANNOT, EXIT_CHANGED, EXIT_IN_USE, EXIT_REFUSED};
@@ -72,6 +71,7 @@ use crate::kind::Kind;
 use crate::runner;
 use crate::saved::{Folders, Saved};
 use crate::signature::{self, Call, ClaimError, Reason, SIGNED_DIR};
+use crate::tries::RESTORE_TIME;
 use crate::{Refusal, check_step};
 
 pub use crate::runner::{RealTarget, Target};
@@ -583,6 +583,10 @@ pub fn apply(
         None
     };
 
+    // The reads and listings before a restore leave it a part of the time for new tries. So a busy
+    // `nft` can take back a good step, and the restore still has new tries to show that it worked.
+    let retry_time = target.retry_time();
+    retry_time.set(retry_time.get().saturating_sub(RESTORE_TIME));
     let recipe = &step.recipe;
     if let Err(why) = plan.perform(&recipe.before) {
         return quit(EXIT_CANNOT, why);
@@ -624,6 +628,7 @@ pub fn apply(
     let Err(step_why) = done else {
         return Ok(());
     };
+    retry_time.set(retry_time.get() + RESTORE_TIME);
     if let Err(why) = restore(&plan, &step) {
         return fail_reverse(
             &plan.saved,
@@ -879,14 +884,14 @@ fn keep_and_stop_timer(plan: &Plan<'_>, step: &Step) -> Result<(), Failure> {
     if step.is_firewall() {
         let table = &plan.table;
         match runner::table_loaded(plan.target, table) {
-            Some(true) => {}
-            Some(false) => {
+            Ok(true) => {}
+            Ok(false) => {
                 return quit(
                     EXIT_CANNOT,
                     format!("the table inet {table} is not loaded, so there is no fix to confirm"),
                 );
             }
-            None => return quit(EXIT_CHANGED, TABLES_FAILED),
+            Err(why) => return quit(EXIT_CHANGED, why),
         }
         let marked = plan
             .perform(&step.recipe.keep)
@@ -2350,12 +2355,13 @@ mod tests {
         );
     }
 
-    /// Another program changes the rules while `nft` lists them. One listing that failed with no
-    /// text ends no mode, and a wrong listing never counts as an answer.
+    /// Another program changes the rules while `nft` lists them. One listing that failed ends no mode,
+    /// also with an error text of `nft list tables`, and a wrong listing never counts as an answer.
     #[test]
-    fn a_listing_that_fails_without_a_reason_is_tried_again() {
+    fn a_failed_listing_is_tried_again() {
         type Mode = fn(&Fake) -> Result<(), Failure>;
         const FAILS: (i32, &str) = (1, "");
+        const TEXT: (i32, &str) = (1, "\nError: no\tanswer\n");
         const WRONG: (i32, &str) = (0, "table ip nat\ntable ip nat");
         let apply: Mode = |fake| apply_fw(fake, Some(300));
         let confirm: Mode = |fake| confirm(fake, P);
@@ -2381,6 +2387,7 @@ mod tests {
                 true,
             ),
             (confirm, applied(), LIST, vec![FAILS, LOADED], &ok, true),
+            (confirm, applied(), LIST, vec![TEXT, LOADED], &ok, true),
             (reverse, applied(), LIST, vec![FAILS, (0, "")], &ok, false),
             (
                 reverse,
@@ -2398,10 +2405,27 @@ mod tests {
                 &fail(2, "nft list tables failed. The saved state stays"),
                 true,
             ),
+            (
+                reverse,
+                applied(),
+                LIST,
+                vec![FAILS, TEXT],
+                &fail(
+                    2,
+                    "nft list tables failed: Error: no answer. The saved state stays",
+                ),
+                true,
+            ),
         ];
         let (mut got, mut want) = (Vec::new(), Vec::new());
         for (row, (mode, fake, command, replies, result, stays)) in rows.into_iter().enumerate() {
-            let fake = fake.reply(command, &replies);
+            let replies = replies.into_iter().map(|(code, text)| match code {
+                0 => Reply::Exit(0, text.to_string()),
+                _ => Reply::Error(code, text.to_string()),
+            });
+            fake.replies
+                .borrow_mut()
+                .insert(command.to_string(), replies.collect());
             got.push((row, mode(&fake), fake.saved().exists()));
             want.push((row, result.clone(), stays));
         }
@@ -2409,7 +2433,8 @@ mod tests {
     }
 
     /// The listings of one `apply` have one time for their new tries, because the run holds the lock
-    /// that `load-ruleset` waits for.
+    /// that `load-ruleset` waits for. The restore still gets new tries when the listings before it
+    /// used up their part.
     #[test]
     fn the_listings_of_one_run_share_their_time() {
         let mut fake = fw("list-time")
@@ -2425,8 +2450,9 @@ mod tests {
             )
         );
         let runs = |command| fake.calls().iter().filter(|call| *call == command).count();
-        // With a time for each listing, these are 5 and 7.
-        assert_eq!((runs(FIND), runs(LIST)), (4, 3));
+        // The restore lists 3 times. With a time for each listing, these are 5 and 7, and with no part
+        // for the restore 4 and 3.
+        assert_eq!((runs(FIND), runs(LIST)), (2, 5));
     }
 
     #[test]
@@ -7831,7 +7857,8 @@ mod tests {
         }
 
         /// One run of `mode` on the machine of `machine`. With `faults`, also one more run for each
-        /// call that exits 1 with an error text, that has no program, and for each sync that fails.
+        /// call that exits 1 with an error text (not `nft list tables`), that has no program, and for
+        /// each sync that fails.
         fn run(
             &mut self,
             name: &str,
@@ -7870,8 +7897,13 @@ mod tests {
                     }
                     Event::Call(call, _) => {
                         calls += 1;
-                        let error = Reply::Error(1, "Error: planted\n".to_string());
-                        let exits = fault(&Fault::Call(calls - 1, error));
+                        // One exit 1 of this listing ends nothing: a_failed_listing_is_tried_again.
+                        let first = if call == LIST {
+                            Reply::Missing
+                        } else {
+                            Reply::Error(1, "Error: planted\n".to_string())
+                        };
+                        let exits = fault(&Fault::Call(calls - 1, first));
                         let missing = fault(&Fault::Call(calls - 1, Reply::Missing));
                         // A second list of the same files has its number only.
                         let last = exits.rfind("  files ").unwrap();

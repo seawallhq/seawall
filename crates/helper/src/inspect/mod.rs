@@ -474,33 +474,15 @@ fn ruleset(host: &dyn Host) -> Result<String, Cannot> {
     })
 }
 
-/// How a program failed: `exit <code>` with its [`error_line`], if any, or `ended by a signal`.
+/// How a program failed: `exit <code>` with its [`tries::error_line`], if any, or `ended by a signal`.
 fn program_failure(code: Option<i32>, stderr: &[u8]) -> String {
     let Some(code) = code else {
         return "ended by a signal".to_string();
     };
-    match error_line(stderr).as_str() {
+    match tries::error_line(stderr).as_str() {
         "" => format!("exit {code}"),
         line => format!("exit {code}: {line}"),
     }
-}
-
-/// The most bytes of a program's error text in a reason.
-const MAX_ERROR_LINE: usize = 200;
-
-/// The first line of a program's error text that is not blank, at most [`MAX_ERROR_LINE`] bytes of
-/// it. Each control character is a space, so the reason stays one line of printable text.
-fn error_line(stderr: &[u8]) -> String {
-    let text = String::from_utf8_lossy(stderr);
-    let line = text
-        .lines()
-        .map(|line| line.replace(char::is_control, " "))
-        .find(|line| !line.trim().is_empty())
-        .unwrap_or_default();
-    let line = line.trim();
-    line[..line.floor_char_boundary(MAX_ERROR_LINE)]
-        .trim_end()
-        .to_string()
 }
 
 /// The bytes that the files of one fact may still have.

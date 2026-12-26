@@ -1138,7 +1138,7 @@ impl Text {
     }
 }
 
-/// The reason of a failed [`Call::ListTables`].
+/// The reason of a failed [`Call::ListTables`]. The runner adds the error text of `nft`.
 pub const TABLES_FAILED: &str = "nft list tables failed";
 /// The reason of a failed [`Call::ReloadSsh`].
 const RELOAD_FAILED: &str = "systemctl try-reload-or-restart ssh.service failed";
@@ -1320,15 +1320,12 @@ pub fn lists_table(output: &str, table: &Table) -> bool {
     output.split('\n').any(|l| l == line)
 }
 
-/// The output of [`Call::ListTables`] before the step, or `None` for a failed call.
-pub fn judge_table_absent(output: Option<&str>, table: &Table) -> Result<(), String> {
-    match output {
-        Some(tables) if lists_table(tables, table) => {
-            Err(format!("the table inet {table} already exists"))
-        }
-        Some(_) => Ok(()),
-        None => Err(TABLES_FAILED.to_string()),
+/// The output of [`Call::ListTables`] before the step.
+pub fn judge_table_absent(output: &str, table: &Table) -> Result<(), String> {
+    if lists_table(output, table) {
+        return Err(format!("the table inet {table} already exists"));
     }
+    Ok(())
 }
 
 /// Whether [`Call::FindTable`] found the table after the step.
@@ -1341,13 +1338,12 @@ pub fn judge_table_loaded(found: bool, table: &Table) -> Result<(), String> {
     ))
 }
 
-/// The output of [`Call::ListTables`] after the removal of the table, or `None` for a failed call.
-pub fn judge_table_removed(output: Option<&str>, table: &Table) -> Result<(), String> {
-    match output {
-        Some(tables) if lists_table(tables, table) => Err("nft delete table failed".to_string()),
-        Some(_) => Ok(()),
-        None => Err(TABLES_FAILED.to_string()),
+/// The output of [`Call::ListTables`] after the removal of the table.
+pub fn judge_table_removed(output: &str, table: &Table) -> Result<(), String> {
+    if lists_table(output, table) {
+        return Err("nft delete table failed".to_string());
     }
+    Ok(())
 }
 
 /// The output of [`Call::ReadBootUnit`], or `None` for a failed call. The unit must be enabled for

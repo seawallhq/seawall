@@ -1089,7 +1089,9 @@ When a step does not take effect, `apply` restores the prior state and exits 1. 
 
 `apply`, `confirm` and `reverse` of a firewall step list the tables of `nft`. When another program changes the rules at that moment, the helper lists them again, as for the facts ("The facts").
 
-The reason `nft list tables failed` means that no try worked, or that `nft` gave an error. Run `nft list tables` as root on the target to see the error, and solve it first. If the command works, look for a program that changes the rules all the time.
+The reason `nft list tables failed` means that no try worked. If `nft` gave an error in the last try, the reason ends with its text. Run `nft list tables` as root on the target to see the error, and solve it first. If the command works, look for a program that changes the rules all the time.
+
+`apply` can also fail with `nft list table found no table <table> after the step`. This reason means that the table was not loaded, or that no try to list it worked. In this case too, look for a program that changes the rules.
 
 Then continue with the mode that failed:
 

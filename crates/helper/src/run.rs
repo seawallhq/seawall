@@ -2,7 +2,7 @@
 //! except `PATH` and `LC_ALL`, and no shell (docs/designs/check_library.md, "The Rust helper", "Code rules").
 //! Standard error goes to `/dev/null`, except in [`run_with_stderr`]. The read of the ruleset uses
 //! it to say why `nft` failed. The listings of the write side use it to see whether `nft` gave a
-//! reason, and never quote it. The read of `kmod` uses it to see whether `modprobe` found the
+//! reason, and quote it for `nft list tables`. The read of `kmod` uses it to see whether `modprobe` found the
 //! module, and never quotes it, because it can hold a line of `modprobe.d` with a secret. [`run`]
 //! captures standard output, as the shell's `$(...)` does. The write modes send the standard output
 //! of every other program to `/dev/null`, as the shell's `exec >/dev/null 2>/dev/null` of

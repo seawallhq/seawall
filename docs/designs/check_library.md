@@ -1339,13 +1339,18 @@ When `nft` cannot start, there is no second try.
 
 `apply`, `confirm` and `reverse` of `firewall_restrict_port` list the tables with `nft list tables`, and `apply` also looks for its table with `nft list table inet <table>`.
 A change of the rules can end these listings in the same way, so they get the same new tries.
-An error text of `nft` ends the tries of these listings at once, because a table that is not there gives such a text.
+An error text of `nft` ends the tries of `nft list table inet <table>` at once, because a table that is not there gives such a text.
+`nft list tables` names no table, so an error text is no answer, and the helper tries it again within the same time.
+So a real error of `nft list tables` shows up to about 5 seconds later, and the reason ends with the error text of the last try.
 A `nft list tables` that names a table twice counts as failed, also in the last try, so a wrong listing never shows that a table is gone.
 The listings of one call and its read of `listening` share the 5 seconds.
-That is below the shortest guard delay, 30 seconds, and below the shortest wait for the lock of the table files, the 10 seconds of `load-ruleset`.
+`apply` keeps 2 of them for the listing of its restore, so its other listings and the read of `listening` have 3.
+So the read of `listening` can get fewer tries than a read by itself, and `apply` can then take back a step that worked, which is the safe direction.
+The 5 seconds are below the shortest guard delay, 30 seconds, and below the shortest wait for the lock of the table files, the 10 seconds of `load-ruleset`.
 A build of the helper fails when the constants do not keep this.
 The 5 seconds limit when a new try starts, and not how long it runs, because no program of the helper has a time limit.
-After the last try, the mode fails with the reason and the exit code of a listing that failed once.
+They also leave out the first try of each listing and the other work under the lock, so a slow run can still hold the lock longer than `load-ruleset` waits.
+After the last try, the mode fails with the exit code of a listing that failed once.
 The listing after a load in `load-tables` has no such tries, because that mode has its own ("The firewall boot unit").
 
 The text differs between nftables versions.

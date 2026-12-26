@@ -22,7 +22,7 @@ use protocol::parse::approvers::ApproversError;
 use protocol::parse::passwd_shadow::Letter;
 use protocol::recipe::{
     self, ACCOUNT_DIR, Account, Action, Call, Check, DROP_IN_DIR, Expiry, Folder, Guard, Keep,
-    Place, PlanId, Ruleset, TABLES_DIR, Table, Undo,
+    Place, PlanId, Ruleset, TABLES_DIR, TABLES_FAILED, Table, Undo,
 };
 use protocol::tables::Program;
 
@@ -231,10 +231,15 @@ fn works(target: &dyn Target, call: &Call) -> bool {
     exit_code(target, call) == Some(0)
 }
 
-/// The standard output of a listing of `nft`, or `None` when it failed. A listing that failed with no
-/// reason, or that is `wrong`, is tried again ([`tries`]). A reason of `nft` ends the tries, because
-/// another try gives the same answer.
-fn listing(target: &dyn Target, call: &Call, wrong: fn(&str) -> bool) -> Option<String> {
+/// The standard output of a listing of `nft`, or the error line of its last try, which is empty when
+/// `nft` gave none. A listing that failed, or whose output is `wrong`, is tried again ([`tries`]).
+/// With `text_ends`, an error text of `nft` ends the tries.
+fn listing(
+    target: &dyn Target,
+    call: &Call,
+    wrong: fn(&str) -> bool,
+    text_ends: bool,
+) -> Result<String, String> {
     let words = call.words();
     let words: Vec<&str> = words.iter().map(String::as_str).collect();
     let listed = tries::until_answer(
@@ -245,29 +250,41 @@ fn listing(target: &dyn Target, call: &Call, wrong: fn(&str) -> bool) -> Option<
             Ok((out, _)) if out.success() => {
                 let text = out.text();
                 if wrong(&text) {
-                    ControlFlow::Continue(())
+                    ControlFlow::Continue(String::new())
                 } else {
-                    ControlFlow::Break(Some(text))
+                    ControlFlow::Break(Ok(text))
                 }
             }
-            Ok((out, stderr)) if !tries::gave_a_reason(out.code, &stderr) => {
-                ControlFlow::Continue(())
+            Ok((out, stderr)) => {
+                let why = tries::error_line(&stderr);
+                if text_ends && tries::gave_a_reason(out.code, &stderr) {
+                    ControlFlow::Break(Err(why))
+                } else {
+                    ControlFlow::Continue(why)
+                }
             }
-            _ => ControlFlow::Break(None),
+            Err(_) => ControlFlow::Break(Err(String::new())),
         },
     );
-    listed.ok().flatten()
+    listed.unwrap_or_else(|(why, _)| Err(why))
 }
 
-/// The names of the loaded tables, or `None` when `nft` does not say.
-fn list_tables(target: &dyn Target) -> Option<String> {
-    listing(target, &Call::ListTables, tries::lists_a_table_twice)
+/// The names of the loaded tables, or the reason why `nft` does not say. The command names no table,
+/// so an error text answers nothing, and the listing is tried again after one.
+fn list_tables(target: &dyn Target) -> Result<String, String> {
+    listing(target, &Call::ListTables, tries::lists_a_table_twice, false).map_err(|why| {
+        if why.is_empty() {
+            TABLES_FAILED.to_string()
+        } else {
+            format!("{TABLES_FAILED}: {why}")
+        }
+    })
 }
 
-/// Whether `nft` finds the table. [`load_table`] does not use this, because `load-tables` has rounds
-/// of its own.
+/// Whether `nft` finds the table. An error text ends the tries, because a table that is not there
+/// gives one. [`load_table`] does not use this, because `load-tables` has rounds of its own.
 fn finds_table(target: &dyn Target, table: &Table) -> bool {
-    listing(target, &Call::FindTable(table.clone()), |_| false).is_some()
+    listing(target, &Call::FindTable(table.clone()), |_| false, true).is_ok()
 }
 
 /// The path of a folder of a recipe on this machine.
@@ -388,8 +405,8 @@ pub fn main_pid(target: &dyn Target, plan: &PlanId) -> String {
     output(target, &Call::ReadMainPid(plan.clone())).unwrap_or_default()
 }
 
-/// Whether the table is loaded, or `None` when `nft` does not say.
-pub fn table_loaded(target: &dyn Target, table: &Table) -> Option<bool> {
+/// Whether the table is loaded, or the reason why `nft` does not say.
+pub fn table_loaded(target: &dyn Target, table: &Table) -> Result<bool, String> {
     list_tables(target).map(|tables| recipe::lists_table(&tables, table))
 }
 
@@ -460,13 +477,9 @@ fn check(target: &dyn Target, check: &Check) -> Result<(), String> {
             let value = target.read_fact(Fact::Listening, Some(&port.to_string()));
             recipe::judge_port(&value, *port)
         }
-        Check::TableAbsent(table) => {
-            recipe::judge_table_absent(list_tables(target).as_deref(), table)
-        }
+        Check::TableAbsent(table) => recipe::judge_table_absent(&list_tables(target)?, table),
         Check::TableLoaded(table) => recipe::judge_table_loaded(finds_table(target, table), table),
-        Check::TableRemoved(table) => {
-            recipe::judge_table_removed(list_tables(target).as_deref(), table)
-        }
+        Check::TableRemoved(table) => recipe::judge_table_removed(&list_tables(target)?, table),
         Check::TableLasts => {
             recipe::judge_boot_unit(output(target, &Call::ReadBootUnit).as_deref())?;
             recipe::judge_drop_ins(output(target, &Call::ReadDropIns).as_deref())?;

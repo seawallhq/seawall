@@ -127,10 +127,13 @@ When `nft` cannot start, the helper does not try again, and the reason has the s
 `apply`, `confirm` and `reverse` of a firewall step also list the tables, and a change of the rules can make that listing fail too.
 The helper then lists again, with the same number of tries, the same pause and the same 5 seconds.
 All listings of one call share this time, and so does the read of `listening` in `apply`.
+`apply` keeps 2 of the 5 seconds for the listing of its restore.
 The time limits when a new try starts, and not how long the last one runs.
 
-An error text of `nft` ends these tries at once.
+An error text of `nft` ends the tries of `nft list table inet <table>` at once, because a table that is not there gives such a text.
+`nft list tables` names no table, so the helper tries it again after an error text too.
 When no try works, the mode fails with `nft list tables failed` or `nft list table found no table <table> after the step`.
+The first reason ends with the error text of the last try, if `nft` gave one.
 
 `seawall_tables` lists `/etc/seawall-target/nftables/` with no link on its path.
 It runs `nft` only when the folder holds a table file.
