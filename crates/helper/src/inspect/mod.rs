@@ -471,6 +471,9 @@ fn exit_code(host: &dyn Host, program: Program, args: &[&str]) -> (Option<i32>, 
     }
 }
 
+/// The pause before the first new try of a JSON listing.
+const FIRST_PAUSE: Duration = Duration::from_millis(5);
+
 /// The output of `nft list ruleset`, or of `nft -j list ruleset` with `json`. The reason of a failure has
 /// the exit code and the first line that `nft` wrote to its standard error, or the system's error when
 /// `nft` does not start.
@@ -479,6 +482,9 @@ fn exit_code(host: &dyn Host, program: Program, args: &[&str]) -> (Option<i32>, 
 /// tried again ([`tries`]), also after an error text. The facts of a batch share
 /// [`Host::retry_time`], so the other facts keep their time.
 fn listing(host: &dyn Host, json: bool) -> Result<Output, Cannot> {
+    // The JSON comes right after the text, and then a program that changes the rules all the time runs
+    // beside it in most tries. A short pause ends that. The later ones wait for a longer change.
+    let first = Cell::new(json);
     let args = ["-j", "list", "ruleset"];
     let args = &args[usize::from(!json)..];
     let command = args.join(" ");
@@ -490,7 +496,7 @@ fn listing(host: &dyn Host, json: bool) -> Result<Output, Cannot> {
     let listed = tries::until_answer(
         host.retry_time(),
         || host.instant(),
-        |time| host.pause(time),
+        |time| host.pause(if first.take() { FIRST_PAUSE } else { time }),
         || {
             let (out, stderr) = match host.run_with_stderr(Program::Nft, args) {
                 Ok(ran) => ran,

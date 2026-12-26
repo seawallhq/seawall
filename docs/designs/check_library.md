@@ -1636,6 +1636,7 @@ Only then is the answer the fixed answer of the work limit.
 When the handles change in each of 10 tries, the fact exits 1, as it does for a text that never settles.
 The first two tries are free, because an unclear ruleset needs both, and the later ones and each pause are a part of the 5 seconds.
 A listing of the JSON gets the same new tries as one of the text, also when it has the same table twice.
+Only its first new try comes after 5 ms instead of 200 ms: it follows the text at once, so another program that changes the rules all the time interrupts it more often.
 After its last try, the fact exits 1: a JSON that nobody read says nothing about the text.
 So does a JSON over the 64 MiB that the firewall reader gives at most, and one that uses up the time of a batch.
 The JSON needs no other limit: a text over the work limit needs no JSON, and the check goes over the bytes once and keeps only the names of chains and sets.

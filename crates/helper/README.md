@@ -155,6 +155,8 @@ The helper drops the listing in each of these cases:
 *   The output has the same table twice.
 
 It then runs `nft` again after 200 ms, at most 10 times for each read.
+The first new try of the JSON waits only 5 ms.
+The JSON comes right after the text, so a program that changes the rules all the time runs beside it more often.
 The new tries of one helper call, a batch included, take about 5 seconds together at most.
 This includes the calls that the check service makes to `serve read-firewall`.
 The helper starts a new try only when one as long as the last fits into the rest of that time.
