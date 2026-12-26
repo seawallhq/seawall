@@ -2464,7 +2464,7 @@ When a quiet machine with 8 cores misses the limit, a saved point to start from 
     One test opens the built page in the installed Google Chrome, under the content policy of the real server.
     It fails when a text of a server becomes markup, a link or a request, when the policy refuses something, when 200 servers need more than 4,000 elements, when a change of one server draws another row, or when a broken record leaves a state on the page.
     The step prints the SHA-256 of each file, so a person can compare a CI run on Linux with a build on macOS.
-    Without Node.js or Chrome, the step is a tool skip, which fails in CI.
+    Without Node.js or Chrome, `scripts/check.sh` fails before its first step.
 *   **Page server**: the tests of `crates/web` send each route a request with each wrong `Host`, `Origin`, `Sec-Fetch-Site`, code and key.
     They also send requests that are too long, too slow or in another form, and hold all places.
     On Linux, a second real user connects through `sudo`, also without a pause, and with `CI=true` the test fails when that is not possible.

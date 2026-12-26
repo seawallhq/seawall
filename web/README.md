@@ -18,7 +18,7 @@ Before you push, run the command with `--check`:
 cargo run --locked -p xtask -- web-build --check
 ```
 
-It also runs the tests and opens the page in the installed Google Chrome. Then it builds the page a second time in another folder. It fails when one byte differs. Without a Chrome, the test in the browser does not run, and `scripts/check.sh` counts the step as a tool skip. The step `web` of `scripts/check.sh` runs this command.
+It also runs the tests and opens the page in the installed Google Chrome. Then it builds the page a second time in another folder. It fails when one byte differs. Without a Chrome, the test in the browser does not run, and `scripts/check.sh` stops before its first step. The step `web` of `scripts/check.sh` runs this command.
 
 ## What a build refuses
 

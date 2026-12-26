@@ -12,9 +12,9 @@ Two roles appear in the rules:
 *   Install rustup. It installs the Rust toolchain that `rust-toolchain.toml` pins, Rust 1.100.1, with its two targets `x86_64-unknown-linux-musl` and `aarch64-unknown-linux-musl`, which the static helper is built for. A toolchain update changes `rust-toolchain.toml`, `rust-version` in `Cargo.toml`, `RUST_IMAGE` in `range/domain/pins.env` and this line.
 *   The helper build is reproducible on macOS as on Linux ([crates/xtask/README.md](crates/xtask/README.md)). So the `helper-build` step of `scripts/check.sh` runs the same on both, and the check `helper-compare` of `ci.yml` compares the bytes of the two. On macOS, rustup installs the two musl targets with `rustup target add x86_64-unknown-linux-musl aarch64-unknown-linux-musl` when the toolchain file has not added them yet.
 *   To run the aarch64 tests of the helper on a Linux `x86_64` host, install `qemu-user` and `qemu-user-binfmt`. Then `cargo run --locked -p xtask -- helper-test --target aarch64-unknown-linux-musl` starts the aarch64 test binaries through the binfmt entry `qemu-aarch64`.
-*   Install cargo-deny, jq, gitleaks, shellcheck, `openssl`, `python3` (Python 3.11 or later), Node.js (`node`), Google Chrome and the GitHub CLI (`gh`). OpenSSL 3 or later and the LibreSSL of macOS both work as `openssl`. The tests of the domain range make their certificates with it, and fail without it. Sign in to `gh`. Node runs two scripts of the global task skill: its configuration check, `check-config.mjs`, on `.agents/task.json`, and its record script, `records.mjs`, which `scripts/merge.sh` and `scripts/rebase-clean.sh` start for a task with private records (rule 3). With its `npm`, it builds the page of [web/](web/README.md). The pinned version is 26.15.1, which `ci.yml` installs, and the lowest version that the step `web` takes is 22.12.0. An older one fails the step.
+*   Install cargo-deny, jq, gitleaks, shellcheck, `openssl`, `python3` (Python 3.11 or later), Node.js (`node`), Google Chrome and the GitHub CLI (`gh`). OpenSSL 3 or later and the LibreSSL of macOS both work as `openssl`. The tests of the domain range make their certificates with it, and fail without it. Sign in to `gh`. Node runs two scripts of the global task skill: its configuration check, `check-config.mjs`, on `.agents/task.json`, and its record script, `records.mjs`, which `scripts/merge.sh` and `scripts/rebase-clean.sh` start for a task with private records (rule 3). With its `npm`, it builds the page of [web/](web/README.md). The pinned version is 26.15.1, which `ci.yml` installs, and the lowest version that the step `web` takes is 22.12.0. An older one fails the tool check of `scripts/check.sh`.
 *   Install the TLA+ model checker everystate at its pinned version with `cargo install --locked everystate --version 0.4.14`, and put the folder of its binary, `~/.cargo/bin` by default, on `PATH`. It checks the models of [specs/](specs/README.md). [docs/dependencies.md](docs/dependencies.md) gives the pin.
-*   Install zig 0.17.1 from its [download page](https://ziglang.org/download/). Its `zig cc` compiles the C code of the command line in the step `cli-check` ([docs/reproducible-builds.md](docs/reproducible-builds.md)). When the first `zig` on `PATH` is another version, set `SEAWALL_ZIG` to the path of zig 0.17.1, also for a push, because the pre-push hook runs the step.
+*   Install zig 0.17.1 from its [download page](https://ziglang.org/download/). Its `zig cc` compiles the C code of the command line in the step `cli-check` ([docs/reproducible-builds.md](docs/reproducible-builds.md)). When the first `zig` on `PATH` is another version, set `SEAWALL_ZIG` to the path of zig 0.17.1, also for a push, because the pre-push hook runs `scripts/check.sh`, which checks the version first.
 
 In a new clone or worktree, run `cargo run --locked -p xtask -- helper-build` once before you build or test the workspace. It writes `helper/SHA256SUMS`, which Git ignores and the gateway embeds. Without it, the build of the gateway fails and names the command.
 
@@ -30,34 +30,48 @@ The pre-push hook runs `scripts/check.sh` while the SSH connection to GitHub sta
 
 ## Build and test
 
-Run all checks with `scripts/check.sh`. It runs these steps in order and stops at the first step that fails:
+Run all checks with `scripts/check.sh`. Before the first step, it checks every tool that the steps need. A missing tool, or one of the wrong version, ends the run with `check.sh: FAIL tools`, and the output names each such tool with the version that it needs. The script enforces a version only for these tools, and any version of the others passes:
+
+*   python3: 3.11 or later
+*   cargo and rustc: the version of `rust-toolchain.toml`
+*   everystate: 0.4.14
+*   zig, from `SEAWALL_ZIG` or else from `PATH`: the version of `crates/xtask/src/cli.rs`
+*   node: the lowest version of `engines` in `web/package.json`
+
+Then it runs these steps in order and stops at the first step that fails:
 
 1.  helper-sums-untracked: fails when Git tracks `helper/SHA256SUMS` or `helper/SHA256SUMS.inputs`, which `helper-build` generates
 2.  fmt: `cargo fmt --all --check`, when `Cargo.toml` exists
 3.  helper-build: `cargo run --locked -p xtask -- helper-build`, when `Cargo.toml` exists. It builds the static helper of `crates/helper` for both musl targets and writes `helper/SHA256SUMS`, which the next steps compile in
 4.  clippy: `cargo clippy --workspace --all-targets --locked -- -D warnings`, when `Cargo.toml` exists
 5.  test: `cargo test --workspace --locked`, when `Cargo.toml` exists. It also runs the readers of server text on generated input with a fixed seed ([CONTRIBUTING.md](CONTRIBUTING.md), "Add a reader"). Cargo starts each test binary through `xtask test-run` ([crates/xtask/README.md](crates/xtask/README.md)), which records each test for the length of the run. A second run of a recorded test fails the step that runs it. The function `cargo` of `scripts/check.sh` sets this runner for every `cargo test` of the script. It does not see `command cargo test`, or a `cargo test` in a script that `scripts/check.sh` starts, so write neither. `scripts/tests/test_check_twice.sh` checks the connection. The test `runner_only` fails when a step of the helper starts a program or writes a file outside the runner, `crates/helper/src/runner.rs`
-6.  deny: `cargo deny check`, when `deny.toml` exists. Without cargo-deny, the step is a tool skip
+6.  deny: `cargo deny check`, when `deny.toml` exists
 7.  gitleaks: `gitleaks git --log-opts=HEAD` on the history of the checked-out `HEAD` once a commit exists, and `gitleaks dir` on the working tree. The step does not scan the other branches of the clone, which the task worktrees share. `.gitleaks.toml` keeps the default rules and leaves out the Cargo build folder `target/`, whose built metadata copies the test keys in the docs of crates such as `ssh-key`. Its other allowlists leave out findings that hold no secret, matched by path and text and never by commit, so that they still hold after a rebase. `scripts/tests/test_check_gitleaks.sh` checks these cases in temporary repositories: a finding on another branch, a finding in the history of `HEAD`, a real key next to a fake fixture secret, a fake fixture secret under `crates/protocol/tests/fixtures/`, a real `-u` value whose rule match takes in a fake fixture secret, and the same fake secret elsewhere. It also checks a host-key fingerprint `host-key SHA256:<43 chars>` in a record export `docs/runs/<name>/evidence-<6 digits>.jsonl`, the same line with a generic key on another field, the same line outside `docs/runs/`, and the same line in another file under `docs/runs/<name>/`
 8.  shellcheck on every shell script and the hooks in `.githooks/`
 9.  docs: `scripts/check_docs.py`, which checks links and wording in every Markdown file of the repository, and one sentence per line in the files that rule 18 names. It also fails on a local absolute path in any Markdown file. Only a fenced code block whose opening info string has `example` as a separate word, such as `text example`, can hold one. Review records live in the round folder of the task, outside the repository (rule 3), so `scripts/merge.sh` checks the verdict rule of rule 4 on the round records
-10. specs: `everystate test specs/suite.json`, which checks every TLA+ model of [specs/](specs/README.md): each main config must pass and each seeded config must end in the violation that it expects. The step fails when `everystate --version` is not `everystate 0.4.14`. Without everystate, the step is a tool skip, and `scripts/tests/test_record_conform.sh` and `scripts/tests/test_signed_plans_conform.sh` skip too. A tree without `specs/suite.json`, such as the temporary repository of a shell test, runs no `specs` step
+10. specs: `everystate test specs/suite.json`, which checks every TLA+ model of [specs/](specs/README.md): each main config must pass and each seeded config must end in the violation that it expects. A tree without `specs/suite.json`, such as the temporary repository of a shell test, runs no `specs` step
 11. The shell tests in `scripts/tests/`. A test with the comment line `# check.sh runs this test when one of these changes: <paths>` runs only when one of its paths changed, as "What runs less often" below says
 12. test-faults: `cargo clippy --locked --all-targets -p gateway --features gateway/test-faults -- -D warnings`, then `cargo test --locked` with the same package and feature, when `Cargo.toml` exists. It runs only the tests that the step `test` did not run. The Cargo feature `test-faults` turns on the test-only switches of the gateway ([crates/gateway/README.md](crates/gateway/README.md), "The feature `test-faults`")
-13. cli-check: `cargo run --locked -p xtask -- cli-check --target x86_64-unknown-linux-musl --release v0.0.0`, when `Cargo.toml` exists. It builds the command line for Linux amd64 in two folders with different paths and fails when the two programs differ or hold a path of the machine. On a Linux amd64 host, it also checks that the program prints the release name. Another zig version than 0.17.1 fails the step. Without `SEAWALL_ZIG` and without `zig` on `PATH`, the step is a tool skip
+13. cli-check: `cargo run --locked -p xtask -- cli-check --target x86_64-unknown-linux-musl --release v0.0.0`, when `Cargo.toml` exists. It builds the command line for Linux amd64 in two folders with different paths and fails when the two programs differ or hold a path of the machine. On a Linux amd64 host, it also checks that the program prints the release name.
 14. test-ranges: `cargo clippy --locked --all-targets -p domain -p https -p lookup -p gateway -p cli -p range-stubs --features domain/test-ranges,https/test-ranges,lookup/test-ranges,gateway/test-ranges,cli/test-ranges,range-stubs/test-ranges -- -D warnings`, then `cargo test --locked` with the same packages and features, when `Cargo.toml` exists. It runs only the tests that the step `test` did not run, so a test of both builds runs once, in the build that ships. The Cargo feature `test-ranges` turns on the test hooks of domain assessment, so a crate that gets the feature joins this list
-15. feature-leak: `cargo metadata` and one `jq` query, when `Cargo.toml` exists. It fails when a dependency entry of a manifest enables `test-ranges` or `test-faults`, or a feature with another name does, such as `default`. So a normal build never has the test hooks or the test-only switches. Without jq, the step is a tool skip. `scripts/tests/test_check_feature_leak.sh` checks this step and `test-faults` on temporary workspaces
-16. web: `cargo run --locked -p xtask -- web-build --check`, when `web/package.json` exists. It installs the npm packages of the lock file, runs the tests of `web/test/`, and builds the page of [web/](web/README.md) twice, in two folders. It fails on a forbidden word, a type mistake, a file above its size limit, or two builds with different bytes. It also opens the first build in the installed Google Chrome, with made-up servers, and fails when a text of a server becomes more than text, when 200 servers need more than 4,000 elements, or when a broken record leaves a state on the page. Without `node`, `npm` or Chrome, the step is a tool skip. Without Chrome only, everything but the test in the browser still runs. It needs the network when the npm cache lacks a package. The Rust programs build without Node
-
-The Rust workspace is shipped code. With a `Cargo.toml` and no `cargo`, the run fails with `check.sh: FAIL fmt`.
+15. feature-leak: `cargo metadata` and one `jq` query, when `Cargo.toml` exists. It fails when a dependency entry of a manifest enables `test-ranges` or `test-faults`, or a feature with another name does, such as `default`. So a normal build never has the test hooks or the test-only switches. `scripts/tests/test_check_feature_leak.sh` checks this step and `test-faults` on temporary workspaces
+16. web: `cargo run --locked -p xtask -- web-build --check`, when `web/package.json` exists. It installs the npm packages of the lock file, runs the tests of `web/test/`, and builds the page of [web/](web/README.md) twice, in two folders. It fails on a forbidden word, a type mistake, a file above its size limit, or two builds with different bytes. It also opens the first build in the installed Google Chrome, with made-up servers, and fails when a text of a server becomes more than text, when 200 servers need more than 4,000 elements, or when a broken record leaves a state on the page. It needs the network when the npm cache lacks a package. The Rust programs build without Node
 
 The last line of the output is the result: `check.sh: PASS <sha>` or `check.sh: FAIL <step>`.
 
 *   A PASS gets `-dirty` after the sha when the tree had uncommitted changes.
-*   A PASS gets ` tool-skips=<steps>` when a step was skipped because its tool is not installed.
-*   Only a clean PASS with no tool skips counts for a push or a merge.
+*   Only a clean PASS counts for a push or a merge.
 *   A step that the project does not have yet prints `SKIP` and does not change the result.
-*   A shell test that was left out because nothing that it tests changed prints `SKIP shell-tests (<test>)` and does not change the result. It is no tool skip.
+*   A shell test that was left out because nothing that it tests changed prints `SKIP shell-tests (<test>)` and does not change the result.
+
+A reused pass:
+
+*   After a clean PASS, `scripts/check.sh` stores the pass in the common git folder, which all worktrees of a clone share. When the same commit is checked again, for example by the pre-push hook, the script reuses the pass. It runs only the tool check and the steps helper-sums-untracked, gitleaks and docs, which keep a secret or a private detail on the machine. It prints `check.sh: reuses the pass of <UTC time>, SEAWALL_CHECK_FRESH=true runs every step`, and the last line is the same `check.sh: PASS <sha>`. So a reused pass counts for a push and a merge like a full run.
+*   The key of a pass holds `HEAD`, the merge base with `origin/main`, `SEAWALL_CHECK_ALL`, the system and the version of each tool. A pass does not count for another key, for a tree with a change or an untracked file, after 24 hours, or when its file has another form. Without `origin/main`, or when a tool prints no version, the script reuses and stores nothing. A failed run removes the pass of its key.
+*   A file that Git ignores does not count as untracked. The gitleaks step of a reused pass still reads it.
+*   A wrong result of a step that is left out sends nothing off the machine. Such a result can be up to 24 hours old, and some of it can change without a commit: `deny` reads an advisory database, and `web` uses the npm cache.
+*   `SEAWALL_CHECK_FRESH=true` runs every step and stores the new pass.
+*   CI and the merge queue run every step each time. When `CI` is set, the script neither reuses nor stores a pass.
 
 What runs less often:
 
@@ -92,7 +106,7 @@ The workflow `.github/workflows/advisory-feeds.yml` (workflow `advisory-feeds`, 
 When to run the checks in a task:
 
 *   While you iterate, run targeted checks only: the cargo tests and linters of the crates you changed, shellcheck for shell files, and `scripts/check_docs.py` for Markdown.
-*   Run the full `scripts/check.sh` once before each diff-review round and once before each push, plus one rerun after a fix when it fails. The pre-push hook runs it on every push too (rule 9).
+*   Run the full `scripts/check.sh` once before each diff-review round and once before each push, plus one rerun after a fix when it fails. The pre-push hook runs it on every push too (rule 9), and reuses the pass of a commit that passed on the machine.
 *   Wait for `scripts/check.sh`, an integration run or CI in one command that blocks until the result, such as `scripts/check.sh > <log> 2>&1; tail -1 <log>` or `gh run watch <run id> --exit-status` for the `integration` run, with a timeout longer than the run, or end your turn. When the command moves to the background, end your turn. Never poll repeatedly. The one exception is the `rebase-clean` step of the runner's rebase mode. It starts `scripts/rebase-clean.sh` in the background and waits for its exit file, with checks at most every 60 seconds, for up to 40 minutes.
 
 ### The integration check
@@ -358,7 +372,7 @@ The pre-push hook refuses these pushes:
 
 *   A push to `main`
 *   A push of anything but a clean `HEAD`
-*   A push for which `scripts/check.sh` does not give a clean PASS with no tool skips
+*   A push for which `scripts/check.sh` does not give a clean PASS
 
 ### 10. No AI attribution
 
