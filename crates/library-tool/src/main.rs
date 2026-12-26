@@ -275,6 +275,16 @@ fn commands(action: &Action, role: Role) -> String {
         }
         Action::Groupadd { name } => format!("groupadd -- {}\n", q(name)),
         Action::Remove { path } => format!("rm -f -- {}\n", q(path)),
+        Action::Sysctl { key, value } => {
+            // sysctl of Ubuntu 22.04 exits 0 for a value that the kernel refuses, so the script
+            // reads the key again. The kernel prints a tab between two numbers.
+            let (key, value) = (q(key), q(value));
+            format!(
+                "sysctl -q -w {key}={value}\n\
+                 [ \"$(sysctl -n {key} | tr -s '\\t ' ' ')\" = {value} ] || {{ echo \"the kernel did not take\" {key}={value} >&2; exit 1; }}\n"
+            )
+        }
+        Action::Modprobe { module } => format!("modprobe -- {}\n", q(module)),
         Action::Systemctl { verb, unit } => {
             let command = match verb {
                 Verb::EnableNow => "enable --now",
@@ -539,6 +549,56 @@ mod tests {
         };
         assert!(!ends_well(&action));
         assert!(!Path::new(&dir.path("gone")).exists());
+    }
+
+    /// The commands of `sysctl` and `modprobe` with stand-in programs, which write down their words.
+    /// The stand-in of `sysctl` keeps the value of the last write in a file and prints it as the
+    /// kernel does, with a tab between two numbers.
+    #[test]
+    fn a_kernel_setting_or_module_that_does_not_hold_ends_the_script() {
+        let dir = Temp::new("kernel");
+        let stub = |name: &str, body: &str| {
+            let path = dir.path(name);
+            let words = "for word; do printf '<%s>' \"$word\"; done >>\"$DIR/words\"\n";
+            std::fs::write(&path, format!("#!/bin/sh\n{words}{body}\n")).unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        };
+        // Whether the script ends well, with the words that the programs got.
+        let run = |action: &Action| {
+            let _ = std::fs::remove_file(dir.path("words"));
+            let script = format!("set -eu\n{}", commands(action, Role::Planted));
+            let path = format!("{}:/usr/bin:/bin", dir.path(""));
+            let status = Command::new("sh")
+                .args(["-c", &script])
+                .env("PATH", path)
+                .env("DIR", &dir.0)
+                .status()
+                .unwrap();
+            let words = std::fs::read_to_string(dir.path("words")).unwrap();
+            (status.success(), words)
+        };
+        let set = Action::Sysctl {
+            key: "kernel.printk".to_string(),
+            value: "4 $x it's".to_string(),
+        };
+        let wrote = "<-q><-w><kernel.printk=4 $x it's>";
+        let read = "<-n><kernel.printk>";
+        let keep = "case $1 in -q) printf '%s\\n' \"${3#*=}\" >\"$DIR/value\";; *) tr ' ' '\\t' <\"$DIR/value\";; esac";
+        stub("sysctl", keep);
+        assert_eq!(run(&set), (true, format!("{wrote}{read}")));
+        // The kernel refuses the value: sysctl fails, or says nothing and the old value stays.
+        stub("sysctl", "exit 1");
+        assert_eq!(run(&set), (false, wrote.to_string()));
+        stub("sysctl", "[ \"$1\" = -q ] || echo 64");
+        assert_eq!(run(&set), (false, format!("{wrote}{read}")));
+
+        let load = Action::Modprobe {
+            module: "usb-storage".to_string(),
+        };
+        stub("modprobe", "exit 0");
+        assert_eq!(run(&load), (true, "<--><usb-storage>".to_string()));
+        stub("modprobe", "exit 1");
+        assert!(!run(&load).0);
     }
 
     /// Compared as text only: the command would add a group to the host of the test.

@@ -144,9 +144,9 @@ test("a broken record takes every state off the page", { skip }, async (t) => {
     "#/server/web-01": [
       "Could not check: The cron.d folder is closed to others",
       "Not checked: SSH uses PAM for account and session checks",
-      /since \d+ Dec\s+run that ended at line 661, to line 2,531/,
+      /since \d+ Dec\s+run that ended at line 729, to line 3,191/,
     ],
-    "#/problem/web-01/ssh-password-login": [/log-01 Since \d+ Dec, \d\d:41\. lines 38 to 2,146/],
+    "#/problem/web-01/ssh-password-login": [/log-01 Since \d+ Dec, \d\d:41\. lines 38 to 2,670/],
   };
   for (const [place, said] of Object.entries(screens)) {
     await page.evaluate((place) => void (location.hash = place), place);

@@ -190,8 +190,9 @@ read /etc/shadow: 1 seawall-helper: sandbox_missing: /run is not empty
 /// The names of the services in the order of the columns of [`ATTACKS`].
 const SERVICES: [&str; 3] = ["check", "files", "check-root"];
 
-/// The cell of a row that depends on the kernel setting `kernel.yama.ptrace_scope`. Ubuntu 24.04
-/// sets it to 1 and Debian 13 to 0. The other rows do not depend on it.
+/// The cell of a row that depends on the kernel setting `kernel.yama.ptrace_scope`. The stock image
+/// of Ubuntu 24.04 sets it to 1 and that of Debian 13 to 0. The range sets it to 0 on each planted
+/// machine and to 1 on each clean one. The other rows do not depend on it.
 const WITHOUT_YAMA: &str = "only when `kernel.yama.ptrace_scope` is 0";
 
 /// The attack table of docs/threat-model.md: what an attack program can do in each service. The word

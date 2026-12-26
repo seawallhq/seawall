@@ -865,6 +865,9 @@ In [checks-library/files.toml](../checks-library/files.toml), they are all check
 In [checks-library/logging.toml](../checks-library/logging.toml), they are the checks with a `fix` key.
 In [checks-library/cron.toml](../checks-library/cron.toml), they are all checks except `at-allow-exists` and `cron-allow-exists`, which are human-only.
 In [checks-library/sudo.toml](../checks-library/sudo.toml), they are `sudo-logfile`, `sudo-timestamp-timeout`, `sudo-use-pty`, `sudoers-dropin-perms` and `sudoers-perms`.
+In [checks-library/sysctl.toml](../checks-library/sysctl.toml), they are all checks except `sysctl-kexec-off`, which is human-only.
+Every check in [checks-library/kmod.toml](../checks-library/kmod.toml) is among them too.
+In [checks-library/boot.toml](../checks-library/boot.toml), they are `boot-core-dumps-limited`, `boot-coredump-storage-off`, `boot-grub-cfg-perms` and `boot-max-logins`.
 The gateway answers `fix_not_yet_available` with the advice in `detail`, and the command prints:
 
 ```text example
@@ -1969,8 +1972,8 @@ The checks are the `[[check]]` entries of the area files of `checks-library/`, b
 Each target runs the checks of its profile, in id order.
 The profile is the target's `profile` key in the scope file, by default `baseline`, or the request's `profile` string for every target.
 The library has the profiles `baseline` and `strict`.
-`strict` has all 189 checks, and `baseline` has 143 of them.
-[checks-library/README.md](../checks-library/README.md) names the other 46.
+`strict` has all 257 checks, and `baseline` has 191 of them.
+[checks-library/README.md](../checks-library/README.md) names the other 66.
 
 These refusals come before the run starts, in this order, each with the refusal form and a `fingerprint`:
 
@@ -2310,6 +2313,9 @@ The logging area adds each check with `config_set`, `service_disable` or `servic
 The cron area adds each check with `file_restrict`, `glob_restrict` or `service_enable`.
 The sudo area has five.
 They have the step types `sudo_default_set`, `file_restrict` and `glob_restrict`.
+The area of kernel settings adds each check with `sysctl_set`, which is every one but `sysctl-kexec-off`.
+The area of kernel modules adds all 15 checks, with `kmod_disable`.
+The boot area adds four: `boot-core-dumps-limited`, `boot-coredump-storage-off` and `boot-max-logins` with `config_set`, and `boot-grub-cfg-perms` with `file_restrict`.
 The `refusal` line and the answer have the reason `fix_not_yet_available` in place of `not_reversible`.
 The gateway reserves no target and makes no plan id.
 `retest` runs the check of such an open finding again, as for a human-only check.

@@ -23,8 +23,8 @@ use web::{Source, Trouble};
 
 const SERVERS: usize = 200;
 /// The checks and the reads of one server in a run of its default profile.
-const CHECKS: usize = 142;
-const READS: usize = 157;
+const CHECKS: usize = 191;
+const READS: usize = 241;
 const RECORD_BYTES: u64 = 1_000_000_000;
 /// The size at which the gateway starts a new file.
 const FILE_BYTES: u64 = 16 * 1024 * 1024;

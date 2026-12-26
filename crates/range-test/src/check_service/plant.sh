@@ -11,7 +11,7 @@ for path in etc/ssh/ssh_host_seawall_case_key etc/environment etc/security/limit
   etc/chrony etc/chrony/chrony.conf etc/chrony/conf.d etc/chrony/conf.d/seawall-range.conf \
   etc/aide etc/aide/aide.conf etc/aide/aide.conf.d etc/aide/aide.conf.d/seawall-range \
   etc/sysctl.conf etc/sysctl.d/zz-seawall-range.conf \
-  etc/apt/apt.conf.d/99seawall-range etc/modprobe.d etc/modprobe.d/seawall-range.conf \
+  etc/apt/apt.conf.d/zzz-seawall-range etc/modprobe.d etc/modprobe.d/seawall-range.conf \
   run/log/journal run/log/journal/seawall-range \
   tmp/seawall-range-path var/tmp/seawall-range-home; do
   if [ -e "/$path" ]; then echo "$path" >>"$kept/old"; else echo "$path" >>"$kept/new"; fi
@@ -59,8 +59,9 @@ closed /etc/sysctl.conf <<EOF
 vm.seawall_range = 4242
 EOF
 ln -s ../sysctl.conf /etc/sysctl.d/zz-seawall-range.conf
-# apt-config and modprobe leave out a file that they cannot read, and end with 0.
-closed /etc/apt/apt.conf.d/99seawall-range <<EOF
+# apt-config and modprobe leave out a file that they cannot read, and end with 0. In apt the last file by
+# name wins, so this name sorts after the zz-seawall-range files of the plants.
+closed /etc/apt/apt.conf.d/zzz-seawall-range <<EOF
 APT::Periodic::Unattended-Upgrade "42";
 EOF
 closed /etc/modprobe.d/seawall-range.conf <<EOF

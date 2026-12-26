@@ -13,17 +13,28 @@ use checks::{
 };
 
 use common::{
-    RELEASES, TODAY, accounts::ACCOUNT_CHECKS, built_in, compares, comparison, complete, cover,
-    evaluate, failed, files::FILES_CHECKS, get, item, key, line, logging::LOGGING_CHECKS,
-    pam::PAM_CHECKS, pam_stack, partial, repo, services::SERVICE_CHECKS, ssh_check,
-    sshd::SSHD_CHECKS, state_of,
+    RELEASES, TODAY,
+    accounts::ACCOUNT_CHECKS,
+    boot::BOOT_CHECKS,
+    built_in, compares, comparison, complete, cover, evaluate, failed,
+    files::FILES_CHECKS,
+    get, item,
+    kernel::{KMOD_CHECKS, SYSCTL_CHECKS},
+    key, line,
+    logging::LOGGING_CHECKS,
+    pam::PAM_CHECKS,
+    pam_stack, partial, repo,
+    services::SERVICE_CHECKS,
+    ssh_check,
+    sshd::SSHD_CHECKS,
+    state_of,
 };
 
 #[test]
 fn the_checks_of_each_profile() {
     let library = built_in();
-    // The checks that are not in `SSHD_CHECKS`, `SERVICE_CHECKS`, `ACCOUNT_CHECKS`, `PAM_CHECKS` or
-    // `LOGGING_CHECKS`.
+    // The checks that are not in `SSHD_CHECKS`, `SERVICE_CHECKS`, `ACCOUNT_CHECKS`, `PAM_CHECKS`,
+    // `LOGGING_CHECKS`, `SYSCTL_CHECKS`, `KMOD_CHECKS` or `BOOT_CHECKS`.
     const BOTH: &[&str] = &["baseline", "strict"];
     const STRICT: &[&str] = &["strict"];
     let (reversible, human_only) = (Class::Reversible, Class::HumanOnly);
@@ -368,9 +379,12 @@ fn the_checks_of_each_profile() {
     expected.extend(ACCOUNT_CHECKS.iter().map(|row| row.0));
     expected.extend(PAM_CHECKS.iter().map(|row| row.0));
     expected.extend(LOGGING_CHECKS.iter().map(|row| row.0));
+    expected.extend(SYSCTL_CHECKS.iter().map(|row| row.0));
+    expected.extend(KMOD_CHECKS.iter().map(|row| row.0));
+    expected.extend(BOOT_CHECKS.iter().map(|row| row.0));
     expected.sort_unstable();
     assert_eq!(ids("strict"), expected);
-    assert_eq!(expected.len(), 189);
+    assert_eq!(expected.len(), 257);
     let strict_only = |id: &str| {
         rows.iter().any(|r| r.0 == id && r.3 == STRICT)
             || SSHD_CHECKS.iter().any(|row| row.0 == id && !row.2)
@@ -378,10 +392,13 @@ fn the_checks_of_each_profile() {
             || ACCOUNT_CHECKS.iter().any(|row| row.0 == id && !row.2)
             || PAM_CHECKS.iter().any(|row| row.0 == id && !row.2)
             || LOGGING_CHECKS.iter().any(|row| row.0 == id && !row.2)
+            || SYSCTL_CHECKS.iter().any(|row| row.0 == id && !row.2)
+            || KMOD_CHECKS.iter().any(|row| row.0 == id && !row.2)
+            || BOOT_CHECKS.iter().any(|row| row.0 == id && !row.2)
     };
     expected.retain(|id| !strict_only(id));
     assert_eq!(ids("baseline"), expected);
-    assert_eq!(expected.len(), 143);
+    assert_eq!(expected.len(), 191);
     for (id, area, class, profiles, exposure, retest) in rows {
         let check = get(&library, id);
         assert_eq!(check.area(), area, "{id}");
