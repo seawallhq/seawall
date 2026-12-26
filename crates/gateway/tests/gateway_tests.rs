@@ -5252,14 +5252,20 @@ fn a_start_names_every_plan_that_it_does_not_keep() {
     ] {
         assert!(recovery.contains(&text), "{text}");
     }
-    let kept_out =
-        |id: &String| format!("plan {id} is not kept: the record does not give the whole plan");
+    // They come after the entries of all targets, also those of `web-1`.
+    let last = &recovery[recovery.len().saturating_sub(MANY)..];
+    let kept_out = |id: &String| {
+        format!("plan {id} is not kept: the gateway cannot restore it from the record")
+    };
     let missing = ids
         .iter()
-        .filter(|id| !recovery.contains(&kept_out(id).as_str()))
+        .filter(|id| !last.contains(&kept_out(id).as_str()))
         .count();
     let swept = printed.matches("sweeping ").count();
-    assert_eq!(missing, 0, "plans with no entry, {swept} of the sweep");
+    assert_eq!(
+        missing, 0,
+        "plans with no entry at the end, {swept} of the sweep"
+    );
     let errors = format!("(errors: {MANY})");
     assert!(printed.contains(&errors), "{swept} messages of the sweep");
 }

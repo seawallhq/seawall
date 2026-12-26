@@ -1317,7 +1317,7 @@ A hardware key there stops only the theft of the key.
         *   A `cancel` that did not run.
         *   A read that failed, or a `nonce` with a value that the gateway does not know.
         *   A plan that stays open with `block_not_used`, `write_lock_held` or `recovery_timeout`, because its lines name no target (`no_target`), or because `pending` still lists it.
-        *   At a start, a plan that is not kept, because the record does not give the whole plan ("Restored plans").
+        *   At a start, a plan that is not kept, because the gateway cannot restore it from the record ("Restored plans").
             This entry comes in addition to the one that says why the plan stays open, and after the entries of all targets.
 
         An entry of a gate or a read names only the target, because a target normally has one open plan.
@@ -1354,7 +1354,8 @@ A hardware key there stops only the theft of the key.
         So its target stays busy.
         A plan whose last fix line is an `outcome` reverse `failed` is settled by the same rule: when it cannot be settled, it goes back in plan state `reverse_failed` and no line is written.
         When it is settled, one `outcome` line, action `reverse`, state `reversed`, frees the target.
-        A plan whose `outputs` do not parse is not kept: the outcome is still written, and the message of the recovery has a line for each such plan.
+        A plan is not kept when its `outputs` do not parse, when they hold another plan id, or when its lines name no target.
+        The outcome is still written, and the message of the recovery has a line for each such plan.
         Plans in other states are lost at a restart.
         Recovery sends the executor only the `cancel` requests, also when the gateway starts stopped.
         A `cancel` can give a compromised executor a signed block that it did not have ([docs/threat-model.md](../threat-model.md), "Limits").

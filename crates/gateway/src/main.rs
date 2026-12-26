@@ -4153,10 +4153,9 @@ fn recover(
     // them or none.
     let mut messages = messages.lock();
     messages.extend(
-        resolution
-            .unparsed
-            .iter()
-            .map(|id| format!("plan {id} is not kept: the record does not give the whole plan")),
+        resolution.unparsed.iter().map(|id| {
+            format!("plan {id} is not kept: the gateway cannot restore it from the record")
+        }),
     );
     send_recovery(&mut messages);
     drop(messages);
