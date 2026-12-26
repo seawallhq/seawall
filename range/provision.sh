@@ -248,6 +248,11 @@ if [ -e "$stage/rebooting" ]; then
   systemctl disable seawall-range-provision.service
   rm -f "$stage/rebooting"
   mount_seed
+  # The first run left its source list, of live or of snapshot. prefetch needs to know which.
+  sources=snapshot
+  if grep -q mirror+file: "$stage/apt/sources.list"; then
+    sources=live
+  fi
 else
   step package-lists
   mount_seed

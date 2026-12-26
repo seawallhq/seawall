@@ -267,15 +267,6 @@ fn the_kernel_pins_fit_the_images() {
         );
         assert_eq!(fixes(&indexes[id], source, old), [fix], "{name}");
         assert_eq!(fixes(&indexes[id], source, current), [], "{name}");
-        // The form that range/up.sh asks of boot_kernel.
-        let release = text(&image, "boot_kernel_old");
-        assert!(
-            release.starts_with(|c: char| c.is_ascii_digit())
-                && release
-                    .bytes()
-                    .all(|c| c.is_ascii_alphanumeric() || b".+~-".contains(&c)),
-            "{name}: {release}"
-        );
     }
 }
 
@@ -483,7 +474,25 @@ fn refused_machines_files() {
             "one",
             &["[image.debian]: ", "fixed_version: bad version of libde265"],
         ),
+        (
+            "CVE-2026-88373 DSA-1-1",
+            "CVE-2026-88373 DSA-1-1 CVE-2026-88373",
+            &[
+                "[image.debian]: ",
+                "advisory_ids: CVE-2026-88373 stands twice",
+            ],
+        ),
         ("6.12.116-1", "6.12.116 1", &bad_kernel),
+        (
+            "6.12.115-amd64",
+            "6.12.115 amd64",
+            &["[image.debian]: ", "boot_kernel_old: bad kernel release"],
+        ),
+        (
+            "6.12.115-amd64",
+            "linux-6.12.115",
+            &["[image.debian]: ", "boot_kernel_old: bad kernel release"],
+        ),
         (
             "libde265",
             "Libde265",
@@ -552,6 +561,7 @@ fn refused_machines_files() {
         "2026-12-01T00:00:00+00:00",
         "2026-02-30T00:00:00Z",
         "1969-12-31T23:59:59Z",
+        "9999-12-31T23:59:59Z",
     ] {
         check(&machines, &["--data-time", time], time, &["--data-time"]);
     }

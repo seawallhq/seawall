@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Tests distributions_of of range/up.sh, which reads the list of --distribution. It takes the function
 # out of the script and runs it with sh, so it starts no virtual machine. Then it runs the whole script
-# with a bad list, which must end with the usage before the checks of the host.
+# with a bad list, which must end with the usage before the checks of the host, and with a misspelled key of an
+# image, which must end before the list is read.
 #
 # check.sh runs this test when one of these changes: range/up.sh range/machines.toml
 set -uo pipefail
@@ -80,6 +81,15 @@ for list in '' debian-14 debian-12,debian-12; do
   grep -q '^usage: up.sh ' "$work/err" || fail "up.sh --distribution '$list': no usage"
   [ ! -e "$work/run" ] || fail "up.sh --distribution '$list' made run/"
 done
+
+# A misspelled key of an image. The list is a bad one, so that no version of up.sh starts a machine here.
+sed 's/^codename = "noble"$/codenam = "noble"/' "$root/range/machines.toml" >"$work/machines.toml"
+rc=0
+SEAWALL_RANGE_DIR="$work" SEAWALL_RANGE_MACHINES="$work/machines.toml" \
+  sh "$root/range/up.sh" --distribution debian-14 >"$work/out" 2>"$work/err" || rc=$?
+[ "$rc" -eq 1 ] || fail "a misspelled key of an image: exit $rc, not 1"
+[ "$(cat "$work/err")" = "up.sh: $work/machines.toml: [image.ubuntu] has the unknown key codenam" ] ||
+  fail "a misspelled key of an image: the message does not name the image and the key"
 
 [ "$failures" -eq 0 ] || exit 1
 echo "test_range_distributions: PASS"
