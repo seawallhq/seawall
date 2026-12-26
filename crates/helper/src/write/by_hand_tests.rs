@@ -192,11 +192,8 @@ impl Case {
                 let table = format!("manual-port-{port}");
                 let rules = format!("nft -f /etc/seawall-manual/port-{port}.nft");
                 let delete = format!("/usr/sbin/nft delete table inet {table}");
-                let timer_command = format!(
-                    "/bin/sh -c for i in 1 2 3 4 5; do {delete} && break; \
-                     ({delete} && echo Removed) 2>&1 | grep -E \"Removed|No such file\" && break; \
-                     sleep 1; false; done"
-                );
+                let timer_command =
+                    format!("/bin/sh -c for i in 1 2 3 4 5; do sleep 1; {delete} && break; done");
                 vec![
                     pair(helper, &timer_command),
                     pair(timer, &format!("undo-port-{port}")),
@@ -306,6 +303,7 @@ impl Case {
                     After,
                 ),
                 ("undo", "sync -f /etc", "systemctl daemon-reload", After),
+                ("undo", own_table, "nft list tables", After),
             ],
             _ => vec![
                 ("apply", "sync -f /root", "", Kept),
@@ -698,9 +696,9 @@ fn same_calls() {
 /// The first look stops a second run, and the undo makes a new run possible: after a whole run, and
 /// after the timer has undone the change. Each undo leaves the machine as it was: it removes the folders
 /// that the text made, and keeps an empty one that was there before. Deletes of a table fail, as
-/// beside another program that changes the rules, and the timer and UNDO try again. The person has a
-/// strict umask, and the first look of a person who is not root must still see into the folder of the
-/// rules.
+/// beside another program that changes the rules: the timer tries again, and UNDO keeps the timer. The
+/// person has a strict umask, and the first look of a person who is not root must still see into the
+/// folder of the rules.
 #[test]
 fn a_second_run_stops_and_the_undo_makes_room() {
     let [ssh, account, firewall] = Case::each();
@@ -728,7 +726,6 @@ fn a_second_run_stops_and_the_undo_makes_room() {
         let looked: Vec<_> = change.iter().filter(|p| p.kind == Kind::Look).collect();
         let second = machine.run(looked.iter().copied());
         assert!(looks(&second).0, "{case:?}: {second:?}");
-        machine.busy(1);
         assert_works(&machine.run([undo]));
         assert_eq!(machine.state(), before, "{case:?}");
 
@@ -740,19 +737,18 @@ fn a_second_run_stops_and_the_undo_makes_room() {
             let timer = commands.find(|c| c.starts_with("sudo systemd-run "));
             let (_, command) = timer.unwrap().split_once(" --collect ").unwrap();
             if case.step == StepType::FirewallRestrictPort {
-                // Each delete fails: the unit of the timer fails too, and UNDO keeps the timer.
+                // The delete of UNDO fails: the list shows the table, and the timer stays.
                 let left = ["tables/manual-port-22", "units/undo-port-22.timer"];
                 let left = left.map(|name| machine.at("live").join(name));
-                machine.busy(99);
-                assert_eq!(machine.sh("undo", command).0, Some(1));
+                machine.busy(1);
                 let answers = machine.run([undo]);
                 let listed =
                     |(_, printed): &(_, String)| printed.contains("table inet manual-port-22");
                 assert!(answers[0].1.iter().any(listed), "{answers:?}");
                 assert!(left.iter().all(|path| path.exists()), "{left:?}");
             }
-            // Only the last of the ten deletes works, and it counts.
-            machine.busy(9);
+            // Only the last of the five deletes works.
+            machine.busy(4);
             assert_eq!(machine.sh("undo", command).0, Some(0), "{case:?}");
             std::fs::remove_dir_all(machine.at("live/units")).unwrap();
             std::fs::create_dir(machine.at("live/units")).unwrap();

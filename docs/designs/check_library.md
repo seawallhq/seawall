@@ -517,10 +517,10 @@ The confirm step stops the timer and then its service, because a stop of the tim
 The undo of the person restores the earlier state first and then stops both, as `reverse` does.
 So an undo that is cut off still has its timer, and an undo stops the timer only when it worked: for SSH when its script worked, and for the firewall when the table is gone.
 Another program that changes the rules can make the delete of the table fail.
-So the undo and the timer of the firewall try it for up to 5 rounds with a pause of a second.
-Each round has two deletes.
-A delete that works ends the rounds, and so does the error `No such file`, because the table is then gone.
-When the table stays, the command of the timer exits 1, and the text says that the rules are still loaded and that the person runs the undo again.
+The undo deletes the table once and lists the tables.
+When the table stays, the timer stays too, and the text says that the rules are still loaded and that the person runs the undo again.
+A table counts as gone only when `nft list table` answers `No such file`, so a listing that fails for another reason keeps the timer.
+Nobody can run the timer again, so its command tries the delete up to 5 times, with a pause of a second before each.
 The text has no lock, so this stop can end a run of the timer at any moment.
 So each run of the undo script copies the earlier drop-in to a name of its own and renames it, and the drop-in is never half written.
 The account has no timer, so the text asks for a second login with another account first.

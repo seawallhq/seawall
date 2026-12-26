@@ -264,19 +264,6 @@ fn quoted(word: &str) -> String {
     format!("'{}'", word.replace('\'', r"'\''"))
 }
 
-/// The delete of a table, as often as it takes: at most 5 rounds of two deletes with a pause of a second,
-/// because another program that changes the rules can make it fail. The first delete shows its error, and
-/// the second one also finds a table that is gone, which ends the loop too. It exits 0 when a delete
-/// worked or the table is gone, and 1 when the table stays. The text has no `$`, `%` or single quote, so
-/// `systemd-run` gets it as it is here.
-fn repeated(delete: &str) -> String {
-    format!(
-        "for i in 1 2 3 4 5; do {delete} && break; \
-         ({delete} && echo Removed) 2>&1 | grep -E \"Removed|No such file\" && break; \
-         sleep 1; false; done"
-    )
-}
-
 /// A program by its name, with its words.
 fn line(program: Program, words: &[String]) -> String {
     let words = words.iter().map(|word| quoted(word));
@@ -387,7 +374,10 @@ impl Form<'_> {
         }
     }
 
-    /// What the undo timer runs. systemd starts it, so the program has its whole path.
+    /// What the undo timer runs. systemd starts it, so the program has its whole path. Another program
+    /// that changes the rules can make a delete of the table fail, and nobody runs the timer again. So
+    /// it tries up to 5 times. The text has no `$`, `%` or single quote, which systemd or the quotes
+    /// of the printed command would change.
     fn timer_command(&self) -> Vec<String> {
         if self.port.is_empty() {
             return vec!["/bin/sh".to_string(), self.script()];
@@ -395,8 +385,9 @@ impl Form<'_> {
         let delete = Call::DeleteTable(Table::of_plan(self.plan));
         let mut words = vec![delete.program().path().to_string()];
         words.extend(self.words(&delete).unwrap_or_default());
-        let shell = ["/bin/sh", "-c", &repeated(&words.join(" "))];
-        shell.map(str::to_string).to_vec()
+        let delete = words.join(" ");
+        let tries = format!("for i in 1 2 3 4 5; do sleep 1; {delete} && break; done");
+        vec!["/bin/sh".to_string(), "-c".to_string(), tries]
     }
 
     /// A sentence of the recipe with the names of the shell form.
@@ -652,7 +643,8 @@ impl Form<'_> {
             }
             Action::Run(call, _) => self.call(call, who),
             Action::Repeat(call, check) => {
-                let mut commands = vec![repeated(&self.call(call, who).concat())];
+                // The person sees the list of the tables and runs UNDO again.
+                let mut commands = self.call(call, who);
                 commands.extend(self.check(check, who));
                 commands
             }
@@ -1000,18 +992,18 @@ impl Form<'_> {
         let mut answer = String::new();
         for action in &recipe.undo(&Prior::default()).actions {
             let own = self.action(action, SUDO);
-            if let (Action::Repeat(_, check), [delete, look @ ..]) = (action, own.as_slice()) {
-                // The timer stops only when the table is gone. Until then, it can still remove it.
-                let look = look.join("\n    ");
-                let stop = self.stop_timer().join("\n    ");
-                commands.push(format!(
-                    "if {delete}\nthen\n    {look}\n    {stop}\nelse {look}\nfi"
-                ));
-                answer = self.answer(check);
-                continue;
-            }
             let removes_unit = matches!(action, Action::Remove(_)) && !own.is_empty();
             commands.extend(own);
+            if let Action::Repeat(_, check) = action {
+                // The timer stops only when the table is gone. Until then, it can still remove it.
+                let find = Call::FindTable(Table::of_plan(self.plan));
+                commands.push(format!(
+                    "if {} 2>&1 | grep -q \"No such file\"\nthen\n    {}\nfi",
+                    self.call(&find, SUDO).concat(),
+                    self.stop_timer().join("\n    ")
+                ));
+                answer = self.answer(check);
+            }
             if removes_unit {
                 commands.extend(self.remove_folders());
                 commands.push(systemctl("daemon-reload"));
