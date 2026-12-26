@@ -24,6 +24,9 @@ pub(super) const PROFILE_D: &str = "/etc/profile.d/*.sh";
 /// The most links that [`deciding_folder`] follows, as many as the kernel does for one path.
 const MAX_LINKS: usize = 40;
 
+/// The error number `ELOOP` of Linux on both targets: a path goes through too many links.
+const ELOOP: i32 = 40;
+
 /// The metadata of the folder that decides who can change what root runs from `path`. The walk goes
 /// from `/` to `path` and through each link to the place that it names, so it also passes the folder
 /// that holds the link. The first folder that another user owns or can write to decides, because
@@ -114,6 +117,8 @@ impl login_shell::LoginFiles for Login<'_> {
             {
                 Ok(Some(String::new()))
             }
+            // The test with `-f` is false for a link that loops.
+            Err(FsError::Io(e)) if only_regular && e.raw_os_error() == Some(ELOOP) => Ok(None),
             // A socket cannot be opened, so its read fails in another way.
             Err(_) if only_regular && matches!(self.0.kind(file), Ok(Some(Kind::Other))) => {
                 Ok(None)
@@ -602,8 +607,8 @@ fi
             );
         }
         // bash reads the null device as an empty file, and goes on after a folder. A test with `-f`
-        // skips a named pipe and a socket, and without it the login waits for the pipe. A path whose
-        // kind cannot be read is not guessed.
+        // skips a named pipe, a socket and a link that loops, and without it the login waits for the
+        // pipe. A path whose kind cannot be read is not guessed.
         let aliases = "/root/.bash_aliases";
         for (source, skips) in [
             (". ~/.bash_aliases", false),
@@ -620,6 +625,7 @@ fi
                 (sources().folder(aliases, &[]), true),
                 (sources().pipe(aliases), skips),
                 (sources().socket(aliases), skips),
+                (sources().looping(aliases), skips),
                 (sources().null(aliases).no_kind(aliases), skips),
                 (sources().socket(aliases).no_kind(aliases), false),
                 (sources().denied(aliases), false),
@@ -735,6 +741,10 @@ fi
             ),
             (
                 completion(&["pipe", "gone"]),
+                Ok("umask_system unset -\numask_root unset -\ntmout unset not-readonly"),
+            ),
+            (
+                completion(&["loop"]).looping("/etc/bash_completion.d/loop"),
                 Ok("umask_system unset -\numask_root unset -\ntmout unset not-readonly"),
             ),
             // The name and the count matter only for a regular file.
