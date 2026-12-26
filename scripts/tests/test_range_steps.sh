@@ -58,11 +58,13 @@ marks() {
   done
 }
 
-all="boot 21 s, package-lists 5 s, packages 14 s, accounts 1 s, plants 60 s, helper 2 s"
+# The machine starts at 975. The kernel is up 4 seconds later, after the firmware and the boot loader, so the
+# uptime at the first mark is 21 and not 25.
+all="boot 25 s, package-lists 5 s, packages 14 s, accounts 1 s, plants 60 s, helper 2 s"
 finished=(package-lists 1000 21 packages 1005 26 accounts 1019 40 plants 1020 41 helper 1080 101 "done" 1082 103)
 marks "${finished[@]}" >"$console"
-is "all marks" "$all" step_report "$console" 110 ready
-is "all marks, late" "$all" step_report "$console" 110
+is "all marks" "$all" step_report "$console" 975 110 ready
+is "all marks, late" "$all" step_report "$console" 975 110
 is "the slowest of all marks" "plants (60 seconds)" slowest_step "$all"
 
 # As a serial console has it: carriage returns, and lines of the kernel and of cloud-init between them.
@@ -71,32 +73,32 @@ is "the slowest of all marks" "plants (60 seconds)" slowest_step "$all"
   marks "${finished[@]}" | sed $'s/$/\r/' | sed $'s/^/[   21.0] cloud-init: seawall-range: step x 1 2 3\\\n/'
   printf 'seawall-range: provision done\r\n\377\376\r\n'
 } >"$console"
-is "carriage returns and other lines" "$all" step_report "$console" 110 ready
+is "carriage returns and other lines" "$all" step_report "$console" 975 110 ready
 
 # No mark done.
 marks package-lists 1000 21 packages 1005 26 >"$console"
-running="boot 21 s, package-lists 5 s, packages 574 s still running"
-is "a running step" "$running" step_report "$console" 600
-is "a running step that is the slowest" "packages (574 seconds, still running)" slowest_step "$running"
-is "a ready machine without the mark done" "${running% still running}" step_report "$console" 600 ready
+running="boot 25 s, package-lists 5 s, packages 570 s still running"
+is "a running step" "$running" step_report "$console" 975 600
+is "a running step that is the slowest" "packages (570 seconds, still running)" slowest_step "$running"
+is "a ready machine without the mark done" "${running% still running}" step_report "$console" 975 600 ready
 marks package-lists 1000 21 packages 1500 521 >"$console"
-running="boot 21 s, package-lists 500 s, packages 79 s still running"
-is "a slow step before the running one" "$running" step_report "$console" 600
+running="boot 25 s, package-lists 500 s, packages 75 s still running"
+is "a slow step before the running one" "$running" step_report "$console" 975 600
 is "a finished step that is the slowest" "package-lists (500 seconds)" slowest_step "$running"
 printf 'seawall-range: step plants 15' >>"$console"
-is "a mark that is cut" "$running" step_report "$console" 600
+is "a mark that is cut" "$running" step_report "$console" 975 600
 
 # No mark at all.
 : >"$console"
-is "an empty console" "boot 40 s still running" step_report "$console" 40
-is "no console" "boot 40 s still running" step_report "$work/none" 40
-is "no console, ready" "boot 40 s" step_report "$work/none" 40 ready
+is "an empty console" "boot 40 s still running" step_report "$console" 975 40
+is "no console" "boot 40 s still running" step_report "$work/none" 975 40
+is "no console, ready" "boot 40 s" step_report "$work/none" 975 40 ready
 is "the slowest without a mark" "boot (40 seconds, still running)" slowest_step "boot 40 s still running"
 
 # A clock that was set back, and an elapsed time below the sum of the marks.
 marks package-lists 1000 21 packages 990 26 accounts 995 31 >"$console"
-is "a mark before the one ahead of it" "boot 21 s, package-lists 0 s, packages 5 s, accounts 0 s still running" \
-  step_report "$console" 20
+is "a mark before the one ahead of it" "boot 25 s, package-lists 0 s, packages 5 s, accounts 0 s still running" \
+  step_report "$console" 975 20
 
 # The output of provision.sh between the lines of systemd: the last 20 lines, in their order.
 {
@@ -114,8 +116,8 @@ is "a short output of provision.sh" $'  one\n  two' provision_output "$console"
 
 # The second boot after the step kernel. The uptime starts again, and the steps go on.
 marks package-lists 1000 21 packages 1005 26 kernel 1010 31 accounts 1100 15 plants 1101 16 helper 1102 17 "done" 1103 18 >"$console"
-is "a second boot" "boot 21 s, package-lists 5 s, packages 5 s, kernel 90 s, accounts 1 s, plants 1 s, helper 1 s" \
-  step_report "$console" 130 ready
+is "a second boot" "boot 25 s, package-lists 5 s, packages 5 s, kernel 90 s, accounts 1 s, plants 1 s, helper 1 s" \
+  step_report "$console" 975 130 ready
 
 # The marks that provision.sh writes. A console or an uptime that cannot be used does not end the script.
 echo '21.48 60.10' >"$work/uptime"
