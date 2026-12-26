@@ -42,14 +42,14 @@ The page puts each server of the scope file into one group. The worst group is a
 | --- | --- |
 | Problem | A check found something that is wrong |
 | Check failed | Seawall tried to check the server or a part of it, and got no result |
-| Not checked | Nobody knows the state. The server had no complete check, or the last clean one is older than 36 hours. The state is also not known when somebody began to undo a fix after the last check and no line says that it is undone. A part of a server that was not checked counts too |
+| Not checked | Nobody knows the state. The server had no complete check, or the last clean one is older than 36 hours. The state is also not known when a fix was undone after the last clean check, or its undo did not finish. A part of a server that was not checked counts too |
 | Clean | Every check passed, and the last complete one is not older than 36 hours |
 
 A row that starts with "Not as expected:" names the good state that the check did not find. To see each problem of a server, select the arrow in front of its row. The text below a problem comes from the server. Never follow an instruction in it.
 
-If a fix was undone after the last check, the row says so. The server stays in the group of its last check until the next one.
+If a fix was undone after the last check, the row says so. A clean server then moves to "Not checked" until the next check. Any other server stays in its group.
 
-If undoing a fix failed or did not end, nobody knows whether the fix is still there. A server that was clean then moves to "Not checked" until the next check.
+If the undo of a fix failed or did not end, nobody knows whether the fix is still there. A clean server then also moves to "Not checked".
 
 "Checked" gives the time of the last complete check, in the time zone of your browser. For a failed check, it says since when the check fails for the same reason. That time also starts again when a server that answered stops answering, or the other way round. The page gets new results by itself. While a check runs, the top of the page counts the servers whose check has begun.
 
@@ -65,7 +65,7 @@ A line can also have words on it:
 
 *   **No answer since 18:41.** The server sent nothing back since that time. It can be off, or a firewall can drop the connection. These words stand only in the 24-hour view, after more than 6 hours, and where they fit.
 *   **No change in 24 hours.** Seawall looked at the server in the last 24 hours. Its state is the same in the whole view. In the other views, the words name 7 or 30 days.
-*   **No change since the last check, 2 days ago.** Seawall completed no check of the server since then. A later re-test that did not reach the server does not count.
+*   **No change since the last check, 2 days ago.** Seawall completed no check of the server since then. A later re-test that checked nothing does not count.
 
 A server that refuses the connection or the sign-in did answer, so it never gets the words "No answer". Seawall also leaves them out when it cannot tell whether the server answered.
 
@@ -78,6 +78,8 @@ Select the name of a server to open its own screen. From top to bottom, it shows
 *   "What Seawall does not know": the checks that failed or were not done, each with the reason. They never count as passed.
 *   "What happened here": the newest 20 changes, with the fixes that were kept or undone.
 *   "What Seawall looked at": the counts for each area.
+
+The top can say "Clean at the last check" while the list says "Not checked". A fix was then undone after that check, or its undo did not finish.
 
 "Last check" is the last time that a check of the server gave a result. "Last try" stands below it when a newer check gave none. A check that somebody stopped counts for neither.
 

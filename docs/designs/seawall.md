@@ -2474,7 +2474,7 @@ The data is a library that reads the record itself, checks every line and folds 
         A clean lane ends 36 hours after its complete run, and from there the time is not known.
     *   Fixes.
         A fix counts as kept only after an `outcome` line of `apply` with `applied`, and as undone only after one of `reverse` with `reversed`.
-        It never changes the word, because only a check knows the state.
+        It never changes the word of the last check, because only a check knows the state.
         The first line of a reverse ends the kept fix.
         When a kept fix of another check leaves, the high line ends too, and no fix makes a new one before the next check, because nobody knows then whether the server is clean.
         When that reverse failed, the row also loses its text about the other fix, because nobody knows then what is still wrong.
@@ -2487,9 +2487,9 @@ The data is a library that reads the record itself, checks every line and folds 
     For a failed check, `since` is the start of its reason, and the answer about one server takes it from the same function.
     `no_answer_since` has that time only while the newest line about the server is a no-answer.
     `looked` is the time of the newest moment, also of a re-test.
-    A clean server is Not checked in the list when the reverse of a kept fix began after its last check and did not end with `reversed`.
-    When another fix of that server was undone, its row still names the reverse that did not end.
+    A clean server is Not checked in the list when the reverse of a kept fix began after its last check, also when it ended with `reversed`.
     The answer about one server keeps the word of the last check, with the reverse beside it.
+    Both name the same reverse: one that did not end comes before one that ended with `reversed`.
     The problems of a server come in the order of exposure of `report`, and then of the check id.
     A lane goes back 30 days, with at most one check an hour, or one in 5 minutes in the last day.
     Each row and each problem names the line of its state.

@@ -357,7 +357,8 @@ fn connect_failed(config: &SshConfig, error: SshError) -> ReadError {
 /// Connects to the target, accepts only the pinned host key and signs in as `user` with
 /// `key`. The TCP connect and the SSH handshake have `CONNECT_TIMEOUT`. A host key that
 /// differs from the pin is `HostKeyMismatch`, a refused sign-in is `AuthRefused`, a server that sent
-/// nothing back is `NoAnswer`, and every other failure is `Unreachable`. It makes one attempt. The session has the config of `session_config` with `inactivity`.
+/// nothing back is `NoAnswer`, and every other failure is `Unreachable`. It makes one attempt. The
+/// session has the config of `session_config` with `inactivity`.
 pub async fn connect(
     target: &Target,
     user: &str,
@@ -1549,6 +1550,25 @@ mod tests {
             assert_eq!(error.reason(), "auth_refused");
             assert!(error.detail().contains(READ_USER), "{}", error.detail());
         });
+    }
+
+    #[test]
+    fn only_a_connect_without_an_answer_says_so() {
+        let host = random_key();
+        let target = target(22, host.public_key());
+        let config = ssh_config(&target, READ_USER, Arc::new(random_key()), CALL_TIMEOUT);
+        let detail = String::from("no connection");
+        for (no_answer, expected) in [
+            (true, ReadError::NoAnswer(detail.clone())),
+            (false, ReadError::Unreachable(detail.clone())),
+        ] {
+            let error = SshError::Unreachable {
+                detail: detail.clone(),
+                closed_early: false,
+                no_answer,
+            };
+            assert_eq!(connect_failed(&config, error), expected);
+        }
     }
 
     fn read(fact: Fact) -> ReadKey {

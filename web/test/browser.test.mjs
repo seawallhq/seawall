@@ -182,15 +182,15 @@ test("each server that Seawall cannot judge says why, and is not counted as clea
     "web-01": "The server refused the sign-in",
     "cache-01": "The server has another host key",
     "mail-01": "The fix was undone after the last check. Not checked since.",
-    "mail-02": "Undoing the fix began after the last check, and no line says that it is undone. Not checked since.",
-    "mail-03": "Undoing the fix began after the last check, and no line says that it is undone. Not checked since.",
+    "mail-02": "The undo of a fix did not finish. Not checked since.",
+    "mail-03": "The undo of a fix did not finish. Not checked since.",
   };
   for (const [name, text] of Object.entries(says)) {
     assert.equal(await row(name).locator(".what bdi").first().textContent(), text, name);
   }
   const group = page.locator("section", { has: page.locator("h2", { hasText: "Not checked" }) });
-  assert.deepEqual(await group.locator(".name").allTextContents(), ["mail-02", "mail-03"]);
-  assert.match(await page.locator(".lead").textContent(), /1 with a problem.*5 not known.*2 clean/);
+  assert.deepEqual(await group.locator(".name").allTextContents(), ["mail-01", "mail-02", "mail-03"]);
+  assert.match(await page.locator(".lead").textContent(), /1 with a problem.*6 not known.*1 clean/);
   // The words on the lanes, in the time of the test.
   await row("db-01").locator(".lz text").waitFor();
   const words = async (name) => (await row(name).locator(".lz text").allTextContents()).join();

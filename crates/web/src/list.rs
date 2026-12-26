@@ -335,33 +335,17 @@ impl<'a> Own<'a> {
             .collect()
     }
 
-    /// The fix that left while the word of the server is clean. A re-test of another check can give the
-    /// lane of the server a new look, but the check of the fix has none.
+    /// The fix that left while the word of the server is clean. The list and the page of one server both
+    /// name this one. When several fixes left, it is one whose undo did not end, because nobody knows
+    /// whether that fix is still there. A re-test of another check can give the lane of the server a new
+    /// look, but the check of the fix has none.
     pub(crate) fn server_left(&self, lane: &Lane) -> Option<Left> {
         let server = self.server.as_ref()?;
         if server.word != Word::Clean && !server.clean_but_old {
             return None;
         }
-        lane.left.or_else(|| {
-            let left = self.all_left(server);
-            left.into_iter()
-                .max_by_key(|left| (left.undone, left.line.seq))
-        })
-    }
-
-    /// The word in the list, and the fix that the row names. The last check of a server says nothing about
-    /// now when a kept fix began to leave after it and no line says how that ended. So the row names such
-    /// a fix before one that is undone.
-    fn listed(&self, server: &Server, lane: &Lane) -> (Word, Option<Left>) {
-        let left = self.server_left(lane).map(|left| {
-            let all = self.all_left(server).into_iter().chain([left]);
-            let leaving = all.filter(|left| !left.undone);
-            leaving.max_by_key(|left| left.line.seq).unwrap_or(left)
-        });
-        match (server.word, left) {
-            (Word::Clean, Some(Left { undone: false, .. })) => (Word::NotChecked, left),
-            (word, left) => (word, left),
-        }
+        let all = self.all_left(server).into_iter().chain(lane.left);
+        all.max_by_key(|left| (!left.undone, left.line.seq))
     }
 
     /// The problems and then the checks that failed, each in the order of `seawall report`.
@@ -461,7 +445,12 @@ fn row(own: &Own) -> Value {
         })
         .collect();
     let whole = server.lines.no_checks.as_ref();
-    let (word, left) = own.listed(server, &lane);
+    let left = own.server_left(&lane);
+    // The last check was clean only with the fix, so it says nothing about now.
+    let word = match left {
+        Some(_) => Word::NotChecked,
+        None => server.word,
+    };
     json!({
         "name": name,
         "line": own.newest_line(),

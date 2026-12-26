@@ -1097,6 +1097,23 @@ mod tests {
         });
     }
 
+    /// Fault: a passing ICMP message ends an open session, because the option stays on after the connect.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn an_open_connection_keeps_no_icmp_messages() {
+        use nix::sys::socket::{getsockopt, sockopt};
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_io()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let opened = connect_tcp(listener.local_addr().unwrap()).await;
+            let stream = opened.map_err(|(error, _)| error).unwrap();
+            assert_eq!(getsockopt(&stream, sockopt::Ipv4RecvErr), Ok(false));
+        });
+    }
+
     /// A russh update that changes its default list fails here, so that the change is seen.
     #[test]
     fn the_key_exchanges_are_the_default_and_the_nist_curves() {

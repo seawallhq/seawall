@@ -42,7 +42,7 @@ The program computes every state, and the page only draws. Each time is in Unix 
 *   `taken_back` is the number of a line that the gateway took back, or null.
 *   `trouble` stands in place of all of these except `names`. There is then no row, and the page must remove each state that it shows. Its `kind` is one of the four troubles in "Use the record", in lower case, or one of two more. `scope` means that the scope file cannot be read. `stopped` means that the thread that reads has not looked for 30 seconds.
 
-A row has the `word` of the server, its problems in `parts`, and its `lane` with `marks`. The reverse of a kept fix can begin after the last check. If no line says `reversed` then, a clean server has the word `not_checked`. The answer about one server keeps `clean` there and has the reverse in `left`. If one such fix was undone and the reverse of another did not end, the `left` of the row is `leaving`. A server without a complete check has `never` and nothing else. One whose lines are not read yet has `not_read_yet` and no word.
+A row has the `word` of the server, its problems in `parts`, and its `lane` with `marks`. The reverse of a kept fix can begin after the last check. A clean server then has the word `not_checked`, also when a line says `reversed`. The answer about one server keeps `clean` there. Both name the reverse in `left`. If one such fix was undone and the reverse of another did not end, both name the second one. A server without a complete check has `never` and nothing else. One whose lines are not read yet has `not_read_yet` and no word.
 
 These fields of a row are times, or null when the time is not known:
 

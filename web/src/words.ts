@@ -71,7 +71,7 @@ export const title = (of: TitleOf) => titleParts(of).join("");
 
 export const LEFT = {
   undone: "The fix was undone after the last check. Not checked since.",
-  leaving: "Undoing the fix began after the last check, and no line says that it is undone. Not checked since.",
+  leaving: "The undo of a fix did not finish. Not checked since.",
 };
 
 function main(row: Known): string {

@@ -450,7 +450,7 @@ fn a_failure_begins_where_its_reason_began() {
                 r.check(&ago(10), &[("a", SILENT)]);
                 r.add([
                     run(&ago(7), "check", "x", "started", "strict", &["a"]),
-                    result(&ago(7), "check", "x", "a", LOGIN, "clean"),
+                    said(7, Kind::Read, "check", json!({})),
                     run(&ago(7), "check", "x", "stopped", "strict", &["a"]),
                 ]);
                 r.check(&ago(5), &[("a", SILENT)]);
@@ -664,15 +664,16 @@ fn said(hours: u64, kind: Kind, action: &str, outputs: Value) -> Event {
     Event { corr: None, ..line }
 }
 
-/// Fault: a server looks clean while nobody knows whether its fix is still there, a problem hides
-/// behind that, or the row names only the fix that was undone.
+/// Fault: a server looks clean after its fix was undone or while nobody knows whether the fix is still
+/// there, a problem hides behind that, or the row or the page of the server names only the fix that was
+/// undone.
 #[test]
-fn a_server_whose_undo_did_not_end_is_not_clean() {
+fn a_server_whose_fix_left_is_not_clean() {
     // The state of the reverse of the fix for `LOGIN` and of the one for `ROOT`, the last word about
     // another check, and then the word and the `left` of the row.
     let (undone, leaving) = (Some("undone"), Some("leaving"));
     let cases = [
-        (Some("reversed"), None, "clean", "clean", undone),
+        (Some("reversed"), None, "clean", "not_checked", undone),
         (Some("failed"), None, "clean", "not_checked", leaving),
         (Some("intent"), None, "clean", "not_checked", leaving),
         (
@@ -713,6 +714,13 @@ fn a_server_whose_undo_did_not_end_is_not_clean() {
         }
         let row = record.row("a");
         assert_eq!(row["word"], word, "{login:?} {root:?} {other}");
+        // The page of the server keeps the word of the last check, and names the same fix.
+        let own = record.detail("a", None).unwrap();
+        let at_last_check = if left.is_some() { "clean" } else { word };
+        assert_eq!(own["word"], at_last_check, "{login:?} {root:?} {other}");
+        let named = left.map(|left| left == "undone");
+        let own = own["left"].get("undone");
+        assert_eq!(own, named.map(Value::Bool).as_ref(), "{login:?} {root:?}");
         // The last check gets old, and the row still names the same fix.
         for now in [NOW, NOW + 2 * DAY] {
             let list = record.list_of(&Live::default(), true, now);
