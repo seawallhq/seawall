@@ -5252,9 +5252,14 @@ fn a_start_names_every_plan_that_it_does_not_keep() {
     ] {
         assert!(recovery.contains(&text), "{text}");
     }
-    let missing = ids.iter().filter(|id| !printed.contains(*id)).count();
+    let kept_out =
+        |id: &String| format!("plan {id} is not kept: the record does not give the whole plan");
+    let missing = ids
+        .iter()
+        .filter(|id| !recovery.contains(&kept_out(id).as_str()))
+        .count();
     let swept = printed.matches("sweeping ").count();
-    assert_eq!(missing, 0, "plans with no message, {swept} of the sweep");
+    assert_eq!(missing, 0, "plans with no entry, {swept} of the sweep");
     let errors = format!("(errors: {MANY})");
     assert!(printed.contains(&errors), "{swept} messages of the sweep");
 }

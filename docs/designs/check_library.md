@@ -2383,8 +2383,12 @@ Ubuntu 26.04 LTS adds three machines.
     The header of the expectations file lists these differences from the stock image.
     `clean` and `planted`: the base design's provisioning, then the plant script.
     The half-installed `seawall-range-broken` entry is on `debian-planted`, after its plant script, so a clean machine stays clean for the package checks.
-*   **The admin channel.** The cases `signed-plans`, `hardware-keys-only`, `one-call` and `time` of `seawall-range-test` read machine state through the QEMU guest agent, so the SSH and sudo fixes cannot cut them off and the machines carry no extra account or sudo rule.
-    The cases `way-in`, `way-in-cut` and `way-in-old` run their scripts through it.
+*   **The admin channel.** The cases `signed-plans`, `hardware-keys-only`, `one-call`, `time` and `state-kinds` of `seawall-range-test` read machine state through the QEMU guest agent, so the SSH and sudo fixes cannot cut them off and the machines carry no extra account or sudo rule.
+    `hardware-keys-only` also changes the approvers file through it.
+    `helper-checksum` changes the helper of a clean machine through it and puts the first file back.
+    The cases `firewall-reload`, `way-in`, `way-in-cut` and `way-in-old` run their scripts through it.
+    `firewall-persist` reboots its machines, runs `systemctl` and replaces its table through it.
+    `by-hand` runs the commands of `seawall fix manual` through it, and reads and reboots its machines through it.
     The other cases read state over SSH.
     After a failed case, `seawall-range-test` also reads the state of `apt-daily-upgrade.service` and `unattended-upgrades.service` on the `default` machines through the agent, and prints it.
     After a failure of `firewall-persist` or `by-hand`, it reads and prints the state of the machine of that case too.
@@ -2652,7 +2656,7 @@ Ubuntu 26.04 LTS adds three machines.
 ### Target Files
 
 Paths are relative to the repository root.
-The parts of the check library live in `crates/protocol`, `crates/helper`, `crates/xtask`, the range test `crates/range-test` (`src/main.rs`, `src/connect.rs`, `src/tools.rs`, `src/inspect.rs`, `src/expected.rs`, `src/fixes.rs`, `src/agent.rs`, `src/console.rs`, `src/qmp.rs`, and `src/way_in.rs` with the scripts in `src/way_in/`) with the expected files in `checks-library/expected/`, the area-file format and library API of `crates/checks` (`build.rs`, `src/areas.txt`, `src/format.rs`, `src/compare.rs`, `src/library.rs` and `src/profile.rs`), the form of a benchmark mapping in `src/mapping.rs` of the same crate, the loader of the outside check files (`src/outside.rs` of the same crate), the plants of the range in `range/plants.toml`, their loader `crates/checks/src/plants.rs` and the tool `crates/library-tool`, `helper/SHA256SUMS.release`, `helper/SHA256SUMS.previous`, `crates/gateway/build.rs`, `scripts/helper-sums.sh`, `.github/workflows/release.yml`, and the approvers files and the admin channel of `range/up.sh` and `range/provision.sh`.
+The parts of the check library live in `crates/protocol`, `crates/helper`, `crates/xtask`, the range test `crates/range-test` (`src/main.rs`, `src/connect.rs`, `src/tools.rs`, `src/inspect.rs`, `src/expected.rs`, `src/fixes.rs`, `src/agent.rs`, `src/console.rs`, `src/qmp.rs`, `src/reload.py`, the script of `firewall-reload`, `src/way_in.rs` with the scripts in `src/way_in/`, and the domain suite in `src/domain/`, whose files [domain_assessment.md](domain_assessment.md) describes) with the expected files in `checks-library/expected/`, the area-file format and library API of `crates/checks` (`build.rs`, `src/areas.txt`, `src/format.rs`, `src/compare.rs`, `src/library.rs` and `src/profile.rs`), the form of a benchmark mapping in `src/mapping.rs` of the same crate, the loader of the outside check files (`src/outside.rs` of the same crate), the plants of the range in `range/plants.toml`, their loader `crates/checks/src/plants.rs` and the tool `crates/library-tool`, `helper/SHA256SUMS.release`, `helper/SHA256SUMS.previous`, `crates/gateway/build.rs`, `scripts/helper-sums.sh`, `.github/workflows/release.yml`, and the approvers files and the admin channel of `range/up.sh` and `range/provision.sh`.
 The explanations of the checks live in the area files, the list of the missing ones in `checks-library/explanation-missing.txt`, and their wording rules in `crates/checks/tests/explanation_tests.rs`.
 The configuration loader lives in `crates/gateway/src/config.rs`.
 Runs, profiles and `status` of a run live in `crates/gateway/src/main.rs`, `crates/gateway/src/check_flow.rs`, `crates/gateway/src/scope.rs`, `crates/cli/src/commands/check.rs` and `crates/cli/src/commands/status.rs`.

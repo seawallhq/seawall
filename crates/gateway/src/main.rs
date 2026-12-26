@@ -4149,8 +4149,17 @@ fn recover(
         recover::resolve(&scan.open, &mut live, RECOVERY_LIMITS)
     });
     // Before the lines: a line that cannot be written ends the start, and the reasons are then
-    // printed first.
-    send_recovery(&mut messages.lock());
+    // printed first. One lock for the last entries and the send, so that a stop signal sends all of
+    // them or none.
+    let mut messages = messages.lock();
+    messages.extend(
+        resolution
+            .unparsed
+            .iter()
+            .map(|id| format!("plan {id} is not kept: the record does not give the whole plan")),
+    );
+    send_recovery(&mut messages);
+    drop(messages);
     for line in resolution.lines {
         write(Event {
             version: VERSION,
@@ -4166,13 +4175,6 @@ fn recover(
             outputs: line.outputs,
             state: Some(line.state),
         });
-    }
-    // One message for all of them, because the queue of the log has few places.
-    if !resolution.unparsed.is_empty() {
-        log::error(format_args!(
-            "plans in the record that do not parse, so they are not kept: {}",
-            resolution.unparsed.join(", ")
-        ));
     }
     for (plan, state) in resolution.restore {
         plans.restore(plan, state);

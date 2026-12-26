@@ -8,5 +8,5 @@ finding = ["missing", "multiple"]
 title = "The domain does not have exactly one SPF record"
 change = "For the value missing, publish one TXT record at {domain} that starts with v=spf1, names every server and service that sends mail for the domain, and ends in -all. For the value multiple, keep one record. Merge into it the senders that only the other records name, then remove the other records. Never add another SPF record."
 breaks = "A receiver can refuse mail from a sender that the record does not name. List every service that sends mail for the domain first, such as the newsletter and invoice services."
-verify = "The next daily passive run reads the TXT records of {domain} again. The finding closes when it reads exactly one SPF record."
+verify = "Run seawall discover {domain} again. It reads the TXT records of {domain}. The finding closes when it reads exactly one SPF record."
 not_checked = "Seawall did not check the SPF record of {domain}: {reason}. The reason file_proof_only means that the domain is proved by a file. Prove it by DNS to run this check."

@@ -422,7 +422,7 @@ It keeps the content folder `/var/lib/seawall/content/` in the same way, because
 sudo rm -rf /var/lib/seawall/record /var/lib/seawall/content
 ```
 
-`seawall uninstall` does not remove the drop-in of "Turn on Cert Spotter", because you made that file. If you leave it, a later install of Seawall turns Cert Spotter on again. If the file holds other settings, remove only its two `ExecStart=` lines. Otherwise, remove the file by hand:
+If you turned on Cert Spotter, `seawall uninstall` does not remove its drop-in, because you made that file. If you leave it, a later install of Seawall turns Cert Spotter on again. If the file holds other settings, remove only its two `ExecStart=` lines. Otherwise, remove the file by hand:
 
 ```sh
 sudo rm /etc/systemd/system/seawall-lookupd.service.d/override.conf
