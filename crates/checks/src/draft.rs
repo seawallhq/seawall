@@ -345,13 +345,24 @@ fn continues_token(c: char) -> bool {
     c.is_alphanumeric() || matches!(c, '.' | '+' | '~' | ':' | '-')
 }
 
+/// A quote, bracket or comma that can stand between the end of a clause and the next blank.
+fn closes_clause(c: char) -> bool {
+    matches!(
+        c,
+        '"' | '\'' | '`' | '\u{201d}' | '\u{2019}' | ')' | ']' | '}' | ','
+    )
+}
+
 /// Whether the text after a value goes on with the same token. A `.`, `:` or `-` can also end a
-/// sentence or a clause, so it continues the token only when a token character follows it.
+/// sentence or a clause. It does so only when a blank or the end of the text follows, with only
+/// closing punctuation between. So `1.2` is no token of `1.2.*`, and `linux-image` is none of
+/// `linux-image-<abi>`.
 fn goes_on(after: &str) -> bool {
-    let mut chars = after.chars();
-    match chars.next() {
-        Some('.' | ':' | '-') => chars.next().is_some_and(continues_token),
-        next => next.is_some_and(continues_token),
+    match after.strip_prefix(['.', ':', '-']) {
+        Some(rest) => rest
+            .trim_start_matches(closes_clause)
+            .starts_with(|c: char| !c.is_whitespace()),
+        None => after.starts_with(continues_token),
     }
 }
 
