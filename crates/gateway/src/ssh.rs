@@ -351,9 +351,10 @@ impl SshConnection {
         result
     }
 
-    /// Runs the last command of a session, as [`SshConnection::exec`] does with no `stdin`. It does
-    /// not wait for a close of the channel, so nothing holds a result that has arrived. The caller
-    /// ends the session next, which closes the channel too.
+    /// Runs the last command of a session, as [`SshConnection::exec`] does with no `stdin`, but
+    /// without its own close of the channel after an early end. The caller ends the session next,
+    /// which closes the channel too. A server that sends the exit status and leaves the channel
+    /// open still holds the result, until `end` at the latest.
     pub(crate) async fn exec_last(
         &mut self,
         command: &str,
