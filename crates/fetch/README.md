@@ -31,6 +31,8 @@ The folder `feed_dir` must exist, and it must be a real folder and not a link. T
 
 Each failure is one line on standard error, such as `seawall-fetch: debian-13: the download failed: http status: 404`. A new generation is one line on standard output, with the number of entries of each release.
 
+When a run has at least one failure line and only a part of the system's certificate store can be read, one more line comes first. It names the first error of the store, which can be the reason for a failed download.
+
 ## Failures
 
 A failure belongs to one release. The other releases get new data. The failed release keeps its file and its old data time, so its data goes stale when the failure lasts. When no release has new data, the program writes nothing.
@@ -39,9 +41,10 @@ These errors stop the run, and the current generation stays:
 
 *   Another run holds the lock.
 *   `feed_dir` cannot be written.
+*   A download cannot be read back from the disk.
 *   The program needs the old data of a release and cannot read it.
 
-The program first prints the failures from before the stop, then the error. When it cannot move the link `current`, it removes the generation that it wrote.
+The program first prints the other failures of the run, then the error. When a step fails after the new generation has its name and before the link moves, the program removes that generation. When that removal fails, its line is one of the other failures.
 
 Old data with a wrong checksum or another form is not kept, because no reader accepts it. The program prints a line for it.
 
@@ -52,7 +55,7 @@ Old data with a wrong checksum or another form is not kept, because no reader ac
 | `current` | A link to the current generation, `generations/<name>` |
 | `generations/<name>/` | `meta.json` and one `<release id>.json` for each release. The name is the time of the run, such as `20261223T040000Z` |
 | `lock` | Nothing. A run holds a lock on it |
-| `generations/.new`, `current.new`, `download.new` | What a killed run can leave. The next run that writes them removes them first |
+| `generations/.new`, `current.new`, `download.new` | What a killed run can leave. The next run removes them right after it takes the lock |
 
 The program keeps the three newest generations, the current one and the one before it.
 

@@ -12,7 +12,7 @@ use sha2::{Digest, Sha256};
 use ureq::Agent;
 use ureq::tls::{Certificate, RootCerts, TlsConfig};
 
-use crate::store::hex;
+use crate::store::{DOWNLOAD, hex};
 use crate::{FetchError, Limits};
 
 const RESOLVE_TIME: Duration = Duration::from_secs(30);
@@ -74,7 +74,7 @@ impl Client {
         let feed =
             |why: &dyn fmt::Display| DownloadError::Feed(format!("the download failed: {why}"));
         let machine = |error: io::Error| {
-            DownloadError::Machine(FetchError::new(format_args!("download.new: {error}")))
+            DownloadError::Machine(FetchError::new(format_args!("{DOWNLOAD}: {error}")))
         };
         let too_large = || feed(&format_args!("it has more than {} bytes", self.max_bytes));
 
@@ -111,12 +111,14 @@ impl Client {
 }
 
 /// The bytes of a feed on their way to the converter. It takes their checksum, and it stops a
-/// conversion that takes too long, because the converters have no limit of time.
+/// conversion that takes too long, because the converters have no limit of time. It remembers the
+/// first error of the feed below it, because a converter reports it like an error of the bytes.
 pub(crate) struct FeedReader<R> {
     feed: R,
     digest: Sha256,
     start: Instant,
     time: Duration,
+    failed: Option<String>,
 }
 
 impl<R: Read> FeedReader<R> {
@@ -126,7 +128,13 @@ impl<R: Read> FeedReader<R> {
             digest: Sha256::new(),
             start,
             time,
+            failed: None,
         }
+    }
+
+    /// The first error of a read of the feed. The limit of time is none.
+    pub fn failed(&self) -> Option<&str> {
+        self.failed.as_deref()
     }
 
     /// The SHA-256 of the bytes that were read.
@@ -147,7 +155,11 @@ impl<R: Read> Read for FeedReader<R> {
                 ),
             ));
         }
-        let n = self.feed.read(buffer)?;
+        let n = self.feed.read(buffer).inspect_err(|error| {
+            if error.kind() != ErrorKind::Interrupted && self.failed.is_none() {
+                self.failed = Some(error.to_string());
+            }
+        })?;
         self.digest.update(&buffer[..n]);
         Ok(n)
     }

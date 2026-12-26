@@ -25,7 +25,7 @@ const GENERATIONS: &str = "generations";
 const NEW: &str = "generations/.new";
 const CURRENT: &str = "current";
 const NEW_CURRENT: &str = "current.new";
-const DOWNLOAD: &str = "download.new";
+pub(crate) const DOWNLOAD: &str = "download.new";
 const LOCK: &str = "lock";
 const META: &str = "meta.json";
 /// The newest generations that stay.
@@ -84,7 +84,7 @@ fn gone(result: io::Result<()>) -> io::Result<()> {
 }
 
 impl Store {
-    /// Takes the lock. It never waits for another run.
+    /// Takes the lock and removes what a killed run left. It never waits for another run.
     pub fn open(dir: &Path) -> Result<Self, FetchError> {
         let lock = named(
             "the lock of feed_dir",
@@ -95,22 +95,34 @@ impl Store {
                 .open(dir.join(LOCK)),
         )?;
         match lock.try_lock() {
-            Ok(()) => Ok(Self {
-                dir: dir.to_path_buf(),
-                lock,
-            }),
+            Ok(()) => {}
             Err(TryLockError::WouldBlock) => {
-                Err(FetchError::new("another run holds the lock of feed_dir"))
+                return Err(FetchError::new("another run holds the lock of feed_dir"));
             }
-            Err(TryLockError::Error(error)) => named("the lock of feed_dir", Err(error)),
+            Err(TryLockError::Error(error)) => return named("the lock of feed_dir", Err(error)),
         }
+        let store = Self {
+            dir: dir.to_path_buf(),
+            lock,
+        };
+        store.remove_leftovers()?;
+        Ok(store)
+    }
+
+    /// Removes what a killed run left. It comes before the downloads, which need the space. Only
+    /// the holder of the lock calls it, because a run that works has files of the same names.
+    fn remove_leftovers(&self) -> Result<(), FetchError> {
+        named(NEW, gone(fs::remove_dir_all(self.dir.join(NEW))))?;
+        for name in [NEW_CURRENT, DOWNLOAD] {
+            named(name, gone(fs::remove_file(self.dir.join(name))))?;
+        }
+        Ok(())
     }
 
     /// An empty file for a download. It has no name any more, so it goes with the process.
     pub fn download_file(&self) -> Result<File, FetchError> {
         let path = self.dir.join(DOWNLOAD);
         let create = || {
-            gone(fs::remove_file(&path))?;
             let file = File::options()
                 .read(true)
                 .write(true)
@@ -152,9 +164,6 @@ impl Store {
         let new = self.dir.join(NEW);
         let new_current = self.dir.join(NEW_CURRENT);
         let generations = self.dir.join(GENERATIONS);
-        // What a killed run left.
-        named(NEW, gone(fs::remove_dir_all(&new)))?;
-        named(NEW_CURRENT, gone(fs::remove_file(&new_current)))?;
         match fs::create_dir(&generations) {
             Err(error) if error.kind() == ErrorKind::AlreadyExists => {}
             created => named(GENERATIONS, created.and_then(|()| sync(&self.dir)))?,
@@ -196,7 +205,7 @@ impl Store {
                 .and_then(|()| fs::remove_dir_all(&new))
                 .and(gone(fs::remove_file(&new_current)));
             if let Err(why) = removed {
-                let line = format_args!("the new generation stays: {generation}: {why}");
+                let line = format_args!("what the run wrote cannot be removed: {why}");
                 error.failures.push(bounded(line));
             }
             return Err(error);
