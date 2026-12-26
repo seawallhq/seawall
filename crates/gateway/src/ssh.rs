@@ -7,10 +7,12 @@
 //! it yet.
 //!
 //! [`connect`] makes one attempt. [`SshError::Unreachable`] says whether the server closed the
-//! connection before it showed a host key, so that a caller can decide to try again.
+//! connection before it showed a host key, so that a caller can decide to try again. It also says
+//! whether nothing at all came back from the server.
 
 use std::borrow::Cow;
-use std::io::ErrorKind;
+use std::io::{self, ErrorKind};
+use std::net::{IpAddr, SocketAddr};
 use std::ops::ControlFlow;
 use std::pin::pin;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -20,6 +22,7 @@ use std::time::Duration;
 use russh::client::{self, Handle};
 use russh::keys::{PrivateKey, PrivateKeyWithHashAlg, PublicKey, PublicKeyOrCertificate};
 use russh::{ChannelMsg, ChannelReadHalf, ChannelWriteHalf, Disconnect, Preferred, kex};
+use tokio::net::{TcpSocket, TcpStream};
 use tokio::time::Instant;
 
 use crate::scope;
@@ -50,7 +53,8 @@ pub struct SshConfig {
     pub key: Arc<PrivateKey>,
     /// The only host key that the client accepts.
     pub pinned: PublicKey,
-    /// How long the TCP connect and the SSH handshake may take. The sign-in is not part of it.
+    /// How long the name lookup, the TCP connect and the SSH handshake may take together. The
+    /// sign-in is not part of it.
     pub connect_timeout: Duration,
     /// A session with no bytes for this long ends. It is also the only bound on a write that the
     /// server does not take.
@@ -82,8 +86,13 @@ pub struct LineLimits {
 pub enum SshError {
     /// No connection within the timeout, a refused or lost connection, or a sign-in that broke
     /// off. `closed_early` is true when the server refused, reset or closed the connection before
-    /// it showed a host key, as sshd does while it reloads.
-    Unreachable { detail: String, closed_early: bool },
+    /// it showed a host key, as sshd does while it reloads. `no_answer` is true only with a proof
+    /// that nothing came back from the server ([`no_answer`]).
+    Unreachable {
+        detail: String,
+        closed_early: bool,
+        no_answer: bool,
+    },
     /// The server offered another host key than the pinned one. The client did not sign in.
     HostKeyMismatch { offered: String },
     /// The server refused the user or the key.
@@ -249,6 +258,202 @@ fn closed_early(error: &russh::Error, key_seen: bool) -> bool {
     closed && !key_seen
 }
 
+/// A connect that ran out of time proves that the server is silent only when it had this much time. It
+/// is enough for a second try of the system and a slow answer. A slow name lookup or a name with many
+/// addresses can leave less.
+const SILENT_AFTER: Duration = Duration::from_secs(3);
+
+/// An ICMP or ICMPv6 message that ended a connect.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Icmp {
+    kind: u8,
+    code: u8,
+    sender: IpAddr,
+}
+
+/// What the connect to one address of a server gave, when it did not open.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Tried {
+    /// The connect used up its share of the time, which was this long.
+    TimedOut(Duration),
+    /// The system ended it with this error. The message is the one that the system kept for it.
+    Failed(ErrorKind, Option<Icmp>),
+}
+
+/// Whether nothing at all came back from the server: every address was tried, and each connect timed
+/// out after [`SILENT_AFTER`] or more, or ended with the message "host unreachable" of another machine.
+/// That message is the failed neighbour lookup of this machine or the answer of a router. The error
+/// `HostUnreachable` alone is no proof, because a firewall on a server that is on gives the same error.
+fn no_answer(addresses: &[SocketAddr], tried: &[Tried]) -> bool {
+    let silent = |(address, tried): (&SocketAddr, &Tried)| match tried {
+        Tried::TimedOut(share) => *share >= SILENT_AFTER,
+        Tried::Failed(ErrorKind::TimedOut, _) => true,
+        Tried::Failed(ErrorKind::HostUnreachable, Some(icmp)) => {
+            // "Host unreachable" of ICMP, and "address unreachable" of ICMPv6.
+            let wanted = if address.is_ipv4() { (3, 1) } else { (1, 3) };
+            (icmp.kind, icmp.code) == wanted && icmp.sender != address.ip()
+        }
+        Tried::Failed(..) => false,
+    };
+    !addresses.is_empty()
+        && tried.len() == addresses.len()
+        && addresses.iter().zip(tried).all(silent)
+}
+
+/// Why no address of a server opened. `error` is the one of the last address, or `None` when the time
+/// ran out.
+struct NotOpen {
+    error: Option<io::Error>,
+    no_answer: bool,
+}
+
+/// Connects to the first address that opens, until `end`. Each address gets the same share of the time
+/// that is left, so an address that stays silent leaves time for the next one.
+async fn first_open<S>(
+    addresses: &[SocketAddr],
+    end: Instant,
+    connect: impl AsyncFn(SocketAddr) -> Result<S, (io::Error, Option<Icmp>)>,
+) -> Result<S, NotOpen> {
+    let mut tried = Vec::with_capacity(addresses.len());
+    let mut last = None;
+    for (address, waiting) in addresses.iter().zip((1..=addresses.len() as u32).rev()) {
+        let left = end.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            last = None;
+            break;
+        }
+        let share = left / waiting;
+        match tokio::time::timeout(share, connect(*address)).await {
+            Ok(Ok(opened)) => return Ok(opened),
+            Ok(Err((error, icmp))) => {
+                tried.push(Tried::Failed(error.kind(), icmp));
+                last = Some(error);
+            }
+            Err(_) => {
+                tried.push(Tried::TimedOut(share));
+                last = None;
+            }
+        }
+    }
+    Err(NotOpen {
+        error: last,
+        no_answer: no_answer(addresses, &tried),
+    })
+}
+
+/// The ICMP messages that the system keeps for a socket. Only Linux has this queue, so on another
+/// system there is never a message, and [`no_answer`] then takes only a timeout as a proof.
+#[cfg(target_os = "linux")]
+mod icmp {
+    use std::io::IoSliceMut;
+    use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+    use std::os::fd::{AsFd, AsRawFd, OwnedFd};
+
+    use nix::sys::socket::sockopt::{Ipv4RecvErr, Ipv6RecvErr};
+    use nix::sys::socket::{ControlMessageOwned, MsgFlags, recvmsg, setsockopt};
+
+    use super::Icmp;
+
+    /// Turns the queue of a socket to this address on or off.
+    fn set(socket: &impl AsFd, address: SocketAddr, on: bool) -> nix::Result<()> {
+        if address.is_ipv4() {
+            setsockopt(socket, Ipv4RecvErr, &on)
+        } else {
+            setsockopt(socket, Ipv6RecvErr, &on)
+        }
+    }
+
+    /// The queue of one socket. It has a descriptor of its own, because a connect that failed has
+    /// closed the one of the socket.
+    pub struct Queue(OwnedFd);
+
+    impl Queue {
+        /// The queue of a socket that is not connected yet. Without one, the connect goes on and only
+        /// lacks the proof.
+        pub fn of(socket: &impl AsFd, address: SocketAddr) -> Option<Queue> {
+            let queue = Queue(socket.as_fd().try_clone_to_owned().ok()?);
+            set(&queue.0, address, true).ok()?;
+            Some(queue)
+        }
+
+        /// Turns the queue off. With it, a passing ICMP message would end an open session.
+        pub fn close(self, address: SocketAddr) {
+            let _ = set(&self.0, address, false);
+        }
+
+        /// The first message, when there is one. It does not wait.
+        pub fn message(&self) -> Option<Icmp> {
+            let mut data = [0; 1];
+            let mut data = [IoSliceMut::new(&mut data)];
+            // More than the error and the longest address of its sender.
+            let mut control = nix::cmsg_space!([u8; 128]);
+            let flags = MsgFlags::MSG_ERRQUEUE | MsgFlags::MSG_DONTWAIT;
+            let got =
+                recvmsg::<()>(self.0.as_raw_fd(), &mut data, Some(&mut control), flags).ok()?;
+            got.cmsgs().ok()?.find_map(|message| match message {
+                ControlMessageOwned::Ipv4RecvErr(error, Some(sender)) => Some(Icmp {
+                    kind: error.ee_type,
+                    code: error.ee_code,
+                    sender: IpAddr::V4(Ipv4Addr::from(u32::from_be(sender.sin_addr.s_addr))),
+                }),
+                ControlMessageOwned::Ipv6RecvErr(error, Some(sender)) => Some(Icmp {
+                    kind: error.ee_type,
+                    code: error.ee_code,
+                    sender: IpAddr::V6(Ipv6Addr::from(sender.sin6_addr.s6_addr)),
+                }),
+                _ => None,
+            })
+        }
+    }
+}
+
+/// The TCP connect to one address, with the options of russh's own connect.
+async fn connect_tcp(address: SocketAddr) -> Result<TcpStream, (io::Error, Option<Icmp>)> {
+    let socket = if address.is_ipv4() {
+        TcpSocket::new_v4()
+    } else {
+        TcpSocket::new_v6()
+    }
+    .map_err(|e| (e, None))?;
+    #[cfg(target_os = "linux")]
+    let queue = icmp::Queue::of(&socket, address);
+    let connected = socket.connect(address).await;
+    #[cfg(target_os = "linux")]
+    let message = match (&connected, queue) {
+        (Ok(_), Some(queue)) => {
+            queue.close(address);
+            None
+        }
+        (Err(e), Some(queue)) if e.kind() == ErrorKind::HostUnreachable => queue.message(),
+        _ => None,
+    };
+    #[cfg(not(target_os = "linux"))]
+    let message = None;
+    let stream = connected.map_err(|e| (e, message))?;
+    // Without the option, the session is only slower.
+    let _ = stream.set_nodelay(true);
+    Ok(stream)
+}
+
+/// The name lookup and the TCP connect of [`open`], until `end`.
+async fn open_tcp(cfg: &SshConfig, end: Instant) -> Result<TcpStream, NotOpen> {
+    let lookup = tokio::net::lookup_host((cfg.host.as_str(), cfg.port));
+    let not_found = |error| NotOpen {
+        error,
+        no_answer: false,
+    };
+    let addresses: Vec<SocketAddr> = match tokio::time::timeout_at(end, lookup).await {
+        Ok(Ok(found)) => found.collect(),
+        Ok(Err(e)) => return Err(not_found(Some(e))),
+        Err(_) => return Err(not_found(None)),
+    };
+    if addresses.is_empty() {
+        let none = io::Error::other("the name has no address");
+        return Err(not_found(Some(none)));
+    }
+    first_open(&addresses, end, connect_tcp).await
+}
+
 /// Connects, accepts only the pinned host key and signs in. It makes one attempt.
 ///
 /// `connect_timeout` does not cover the sign-in. A server that stays silent then is only cut off
@@ -259,8 +464,32 @@ pub async fn connect(cfg: &SshConfig) -> Result<SshConnection, SshError> {
 }
 
 /// The first step of [`connect`]: the TCP connect and the SSH handshake, with the check of the host
-/// key. Only this step gives an error with `closed_early` true.
+/// key. Only this step gives an error with `closed_early` or `no_answer` true. A server whose port
+/// opened has answered, so a handshake that fails never gives `no_answer`.
 pub(crate) async fn open(cfg: &SshConfig) -> Result<Handle<Pin>, SshError> {
+    let timed_out = |no_answer| SshError::Unreachable {
+        detail: format!(
+            "no connection within {} seconds",
+            cfg.connect_timeout.as_secs()
+        ),
+        closed_early: false,
+        no_answer,
+    };
+    let failed = |error: russh::Error, key_seen, no_answer| SshError::Unreachable {
+        closed_early: closed_early(&error, key_seen),
+        detail: format!("connecting: {error}"),
+        no_answer,
+    };
+    let end = end_of(cfg.connect_timeout);
+    let stream = match open_tcp(cfg, end).await {
+        Ok(stream) => stream,
+        Err(NotOpen { error, no_answer }) => {
+            return Err(match error {
+                Some(e) => failed(russh::Error::IO(e), false, no_answer),
+                None => timed_out(no_answer),
+            });
+        }
+    };
     let offered = Arc::new(Mutex::new(None));
     let seen = Arc::new(AtomicBool::new(false));
     let handler = Pin {
@@ -269,8 +498,8 @@ pub(crate) async fn open(cfg: &SshConfig) -> Result<Handle<Pin>, SshError> {
         seen: Arc::clone(&seen),
     };
     let config = session_config(cfg.inactivity, cfg.keepalive);
-    let connect = client::connect(config, (cfg.host.as_str(), cfg.port), handler);
-    let connected = tokio::time::timeout(cfg.connect_timeout, connect).await;
+    let handshake = client::connect_stream(config, stream, handler);
+    let connected = tokio::time::timeout_at(end, handshake).await;
     let mismatch = offered
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
@@ -280,17 +509,8 @@ pub(crate) async fn open(cfg: &SshConfig) -> Result<Handle<Pin>, SshError> {
     }
     match connected {
         Ok(Ok(handle)) => Ok(handle),
-        Ok(Err(e)) => Err(SshError::Unreachable {
-            closed_early: closed_early(&e, seen.load(Ordering::SeqCst)),
-            detail: format!("connecting: {e}"),
-        }),
-        Err(_) => Err(SshError::Unreachable {
-            detail: format!(
-                "no connection within {} seconds",
-                cfg.connect_timeout.as_secs()
-            ),
-            closed_early: false,
-        }),
+        Ok(Err(e)) => Err(failed(e, seen.load(Ordering::SeqCst), false)),
+        Err(_) => Err(timed_out(false)),
     }
 }
 
@@ -306,6 +526,7 @@ pub(crate) async fn sign_in(
         Err(e) => Err(SshError::Unreachable {
             detail: format!("signing in as {}: {e}", cfg.user),
             closed_early: false,
+            no_answer: false,
         }),
     };
     let connection = SshConnection { handle };
@@ -795,6 +1016,102 @@ mod tests {
         ] {
             assert!(!closed_early(&error, false), "{error:?}");
         }
+    }
+
+    #[test]
+    fn only_a_server_that_sent_nothing_back_gave_no_answer() {
+        use ErrorKind::{ConnectionRefused, HostUnreachable, NetworkUnreachable, PermissionDenied};
+        let server: SocketAddr = "192.0.2.7:22".parse().unwrap();
+        let server6: SocketAddr = "[2001:db8::7]:22".parse().unwrap();
+        let from = |kind, code, sender: &str| {
+            let sender = sender.parse().unwrap();
+            Tried::Failed(HostUnreachable, Some(Icmp { kind, code, sender }))
+        };
+        let failed = |kind| Tried::Failed(kind, None);
+        let silent = Tried::TimedOut(SILENT_AFTER);
+        let rows: &[(&[SocketAddr], &[Tried], bool)] = &[
+            (&[server], &[silent], true),
+            (&[server], &[failed(ErrorKind::TimedOut)], true),
+            // This machine or a router found no such host.
+            (&[server], &[from(3, 1, "192.0.2.1")], true),
+            (&[server6], &[from(1, 3, "2001:db8::1")], true),
+            // The firewall of the server rejects with the same code, or with another one.
+            (&[server], &[from(3, 1, "192.0.2.7")], false),
+            (&[server6], &[from(1, 3, "2001:db8::7")], false),
+            (&[server], &[from(3, 10, "192.0.2.1")], false),
+            (&[server], &[from(3, 13, "192.0.2.1")], false),
+            // The codes of the other protocol mean something else.
+            (&[server], &[from(1, 3, "192.0.2.1")], false),
+            (&[server], &[failed(HostUnreachable)], false),
+            (&[server], &[failed(ConnectionRefused)], false),
+            (&[server], &[failed(NetworkUnreachable)], false),
+            (&[server], &[failed(PermissionDenied)], false),
+            // Each address must be tried, and each must be silent.
+            (&[server, server6], &[silent, silent], true),
+            (
+                &[server, server6],
+                &[silent, failed(ConnectionRefused)],
+                false,
+            ),
+            (&[server, server6], &[silent], false),
+            (&[], &[], false),
+        ];
+        for (addresses, tried, expected) in rows {
+            assert_eq!(no_answer(addresses, tried), *expected, "{tried:?}");
+        }
+    }
+
+    #[test]
+    fn a_silent_address_leaves_time_for_the_next_one() {
+        let addresses: Vec<SocketAddr> = ["192.0.2.7:22", "192.0.2.8:22"]
+            .map(|a| a.parse().unwrap())
+            .into();
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .start_paused(true)
+            .build()
+            .unwrap();
+        let limit = Duration::from_secs(10);
+        // No socket is involved, so the paused clock of tokio jumps to each limit by itself.
+        runtime.block_on(async {
+            let second = async |address| {
+                if address == addresses[0] {
+                    std::future::pending::<()>().await;
+                }
+                Ok(address)
+            };
+            let opened = first_open(&addresses, end_of(limit), second).await;
+            assert_eq!(opened.ok(), Some(addresses[1]));
+            let start = Instant::now();
+            let silent = async |_| std::future::pending::<Result<(), _>>().await;
+            let failed = first_open(&addresses, end_of(limit), silent).await;
+            let failed = failed.err().unwrap();
+            assert!(failed.no_answer && failed.error.is_none());
+            assert_eq!(start.elapsed(), limit);
+            // A slow name lookup left only a moment, in which a server that is on cannot answer.
+            let failed = first_open(&addresses[..1], end_of(limit / 200), silent).await;
+            assert!(!failed.err().unwrap().no_answer);
+            // The time was enough for one address, but not for two.
+            let failed = first_open(&addresses, end_of(limit / 2), silent).await;
+            assert!(!failed.err().unwrap().no_answer);
+        });
+    }
+
+    /// Fault: a passing ICMP message ends an open session, because the option stays on after the connect.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn an_open_connection_keeps_no_icmp_messages() {
+        use nix::sys::socket::{getsockopt, sockopt};
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_io()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let opened = connect_tcp(listener.local_addr().unwrap()).await;
+            let stream = opened.map_err(|(error, _)| error).unwrap();
+            assert_eq!(getsockopt(&stream, sockopt::Ipv4RecvErr), Ok(false));
+        });
     }
 
     /// A russh update that changes its default list fails here, so that the change is seen.

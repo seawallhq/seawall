@@ -1259,12 +1259,14 @@ fn gate_outcome(
             "refused",
             "host_key_mismatch",
         ),
-        Err(e) => stopped(
-            Kind::Check,
-            json!({ "reason": e.reason(), "detail": e.detail() }),
-            "check_failed",
-            e.reason(),
-        ),
+        Err(e) => {
+            let mut outputs = json!({ "reason": e.reason(), "detail": e.detail() });
+            // The reason `unreachable` also stands for a server that did answer.
+            if matches!(e, ReadError::NoAnswer(_)) {
+                outputs["no_answer"] = json!(true);
+            }
+            stopped(Kind::Check, outputs, "check_failed", e.reason())
+        }
     }
 }
 
@@ -4626,6 +4628,26 @@ pub(crate) mod tests {
             entry.outputs["expected"],
             json!({"current": {"x86_64": CUR_X86, "aarch64": CUR_ARM}, "previous": {}})
         );
+    }
+
+    /// The two errors have one reason, and the page may say that a server gives no answer only for the
+    /// first.
+    #[test]
+    fn only_a_server_that_sent_nothing_back_has_no_answer_in_its_line() {
+        let target = test_target();
+        let detail = || "no connection within 10 seconds".to_string();
+        let mut expected = json!({"reason": "unreachable", "detail": detail(), "no_answer": true});
+        for error in [
+            ReadError::NoAnswer(detail()),
+            ReadError::Unreachable(detail()),
+        ] {
+            let gate = gate_outcome(&target, Err(error), GateUse::Read, &test_sums());
+            let Gate::Stopped { entry, .. } = gate else {
+                panic!("a failed read passed");
+            };
+            assert_eq!(entry.outputs, expected);
+            expected.as_object_mut().unwrap().remove("no_answer");
+        }
     }
 
     /// The `expected` gate field of `test_sums`.

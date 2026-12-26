@@ -33,7 +33,12 @@ export interface Known {
   /** Unix seconds, as every time here. */
   readonly checked: number | null;
   readonly clean_until: number | null;
+  /** For a failed check, when its reason began. */
   readonly since: number | null;
+  /** The server sent nothing back since then, up to the last line about it. */
+  readonly no_answer_since: number | null;
+  /** The newest check of the server, also one of a single check. */
+  readonly looked: number | null;
   readonly fix: "kept" | "undone" | null;
   readonly whole: { readonly state: string; readonly reason: string | null } | null;
   readonly count: Readonly<Record<Word | "all", number>>;

@@ -173,3 +173,32 @@ test("a broken record takes every state off the page", { skip }, async (t) => {
   assert.equal(await page.locator(".row time").allTextContents().then((times) => times.join("")), "");
   assert.deepEqual(faults, []);
 });
+
+test("each server that Seawall cannot judge says why, and is not counted as clean", { skip }, async (t) => {
+  const { page, faults } = await open(t, saved("reach"));
+  const row = (name) => page.locator(".row", { hasText: name });
+  const says = {
+    "db-01": "Seawall could not connect",
+    "web-01": "The server refused the sign-in",
+    "cache-01": "The server has another host key",
+    "mail-01": "The fix was undone after the last check. Not checked since.",
+    "mail-02": "The undo of a fix did not finish. Not checked since.",
+    "mail-03": "The undo of a fix did not finish. Not checked since.",
+  };
+  for (const [name, text] of Object.entries(says)) {
+    assert.equal(await row(name).locator(".what bdi").first().textContent(), text, name);
+  }
+  const group = page.locator("section", { has: page.locator("h2", { hasText: "Not checked" }) });
+  assert.deepEqual(await group.locator(".name").allTextContents(), ["mail-01", "mail-02", "mail-03"]);
+  assert.match(await page.locator(".lead").textContent(), /1 with a problem.*6 not known.*1 clean/);
+  // The words on the lanes, in the time of the test.
+  await row("db-01").locator(".lz text").waitFor();
+  const words = async (name) => (await row(name).locator(".lz text").allTextContents()).join();
+  assert.deepEqual(await Promise.all(["db-01", "web-01", "cache-01", "old-01"].map(words)), [
+    "No answer since 18:41",
+    "",
+    "",
+    "No change since the last check, 2 days ago",
+  ]);
+  assert.deepEqual(faults, []);
+});

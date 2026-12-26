@@ -3,6 +3,8 @@
 //!
 //! A test that measures time has a wide upper bound, because the machine can be busy.
 
+#[path = "support/closed_port.rs"]
+mod closed_port;
 #[path = "support/ssh_server.rs"]
 mod ssh_server;
 
@@ -10,6 +12,7 @@ use std::ops::ControlFlow;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use closed_port::ClosedPort;
 use gateway::scope;
 use gateway::ssh::{self, LineLimits, RunFail, SshConfig, SshConnection, SshError};
 use russh::keys::PrivateKey;
@@ -623,15 +626,30 @@ fn a_long_input_beside_a_long_output() {
     assert!(inputs.iter().all(|got| got.as_bytes() == input));
 }
 
+/// `closed_early` and `no_answer` of a connect that fails as unreachable.
+fn unreachable(config: &SshConfig) -> (bool, bool) {
+    match run(ssh::connect(config)).err().unwrap() {
+        SshError::Unreachable {
+            closed_early,
+            no_answer,
+            ..
+        } => (closed_early, no_answer),
+        error => panic!("{error:?}"),
+    }
+}
+
+/// Each server here did answer: with a reset, with an open port or with a refusal.
 #[test]
 fn a_server_that_cannot_be_reached() {
     let (server, key) = server(vec![]);
-    let closed_early = |config: &SshConfig| match run(ssh::connect(config)).err().unwrap() {
-        SshError::Unreachable { closed_early, .. } => closed_early,
-        error => panic!("{error:?}"),
-    };
     server.reset_always();
-    assert!(closed_early(&config(&server, &key)));
+    assert_eq!(unreachable(&config(&server, &key)), (true, false));
+    let closed = ClosedPort::new();
+    let refused = SshConfig {
+        port: closed.port(),
+        ..config(&server, &key)
+    };
+    assert_eq!(unreachable(&refused), (true, false));
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let silent = SshConfig {
         port: listener.local_addr().unwrap().port(),
@@ -639,12 +657,41 @@ fn a_server_that_cannot_be_reached() {
         ..config(&server, &key)
     };
     let start = Instant::now();
-    assert!(!closed_early(&silent));
+    assert_eq!(unreachable(&silent), (false, false));
     let took = start.elapsed();
     assert!(
         took >= silent.connect_timeout && took < LONG / 2,
         "{took:?}"
     );
+}
+
+/// Linux drops a connect to a port whose queue is full, so nothing comes back, as from a server that
+/// is off. macOS takes the connect.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_server_that_sends_nothing_back() {
+    let (server, key) = server(vec![]);
+    let second = Duration::from_secs(1);
+    let address = "127.0.0.1:0".parse().unwrap();
+    let listener = run(async {
+        let socket = tokio::net::TcpSocket::new_v4().unwrap();
+        socket.bind(address).unwrap();
+        socket.listen(0).unwrap().into_std().unwrap()
+    });
+    let address = listener.local_addr().unwrap();
+    // The connections stay in the queue until the test ends.
+    let mut waiting = Vec::new();
+    while let Ok(stream) = std::net::TcpStream::connect_timeout(&address, second) {
+        waiting.push(stream);
+        assert!(waiting.len() < 100, "the queue never fills");
+    }
+    let silent = SshConfig {
+        port: address.port(),
+        // A shorter time would prove nothing.
+        connect_timeout: 4 * second,
+        ..config(&server, &key)
+    };
+    assert_eq!(unreachable(&silent), (false, true));
 }
 
 #[test]

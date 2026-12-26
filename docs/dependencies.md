@@ -34,7 +34,7 @@ Checked on 2026-12-23, and `quick-xml` on 2026-12-24. The version is the one in 
 | Passphrase prompt without echo | `rpassword` | 7.5.5 | Default | `cli` | Apache-2.0 | 7.5.5 |
 | Random keys, the installation identifier, run ids, the ids and source ports of DNS queries, and the port, the code and the key of the page | `rand` | 0.10.5 | Default | `cli`, `domain`, `web`, `range-test` for the nonces and plan ids of its signed plans, and `gateway` and `executor` for their tests | MIT OR Apache-2.0 | 0.10.5 |
 | System calls of the helper: `open`, `openat`, `openat2`, `fstat`, `lstat`, `stat` and `statat` on the read side, and `flock`, `mkdirat`, `renameat`, `unlinkat`, `fchown`, `fchmod`, `futimens` and `umask` on the write side | `rustix` | 1.1.6 | `default-features = false`, `fs`, `process`, `system`, `std`, on Linux only | `helper` | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT | 1.1.7 |
-| Caller's user and groups, record lock, record files in the open folder, stop signals of the gateway, owners and modes of `init`, the terminal of the question of `fix approve`, the clock and the user check of the page | `nix` | 0.32.0 | `fs` in `evidence`, `fs`, `signal`, `socket` and `user` in `gateway`, `socket` and `user` in `executor` and `model`, `fs`, `term` and `user` in `cli`, `socket`, `time` and `user` in `web`, `user` in `modeld` and `socket` for its tests | `evidence`, `gateway`, `executor`, `cli`, `model`, `modeld`, `web` | MIT | 0.32.0 |
+| Caller's user and groups, record lock, record files in the open folder, stop signals of the gateway, owners and modes of `init`, the terminal of the question of `fix approve`, the clock and the user check of the page | `nix` | 0.32.0 | `fs` in `evidence`, `fs`, `net`, `signal`, `socket`, `uio` and `user` in `gateway`, `socket` and `user` in `executor` and `model`, `fs`, `term` and `user` in `cli`, `socket`, `time` and `user` in `web`, `user` in `modeld` and `socket` for its tests | `evidence`, `gateway`, `executor`, `cli`, `model`, `modeld`, `web` | MIT | 0.32.0 |
 | Head of an HTTP request to the page | `httparse` | 1.10.1 | Default | `web` | MIT OR Apache-2.0 | 1.10.1 |
 
 Cargo joins the features of a library over all crates of one build. So `raw_value` is on for every crate of a build that includes `advisories` or `model`. That holds for the whole workspace, for `model` alone (`-p model`), for `modeld` alone (`-p modeld`), which uses `model`, and for `gateway` alone (`-p gateway`). `gateway` uses `advisories` directly and through `checks`. With the feature, `serde_json::Value` reads an object whose first key is `$serde_json::private::RawValue` as the JSON text in that key's value.
@@ -55,7 +55,7 @@ Three updates are open: `russh` 0.67.1, `ssh-key` 0.7.1 and `rustix` 1.1.7. Ever
 
 The page in [web/](../web/README.md) uses these npm packages. No Rust crate needs them. `seawall` holds the built page, which `seawall web` serves. `web/package.json` pins the exact version of each direct package. `web/package-lock.json` pins the SHA-512 of every package. `npm ci --ignore-scripts` installs them, so no package runs code at the install. The `ci` workflow also runs `npm audit signatures`, which checks the signature of the registry on each package.
 
-Checked on 2026-12-24 in the npm registry. Each version is the newest stable release on that day, except `playwright-core`: 1.66.1 was not 7 days old yet. The license is the one in the package's metadata.
+Checked on 2026-12-24 in the npm registry. Each version is the newest stable release on that day. `playwright-core` was checked on 2026-12-26. The license is the one in the package's metadata.
 
 | Need | Package | Version | In the browser | License |
 | --- | --- | --- | --- | --- |
@@ -65,7 +65,7 @@ Checked on 2026-12-24 in the npm registry. Each version is the newest stable rel
 | Compiler from TSX to JavaScript | `@solidjs/compiler` | 2.0.5 | No | MIT |
 | Bundler | `esbuild` | 0.28.2 | No | MIT |
 | Type check | `typescript` | 7.1.2 | No | Apache-2.0 |
-| Steers the installed Chrome in the test of the page | `playwright-core` | 1.66.0 | No | Apache-2.0 |
+| Steers the installed Chrome in the test of the page | `playwright-core` | 1.66.1 | No | Apache-2.0 |
 
 These packages bring the following ones. None of them has a byte in the built page.
 

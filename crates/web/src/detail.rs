@@ -15,7 +15,7 @@ use serde_json::{Value, json};
 use crate::advice;
 use crate::fold::{CLOCK_DIFFERENCE, Fold, Server, Word, age};
 use crate::lane::{self, Lane, Left, Place, Point, What, joins};
-use crate::list::{Own, RANGE, fix, place};
+use crate::list::{Own, RANGE, fix, known_time, place};
 use crate::source::{Trouble, View};
 use crate::text::{lines, safe};
 
@@ -100,9 +100,7 @@ fn seq_of(own: &Own, check: &str) -> Option<u64> {
 /// A line that a fact names, with its time. The time is null when it does not say when the line was
 /// written.
 fn named(line: Place, now: u64) -> Value {
-    let time = line
-        .time
-        .filter(|time| *time <= now.saturating_add(CLOCK_DIFFERENCE));
+    let time = known_time(line.time, now);
     let mut value = json!({"line": line.seq, "time": time});
     if line.run_end {
         value["run_end"] = json!(true);
@@ -143,7 +141,7 @@ fn state_line(own: &Own, check: &str) -> Option<Value> {
 
 /// The line for the whole server, with its reason.
 fn whole_line(own: &Own, server: &Server) -> Option<Value> {
-    let Whole { state, reason } = server.lines.no_checks.as_ref()?;
+    let Whole { state, reason, .. } = server.lines.no_checks.as_ref()?;
     let seq = server.lines.no_checks_seq?;
     let tries = own.lanes.into_iter().flat_map(|lanes| &lanes.tries);
     let time = tries
@@ -281,7 +279,7 @@ fn own_server(own: &Own) -> Value {
         "word": lane::name(server.word),
         "old": server.old,
         "clean_but_old": server.clean_but_old,
-        "since": lane.since.map(|since| named(since, own.now)),
+        "since": own.since(&lane).map(|since| named(since, own.now)),
         "fix": fix_of(&lane, own.now),
         "left": left_of(own.server_left(&lane), own.now),
         "whole_line": whole_line(own, server),
@@ -318,7 +316,7 @@ fn part(own: &Own, line: &CheckLine) -> Value {
         state_line(own, &line.check).unwrap_or_default(),
     );
     let more = json!({
-        "since": lane.since.map(|since| named(since, own.now)),
+        "since": own.part_since(line, &lane).map(|since| named(since, own.now)),
         "fix": fix_of(&lane, own.now),
         "lane": pieces,
         "marks": marks,
@@ -374,8 +372,8 @@ fn last_try(own: &Own, server: &Server) -> Option<Value> {
         return None;
     }
     let more = json!({
-        "state": safe(&last.state),
-        "reason": last.reason.as_deref().map(safe),
+        "state": safe(&last.whole.state),
+        "reason": last.whole.reason.as_deref().map(safe),
     });
     Some(with(named(place(&last.at), own.now), more))
 }
@@ -555,11 +553,13 @@ fn problem(own: &Own, check: &str, fold: &Fold, scope: &Scope) -> Value {
         items: Vec::new(),
         requirement: None,
     };
+    let line = line_of(own, check);
+    let since = line.map_or(lane.since, |line| own.part_since(line, &lane));
     let (_, state) = standing(own, check);
     let more = json!({
         "in_library": own.library.check(check).is_some(),
         "standing": state,
-        "since": lane.since.map(|since| named(since, own.now)),
+        "since": since.map(|since| named(since, own.now)),
         "fix": fix_of(&lane, own.now),
         "explained": explained(own.library, check),
         "values": null,
@@ -568,7 +568,7 @@ fn problem(own: &Own, check: &str, fold: &Fold, scope: &Scope) -> Value {
         "lane": pieces,
         "marks": marks,
     });
-    with(own.title(line_of(own, check).unwrap_or(&nobody)), more)
+    with(own.title(line.unwrap_or(&nobody)), more)
 }
 
 /// Every other server of the scope file, each one in one group.

@@ -14,10 +14,10 @@
 //! `os_release` first, then each read of the checks once, in check-id order and read order. Both
 //! evaluate the checks with `Check::evaluate`, a required check before the checks that require it.
 //! `run` takes the read as a function, so the unit tests give it a fake read with no SSH. After a
-//! read ends as `unreachable` or `host_key_mismatch`, `run` connects to the target no more: each
-//! remaining read fails with the cut-off reason, so an unreachable target costs one timeout. When
-//! `os_release` gives no distribution, `run` tries no read of a check either, because no check
-//! can be evaluated.
+//! read ends as `unreachable`, `auth_refused` or `host_key_mismatch`, `run` connects to the target
+//! no more: each remaining read fails with the cut-off reason. So an unreachable target costs one
+//! timeout, and a refused sign-in is not repeated. When `os_release` gives no distribution, `run`
+//! tries no read of a check either, because no check can be evaluated.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -131,7 +131,10 @@ where
                 let argument = argument(key);
                 (self.read)(key.fact.name(), argument.as_deref()).map_err(|e| {
                     let cut = match e {
-                        ReadError::Unreachable(_) => Some("not tried after an unreachable read"),
+                        ReadError::Unreachable(_) | ReadError::NoAnswer(_) => {
+                            Some("not tried after an unreachable read")
+                        }
+                        ReadError::AuthRefused(_) => Some("not tried after a refused sign-in"),
                         ReadError::HostKeyMismatch { .. } => {
                             Some("not tried after a host key mismatch")
                         }
@@ -1017,31 +1020,40 @@ read = [{ fact = "ssh_password_login", finding_when = { equals = "enabled" } }]
         assert!(retest_ids(&library, &[]).is_empty());
     }
 
+    /// Each further read would sign in again, and a refused sign-in can lock the account out.
     #[test]
-    fn an_unreachable_os_release_read_cuts_the_target_off() {
+    fn a_read_with_no_session_cuts_the_target_off() {
         let library = library();
-        let mut fake = Fake::new(&[(
-            "os_release",
-            Err(ReadError::Unreachable("connection refused".into())),
-        )]);
-        let lines = run_ids(&library, &ALL, &mut fake);
-        assert_eq!(lines.len(), ALL.len());
-        for line in &lines {
-            assert_eq!(line.state, "check_failed", "{}", line.outputs);
-            assert_eq!(line.reason.as_deref(), Some("no_distribution"));
-            assert_eq!(line.outputs["os_release"], Value::Null);
-            assert_eq!(line.outputs["os_release_reason"], "unreachable");
-            assert_eq!(line.outputs["os_release_detail"], "connection refused");
-            let results = line.outputs["results"].as_array().unwrap();
-            assert!(!results.is_empty());
-            for result in results {
-                assert_eq!(result["value"], Value::Null);
-                assert_eq!(result["read_reason"], "unreachable");
-                assert_eq!(result["detail"], "not tried after an unreachable read");
+        let unreachable = "not tried after an unreachable read";
+        for (error, not_tried) in [
+            (ReadError::Unreachable("x".into()), unreachable),
+            (ReadError::NoAnswer("x".into()), unreachable),
+            (
+                ReadError::AuthRefused("x".into()),
+                "not tried after a refused sign-in",
+            ),
+        ] {
+            let reason = error.reason();
+            let mut fake = Fake::new(&[("os_release", Err(error))]);
+            let lines = run_ids(&library, &ALL, &mut fake);
+            assert_eq!(lines.len(), ALL.len());
+            for line in &lines {
+                assert_eq!(line.state, "check_failed", "{}", line.outputs);
+                assert_eq!(line.reason.as_deref(), Some("no_distribution"));
+                assert_eq!(line.outputs["os_release"], Value::Null);
+                assert_eq!(line.outputs["os_release_reason"], reason);
+                assert_eq!(line.outputs["os_release_detail"], "x");
+                let results = line.outputs["results"].as_array().unwrap();
+                assert!(!results.is_empty());
+                for result in results {
+                    assert_eq!(result["value"], Value::Null);
+                    assert_eq!(result["read_reason"], reason);
+                    assert_eq!(result["detail"], not_tried);
+                }
             }
+            drop(lines);
+            assert_eq!(fake.calls, ["os_release"]);
         }
-        drop(lines);
-        assert_eq!(fake.calls, ["os_release"]);
     }
 
     #[test]

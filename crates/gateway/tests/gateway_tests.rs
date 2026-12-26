@@ -2177,28 +2177,35 @@ fn check_refuses_another_helper_checksum() {
     assert!(gw.records().iter().all(|l| l["kind"] != "read"));
 }
 
+/// A server that refuses the connection, and one that refuses the sign-in, did answer. So neither
+/// line has `no_answer`.
 #[test]
-fn check_of_an_unreachable_target_fails_at_the_gate() {
-    let key = random_key();
-    let server = SshServer::start(&key, Reply::checksum(&helper_checksum()));
+fn check_of_a_target_with_no_session_fails_at_the_gate() {
+    let server = SshServer::start(&random_key(), Reply::checksum(&helper_checksum()));
     let closed = ClosedPort::new();
-    let scope = target_table("db-1", closed.port(), &server.host_key);
-    let gw = scope_gateway(Some(&scope), Some(&key));
-    let response = run_check(&mut gw.connect(), r#"{"op":"check"}"#);
-    assert_eq!(response["ok"], true, "{response}");
-    let entry = &response["lines"][0];
-    assert_eq!(entry["state"], "check_failed");
-    assert_eq!(entry["check"], Value::Null);
-    assert_eq!(entry["reason"], "unreachable");
-    assert_eq!(entry["results"], serde_json::json!([]));
-    let lines = check_lines(&gw, &response);
-    assert_eq!(lines.len(), 1);
-    assert_eq!(gw.records().len(), 3);
-    assert_eq!(response["status"]["exit"], 1);
-    assert_eq!(lines[0]["kind"], "check");
-    assert_eq!(lines[0]["state"], "check_failed");
-    assert_eq!(lines[0]["outputs"]["reason"], "unreachable");
-    assert!(lines[0]["outputs"].get("check").is_none());
+    for (port, reason) in [
+        (closed.port(), "unreachable"),
+        (server.port, "auth_refused"),
+    ] {
+        let scope = target_table("db-1", port, &server.host_key);
+        let gw = scope_gateway(Some(&scope), Some(&random_key()));
+        let response = run_check(&mut gw.connect(), r#"{"op":"check"}"#);
+        assert_eq!(response["ok"], true, "{response}");
+        let entry = &response["lines"][0];
+        assert_eq!(entry["state"], "check_failed");
+        assert_eq!(entry["check"], Value::Null);
+        assert_eq!(entry["reason"], reason);
+        assert_eq!(entry["results"], serde_json::json!([]));
+        let lines = check_lines(&gw, &response);
+        assert_eq!(lines.len(), 1);
+        assert_eq!(gw.records().len(), 3);
+        assert_eq!(response["status"]["exit"], 1);
+        assert_eq!(lines[0]["kind"], "check");
+        assert_eq!(lines[0]["state"], "check_failed");
+        assert_eq!(lines[0]["outputs"]["reason"], reason);
+        assert!(lines[0]["outputs"].get("no_answer").is_none());
+        assert!(lines[0]["outputs"].get("check").is_none());
+    }
 }
 
 #[test]

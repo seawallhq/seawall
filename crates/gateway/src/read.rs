@@ -80,8 +80,14 @@ pub enum ReadError {
     InvalidFact(String),
     /// The read key is missing, unreadable or invalid. No connection was made.
     ReadKeyInvalid(String),
-    /// A timeout, a refused connection or a failed sign-in.
+    /// A refused or lost connection, a timeout after the server answered, a sign-in that broke off,
+    /// or a read with no result.
     Unreachable(String),
+    /// Nothing at all came back from the server when the gateway connected. It has the reason of
+    /// `Unreachable`, and only this one lets the page say that the server gives no answer.
+    NoAnswer(String),
+    /// The server refused the user or the key.
+    AuthRefused(String),
     /// The target offered another host key than the pinned one. No command ran.
     HostKeyMismatch { pinned: String, offered: String },
     /// The helper exited 1: it could not read the fact.
@@ -107,7 +113,8 @@ impl ReadError {
         match self {
             ReadError::InvalidFact(_) => "invalid_fact",
             ReadError::ReadKeyInvalid(_) => "read_key_invalid",
-            ReadError::Unreachable(_) => "unreachable",
+            ReadError::Unreachable(_) | ReadError::NoAnswer(_) => "unreachable",
+            ReadError::AuthRefused(_) => "auth_refused",
             ReadError::HostKeyMismatch { .. } => "host_key_mismatch",
             ReadError::CannotRead(_) => "cannot_read",
             ReadError::CannotTell(_) => "cannot_tell",
@@ -124,6 +131,8 @@ impl ReadError {
             ReadError::InvalidFact(d)
             | ReadError::ReadKeyInvalid(d)
             | ReadError::Unreachable(d)
+            | ReadError::NoAnswer(d)
+            | ReadError::AuthRefused(d)
             | ReadError::CannotRead(d)
             | ReadError::CannotTell(d)
             | ReadError::HelperRefused(d)
@@ -327,9 +336,14 @@ fn connect_failed(config: &SshConfig, error: SshError) -> ReadError {
             pinned: scope::fingerprint(&config.pinned),
             offered,
         },
+        SshError::Unreachable {
+            detail,
+            no_answer: true,
+            ..
+        } => ReadError::NoAnswer(detail),
         SshError::Unreachable { detail, .. } => ReadError::Unreachable(detail),
         SshError::AuthRefused => {
-            ReadError::Unreachable(format!("the target refused the sign-in as {}", config.user))
+            ReadError::AuthRefused(format!("the target refused the sign-in as {}", config.user))
         }
         // The errors of a run, which a connect does not give.
         SshError::Timeout
@@ -342,8 +356,9 @@ fn connect_failed(config: &SshConfig, error: SshError) -> ReadError {
 
 /// Connects to the target, accepts only the pinned host key and signs in as `user` with
 /// `key`. The TCP connect and the SSH handshake have `CONNECT_TIMEOUT`. A host key that
-/// differs from the pin is `HostKeyMismatch`, and every other failure is `Unreachable`. It makes
-/// one attempt. The session has the config of `session_config` with `inactivity`.
+/// differs from the pin is `HostKeyMismatch`, a refused sign-in is `AuthRefused`, a server that sent
+/// nothing back is `NoAnswer`, and every other failure is `Unreachable`. It makes one attempt. The
+/// session has the config of `session_config` with `inactivity`.
 pub async fn connect(
     target: &Target,
     user: &str,
@@ -374,6 +389,7 @@ pub async fn connect_again(
             Err(SshError::Unreachable {
                 detail,
                 closed_early: true,
+                ..
             }) => attempts.last_failure = Some(detail),
             opened => {
                 // The caller's limit can end the sign-in, so the field is cleared before it.
@@ -1531,9 +1547,28 @@ mod tests {
             let Err(error) = connect(&target, READ_USER, client_key, CALL_TIMEOUT).await else {
                 panic!("the sign-in as {READ_USER} was accepted");
             };
-            assert_eq!(error.reason(), "unreachable");
+            assert_eq!(error.reason(), "auth_refused");
             assert!(error.detail().contains(READ_USER), "{}", error.detail());
         });
+    }
+
+    #[test]
+    fn only_a_connect_without_an_answer_says_so() {
+        let host = random_key();
+        let target = target(22, host.public_key());
+        let config = ssh_config(&target, READ_USER, Arc::new(random_key()), CALL_TIMEOUT);
+        let detail = String::from("no connection");
+        for (no_answer, expected) in [
+            (true, ReadError::NoAnswer(detail.clone())),
+            (false, ReadError::Unreachable(detail.clone())),
+        ] {
+            let error = SshError::Unreachable {
+                detail: detail.clone(),
+                closed_early: false,
+                no_answer,
+            };
+            assert_eq!(connect_failed(&config, error), expected);
+        }
     }
 
     fn read(fact: Fact) -> ReadKey {

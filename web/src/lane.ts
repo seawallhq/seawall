@@ -47,6 +47,8 @@ export interface LaneOptions extends Window {
   readonly before: string;
   /** The words for a lane without a change in the window. */
   readonly quiet?: string;
+  /** The words beside the last failed check, where they fit before now. They come before `quiet`. */
+  readonly failed?: string;
   /** The gateway does not answer, since this time or for as long as the program runs. */
   readonly silence?: { readonly since: number | null };
 }
@@ -72,6 +74,8 @@ const SIZES = {
 const DAY = 86_400;
 /** The least width of a state, so that a short one can be seen. */
 const LEAST = 5;
+/** What a letter on a lane takes at most, on average. It says whether words fit. */
+const LETTER = 6;
 
 const round = (n: number) => Math.round(n * 100) / 100;
 const clamp = (n: number, low: number, high: number) => Math.min(Math.max(n, low), high);
@@ -264,7 +268,17 @@ export function lane(data: LaneData, o: LaneOptions): Shape[] {
 
   if (o.silence) {
     if (nowX - end > 1.5) box("void", end, nowX);
-  } else if (o.quiet !== undefined && data.marks.every((mark) => mark.at < o.t0)) {
+    return out;
+  }
+  if (o.failed !== undefined && place && pieces[newest]!.word === "check_failed") {
+    const from = Math.max(place.a + 8, 10);
+    const free = data.marks.every((mark) => x(mark.at) + 2 * slope + flat < from);
+    if (free && from + o.failed.length * LETTER < nowX) {
+      words("lt", from, yH + 3.5, o.failed);
+      return out;
+    }
+  }
+  if (o.quiet !== undefined && data.marks.every((mark) => mark.at < o.t0)) {
     const only = pieces.filter((piece) => x(piece.to) > 0 || piece.to >= o.now);
     const still = only.every((piece) => piece.word === only[0]!.word && piece.kind !== "gap" && piece.kind !== "kept");
     if (still && x(only[0]!.from) <= 0) words("lt", 10, isBar(only[0]!.word) ? yH + 3.5 : yL + 4, o.quiet);

@@ -54,7 +54,14 @@ impl At {
 
 /// The small part of a line that the fold needs. A thread makes it, so the fold itself is fast.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum Step {
+pub(crate) struct Step {
+    body: Option<Body>,
+    /// The name of the server that the line names, and what the line says about the way to it.
+    contact: Option<(String, Contact)>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Body {
     Run(report::Step),
     Plan(PlanStep),
 }
@@ -62,9 +69,84 @@ pub(crate) enum Step {
 impl Step {
     /// The step of a record line, or `None` for a line that changes nothing in the fold.
     pub(crate) fn of(line: &Value) -> Option<Step> {
-        report::Step::of(line)
-            .map(Step::Run)
-            .or_else(|| PlanStep::of(line).map(Step::Plan))
+        let body = report::Step::of(line)
+            .map(Body::Run)
+            .or_else(|| PlanStep::of(line).map(Body::Plan));
+        let contact = Contact::of(line);
+        (body.is_some() || contact.is_some()).then_some(Step { body, contact })
+    }
+}
+
+/// Lines in a row about one server that say the same about the way to it.
+///
+/// Every line of the gateway that names the server is in one, whatever its action is and whether or
+/// not its run ended. A state never comes from here: a contact only ends a row of failed tries.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Contact {
+    /// The `seq` of the first line, and of the last one.
+    first: u64,
+    last: u64,
+    kind: ContactKind,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum ContactKind {
+    /// The line of one check or of a read. Its own reason does not matter, so the many lines of one
+    /// run make one contact.
+    Read,
+    /// A line about the whole server.
+    Whole(Whole),
+    /// A line that says nothing about the way to the server, such as a refusal before the connect. The
+    /// gateway can still have reached the server, as for the `outcome` line of a fix.
+    Other,
+}
+
+/// The refusals that need an answer of the server.
+const GATE_REFUSALS: [&str; 3] = [
+    "host_key_mismatch",
+    "helper_checksum_mismatch",
+    "helper_too_old",
+];
+
+impl Contact {
+    fn of(line: &Value) -> Option<(String, Contact)> {
+        if line["component"] != "gateway" {
+            return None;
+        }
+        let kind = match line["kind"].as_str()? {
+            "read" => ContactKind::Read,
+            "check" if line["outputs"]["check"].is_string() => ContactKind::Read,
+            // The gateway made no connection, because it could not load its own key.
+            "check" if line["outputs"]["reason"] == "read_key_invalid" => ContactKind::Other,
+            "check" => ContactKind::Whole(Whole::of(line)),
+            "refusal" => {
+                let whole = Whole::of(line);
+                match &whole.reason {
+                    Some(reason) if GATE_REFUSALS.contains(&&**reason) => ContactKind::Whole(whole),
+                    _ => ContactKind::Other,
+                }
+            }
+            "outcome" => ContactKind::Other,
+            _ => return None,
+        };
+        let seq = line["seq"].as_u64().unwrap_or_default();
+        let contact = Contact {
+            first: seq,
+            last: seq,
+            kind,
+        };
+        Some((line["target"].as_str()?.to_string(), contact))
+    }
+
+    /// Whether this contact ends a row of tries that say this. Every sign of a contact ends a row of
+    /// tries without an answer, so the words "no answer" are never wrong. For another reason, a line
+    /// that says nothing about the way to the server must not move its start.
+    fn ends(&self, whole: &Whole) -> bool {
+        match &self.kind {
+            ContactKind::Whole(own) => own != whole,
+            ContactKind::Read => true,
+            ContactKind::Other => whole.no_answer,
+        }
     }
 }
 
@@ -165,10 +247,8 @@ pub struct Span {
 /// A try that checked nothing: a gate line or a target line.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Try {
-    /// `refused` or `check_failed` for a gate line, `not_checked` for a target line.
-    pub state: String,
-    /// The reason.
-    pub reason: Option<String>,
+    /// What the line says.
+    pub whole: Whole,
     /// The line.
     pub at: At,
 }
@@ -273,14 +353,30 @@ impl Lanes {
             }
             ChangeBody::Whole { whole, others } => {
                 self.tries.push(Try {
-                    state: whole.state.clone(),
-                    reason: whole.reason.clone(),
+                    whole: whole.clone(),
                     at: change.at.clone(),
                 });
                 self.end(change.run, others);
             }
             ChangeBody::Complete { others } => self.end(change.run, others),
         }
+    }
+
+    /// The first try of the unbroken row of tries that say the same as the one with this `seq`, and that
+    /// end with it.
+    pub(crate) fn began(&self, seq: u64, contacts: &[Contact]) -> Option<&Try> {
+        let index = self.tries.iter().rposition(|own| own.at.seq == seq)?;
+        let mut first = &self.tries[index];
+        for before in self.tries[..index].iter().rev() {
+            let from = contacts.partition_point(|contact| contact.last <= before.at.seq);
+            let between = contacts[from..].iter();
+            let mut between = between.take_while(|contact| contact.first < first.at.seq);
+            if before.whole != first.whole || between.any(|contact| contact.ends(&first.whole)) {
+                break;
+            }
+            first = before;
+        }
+        Some(first)
     }
 
     /// Ends the last span of each check that has no line in this run.
@@ -373,6 +469,8 @@ pub struct Fold {
     open_check: Option<OpenRun>,
     open_retest: Option<OpenRun>,
     plans: Plans,
+    /// By server name, in the order of `seq`.
+    contacts: BTreeMap<String, Vec<Contact>>,
 }
 
 impl Default for Fold {
@@ -389,6 +487,7 @@ impl Default for Fold {
             open_check: None,
             open_retest: None,
             plans: Plans::default(),
+            contacts: BTreeMap::new(),
         }
     }
 }
@@ -414,13 +513,38 @@ impl Fold {
     }
 
     pub(crate) fn step(&mut self, step: &Step) {
-        match step {
-            Step::Plan(step) => self.plans.step(step),
-            Step::Run(step) => {
+        if let Some((server, contact)) = &step.contact {
+            self.contact(server, contact);
+        }
+        match &step.body {
+            None => {}
+            Some(Body::Plan(step)) => self.plans.step(step),
+            Some(Body::Run(step)) => {
                 self.scanner.step(step);
                 self.run_step(step);
             }
         }
+    }
+
+    /// Takes a contact at once, so the end of its run does not matter. Neighbours that say the same are
+    /// joined.
+    fn contact(&mut self, server: &str, contact: &Contact) {
+        if !self.contacts.contains_key(server) {
+            self.contacts.insert(server.to_string(), Vec::new());
+        }
+        let Some(contacts) = self.contacts.get_mut(server) else {
+            return;
+        };
+        match contacts.last_mut() {
+            Some(last) if last.kind == contact.kind => last.last = contact.last,
+            _ => contacts.push(contact.clone()),
+        }
+    }
+
+    /// The contacts with a server of this name, in the order of the record. A contact names no machine:
+    /// one with an earlier machine of the same name can only make a row of tries shorter.
+    pub(crate) fn contacts(&self, name: &str) -> &[Contact] {
+        self.contacts.get(name).map_or(&[], Vec::as_slice)
     }
 
     fn run_step(&mut self, step: &report::Step) {
@@ -734,6 +858,13 @@ impl Fold {
     pub fn plans(&self) -> &[Plan] {
         &self.plans.list
     }
+}
+
+/// Whether nothing came back from the server at the line with this `seq` and at every later one.
+pub(crate) fn silent_since(contacts: &[Contact], seq: u64) -> bool {
+    contacts.last().is_some_and(|last| {
+        last.first <= seq && matches!(&last.kind, ContactKind::Whole(whole) if whole.no_answer)
+    })
 }
 
 /// The key of a machine: its identity as text. A null identity names no machine.

@@ -853,7 +853,7 @@ impl Reply {
 /// mode, `busy` (a connection over the executor's limit), `mode_failed` and `helper_refused`. For
 /// an `apply` they are the executor's word alone, and its block can still be unused: `approve` ends
 /// the plan `failed` only after the settlement.
-const NOT_CHANGED: [&str; 15] = [
+const NOT_CHANGED: [&str; 16] = [
     "busy",
     "line_too_long",
     "malformed_request",
@@ -863,6 +863,7 @@ const NOT_CHANGED: [&str; 15] = [
     "not_in_scope",
     "write_key_invalid",
     "unreachable",
+    "auth_refused",
     "host_key_mismatch",
     "cannot_read",
     "helper_failed",
@@ -3305,6 +3306,7 @@ mod tests {
             "not_in_scope",
             "write_key_invalid",
             "unreachable",
+            "auth_refused",
             "host_key_mismatch",
             "cannot_read",
             "helper_failed",

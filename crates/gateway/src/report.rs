@@ -121,6 +121,25 @@ pub struct Whole {
     pub state: String,
     /// The reason.
     pub reason: Option<String>,
+    /// Whether the line says that nothing at all came back from the target. The answers of `report`
+    /// and `status` do not show it.
+    pub no_answer: bool,
+}
+
+impl Whole {
+    /// What a `check` or `refusal` line says that is not the line of one check.
+    pub fn of(line: &Value) -> Whole {
+        let state = if line["kind"] == "refusal" {
+            Some("refused")
+        } else {
+            line["state"].as_str()
+        };
+        Whole {
+            state: state.unwrap_or_default().to_string(),
+            reason: line["outputs"]["reason"].as_str().map(str::to_string),
+            no_answer: line["outputs"]["no_answer"] == true,
+        }
+    }
 }
 
 impl Step {
@@ -185,15 +204,7 @@ impl TargetLine {
         if let Some(check) = RunLine::of_record(line).and_then(|line| line.check_line()) {
             return TargetLine::Check(check);
         }
-        let state = if line["kind"] == "refusal" {
-            Some("refused")
-        } else {
-            line["state"].as_str()
-        };
-        TargetLine::Whole(Whole {
-            state: state.unwrap_or_default().to_string(),
-            reason: line["outputs"]["reason"].as_str().map(str::to_string),
-        })
+        TargetLine::Whole(Whole::of(line))
     }
 }
 

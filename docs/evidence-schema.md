@@ -157,6 +157,10 @@ The gate is the gateway's comparison of the helper installed on a target with th
 
 The passing line also holds `host_key` and `helper_checksum`. The refusal lines also hold `reason` and `installed`, the checksum that the target printed. A version 1 gate line holds `expected` as one hex string and no `helper_arch` or `helper_version`. The `host_key_mismatch` refusal and the `check_failed` lines of the gate compare no checksum, so they have none of the three fields.
 
+A `check_failed` line of the gate holds `reason` and `detail`. [agents.md](agents.md), "The scope_check operation", gives the reasons. When the target refuses the sign-in, the reason is `auth_refused`. Earlier gateways wrote `unreachable` for that case too.
+
+A line with the reason `unreachable` can also hold `"no_answer":true`. The gateway writes this field only when nothing came back from any address of the target. A connection that timed out counts only when it had at least 3 seconds. "Host unreachable" counts only when the gateway's own machine or a router reports it. The gateway can tell that on Linux only. A line without the field does not say whether the target answered.
+
 The passing line of `scope_check` also holds `approver_keys`: the approver keys of the tool's machine that the target lacks, and the revoked keys that it still enrolls. When the gateway did not compare the keys, the field gives the reason. It holds key ids and fingerprints only, and [agents.md](agents.md), "The scope_check operation", gives its fields. The passing lines of `check`, `retest` and `fix_plan` do not hold it.
 
 ## Lines of domain assessment
@@ -379,7 +383,7 @@ The readers do not check `outputs`, so they accept any reason, as in version 1. 
 
 ### Executor answers
 
-An `outcome` line of a fix holds the executor's answer in `outputs.apply`, `outputs.confirm` or `outputs.reverse`. When the gateway got no answer, it writes `{"ok":false,"error":"<error>","detail":"<text>"}` there itself, with one of two errors:
+An `outcome` line of a fix holds the executor's answer in `outputs.apply`, `outputs.confirm` or `outputs.reverse`. When the gateway got no answer, it writes `{"ok":false,"error":"<error>","detail":"<text>"}` there itself, with one of the two errors below. An answer with the error `auth_refused` comes from the executor: the target refused its sign-in, so no command ran there.
 
 | `error` | When | What it says of the target |
 | --- | --- | --- |
@@ -388,7 +392,7 @@ An `outcome` line of a fix holds the executor's answer in `outputs.apply`, `outp
 
 After `executor_unreachable`, the `state` is `failed` for an apply and `unknown` for a confirm. For a reverse it is `failed`, or `unknown` when the guard timer is still armed or the plan was `unknown` before.
 
-`outputs.cancel` can hold the same two errors, on a recovered line and on the line of a failed apply. A `cancel` has the limit of 180 seconds too, and its answer does not decide the `state`. "Recovered outcome lines" gives the rule for that `state`.
+`outputs.cancel` can hold the same errors, on a recovered line and on the line of a failed apply. A `cancel` has the limit of 180 seconds too, and its answer does not decide the `state`. "Recovered outcome lines" gives the rule for that `state`.
 
 ### Control lines
 
@@ -408,7 +412,7 @@ At start, the gateway writes an `outcome` line for each fix action that the reco
 *   `action` `apply` or `reverse`, the action that it settles.
 *   `corr` the plan id, and `target` the plan's target.
 *   `inputs` `{"op":"recover"}`, because no caller asked for it.
-*   `outputs` `{"plan_id":"<id>","recovered":true,"nonce":<value or null>,"cancel":<response or null>,"pending":[<plan ids>] or null,"reason":<reason or null>}`.
+*   `outputs` `{"plan_id":"<id>","recovered":true,"nonce":<value or null>,"cancel":<response or null>,"pending":[<plan ids>] or null,"reason":<reason or null>}`. When the target refuses the sign-in for the read, `reason` is `auth_refused`. When it refuses the one of the executor, the `error` in `cancel` is `auth_refused`.
 *   `state` `failed` for an apply and `reversed` for a reverse when the plan is settled, else `unknown`.
 
 A running gateway takes the same steps after an `apply` of `fix_approve` that the executor answered as failed, or whose answer was lost. The `outcome` line of that `apply` then has `nonce`, `cancel`, `pending` and `reason` in `outputs`, beside `plan_id`, `apply` and `health`. It has no `recovered`, and its `inputs` hold the caller and the request. Its `state` is `failed` when the plan is settled, else `unknown`. When the gateway had no connection to the executor, the line has none of the four keys.

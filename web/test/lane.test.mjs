@@ -129,3 +129,28 @@ test("while Seawall does not answer, no lane goes on", () => {
   const { shapes, x } = draw({ pieces, marks: [] }, now, RANGE["24 h"], { silence: { since: null } });
   assert.deepEqual(shapes.map(({ c, x: a, w }) => [c, a, Math.round(w)]), [["void", 0, Math.round(x(null))]]);
 });
+
+test("the words of a failure stand beside its bar, or nowhere", () => {
+  const reach = saved("reach");
+  const texts = (data, more) => {
+    const window = windowOf(RANGE["24 h"], reach.now);
+    const options = { w: 634, now: reach.now, ...window, before: "", failed: "No answer since 18:41", ...more };
+    return lane(data, options).filter(({ is, c }) => is === "text" && c === "lt");
+  };
+  const failed = lanesOf(reach).filter(({ word }) => word === "check_failed");
+  assert.equal(failed.length, 3);
+  const { data } = failed.find(({ no_answer_since }) => no_answer_since !== null);
+  const [text] = texts(data);
+  const { shapes } = draw(data, reach.now, RANGE["24 h"]);
+  const bar = shapes.find(({ c }) => c === "b-gap");
+  assert.ok(text.x > bar.x && text.x < bar.x + 12, `${text.x} is not at ${bar.x}`);
+  // The place before now is too small, a fix was undone there, or nobody knows how it is now.
+  const undone = { pieces: data.pieces, marks: [{ kind: "undone", at: reach.now - 8 * HOUR }] };
+  assert.deepEqual(texts(data, { w: 200 }), []);
+  assert.deepEqual(texts(undone), []);
+  assert.deepEqual(texts(data, { silence: { since: reach.now - 60 } }), []);
+  // A lane that ends in another word has no such bar.
+  for (const { name, data } of lanesOf(reach).filter(({ word }) => word !== "check_failed")) {
+    assert.deepEqual(texts(data), [], name);
+  }
+});

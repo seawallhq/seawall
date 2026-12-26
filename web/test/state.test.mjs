@@ -7,7 +7,7 @@ import { bundle } from "./bundle.mjs";
 import { details, saved } from "./serve.mjs";
 
 const MODULE = await bundle(
-  'export * from "./src/state"; export { session, start, onOpen } from "./src/session"; export { head, othersText, says } from "./src/words"; export { changed, look, seen, wanted } from "./src/detail"; export { flush } from "solid-js";',
+  'export * from "./src/state"; export { session, start, onOpen } from "./src/session"; export { head, laneWords, othersText, says } from "./src/words"; export { changed, look, seen, wanted } from "./src/detail"; export { flush } from "solid-js";',
 );
 let loads = 0;
 
@@ -238,4 +238,35 @@ test("a server whose distribution has no checks shows a sentence and no code", a
   const { says } = await import(`${MODULE}#${loads++}`);
   const whole = { state: "not_checked", reason: "no_checks_for_distribution" };
   assert.equal(says({ name: "web-01", word: "not_checked", fix: null, parts: [], whole }), "Seawall has no checks for this distribution");
+});
+
+test("a server that refuses the sign-in shows a sentence and no code", async () => {
+  const { says } = await import(`${MODULE}#${loads++}`);
+  const whole = { state: "check_failed", reason: "auth_refused" };
+  assert.equal(says({ name: "web-01", word: "check_failed", fix: null, count: {}, parts: [], whole }), "The server refused the sign-in");
+});
+
+test("the words on a lane say only what somebody looked at", async () => {
+  const tab = await page(LIST);
+  const now = tab.now();
+  const ago = (hours) => (hours === null ? null : now - hours * 3600);
+  const time = (hours) => new Date(ago(hours) * 1000).toTimeString().slice(0, 5);
+  const change = (range) => `No change in ${range}`;
+  // The hours since the newest look and since the start of "no answer", and the range.
+  const cases = [
+    ["a failure that is short", [1, 5, 0], [change("24 hours"), undefined]],
+    ["one of more than 6 hours", [1, 7, 0], [change("24 hours"), `No answer since ${time(7)}`]],
+    ["one of 5 days", [1, 120, 0], [change("24 hours"), "No answer since 19 Dec"]],
+    ["a range of 7 days", [1, 7, 1], [change("7 days"), undefined]],
+    ["a range of 30 days", [1, null, 2], [change("30 days"), undefined]],
+    ["a last look one day ago", [47, null, 0], ["No change since the last check, 1 day ago", undefined]],
+    ["one two days ago, also in 7 days", [48, null, 1], ["No change since the last check, 2 days ago", undefined]],
+    ["nobody looked since the failure", [30, 40, 0], ["No change since the last check, 1 day ago", undefined]],
+    ["no known time", [null, null, 0], [undefined, undefined]],
+  ];
+  for (const [name, [looked, since, range], [quiet, failed]] of cases) {
+    // The last complete check is old in each row: a check of one problem is a look too.
+    const words = tab.laneWords({ checked: ago(50), looked: ago(looked), no_answer_since: ago(since) }, range);
+    assert.deepEqual([words.quiet, words.failed], [quiet, failed], name);
+  }
 });
