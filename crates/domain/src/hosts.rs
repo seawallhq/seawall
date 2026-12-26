@@ -19,6 +19,8 @@ use crate::state::BadLine;
 
 /// The `action` of a `discovery` line of a passive run.
 pub const DISCOVER: &str = "discover";
+/// The `action` of a `check` line of a passive run.
+pub const OUTSIDE_CHECK: &str = "outside_check";
 
 /// Where the name of a host comes from, and whether DNS knows it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -139,11 +141,6 @@ impl Host {
         }
     }
 
-    /// Whether a certificate search gave the name.
-    pub fn is_certified(&self) -> bool {
-        certified(&self.sources)
-    }
-
     /// What a new line would say against the last line of the host, or `None` when it needs none.
     pub fn change(&self, last: Option<&Host>) -> Option<Change> {
         let Some(last) = last else {
@@ -161,7 +158,9 @@ impl Host {
         let changed = last.gone
             || self.cname != last.cname
             || places(self) != places(last)
-            || self.is_certified() && !last.is_certified()
+            // Both keep what the last line says while a source fails, so a fault gives no line.
+            || self.sources != last.sources
+            || self.wildcard_certificate != last.wildcard_certificate
             // Both have the same addresses here.
             || self.addresses.iter().zip(&last.addresses).any(learnt);
         changed.then_some(Change::Changed)
@@ -187,6 +186,11 @@ impl Host {
 /// A made-up label of 16 random hexadecimal digits, which no zone has. So an answer for it is wildcard DNS.
 pub fn made_up_label() -> String {
     format!("{:016x}", rand::random::<u64>())
+}
+
+/// The name of the wildcard record under a domain. No host has it, because `*` is in no name of a host.
+pub fn wildcard_name(domain: &str) -> String {
+    format!("*.{domain}")
 }
 
 /// Whether one of the sources is a certificate search.
@@ -250,11 +254,12 @@ impl HostAddress {
     }
 }
 
-/// The last line of each host of one domain.
+/// The last line of each host of one domain, and whether its wildcard record was an alias.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Hosts {
     domain: String,
     hosts: BTreeMap<String, Host>,
+    wildcard_alias: bool,
 }
 
 impl Hosts {
@@ -263,7 +268,18 @@ impl Hosts {
         Hosts {
             domain: domain.to_owned(),
             hosts: BTreeMap::new(),
+            wildcard_alias: false,
         }
+    }
+
+    pub fn domain(&self) -> &str {
+        &self.domain
+    }
+
+    /// Whether the last check of the wildcard record found an alias or could not tell. A wildcard has no
+    /// `discovery` line, so its `check` lines say it.
+    pub fn has_wildcard_alias(&self) -> bool {
+        self.wildcard_alias
     }
 
     /// Adds the next line of the record. A line of another kind changes nothing. A `discovery` line in
@@ -290,9 +306,21 @@ impl Hosts {
         self.iter().filter(|(_, host)| !host.gone)
     }
 
+    fn fold_check(&mut self, line: &Value) {
+        let target = format!("{}/{}", self.domain, wildcard_name(&self.domain));
+        // It is the only check that has the wildcard as its target.
+        if line["action"] == OUTSIDE_CHECK && line["target"] == target.as_str() {
+            self.wildcard_alias = line["outputs"]["reason"] != Reason::NoCname.as_str();
+        }
+    }
+
     fn fold(&mut self, line: &Value) -> Result<(), &'static str> {
         match line["kind"].as_str() {
             Some("discovery") => {}
+            Some("check") => {
+                self.fold_check(line);
+                return Ok(());
+            }
             Some(_) => return Ok(()),
             None => return Err("the kind is not a text"),
         }

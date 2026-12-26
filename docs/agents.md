@@ -576,13 +576,15 @@ fingerprint: <fp>
 *   It reads the new lines of the record every 2 seconds.
     The run writes the lines of the nine checks about the domain together, and the lines of the hosts at its end.
 *   `cname-dangling` has a line for each host that is an alias.
+    The host `*.<domain>` stands for wildcard DNS: the alias that every name without a record of its own gets.
 *   The line of a certificate source has its state, `ok`, `failed` or `off`.
     After `failed` comes the reason, such as `timeout` or `http_503`.
     After `ok` comes `names`, `pages` or `bytes` when that limit cut the answer.
     A failed source does not change the exit code.
 *   `unanswered` counts the names with a DNS answer that failed.
-    A host among them stays as it was.
-*   `truncated: time` comes before `outcome:` when the 30 minutes of the domain ended before every answer was there.
+    For a failed answer, a host among them keeps the values of its last line.
+*   `truncated: time` comes before `outcome:` when the time ended too early.
+    An answer or a line about a host is then missing.
     The exit code is then 1.
 *   A run that ended before its search was complete prints no line about sources and hosts.
 *   The last line is the fingerprint of the run's `outcome` line.
@@ -598,7 +600,7 @@ Seawall changes nothing in the DNS zone.
 With `--json`, the command prints one object at the end:
 
 ```json
-{"ok":true,"error":null,"detail":null,"run":"<id>","wait_seconds":1860,"checks":[{"target":"<domain>","check":"<id>","state":"<state>","reason":<text or null>,"results":[]}],"outcome":"<state>","result":{"domain":"<domain>"},"fingerprint":"<fp>"}
+{"ok":true,"error":null,"detail":null,"run":"<id>","wait_seconds":2100,"checks":[{"target":"<domain>","check":"<id>","state":"<state>","reason":<text or null>,"results":[]}],"outcome":"<state>","result":{"domain":"<domain>"},"fingerprint":"<fp>"}
 ```
 
 `checks`, `outcome` and `result` exist only with `--wait`.
@@ -611,7 +613,7 @@ Its fields are in [evidence-schema.md](evidence-schema.md#lines-of-domain-assess
 | --- | --- | --- |
 | None | 0 | Without `--wait`: the run started. With `--wait`: the run completed in its time, and every check is `clean`. |
 | None | 1 | The run completed, and at least one check is not `clean`. |
-| None | 1 | The run completed, but its time ended first. Standard error has `seawall: the time of the run <id> ended before every answer was there`. |
+| None | 1 | The run completed, but its time ended first. Standard error has `seawall: the time of the run <id> ended before it was complete`. |
 | None | 1 | The run ended `stopped`, `failed` or `unknown`. Standard error has `seawall: the run <id> is <state>`. |
 | `not_proved`, `proof_lapsed`, `lookup_unavailable`, `lookup_bad_output` | 1 | The proof check inside the run failed, so the run has no check. The output has `outcome: completed`, and standard error has `seawall: the domain was not checked: <reason>`. |
 | A refusal reason of the gateway | 1 | The gateway refused the request, and no run started. Standard error has `seawall: discover refused: <reason>`. |
@@ -3069,10 +3071,10 @@ The refusals, in order:
 Otherwise the gateway answers before the first DNS query:
 
 ```json
-{"ok":true,"run":"<run id>","wait_seconds":1860,"fingerprint":"<fp>"}
+{"ok":true,"run":"<run id>","wait_seconds":2100,"fingerprint":"<fp>"}
 ```
 
-`wait_seconds` is the longest time that the run can take, 1800 for the domain plus 60.
+`wait_seconds` is the longest time that the run can take: 1800 for the questions about the domain, 240 for the lines about its hosts, and 60 more.
 The run writes these lines, each with the run id as `corr`.
 The `target` is the domain, or `<domain>/<host>` for a line about a host:
 
@@ -3083,6 +3085,7 @@ The `target` is the domain, or `<domain>/<host>` for a line about a host:
     After a `refusal` line, the run writes no `check` line and ends `completed`.
 3.  A `check` line, action `outside_check`, for each of nine checks about the domain.
 4.  For each host that is an alias, a `check` line of `cname-dangling`.
+    A wildcard record that is an alias gets one too, with the target `<domain>/*.<domain>`.
     For each host that is new, changed or gone, a `discovery` line, action `discover`.
 5.  An `outcome` line, action `run`, with a state as for `domain_daily`.
     It is `completed` also when a check has a finding or failed.
@@ -3107,7 +3110,10 @@ To find hosts, the run asks for the addresses and the alias of these names:
 
 The run asks for the domain and the labels first.
 Then it asks for the names of the logs that the record does not have, and at the end for the hosts of the record.
-When the 30 minutes end first, the last names stay unasked, and a host of the record among them stays as it was.
+These questions end 90 seconds before the 30 minutes do.
+The rest of the time is for the owners and the reverse names of addresses.
+When the time for the names ends first, the last names stay unasked, and a host of the record among them stays as it was.
+An owner that a run had no time for is asked in the next run.
 
 A random label shows whether the domain answers for every name.
 In such a domain, a label with the same answer is no host.

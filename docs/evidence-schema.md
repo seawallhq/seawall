@@ -169,7 +169,7 @@ The gateway writes these lines for the operations `domain_add`, `domain_prove`, 
 | `proof`, state `proved` or `not_proved` | `domain_prove`. In a run, `before_run` for `discover` and `daily` for `domain_daily` | the domain | `{"method":"dns"}` | `error` (text or `null`), `servers` (a list of `name`, `address` and `answer`), `cname` (`null`, or `name` and `servers`) and `lapsed` |
 | `intent` | `run` | the domain of a `discover`, or `null` for a daily run | `phase` (`passive`), `trigger` (`manual` for `discover`, `daily` for a daily run), `queued_after`, `domains`, `scope_domains`, `provider_list_date`, `data_sha256`, `allowlist_sha256`, `hello` and `nuclei_isolation` | `sessions` and `hosts` (empty lists) and `wait_seconds` |
 | `discovery` | `discover` | `<domain>/<host>` | `{}` | `names`, `cname`, `addresses`, `sources`, `wildcard_certificate`, `new` and `gone` |
-| `check` | `outside_check` | the domain, or `<domain>/<host>` for `cname-dangling` | `{}` | `check`, `phase` (`passive`), `observe`, `part`, `scope_target`, `egress`, `reason` and `results` |
+| `check` | `outside_check` | the domain, or `<domain>/<host>` for `cname-dangling`. For wildcard DNS, the host is `*.<domain>` | `{}` | `check`, `phase` (`passive`), `observe`, `part`, `scope_target`, `egress`, `reason` and `results` |
 | `outcome` | `run` | as the `intent` line | `{}` | `sessions`, `sessions_done`, `reason` and `domains` |
 | `refusal` | the operation | the domain, or `null` for a request of `domain_daily` or for a request refused before its operation starts | `caller` and `request` | `reason` and `detail` (text or `null`) |
 
@@ -180,7 +180,7 @@ The `proof`, `intent`, `discovery`, `check` and `outcome` lines do not name the 
 *   `scope_domains` of an `intent` line lists the domains of the scope file. `domains` lists the same for a daily run, and the one domain of a `discover`.
 *   `data_sha256` covers files that are built into the gateway. For a daily run, these are the root hints. For a `discover`, these files count too: the ten outside check files, the DKIM selectors, the host labels, and the ranges and the CNAME suffixes of the provider list.
 *   `provider_list_date` is the day of the built-in provider list for a `discover`, and `null` for a daily run. `allowlist_sha256`, `hello` and `nuclei_isolation` are `null`, because these runs use no such data.
-*   `wait_seconds` is 1800 for each domain of the run plus 60.
+*   `wait_seconds` is 1800 for each domain of the run plus 60. A `discover` has 240 more, for the writes of the lines about hosts.
 *   `sessions` and `sessions_done` of an `outcome` line are 0, because these runs open no probe session.
 *   `domains` of an `outcome` line lists each domain that got its `proof` or `refusal` line in the run. The order is that of the record. An entry of a daily run is the name. An entry of a `discover` is an object, and the table below gives its fields.
 *   A test build with the feature `test-ranges` adds `"test_ranges":true` to the `inputs` of the `intent` line.
@@ -190,11 +190,11 @@ The entry of a `discover` in `domains` has these fields. When the run ended befo
 | Field | Value |
 | --- | --- |
 | `domain` | The name |
-| `truncated` | `time` when the 30 minutes of the domain ended before every answer was there, and `null` otherwise |
+| `truncated` | `time` when the time ended before every answer was there or before every line about a host was written, and `null` otherwise |
 | `ct` | `crt.sh` and `certspotter`, each with `state`, `reason`, `truncated` and `names`. `state` is `ok`, `failed` or `off`. `reason` says why it failed, such as `timeout` or `http_503`. `truncated` is the limit that cut the answer: `names`, `pages` or `bytes`. `names` is how many names it gave. `off` means that nobody asked the service |
 | `wildcard_dns` | `cname` and `addresses`, which the DNS servers give for a name that does not exist. `null` when they give none |
 | `wildcard_reason` | Why the run does not know whether the domain has such an answer, or `null` |
-| `hosts` | The numbers `found`, `new`, `changed`, `gone` and `unanswered`. `unanswered` counts the names with a DNS answer that failed |
+| `hosts` | The numbers `found`, `new`, `changed`, `gone` and `unanswered`. `unanswered` counts the names with a DNS answer that failed. The numbers count what the search found. When the time for the writes ended first, some of these hosts have no line yet. The next run writes it |
 
 A daily run writes its `intent` line, one `proof` or `refusal` line for each domain, and its `outcome` line. The `intent` line of a waiting run can come between the lines of the run ahead.
 
@@ -206,7 +206,8 @@ A `discovery` line says what the run knows about one host. An unchanged host get
 *   Its alias, its addresses, their class or their provider changed.
 *   The run learnt an owner or a reverse name that an earlier run did not get.
 *   An owner or a reverse name is still missing, and the reason is now a final one, such as `http_404`. The earlier reason was one that can pass, such as `timeout`. Later runs do not ask again.
-*   A certificate search names the host for the first time.
+*   Its name is now in a source that did not have it before, such as a second certificate search.
+*   `wildcard_certificate` changed. When a certificate search failed or was cut, the last `true` stays, so a failure gives no line.
 
 The line has these fields:
 
@@ -227,9 +228,9 @@ A `check` line of a `discover` has the state `finding`, `clean`, `check_failed` 
 *   `check` is the id of a file in [checks-library/outside/](../checks-library/README.md#outside-check-files), and `observe` is the observation of that file.
 *   `part`, `scope_target` and `egress` are `null`.
 *   `results` holds one result with `address`, `port`, `value`, `state`, `reason` and `evidence`. `address` and `port` are `null`. `value` is what the DNS answers say, and `null` when one of them failed. `evidence` is a list of texts.
-*   `reason` of the line is that of its result, and `null` for `finding` and `clean`. `not_checked` has `no_spf`, `no_dmarc`, `no_selector`, `no_mx` or `no_cname`: the record that the check reads is not there. `check_failed` says why a DNS answer failed, such as `timeout` or `servfail`. It is `servers_disagree` when two name servers of the domain hold different records, and `time_limit` when the 30 minutes ended first.
-*   The check `cname-dangling` has a line for each host that is an alias, and one more when the alias is removed. The line comes before the `discovery` line of the host.
-*   A `stop` before the last answer about the domain itself gives nine lines with the state `not_checked`, the reason `stopped` and no result. A `stop` during the search for hosts gives such a line for some hosts: those that are an alias in the record and have no `check` line of this run. When the `stop` comes between the `check` line and the `discovery` line of one host, that `discovery` line is still written. No other one follows the `stop`.
+*   `reason` of the line is that of its result, and `null` for `finding` and `clean`. `not_checked` has `no_spf`, `no_dmarc`, `no_selector`, `no_mx` or `no_cname`: the record that the check reads is not there. `check_failed` says why a DNS answer failed, such as `timeout` or `servfail`. It is `servers_disagree` when two name servers of the domain hold different records, and `time_limit` when the time for the question ended first.
+*   The check `cname-dangling` has a line for each host that is an alias, and one more when the alias is removed. The line comes before the `discovery` line of the host. The check also covers a wildcard record that is an alias, with the target `<domain>/*.<domain>`. That target has no `discovery` line.
+*   A `stop` before the last answer about the domain itself gives nine lines with the state `not_checked`, the reason `stopped` and no result. A `stop` during the search for hosts gives such a line for some hosts: those that are an alias in the record and have no `check` line of this run. A wildcard record that is an alias gets one too. When the `stop` comes between the `check` line and the `discovery` line of one host, that `discovery` line is still written. No other one follows the `stop`.
 
 The `outcome` of both kinds of run has one of these states:
 

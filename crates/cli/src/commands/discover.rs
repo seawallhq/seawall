@@ -142,7 +142,7 @@ fn discover_with(
         }
         (Ok(()), Some("completed"), None) if run.is_cut() => {
             outcome.error_text = Some(format!(
-                "the time of the run {id} ended before every answer was there"
+                "the time of the run {id} ended before it was complete"
             ));
         }
         (Ok(()), Some("completed"), None) => {}
@@ -217,7 +217,7 @@ impl Run {
         }
     }
 
-    /// Whether the time of the domain ended before every answer was there.
+    /// Whether the time ended before every answer was there and every line of a host was written.
     fn is_cut(&self) -> bool {
         let result = self.result.as_ref();
         result.is_some_and(|result| !result["truncated"].is_null())
@@ -495,7 +495,7 @@ mod tests {
                 ],
                 None,
                 Some(format!(
-                    "the time of the run {RUN} ended before every answer was there"
+                    "the time of the run {RUN} ended before it was complete"
                 )),
                 1,
                 Some(1),

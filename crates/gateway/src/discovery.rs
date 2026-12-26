@@ -9,6 +9,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::IpAddr;
+use std::time::Duration;
 
 use checks::outside::{OutsideCheck, OutsideLibrary};
 use domain::classify::{Class, classify};
@@ -16,7 +17,7 @@ use domain::ct::Source;
 use domain::data::{DATE, Providers, parse_date, providers};
 use domain::dns::reverse_name;
 use domain::hosts::{
-    Change, Host, HostAddress, HostSource, Hosts, can_pass, certified, made_up_label,
+    Change, Host, HostAddress, HostSource, Hosts, can_pass, certified, made_up_label, wildcard_name,
 };
 use domain::lookup::{
     self, Certificates, MAX_ENTRIES, Rcode, RecordType, ResolveError, Resolved, SourceState,
@@ -36,6 +37,9 @@ use crate::passive::{CheckLine, OPEN, Question, ask_all, ask_records, exists, li
 const TYPES: [RecordType; 3] = [RecordType::A, RecordType::Aaaa, RecordType::Cname];
 /// The most links of an alias that a line holds: as many as the resolver follows.
 const MAX_LINKS: usize = 8;
+/// The last part of the time of a search, which only the questions about addresses can use. So names that
+/// use up their time leave about 90 owners to each run, at one request a second.
+const FACTS_TIME: Duration = Duration::from_secs(90);
 
 /// What the search asks the lookup service.
 pub(crate) trait Ask {
@@ -88,8 +92,10 @@ pub(crate) enum HostLine {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Written {
     All,
-    /// A stop ended them, and each check that is left has its line.
+    /// A stop ended them, and each check that is left has its line, as far as the time allowed.
     Stopped,
+    /// The time ended first, and a host without a line stays as the record has it.
+    Late,
     Failed,
 }
 
@@ -111,10 +117,16 @@ struct Answers {
 }
 
 impl Answers {
-    /// Merges the replies for A, AAAA and CNAME. When one address type shows that the name exists, a type
-    /// that denies it comes from a server that contradicts the others, so that type failed.
+    /// Merges the replies for A, AAAA and CNAME. When one type shows that the name exists, a type that
+    /// denies it comes from a server that contradicts the others, so that type failed. A reply with an
+    /// alias shows nothing about it, because the address types then speak of the end of the alias.
     fn merge(mut replies: [Reply; 3]) -> Self {
-        let there = replies[..2].iter().any(|r| exists(r) == Some(true));
+        let has_alias = |r: &Reply| {
+            r.as_ref()
+                .is_ok_and(|r| matches!(r.answers.cname, Some(Some(_))))
+        };
+        let shows = |r: &Reply| exists(r) == Some(true) && !has_alias(r);
+        let there = replies.iter().any(shows);
         for reply in &mut replies {
             if there && exists(reply) == Some(false) {
                 *reply = Err(Reason::Servfail);
@@ -366,8 +378,9 @@ impl Finder {
     }
 
     /// Searches for the hosts of a domain. `ranges` are its declared ranges, and `last` holds the hosts
-    /// of the record. After `end`, nothing more is asked, and what has no answer then is as it was. When
-    /// the caller drops the call, the open requests are dropped with it.
+    /// of the record. After `end`, nothing more is asked, and what has no answer then is as it was. The
+    /// names end [`FACTS_TIME`] earlier. When the caller drops the call, the open requests are dropped
+    /// with it.
     pub(crate) async fn search(
         &self,
         domain: &str,
@@ -376,18 +389,30 @@ impl Finder {
         end: Instant,
         ask: &impl Ask,
     ) -> Found {
+        let names_end = end - FACTS_TIME;
         let made_up = format!("{}.{domain}", made_up_label());
-        let mut answers = ask_names([made_up.clone()], end, ask).await;
+        let mut answers = ask_names([made_up.clone()], names_end, ask).await;
         let Some(answers) = answers.remove(&made_up) else {
             unreachable!("an answer for each name");
         };
         let mut truncated = answers.is_late();
+        // The alias of a wildcard is the alias of every name that is not listed, so it gets the check too.
+        let check = (answers.alias().is_some() || last.has_wildcard_alias())
+            .then(|| self.check(&made_up, &answers));
+        let mut lines: Vec<HostLines> = check
+            .into_iter()
+            .map(|check| HostLines {
+                host: wildcard_name(domain),
+                check: Some(check),
+                found: None,
+            })
+            .collect();
         let wildcard = match answers.failure() {
             Some(reason) => Wildcard::Failed(reason),
             None if answers.shows_host() => Wildcard::Answer(answers),
             None => Wildcard::None,
         };
-        let certificates = ask_all(vec![()], 1, end, |()| ask.certificates())
+        let certificates = ask_all(vec![()], 1, names_end, |()| ask.certificates())
             .await
             .pop();
         let certificates = certificates.flatten().unwrap_or(Err(Reason::TimeLimit));
@@ -395,7 +420,7 @@ impl Finder {
         let search = Search::new(certificates);
 
         let names = self.names(domain, &search, last);
-        let answers = ask_names(in_order(domain, &names, last), end, ask).await;
+        let answers = ask_names(in_order(domain, &names, last), names_end, ask).await;
         let mut hosts = BTreeMap::new();
         let mut gone = Vec::new();
         let mut unanswered = 0;
@@ -436,7 +461,6 @@ impl Finder {
             late(&facts.owner) || late(&facts.reverse)
         });
 
-        let mut lines = Vec::new();
         let (mut new, mut changed) = (0, 0);
         let found = hosts.len();
         for (name, mut sources) in hosts {
@@ -483,10 +507,7 @@ impl Finder {
                 None => {}
             }
             let was_alias = present.is_some_and(|host| host.cname.is_some());
-            let check = (host.cname.is_some() || was_alias).then(|| match &answer.cname {
-                Ok(None) => self.no_alias(),
-                _ => line(&self.alias, cname_target(&answer.reply(&name))),
-            });
+            let check = (host.cname.is_some() || was_alias).then(|| self.check(&name, answer));
             lines.push(HostLines {
                 host: name,
                 check,
@@ -621,6 +642,14 @@ impl Finder {
         facts
     }
 
+    /// The check line of a name that is an alias, or was one in the record.
+    fn check(&self, name: &str, answer: &Answers) -> CheckLine {
+        match &answer.cname {
+            Ok(None) => self.no_alias(),
+            _ => line(&self.alias, cname_target(&answer.reply(name))),
+        }
+    }
+
     /// The check line of a host that is no alias any more.
     fn no_alias(&self) -> CheckLine {
         let outcome = Outcome {
@@ -630,20 +659,24 @@ impl Finder {
         line(&self.alias, outcome)
     }
 
-    /// Writes the lines of a search, one host after the other. It looks for a stop before the first line
-    /// of each host, so a stop leaves no finding without its host. The first write that fails is the
-    /// last one.
+    /// Writes the lines of a search, one host after the other. It looks for a stop and for the end of
+    /// the time before the first line of each host, so neither leaves a finding without its host. The
+    /// first write that fails is the last one.
     pub(crate) fn write(
         &self,
         found: Vec<HostLines>,
         last: &Hosts,
         stopped: impl Fn() -> bool,
+        late: impl Fn() -> bool,
         mut write: impl FnMut(&str, HostLine) -> bool,
     ) -> Written {
         let mut checked = BTreeSet::new();
         for HostLines { host, check, found } in found {
             if stopped() {
-                return self.write_stopped(last, &checked, write);
+                return self.write_stopped(last, &checked, late, write);
+            }
+            if late() {
+                return Written::Late;
             }
             let check = check.map(HostLine::Check);
             for line in check.into_iter().chain(found.map(HostLine::Found)) {
@@ -660,16 +693,25 @@ impl Finder {
     }
 
     /// Writes the line of the check for each alias of the record that has none in this run, after a stop.
+    /// It writes none after the end of the time.
     pub(crate) fn write_stopped(
         &self,
         last: &Hosts,
         checked: &BTreeSet<String>,
+        late: impl Fn() -> bool,
         mut write: impl FnMut(&str, HostLine) -> bool,
     ) -> Written {
-        let mut left = last
-            .present()
-            .filter(|(name, host)| host.cname.is_some() && !checked.contains(*name));
-        if left.all(|(name, _)| write(name, HostLine::Check(stopped_line(&self.alias)))) {
+        let wildcard = last
+            .has_wildcard_alias()
+            .then(|| wildcard_name(last.domain()));
+        let hosts = last.present().filter(|(_, host)| host.cname.is_some());
+        let mut left = wildcard
+            .as_deref()
+            .into_iter()
+            .chain(hosts.map(|(name, _)| name))
+            .filter(|name| !checked.contains(*name))
+            .take_while(|_| !late());
+        if left.all(|name| write(name, HostLine::Check(stopped_line(&self.alias)))) {
             Written::Stopped
         } else {
             Written::Failed
@@ -788,6 +830,9 @@ mod tests {
         /// The answers for A, AAAA and CNAME of a label. `*` answers for each name that is not here.
         zone: Vec<(&'static str, [Say; 3])>,
         logged: Vec<&'static str>,
+        /// The services that know these names, and whether they know a certificate for each host.
+        known_by: Vec<Source>,
+        covers_all: bool,
         crtsh: SourceState,
         /// The word of each question about an owner that fails, and of one about a reverse name.
         owner_fails: Option<&'static str>,
@@ -805,6 +850,8 @@ mod tests {
         Fake {
             zone: zone.to_vec(),
             logged: Vec::new(),
+            known_by: vec![Source::CrtSh],
+            covers_all: false,
             crtsh: OK,
             owner_fails: None,
             reverse_fails: None,
@@ -860,15 +907,23 @@ mod tests {
         async fn certificates(&self) -> Result<Certificates, Reason> {
             let logged = |label: &&str| LoggedName {
                 name: format!("{label}.{DOMAIN}"),
-                sources: vec![Source::CrtSh],
+                sources: self.known_by.clone(),
                 wildcard_below: false,
             };
+            let all = self.covers_all.then(|| LoggedName {
+                name: DOMAIN.into(),
+                sources: self.known_by.clone(),
+                wildcard_below: true,
+            });
             Ok(Certificates {
                 sources: Sources {
                     crtsh: self.crtsh,
                     certspotter: SourceState::Off,
                 },
-                names: self.logged.iter().map(logged).collect(),
+                names: all
+                    .into_iter()
+                    .chain(self.logged.iter().map(logged))
+                    .collect(),
             })
         }
 
@@ -909,11 +964,13 @@ mod tests {
 
     /// Adds a line to the hosts as the record gives it back.
     fn record(last: &mut Hosts, host: &str, line: &HostLine) {
-        if let HostLine::Found(found) = line {
-            let target = format!("{DOMAIN}/{host}");
-            let line = json!({ "kind": "discovery", "action": "discover", "target": target, "outputs": found });
-            last.add(&line).unwrap();
-        }
+        let (kind, action, outputs) = match line {
+            HostLine::Found(found) => ("discovery", "discover", json!(found)),
+            HostLine::Check(check) => ("check", "outside_check", check.outputs.clone()),
+        };
+        let target = format!("{DOMAIN}/{host}");
+        let line = json!({ "kind": kind, "action": action, "target": target, "outputs": outputs });
+        last.add(&line).unwrap();
     }
 
     /// The hosts of the record after a first run.
@@ -930,7 +987,9 @@ mod tests {
             true
         };
         assert_eq!(
-            finder().finder.write(found.lines, &old, || false, write),
+            finder()
+                .finder
+                .write(found.lines, &old, || false, || false, write),
             Written::All
         );
         last
@@ -1018,7 +1077,7 @@ mod tests {
             (
                 Some(fake(&[("www", dangling)])),
                 fake(&[("*", dangling)]),
-                vec!["www gone no_cname"],
+                vec!["* finding", "www gone no_cname"],
             ),
         ];
         for (at, (before, now, expected)) in rows.into_iter().enumerate() {
@@ -1042,6 +1101,9 @@ mod tests {
             (Some(both), [Fails, Is(SIX), Is("")], None),
             (Some(both), [Fails, Is(""), Is("")], Some((vec![ONE], None))),
             (Some(both), [Missing, Is(SIX), Is("")], None),
+            // The alias query shows that the name exists, so the servers contradict each other.
+            (Some(both), [Missing, Missing, Is("")], None),
+            (Some(both), [Missing, Fails, Is("")], None),
             (Some(both), [Hangs, Hangs, Hangs], None),
             // The time cut two types, and the first one failed for another reason.
             (None, [Fails, Hangs, Hangs], None),
@@ -1076,6 +1138,90 @@ mod tests {
             assert_eq!(found.summary.hosts["unanswered"], unanswered, "row {at}");
             let late = now.iter().any(|say| matches!(say, Hangs));
             assert_eq!(found.truncated, late, "row {at}");
+        }
+    }
+
+    #[test]
+    fn a_wildcard_alias_to_a_missing_name_is_a_finding_until_it_is_gone() {
+        let dangling = [Missing, Missing, Is("gone.other.example")];
+        let healthy = [Is(ONE), Is(""), Is("lb.other.example")];
+        let mut last = Hosts::new(DOMAIN);
+        // What a made-up name answers, the line of the run, and how many lines a stop writes instead.
+        for (at, (every, expected, stops)) in [
+            (Some(dangling), vec!["* finding"], 0),
+            (Some(dangling), vec!["* finding"], 1),
+            // The alias can still be there.
+            (Some([Is(ONE), Is(""), Fails]), vec!["* timeout"], 1),
+            (Some(healthy), vec!["* clean"], 1),
+            (None, vec!["* no_cname"], 1),
+            (None, vec![], 0),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let zone: Vec<_> = every.into_iter().map(|says| ("*", says)).collect();
+            let found = search(&fake(&zone), &last);
+            assert_eq!(told(&found), expected, "run {at}");
+            // A run that a stop ends closes nothing.
+            let (mut stopped, mut lines) = (last.clone(), 0);
+            let write = |host: &str, line| {
+                record(&mut stopped, host, &line);
+                lines += 1;
+                true
+            };
+            let ended = finder()
+                .finder
+                .write_stopped(&last, &BTreeSet::new(), || false, write);
+            assert_eq!((ended, lines), (Written::Stopped, stops), "run {at}");
+            assert_eq!(stopped, last, "run {at}");
+            last = written(found, last);
+        }
+    }
+
+    #[test]
+    fn names_that_use_up_their_time_leave_time_for_owners() {
+        let slow = [("mail", [Hangs; 3]), ("www", [Is(ONE), Is(""), Is("")])];
+        let fake = fake(&slow);
+        let found = search(&fake, &Hosts::new(DOMAIN));
+        assert!(found.truncated);
+        assert_eq!(told(&found), ["www new"]);
+        let www = found.lines[0].found.as_ref().unwrap();
+        assert_eq!(www.addresses[0].rdap_owner.as_deref(), Some("Owner"));
+    }
+
+    #[test]
+    fn a_certificate_that_is_new_or_gone_gives_one_line_and_a_failed_source_none() {
+        let (one, both) = (
+            vec![Source::CrtSh],
+            vec![Source::CrtSh, Source::CertSpotter],
+        );
+        let failed = SourceState::Failed(SourceError::Http(503));
+        let mut last = Hosts::new(DOMAIN);
+        // The sources that know `www`, whether a wildcard certificate covers it, and the state of crt.sh.
+        for (at, (known_by, covers_all, crtsh, expected)) in [
+            (&one, false, OK, vec!["www new"]),
+            (&one, true, OK, vec!["www changed"]),
+            (&one, true, OK, vec![]),
+            (&one, false, failed, vec![]),
+            (&one, true, OK, vec![]),
+            (&one, false, OK, vec!["www changed"]),
+            (&both, false, OK, vec!["www changed"]),
+            (&one, false, failed, vec![]),
+            (&both, false, OK, vec![]),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let run = Fake {
+                logged: vec!["www"],
+                known_by: known_by.clone(),
+                covers_all,
+                crtsh,
+                ..fake(&[("www", [Is(ONE), Is(""), Is("")])])
+            };
+            let found = search(&run, &last);
+            assert_eq!(told(&found), expected, "run {at}");
+            last = written(found, last);
         }
     }
 
@@ -1196,7 +1342,9 @@ mod tests {
                 }
                 writes == 1
             };
-            let written = finder().finder.write(found.lines, &last, || false, write);
+            let written = finder()
+                .finder
+                .write(found.lines, &last, || false, || false, write);
             assert_eq!((written, writes), (Written::Failed, 2));
             assert_eq!(told(&search(&now, &kept)), [expected]);
         }
@@ -1224,7 +1372,7 @@ mod tests {
         };
         let written = finder()
             .finder
-            .write(found.lines, &last, || stop.get(), write);
+            .write(found.lines, &last, || stop.get(), || false, write);
         assert_eq!(written, Written::Stopped);
         let expected = [
             "mail.a.example clean",

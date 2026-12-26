@@ -26,7 +26,7 @@ use std::thread;
 use std::time::Duration;
 
 use domain::data::{ROOT_HINTS, ROOT_HINTS_NAME, data_sha256};
-use domain::hosts::{DISCOVER as DISCOVERY, Hosts};
+use domain::hosts::{DISCOVER as DISCOVERY, Hosts, OUTSIDE_CHECK};
 use domain::lookup::{Certificates, DnsProof, RecordType};
 use domain::mail::Reply;
 use domain::net::ipnet::IpNet;
@@ -57,11 +57,12 @@ pub(crate) const DISCOVER: &str = "discover";
 pub(crate) const DAILY: &str = "daily";
 /// The `action` of the `proof` line of a `discover`.
 pub(crate) const BEFORE_RUN: &str = "before_run";
-/// The `action` of the `check` lines of a `discover`.
-const OUTSIDE_CHECK: &str = "outside_check";
-/// The time that a run has for each domain, and the time added once, in seconds.
+/// The time that a run has for the questions about each domain, and the time added once, in seconds.
 const DOMAIN_SECONDS: u32 = 1800;
-const EXTRA_SECONDS: usize = 60;
+const EXTRA_SECONDS: u32 = 60;
+/// The time after that in which a `discover` can still write the lines of the hosts, in seconds. Each
+/// line waits for the disk, and 10,000 new hosts can need 20,000 lines.
+const WRITE_SECONDS: u32 = 240;
 /// How long a `discover` waits until its answer went out: twice the longest time of that write.
 const ANSWERED_TIME: Duration = WRITE_TIMEOUT.saturating_mul(2);
 /// How long a run that ended waits for the service to take note of it.
@@ -397,7 +398,12 @@ impl Gateway {
         let queued_after = places.running.as_ref().map(|running| running.id.clone());
         let queued = queued_after.is_some();
         let domains = run.own_domains();
-        let wait_seconds = domains.len() * DOMAIN_SECONDS as usize + EXTRA_SECONDS;
+        let writes = match run.job {
+            Job::Daily => 0,
+            Job::Discover { .. } => WRITE_SECONDS,
+        };
+        let wait_seconds =
+            domains.len() * DOMAIN_SECONDS as usize + (writes + EXTRA_SECONDS) as usize;
         let (trigger, data, provider_date) = match run.job {
             Job::Daily => (
                 DAILY,
@@ -593,21 +599,24 @@ impl Gateway {
         if !self.write_checks(run, domain, judged.lines) {
             return (State::Failed, entry(judged.truncated));
         }
-        let (state, found) = self.find_hosts(run, domain, ranges, end).await;
-        // Only a whole search has counts, and with them the word of its time.
+        let writes_end = end + Duration::from_secs(WRITE_SECONDS.into());
+        let (state, found) = self.find_hosts(run, domain, ranges, end, writes_end).await;
+        // Only a search that came to its end has counts, and with them the word of its time.
         let truncated = judged.truncated || found.as_ref().is_some_and(|(cut, _)| *cut);
         let summary = found.as_ref().map(|(_, summary)| summary);
         (state, vec![outcome_entry(domain, truncated, summary)])
     }
 
-    /// Searches for the hosts of a domain and writes their lines. It gives the state of the run and, for
-    /// a search whose lines are all written, whether the time cut it and what it found.
+    /// Searches for the hosts of a domain until `end` and writes their lines until `writes_end`. It gives
+    /// the state of the run and, unless a stop or a failed write ended the search, whether the time cut
+    /// it and what it found.
     async fn find_hosts(
         &self,
         run: &DomainRun,
         domain: &str,
         ranges: &[IpNet],
         end: Instant,
+        writes_end: Instant,
     ) -> (State, Option<(bool, Summary)>) {
         let last = match self.recorded_hosts(domain) {
             Ok(last) => last,
@@ -623,17 +632,22 @@ impl Gateway {
             run: &run.id,
             domain,
         };
+        let late = || Instant::now() >= writes_end;
         let search = finder.search(domain, ranges, &last, end, &ask);
         let (written, found) = match run.unless_stopped(search).await {
-            None => (finder.write_stopped(&last, &BTreeSet::new(), write), None),
+            None => (
+                finder.write_stopped(&last, &BTreeSet::new(), late, write),
+                None,
+            ),
             Some(found) => {
                 let stopped = || *run.stop.borrow();
-                let written = finder.write(found.lines, &last, stopped, write);
+                let written = finder.write(found.lines, &last, stopped, late, write);
                 (written, Some((found.truncated, found.summary)))
             }
         };
         match written {
             Written::All => (State::Completed, found),
+            Written::Late => (State::Completed, found.map(|(_, summary)| (true, summary))),
             Written::Stopped => (State::Stopped, None),
             Written::Failed => (State::Failed, None),
         }
@@ -918,6 +932,23 @@ mod tests {
         }
         let (gateway, dir) = test_gateway_with("discover-host-lines", 1);
         let run = discover("r1");
+        write_alias(&gateway, &run);
+        let mode = |mode| {
+            let mode = fs::Permissions::from_mode(mode);
+            fs::set_permissions(&gateway.config.record, mode).unwrap();
+        };
+        mode(0o500);
+        let end = Instant::now() + Duration::from_secs(1800);
+        let work = gateway.find_hosts(&run, "a.example", &[], end, end);
+        let ended = runtime().unwrap().block_on(work);
+        assert_eq!(ended, (State::Failed, None));
+        mode(0o700);
+        assert_eq!(lines(&gateway).len(), 1);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// Writes a line of `www.a.example`, which is an alias.
+    fn write_alias(gateway: &Gateway, run: &DomainRun) {
         let host = Host {
             names: vec!["www.a.example".into(), "lb.example".into()],
             cname: Some("lb.example".into()),
@@ -928,19 +959,26 @@ mod tests {
             gone: false,
         };
         let line = HostLine::Found(host);
-        assert!(gateway.write_host(&run, "a.example", "www.a.example", line));
-        let mode = |mode| {
-            let mode = fs::Permissions::from_mode(mode);
-            fs::set_permissions(&gateway.config.record, mode).unwrap();
-        };
-        mode(0o500);
-        let end = Instant::now() + Duration::from_secs(1800);
-        let work = gateway.find_hosts(&run, "a.example", &[], end);
-        let ended = runtime().unwrap().block_on(work);
-        assert_eq!(ended, (State::Failed, None));
-        mode(0o700);
-        assert_eq!(lines(&gateway).len(), 1);
-        fs::remove_dir_all(dir).unwrap();
+        assert!(gateway.write_host(run, "a.example", "www.a.example", line));
+    }
+
+    /// The search itself has time, so only the writes are late.
+    #[test]
+    fn no_host_line_is_written_after_the_time_of_the_writes() {
+        for (stop, state) in [(false, State::Completed), (true, State::Stopped)] {
+            let (gateway, dir, _) = gateway("discover-late");
+            let run = discover("r1");
+            write_alias(&gateway, &run);
+            run.stop.send_replace(stop);
+            let now = Instant::now();
+            let end = now + Duration::from_secs(1800);
+            let work = gateway.find_hosts(&run, "a.example", &[], end, now);
+            let (ended, found) = runtime().unwrap().block_on(work);
+            let truncated = found.map(|(truncated, _)| truncated);
+            assert_eq!((ended, truncated), (state, (!stop).then_some(true)));
+            assert_eq!(lines(&gateway).len(), 1);
+            fs::remove_dir_all(dir).unwrap();
+        }
     }
 
     /// The domain has no token, so its `refusal` line shows that the run went on to its first lookup.

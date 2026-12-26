@@ -908,7 +908,7 @@ fn discover_intent(run: &Value, domain: &str, scope_domains: &[&str]) -> Value {
     line["inputs"]["domains"] = json!([domain]);
     line["inputs"]["data_sha256"] = json!(data_sha256(&files));
     line["inputs"]["provider_list_date"] = json!(DATE.trim());
-    line["outputs"]["wait_seconds"] = json!(1860);
+    line["outputs"]["wait_seconds"] = json!(2100);
     line
 }
 
@@ -1206,7 +1206,7 @@ fn a_passive_run_writes_one_line_for_each_check() {
     let answer = service.during(&gateway, &discover(A));
     let run = &answer["run"];
     assert!(domain::runs::valid_run_id(run.as_str().expect("a run id")));
-    let mut expected = json!({ "ok": true, "run": run, "wait_seconds": 1860 });
+    let mut expected = json!({ "ok": true, "run": run, "wait_seconds": 2100 });
     expected["fingerprint"] = answer["fingerprint"].clone();
     assert_eq!(answer, expected);
 

@@ -331,7 +331,7 @@ A check that no mapping lists can say why in its area file:
 
 ## Outside check files
 
-[outside/](outside/) holds the second kind of check file. Each file describes a weakness of a domain that is seen from outside a server. It names one observation and the values that are a finding, and gives the guidance text for a person. "Outside checks" in [domain_assessment.md](../docs/designs/domain_assessment.md#outside-checks) gives the format, and [crates/checks](../crates/checks/README.md) builds the files in and loads them. `seawall discover` runs the nine checks about the domain itself, and `cname-dangling` on each host of the domain that is an alias.
+[outside/](outside/) holds the second kind of check file. Each file describes a weakness of a domain that is seen from outside a server. It names one observation and the values that are a finding, and gives the guidance text for a person. "Outside checks" in [domain_assessment.md](../docs/designs/domain_assessment.md#outside-checks) gives the format, and [crates/checks](../crates/checks/README.md) builds the files in and loads them. `seawall discover` runs the nine checks about the domain itself, and `cname-dangling` on each host of the domain that is an alias, also on a wildcard record.
 
 The checks read the mail and DNS settings of a domain from DNS answers:
 
