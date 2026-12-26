@@ -2,7 +2,9 @@
 //!
 //! The file is in the pcap format of `tcpdump -w`: a 24-byte header, then a 16-byte header and the
 //! bytes of each packet. The reader accepts Ethernet only. Anything that it cannot read is an
-//! error, so a packet never passes unread.
+//! error, so a packet never passes unread. That holds for the protocol of an IP packet too: after the
+//! IPv6 headers that the reader steps over, only TCP, UDP, ICMP and IGMP may come. Any other header,
+//! such as AH, can hide a port.
 
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
@@ -113,6 +115,11 @@ fn packet(frame: &[u8], seen: &mut Seen) -> Result<(), String> {
         [0x86, 0xdd] => ipv6(body).ok_or_else(cut)?,
         _ => return Err(format!("the ethertype 0x{:02x}{:02x}", kind[0], kind[1])),
     };
+    if !known(to, protocol) {
+        return Err(format!(
+            "it goes to {to} with the protocol {protocol}, which the check does not know"
+        ));
+    }
     // The port of a first fragment or a whole packet. A later fragment has none.
     let port = match (protocol, payload) {
         (6 | 17, Some(payload)) => {
@@ -189,6 +196,15 @@ fn ipv6(packet: &[u8]) -> Option<Parts<'_>> {
         };
         next = rest[0];
         rest = rest.get(length..)?;
+    }
+}
+
+/// Whether the rule knows the protocol: TCP and UDP, whose port it reads, and the ones without a port,
+/// ICMP and IGMP in IPv4 and ICMPv6 in IPv6.
+fn known(to: IpAddr, protocol: u8) -> bool {
+    match to {
+        IpAddr::V4(_) => matches!(protocol, 1 | 2 | 6 | 17),
+        IpAddr::V6(_) => matches!(protocol, 6 | 17 | 58),
     }
 }
 
@@ -307,6 +323,7 @@ mod tests {
             ("10.89.0.5", 6, 8441),
             ("10.89.0.255", 17, 40000),
             ("2001:db8:89::5", 6, 8442),
+            ("10.89.0.5", 1, 0),
             ("224.0.0.22", 2, 0),
             ("ff02::16", 58, 0),
             ("ff02::1:ff00:5", 58, 0),
@@ -339,6 +356,9 @@ mod tests {
             ("2001:db8:89::250", 17, 53),
             ("2001:db8:89:0:1::2", 17, 53),
             ("ff02::1", 17, 53),
+            // An authentication header hides the port behind it.
+            ("10.89.0.5", 51, 0),
+            ("2001:db8:89::5", 51, 0),
         ] {
             assert!(one(to, protocol, port).is_err(), "{to} {protocol} {port}");
         }

@@ -1,6 +1,7 @@
 //! The cases of the stage `discovery`: the name servers give the planted records of every test domain,
-//! the switches reach the stubs, `web-planted` logs each request, and `seawall discover` finds what is
-//! wrong with the mail and DNS settings of three domains.
+//! the switches reach the stubs, and `seawall discover` finds what is wrong with the mail and DNS
+//! settings of three domains. No request of these passive runs reaches `web-planted`: its whole log has
+//! only the requests that start inside its own container.
 
 use std::collections::BTreeSet;
 use std::net::{Ipv4Addr, Ipv6Addr};
@@ -96,10 +97,15 @@ const CERTSPOTTER: &str = "https://10.89.0.5:8442/v1/issuances?domain=lookups.te
 const PAGE: usize = 125;
 const ALL: usize = 1000;
 
-/// The requests that the case sends to `web-planted` from inside it, with their paths.
-const LOGGED: [(&str, &str); 2] = [
-    ("http://10.89.0.20", "/range-log-ipv4"),
-    ("http://[2001:db8:89::20]", "/range-log-ipv6"),
+/// The requests that the case sends to `web-planted` from inside it: the server, its address, which is
+/// also the client in the log, and the path.
+const LOGGED: [(&str, &str, &str); 2] = [
+    ("http://10.89.0.20", "10.89.0.20", "/range-log-ipv4"),
+    (
+        "http://[2001:db8:89::20]",
+        "2001:db8:89::20",
+        "/range-log-ipv6",
+    ),
 ];
 
 /// How long a changed switch or a line of a log may take to show.
@@ -261,7 +267,8 @@ async fn proved(suite: &Suite, domain: &str) -> Result<(), String> {
     }
 }
 
-/// Adds each domain, puts its token into its zone, and checks it with `seawall discover`.
+/// Adds each domain, puts its token into its zone, and checks it with `seawall discover`. Then checks
+/// that no run sent `web-planted` a request.
 async fn run(suite: &Suite) -> Result<(), String> {
     for (domain, expected) in RUNS {
         add(suite, domain).await?;
@@ -281,6 +288,7 @@ async fn run(suite: &Suite) -> Result<(), String> {
             return Err(format!("not the expected results: {shown}"));
         }
     }
+    web_log(suite).await?;
     record(suite, "discovery-record").await
 }
 
@@ -426,7 +434,7 @@ async fn stubs(suite: &Suite) -> Result<(), String> {
         })
         .await?;
     }
-    web_log(suite).await
+    Ok(())
 }
 
 struct Reply {
@@ -481,10 +489,14 @@ async fn shows(
     }
 }
 
-/// Asks `web-planted` over both families and waits for the two lines in its log. The requests start in
-/// its own container, because nothing in `tool` may send it a packet.
+/// Asks `web-planted` over both families, waits for the two lines in its log, and refuses every line of
+/// another request. The requests start in its own container, because nothing in `tool` may send it a
+/// packet.
+///
+/// The two lines mark the end of what the runs before them can have logged. That needs one nginx worker
+/// and an access log without a buffer, as `range/domain/images/web/planted.conf` has them.
 async fn web_log(suite: &Suite) -> Result<(), String> {
-    for (server, path) in LOGGED {
+    for (server, _, path) in LOGGED {
         let url = format!("{server}{path}");
         let words = [
             "exec",
@@ -501,7 +513,7 @@ async fn web_log(suite: &Suite) -> Result<(), String> {
     let deadline = Instant::now() + SHOW_TIME;
     loop {
         let log = suite.compose(&["logs", "--no-color", "web-planted"], None);
-        let missing = not_logged(&log.await?.success()?);
+        let missing = not_logged(&log.await?.success()?)?;
         if missing.is_empty() {
             return Ok(());
         }
@@ -515,14 +527,30 @@ async fn web_log(suite: &Suite) -> Result<(), String> {
     }
 }
 
-/// The paths of [`LOGGED`] with no request in the log of `web-planted`.
-fn not_logged(log: &str) -> Vec<&'static str> {
-    let seen = |path: &str| log.contains(&format!("\"GET {path} HTTP/"));
-    LOGGED
-        .iter()
-        .map(|(_, path)| *path)
-        .filter(|path| !seen(path))
-        .collect()
+/// The paths of [`LOGGED`] with no request in the log of `web-planted`. A line that is neither one of
+/// these requests nor one of the readiness check of `up.sh`, which asks for `/`, is an error.
+fn not_logged(log: &str) -> Result<Vec<&'static str>, String> {
+    let mut missing = LOGGED.map(|(_, _, path)| path).to_vec();
+    for line in log.lines() {
+        // Compose puts the name of the container before each line.
+        let text = line.split_once("| ").map_or(line, |(_, text)| text);
+        if text.trim().is_empty() {
+            continue;
+        }
+        let asks = |client: &str, path: &str| {
+            text.strip_prefix(client)
+                .and_then(|rest| rest.strip_prefix(" - - [")?.split_once("] \""))
+                .is_some_and(|(_, rest)| rest.starts_with(&format!("GET {path} HTTP/1.1\" ")))
+        };
+        if let Some((_, _, path)) = LOGGED.iter().find(|(_, client, path)| asks(client, path)) {
+            missing.retain(|other| other != path);
+        } else if !LOGGED.iter().any(|(_, client, _)| asks(client, "/")) {
+            return Err(format!(
+                "web-planted logged a request that nothing may send: {line}"
+            ));
+        }
+    }
+    Ok(missing)
 }
 
 #[cfg(test)]
@@ -532,20 +560,40 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_log_of_web_planted_must_name_both_requests() {
-        let line = |address: &str, path: &str| {
+    fn the_log_of_web_planted_has_both_requests_and_no_other() {
+        let line = |address: &str, request: &str| {
             format!(
-                "web-planted-1  | {address} - - [24/Dec/2026:10:00:00 +0000] \"GET {path} HTTP/1.1\" 200 12 \"-\" \"curl/8.14.1\"\n"
+                "web-planted-1  | {address} - - [24/Dec/2026:10:00:00 +0000] \"{request}\" 200 12 \"-\" \"curl/8.14.1\"\n"
             )
         };
-        let ipv4 = line("10.89.0.20", "/range-log-ipv4");
-        let ipv6 = line("2001:db8:89::20", "/range-log-ipv6");
-        assert!(not_logged(&format!("{ipv4}{ipv6}")).is_empty());
-        assert_eq!(not_logged(&ipv4), ["/range-log-ipv6"]);
-        assert_eq!(not_logged(&ipv6), ["/range-log-ipv4"]);
-        assert_eq!(not_logged(""), ["/range-log-ipv4", "/range-log-ipv6"]);
-        // The readiness check asks for another path.
-        assert_eq!(not_logged(&line("10.89.0.20", "/")).len(), 2);
+        let ready = [
+            line("10.89.0.20", "GET / HTTP/1.1"),
+            line("2001:db8:89::20", "GET / HTTP/1.1"),
+        ]
+        .concat();
+        let ipv4 = line("10.89.0.20", "GET /range-log-ipv4 HTTP/1.1");
+        let ipv6 = line("2001:db8:89::20", "GET /range-log-ipv6 HTTP/1.1");
+        let both = format!("{ready}{ipv4}{ipv6}");
+        for (log, missing) in [
+            (both.as_str(), &[][..]),
+            (&ipv4, &["/range-log-ipv6"]),
+            (&ipv6, &["/range-log-ipv4"]),
+            ("", &["/range-log-ipv4", "/range-log-ipv6"]),
+            // The readiness check asks for another path.
+            (&ready, &["/range-log-ipv4", "/range-log-ipv6"]),
+        ] {
+            assert_eq!(not_logged(log).as_deref(), Ok(missing), "{log}");
+        }
+        for foreign in [
+            // The planted request: another client asks for the path of the readiness check.
+            line("10.89.0.10", "GET / HTTP/1.1"),
+            line("10.89.0.20", "GET /.env HTTP/1.1"),
+            line("10.89.0.10", "junk"),
+        ] {
+            let log = format!("{ready}{foreign}{ipv4}{ipv6}");
+            let why = not_logged(&log).expect_err(&foreign);
+            assert!(why.contains(foreign.trim_end()), "{why}");
+        }
     }
 
     #[test]

@@ -122,7 +122,7 @@ A refused import writes a `refusal` line with `action` `import`. Its `target` is
 
 ### The request in a line
 
-The lines of a request have `caller` and `request` in `inputs`, except the `proof`, `intent` and `outcome` lines of "Lines of domain assessment". `request` is the request as the caller sent it, without its field `text`.
+The lines of a request have `caller` and `request` in `inputs`, except the `proof`, `intent`, `check` and `outcome` lines of "Lines of domain assessment". `request` is the request as the caller sent it, without its field `text`.
 
 When the line that the caller sent is over 64 KiB or is not a JSON object, `request` is `null`. `inputs` then has `unread`, `{"bytes":<number>,"sha256":"<hex>"}`: the number of bytes that the gateway read, and their SHA-256. The gateway reads at most 65537 bytes of a line. The refusal reason is `line_too_long`, `malformed_request` or `no_role`. An earlier gateway kept the text of such a line as a string in `request`, and its lines stay valid.
 

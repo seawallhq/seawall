@@ -3,7 +3,8 @@
 
 [[domain]]
 name = "range.test"
-ranges = ["10.89.0.0/24"]
+# The range leaves out 10.89.0.99, the address of intranet.range.test, which no declared range may hold.
+ranges = ["10.89.0.0/26"]
 dkim_selectors = ["s1"]
 
 [[domain]]
