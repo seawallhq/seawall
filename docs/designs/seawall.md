@@ -508,7 +508,7 @@ With a guard delay, `confirm` writes both, and without one, `apply` writes them 
     Another program that changes the rules can make the delete fail, so `reverse` and the restore of `apply` delete the table again until it is gone, at most 10 times with 200 ms between two tries.
     These tries share the 5 seconds that the new tries of one helper call have ([check_library.md](check_library.md), "Firewall values").
     When the table stays, the mode exits 2, and the reason says that Seawall's rules are still loaded and gives the `reverse` command that removes them.
-    A table folder that is missing, is a link or is not a folder does not: the files can come back with the folder and load again.
+    A table folder that is missing, is a link or is not a folder does not count as removed: the files can come back with the folder and load again.
     When the mark or the file cannot be removed, also for a missing folder, `reverse` still deletes the table, because the timer runs it only once and a locked-out client needs the port open.
     It then exits 2 with the marker `reverse-failed` and names what is left.
     No load brings the table back when only one of the two is left.

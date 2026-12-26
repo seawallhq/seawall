@@ -194,7 +194,8 @@ impl Case {
                 let delete = format!("/usr/sbin/nft delete table inet {table}");
                 let timer_command = format!(
                     "/bin/sh -c for i in 1 2 3 4 5; do {delete} && break; \
-                     {delete} 2>&1 | grep \"No such file\" && break; sleep 1; false; done"
+                     ({delete} && echo Removed) 2>&1 | grep -E \"Removed|No such file\" && break; \
+                     sleep 1; false; done"
                 );
                 vec![
                     pair(helper, &timer_command),
@@ -696,8 +697,8 @@ fn same_calls() {
 
 /// The first look stops a second run, and the undo makes a new run possible: after a whole run, and
 /// after the timer has undone the change. Each undo leaves the machine as it was: it removes the folders
-/// that the text made, and keeps an empty one that was there before. The first delete of a table fails,
-/// as beside another program that changes the rules, and the timer and UNDO try again. The person has a
+/// that the text made, and keeps an empty one that was there before. Deletes of a table fail, as
+/// beside another program that changes the rules, and the timer and UNDO try again. The person has a
 /// strict umask, and the first look of a person who is not root must still see into the folder of the
 /// rules.
 #[test]
@@ -744,10 +745,14 @@ fn a_second_run_stops_and_the_undo_makes_room() {
                 let left = left.map(|name| machine.at("live").join(name));
                 machine.busy(99);
                 assert_eq!(machine.sh("undo", command).0, Some(1));
-                machine.run([undo]);
+                let answers = machine.run([undo]);
+                let listed =
+                    |(_, printed): &(_, String)| printed.contains("table inet manual-port-22");
+                assert!(answers[0].1.iter().any(listed), "{answers:?}");
                 assert!(left.iter().all(|path| path.exists()), "{left:?}");
             }
-            machine.busy(1);
+            // Only the last of the ten deletes works, and it counts.
+            machine.busy(9);
             assert_eq!(machine.sh("undo", command).0, Some(0), "{case:?}");
             std::fs::remove_dir_all(machine.at("live/units")).unwrap();
             std::fs::create_dir(machine.at("live/units")).unwrap();

@@ -518,7 +518,8 @@ The undo of the person restores the earlier state first and then stops both, as 
 So an undo that is cut off still has its timer, and an undo stops the timer only when it worked: for SSH when its script worked, and for the firewall when the table is gone.
 Another program that changes the rules can make the delete of the table fail.
 So the undo and the timer of the firewall try it for up to 5 rounds with a pause of a second.
-An error `No such file` ends the rounds, because the table is then gone.
+Each round has two deletes.
+A delete that works ends the rounds, and so does the error `No such file`, because the table is then gone.
 When the table stays, the command of the timer exits 1, and the text says that the rules are still loaded and that the person runs the undo again.
 The text has no lock, so this stop can end a run of the timer at any moment.
 So each run of the undo script copies the earlier drop-in to a name of its own and renames it, and the drop-in is never half written.
@@ -1387,7 +1388,7 @@ So the new tries do not use up the channel timeout of a call or a batch.
 After the last try, the four facts exit 1.
 The reason has the number of tries and what the last one gave: the exit code with the first line of `nft`'s standard error, `ended by a signal` or `a table is listed twice`.
 It also names a change of the rules as a possible cause, unless `nft` gave an error text.
-When `nft` cannot start, there is no second try.
+When `nft` cannot start, there is no second try of a listing.
 
 `apply`, `confirm` and `reverse` of `firewall_restrict_port` list the tables with `nft list tables`, and `apply` also looks for its table with `nft list table inet <table>`.
 A change of the rules can end these listings in the same way, so they get the same new tries.
@@ -1401,7 +1402,7 @@ So the read of `listening` can get fewer tries than a read by itself, and `apply
 A change of the rules can also make `nft delete table` fail.
 So `reverse` and the restore of `apply` run the delete and then `nft list tables` again until the table is gone, with the same number of tries, the same pause and the same 5 seconds.
 The exit code of the delete does not count, so a table that is already gone needs no new try.
-A listing that is tried again inside such a round counts twice in the 5 seconds, so the rounds then end earlier.
+Each round has one listing, and a listing that fails starts the next round, also when `nft` cannot start.
 When the table stays, the reason says that Seawall's rules are still loaded and gives the `reverse` command that removes them.
 When the last listing failed, the reason says that they can still be loaded, with the same command.
 The 5 seconds are below the shortest guard delay, 30 seconds, and below the shortest wait for the lock of the table files, the 10 seconds of `load-ruleset`.

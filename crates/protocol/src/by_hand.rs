@@ -264,13 +264,15 @@ fn quoted(word: &str) -> String {
     format!("'{}'", word.replace('\'', r"'\''"))
 }
 
-/// The delete of a table, as often as it takes: at most 5 rounds with a pause of a second, because
-/// another program that changes the rules can make it fail. A table that is gone ends it too. It exits
-/// 0 then, and 1 when the table stays. The text has no `$`, `%` or single quote, so `systemd-run` gets
-/// it as it is here.
+/// The delete of a table, as often as it takes: at most 5 rounds of two deletes with a pause of a second,
+/// because another program that changes the rules can make it fail. The first delete shows its error, and
+/// the second one also finds a table that is gone, which ends the loop too. It exits 0 when a delete
+/// worked or the table is gone, and 1 when the table stays. The text has no `$`, `%` or single quote, so
+/// `systemd-run` gets it as it is here.
 fn repeated(delete: &str) -> String {
     format!(
-        "for i in 1 2 3 4 5; do {delete} && break; {delete} 2>&1 | grep \"No such file\" && break; \
+        "for i in 1 2 3 4 5; do {delete} && break; \
+         ({delete} && echo Removed) 2>&1 | grep -E \"Removed|No such file\" && break; \
          sleep 1; false; done"
     )
 }

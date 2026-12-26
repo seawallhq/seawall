@@ -2469,9 +2469,9 @@ mod tests {
             )
         );
         let runs = |command| fake.calls().iter().filter(|call| *call == command).count();
-        // The restore lists 3 times. With a time for each listing, these are 5 and 7, and with no part
-        // for the restore 4 and 3.
-        assert_eq!((runs(FIND), runs(LIST)), (2, 5));
+        // The restore deletes and lists 2 times. With a time for each listing, these are 5 and 5, and
+        // with no part for the restore 4 and 3.
+        assert_eq!((runs(FIND), runs(LIST)), (2, 4));
     }
 
     #[test]

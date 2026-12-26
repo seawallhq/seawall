@@ -25,8 +25,9 @@ const PAUSE: Duration = Duration::from_millis(200);
 /// check service hands what is left to each call of the root service (`run_as_root` in
 /// `inspect/service.rs`).
 pub(crate) const RETRY_TIME: Duration = Duration::from_secs(5);
-/// The part of [`RETRY_TIME`] that `apply` keeps for the listing of its restore. What the reads and
-/// listings before the restore leave of the other part goes to the restore too.
+/// The part of [`RETRY_TIME`] that `apply` keeps for its restore: the delete of the table and the
+/// listings. What the reads and listings before the restore leave of the other part goes to the restore
+/// too.
 pub(crate) const RESTORE_TIME: Duration = Duration::from_secs(2);
 /// The most bytes of a program's error text in a reason.
 const MAX_ERROR_LINE: usize = 200;
@@ -50,8 +51,7 @@ const _: () = {
 /// number of tries.
 ///
 /// There are at most [`TRIES`] tries. A new one starts only when one as long as the last fits into
-/// the time that is `left`, so the other listings of the same call keep their time. New tries inside
-/// `list` take their time from `left` too, so it then counts twice and the tries end earlier.
+/// the time that is `left`, so the other listings of the same call keep their time.
 pub(crate) fn until_answer<T, E>(
     left: &Cell<Duration>,
     now: impl Fn() -> Instant,

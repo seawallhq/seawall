@@ -169,6 +169,7 @@ A change of the rules can also make `nft delete table` fail.
 `reverse` and the restore of `apply` then run the delete and the listing again until the table is gone.
 They have the same number of tries, the same pause and the same 5 seconds.
 Only the listing decides, so a table that is already gone needs no new try.
+A listing that fails starts a new round, also when `nft` cannot start.
 When the table stays, the reason says that Seawall's rules are still loaded, and gives the command that removes them:
 
 ```text
