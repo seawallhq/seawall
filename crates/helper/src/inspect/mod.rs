@@ -131,7 +131,8 @@ pub trait Host {
     /// Waits before the next try of a read.
     fn pause(&self, time: Duration);
     /// The time that is left for the new tries of [`ruleset`], for all facts read through this host.
-    /// It starts at [`RETRY_TIME`].
+    /// The listings of `apply`, `confirm` and `reverse` share it when the host belongs to a
+    /// [`crate::runner::RealTarget`]. It starts at [`RETRY_TIME`].
     fn retry_time(&self) -> &Cell<Duration>;
     /// The approvers file after its file checks: [`signature::read_approvers`].
     fn approvers_file(&self) -> Result<Vec<u8>, ApproversError>;
