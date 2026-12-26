@@ -1,0 +1,102 @@
+
+Plan          p0123456789abcdef
+Server        web-1
+Host key      SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+Fix           allow port 5432 only from 10.0.0.0/8, 2001:db8::/32
+              Only 10.0.0.0/8, 2001:db8::/32 and the server itself can open a
+              new TCP connection to port 5432.
+              Every other address can no longer open one.
+              The other firewall rules stay as they are, and open connections
+              stay open.
+              Once the fix is confirmed, this also holds after a restart of
+              the server.
+Why           Addresses that do not need the port can open a connection to it.
+Finding       management-port-public 5432
+Last seen     2026-12-18T08:14:00Z (not signed)
+Step          firewall_restrict_port 5432 10.0.0.0/8,2001:db8::/32
+Changes       1. Keeps the name of the firewall table
+                 seawall-p0123456789abcdef for the undo.
+              2. Starts a timer that undoes plan p0123456789abcdef after 300
+                 seconds.
+              3. Loads the firewall rules.
+                   table inet seawall-p0123456789abcdef {
+                       chain input {
+                           type filter hook input priority -10; policy drop;
+                           iif "lo" accept
+                           ct state established,related accept
+                           meta l4proto { 0-5, 7-255 } accept
+                           tcp dport { 0-5431, 5433-65535 } accept
+                           tcp dport 5432 ip saddr { 10.0.0.0/8 } accept
+                           tcp dport 5432 ip6 saddr { 2001:db8::/32 } accept
+                       }
+                   }
+              4. Checks that the firewall table seawall-p0123456789abcdef is
+                 loaded.
+              5. Checks that only the allowed addresses can open a connection
+                 to port 5432.
+              After the confirmation: (not signed)
+              6. Checks that the firewall table would be loaded again after a
+                 restart.
+              7. Makes the folder /etc/seawall-target/nftables when it is
+                 missing.
+              8. Writes the file
+                 /etc/seawall-target/nftables/seawall-p0123456789abcdef.nft.
+                   table inet seawall-p0123456789abcdef
+                   delete table inet seawall-p0123456789abcdef
+                   table inet seawall-p0123456789abcdef {
+                       chain input {
+                           type filter hook input priority -10; policy drop;
+                           iif "lo" accept
+                           ct state established,related accept
+                           meta l4proto { 0-5, 7-255 } accept
+                           tcp dport { 0-5431, 5433-65535 } accept
+                           tcp dport 5432 ip saddr { 10.0.0.0/8 } accept
+                           tcp dport 5432 ip6 saddr { 2001:db8::/32 } accept
+                       }
+                   }
+              9. Writes the file
+                 /etc/seawall-target/nftables/seawall-p0123456789abcdef.mark.
+                   stopping-timer
+              10. Stops the undo timer of plan p0123456789abcdef.
+              11. Writes the file
+                  /etc/seawall-target/nftables/seawall-p0123456789abcdef.mark.
+                   confirmed
+              12. Stops the undo service of plan p0123456789abcdef.
+Rights        This fix can change every firewall rule, network address and
+              route of the machine.
+              Seawall's helper runs as root with no other limit today, so
+              nothing holds this fix to these folders and capabilities.
+Folders       /etc/seawall-target
+              /etc/seawall-target/nftables
+Capabilities  CAP_NET_ADMIN
+Can go wrong  A client outside the allowed addresses can no longer open a
+              connection to the port, so the service stops for it.
+Before        Think of every client of port 5432 at another address, such as
+              monitoring, backups and partners.
+After         ssh_reconnect: a new SSH connection as seawall-read with the
+              pinned host key reads the helper checksum. It does not test
+              other accounts, other services or other clients. (not signed)
+              tcp_connect 5432: a TCP connection from the tool's machine to
+              the port opens. It does not test that the service answers, or a
+              client at another address. (not signed)
+              When a check fails, Seawall undoes the change by itself.
+              (not signed)
+              When every check passes, Seawall confirms the change, and that
+              stops the undo timer. (not signed)
+Undo          With "seawall fix reverse p0123456789abcdef", an approver
+              removes the firewall table seawall-p0123456789abcdef, so the
+              rules from before apply again.
+              This works only while the gateway holds the plan, and a restart
+              of the gateway loses an applied plan.
+              After a restart, root on the server takes the change back with
+              "/usr/local/sbin/seawall-helper reverse p0123456789abcdef".
+Valid until   2026-12-23T04:26:40Z
+Plan SHA-256  a29131b27721c123374085bae761fdc8fd09a89f0e6fb25ee772d7f02430e042
+Lost key      When a key is lost, remove it from the approvers file of every
+              target first. Until the end of the plan, an attacker who holds
+              the executor can still use this signed plan after the key is
+              revoked. (not signed)
+Signed by     SHA256:z/fSv0Z0RZS+Lccbc6ZoOWwt/fbj1VFJGSBKQbo4icE (not signed)
+
+[a] approve   [d] decline   [m] show the commands   [Enter] do nothing
+>

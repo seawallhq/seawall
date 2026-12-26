@@ -311,7 +311,9 @@ seawall key show | sed -n 's/^approver: //p' | awk '{ print $1, $4, $2, $3 }' | 
 
 Run `seawall key show` as the approver. The gateway accepts a signature only from a key of this file whose user is the caller. The same key goes on each target, in step 11.
 
-`seawall fix approve` signs only when a person is at a terminal. It refuses a passphrase from a pipe and a key file without a passphrase. It uses no ssh-agent and no askpass program.
+`seawall fix approve` shows the plan on the terminal and asks for a decision. Enter does nothing. Only after `a` does it ask for the passphrase or the touch.
+
+It signs only when a person is at a terminal. It refuses a passphrase from a pipe and a key file without a passphrase. It uses no ssh-agent and no askpass program.
 
 These rules stop an accident, and an agent that runs as a user of its own. They do not stop software that runs as the approver. Such software can open a terminal, catch the passphrase or sign with other tools. The target cannot see how a key file was used. Choose who signs, and where:
 

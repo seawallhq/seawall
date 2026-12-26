@@ -242,7 +242,9 @@ The journeys of custom profiles, exceptions, benchmarks and packages are in the 
     An approver whose key is enrolled on the target.
 *   **When**: The operator runs `seawall fix plan --target web1 --area ssh`.
     The approver runs `seawall fix approve` with the six plan ids.
-*   **Then**: The command line prints each fix card from the plan block it is about to sign, asks for the key's passphrase once, signs the six blocks, and sends the signatures.
+*   **Then**: The command line shows the fix card of each plan on the terminal, from the plan block that it is about to sign, and asks for a decision after each one.
+    After the sixth `a`, it asks for the key's passphrase once, signs the six blocks, and sends the signatures.
+    After any other end, it signs none of them.
     The gateway writes one `approval` line per plan with the key id and signature, and applies them one at a time.
     Each target-side `apply` checks its signature.
     When a plan's health check fails, the gateway reverses that plan, writes an `outcome` line with state `not_started` and reason `run_stopped` for each plan after it, and withdraws their approvals.
@@ -462,7 +464,7 @@ Only `config_value`, `pam_stack` and `limits` share one file for their reads, `c
 The executor and `crates/checks` use the same functions and tables and keep no copy.
 
 **One recipe for each fix.** `crates/protocol/src/recipe.rs` describes each step type that the helper performs as a `Recipe`: typed actions, with no program run and no file opened.
-`Recipe::new(step, words, plan_id)` gives the reason for the fix, its worst effect, the rights that it needs, and these lists:
+`Recipe::new(step, words, plan_id)` gives a title, the effect in plain words, what to make sure of first, the reason for the fix, its worst effect, the rights that it needs, and these lists:
 
 *   `before`: what must hold before anything changes.
 *   `save`: what the helper keeps for the undo.
@@ -475,13 +477,16 @@ For `account_lock`, they depend on the saved status letter and expiry date.
 Every program call that the write side makes itself is a variant of the closed enum `Call`, reads included, and no variant takes a free word.
 The checks for password login and for the restricted port also read a fact through `inspect/`, which runs its own fixed programs.
 `sentence()` says in one sentence what an action does.
-`Recipe::text` writes down everything that the recipe says, one quoted value for each line: the reason, the worst effect, the rights, each action of each list, the marks of the table file, the undo for each case of the saved state, and the undo timer of a step with a guard delay.
+`undo_sentences()` says who takes the change back later, with which command, and what comes back.
+It also says that a restart of the gateway loses an applied plan, and names the `reverse` that root then runs on the target.
+`Recipe::text` writes down everything that the recipe says, one quoted value for each line: the title, the effect, the preparation, the reason, the worst effect, the rights, the sentences of the undo, each action of each list, the marks of the table file, the undo for each case of the saved state, and the undo timer of a step with a guard delay.
 An action gives its sentence and each value that it holds, also the ones that the sentence leaves out, such as the words of a program, its input and the text of a file.
 `Recipe::checksum` is the SHA-256 of that text, and the plan block holds it ("Approver-signed plans").
 The checksum covers the description of the fix, and not the code that carries it out: the runner and the `judge_` functions.
 The gate covers that code, because it reads the checksum of the helper binary.
 `Rights` describes the folders and the capabilities that a fix needs.
 Nothing grants or limits rights with it yet, and the helper runs as full root.
+`Rights::today` says so in the fix card.
 The fixes for SSH and for accounts are as strong as root, and their `rights` say so.
 
 **The same fix by hand.** `crates/protocol/src/by_hand.rs` turns a recipe into commands for `/bin/sh`, with a sentence, a check and an undo, and `seawall fix manual` prints them.
@@ -507,7 +512,7 @@ So each run of the undo script copies the earlier drop-in to a name of its own a
 The account has no timer, so the text asks for a second login with another account first.
 The text writes the changed files to the disk with `sync -f /etc`, where the helper syncs each file and its folder.
 For SSH and an account, `sync -f /root` writes the undo script and the earlier state to the disk before the first change.
-`plan_show` answers for a plan in any state and does not give the state.
+The command prints the text for a plan in any state and does not say the state, although `plan_show` gives it.
 The step of a plan that ended `unknown` is perhaps applied.
 The commands then keep the changed state as the earlier one.
 So the text sends the person to `seawall fix settle` first, and lets them go on only when the state is then `failed` or `reversed`.
@@ -642,18 +647,38 @@ A block of version 1 has no `finding` and no `recipe`, and every part refuses it
 
 **Signing.** The signature is an OpenSSH signature (`SSHSIG`, the form of `ssh-keygen -Y sign`) with the namespace `seawall-plan` and hash `sha512`, over the block's bytes.
 
-*   **On the tool's machine.** `seawall fix approve <plan>...` asks the gateway for each block (`plan_show`), prints each fix card from the block itself (step type, setting id and the step type's description and worst effect from `crates/protocol`), asks once for the key's passphrase, signs each block with the `ssh-key` crate, and sends `fix_approve`.
-    The line `finding` comes from the block, so the approver signs the finding that the card shows.
+*   **The fix card.** `crates/cli/src/commands/screen.rs` makes it from the plan block, the recipe of the command and the values that nobody signs.
+    `fix plan`, `fix approve` and `fix export` print it.
+    It says what the fix does, why, with which rights, what can go wrong and how to undo it.
+    Each statement has a source: the recipe, a value of the block, or neither.
+    The renderer puts `(not signed)` after each statement with neither source: the time of the finding, the health checks and what follows them, the fingerprint of the key and the fixed texts of the command.
+    The renderer adds only this mark, the labels of the rows, the numbers of the list and the key line of the question.
+    The texts that the card needs are in the recipe, so its checksum covers them and the approver signs them.
+    The card does not name the service behind a port, because the finding does not hold it.
+*   **The question.** After each card, `fix approve` asks `[a] approve   [d] decline   [m] show the commands   [Enter] do nothing`.
+    Only `a` goes on.
+    `m` prints the commands of `fix manual` and asks again, and so does any other text, without the commands.
+    Enter alone and the end of the input end with `not_approved`, and `d` prints the commands and ends with `declined`.
+    Then the command signs and sends nothing, also for the plans before.
+    A decline writes no record line, and the gateway does not know of it.
+    Another approver can approve the plan while the question waits, or later until it expires.
+    So the text of a decline says only that this command signed and sent nothing, and claims no state of the plan or the target.
+    The card and the question go to `/dev/tty` and the answer comes from there, so nobody answers a question about a card that went to a file.
+    The command drops the keys that were pressed before a question, with `tcflush`.
+    The question is not a lock, because a program that runs as the approver can type the letter too.
+    No option answers it.
+*   **On the tool's machine.** `seawall fix approve <plan>...` asks the gateway for each block (`plan_show`), refuses a plan whose `state` is not `pending` (`plan_not_pending`), reads the key file, shows the fix card of each plan and asks its question, asks once for the key's passphrase, signs each block with the `ssh-key` crate, and sends `fix_approve`.
+    The row `Finding` comes from the block, so the approver signs the finding that the card shows.
     The answer also names the check outside the block, and a name that differs from the block is `bad_response`.
-    The card line `health checks` comes from the gateway, and the signature does not cover it.
+    The health checks come from the gateway, and the signature does not cover them.
     The command takes only the health checks of the block's step there, and any other value is `bad_response`.
     The command also computes the checksum of its own recipe and compares it with the block.
     When the two differ, it ends with `recipe_mismatch`, because the texts of the card are not those of the recipe in the block.
-    All of these come before the card, the passphrase prompt and any signature, and `fix export` makes the same checks.
+    All of these come before the card, the passphrase prompt and any signature, and `fix plan` and `fix export` make the same checks.
     With several plans, it sends one `fix_approve` for each, in the order given, and stops at the first plan that does not end `applied`.
     `--key <file>` chooses the key.
     `--signer ssh-keygen` runs `/usr/bin/ssh-keygen -Y sign -n seawall-plan -f <key>` on each block instead, for a hardware key.
-    Both need a person: standard input is a terminal (`terminal_required`, before any request), and an `ssh-ed25519` key file has a passphrase (`key_not_locked`).
+    Both need a person: standard input is a terminal and `/dev/tty` opens (`terminal_required`, before any request), and an `ssh-ed25519` key file has a passphrase (`key_not_locked`).
     The passphrase is read from the terminal, never from a pipe.
     With `--signer ssh-keygen`, a key path that is a symbolic link is resolved first, and the check and `ssh-keygen` both get the resolved path.
     `ssh-keygen` runs with no `SSH_AUTH_SOCK` and no `SSH_ASKPASS`, and with `SSH_ASKPASS_REQUIRE=never`, because an ssh-agent or an askpass program can sign with no person.
@@ -661,7 +686,8 @@ A block of version 1 has no `finding` and no `recipe`, and every part refuses it
 *   **Off the tool's machine.** `seawall fix export <plan>... --out <folder>` writes each block as `<plan id>.plan`.
     The approver copies the folder to their own machine, checks each block, runs `ssh-keygen -Y sign -n seawall-plan -f <key> <plan id>.plan` on each, copies the `.sig` files back, and runs `seawall fix approve <plan>... --signatures <folder>`.
     This keeps the key off the tool's machine.
-    `--signatures` needs no terminal and no key.
+    `--signatures` needs no terminal and no key, and it asks nothing, because the person decided on the machine that signed.
+    It prints the cards on standard output, or on standard error with `--json`, and so does `fix export`.
 *   **With no signature.** `seawall fix manual <plan>` asks for the block in the same way and prints the change as commands for a person with root on the target ("The Rust helper").
     It signs, approves and changes nothing, so an operator can run it.
     It refuses a block whose guard delay does not fit its step (`bad_response`), because it never invents a delay and never leaves the timer out.
@@ -785,8 +811,11 @@ The `time` area checks the clock's sync.
 
 **Interfaces.**
 
-*   **`fix_plan` answer**, added fields: `"block"` (the 11-line plan block of "Approver-signed plans", each line ending in a newline) and `"block_sha256"`.
-*   **`plan_show`**, operators and approvers: `{"op":"plan_show","plan_id":"<id>"}` answers `{"ok":true,"plan_id":"<id>","target":"<name>","block":"<block>","block_sha256":"<hex>","card":{"check":"<id>","step":"<type>","words":["..."],"health":["..."],"worst_effect":"<text>"},"not_after":"<RFC 3339 UTC>"}`, or `{"ok":false,"error":"unknown_plan"}`.
+*   **`fix_plan` answer**, added fields: `"block"` (the 11-line plan block of "Approver-signed plans", each line ending in a newline) and `"block_sha256"` in the plan, and `"found_at"` beside it.
+    `found_at` is the time at which the gateway made the plan, right after its check found the weakness.
+    The record does not hold it.
+*   **`plan_show`**, operators and approvers: `{"op":"plan_show","plan_id":"<id>"}` answers `{"ok":true,"plan_id":"<id>","target":"<name>","block":"<block>","block_sha256":"<hex>","card":{"check":"<id>","step":"<type>","words":["..."],"health":["..."],"worst_effect":"<text>"},"not_after":"<RFC 3339 UTC>","found_at":"<RFC 3339 UTC>","state":"<plan state>"}`, or `{"ok":false,"error":"unknown_plan"}`.
+    `state` is the state at the time of the answer.
 *   **`fix_approve`** keeps the base design's `plan_id`: `{"op":"fix_approve","plan_id":"<id>","signature":"<armored SSHSIG>"}`.
     A request without `signature` is refused with `signature_missing`.
     "Approving several plans" adds the list form.
@@ -2266,6 +2295,12 @@ It adds a dependency surface: `rustix`, `sha2` and `ed25519-dalek` run as root.
 *   `crates/helper/tests/dependencies.rs`: the direct dependencies.
 *   `crates/protocol/tests/recipe_tests.rs`, on every host: the programs, words, texts, files and modes of each recipe and its undo, compared with literal values.
     Also that each part of a recipe is in its checksum.
+*   The unit tests of `crates/cli/src/commands/screen.rs`: each statement of a fix card is a value of the recipe or of the plan block, or has the mark `(not signed)`.
+    Also that a terminal that fails approves nothing.
+*   `crates/cli/tests/cli_tests.rs`, `fix_approve_shows_the_saved_screen`: the terminal output of `fix approve` for the three fixes, compared with the files `crates/cli/tests/fixtures/screen-*.txt`.
+    Enter is the answer there, and nothing is signed or sent.
+    `fix_approve_answers` gives each other answer, a key pressed too early and Ctrl-C.
+    `a_plan_that_is_not_pending_gets_no_card` covers a plan that another approver applied before.
 *   `crates/helper/tests/runner_only.rs`, on every host: only the runner starts a program or changes a file for a step ("The Rust helper").
     Planted faults in the same file prove that it refuses each side door that it knows.
 *   `crates/helper/tests/fixtures/fix-calls.txt`: the calls, syncs, reasons and files of the three fixes, from the code before the recipes.

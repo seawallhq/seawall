@@ -9,23 +9,16 @@
 
 use std::path::Path;
 
-use protocol::by_hand::ByHand;
 use serde_json::{Value, json};
 
 use super::approve::plan_show;
 use crate::output::Outcome;
 
 pub(crate) fn manual(socket: &Path, plan: &str) -> Outcome {
-    let shown = match plan_show(socket, plan, "fix manual") {
-        Ok(shown) => shown,
+    let by_hand = match plan_show(socket, plan, "fix manual") {
+        // The undo is in the text, so a plan of any state gets it.
+        Ok((shown, _)) => shown.by_hand,
         Err(outcome) => return outcome,
-    };
-    let by_hand = match ByHand::new(&shown.block) {
-        Ok(by_hand) => by_hand,
-        Err(why) => {
-            let detail = format!("plan {plan} has no commands: {why}");
-            return Outcome::failure("bad_response", detail, None);
-        }
     };
     let differences: Vec<&str> = by_hand.differences.iter().map(|d| d.sentence()).collect();
     let part = |part: &protocol::by_hand::Part| {

@@ -380,6 +380,11 @@ fn each_part_says_what_it_does_in_one_sentence() {
     for recipe in [ssh(), account(), firewall("22", "10.0.0.1")] {
         assert_sentence(recipe.why);
         assert_sentence(recipe.rights.sentence);
+        assert_sentence(recipe.rights.today);
+        assert_sentence(&recipe.prepare);
+        recipe.effect.iter().for_each(|text| assert_sentence(text));
+        let undo = recipe.undo_sentences(&PlanId::new(PLAN).expect("a plan id"));
+        undo.iter().for_each(|text| assert_sentence(text));
         let mut actions = [
             recipe.before.clone(),
             recipe.save.clone(),
@@ -419,7 +424,11 @@ fn each_part_of_a_recipe_is_in_its_checksum() {
     let expire = |text, reason| Action::Run(Call::SetExpiry(guest(), date(text)), reason);
     let saved = |letter, date| Action::Check(Check::AccountAsSaved(guest(), letter, date));
 
-    let parts: [fn(&mut Recipe); 10] = [
+    let parts: [fn(&mut Recipe); 14] = [
+        |r| r.title = "x".into(),
+        |r| r.effect = vec!["x".into()],
+        |r| r.prepare = "x".into(),
+        |r| r.rights.today = "x",
         |r| r.why = "x",
         |r| r.worst_effect = "x",
         |r| r.rights.folders = &["/x"],
@@ -466,6 +475,9 @@ fn each_part_of_a_recipe_is_in_its_checksum() {
             assert_ne!(sum, other, "{:?} and {:?}", recipes[i], recipes[j]);
         }
     }
+    // The sentences of the undo are no field. They name the plan, which nothing else in this text does.
+    let other = PlanId::new("p2").expect("a plan id");
+    assert_ne!(ssh().text(&plan, None), ssh().text(&other, None));
 }
 
 /// The parts of the text that no public list of a recipe holds: the undo for each saved state, the

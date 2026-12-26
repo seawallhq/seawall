@@ -40,7 +40,7 @@ use gateway::read::{self, ReadError};
 use nix::sys::signal::{Signal, kill};
 use nix::unistd::Pid;
 use protocol::facts::Fact;
-use protocol::plan_block::{Finding, PlanBlock, format_utc};
+use protocol::plan_block::{Finding, PlanBlock, format_utc, parse_utc};
 use protocol::recipe::checksum_of;
 use protocol::steps::StepType;
 use protocol::sums::Arch;
@@ -4751,6 +4751,9 @@ fn a_signed_approval_sends_the_block_and_the_signature() {
     let signature = signing::sign(block.as_bytes(), APPROVER);
     let response = client.send(&signed(&id, &signature));
     assert_eq!(response["state"], "applied", "{response}");
+    // The next approver must not get a card for it.
+    let shown = client.send(&json!({ "op": "plan_show", "plan_id": id }).to_string());
+    assert_eq!(shown["state"], "applied", "{shown}");
     assert_eq!(executor.ops(), ["apply", "confirm"]);
     let apply = &executor.requests()[0];
     assert_eq!(apply["block"], block.as_str());
@@ -4939,12 +4942,21 @@ fn plan_show_gives_the_block_and_the_card() {
         };
         let (gw, _server) = fix_gateway(&operators, &approvers, "enabled");
         let mut client = gw.connect();
-        let id = plan_id(&mut client);
+        let planned = client.send(PLAN);
+        let id = planned["plan"]["plan_id"].as_str().unwrap().to_string();
         let lines = gw.records().len();
+        // The clock leaves the second of the plan, so the time of a request would be another one.
+        let found_at = planned["found_at"].as_str().unwrap();
+        let found = parse_utc(found_at).unwrap();
+        while SystemTime::now() < UNIX_EPOCH + Duration::from_secs(found + 1) {
+            thread::sleep(Duration::from_millis(10));
+        }
         let shown = client.send(&json!({ "op": "plan_show", "plan_id": id }).to_string());
+        assert_eq!(shown["found_at"], found_at);
         assert_eq!(shown["ok"], true, "{shown}");
         assert_eq!(shown["plan_id"], id.as_str());
         assert_eq!(shown["target"], "web-1");
+        assert_eq!(shown["state"], "pending");
         let block = shown["block"].as_str().unwrap();
         assert_eq!(shown["block_sha256"], signing::sha256_hex(block.as_bytes()));
         let parsed = PlanBlock::parse(block.as_bytes()).unwrap();
@@ -4962,6 +4974,9 @@ fn plan_show_gives_the_block_and_the_card() {
         );
         // It is the block of the fix_plan answer, and asking again gives the same block.
         assert_eq!(gw.records()[0]["outputs"]["plan"]["block"], block);
+        // The record keeps its form.
+        let recorded = gw.records()[0]["outputs"]["plan"].to_string();
+        assert!(!recorded.contains("found"), "{recorded}");
         assert_eq!(block_of(&mut client, &id), block);
         // An unknown plan, and a request without a plan id.
         let unknown = client.send(r#"{"op":"plan_show","plan_id":"p0"}"#);

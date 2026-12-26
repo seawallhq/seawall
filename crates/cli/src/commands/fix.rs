@@ -20,7 +20,9 @@ use protocol::plan_block::{parse_utc, valid_target_name};
 use protocol::steps::HealthType;
 use serde_json::{Map, Value};
 
+use super::approve::{Given, Shown, checked};
 use super::check::{check_check_item, check_line};
+use super::screen::{self, Entry};
 use crate::gateway::{
     Limits, ask, check_list, entries, parse_answer, parse_gateway, refusal, request,
     response_fingerprint, str_of, string_or_null,
@@ -95,8 +97,8 @@ const HUMAN_ONLY: &str = "a person must fix this: seawall applies no fix for a h
 const NOT_YET: &str = "a person must fix this: seawall does not apply this fix yet";
 
 /// The outcome of a `fix_plan` response line. `target` is the target of the command line, which
-/// the plan does not hold.
-fn plan_outcome(line: &[u8], target: &str) -> Outcome {
+/// the block of the plan must name too.
+pub(super) fn plan_outcome(line: &[u8], target: &str) -> Outcome {
     let response = match parse_plan(line) {
         Ok(response) => response,
         Err(detail) => return Outcome::failure("bad_response", detail, None),
@@ -126,30 +128,71 @@ fn plan_outcome(line: &[u8], target: &str) -> Outcome {
         outcome.json = json;
         return outcome;
     }
-    let Some(plan) = response.get("plan").and_then(Value::as_object) else {
-        return Outcome::failure("bad_response", "the response has no plan".into(), None);
-    };
-    let card = match fix_card(plan, target) {
-        Ok(card) => card,
-        Err(detail) => {
-            let mut outcome =
-                Outcome::failure("bad_response", detail, response_fingerprint(&response));
+    let shown = match plan_shown(&response, target) {
+        Ok(shown) => shown,
+        // The check lines stay: they are the result of the check, whatever the plan is.
+        Err((error, detail)) => {
+            let mut outcome = Outcome::failure(error, detail, response_fingerprint(&response));
             outcome.lines = lines;
             return outcome;
         }
     };
+    let mut screen: Vec<Entry> = lines.into_iter().map(screen::check_result).collect();
+    screen.extend(shown.entries());
+    screen.push(screen::how_to_approve(&shown.plan));
     Outcome {
         json,
-        lines: lines.into_iter().chain(card).collect(),
+        lines: screen::render(&screen)
+            .lines()
+            .map(str::to_string)
+            .collect(),
         error_text: None,
         fingerprint: response_fingerprint(&response),
         code: 0,
     }
 }
 
+/// The plan of an accepted `fix_plan` response, after the checks that `plan_show` makes too. The error
+/// names the plan id, because the plan is pending now and keeps the target busy.
+fn plan_shown(
+    response: &Map<String, Value>,
+    target: &str,
+) -> Result<Shown, (&'static str, String)> {
+    let bad = |detail: String| ("bad_response", detail);
+    let Some(Value::Object(plan)) = response.get("plan") else {
+        return Err(bad("the response has no plan object".into()));
+    };
+    let id = str_of(plan.get("plan_id"));
+    if !valid_plan_id(id) {
+        return Err(bad(
+            "the plan id of the response does not have its form".into()
+        ));
+    }
+    let field = |key: &str| {
+        plan.get(key)
+            .and_then(Value::as_str)
+            .ok_or_else(|| bad(format!("the answer to plan {id} has no string {key}")))
+    };
+    let health = entries(plan, "health").map(|entry| {
+        with_argument(
+            str_of(entry.get("health")),
+            entry.get("argument").and_then(Value::as_str),
+        )
+    });
+    checked(&Given {
+        id,
+        target,
+        text: field("block")?,
+        sha256: field("block_sha256")?,
+        check: plan.get("check").and_then(Value::as_str),
+        health: Some(health.collect()),
+        found_at: response.get("found_at"),
+    })
+}
+
 /// Checks the form of a `fix_plan` response: the form of every response, `lines` in the form of
 /// `check` when the response has them (always in an accepted one), and the plan of an accepted
-/// one. The step type and the health types are checked by `fix_card`.
+/// one. [`plan_shown`] checks the block of the plan, from which the screen comes.
 fn parse_plan(line: &[u8]) -> Result<Map<String, Value>, String> {
     let map = parse_gateway(line)?;
     let ok = map.get("ok") == Some(&Value::Bool(true));
@@ -206,122 +249,12 @@ fn parse_plan(line: &[u8]) -> Result<Map<String, Value>, String> {
     Ok(map)
 }
 
-/// The text of the step: what changes and what can break, or `None` for a step type outside
-/// the closed list or with the wrong number of words.
-fn step_text(step: &str, params: &[&str]) -> Option<(String, String)> {
-    match (step, params) {
-        ("ssh_disable_password_login", []) => Some((
-            "password login over SSH is turned off".into(),
-            "a person or a program that signs in with a password can no longer sign in".into(),
-        )),
-        ("account_lock", [name]) => Some((
-            format!(
-                "the password of the account {name} is locked and the account expires, so SSH \
-                 refuses it a key login too"
-            ),
-            format!("every sign-in as {name} stops"),
-        )),
-        ("firewall_restrict_port", [port, allowed]) => Some((
-            format!(
-                "only {allowed} can open TCP connections to port {port}, also after a \
-                 restart once the fix is confirmed"
-            ),
-            format!("a client of port {port} from another address is cut off"),
-        )),
-        _ => None,
-    }
-}
-
-/// What a health check tests and what it does not test, or `None` for a health type outside
-/// the closed list.
-fn health_text(health: &str) -> Option<&'static str> {
-    match health {
-        "ssh_reconnect" => Some(
-            "a new SSH connection as seawall-read with the pinned host key reads the helper \
-             checksum. It does not test other accounts, other services or other clients",
-        ),
-        "tcp_connect" => Some(
-            "a TCP connection from the tool's machine to the port opens. It does not test that \
-             the service answers, or a client at another address",
-        ),
-        "ports_unchanged" => Some(
-            "each port that listened before the step still listens, and each TCP port that then \
-             accepted a connection from the tool's machine still does. The ports that the step \
-             closes are left out. It does not test that a service answers",
-        ),
-        "units_unchanged" => Some(
-            "no service that ran before the step failed, restarted by itself, is still starting or is \
-             gone. The services that the step stops are left out. It does not test that a service \
-             works",
-        ),
-        "fact_value" => Some(
-            "the target is read again, and the value is the one that the step sets. When the step \
-             sets none, the value from before the step passes, and so does active with the same unit \
-             file state. It does not test what uses the value",
-        ),
-        _ => None,
-    }
-}
-
 /// `<word>` or `<word> <argument>`.
 pub(super) fn with_argument(word: &str, argument: Option<&str>) -> String {
     match argument {
         Some(argument) => format!("{word} {argument}"),
         None => word.to_string(),
     }
-}
-
-/// The lines of the fix card after the check lines. An error, for a step type or a health type
-/// outside the closed lists, is the text for `bad_response` with the plan id, so the person can
-/// still approve the plan or let it expire.
-fn fix_card(plan: &Map<String, Value>, target: &str) -> Result<Vec<String>, String> {
-    let id = str_of(plan.get("plan_id"));
-    let check = str_of(plan.get("check"));
-    let argument = plan.get("argument").and_then(Value::as_str);
-    let step = str_of(plan.get("step"));
-    let params: Vec<&str> = entries(plan, "params").filter_map(Value::as_str).collect();
-    let Some((changes, breaks)) = step_text(step, &params) else {
-        return Err(format!(
-            "the plan {id} has the step {} that this command line does not know",
-            with_argument(
-                step,
-                (!params.is_empty()).then(|| params.join(" ")).as_deref()
-            )
-        ));
-    };
-    let mut card = vec![
-        format!("plan: {id}"),
-        format!("target: {target}"),
-        format!("finding: {check} {}", argument.unwrap_or("-")),
-        format!("what changes: {changes}"),
-        format!("what can break: {breaks}"),
-    ];
-    for entry in entries(plan, "health") {
-        let health = str_of(entry.get("health"));
-        let Some(text) = health_text(health) else {
-            return Err(format!(
-                "the plan {id} has the health check {health} that this command line does not know"
-            ));
-        };
-        let words = with_argument(health, entry.get("argument").and_then(Value::as_str));
-        card.push(format!("health check: {words}: {text}"));
-    }
-    card.push(match plan.get("guard_delay").and_then(Value::as_u64) {
-        Some(delay) => format!(
-            "guard delay: {delay} seconds: the target reverses the step by itself when the tool \
-             does not confirm it within {delay} seconds"
-        ),
-        None => "guard delay: none: the step cannot cut the tool's access".into(),
-    });
-    card.push(format!(
-        "reverse: seawall fix reverse {id}, by an approver, restores the state that the helper \
-         saved before the step. A failed health check reverses the step by itself"
-    ));
-    card.push(format!(
-        "approve: seawall fix approve {id}, by an approver, before {}",
-        str_of(plan.get("expires"))
-    ));
-    Ok(card)
 }
 
 /// Sends `fix_approve` with the signature of the plan's block. `commands/approve.rs` gets the
@@ -683,7 +616,7 @@ type Field = (&'static str, fn(&str) -> bool);
 const PLAN_ID: Field = ("plan_id", valid_plan_id);
 
 /// A plan state is a lower-case word, as a refusal reason is.
-const STATE: Field = ("state", valid_table_id);
+pub(super) const STATE: Field = ("state", valid_table_id);
 
 const TARGET: Field = ("target", valid_target_name);
 
@@ -699,7 +632,7 @@ const UNKNOWN_FIELDS: [Field; 3] = [
 ];
 
 /// True when the value is a string of this form.
-fn has_form(value: Option<&Value>, form: fn(&str) -> bool) -> bool {
+pub(super) fn has_form(value: Option<&Value>, form: fn(&str) -> bool) -> bool {
     value.and_then(Value::as_str).is_some_and(form)
 }
 
@@ -833,7 +766,11 @@ fn check_health_result(entry: &Value) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
+    use super::super::approve::sha256_hex;
     use super::*;
+    use protocol::plan_block::{Finding, PlanBlock};
+    use protocol::recipe::checksum_of;
+    use protocol::steps::StepType;
     use serde_json::json;
 
     const FP: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
@@ -844,18 +781,44 @@ mod tests {
         json!({"target": target, "check": check, "state": state, "reason": null, "results": [], "fingerprint": FP})
     }
 
-    fn plan_json(step: &str, params: &[&str], guard: Value, health: Value) -> Value {
+    fn ssh_block() -> PlanBlock {
+        let step = StepType::SshDisablePasswordLogin;
+        PlanBlock {
+            target: "web-1".into(),
+            host_key: "SHA256:47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU".into(),
+            plan_id: ID.into(),
+            finding: Finding {
+                check: "ssh-password-login".into(),
+                item: None,
+            },
+            step,
+            args: Vec::new(),
+            guard: Some(300),
+            recipe: checksum_of(step, &[], ID, Some(300)).unwrap(),
+            not_after: 1_798_000_000,
+            nonce: "0123456789abcdef0123456789abcdef".into(),
+        }
+    }
+
+    /// The plan of `ssh_block` with this text as its block.
+    fn plan_json(block: &str) -> Value {
         json!({
             "plan_id": ID,
             "check": "ssh-password-login",
             "argument": null,
-            "step": step,
-            "params": params,
-            "reachability_affecting": !guard.is_null(),
-            "guard_delay": guard,
-            "health": health,
-            "expires": "2026-12-18T12:00:00Z",
+            "step": "ssh_disable_password_login",
+            "params": [],
+            "reachability_affecting": true,
+            "guard_delay": 300,
+            "health": [{"health": "ssh_reconnect", "argument": null}],
+            "expires": "2026-12-23T00:26:40Z",
+            "block": block,
+            "block_sha256": sha256_hex(block.as_bytes()),
         })
+    }
+
+    fn text_of(block: &PlanBlock) -> String {
+        String::from_utf8(block.to_bytes().unwrap()).unwrap()
     }
 
     fn plan_response(plan: Value) -> String {
@@ -866,102 +829,48 @@ mod tests {
         plan_outcome(response.as_bytes(), "web-1")
     }
 
-    fn ssh_health() -> Value {
-        json!([{"health": "ssh_reconnect", "argument": null}])
-    }
-
+    /// The plan is pending at the gateway whatever the command thinks of its block, so the person gets
+    /// its id, and the check lines. Nobody sees a screen that the approver would not get.
     #[test]
-    fn card_of_ssh_disable_password_login_with_a_guard_delay() {
-        let o = plan_of(&plan_response(plan_json(
-            "ssh_disable_password_login",
-            &[],
-            json!(300),
-            ssh_health(),
-        )));
-        assert_eq!(o.code, 0);
-        assert_eq!(o.error_text, None);
-        assert_eq!(o.fingerprint.as_deref(), Some(FP));
-        assert_eq!(
-            o.lines,
-            [
-                "web-1 ssh-password-login finding".to_string(),
-                format!("plan: {ID}"),
-                "target: web-1".into(),
-                "finding: ssh-password-login -".into(),
-                "what changes: password login over SSH is turned off".into(),
-                "what can break: a person or a program that signs in with a password can no longer sign in".into(),
-                "health check: ssh_reconnect: a new SSH connection as seawall-read with the pinned host key reads the helper checksum. It does not test other accounts, other services or other clients".into(),
-                "guard delay: 300 seconds: the target reverses the step by itself when the tool does not confirm it within 300 seconds".into(),
-                format!("reverse: seawall fix reverse {ID}, by an approver, restores the state that the helper saved before the step. A failed health check reverses the step by itself"),
-                format!("approve: seawall fix approve {ID}, by an approver, before 2026-12-18T12:00:00Z"),
-            ]
-        );
-        let json: Value = serde_json::from_str(&o.json_line()).unwrap();
-        assert_eq!(json["target"], "web-1");
-        assert_eq!(json["error"], Value::Null);
-        assert_eq!(json["detail"], Value::Null);
-        assert_eq!(json["plan"]["plan_id"], ID);
-        assert_eq!(json["fingerprint"], FP);
-    }
-
-    #[test]
-    fn card_of_account_lock_without_a_guard_delay() {
-        let mut plan = plan_json("account_lock", &["admin"], Value::Null, ssh_health());
-        plan["check"] = json!("default-account-unlocked");
-        plan["argument"] = json!("admin");
-        let o = plan_of(&plan_response(plan));
-        assert_eq!(o.code, 0);
+    fn a_plan_whose_block_fails_a_check_gives_its_id_and_no_screen() {
+        let good = plan_json(&text_of(&ssh_block()));
+        assert_eq!(plan_of(&plan_response(good.clone())).code, 0);
+        let changed = |key: &str, value: Value| {
+            let mut plan = good.clone();
+            plan[key] = value;
+            plan
+        };
+        let mut target = ssh_block();
+        target.target = "web-2".into();
+        let mut recipe = ssh_block();
+        recipe.recipe = "0".repeat(64);
+        let step = text_of(&ssh_block()).replace("ssh_disable_password_login", "reboot");
+        let ping = json!([{"health": "ping", "argument": null}]);
+        for (plan, error) in [
+            // A gateway of an earlier version.
+            (changed("block", Value::Null), "bad_response"),
+            (
+                changed("block_sha256", json!("0".repeat(64))),
+                "bad_response",
+            ),
+            (changed("health", ping), "bad_response"),
+            (plan_json(&text_of(&target)), "bad_response"),
+            (plan_json(&step), "bad_response"),
+            (plan_json(&text_of(&recipe)), "recipe_mismatch"),
+        ] {
+            let o = plan_of(&plan_response(plan.clone()));
+            assert_eq!(o.code, 1, "{plan}");
+            assert_eq!(o.json["error"], error, "{plan}");
+            let detail = o.json["detail"].as_str().unwrap();
+            assert!(detail.contains(ID), "{detail}");
+            assert_eq!(o.lines, ["web-1 ssh-password-login finding"]);
+            assert_eq!(o.fingerprint.as_deref(), Some(FP));
+        }
+        let o = plan_of(&plan_response(changed("plan_id", json!("p1\nplan: p2"))));
+        let detail = bad_response(&o);
         assert!(
-            o.lines
-                .contains(&"finding: default-account-unlocked admin".to_string())
-        );
-        assert!(o.lines.contains(
-            &"what changes: the password of the account admin is locked and the account expires, so SSH refuses it a key login too".to_string()
-        ));
-        assert!(
-            o.lines
-                .contains(&"what can break: every sign-in as admin stops".to_string())
-        );
-        assert!(
-            o.lines
-                .contains(&"guard delay: none: the step cannot cut the tool's access".to_string())
-        );
-    }
-
-    #[test]
-    fn card_of_firewall_restrict_port_with_two_health_checks() {
-        let health = json!([
-            {"health": "ssh_reconnect", "argument": null},
-            {"health": "tcp_connect", "argument": "8080"},
-        ]);
-        let o = plan_of(&plan_response(plan_json(
-            "firewall_restrict_port",
-            &["8080", "10.0.0.0/8"],
-            json!(120),
-            health,
-        )));
-        assert_eq!(o.code, 0);
-        let health_lines: Vec<&String> = o
-            .lines
-            .iter()
-            .filter(|l| l.starts_with("health check: "))
-            .collect();
-        assert_eq!(health_lines.len(), 2);
-        assert!(health_lines[0].starts_with("health check: ssh_reconnect: "));
-        assert_eq!(
-            health_lines[1],
-            "health check: tcp_connect 8080: a TCP connection from the tool's machine to the port opens. It does not test that the service answers, or a client at another address"
-        );
-        assert!(o.lines.contains(
-            &"what changes: only 10.0.0.0/8 can open TCP connections to port 8080, also after a restart once the fix is confirmed".to_string()
-        ));
-        assert!(o.lines.contains(
-            &"what can break: a client of port 8080 from another address is cut off".to_string()
-        ));
-        assert!(
-            o.lines
-                .iter()
-                .any(|l| l.starts_with("guard delay: 120 seconds: "))
+            detail.contains("plan id") && !detail.contains("p2"),
+            "{detail}"
         );
     }
 
@@ -1090,40 +999,8 @@ mod tests {
     }
 
     #[test]
-    fn unknown_step_type_is_a_bad_response_with_the_plan_id() {
-        for (step, params) in [
-            ("reboot", &[][..]),
-            ("account_lock", &[][..]),
-            ("firewall_restrict_port", &["22"][..]),
-        ] {
-            let o = plan_of(&plan_response(plan_json(
-                step,
-                params,
-                json!(300),
-                ssh_health(),
-            )));
-            let detail = bad_response(&o);
-            assert!(detail.contains(ID), "{detail}");
-            assert_eq!(o.fingerprint.as_deref(), Some(FP));
-        }
-    }
-
-    #[test]
-    fn unknown_health_type_is_a_bad_response_with_the_plan_id() {
-        let health = json!([{"health": "ping", "argument": null}]);
-        let o = plan_of(&plan_response(plan_json(
-            "ssh_disable_password_login",
-            &[],
-            json!(300),
-            health,
-        )));
-        let detail = bad_response(&o);
-        assert!(detail.contains(ID) && detail.contains("ping"), "{detail}");
-    }
-
-    #[test]
     fn bad_plan_forms() {
-        let good = plan_json("ssh_disable_password_login", &[], json!(300), ssh_health());
+        let good = plan_json(&text_of(&ssh_block()));
         let edits: Vec<(&str, Value)> = vec![
             ("plan_id", json!(7)),
             ("check", Value::Null),
@@ -1778,28 +1655,6 @@ mod tests {
             json!("package_version openssl"),
         ] {
             bad_response(&approve_of(entry(argument, Value::Null)));
-        }
-    }
-
-    #[test]
-    fn card_of_the_checks_that_compare_the_target() {
-        let health = json!([
-            {"health": "ports_unchanged", "argument": null, "expected_closed": [631]},
-            {"health": "units_unchanged", "argument": null, "expected_stopped": []},
-            {"health": "fact_value", "argument": "unit cron.service", "expected": ["enabled active"]},
-        ]);
-        let plan = plan_json("ssh_disable_password_login", &[], json!(300), health);
-        let card = fix_card(plan.as_object().unwrap(), "web-1").unwrap();
-        let lines: Vec<&String> = card
-            .iter()
-            .filter(|l| l.starts_with("health check: "))
-            .collect();
-        assert_eq!(lines.len(), 3);
-        assert!(lines[0].starts_with("health check: ports_unchanged: each port that listened"));
-        assert!(lines[1].starts_with("health check: units_unchanged: no service that ran"));
-        assert!(lines[2].starts_with("health check: fact_value unit cron.service: the target"));
-        for health in HealthType::ALL {
-            assert!(health_text(health.name()).is_some(), "{health:?}");
         }
     }
 

@@ -646,7 +646,7 @@ impl Action {
 /// The rights that a fix needs, beside its saved state and its undo timer.
 ///
 /// Nothing grants or limits a right with this data yet. The helper runs as full root today, so a
-/// fix can do more than this says.
+/// fix can do more than its folders and capabilities say, and [`Rights::today`] tells the person so.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Rights {
     /// The folders in which the fix writes, makes or removes a file or a folder.
@@ -655,7 +655,13 @@ pub struct Rights {
     pub capabilities: &'static [&'static str],
     /// What somebody who controls the fix can do, in one sentence.
     pub sentence: &'static str,
+    /// What limits the fix to these rights on a target now, in one sentence.
+    pub today: &'static str,
 }
+
+/// [`Rights::today`] of every fix, until a service of its own limits one.
+const NO_LIMIT: &str = "Seawall's helper runs as root with no other limit today, so nothing holds \
+                        this fix to these folders and capabilities.";
 
 /// What the change by hand, without Seawall, does not do as the helper does it
 /// (`crates/protocol/src/by_hand.rs`). Everything else is the same, but the person reads the `Match`
@@ -721,6 +727,12 @@ enum Subject {
 /// The description of one fix with its parameters.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Recipe {
+    /// What the fix does, in a few words.
+    pub title: String,
+    /// The result in plain words, one sentence each.
+    pub effect: Vec<String>,
+    /// What a person makes sure of before the approval, in one sentence.
+    pub prepare: String,
     /// Why a person wants the fix, in one sentence.
     pub why: &'static str,
     /// The worst that the fix can do: [`StepType::worst_effect`].
@@ -764,6 +776,12 @@ impl Recipe {
 
     fn ssh() -> Self {
         Self {
+            title: "turn off SSH login with a password".to_string(),
+            effect: vec![
+                "Nobody can log in to the SSH server with a password any more.".to_string(),
+                "A login with a key works as before.".to_string(),
+            ],
+            prepare: "Make sure that you can log in to this server with a key.".to_string(),
             why: "Anyone who reaches the SSH server can try passwords.",
             worst_effect: StepType::SshDisablePasswordLogin.worst_effect(),
             rights: Rights {
@@ -771,6 +789,7 @@ impl Recipe {
                 capabilities: &[],
                 sentence: "This fix is as strong as root, because who writes the configuration of \
                            the SSH server can let anyone log in as root.",
+                today: NO_LIMIT,
             },
             before: vec![Action::Check(Check::DropInFolder)],
             save: vec![Action::Keep(Keep::DropIn)],
@@ -792,6 +811,16 @@ impl Recipe {
     /// loss can bring the old file back.
     fn account(account: Account) -> Self {
         Self {
+            title: format!("lock the account {account}"),
+            effect: vec![
+                format!(
+                    "The account {account} takes no new login over SSH, with a password or with a key."
+                ),
+                "Its files and its open sessions stay.".to_string(),
+            ],
+            prepare: format!(
+                "Make sure that no person, program or job needs the account {account}."
+            ),
             why: "An account with a well-known name that can log in is a target for guessed \
                   passwords and forgotten keys.",
             worst_effect: StepType::AccountLock.worst_effect(),
@@ -800,6 +829,7 @@ impl Recipe {
                 capabilities: &["CAP_CHOWN"],
                 sentence: "This fix is as strong as root, because who writes /etc/shadow can set \
                            the password of root.",
+                today: NO_LIMIT,
             },
             before: vec![Action::Check(Check::AccountExists(account.clone()))],
             save: vec![Action::Keep(Keep::Account(account.clone()))],
@@ -825,7 +855,23 @@ impl Recipe {
         let rules = firewall_rules(table.as_str(), port, addresses);
         let file = Place::TableFile(table.clone());
         let mark = Place::TableMark(table.clone());
+        let allowed = addresses.replace(',', ", ");
         Self {
+            title: format!("allow port {port} only from {allowed}"),
+            effect: vec![
+                format!(
+                    "Only {allowed} and the server itself can open a new TCP connection to port {port}."
+                ),
+                "Every other address can no longer open one.".to_string(),
+                "The other firewall rules stay as they are, and open connections stay open."
+                    .to_string(),
+                "Once the fix is confirmed, this also holds after a restart of the server."
+                    .to_string(),
+            ],
+            prepare: format!(
+                "Think of every client of port {port} at another address, such as monitoring, \
+                 backups and partners."
+            ),
             why: "Addresses that do not need the port can open a connection to it.",
             worst_effect: StepType::FirewallRestrictPort.worst_effect(),
             rights: Rights {
@@ -834,6 +880,7 @@ impl Recipe {
                 capabilities: &["CAP_NET_ADMIN"],
                 sentence: "This fix can change every firewall rule, network address and route of \
                            the machine.",
+                today: NO_LIMIT,
             },
             before: vec![
                 Action::Check(Check::TableAbsent(table.clone())),
@@ -914,9 +961,38 @@ impl Recipe {
         }
     }
 
-    /// Everything that the recipe says, one named value for each line: the reason, the worst effect,
-    /// the rights, each action of each list, the marks, the undo for each case of the saved state,
-    /// and with a guard delay the undo timer. It says nothing about the code that carries the recipe
+    /// Who takes the change of the plan back later, with which command, and what comes back, then until
+    /// when that command works and who takes the change back after that. Each is one sentence.
+    /// [`Recipe::undo`] has the actions.
+    pub fn undo_sentences(&self, plan: &PlanId) -> [String; 3] {
+        let back = match &self.subject {
+            Subject::Ssh => format!(
+                "puts the earlier {} back, or removes the file when there was none",
+                Place::SshDropIn.path()
+            ),
+            Subject::Account(account) => format!(
+                "gives the account {account} its earlier password state and expiry date back"
+            ),
+            Subject::Table(table) => {
+                format!("removes the firewall table {table}, so the rules from before apply again")
+            }
+        };
+        [
+            format!("With \"seawall fix reverse {plan}\", an approver {back}."),
+            "This works only while the gateway holds the plan, and a restart of the gateway loses an \
+             applied plan."
+                .to_string(),
+            format!(
+                "After a restart, root on the server takes the change back with \"{HELPER_PATH} \
+                 reverse {plan}\"."
+            ),
+        ]
+    }
+
+    /// Everything that the recipe says, one named value for each line: the title, the effect, the
+    /// preparation, the reason, the worst effect, the rights, the sentences of the undo, each action of
+    /// each list, the marks, the undo for each case of the saved state, and with a guard delay the
+    /// undo timer. It says nothing about the code that carries the recipe
     /// out, the `judge_` functions among it.
     ///
     /// Each value is quoted, and every byte that is not printable ASCII is escaped, so two different
@@ -925,6 +1001,9 @@ impl Recipe {
         // No `..` here and no `_` arm in [`Text`]: a new field or variant does not compile before
         // somebody decides what the text says about it. The marks and the undo hold the subject.
         let Self {
+            title,
+            effect,
+            prepare,
             why,
             worst_effect,
             rights:
@@ -932,6 +1011,7 @@ impl Recipe {
                     folders,
                     capabilities,
                     sentence,
+                    today,
                 },
             before,
             save,
@@ -941,6 +1021,11 @@ impl Recipe {
             subject: _,
         } = self;
         let mut text = Text(String::new());
+        text.value("title", title);
+        for sentence in effect {
+            text.value("effect", sentence);
+        }
+        text.value("prepare", prepare);
         text.value("why", why);
         text.value("worst-effect", worst_effect);
         text.value("rights", sentence);
@@ -949,6 +1034,10 @@ impl Recipe {
         }
         for capability in *capabilities {
             text.value("rights-capability", capability);
+        }
+        text.value("rights-today", today);
+        for sentence in self.undo_sentences(plan) {
+            text.value("undo-sentence", sentence);
         }
         text.list("before", before);
         text.list("save", save);

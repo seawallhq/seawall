@@ -1,0 +1,53 @@
+
+Plan          p0123456789abcdef
+Server        web-1
+Host key      SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+Fix           lock the account guest
+              The account guest takes no new login over SSH, with a password
+              or with a key.
+              Its files and its open sessions stay.
+Why           An account with a well-known name that can log in is a target
+              for guessed passwords and forgotten keys.
+Finding       default-account-unlocked guest
+Last seen     2026-12-18T08:14:00Z (not signed)
+Step          account_lock guest
+Changes       1. Keeps the password state and the expiry date of the account
+                 guest for the undo.
+              2. Locks the password of the account guest and expires the
+                 account.
+              3. Checks that the account guest is locked and expired.
+              4. Writes the names in the folder /etc to the disk.
+Rights        This fix is as strong as root, because who writes /etc/shadow
+              can set the password of root.
+              Seawall's helper runs as root with no other limit today, so
+              nothing holds this fix to these folders and capabilities.
+Folders       /etc
+Capabilities  CAP_CHOWN
+Can go wrong  A person or program that logs in as this account can no longer
+              log in. Sessions that are open stay open.
+Before        Make sure that no person, program or job needs the account
+              guest.
+After         ssh_reconnect: a new SSH connection as seawall-read with the
+              pinned host key reads the helper checksum. It does not test
+              other accounts, other services or other clients. (not signed)
+              When a check fails, Seawall undoes the change by itself.
+              (not signed)
+              This fix has no undo timer. When the server does not answer the
+              undo, the change stays. (not signed)
+Undo          With "seawall fix reverse p0123456789abcdef", an approver gives
+              the account guest its earlier password state and expiry date
+              back.
+              This works only while the gateway holds the plan, and a restart
+              of the gateway loses an applied plan.
+              After a restart, root on the server takes the change back with
+              "/usr/local/sbin/seawall-helper reverse p0123456789abcdef".
+Valid until   2026-12-23T04:26:40Z
+Plan SHA-256  cc362d19360c2d6a72399130c90b815b4b9ef317cf3efec5fcc5532a3304d500
+Lost key      When a key is lost, remove it from the approvers file of every
+              target first. Until the end of the plan, an attacker who holds
+              the executor can still use this signed plan after the key is
+              revoked. (not signed)
+Signed by     SHA256:z/fSv0Z0RZS+Lccbc6ZoOWwt/fbj1VFJGSBKQbo4icE (not signed)
+
+[a] approve   [d] decline   [m] show the commands   [Enter] do nothing
+>

@@ -158,6 +158,9 @@ pub struct Plan {
     /// `None` before the approval, for a plan whose checks compare nothing, and for a restored
     /// plan, which is only reversed.
     pub before: Option<Before>,
+    /// Seconds since the epoch at which the check of `fix_plan` found the weakness and the plan was
+    /// made. `None` for a restored plan, because the record does not hold it ([`Plan::json`]).
+    pub found: Option<u64>,
     /// Seconds since the epoch at which a pending plan expires.
     pub expires: u64,
     pub state: PlanState,
@@ -198,6 +201,7 @@ impl Plan {
                 .then_some(settings.guard_delay),
             health: plan.health,
             before: None,
+            found: Some(now),
             expires: now.saturating_add(settings.plan_expiry),
             state: PlanState::Pending,
             block: Vec::new(),
@@ -236,7 +240,8 @@ impl Plan {
     }
 
     /// The plan as the record and the response show it, with `before` once the approval read the
-    /// state of the target.
+    /// state of the target. It leaves `found` out, because the answers have it as `found_at` and the
+    /// record keeps its form.
     pub fn json(&self) -> Value {
         let health: Vec<Value> = self.health.iter().map(health_json).collect();
         let mut plan = json!({
@@ -303,6 +308,7 @@ impl Plan {
             guard_delay,
             health,
             before: None,
+            found: None,
             expires: 0,
             state: PlanState::Unknown,
             block,

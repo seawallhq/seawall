@@ -24,7 +24,7 @@ For a finding of a human-only check, it keeps no plan.
 It refuses with `not_reversible` and gives the advice: the items of the finding, then the text of the check.
 For a finding whose step the helper does not perform yet, it also gives the advice, and refuses with `fix_not_yet_available`.
 Each plan holds its plan block, which an approver signs.
-`plan_show` gives the block and the fix card of a pending plan, and writes no record line.
+`plan_show` gives the block and the state of a plan with values for its fix card, and writes no record line.
 `fix_approve` needs the approver's signature over the block.
 The gateway checks it against the approvers files of the tool's machine before any target call (`src/approvers.rs`).
 It then sends the plan with the block and the signature to the executor, runs its health checks and reverses the plan when a check fails.

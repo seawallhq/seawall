@@ -266,7 +266,8 @@ enum ModelCommand {
 
 #[derive(Debug, Subcommand)]
 enum FixCommand {
-    /// Plan the fix of one finding and print the fix card.
+    /// Plan the fix of one finding and print the whole plan: what changes, why, with which rights, what
+    /// can go wrong and how to undo it. It changes nothing on the target.
     Plan {
         /// The name of the target of the finding.
         target: String,
@@ -281,8 +282,9 @@ enum FixCommand {
         #[arg(long, default_value = DEFAULT_SOCKET)]
         socket: PathBuf,
     },
-    /// Sign pending plans and apply them, one after the other. Only a person in the approvers
-    /// group can run it.
+    /// Show each pending plan on the terminal and ask: approve, decline, show the commands, or do
+    /// nothing. Enter does nothing. Only after an "a" for every plan, sign and apply them, one after
+    /// the other. Only a person in the approvers group can run it.
     Approve {
         /// The plan ids, in the order to apply them.
         #[arg(required = true)]
@@ -296,14 +298,14 @@ enum FixCommand {
         #[arg(long, value_enum, conflicts_with = "signatures")]
         signer: Option<Signer>,
         /// Take each signature from <folder>/<plan id>.plan.sig, made on another machine. This
-        /// needs no terminal and no key.
+        /// needs no terminal and no key, and asks nothing.
         #[arg(long)]
         signatures: Option<PathBuf>,
         /// The gateway's socket.
         #[arg(long, default_value = DEFAULT_SOCKET)]
         socket: PathBuf,
     },
-    /// Write the block of each plan to <folder>/<plan id>.plan, to sign on another machine.
+    /// Print each plan and write its block to <folder>/<plan id>.plan, to sign on another machine.
     Export {
         /// The plan ids.
         #[arg(required = true)]
