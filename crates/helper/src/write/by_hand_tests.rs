@@ -18,11 +18,13 @@ use crate::signature::testing;
 
 /// The programs that change or read the machine, as one script that looks at its own name. It writes
 /// down each call with the rules that `nft -f` loads and the drop-in and the files of `/etc` and `/root`
-/// at that moment, and answers as the calls before left the machine. `@@` is the temporary folder.
+/// at that moment, and answers as the calls before left the machine. `@@` is the temporary folder. The
+/// file `busy` says how many of the next deletes fail, and `sleep` takes no time and is no call.
 const STAND_IN: &str = r#"#!/bin/sh
 live=@@/live
 name=${0##*/}
 if [ "$name" = sudo ]; then exec "$@"; fi
+if [ "$name" = sleep ]; then exit 0; fi
 entry=$live/log/$(printf %04d "$(ls "$live/log" | wc -l)")
 mkdir "$entry"
 cat "$live/phase" >"$entry/phase"
@@ -51,7 +53,10 @@ case "$name $*" in
     cat "$2" >"$entry/input" || exit 1
     touch "$live/tables/$(sed -n 's/^table inet \(.*\) {$/\1/p' "$2")" ;;
 "nft list table inet "*) [ -e "$live/tables/$4" ] || no 1 "Error: No such file or directory" ;;
-"nft delete table inet "*) rm "$live/tables/$4" 2>/dev/null || no 1 "Error: No such file or directory" ;;
+"nft delete table inet "*)
+    busy=$(cat "$live/busy")
+    if [ "$busy" -gt 0 ]; then echo $((busy - 1)) >"$live/busy"; no 1 "Error: Device or resource busy"; fi
+    rm "$live/tables/$4" 2>/dev/null || no 1 "Error: No such file or directory" ;;
 "nft list tables") ls "$live/tables" | sed 's/^/table inet /' ;;
 "id -un") echo root ;;
 logname*) echo operator ;;
@@ -60,7 +65,7 @@ esac
 
 /// The programs of [`STAND_IN`].
 const PROGRAMS: &str =
-    "sudo sshd systemctl systemd-run usermod passwd chage getent nft sync id logname";
+    "sudo sshd systemctl systemd-run usermod passwd chage getent nft sync id logname sleep";
 
 /// One call of one side.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -186,8 +191,13 @@ impl Case {
                 let port = self.port();
                 let table = format!("manual-port-{port}");
                 let rules = format!("nft -f /etc/seawall-manual/port-{port}.nft");
+                let delete = format!("/usr/sbin/nft delete table inet {table}");
+                let timer_command = format!(
+                    "/bin/sh -c for i in 1 2 3 4 5; do {delete} && break; \
+                     {delete} 2>&1 | grep \"No such file\" && break; sleep 1; false; done"
+                );
                 vec![
-                    pair(helper, &format!("/usr/sbin/nft delete table inet {table}")),
+                    pair(helper, &timer_command),
                     pair(timer, &format!("undo-port-{port}")),
                     pair("seawall-p1", &table),
                     pair("nft -f -", &rules),
@@ -434,7 +444,8 @@ impl Machine {
         let setup = format!(
             "set -e; umask 022; mkdir '{0}'; cd '{0}'; mkdir -p {folders}; echo '{1}' >live/letter; \
              echo 'Include /etc/ssh/sshd_config.d/*.conf' >etc/ssh/sshd_config; \
-             echo '{2}' >live/expiry; printf %s \"$1\" >usr/sbin/sudo; chmod 755 usr/sbin/sudo; \
+             echo '{2}' >live/expiry; echo 0 >live/busy; \
+             printf %s \"$1\" >usr/sbin/sudo; chmod 755 usr/sbin/sudo; \
              for name in {PROGRAMS}; do [ $name = sudo ] || ln usr/sbin/sudo usr/sbin/$name; done",
             machine.root.display(),
             case.letter,
@@ -460,6 +471,11 @@ impl Machine {
 
     fn drop_in(&self) -> PathBuf {
         self.at("/etc/ssh/sshd_config.d/00-seawall.conf")
+    }
+
+    /// Makes the next deletes of a table fail.
+    fn busy(&self, deletes: u32) {
+        std::fs::write(self.root.join("live/busy"), deletes.to_string()).unwrap();
     }
 
     /// Runs one command as it is printed, with its paths under the folder of the machine. The shell of
@@ -680,8 +696,10 @@ fn same_calls() {
 
 /// The first look stops a second run, and the undo makes a new run possible: after a whole run, and
 /// after the timer has undone the change. Each undo leaves the machine as it was: it removes the folders
-/// that the text made, and keeps an empty one that was there before. The person has a strict umask, and
-/// the first look of a person who is not root must still see into the folder of the rules.
+/// that the text made, and keeps an empty one that was there before. The first delete of a table fails,
+/// as beside another program that changes the rules, and the timer and UNDO try again. The person has a
+/// strict umask, and the first look of a person who is not root must still see into the folder of the
+/// rules.
 #[test]
 fn a_second_run_stops_and_the_undo_makes_room() {
     let [ssh, account, firewall] = Case::each();
@@ -709,6 +727,7 @@ fn a_second_run_stops_and_the_undo_makes_room() {
         let looked: Vec<_> = change.iter().filter(|p| p.kind == Kind::Look).collect();
         let second = machine.run(looked.iter().copied());
         assert!(looks(&second).0, "{case:?}: {second:?}");
+        machine.busy(1);
         assert_works(&machine.run([undo]));
         assert_eq!(machine.state(), before, "{case:?}");
 
@@ -716,14 +735,28 @@ fn a_second_run_stops_and_the_undo_makes_room() {
         let confirm = change.iter().position(|p| p.kind == Kind::Confirm);
         if let Some(confirm) = confirm {
             assert!(looks(&machine.run(&change[..confirm])).1, "{case:?}");
-            let calls = machine.calls();
-            let timer = calls.iter().rfind(|e| e.call.starts_with("systemd-run "));
-            let (_, command) = timer.unwrap().call.split_once(" --collect ").unwrap();
+            let mut commands = change.iter().flat_map(|part| &part.commands);
+            let timer = commands.find(|c| c.starts_with("sudo systemd-run "));
+            let (_, command) = timer.unwrap().split_once(" --collect ").unwrap();
+            if case.step == StepType::FirewallRestrictPort {
+                // Each delete fails: the unit of the timer fails too, and UNDO keeps the timer.
+                let left = ["tables/manual-port-22", "units/undo-port-22.timer"];
+                let left = left.map(|name| machine.at("live").join(name));
+                machine.busy(99);
+                assert_eq!(machine.sh("undo", command).0, Some(1));
+                machine.run([undo]);
+                assert!(left.iter().all(|path| path.exists()), "{left:?}");
+            }
+            machine.busy(1);
             assert_eq!(machine.sh("undo", command).0, Some(0), "{case:?}");
             std::fs::remove_dir_all(machine.at("live/units")).unwrap();
             std::fs::create_dir(machine.at("live/units")).unwrap();
+            let calls = machine.calls().len();
             assert_works(&machine.run([undo]));
             assert_eq!(machine.state(), before, "{case:?}");
+            // A table that is gone counts as done, so UNDO comes to the stop of the timer.
+            let stops = |e: &Entry| e.call.starts_with("systemctl stop undo-");
+            assert!(machine.calls()[calls..].iter().any(stops), "{case:?}");
         }
         let again = machine.run(change);
         assert_works(&again);

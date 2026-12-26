@@ -79,12 +79,12 @@ pub trait Target: SigEnv {
     fn load_lock_wait(&self) -> Duration;
     /// The longest wait of `load-ruleset` for its lock, [`RULESET_LOCK_WAIT`].
     fn ruleset_lock_wait(&self) -> Duration;
-    /// Waits before a new round of `load-tables`, or before a new try of a listing.
+    /// Waits before a new round of `load-tables`, or before a new try of a listing or of a delete.
     fn pause(&self, time: Duration);
-    /// The clock that the time of the rounds of `load-tables` and of the listings is measured with.
+    /// The clock that the time of the rounds of `load-tables` and of the new tries is measured with.
     fn instant(&self) -> Instant;
-    /// The time that is left for the new tries of the listings of this call, those of
-    /// [`Target::read_fact`] included. It starts at [`tries::RETRY_TIME`].
+    /// The time that is left for the new tries of this call: those of the listings, of
+    /// [`Target::read_fact`] and of [`Action::Repeat`]. It starts at [`tries::RETRY_TIME`].
     fn retry_time(&self) -> &Cell<Duration>;
 }
 
@@ -323,10 +323,19 @@ pub fn perform(target: &dyn Target, saved: &Saved, action: &Action) -> Result<()
                 Err((*reason).to_string())
             }
         }
-        Action::Try(call) => {
-            let _ = exit_code(target, call);
-            Ok(())
-        }
+        Action::Repeat(call, what) => tries::until_answer(
+            target.retry_time(),
+            || target.instant(),
+            |time| target.pause(time),
+            || {
+                let _ = exit_code(target, call);
+                match check(target, what) {
+                    Ok(()) => ControlFlow::Break(()),
+                    Err(why) => ControlFlow::Continue(why),
+                }
+            },
+        )
+        .map_err(|(why, _)| why),
         Action::Check(what) => check(target, what),
         Action::MakeFolder(folder) => {
             // This syncs the folder and its parent in every run. An earlier run can have failed or
@@ -479,7 +488,10 @@ fn check(target: &dyn Target, check: &Check) -> Result<(), String> {
         }
         Check::TableAbsent(table) => recipe::judge_table_absent(&list_tables(target)?, table),
         Check::TableLoaded(table) => recipe::judge_table_loaded(finds_table(target, table), table),
-        Check::TableRemoved(table) => recipe::judge_table_removed(&list_tables(target)?, table),
+        Check::TableRemoved(table) => {
+            let tables = list_tables(target).map_err(|why| recipe::removal_unknown(&why, table))?;
+            recipe::judge_table_removed(&tables, table)
+        }
         Check::TableLasts => {
             recipe::judge_boot_unit(output(target, &Call::ReadBootUnit).as_deref())?;
             recipe::judge_drop_ins(output(target, &Call::ReadDropIns).as_deref())?;

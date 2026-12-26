@@ -477,6 +477,7 @@ The executor and `crates/checks` use the same functions and tables and keep no c
 *   `take_back`: how to remove what `keep` wrote.
 
 `undo` gives the actions of the undo.
+The one of `firewall_restrict_port` ends with the action `Repeat`, which deletes the table and checks that it is gone, and does both again for a few seconds while the check fails.
 For `account_lock`, they depend on the saved status letter and expiry date.
 Every program call that the write side makes itself is a variant of the closed enum `Call`, reads included, and no variant takes a free word.
 The checks for password login and for the restricted port also read a fact through `inspect/`, which runs its own fixed programs.
@@ -514,7 +515,11 @@ Each variant of `Action`, `Call` and `Check` has an arm there, so a new one does
 The text looks first whether an earlier run left something, because a second run keeps the changed state as the earlier one.
 The confirm step stops the timer and then its service, because a stop of the timer alone does not end an undo that runs already.
 The undo of the person restores the earlier state first and then stops both, as `reverse` does.
-So an undo that is cut off still has its timer, and the SSH undo stops the timer only when its script worked.
+So an undo that is cut off still has its timer, and an undo stops the timer only when it worked: for SSH when its script worked, and for the firewall when the table is gone.
+Another program that changes the rules can make the delete of the table fail.
+So the undo and the timer of the firewall try it for up to 5 rounds with a pause of a second.
+An error `No such file` ends the rounds, because the table is then gone.
+When the table stays, the command of the timer exits 1, and the text says that the rules are still loaded and that the person runs the undo again.
 The text has no lock, so this stop can end a run of the timer at any moment.
 So each run of the undo script copies the earlier drop-in to a name of its own and renames it, and the drop-in is never half written.
 The account has no timer, so the text asks for a second login with another account first.
@@ -1388,11 +1393,17 @@ When `nft` cannot start, there is no second try.
 A change of the rules can end these listings in the same way, so they get the same new tries.
 An error text of `nft` ends the tries of `nft list table inet <table>` at once, because a table that is not there gives such a text.
 `nft list tables` names no table, so an error text is no answer, and the helper tries it again within the same time.
-So a real error of `nft list tables` shows up to about 5 seconds later, and the reason ends with the error text of the last try.
+So a real error of `nft list tables` shows up to about 5 seconds later, and the reason has the error text of the last try.
 A `nft list tables` that names a table twice counts as failed, also in the last try, so a wrong listing never shows that a table is gone.
 The listings of one call and its read of `listening` share the 5 seconds.
-`apply` keeps 2 of them for the listing of its restore, so its other listings and the read of `listening` have 3.
+`apply` keeps 2 of them for its restore, so its other listings and the read of `listening` have 3.
 So the read of `listening` can get fewer tries than a read by itself, and `apply` can then take back a step that worked, which is the safe direction.
+A change of the rules can also make `nft delete table` fail.
+So `reverse` and the restore of `apply` run the delete and then `nft list tables` again until the table is gone, with the same number of tries, the same pause and the same 5 seconds.
+The exit code of the delete does not count, so a table that is already gone needs no new try.
+A listing that is tried again inside such a round counts twice in the 5 seconds, so the rounds then end earlier.
+When the table stays, the reason says that Seawall's rules are still loaded and gives the `reverse` command that removes them.
+When the last listing failed, the reason says that they can still be loaded, with the same command.
 The 5 seconds are below the shortest guard delay, 30 seconds, and below the shortest wait for the lock of the table files, the 10 seconds of `load-ruleset`.
 A build of the helper fails when the constants do not keep this.
 The 5 seconds limit when a new try starts, and not how long it runs, because no program of the helper has a time limit.
@@ -2327,13 +2338,14 @@ It adds a dependency surface: `rustix`, `sha2` and `ed25519-dalek` run as root i
 *   `crates/helper/tests/fixtures/fix-calls.txt`: the calls, syncs, reasons and files of the three fixes, from the code before the recipes.
     The runs of `reverse` have a later order, with the restore before the stop of the timer.
     So have the runs of `apply` of the firewall step, with the table folder before the saved state.
+    The undo of the firewall step tries its delete again there, and has reasons of its own.
     The unit test `calls_and_files_are_those_of_the_old_list` of `write.rs`, Linux only, compares the helper with this list, also with each call and each sync failing in turn.
 *   `crates/helper/src/write/by_hand_tests.rs`, Linux only: the commands of `seawall fix manual`, against the helper.
     `same_calls` runs the printed text in `/bin/sh` with stand-ins for the programs, and compares its calls, inputs and files with those of the helper, but for the listed differences.
     For a call that only the text makes, it checks the call before it and the files of `/etc` that it finds.
     The sync of `/root` must also find the whole undo there.
     `a_broken_recipe_is_found` changes one word, line, mode, call or place at a time, and each change must fail that comparison.
-    Other tests there run the text a second time, after its undo and after its timer.
+    Other tests there run the text a second time, after its undo and after its timer, also with deletes of the table that fail.
 *   `cargo run --locked -p xtask -- helper-build`: the helper and its checksums.
     The job `helper-compare` of `ci.yml` checks that the build is reproducible, as "Why the bytes match on every host" of [crates/xtask/README.md](../../crates/xtask/README.md) explains.
 *   `cargo run --locked -p xtask -- release-check`: builds the gateway as packaging builds it and fails when the binary contains any test-only name (`SEAWALL_TEST_NOW`, `SEAWALL_TEST_FAULT`, `SEAWALL_TEST_WATCH_INTERVAL_SECONDS`, and every later name with the `SEAWALL_TEST_` prefix), so the `test-faults` feature never reaches a release.

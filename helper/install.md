@@ -1165,7 +1165,7 @@ When a step does not take effect, `apply` restores the prior state and exits 1. 
 
 `apply`, `confirm` and `reverse` of a firewall step list the tables of `nft`. When another program changes the rules at that moment, the helper lists them again, as for the facts ("The facts").
 
-The reason `nft list tables failed` means that no try worked. If `nft` gave an error in the last try, the reason ends with its text. Run `nft list tables` as root on the target to see the error, and solve it first. If the command works, look for a program that changes the rules all the time.
+The reason `nft list tables failed` means that no try worked. If `nft` gave an error in the last try, the reason has its text. Run `nft list tables` as root on the target to see the error, and solve it first. If the command works, look for a program that changes the rules all the time.
 
 `apply` can also fail with `nft list table found no table <table> after the step`. This reason means that the table was not loaded, or that no try to list it worked. In this case too, look for a program that changes the rules.
 
@@ -1493,7 +1493,7 @@ sync /etc/seawall-target/nftables
 nft delete table inet seawall-<plan id>
 ```
 
-The last command fails when the table is not loaded. Then there is nothing to delete.
+If the last command fails with `No such file or directory`, the table is not loaded and there is nothing to delete. If it fails with another error, the table can still be loaded. Then run the command again.
 
 ### A lost folder of the names
 
@@ -1613,6 +1613,7 @@ The limits on Debian 11 and Ubuntu 20.04 are:
 *   When the mark holds `stopping-timer` or cannot be read, an earlier `confirm` can have stopped the timer. A `confirm` that fails then asks systemd for the timer. If the timer is loaded, `confirm` removes the mark and the table file, and the timer reverses the step. If the timer is gone or systemd does not answer, `confirm` keeps both files. Its reason says that no table file is removed. A timer that still runs then reverses the step. If the target restarts before that, a table with the mark `stopping-timer` loads and no timer guards it. Repair the cause, then send `confirm` again. To undo the step, run `reverse`.
 *   When `confirm` must remove the two files, `/etc/seawall-target/nftables/` can be missing, a link or not a folder. `confirm` then exits 2, and its reason says that each file `can be left`. Put the folder back, then send `confirm` again or run `reverse`.
 *   `reverse` of a `firewall_restrict_port` step removes the mark, then the table file, then the table. A file or a table that is already gone counts as removed. When `reverse` cannot remove one of the files, it still deletes the table, so the port is open again. It then exits 2, and the reason names the file. If only one of the two files is left, no reboot loads the table. If both are left, the next load brings the table back, and the reason says so. Repair the cause, then run `reverse` again.
+*   Another program that changes the rules can make `nft delete table` fail. `reverse` and the restore of a failed `apply` then try again for a few seconds, at most 10 times. If the table still stays, the mode exits 2, and the reason says `nft delete table failed, so Seawall's rules are still loaded`. If `nft` cannot list the tables, the reason says that the rules `can still be loaded`. Both reasons give the command to run as root on the target, `/usr/local/sbin/seawall-helper reverse <plan id>`. Run it also after a reverse of the timer, because the timer does not run again. If it fails again, run `nft delete table inet seawall-<plan id>` as root to see the error of `nft`. Solve that error first, then run `reverse` again.
 *   When `/etc/seawall-target/nftables/` is missing, is a link or is not a folder, `reverse` cannot see the two files. They can load again when the folder is back. So `reverse` deletes the table, keeps the saved state and exits 2. The reason says that each file `can be left` and names the folder. If somebody moved the folder or put a link in its place, put the real folder back. If the folder is gone for good, remove what is in its place and make an empty one. Then run `reverse` again:
 
     ```sh

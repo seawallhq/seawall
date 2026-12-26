@@ -1,6 +1,7 @@
 # The calls and files of the three fixes, written by the code of the helper before the recipes.
 # The runs of reverse have a later order: the restore comes before the stop of the timer.
 # So have the runs of apply of the firewall step: the table folder comes before the saved state.
+# The undo of the firewall step tries the delete of its table again, and has reasons of its own.
 # The test calls_and_files_are_those_of_the_old_list of src/write.rs compares the helper with it.
 # A sync shows as "sync <path>", the temporary folder as <root>. A fault shows what comes after it.
 
@@ -4633,11 +4634,27 @@ fault: sync 2, <root>/nftables, fails
   files 46
 fault: call 2, nft delete table inet seawall-p1, exits 1 or has no program
   nft list tables
-  exit 2: nft delete table failed. The saved state stays
-  files 46
+  nft delete table inet seawall-p1
+  nft list tables
+  systemctl stop seawall-reverse-p1.timer
+  systemctl show -p LoadState --value seawall-reverse-p1.timer
+  systemctl stop seawall-reverse-p1.service
+  systemctl show -p LoadState --value seawall-reverse-p1.service
+  sync <root>/state/firewall
+  sync <root>/pending/firewall
+  exit 0
+  files 32
 fault: call 3, nft list tables, exits 1 or has no program
-  exit 2: nft list tables failed. The saved state stays
-  files 46
+  nft delete table inet seawall-p1
+  nft list tables
+  systemctl stop seawall-reverse-p1.timer
+  systemctl show -p LoadState --value seawall-reverse-p1.timer
+  systemctl stop seawall-reverse-p1.service
+  systemctl show -p LoadState --value seawall-reverse-p1.service
+  sync <root>/state/firewall
+  sync <root>/pending/firewall
+  exit 0
+  files 32
 fault: call 4, systemctl stop seawall-reverse-p1.timer, exits 1 or has no program
   systemctl show -p LoadState --value seawall-reverse-p1.timer
   systemctl stop seawall-reverse-p1.service
@@ -5024,11 +5041,27 @@ fault: sync 2, <root>/nftables, fails
   files 46
 fault: call 2, nft delete table inet seawall-p1, exits 1 or has no program
   nft list tables
-  exit 2: nft delete table failed. The saved state stays
-  files 46
+  nft delete table inet seawall-p1
+  nft list tables
+  systemctl stop seawall-reverse-p1.timer
+  systemctl show -p LoadState --value seawall-reverse-p1.timer
+  systemctl stop seawall-reverse-p1.service
+  systemctl show -p LoadState --value seawall-reverse-p1.service
+  sync <root>/state/firewall
+  sync <root>/pending/firewall
+  exit 0
+  files 32
 fault: call 3, nft list tables, exits 1 or has no program
-  exit 2: nft list tables failed. The saved state stays
-  files 46
+  nft delete table inet seawall-p1
+  nft list tables
+  systemctl stop seawall-reverse-p1.timer
+  systemctl show -p LoadState --value seawall-reverse-p1.timer
+  systemctl stop seawall-reverse-p1.service
+  systemctl show -p LoadState --value seawall-reverse-p1.service
+  sync <root>/state/firewall
+  sync <root>/pending/firewall
+  exit 0
+  files 32
 fault: call 4, systemctl stop seawall-reverse-p1.timer, exits 1 or has no program
   systemctl show -p LoadState --value seawall-reverse-p1.timer
   systemctl stop seawall-reverse-p1.service
@@ -5681,8 +5714,14 @@ fault: call 1, nft delete table inet seawall-p1, exits 1 or has no program
   exit 0
   files 55
 fault: call 2, nft list tables, exits 1 or has no program
-  exit 2: nft list tables failed. The saved state stays
-  files 56
+  nft delete table inet seawall-p1
+  nft list tables
+  systemctl stop seawall-reverse-p1.timer
+  systemctl show -p LoadState --value seawall-reverse-p1.timer
+  sync <root>/state/firewall
+  sync <root>/pending/firewall
+  exit 0
+  files 55
 fault: call 3, systemctl stop seawall-reverse-p1.timer, exits 1 or has no program
   systemctl show -p LoadState --value seawall-reverse-p1.timer
   sync <root>/state/firewall

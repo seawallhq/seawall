@@ -264,6 +264,17 @@ fn quoted(word: &str) -> String {
     format!("'{}'", word.replace('\'', r"'\''"))
 }
 
+/// The delete of a table, as often as it takes: at most 5 rounds with a pause of a second, because
+/// another program that changes the rules can make it fail. A table that is gone ends it too. It exits
+/// 0 then, and 1 when the table stays. The text has no `$`, `%` or single quote, so `systemd-run` gets
+/// it as it is here.
+fn repeated(delete: &str) -> String {
+    format!(
+        "for i in 1 2 3 4 5; do {delete} && break; {delete} 2>&1 | grep \"No such file\" && break; \
+         sleep 1; false; done"
+    )
+}
+
 /// A program by its name, with its words.
 fn line(program: Program, words: &[String]) -> String {
     let words = words.iter().map(|word| quoted(word));
@@ -382,7 +393,8 @@ impl Form<'_> {
         let delete = Call::DeleteTable(Table::of_plan(self.plan));
         let mut words = vec![delete.program().path().to_string()];
         words.extend(self.words(&delete).unwrap_or_default());
-        words
+        let shell = ["/bin/sh", "-c", &repeated(&words.join(" "))];
+        shell.map(str::to_string).to_vec()
     }
 
     /// A sentence of the recipe with the names of the shell form.
@@ -558,7 +570,11 @@ impl Form<'_> {
                 STOP.to_string()
             }
             Check::TableLoaded(_) => "It must print the table. Otherwise go to UNDO.".to_string(),
-            Check::TableRemoved(_) => format!("The list of the tables must not name {}.", self.table()),
+            Check::TableRemoved(_) => format!(
+                "The list of the tables must not name {}. When it still does, the rules are still \
+                 loaded. Run UNDO again.",
+                self.table()
+            ),
             Check::AccountAsSaved(..)
             | Check::TableLasts
             | Check::TableFolder
@@ -632,7 +648,12 @@ impl Form<'_> {
                      fi"
                 )]
             }
-            Action::Run(call, _) | Action::Try(call) => self.call(call, who),
+            Action::Run(call, _) => self.call(call, who),
+            Action::Repeat(call, check) => {
+                let mut commands = vec![repeated(&self.call(call, who).concat())];
+                commands.extend(self.check(check, who));
+                commands
+            }
             Action::Check(check) => self.check(check, who),
             Action::MakeFolder(folder) => {
                 let command = match folder {
@@ -977,6 +998,16 @@ impl Form<'_> {
         let mut answer = String::new();
         for action in &recipe.undo(&Prior::default()).actions {
             let own = self.action(action, SUDO);
+            if let (Action::Repeat(_, check), [delete, look @ ..]) = (action, own.as_slice()) {
+                // The timer stops only when the table is gone. Until then, it can still remove it.
+                let look = look.join("\n    ");
+                let stop = self.stop_timer().join("\n    ");
+                commands.push(format!(
+                    "if {delete}\nthen\n    {look}\n    {stop}\nelse {look}\nfi"
+                ));
+                answer = self.answer(check);
+                continue;
+            }
             let removes_unit = matches!(action, Action::Remove(_)) && !own.is_empty();
             commands.extend(own);
             if removes_unit {
@@ -984,12 +1015,7 @@ impl Form<'_> {
                 commands.push(systemctl("daemon-reload"));
                 commands.push(format!("{SUDO}{SYNC}"));
             }
-            if let Action::Check(check) = action {
-                answer = self.answer(check);
-            }
         }
-        // As in the helper: until the table is gone, the timer can still remove it.
-        commands.extend(self.stop_timer());
         parts.push(part(
             Kind::Undo,
             &[

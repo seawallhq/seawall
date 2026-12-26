@@ -3,6 +3,9 @@
 //! sometimes exits 1 with no text, and `nft` 1.1.3 sometimes exits 0 with a listing that has a table
 //! twice and lacks rules.
 //!
+//! The undo of a firewall step uses the same tries for the delete of its table, with the listing that
+//! says whether the table is gone.
+//!
 //! This file starts no program. The caller does that, and says which result needs a new try.
 
 use std::cell::Cell;
@@ -14,7 +17,7 @@ use protocol::GUARD_DELAY_SECONDS;
 
 use crate::write::{LOAD_LOCK_WAIT, LOCK_WAIT, RULESET_LOCK_WAIT};
 
-/// How often one listing runs before it gives up, and the pause between two runs.
+/// How often one listing or delete runs before it gives up, and the pause between two runs.
 const TRIES: u32 = 10;
 const PAUSE: Duration = Duration::from_millis(200);
 /// How long the new tries of one call of the helper may take, a batch included. The gateway waits 30
@@ -42,12 +45,13 @@ const _: () = {
     assert!(RESTORE_TIME.as_secs() < time);
 };
 
-/// Lists until `list` gives a `Break`, which is the answer. A `Continue` is a failed listing with
-/// what the caller knows of it. After the last try, the error is that of the last one, with the
+/// Runs `list` until it gives a `Break`, which is the answer. A `Continue` is a failed try with what
+/// the caller knows of it. After the last try, the error is that of the last one, with the
 /// number of tries.
 ///
 /// There are at most [`TRIES`] tries. A new one starts only when one as long as the last fits into
-/// the time that is `left`, so the other listings of the same call keep their time.
+/// the time that is `left`, so the other listings of the same call keep their time. New tries inside
+/// `list` take their time from `left` too, so it then counts twice and the tries end earlier.
 pub(crate) fn until_answer<T, E>(
     left: &Cell<Duration>,
     now: impl Fn() -> Instant,
