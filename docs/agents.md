@@ -865,6 +865,9 @@ In [checks-library/files.toml](../checks-library/files.toml), they are all check
 In [checks-library/logging.toml](../checks-library/logging.toml), they are the checks with a `fix` key.
 In [checks-library/cron.toml](../checks-library/cron.toml), they are all checks except `at-allow-exists` and `cron-allow-exists`, which are human-only.
 In [checks-library/sudo.toml](../checks-library/sudo.toml), they are `sudo-logfile`, `sudo-timestamp-timeout`, `sudo-use-pty`, `sudoers-dropin-perms` and `sudoers-perms`.
+In [checks-library/sysctl.toml](../checks-library/sysctl.toml), they are all checks except `sysctl-kexec-off`, which is human-only.
+Every check in [checks-library/kmod.toml](../checks-library/kmod.toml) is among them too.
+In [checks-library/boot.toml](../checks-library/boot.toml), they are `boot-core-dumps-limited`, `boot-coredump-storage-off`, `boot-grub-cfg-perms` and `boot-max-logins`.
 The gateway answers `fix_not_yet_available` with the advice in `detail`, and the command prints:
 
 ```text example
