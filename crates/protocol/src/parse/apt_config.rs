@@ -30,8 +30,9 @@ pub(super) fn yes_or_no(text: &[u8]) -> Option<bool> {
 }
 
 /// The value of the key: `true` or `false` for a key that is a yes or a no, a number without leading
-/// zeros for a key that is a number, the text for any other, or `unset`. APT compares keys without regard to case, and the last value counts. An empty value
-/// is `unset`, as for APT. A user and a password in a URL are blanked.
+/// zeros or a word of letters for a key that is a number, the text for any other, or `unset`. APT
+/// compares keys without regard to case, and the last value counts. An empty value is `unset`, as for
+/// APT. A user and a password in a URL are blanked.
 pub fn setting(key: &str, kind: AptValue, text: &str) -> Result<String, ParseError> {
     let mut found = "";
     for line in lines(text).filter(|l| !l.is_empty()) {
@@ -53,14 +54,16 @@ pub fn setting(key: &str, kind: AptValue, text: &str) -> Result<String, ParseErr
                 "the APT key has a value that is no plain yes or no",
             )),
         },
-        // The shell of `apt.systemd.daily` compares the value with 0. It also takes a sign and a blank
-        // before the digits, so none of those is a clean value.
+        // The shell of `apt.systemd.daily` compares the value with 0. The comparison fails for a word,
+        // also for `false`, and the script goes on as for any number but 0. The shell also takes a sign
+        // and a blank before the digits, so none of those is a clean value.
+        AptValue::Number if found.bytes().all(|b| b.is_ascii_alphabetic()) => Ok(found.to_string()),
         AptValue::Number => Some(found)
             .filter(|text| all_digits(text))
             .and_then(|text| text.parse::<i64>().ok())
             .map(|number| number.to_string())
             .ok_or(ParseError(
-                "the APT key has a value that is no plain number",
+                "the APT key has a value that is no plain number or word",
             )),
     }
 }

@@ -50,16 +50,23 @@ fn a_yes_or_a_no() {
     }
 }
 
-/// The shell compares the value with 0, so only a plain number says whether it is one.
+/// The shell compares the value with 0. A word fails that comparison, so it is not 0, also `false`.
 #[test]
 fn a_number() {
     let read = |value: &str| setting("A::B", AptValue::Number, &format!("A::B \"{value}\";\n"));
-    for (value, want) in [("0", "0"), ("00", "0"), ("1", "1"), ("", "unset")] {
+    for (value, want) in [
+        ("0", "0"),
+        ("00", "0"),
+        ("1", "1"),
+        ("", "unset"),
+        ("true", "true"),
+        ("false", "false"),
+    ] {
         assert_eq!(read(value).as_deref(), Ok(want), "{value:?}");
     }
-    for value in ["false", "+0", "-0", " 0", "99999999999999999999", TOKEN] {
+    for value in ["+0", "-0", " 0", "99999999999999999999", TOKEN] {
         let error = read(value).map_err(|e| e.to_string());
-        let want = "the APT key has a value that is no plain number";
+        let want = "the APT key has a value that is no plain number or word";
         assert_eq!(error, Err(want.to_string()), "{value:?}");
     }
 }

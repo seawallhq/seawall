@@ -1451,7 +1451,7 @@ pub enum AptValue {
     /// As a yes or a no. `apt_setting` prints `true` or `false`.
     YesNo,
     /// As a whole number, by a script of APT and not by APT itself. `apt_setting` prints it without
-    /// leading zeros.
+    /// leading zeros. It prints a word of letters as it is, because the script reads it as not 0.
     Number,
     /// As a text or a number. `apt_setting` prints it as it is.
     Text,

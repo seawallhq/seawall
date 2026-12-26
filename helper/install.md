@@ -676,7 +676,7 @@ A shell of each account cannot write to the key file, rename `.ssh` or make a fi
 | `grub_password` | None | `set` when GRUB asks for a password, else `unset` |
 | `banner` | `issue`, `issue_net` or `motd` | `os-info` when the text tells the version of the system, `no-os-info` when it does not, or `absent` when there is no such file |
 | `apparmor` | None | `disabled`, or `enabled <enforce> <complain> <unconfined>`, such as `enabled 23 4 0`: the profiles in enforce mode, the profiles in complain mode, and the processes that have a profile and run without it |
-| `apt_setting` | `APT::Get::AllowUnauthenticated`, `APT::Periodic::Enable`, `APT::Periodic::Unattended-Upgrade`, `Acquire::AllowInsecureRepositories` or `Unattended-Upgrade::Remove-Unused-Dependencies` | `true` or `false`, for `APT::Periodic::Enable` a whole number, for `APT::Periodic::Unattended-Upgrade` the number of days or `always`, or `unset` |
+| `apt_setting` | `APT::Get::AllowUnauthenticated`, `APT::Periodic::Enable`, `APT::Periodic::Unattended-Upgrade`, `Acquire::AllowInsecureRepositories` or `Unattended-Upgrade::Remove-Unused-Dependencies` | `true` or `false`, for `APT::Periodic::Enable` a whole number or a word of letters, for `APT::Periodic::Unattended-Upgrade` the number of days or `always`, or `unset` |
 | `mount` | A mount id: `dev_shm`, `home`, `tmp`, `var`, `var_log`, `var_log_audit` or `var_tmp` | `<file system type> <options>` of the mount at the folder, such as `tmpfs rw,nosuid,nodev` for `/dev/shm`, or `not-separate` when the folder is no mount point |
 | `mount_persisted` | A mount id, as for `mount` | The options that the next boot mounts the folder with, such as `defaults,nodev`, or `none` when the boot mounts nothing there |
 | `audit_status` | None | `<enabled flag> <failure flag> <backlog limit>` of `auditctl -s`, such as `1 1 8192`, or `not-installed` when `/sbin/auditctl` does not exist. The enabled flag `2` means that the rules are locked until a reboot |
@@ -1143,7 +1143,9 @@ The helper reads neither `/etc/issue.d/` nor the message that the scripts of `/e
 
 For any other value of these three keys, the fact exits 1. APT reads some of these values, such as `01`, as a yes. Write `true` or `false` in the file of APT, then read the fact again.
 
-`APT::Periodic::Enable` is a number, because the daily script of APT compares it with 0. It prints without leading zeros. The fact exits 1 for a value with any character other than a digit. It also exits 1 for a number that is too large for the script.
+`APT::Periodic::Enable` is a number, because the daily script of APT compares it with 0. It prints without leading zeros. A value of ASCII letters only, such as `true` or `false`, prints as it is. The script cannot compare a word with 0, so the periodic runs stay on, also for `false`.
+
+The fact exits 1 for any other value of this key, such as `+0`, `-0` or `1d`. It also exits 1 for a number that is too large for the script.
 
 ### The mounts and the audit rules
 

@@ -337,7 +337,9 @@ The area `boot` has `boot-os-supported`, which "The release check" describes, an
 | `boot-max-logins` | The limit on sessions for `*` in `limits.conf` and `limits.d` is unset or above 10 | Reversible, the fix is not built yet | `strict` |
 
 *   The steps of the four reversible checks are `config_set` and `file_restrict`, which the helper does not perform yet. `seawall fix plan` gives the advice of the check and makes no plan.
-*   `boot-apt-authenticated` has one item for each line of `apt_sources_unsigned`, so an exception for one source does not cover another. The check does not read the options `allow-weak` and `allow-downgrade-to-insecure`, or the settings of APT with the same meaning.
+*   `boot-apt-authenticated` has one item for each line of `apt_sources_unsigned`, and an exception covers one such line. The helper hides the path of most hosts, so two sources of one host can print the same line. The exception then also covers a source that somebody adds later. Before you accept one, read the source files of the target.
+*   `boot-apt-authenticated` does not read the options `allow-weak` and `allow-downgrade-to-insecure`, or the settings of APT with the same meaning.
+*   When the helper cannot read one entry of the package sources, `boot-apt-authenticated` is `check_failed`, unless a global setting of APT is a finding. The result then does not name an unsigned source, also when another file has one. [The package facts](../helper/install.md#the-package-facts) lists the entries that the helper refuses, some of which apt accepts. Correct the entry, then run the check again.
 *   `boot-auto-security-updates` gives a finding for another interval of a day or less, such as `12h`, although it works.
 *   `boot-apparmor-enforce` and `boot-apparmor-no-unconfined` need AppArmor. While `boot-apparmor-installed` is a finding, they are `not_checked` with `requirement_not_met`.
 *   `boot-apparmor-enforce` does not count profiles in unconfined mode, which limit almost nothing. `aa-status` lists them, and Debian 13 and Ubuntu 24.04 ship many.

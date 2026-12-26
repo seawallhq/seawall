@@ -1016,7 +1016,7 @@ The facts `package_versions` and `apt_sources` are in [check_library_advisories.
 | `grub_password` | None | `set` or `unset` ("Kernel and boot values") |
 | `banner` | Table `banners`: `issue`, `issue_net`, `motd` | `absent`, `os-info` or `no-os-info` ("Kernel and boot values") |
 | `limits` | Free: `^[a-z]{2,16}$` | The hard limit of the item for `*` from `limits.conf` and `limits.d`: a whole number, `unlimited`, or `unset`. A negative `maxlogins` or `maxsyslogins` is `unlimited` |
-| `apt_setting` | Table `apt_keys`: `APT::Get::AllowUnauthenticated`, `APT::Periodic::Enable`, `APT::Periodic::Unattended-Upgrade`, `Acquire::AllowInsecureRepositories`, `Unattended-Upgrade::Remove-Unused-Dependencies` | `true` or `false` for a key that APT reads as a yes or a no, a whole number for `APT::Periodic::Enable`, the text of `APT::Periodic::Unattended-Upgrade`, or `unset` ("Kernel and boot values") |
+| `apt_setting` | Table `apt_keys`: `APT::Get::AllowUnauthenticated`, `APT::Periodic::Enable`, `APT::Periodic::Unattended-Upgrade`, `Acquire::AllowInsecureRepositories`, `Unattended-Upgrade::Remove-Unused-Dependencies` | `true` or `false` for a key that APT reads as a yes or a no, a whole number or a word of letters for `APT::Periodic::Enable`, the text of `APT::Periodic::Unattended-Upgrade`, or `unset` ("Kernel and boot values") |
 | `apt_sources_unsigned` | None | `none`, or one line `<option> <type> <URI> <suite> <components>` for each enabled package source with the option `trusted` or `allow-insecure` set to yes ("Kernel and boot values") |
 | `approver_keys` | None | `<key id> <SHA256 fingerprint>` per key of `/etc/seawall-target/approvers`, `none`, or `invalid <reason>` ("Approver-signed plans") |
 | `nonce` | The nonce of a plan block: 32 lower-case hex digits | `unused`, `held` or `used` ("Approver-signed plans") |
@@ -1319,7 +1319,9 @@ The base design's 7 facts keep their logic, in the modules `os_release`, `sshd`,
     `yes`, `true`, `with`, `on`, `enable` and `1` print as `true`, and `no`, `false`, `without`, `off`, `disable` and `0` as `false`, in any case.
     Any other text of such a key cannot be read, because APT takes some spellings, such as `01`, as a yes.
     `APT::Periodic::Enable` is a number, because `apt.systemd.daily` compares it with 0 in the shell and turns every periodic run off for 0.
-    It prints without leading zeros, and a value that is no plain number cannot be read.
+    It prints without leading zeros.
+    A value of ASCII letters only prints as it is: the comparison fails for a word, also for `false`, and the periodic runs stay on.
+    Any other value, such as `+0`, cannot be read, because the shell takes some of them as 0.
     An empty value is `unset`, as for APT.
 *   **`apt_sources_unsigned`** reads the files of `apt_sources` with the same parser, and prints the same four fields after the name of the option.
     A source with both options gives two lines, and a disabled one gives none.

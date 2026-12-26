@@ -20,8 +20,8 @@ pub(super) const APT_SOURCES: FactRecord = FactRecord {
 };
 
 /// `apt_sources_unsigned`: `none`, or lines `<option> <type> <URI> <suite> <components>`, the last four
-/// as in `apt_sources`. The whole line keys an item here too, so an exception covers one source and
-/// one option.
+/// as in `apt_sources`. The whole line keys an item here too, so an exception covers one printed
+/// line. It also covers a later source that prints the same line, as when only a hidden path differs.
 pub(super) const APT_SOURCES_UNSIGNED: FactRecord = FactRecord {
     name: "apt_sources_unsigned",
     implemented: true,
