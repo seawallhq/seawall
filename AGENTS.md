@@ -228,7 +228,7 @@ Three more reasons make a change full:
 
 *   a change in `crates/helper` or `crates/protocol`;
 *   a new direct dependency. A version update of one that is there already does not count;
-*   a change of a merge gate: `scripts/check.sh`, `scripts/merge.sh`, `scripts/rebase-clean.sh`, `.githooks/`, `.claude/hooks/`, `.github/workflows/`, or a rule of this file on review, merge or push. Another edit of this file does not count, and neither does a version update of an action that is there already.
+*   a change of a merge gate: `scripts/check.sh`, `scripts/merge.sh`, `scripts/rebase-clean.sh`, `.githooks/`, `.claude/hooks/`, `.github/workflows/`, or a rule of this file on review, merge or push. Another edit of this file does not count, and neither does a version update of an action that is there already, except in a gate file (rule 8), where every change counts.
 
 What the words mean:
 
