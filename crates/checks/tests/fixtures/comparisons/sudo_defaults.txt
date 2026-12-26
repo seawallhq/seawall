@@ -1,11 +1,10 @@
-common 31
-own 50
+common 27
+own 54
 common { not_equals = "none" }
 common { has_line = "none" }
 common { any_line = { 1 = { equals = "banner" } } }
 common { no_line = { 1 = { not_in = ["banner", "port"] } } }
 common { any_line = { 2 = { equals = "banner" } } }
-common { any_line = { 1 = { equals = "banner" }, 2 = { equals = "port" } } }
 common { not_empty = true }
 common { any_line = { 1 = { equals = "a" } } }
 common { no_line = { 1 = { equals = "a" } } }
@@ -26,11 +25,8 @@ common { any_line = { 3 = { equals = "all" } } }
 common { any_line = { 2 = { int_below = -1 } } }
 common { any_line = { 2 = { equals = "active" } } }
 common { no_line = { 2 = { not_equals = "active" } } }
-common { any_line = { 1 = { in = ["enabled", "static"] }, 2 = { equals = "active" } } }
 common { any_line = { 2 = { equals = "actve" } } }
 common { any_line = { 1 = { in = ["enabled", "enabeld"] } } }
-common { any_line = { 1 = { equals = "deb" }, 2 = { equals = "http://***@h.example/***" } } }
-common { any_line = { 1 = { equals = "deb" }, 2 = { equals = "http://u:p@h.example/d" } } }
 own fits { any_line = { 1 = { equals = "use_pty" }, 3 = { equals = "all" } } }
 own fits { no_line = { 1 = { equals = "use_pty" }, 3 = { equals = "all" } } }
 own fits { any_line = { 1 = { equals = "!authenticate" } } }
@@ -43,6 +39,10 @@ own fits { any_line = { 1 = { equals = "logfile" }, 2 = { not_equals = "-" }, 3 
 own fits { no_line = { 1 = { equals = "logfile" }, 2 = { not_equals = "-" }, 3 = { equals = "all" } } }
 own fits { any_line = { 1 = { equals = "use_pty" }, 3 = { not_in = ["user", "host", "runas", "command"] } } }
 own fits { no_line = { 1 = { equals = "use_pty" }, 3 = { not_in = ["user", "host", "runas", "command"] } } }
+own fits { any_line = { 1 = { in = ["use_pty", "timestamp_timeout"] }, 2 = { equals = "15" } } }
+own refuses { no_line = { 1 = { equals = "use_pty" }, 2 = { not_in = ["-", "yes"] } } }
+own refuses { any_line = { 1 = { equals = "use_pty" }, 2 = { int_above = 15 } } }
+own refuses { any_line = { 1 = { equals = "logfile" }, 2 = { equals = "var/log/sudo.log" } } }
 own refuses { no_line = { 4 = { word_present = "NOPASSWD" } } }
 own refuses { any_line = { 4 = { word_missing = "NOEXEC" } } }
 own refuses { no_line = { 4 = { word_missing = "NOEXEC" } } }

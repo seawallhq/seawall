@@ -42,8 +42,7 @@
 # A line of sshd_match_keywords has one field, a keyword.
 { any_line = { 1 = { equals = "banner" } } }
 { no_line = { 1 = { not_in = ["banner", "port"] } } }
-# The control, the module and the arguments of a PAM rule can be any word, and a value of
-# a configuration file any line.
+# The arguments of a PAM rule can be any word, and a value of a configuration file any line.
 { any_line = { 2 = { equals = "banner" } } }
 { any_line = { 1 = { equals = "banner" }, 2 = { equals = "port" } } }
 { any_line = { 1 = { int_above = 1 } } }

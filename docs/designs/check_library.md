@@ -1815,6 +1815,7 @@ The example below shows the form only.
 
 A check is a `[[check]]` entry of an area file.
 The area file's `[defaults]` table gives keys that each check inherits unless it sets them.
+The loader checks each key of `[defaults]` on its own, before the first check and also in a file with no check, and the error names `[defaults]` in the place of the check id.
 `crates/checks` refuses an unknown key at any level, as in the base design.
 
 ```toml
@@ -1897,6 +1898,7 @@ The keys:
     That entry is the argument of a `file_meta` or `glob_meta` read of the check.
     `firewall_restrict_port` takes `allowed`, its allowed addresses in the helper's comma-separated form, and the other two step types of the base design take no key.
     The fix's step type must change a fact that the check reads.
+    With `account_lock`, the loader refuses `finding` in `unset_is` and `unset_is_by_distribution` of a read of `account_state`, because the step cannot lock an absent account.
     For a gated step, the argument is the account name or path of the finding's result.
     For `firewall_default_drop`, the ports come from `listening_ports` at plan time, and the fix card shows them.
     `Check::plan` derives the plan's expected closed ports and stopped units per step type: `service_disable`, the entry's units and the ports that `listening_ports` gives those units.
@@ -1938,7 +1940,7 @@ Facts arrive normalised, so no comparison parses a file:
 | `owner_not`, `group_not_in` | The owner or group field differs |
 | `word_missing`, `word_present` | The word is missing from, or present in, the value split on blanks and commas |
 | `word_int_above` | Arguments of a PAM rule only, as a field comparison: the last word `<name>=<number>` of the field has a number above the bound, for example `{ delay = 3999999 }`. The name is a number argument of `PAM_ARGUMENTS`, and the bound is -1 or more. A field without the word does not match. A number that cannot be read is `check_failed` with `unexpected_value` |
-| `base_name` | The module of a PAM rule only, as a field comparison: the part after the last `/` is the given name. A rule can name its module by path, such as `/usr/lib/x86_64-linux-gnu/security/pam_unix.so` |
+| `base_name` | The module of a PAM rule only, as a field comparison: the part after the last `/` is the given name, which ends in `.so`. A rule can name its module by path, such as `/usr/lib/x86_64-linux-gnu/security/pam_unix.so` |
 | `list_has_any` | The value split on commas and line feeds holds any given word. As a field comparison, it reads the arguments of a PAM rule, and each word is a flag of `PAM_ARGUMENTS` |
 | `has_line`, `lacks_line` | A line equals, or no line equals, the given text |
 | `any_line`, `no_line` | Any line, or no line, matches every field comparison of the table, by field number. A field comparison is one of the comparisons above, or a list of one or more of them that must all match. The item of `any_line` is field 1 of the line. For `pam_stack` it is the service, with all matching rules as its fields. For `file_meta` it is the path id of the read. For `package_versions` it is `<name>:<architecture>`, because a package can be installed for several architectures. For `sudo_rules` and `apt_sources` it is the whole line, because many rules share the file in field 1, and many sources the type. A false one settles the line, also when another cannot read its field, such as `int_above` on `unset`. A line without a field of the table is `unexpected_value`. A value of exactly `none` has no line |
@@ -1973,6 +1975,10 @@ It also refuses `not_empty` on `sshd_option`, because that comparison finds the 
 `duplicate_field` fits `accounts` and `groups`, whose lines can share a value.
 Each field number must exist, and each field comparison must fit its field.
 `equals`, `not_equals`, `in` and `not_in` need values that the field can have.
+The control of a `pam_stack` rule is `required`, `requisite`, `sufficient`, `optional` or a list in brackets as the fact prints it, such as `[success=1,default=ignore]`.
+In a field comparison, the module of a `pam_stack` rule ends in `.so`.
+When a table names settings of `sudo_defaults` in field 1 with `equals` or `in`, each value or bound for field 2 must be one that at least one of these settings can have.
+So `15` fits `timestamp_timeout` and not `use_pty`.
 `int_below` and `int_above` need a field of whole numbers and a bound that has a value of the field on each side.
 `mode_exceeds` needs a mode, and `owner_not` and `group_not_in` the name of an owner or a group.
 `owner_not` and `group_not_in` fit a field only, never a whole value.

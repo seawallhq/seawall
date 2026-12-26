@@ -2,7 +2,7 @@
 
 use std::collections::HashSet;
 
-use super::forms::{sorted_lines, split_fields, valid_escaped};
+use super::forms::{sorted_lines, split_fields};
 use super::{Arguments, Compares, FactRecord, FieldForm, ItemKey, MAX_OUTPUT, ValueForm};
 use crate::parse::sudoers;
 
@@ -33,7 +33,7 @@ const SETTING_FIELDS: &[FieldForm] = &[
     // The name, with a leading `!` for a setting that is turned off.
     FieldForm::Word(sudoers::valid_setting),
     // `-`, `set`, a number of minutes or a path with escapes.
-    FieldForm::Number(valid_escaped, i64::MIN, i64::MAX),
+    FieldForm::SudoValue,
     FieldForm::OneOf(&["all", "user", "host", "runas", "command"]),
 ];
 

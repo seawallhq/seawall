@@ -7,11 +7,11 @@
 //! takes one comparison, or a list of comparisons that must all match.
 
 use std::cmp::Ordering;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
 use protocol::debver::{compare_debian_versions, valid_debian_version};
 use protocol::facts::{Compares, FieldForm, ValueForm};
-use protocol::parse::sudoers::is_tag;
+use protocol::parse::sudoers::{is_tag, valid_setting_value};
 use protocol::tables::{PAM_ARGUMENTS, PamArgument};
 
 use crate::format::FormatError;
@@ -359,9 +359,10 @@ impl Comparison {
     /// empty, with no comma, no line feed and no blank at either end. The word of `word_missing` and
     /// `word_present` must be one word: not empty, with no blank and no comma.
     /// `any_line` and `no_line` need a form whose lines have fields: each field number must exist,
-    /// and each comparison must be able to match its field ([`Self::fits_field`]). `owner_not`,
-    /// `group_not_in`, `word_int_above` and `base_name` fit no form as a whole. `duplicate_field`
-    /// needs a form whose lines can share a value, and a field number that exists.
+    /// and each comparison must be able to match its field ([`Self::fits_field`]). When field 1 of a
+    /// line of `sudo_defaults` must be a setting, its value in field 2 must be one that this setting
+    /// can have. `owner_not`, `group_not_in`, `word_int_above` and `base_name` fit no form as a whole.
+    /// `duplicate_field` needs a form whose lines can share a value, and a field number that exists.
     pub fn fits(&self, form: &ValueForm) -> bool {
         // A text with a line feed can never equal one line.
         let one_line = |text: &String| !text.contains('\n') && form.check(text);
@@ -388,7 +389,7 @@ impl Comparison {
                 table.iter().all(|(number, comparisons)| {
                     field_form(form, *number)
                         .is_some_and(|f| comparisons.iter().all(|c| c.fits_field(f)))
-                })
+                }) && values_fit_setting(table, form)
             }
             Self::ModeExceeds(_) => form.compares(Compares::Mode),
             Self::WordMissing(word) | Self::WordPresent(word) => {
@@ -413,11 +414,17 @@ impl Comparison {
     /// `mode_exceeds` a mode, and `owner_not` and `group_not_in` the name of an owner or a group.
     /// `word_int_above` reads the arguments of a PAM rule, and its word must be one of
     /// [`PAM_ARGUMENTS`] that has a number. `list_has_any` reads them too, and each of its words must
-    /// be a flag of that table. `base_name` reads the module of a PAM rule.
+    /// be a flag of that table. `base_name` reads the module of a PAM rule. Each word for a module
+    /// must end in `.so`.
     fn fits_field(&self, form: FieldForm) -> bool {
+        // The helper prints any module name, because a PAM file can hold one. A name without `.so`
+        // in a check is a typing error.
+        let word = |v: &String| {
+            form.check(v) && (!matches!(form, FieldForm::PamModule) || v.ends_with(".so"))
+        };
         match self {
-            Self::Equals(v) | Self::NotEquals(v) => form.check(v),
-            Self::In(values) | Self::NotIn(values) => values.iter().all(|v| form.check(v)),
+            Self::Equals(v) | Self::NotEquals(v) => word(v),
+            Self::In(values) | Self::NotIn(values) => values.iter().all(word),
             Self::IntBelow(bound) => form
                 .numbers()
                 .is_some_and(|(min, max)| min < *bound && *bound <= max),
@@ -524,13 +531,16 @@ impl Comparison {
             }
             Self::DuplicateField(number) => {
                 let mut by_value: Vec<(String, Vec<String>)> = Vec::new();
+                // The place of each value in the list, because a server can send a long one.
+                let mut places: HashMap<&str, usize> = HashMap::new();
                 for line in field_lines(value) {
                     let fields = fields(line);
-                    let shared = fields.get(number - 1).ok_or(Unexpected::Value)?;
-                    match by_value.iter_mut().find(|(v, _)| v == shared) {
-                        Some((_, names)) => names.push(fields[0].to_string()),
-                        None => by_value.push((shared.to_string(), vec![fields[0].to_string()])),
+                    let shared = *fields.get(number - 1).ok_or(Unexpected::Value)?;
+                    let place = *places.entry(shared).or_insert(by_value.len());
+                    if place == by_value.len() {
+                        by_value.push((shared.to_string(), Vec::new()));
                     }
+                    by_value[place].1.push(fields[0].to_string());
                 }
                 by_value
                     .into_iter()
@@ -621,6 +631,32 @@ fn field_form(form: &ValueForm, number: usize) -> Option<FieldForm> {
         .copied()
 }
 
+/// Whether the comparisons of a line of `sudo_defaults` go together: each value for field 2 must be
+/// one that a setting of the first `equals` or `in` on field 1 can have. A list needs only one such
+/// setting, because a line has one of the names. True without such a comparison, and for the lines
+/// of any other fact.
+fn values_fit_setting(table: &FieldTable, form: &ValueForm) -> bool {
+    if !matches!(field_form(form, 2), Some(FieldForm::SudoValue)) {
+        return true;
+    }
+    let on_field = |number: usize| table.get(&number).into_iter().flatten();
+    let names = on_field(1).find_map(|c| match c {
+        Comparison::Equals(name) => Some(std::slice::from_ref(name)),
+        Comparison::In(names) => Some(names.as_slice()),
+        _ => None,
+    });
+    let Some(names) = names else {
+        return true;
+    };
+    let possible = |value: &str| names.iter().any(|name| valid_setting_value(name, value));
+    on_field(2).all(|c| match c {
+        Comparison::Equals(v) | Comparison::NotEquals(v) => possible(v),
+        Comparison::In(values) | Comparison::NotIn(values) => values.iter().all(|v| possible(v)),
+        Comparison::IntBelow(bound) | Comparison::IntAbove(bound) => possible(&bound.to_string()),
+        _ => true,
+    })
+}
+
 /// The number of the field of a `pam_stack` line that holds the module.
 pub(crate) const PAM_MODULE_FIELD: usize = 3;
 
@@ -629,9 +665,10 @@ pub(crate) fn base_name(path: &str) -> &str {
     path.rsplit('/').next().unwrap_or(path)
 }
 
-/// Whether `base_name` can find the name: one word with no `/`.
+/// Whether `base_name` can find the name: one word with no `/` that ends in `.so`, as a PAM module
+/// does.
 fn is_base_name(name: &str) -> bool {
-    is_one_word(name) && !name.contains('/')
+    is_one_word(name) && !name.contains('/') && name.ends_with(".so")
 }
 
 /// Whether `word_missing` and `word_present` can find the word: they split a value on blanks and

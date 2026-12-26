@@ -6,11 +6,13 @@ mod common;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::Path;
+use std::time::Duration;
 
 use checks::{
     CheckLine, Comparison, Cover, Covers, Fact, FormatError, Library, ReadOutcome, State,
     Unexpected, counts_as_accepted,
 };
+use generated_input::{Limits, read_within};
 
 use common::{
     NO_LOGIN_SHELLS, TODAY, compares, comparison, complete, evaluate, item, key, ssh_check,
@@ -176,6 +178,32 @@ fn line_comparisons() {
         c.evaluate("accounts", "alice 1000\nbob", TODAY),
         Err(Unexpected::Value)
     );
+}
+
+/// The search for a shared value stays fast on a list of the full size that a server can send. The
+/// lines are as short as a group can be, so that the list has the most of them.
+#[test]
+fn duplicate_field_is_fast_on_the_longest_list() {
+    let max = Fact::Groups.max_output();
+    let last = "\nz 0 -";
+    let mut value = String::from("a 0 -");
+    for id in 1.. {
+        let line = format!("\na {id} -");
+        if value.len() + line.len() + last.len() > max {
+            break;
+        }
+        value.push_str(&line);
+    }
+    value.push_str(last);
+    let c = comparison("{ duplicate_field = 2 }");
+    let limits = Limits {
+        time: Duration::from_secs(1),
+        ..Limits::default()
+    };
+    let found = read_within(limits, "duplicate_field", "a full list of groups", || {
+        c.evaluate("groups", &value, TODAY)
+    });
+    assert_eq!(found, Ok(vec![item("0", &["a", "z"])]));
 }
 
 /// A value of exactly `none` has no line, so no field of it is missing.

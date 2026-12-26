@@ -345,6 +345,27 @@ fn continues_token(c: char) -> bool {
     c.is_alphanumeric() || matches!(c, '.' | '+' | '~' | ':' | '-')
 }
 
+/// A quote, bracket or comma that can stand between the end of a clause and the next blank.
+fn closes_clause(c: char) -> bool {
+    matches!(
+        c,
+        '"' | '\'' | '`' | '\u{201d}' | '\u{2019}' | ')' | ']' | '}' | ','
+    )
+}
+
+/// Whether the text after a value goes on with the same token. A `.`, `:` or `-` can also end a
+/// sentence or a clause. It does so only when a blank or the end of the text follows, with only
+/// closing punctuation between. So `1.2` is no token of `1.2.*`, and `linux-image` is none of
+/// `linux-image-<abi>`.
+fn goes_on(after: &str) -> bool {
+    match after.strip_prefix(['.', ':', '-']) {
+        Some(rest) => rest
+            .trim_start_matches(closes_clause)
+            .starts_with(|c: char| !c.is_whitespace()),
+        None => after.starts_with(continues_token),
+    }
+}
+
 fn presence(text: &str, value: &str) -> Presence {
     let Some(first) = value.chars().next() else {
         return Presence::NotInInput;
@@ -354,8 +375,8 @@ fn presence(text: &str, value: &str) -> Presence {
     while let Some(at) = text[from..].find(value) {
         let start = from + at;
         let before = text[..start].chars().next_back();
-        let after = text[start + value.len()..].chars().next();
-        if !before.is_some_and(continues_token) && !after.is_some_and(continues_token) {
+        let after = &text[start + value.len()..];
+        if !before.is_some_and(continues_token) && !goes_on(after) {
             return Presence::InInput;
         }
         from = start + first.len_utf8();

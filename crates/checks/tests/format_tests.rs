@@ -441,7 +441,7 @@ read = [{ fact = "package_version", argument = "libde265-0", finding_when = { ve
 "#;
 
 /// Parses the area file and returns the error, failing when the file is accepted. The message
-/// must name each of `names`: the area, the check id and the key.
+/// must name each of `names`: the area, the check id or `[defaults]`, and the key.
 fn area_refused(area: &str, text: &str, names: &[&str]) -> FormatError {
     let error = match Library::parse_area(area, text) {
         Ok(library) => panic!("accepted: {library:?}"),
@@ -499,10 +499,10 @@ fn area_name_and_area_key() {
         area_refused("network", SSH_AREA, &[]),
         FormatError::BadArea(_)
     ));
-    let error = area_refused("sudo", SSH_AREA, &["sudo", "ssh-password-login", "area"]);
+    let error = area_refused("sudo", SSH_AREA, &["sudo: [defaults]: area: "]);
     assert!(matches!(error, FormatError::BadArea(_)));
     let text = with(SSH_AREA, "area = \"ssh\"", "area = \"network\"");
-    let error = area_refused("ssh", &text, &["ssh", "ssh-password-login", "area"]);
+    let error = area_refused("ssh", &text, &["ssh: [defaults]: area: "]);
     assert!(matches!(error, FormatError::BadArea(_)));
     let text = with(SSH_AREA, "area = \"ssh\"\n", "");
     let error = area_refused("ssh", &text, &["ssh", "ssh-password-login", "area"]);
@@ -590,7 +590,7 @@ fn area_class_and_exposure() {
         "exposure = \"remote\"",
     );
     assert!(matches!(
-        area_refused("ssh", &text, &names),
+        area_refused("ssh", &text, &["ssh: [defaults]: exposure: "]),
         FormatError::BadExposure(_)
     ));
     let text = with(SSH_AREA, "exposure = \"initial-access\"\n", "");
@@ -602,7 +602,7 @@ fn area_class_and_exposure() {
 
 #[test]
 fn area_distributions_and_profiles() {
-    let names = ["ssh", "ssh-password-login", "distributions"];
+    let names = ["ssh: [defaults]: distributions: "];
     for value in [
         "[]",
         "[\"debian 13\", \"debian 13\"]",
@@ -622,7 +622,7 @@ fn area_distributions_and_profiles() {
             "{value}"
         );
     }
-    let names = ["ssh", "ssh-password-login", "profiles"];
+    let names = ["ssh: [defaults]: profiles: "];
     for value in [
         "[]",
         "[\"strict\", \"strict\"]",
@@ -785,8 +785,9 @@ fn area_unset_is_by_distribution() {
         let keys = format!("unset_is = \"clean\", unset_is_by_distribution = {{ {entry} }}");
         with(ACCOUNTS_AREA, "unset_is = \"clean\"", &keys)
     };
-    assert!(Library::parse_area("accounts", &key("\"debian 13\" = \"finding\"")).is_ok());
     for entry in [
+        // `account_lock` cannot lock an absent account.
+        "\"debian 13\" = \"finding\"",
         "\"debian 11\" = \"finding\"",
         "\"debian *\" = \"finding\"",
         "\"debian 13\" = \"unknown\"",
@@ -816,15 +817,18 @@ fn area_unset_is() {
         area_refused("accounts", &text, &names),
         FormatError::BadUnsetIs(_)
     ));
-    let text = with(
-        ACCOUNTS_AREA,
-        "unset_is = \"clean\"",
-        "unset_is = \"unknown\"",
-    );
-    assert!(matches!(
-        area_refused("accounts", &text, &names),
-        FormatError::BadUnsetIs(_)
-    ));
+    // `account_lock` cannot lock an absent account.
+    for word in ["unknown", "finding"] {
+        let text = with(
+            ACCOUNTS_AREA,
+            "unset_is = \"clean\"",
+            &format!("unset_is = \"{word}\""),
+        );
+        assert!(matches!(
+            area_refused("accounts", &text, &names),
+            FormatError::BadUnsetIs(_)
+        ));
+    }
     let text = with(
         SSH_AREA,
         "finding_when = { equals = \"enabled\" }",
@@ -866,6 +870,21 @@ fn area_combine_and_retest() {
         "{ fact = \"pending\", finding_when = { not_equals = \"none\" }, unset_is = \"clean\" }";
     let two = with(SSH_AREA, read, &format!("{read}, {read}"));
     assert!(Library::parse_area("ssh", &combine(&two)).is_ok());
+    // A wrong default is refused on its own, also in a file with no check.
+    for (key, value) in [
+        ("class", "automatic"),
+        ("combine", "most"),
+        ("retest", "never"),
+    ] {
+        let text = format!("[defaults]\n{key} = \"{value}\"\n");
+        let error = area_refused("ssh", &text, &[&format!("ssh: [defaults]: {key}: ")]);
+        let kind = match key {
+            "class" => matches!(error, FormatError::BadClass(_)),
+            "combine" => matches!(error, FormatError::BadCombine(_)),
+            _ => matches!(error, FormatError::BadRetest(_)),
+        };
+        assert!(kind, "{key}");
+    }
 }
 
 /// An area file of one check of `os_release`, with these distributions and more keys.
