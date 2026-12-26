@@ -182,7 +182,7 @@ A leg fails unless the last line is `check-integration.sh: PASS range`. After a 
 
 ### 1. Start
 
-Every change starts through the `/task` skill, the global task skill (`skills/task` of the skills repository), from a Macro task. Its configuration for this repository is `.agents/task.json`. In the skill, the coordinator starts a per-task runner, the Workflow script of the global task skill. The runner's builder agents run the egm-lite loop, and the runner starts a fresh reviewer for each review. The runner never resumes: after any escalation, the coordinator finishes the task in the manual flow of the skill. The coordinator keeps the escalations, the owner's decisions and `scripts/merge.sh`. Every run of the runner ends with a verify step before it returns `ready`: a checker agent copies the lines of the private `## Records` block and the `Final verdict:`, `Reviewed head:` and `Blocking issues:` lines of the records (rule 3), and the runner compares them exactly, as `scripts/merge.sh` does. A line with extra text, even a trailing space, ends the run with an escalation in phase `verify`.
+Every change starts through the `/task` skill, the global task skill (`skills/task` of the skills repository), from a Macro task. Its configuration for this repository is `.agents/task.json`. In the skill, the coordinator starts a per-task runner, the program `runner.mjs` of the global task skill. The runner starts each step as a session of its own, and continues an interrupted run when it is started again. Its builder agents run the egm-lite loop, and it starts a fresh reviewer for each review. After an escalation, the coordinator still finishes the task in the manual flow of the skill. The coordinator keeps the escalations, the owner's decisions and `scripts/merge.sh`. Every run of the runner ends with a verify step before it returns `ready`: the runner reads the lines of the private `## Records` block and the `Final verdict:`, `Reviewed head:` and `Blocking issues:` lines of the records (rule 3) itself, and compares them exactly, as `scripts/merge.sh` does. Only when it cannot read them, a checker agent copies the lines for it. A line with extra text, even a trailing space, ends the run with an escalation in phase `verify`.
 
 ### 2. Task id
 
@@ -200,24 +200,48 @@ The records of a task live outside the repository, so the repository holds the t
 
 The records are private: `"records": "private"` in `.agents/task.json`. Each record is a file of the record store, the folder `records/` of the task's round folder. `node <skill folder>/scripts/records.mjs post <round folder> <file>` of the global task skill posts it there and writes its sha256 to the index of the store. A record counts only when the index holds it with its sha256. No record goes to the pull request, whose comments are for people: an answer to a question, and the owner's acceptance of a gate change (rule 8).
 
-A task keeps the records mode that it began in. `records.mjs mode <round folder>` prints it as `records-mode: <mode>`. For a task that began before the records were private, process rule 2 of the global task skill says where its records are, in the mode `pull-request`.
-
-*   The checklist is `checklist.md` in the task's round folder, outside the worktree, which the coordinator passes to the runner. Nobody commits it. It has exactly one line `Spec review: required` or `Spec review: not required`.
+*   The checklist is `checklist.md` in the task's round folder, outside the worktree, which the coordinator passes to the runner. Nobody commits it. It has exactly one line `Change size: small: <reason>` or `Change size: full: <reason>`, and exactly one line `Spec review: required` for a full change or `Spec review: not required` for a small one. A change that is made full after the build is the one exception (below).
 *   Each review round is one record: `## Spec review round N` or `## Diff review round N` (rule 4).
 *   `## Follow-ups` records hold the P2 and P3 findings that a step left (rule 13). A later step posts a new one.
 *   The `## Code review` record holds the `code-review` skill output and its triage. Only the code-review step of the runner posts it, or in the manual flow the coordinator's code-review run. A fix or the closing line goes into a new `## Code review (continued)` record. The last `Blocking issues:` line of these records, in posting order, must be `Blocking issues: none`.
 *   The `## Coordinator decisions` record holds each decision of rules 15 and 17 with its `Accepted by:` line. The coordinator posts it.
-*   The `## Records` block is the file `block.md` of the record store. It has seven lines, each alone on its line: `Spec review: <required|not required>`, `Spec verdict: <the last Final verdict: line of the spec rounds>` (`Spec verdict: none` when the spec review is not required), `Diff verdict: <the last Final verdict: line of the diff rounds>`, `Last reviewed head: <full sha>`, `Blocking issues: none` (`Blocking issues: pending` before the code review), `Task process: <source>@<full sha>` and `check.sh: PASS <full sha>` (rule 7). The step that posts a round updates the block with `records.mjs block <round folder> --set "<Key>: <value>"`.
+*   The `## Records` block is the file `block.md` of the record store. It has seven lines, each alone on its line: `Spec review: <required|not required>`, `Spec verdict: <the last Final verdict: line of the spec rounds>` (`Spec verdict: none` when the spec review is not required), `Diff verdict: <the last Final verdict: line of the diff rounds>`, `Last reviewed head: <full sha>`, `Blocking issues: none` (`Blocking issues: pending` before the code review), `Task process: <source>@<full sha>` and `check.sh: PASS <full sha>` (rule 7). In a small change, `Diff verdict: none` and `Last reviewed head: none` stand until its one diff round, and `Blocking issues: pending` stands until the pull request can become ready (rule 7). The step that posts a round updates the block with `records.mjs block <round folder> --set "<Key>: <value>"`.
 *   The `Task process:` line names the version of the task process that built the change, so review rounds, findings and time can be compared before and after each change to the process. From now on, the only form of the line is `Task process: skills@<full sha>`: `<source>` is `skills` and the sha is the commit of the installed skills checkout, as `scripts/task-process.sh` of the global task skill prints it. The runner's publish step writes the line and replaces it at each later publish. A task built by the former repository copy of the skill keeps its line of the repository form, `<repository name>@<sha>`, which `scripts/merge.sh` and `scripts/rebase-clean.sh` still accept. `scripts/rebase-clean.sh` keeps a `skills@` line as it is and skips its lookup of the repository form.
 
 Every record is written to a file in the round folder and posted after `scripts/check-comment.sh <file>` passes. A comment on a pull request gets the same check first. That script refuses a secret that gitleaks finds, a local absolute path, an AI attribution line, and a file over 65,536 characters, GitHub's limit for a comment. A refusal posts nothing and escalates. A posted record is never edited or deleted.
 
-The spec review is required when any of these is true for the checklist:
+A change is full when its size is 500 lines or more, or when it touches one of these:
 
-*   It changes two or more production code files.
-*   It changes async or concurrent code.
-*   It changes a public API.
-*   It has an `[⚠️ UNVERIFIED]` or `[⏳ ACK]` tag above its legend line `### 🔍 Assumption Lifecycle Legend:`.
+*   a lock, or async or concurrent code;
+*   stored state or its format;
+*   authentication, permissions, secrets or another security rule;
+*   a merge gate or a gate file;
+*   a parser or a check that decides that something is clean or allowed;
+*   a deployment, a migration or another remote or privileged write;
+*   a public API.
+
+An `[⚠️ UNVERIFIED]` or `[⏳ ACK]` tag above the legend line `### 🔍 Assumption Lifecycle Legend:` of the checklist also makes it full.
+
+Three more reasons make a change full:
+
+*   a change in `crates/helper` or `crates/protocol`;
+*   a new direct dependency. A version update of one that is there already does not count;
+*   a change of a merge gate: `scripts/check.sh`, `scripts/merge.sh`, `scripts/rebase-clean.sh`, `scripts/check-comment.sh`, `scripts/setup-hooks.sh`, `.githooks/`, `.claude/hooks/`, `.claude/settings.json`, `.agents/task.json`, `.github/workflows/`, or a rule of this file on review, merge or push. Another edit of this file does not count, and neither does a version update of an action that is there already, except in a gate file (rule 8), where every change counts.
+
+Every other change is small. A change that is full before the build needs a spec review, and a small one needs none.
+
+What the words mean:
+
+*   The size is the added plus the removed lines, from the merge base with `origin/main` to the head. A renamed file counts in full on both sides. Lock files and files marked `linguist-generated` do not count.
+*   A lock is one that guards shared data.
+*   A public API is the commands and options of the programs, the tools and answers of the gateway, the helper protocol, and every file format that a user writes or reads.
+*   A new entry of the check library is a check that decides that something is clean, so it makes the change full.
+
+The runner counts the lines once, after the build. In the manual flow, the builder writes the size in the checklist, and the coordinator counts after the build. In the one diff round of a small change (rule 15), the reviewer judges by the lists and not by lines. The count and the reviewer can make a small change full, and nothing makes a full change small.
+
+A change that is made full after the build keeps `Spec review: not required` and `Spec verdict: none`. Its `Change size:` line becomes full. It gets no spec review afterwards, and the diff rounds check the change against the checklist.
+
+A change in `crates/helper` or `crates/protocol` that had no spec review does not merge before a fresh reviewer has also reviewed its plan. The coordinator starts that review as a `(decision)` round, after the last capped diff round, or the last round that follows it (rules 15 and 16), has passed, and on the same head.
 
 The checklist also holds:
 
@@ -234,13 +258,13 @@ Each review round is one record (rule 3).
 *   The only changes to the reviewer output are to local absolute paths, which `scripts/check-comment.sh` refuses. Replace each one with a repository-relative path, or with a named placeholder in angle brackets, in backticks, for a place that was never in the repository. For example, write `<scratchpad>/...` for a temporary file and `<home>/...` for a file in the home folder. Add the backticks also where the reviewer wrote a bare path, so that Markdown does not read the placeholder as an HTML tag. Say so once, in a note as the first line under `### Triage`. The same holds for the `## Code review` record.
 *   A round passes when the first line of the reviewer output is exactly `[✅ LGTM]`. That line means no P0 or P1 is open (rule 13). A passing round ends with `Final verdict: LGTM`, also when it lists P2 or P3 findings, which go to a `## Follow-ups` record (rule 13). `scripts/merge.sh` checks this verdict rule on every spec and diff round.
 *   The lines `Spec review: ...`, `Reviewed head: <full sha>`, `Final verdict: ...` and `Blocking issues: none` stand alone, with nothing before or after them on the line, not even a trailing space. Only a `Final verdict: findings ...` line carries a count. `scripts/merge.sh` and the runner's verify step match these lines exactly.
-*   A round outside the caps names its kind in the heading: `## Diff review round N (decision)` (rule 15), `## Diff review round N (fix-diff)` (rule 16) or `## Diff review round N (rebase)` (rule 6).
+*   The one diff round of a small change (rule 15) has the plain heading `## Diff review round 1`. A round outside the caps names its kind in the heading: `## Diff review round N (decision)` (rule 15), `## Diff review round N (fix-diff)` (rule 16) or `## Diff review round N (rebase)` (rule 6).
 *   When the spec review runs out of rounds, the last spec round ends with `Final verdict: known risks` and holds a `### Known risks` section before that line (rule 14).
 *   A `(rebase)` round that `scripts/rebase-clean.sh` posts after a clean rebase (rule 6) has no reviewer and no round file. Its output comes from the script: `[✅ LGTM]` as its first line, then the four shas, the last reviewed head, the commit pairs of the range-diff and a line that the script checked the clean claim. Its `### Triage` is "None: a scripted clean rebase.", and `Final verdict: LGTM` ends it.
 
 ### 5. No change after the last diff review
 
-Any commit after the last diff-review round needs a new diff-review round: `Last reviewed head:` in the `## Records` block must be the pull request head. Records are not commits, so a records change needs no new round. Code-review fixes get the fix-diff round of rule 16.
+Any commit after the last diff-review round needs a new diff-review round: `Last reviewed head:` in the `## Records` block must be the pull request head. Records are not commits, so a records change needs no new round. Code-review fixes get the round of rule 16.
 
 ### 6. Updating from main
 
@@ -248,13 +272,14 @@ Rebase the task branch on `origin/main`. Never merge `main` into it.
 
 *   After the rebase, run a new diff-review round, `## Diff review round N (rebase)`, with a new `Reviewed head:`.
 *   The rebase is clean when it stopped on no conflict and `git range-diff --creation-factor=100 <old base>..<old head> <new base>..<new head>` pairs every task commit and shows no changed added or removed line and no changed file header line. `git range-diff` leaves merge commits out, so neither range has one. Changed hunk headers and context lines are allowed. Save the old head and the old base (`git merge-base HEAD origin/main`) before the fetch.
-*   A clean rebase also needs reviewed code before it: `Last reviewed head:` in the `## Records` block is the old head. Check this before the fetch. Unreviewed commits pair as unchanged in the range-diff, so the builder does not rebase a branch that carries them. It escalates to the coordinator as in rule 15, whether `origin/main` moved or not. The review it owes is a capped diff round while the cap of rule 15 allows one, otherwise a decision round, never a `(rebase)` round.
-*   A script checks the clean claim first: `scripts/rebase-clean.sh <task-id> [--onto <commit>] [--round <n>]`, run from the root of the task worktree as the copy on `origin/main`, as for `scripts/merge.sh` in rule 8 (`git fetch origin main`, `git show origin/main:scripts/rebase-clean.sh` to a temporary file outside the worktree, then `bash <file> <task-id>`). It refuses a dirty tree. It runs with `TASK_RECORDS`, `TASK_ROUND_DIR` and `TASK_SKILL_DIR`, as `scripts/merge.sh` does (rule 8). Before it fetches, it reads the whole record store with `records.mjs show` and checks the reviewed code: `Last reviewed head:` of the private block must be the old head. Then it rebases (`git rebase origin/main`, or `git rebase --onto origin/main <commit>` for a branch that carries squash-merged commits of another task, whose last commit is then the old base). The `--onto` form serves a branch that already carries another task's commits, from before rule 12 forbade it or by a coordinator decision. A new task never starts that way (rule 12). Next, it checks the range-diff with the patterns of the runner's rebase step and the commit counts of both ranges. The round lists the commits that an `--onto` rebase drops. When the rebase is clean, it makes no commit. It runs `scripts/check.sh` on the rebased head, writes the `## Diff review round N (rebase)` record (rule 4) with the rebased head as its `Reviewed head:`, runs `scripts/check-comment.sh` on it, pushes with `--force-with-lease`, posts the round with `records.mjs post` and sets `Diff verdict:`, `Last reviewed head:` and `check.sh: PASS` with `records.mjs block`. It changes nothing on the pull request but the head, and it keeps the `Task process:` line as it is. The push comes before the post, so the round never names a head that is not on GitHub. It then updates `## Handoff` in `$TASK_ROUND_DIR/checklist.md` when that file exists. The round number is the number of `## Diff review round ` records plus one, and a `--round` with another number is refused. The range-diff file and the check log go to `TASK_ROUND_DIR`, or else `TMPDIR`, never into a record. The last line is `rebase-clean: PASS <head>` (exit 0), `rebase-clean: UP-TO-DATE <head>` when `origin/main` is already an ancestor (exit 0, no round), `rebase-clean: NOT-CLEAN unreviewed`, `conflict` or `range-diff` (exit 2), `rebase-clean: CHECK-FAIL <step>` (exit 3) or `rebase-clean: ERROR <what>` (exit 1). `ERROR mode` means an unknown records mode or a missing variable, and `ERROR store` a record store that cannot be read. Both come before the fetch. After `NOT-CLEAN`, `CHECK-FAIL` and `ERROR push`, the worktree is back at the old head and nothing is pushed. `ERROR records` means that the round was refused or not posted, and `ERROR pr-body` that the block was not updated after the push. The header of the script gives the commands that repair the store. The header also says what the script does for a task in the mode `pull-request` (rule 3). A `NOT-CLEAN` or `CHECK-FAIL` rebase then gets the reviewer round below. A fix after a check failure needs a real review round.
+*   A clean rebase also needs reviewed code before it: `Last reviewed head:` in the `## Records` block is the old head. Check this before the fetch. Unreviewed commits pair as unchanged in the range-diff, so the builder does not rebase a branch that carries them. It escalates to the coordinator as in rule 15, whether `origin/main` moved or not. The review it owes is a capped diff round while the cap of rule 15 allows one, otherwise a decision round, never a `(rebase)` round. In a small change, after its one diff round, it is the `(fix-diff)` round of rule 16.
+*   In a small change, nobody rebases the branch before its one diff round, or the last round that follows it (rules 15 and 16), has passed. The runner looks at `main` only after that round. A clean rebase then goes through `scripts/rebase-clean.sh`, and after a conflict a builder rebases and a `(rebase)` round reviews the whole difference.
+*   A script checks the clean claim first: `scripts/rebase-clean.sh <task-id> [--onto <commit>] [--round <n>]`, run from the root of the task worktree as the copy on `origin/main`, as for `scripts/merge.sh` in rule 8 (`git fetch origin main`, `git show origin/main:scripts/rebase-clean.sh` to a temporary file outside the worktree, then `bash <file> <task-id>`). It refuses a dirty tree. It runs with `TASK_RECORDS`, `TASK_ROUND_DIR` and `TASK_SKILL_DIR`, as `scripts/merge.sh` does (rule 8). Before it fetches, it reads the whole record store with `records.mjs show` and checks the reviewed code: `Last reviewed head:` of the private block must be the old head. Then it rebases (`git rebase origin/main`, or `git rebase --onto origin/main <commit>` for a branch that carries squash-merged commits of another task, whose last commit is then the old base). The `--onto` form serves a branch that already carries another task's commits, from before rule 12 forbade it or by a coordinator decision. A new task never starts that way (rule 12). Next, it checks the range-diff with the patterns of the runner's rebase step and the commit counts of both ranges. The round lists the commits that an `--onto` rebase drops. When the rebase is clean, it makes no commit. It runs `scripts/check.sh` on the rebased head, writes the `## Diff review round N (rebase)` record (rule 4) with the rebased head as its `Reviewed head:`, runs `scripts/check-comment.sh` on it, pushes with `--force-with-lease`, posts the round with `records.mjs post` and sets `Diff verdict:`, `Last reviewed head:` and `check.sh: PASS` with `records.mjs block`. It changes nothing on the pull request but the head, and it keeps the `Task process:` line as it is. The push comes before the post, so the round never names a head that is not on GitHub. It then updates `## Handoff` in `$TASK_ROUND_DIR/checklist.md` when that file exists. The round number is the number of `## Diff review round ` records plus one, and a `--round` with another number is refused. The range-diff file and the check log go to `TASK_ROUND_DIR`, or else `TMPDIR`, never into a record. The last line is `rebase-clean: PASS <head>` (exit 0), `rebase-clean: UP-TO-DATE <head>` when `origin/main` is already an ancestor (exit 0, no round), `rebase-clean: NOT-CLEAN unreviewed`, `conflict` or `range-diff` (exit 2), `rebase-clean: CHECK-FAIL <step>` (exit 3) or `rebase-clean: ERROR <what>` (exit 1). `ERROR mode` means an unknown records mode or a missing variable, and `ERROR store` a record store that cannot be read. Both come before the fetch. After `NOT-CLEAN`, `CHECK-FAIL` and `ERROR push`, the worktree is back at the old head and nothing is pushed. `ERROR records` means that the round was refused or not posted, and `ERROR pr-body` that the block was not updated after the push. The header of the script gives the commands that repair the store. The header also says what the script does in the mode `pull-request`, which no task uses now. A `NOT-CLEAN` or `CHECK-FAIL` rebase then gets the reviewer round below. A fix after a check failure needs a real review round.
 *   After a clean rebase that a reviewer checks, the round reviews the range-diff and the new `Reviewed head:` only. The builder writes the range-diff to a file and gives the reviewer the file and the four shas. The new head in the range-diff must be the reviewed head, so a commit after the rebase, such as a fix for a failed `scripts/check.sh`, makes the rebase not clean. The builder also gives the last `Reviewed head:`. The reviewer checks the clean claim and raises a `[P1]` when the rebase was not clean, the two heads differ, or the old head holds unreviewed code.
 *   After any other rebase (a conflict, a task commit that changed beyond context, a commit after the rebase, or a range-diff file other than the one the round asked for), the round reviews the whole task diff against the new base.
 *   `scripts/merge.sh` accepts the round: it has its `Reviewed head:` line, and that line is the pull request head. A round that `scripts/rebase-clean.sh` wrote also lets the old head's passing `integration` run carry to the new head (rule 8).
 *   This round does not count toward the cap of rule 15. The builder escalates a P0 or P1 from this round as in rule 15.
-*   With GitHub's merge queue on `main` (rule 8), the queue tests each pull request's squash on top of `main` and the pull requests ahead of it. So two rebases of the ledger queue of the global task skill are not needed there: the catch-up rebase that only catches up with `main` right before a merge, and the batch rebase of the other ready tasks after each merge. A ready task is rebased for two reasons only: a conflict, with `main` or with a pull request ahead of it in the queue, and a gate file that `main` changed after the branch started (rule 8 refuses until then). A pull request that the queue dropped for a failed check needs a fix, not a rebase. The final rebase step of the runner comes before the task is ready, so it stays.
+*   With GitHub's merge queue on `main` (rule 8), the queue tests each pull request's squash on top of `main` and the pull requests ahead of it. So two rebases of the ledger queue of the global task skill are not needed there: the catch-up rebase that only catches up with `main` right before a merge, and the batch rebase of the other ready tasks after each merge. A ready task is rebased for three reasons only: a conflict, with `main` or with a pull request ahead of it in the queue, a gate file that `main` changed after the branch started (rule 8 refuses until then), and a change of `scripts/merge.sh` on `main` after the branch started. A pull request that the queue dropped for a failed check needs a fix, not a rebase. The same three reasons hold for the last rebase step of the runner: a branch that is only behind `main` is not rebased.
 
 ### 7. Pull requests
 
@@ -265,7 +290,7 @@ The pull request body is a normal description for a reader who does not know the
 
 The private `## Records` block (rule 3) has the `scripts/check.sh` result line for the head commit, run on a clean tree. That line is the last line of the output, exactly `check.sh: PASS <full sha>`, with no bullet, backticks or prefix. `scripts/merge.sh` matches it exactly. Update it after every push.
 
-A task pull request opens as a draft (`gh pr create --draft`), because it opens before the code review runs. The step that records `Blocking issues: none` in the block and pushes marks it ready with `gh pr ready <pr-number>` as its last action, after the PASS line for the pushed head is in the block.
+A task pull request opens as a draft (`gh pr create --draft`), because it opens before the code review runs. The step that records `Blocking issues: none` in the block and pushes marks it ready with `gh pr ready <pr-number>` as its last action, after the PASS line for the pushed head is in the block. In a small change, the pull request becomes ready only after its one diff round, or the last round that follows it (rules 15 and 16), has passed. When the one diff round made the change full, the pull request becomes ready only after the second code review, and `Blocking issues:` stays `pending` until then.
 
 ### 8. Merging
 
@@ -276,15 +301,15 @@ git fetch origin main
 if git cat-file -e origin/main:scripts/merge.sh 2>/dev/null; then
   f="$(mktemp "${TMPDIR:-/tmp}/merge-from-main.XXXXXX")"
   git show origin/main:scripts/merge.sh >"$f"
-  TASK_RECORDS=<mode> TASK_ROUND_DIR=<round folder> TASK_SKILL_DIR=<skill folder> bash "$f" <pr-number>
+  TASK_RECORDS=private TASK_ROUND_DIR=<round folder> TASK_SKILL_DIR=<skill folder> bash "$f" <pr-number>
   rm -f "$f"
 else
   # only before main has merge.sh
-  TASK_RECORDS=<mode> TASK_ROUND_DIR=<round folder> TASK_SKILL_DIR=<skill folder> scripts/merge.sh <pr-number>
+  TASK_RECORDS=private TASK_ROUND_DIR=<round folder> TASK_SKILL_DIR=<skill folder> scripts/merge.sh <pr-number>
 fi
 ```
 
-`<mode>` is the word after `records-mode: ` in the line that `records.mjs mode <round folder>` prints for the task, `private` for each new one (rule 3). Both folders are absolute paths. Without `TASK_RECORDS`, the script takes the mode `pull-request`, so it refuses a private task. The list that follows describes the mode `private`, and the comments of the script describe the other one.
+Both folders are absolute paths. Without `TASK_RECORDS`, the script takes the mode `pull-request`, so it refuses a private task. The list that follows describes the mode `private`, and the comments of the script describe the other one.
 
 Running the copy on `main` stops a pull request from changing the gate that judges it. The `integration` check cannot work that way: on a pull request it runs the pull request's own copy of `.github/workflows/integration.yml`, `scripts/check-integration.sh` and `scripts/lib/git-env.sh`. These three files are the gate files. So a change to a gate file needs the owner's approval, as the last item below says. `scripts/merge.sh` refuses, and prints why, unless all of these hold:
 
@@ -323,10 +348,11 @@ A finished run on the head that did not pass, a failed run on an old head, or an
 
 The workflow has a carry of its own, in its job `plan` ("The integration check"). It makes the head's own run pass within minutes after a clean rebase, so that the required check does not wait for the range. The carry of `scripts/merge.sh` serves the time before that run has ended, and a chain of several rebases.
 
-The carried run tested the task on an older `main`. The `merge_group` run in GitHub's merge queue is the safety net, because it never carries: it runs the range on the merged tree, on the commit that `main` moves to. The workflow `integration` has no run on `main`. So the queue run on the merge commit, which `scripts/merge.sh` reads after the merge, replaces two steps of the global task skill:
+The carried run tested the task on an older `main`. The `merge_group` run in GitHub's merge queue is the safety net, because it never carries: it runs the range on the merged tree, on the commit that `main` moves to. The workflow `integration` has no run on `main`. So the queue runs on the merge commit say whether `main` is green. `scripts/merge.sh` reads the one of `integration.yml` after the merge. `scripts/main-green.mjs` of the global task skill reads those of `ci.yml` and `integration.yml`, and the coordinator runs it in the main checkout:
 
-*   The check of the newest `integration` run on `main` before a heavy merge.
-*   The wait for the `integration` run on `main` after a carried merge.
+*   Before a heavy merge: `node <skill folder>/scripts/main-green.mjs --full daily.yml`.
+*   After a merge: `node <skill folder>/scripts/main-green.mjs --commit <merge commit>`.
+*   Both get `--optional 'helper-build (macos)'` only when GitHub cancelled that job, such as when no macOS machine came. A failed macOS build counts, and `helper-compare` is never optional.
 
 A failed queue run on a merge commit counts as a red `main`. The coordinator opens a fix task at once. No heavy pull request joins GitHub's merge queue or merges until a fix has merged with a passing queue run. The one exception is the fix itself.
 
@@ -356,11 +382,11 @@ These lines end a run without a merge that holds, or after a merge that the rang
 *   `ERROR: the integration run of PR #<n> failed on <head> before the merge queue took it, auto-merge is off`: the pull request is open and needs a fix. With `was cancelled` in place of `failed`, the run needs a new start and no fix: `gh run rerun <run id>`. When the line ends with `auto-merge is still on`, the call that turns it off failed. The coordinator then turns it off by hand before any push, because GitHub can otherwise merge a later push whose records nobody checked.
 *   `ERROR: PR #<n> is merged, but the integration run of the merge queue on <commit> is <state>`: the merge stands. `failure` is a red `main`, as described above. For `cancelled`, `unfinished`, `missing` or `unreadable`, read the run on that commit, and treat it as failed until it has passed.
 
-After an `ERROR:` line, the coordinator never runs `scripts/merge.sh` again for the same attempt. It confirms the merge as the merge section of the global task skill says. After a timeout or a drop error, the pull request can still be in GitHub's merge queue or on auto-merge, so the coordinator repeats the confirmation until the state is `MERGED` or the pull request is out of GitHub's merge queue with no auto-merge request. Only then does a dropped pull request go back to the ledger queue for a new attempt, after a rebase when it conflicts with `main` (rule 6).
+After an `ERROR:` line, the coordinator never runs `scripts/merge.sh` again for the same attempt. It confirms the merge as the merge section of the global task skill says. After a timeout or a drop error, the pull request can still be in GitHub's merge queue or on auto-merge, so the coordinator repeats the confirmation until the state is `MERGED` or the pull request is out of GitHub's merge queue with no auto-merge request. Only then does a dropped pull request go back to the ledger queue for a new attempt, after a rebase when one of the three reasons of rule 6 holds.
 
 Never run `gh pr merge` directly, also not to add a pull request to GitHub's merge queue.
 
-Ready tasks that conflict neither with `main` nor with each other join GitHub's merge queue together, up to three, the oldest ready task first. `git merge-tree --write-tree` shows a conflict between two branches with exit 1. This replaces the order of one task at a time in the global task skill. Each `scripts/merge.sh` runs from the worktree of its own task, because it reads `FETCH_HEAD`, which each worktree has for itself. A ready task is rebased only on a real conflict or when a gate file on `main` changed (rule 6). No task joins ahead of a task whose `integration` run is still going, unless `scripts/merge.sh --dry-run` accepts that task through the carry. A pull request that changes a gate file joins GitHub's merge queue last, and no other pull request joins until it has merged. `scripts/merge.sh` compares the gate files with `main` when a pull request joins. That can be before the gate change ahead has merged, so a pull request that joins behind it can merge with an `integration` run of the old gate files.
+Ready tasks that conflict neither with `main` nor with each other join GitHub's merge queue together, up to three, the oldest ready task first. `git merge-tree --write-tree` shows a conflict between two branches with exit 1. This replaces the order of one task at a time in the global task skill. Each `scripts/merge.sh` runs from the worktree of its own task, because it reads `FETCH_HEAD`, which each worktree has for itself. A ready task is rebased only for the three reasons of rule 6. No task joins ahead of a task whose `integration` run is still going, unless `scripts/merge.sh --dry-run` accepts that task through the carry. A pull request that changes a gate file joins GitHub's merge queue last, and no other pull request joins until it has merged. `scripts/merge.sh` compares the gate files with `main` when a pull request joins. That can be before the gate change ahead has merged, so a pull request that joins behind it can merge with an `integration` run of the old gate files.
 
 Without GitHub's merge queue, the coordinator merges the ready tasks one at a time, the oldest first, with the same wait for a running `integration` run. After each merge, it rebases every other ready task (rule 6).
 
@@ -393,26 +419,37 @@ A task starts only when every task that it depends on has merged to `main`. A bu
 Reviewers tag findings `[P0]` (blocker), `[P1]` (defect), `[P2]` (polish) or `[P3]` (nit).
 
 *   When no P0 or P1 is open, the reviewer answers with `[✅ LGTM]` as its first line. It lists any P2 or P3 findings after that line.
-*   The builder posts P2 and P3 findings in a `## Follow-ups` record (rule 3). It fixes one only when the fix is trivial and clearly right.
+*   The builder posts P2 and P3 findings in a `## Follow-ups` record (rule 3). It fixes one only when the fix is trivial and clearly right. In the one diff round of a small change, it fixes none (rule 15).
 *   The coordinator collects the follow-ups that matter from those records into one follow-up Macro task.
 
 ### 14. Spec review: at most 2 rounds
+
+Only a full change has a spec review (rule 3), and round 2 runs only when round 1 has a P0 or P1.
 
 When a P0 or P1 is still open after round 2, the builder records it in the checklist, under a `## Known risks` heading above the legend line, and in a `### Known risks` section of the last spec round. The builder ends that round with `Final verdict: known risks` and implements. The diff reviewer still checks each known risk against the code and raises it at its real severity.
 
 ### 15. Diff review: at most 3 rounds
 
+In a full change, the diff rounds come before the pull request opens, and the code review follows. In a small change, the pull request opens after the build. The code review and its fixes come first, then one diff round reviews the whole change on the final head, also when the code review found nothing. A P0 or P1 in that round escalates when the change stays small, and a P2 or P3 becomes a follow-up only. When its reviewer makes the change full, it counts as the first of the three rounds, the builder fixes its P0 and P1, and a second code review follows after the last one.
+
 When a P0 or P1 is still open after round 3, the builder stops and escalates to the coordinator. The coordinator decides, or brings the finding to the owner. Each decision has one path:
 
 *   Contest: the finding goes into the `## Coordinator decisions` record, with the evidence and an `Accepted by:` line (rule 17). One decision round follows.
-*   Approve a fix: the builder makes that fix. One decision round follows.
+*   Approve a fix: the builder makes that fix. One decision round follows, or in a small change the `(fix-diff)` round of rule 16.
 *   Stop: the coordinator closes the pull request and splits or drops the Macro task.
 
-A P0 or P1 in the decision round goes to the owner. A `(decision)` round runs only when a `## Coordinator decisions` record has an entry for it with `Accepted by: coordinator` or `Accepted by: owner`.
+A P0 or P1 in the decision round goes to the owner. A `(decision)` round runs only when a `## Coordinator decisions` record has an entry for it with `Accepted by: coordinator` or `Accepted by: owner`. The review of a plan that rule 3 asks for after the build is such a round, with an entry too.
 
 ### 16. One fix-diff review after the code review
 
-The code-review fixes get one diff-review round whose input is `git diff <last reviewed head>`, the fixes only. It does not count toward the cap of rule 15. The builder escalates a P0 or P1 from this round as in rule 15.
+In a full change, the code-review fixes get one diff-review round whose input is `git diff <last reviewed head>`, the fixes only. It does not count toward the cap of rule 15. The builder escalates a P0 or P1 from this round as in rule 15.
+
+In a small change, the one round of rule 15 reviews them with the rest. In a small change, a commit after the one round gets a `(fix-diff)` round over that commit in the same way, also when the coordinator approved the fix. The reviewer of that round also judges the commit by the lists of rule 3. When it makes the change full, the builder escalates to the coordinator.
+
+A second code review of the same head runs in two cases only: a full change whose first review found nothing at all, or a first review with no important finding that was denied a read that it needed. The code review that follows when the one diff round makes a small change full does not count here. It always runs, also on the same head, and its record is `## Code review (continued)`.
+
+*   An important finding has the severity `important` or no severity, or is a nit whose triage says "treated as important".
+*   A denied read means that the permissions refused the read of a file of the repository, the skill or the round folder that the review needed. A page or a service that it did not reach does not count.
 
 ### 17. Contested findings are not raised again
 
@@ -462,15 +499,15 @@ Other repositories of the owner use this process. These rules come from problems
 *   Create worktrees with `--no-track`, so task branches do not track `main`.
 *   Keep tests away from real user data, real servers, SSH keys of the user and virtual machines outside their own names. Use temporary folders.
 
-Subagents cannot start their own subagents. The per-task runner is a Workflow script, not a subagent, so it starts every reviewer. After a runner escalates, the task goes on in the manual flow of the global task skill, where the coordinator starts them.
+Subagents cannot start their own subagents. The per-task runner is a program, `runner.mjs`, not a subagent, so it starts every reviewer, each as a session of its own. After a runner escalates, the task goes on in the manual flow of the global task skill, where the coordinator starts them.
 
 ## Enforcement
 
 *   `.githooks/pre-push` runs `scripts/check.sh` (rule 9).
 *   GitHub does not check the records, because they are private (rule 3). Only `scripts/merge.sh` does, on the computer that holds the round folder. So the guard hook below and rule 8 are all that stop a merge that does not go through `scripts/merge.sh`.
 *   A change to a workflow with a write token, `release.yml` or `advisory-feeds.yml`, waits for the owner's acceptance, as for a gate file.
-*   `scripts/merge.sh` checks the items in rule 8, the verdict rule of rule 4 on every round among them. It does not count review rounds, read `## Follow-ups` records or examine how the branch was updated, apart from the range-diff and the commit counts of a scripted `(rebase)` round and the rule 5 check after the round, which the carry of rule 8 recomputes. The reviewed code of the old head stays a check of the review rounds (rule 6). The coordinator makes sure that those hold.
-*   `.claude/settings.json` runs `.claude/hooks/guard-bash.sh` before every shell command that an agent runs. It is not yet known whether that covers the agents that a Workflow run starts, such as the builder steps of the global task skill's runner, which push and open pull requests. The first real run of the runner settles it. The pre-push hook and `scripts/merge.sh` hold either way.
+*   `scripts/merge.sh` checks the items in rule 8, the verdict rule of rule 4 on every round among them. It does not check the change size or the plan review of a helper change (rule 3), count review rounds, read `## Follow-ups` records or examine how the branch was updated, apart from the range-diff and the commit counts of a scripted `(rebase)` round and the rule 5 check after the round, which the carry of rule 8 recomputes. The reviewed code of the old head stays a check of the review rounds (rule 6). The coordinator makes sure that those hold.
+*   `.claude/settings.json` runs `.claude/hooks/guard-bash.sh` before every shell command that an agent runs. It is not yet known whether that covers the sessions that the global task skill's runner starts, such as its builder steps, which push and open pull requests. The first real run of the runner settles it. The pre-push hook and `scripts/merge.sh` hold either way.
 
 The guard hook denies these commands:
 
