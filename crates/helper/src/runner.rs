@@ -12,6 +12,8 @@
 //! with a temporary folder, a fake program runner and a fixed clock. Every file change goes through
 //! [`crate::fsops`], and every program through [`crate::run`].
 
+use std::cell::Cell;
+use std::ops::ControlFlow;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
@@ -20,21 +22,28 @@ use protocol::parse::approvers::ApproversError;
 use protocol::parse::passwd_shadow::Letter;
 use protocol::recipe::{
     self, ACCOUNT_DIR, Account, Action, Call, Check, DROP_IN_DIR, Expiry, Folder, Guard, Keep,
-    Place, PlanId, Ruleset, TABLES_DIR, Table, Undo,
+    Place, PlanId, Ruleset, TABLES_DIR, TABLES_FAILED, Table, Undo,
 };
 use protocol::tables::Program;
 
 use crate::fsops;
-use crate::inspect::{self, PENDING_DIR, STATE_DIR};
+use crate::inspect::{self, Host, PENDING_DIR, RealHost, STATE_DIR};
 use crate::run::{self, Output, RunError};
 use crate::saved::Saved;
 use crate::signature::{RealSigEnv, SigEnv};
+use crate::tries;
 use crate::write::{LOAD_LOCK_WAIT, LOCK_WAIT, RULESET_LOCK_WAIT};
 
 /// What the write modes need from the machine, the checks of a signed plan included.
 pub trait Target: SigEnv {
     /// Runs a program and captures its standard output: [`run::run`].
     fn capture(&self, program: Program, args: &[&str]) -> Result<Output, RunError>;
+    /// Runs a program and keeps its standard error too: [`run::run_with_stderr`].
+    fn run_with_stderr(
+        &self,
+        program: Program,
+        args: &[&str],
+    ) -> Result<(Output, Vec<u8>), RunError>;
     /// Runs a program with its standard output to `/dev/null`: [`run::status`].
     fn status(&self, program: Program, args: &[&str]) -> Result<Option<i32>, RunError>;
     /// Runs a program with `input` on its standard input: [`run::run_with_input`].
@@ -70,14 +79,28 @@ pub trait Target: SigEnv {
     fn load_lock_wait(&self) -> Duration;
     /// The longest wait of `load-ruleset` for its lock, [`RULESET_LOCK_WAIT`].
     fn ruleset_lock_wait(&self) -> Duration;
-    /// Waits before a new round of `load-tables`.
+    /// Waits before a new round of `load-tables`, or before a new try of a listing.
     fn pause(&self, time: Duration);
-    /// The clock that the time of the rounds of `load-tables` is measured with.
+    /// The clock that the time of the rounds of `load-tables` and of the listings is measured with.
     fn instant(&self) -> Instant;
+    /// The time that is left for the new tries of the listings of this call, those of
+    /// [`Target::read_fact`] included. It starts at [`tries::RETRY_TIME`].
+    fn retry_time(&self) -> &Cell<Duration>;
 }
 
-/// The machine the helper runs on.
-pub struct RealTarget;
+/// The machine the helper runs on, for one call of the helper.
+pub struct RealTarget {
+    /// The machine of the facts. The reads and the listings share its time for new tries.
+    host: RealHost,
+}
+
+impl Default for RealTarget {
+    fn default() -> Self {
+        Self {
+            host: RealHost::new(),
+        }
+    }
+}
 
 impl SigEnv for RealTarget {
     fn host_key_files(&self) -> Vec<Vec<u8>> {
@@ -96,6 +119,14 @@ impl SigEnv for RealTarget {
 impl Target for RealTarget {
     fn capture(&self, program: Program, args: &[&str]) -> Result<Output, RunError> {
         run::run(program, args)
+    }
+
+    fn run_with_stderr(
+        &self,
+        program: Program,
+        args: &[&str],
+    ) -> Result<(Output, Vec<u8>), RunError> {
+        run::run_with_stderr(program, args)
     }
 
     fn status(&self, program: Program, args: &[&str]) -> Result<Option<i32>, RunError> {
@@ -136,7 +167,7 @@ impl Target for RealTarget {
     }
 
     fn read_fact(&self, fact: Fact, argument: Option<&str>) -> String {
-        inspect::run(fact, argument.as_slice()).unwrap_or_default()
+        inspect::run_on(&self.host, fact, argument.as_slice()).unwrap_or_default()
     }
 
     fn self_cgroup(&self) -> Option<String> {
@@ -166,6 +197,10 @@ impl Target for RealTarget {
     fn instant(&self) -> Instant {
         Instant::now()
     }
+
+    fn retry_time(&self) -> &Cell<Duration> {
+        self.host.retry_time()
+    }
 }
 
 /// The standard output of a call that exited 0, else `None`: the shell's `x=$(...) || ...`.
@@ -194,6 +229,62 @@ fn exit_code(target: &dyn Target, call: &Call) -> Option<i32> {
 /// Whether a call started and exited 0.
 fn works(target: &dyn Target, call: &Call) -> bool {
     exit_code(target, call) == Some(0)
+}
+
+/// The standard output of a listing of `nft`, or the error line of its last try, which is empty when
+/// `nft` gave none. A listing that failed, or whose output is `wrong`, is tried again ([`tries`]).
+/// With `text_ends`, an error text of `nft` ends the tries.
+fn listing(
+    target: &dyn Target,
+    call: &Call,
+    wrong: fn(&str) -> bool,
+    text_ends: bool,
+) -> Result<String, String> {
+    let words = call.words();
+    let words: Vec<&str> = words.iter().map(String::as_str).collect();
+    let listed = tries::until_answer(
+        target.retry_time(),
+        || target.instant(),
+        |time| target.pause(time),
+        || match target.run_with_stderr(call.program(), &words) {
+            Ok((out, _)) if out.success() => {
+                let text = out.text();
+                if wrong(&text) {
+                    ControlFlow::Continue(String::new())
+                } else {
+                    ControlFlow::Break(Ok(text))
+                }
+            }
+            Ok((out, stderr)) => {
+                let why = tries::error_line(&stderr);
+                if text_ends && tries::gave_a_reason(out.code, &stderr) {
+                    ControlFlow::Break(Err(why))
+                } else {
+                    ControlFlow::Continue(why)
+                }
+            }
+            Err(_) => ControlFlow::Break(Err(String::new())),
+        },
+    );
+    listed.unwrap_or_else(|(why, _)| Err(why))
+}
+
+/// The names of the loaded tables, or the reason why `nft` does not say. The command names no table,
+/// so an error text answers nothing, and the listing is tried again after one.
+fn list_tables(target: &dyn Target) -> Result<String, String> {
+    listing(target, &Call::ListTables, tries::lists_a_table_twice, false).map_err(|why| {
+        if why.is_empty() {
+            TABLES_FAILED.to_string()
+        } else {
+            format!("{TABLES_FAILED}: {why}")
+        }
+    })
+}
+
+/// Whether `nft` finds the table. An error text ends the tries, because a table that is not there
+/// gives one. [`load_table`] does not use this, because `load-tables` has rounds of its own.
+fn finds_table(target: &dyn Target, table: &Table) -> bool {
+    listing(target, &Call::FindTable(table.clone()), |_| false, true).is_ok()
 }
 
 /// The path of a folder of a recipe on this machine.
@@ -314,9 +405,9 @@ pub fn main_pid(target: &dyn Target, plan: &PlanId) -> String {
     output(target, &Call::ReadMainPid(plan.clone())).unwrap_or_default()
 }
 
-/// Whether the table is loaded, or `None` when `nft` does not say.
-pub fn table_loaded(target: &dyn Target, table: &Table) -> Option<bool> {
-    output(target, &Call::ListTables).map(|tables| recipe::lists_table(&tables, table))
+/// Whether the table is loaded, or the reason why `nft` does not say.
+pub fn table_loaded(target: &dyn Target, table: &Table) -> Result<bool, String> {
+    list_tables(target).map(|tables| recipe::lists_table(&tables, table))
 }
 
 /// Loads the bytes of a table file. A table that is loaded stays in place ([`Ruleset::in_place`]).
@@ -386,15 +477,9 @@ fn check(target: &dyn Target, check: &Check) -> Result<(), String> {
             let value = target.read_fact(Fact::Listening, Some(&port.to_string()));
             recipe::judge_port(&value, *port)
         }
-        Check::TableAbsent(table) => {
-            recipe::judge_table_absent(output(target, &Call::ListTables).as_deref(), table)
-        }
-        Check::TableLoaded(table) => {
-            recipe::judge_table_loaded(works(target, &Call::FindTable(table.clone())), table)
-        }
-        Check::TableRemoved(table) => {
-            recipe::judge_table_removed(output(target, &Call::ListTables).as_deref(), table)
-        }
+        Check::TableAbsent(table) => recipe::judge_table_absent(&list_tables(target)?, table),
+        Check::TableLoaded(table) => recipe::judge_table_loaded(finds_table(target, table), table),
+        Check::TableRemoved(table) => recipe::judge_table_removed(&list_tables(target)?, table),
         Check::TableLasts => {
             recipe::judge_boot_unit(output(target, &Call::ReadBootUnit).as_deref())?;
             recipe::judge_drop_ins(output(target, &Call::ReadDropIns).as_deref())?;

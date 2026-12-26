@@ -40,6 +40,8 @@ pub mod signature;
 #[cfg(all(test, target_os = "linux"))]
 #[path = "../../cli/tests/support/skip.rs"]
 mod skip;
+#[cfg(target_os = "linux")]
+mod tries;
 pub mod way_in;
 #[cfg(target_os = "linux")]
 pub mod write;

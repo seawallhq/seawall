@@ -59,6 +59,7 @@ mod linux {
     ) -> i32 {
         // A write mode prints nothing on stdout. A failure prints its one line, and a failed write of
         // that line still exits with the mode's code.
+        let target = RealTarget::default();
         let result = match command {
             Command::Inspect { fact, arguments } => {
                 return match inspect::run(*fact, arguments) {
@@ -92,19 +93,18 @@ mod linux {
                 plan_id,
                 delay,
             } => signed_input(input)
-                .and_then(|input| write::apply(&RealTarget, *step, words, plan_id, *delay, &input)),
+                .and_then(|input| write::apply(&target, *step, words, plan_id, *delay, &input)),
             Command::Cancel {
                 step,
                 words,
                 plan_id,
                 delay,
-            } => signed_input(input).and_then(|input| {
-                write::cancel(&RealTarget, *step, words, plan_id, *delay, &input)
-            }),
-            Command::Confirm { plan_id } => write::confirm(&RealTarget, plan_id),
-            Command::Reverse { plan_id } => write::reverse(&RealTarget, plan_id),
-            Command::LoadTables => write::load_tables(&RealTarget),
-            Command::LoadRuleset { file } => write::load_ruleset(&RealTarget, file.as_deref()),
+            } => signed_input(input)
+                .and_then(|input| write::cancel(&target, *step, words, plan_id, *delay, &input)),
+            Command::Confirm { plan_id } => write::confirm(&target, plan_id),
+            Command::Reverse { plan_id } => write::reverse(&target, plan_id),
+            Command::LoadTables => write::load_tables(&target),
+            Command::LoadRuleset { file } => write::load_ruleset(&target, file.as_deref()),
         };
         match result {
             Ok(()) => EXIT_OK,

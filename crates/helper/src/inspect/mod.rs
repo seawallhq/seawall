@@ -11,8 +11,8 @@
 //! [`crate::parse_args`] and [`crate::parse_batch`] refuse the fact before.
 
 use std::cell::Cell;
-use std::collections::HashSet;
 use std::io::{self, Read, Write};
+use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime};
 
@@ -28,6 +28,7 @@ use crate::files;
 use crate::fsops::{self, FsError, Kind, Loops, Meta};
 use crate::run::{self, Output, RunError};
 use crate::signature::{self, APPROVERS_FILE};
+use crate::tries::{self, RETRY_TIME};
 use crate::{BatchEntry, PREFIX, argument_reason};
 
 mod accounts;
@@ -130,7 +131,8 @@ pub trait Host {
     /// Waits before the next try of a read.
     fn pause(&self, time: Duration);
     /// The time that is left for the new tries of [`ruleset`], for all facts read through this host.
-    /// It starts at [`RULESET_RETRY_TIME`].
+    /// The listings of `apply`, `confirm` and `reverse` share it when the host belongs to a
+    /// [`crate::runner::RealTarget`]. It starts at [`RETRY_TIME`].
     fn retry_time(&self) -> &Cell<Duration>;
     /// The approvers file after its file checks: [`signature::read_approvers`].
     fn approvers_file(&self) -> Result<Vec<u8>, ApproversError>;
@@ -154,7 +156,7 @@ pub(crate) struct RealHost {
 impl RealHost {
     pub(crate) fn new() -> Self {
         Self {
-            retry_time: Cell::new(RULESET_RETRY_TIME),
+            retry_time: Cell::new(RETRY_TIME),
         }
     }
 }
@@ -430,100 +432,57 @@ fn exit_code(host: &dyn Host, program: Program, args: &[&str]) -> (Option<i32>, 
     }
 }
 
-/// How often [`ruleset`] runs `nft` before it gives up, and its pause between two runs.
-const RULESET_TRIES: u32 = 10;
-const RULESET_PAUSE: Duration = Duration::from_millis(200);
-/// How long the new tries of one call of the helper may take, a batch included. The gateway waits 30
-/// seconds for a fact and 120 seconds for a batch, and a listing of many rules can take seconds.
-const RULESET_RETRY_TIME: Duration = Duration::from_secs(5);
-
 /// The output of `nft list ruleset`. The reason of a failure has the exit code and the first line
 /// that `nft` wrote to its standard error, or the system's error when `nft` does not start.
 ///
-/// Another program can change the rules while `nft` lists them. `nft` 1.0.2 then sometimes exits 1
-/// with no text, and `nft` 1.1.3 sometimes exits 0 with a listing that has a table twice and lacks
-/// rules. So each failed listing is dropped and tried again, up to [`RULESET_TRIES`] times. A new
-/// try starts only when one as long as the last fits into the [`Host::retry_time`] that is left, so
-/// the other facts of a batch keep their time.
+/// Another program can change the rules while `nft` lists them, so each failed listing is dropped and
+/// tried again ([`tries`]), also after an error text. The facts of a batch share
+/// [`Host::retry_time`], so the other facts keep their time.
 fn ruleset(host: &dyn Host) -> Result<String, Cannot> {
-    let left = host.retry_time();
-    let mut tries = 1;
-    let mut start = host.instant();
-    loop {
-        let (out, stderr) = host
-            .run_with_stderr(Program::Nft, &["list", "ruleset"])
-            .map_err(|e| Cannot(format!("nft list ruleset failed: {e}")))?;
-        let took = host.instant().duration_since(start);
-        // The first try is free, and any other has its pause in its time.
-        let next = if tries == 1 {
-            took + RULESET_PAUSE
-        } else {
-            left.set(left.get().saturating_sub(took));
-            took
-        };
-        // Another program is only a guess, so a reason that `nft` gave stands alone.
-        let named = out.code.is_some_and(|code| code != 0) && !error_line(&stderr).is_empty();
-        let listing = out.text();
-        let last = if !out.success() {
-            program_failure(out.code, &stderr)
-        } else if lists_a_table_twice(&listing) {
-            "a table is listed twice".to_string()
-        } else {
-            return Ok(listing);
-        };
-        if tries == RULESET_TRIES || next > left.get() {
-            let tries = match (tries, named) {
-                (1, true) => "1 try".to_string(),
-                (n, true) => format!("{n} tries"),
-                (1, false) => "1 try, the rules may have changed during it".to_string(),
-                (n, false) => format!("{n} tries, the rules may have changed during each of them"),
+    let listed = tries::until_answer(
+        host.retry_time(),
+        || host.instant(),
+        |time| host.pause(time),
+        || {
+            let (out, stderr) = match host.run_with_stderr(Program::Nft, &["list", "ruleset"]) {
+                Ok(ran) => ran,
+                Err(e) => {
+                    let reason = format!("nft list ruleset failed: {e}");
+                    return ControlFlow::Break(Err(Cannot(reason)));
+                }
             };
-            return Err(Cannot(format!("nft list ruleset failed: {last} ({tries})")));
-        }
-        start = host.instant();
-        host.pause(RULESET_PAUSE);
-        tries += 1;
-    }
+            // Another program is only a guess, so a reason that `nft` gave stands alone.
+            let named = tries::gave_a_reason(out.code, &stderr);
+            let listing = out.text();
+            if !out.success() {
+                ControlFlow::Continue((program_failure(out.code, &stderr), named))
+            } else if tries::lists_a_table_twice(&listing) {
+                ControlFlow::Continue(("a table is listed twice".to_string(), named))
+            } else {
+                ControlFlow::Break(Ok(listing))
+            }
+        },
+    );
+    listed.unwrap_or_else(|((last, named), tries)| {
+        let tries = match (tries, named) {
+            (1, true) => "1 try".to_string(),
+            (n, true) => format!("{n} tries"),
+            (1, false) => "1 try, the rules may have changed during it".to_string(),
+            (n, false) => format!("{n} tries, the rules may have changed during each of them"),
+        };
+        Err(Cannot(format!("nft list ruleset failed: {last} ({tries})")))
+    })
 }
 
-/// Whether a listing has two blocks `table <family> <name>` of one family and name, which no
-/// ruleset has.
-fn lists_a_table_twice(listing: &str) -> bool {
-    let mut seen = HashSet::new();
-    listing
-        .lines()
-        .filter(|line| line.starts_with("table "))
-        .map(|line| line.split_ascii_whitespace().take(3).collect::<Vec<_>>())
-        .any(|table| !seen.insert(table))
-}
-
-/// How a program failed: `exit <code>` with its [`error_line`], if any, or `ended by a signal`.
+/// How a program failed: `exit <code>` with its [`tries::error_line`], if any, or `ended by a signal`.
 fn program_failure(code: Option<i32>, stderr: &[u8]) -> String {
     let Some(code) = code else {
         return "ended by a signal".to_string();
     };
-    match error_line(stderr).as_str() {
+    match tries::error_line(stderr).as_str() {
         "" => format!("exit {code}"),
         line => format!("exit {code}: {line}"),
     }
-}
-
-/// The most bytes of a program's error text in a reason.
-const MAX_ERROR_LINE: usize = 200;
-
-/// The first line of a program's error text that is not blank, at most [`MAX_ERROR_LINE`] bytes of
-/// it. Each control character is a space, so the reason stays one line of printable text.
-fn error_line(stderr: &[u8]) -> String {
-    let text = String::from_utf8_lossy(stderr);
-    let line = text
-        .lines()
-        .map(|line| line.replace(char::is_control, " "))
-        .find(|line| !line.trim().is_empty())
-        .unwrap_or_default();
-    let line = line.trim();
-    line[..line.floor_char_boundary(MAX_ERROR_LINE)]
-        .trim_end()
-        .to_string()
 }
 
 /// The bytes that the files of one fact may still have.
@@ -599,6 +558,7 @@ mod tests {
     use super::os_release::OS_RELEASE;
     use super::testing::*;
     use super::*;
+    use crate::tries::lists_a_table_twice;
 
     /// The mark of a fact and its read change together.
     #[test]
