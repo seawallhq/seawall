@@ -64,7 +64,7 @@ The data comes from pins, so a result that uses it does not change with the advi
 | --- | --- |
 | `--machines <file>` | Required. The machines file. The command does not read `SEAWALL_RANGE_MACHINES` |
 | `--out <folder>` | Required. The new folder, which can be the `feed_dir` of an `[advisories]` table. The command refuses a path that exists, and a folder whose parent does not exist |
-| `--data-time <time>` | The time of the data, as `YYYY-MM-DDTHH:MM:SSZ`. The default is the time of the run. A time in the past gives old data |
+| `--data-time <time>` | The time of the data, as `YYYY-MM-DDTHH:MM:SSZ`. The default is the time of the run. A time in the past gives old data. The command refuses a time after the run |
 | `--empty` | Lists each release with no entry, which a reader takes as no data for that release |
 
 The options can come in any order, each at most once. The folder has the form that [crates/fetch](../fetch/README.md) writes:
@@ -73,7 +73,7 @@ The options can come in any order, each at most once. The folder has the form th
 *   `generations/<name>/meta.json`: the time, the checksum and the number of entries of each release. Its `url` is on the reserved domain `fixture.invalid`, and its `download_sha256` is the checksum of the machines file.
 *   `current`: a link to `generations/<name>`. The command makes it last, so a folder without it is not complete.
 
-Each `[image.<name>]` table gives one release, that of the machines that name the image. Its file has two fixes in the free archive: `planted_source` at `fixed_version` with `advisory_ids`, and the source `linux` at `kernel_fixed_version` with `kernel_advisory_ids`. "Move a pin" in [range/README.md](../../range/README.md) describes these keys. The key `boot_kernel_old` is required too, but the data does not hold it.
+Each `[image.<name>]` table gives one release, that of the machines that name the image. Its file has two fixes in the free archive: `planted_source` at `fixed_version` with `advisory_ids`, and the source `linux` at `kernel_fixed_version` with `kernel_advisory_ids`. "Move a pin" in [range/README.md](../../range/README.md) describes these keys. An id can stand only once in a key. The key `boot_kernel_old` is required too, but the data does not hold it. Its value has the form of a kernel release, such as `6.8.0-137-generic`.
 
 The checks of [crates/advisories](../advisories/README.md) run on the data before the command makes the folder. They also run on the pins with `--empty`. After a write error, the command removes the folder again. If a run was killed, delete its folder before you use the same path again.
 

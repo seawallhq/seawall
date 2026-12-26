@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Tests where the apt calls of range/provision.sh read from. It takes the functions out of the script and runs
 # them with sh and a stub apt-get, so it installs nothing. The cases are the settings and the source lists of
-# each role and phase, the one fallback to the snapshot archive, and the packages read from the plant scripts.
+# each role and phase, the one fallback to the snapshot archive, the second boot of a machine with a kernel of its
+# own, and the packages read from the plant scripts.
 #
 # check.sh runs this test when one of these changes: range/provision.sh crates/library-tool/tests/expected/
 # shellcheck disable=SC2016
@@ -214,6 +215,29 @@ has "a prefetch whose update fails" "$STAGE/apt/sources.list" \
 calls "a prefetch from the snapshot alone that fails" 0 "1" 'write_sources snapshot; prefetch a b; echo "$sources"' \
   "$download | http"
 same "a prefetch from the snapshot alone that fails: sources" "$(tail -n 1 "$work/out")" snapshot
+
+# The second boot, after the reboot into SEAWALL_BOOT_KERNEL: the script starts again in a new shell, and only the
+# files of the first boot tell it the sources. The branch comes out of the script, up to its else.
+{
+  printf 'uname() { echo 6.1-test; }\nsystemctl() { :; }\nmount_seed() { :; }\n'
+  sed -n '/^if \[ -e "\$stage\/rebooting" \]; then$/,/^else$/p' "$root/range/provision.sh" | sed 's/^else$/fi/'
+} >"$work/second-boot.sh"
+[ "$(grep -c '^fi$' "$work/second-boot.sh")" = 1 ] || fail "range/provision.sh has no branch of the second boot"
+export SECOND_BOOT="$work/second-boot.sh" SEAWALL_BOOT_KERNEL=6.1-test
+# second_boot <name> <live|snapshot> <want calls>: a plant download that fails on the second boot.
+second_boot() {
+  machine ubuntu noble planted
+  export STUB_FAIL=1
+  run "write_apt_conf; write_sources $2"
+  touch "$STAGE/rebooting"
+  run '. "$SECOND_BOOT"; prefetch a b; echo "$sources"'
+  same "$1: exit code" "$rc" 0
+  same "$1: calls" "$(cat "$STAGE/calls")" "$3"
+  same "$1: sources" "$(tail -n 1 "$work/out")" snapshot
+  [ ! -e "$STAGE/rebooting" ] || fail "$1: the marker file stays"
+}
+second_boot "a second boot with both archives" live "$download | mirror+file"$'\n'"$again"
+second_boot "a second boot with the snapshot alone" snapshot "$download | http"
 
 # Every apt call of the script goes through these functions, and live comes only after the update.
 same "the calls of apt-get" "$(grep -cE '^[^#]*apt-get -y ' "$root/range/provision.sh")" 1

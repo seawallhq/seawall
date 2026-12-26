@@ -2374,7 +2374,8 @@ Ubuntu 26.04 LTS adds three machines.
     An image can have the key `codename`, the release name of its apt suites, such as `trixie`.
     Each image also has the pins of the range's fixed advisory data: `planted_source`, `advisory_ids`, `kernel_fixed_version`, `kernel_advisory_ids` and `boot_kernel_old`.
     The two lists of ids are one string each, with one blank between two ids, because the format has no lists.
-    `seawall-library advisories-fixture` refuses an image without one of these pins, and `up.sh` does not read them ([check_library_advisories.md](check_library_advisories.md), "Testing").
+    `up.sh` refuses an unknown key of an image, and reads only the names of these pins.
+    `seawall-library advisories-fixture` refuses an image without one of them ([check_library_advisories.md](check_library_advisories.md), "Testing").
 *   **`range/scope.toml`** lists every machine of `machines.toml`, the `default` machines included, so the check of `up.sh` that both files name the same machines and ports stays as it is.
     Each target has `profile = "strict"`.
     The copy of a run lists only the machines that `up.sh` started.

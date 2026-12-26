@@ -257,6 +257,19 @@ for m in $all_machines; do
   ports="$ports $port"
 done
 
+# The keys of every image, also of one that no machine of this start has. up.sh reads only the names of the
+# advisory pins, planted_source and those after it: seawall-library advisories-fixture checks their values.
+image_keys=$(printf '%s\n' "$conf" | awk '$1 ~ /^image\./ { print $1, $2 }')
+while read -r image key; do
+  case "$key" in
+    "" | url | sha256 | planted_package | planted_version | fixed_version | apt_snapshot | codename) ;;
+    planted_source | advisory_ids | kernel_fixed_version | kernel_advisory_ids | boot_kernel_old) ;;
+    *) die "$machines_file: [$image] has the unknown key $key" ;;
+  esac
+done <<EOF
+$image_keys
+EOF
+
 # distributions_of <list> <known>: one line per entry of the comma-separated list, with its first -
 # as a blank. The status is 1 when an entry is empty, is given twice or is no line of <known>.
 distributions_of() {
@@ -838,13 +851,14 @@ start_machine() {
 # provision script installs the helper last, so the answer also means that the packages,
 # the accounts and the plants are in place.
 
-# step_report <console> <elapsed seconds> [ready]: the seconds of each step of a start, such as
-# "boot 21 s, package-lists 5 s, plants 90 s still running", from the marks that provision.sh writes to
-# the console. The step boot is the uptime at the first mark, and lasts until now without any mark. The
-# last step without a mark after it gets the rest of the elapsed time. With ready, it lacks the words
-# "still running": the helper answers a moment before the mark done.
+# step_report <console> <started> <elapsed seconds> [ready]: the seconds of each step of a start, such as
+# "boot 25 s, package-lists 5 s, plants 90 s still running", from the marks that provision.sh writes to
+# the console. The step boot lasts from <started>, the start of the machine in seconds since 1970, to the
+# first mark, so it has the time of the firmware and of the boot loader. Without any mark, it lasts until
+# now. The last step without a mark after it gets the rest of the elapsed time. With ready, it lacks the
+# words "still running": the helper answers a moment before the mark done.
 step_report() {
-  { cat "$1" 2>/dev/null || true; } | LC_ALL=C awk -v elapsed="$2" -v ready="${3:-}" '
+  { cat "$1" 2>/dev/null || true; } | LC_ALL=C awk -v started="$2" -v elapsed="$3" -v ready="${4:-}" '
     function add(name, seconds, more) {
       if (seconds < 0) seconds = 0
       total += seconds
@@ -852,7 +866,7 @@ step_report() {
     }
     { sub(/\r$/, "") }
     /^seawall-range: step [a-z-]+ [0-9]+ [0-9]+$/ {
-      if (last == "") add("boot", $5 + 0, "")
+      if (last == "") add("boot", $4 - started, "")
       else add(last, $4 - since, "")
       last = $3
       since = $4
@@ -912,7 +926,7 @@ wait_ready() {
       port=$(get "$m" ssh_port)
       console=$(cat "$run/$name.console-file")
       if grep -q 'seawall-range: provision failed' "$console" 2>/dev/null; then
-        steps=$(step_report "$console" "$(elapsed "$name")")
+        steps=$(step_report "$console" "$(cat "$run/$name.started")" "$(elapsed "$name")")
         steps=${steps##*, }
         echo "up.sh: the last output of provision.sh on $name:" >&2
         provision_output "$console" >&2
@@ -930,7 +944,7 @@ wait_ready() {
       if [ "$got" = "$want_sum" ]; then
         took=$(elapsed "$name")
         echo "up.sh: $name ready"
-        echo "up.sh: $name took $took seconds: $(step_report "$console" "$took" ready)"
+        echo "up.sh: $name took $took seconds: $(step_report "$console" "$(cat "$run/$name.started")" "$took" ready)"
       else
         next="$next $m"
       fi
@@ -940,7 +954,7 @@ wait_ready() {
     if [ "$(date +%s)" -ge "$deadline" ]; then
       for m in $pending; do
         name=$(get "$m" name)
-        steps=$(step_report "$(cat "$run/$name.console-file")" "$(elapsed "$name")")
+        steps=$(step_report "$(cat "$run/$name.console-file")" "$(cat "$run/$name.started")" "$(elapsed "$name")")
         echo "up.sh: $name not ready, the slowest step is $(slowest_step "$steps"): $steps" >&2
         echo "up.sh: the last output of provision.sh on $name:" >&2
         provision_output "$(cat "$run/$name.console-file")" >&2
