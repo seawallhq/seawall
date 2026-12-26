@@ -468,6 +468,9 @@ The executor and `crates/checks` use the same functions and tables and keep no c
 `Recipe::new(step, words, plan_id)` gives a title, the effect in plain words, what to make sure of first, the reason for the fix, its worst effect, the rights that it needs, and these lists:
 
 *   `before`: what must hold before anything changes.
+*   `first`: what the helper makes before it saves anything, also with a guard delay.
+    Only the firewall fix has an entry, the table folder.
+    The undo leaves it in place.
 *   `save`: what the helper keeps for the undo.
 *   `change`: the change, with the checks that it took effect.
 *   `keep`: what makes the change last over a restart.
@@ -480,6 +483,8 @@ The checks for password login and for the restricted port also read a fact throu
 `sentence()` says in one sentence what an action does.
 `undo_sentences()` says who takes the change back later, with which command, and what comes back.
 It also says that a restart of the gateway loses an applied plan, and names the `reverse` that root then runs on the target.
+For the firewall fix, it says last that the table folder stays after an undo.
+`apply` performs these lists and the fix card shows them, so neither has an action of its own.
 `Recipe::text` writes down everything that the recipe says, one quoted value for each line: the title, the effect, the preparation, the reason, the worst effect, the rights, the sentences of the undo, each action of each list, the marks of the table file, the undo for each case of the saved state, and the undo timer of a step with a guard delay.
 An action gives its sentence and each value that it holds, also the ones that the sentence leaves out, such as the words of a program, its input and the text of a file.
 `Recipe::checksum` is the SHA-256 of that text, and the plan block holds it ("Approver-signed plans").
@@ -497,6 +502,7 @@ Each variant of `Action`, `Call` and `Check` has an arm there, so a new one does
 
 *   `OwnTable`: the firewall table is `manual-port-<port>`, with its rules in `/etc/seawall-manual`.
     Its own unit and a drop-in of `nftables.service` load it, so a person can remove it without knowing Seawall.
+    The text says that the commands do not make the table folder of Seawall.
     The unit has the `After=` and `Before=` lines of `helper/seawall-firewall.service` and waits for no mount.
     The drop-in does not close the gap of a reload: the port is open for a moment, and the text says so.
     The rules file has spaces where the recipe has tabs, because a shell can take a pasted tab as a completion key.

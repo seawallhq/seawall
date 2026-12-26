@@ -683,8 +683,8 @@ impl Difference {
     pub fn sentence(self) -> &'static str {
         match self {
             Self::OwnTable => {
-                "The firewall table has its own name and file, and its own small unit loads it \
-                 after a restart."
+                "The firewall table has its own name and file, its own small unit loads it after a \
+                 restart, and nothing here makes the folder /etc/seawall-target/nftables."
             }
             Self::PlainTimer => {
                 "The undo timer runs plain commands, and a restart of the server ends it."
@@ -741,6 +741,9 @@ pub struct Recipe {
     pub rights: Rights,
     /// What must hold before anything is changed or saved.
     pub before: Vec<Action>,
+    /// What the helper makes before it saves anything, also with an undo timer. The undo leaves it in
+    /// place. It is empty for a fix that needs nothing first.
+    pub first: Vec<Action>,
     /// What is kept for the undo.
     pub save: Vec<Action>,
     /// The change, with the checks that it took effect.
@@ -792,6 +795,7 @@ impl Recipe {
                 today: NO_LIMIT,
             },
             before: vec![Action::Check(Check::DropInFolder)],
+            first: Vec::new(),
             save: vec![Action::Keep(Keep::DropIn)],
             change: vec![
                 Action::Write(Place::SshDropIn, DROP_IN_TEXT.to_string()),
@@ -832,6 +836,7 @@ impl Recipe {
                 today: NO_LIMIT,
             },
             before: vec![Action::Check(Check::AccountExists(account.clone()))],
+            first: Vec::new(),
             save: vec![Action::Keep(Keep::Account(account.clone()))],
             change: vec![
                 Action::Run(Call::LockAccount(account.clone()), "usermod -L -e 1 failed"),
@@ -889,6 +894,7 @@ impl Recipe {
                 Action::Check(Check::NoFile(file.clone())),
                 Action::Check(Check::NoFile(mark.clone())),
             ],
+            first: vec![Action::MakeFolder(Folder::Tables)],
             save: vec![Action::Keep(Keep::Table(table.clone()))],
             change: vec![
                 Action::Run(
@@ -962,9 +968,10 @@ impl Recipe {
     }
 
     /// Who takes the change of the plan back later, with which command, and what comes back, then until
-    /// when that command works and who takes the change back after that. Each is one sentence.
+    /// when that command works and who takes the change back after that, and last what an undo leaves in
+    /// place ([`Recipe::first`]). Each is one sentence.
     /// [`Recipe::undo`] has the actions.
-    pub fn undo_sentences(&self, plan: &PlanId) -> [String; 3] {
+    pub fn undo_sentences(&self, plan: &PlanId) -> Vec<String> {
         let back = match &self.subject {
             Subject::Ssh => format!(
                 "puts the earlier {} back, or removes the file when there was none",
@@ -977,7 +984,7 @@ impl Recipe {
                 format!("removes the firewall table {table}, so the rules from before apply again")
             }
         };
-        [
+        let mut sentences = vec![
             format!("With \"seawall fix reverse {plan}\", an approver {back}."),
             "This works only while the gateway holds the plan, and a restart of the gateway loses an \
              applied plan."
@@ -986,7 +993,15 @@ impl Recipe {
                 "After a restart, root on the server takes the change back with \"{HELPER_PATH} \
                  reverse {plan}\"."
             ),
-        ]
+        ];
+        sentences.extend(self.first.iter().filter_map(|action| match action {
+            Action::MakeFolder(folder) => Some(format!(
+                "After an undo, the folder {} stays, also when this fix made it.",
+                folder.path()
+            )),
+            _ => None,
+        }));
+        sentences
     }
 
     /// Everything that the recipe says, one named value for each line: the title, the effect, the
@@ -1014,6 +1029,7 @@ impl Recipe {
                     today,
                 },
             before,
+            first,
             save,
             change,
             keep,
@@ -1040,6 +1056,7 @@ impl Recipe {
             text.value("undo-sentence", sentence);
         }
         text.list("before", before);
+        text.list("first", first);
         text.list("save", save);
         text.list("change", change);
         text.list("keep", keep);

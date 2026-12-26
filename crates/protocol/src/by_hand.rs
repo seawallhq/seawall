@@ -904,6 +904,8 @@ impl Form<'_> {
         let systemctl = |words: &str| format!("{SUDO}{} {words}", Program::Systemctl.name());
         let service = format!("{}.service", self.table());
 
+        // The list `first` has no part: it makes the folder of Seawall, and these commands have a folder of
+        // their own, which `keep` makes ([`Difference::OwnTable`]).
         let mut parts = self.looks(recipe);
         parts.push(part(
             Kind::Step,

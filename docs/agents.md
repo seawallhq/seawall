@@ -835,7 +835,7 @@ Undo          With "seawall fix reverse p0123456789abcdef", an approver puts
               After a restart, root on the server takes the change back with
               "/usr/local/sbin/seawall-helper reverse p0123456789abcdef".
 Valid until   2026-12-23T04:26:40Z
-Plan SHA-256  aea885cfba136776abcff315c827061f85857ea66ee7b0662d8986829d342339
+Plan SHA-256  2b1ecdbd5a03ed84ee98e32b6dad327c7bfc2fbb5e003f01d540c60cdf501d75
 Lost key      When a key is lost, remove it from the approvers file of every
               target first. Until the end of the plan, an attacker who holds
               the executor can still use this signed plan after the key is
@@ -860,7 +860,7 @@ The fix card has these rows:
 | `Can go wrong` | The worst effect of the step |
 | `Before` | What the person makes sure of before the approval |
 | `After` | The health checks of the plan, and what happens when they pass and when one fails |
-| `Undo` | Who takes the change back later, with which command, and what comes back. Then until when that command works, and the command for root on the server after a restart of the gateway |
+| `Undo` | Who takes the change back later, with which command, and what comes back. Then until when that command works, and the command for root on the server after a restart of the gateway. The firewall fix also names the folder that stays after an undo |
 | `Lost key` | What to do when the key of an approver is lost |
 | `Approve` | The command with which an approver approves the plan |
 
@@ -1284,6 +1284,7 @@ These differences from Seawall can come up, and no other:
 
 *   The firewall table has its own name, `manual-port-<port>`, with its own file, unit and drop-in.
     The port is open for a moment while `nftables.service` reloads.
+    The commands do not make the folder `/etc/seawall-target/nftables`.
 *   The undo timer runs plain commands.
     A restart of the server ends it.
     An SSH change that nobody confirmed then stays, and a firewall table that nobody confirmed is gone.
