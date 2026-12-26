@@ -1,0 +1,10 @@
+common 1
+own 7
+common { equals = "not-installed" }
+own fits { in = ["1 1 8192", "2 1 8192"] }
+own refuses { equals = "3 1 8192" }
+own fits { any_line = { 1 = { not_equals = "2" } } }
+own refuses { any_line = { 1 = { equals = "locked" } } }
+own fits { any_line = { 3 = { int_below = 8192 } } }
+own refuses { any_line = { 1 = { int_below = 2 } } }
+own refuses { any_line = { 4 = { equals = "8192" } } }

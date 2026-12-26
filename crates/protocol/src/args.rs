@@ -170,6 +170,16 @@ pub fn valid_table_id(s: &str) -> bool {
             .all(|&c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'_')
 }
 
+/// The form of a ruleset that `audit_ruleset` and `audit_ruleset_persisted` take:
+/// `^[a-z][a-z0-9-]{0,63}$`. Every entry of the table `audit_rulesets` has this form, now and later.
+pub fn valid_audit_ruleset(s: &str) -> bool {
+    let b = s.as_bytes();
+    b.len() <= 64
+        && b.first().is_some_and(u8::is_ascii_lowercase)
+        && b.iter()
+            .all(|&c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'-')
+}
+
 /// The form of a key of `config_value`: `^[A-Za-z/$][A-Za-z0-9_./$-]{0,63}$`. Every key of the table
 /// `config_keys` has this form, now and later.
 pub fn valid_config_key(s: &str) -> bool {

@@ -1,0 +1,9 @@
+common 2
+own 5
+common { word_missing = "a" }
+common { word_present = "a" }
+own fits { word_missing = "ntp=yes" }
+own fits { word_present = "local_rtc=yes" }
+own fits { equals = "ntp=yes synced=yes local_rtc=no" }
+own refuses { equals = "ntp=yes" }
+own refuses { word_missing = "ntp=yes synced=yes" }

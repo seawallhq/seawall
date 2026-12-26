@@ -921,11 +921,12 @@ At the first check that fails, it refuses the whole batch with exit 64 and one s
 A line whose first word is no fact that the helper knows does not refuse the batch.
 Its entry gets status `64`, and the batch goes on.
 The same holds for an unknown id: argument words in the form of an id that the helper's table does not hold.
-For `file_meta`, `glob_meta`, `kernel_cmdline` and `banner`, the form is one word that matches `^[a-z][a-z0-9_]{0,63}$`.
+For `file_meta`, `glob_meta`, `kernel_cmdline`, `banner`, `mount` and `mount_persisted`, the form is one word that matches `^[a-z][a-z0-9_]{0,63}$`.
+For `audit_ruleset` and `audit_ruleset_persisted`, it is one word that matches `^[a-z][a-z0-9-]{0,63}$`.
 For `pam_stack`, it is one word that matches `^[a-z][a-z0-9_-]{0,63}$`.
 For `apt_setting`, it is one word that matches `^[A-Za-z][A-Za-z0-9:_-]{0,63}$`.
 For `config_value`, it is a file id that matches `^[a-z][a-z0-9_]{0,63}$` and a key that matches `^[A-Za-z/$][A-Za-z0-9_./$-]{0,63}$`.
-Every entry of the seven tables has its form, so a new entry needs no new fact name.
+Every entry of these tables has its form, so a new entry needs no new fact name.
 A previous helper that has `inspect batch` still reads every fact and id it knows in a batch that holds a newer one.
 The gateway gives the read of an unknown fact or id the reason `helper_too_old` ("The gate.").
 A helper from before `inspect batch` refuses the whole call with exit 64 and `seawall-helper: unknown fact` and prints no entry.
@@ -940,7 +941,7 @@ The status is the single call's exit code (`0`, `1` or `64`), or `skipped` for a
 The deadline counts from the moment the input passed its checks, and an entry that has started runs to its end.
 For status 0, the bytes are the value of a single `inspect` without its final line feed.
 For status 1 and 64, they are the single call's stderr line without its line feed.
-For 64, that is `seawall-helper: unknown fact`, or `seawall-helper:` and the reason `the path id is not valid`, `the glob id is not valid`, `the PAM service is not valid`, `the file id with its key is not valid`, `the boot parameter is not valid`, `the banner id is not valid` or `the APT key is not valid`.
+For 64, that is `seawall-helper: unknown fact`, or `seawall-helper:` and the reason `the path id is not valid`, `the glob id is not valid`, `the PAM service is not valid`, `the file id with its key is not valid`, `the boot parameter is not valid`, `the banner id is not valid`, `the APT key is not valid`, `the audit ruleset is not valid` or `the mount id is not valid`.
 A `skipped` entry has no bytes.
 The batch exits 0 when it printed every header.
 When stdout cannot be written, it stops with exit 1 and the stderr line `seawall-helper: cannot write batch`.
@@ -991,8 +992,8 @@ The facts `package_versions` and `apt_sources` are in [check_library_advisories.
 | `file_meta` | Table `paths` | `absent`, or `<type> <mode> <owner> <group>`, mode in four octal digits, from `lstat` ("File metadata") |
 | `glob_meta` | Table `globs` | `absent` when nothing matches, or one line `<path> <type> <mode> <owner> <group>` per match of the entry's patterns, sorted by the path, no path twice ("File metadata") |
 | `scan` | 0 to 16 excluded paths, each `^/[A-Za-z0-9._/-]{1,200}$` without `..` | Per class: the lines, the count and the SHA-256, then `complete` or `incomplete <reason>` ("The scan") |
-| `mount` | Table `mounts` | `not-separate`, or `<fstype> <options>` of the mount at that exact point |
-| `mount_persisted` | Table `mounts` | The options of the next boot, from `findmnt --fstab` and the mount unit with its drop-ins (`systemctl cat`, because `systemctl show -p Options` prints the running options), or `none` |
+| `mount` | Table `mounts` | `not-separate`, or `<fstype> <options>` of the mount at that exact point, the last one when several cover it ("Mount options") |
+| `mount_persisted` | Table `mounts` | The options of the next boot, or `none`: from the mount unit with its drop-ins, and for `/dev/shm` from `/etc/fstab` ("Mount options") |
 | `unit` | Free: `^[A-Za-z0-9@._:-]{1,128}\.(service\|socket\|timer\|mount\|path\|target)$`, with no `@` right before the suffix: `systemctl show` refuses a template with no instance, such as `getty@.service` | `not-found` for an inactive unit that systemd does not find, or `<unit file state> <active state>`, with `-` for a unit with no unit file. A unit whose file was deleted while it runs is `- active`, never `not-found`. An alias gives the state of its target |
 | `active_units` | None | One line per loaded service unit that is `active`, `reloading`, `refreshing`, `activating` or `failed`: name, service type, active state, sub-state, `NRestarts`, sorted by the bytes of the name. The type is `-` for a unit that has none, such as a running service whose file was deleted. A service that reloads or refreshes still runs, so it is listed. A `deactivating` service is stopping and a service in `maintenance` is stopped, so both are left out, as an `inactive` one is. So are the instances of the services of the way in, whose names hold only numbers, unless one has failed: the call that reads the fact is one of them, and `units_unchanged` does not find it again after the step. A list with no service cannot be read: the helper takes it as an output that it cannot use, never as a clean value |
 | `listening_ports` | None | One line per listening TCP or UDP socket, each line once, sorted field by field, or `none`: protocol, port, `local` or `non-local`, the unit that opened the socket, such as `ssh.service` or `ssh.socket`, or `-` for an unknown one, and `ruled` (`yes` when accept rules of the running ruleset name the port for each address family that the socket serves, else `no`). "Firewall values" defines the last two |
@@ -1000,8 +1001,8 @@ The facts `package_versions` and `apt_sources` are in [check_library_advisories.
 | `seawall_tables` | None | One line per Seawall firewall file in `/etc/seawall-target/nftables/`: its table name and `loaded` or `missing` in the running ruleset, sorted, or `none` |
 | `kmod` | Free: `^[a-z0-9_-]{1,56}$` | `<loaded or not-loaded> <loadable, disabled or absent>` ("Kernel and boot values") |
 | `audit_status` | None | `not-installed`, or `<enabled flag> <failure flag> <backlog limit>` |
-| `audit_ruleset` | Table `audit_rulesets` | `complete` or `missing <n>`: the loaded rules from `auditctl -l`, normalised and with keys left out, against the table's rules for the running architectures |
-| `audit_ruleset_persisted` | Table `audit_rulesets` | The same against the rules that `augenrules` loads at boot |
+| `audit_ruleset` | Table `audit_rulesets` | `complete` or `missing <n>`: the loaded rules from `auditctl -l`, normalised and with keys left out, against the table's rules for the architecture that the helper is built for ("Audit rules") |
+| `audit_ruleset_persisted` | Table `audit_rulesets` | The same against the rules that `augenrules` loads at boot, from `/etc/audit/rules.d/*.rules` ("Audit rules") |
 | `time_sync` | None | `ntp=<yes or no> synced=<yes or no> local_rtc=<yes or no>` |
 | `kernel_release` | None | The running kernel release, from the `uname` system call: 1 to 64 of letters, digits, `.`, `+`, `_`, `~` and `-` |
 | `apparmor` | None | `disabled`, or `enabled <profiles in enforce> <in complain> <unconfined processes with a profile>` ("Kernel and boot values") |
@@ -1016,7 +1017,8 @@ The facts `package_versions` and `apt_sources` are in [check_library_advisories.
 That is 38 new facts here and 2 in the advisories document: 47 with the base design's 7.
 [check_library_catalogue.md](check_library_catalogue.md) names the facts that each check reads.
 
-**Declared facts.** The closed list also has the facts that the helper does not read yet, each marked in its own file.
+**Declared facts.** The closed list can also have facts that the helper does not read yet, each marked in its own file.
+It has none now.
 `Fact::from_name` does not give a declared fact, so every part that takes a fact by its name refuses it as an unknown one: the helper with `unknown fact` and exit 64, or status 64 in a batch, the gateway with `invalid_fact`, and the loaders of the area files and of the plants.
 The mark changes in the same change that adds the read.
 `scan` is not in the list.
@@ -1257,13 +1259,13 @@ Each new fact has a parser module in `crates/protocol/src/parse/` with fixtures 
 | `accounts`, `groups` | `/etc/passwd`, `/etc/shadow`, `/etc/group`, `/etc/login.defs` | `passwd_shadow`, and `shell_settings` for `UID_MIN` | built |
 | `shells`, `root_path`, `shell_settings` | `/etc/shells`, `/etc/login.defs`, `/etc/environment`, the login shell's files, and `/etc/passwd` and `/etc/group` for the names of `root_path` | `shell_settings`, `login_shell` for `shell_settings`, and `passwd_shadow` for the names | built |
 | `file_meta`, `glob_meta` | `lstat`, `getent passwd <uid>`, `getent group <gid>` | none | built |
-| `mount`, `mount_persisted` | `findmnt`, `findmnt --fstab`, `systemctl cat` of the mount unit | `findmnt`, `systemd_cat` (unit files with their drop-ins, the last `Options=` wins) | not built yet |
+| `mount`, `mount_persisted` | `findmnt`, `systemctl show` and `systemctl cat` of the mount unit, and `/etc/fstab` for `/dev/shm` and for a line that systemd has not read | `findmnt`, `systemd_show`, `systemd_cat` (unit files with their drop-ins, the last `Options=` wins) and `fstab` | built |
 | `unit`, `active_units` | `systemctl show` | `systemd_show` | built |
 | `listening_ports` | `ss -Hlntu --cgroup`, or `ss -Hlntu` when `ss` has no `--cgroup`, and `nft list ruleset` | `ss`, `cgroup`, `nft_input` | built |
 | `firewall_input`, `seawall_tables` | `nft list ruleset`, `/etc/seawall-target/nftables/` | `nft_input` | built |
 | `kmod` | `/proc/modules`, `modprobe -n -v --show-depends`, and whether `/lib/modules/<release>/modules.dep.bin` exists | `modprobe_d` | built |
-| `audit_status`, `audit_ruleset`, `audit_ruleset_persisted` | `auditctl -s`, `auditctl -l`, `/etc/audit/rules.d` | `audit_rules` | not built yet |
-| `time_sync` | `timedatectl show` | `timedatectl` | not built yet |
+| `audit_status`, `audit_ruleset`, `audit_ruleset_persisted` | `auditctl -s`, `auditctl -l`, `/etc/audit/rules.d` | `audit_rules` | built |
+| `time_sync` | `timedatectl show` | `timedatectl` | built |
 | `kernel_release` | `uname` | none | built |
 | `apparmor` | `/sys/module/apparmor/parameters/enabled`, `aa-status` | `apparmor` | built |
 | `kernel_cmdline` | `/proc/cmdline` | `cmdline` | built |
@@ -1318,6 +1320,170 @@ A line of `/etc/passwd`, `/etc/shadow` or `/etc/group` of an unexpected form mak
 The raw outputs of these sources on freshly provisioned clean machines of Debian 13 and Ubuntu 24.04 are in `crates/checks/tests/fixtures/range/`, and each parser copies its fixtures from them.
 The firewall fixtures of `nft_input` were recorded in containers, because the clean machines have no firewall.
 The fixtures of `ss -Hlntu --cgroup` were recorded in containers too, as the account of the check service in its unit.
+The fixtures of `findmnt` were recorded in containers too, because the clean machines have no hidden mount.
+
+### Mount options
+
+`mount` reads `findmnt -rn -o ID,PARENT,TARGET,FSTYPE,OPTIONS`.
+An empty listing exits 1 and never gives `not-separate`.
+A mount on a folder above can hide a mount, and `findmnt` still lists the hidden one.
+The order of the lines does not show which one is hidden, because `mount --move` keeps the place of a mount in the list.
+So the parser starts at the mount of `/` and follows the parents down to the folder, as the kernel does.
+A hidden mount gives `not-separate`.
+A mount that someone puts on `/` after the boot does not count, because the running processes keep their root below it.
+A repeated id, a parent that is not in the listing, a loop, or two mounts on one folder with the same parent exit 1.
+
+`mount_persisted` reads the mount unit, because systemd mounts from it at boot.
+The generator of systemd makes a unit from each line of `/etc/fstab`, and a unit file in `/etc/systemd/system` comes before that one.
+So the unit has the precedence decided already.
+`findmnt --fstab` does not: it lists both of two lines for one target, where systemd takes the first, and on Debian 13 it crashes on a line that it cannot parse.
+`systemctl show -p Options` is no source either, because it prints the running options.
+
+For every id but `dev_shm`, the helper runs `systemctl show` and then decides in this order:
+
+1.  A source that comes before the file of the loaded unit exits 1, because the next boot takes the mount from there.
+    systemd reads a unit file in `/etc/systemd/system` first, then the line of `/etc/fstab`, then a unit file in `/usr/local/lib/systemd/system`.
+    `NeedDaemonReload` stays `no` for a source that is new, so the helper looks for these itself and compares them with `FragmentPath`.
+    This also holds for a unit that systemd does not find yet.
+2.  `NeedDaemonReload=yes` exits 1, because the files of the loaded unit changed.
+3.  A unit that is masked until the boot only (`masked-runtime`) exits 1.
+    A unit that is not found or masked gives `none`.
+4.  A mount with no unit file, such as one made by hand, gives `none`.
+5.  `enabled-runtime` gives `none`.
+6.  `static`, `enabled`, `disabled` and `generated` give `none` when no other unit wants or requires the mount, as for a `noauto` line.
+    A disabled unit can still mount at boot, because `basic.target` requires `/var/tmp`.
+    So a disabled unit needs `basic.target`, `local-fs.target` or `sysinit.target` there, and exits 1 when only other units ask for the mount.
+    Otherwise the value is the last `Options=` of the `[Mount]` sections in `systemctl cat`, or `defaults` when it is empty.
+    A unit file or drop-in below `/run` that no generator of systemd wrote exits 1, because it is gone after the boot.
+7.  Any other state exits 1.
+
+systemd mounts `/dev/shm` itself with `nosuid,nodev` and makes no unit for it.
+`systemd-remount-fs` then applies the line of `/etc/fstab`, and a flag that the line lacks is lost.
+So `mount_persisted dev_shm` gives the options of the line, or `nosuid,nodev` when there is none, and never `none`.
+Two lines, or a line without options, exit 1.
+
+An option prints only when it is a known flag with no value.
+Any other option prints as `<blanked>`, because an option can hold a password, as `password=` of cifs does.
+A flag that a later opposite one cancels, as in `nodev,dev`, does not print.
+A file system type of an unusual form prints as `<blanked>` too.
+
+These facts have limits:
+
+*   On Debian 12, Ubuntu 22.04 and Ubuntu 24.04, systemd does not report a drop-in that was added without `systemctl daemon-reload`, so `mount_persisted` misses it.
+*   `user` and `users` imply `nosuid`, `nodev` and `noexec`, and `owner` and `group` imply `nosuid` and `nodev`.
+    `mount_persisted` prints only the options that are written, so a check for an implied one gives a false finding.
+*   A line with `x-systemd.automount` gives `none` for `mount_persisted`, and `mount` shows the type `autofs` until the first use.
+    Both are false findings.
+*   Another unit can want the mount and still not start at boot, or want it through a link in `/run`.
+    `mount_persisted` then gives options although the boot does not mount, except for a disabled mount unit.
+*   In a system container, the container manager mounts `/dev/shm`, and `mount_persisted dev_shm` does not see its options.
+*   In a container with a read-only `/sys`, systemd makes no mount unit for a line of `/etc/fstab` whose source is a device.
+    `mount_persisted` then exits 1 with the reason for a reload, also after `systemctl daemon-reload`.
+
+### Audit rules
+
+`AUDIT_RULES` in `crates/protocol/src/tables.rs` holds the rules of each entry of `audit_rulesets`.
+They follow the STIG rules that the catalogue names.
+`missing <n>` counts the table rules that are not covered.
+Where the helper cannot be sure, a rule counts as missing, so a finding can be false.
+
+The reader accepts only the lines of this list.
+They are the forms of the example rules that the `auditd` packages of the supported systems ship, and of the usual hardening guides.
+Every other line exits 1 with a reason, because it can take a rule away or end the load, and the fact is then not known.
+
+*   An empty line, and a comment with `#` as its first character.
+*   A setting alone in its line: `-D`, `-i`, `-c`, `--loginuid-immutable`, `-f` with `0`, `1` or `2`, `-e` with `1` or `2`, `-b` with a number, and `--backlog_wait_time` with a number up to 60000.
+*   A watch: `-w <path>`, then `-p <accesses>`, then `-k <key>`.
+    The last two can be left out.
+*   A rule: `-a always,exit` or `-a never,exit`, then `-F arch=b64` or `-F arch=b32`, then the options, then the key as `-k <key>` or `-F key=<key>`.
+    The two words after `-a` can change places, and `arch` and the key can be left out.
+    A key needs a system call or a path in the same rule.
+    The options are, in any order:
+    *   `-S` with names of system calls that the reader knows, which need `arch`, or with `all`.
+    *   `-F path=` or `-F dir=`, one of them and once, and with it `-F perm=`.
+        In a rule file, `perm` never stands with the name of a system call, because `auditctl` 4 adds the calls that `perm` stands for to the rule.
+    *   `-F auid>=<number>`, `-F auid=<number>`, and `-F auid=` or `-F auid!=` with `unset`, `-1` or `4294967295`.
+    *   `-F uid=` and `-F euid=` with a number or `root`.
+    *   `-F a0` to `-F a3` with `=` or `&` and a number.
+    *   `-F exit=` with `-EACCES`, `-EPERM`, `-EINVAL` or `-EIO`, and `-F success=` with `0` or `1`.
+    *   `-F exe=<path>` and `-F subj_type=<name>`.
+    *   `-C uid!=euid`, `-C euid!=uid` and `-C auid!=obj_uid`.
+*   `-a never,task` or `-a task,never`, with nothing more.
+*   `-a never,filesystem -F fstype=` with `tracefs` or `debugfs`.
+*   `-a never,user -F subj_type=<name>`.
+*   `-a always,exclude -F msgtype=` with `CRED_REFR` or `CRYPTO_KEY_USER`.
+
+In all of them, only spaces separate the words, and none stands at the start or the end of a line.
+A field is there once with each operator.
+A path is absolute, has at most 255 bytes, and holds only letters, digits and `._-+@:/`, with no empty part, `.` or `..`.
+A key has at most 128 letters, digits, `.`, `_` and `-`, and starts with a letter, a digit or `_`.
+
+These lines are also refused:
+
+*   A line above 6,142 bytes, because `auditctl` takes the rest of it for a new line.
+*   A line with a quote, a backslash or a control character, also the carriage return of a Windows line end.
+    A comment can have quotes, backslashes and tabs.
+*   A system call that the architecture of the server does not have, because `auditctl` ends the load there.
+    On `aarch64` this holds in a rule file also for a rule with a path, for all calls of `b64` or with `-S all`, and with a `perm` other than `x`.
+*   `dir` for a path that the table knows as a file, and `path` for one that it knows as a folder.
+*   In the rule files, a rule that is there twice, because `auditctl` ends the load at the second one.
+*   In the output of `auditctl -l`, a rule with `-a` that has a path, with `perm`, a key or both, and nothing more.
+    With `perm`, `auditctl` prints a real rule of this form as a watch, so this one has a space in its path.
+    With a key only, the output does not tell the two apart.
+*   In the output of `auditctl -l`, two spaces in a row, because the first one is the end of a path.
+
+The two facts then compare the rules in the same way:
+
+*   Keys count for nothing.
+    Other spellings of one value are equal, such as `auid!=unset` and `auid!=-1`.
+    `/bin` and `/sbin` stand for `/usr/bin` and `/usr/sbin`.
+*   A rule of system calls is covered when each call, for `b64` and `b32` apart, is in an `always,exit` rule with no field or comparison that the table rule lacks.
+    So several rules can cover one, and a wider rule counts.
+    A rule with no `arch` counts for `b64` only.
+*   A watch is covered by a watch of the same path with the same accesses or more, or by an `always,exit` rule with `path` or `dir` and no `arch`.
+*   Fields are compared as text, so `auid>=500` does not cover `auid>=1000`.
+*   A rule that can hide an event makes each table rule that it can hide count as missing, wherever it stands and also when another field makes it narrower.
+    These are `never,exit` rules for the same calls, and `never,task`.
+*   On `aarch64`, the table leaves out the system calls that the kernel does not have there, such as `open` and `chmod`.
+
+`audit_ruleset_persisted` reads the files and never runs `augenrules`.
+It exits 1 when the name of a `*.rules` file has other characters than letters, digits, `.`, `_` and `-`, or does not start with a letter or a digit.
+The shell of `augenrules` skips some of these names, and takes others, such as `[a].rules`, for other files.
+It also exits 1 when any name in the folder has a line feed, because `augenrules` reads that name as two.
+`augenrules` joins the files with nothing between them.
+When a file does not end in a line feed, its last line and the first line of the next file become one line, and the boot loses a rule.
+So the fact exits 1 when there is more than one file and one of them, not empty, does not end in a line feed.
+This also holds for the last file, where nothing is lost, because the helper does not work out the order of `augenrules`.
+A missing folder has no rules, and a file that cannot be read exits 1.
+
+These facts have limits:
+
+*   `auditctl -l` prints a `never` rule on a path, with no system call and no other field, as a watch.
+    So `audit_ruleset` can be `complete` while such a rule hides the events of that path.
+    `audit_ruleset_persisted` sees the rule when it is in a rule file.
+*   `auditctl -l` prints a space in a path as it is, so the end of a path can look like a field.
+    In a rule with more fields than `perm` and a key, such as `auid`, `audit_ruleset` then takes the path for a shorter one and can be `complete`.
+    `audit_ruleset_persisted` refuses such a rule, because it needs a backslash.
+*   `auditctl -l` prints a line feed in a path or a key as it is, so the rest of it can look like rules of its own.
+    `audit_ruleset` then counts those rules and can be `complete`.
+    Only root can load such a rule, and only by hand, because a rule file cannot hold it.
+*   `auditctl -l` prints a rule that has only a path, `perm` and a key as a watch, and does not tell `path` from `dir` there.
+    It also does not tell for which machine `arch` stands.
+    `audit_ruleset` reads both as the usual form.
+*   `auditctl` stops at a rule that this server refuses, such as a path whose parent folder is missing.
+    `audit_ruleset_persisted` does not see that, and `audit_ruleset` does after the next load.
+*   Without the folder `/etc/audit/rules.d`, `augenrules --load` loads the `/etc/audit/audit.rules` that is there.
+    `audit_ruleset_persisted` does not read that file, so it counts its rules as missing, a false finding.
+*   A watch in the form with `arch=`, `path=` or `dir=` and `perm=` counts as missing, a false finding.
+    The sample rules of `auditd` on Debian 13 use this form.
+*   A usual rule can be outside the list, and the fact is then not known.
+    One is a rule with the name of a user other than `root`, such as `uid=chrony`, because `auditctl` ends the load when the server does not have that user.
+    Another is a rule with the system call `fchmodat2`.
+    Of the four systems, only `auditctl` of Debian 13 knows this call, and the others end the load there.
+    A rule that is there twice is also refused after `-i` or `-c`, which let `auditctl` go on.
+    They count only for the lines after them, and the helper does not work out the order of the files.
+    One more is a rule with `perm` before `path` or `dir`, which `auditctl -l` prints with the path joined to the accesses.
+    An example rule file for package installers, `44-installers.rules`, has this form on Debian 12, Ubuntu 22.04 and Ubuntu 24.04.
 
 ### Firewall values
 

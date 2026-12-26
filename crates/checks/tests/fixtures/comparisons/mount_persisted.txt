@@ -1,0 +1,9 @@
+common 3
+own 4
+common { not_equals = "none" }
+common { word_missing = "a" }
+common { word_present = "a" }
+own fits { word_missing = "nodev" }
+own fits { equals = "nosuid,nodev" }
+own refuses { equals = "not-separate" }
+own refuses { equals = "nodev,noexc" }

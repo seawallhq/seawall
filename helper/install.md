@@ -19,7 +19,7 @@ The steps hold for Debian 13, Debian 12, Ubuntu 24.04 LTS and Ubuntu 22.04 LTS, 
 *   The tool's two public keys: the read key `/var/lib/seawall/keys/read.pub` for `seawall-read` and the write key `/var/lib/seawall/keys/write.pub` for `seawall-write`. `seawall init` writes both files on the tool's machine and prints both lines.
 *   The helper binary of the target's architecture, `seawall-helper-x86_64` or `seawall-helper-aarch64`, from the Seawall version of the tool. `uname -m` on the target names the architecture. Build the binaries with `cargo run --locked -p xtask -- helper-build` in the tool's source tree, which writes them to `target/helper/`, or take them from a release. "Rebuild and compare" below checks a release's binaries. Copy the binary into the `helper/` folder on the target.
 *   The file `SHA256SUMS` with the checksums of these binaries, in the same folder. `helper-build` writes it to `helper/SHA256SUMS`. A release has it next to its binaries. It is not in the repository.
-*   These packages: `openssh-server`, `iproute2`, `nftables`, `passwd`, `dpkg`, `sudo` (for `cvtsudoers`, which the sudo facts run), `systemd`, `dbus` (for the facts about units), `util-linux` (for `flock`), `coreutils` and `libc-bin`. Step 1 installs the ones that a minimal install leaves out.
+*   These packages: `openssh-server`, `iproute2`, `nftables`, `passwd`, `dpkg`, `sudo` (for `cvtsudoers`, which the sudo facts run), `systemd`, `dbus` (for the facts about units and for `time_sync`), `util-linux` (for `flock` and `findmnt`), `coreutils` and `libc-bin`. Step 1 installs the ones that a minimal install leaves out.
 
 A Debian 13 install with a root password has no `sudo` until you install it. Run step 1 as root, with `su -`.
 
@@ -520,13 +520,20 @@ The check service, `seawall-check@.service`, reads and parses the files of the t
 *   The file reader, `seawall-files@.service`, runs as `seawall-files`. Its one right is to read every file that it sees. It copies one file or lists one folder, and starts no program. It gives `/etc/shadow` without the password hashes.
 *   The SSH reader, `seawall-read-ssh@.service`, runs as `seawall-read-ssh`. It runs `sshd -T`, or copies `/etc/ssh/sshd_config` or a `.conf` file directly in `/etc/ssh/sshd_config.d`. It can read every file that it sees, also the private host keys, and it has the network. Its unit hides only what `sshd` never needs, such as `/etc/shadow` and the sudo files.
 *   The firewall reader, `seawall-read-firewall@.service`, runs only `nft list ruleset`, as `seawall-read-firewall`. Its one right can also change the firewall, the network addresses, the interfaces and the routes, and read the private keys of WireGuard.
-*   `seawall-check-root@.service` runs as root. It gives `nonce`, `pending`, `approver_keys`, `sysctl`, `kmod`, `apparmor`, `apt_setting` and `grub_password`. It also gives `glob_meta journal_files`, because systemd closes the folder of a journal in `/run`.
+*   `seawall-check-root@.service` runs as root. It gives `nonce`, `pending`, `approver_keys`, `sysctl`, `kmod`, `apparmor`, `apt_setting`, `grub_password`, `mount`, `audit_status` and `audit_ruleset`. It also gives `glob_meta journal_files`, because systemd closes the folder of a journal in `/run`.
 
 Five of these facts are about the kernel, the boot and apt. They need root for these reasons:
 
 *   The kernel gives some settings of `sysctl` and the profiles of AppArmor only to root.
 *   `modprobe` and `apt-config` leave out a file that they cannot read, and still exit 0. The value is then wrong.
 *   `/boot/grub/grub.cfg` can hold a password. `grub_password` gives only `set` or `unset` to the check service.
+
+Three more facts need root:
+
+*   `auditctl` answers only root, so `audit_status` and `audit_ruleset` need it.
+*   systemd mounts most folders read-only for the check service. `mount` shows the options that every other program sees.
+
+`audit_ruleset_persisted`, `mount_persisted` and `time_sync` do not need root. The check service reads them, and it gets the closed rule files of `audit_ruleset_persisted` from the file reader.
 
 `ask` never connects to these four sockets, and no key reaches them.
 
@@ -541,6 +548,7 @@ The file reader gives only these files:
 *   `/etc/environment`, `/etc/shells` and the package sources of apt
 *   `/etc/sysctl.conf`, and the `.conf` files directly in the folder `sysctl.d` of `/etc`, `/usr/local/lib`, `/usr/lib` and `/lib`
 *   `/etc/issue`, `/etc/issue.net` and `/etc/motd`
+*   The `.rules` files directly in `/etc/audit/rules.d`
 *   The login files of `shell_settings` in `/etc` and `/root`
 
 It also lists the names, types, modes and owners in a fixed set of folders, such as `/etc/ssl/private` and `/var/log/audit`. It refuses every other path, a path through a link, and everything that is no regular file. So it refuses `/etc/security/opasswd`, `/etc/gshadow`, `/etc/chrony/chrony.keys`, the SSH host keys and the `.ssh` folder of root. The full list is `reader_gives` in [crates/protocol/src/tables.rs](../crates/protocol/src/tables.rs).
@@ -560,7 +568,8 @@ A fact exits 1 when the check service cannot read a file and no reader gives it.
 *   A file or folder that only root can read has the mode 0000. The file reader takes it as hidden.
 *   For `sshd_host_keys`, a `HostKey` line names a file in a folder that only root can open. An example is `/etc/ssh` with the mode 0700.
 *   For `sshd_match_keywords` and `ssh_password_login`, an `Include` line names a closed file outside `/etc/ssh/sshd_config.d`.
-*   For `unit` and `active_units`, the system bus does not run. `systemctl` reaches systemd through the bus when it does not run as root. The package `dbus` of step 1 has the bus.
+*   For `mount_persisted`, only root can read `/etc/fstab`, a mount unit or one of its drop-ins.
+*   For `unit`, `active_units` and `mount_persisted`, the system bus does not run. `systemctl` reaches systemd through the bus when it does not run as root. The package `dbus` of step 1 has the bus.
 
 The value of `accounts` has one difference. For a home folder inside a folder that the check service cannot open, it has `closed` in place of the mode. The checks `accounts-home-owner-mode` and `accounts-home-exists` do not report such an account, also when its home folder is absent.
 
@@ -667,6 +676,12 @@ A shell of each account cannot write to the key file, rename `.ssh` or make a fi
 | `banner` | `issue`, `issue_net` or `motd` | `os-info` when the text tells the version of the system, `no-os-info` when it does not, or `absent` when there is no such file |
 | `apparmor` | None | `disabled`, or `enabled <enforce> <complain> <unconfined>`, such as `enabled 23 4 0`: the profiles in enforce mode, the profiles in complain mode, and the processes that have a profile and run without it |
 | `apt_setting` | `APT::Get::AllowUnauthenticated`, `APT::Periodic::Unattended-Upgrade`, `Acquire::AllowInsecureRepositories` or `Unattended-Upgrade::Remove-Unused-Dependencies` | `true` or `false`, for `APT::Periodic::Unattended-Upgrade` the number of days or `always`, or `unset` |
+| `mount` | A mount id: `dev_shm`, `home`, `tmp`, `var`, `var_log`, `var_log_audit` or `var_tmp` | `<file system type> <options>` of the mount at the folder, such as `tmpfs rw,nosuid,nodev` for `/dev/shm`, or `not-separate` when the folder is no mount point |
+| `mount_persisted` | A mount id, as for `mount` | The options that the next boot mounts the folder with, such as `defaults,nodev`, or `none` when the boot mounts nothing there |
+| `audit_status` | None | `<enabled flag> <failure flag> <backlog limit>` of `auditctl -s`, such as `1 1 8192`, or `not-installed` when `/sbin/auditctl` does not exist. The enabled flag `2` means that the rules are locked until a reboot |
+| `audit_ruleset` | An audit ruleset, such as `time-change` or `sudoers`: a name of `AUDIT_RULES` in [crates/protocol/src/tables.rs](../crates/protocol/src/tables.rs) | `complete` when the kernel has every rule of the ruleset, or `missing <n>` with the number of rules that it lacks |
+| `audit_ruleset_persisted` | An audit ruleset, as for `audit_ruleset` | The same for the rule files that the next boot loads |
+| `time_sync` | None | `ntp=<yes or no> synced=<yes or no> local_rtc=<yes or no>`: a time service is on, the clock is synchronised, and the hardware clock keeps local time |
 
 `file_meta`, `glob_meta` and `sshd_host_keys` print the metadata of files, never their content:
 
@@ -806,6 +821,12 @@ The helper reads each fact with these commands, the same on each release:
 | `banner <banner id>` | `/etc/issue`, `/etc/issue.net` or `/etc/motd` |
 | `apparmor` | `/sys/module/apparmor/parameters/enabled`, then `aa-status` when it holds `Y` |
 | `apt_setting <key>` | `apt-config dump <key>` |
+| `mount <mount id>` | `findmnt -rn -o ID,PARENT,TARGET,FSTYPE,OPTIONS` |
+| `mount_persisted <mount id>` | `systemctl show --no-pager -p LoadState,FragmentPath,UnitFileState,NeedDaemonReload,WantedBy,RequiredBy -- <mount unit>`, then `systemctl cat --no-pager -- <mount unit>` when the boot starts the unit. It also reads `/etc/fstab` and looks for a unit file that systemd has not read. For `dev_shm`, only `/etc/fstab` |
+| `audit_status` | Whether `/sbin/auditctl` exists, then `auditctl -s` |
+| `audit_ruleset <ruleset>` | `auditctl -l` |
+| `audit_ruleset_persisted <ruleset>` | The `*.rules` files of `/etc/audit/rules.d/`. It runs no command |
+| `time_sync` | `timedatectl show` |
 
 Debian and Ubuntu use nftables as the firewall tool. On Ubuntu 22.04 and 24.04, and on Debian with `ufw` installed, an enabled `ufw` writes its rules through `iptables-nft`. `nft list ruleset` shows them as the tables `ip filter` and `ip6 filter`, and the helper reads them there.
 
@@ -1110,6 +1131,63 @@ The helper reads neither `/etc/issue.d/` nor the message that the scripts of `/e
 
 For any other value of these three keys, the fact exits 1. APT reads some of these values, such as `01`, as a yes. Write `true` or `false` in the file of APT, then read the fact again.
 
+### The mounts and the audit rules
+
+`mount` and `mount_persisted` print an option only when it is a known flag with no value, such as `nodev`. Any other option prints as `<blanked>`, because it can hold a password. So `size=10%` prints as `<blanked>` too. When a flag and its opposite are both there, as in `nodev,dev`, only the later one prints.
+
+`mount_persisted` reads the mount unit of systemd, which systemd makes from `/etc/fstab` or takes from a unit file. It exits 1 in these cases:
+
+*   The unit files changed and systemd did not read them again. Run `systemctl daemon-reload`.
+*   systemd has not read a new source of the mount, which the next boot uses. The source is a line of `/etc/fstab`, or a unit file in `/etc/systemd/system` or `/usr/local/lib/systemd/system`. Run `systemctl daemon-reload`.
+*   It cannot read `/etc/fstab`.
+*   The unit is masked with `--runtime`, or a unit file or drop-in for it is below `/run`. The next boot does not have these.
+*   The unit has a state that says nothing about the boot, such as `transient`.
+*   `/etc/fstab` has two lines for `/dev/shm`, or one without options.
+
+systemd mounts `/dev/shm` itself at each boot. So `mount_persisted dev_shm` gives `nosuid,nodev` when `/etc/fstab` has no line for it. With a line, only the options of the line count: `defaults,noexec` drops `nosuid` and `nodev`.
+
+The two mount facts have these limits:
+
+*   On Debian 12, Ubuntu 22.04 and Ubuntu 24.04, systemd does not report a new drop-in as a change. `mount_persisted` misses it until you run `systemctl daemon-reload`.
+*   A line of `/etc/fstab` with `x-systemd.automount` gives `none` for `mount_persisted`. Until the first use of the folder, `mount` gives the type `autofs` without the options of the line.
+*   Some options imply others: `user` and `users` imply `nosuid`, `nodev` and `noexec`, and `owner` and `group` imply `nosuid` and `nodev`. `mount_persisted` prints only the options that are written, so a check for an implied one gives a false finding.
+*   A mount that only another unit asks for gives its options, also when that unit does not start at boot. When the mount unit is disabled, `mount_persisted` exits 1 in this case.
+*   In a system container, the container manager mounts `/dev/shm`. `mount_persisted dev_shm` does not see its options.
+*   In a container with a read-only `/sys`, systemd skips each line of `/etc/fstab` that mounts a device, such as `/dev/sda1`. `mount_persisted` exits 1 for the folder of that line, also after `systemctl daemon-reload`.
+
+`audit_ruleset` and `audit_ruleset_persisted` compare the rules of the server with the ones that Seawall knows. The keys and the order do not matter, and a rule that records more also counts. When the helper is not sure that a rule is covered, the rule counts as missing. So `missing` can be a false finding.
+
+The two facts have these limits:
+
+*   Some rules hide events, such as `-a never,task`. Each rule of the ruleset that such a rule can hide counts as missing.
+*   `auditctl -l` prints some `never` rules on a path in the same form as a watch. An example is `-a never,exit -F path=/etc/passwd -F perm=wa`. `audit_ruleset` can then be `complete` although the rule hides events. `audit_ruleset_persisted` sees the rule when it is in a rule file.
+*   `auditctl -l` does not mark a space in a path. A rule for a file with a space in its name can then look like a rule for another file. `audit_ruleset` can be `complete` although that file has no rule. `audit_ruleset_persisted` refuses such a rule.
+*   `auditctl -l` does not mark a line feed in a path or a key. The text after it can then look like a rule. `audit_ruleset` can be `complete` although the kernel does not have that rule. Only root can load such a rule, and only by hand. A rule file cannot hold it.
+*   A watch counts in the form `-w /etc/passwd -p wa`. The form `-a always,exit -F arch=b64 -F path=/etc/passwd -F perm=wa` counts as missing. The sample rules of `auditd` on Debian 13 use that form.
+*   On Debian 13, a rule with the system call `fchmodat2` gives no value, and both facts exit 1. Keep the rule, because the audit log misses events without it. Compare the rules by hand with the output of `auditctl -l`. On the other three systems, `auditctl` does not know this call and stops there at boot, so remove it from the rule.
+*   `auid>=500` does not count for `auid>=1000`, because the helper compares the text of a field.
+*   `auditctl` stops at a rule that the server refuses at boot, such as a watch in a folder that is missing. `audit_ruleset_persisted` does not see this. `audit_ruleset` shows the missing rules after the load.
+*   When the folder `/etc/audit/rules.d` is missing, the boot loads `/etc/audit/audit.rules` if it is there. `audit_ruleset_persisted` does not read that file, so the rules in it count as missing.
+
+Both facts read only the usual forms of a rule. "Audit rules" in [docs/designs/check_library.md](../docs/designs/check_library.md) lists them. For any other line, the fact exits 1 with one of these reasons:
+
+| Reason | What to do |
+| --- | --- |
+| `an audit rule has a form that is not known` | Write the rule in a form of the list. Put `path` or `dir` before `perm`. Use no `-S` with the name of a system call in a rule with `perm`. Add `perm` to a rule that has only a path and a key. Put each setting, such as `-b 8192`, on its own line. Remove spaces at the start and the end of the line |
+| `an audit rule has a quote, a backslash or a control character` | Remove the character. Tabs and Windows line ends also give this reason |
+| `a line of the audit rules is too long` | Split the rule. A line can have 6,142 bytes |
+| `an audit rule has a system call that is not known for this server` | Remove the system call from the rule, but keep `fchmodat2` on Debian 13, as the limits above say. A 64-bit ARM server can also give this reason for a rule with a path and `perm`. `auditctl` 4 can stop at such a rule with `arch=b64` or `-S all`. Write it as a watch with `-w` |
+| `an audit rule has dir for a file or path for a folder` | Use `path` for a file and `dir` for a folder |
+| `an audit rule is there twice` | Remove one of the two rules, also when the files have `-i` or `-c`. Only `audit_ruleset_persisted` has this reason |
+
+`audit_ruleset` also exits 1 when `auditd` is not installed. `audit_ruleset_persisted` still reads the files then. It exits 1 in these cases:
+
+*   The name of a `.rules` file is not plain. It must start with a letter or a digit, and can then have only letters, digits, `.`, `_` and `-`. Rename the file.
+*   The name of any file in the folder has a line feed. Rename the file.
+*   It cannot read a file.
+*   There are more than 1,024 files, or more than 1 MiB of them together.
+*   There is more than one file, and one of them does not end in a line feed. At boot, `augenrules` joins the files with nothing between them. The last line of that file and the first line of the next one then become one line. Add a line feed at the end of the file.
+
 ### A batch of facts
 
 `seawall-helper inspect batch` reads many facts in one call. It takes no further word. It reads the facts from standard input, one per line. Each line holds the words of a single `inspect` after `inspect`:
@@ -1138,9 +1216,10 @@ The helper checks the whole input before it reads any fact. At the first check t
 
 `<n>` is the line number, from 1. A line whose fact the helper does not know is not refused. It gets status `64` in the output, and the helper reads the other lines. The same holds for an unknown id, which has the form of an id and is not in the helper's table:
 
-*   For `file_meta`, `glob_meta`, `kernel_cmdline` and `banner`, it is one word that matches `^[a-z][a-z0-9_]{0,63}$`.
+*   For `file_meta`, `glob_meta`, `kernel_cmdline`, `banner`, `mount` and `mount_persisted`, it is one word that matches `^[a-z][a-z0-9_]{0,63}$`.
 *   For `pam_stack`, it is one word that matches `^[a-z][a-z0-9_-]{0,63}$`.
 *   For `apt_setting`, it is one word that matches `^[A-Za-z][A-Za-z0-9:_-]{0,63}$`.
+*   For `audit_ruleset` and `audit_ruleset_persisted`, it is one word that matches `^[a-z][a-z0-9-]{0,63}$`.
 *   For `config_value`, it is a file id that matches `^[a-z][a-z0-9_]{0,63}$` and a key that matches `^[A-Za-z/$][A-Za-z0-9_./$-]{0,63}$`. The table lacks the file id, or the key for that file.
 
 So a helper that has `inspect batch` reads every fact and id it knows in a batch from a later tool. A helper from before `inspect batch` refuses the whole call with `seawall-helper: unknown fact`, exit 64, and prints no entry. The caller then reads each fact with its own `inspect` call.
@@ -1154,7 +1233,7 @@ Then the helper reads the facts in the order of the lines. For each fact, it pri
 *   `<index>` is the line number of the fact, from 1.
 *   `<status>` is `0`, `1` or `64`, the exit code of a single `inspect` of the fact, or `skipped`.
 *   `<length>` is the number of bytes of the entry, before its closing line feed.
-*   For status `0`, the bytes are the value of the fact. For status `1` and `64`, they are the stderr line of a single `inspect`. Neither keeps its own line feed. For an unknown fact, they are `seawall-helper: unknown fact`. For an unknown id, they are `seawall-helper: <reason>`. The reason is `the path id is not valid`, `the glob id is not valid`, `the PAM service is not valid`, `the file id with its key is not valid`, `the boot parameter is not valid`, `the banner id is not valid` or `the APT key is not valid`. A `skipped` entry has no bytes.
+*   For status `0`, the bytes are the value of the fact. For status `1` and `64`, they are the stderr line of a single `inspect`. Neither keeps its own line feed. For an unknown fact, they are `seawall-helper: unknown fact`. For an unknown id, they are `seawall-helper: <reason>`. The reason is `the path id is not valid`, `the glob id is not valid`, `the PAM service is not valid`, `the file id with its key is not valid`, `the boot parameter is not valid`, `the banner id is not valid`, `the APT key is not valid`, `the audit ruleset is not valid` or `the mount id is not valid`. A `skipped` entry has no bytes.
 
 A batch has 280 seconds, from the end of the input checks. An entry that has not started by then is `skipped`. An entry that has started runs to its end.
 

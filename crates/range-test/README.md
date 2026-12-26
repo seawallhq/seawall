@@ -492,6 +492,8 @@ The case then puts the new way in back and checks it as in step 1 of `way-in`, a
     Every status and every value must be the same, and every planted value must be there.
     When a value differs, the case compares both again, at most 3 times, because a service of the machine can start between the two batches.
     The planted `seawall-range-restart.service` restarts every second, so the case compares only its name.
+    journald can archive a journal file between the two batches, so the case leaves out an archived file that only one answer names.
+    When all 3 comparisons fail, the error gives the first difference of each.
 2.  A script asks the file reader for paths that it must refuse, such as `/etc/security/opasswd`, a host key and a link.
     It also calls the SSH reader and the firewall reader, with paths and words that they must refuse.
     Each program run of the two must work.

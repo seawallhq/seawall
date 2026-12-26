@@ -138,7 +138,7 @@ The way in has these limits:
 
 ### What the services of the reads can do
 
-Five services read the facts. The check service holds the parsers of most files. The file reader gives it the files that only root can read. The SSH reader runs `sshd -T` for it, and the firewall reader runs `nft list ruleset`. The root service gives the state of the fixes, the keys of the approvers and the modes of the journal files. It gives the kernel settings, the state of a kernel module, the state of AppArmor and the settings of apt too. For GRUB, it says only whether a password is set.
+Five services read the facts. The check service holds the parsers of most files. The file reader gives it the files that only root can read. The SSH reader runs `sshd -T` for it, and the firewall reader runs `nft list ruleset`. The root service gives the state of the fixes, the keys of the approvers and the modes of the journal files. It gives the kernel settings, the state of a kernel module, the state of AppArmor and the settings of apt too. It also gives the mounts, and the state and the loaded rules of the audit system. For GRUB, it says only whether a password is set.
 
 The table says what an attack program can do when it runs in the place of the helper in one of them. The copies of `/etc/shadow` are `/etc/shadow-` and `/var/backups/shadow.bak`. The case `check-service` of the range test puts such a program there and fails when the result differs from the table.
 

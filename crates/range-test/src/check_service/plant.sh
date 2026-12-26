@@ -11,6 +11,7 @@ for path in etc/ssh/ssh_host_seawall_case_key etc/ssh/sshd_config.d \
   etc/rsyslog.conf etc/rsyslog.d etc/rsyslog.d/seawall-range.conf \
   etc/chrony etc/chrony/chrony.conf etc/chrony/conf.d etc/chrony/conf.d/seawall-range.conf \
   etc/aide etc/aide/aide.conf etc/aide/aide.conf.d etc/aide/aide.conf.d/seawall-range \
+  etc/audit etc/audit/rules.d etc/audit/rules.d/zz-seawall-range.rules \
   etc/sysctl.conf etc/sysctl.d/zz-seawall-range.conf \
   etc/apt/apt.conf.d/zzz-seawall-range etc/modprobe.d etc/modprobe.d/seawall-range.conf \
   run/log/journal run/log/journal/seawall-range \
@@ -80,6 +81,12 @@ fi
 closed /etc/aide/aide.conf.d/seawall-range <<EOF
 /usr/sbin/auditctl p+i+n+u+g+s+b+acl+xattrs+sha512
 EOF
+# augenrules reads the folder at each boot. Debian and Ubuntu close it too.
+closed /etc/audit/rules.d/zz-seawall-range.rules <<EOF
+-w /etc/sudoers -p wa
+-w /etc/sudoers.d -p wa
+EOF
+chmod 0750 /etc/audit/rules.d
 # A link to a closed file, as Debian 12 and Ubuntu have one. The kernel has no such setting.
 closed /etc/sysctl.conf <<EOF
 vm.seawall_range = 4242

@@ -62,6 +62,7 @@ The helper refuses such a call from one of the two accounts with exit 64, before
     The new tries of `nft` run here too.
 *   It sends each fact of `ROOT_FACTS`, and `glob_meta journal_files`, to `serve check-root` and never tries it here.
     `modprobe` and `apt-config` leave out a file that they cannot read, and give no error.
+    `findmnt` shows the read-only mounts of the unit in place of those of the target.
 *   It refuses `/run/credentials` and `/run/systemd/incoming` before the look, because systemd changes both inside a service.
 
 An inner call that fails, stays silent or gives a cut answer makes the fact unreadable, and the reason names the cause.
@@ -235,6 +236,18 @@ A reason never quotes that text, because it can hold a line of `modprobe.d`.
 `apparmor` runs `aa-status` only when the kernel says that AppArmor is on.
 `apt_setting` runs `apt-config dump` with the one key, so no other setting of APT reaches the helper.
 [helper/install.md](../../helper/install.md), "The kernel and boot facts", gives the limits of these nine facts.
+
+`mount` runs `findmnt`.
+`mount_persisted` runs `systemctl show` on the mount unit.
+It runs `systemctl cat` too when the next boot starts that unit.
+It also reads `/etc/fstab` and looks for a newer unit file, because systemd does not report a source that it has not read.
+For `/dev/shm`, which has no unit, it reads `/etc/fstab` and runs no program.
+
+`audit_status` runs `auditctl -s`, and prints `not-installed` when `/sbin/auditctl` does not exist.
+`audit_ruleset` runs `auditctl -l`.
+`audit_ruleset_persisted` reads the files of `/etc/audit/rules.d/` that `augenrules` loads, and runs no program.
+`time_sync` runs `timedatectl show`.
+[helper/install.md](../../helper/install.md), "The mounts and the audit rules", gives the limits of these facts.
 
 A refusal prints `seawall-helper: <reason>` on stderr and exits 64.
 A fact that cannot be read prints `seawall-helper: cannot read <fact>: <reason>` on stderr and exits 1, with nothing on stdout.
@@ -509,8 +522,9 @@ So `nft -f` on the file itself replaces the table in one transaction.
     `mod.rs` calls the read of a fact, and runs the batch.
     The reads are behind the `Host` trait, so that the unit tests can use a fake machine, which is in `testing.rs`.
     `service.rs` is the `Host` of the check service.
-    The read of a declared fact opens nothing and returns an error.
-    No call reaches it, because `parse_args` and `parse_batch` refuse the fact.
+    A fact that is only declared needs a read that opens nothing and returns the error `the fact is not implemented`.
+    No call reaches that read, because `parse_args` and `parse_batch` refuse the fact.
+    No fact is only declared now.
 *   [src/files.rs](src/files.rs): the reads of `config_value`, `pam_stack` and `limits`.
     It holds which files each fact opens, in which order, and what a missing file means.
     Its unit tests use the same fake machine.

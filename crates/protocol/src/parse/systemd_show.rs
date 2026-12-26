@@ -1,4 +1,5 @@
-//! `unit` and `active_units`: the output of `systemctl show --no-pager -p <properties>`.
+//! `unit`, `active_units` and the state of a mount unit for `mount_persisted`: the output of
+//! `systemctl show --no-pager -p <properties>`.
 //!
 //! systemctl prints one `<property>=<value>` line per property, in an order of its own, and one
 //! empty line between two units. So a block is the lines up to an empty line, and its properties
@@ -19,6 +20,13 @@ const OWN_SERVICES: [&str; 8] = [
     "fix-account",
     "fix-firewall",
 ];
+/// Targets that each boot reaches.
+const BOOT_TARGETS: [&str; 3] = ["basic.target", "local-fs.target", "sysinit.target"];
+/// The next boot takes the mount from another source than the loaded unit.
+pub const NEEDS_RELOAD: ParseError =
+    ParseError("the mount unit differs from its files: run systemctl daemon-reload");
+const RUNTIME_MASK: ParseError = ParseError("the mount unit is masked until the next boot only");
+const STATE: ParseError = ParseError("the mount unit has a state that says nothing about a boot");
 const NO_SERVICE: ParseError = ParseError("systemctl show listed no active service");
 
 /// The blocks of the output, one per unit, each with one or more lines.
@@ -32,23 +40,24 @@ fn blocks(systemctl_show: &str) -> Vec<Vec<&str>> {
 }
 
 /// The values of the properties `names` of a block, in the order of `names`. A line without `=`
-/// and a property of `names` that is missing or repeated are refused. Other properties are
-/// skipped.
-fn properties<'a, const N: usize>(
+/// and a property of `names` that is missing or repeated are refused with `form`. Other properties
+/// are skipped.
+pub(super) fn properties<'a, const N: usize>(
     block: &[&'a str],
     names: [&str; N],
+    form: ParseError,
 ) -> Result<[&'a str; N], ParseError> {
     let mut values: [Option<&str>; N] = [None; N];
     for line in block {
-        let (name, value) = line.split_once('=').ok_or(FORM)?;
+        let (name, value) = line.split_once('=').ok_or(form)?;
         if let Some(i) = names.iter().position(|n| *n == name)
             && values[i].replace(value).is_some()
         {
-            return Err(FORM);
+            return Err(form);
         }
     }
     if values.contains(&None) {
-        return Err(FORM);
+        return Err(form);
     }
     Ok(values.map(Option::unwrap_or_default))
 }
@@ -68,11 +77,66 @@ pub fn unit(systemctl_show: &str) -> Result<String, ParseError> {
     let [block] = &blocks[..] else {
         return Err(FORM);
     };
-    let [load, file, active] = properties(block, ["LoadState", "UnitFileState", "ActiveState"])?;
+    let [load, file, active] =
+        properties(block, ["LoadState", "UnitFileState", "ActiveState"], FORM)?;
     if load == "not-found" && active == "inactive" {
         return Ok("not-found".to_string());
     }
     Ok(format!("{} {active}", or_dash(file)))
+}
+
+/// Whether systemd mounts a file system at the next boot from its mount unit, from the properties
+/// `LoadState`, `FragmentPath`, `UnitFileState`, `NeedDaemonReload`, `WantedBy` and `RequiredBy`.
+///
+/// A unit that differs from its files, one that is masked until the boot only, and a state that says
+/// nothing about the boot, such as `transient`, are refused.
+pub fn mounts_at_boot(systemctl_show: &str) -> Result<bool, ParseError> {
+    let blocks = blocks(systemctl_show);
+    let [block] = &blocks[..] else {
+        return Err(FORM);
+    };
+    let names = [
+        "LoadState",
+        "FragmentPath",
+        "UnitFileState",
+        "NeedDaemonReload",
+        "WantedBy",
+        "RequiredBy",
+    ];
+    let [load, fragment, file, reload, wanted_by, required_by] = properties(block, names, FORM)?;
+    match reload {
+        "no" => {}
+        "yes" => return Err(NEEDS_RELOAD),
+        _ => return Err(FORM),
+    }
+    let pulled_by: Vec<&str> = [wanted_by, required_by]
+        .into_iter()
+        .flat_map(str::split_whitespace)
+        .collect();
+    match (load, file) {
+        (_, "masked-runtime") => Err(RUNTIME_MASK),
+        ("not-found" | "masked", _) => Ok(false),
+        // The file system is mounted now, and no file says so.
+        ("loaded", "") if fragment.is_empty() => Ok(false),
+        ("loaded", "enabled-runtime") => Ok(false),
+        // Another unit must pull the mount in. That one can be there for a `noauto` line too.
+        ("loaded", "static" | "enabled" | "generated") => Ok(!pulled_by.is_empty()),
+        ("loaded", "disabled") if pulled_by.is_empty() => Ok(false),
+        // A target of each boot can require the folder. Any other unit can be one that no boot
+        // starts.
+        ("loaded", "disabled") if pulled_by.iter().any(|u| BOOT_TARGETS.contains(u)) => Ok(true),
+        _ => Err(STATE),
+    }
+}
+
+/// The file that systemd loaded a mount unit from, from its property `FragmentPath`, empty for none.
+pub fn fragment_path(systemctl_show: &str) -> Result<&str, ParseError> {
+    let blocks = blocks(systemctl_show);
+    let [block] = &blocks[..] else {
+        return Err(FORM);
+    };
+    let [path] = properties(block, ["FragmentPath"], FORM)?;
+    Ok(path)
 }
 
 /// Whether the service is one connection of a socket of Seawall: an instance of one of the services
@@ -107,6 +171,7 @@ pub fn active_units(systemctl_show: &str) -> Result<String, ParseError> {
         let [name, kind, active, sub, restarts] = properties(
             &block,
             ["Id", "Type", "ActiveState", "SubState", "NRestarts"],
+            FORM,
         )?;
         if LISTED_STATES.contains(&active) && !(active != "failed" && own_instance(name)) {
             let line = format!("{name} {} {active} {sub} {restarts}", or_dash(kind));

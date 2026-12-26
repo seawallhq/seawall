@@ -60,13 +60,17 @@ pub const READ_FIREWALL_ACCOUNT: &str = "seawall-read-firewall";
 /// `approver_keys`: a closed approvers file is valid, and it would read as an invalid one. `apt-config`
 /// and `modprobe` leave out a closed file and end with 0. The kernel gives the AppArmor profiles only to
 /// an account that can change them, and some files of `/proc/sys` only to the user id of root.
-/// `grub.cfg` can hold a password, which the check service never gets.
-pub const ROOT_FACTS: [Fact; 8] = [
+/// `grub.cfg` can hold a password, which the check service never gets. The kernel answers `auditctl` only
+/// for root, and the unit of the check service changes the options of the mounts that it sees.
+pub const ROOT_FACTS: [Fact; 11] = [
     Fact::Apparmor,
     Fact::ApproverKeys,
     Fact::AptSetting,
+    Fact::AuditRuleset,
+    Fact::AuditStatus,
     Fact::GrubPassword,
     Fact::Kmod,
+    Fact::Mount,
     Fact::Nonce,
     Fact::Pending,
     Fact::Sysctl,
@@ -193,6 +197,7 @@ pub fn reader_gives(path: &str) -> bool {
         _ if !is_plain_name(name) => false,
         "/etc/sudoers.d" | "/etc/pam.d" | "/usr/lib/pam.d" | "/etc/bash_completion.d" => true,
         "/etc/aide/aide.conf.d" => !name.contains('.'),
+        "/etc/audit/rules.d" => name.ends_with(".rules"),
         "/etc/rsyslog.d"
         | "/etc/chrony/conf.d"
         | "/etc/sysctl.d"
@@ -865,6 +870,193 @@ table! {
     "var_tmp nosuid",
 }
 
+/// The rules of each entry of [`AUDIT_RULESETS`], sorted by the entry. The facts `audit_ruleset` and
+/// `audit_ruleset_persisted` compare the rules of a server with them. A rule is a line as
+/// `auditctl` takes it, with no key, because a comparison leaves the keys out. The paths are those
+/// of a merged `/usr`. A server runs one of the two 64-bit architectures, so `b64` and `b32` stand
+/// for its own.
+pub const AUDIT_RULES: &[(&str, &[&str])] = &[
+    (
+        "access",
+        &[
+            "-a always,exit -F arch=b64 -S creat,open,openat,open_by_handle_at,truncate,ftruncate -F exit=-EACCES -F auid>=1000 -F auid!=unset",
+            "-a always,exit -F arch=b32 -S creat,open,openat,open_by_handle_at,truncate,ftruncate -F exit=-EACCES -F auid>=1000 -F auid!=unset",
+            "-a always,exit -F arch=b64 -S creat,open,openat,open_by_handle_at,truncate,ftruncate -F exit=-EPERM -F auid>=1000 -F auid!=unset",
+            "-a always,exit -F arch=b32 -S creat,open,openat,open_by_handle_at,truncate,ftruncate -F exit=-EPERM -F auid>=1000 -F auid!=unset",
+        ],
+    ),
+    (
+        "cron",
+        &["-w /etc/cron.d -p wa", "-w /var/spool/cron -p wa"],
+    ),
+    (
+        "delete",
+        &[
+            "-a always,exit -F arch=b64 -S rename,renameat,rmdir,unlink,unlinkat -F auid>=1000 -F auid!=unset",
+            "-a always,exit -F arch=b32 -S rename,renameat,rmdir,unlink,unlinkat -F auid>=1000 -F auid!=unset",
+        ],
+    ),
+    (
+        "identity",
+        &[
+            "-w /etc/group -p wa",
+            "-w /etc/passwd -p wa",
+            "-w /etc/gshadow -p wa",
+            "-w /etc/shadow -p wa",
+            "-w /etc/security/opasswd -p wa",
+            "-w /etc/nsswitch.conf -p wa",
+            "-w /etc/pam.conf -p wa",
+            "-w /etc/pam.d -p wa",
+        ],
+    ),
+    ("journal", &["-w /var/log/journal -p wa"]),
+    (
+        "logins",
+        &[
+            "-w /var/log/faillog -p wa",
+            "-w /var/log/lastlog -p wa",
+            "-w /var/run/faillock -p wa",
+        ],
+    ),
+    (
+        "mac-policy",
+        &["-w /etc/apparmor -p wa", "-w /etc/apparmor.d -p wa"],
+    ),
+    (
+        "modules",
+        &[
+            "-a always,exit -F arch=b64 -S init_module,finit_module,delete_module,create_module,query_module -F auid>=1000 -F auid!=unset",
+            "-a always,exit -F arch=b32 -S init_module,finit_module,delete_module -F auid>=1000 -F auid!=unset",
+            "-w /usr/bin/kmod -p x",
+            "-w /usr/sbin/modprobe -p x",
+        ],
+    ),
+    (
+        "mounts",
+        &[
+            "-a always,exit -F arch=b64 -S mount -F auid>=1000 -F auid!=unset",
+            "-a always,exit -F arch=b32 -S mount -F auid>=1000 -F auid!=unset",
+        ],
+    ),
+    (
+        "perm-mod",
+        &[
+            "-a always,exit -F arch=b64 -S chmod,fchmod,fchmodat -F auid>=1000 -F auid!=unset",
+            "-a always,exit -F arch=b32 -S chmod,fchmod,fchmodat -F auid>=1000 -F auid!=unset",
+            "-a always,exit -F arch=b64 -S chown,fchown,lchown,fchownat -F auid>=1000 -F auid!=unset",
+            "-a always,exit -F arch=b32 -S chown,fchown,lchown,fchownat -F auid>=1000 -F auid!=unset",
+            "-a always,exit -F arch=b64 -S setxattr,lsetxattr,fsetxattr,removexattr,lremovexattr,fremovexattr -F auid>=1000 -F auid!=unset",
+            "-a always,exit -F arch=b32 -S setxattr,lsetxattr,fsetxattr,removexattr,lremovexattr,fremovexattr -F auid>=1000 -F auid!=unset",
+            "-a always,exit -F arch=b64 -S setxattr,lsetxattr,fsetxattr,removexattr,lremovexattr,fremovexattr -F auid=0",
+            "-a always,exit -F arch=b32 -S setxattr,lsetxattr,fsetxattr,removexattr,lremovexattr,fremovexattr -F auid=0",
+        ],
+    ),
+    (
+        "perm-tools",
+        &[
+            "-a always,exit -F path=/usr/bin/chacl -F perm=x -F auid>=1000 -F auid!=unset",
+            "-a always,exit -F path=/usr/bin/chcon -F perm=x -F auid>=1000 -F auid!=unset",
+            "-a always,exit -F path=/usr/bin/setfacl -F perm=x -F auid>=1000 -F auid!=unset",
+            "-a always,exit -F path=/usr/sbin/usermod -F perm=x -F auid>=1000 -F auid!=unset",
+        ],
+    ),
+    (
+        "priv-standard",
+        &[
+            "-w /usr/sbin/fdisk -p x",
+            "-a always,exit -F path=/usr/sbin/apparmor_parser -F perm=x -F auid>=1000 -F auid!=unset",
+            "-a always,exit -F path=/usr/bin/chage -F perm=x -F auid>=1000 -F auid!=unset",
+            "-a always,exit -F path=/usr/bin/chfn -F perm=x -F auid>=1000 -F auid!=unset",
+            "-a always,exit -F path=/usr/bin/chsh -F perm=x -F auid>=1000 -F auid!=unset",
+            "-a always,exit -F path=/usr/bin/crontab -F perm=x -F auid>=1000 -F auid!=unset",
+            "-a always,exit -F path=/usr/bin/gpasswd -F perm=x -F auid>=1000 -F auid!=unset",
+            "-a always,exit -F path=/usr/bin/mount -F perm=x -F auid>=1000 -F auid!=unset",
+            "-a always,exit -F path=/usr/bin/newgrp -F perm=x -F auid>=1000 -F auid!=unset",
+            "-a always,exit -F path=/usr/sbin/pam_timestamp_check -F perm=x -F auid>=1000 -F auid!=unset",
+            "-a always,exit -F path=/usr/bin/passwd -F perm=x -F auid>=1000 -F auid!=unset",
+            "-a always,exit -F path=/usr/bin/ssh-agent -F perm=x -F auid>=1000 -F auid!=unset",
+            "-a always,exit -F path=/usr/lib/openssh/ssh-keysign -F perm=x -F auid>=1000 -F auid!=unset",
+            "-a always,exit -F path=/usr/bin/su -F perm=x -F auid>=1000 -F auid!=unset",
+            "-a always,exit -F path=/usr/bin/sudo -F perm=x -F auid>=1000 -F auid!=unset",
+            "-a always,exit -F path=/usr/bin/sudoedit -F perm=x -F auid>=1000 -F auid!=unset",
+            "-a always,exit -F path=/usr/bin/umount -F perm=x -F auid>=1000 -F auid!=unset",
+            "-a always,exit -F path=/usr/sbin/unix_update -F perm=x -F auid>=1000 -F auid!=unset",
+        ],
+    ),
+    (
+        "session",
+        &[
+            "-w /var/run/utmp -p wa",
+            "-w /var/log/wtmp -p wa",
+            "-w /var/log/btmp -p wa",
+        ],
+    ),
+    ("sudo-log", &["-w /var/log/sudo.log -p wa"]),
+    (
+        "sudoers",
+        &["-w /etc/sudoers -p wa", "-w /etc/sudoers.d -p wa"],
+    ),
+    (
+        "system-locale",
+        &[
+            "-a always,exit -F arch=b64 -S sethostname,setdomainname",
+            "-a always,exit -F arch=b32 -S sethostname,setdomainname",
+            "-w /etc/issue -p wa",
+            "-w /etc/issue.net -p wa",
+            "-w /etc/hosts -p wa",
+            "-w /etc/networks -p wa",
+            "-w /etc/network -p wa",
+            "-w /etc/netplan -p wa",
+        ],
+    ),
+    (
+        "time-change",
+        &[
+            "-a always,exit -F arch=b64 -S adjtimex,settimeofday",
+            "-a always,exit -F arch=b32 -S adjtimex,settimeofday",
+            "-a always,exit -F arch=b64 -S clock_settime -F a0=0x0",
+            "-a always,exit -F arch=b32 -S clock_settime -F a0=0x0",
+            "-w /etc/localtime -p wa",
+        ],
+    ),
+];
+
+/// The paths of [`AUDIT_RULES`] that are folders. Every other path there is a file.
+pub const AUDIT_FOLDERS: &[&str] = &[
+    "/etc/apparmor",
+    "/etc/apparmor.d",
+    "/etc/cron.d",
+    "/etc/netplan",
+    "/etc/network",
+    "/etc/pam.d",
+    "/etc/sudoers.d",
+    "/var/log/journal",
+    "/var/run/faillock",
+    "/var/spool/cron",
+];
+
+/// The rules of an entry of [`AUDIT_RULESETS`].
+pub fn audit_rules_of(ruleset: &str) -> Option<&'static [&'static str]> {
+    value_of(AUDIT_RULES, ruleset)
+}
+
+/// The folder behind each mount id that the facts `mount` and `mount_persisted` take, sorted by id.
+/// The ids are the first words of [`MOUNTS`].
+pub const MOUNT_POINTS: &[(&str, &str)] = &[
+    ("dev_shm", "/dev/shm"),
+    ("home", "/home"),
+    ("tmp", "/tmp"),
+    ("var", "/var"),
+    ("var_log", "/var/log"),
+    ("var_log_audit", "/var/log/audit"),
+    ("var_tmp", "/var/tmp"),
+];
+
+/// The folder of a mount id of [`MOUNT_POINTS`].
+pub fn mount_point_of(id: &str) -> Option<&'static str> {
+    value_of(MOUNT_POINTS, id)
+}
+
 /// The path behind each path id, the table `paths` of the fact `file_meta`, sorted by id. It holds
 /// each entry of [`PATHS`], and `at_allow`, `hosts_equiv` and `shosts_equiv`, which a check reads and
 /// no step changes.
@@ -1291,9 +1483,9 @@ pub const SUDO_DEFAULT_VALUES: [&str; 2] = ["logfile", "timestamp_timeout"];
 
 /// A program that the helper runs, by its absolute path. docs/designs/check_library.md, "The
 /// Rust helper", "Code rules", lists them. The table holds the programs of both sides, read and
-/// write. The paths are those of the packages. `systemctl` and `ss` are named in `/bin`, and
-/// `modprobe` in `/sbin`: a system whose `/usr` is not merged, such as an upgraded Debian 11, has
-/// them only there, and on a merged one these folders are links into `/usr`.
+/// write. The paths are those of the packages. `systemctl`, `ss` and `findmnt` are named in `/bin`, and
+/// `modprobe` and `auditctl` in `/sbin`: a system whose `/usr` is not merged, such as an upgraded
+/// Debian 11, has them only there, and on a merged one these folders are links into `/usr`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Program {
     /// `/usr/sbin/sshd`, package `openssh-server`.
@@ -1324,11 +1516,17 @@ pub enum Program {
     AaStatus,
     /// `/usr/bin/apt-config`, package `apt`.
     AptConfig,
+    /// `/sbin/auditctl`, package `auditd`.
+    Auditctl,
+    /// `/bin/findmnt`, package `util-linux`.
+    Findmnt,
+    /// `/usr/bin/timedatectl`, package `systemd`.
+    Timedatectl,
 }
 
 impl Program {
     /// Every program, in the order of the enum.
-    pub const ALL: [Self; 14] = [
+    pub const ALL: [Self; 17] = [
         Self::Sshd,
         Self::Systemctl,
         Self::Ss,
@@ -1343,6 +1541,9 @@ impl Program {
         Self::Modprobe,
         Self::AaStatus,
         Self::AptConfig,
+        Self::Auditctl,
+        Self::Findmnt,
+        Self::Timedatectl,
     ];
 
     /// The name of the program, as a reason line names it.
@@ -1362,6 +1563,9 @@ impl Program {
             Self::Modprobe => "modprobe",
             Self::AaStatus => "aa-status",
             Self::AptConfig => "apt-config",
+            Self::Auditctl => "auditctl",
+            Self::Findmnt => "findmnt",
+            Self::Timedatectl => "timedatectl",
         }
     }
 
@@ -1382,6 +1586,9 @@ impl Program {
             Self::Modprobe => "/sbin/modprobe",
             Self::AaStatus => "/usr/sbin/aa-status",
             Self::AptConfig => "/usr/bin/apt-config",
+            Self::Auditctl => "/sbin/auditctl",
+            Self::Findmnt => "/bin/findmnt",
+            Self::Timedatectl => "/usr/bin/timedatectl",
         }
     }
 }
@@ -1441,6 +1648,7 @@ mod tests {
             "/etc/rsyslog.d/20-x.conf",
             "/etc/chrony/sources.d/a.sources",
             "/etc/aide/aide.conf.d/31_aide_x-y",
+            "/etc/audit/rules.d/10-a.rules",
             "/etc/apt/sources.list.d/a:b.list",
             "/etc/environment",
             "/etc/shells",
@@ -1476,6 +1684,8 @@ mod tests {
             "/etc/sudoers.d/a b.c",
             "/etc/sudoers.d/../shadow",
             "/etc/aide/aide.conf.d/a.b",
+            "/etc/audit/rules.d/a.rules.bak",
+            "/etc/audit/audit.rules",
             "/run/systemd/journald.conf",
             "/run/systemd/journald.conf.d/a.conf",
             "/root/.ssh/authorized_keys",
@@ -1485,11 +1695,22 @@ mod tests {
         }
     }
 
+    /// The range machines have no `auditd`, so the range does not show a fact of it that is read by
+    /// the wrong service.
+    #[test]
+    fn the_kernel_gives_its_audit_state_only_to_root() {
+        assert!(needs_root::<&str>(Fact::AuditStatus, &[]));
+        assert!(needs_root(Fact::AuditRuleset, &["sudoers"]));
+        assert!(!needs_root(Fact::AuditRulesetPersisted, &["sudoers"]));
+    }
+
     /// The programs that a system whose `/usr` is not merged has only outside `/usr`.
     #[test]
-    fn three_programs_are_named_outside_usr() {
+    fn programs_of_an_unmerged_system_are_named_outside_usr() {
         assert_eq!(Program::Modprobe.path(), "/sbin/modprobe");
         assert_eq!(Program::Systemctl.path(), "/bin/systemctl");
         assert_eq!(Program::Ss.path(), "/bin/ss");
+        assert_eq!(Program::Findmnt.path(), "/bin/findmnt");
+        assert_eq!(Program::Auditctl.path(), "/sbin/auditctl");
     }
 }

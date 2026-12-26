@@ -480,6 +480,9 @@ impl Host for Fake {
     }
 
     fn exists_or_link(&self, path: &Path) -> Result<bool, FsError> {
+        if self.denied.contains(path) {
+            return Err(io::Error::from(io::ErrorKind::PermissionDenied).into());
+        }
         Ok(self.files.contains_key(path) || self.unreadable.contains(path))
     }
 
