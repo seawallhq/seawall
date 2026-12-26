@@ -194,9 +194,9 @@ A missing or damaged list makes a start slower and never changes a package versi
 
 A kept `InRelease` can be damaged while `package-lists.sh` still reports every list as kept. In the output of `up.sh`, the only sign is a slow step `package-lists` on every machine of that release, at each start. A slow archive gives the same sign. To find the cause:
 
-1.  Open the console log of one of these machines, `<dir>/run/<name>.console`, or `<dir>/logs/<name>.console` after `down.sh`.
+1.  Open the console log of the slow start of one of these machines. `<dir>/run/<name>.console-file` names the file of the last start. After `down.sh`, the file is in `<dir>/logs/`. The log of a restarted machine has a longer name than `<name>.console`, such as `<name>.<variant>.console`.
 2.  In the step `package-lists`, look for the line `provision.sh: an apt call failed, now with the snapshot archive alone`. The error of `apt` stands before it. An archive that is slow but answers does not give this line.
-3.  If the line is there, delete the folder of that release, which "What a run leaves in the range folder" names. The next start gets its files again.
+3.  If the line is there, run `range/down.sh`. Then delete the folder of that release, which "What a run leaves in the range folder" names. The next start gets its files again.
 
 ### What a run leaves in the range folder
 

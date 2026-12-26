@@ -61,7 +61,8 @@ fn generate(options: &Options) -> Result<(), String> {
     let data_time = options.data_time.unwrap_or(&now);
     let data_seconds = parse_utc(data_time)
         .map_err(|_| format!("--data-time is not a time YYYY-MM-DDTHH:MM:SSZ: {data_time}"))?;
-    // The readers refuse data from the future.
+    // Stricter than the readers, which take data up to one hour ahead because their clock can
+    // differ from that of the source. Here one clock gives both times.
     if data_seconds > now_seconds {
         return Err(format!(
             "--data-time is after the time of the run: {data_time}"
