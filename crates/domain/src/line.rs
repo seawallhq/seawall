@@ -5,7 +5,7 @@
 
 use std::io::{self, ErrorKind};
 
-use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWrite, AsyncWriteExt};
+use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWrite, AsyncWriteExt, BufWriter};
 
 /// What [`read_line`] found.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -54,6 +54,9 @@ where
 
 /// Writes one line and its line feed, and flushes. A line over the limit, or with a line feed
 /// inside, is an `InvalidInput` error, and nothing is written.
+///
+/// A line that fits the buffer of 8 KiB with its line feed goes out in one write, so a program that
+/// is killed leaves no part of it.
 pub async fn write_line<W>(writer: &mut W, line: &[u8], limit: usize) -> io::Result<()>
 where
     W: AsyncWrite + Unpin,
@@ -73,6 +76,7 @@ where
             "a line holds a line feed",
         ));
     }
+    let mut writer = BufWriter::new(writer);
     writer.write_all(line).await?;
     writer.write_all(b"\n").await?;
     writer.flush().await
@@ -81,7 +85,31 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::pin::Pin;
+    use std::task::{Context, Poll};
     use tokio::io::BufReader;
+
+    /// Keeps the bytes of each write apart.
+    struct Writes(Vec<Vec<u8>>);
+
+    impl AsyncWrite for Writes {
+        fn poll_write(
+            mut self: Pin<&mut Self>,
+            _: &mut Context<'_>,
+            bytes: &[u8],
+        ) -> Poll<io::Result<usize>> {
+            self.0.push(bytes.to_vec());
+            Poll::Ready(Ok(bytes.len()))
+        }
+
+        fn poll_flush(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<io::Result<()>> {
+            Poll::Ready(Ok(()))
+        }
+
+        fn poll_shutdown(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<io::Result<()>> {
+            Poll::Ready(Ok(()))
+        }
+    }
 
     /// Reads with a small buffer, so a line spans several reads.
     async fn read(input: &[u8], limit: usize) -> Vec<Line> {
@@ -133,13 +161,13 @@ mod tests {
 
     #[tokio::test]
     async fn write_adds_the_line_feed_and_refuses_the_rest() {
-        let mut out = Vec::new();
+        let mut out = Writes(Vec::new());
         write_line(&mut out, b"12345", 5).await.expect("write");
-        assert_eq!(out, b"12345\n");
         for refused in [&b"123456"[..], b"1\n2"] {
             let error = write_line(&mut out, refused, 5).await.expect_err("refused");
             assert_eq!(error.kind(), ErrorKind::InvalidInput);
         }
-        assert_eq!(out, b"12345\n");
+        // One write, so a kill cannot leave the line without its line feed.
+        assert_eq!(out.0, [b"12345\n"]);
     }
 }

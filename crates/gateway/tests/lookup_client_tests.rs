@@ -18,6 +18,8 @@ use domain::lookup::{
 use domain::reasons::Reason;
 use fake_lookup::FakeLookup;
 use gateway::lookup_client::{ANSWER_TIME, LookupClient, LookupError, MAX_CONNECTIONS};
+use tokio::io::AsyncWriteExt;
+use tokio::net::UnixStream;
 use tokio::runtime::{Builder, Runtime};
 use tokio::sync::watch;
 use tokio::time::{Instant, timeout};
@@ -379,4 +381,20 @@ fn a_stop_from_a_plain_thread_ends_a_pending_ask() {
         timeout(PATIENCE, call.closed()).await.expect("a close");
     });
     assert!(run.join().expect("the run"), "the stop ended the call");
+}
+
+/// A gateway that is killed between its connect and its write leaves an empty connection.
+#[tokio::test]
+#[should_panic(expected = "no request line: Cut")]
+async fn the_fake_service_skips_an_empty_connection_and_fails_on_a_cut_line() {
+    let folder = Folder::new();
+    let service = FakeLookup::bind(&folder.socket());
+    // Both connections wait in the backlog until the service accepts.
+    let empty = UnixStream::connect(folder.socket()).await.expect("connect");
+    drop(empty);
+    let mut cut = UnixStream::connect(folder.socket()).await.expect("connect");
+    cut.write_all(b"{\"op\"").await.expect("write");
+    drop(cut);
+    // Without a panic, the test fails, so a wait that ends needs no check of its own.
+    let _ = timeout(PATIENCE, service.accept()).await;
 }
