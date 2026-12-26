@@ -92,7 +92,7 @@ Any other form prints the usage and exits 2. So does a list with an empty or rep
 ```sh
 range/up.sh
 range/up.sh --variant dpkg-unreadable <dir>/run
-# ... each check that reads package_version on each planted machine, except ssh-x11-forwarding-off, is check_failed with read_failed ...
+# ... each check that reads package_version on each planted machine, except ssh-x11-forwarding-off and boot-auto-security-updates, is check_failed with read_failed ...
 range/up.sh --variant-end <dir>/run
 range/down.sh
 ```

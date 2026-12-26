@@ -2442,8 +2442,9 @@ Ubuntu 26.04 LTS adds three machines.
     A variant's plant has `planted` actions only, and a read of it without `planted_value` fails on the variant.
     The plants of a variant run before the first plant that writes an entry of `/etc/passwd`, `/etc/shadow` or `/etc/group`, because an odd entry can stop the scripts of a package.
     The variant `dpkg-unreadable` of `package-below-fixed` installs the planted version, then appends a line without a colon to `/var/lib/dpkg/status` with `append_line`.
-    That line is not a dpkg field, so `dpkg-query` exits 2 and the check is `check_failed` with `read_failed`, as is every other check that reads `package_version`, except `ssh-x11-forwarding-off`.
-    That check stays a finding on a planted machine, because its first two reads, `x11forwarding` `yes` and `disableforwarding` `no`, prove it.
+    That line is not a dpkg field, so `dpkg-query` exits 2 and the check is `check_failed` with `read_failed`, as is every other check that reads `package_version`, except `ssh-x11-forwarding-off` and `boot-auto-security-updates`.
+    Both stay a finding on a planted machine.
+    The first two reads of `ssh-x11-forwarding-off`, `x11forwarding` `yes` and `disableforwarding` `no`, prove its finding, and the `apt_setting` read of `boot-auto-security-updates` proves the other.
     Moving the file aside does not do it: `dpkg-query` then exits 1, the helper prints `not-installed`, and `version_below` is clean on it.
     The variant `ufw-allow-ssh` plants `firewall-ufw-rate-limit`: ufw is on, with the rules files that `ufw allow 22/tcp` writes.
     The variant `two-managers` plants `firewall-one-manager`: the same ufw beside the table of a clean machine.
