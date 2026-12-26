@@ -59,7 +59,7 @@ The helper refuses such a call from one of the two accounts with exit 64, before
 *   It never starts `sshd` or `nft`.
     `serve read-ssh` runs `sshd -T`, and `serve read-firewall` runs `nft list ruleset`.
     The answer holds how the program ended, its standard error and its output, and the parsers here read it.
-    The new tries of `nft` are here too.
+    The new tries of `nft` run here too.
 *   It sends each fact of `ROOT_FACTS`, and `glob_meta journal_files`, to `serve check-root` and never tries it here.
     `modprobe` and `apt-config` leave out a file that they cannot read, and give no error.
 *   It refuses `/run/credentials` and `/run/systemd/incoming` before the look, because systemd changes both inside a service.
@@ -125,7 +125,8 @@ It prints the metadata of each listed host key file that exists, as `glob_meta` 
 In a `Match` block, `ssh_password_login` also reads the old name `SKeyAuthentication`, which the shell helper did not read.
 
 `listening_ports` runs `ss -Hlntu --cgroup`, then `nft list ruleset`.
-When `ss` cannot name a control group, the helper runs it again, at most 3 times in all, and then gives the unit `-`.
+When `ss` cannot name a control group, the helper runs it again, at most 3 times in all.
+A name that is still missing gives the unit `-`.
 When `ss` has no `--cgroup`, as on Ubuntu 20.04, it runs `ss -Hlntu` and every unit is `-`.
 Every other failure of `ss` makes the fact unreadable.
 

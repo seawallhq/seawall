@@ -128,9 +128,9 @@ If the folder does not exist, or if it holds only `.lock`, `ssh`, `account` and 
     ```
 
 6.  Install the binary as above, then do "Install the firewall boot unit" again.
-7.  Make each of the accounts `seawall-check`, `seawall-files` and `seawall-read-ssh` that does not exist yet, with the last command block of step 2. The command leaves an account that exists as it is. Then do step 4 of this guide, which installs the sockets and their services. If `dbus` is not installed, install it with `apt-get install dbus`.
+7.  If one of the accounts `seawall-check`, `seawall-files` and `seawall-read-ssh` does not exist yet, run the last command block of step 2. It does not change an account that exists. Then do step 4 of this guide, which installs the sockets and their services. If `dbus` is not installed, install it with `apt-get install dbus`.
 
-    Between step 6 and the end of this step, each check fails. The reason is `sandbox_missing` when the new helper still has the old unit. With units from before the SSH reader and the firewall reader, the reason of their facts is `cannot reach` with the socket.
+    Between step 6 and the end of this step, each check fails. The reason is `sandbox_missing` when the new helper still has the old unit. When only the sockets of the two new readers are missing, the reason is `cannot reach` with the name of the socket.
 8.  Give the two accounts login folders that root owns:
 
     ```sh
@@ -309,7 +309,7 @@ systemctl enable --now seawall-check.socket seawall-files.socket seawall-check-r
 
 The mode and the group of each socket file decide which account can connect. "The way in" below says what each socket takes. The accounts need no rule of `sudo`.
 
-The firewall reader has a command block of its own, because of its right. The kernel shows the firewall rules only to a process with the capability `CAP_NET_ADMIN`. With this right, a process can also change or delete every firewall rule of the server. The service runs one fixed command, `nft list ruleset`, and parses nothing. Its unit takes every other right away:
+The firewall reader has a command block of its own, because of its right. The kernel shows the firewall rules only to a process with the capability `CAP_NET_ADMIN`. With this right, a process can also change or delete every firewall rule of the server. The service runs only `nft list ruleset`, as text or as JSON, and does not parse the output. Its unit removes every other right:
 
 ```sh
 useradd --system --user-group --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin seawall-read-firewall
@@ -513,8 +513,8 @@ A stolen write key still needs a signed plan for each `apply`. The fix services 
 The check service, `seawall-check@.service`, reads and parses the files of the target. It runs as `seawall-check` with no right of root. It asks four other services for what it cannot read:
 
 *   The file reader, `seawall-files@.service`, runs as `seawall-files`. Its one right is to read every file that it sees. It copies one file or lists one folder, and starts no program. It gives `/etc/shadow` without the password hashes.
-*   The SSH reader, `seawall-read-ssh@.service`, runs as `seawall-read-ssh`. It runs `sshd -T`, or copies `/etc/ssh/sshd_config` or a `.conf` file directly in `/etc/ssh/sshd_config.d`. It has the right to read every file that it sees, also the private host keys, and it has the network. Its unit hides only what `sshd` never needs, such as `/etc/shadow` and the sudo files.
-*   The firewall reader, `seawall-read-firewall@.service`, runs as `seawall-read-firewall`. It runs `nft list ruleset` and nothing else. Its one right can also change the firewall.
+*   The SSH reader, `seawall-read-ssh@.service`, runs as `seawall-read-ssh`. It runs `sshd -T`, or copies `/etc/ssh/sshd_config` or a `.conf` file directly in `/etc/ssh/sshd_config.d`. It can read every file that it sees, also the private host keys, and it has the network. Its unit hides only what `sshd` never needs, such as `/etc/shadow` and the sudo files.
+*   The firewall reader, `seawall-read-firewall@.service`, runs only `nft list ruleset`, as `seawall-read-firewall`. Its one right can also change the firewall.
 *   `seawall-check-root@.service` runs as root. It gives `nonce`, `pending`, `approver_keys`, `sysctl`, `kmod`, `apparmor`, `apt_setting` and `grub_password`. It also gives `glob_meta journal_files`, because systemd closes the folder of a journal in `/run`.
 
 Five of these facts are about the kernel, the boot and apt. They need root for these reasons:
@@ -553,13 +553,13 @@ A fact exits 1 when the check service cannot read a file and no reader gives it.
 *   For `account_state`, the account comes from a directory on the network, such as LDAP, and has no line in `/etc/shadow`.
 *   The name of a closed file in `/etc/sudoers.d` is not valid UTF-8.
 *   A file or folder that only root can read has the mode 0000. The file reader takes it as hidden.
-*   For `sshd_host_keys`, a `HostKey` line names a file in a folder that only root can open, such as `/etc/ssh` with the mode 0700.
+*   For `sshd_host_keys`, a `HostKey` line names a file in a folder that only root can open. An example is `/etc/ssh` with the mode 0700.
 *   For `sshd_match_keywords` and `ssh_password_login`, an `Include` line names a closed file outside `/etc/ssh/sshd_config.d`.
 *   For `unit` and `active_units`, the system bus does not run. `systemctl` reaches systemd through the bus when it does not run as root. The package `dbus` of step 1 has the bus.
 
 The value of `accounts` has one difference. For a home folder inside a folder that the check service cannot open, it has `closed` in place of the mode. The checks `accounts-home-owner-mode` and `accounts-home-exists` do not report such an account, also when its home folder is absent.
 
-Before it reads a request, the check service and each reader compares its own rights with those of its unit. When one differs, it answers `sandbox_missing: <what>` and exits 1. Examples are another user, another group, one right too many or too few, and no filter of system calls. The file reader and the firewall reader also stop when they see another file in `/run` than the ones that systemd puts there. When a service answers `sandbox_missing`, do step 4 again and look for a drop-in of the unit with `systemctl cat seawall-check@.service seawall-files@.service seawall-read-ssh@.service seawall-read-firewall@.service`. `id` with the name of an account, such as `id seawall-files`, shows a group too many.
+Before it reads a request, the check service and the readers compare their own rights with those of their units. When one differs, the service answers `sandbox_missing: <what>` and exits 1. Examples are another user, another group, one right too many or too few, and no filter of system calls. The file reader and the firewall reader also stop when `/run` holds a file that systemd did not put there. When a service answers `sandbox_missing`, do step 4 again and look for a drop-in of the unit with `systemctl cat seawall-check@.service seawall-files@.service seawall-read-ssh@.service seawall-read-firewall@.service`. To see a group too many, run `id` with the name of the account, such as `id seawall-files`.
 
 The limits are:
 
@@ -567,7 +567,7 @@ The limits are:
 *   systemd ends a call after 5 minutes. A timer that guards a fix is not part of the call, so it still reverses the fix.
 *   `ask` waits at most 10 seconds for a service to answer the connection, and 310 seconds for the result.
 *   The check service waits at most 10 seconds for each file or folder from the file reader and the SSH reader. It waits for `sshd -T`, for `nft` and for `seawall-check-root@.service` until 280 seconds after the start of the call.
-*   An answer of the firewall reader has at most 64 MiB, and one of the other services 4 MiB. A larger one makes the fact exit 1 and is never cut in silence.
+*   An answer of the firewall reader has at most 64 MiB, and one of the other services 4 MiB. With a larger answer, the fact exits 1.
 *   The service waits at most 10 seconds for the whole request. It takes at most 64 words, 8,192 bytes of words and 65,537 bytes of input.
 
 Two failures belong to the way in:
@@ -634,7 +634,7 @@ A shell of each account cannot write to the key file, rename `.ssh` or make a fi
 | `sshd_option` | A keyword of the SSH server in lower case that matches `^[a-z][a-z0-9]{1,40}$`, such as `permitrootlogin` | The keyword's value in `sshd -T`. A keyword that `sshd -T` prints on several lines, such as `port` or `allowgroups`, gives one value per line in the same order. `unset` when `sshd -T` prints no line of the keyword. `setenv`, `forcecommand`, `authorizedkeyscommand`, `authorizedprincipalscommand` and `subsystem` give `set`, `none` or `unset`, never the value |
 | `sshd_host_keys` | None | `<path> <type> <mode> <owner> <group>` for each file that a `hostkey` line of `sshd -T` names, one per line and sorted by the path, or `absent` when none of the files exists |
 | `sshd_match_keywords` | None | The keywords that the `Match` blocks of `/etc/ssh/sshd_config` and its `Include` files set, in lower case, one per line and sorted, or `none` |
-| `listening_ports` | None | `<tcp or udp> <port> <local or non-local> <unit> <yes or no>` for each listening socket, or `none`. The lines are sorted, and none appears twice. The unit is the systemd unit that opened the socket, such as `ssh.service`, or `ssh.socket` on Ubuntu 24.04. It is `-`, "service unknown", when the helper cannot tell. A socket of the kernel, such as the one of WireGuard, has the unit that made it while that unit runs, and `-` after that. The last word is `yes` when accept rules name the port for every address family of the socket. An accept rule in an input chain of the type `nat` does not count |
+| `listening_ports` | None | `<tcp or udp> <port> <local or non-local> <unit> <yes or no>` for each listening socket, or `none`. The lines are sorted, and none appears twice. The unit is the systemd unit that opened the socket, such as `ssh.service`, or `ssh.socket` on Ubuntu 24.04. It is `-`, "service unknown", when the helper cannot tell. A socket of the kernel, such as the one of WireGuard, has the unit that made it. After that unit has ended, it has `-`. The last word is `yes` when accept rules name the port for every address family of the socket. An accept rule in an input chain of the type `nat` does not count |
 | `firewall_input` | None | `<manager> <policy> <loopback guard> <SSH limit>`, such as `ufw drop no yes`. The manager is `none`, `ufw`, `firewalld`, `nftables` or `mixed`. The policy is `drop` or `accept`. The last two are `yes` or `no` |
 | `seawall_tables` | None | `<table> <loaded or missing>` for each file `<table>.nft` in `/etc/seawall-target/nftables/`, sorted, or `none`. The table name is `seawall-<plan id>`. The helper leaves out every other file name |
 | `unit` | A unit name that matches `^[A-Za-z0-9@._:-]{1,128}\.(service\|socket\|timer\|mount\|path\|target)$`, with no `@` right before the suffix. A template such as `getty@.service` needs its instance, as in `getty@tty1.service` | `<unit file state> <active state>`, such as `enabled active` or `masked inactive`, or `not-found` for an inactive unit that systemd does not find. The unit file state is `-` for a unit with no unit file. An alias gives the state of its target |
@@ -718,7 +718,7 @@ The work of reading one ruleset has a limit, so that no ruleset keeps the helper
 
 So a loaded table is `missing` there too. The manager is `mixed` also on a target with one manager. Before you restart the unit or reverse a plan, read "A table with a file that is not loaded".
 
-The unit in `listening_ports` has two limits for WireGuard, whose socket belongs to the kernel and has the unit that made it:
+The kernel owns the socket of WireGuard, and its unit in `listening_ports` is the one that made it. This has two limits:
 
 *   The check `firewall-unexpected-listener` does not find the port when that unit is `systemd-networkd.service`, or `networking.service` while it has a control group. The check expects both units.
 *   When a person made the interface in a login session, the unit is that session. The health check `ports_unchanged` does not compare the port while the session is open.
@@ -1614,7 +1614,7 @@ The limits on Debian 11 and Ubuntu 20.04 are:
 *   On Ubuntu 20.04, `ufw` loads its rules through `iptables-legacy` by default, and the helper does not see them. `listening` can then give `firewall=allowed` for a port that `ufw` blocks, and `firewall_input` gives `none accept no no`. With these values, two checks can be `clean` by mistake. `firewall-ufw-rate-limit` can miss a `ufw` that does not limit SSH. `firewall-one-manager` can miss a `ufw` beside another firewall manager.
 *   On Ubuntu 20.04 and Debian 11, `sshd_option` gives `unset` for `pubkeyacceptedalgorithms` and `hostbasedacceptedalgorithms`. `sshd -T` prints them there as `pubkeyacceptedkeytypes` and `hostbasedacceptedkeytypes`.
 *   On Ubuntu 20.04, `ss` has no option `--cgroup`. `listening_ports` then prints `-` for every unit, which means "service unknown". That can cause a false finding, never a false `clean`.
-*   The SSH reader and the firewall reader also ran there only in containers, so not on the kernels 5.4 and 5.10 of the two releases.
+*   The SSH reader and the firewall reader ran there only in containers. No run on the kernels 5.4 and 5.10 of the two releases is done yet.
 *   `kmod` has not run on Debian 11 yet. `apparmor` has not run on Debian 11 or Ubuntu 20.04 with AppArmor on.
 
 ## The saved states, the lock and the timers

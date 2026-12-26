@@ -710,7 +710,7 @@ The variant `pam-modules-off` plants `pam-faillock-present` and `pam-pwquality-p
 
 A `default` machine lets the checks read the state of a stock cloud image. It differs from the stock image in these ways only:
 
-*   The steps of `helper/install.md`. These are the packages `openssh-server`, `iproute2`, `nftables`, `sudo` and `dbus` from the snapshot, the accounts `seawall-read` and `seawall-write` with their login folders, the accounts `seawall-check`, `seawall-files`, `seawall-read-ssh` and `seawall-read-firewall`, and the sockets of the way in. They also add the two public keys, the approvers file, the firewall boot unit, the drop-ins of `nftables.service`, and the helper.
+*   The steps of `helper/install.md`. These are the packages `openssh-server`, `iproute2`, `nftables`, `sudo` and `dbus` from the snapshot, the accounts with the login folders of the two keys, and the sockets of the way in. The accounts are `seawall-read`, `seawall-write`, `seawall-check`, `seawall-files`, `seawall-read-ssh` and `seawall-read-firewall`. They also add the two public keys, the approvers file, the firewall boot unit, the drop-ins of `nftables.service`, and the helper.
 *   `qemu-guest-agent` from the snapshot, for the admin channel.
 *   The run's host key in place of the image's own host keys.
 *   The package lists and cache of the snapshot under `/var/lib/seawall-range/apt/`, which no apt command of the image reads.

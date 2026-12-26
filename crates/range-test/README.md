@@ -493,7 +493,8 @@ The case then puts the new way in back and checks it as in step 1 of `way-in`, a
     When a value differs, the case compares both again, at most 3 times, because a service of the machine can start between the two batches.
     The planted `seawall-range-restart.service` restarts every second, so the case compares only its name.
 2.  A script asks the file reader for paths that it must refuse, such as `/etc/security/opasswd`, a host key and a link.
-    It asks the SSH reader and the firewall reader for paths and words that they must refuse too, and for each run that they have.
+    It also calls the SSH reader and the firewall reader, with paths and words that they must refuse.
+    Each program run of the two must work.
     It also gives an include of rsyslog a closed file outside the list, and the check service must say that it cannot read it.
 3.  A script starts the check service and the file reader with one right too many, as another user and without the filter of system calls.
     It also starts the SSH reader and the firewall reader without their right.
