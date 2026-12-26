@@ -2,7 +2,8 @@
 #
 # The format is flat on purpose: one "key = value" per line, under a [table] or [[machine]]
 # header. A value is a quoted string with no quotes or backslashes in it, a whole number,
-# or true or false. up.sh refuses any other line. range/README.md says how to move a pin.
+# or true or false. up.sh refuses any other line, and an unknown key of a machine or an
+# image. range/README.md says how to move a pin.
 #
 # A [[machine]] table has these keys:
 #

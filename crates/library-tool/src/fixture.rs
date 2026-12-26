@@ -49,15 +49,22 @@ fn generate(options: &Options) -> Result<(), String> {
         }
     }
 
-    let now = SystemTime::now()
+    let (now_seconds, now) = SystemTime::now()
         .duration_since(SystemTime::UNIX_EPOCH)
         .ok()
-        .and_then(|since| format_utc(since.as_secs()).ok())
+        .and_then(|since| {
+            format_utc(since.as_secs())
+                .ok()
+                .map(|now| (since.as_secs(), now))
+        })
         .ok_or("the clock is not between 1970 and 9999")?;
     let data_time = options.data_time.unwrap_or(&now);
-    if parse_utc(data_time).is_err() {
+    let data_seconds = parse_utc(data_time)
+        .map_err(|_| format!("--data-time is not a time YYYY-MM-DDTHH:MM:SSZ: {data_time}"))?;
+    // The readers refuse data from the future.
+    if data_seconds > now_seconds {
         return Err(format!(
-            "--data-time is not a time YYYY-MM-DDTHH:MM:SSZ: {data_time}"
+            "--data-time is after the time of the run: {data_time}"
         ));
     }
 
@@ -134,8 +141,16 @@ fn release_of(table: &toml::Table, image: &str) -> Result<&'static Release, Stri
 
 /// The two fixes of an image: the planted package's and the kernel's.
 fn release_file(release: &Release, image: &toml::Table) -> Result<ReleaseFile, String> {
-    // The data does not hold this pin, but a file without it is not complete.
-    pin(image, "boot_kernel_old")?;
+    // The data does not hold this pin, but a file without it is not complete. Its form is the one that
+    // range/up.sh asks of boot_kernel.
+    let kernel = pin(image, "boot_kernel_old")?;
+    if !kernel.starts_with(|c: char| c.is_ascii_digit())
+        || !kernel
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || b".+~-".contains(&c))
+    {
+        return Err(format!("boot_kernel_old: bad kernel release {kernel}"));
+    }
     let planted = entry(
         release,
         image,
@@ -181,6 +196,11 @@ fn entry(
         .map(str::to_string)
         .collect();
     check(ids_key, &entry)?;
+    // The form takes a repeated id, but the converters never write one.
+    let mut seen = BTreeSet::new();
+    if let Some(id) = entry.ids.iter().find(|id| !seen.insert(*id)) {
+        return Err(format!("{ids_key}: {id} stands twice"));
+    }
     Ok(entry)
 }
 

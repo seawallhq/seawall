@@ -100,7 +100,7 @@ range/down.sh
 `up.sh` refuses to start, with a one-line reason and exit 1, in these cases. It checks the arguments and `machines.toml` before it looks at the host, so these refusals come first:
 
 *   A machine of `machines.toml` lacks one of `name`, `image`, `distribution`, `role` and `ssh_port`. Or it has a value of the wrong form, or a key that is not one of these or `address`, `second_disk` and `boot_kernel`. `role` is `default`, `clean` or `planted`. `second_disk` is `true` or `false`. `boot_kernel` is a kernel release in the form of `uname -r`.
-*   The `codename` of an image has another character than a lower-case letter.
+*   An `[image.<name>]` table of `machines.toml` has an unknown key, such as a misspelled one. The line names the image and the key.
 *   `--variant` or `--variant-end` names a folder that is not `<dir>/run` of a running range.
 *   `--variant` while a variant runs, or with a variant that no planted machine of the run can take.
 *   `SEAWALL_RANGE_DIR` is not set.
@@ -111,6 +111,7 @@ range/down.sh
 These refusals follow:
 
 *   A tool or `/dev/kvm` is missing.
+*   The `codename` of an image has another character than a lower-case letter.
 *   `SEAWALL_RANGE_HELPER` is not an absolute path to a readable regular file, or the helper build fails.
 *   A plant script is missing, empty or does not start with `#!/bin/sh`: `SEAWALL_RANGE_PLANTS` has no `<name>.sh` or `<name>.<variant>.sh` for a machine, or `seawall-library plants` fails.
 *   `helper/SHA256SUMS` is missing. The line names the command that writes it.
@@ -122,7 +123,7 @@ Otherwise it downloads each image once to `<dir>/images/` and checks its SHA-256
 
 A variant start gets every plant script it needs before it stops a machine. Then, for each machine, it runs `down.sh --machine <name>` and starts the machine again. The machine gets a fresh disk, a fresh copy of the UEFI variables and a new seed with a new instance id. So cloud-init and `provision.sh` run again. The new seed gets the package lists that are in `<dir>/package-lists/`, and `up.sh` downloads none. The host key, the keys and the helper stay those of the run: `up.sh` checks the run's copy of the helper against `helper/SHA256SUMS` again. On any failure after the first machine stopped, `down.sh` stops the whole range.
 
-For each ready machine, `up.sh` prints how long its start took and the seconds of each step. The first step, `boot`, is the time until `provision.sh` starts. The script marks the start of each later step on the serial console:
+For each ready machine, `up.sh` prints how long its start took and the seconds of each step. The first step, `boot`, is the time from the start of the machine until `provision.sh` starts. It includes the firmware and the boot loader. The script marks the start of each later step on the serial console:
 
 ```text
 up.sh: <name> ready
@@ -155,7 +156,7 @@ The variables:
 | `SEAWALL_RANGE_PLANTS` | None: `up.sh` runs `seawall-library plants` | The absolute path of a folder of plant scripts, `<name>.sh` and `<name>.<variant>.sh`, as `seawall-library plants` writes them. Without it, `up.sh` runs `cargo run --locked -p library-tool -- plants <name> [<variant>]` from the repository root, with `SEAWALL_RANGE_MACHINES` passed on. |
 | `SEAWALL_RANGE_OWNER` | None | A token that a full start writes to `<dir>/run/owner`. `scripts/check-integration.sh` sets it and stops only a range that holds its token. |
 
-The numbers of the `integration` run of 2026-12-23, on two GitHub-hosted runners with six machines each:
+The numbers of the `integration` run of 2026-12-23, on two GitHub-hosted runners with six machines each. In that run, `boot` was counted from the start of the kernel, without the firmware and the boot loader:
 
 | Machine | Start | `boot` | `package-lists` | `packages` | `plant-packages` | `plants` | `MEMORY_MIB` | `DISK_MIB` |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -189,7 +190,13 @@ The script prints one line for each release:
 package-lists.sh: <distribution> <codename>: <n> of <m> lists, <k> kept, <s> seconds
 ```
 
-A missing or damaged list makes a start slower and never changes a package version. `apt` in the machine checks the signature of `InRelease` and the SHA-256 of each list and package, as "How a machine is provisioned" says. When `apt` refuses the signature of a kept `InRelease`, delete the folder of that release. The next start gets its files again.
+A missing or damaged list makes a start slower and never changes a package version. `apt` in the machine checks the signature of `InRelease` and the SHA-256 of each list and package, as "How a machine is provisioned" says.
+
+A kept `InRelease` can be damaged while `package-lists.sh` still reports every list as kept. In the output of `up.sh`, the only sign is a slow step `package-lists` on every machine of that release, at each start. A slow archive gives the same sign. To find the cause:
+
+1.  Open the console log of one of these machines, `<dir>/run/<name>.console`, or `<dir>/logs/<name>.console` after `down.sh`.
+2.  In the step `package-lists`, look for the line `provision.sh: an apt call failed, now with the snapshot archive alone`. The error of `apt` stands before it. An archive that is slow but answers does not give this line.
+3.  If the line is there, delete the folder of that release, which "What a run leaves in the range folder" names. The next start gets its files again.
 
 ### What a run leaves in the range folder
 
@@ -645,10 +652,10 @@ The images and the package versions are pins in `machines.toml`.
 *   `codename` is the release name in the sources, such as `trixie` or `noble`. It changes only with a new release. It is optional: without it, the machines of the image read all lists from the snapshot archive.
 *   An old `apt_snapshot` makes the starts slower. The normal archive drops a package when it gets a newer version, and that package then comes from the snapshot archive.
 *   `apt_snapshot`, `planted_version` and `fixed_version` move together with a new image pin. Pick a snapshot time after the image build, and read both versions from the snapshot's `Packages` indexes. When the release suite of a Debian point release takes the fixed version, the package needs a new choice.
-*   The advisory pins are `planted_source`, `advisory_ids`, `kernel_fixed_version`, `kernel_advisory_ids` and `boot_kernel_old`. They move with the image and `apt_snapshot`. `up.sh` does not use them. Take the advisory ids and the fixed versions from the security data of the distribution: the Debian Security Tracker, or Ubuntu's archive in OSV form. [crates/fetch](../crates/fetch/README.md) downloads both and writes the fixes of each release as JSON.
+*   The advisory pins are `planted_source`, `advisory_ids`, `kernel_fixed_version`, `kernel_advisory_ids` and `boot_kernel_old`. They move with the image and `apt_snapshot`. `up.sh` checks only their names. Take the advisory ids and the fixed versions from the security data of the distribution: the Debian Security Tracker, or Ubuntu's archive in OSV form. [crates/fetch](../crates/fetch/README.md) downloads both and writes the fixes of each release as JSON.
 *   `planted_source` is the source package of `planted_package`, from the snapshot's `Packages` index.
 *   `advisory_ids` are the ids that the data gives for `planted_source` at `fixed_version`, with one blank between two ids. Leave out the `TEMP-` ids of the Debian tracker, which are placeholders.
-*   `boot_kernel_old` is an older kernel release of the image's flavour, in the form of `uname -r`. The snapshot must have its package `linux-image-<release>`. No machine boots it (not built yet).
+*   `boot_kernel_old` is an older kernel release of the image's flavour, in the form of `uname -r`. `seawall-library advisories-fixture` checks the form. The snapshot must have its package `linux-image-<release>`. No machine boots it (not built yet).
 *   `kernel_fixed_version` is a fixed version of the source `linux`. It is above the package version of `boot_kernel_old` and at most the kernel version of the image. `kernel_advisory_ids` are the ids that the data gives for it.
 *   The kernel table of `crates/library-tool/tests/advisories_fixture_tests.rs` holds the package version of `boot_kernel_old` and the kernel version of the image. Change it with the pins.
 *   The packages `libpam-pwquality` and `libpam-lastlog2` have their versions in `plants.toml` only. When `apt_snapshot` moves, read both from the new `Packages` indexes.
