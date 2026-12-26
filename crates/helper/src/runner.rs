@@ -550,12 +550,19 @@ fn write(target: &dyn Target, place: &Place, text: &str) -> Result<(), String> {
 }
 
 /// Removes a file and syncs its folder, and before that a temporary file that a killed run left.
-/// Only the first can fail the removal, because nothing reads the temporary name.
+/// Only the first can fail the removal, because nothing reads the temporary name. The reason of a
+/// folder that does not open as a real folder names the folder, because a person must put it back.
 fn remove(target: &dyn Target, place: &Place) -> Result<(), String> {
     let path = path_of(target, place);
     let _ = fsops::remove_file(&path.with_file_name(fsops::temporary_name(&place.name())));
-    fsops::remove_synced(&path)
-        .map_err(|_| format!("cannot remove {} or sync its folder", path.display()))
+    fsops::remove_synced(&path).map_err(|e| match e {
+        fsops::OwnedDirError::Missing | fsops::OwnedDirError::NotDirectory => format!(
+            "{} can be left, because {} {e}",
+            path.display(),
+            folder_path(target, place.folder()).display()
+        ),
+        _ => format!("cannot remove {} or sync its folder", path.display()),
+    })
 }
 
 /// Puts the kept copy of a file back, or removes the file of the step when none was kept.

@@ -433,6 +433,10 @@ Its mark, `seawall-<plan id>.mark` in the same folder, says that the plan is con
 With a guard delay, `confirm` writes both, and without one, `apply` writes them after its checks.
 
 *   `apply` refuses the step with exit 1, before any change but with the nonce used, when `systemctl is-enabled seawall-firewall.service` does not print `enabled`, when `systemctl show -p DropInPaths --value nftables.service` does not list `/etc/systemd/system/nftables.service.d/seawall.conf`, when the table folder is a link, not a folder, not owned by root or writable by its group or others, when the table file or its mark exists already, or when the helper or the table folder is on a mount of its own, which the boot unit does not wait for.
+*   After these checks, `apply` makes the table folder when it is missing, before the saved state and the timer.
+    When that fails, it exits 1 with nothing saved or changed.
+    So each saved state that this helper makes has a table folder, and a `reverse` that finds none knows that somebody moved it.
+    An earlier helper left the folder to `confirm`, so a `reverse` of its unconfirmed step can find none and fails in the same way.
 *   `confirm` of the step exits 1 when the table is not loaded, such as after a reboot inside the guard delay.
     Else it checks the unit, the drop-in and the mounts as `apply` does, writes the file, writes the mark `stopping-timer`, stops the timer, writes the mark `confirmed`, then stops the service, in this order.
     When one of these fails, it exits 2 with no `reverse-failed` marker.
@@ -453,7 +457,8 @@ With a guard delay, `confirm` writes both, and without one, `apply` writes them 
     When a file cannot be removed, or the table folder does not open as a real folder, the reason names the file or the folder, and a later `confirm` or `reverse` clears both.
 *   `reverse` removes the mark, then the file, with a sync of the folder after each, then deletes the table.
     A missing file or table counts as removed.
-    When the mark or the file cannot be removed, `reverse` still deletes the table, because the timer runs it only once and a locked-out client needs the port open.
+    A table folder that is missing, is a link or is not a folder does not: the files can come back with the folder and load again.
+    When the mark or the file cannot be removed, also for a missing folder, `reverse` still deletes the table, because the timer runs it only once and a locked-out client needs the port open.
     It then exits 2 with the marker `reverse-failed` and names what is left.
     No load brings the table back when only one of the two is left.
     When both are left, a later load does, until a `reverse` removes them.
@@ -1585,8 +1590,10 @@ The reasons are in the author's landscape research and the investigation notes, 
     Cert Spotter gets the domain name too, but only when the operator turned it on with `--certspotter`.
 *   **Rollback.** Every applied step has a saved state on the target and a reverse.
 *   **Uninstall.** `seawall uninstall` reverses nothing on a target: a step that stays applied stays, except that a firewall step lasts only until the next reboot, because the commands remove the firewall boot unit and its table file.
-    It lists every `placed` event without a matching `removed` event and prints the commands for each target.
-    The commands first close the four sockets, wait for the fixes that run and list the waiting plans, so that the operator can reverse each plan that must not stay.
+    It lists every `placed` event without a matching `removed` event, warns about each plan that the record leaves open and prints the commands for each target.
+    The commands first close the four sockets, wait for the fixes that run and list the waiting plans and the guard timers, so that the operator can reverse each plan that must not stay.
+    A comment before the stop of the timers warns that a plan with a timer still waits for its `confirm`.
+    That warning also covers a plan that the record does not show, such as one of a record that cannot be read.
     Then they stop the guard timers and wait for a reverse that a timer started.
     Last, they remove the helper, the sockets and their services, the firewall boot unit with the drop-ins of `nftables.service`, the accounts, the login folders with their key files, the table files, the saved states and the names of the waiting plans.
     They also remove the `sudo` rule and the home folders of the accounts that an earlier version left.
@@ -2108,7 +2115,8 @@ Crate order, each depending only on those before it: `evidence`.
     It runs as root on the tool's machine.
     `--root`, default `/`, goes before every path and to `userdel --root` and `groupdel --root`, for tests only, since `systemctl` and `chown` still act on the live host.
     With `--root /` and an effective user that is not root, it refuses with `not_root` and changes nothing.
-    It first reads the scope file and the record when they exist: the target names and each `placed` line with no later `removed` line of the same `target` and `corr`.
+    It first reads the scope file and the record when they exist: the target names, each `placed` line with no later `removed` line of the same `target` and `corr`, and each open plan.
+    A plan is open when its last state in the fold of `crates/web` is applying, reverse due, reversing, reverse failed or unknown, as for the gateway's recovery.
     A record or a scope file that cannot be read is named in the output and does not stop the run.
     Then `systemctl disable --now` each of `seawall-retest.timer`, `seawall-gatewayd.service`, `seawall-lookupd.service` and `seawall-executord.service` whose unit file exists, and `systemctl stop seawall-retest.service` when its unit file exists, so no process of `seawall-retest` stays for `userdel`.
     Then it removes, when they exist: the five unit files and `systemctl daemon-reload`, `/etc/seawall/`, the files `/var/lib/seawall/keys/gw/probe` and `/var/lib/seawall/keys/probe.pub` of `probe key`, `/var/lib/seawall/keys/`, `/etc/sysusers.d/seawall.conf`, the users `seawall-retest`, `seawall-exec`, `seawall-gw` and `seawall-lookup` (`userdel`), the groups of those names that `/etc/group` still lists and the groups `seawall-operators` and `seawall-approvers` (`groupdel`), then `/usr/local/bin/seawall-gatewayd`, `seawall-lookupd`, `seawall-executord` and `seawall` last.
@@ -2116,14 +2124,20 @@ Crate order, each depending only on those before it: `evidence`.
     A user or group exists when `/etc/passwd` or `/etc/group` under the root names it.
     It keeps `/var/lib/seawall/record/` (CUJ 6), and `/var/lib/seawall/content/` when it exists.
     Before the `userdel` and `groupdel` calls, while one of the tool's users or groups still exists, it gives both folders to root with `chown -R 0:0`, so a user or group that later gets a freed id cannot read it.
-    Output: `removed <path>`, `removed user <name>` or `removed group <name>` for each item in order, or `nothing to remove`, then `kept <record folder>` with ` owner root` on a run that ran the chown, the same line for the content folder when it exists, the `placed` lines, the target names and the target commands.
+    Output: `removed <path>`, `removed user <name>` or `removed group <name>` for each item in order, or `nothing to remove`, then `kept <record folder>` with ` owner root` on a run that ran the chown, the same line for the content folder when it exists, the `placed` lines, the target names, one warning for each open plan and the target commands.
+    The warning is `warning: plan <plan id> on <target> is not settled. Its step can still be in force, and the commands below remove its undo`.
+    The output comes from a second read of the record, after the units have stopped or a step failed, because the gateway can start a plan until it stops.
+    When the second read fails, the `placed` lines are those of the first read.
+    The open plans are then those of the first read and those in the lines before the failure, and one more warning follows them: `warning: the record cannot be read to its end, so it can hide an open plan. Look for open plans on each target`.
     The target commands, in this order:
 
     ```text
     systemctl disable --now seawall-check.socket seawall-fix-ssh.socket seawall-fix-account.socket seawall-fix-firewall.socket
     while systemctl list-units --plain --no-legend --state=activating,active,deactivating 'seawall-fix-*@*.service' | grep -q .; do sleep 1; done
     /usr/local/sbin/seawall-helper inspect pending
+    systemctl --no-pager --full list-timers 'seawall-reverse-*'
     # Undo each listed plan that must not stay: /usr/local/sbin/seawall-helper reverse <plan id>
+    # WARNING: a plan with a timer still waits for its confirm. The next command stops its automatic undo, so its step then stays
     systemctl stop 'seawall-reverse-*.timer'
     while systemctl list-units --plain --no-legend --state=activating,active,deactivating 'seawall-reverse-*.service' | grep -q .; do sleep 1; done
     systemctl stop 'seawall-check@*.service'
@@ -2138,8 +2152,8 @@ Crate order, each depending only on those before it: `evidence`.
     rm -rf /var/lib/seawall-pending
     ```
 
-    JSON: `removed`, `kept` (`{"path","owner_root"}`), `kept_content` (the same form, or null without the folder), `placed`, `targets`, `target_commands`, `record_error` and `scope_error`.
-    A failed command or removal stops the run with `uninstall_failed`, exit 1, after the lines of what it removed so far, the `placed` lines, the target names and the target commands, with the same JSON keys but `kept` and `kept_content`.
+    JSON: `removed`, `kept` (`{"path","owner_root"}`), `kept_content` (the same form, or null without the folder), `placed`, `targets`, `open_plans` (a list of `{"plan_id","target"}`), `target_commands`, `record_error` and `scope_error`.
+    A failed command or removal stops the run with `uninstall_failed`, exit 1, after the lines of what it removed so far, the `placed` lines, the target names, the warnings and the target commands, with the same JSON keys but `kept` and `kept_content`.
     A second run goes on from there.
     The last line is the fingerprint of the record, or `fingerprint: unknown`.
 *   `crates/cli/tests/cli_tests.rs` (Create): runs `seawall` in a temporary folder against a record written with the evidence crate and a fake gateway socket: the files, modes and owners of `init`, a second `init`, an unknown user, the rollback and a broken record.
@@ -2160,6 +2174,8 @@ Crate order, each depending only on those before it: `evidence`.
     `retest` all clean, with nothing to check, a finding, only a human-only finding, `skipped` and `skipped_checks`, a run that did not complete, a refusal, no gateway and a bad response, and `status` with a `retest` line that changes a state.
     `advisories status` and `advisories import` with fresh, stale and missing data, and `advisories import` with unchanged, older and refused data and with a second request that fails, each with a refused request, no gateway and a bad response.
     `uninstall --root <temporary folder>` with every item laid out, a fake `etc/passwd` and `etc/group`, and stubs of `systemctl`, `chown`, `userdel` and `groupdel` first on `PATH` that log their arguments: the removed items and their order, the logged commands, the kept record and content folder given to root, the `placed` lines, the target commands, and a second run that removes nothing and runs no command.
+    Also a record with a plan in each open state and settled ones, for the warnings of a failed run and of a whole one.
+    Also a plan that starts before the gateway stops, with a record that is whole, cut in its last line and unreadable after the stop.
     Also a group that `userdel` left, a stub that fails and a second run that goes on, an installation without the lookup service, a missing scope file and record, and a record and scope file that cannot be read.
     Also the two files of the probe key, one of them alone, a folder in the place of one, and one that cannot be removed.
     `model statement` with a stub `systemctl` first on `PATH`: the stored statement for a missing settings file, for the planned unit and for a unit that was not read, an invalid settings file, a mistyped `--config`, a `systemctl` that is missing, fails or is killed, and the arguments that it gets.

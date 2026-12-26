@@ -202,7 +202,7 @@ pub fn verify_chain(dir: impl AsRef<Path>) -> Result<String, Error> {
 ///
 /// One pass means that the fingerprint covers exactly the lines that `f` saw, also while the
 /// gateway appends. `f` sees each line after it has passed its checks, so on an error it has
-/// already seen the lines before the failure: a caller keeps nothing of a failed read.
+/// already seen the lines before the failure: a caller never takes them for the whole record.
 pub fn read_chain(dir: impl AsRef<Path>, mut f: impl FnMut(Value)) -> Result<String, Error> {
     read_values(&Snapshot::unbounded(dir.as_ref())?, &mut f)
 }

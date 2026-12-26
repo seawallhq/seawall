@@ -5301,7 +5301,9 @@ fn advisories_bad_response() {
 /// A stub of a system command that logs its name and arguments to `$STUB_LOG`, one line per
 /// call, and fails when `$STUB_FAIL` names it. The stub `userdel` removes the user from the fake
 /// `etc/passwd` under its `--root`, and its group from `etc/group` when `$USERGROUPS` is `yes`.
-/// The stub `groupdel` removes the group from `etc/group`. The stub `chown` changes nothing.
+/// The stub `groupdel` removes the group from `etc/group`. The stub `systemctl` copies the file
+/// `$STUB_LATER` over `$STUB_RECORD` when it stops the gateway, as if the gateway had appended lines
+/// until then. The stub `chown` changes nothing.
 const STUB: &str = r#"#!/bin/sh
 name=$(basename "$0")
 printf '%s' "$name" >> "$STUB_LOG"
@@ -5321,6 +5323,11 @@ case "$name" in
     if [ "${USERGROUPS:-}" = yes ]; then drop "$2/etc/group" "$3"; fi
     ;;
   groupdel) drop "$2/etc/group" "$3" ;;
+  systemctl)
+    if [ -n "${STUB_LATER:-}" ] && [ "$3" = seawall-gatewayd.service ]; then
+      cp "$STUB_LATER" "$STUB_RECORD"
+    fi
+    ;;
 esac
 exit 0
 "#;
@@ -5448,6 +5455,7 @@ impl Installed {
             .env("PATH", path)
             .env("STUB_LOG", &self.log)
             .env_remove("STUB_FAIL")
+            .env_remove("STUB_LATER")
             .env_remove("USERGROUPS");
         for (key, value) in env {
             command.env(key, value);
@@ -5493,7 +5501,9 @@ fn uninstall_tail(owner_root: bool, placed: &[&str], targets: &[&str]) -> Vec<St
             "systemctl disable --now seawall-check.socket seawall-fix-ssh.socket seawall-fix-account.socket seawall-fix-firewall.socket",
             "while systemctl list-units --plain --no-legend --state=activating,active,deactivating 'seawall-fix-*@*.service' | grep -q .; do sleep 1; done",
             "/usr/local/sbin/seawall-helper inspect pending",
+            "systemctl --no-pager --full list-timers 'seawall-reverse-*'",
             "# Undo each listed plan that must not stay: /usr/local/sbin/seawall-helper reverse <plan id>",
+            "# WARNING: a plan with a timer still waits for its confirm. The next command stops its automatic undo, so its step then stays",
             "systemctl stop 'seawall-reverse-*.timer'",
             "while systemctl list-units --plain --no-legend --state=activating,active,deactivating 'seawall-reverse-*.service' | grep -q .; do sleep 1; done",
             "systemctl stop 'seawall-check@*.service'",
@@ -5617,7 +5627,7 @@ fn uninstall_removes_each_item_and_a_second_run_removes_nothing() {
         json["target_commands"][0],
         "systemctl disable --now seawall-check.socket seawall-fix-ssh.socket seawall-fix-account.socket seawall-fix-firewall.socket"
     );
-    assert_eq!(json["target_commands"].as_array().unwrap().len(), 16);
+    assert_eq!(json["target_commands"].as_array().unwrap().len(), 18);
     assert_eq!(json["fingerprint"], fp);
 }
 
@@ -5795,7 +5805,7 @@ fn uninstall_stops_at_a_failed_command_and_a_second_run_goes_on() {
     assert_eq!(json["removed"], json!([]));
     assert_eq!(json["placed"][0]["corr"], "p2");
     assert_eq!(json["targets"], json!([]));
-    assert_eq!(json["target_commands"].as_array().unwrap().len(), 16);
+    assert_eq!(json["target_commands"].as_array().unwrap().len(), 18);
     assert_eq!(json["kept"], Value::Null);
     assert_eq!(json["fingerprint"], fp);
     t.commands();
@@ -5890,6 +5900,7 @@ fn uninstall_names_a_record_and_a_scope_file_that_cannot_be_read() {
     assert_eq!(lines.last().unwrap(), "fingerprint: unknown");
     let json = json_of(&t.run(&["--json"], &[]));
     assert!(json["record_error"].is_string());
+    assert_eq!(json["open_plans"], json!([]));
     assert_eq!(json["fingerprint"], Value::Null);
 }
 
@@ -5897,6 +5908,171 @@ const PROBE_KEY: [&str; 2] = [
     "var/lib/seawall/keys/gw/probe",
     "var/lib/seawall/keys/probe.pub",
 ];
+
+/// Each plan that the record leaves open gets a warning, in a failed run and in a whole one. The
+/// printed commands remove the undo of its step.
+#[test]
+fn uninstall_warns_about_each_open_plan() {
+    let t = Installed::new();
+    let applied = json!({"apply": {"ok": true}});
+    // The plan, its lines after the first `intent`, and whether it is open.
+    type Line = (Kind, &'static str, Option<State>);
+    let plans: [(&str, &[Line], bool); 7] = [
+        ("p-applying", &[], true),
+        (
+            "p-due",
+            &[(Kind::Outcome, "apply", Some(State::Failed))],
+            true,
+        ),
+        (
+            "p-reversing",
+            &[
+                (Kind::Outcome, "apply", Some(State::Applied)),
+                (Kind::Intent, "reverse", None),
+            ],
+            true,
+        ),
+        (
+            "p-stuck",
+            &[
+                (Kind::Outcome, "apply", Some(State::Applied)),
+                (Kind::Intent, "reverse", None),
+                (Kind::Outcome, "reverse", Some(State::Failed)),
+            ],
+            true,
+        ),
+        (
+            "p-unknown",
+            &[(Kind::Outcome, "apply", Some(State::Unknown))],
+            true,
+        ),
+        (
+            "p-applied",
+            &[(Kind::Outcome, "apply", Some(State::Applied))],
+            false,
+        ),
+        (
+            "p-reversed",
+            &[
+                (Kind::Outcome, "apply", Some(State::Applied)),
+                (Kind::Intent, "reverse", None),
+                (Kind::Outcome, "reverse", Some(State::Reversed)),
+            ],
+            false,
+        ),
+    ];
+    let mut writer = Writer::open(t.path("var/lib/seawall/record"), 1 << 20).unwrap();
+    for (plan, lines, _) in plans {
+        let first: &[Line] = &[(Kind::Intent, "apply", None)];
+        for &(kind, action, state) in first.iter().chain(lines) {
+            let mut line = event(1);
+            line.kind = kind;
+            line.corr = Some(plan.into());
+            line.action = Some(action.into());
+            line.state = state;
+            line.outputs = match kind {
+                Kind::Intent => json!({"plan_id": plan, "check": "ssh-password-login"}),
+                _ => applied.clone(),
+            };
+            writer.append(&line).unwrap();
+        }
+    }
+    drop(writer);
+    let open: Vec<&str> = plans.iter().filter(|p| p.2).map(|p| p.0).collect();
+    let warnings: Vec<String> = open
+        .iter()
+        .map(|plan| {
+            format!(
+                "warning: plan {plan} on web-1 is not settled. Its step can still be in force, and \
+                 the commands below remove its undo"
+            )
+        })
+        .collect();
+    let expected: Vec<Value> = open
+        .iter()
+        .map(|plan| json!({"plan_id": plan, "target": "web-1"}))
+        .collect();
+    for (env, code) in [(&[("STUB_FAIL", "userdel")][..], 1), (&[][..], 0)] {
+        let out = t.run(&[], env);
+        assert_eq!(out.status.code(), Some(code), "{}", stderr(&out));
+        let lines = t.lines(&out);
+        // The warnings stand directly before the commands that they name.
+        let commands = lines
+            .iter()
+            .position(|l| l.starts_with("on each target: "))
+            .unwrap();
+        assert_eq!(lines[commands - warnings.len()..commands], warnings);
+        let count = lines.iter().filter(|l| l.starts_with("warning: ")).count();
+        assert_eq!(count, warnings.len(), "{lines:?}");
+        let json = json_of(&t.run(&["--json"], env));
+        assert_eq!(json["open_plans"], json!(expected));
+    }
+}
+
+/// The gateway works until the uninstall stops it, so a plan can start after the first read of the
+/// record. It gets its warning, also when the gateway was cut off in the middle of a line. When the
+/// second read gives nothing, the plans of the first one keep theirs.
+#[test]
+fn uninstall_warns_about_a_plan_that_starts_before_the_gateway_stops() {
+    let unread = "warning: the record cannot be read to its end, so it can hide an open plan. Look \
+                  for open plans on each target";
+    // The later record from its two forms, the open plans, and whether the record is unreadable.
+    type Later = fn(&str) -> String;
+    let rows: [(Later, &[&str], bool); 3] = [
+        (|whole| whole.into(), &["p-old", "p-late"], false),
+        (
+            |whole| format!("{whole}{{\"v\":"),
+            &["p-old", "p-late"],
+            true,
+        ),
+        (|_| "not a record\n".into(), &["p-old"], true),
+    ];
+    for (later, open, is_unread) in rows {
+        let t = Installed::new();
+        let folder = t.path("var/lib/seawall/record");
+        let file = folder.join("evidence-000001.jsonl");
+        let mut writer = Writer::open(&folder, 1 << 20).unwrap();
+        let mut texts = Vec::new();
+        for plan in ["p-old", "p-late"] {
+            let mut line = event(1);
+            line.kind = Kind::Intent;
+            line.corr = Some(plan.into());
+            line.action = Some("apply".into());
+            line.state = None;
+            line.outputs = json!({"plan_id": plan, "check": "ssh-password-login"});
+            writer.append(&line).unwrap();
+            texts.push(fs::read_to_string(&file).unwrap());
+        }
+        drop(writer);
+        fs::write(&file, &texts[0]).unwrap();
+        t.write("later", &later(&texts[1]));
+        let (copy, record) = (t.path("later"), file.display().to_string());
+        let env = [
+            ("STUB_LATER", copy.to_str().unwrap()),
+            ("STUB_RECORD", record.as_str()),
+        ];
+        let out = t.run(&[], &env);
+        assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+        let mut warnings: Vec<String> = open
+            .iter()
+            .map(|plan| {
+                format!(
+                    "warning: plan {plan} on web-1 is not settled. Its step can still be in force, \
+                     and the commands below remove its undo"
+                )
+            })
+            .collect();
+        warnings.extend(is_unread.then(|| unread.to_string()));
+        let lines = t.lines(&out);
+        let shown: Vec<&String> = lines
+            .iter()
+            .filter(|l| l.starts_with("warning: "))
+            .collect();
+        assert_eq!(shown, warnings.iter().collect::<Vec<_>>());
+        let named = lines.iter().any(|l| l.starts_with("record unreadable: "));
+        assert_eq!(named, is_unread, "{lines:?}");
+    }
+}
 
 /// The items with `/keys` in the name of an output of `uninstall`.
 fn removed_keys(items: impl IntoIterator<Item = String>) -> Vec<String> {

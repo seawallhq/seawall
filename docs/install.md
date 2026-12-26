@@ -428,15 +428,31 @@ If you turned on Cert Spotter, `seawall uninstall` does not remove its drop-in, 
 sudo rm /etc/systemd/system/seawall-lookupd.service.d/override.conf
 ```
 
-A second run removes nothing and prints `nothing to remove`. When a step fails, the run stops with `uninstall_failed` and names the step. It still prints the target names and the target commands below. Note them. If the run removed the scope file before the failed step, the next run cannot name the targets. Fix the cause and run it again: it goes on from there.
+A second run removes nothing and prints `nothing to remove`. When a step fails, the run stops with `uninstall_failed` and names the step. It still prints the target names, the warnings and the target commands below. Note them. If the run removed the scope file before the failed step, the next run cannot name the targets. Fix the cause and run it again: it goes on from there.
 
-`seawall uninstall` also prints the target names of the scope file and the commands that remove what the tool placed on each target. Run them as root on each target:
+`seawall uninstall` also prints the target names of the scope file. For each plan that the record leaves open, it prints a line such as this one:
+
+```text
+warning: plan <plan id> on <target> is not settled. Its step can still be in force, and the commands below remove its undo
+```
+
+Settle each of these plans on its target, in the pause after `inspect pending`. The uninstall reads the record again after it stopped the gateway. So a plan that started during the uninstall has its line too.
+
+When the record cannot be read to its end, the output has a `record unreadable` line. The `warning: plan` lines then name only the open plans that the uninstall found before the error. This line follows them:
+
+```text
+warning: the record cannot be read to its end, so it can hide an open plan. Look for open plans on each target
+```
+
+Then it prints the commands that remove what the tool placed on each target. Run them as root on each target:
 
 ```sh
 systemctl disable --now seawall-check.socket seawall-fix-ssh.socket seawall-fix-account.socket seawall-fix-firewall.socket
 while systemctl list-units --plain --no-legend --state=activating,active,deactivating 'seawall-fix-*@*.service' | grep -q .; do sleep 1; done
 /usr/local/sbin/seawall-helper inspect pending
+systemctl --no-pager --full list-timers 'seawall-reverse-*'
 # Undo each listed plan that must not stay: /usr/local/sbin/seawall-helper reverse <plan id>
+# WARNING: a plan with a timer still waits for its confirm. The next command stops its automatic undo, so its step then stays
 systemctl stop 'seawall-reverse-*.timer'
 while systemctl list-units --plain --no-legend --state=activating,active,deactivating 'seawall-reverse-*.service' | grep -q .; do sleep 1; done
 systemctl stop 'seawall-check@*.service'
@@ -454,7 +470,7 @@ rm -rf /var/lib/seawall-pending
 Run them in this order, because a fix that runs when you start must not lose its undo:
 
 *   The first command closes the four sockets of the way in, so no new call starts. The loop after it waits for the fixes that run. systemd ends each of them after 5 minutes at most.
-*   `inspect pending` lists each plan that is still on the target. Stop there. Run `/usr/local/sbin/seawall-helper reverse <plan id>` for each plan that must not stay. A plan with a timer in `systemctl list-timers 'seawall-reverse-*'` has no confirmation yet, and it stays for good once you go on.
+*   `inspect pending` lists each plan that is still on the target, and `list-timers` lists the guard timers. A plan with a timer has no confirmation yet. A plan without a timer can be unconfirmed too. A restart of the target ends the timers, and a plan of `account_lock` can have none. Stop there. Run `/usr/local/sbin/seawall-helper reverse <plan id>` for each plan that must not stay. The step of a plan with a timer has no automatic undo once you go on.
 *   The next command stops the guard timers, so none fires later and runs a helper that is gone. The loop after it waits for a reverse that has started.
 *   `systemctl disable seawall-firewall.service` turns off the unit that loads the firewall tables when the target boots.
 *   The `userdel` commands remove the two accounts. They have no `-r`, because `userdel` does not remove a home folder that root owns. An `rm -rf` command below removes the login folders with their key files.

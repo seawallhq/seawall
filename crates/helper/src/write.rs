@@ -412,9 +412,8 @@ fn read_mark(target: &dyn Target, table: &Table) -> Mark {
 }
 
 /// Takes back a table file that no `confirm` has confirmed, with its mark, and gives the failure with
-/// `reason`. What is left behind is named in the reason. [`fsops::remove_synced`] removes nothing and
-/// succeeds when the table folder is missing or is not a real folder, and the files can come back
-/// with the folder, so the reason says that too.
+/// `reason`. What is left behind is named in the reason, also when the table folder is missing or is
+/// not a real folder, because the files can come back with it.
 fn take_back_table(plan: &Plan<'_>, step: &Step, reason: String) -> Failure {
     let failed: Vec<String> = step
         .recipe
@@ -422,16 +421,10 @@ fn take_back_table(plan: &Plan<'_>, step: &Step, reason: String) -> Failure {
         .iter()
         .filter_map(|action| plan.perform(std::slice::from_ref(action)).err())
         .collect();
-    let folder = [Action::SyncFolder(Folder::Tables)];
-    let reason = if !failed.is_empty() {
-        format!("{reason}, and {}", failed.join(", and "))
-    } else if plan.perform(&folder).is_err() {
-        format!(
-            "{reason}, and {} is missing or is not a real folder, so an unconfirmed table file can be left",
-            plan.target.tables_dir().display()
-        )
-    } else {
+    let reason = if failed.is_empty() {
         reason
+    } else {
+        format!("{reason}, and {}", failed.join(", and "))
     };
     Failure {
         code: EXIT_CHANGED,
@@ -589,6 +582,15 @@ pub fn apply(
     retry_time.set(retry_time.get().saturating_sub(RESTORE_TIME));
     let recipe = &step.recipe;
     if let Err(why) = plan.perform(&recipe.before) {
+        return quit(EXIT_CANNOT, why);
+    }
+    // The table folder comes before the saved state. So each saved state that this helper makes has a
+    // table folder, and an undo that finds none knows that somebody moved it, with the files that it
+    // can hold. A saved state of an earlier helper can have none: its undo fails in the same way, until
+    // somebody makes an empty folder.
+    if step.is_firewall()
+        && let Err(why) = plan.perform(&[Action::MakeFolder(Folder::Tables)])
+    {
         return quit(EXIT_CANNOT, why);
     }
 
@@ -2366,7 +2368,11 @@ mod tests {
         let apply: Mode = |fake| apply_fw(fake, Some(300));
         let confirm: Mode = |fake| confirm(fake, P);
         let reverse: Mode = |fake| reverse(fake, P);
-        let applied = || Fake::new("list-again").with_saved(&FW_SAVED);
+        let applied = || {
+            Fake::new("list-again")
+                .with_saved(&FW_SAVED)
+                .with_tables(&[])
+        };
         let ok = Ok(());
         // The last column is whether the saved state stays.
         let rows = [
@@ -2567,9 +2573,9 @@ mod tests {
 
     type Apply = fn(&Fake, Option<u32>) -> Result<(), Failure>;
 
-    /// One apply of each step type that works, with a prior state to save, and the number of files
-    /// in its saved state.
-    fn each_step(name: &str) -> [(Fake, Apply, usize); 3] {
+    /// One apply of each step type that works, with a prior state to save, the number of syncs before
+    /// its saved state, and the number of files in its saved state.
+    fn each_step(name: &str) -> [(Fake, Apply, usize, usize); 3] {
         let ssh = Fake::new(&format!("{name}-ssh")).fact("ssh_password_login", &["disabled"]);
         std::fs::write(ssh.drop_in(), "PasswordAuthentication yes\n").unwrap();
         let account = Fake::new(&format!("{name}-account"))
@@ -2578,9 +2584,9 @@ mod tests {
         let firewall = Fake::new(&format!("{name}-fw"))
             .fact("listening 22", &["non-local firewall=restricted"]);
         [
-            (ssh, apply_ssh, 3),
-            (account, apply_account, 4),
-            (firewall, apply_fw, 3),
+            (ssh, apply_ssh, CLAIM, 3),
+            (account, apply_account, CLAIM, 4),
+            (firewall, apply_fw, CLAIM + TABLES, 3),
         ]
     }
 
@@ -2592,13 +2598,18 @@ mod tests {
     /// folder, the state folder and its parent.
     const CLAIM: usize = FOLDERS + 5;
 
+    /// The syncs of the table folder and its parent, which a firewall step has between the claim and
+    /// the saved state.
+    const TABLES: usize = 2;
+
     /// The syncs of the saved state after its files: its folder, the name with its two folders and the
     /// parent of those, the kind folder, the state folder and its parent.
     const PLACE: usize = 8;
 
-    /// The nonce file is on the disk with its whole text and each name on its path. Then comes each
-    /// file of the saved state with its whole text, then its folder, the whole chain of the name, and
-    /// the whole chain of the saved state.
+    /// The nonce file is on the disk with its whole text and each name on its path. For a firewall
+    /// step, the table folder and its parent come next. Then comes each file of the saved state with
+    /// its whole text, then its folder, the whole chain of the name, and the whole chain of the saved
+    /// state.
     fn assert_saved_on_the_disk(fake: &Fake) {
         let id = |path: &Path| {
             let meta = std::fs::metadata(path).unwrap();
@@ -2628,11 +2639,16 @@ mod tests {
         let chain = [&signed, kind, &fake.state(), &fake.root].map(|p| id(p).0);
         assert_eq!([1, 2, 3, 4].map(|i| synced[i].0), chain);
         synced.drain(..CLAIM - FOLDERS);
+        let mut paths = paths.split_off(CLAIM - FOLDERS);
+        if kind.ends_with(Kind::Firewall.folder()) {
+            assert_eq!(paths[..TABLES], [fake.tables(), fake.root.clone()]);
+            synced.drain(..TABLES);
+            paths.drain(..TABLES);
+        }
         let mut first = synced[..files.len()].to_vec();
         first.sort_unstable();
         assert_eq!(first, files);
         // All that comes before the rename has the temporary name at its sync.
-        let paths = paths.split_off(CLAIM - FOLDERS);
         let tmp = fake.tmp();
         assert!(
             paths[..files.len()]
@@ -2673,7 +2689,7 @@ mod tests {
             (Some(300), true),
             (None, true),
         ] {
-            for ((fake, apply, _), command) in each_step("disk").into_iter().zip(first) {
+            for ((fake, apply, ..), command) in each_step("disk").into_iter().zip(first) {
                 if folders {
                     for kind in Kind::ALL {
                         std::fs::create_dir_all(fake.kind(kind).join(SIGNED_DIR)).unwrap();
@@ -2698,10 +2714,10 @@ mod tests {
 
     #[test]
     fn a_saved_state_that_cannot_reach_the_disk_stops_the_apply() {
-        for fail_at in CLAIM..CLAIM + 4 + PLACE {
-            for (fake, apply, files) in each_step("no-disk") {
+        for fail_at in CLAIM..CLAIM + TABLES + 3 + PLACE {
+            for (fake, apply, save, files) in each_step("no-disk") {
                 // The files with their folder, the name, and the folders of the saved state.
-                if fail_at >= CLAIM + files + PLACE {
+                if fail_at >= save + files + PLACE {
                     continue;
                 }
                 let kind = match files {
@@ -2709,8 +2725,11 @@ mod tests {
                     _ if fake.drop_in().exists() => Kind::Ssh,
                     _ => Kind::Firewall,
                 };
-                let of_the_name = CLAIM + files + 1..CLAIM + files + 5;
-                let reason = if of_the_name.contains(&fail_at) {
+                let of_the_name = save + files + 1..save + files + 5;
+                let reason = if fail_at < save {
+                    let e = std::io::Error::from(rustix::io::Errno::IO);
+                    format!("{} cannot be synced: {e}", fake.tables().display())
+                } else if of_the_name.contains(&fail_at) {
                     format!("cannot sync {}", fake.name(kind).display())
                 } else {
                     "cannot write the saved state".to_string()
@@ -2788,6 +2807,15 @@ mod tests {
         "state",
         "",
     ];
+
+    /// [`SAVE`] for one step type. A firewall step makes its table folder after the claim.
+    fn save_syncs(kind: &str) -> Vec<&'static str> {
+        let mut syncs = SAVE.to_vec();
+        if kind == "firewall" {
+            syncs.splice(CLAIM..CLAIM, ["nftables", ""]);
+        }
+        syncs
+    }
 
     /// The syncs of the step of each step type. "firewall" has no guard, so it writes its file and
     /// its mark.
@@ -2979,7 +3007,7 @@ mod tests {
                 let (fake, result, names, count) = run(0..0);
                 let mut expected: Vec<&str> = Vec::new();
                 if mode == "apply" {
-                    expected.extend(SAVE);
+                    expected.extend(save_syncs(kind));
                     if kind != "firewall" {
                         // The check of the account fails before the sync of its step.
                         expected.extend(syncs_of(&STEP, kind).iter().filter(|_| kind != "account"));
@@ -3065,7 +3093,7 @@ mod tests {
             };
             let (_, result, names, count) = run(0..0);
             assert_eq!(result, Ok(()), "{kind}");
-            assert_eq!(names, [&SAVE[..], step].concat(), "{kind}");
+            assert_eq!(names, [&save_syncs(kind), step].concat(), "{kind}");
             for at in 0..count {
                 let why = format!("{kind} {at}");
                 let (fake, result, ..) = run(at..at + 1);
@@ -3209,13 +3237,13 @@ mod tests {
 
     #[test]
     fn an_account_lock_reaches_the_disk() {
-        let [_, (fake, apply, _), _] = each_step("lock-disk");
+        let [_, (fake, apply, ..), _] = each_step("lock-disk");
         fsops::sync_log::start(0..0);
         assert_eq!(apply(&fake, Some(300)), Ok(()));
         let last = fsops::sync_log::synced().last().unwrap().0;
         assert_eq!(last, inode(&fake.root.join("accounts")));
         // The four files of the saved state and the syncs of its place come first.
-        let [_, (fake, apply, _), _] = each_step("lock-no-disk");
+        let [_, (fake, apply, ..), _] = each_step("lock-no-disk");
         let fake = fake
             .reply(
                 "passwd -S admin",
@@ -3748,10 +3776,7 @@ mod tests {
 
     #[test]
     fn reverse_firewall_removes_the_table() {
-        let fake = Fake::new("rev-fw").with_saved(&[
-            ("step", "firewall_restrict_port 22 10.0.0.1\n"),
-            ("table", "seawall-p1\n"),
-        ]);
+        let fake = Fake::new("rev-fw").with_saved(&FW_SAVED).with_tables(&[]);
         assert_eq!(reverse(&fake, P), Ok(()));
         let calls = fake.calls();
         assert_eq!(
@@ -3803,7 +3828,10 @@ mod tests {
 
     /// A machine with the step applied under a guard and its table loaded.
     fn guarded(name: &str) -> Fake {
-        Fake::new(name).with_saved(&FW_SAVED).reply(LIST, &[LOADED])
+        Fake::new(name)
+            .with_saved(&FW_SAVED)
+            .with_tables(&[])
+            .reply(LIST, &[LOADED])
     }
 
     /// The reason of a target whose `nftables.service` has no drop-in of Seawall.
@@ -3829,6 +3857,21 @@ mod tests {
         symlink(&real, fake.tables()).unwrap();
     }
 
+    /// The reasons of the mark and the table file that a removal cannot see, because the table folder is
+    /// a link.
+    fn behind_a_link(fake: &Fake) -> String {
+        let dir = fake.tables();
+        [fake.mark(), fake.table_file()]
+            .map(|file| {
+                format!(
+                    "{} can be left, because {} is not a folder, or has a link on its path",
+                    file.display(),
+                    dir.display()
+                )
+            })
+            .join(", and ")
+    }
+
     fn no_marker(fake: &Fake) {
         assert!(!fake.saved().join("reverse-failed").exists());
     }
@@ -3841,7 +3884,8 @@ mod tests {
     fn a_guarded_apply_leaves_the_file_to_confirm() {
         let fake = fw("file-guard");
         assert_eq!(apply_fw(&fake, Some(300)), Ok(()));
-        assert!(!fake.tables().exists());
+        // The folder is there, so a reverse that finds none knows that it was moved.
+        assert_eq!(entries(&fake.tables()), 0);
     }
 
     #[test]
@@ -3876,16 +3920,19 @@ mod tests {
         assert!(!fake.table_file().exists());
         assert!(fake.called(DELETE));
 
-        // The folder turns into a link after the precondition, so the write fails.
+        // The folder turns into a link after the precondition, so the write fails. The undo cannot
+        // see the files in the folder, so the saved state stays.
         let fake = fw("file-late-link").on("nft -f -", link_tables);
         let reason = format!(
-            "{} is not a folder, or has a link on its path. The state is restored",
-            fake.tables().display()
+            "{} is not a folder, or has a link on its path, and the restore failed: {}, so a restart \
+             can load the table again. The table is removed. The saved state stays",
+            fake.tables().display(),
+            behind_a_link(&fake)
         );
-        assert_eq!(apply_fw(&fake, None), fail(1, &reason));
+        assert_eq!(apply_fw(&fake, None), fail(2, &reason));
         assert!(fake.called(DELETE));
         assert_eq!(entries(&fake.root.join("elsewhere")), 0);
-        assert!(!fake.saved().exists());
+        assert!(fake.saved().join("reverse-failed").exists());
 
         // The unit is disabled after the precondition.
         let fake = fw("file-late-unit").reply(ENABLED, &[(0, "enabled"), (1, "disabled")]);
@@ -4072,7 +4119,7 @@ mod tests {
             )
         );
         assert_eq!(fake.calls(), [LIST]);
-        assert!(!fake.tables().exists());
+        assert_eq!(entries(&fake.tables()), 0);
         no_marker(&fake);
     }
 
@@ -4122,7 +4169,8 @@ mod tests {
         assert_eq!(confirm(&fake, P), Ok(()));
         assert_eq!(text(&fake.table_file()), file_text());
 
-        // The folder is a link: the reverse of the timer still removes the rule.
+        // The folder is a link: the reverse of the timer still removes the rule, and it fails, because
+        // it cannot see the files.
         let fake = guarded("keep-link").reply(LIST, &[LOADED, (0, "")]);
         link_tables(&fake);
         check(
@@ -4132,8 +4180,9 @@ mod tests {
                 fake.tables().display()
             ),
         );
-        assert_eq!(reverse(&fake, P), Ok(()));
+        assert_eq!(reverse(&fake, P).unwrap_err().code, 2);
         assert!(fake.called(DELETE));
+        assert!(fake.saved().join("reverse-failed").exists());
     }
 
     #[test]
@@ -4302,9 +4351,7 @@ mod tests {
             // reverse clears each state.
             let fake = restarted().reply(LIST, &[(0, "")]);
             assert_eq!(reverse(&fake, P), Ok(()), "{name}");
-            if fake.tables().exists() {
-                assert_eq!(entries(&fake.tables()), 0, "{name}");
-            }
+            assert_eq!(entries(&fake.tables()), 0, "{name}");
             assert!(!fake.saved().exists(), "{name}");
         }
     }
@@ -4672,10 +4719,7 @@ mod tests {
             let real = aside(&fake);
             let dir = fake.tables().display().to_string();
             let left = if timer == "loaded" {
-                format!(
-                    ", and {dir} is missing or is not a real folder, so an unconfirmed table file \
-                     can be left"
-                )
+                format!(", and {}", behind_a_link(&fake))
             } else {
                 KEPT.to_string()
             };
@@ -4959,7 +5003,7 @@ mod tests {
         // Only the other plan's file is left.
         assert_eq!(entries(&fake.tables()), 1);
         assert!(fake.tables().join("seawall-p2.nft").exists());
-        // No file: an empty folder. reverse_firewall_removes_the_table has no folder.
+        // No file: an empty folder, as after an apply with a guard.
         let fake = Fake::new("rev-nofile")
             .with_saved(&FW_SAVED)
             .with_tables(&[]);
@@ -4974,6 +5018,7 @@ mod tests {
         // Neither.
         let fake = Fake::new("rev-neither")
             .with_saved(&FW_SAVED)
+            .with_tables(&[])
             .reply(DELETE, &[(1, "")]);
         assert_eq!(reverse(&fake, P), Ok(()));
     }
@@ -5056,26 +5101,59 @@ mod tests {
         assert!(fake.called(DELETE));
     }
 
-    /// The loader never loads from these places, so a guard still removes the rule.
+    /// The files of a confirmed step are out of sight, and they load again when the folder is back.
+    /// So the reverse removes the table, and it fails and keeps the saved state until it has removed
+    /// the files too.
     #[test]
-    fn a_reverse_with_no_loadable_file_removes_the_table() {
-        let places: [Hook; 3] = [
-            link_tables,
-            |f| std::fs::write(f.tables(), "").unwrap(),
-            |f| std::fs::create_dir_all(f.table_file()).unwrap(),
+    fn a_reverse_without_the_table_folder_fails_until_it_is_back() {
+        let missing = "does not exist";
+        let no_folder = "is not a folder, or has a link on its path";
+        let places: [(Hook, &str); 3] = [
+            (|_| {}, missing),
+            (|f| std::fs::write(f.tables(), "").unwrap(), no_folder),
+            (
+                |f| symlink(f.root.join("aside"), f.tables()).unwrap(),
+                no_folder,
+            ),
         ];
-        for (i, place) in places.into_iter().enumerate() {
+        for (i, (place, why)) in places.into_iter().enumerate() {
             for timer in [false, true] {
-                let mut fake = Fake::new(&format!("rev-place-{i}-{timer}")).with_saved(&FW_SAVED);
+                let name = format!("rev-place-{i}-{timer}");
+                let mut fake = kept(&name, Some(CONFIRMED)).reply(LIST, &[(0, "")]);
                 if timer {
                     fake.cgroup = Some("0::/system.slice/seawall-reverse-p1.service\n".to_string());
                 }
+                let aside = fake.root.join("aside");
+                std::fs::rename(fake.tables(), &aside).unwrap();
                 place(&fake);
-                assert_eq!(reverse(&fake, P), Ok(()), "{i} {timer}");
-                assert!(fake.called(DELETE));
-                assert!(!fake.saved().exists());
+                let left = |file: PathBuf| {
+                    let (file, dir) = (file.display(), fake.tables());
+                    format!("{file} can be left, because {} {why}", dir.display())
+                };
+                let reason = format!(
+                    "{}, and {}, so a restart can load the table again. The table is removed. The \
+                     saved state stays",
+                    left(fake.mark()),
+                    left(fake.table_file())
+                );
+                assert_eq!(reverse(&fake, P), fail(2, &reason), "{name}");
+                assert!(fake.called(DELETE), "{name}");
+                assert!(fake.saved().join("reverse-failed").exists(), "{name}");
+                assert_eq!(entries(&aside), 2, "{name}");
+
+                let _ = std::fs::remove_file(fake.tables());
+                std::fs::rename(&aside, fake.tables()).unwrap();
+                assert_eq!(reverse(&fake, P), Ok(()), "{name}");
+                assert_eq!(entries(&fake.tables()), 0, "{name}");
+                assert!(!fake.saved().exists(), "{name}");
             }
         }
+        // No start loads a folder at the name of the file.
+        let fake = guarded("rev-place-name").reply(LIST, &[(0, "")]);
+        std::fs::create_dir_all(fake.table_file()).unwrap();
+        assert_eq!(reverse(&fake, P), Ok(()));
+        assert!(fake.called(DELETE));
+        assert!(!fake.saved().exists());
     }
 
     // --- load-tables ----------------------------------------------------------------------------
@@ -7188,9 +7266,9 @@ mod tests {
             assert!(only_name && both, "{kind:?}");
         }
         // The next `apply` accepts the name and the temporary folder that a cut left.
-        for (fake, apply, files) in each_step("cut-again") {
+        for (fake, apply, save, files) in each_step("cut-again") {
             // The cut is at the sync of the file of the name.
-            assert!(cut_at(CLAIM + files + 1, || apply(&fake, Some(300))));
+            assert!(cut_at(save + files + 1, || apply(&fake, Some(300))));
             assert_eq!(fake.listed().len(), 1);
             assert!(fake.tmp().exists());
             assert!(!fake.saved().exists());
@@ -7684,6 +7762,7 @@ mod tests {
     const OLD_LIST_HEAD: &str = "\
 # The calls and files of the three fixes, written by the code of the helper before the recipes.\n\
 # The runs of reverse have a later order: the restore comes before the stop of the timer.\n\
+# So have the runs of apply of the firewall step: the table folder comes before the saved state.\n\
 # The test calls_and_files_are_those_of_the_old_list of src/write.rs compares the helper with it.\n\
 # A sync shows as \"sync <path>\", the temporary folder as <root>. A fault shows what comes after it.\n";
 
@@ -8086,7 +8165,7 @@ mod tests {
             "firewall, the step never ran: reverse of the timer",
             true,
             || {
-                let mut fake = live("P", "").with_private_saved(&FW_SAVED);
+                let mut fake = live("P", "").with_private_saved(&FW_SAVED).with_tables(&[]);
                 fake.cgroup = Some(TIMER_CGROUP.to_string());
                 fake
             },

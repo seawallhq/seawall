@@ -1635,23 +1635,32 @@ Then it prints:
     Neither stops the run.
 *   `placed <target> <corr> <outputs>` for each `placed` line of the record with no later `removed` line of the same `target` and `corr`.
 *   `target: <name>` for each target of the scope file.
+*   `warning: plan <plan id> on <target> is not settled. Its step can still be in force, and the commands below remove its undo` for each plan that the record leaves open.
+    An `apply` or a reverse of such a plan has no result yet or an unknown one, a health check failed and the reverse did not start yet, or the reverse failed.
+    The command reads the record again after it stopped the gateway, so a plan that started during the uninstall has its line too.
+    When the record cannot be read to its end, only the open plans that the command found before the error have a line.
+*   `warning: the record cannot be read to its end, so it can hide an open plan. Look for open plans on each target` when the record cannot be read.
 *   `on each target: <command>` for each command that removes what the tool placed on a target.
     The person runs them in this order: they close the sockets first, and stop the guard timers only after the fixes that run have ended.
+    Two of the lines are comments.
+    The second one warns that the next command stops the automatic undo of a plan that waits for its confirm.
 
 The last line is the fingerprint of the record, or `fingerprint: unknown` when the record is missing or cannot be read.
 With `--json`:
 
 ```json
-{"ok":true,"error":null,"detail":null,"removed":["<item>"],"kept":{"path":"<record folder>","owner_root":<true or false>},"kept_content":{"path":"<content folder>","owner_root":<true or false>},"placed":[<record line>],"targets":["<name>"],"target_commands":["<command>"],"record_error":<text or null>,"scope_error":<text or null>,"fingerprint":"<fp or null>"}
+{"ok":true,"error":null,"detail":null,"removed":["<item>"],"kept":{"path":"<record folder>","owner_root":<true or false>},"kept_content":{"path":"<content folder>","owner_root":<true or false>},"placed":[<record line>],"targets":["<name>"],"open_plans":[{"plan_id":"<plan id>","target":"<name>"}],"target_commands":["<command>"],"record_error":<text or null>,"scope_error":<text or null>,"fingerprint":"<fp or null>"}
 ```
 
 `kept_content` is null when there is no content folder.
+`open_plans` has the plans of the `warning: plan` lines.
+When `record_error` is not null, the list can lack an open plan.
 
 | Reason | Exit | When |
 | --- | --- | --- |
 | None | 0 | Every removal and command succeeded, also when there was nothing to remove. |
 | `not_root` | 1 | `--root` is `/` and the command does not run as root. Nothing changed. |
-| `uninstall_failed` | 1 | A command or a removal failed. `detail` names it with its error. The text output lists what the run removed before it, then the `placed` lines, the target names and the target commands. The JSON has the same keys as a whole run, without `kept` and `kept_content`. A second run goes on from there. If the failed run removed the scope file, the second run names no targets. |
+| `uninstall_failed` | 1 | A command or a removal failed. `detail` names it with its error. The text output lists what the run removed before it, then the `placed` lines, the target names, the warnings and the target commands. The JSON has the same keys as a whole run, without `kept` and `kept_content`. A second run goes on from there. If the failed run removed the scope file, the second run names no targets. |
 
 ## The gateway socket
 

@@ -2264,6 +2264,7 @@ It adds a dependency surface: `rustix`, `sha2` and `ed25519-dalek` run as root.
     Planted faults in the same file prove that it refuses each side door that it knows.
 *   `crates/helper/tests/fixtures/fix-calls.txt`: the calls, syncs, reasons and files of the three fixes, from the code before the recipes.
     The runs of `reverse` have a later order, with the restore before the stop of the timer.
+    So have the runs of `apply` of the firewall step, with the table folder before the saved state.
     The unit test `calls_and_files_are_those_of_the_old_list` of `write.rs`, Linux only, compares the helper with this list, also with each call and each sync failing in turn.
 *   `crates/helper/src/write/by_hand_tests.rs`, Linux only: the commands of `seawall fix manual`, against the helper.
     `same_calls` runs the printed text in `/bin/sh` with stand-ins for the programs, and compares its calls, inputs and files with those of the helper, but for the listed differences.
