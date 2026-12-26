@@ -19,6 +19,7 @@ use nix::unistd::{Uid, User};
 use serde_json::{Value, json};
 
 use crate::caller;
+use crate::detail::Question;
 use crate::follow::{Follow, Paths};
 use crate::page::{File, Page};
 use crate::request::{Fault, Field, Head, Method, Timed, read_head};
@@ -75,6 +76,8 @@ pub(crate) struct Settings {
     pub(crate) close: Duration,
     /// The time that a request waits for news. The page gives up after 30 seconds.
     pub(crate) wait: Duration,
+    /// The time that a request waits for the detail of a server.
+    pub(crate) detail: Duration,
 }
 
 /// What a request can ask for.
@@ -85,6 +88,9 @@ pub(crate) enum Action {
     Session,
     /// The user, the role and the list of servers. With `since`, it waits for news.
     State,
+    /// The detail of one server. Its path in the list of routes ends with `/`, and the name of the
+    /// server follows. With `check`, it has the detail of that check too.
+    Server,
     /// Ends the session.
     End,
 }
@@ -101,7 +107,7 @@ pub(crate) struct Route {
 /// may come: those need the terminal.
 ///
 /// Every request with a valid key counts as an action of the person and keeps the session alive, but
-/// not one with `since`: the page sends that by itself.
+/// not one with `since` and not one for a server: the page sends those by itself.
 pub(crate) fn routes(page: &Page) -> Vec<Route> {
     let route = |method, path: &str, action| Route {
         method,
@@ -111,6 +117,7 @@ pub(crate) fn routes(page: &Page) -> Vec<Route> {
     let mut routes = vec![
         route(Method::Post, SESSION_PATH, Action::Session),
         route(Method::Get, STATE_PATH, Action::State),
+        route(Method::Get, SERVER_PATH, Action::Server),
         route(Method::Post, "/api/end", Action::End),
     ];
     for file in &page.files {
@@ -125,6 +132,7 @@ pub(crate) fn routes(page: &Page) -> Vec<Route> {
 
 const SESSION_PATH: &str = "/api/session";
 const STATE_PATH: &str = "/api/state";
+const SERVER_PATH: &str = "/api/server/";
 
 #[derive(Debug)]
 struct Shared {
@@ -205,6 +213,7 @@ impl PageServer {
                 write: Duration::from_secs(10),
                 close: Duration::from_secs(1),
                 wait: Duration::from_secs(25),
+                detail: Duration::from_secs(5),
             },
             paths,
         )
@@ -346,7 +355,7 @@ fn answer(shared: &Shared, input: &mut Timed, twice: &mut bool) -> Result<Answer
     let body = head.read_body(input)?.to_vec();
     let mut new_key = None;
     let mut own_key = "";
-    let (path, since) = split(&head.target);
+    let (path, asks) = split(&head.target);
     if head.method == Method::Post && head.target == SESSION_PATH {
         // The lock is only held for the code.
         let code = code_of(&body).ok_or(NO)?;
@@ -366,9 +375,9 @@ fn answer(shared: &Shared, input: &mut Timed, twice: &mut bool) -> Result<Answer
             _ => return Err(NO),
         };
         let mut sessions = shared.sessions();
-        let good = match since {
-            Some(_) => sessions.alive(own_key, now()),
-            None => sessions.action(own_key, now()),
+        let good = match asks {
+            Asks::Since(_) | Asks::Server(_) => sessions.alive(own_key, now()),
+            Asks::Nothing => sessions.action(own_key, now()),
         };
         if !good {
             return Err(NO);
@@ -388,9 +397,9 @@ fn answer(shared: &Shared, input: &mut Timed, twice: &mut bool) -> Result<Answer
         },
         Action::Session => Answer::json(&json!({"key": new_key.ok_or(NO)?})),
         Action::State => {
-            let list = match since {
-                None => shared.follow.all(),
-                Some(since) => {
+            let list = match asks {
+                Asks::Nothing | Asks::Server(_) => shared.follow.all(),
+                Asks::Since(since) => {
                     // A request with news waiting for it needs no place. So a page that is loaded
                     // again and again gets its news while the old connections still hold the places.
                     let wait = Wait::take(&shared.waiting);
@@ -407,6 +416,22 @@ fn answer(shared: &Shared, input: &mut Timed, twice: &mut bool) -> Result<Answer
                 Err(_) => Answer::bare(500),
             }
         }
+        Action::Server => {
+            // The path alone, without the name of a server.
+            let Asks::Server(question) = asks else {
+                return Err(Fault::Status(404));
+            };
+            let answer = shared.follow.ask(question, shared.settings.detail);
+            // The session can end during the wait.
+            if !shared.sessions().alive(own_key, now()) {
+                return Err(NO);
+            }
+            match answer {
+                Some(Some(detail)) => Answer::json(&detail),
+                Some(None) => return Err(Fault::Status(404)),
+                None => return Err(Fault::Status(503)),
+            }
+        }
         Action::End => {
             shared.sessions().end(own_key);
             shared.follow.wake();
@@ -415,17 +440,41 @@ fn answer(shared: &Shared, input: &mut Timed, twice: &mut bool) -> Result<Answer
     })
 }
 
-/// The path of a request, and the version that it names. Only one route has a query, and only in one
-/// form, so every other `?` stays a part of the path and finds no route.
-fn split(target: &str) -> (&str, Option<&str>) {
-    let form = |since: &str| {
-        let good = |b: u8| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-';
-        (1..=64).contains(&since.len()) && since.bytes().all(good)
+/// What the address of a request asks for beside its route.
+enum Asks<'a> {
+    Nothing,
+    /// The news since this version.
+    Since(&'a str),
+    Server(Question),
+}
+
+/// The path of the route of a request, and what the address asks for. Only two routes have a query, and
+/// each one in one form, so every other `?` stays a part of the path and finds no route. A name in the
+/// address is only compared with the names that the program knows.
+fn split(target: &str) -> (&str, Asks<'_>) {
+    let form = |text: &str, most, more: &[u8]| {
+        let good = |b: u8| b.is_ascii_lowercase() || b.is_ascii_digit() || more.contains(&b);
+        (1..=most).contains(&text.len()) && text.bytes().all(good)
     };
-    match target.split_once("?since=") {
-        Some((STATE_PATH, since)) if form(since) => (STATE_PATH, Some(since)),
-        _ => (target, None),
+    if let Some((STATE_PATH, since)) = target.split_once("?since=")
+        && form(since, 64, b"-")
+    {
+        return (STATE_PATH, Asks::Since(since));
     }
+    if let Some(rest) = target.strip_prefix(SERVER_PATH) {
+        let (server, check) = match rest.split_once("?check=") {
+            Some((server, check)) => (server, Some(check)),
+            None => (rest, None),
+        };
+        if form(server, 63, b".-") && check.is_none_or(|check| form(check, 64, b".-")) {
+            let question = Question {
+                server: server.to_string(),
+                check: check.map(str::to_string),
+            };
+            return (SERVER_PATH, Asks::Server(question));
+        }
+    }
+    (target, Asks::Nothing)
 }
 
 /// Whether the request came from the page of this server, or from the address line for the page

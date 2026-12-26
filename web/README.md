@@ -1,6 +1,6 @@
 # web
 
-This folder holds the source of the page of Seawall. `seawall web` serves the page ([crates/web](../crates/web/README.md)). It shows the list of servers with their states and their lanes, in light and dark. The other places of the side bar are still empty.
+This folder holds the source of the page of Seawall. `seawall web` serves the page ([crates/web](../crates/web/README.md)). It shows the list of servers with their states and their lanes, one server, and one problem, in light and dark. The other places of the side bar are still empty.
 
 ## Build
 
@@ -77,7 +77,13 @@ A source is every file in `web/` except these:
 *   [src/](src/main.tsx): the code of the page in SolidJS 2, and its style.
 *   [src/session.ts](src/session.ts): the session. It keeps the contract that [crates/web](../crates/web/README.md) gives.
 *   [src/state.ts](src/state.ts): what the program said last about each server. It waits for news and computes no state.
+*   [src/detail.ts](src/detail.ts): what the program said last about the one server or problem on the screen. It asks again when the list changes, when an answer has no state, and after a minute. It drops an answer that comes too late.
+*   [src/places.ts](src/places.ts): the addresses of the screens.
+*   [src/app.tsx](src/app.tsx): the frame: the side bar, the header, and the screen of the address.
 *   [src/servers.tsx](src/servers.tsx): the list of servers, with its header, its groups, its rows and its legend.
+*   [src/server.tsx](src/server.tsx) and [src/problem.tsx](src/problem.tsx): the screens of one server and of one problem. [src/facts.tsx](src/facts.tsx) has what both use, such as the line of a fact.
+*   [src/stage.tsx](src/stage.tsx): the big lane at the top of these two screens, and the thin lanes below it.
+*   [src/range.ts](src/range.ts): the time range of all lanes, and their axis.
 *   [src/lane.ts](src/lane.ts): the pure function from the past of a server to shapes. [src/drawing.tsx](src/drawing.tsx) draws them.
 *   [src/words.ts](src/words.ts): the sentences about a state, a trouble and a time.
 *   [tokens.css](tokens.css): the colors of both modes, the sizes and the spaces, as CSS variables only.
@@ -85,12 +91,12 @@ A source is every file in `web/` except these:
 *   [build.mjs](build.mjs): the checks and the bundle.
 *   [test/build.test.mjs](test/build.test.mjs): the tests of the build. Each one plants a fault that the build must refuse, or checks the list and the colors.
 *   [test/session.test.mjs](test/session.test.mjs): the tests of the session, with a stand-in for the browser and the server.
-*   [test/state.test.mjs](test/state.test.mjs): the tests of the list, when servers change, leave, or lose their state.
+*   [test/state.test.mjs](test/state.test.mjs): the tests of the list and of one server, when servers change, leave, or lose their state.
 *   [test/lane.test.mjs](test/lane.test.mjs): the tests of the lanes, from the saved answers to shapes.
 *   [test/browser.test.mjs](test/browser.test.mjs): the tests of the built page in Chrome, which [test/chrome.mjs](test/chrome.mjs) finds.
 *   [test/serve.mjs](test/serve.mjs): a stand-in for `seawall web`, with the content policy of the real server.
 *   [test/bundle.mjs](test/bundle.mjs): bundles a module of `src/` for a test in Node.
-*   [test/answers/](test/answers/fleet.json): saved answers of the program about made-up servers. A test of [crates/web](../crates/web/README.md) writes them and compares them.
+*   [test/answers/](test/answers/fleet.json): saved answers of the program about made-up servers. A file `<name>-details.json` has the answers about one server or problem that belong to the list `<name>.json`. A test of [crates/web](../crates/web/README.md) writes them and compares them.
 
 ## Test
 
@@ -112,5 +118,7 @@ To look at the page without a gateway and a record, serve a build with one of th
 ```sh
 node test/serve.mjs dist fleet
 ```
+
+To open the screens of one server and of one problem, use `cases` in place of `fleet`. It has a server for each state.
 
 The name `many` gives 200 servers, and each other name is a file in `test/answers/`. Remove `dist.new/` before you build into it again.

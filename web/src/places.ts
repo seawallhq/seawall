@@ -6,6 +6,13 @@ export interface Place {
   readonly hash: string;
   readonly title: string;
   readonly icon: IconName;
+  /** The server that the place is about, and the check on it. */
+  readonly of?: Asked;
+}
+
+export interface Asked {
+  readonly server: string;
+  readonly check?: string;
 }
 
 export const SERVERS: Place = { hash: "#/servers", title: "Servers", icon: "servers" };
@@ -17,10 +24,26 @@ export const PLACES: readonly Place[] = [
   { hash: "#/add", title: "Add a server", icon: "add" },
 ];
 
-const fromAddress = (): Place => PLACES.find((place) => place.hash === location.hash) ?? SERVERS;
+export const serverHash = (server: string) => `#/server/${server}`;
+export const problemHash = (server: string, check: string) => `#/problem/${server}/${check}`;
 
-const [place, setPlace] = createSignal<Place>(fromAddress());
-addEventListener("hashchange", () => setPlace(fromAddress()));
+/** The forms that the program takes. No other text of an address goes into a question. */
+const SERVER = /^#\/server\/([a-z0-9][a-z0-9.-]{0,62})$/;
+const PROBLEM = /^#\/problem\/([a-z0-9][a-z0-9.-]{0,62})\/([a-z0-9][a-z0-9.-]{0,63})$/;
 
-/** The place that the address names. An unknown one is Servers. */
+/** The place of an address. An unknown one is Servers. */
+export function placeOf(hash: string): Place {
+  const [, server] = SERVER.exec(hash) ?? [];
+  if (server !== undefined) return { hash, title: server, icon: "servers", of: { server } };
+  const [, on, check] = PROBLEM.exec(hash) ?? [];
+  if (on !== undefined && check !== undefined) {
+    return { hash, title: `${check} on ${on}`, icon: "servers", of: { server: on, check } };
+  }
+  return PLACES.find((place) => place.hash === hash) ?? SERVERS;
+}
+
+const [place, setPlace] = createSignal<Place>(placeOf(location.hash));
+addEventListener("hashchange", () => setPlace(placeOf(location.hash)));
+
+/** The place that the address names. */
 export { place };

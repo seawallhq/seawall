@@ -5,10 +5,39 @@
 
 /// The most characters of a text that the page gets, without the note about the cut.
 const MOST: usize = 200;
+/// The most lines of one value.
+const MOST_LINES: usize = 40;
+/// The most characters of all lines of one value.
+const MOST_VALUE: usize = 2_000;
 
 /// The text with each control character and each character that turns the direction or shows nothing
 /// written as `‹U+202E›`. A longer text than [`MOST`] is cut and says so.
 pub(crate) fn safe(text: &str) -> String {
+    let (shown, whole) = safe_to(text, MOST);
+    if whole { shown } else { shown + " (cut)" }
+}
+
+/// The lines of a value, each one safe to show, and whether they are the whole value. It gives at
+/// most [`MOST_LINES`] lines with [`MOST_VALUE`] characters together.
+pub(crate) fn lines(value: &str) -> (Vec<String>, bool) {
+    let mut left = MOST_VALUE;
+    let mut out = Vec::new();
+    // A line end at the end of the value begins no line.
+    let mut rest = value.strip_suffix('\n').unwrap_or(value).split('\n');
+    for line in rest.by_ref().take(MOST_LINES) {
+        let (shown, whole) = safe_to(line, left);
+        left -= shown.chars().count();
+        out.push(shown);
+        if !whole {
+            return (out, false);
+        }
+    }
+    (out, rest.next().is_none())
+}
+
+/// The text with its hidden characters written out, up to `most` characters, and whether that is the
+/// whole text.
+fn safe_to(text: &str, most: usize) -> (String, bool) {
     let mut out = String::new();
     let mut length = 0;
     for c in text.chars() {
@@ -19,13 +48,13 @@ pub(crate) fn safe(text: &str) -> String {
         } else {
             (c.to_string(), 1)
         };
-        if length + wide > MOST {
-            return out + " (cut)";
+        if length + wide > most {
+            return (out, false);
         }
         length += wide;
         out.push_str(&shown);
     }
-    out
+    (out, true)
 }
 
 /// Whether a person cannot see the character, or it changes how the text around it looks.
@@ -85,5 +114,27 @@ mod tests {
             safe(&"\u{202E}".repeat(1000)),
             "‹U+202E›".repeat(MOST / 8) + " (cut)"
         );
+    }
+
+    /// A long value fills the page, or a line end is shown as a number.
+    #[test]
+    fn a_value_is_shown_as_lines() {
+        let of = |value: &str| {
+            let (lines, whole) = lines(value);
+            (lines.join("|"), whole)
+        };
+        for (value, wanted, whole) in [
+            ("", "", true),
+            ("no", "no", true),
+            ("a\n\n  b\u{202E}\n", "a||  b‹U+202E›", true),
+            (&"x\n".repeat(40), &["x"; 40].join("|"), true),
+            (&"x\n".repeat(41), &["x"; 40].join("|"), false),
+            (&"é".repeat(2_001), &"é".repeat(2_000), false),
+        ] {
+            assert_eq!(of(value), (wanted.to_string(), whole));
+        }
+        let (lines, whole) = lines(&("y".repeat(1_500) + "\n").repeat(3));
+        let long: Vec<usize> = lines.iter().map(String::len).collect();
+        assert_eq!((long, whole), (vec![1_500, 500], false));
     }
 }

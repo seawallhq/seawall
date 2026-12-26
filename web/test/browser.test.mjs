@@ -10,7 +10,7 @@ import { join } from "node:path";
 import { after, before, test } from "node:test";
 import { chromium } from "playwright-core";
 import { chrome } from "./chrome.mjs";
-import { many, saved, serve } from "./serve.mjs";
+import { details, many, saved, serve } from "./serve.mjs";
 
 const DIST = join(import.meta.dirname, "..", "dist.new");
 /** For each start and each wait. */
@@ -31,10 +31,11 @@ before(async () => {
 after(() => browser?.close());
 
 /** Opens the page with an answer. Everything that the policy refuses and every fault of a script is in `faults`. */
-async function open(t, answer) {
-  const server = await serve(DIST, answer);
+async function open(t, answer, servers) {
+  const server = await serve(DIST, answer, servers);
   t.after(() => server.close());
-  const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, reducedMotion: "reduce" });
+  // The page shows each time in the zone of the browser.
+  const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, reducedMotion: "reduce", timezoneId: "UTC" });
   t.after(() => context.close());
   context.setDefaultTimeout(LIMIT_MS);
   const page = await context.newPage();
@@ -54,20 +55,34 @@ test("a text of a server stays text", { skip }, async (t) => {
   const [server] = answer.servers;
   const { items } = server.parts[0];
   assert.equal(items.length, 5);
-  const { page, faults, asked } = await open(t, answer);
+  const { page, faults, asked } = await open(t, answer, details("hostile"));
   await page.locator("button.turn").click();
   await page.locator(".item").nth(4).waitFor();
 
   assert.deepEqual(await page.locator(".item").allTextContents(), items);
   assert.equal(await page.locator(".person bdi").textContent(), answer.user);
   // No text made an element, a link, a request or another title, and none turns the text beside it.
-  assert.equal(await page.locator("img, script:not([src]), iframe, main a, [onerror], .item *, .person bdi *").count(), 0);
-  assert.equal(await page.title(), "Servers, Seawall");
+  const check = async (title) => {
+    assert.equal(await page.locator("img, script:not([src]), iframe, [onerror], .item *, .text *, .person bdi *").count(), 0);
+    assert.deepEqual(await page.locator("main a:not([href^='#/'])").count(), 0);
+    assert.equal(await page.title(), title);
+    assert.doesNotMatch(await page.locator("#app").textContent(), /[\u202a-\u202e\u2066-\u2069]/);
+    // The longest text does not push the lanes or the header out of the window.
+    const wide = () => [document.documentElement, document.querySelector(".screen")].some((e) => e && e.scrollWidth > e.clientWidth);
+    assert.equal(await page.evaluate(wide), false, title);
+  };
+  await check("Servers, Seawall");
+  await page.locator(".row .name").click();
+  await page.getByText("1 problem on kiosk-01").waitFor();
+  await check("kiosk-01, Seawall");
+  // The value that was read on the server stands on the screen of the problem.
+  await page.locator(".problems a").click();
+  await page.locator(".answer").waitFor();
+  const { values } = details("hostile")["kiosk-01?check=cron-d-perms"].problem;
+  assert.deepEqual(await page.locator(".text").allTextContents(), [...values.all[0].text, ...items]);
+  await check("cron-d-perms on kiosk-01, Seawall");
   const own = new URL(page.url()).origin;
   assert.deepEqual(asked.filter((url) => new URL(url).origin !== own), []);
-  assert.doesNotMatch(await page.locator("#app").textContent(), /[\u202a-\u202e\u2066-\u2069]/);
-  // The longest text does not push the lanes or the header out of the window.
-  assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
   assert.deepEqual(faults, []);
 });
 
@@ -114,16 +129,45 @@ test("200 servers stay in the limit, and a change draws one row", { skip }, asyn
 });
 
 test("a broken record takes every state off the page", { skip }, async (t) => {
-  const answer = saved("fleet");
-  const { page, server, faults } = await open(t, answer);
-  await page.locator(".lane-place path").first().waitFor({ state: "attached" });
+  const answer = saved("cases");
+  const servers = details("cases");
+  // After a kept fix, a problem can begin at the end line of a run.
+  servers["web-01"].problems[0].since.run_end = true;
+  const { page, server, faults } = await open(t, answer, servers);
   // Not the whole list, because the program knows the version of the page.
-  server.send({ ...saved("broken"), all: false });
+  const broken = { ...saved("broken"), names: answer.names, all: false };
+  await page.locator(".lane-place path").first().waitFor({ state: "attached" });
+  // The screens of one server and of one problem lose their state too, and get it back.
+  const states = /\bclean\b|not as expected|not checked|check failed|problem|passed|accepts|\d\d:\d\d/i;
+  // Before that, a title that says the good state has a word before it, and each time has its own line.
+  const screens = {
+    "#/server/web-01": [
+      "Could not check: The cron.d folder is closed to others",
+      "Not checked: SSH uses PAM for account and session checks",
+      /since \d+ Dec\s+run that ended at line 661, to line 2,531/,
+    ],
+    "#/problem/web-01/ssh-password-login": [/log-01 Since \d+ Dec, \d\d:41\. lines 38 to 2,146/],
+  };
+  for (const [place, said] of Object.entries(screens)) {
+    await page.evaluate((place) => void (location.hash = place), place);
+    await page.locator(".two").waitFor();
+    const text = await page.locator(".col").innerText();
+    for (const words of said) assert.ok(typeof words === "string" ? text.includes(words) : words.test(text), `${words} in ${text}`);
+    server.send(broken);
+    await page.locator(".strip.bad").waitFor();
+    assert.doesNotMatch(await page.locator("main").innerText(), states, place);
+    assert.equal(await page.locator(".stage, .two, .seg").count(), 0, place);
+    server.send(answer);
+    await page.locator(".two").waitFor();
+  }
+  await page.evaluate(() => void (location.hash = "#/servers"));
+  await page.locator(".lane-place path").first().waitFor({ state: "attached" });
+  server.send(broken);
   await page.locator(".strip.bad").waitFor();
 
   const text = await page.locator("main").innerText();
   assert.match(text, /The record is broken at line 4,182 of evidence-\d+\.jsonl\./);
-  assert.doesNotMatch(text, /\bclean\b|not true|not checked|check failed|with a problem|passed|\d\d:\d\d/i);
+  assert.doesNotMatch(text, /\bclean\b|not as expected|not checked|check failed|with a problem|passed|\d\d:\d\d/i);
   assert.equal(await page.locator(".lane-place svg *, .now-line, .count, .seg").count(), 0);
   assert.deepEqual(await page.locator(".row b").count(), answer.names.length);
   assert.equal(await page.locator(".row time").allTextContents().then((times) => times.join("")), "");

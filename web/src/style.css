@@ -543,7 +543,7 @@ button.turn:hover {
 .row > .sign {
   margin: 0 12px 0 6px;
 }
-.row > b {
+.row > .name {
   flex: none;
   position: relative;
   min-width: 84px;
@@ -778,6 +778,368 @@ button.turn:hover {
   gap: 8px;
 }
 
+/* The screens of one server and of one check: the header, the stage, the text and the facts at the side. */
+.name:hover b,
+.what a:hover,
+.link,
+.fact a:hover {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.crumb {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--q);
+  white-space: nowrap;
+}
+.crumb a:hover {
+  color: var(--ink);
+}
+.back {
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  margin-left: -8px;
+  border-radius: var(--radius);
+  transition: background 100ms;
+}
+.back:hover {
+  background: var(--sel);
+}
+/* A script puts the focus here after a change of the screen. Nobody can act on it, so it shows no ring. */
+h1:focus-visible {
+  outline: none;
+}
+h1.small {
+  min-width: 0;
+  font-size: 14px;
+  line-height: 20px;
+  letter-spacing: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.state-word {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  margin-left: 8px;
+  color: var(--q);
+}
+.screen {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+  scrollbar-color: var(--scroll) transparent;
+  border-top: 1px solid var(--line);
+}
+.stage {
+  flex: none;
+  overflow: hidden;
+  background: var(--stage);
+  border-bottom: 1px solid var(--line);
+}
+.stage .thin {
+  padding-bottom: 12px;
+}
+.stage .grid {
+  fill: none;
+  stroke: var(--grid);
+}
+.stage .midnight {
+  stroke: var(--line2);
+}
+.stage .axis-text,
+.stage .now-text {
+  font: 400 12px "Geist Mono", monospace;
+  text-anchor: middle;
+}
+.stage .now-text {
+  fill: var(--bg);
+  font-weight: 500;
+}
+.now-box {
+  fill: var(--ink);
+  rx: 4px;
+}
+.stage .began {
+  fill: var(--ink);
+  font-size: 13px;
+  font-weight: 500;
+  paint-order: stroke;
+  stroke: var(--stage);
+  stroke-width: 6px;
+  stroke-linejoin: round;
+}
+.stage .lane-text {
+  fill: var(--ink);
+  stroke-width: 3px;
+}
+.stage .at-end {
+  text-anchor: end;
+}
+.thin-name {
+  padding: 4px 16px 0;
+  font-size: 12px;
+  line-height: 16px;
+  overflow-wrap: anywhere;
+}
+.two {
+  flex: 1 0 auto;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) var(--details-width);
+}
+.col {
+  min-width: 0;
+  max-width: 940px;
+  padding: var(--column-top) var(--column-side) 40px;
+  overflow-wrap: anywhere;
+}
+.col h2 {
+  max-width: 68ch;
+  font-size: 20px;
+  line-height: 26px;
+  letter-spacing: -0.01em;
+}
+h3,
+h4 {
+  font-size: inherit;
+  font-weight: 500;
+}
+.col h3 {
+  margin: var(--section-above) 0 var(--section-below);
+}
+.col h4 {
+  margin: 12px 0 2px;
+  color: var(--q);
+}
+.col h4 span {
+  margin-left: 6px;
+  color: var(--ink);
+}
+.col p {
+  max-width: 68ch;
+}
+.col p + p {
+  margin-top: 6px;
+}
+.col .say {
+  margin-top: 4px;
+  font-size: 14px;
+  line-height: 21px;
+  color: var(--q);
+}
+.col .fix-text {
+  margin-left: 0;
+}
+.state {
+  display: flex;
+  gap: 10px;
+  margin-top: 12px;
+}
+.state .fix-text {
+  display: block;
+}
+.state .sign,
+.fact .sign,
+.history .sign,
+.areas .sign {
+  margin-top: 2px;
+}
+.no-sign {
+  flex: none;
+  width: 16px;
+}
+.port {
+  white-space: nowrap;
+}
+/* Where a fact comes from. */
+.from {
+  color: var(--q);
+  font-size: 12px;
+  white-space: nowrap;
+}
+.problems {
+  margin: 16px -8px 0;
+}
+.problems a {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 36px;
+  padding: 5px 8px;
+  border-radius: var(--radius);
+}
+.problems a:hover,
+.history a:hover {
+  background: var(--hover);
+}
+.problem-title {
+  flex: 1;
+  min-width: 0;
+}
+.problems .fix-text {
+  display: block;
+}
+.problems .n {
+  flex: none;
+  display: flex;
+  align-items: baseline;
+  gap: 12px;
+  color: var(--q);
+}
+.problems .icon,
+.history .icon {
+  color: var(--q);
+}
+.fact {
+  display: flex;
+  gap: 10px;
+  max-width: 68ch;
+  padding: 6px 0;
+}
+.fact p {
+  color: var(--q);
+}
+.advice {
+  display: grid;
+  gap: 6px;
+  max-width: 68ch;
+  margin: 6px 0;
+}
+.advice li {
+  display: flex;
+  gap: 10px;
+}
+.mark {
+  flex: none;
+  width: 16px;
+  color: var(--q);
+  text-align: right;
+}
+.history li:not(:has(a)),
+.history a {
+  display: flex;
+  gap: 10px;
+  padding: 6px 0;
+}
+.history a {
+  margin: 0 -8px;
+  padding-inline: 8px;
+  border-radius: var(--radius);
+}
+.history a > span {
+  flex: 1;
+  min-width: 0;
+}
+.history time {
+  flex: none;
+  width: 124px;
+  color: var(--q);
+}
+.history b {
+  font-weight: 500;
+}
+.areas {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  column-gap: 32px;
+}
+.areas li {
+  display: flex;
+  gap: 10px;
+  min-height: 30px;
+  padding: 6px 0;
+  border-bottom: 1px solid var(--line);
+}
+.areas .n {
+  margin-left: auto;
+  color: var(--q);
+  text-align: right;
+}
+.areas .from {
+  display: block;
+}
+/* Text of the server stands on its own ground, with its name above. */
+.answer {
+  padding: 12px 14px;
+  border-radius: var(--radius);
+  background: var(--code);
+}
+.answer-of,
+.answer .warn {
+  color: var(--q);
+  font-size: 12px;
+}
+.answer .warn {
+  margin-top: 10px;
+}
+.value {
+  display: grid;
+  grid-template-columns: 150px minmax(0, 1fr);
+  gap: 12px;
+  padding: 8px 0;
+  border-bottom: 1px solid var(--line);
+}
+.value > span {
+  color: var(--q);
+}
+.text,
+.mono {
+  font:
+    400 12px/18px "Geist Mono",
+    monospace;
+}
+.text {
+  display: block;
+  min-height: 18px;
+  white-space: pre-wrap;
+}
+.props {
+  padding: var(--column-top) var(--column-side) 40px;
+  border-left: 1px solid var(--line);
+  overflow-wrap: anywhere;
+}
+.props dl {
+  display: grid;
+  gap: 12px;
+}
+.props dl > div {
+  display: grid;
+  grid-template-columns: 84px minmax(0, 1fr);
+}
+.props dt {
+  color: var(--q);
+}
+.props dd {
+  margin: 0;
+}
+.props .from {
+  display: block;
+}
+.button {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  height: 32px;
+  margin-top: 20px;
+  border-radius: var(--radius);
+  background: var(--btn);
+  color: var(--btnink);
+  font-weight: 500;
+  transition: background 100ms;
+}
+.button:hover {
+  background: var(--btnh);
+}
+
 /* The side bar. */
 .side {
   background: var(--side);
@@ -865,6 +1227,12 @@ button.turn:hover {
 
 /* Icons only. The words stay for a screen reader. */
 @media (max-width: 1180px) {
+  .two {
+    grid-template-columns: minmax(0, 1fr) 240px;
+  }
+  .areas {
+    grid-template-columns: minmax(0, 1fr);
+  }
   .legend {
     height: auto;
     min-height: var(--legend);
@@ -872,7 +1240,7 @@ button.turn:hover {
     gap: 4px 14px;
     padding: 8px 14px;
   }
-  .row > b {
+  .row > .name {
     min-width: 70px;
   }
   .columns span:first-child {
@@ -1036,11 +1404,20 @@ button.turn:hover {
     align-content: center;
     padding: 0 16px;
   }
+  /* A long title of a check takes a second line, and the row grows with it. */
+  .row.sub {
+    height: auto;
+    min-height: var(--row-phone);
+    padding-block: 7px;
+  }
+  .row.sub > .what {
+    white-space: normal;
+  }
   .row > .sign,
   .row.sub > .sign {
     margin: 0 10px 0 0;
   }
-  .row > b {
+  .row > .name {
     min-width: 0;
     padding-right: 10px;
   }
@@ -1071,6 +1448,67 @@ button.turn:hover {
   .items {
     margin-right: 0;
     padding: 0 16px 8px 42px;
+  }
+  /* Only the way back stays of the crumbs. */
+  .crumb > :not(.back) {
+    display: none;
+  }
+  .back {
+    width: 44px;
+    height: 44px;
+    margin-left: -12px;
+  }
+  h1.small {
+    flex: 1 0 50%;
+    padding: 8px 0;
+    white-space: normal;
+  }
+  /* The person stands on the second line here too. */
+  h1.small:not(:has(+ .state-word)) {
+    flex-basis: 80%;
+  }
+  .state-word {
+    margin-left: 0;
+  }
+  .two {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .col,
+  .props {
+    padding-inline: 16px;
+  }
+  .col {
+    padding-bottom: 24px;
+  }
+  /* The facts stand below the text. */
+  .props {
+    border-left: 0;
+    border-top: 1px solid var(--line);
+  }
+  .problems a {
+    min-height: 44px;
+    flex-wrap: wrap;
+  }
+  .problem-title {
+    flex: 1 0 70%;
+  }
+  .problems .n {
+    order: 1;
+    width: 100%;
+    padding-left: 26px;
+  }
+  .history time {
+    width: 96px;
+  }
+  .value {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 2px;
+  }
+  .from {
+    white-space: normal;
+  }
+  .button {
+    height: 44px;
   }
 }
 

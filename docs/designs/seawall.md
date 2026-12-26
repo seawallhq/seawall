@@ -1208,7 +1208,7 @@ The other built-in checks are in [check_library_catalogue.md](check_library_cata
 | An area file of the check library in a merged pull request | Name a step that approvers then sign. Turn a finding into a false clean through a wrong comparison | Reach a target without the helper's rules and an approver's signature |
 | The helper has a flaw | Possibly run commands as root on that target | |
 | A website that the person visits, or a foreign name that points to 127.0.0.1 | Send a request to the page of `seawall web` | Read an answer or use the session |
-| A target that an attacker controls, through the text that a check brings to the page | Show the person any text as the name of a finding | Run a script, add a link, load a file, or turn the direction of the text on the page |
+| A target that an attacker controls, through the text that a check brings to the page | Show the person any text as the name of a finding or as a value that was read | Run a script, add a link, load a file, or turn the direction of the text on the page |
 | Another user of the tool's machine, while a person has the page open | Make the page slow by connecting without a pause. Before Linux 6.9, stop it for as long as one program holds the lock of the user check. On macOS, use the code before the person does, and take every place of the page, which also holds back the warning about a second use | On Linux, get more than a refusal or take a place. Elsewhere, use the code without a warning when the person's own try reaches the page |
 | Another user of the computer with the browser, through an SSH tunnel | The same as on macOS. Get the code, when this user holds the port before a tunnel that does not end on a taken port. Take the port when the tunnel ends before the program, and get a key that still works from an open tab, with no warning. The key works until the person stops the program or asks for a new address | Use the code without a warning when the person's own try reaches the page, or hold the port when the tunnel is started as `docs/page.md` says |
 
@@ -1721,6 +1721,11 @@ Crate order, each depending only on those before it: `evidence`.
     `src/session.ts` is the page's half of the contract with the server.
     It exchanges the code in the address for a key, and asks for the user, the role and the list of servers.
     `src/state.ts` keeps the last answer and waits for news.
+    `src/detail.ts` keeps the answer about the one server or problem on the screen.
+    It drops an answer that comes too late, and shows no state while the list has a trouble.
+    After an answer with a trouble, it asks again by itself, because the list can stay the same when the record is whole again.
+    It also asks again after a minute, because a check gets old by the clock alone and the list can stay the same then too.
+    `src/server.tsx` and `src/problem.tsx` are these two screens, with the addresses `#/server/<name>` and `#/problem/<name>/<check>`.
     `src/lane.ts` turns the past of a server into shapes, as a pure function.
     The page computes no state, so a rule about a state is in Rust only.
     `test/serve.mjs` serves a build with saved answers and the content policy of the real server, for the tests and for a person.
@@ -2266,6 +2271,7 @@ Crate order, each depending only on those before it: `evidence`.
 
 The page: the small server behind `seawall web`, and the data for it.
 The server shows who the person is, the role, and each server of the scope file with its state and its lane.
+It also shows one server or one problem with the line of the record behind each fact.
 The data is a library that reads the record itself, checks every line and folds the lines into states.
 `Source` has no thread, socket or timer of its own that outlives a call: its caller calls `Source::advance` again and again, with a pause of 500 ms when there is nothing to do.
 
@@ -2290,10 +2296,12 @@ The data is a library that reads the record itself, checks every line and folds 
         A connection without a place gets one write from the accept loop, which never waits for a client.
         On Linux, up to 4096 connections wait for that loop, and not the 128 of the standard library, so one process of another user does not crowd out the person.
     *   The routes.
-        The files of the page, `POST /api/session`, `GET /api/state` and `POST /api/end`.
+        The files of the page, `POST /api/session`, `GET /api/state`, `GET /api/server/<name>` and `POST /api/end`.
         There is none for approve, undo, decline, stop or resume.
         `GET /api/state` gives the whole list, and `GET /api/state?since=<version>` waits up to 25 seconds and gives the servers that changed.
-        No other route takes a query.
+        `GET /api/server/<name>` gives one server, and `?check=<id>` adds one check on it.
+        The name must be in the scope file, and the check in the library or in the record, or the answer is a 404.
+        No other route and no other query exists.
         At most 4 requests wait at a time, so they leave 12 of the 16 places, and one more gets a 503.
         A request that has news already needs no place to wait.
         The program does not see that a browser is gone before it writes the answer, so a place can stay taken for 25 seconds.
@@ -2305,7 +2313,7 @@ The data is a library that reads the record itself, checks every line and folds 
     It gives a key of 256 random bits.
     The program keeps only the SHA-256 of both.
     There is one session, and it ends 8 hours after the last action of the person, 12 hours after its start, with `/api/end`, with a new code and with the program.
-    A request that waits for news is no action, so an open tab does not make the session longer.
+    A request that waits for news or asks about one server is no action, so an open tab does not make the session longer.
     The end of the session wakes the waiting requests, and they get a 403.
     A second use of a code ends the session and tells the terminal, also when the session has ended before.
     The clock also runs while the machine sleeps.
@@ -2370,6 +2378,7 @@ The data is a library that reads the record itself, checks every line and folds 
         While the older files are not read, a server with no complete run so far has the answer "not read yet" and no word.
     *   Lanes.
         For each server and check, a lane is a list of spans: a state, a reason, and the first and the last line that said so.
+        A span also names its lines of re-tests, because a moment does not say which check a re-test looked at.
         Nothing fills the time between two spans.
         A gate line, a target line, or a complete run of `check` without a line of the check ends its span.
         A gate line or a target line is also listed as a try.
@@ -2405,10 +2414,35 @@ The data is a library that reads the record itself, checks every line and folds 
     A server whose lines are not read yet has only its name.
     The problems of a server come in the order of exposure of `report`, and then of the check id.
     A lane goes back 30 days, with at most one check an hour, or one in 5 minutes in the last day.
+    Each row and each problem names the line of its state.
+*   `crates/web/src/detail.rs` (Create): the answer about one server and one check on it, as a pure function of the same input.
+    *   The line of a fact.
+        Each fact names its line of the record, or says that it comes from the scope file, from the library or from no line.
+    *   Not known.
+        A check that failed or was not done has its own list, and no count of clean includes it.
+        A check is clean only by a line that is at most 36 hours old.
+        A later line for the whole server, or a kept fix of the check that left after that line, makes it not known.
+        The age is that of the line that gives the state, also when it is a line of a re-test.
+        In every other case the answer says why nobody knows the state.
+        The same rule decides about the server of the address and about each other server.
+        So "no other server has this problem" is never said about a server that nobody knows.
+    *   What happened.
+        Looks in a row that said the same are one part, by the rule of the lanes.
+        The first line of the reverse of a kept fix ends a clean part, and only a line with `reversed` says that the fix is undone.
+    *   Values.
+        The fold holds no value, so the answer names the lines to read again, and the thread that owns the `Source` reads them.
+        A value counts only when its `read` line is of the same run and the same server.
+        A line without `reads`, such as one of a re-test, gives the values of its own `results`.
+        An answer has at most 20 values, each with at most 40 lines and 2,000 characters.
+*   `crates/web/src/advice.rs` (Create): splits the advice of the library into lines and loses no word.
+    Numbers stand only where the text itself gives an order and no choice, because a number before "Otherwise" makes a choice look like the next step.
 *   `crates/web/src/text.rs` (Create): one function that every text of a server, a reason or an error goes through.
     It writes a control character, or one that changes the direction of text, as its number, and cuts at 200 characters.
+    A second function splits a value into lines first, with the limits of `detail.rs`.
 *   `crates/web/src/follow.rs` (Create): one thread that owns the `Source`, one that asks the gateway, and the list that both make.
-    A request reads only the finished list, so it never waits for the disk or the gateway.
+    A request for the list reads only the finished list, so it never waits for the disk or the gateway.
+    A request about one server puts a question into a channel with 8 places and waits at most 5 seconds.
+    The first thread answers at most one question between two looks at the record, so questions never stop the following of the record.
     The list is made again at most 4 times a second when a line comes, and once a minute because a clean server gets old without a line.
     The scope file is read every 5 seconds.
     Each server keeps the version of its last change, and a version holds a random part of the start of the program, so a page from an earlier start gets the whole list.
@@ -2437,6 +2471,7 @@ The data is a library that reads the record itself, checks every line and folds 
 *   `crates/web/src/server_tests.rs` and `crates/web/tests/page/` (Create): the tests of the server on a real socket, and the small page that they serve.
 *   `crates/web/src/list_tests.rs` (Create): the tests from record lines to the answer about the servers.
     They also write the saved answers in `web/test/answers/` and compare them, so the tests of the page begin at the record.
+*   `crates/web/src/detail_tests.rs` (Create): each case of a check on a server, and a walk over a whole answer that looks up the line of each fact in the record.
 *   `crates/web/tests/by_hand.rs` (Create): the time to check 1 GB, and the comparison with `report` on a record of the test range.
 
 The first states of a record of 1 GB must be there within 10 seconds on a machine with 8 cores.
@@ -2444,6 +2479,8 @@ On 2026-12-24, a record of 1.03 GB (1,674,456 lines in 62 files, 28 days of one 
 The machine had 11 cores and was busy with other work, with a load of about 17 in the first run and 11 in the second, so these are no times of a quiet machine.
 The measurement on a quiet machine is still open.
 All lines were from the last 30 days, so the first view and the whole record came at the same time.
+On 2026-12-25, with a record of the same size on a machine of the same kind, the answer about one server took 3 ms, and the one with a check on it at most 18 ms.
+The longest answer while the record was loaded took 0.8 seconds.
 When a quiet machine with 8 cores misses the limit, a saved point to start from becomes a task of its own.
 
 ### Verification Plan
@@ -2462,9 +2499,10 @@ When a quiet machine with 8 cores misses the limit, a saved point to start from 
 *   **Page**: the step `web` of `scripts/check.sh` runs `cargo run --locked -p xtask -- web-build --check`.
     It refuses a forbidden word, a type mistake and a file above its size limit, and compares two builds in two folders.
     The tests in `web/test/` plant each of these faults.
-    They also run the session and the list of the page against a stand-in for the server, and draw lanes from the saved answers.
+    They also run the session, the list and the answer about one server against a stand-in for the server, and draw lanes from the saved answers.
     One test opens the built page in the installed Google Chrome, under the content policy of the real server.
     It fails when a text of a server becomes markup, a link or a request, when the policy refuses something, when 200 servers need more than 4,000 elements, when a change of one server draws another row, or when a broken record leaves a state on the page.
+    It opens the screens of one server and of one problem too.
     The step prints the SHA-256 of each file, so a person can compare a CI run on Linux with a build on macOS.
     Without Node.js or Chrome, the step is a tool skip, which fails in CI.
 *   **Page server**: the tests of `crates/web` send each route a request with each wrong `Host`, `Origin`, `Sec-Fetch-Site`, code and key.

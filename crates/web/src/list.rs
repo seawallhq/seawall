@@ -6,19 +6,19 @@
 
 use std::collections::BTreeMap;
 
-use checks::{Library, State};
+use checks::{CheckLine, Library, State};
 use gateway::report::rank;
 use gateway::scope::{Scope, Target};
 use protocol::plan_block::parse_utc;
 use serde_json::{Value, json};
 
-use crate::fold::{Answer, At, CLOCK_DIFFERENCE, Fold, Moment, Word};
-use crate::lane::{self, Event, LastFix, Point, lane};
+use crate::fold::{Answer, At, Fold, Lanes, Moment, Server, Word, age};
+use crate::lane::{self, Event, Lane, LastFix, Left, Place, Point, lane};
 use crate::source::{Trouble, View};
 use crate::text::safe;
 
 /// The longest range of the page.
-const RANGE: u64 = 30 * 24 * 60 * 60;
+pub(crate) const RANGE: u64 = 30 * 24 * 60 * 60;
 /// The most items of one problem that the page gets. It says how many more there are.
 const MOST_ITEMS: usize = 20;
 
@@ -74,7 +74,16 @@ pub(crate) struct List {
 
 /// The list without any state, with the reason.
 pub(crate) fn hidden(scope: Option<&Scope>, why: Hidden) -> List {
-    let trouble = match why {
+    List {
+        names: scope.map(names).unwrap_or_default(),
+        shared: json!({"trouble": trouble(why)}),
+        servers: BTreeMap::new(),
+    }
+}
+
+/// The reason in the answer.
+pub(crate) fn trouble(why: Hidden) -> Value {
+    match why {
         Hidden::Scope(reason) => json!({"kind": "scope", "reason": safe(reason)}),
         Hidden::Record { trouble, read } => match trouble {
             Trouble::Reading => json!({"kind": "reading", "percent": percent(read)}),
@@ -87,11 +96,6 @@ pub(crate) fn hidden(scope: Option<&Scope>, why: Hidden) -> List {
             Trouble::Lost { seq, .. } => json!({"kind": "lost", "line": seq}),
             Trouble::Unreadable(reason) => json!({"kind": "unreadable", "reason": safe(reason)}),
         },
-    };
-    List {
-        names: scope.map(names).unwrap_or_default(),
-        shared: json!({"trouble": trouble}),
-        servers: BTreeMap::new(),
     }
 }
 
@@ -114,7 +118,10 @@ pub(crate) fn shown(view: &View, scope: &Scope, library: &Library, live: &Live, 
         servers: scope
             .targets
             .iter()
-            .map(|target| (target.name.clone(), row(view.fold, target, library, now)))
+            .map(|target| {
+                let own = Own::of(view.fold, target, library, now);
+                (target.name.clone(), row(&own))
+            })
             .collect(),
     }
 }
@@ -135,107 +142,267 @@ fn seconds(time: &str) -> Option<u64> {
     parse_utc(time).ok()
 }
 
+/// What the record says about one server now. The list and the detail read it, so both follow one
+/// rule.
+pub(crate) struct Own<'a> {
+    pub(crate) target: &'a Target,
+    pub(crate) library: &'a Library,
+    pub(crate) now: u64,
+    /// The state, or `None` while older lines are still being read.
+    pub(crate) server: Option<Server>,
+    pub(crate) moments: &'a [Moment],
+    pub(crate) lanes: Option<&'a Lanes>,
+    /// The lines of the fixes, in the order of the record.
+    pub(crate) events: Vec<Event>,
+    /// The lines that do not count as accepted.
+    pub(crate) wrong: Vec<CheckLine>,
+}
+
+impl<'a> Own<'a> {
+    pub(crate) fn of(
+        fold: &'a Fold,
+        target: &'a Target,
+        library: &'a Library,
+        now: u64,
+    ) -> Own<'a> {
+        let (name, profile, identity) = (&target.name, &target.profile, target.identity());
+        let server = match fold.server(name, profile, &identity, now) {
+            Answer::NotReadYet => None,
+            Answer::Known(server) => Some(server),
+        };
+        let plans = fold.plans().iter().filter(|plan| plan.server == *name);
+        let mut events: Vec<Event> = plans.flat_map(lane::events).collect();
+        events.sort_by_key(|event| event.seq);
+        let wrong = server.as_ref();
+        let wrong = wrong.map(|server| fold.unaccepted(name, profile, &identity, server));
+        Own {
+            target,
+            library,
+            now,
+            server,
+            moments: fold.moments(name, profile, &identity),
+            lanes: fold.lanes(name, profile, &identity),
+            events,
+            wrong: wrong.unwrap_or_default(),
+        }
+    }
+
+    /// The looks at the whole server.
+    pub(crate) fn points(&self) -> Vec<Point> {
+        self.moments.iter().map(point).collect()
+    }
+
+    pub(crate) fn lane(&self) -> Lane {
+        lane(&self.points(), &self.events, self.now)
+    }
+
+    /// The looks at one check, in the order of the record. A span of the fold names its first and its
+    /// last line and those of re-tests, so the complete runs between them give the other times.
+    pub(crate) fn points_of(&self, check: &str) -> Vec<Point> {
+        let spans = self.lanes.and_then(|lanes| lanes.checks.get(check));
+        let mut points = Vec::new();
+        for span in spans.into_iter().flatten() {
+            let word = word_of(span.state);
+            let mut add = |seq, time, run_end| {
+                points.push(Point {
+                    seq,
+                    time,
+                    word,
+                    clean_but_old: false,
+                    run_time: time,
+                    only: Some(check.to_string()),
+                    run_end,
+                });
+            };
+            let at = |at: &At| (at.seq, seconds(&at.time));
+            let (first, last) = (at(&span.first), at(&span.last));
+            add(first.0, first.1, false);
+            let mut retests = span.retests.iter().map(at).peekable();
+            let from = self.moments.partition_point(|moment| moment.seq <= first.0);
+            for moment in &self.moments[from..] {
+                if moment.seq >= last.0 {
+                    break;
+                }
+                // The run of the first line has its look already.
+                if moment.complete && moment.run > first.0 {
+                    while let Some((seq, time)) = retests.next_if(|(seq, _)| *seq < moment.seq) {
+                        add(seq, time, false);
+                    }
+                    add(moment.seq, moment.time, true);
+                }
+            }
+            for (seq, time) in retests.filter(|(seq, _)| *seq < last.0) {
+                add(seq, time, false);
+            }
+            if last.0 != first.0 {
+                add(last.0, last.1, false);
+            }
+        }
+        points
+    }
+
+    pub(crate) fn events_of(&self, check: &str) -> Vec<Event> {
+        let own = self.events.iter().filter(|event| event.check == check);
+        own.cloned().collect()
+    }
+
+    pub(crate) fn lane_of(&self, check: &str) -> Lane {
+        lane(&self.points_of(check), &self.events_of(check), self.now)
+    }
+
+    /// The fix that left after the last line of this check, when that line is clean.
+    pub(crate) fn left(&self, check: &str) -> Option<Left> {
+        // Only a fix can leave, and most checks have none.
+        self.events.iter().find(|event| event.check == check)?;
+        self.lane_of(check).left
+    }
+
+    /// The clean checks whose fix left since then, in the order of their ids.
+    fn all_left(&self, server: &Server) -> Vec<Left> {
+        let clean = server.lines.checks.iter();
+        clean
+            .filter(|(_, line)| line.state == State::Clean)
+            .filter_map(|(check, _)| self.left(check))
+            .collect()
+    }
+
+    /// The fix that left while the word of the server is clean. A re-test of another check can give the
+    /// lane of the server a new look, but the check of the fix has none.
+    pub(crate) fn server_left(&self, lane: &Lane) -> Option<Left> {
+        let server = self.server.as_ref()?;
+        if server.word != Word::Clean && !server.clean_but_old {
+            return None;
+        }
+        lane.left.or_else(|| {
+            let left = self.all_left(server);
+            left.into_iter()
+                .max_by_key(|left| (left.undone, left.line.seq))
+        })
+    }
+
+    /// The problems and then the checks that failed, each in the order of `seawall report`.
+    pub(crate) fn parts(&self) -> Vec<&CheckLine> {
+        let mut parts: Vec<_> = self
+            .wrong
+            .iter()
+            .filter(|line| matches!(line.state, State::Finding | State::CheckFailed))
+            .collect();
+        parts.sort_by_key(|line| {
+            let exposure = self.library.check(&line.check).map_or("", |c| c.exposure());
+            (line.state != State::Finding, rank(exposure), &line.check)
+        });
+        parts
+    }
+
+    /// The number of checks with each state. A clean check whose fix left counts as not checked.
+    pub(crate) fn count(&self, server: &Server) -> Value {
+        let wrong = |state| self.wrong.iter().filter(|line| line.state == state).count();
+        let (problems, failed) = (wrong(State::Finding), wrong(State::CheckFailed));
+        let clean = server.lines.checks.values();
+        let clean = clean.filter(|line| line.state == State::Clean).count();
+        let left = self.all_left(server).len();
+        json!({
+            "problem": problems,
+            "check_failed": failed,
+            "not_checked": self.wrong.len() - problems - failed + left,
+            "clean": clean - left,
+            "all": server.lines.checks.len(),
+        })
+    }
+
+    /// The title of a check line, and its items. With `plain`, the title is the one of the
+    /// explanation, and `{item}` in it stands for the only item. Otherwise it is the title of the check,
+    /// which says the good state.
+    pub(crate) fn title(&self, line: &CheckLine) -> Value {
+        let check = self.library.check(&line.check);
+        let own = check.map_or_else(|| safe(&line.check), |check| check.title().to_string());
+        let explanation = check.and_then(|check| check.explanation());
+        let explanation = explanation.filter(|_| line.state == State::Finding);
+        let plain = explanation.map(|explanation| match &explanation.problem_one {
+            Some(one) if line.items.len() == 1 => one,
+            _ => &explanation.problem,
+        });
+        let items = line.items.iter().take(MOST_ITEMS);
+        let items: Vec<String> = items.map(|item| safe(item)).collect();
+        json!({
+            "check": safe(&line.check),
+            "title": plain.unwrap_or(&own),
+            "plain": plain.is_some(),
+            "word": lane::name(word_of(line.state)),
+            "reason": line.reason.as_deref().map(safe),
+            "more_items": line.items.len() - items.len(),
+            "items": items,
+        })
+    }
+
+    /// The newest line that changed something of this server.
+    fn newest_line(&self) -> Option<u64> {
+        let tries = self.lanes.and_then(|lanes| lanes.tries.last());
+        [
+            self.moments.last().map(|moment| moment.seq),
+            tries.map(|last| last.at.seq),
+            self.events.last().map(|event| event.seq),
+        ]
+        .into_iter()
+        .max()
+        .flatten()
+    }
+}
+
 /// The row of one server.
-fn row(fold: &Fold, target: &Target, library: &Library, now: u64) -> Value {
-    let (name, profile, identity) = (&target.name, &target.profile, target.identity());
-    let server = match fold.server(name, profile, &identity, now) {
-        Answer::NotReadYet => return json!({"name": name, "not_read_yet": true}),
-        Answer::Known(server) => server,
+fn row(own: &Own) -> Value {
+    let name = &own.target.name;
+    let Some(server) = &own.server else {
+        return json!({"name": name, "not_read_yet": true});
     };
     let Some(checked) = &server.checked else {
         return json!({"name": name, "word": "not_checked", "never": true});
     };
-    let start = now.saturating_sub(RANGE);
-    let moments = fold.moments(name, profile, &identity);
-    let events: Vec<Event> = {
-        let plans = fold.plans().iter().filter(|plan| plan.server == *name);
-        let mut events: Vec<Event> = plans.flat_map(lane::events).collect();
-        events.sort_by_key(|event| event.seq);
-        events
-    };
-    let points: Vec<Point> = moments.iter().map(point).collect();
-    let own = lane(&points, &events, now);
-    let (pieces, marks) = own.answer(start, now);
-
-    let wrong = fold.unaccepted(name, profile, &identity, &server);
-    let count = |state| wrong.iter().filter(|line| line.state == state).count();
-    let (problems, failed) = (count(State::Finding), count(State::CheckFailed));
-    let title = |check: &str| match library.check(check) {
-        Some(check) => check.title().to_string(),
-        None => safe(check),
-    };
-    let mut parts: Vec<_> = wrong
-        .iter()
-        .filter(|line| matches!(line.state, State::Finding | State::CheckFailed))
-        .collect();
-    // A finding before a check that failed, and then in the order of `seawall report`.
-    parts.sort_by_key(|line| {
-        let exposure = library.check(&line.check).map_or("", |c| c.exposure());
-        (line.state != State::Finding, rank(exposure), &line.check)
-    });
-    let parts: Vec<Value> = parts
+    let start = own.now.saturating_sub(RANGE);
+    let lane = own.lane();
+    let (pieces, marks) = lane.answer(start, own.now);
+    let parts: Vec<Value> = own
+        .parts()
         .into_iter()
         .map(|line| {
-            let points = points_of(fold, target, &identity, moments, &line.check);
-            let events: Vec<Event> = events
-                .iter()
-                .filter(|event| event.check == line.check)
-                .cloned()
-                .collect();
-            let part = lane(&points, &events, now);
-            let (pieces, marks) = part.answer(start, now);
-            let items: Vec<String> = line
-                .items
-                .iter()
-                .take(MOST_ITEMS)
-                .map(|i| safe(i))
-                .collect();
-            json!({
-                "check": safe(&line.check),
-                "title": title(&line.check),
-                "word": lane::name(word_of(line.state)),
-                "reason": line.reason.as_deref().map(safe),
-                "more_items": line.items.len() - items.len(),
-                "items": items,
-                "since": part.since,
-                "fix": fix(part.fix),
-                "lane": pieces,
-                "marks": marks,
-            })
+            let mut part = own.title(line);
+            let lane = own.lane_of(&line.check);
+            let (pieces, marks) = lane.answer(start, own.now);
+            part["line"] = json!(server.lines.seqs.get(&line.check));
+            part["since"] = json!(lane.since.map(|since| since.time));
+            part["fix"] = json!(fix(&lane));
+            part["lane"] = pieces;
+            part["marks"] = marks;
+            part
         })
         .collect();
-    let passed = server.lines.checks.values();
-    let passed = passed.filter(|line| line.state == State::Clean).count();
     let whole = server.lines.no_checks.as_ref();
+    let left = own.server_left(&lane);
     json!({
         "name": name,
+        "line": own.newest_line(),
         "word": lane::name(server.word),
         "old": server.old,
         // A time after now is the time of a wrong clock.
-        "checked": seconds(checked).filter(|time| *time <= now + CLOCK_DIFFERENCE),
+        "checked": age(checked, own.now).0,
         "clean_until": server.clean_until.as_deref().and_then(seconds),
         "clean_but_old": server.clean_but_old,
-        "since": own.since,
-        "fix": fix(own.fix),
+        "since": lane.since.map(|since| since.time),
+        "fix": fix(&lane),
+        "left": left.map(|left| if left.undone { "undone" } else { "leaving" }),
         "whole": whole.map(|whole| json!({
             "state": safe(&whole.state),
             "reason": whole.reason.as_deref().map(safe),
         })),
-        "count": {
-            "problem": problems,
-            "check_failed": failed,
-            "not_checked": wrong.len() - problems - failed,
-            "clean": passed,
-            "all": server.lines.checks.len(),
-        },
+        "count": own.count(server),
         "parts": parts,
         "lane": pieces,
         "marks": marks,
     })
 }
 
-fn fix(fix: Option<LastFix>) -> Option<&'static str> {
-    fix.map(|fix| match fix {
+pub(crate) fn fix(lane: &Lane) -> Option<&'static str> {
+    lane.fix.map(|(fix, _)| match fix {
         LastFix::Kept => "kept",
         LastFix::Undone => "undone",
     })
@@ -249,10 +416,11 @@ fn point(moment: &Moment) -> Point {
         clean_but_old: moment.clean_but_old,
         run_time: moment.run_time,
         only: moment.only.clone(),
+        run_end: moment.complete,
     }
 }
 
-fn word_of(state: State) -> Word {
+pub(crate) fn word_of(state: State) -> Word {
     match state {
         State::Finding => Word::Problem,
         State::CheckFailed => Word::CheckFailed,
@@ -261,47 +429,11 @@ fn word_of(state: State) -> Word {
     }
 }
 
-/// The looks at one check. A span of the fold names only its first and its last line, so the
-/// complete runs between them give the other times.
-fn points_of(
-    fold: &Fold,
-    target: &Target,
-    identity: &Value,
-    moments: &[Moment],
-    check: &str,
-) -> Vec<Point> {
-    let spans = fold
-        .lanes(&target.name, &target.profile, identity)
-        .and_then(|lanes| lanes.checks.get(check));
-    let mut points = Vec::new();
-    for span in spans.into_iter().flatten() {
-        let word = word_of(span.state);
-        let mut add = |seq, time| {
-            points.push(Point {
-                seq,
-                time,
-                word,
-                clean_but_old: false,
-                run_time: time,
-                only: Some(check.to_string()),
-            });
-        };
-        let at = |at: &At| (at.seq, seconds(&at.time));
-        let (first, last) = (at(&span.first), at(&span.last));
-        add(first.0, first.1);
-        let from = moments.partition_point(|moment| moment.seq <= first.0);
-        for moment in &moments[from..] {
-            if moment.seq >= last.0 {
-                break;
-            }
-            // The run of the first line has its look already.
-            if moment.complete && moment.run > first.0 {
-                add(moment.seq, moment.time);
-            }
-        }
-        if last.0 != first.0 {
-            add(last.0, last.1);
-        }
+/// The line of the fold with its time, for the detail.
+pub(crate) fn place(at: &At) -> Place {
+    Place {
+        seq: at.seq,
+        time: seconds(&at.time),
+        run_end: false,
     }
-    points
 }

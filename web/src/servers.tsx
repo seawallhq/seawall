@@ -1,46 +1,22 @@
 import { For, Show } from "@solidjs/web";
-import { createEffect, createMemo, createSignal, onCleanup, untrack } from "solid-js";
+import { createEffect, createMemo, createSignal } from "solid-js";
 import { Lane } from "./drawing";
 import { Icon, Sign, type SignName } from "./icon";
-import { lane, type LaneData, type LaneOptions, RANGES, windowOf } from "./lane";
+import { lane, type LaneData, type LaneOptions, RANGES } from "./lane";
+import { problemHash, serverHash } from "./places";
+import { axis, changeRange, laneView, moveTo, nowAt, range } from "./range";
 import { type Group, groups, now, type Part, row, shared } from "./state";
-import { checkedText, clockTime, count, day, midnight, says, title, troubleText, when, WORD } from "./words";
+import { checkedText, clockTime, day, midnight, says, type TitleOf, titleParts, troubleText, when, WORD } from "./words";
 
-const DAY = 86_400;
-/** How long the change of the range takes. */
-const ZOOM_MS = 280;
 /** A lane is drawn when it is this near to the part that can be seen. */
 const NEAR = "200px 0px";
 const PHONE = 720;
 
-const [range, setRange] = createSignal(0);
-/** The range that is drawn. During a change it lies between two ranges. */
-const [zoom, setZoom] = createSignal(0);
 const [open, setOpen] = createSignal<ReadonlySet<string>>(new Set<string>());
 /** The width of the lanes in pixels, and whether they stand below the words. */
 const [size, setSize] = createSignal({ width: 0, phone: false }, { equals: (a, b) => a.width === b.width && a.phone === b.phone });
 
-const calm = matchMedia("(prefers-reduced-motion: reduce)");
-let zooming = 0;
-
-function changeRange(to: number): void {
-  const from = untrack(zoom);
-  setRange(to);
-  cancelAnimationFrame(zooming);
-  if (calm.matches) {
-    setZoom(to);
-    return;
-  }
-  const start = performance.now();
-  const step = (time: number) => {
-    const part = Math.min(Math.max((time - start) / ZOOM_MS, 0), 1);
-    setZoom(part === 1 ? to : from + (to - from) * (1 - (1 - part) ** 2.4));
-    if (part < 1) zooming = requestAnimationFrame(step);
-  };
-  zooming = requestAnimationFrame(step);
-}
-
-const view = () => ({ w: size().width, now: now(), ...windowOf(zoom(), now()) });
+const view = () => laneView(size().width);
 
 export function RangeButtons() {
   return (
@@ -98,7 +74,7 @@ export function Lead() {
   );
 }
 
-function Strips() {
+export function Strips() {
   const trouble = createMemo(() => {
     const now = shared()?.trouble;
     return now && troubleText(now);
@@ -185,15 +161,11 @@ function RowLane(props: { data: () => LaneData | undefined; sub?: boolean; optio
     if (!seen() || !data || window.w === 0) return [];
     const drawn = lane(data, {
       ...window,
-      sub: props.sub && !size().phone,
-      daily: range() === 2,
-      before: shared()?.whole ? "Not known before the first check" : "Older lines are still being read",
-      silence: shared()?.silence ?? undefined,
+      size: props.sub && !size().phone ? "sub" : "row",
       ...props.options(),
     });
     // Below the words, the line of now belongs to each lane.
-    const at = ((window.now - window.t0) / (window.t1 - window.t0)) * window.w;
-    if (size().phone) drawn.push({ is: "path", c: "now", d: `M${Math.round(at * 100) / 100} 0V30` });
+    if (size().phone) drawn.push({ is: "path", c: "now", d: `M${nowAt(window)} 0V30` });
     return drawn;
   });
   return (
@@ -203,7 +175,21 @@ function RowLane(props: { data: () => LaneData | undefined; sub?: boolean; optio
   );
 }
 
-function PartRow(props: { part: Part }) {
+/** A title of a check. The item in it is text of the server. */
+export function Title(props: { of: TitleOf }) {
+  const parts = () => titleParts(props.of);
+  return (
+    <>
+      {parts()[0]}
+      <Show when={parts()[1] !== undefined}>
+        <bdi>{parts()[1]}</bdi>
+        {parts()[2]}
+      </Show>
+    </>
+  );
+}
+
+function PartRow(props: { server: string; part: Part }) {
   const items = () => props.part.items;
   return (
     <>
@@ -211,7 +197,9 @@ function PartRow(props: { part: Part }) {
         <span class="turn" />
         <Sign name={props.part.word} />
         <span class="what">
-          {title(props.part)}
+          <a href={problemHash(props.server, props.part.check)}>
+            <Title of={props.part} />
+          </a>
           <Show when={props.part.fix}>
             {(fix) => <span class="fix-text">Fix {fix()}, not checked since</span>}
           </Show>
@@ -279,7 +267,9 @@ function ServerRow(props: { name: string }) {
           </button>
         </Show>
         <Sign name={sign()} />
-        <Name name={props.name} />
+        <a class="name" href={serverHash(props.name)}>
+          <Name name={props.name} />
+        </a>
         <span class="what">
           <span class="sr">{server()?.word ? `${WORD[server()!.word!]}: ` : ""}</span>
           <bdi>{says(server())}</bdi>
@@ -292,7 +282,7 @@ function ServerRow(props: { name: string }) {
       </div>
       <Show when={isOpen()}>
         <For each={parts()} keyed={(part) => part.check}>
-          {(part) => <PartRow part={part()} />}
+          {(part) => <PartRow server={props.name} part={part()} />}
         </For>
       </Show>
     </li>
@@ -364,61 +354,13 @@ function pin(scroll: HTMLElement): void {
   });
 }
 
-interface Line {
-  readonly at: number;
-  readonly label: string | undefined;
-  readonly midnight: boolean;
-}
-
-/** The lines of the hours or days, and which of them have a label. */
-function axis(): readonly Line[] {
-  const { w, t0, t1, now } = view();
-  if (w === 0) return [];
-  const span = t1 - t0;
-  const days = span < 1.6 * DAY ? 0.25 : span < 14 * DAY ? 1 : span < 24 * DAY ? 3 : 7;
-  const nowX = ((now - t0) / span) * w;
-  const lines: Line[] = [];
-  // Steps of the calendar, so that a day of 23 or 25 hours moves no line.
-  const step = new Date(t0 * 1000);
-  step.setHours(0, 0, 0, 0);
-  for (let i = 0; step.getTime() / 1000 < t1; ) {
-    const time = step.getTime() / 1000;
-    if (time > t0) {
-      const at = ((time - t0) / span) * w;
-      const whole = step.getHours() === 0;
-      const free = at > 16 && at < w - 18 && Math.abs(at - nowX) > 44 && (w >= 420 || i % 2 === 0);
-      lines.push({
-        at: Math.round(at * 100) / 100,
-        label: free ? (whole ? day(time) : clockTime(time)) : undefined,
-        midnight: whole && days < 1,
-      });
-      i += 1;
-    }
-    if (days < 1) step.setHours(step.getHours() + 6);
-    else step.setDate(step.getDate() + days);
-  }
-  return lines;
-}
-
-/** Moves an element to a place on the axis. The policy of the page allows a style only from a script. */
-const moveTo = (at: () => number) => (element: HTMLElement) => {
-  createEffect(at, (x) => {
-    element.style.transform = `translateX(${x}px)`;
-  });
-};
-
 function Grid() {
   return (
-    <For each={axis()} keyed={false}>
+    <For each={axis(view())} keyed={false}>
       {(line) => <i class={line().midnight ? "midnight" : undefined} ref={moveTo(() => line().at)} />}
     </For>
   );
 }
-
-const nowAt = () => {
-  const { w, t0, t1, now } = view();
-  return Math.round(((now - t0) / (t1 - t0)) * w * 100) / 100;
-};
 
 function Table() {
   let table!: HTMLDivElement;
@@ -476,14 +418,14 @@ function Table() {
         </div>
         <div class="axis-lane">
           <Show when={!hidden()}>
-            <For each={axis()} keyed={false}>
+            <For each={axis(view())} keyed={false}>
               {(line) => (
                 <span ref={moveTo(() => line().at)}>
                   <em>{line().label ?? ""}</em>
                 </span>
               )}
             </For>
-            <b ref={moveTo(nowAt)}>
+            <b ref={moveTo(() => nowAt(view()))}>
               <em>{clockTime(now())}</em>
             </b>
           </Show>
@@ -506,7 +448,7 @@ function Table() {
           <Grid />
         </div>
         <div class="overlay up" aria-hidden="true">
-          <i class="now-line" ref={moveTo(nowAt)} />
+          <i class="now-line" ref={moveTo(() => nowAt(view()))} />
         </div>
       </Show>
     </div>
@@ -572,7 +514,7 @@ function Legend() {
 }
 
 /** The two hatches of the lanes. */
-function Patterns() {
+export function Patterns() {
   return (
     <svg class="sr" aria-hidden="true">
       <defs>
@@ -589,7 +531,6 @@ function Patterns() {
 
 /** The list of servers with their lanes. */
 export function Servers() {
-  onCleanup(() => cancelAnimationFrame(zooming));
   const some = () => (shared()?.names.length ?? 0) > 0;
   return (
     <>

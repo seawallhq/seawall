@@ -7,7 +7,10 @@ import { news, type Person, silent } from "./session";
 
 export interface Part {
   readonly check: string;
+  /** With `plain`, it says what is wrong, and `{item}` in it stands for the only item. Without, it is the
+   * title of the check, which says the good state. */
   readonly title: string;
+  readonly plain: boolean;
   readonly word: "problem" | "check_failed";
   readonly reason: string | null;
   readonly items: readonly string[];
@@ -21,6 +24,8 @@ export interface Part {
 export interface Known {
   readonly name: string;
   readonly word: Word;
+  /** A fix that was kept left after the last check, which was clean. */
+  readonly left: "undone" | "leaving" | null;
   readonly never?: undefined;
   readonly not_read_yet?: undefined;
   readonly old: boolean;
@@ -80,6 +85,10 @@ function cell(first: Row): Cell {
   return { row, set: (next) => void setRow(() => next) };
 }
 
+const [version, setVersion] = createSignal("");
+/** The version of the list. It moves with each change of a server. */
+export { version };
+
 /** One signal for each server, so that a change of one draws no other row again. */
 const [cells, setCells] = createSignal<ReadonlyMap<string, Cell>>(new Map());
 
@@ -122,6 +131,7 @@ export function take(answer: Answer): void {
     if (kept && (row || !answer.all)) next.set(name, kept);
   }
   setShared({ names, trouble, whole, percent, taken_back, run, silence });
+  setVersion(answer.version);
   if (next.size !== old.size || [...next.keys()].some((name) => !old.has(name))) setCells(next);
 }
 

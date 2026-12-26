@@ -4,11 +4,16 @@
 //! requests that wait for news. A second thread looks at the gateway, so a gateway that hangs does
 //! not hold the first one. A request reads only the list in memory.
 //!
+//! A request for the detail of a server needs lines of the record, and only the thread of the
+//! [`Source`] can read them. So the request puts a [`Question`] into a channel and waits. The thread
+//! takes at most one question between two looks at the record.
+//!
 //! Each change has a number, and each server keeps the number of its last change. So a page that
 //! names the version that it has gets only what is new.
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
+use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, Weak};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime};
@@ -17,9 +22,10 @@ use ::gateway::scope::{self, Scope};
 use checks::Library;
 use serde_json::{Value, json};
 
+use crate::detail::{Question, detail};
 use crate::fold::Phase;
 use crate::gateway::{Gateway, PAUSE};
-use crate::list::{Hidden, List, Live, hidden, shown};
+use crate::list::{Hidden, List, Live, hidden, shown, trouble};
 use crate::source::{POLL, Source, Trouble};
 
 /// The least time between two lists.
@@ -33,6 +39,8 @@ const SCOPE: Duration = Duration::from_secs(5);
 const DEAD: Duration = Duration::from_secs(30);
 /// How often a waiting request looks whether the thread still lives.
 const ROUND: Duration = Duration::from_secs(5);
+/// The questions that can wait for the thread at once.
+const QUESTIONS: usize = 8;
 
 /// The files and the socket that the list comes from.
 #[derive(Debug, Clone)]
@@ -62,9 +70,20 @@ struct Snapshot {
     looked: Instant,
 }
 
+/// A question that waits for the thread.
+#[derive(Debug)]
+struct Asked {
+    question: Question,
+    /// After this time, nobody waits for the answer.
+    until: Instant,
+    /// It takes `None` for a server or a check that nobody knows.
+    answer: SyncSender<Option<Value>>,
+}
+
 /// The list and those who wait for it.
 #[derive(Debug)]
 pub(crate) struct Follow {
+    questions: SyncSender<Asked>,
     /// A random part of this start of the program. A version of an earlier start is no version here.
     start: String,
     snapshot: Mutex<Snapshot>,
@@ -81,8 +100,11 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 impl Follow {
-    fn new() -> Follow {
-        Follow {
+    /// The list, and where the questions for its thread come out.
+    fn new() -> (Follow, Receiver<Asked>) {
+        let (questions, asked) = sync_channel(QUESTIONS);
+        let follow = Follow {
+            questions,
             start: format!("{:08x}", rand::random::<u32>()),
             snapshot: Mutex::new(Snapshot {
                 list: hidden(None, reading((0, 0))),
@@ -93,7 +115,8 @@ impl Follow {
             news: Condvar::new(),
             live: Mutex::default(),
             open: Mutex::default(),
-        }
+        };
+        (follow, asked)
     }
 
     /// A list that no thread changes.
@@ -101,7 +124,7 @@ impl Follow {
     pub(crate) fn of(start: &str, list: List) -> Follow {
         let follow = Follow {
             start: start.to_string(),
-            ..Follow::new()
+            ..Follow::new().0
         };
         follow.publish(list);
         follow
@@ -110,13 +133,14 @@ impl Follow {
     /// Starts the two threads. They end after the last use of the answer. `may_ask` says whether the
     /// gateway takes a question from this user.
     pub(crate) fn start(paths: Paths, may_ask: impl Fn() -> bool + Send + 'static) -> Arc<Follow> {
-        let follow = Arc::new(Follow::new());
+        let (follow, asked) = Follow::new();
+        let follow = Arc::new(follow);
         let weak = Arc::downgrade(&follow);
         let gateway = Gateway::new(paths.socket.clone());
         // When a thread cannot start, the list gets old and says so, or shows no run.
         let _ = thread::Builder::new().spawn(move || ask(&weak, gateway, may_ask));
         let weak = Arc::downgrade(&follow);
-        let _ = thread::Builder::new().spawn(move || read(&weak, &paths));
+        let _ = thread::Builder::new().spawn(move || read(&weak, &paths, &asked));
         follow
     }
 
@@ -149,6 +173,20 @@ impl Follow {
         // With the lock, no request is between its look and its wait.
         drop(lock(&self.snapshot));
         self.news.notify_all();
+    }
+
+    /// The detail of a server from the thread of the record. The inner `None` is the answer for a
+    /// server or a check that nobody knows. The outer one says that no answer came within `limit`, that
+    /// too many questions wait, or that the thread is gone.
+    pub(crate) fn ask(&self, question: Question, limit: Duration) -> Option<Option<Value>> {
+        let (answer, answers) = sync_channel(1);
+        let asked = Asked {
+            question,
+            until: Instant::now() + limit,
+            answer,
+        };
+        self.questions.try_send(asked).ok()?;
+        answers.recv_timeout(limit).ok()
     }
 
     fn version(&self, snapshot: &Snapshot) -> String {
@@ -243,7 +281,7 @@ fn ask(follow: &Weak<Follow>, mut gateway: Gateway, may_ask: impl Fn() -> bool) 
 }
 
 /// The thread that follows the record.
-fn read(follow: &Weak<Follow>, paths: &Paths) {
+fn read(follow: &Weak<Follow>, paths: &Paths, asked: &Receiver<Asked>) {
     let library = Library::built_in().expect("the tests check the library of this program");
     let mut reader = Reader {
         source: Source::open(&paths.record),
@@ -257,8 +295,19 @@ fn read(follow: &Weak<Follow>, paths: &Paths) {
     while let Some(follow) = follow.upgrade() {
         let pause = reader.round(&follow, paths, &library);
         drop(follow);
-        if let Some(pause) = pause {
-            thread::sleep(pause);
+        let next = match pause {
+            None => asked.try_recv().ok(),
+            // It ends at once when the last use of the list is over, and so does the loop.
+            Some(pause) => asked.recv_timeout(pause).ok(),
+        };
+        // One question, and then the record again. So questions never stop the thread from following.
+        if let Some(asked) = next
+            && Instant::now() < asked.until
+        {
+            // The request can give up at this moment. Then nobody takes the answer.
+            let _ = asked
+                .answer
+                .try_send(reader.detail(&asked.question, &library));
         }
     }
 }
@@ -320,6 +369,34 @@ impl Reader {
             (true, _) => None,
             (false, true) => Some(wait),
             (false, false) => Some(POLL),
+        }
+    }
+
+    /// The answer to a question. It holds the reason and no state when no state can be shown.
+    fn detail(&mut self, question: &Question, library: &Library) -> Option<Value> {
+        fn hidden(why: Hidden) -> Option<Value> {
+            Some(json!({"trouble": trouble(why)}))
+        }
+        let scope = match &self.scope {
+            Ok(scope) => scope,
+            Err(reason) => return hidden(Hidden::Scope(reason)),
+        };
+        scope.get(&question.server)?;
+        let known = match self.source.view() {
+            Ok(view) => detail(&view, scope, library, question, unix_now()),
+            Err(trouble) => {
+                let read = self.source.progress();
+                return hidden(Hidden::Record { trouble, read });
+            }
+        };
+        let (mut answer, needs) = known?;
+        match needs.fill(&mut answer, |from, to| self.source.lines(from, to)) {
+            Ok(()) => Some(answer),
+            // A line is another one than before. The source reads the whole record again.
+            Err(trouble) => hidden(Hidden::Record {
+                trouble: &trouble,
+                read: self.source.progress(),
+            }),
         }
     }
 
@@ -468,6 +545,25 @@ mod tests {
                 from.elapsed()
             );
         }
+    }
+
+    /// A request for a detail hangs, or more questions wait than the channel has places.
+    #[test]
+    fn a_question_without_an_answer_ends() {
+        let (follow, asked) = Follow::new();
+        let question = Question {
+            server: "x".to_string(),
+            check: None,
+        };
+        for _ in 0..QUESTIONS {
+            assert_eq!(follow.ask(question.clone(), Duration::from_millis(5)), None);
+        }
+        // There is no place, so it does not wait.
+        let long = Duration::from_secs(60 * 60);
+        assert_eq!(follow.ask(question.clone(), long), None);
+        assert_eq!(asked.try_iter().count(), QUESTIONS);
+        drop(asked);
+        assert_eq!(follow.ask(question, long), None);
     }
 
     /// The thread died, and the page goes on with its last list.

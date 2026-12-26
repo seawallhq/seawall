@@ -1,3 +1,5 @@
+import type { Entry, KnownServer, Looks, Others, Source, Standing } from "./detail";
+import type { Word } from "./lane";
 import { now, type Known, type Part, type Row, shared, type Trouble } from "./state";
 
 // The words of the list. Each sentence says only what the answer of the program says.
@@ -37,20 +39,45 @@ const REASONS: Record<string, string> = {
   host_key_mismatch: "The server has another host key",
   helper_checksum_mismatch: "The helper on the server is another one",
   helper_too_old: "The helper on the server is too old",
+  read_failed: "Seawall could not read what the check needs",
+  no_distribution: "Seawall could not read which system the server has",
   deadline: "The server did not answer in time",
   no_checks_for_distribution: "Seawall has no checks for this distribution",
 };
-const reasonOf = (reason: string | null) =>
+export const reasonOf = (reason: string | null) =>
   reason === null ? "The check did not finish" : (REASONS[reason] ?? `The check did not finish: ${reason}`);
 
-const FIX = { kept: "Fix kept, not checked since", undone: "Fix undone, not checked since" };
+export const FIX = { kept: "Fix kept, not checked since", undone: "Fix undone, not checked since" };
 
-/** The titles of the checks say the good state, so a problem says that it does not hold. */
-export const title = (part: Part) => `${part.word === "problem" ? "Not true" : "Could not check"}: ${part.title}`;
+/** What a title is made of. A line of a check has it. */
+export type TitleOf = Pick<Part, "title" | "plain" | "items"> & { readonly word: Word };
+
+const NOT_PLAIN: Partial<Record<Word, string>> = { problem: "Not as expected: ", check_failed: "Could not check: " };
+
+/** The title in up to three parts: the text, the only item, and the text after it. A title that is not plain says
+ * the good state, so a problem says that it does not hold. */
+export function titleParts({ title, plain, items, word }: TitleOf): readonly [string, string?, string?] {
+  if (!plain) return [`${NOT_PLAIN[word] ?? ""}${title}`];
+  const at = title.indexOf(ITEM);
+  const [item] = items;
+  if (at < 0 || item === undefined) return [title];
+  return [title.slice(0, at), item, title.slice(at + ITEM.length)];
+}
+const ITEM = "{item}";
+
+/** The title as one text, for a place that shows no element. */
+export const title = (of: TitleOf) => titleParts(of).join("");
+
+export const LEFT = {
+  undone: "The fix was undone after the last check. Not checked since.",
+  leaving: "Undoing the fix began after the last check, and no line says that it is undone. Not checked since.",
+};
 
 function main(row: Known): string {
   const { count: n, parts, whole } = row;
   const [first] = parts;
+  // The last check was clean, but only with the fix. So it says nothing about now.
+  if (row.left) return LEFT[row.left];
   // The text about a fix stands alone only when it hides nothing: the fix is the one of the only problem, or
   // the last check found none. `says` puts it after every other text.
   const only = !whole && n.problem + n.check_failed === 1 && first?.fix === row.fix;
@@ -81,7 +108,7 @@ export function says(row: Row | undefined): string {
   if (row.not_read_yet) return "Older lines are still being read. No state yet.";
   if (row.never) return "Never checked. Nobody knows.";
   const text = main(row);
-  return row.fix && text !== FIX[row.fix] ? `${text}. ${FIX[row.fix]}` : text;
+  return row.fix && !row.left && text !== FIX[row.fix] ? `${text}. ${FIX[row.fix]}` : text;
 }
 
 function hiddenText(trouble: Trouble | undefined): string {
@@ -156,3 +183,173 @@ export function footText(): { readonly text: string; readonly sign: "clean" | "p
   if (!all?.whole) return { text: `Older lines: ${all?.percent ?? 0}% checked`, sign: "hidden" };
   return { text: "Record complete", sign: "clean" };
 }
+
+// The words of the screens of one server and of one check.
+
+const number = (n: number) => n.toLocaleString("en");
+
+/** A time with its day: "today, 09:14". */
+export function moment(seconds: number): string {
+  const today = midnight(now());
+  const time = clockTime(seconds);
+  if (seconds >= today) return `today, ${time}`;
+  return `${seconds >= midnight(today - DAY / 2) ? "yesterday" : day(seconds)}, ${time}`;
+}
+export const momentOr = (seconds: number | null | undefined, none = "time not known") =>
+  seconds === null || seconds === undefined ? none : moment(seconds);
+
+const FROM = {
+  scope: "from the scope file",
+  library: "from the check library",
+  both: "from the scope file and the check library",
+  none: "no line in the record",
+};
+
+/** Where a fact comes from. */
+export function sourceText(of: Source): string {
+  const { line, last_line, run_end, from } = of;
+  if (line === undefined || line === null) return FROM[from ?? "none"];
+  if (last_line !== undefined && last_line !== line) return `lines ${number(line)} to ${number(last_line)}`;
+  return run_end ? `run that ended at line ${number(line)}` : `line ${number(line)}`;
+}
+
+/** The two ends of a stretch. */
+export function stretchText(first: Source, last: Source): string {
+  if (first.line === last.line) return sourceText(last);
+  if (first.run_end && last.run_end) return `runs that ended at lines ${number(first.line!)} to ${number(last.line!)}`;
+  if (!first.run_end && !last.run_end) return sourceText({ line: first.line, last_line: last.line! });
+  return `${sourceText(first)}, to ${sourceText(last)}`;
+}
+
+/** The lines of a problem: where it began, when that is known, and its last check. */
+export const sinceSource = (since: Source | null | undefined, last: Source) => (since ? stretchText(since, last) : sourceText(last));
+
+/** Why a check was not done, or did not finish. */
+export function whyNot({ reason, requirement }: Pick<Entry, "reason" | "requirement">): string {
+  if (requirement) return `It needs the check "${requirement.title ?? requirement.check}" to pass first.`;
+  return `${reasonOf(reason)}.`;
+}
+
+export const OLD_TIME = "Nobody knows when it was checked.";
+
+/** What a check on a server is, in one or two sentences. */
+export function standingText(of: Standing): string {
+  const time = of.time ?? null;
+  switch (of.case) {
+    case "problem":
+      if (!of.old) return "The last check found this problem.";
+      return time === null ? OLD_TIME : `Not checked since ${moment(time)}.`;
+    case "check_failed":
+    case "not_checked":
+      return whyNot({ reason: of.reason ?? null, requirement: of.requirement });
+    case "not_in_profile":
+      return "This check is not in the profile of this server.";
+    case "no_profile":
+      return `Seawall has no profile with the name ${of.profile}.`;
+    case "not_read_yet":
+      return "Older lines are still being read. No state yet.";
+    case "never":
+      return "Never checked. Nobody knows.";
+    case "whole":
+      return `${reasonOf(of.reason ?? null)}.`;
+    case "no_line":
+      return "The last complete check has no line of this check.";
+    case "left":
+      return of.left?.undone ? LEFT.undone : LEFT.leaving;
+    case "old":
+      return time === null
+        ? `The last check did not find this problem. ${OLD_TIME}`
+        : `The check of ${moment(time)} did not find this problem. Not checked since.`;
+    case "clean":
+      return `The last check did not find this problem${time === null ? "" : `, ${moment(time)}`}.`;
+  }
+}
+
+/** The lines that a standing names. */
+export function standingSource(of: Standing): string {
+  if (of.case === "no_line" && of.run) return `${sourceText(of)}, ${sourceText(of.run)}`;
+  if (of.case === "left" && of.left) return `${sourceText(of)} and ${sourceText(of.left)}`;
+  return sourceText(of);
+}
+
+/** What is said when no other server is known to have the problem, or nothing when one has it. Only a clean check
+ * of every other server says that none has it. */
+export function othersText({ all, problem, clean }: Others): string | undefined {
+  if (all === 0) return "Seawall knows no other server.";
+  if (problem.count > 0) return undefined;
+  return clean.count === all ? "No other server has this problem." : "Seawall knows no other server with this problem.";
+}
+
+/** The first words about a server: a title, a sentence, and where they come from. */
+export function head(of: KnownServer): readonly [string, string, Source | null] {
+  const { count: n, problems, whole_line, name } = of;
+  // A check that ran beside this line can have a problem, and "nobody knows" would hide it.
+  if (whole_line && of.word !== "problem") {
+    return [reasonOf(whole_line.reason), "The last complete check gave no state of this server. Nobody knows it now.", whole_line];
+  }
+  if (of.left) return ["Not known", of.left.undone ? LEFT.undone : LEFT.leaving, of.left];
+  if (of.clean_but_old) {
+    const time = of.last_run?.time ?? null;
+    return [time === null ? "Not known" : `Not checked since ${moment(time)}`, "The last check found no problem. It says nothing about now.", of.last_run];
+  }
+  switch (of.word) {
+    case "problem":
+      return [`${count(problems.length, "problem")} on ${name}`, "", of.count];
+    case "check_failed":
+      return [`${count(n.check_failed, "check")} failed on ${name}`, "Seawall found no problem in the others.", of.count];
+    case "not_checked":
+      return [`${count(n.not_checked, "check")} not done on ${name}`, "Seawall found no problem in the others.", of.count];
+    case "clean":
+      return ["No problem found", n.clean === n.all ? `All ${count(n.all, "check")} passed.` : `${n.clean} of ${count(n.all, "check")} passed.`, of.count];
+  }
+}
+
+/** The state of a check in one word, and its sign. */
+export function standingWord(of: Standing): { readonly sign: Word | "hidden"; readonly word: string } {
+  switch (of.case) {
+    case "problem":
+    case "check_failed":
+    case "clean":
+      return { sign: of.case, word: WORD[of.case] };
+    case "whole":
+      return of.state === "not_checked"
+        ? { sign: "not_checked", word: WORD.not_checked }
+        : { sign: "check_failed", word: WORD.check_failed };
+    case "not_checked":
+    case "never":
+      return { sign: "not_checked", word: WORD.not_checked };
+    case "not_in_profile":
+      return { sign: "hidden", word: "Not in the profile" };
+    case "not_read_yet":
+      return { sign: "hidden", word: WORD.waiting };
+    default:
+      return { sign: "not_checked", word: "Not known" };
+  }
+}
+
+/** Looks in a row that said the same. */
+export function looksText({ word, clean_but_old, checks }: Looks): string {
+  const what = clean_but_old ? "No problem found, but the last complete check was old" : WORD[word];
+  return checks > 1 ? `${what}, ${number(checks)} checks in a row` : what;
+}
+
+const AREAS: Record<string, string> = {
+  ssh: "Login over SSH",
+  sudo: "Rights with sudo",
+  accounts: "Accounts and passwords",
+  pam: "Login rules (PAM)",
+  sysctl: "Kernel settings",
+  kmod: "Kernel modules",
+  files: "Files and their owners",
+  scans: "Searches through all files",
+  services: "Services",
+  time: "Clock",
+  logging: "Logs",
+  audit: "Audit log",
+  cron: "Scheduled jobs",
+  mounts: "Disks and folders",
+  firewall: "Open ports and firewall",
+  boot: "Start of the system",
+  packages: "Updates and packages",
+};
+export const areaName = (area: string) => AREAS[area] ?? (area === "" ? "Other checks" : area);

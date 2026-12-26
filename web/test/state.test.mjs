@@ -4,10 +4,10 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { bundle } from "./bundle.mjs";
-import { saved } from "./serve.mjs";
+import { details, saved } from "./serve.mjs";
 
 const MODULE = await bundle(
-  'export * from "./src/state"; export { session, start, onOpen } from "./src/session"; export { says } from "./src/words"; export { flush } from "solid-js";',
+  'export * from "./src/state"; export { session, start, onOpen } from "./src/session"; export { head, othersText, says } from "./src/words"; export { changed, look, seen, wanted } from "./src/detail"; export { flush } from "solid-js";',
 );
 let loads = 0;
 
@@ -17,7 +17,17 @@ async function page(first) {
   let wake = () => {};
   globalThis.sessionStorage = { getItem: () => "made-up", setItem() {}, removeItem() {} };
   globalThis.location = { pathname: "/", hash: "" };
-  globalThis.fetch = (path) => {
+  let moved = () => {};
+  globalThis.addEventListener = (_, take) => (moved = take);
+  /** The questions about one server that have no answer yet. */
+  const asked = [];
+  globalThis.fetch = (path, { signal }) => {
+    if (path.startsWith("/api/server/")) {
+      return new Promise((resolve, reject) => {
+        asked.push({ path, give: (body, status = 200) => resolve(new Response(JSON.stringify(body), { status })) });
+        signal.addEventListener("abort", () => reject(signal.reason));
+      });
+    }
     if (path === "/api/state") return Promise.resolve(new Response(JSON.stringify({ ...first, version: "v-1" })));
     return new Promise((resolve) => {
       questions.push({ since: new URL(path, "http://page").searchParams.get("since"), resolve });
@@ -42,6 +52,15 @@ async function page(first) {
       return (await question()).since;
     },
     questions,
+    asked,
+    /** Goes to an address, as the page does. */
+    go(hash) {
+      location.hash = hash;
+      moved();
+      module.flush();
+      void module.look(module.wanted());
+      module.flush();
+    },
   };
 }
 
@@ -108,6 +127,72 @@ test("an answer that is cut or refused does not move the version, and the second
   assert.deepEqual([tab.row("web-01").word, tab.session().is], ["problem", "open"]);
 });
 
+test("a screen of one server shows only what the program says about it now", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const cases = details("cases");
+  const tab = await page(saved("cases"));
+  const settle = async () => {
+    for (let i = 0; i < 20; i++) await new Promise((resolve) => setImmediate(resolve));
+    tab.flush();
+  };
+  /** Gives the oldest question an answer, and lets the pause after it go by. */
+  const answer = async (body, status) => {
+    tab.asked.shift().give(body, status);
+    await settle();
+    const seen = tab.seen();
+    t.mock.timers.tick(2000);
+    await settle();
+    return seen;
+  };
+
+  // The person leaves before the answer comes. It never shows on the next screen.
+  tab.go("#/server/web-01");
+  tab.go("#/server/app-01");
+  assert.deepEqual(tab.asked.map(({ path }) => path), ["/api/server/web-01", "/api/server/app-01"]);
+  tab.asked.shift().give(cases["web-01"]);
+  await settle();
+  assert.equal(tab.seen().is, "waiting");
+  assert.equal((await answer(cases["app-01"])).detail.name, "app-01");
+
+  // No question without a change. After one, the detail can be newer than the list, and the screen shows it.
+  assert.equal(tab.asked.length, 0);
+  tab.changed();
+  await settle();
+  assert.equal(tab.row("app-01").word, "clean");
+  assert.equal((await answer({ ...cases["app-01"], word: "problem" })).detail.word, "problem");
+
+  // A check gets old by the clock alone, and the list can stay the same.
+  t.mock.timers.tick(60_000);
+  await settle();
+  assert.equal(tab.asked.length, 1);
+  assert.equal((await answer(cases["app-01"])).is, "shown");
+
+  // One lost answer keeps the last detail, and the second one hides it. A 503 is a lost answer.
+  tab.changed();
+  await settle();
+  assert.equal((await answer({}, 503)).is, "shown");
+  assert.equal((await answer({}, 503)).is, "silent");
+  assert.equal((await answer(cases["app-01"])).is, "shown");
+
+  // The server left the scope file while its screen was open.
+  tab.changed();
+  await settle();
+  assert.equal((await answer({}, 404)).is, "unknown");
+
+  // A trouble in the answer, and one in the list, leave no detail.
+  tab.go("#/problem/web-01/ssh-password-login");
+  assert.equal(tab.asked[0].path, "/api/server/web-01?check=ssh-password-login");
+  assert.equal((await answer(cases["web-01?check=ssh-password-login"])).is, "shown");
+  tab.changed();
+  await settle();
+  assert.equal((await answer({ trouble: saved("reading").trouble })).is, "trouble");
+  // The record can be whole again before the next list, which is then no news. So the page asks by itself.
+  assert.equal(tab.asked.length, 1);
+  assert.equal((await answer(cases["web-01?check=ssh-password-login"])).is, "shown");
+  await tab.answer({ ...saved("broken"), version: "v-2", all: false });
+  assert.equal(tab.seen().is, "hidden");
+});
+
 test("the text about a fix hides nothing else that is wrong", async () => {
   const { says } = await import(`${MODULE}#${loads++}`);
   const count = { problem: 0, check_failed: 0, not_checked: 0, clean: 9, all: 9 };
@@ -120,12 +205,33 @@ test("the text about a fix hides nothing else that is wrong", async () => {
     parts: [{ ...part, word: "check_failed", fix: "undone" }],
   };
   const cases = [
-    ["another check lost its fix", { ...bad, fix: "undone", parts: [part] }, "Not true: X. Fix undone, not checked since"],
+    ["another check lost its fix", { ...bad, fix: "undone", parts: [part] }, "Not as expected: X. Fix undone, not checked since"],
     ["a server that nobody reached", { ...failed, fix: "undone", whole }, "Seawall could not connect. Fix undone, not checked since"],
     ["the only problem has the fix", { ...bad, fix: "kept", parts: [{ ...part, fix: "kept" }] }, "Fix kept, not checked since"],
     ["a check that passed only with the fix", { word: "clean", fix: "undone" }, "Fix undone, not checked since"],
   ];
   for (const [name, row, text] of cases) assert.equal(says({ name: "web-01", count, parts: [], whole: null, ...row }), text, name);
+});
+
+test("a line for the whole server hides no problem in the title", async () => {
+  const { head } = await import(`${MODULE}#${loads++}`);
+  const of = details("cases")["web-01"];
+  // On a distribution that is out of support, one check can run beside such a line.
+  const whole_line = { line: 9, time: null, state: "not_checked", reason: "no_checks_for_distribution" };
+  assert.deepEqual(head({ ...of, whole_line }), ["3 problems on web-01", "", of.count]);
+});
+
+test("only a clean check of every other server says that no other one has the problem", async () => {
+  const { othersText } = await import(`${MODULE}#${loads++}`);
+  const others = (all, problem, clean) => ({ all, problem: { count: problem }, clean: { count: clean } });
+  const cases = [
+    ["all are clean", others(3, 0, 3), "No other server has this problem."],
+    // It is not known, or its profile does not have the check.
+    ["one is not clean", others(3, 0, 2), "Seawall knows no other server with this problem."],
+    ["there is no other one", others(0, 0, 0), "Seawall knows no other server."],
+    ["one has it", others(3, 1, 2), undefined],
+  ];
+  for (const [name, of, text] of cases) assert.equal(othersText(of), text, name);
 });
 
 test("a server whose distribution has no checks shows a sentence and no code", async () => {

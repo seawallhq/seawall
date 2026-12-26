@@ -10,6 +10,16 @@ use serde_json::{Value, json};
 use crate::fold::{CLOCK_DIFFERENCE, FRESH_SECONDS, Word};
 use crate::plans::{Plan, PlanLine};
 
+/// A line of the record that a fact names, with its time.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Place {
+    pub(crate) seq: u64,
+    /// The time, or `None` when it does not say when the line was written.
+    pub(crate) time: Option<u64>,
+    /// Whether it is the end line of a complete run, and not a line about the server alone.
+    pub(crate) run_end: bool,
+}
+
 /// One check of what the lane is about.
 #[derive(Debug, Clone)]
 pub(crate) struct Point {
@@ -21,20 +31,32 @@ pub(crate) struct Point {
     pub(crate) run_time: Option<u64>,
     /// The check that is the only reason for a word other than clean.
     pub(crate) only: Option<String>,
+    /// Whether `seq` is the end line of a complete run, and not a line about the server alone.
+    pub(crate) run_end: bool,
 }
 
 /// A line of a fix that changes a lane.
 #[derive(Debug, Clone)]
 pub(crate) struct Event {
     pub(crate) seq: u64,
-    time: Option<u64>,
-    plan: String,
+    pub(crate) time: Option<u64>,
+    pub(crate) plan: String,
     pub(crate) check: String,
-    what: What,
+    pub(crate) what: What,
+}
+
+impl Event {
+    pub(crate) fn place(&self) -> Place {
+        Place {
+            seq: self.seq,
+            time: self.time,
+            run_end: false,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum What {
+pub(crate) enum What {
     /// The fix is applied and its health checks passed.
     Kept,
     /// The reverse of the fix began, or nobody knows how it ended.
@@ -99,6 +121,16 @@ pub(crate) enum LastFix {
     Undone,
 }
 
+/// A kept fix left after the last check, and that check was clean. So the check says nothing about
+/// the server now.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Left {
+    /// Whether a line says that the fix is undone. Without one, only its reverse began.
+    pub(crate) undone: bool,
+    /// The last line of the reverse.
+    pub(crate) line: Place,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct Lane {
     pub(crate) pieces: Vec<Piece>,
@@ -107,8 +139,11 @@ pub(crate) struct Lane {
     /// wrong. `undone` is the start of a fix that was never kept.
     marks: Vec<(&'static str, u64)>,
     /// When the word of the last check began.
-    pub(crate) since: Option<u64>,
-    pub(crate) fix: Option<LastFix>,
+    pub(crate) since: Option<Place>,
+    /// The last fix since the last check, and its line.
+    pub(crate) fix: Option<(LastFix, Place)>,
+    /// It stands where the lane has a gap after a clean check because of a fix.
+    pub(crate) left: Option<Left>,
 }
 
 /// The name of a word in the answer.
@@ -125,7 +160,7 @@ pub(crate) fn name(word: Word) -> &'static str {
 /// `Clean` the later one came before the earlier one was old. A re-test does not make a run younger,
 /// so the age comes from the complete run. Otherwise a server that nobody checked for a week would
 /// look clean for that week.
-fn joins(word: Word, run_time: Option<u64>, next: Word, time: u64) -> bool {
+pub(crate) fn joins(word: Word, run_time: Option<u64>, next: Word, time: u64) -> bool {
     word == next && (word != Word::Clean || run_time.is_some_and(|run| time <= run + FRESH_SECONDS))
 }
 
@@ -133,6 +168,8 @@ fn joins(word: Word, run_time: Option<u64>, next: Word, time: u64) -> bool {
 struct Stretch {
     word: Word,
     from: u64,
+    /// The first check.
+    first: Place,
     last: u64,
     run_time: Option<u64>,
     only: Option<String>,
@@ -276,7 +313,7 @@ impl Builder {
                 if clean || self.loose.is_some() {
                     return;
                 }
-                self.lane.fix = Some(LastFix::Kept);
+                self.lane.fix = Some((LastFix::Kept, event.place()));
                 if alone && !high && !self.lost {
                     self.turn(After::High(time), time);
                     self.high = Some(event.plan.clone());
@@ -318,13 +355,24 @@ impl Builder {
                     let began = place(began, now, 0).filter(|_| !was_kept);
                     self.lane.marks.push(("undone", began.unwrap_or(time)));
                 }
-                self.lane.fix = Some(LastFix::Undone);
+                self.lane.fix = Some((LastFix::Undone, event.place()));
+            }
+        }
+        if was_kept && clean && event.what != What::Kept {
+            let undone = matches!(event.what, What::Reversed { .. });
+            // A later line of a reverse does not take back that a fix is undone.
+            if undone || self.lane.left.is_none_or(|left| !left.undone) {
+                self.lane.left = Some(Left {
+                    undone,
+                    line: event.place(),
+                });
             }
         }
     }
 
     fn point(&mut self, point: &Point, now: u64) {
         self.lane.fix = None;
+        self.lane.left = None;
         self.part.clear();
         self.lost = false;
         let time = place(point.time, now, self.floor);
@@ -369,6 +417,11 @@ impl Builder {
         self.stretch = Some(Stretch {
             word: point.word,
             from: time,
+            first: Place {
+                seq: point.seq,
+                time: Some(time),
+                run_end: point.run_end,
+            },
             last: time,
             run_time: point.run_time,
             only: point.only.clone(),
@@ -383,7 +436,7 @@ impl Builder {
     fn end(mut self, now: u64) -> Lane {
         let lost = self.loose.as_ref().and_then(|loose| loose.now);
         if let Some(stretch) = &self.stretch {
-            self.lane.since = self.loose.is_none().then_some(stretch.from);
+            self.lane.since = self.loose.is_none().then_some(stretch.first);
             if self.after == After::Nothing {
                 self.tail(None, now);
             } else {
