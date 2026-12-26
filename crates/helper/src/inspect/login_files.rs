@@ -7,7 +7,6 @@ use std::path::{Component, Path, PathBuf};
 use protocol::CANNOT_TELL;
 use protocol::parse::login_shell::{self, COMPLETION_FOLDERS, Stop};
 use protocol::parse::{FileMeta, passwd_shadow, shell_settings};
-use rustix::io::Errno;
 
 use super::accounts::{groups, passwd};
 use super::{Cannot, Host, LOGIN_DEFS, optional, stat};
@@ -24,6 +23,9 @@ pub(super) const PROFILE_D: &str = "/etc/profile.d/*.sh";
 
 /// The most links that [`deciding_folder`] follows, as many as the kernel does for one path.
 const MAX_LINKS: usize = 40;
+
+/// The error number `ELOOP` of Linux on both targets: a path goes through too many links.
+const ELOOP: i32 = 40;
 
 /// The metadata of the folder that decides who can change what root runs from `path`. The walk goes
 /// from `/` to `path` and through each link to the place that it names, so it also passes the folder
@@ -116,11 +118,7 @@ impl login_shell::LoginFiles for Login<'_> {
                 Ok(Some(String::new()))
             }
             // The test with `-f` is false for a link that loops.
-            Err(FsError::Io(e))
-                if only_regular && e.raw_os_error() == Some(Errno::LOOP.raw_os_error()) =>
-            {
-                Ok(None)
-            }
+            Err(FsError::Io(e)) if only_regular && e.raw_os_error() == Some(ELOOP) => Ok(None),
             // A socket cannot be opened, so its read fails in another way.
             Err(_) if only_regular && matches!(self.0.kind(file), Ok(Some(Kind::Other))) => {
                 Ok(None)
