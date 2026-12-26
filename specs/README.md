@@ -156,7 +156,11 @@ The converter gives each plan id a block number, 1 to 7, in the order of its fir
 
 The file must hold each call of the case exactly once. These are the `cancel`, the `reverse` of `signed`, and an `apply` for every role of the table but `cancel`. When a call is missing or comes a second time, the converter stops with exit 1 and writes no trace. `everystate conform` does not see every missing call: a trace without the `replayed` plan still conforms.
 
-The trace leaves out the `reverse`, so the converter also checks its plan and its place. The `reverse` must name the plan of `signed`. It must come after the `apply` of `signed` and before `replayed`. The calls must name seven different plans. The converter judges the calls in the file first and reports a missing call last. So a failed run whose last call has a wrong result gives the error of that call.
+The trace leaves out the `reverse`, so the converter also checks its place. It must come after the `apply` of `signed` and before `replayed`.
+
+The calls must name seven different plans. The `reverse` and `replayed` must name the plan of `signed`, and `cancelled` must name the plan of `cancel`. `everystate conform` does not see every wrong plan. In the model, the refusal of `replayed` or `cancelled` fits any plan whose nonce is used.
+
+The converter judges each call in the file first, then compares the plans, and reports a missing call last. A call whose fields fit no outcome gives an error of its own. A plan that applied although the helper must refuse it does fit an outcome. When calls are missing after it, the error names the first missing call and the last call of the file. After a failed `apply` of `signed`, the case still sends the `reverse`, so the last line is then the `reverse`.
 
 | Role | Message |
 | --- | --- |
