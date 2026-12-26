@@ -79,12 +79,12 @@ pub trait Target: SigEnv {
     fn load_lock_wait(&self) -> Duration;
     /// The longest wait of `load-ruleset` for its lock, [`RULESET_LOCK_WAIT`].
     fn ruleset_lock_wait(&self) -> Duration;
-    /// Waits before a new round of `load-tables`, or before a new try of a listing.
+    /// Waits before a new round of `load-tables`, or before a new try of a listing or of a delete.
     fn pause(&self, time: Duration);
-    /// The clock that the time of the rounds of `load-tables` and of the listings is measured with.
+    /// The clock that the time of the rounds of `load-tables` and of the new tries is measured with.
     fn instant(&self) -> Instant;
-    /// The time that is left for the new tries of the listings of this call, those of
-    /// [`Target::read_fact`] included. It starts at [`tries::RETRY_TIME`].
+    /// The time that is left for the new tries of this call: those of the listings, of
+    /// [`Target::read_fact`] and of [`Action::Repeat`]. It starts at [`tries::RETRY_TIME`].
     fn retry_time(&self) -> &Cell<Duration>;
 }
 
@@ -231,54 +231,68 @@ fn works(target: &dyn Target, call: &Call) -> bool {
     exit_code(target, call) == Some(0)
 }
 
-/// The standard output of a listing of `nft`, or the error line of its last try, which is empty when
-/// `nft` gave none. A listing that failed, or whose output is `wrong`, is tried again ([`tries`]).
-/// With `text_ends`, an error text of `nft` ends the tries.
+/// One try of a listing of `nft`. A `Break` ends the tries, with the standard output or an error line.
+/// A `Continue` is a listing that failed or whose output is `wrong`, with its error line. The line is
+/// empty when `nft` gave none. With `text_ends`, an error text of `nft` ends the tries.
+fn list_once(
+    target: &dyn Target,
+    call: &Call,
+    wrong: fn(&str) -> bool,
+    text_ends: bool,
+) -> ControlFlow<Result<String, String>, String> {
+    let words = call.words();
+    let words: Vec<&str> = words.iter().map(String::as_str).collect();
+    match target.run_with_stderr(call.program(), &words) {
+        Ok((out, _)) if out.success() => {
+            let text = out.text();
+            if wrong(&text) {
+                ControlFlow::Continue(String::new())
+            } else {
+                ControlFlow::Break(Ok(text))
+            }
+        }
+        Ok((out, stderr)) => {
+            let why = tries::error_line(&stderr);
+            if text_ends && tries::gave_a_reason(out.code, &stderr) {
+                ControlFlow::Break(Err(why))
+            } else {
+                ControlFlow::Continue(why)
+            }
+        }
+        Err(_) => ControlFlow::Break(Err(String::new())),
+    }
+}
+
+/// A listing of `nft` with its new tries ([`tries`]): the output, or the error line of the last try.
 fn listing(
     target: &dyn Target,
     call: &Call,
     wrong: fn(&str) -> bool,
     text_ends: bool,
 ) -> Result<String, String> {
-    let words = call.words();
-    let words: Vec<&str> = words.iter().map(String::as_str).collect();
-    let listed = tries::until_answer(
+    tries::until_answer(
         target.retry_time(),
         || target.instant(),
         |time| target.pause(time),
-        || match target.run_with_stderr(call.program(), &words) {
-            Ok((out, _)) if out.success() => {
-                let text = out.text();
-                if wrong(&text) {
-                    ControlFlow::Continue(String::new())
-                } else {
-                    ControlFlow::Break(Ok(text))
-                }
-            }
-            Ok((out, stderr)) => {
-                let why = tries::error_line(&stderr);
-                if text_ends && tries::gave_a_reason(out.code, &stderr) {
-                    ControlFlow::Break(Err(why))
-                } else {
-                    ControlFlow::Continue(why)
-                }
-            }
-            Err(_) => ControlFlow::Break(Err(String::new())),
-        },
-    );
-    listed.unwrap_or_else(|(why, _)| Err(why))
+        || list_once(target, call, wrong, text_ends),
+    )
+    .unwrap_or_else(|(why, _)| Err(why))
+}
+
+/// The reason of a failed `nft list tables`, with its error line.
+fn tables_failed(why: &str) -> String {
+    if why.is_empty() {
+        TABLES_FAILED.to_string()
+    } else {
+        format!("{TABLES_FAILED}: {why}")
+    }
 }
 
 /// The names of the loaded tables, or the reason why `nft` does not say. The command names no table,
 /// so an error text answers nothing, and the listing is tried again after one.
 fn list_tables(target: &dyn Target) -> Result<String, String> {
-    listing(target, &Call::ListTables, tries::lists_a_table_twice, false).map_err(|why| {
-        if why.is_empty() {
-            TABLES_FAILED.to_string()
-        } else {
-            format!("{TABLES_FAILED}: {why}")
-        }
-    })
+    listing(target, &Call::ListTables, tries::lists_a_table_twice, false)
+        .map_err(|why| tables_failed(&why))
 }
 
 /// Whether `nft` finds the table. An error text ends the tries, because a table that is not there
@@ -323,10 +337,19 @@ pub fn perform(target: &dyn Target, saved: &Saved, action: &Action) -> Result<()
                 Err((*reason).to_string())
             }
         }
-        Action::Try(call) => {
-            let _ = exit_code(target, call);
-            Ok(())
-        }
+        Action::Repeat(call, what) => tries::until_answer(
+            target.retry_time(),
+            || target.instant(),
+            |time| target.pause(time),
+            || {
+                let _ = exit_code(target, call);
+                match check(target, what) {
+                    Ok(()) => ControlFlow::Break(()),
+                    Err(why) => ControlFlow::Continue(why),
+                }
+            },
+        )
+        .map_err(|(why, _)| why),
         Action::Check(what) => check(target, what),
         Action::MakeFolder(folder) => {
             // This syncs the folder and its parent in every run. An earlier run can have failed or
@@ -479,7 +502,16 @@ fn check(target: &dyn Target, check: &Check) -> Result<(), String> {
         }
         Check::TableAbsent(table) => recipe::judge_table_absent(&list_tables(target)?, table),
         Check::TableLoaded(table) => recipe::judge_table_loaded(finds_table(target, table), table),
-        Check::TableRemoved(table) => recipe::judge_table_removed(&list_tables(target)?, table),
+        Check::TableRemoved(table) => {
+            // One listing with no new tries of its own, because [`Action::Repeat`] does the check again.
+            let wrong = tries::lists_a_table_twice;
+            match list_once(target, &Call::ListTables, wrong, false) {
+                ControlFlow::Break(Ok(tables)) => recipe::judge_table_removed(&tables, table),
+                ControlFlow::Break(Err(why)) | ControlFlow::Continue(why) => {
+                    Err(recipe::removal_unknown(&tables_failed(&why), table))
+                }
+            }
+        }
         Check::TableLasts => {
             recipe::judge_boot_unit(output(target, &Call::ReadBootUnit).as_deref())?;
             recipe::judge_drop_ins(output(target, &Call::ReadDropIns).as_deref())?;

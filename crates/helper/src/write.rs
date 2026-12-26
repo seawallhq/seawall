@@ -2018,6 +2018,17 @@ mod tests {
     const FIND: &str = "nft list table inet seawall-p1";
     const DELETE: &str = "nft delete table inet seawall-p1";
     const LOADED: (i32, &str) = (0, "table inet seawall-p1");
+    /// The reason of an undo that leaves the table.
+    const STAYS: &str = "nft delete table failed, so Seawall's rules are still loaded in the table \
+        inet seawall-p1. To remove them, run \"/usr/local/sbin/seawall-helper reverse p1\" as root. \
+        The saved state stays";
+    /// The reason of an undo that cannot list the tables, from the reason of the listing.
+    fn can_stay(why: &str) -> String {
+        format!(
+            "{why}, so Seawall's rules can still be loaded in the table inet seawall-p1. To remove \
+             them, run \"/usr/local/sbin/seawall-helper reverse p1\" as root. The saved state stays"
+        )
+    }
     const LOAD_TIMER: &str = "systemctl show -p LoadState --value seawall-reverse-p1.timer";
     const LOAD_SERVICE: &str = "systemctl show -p LoadState --value seawall-reverse-p1.service";
     const MAIN_PID: &str = "systemctl show -p MainPID --value seawall-reverse-p1.service";
@@ -2335,8 +2346,10 @@ mod tests {
             apply_firewall(&fake, "10.0.0.1"),
             fail(
                 2,
-                "nft list table found no table seawall-p1 after the step, and the restore \
-                 failed: nft delete table failed. The saved state stays"
+                &format!(
+                    "nft list table found no table seawall-p1 after the step, and the restore \
+                     failed: {STAYS}"
+                )
             )
         );
         assert!(fake.saved().join("reverse-failed").exists());
@@ -2348,8 +2361,11 @@ mod tests {
             apply_firewall(&fake, "10.0.0.1"),
             fail(
                 2,
-                "nft list table found no table seawall-p1 after the step, and the restore \
-                 failed: nft list tables failed. The saved state stays"
+                &format!(
+                    "nft list table found no table seawall-p1 after the step, and the restore \
+                     failed: {}",
+                    can_stay("nft list tables failed")
+                )
             )
         );
     }
@@ -2397,7 +2413,7 @@ mod tests {
                 applied(),
                 LIST,
                 vec![WRONG, LOADED],
-                &fail(2, "nft delete table failed. The saved state stays"),
+                &fail(2, STAYS),
                 true,
             ),
             (
@@ -2405,7 +2421,7 @@ mod tests {
                 applied(),
                 LIST,
                 vec![WRONG],
-                &fail(2, "nft list tables failed. The saved state stays"),
+                &fail(2, &can_stay("nft list tables failed")),
                 true,
             ),
             (
@@ -2413,10 +2429,7 @@ mod tests {
                 applied(),
                 LIST,
                 vec![FAILS, TEXT],
-                &fail(
-                    2,
-                    "nft list tables failed: Error: no answer. The saved state stays",
-                ),
+                &fail(2, &can_stay("nft list tables failed: Error: no answer")),
                 true,
             ),
         ];
@@ -2448,14 +2461,17 @@ mod tests {
             apply_fw(&fake, Some(300)),
             fail(
                 2,
-                "nft list table found no table seawall-p1 after the step, and the restore \
-                 failed: nft list tables failed. The saved state stays"
+                &format!(
+                    "nft list table found no table seawall-p1 after the step, and the restore \
+                     failed: {}",
+                    can_stay("nft list tables failed")
+                )
             )
         );
         let runs = |command| fake.calls().iter().filter(|call| *call == command).count();
-        // The restore lists 3 times. With a time for each listing, these are 5 and 7, and with no part
-        // for the restore 4 and 3.
-        assert_eq!((runs(FIND), runs(LIST)), (2, 5));
+        // The restore deletes and lists 2 times. With a time for each listing, these are 5 and 5, and
+        // with no part for the restore 4 and 3.
+        assert_eq!((runs(FIND), runs(LIST)), (2, 4));
     }
 
     #[test]
@@ -5020,16 +5036,20 @@ mod tests {
         assert_eq!(reverse(&fake, P), Ok(()));
     }
 
+    /// The delete is tried again for as long as the table is there. A later reverse removes it.
     #[test]
     fn a_reverse_whose_nft_fails_has_removed_the_file() {
+        let mut lists = vec![LOADED; 10];
+        lists.push((0, ""));
         let fake = Fake::new("rev-nft")
             .with_saved(&FW_SAVED)
             .with_tables(&[("seawall-p1.nft", "x")])
-            .reply(LIST, &[LOADED, (0, "")]);
-        assert_eq!(
-            reverse(&fake, P),
-            fail(2, "nft delete table failed. The saved state stays")
-        );
+            .reply(DELETE, &[(1, "")])
+            .reply(LIST, &lists);
+        assert_eq!(reverse(&fake, P), fail(2, STAYS));
+        let deletes = fake.calls().iter().filter(|call| *call == DELETE).count();
+        assert_eq!(deletes, 10);
+        assert_eq!(*fake.pauses.borrow(), [Duration::from_millis(200); 9]);
         assert!(!fake.table_file().exists());
         assert!(fake.saved().join("reverse-failed").exists());
         assert_eq!(reverse(&fake, P), Ok(()));
@@ -5085,7 +5105,7 @@ mod tests {
             .reply(LIST, &[LOADED]);
         chmod(&fake.tables(), 0o555);
         let reason = format!(
-            "cannot remove {} or sync its folder, and nft delete table failed. The saved state stays",
+            "cannot remove {} or sync its folder, and {STAYS}",
             fake.table_file().display()
         );
         assert_eq!(reverse(&fake, P), fail(2, &reason));
@@ -7752,7 +7772,7 @@ mod tests {
 
     /// The text of [`calls_and_files_are_those_of_the_old_list`], which the code before the recipes
     /// gave. The runs of `reverse` have the later order, with the restore before the stop of the
-    /// timer.
+    /// timer, and the undo of the firewall step tries its delete again.
     const OLD_LIST: &str = include_str!("../tests/fixtures/fix-calls.txt");
 
     /// The first lines of [`OLD_LIST`].
@@ -7760,6 +7780,7 @@ mod tests {
 # The calls and files of the three fixes, written by the code of the helper before the recipes.\n\
 # The runs of reverse have a later order: the restore comes before the stop of the timer.\n\
 # So have the runs of apply of the firewall step: the table folder comes before the saved state.\n\
+# The undo of the firewall step tries the delete of its table again, and has reasons of its own.\n\
 # The test calls_and_files_are_those_of_the_old_list of src/write.rs compares the helper with it.\n\
 # A sync shows as \"sync <path>\", the temporary folder as <root>. A fault shows what comes after it.\n";
 

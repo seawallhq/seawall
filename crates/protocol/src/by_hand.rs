@@ -374,7 +374,10 @@ impl Form<'_> {
         }
     }
 
-    /// What the undo timer runs. systemd starts it, so the program has its whole path.
+    /// What the undo timer runs. systemd starts it, so the program has its whole path. Another program
+    /// that changes the rules can make a delete of the table fail, and nobody runs the timer again. So
+    /// it tries up to 5 times. The text has no `$`, `%` or single quote, which systemd or the quotes
+    /// of the printed command would change.
     fn timer_command(&self) -> Vec<String> {
         if self.port.is_empty() {
             return vec!["/bin/sh".to_string(), self.script()];
@@ -382,7 +385,9 @@ impl Form<'_> {
         let delete = Call::DeleteTable(Table::of_plan(self.plan));
         let mut words = vec![delete.program().path().to_string()];
         words.extend(self.words(&delete).unwrap_or_default());
-        words
+        let delete = words.join(" ");
+        let tries = format!("for i in 1 2 3 4 5; do sleep 1; {delete} && break; done");
+        vec!["/bin/sh".to_string(), "-c".to_string(), tries]
     }
 
     /// A sentence of the recipe with the names of the shell form.
@@ -558,7 +563,11 @@ impl Form<'_> {
                 STOP.to_string()
             }
             Check::TableLoaded(_) => "It must print the table. Otherwise go to UNDO.".to_string(),
-            Check::TableRemoved(_) => format!("The list of the tables must not name {}.", self.table()),
+            Check::TableRemoved(_) => format!(
+                "The list of the tables must not name {}. When it still does, the rules are still \
+                 loaded. Run UNDO again.",
+                self.table()
+            ),
             Check::AccountAsSaved(..)
             | Check::TableLasts
             | Check::TableFolder
@@ -632,7 +641,13 @@ impl Form<'_> {
                      fi"
                 )]
             }
-            Action::Run(call, _) | Action::Try(call) => self.call(call, who),
+            Action::Run(call, _) => self.call(call, who),
+            Action::Repeat(call, check) => {
+                // The person sees the list of the tables and runs UNDO again.
+                let mut commands = self.call(call, who);
+                commands.extend(self.check(check, who));
+                commands
+            }
             Action::Check(check) => self.check(check, who),
             Action::MakeFolder(folder) => {
                 let command = match folder {
@@ -979,17 +994,22 @@ impl Form<'_> {
             let own = self.action(action, SUDO);
             let removes_unit = matches!(action, Action::Remove(_)) && !own.is_empty();
             commands.extend(own);
+            if let Action::Repeat(_, check) = action {
+                // The timer stops only when the table is gone. Until then, it can still remove it.
+                let find = Call::FindTable(Table::of_plan(self.plan));
+                commands.push(format!(
+                    "if {} 2>&1 | grep -q \"No such file\"\nthen\n    {}\nfi",
+                    self.call(&find, SUDO).concat(),
+                    self.stop_timer().join("\n    ")
+                ));
+                answer = self.answer(check);
+            }
             if removes_unit {
                 commands.extend(self.remove_folders());
                 commands.push(systemctl("daemon-reload"));
                 commands.push(format!("{SUDO}{SYNC}"));
             }
-            if let Action::Check(check) = action {
-                answer = self.answer(check);
-            }
         }
-        // As in the helper: until the table is gone, the timer can still remove it.
-        commands.extend(self.stop_timer());
         parts.push(part(
             Kind::Undo,
             &[

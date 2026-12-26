@@ -120,6 +120,14 @@ impl Table {
     pub fn as_str(&self) -> &str {
         &self.0
     }
+
+    /// Where the rules of the table are, and the command with which a person removes them.
+    fn way_out(&self) -> String {
+        let plan = self.0.strip_prefix("seawall-").unwrap_or(&self.0);
+        format!(
+            "in the table inet {self}. To remove them, run \"{HELPER_PATH} reverse {plan}\" as root"
+        )
+    }
 }
 
 impl fmt::Display for Table {
@@ -589,8 +597,9 @@ pub enum Action {
     PutBack(Place),
     /// Runs the call, with its input. The text is the reason of a call that does not exit 0.
     Run(Call, &'static str),
-    /// Runs the call and goes on whatever it exits. A later check looks at the result.
-    Try(Call),
+    /// Runs the call and then does the check, and does both again after a pause while the check fails.
+    /// The check decides, whatever the call exits. The runner has the pause and the limit.
+    Repeat(Call, Check),
     /// Checks the target.
     Check(Check),
     /// Makes the folder when it is missing.
@@ -625,7 +634,11 @@ impl Action {
                 "Puts the kept copy of {} back, or removes the file when there was none before.",
                 place.path()
             ),
-            Self::Run(call, _) | Self::Try(call) => call.sentence(),
+            Self::Run(call, _) => call.sentence(),
+            Self::Repeat(call, _) => format!(
+                "{}, and tries again for a few seconds when that fails.",
+                call.sentence().trim_end_matches('.')
+            ),
             Self::Check(check) => check.sentence(),
             Self::MakeFolder(folder) => {
                 format!("Makes the folder {} when it is missing.", folder.path())
@@ -953,11 +966,15 @@ impl Recipe {
             // The mark and the file go before the table, so that a run killed half way never leaves
             // files that bring a removed table back at a restart. A file that cannot be removed
             // does not keep the table: a client that the rule locks out needs the port open now. A
-            // file or a table that is already gone counts as restored.
+            // file or a table that is already gone counts as restored. Another program that changes the
+            // rules can make the delete fail, and the timer runs its reverse once, so the delete is
+            // tried again.
             Subject::Table(table) => {
                 let mut actions = self.take_back.clone();
-                actions.push(Action::Try(Call::DeleteTable(table.clone())));
-                actions.push(Action::Check(Check::TableRemoved(table.clone())));
+                actions.push(Action::Repeat(
+                    Call::DeleteTable(table.clone()),
+                    Check::TableRemoved(table.clone()),
+                ));
                 actions
             }
         };
@@ -1143,7 +1160,7 @@ impl Text {
             Action::Remove(_) => "remove",
             Action::PutBack(_) => "put-back",
             Action::Run(..) => "run",
-            Action::Try(_) => "try",
+            Action::Repeat(..) => "repeat",
             Action::Check(_) => "check",
             Action::MakeFolder(_) => "make-folder",
             Action::SyncFolder(_) => "sync-folder",
@@ -1164,7 +1181,10 @@ impl Text {
                 self.call(call);
                 self.value("reason", reason);
             }
-            Action::Try(call) => self.call(call),
+            Action::Repeat(call, check) => {
+                self.call(call);
+                self.check(check);
+            }
             Action::Check(check) => self.check(check),
             Action::MakeFolder(folder) | Action::SyncFolder(folder) => {
                 self.value("folder", folder.path());
@@ -1447,9 +1467,21 @@ pub fn judge_table_loaded(found: bool, table: &Table) -> Result<(), String> {
 /// The output of [`Call::ListTables`] after the removal of the table.
 pub fn judge_table_removed(output: &str, table: &Table) -> Result<(), String> {
     if lists_table(output, table) {
-        return Err("nft delete table failed".to_string());
+        return Err(format!(
+            "nft delete table failed, so Seawall's rules are still loaded {}",
+            table.way_out()
+        ));
     }
     Ok(())
+}
+
+/// The reason of a removal when no listing says whether the table is gone, from the reason of the
+/// listing.
+pub fn removal_unknown(why: &str, table: &Table) -> String {
+    format!(
+        "{why}, so Seawall's rules can still be loaded {}",
+        table.way_out()
+    )
 }
 
 /// The output of [`Call::ReadBootUnit`], or `None` for a failed call. The unit must be enabled for

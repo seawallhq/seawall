@@ -167,13 +167,26 @@ When `nft` cannot start, the helper does not try again, and the reason has the s
 `apply`, `confirm` and `reverse` of a firewall step also list the tables, and a change of the rules can make that listing fail too.
 The helper then lists again, with the same number of tries, the same pause and the same 5 seconds.
 All listings of one call share this time, and so does the read of `listening` in `apply`.
-`apply` keeps 2 of the 5 seconds for the listing of its restore.
+`apply` keeps 2 of the 5 seconds for its restore.
 The time limits when a new try starts, and not how long the last one runs.
 
 An error text of `nft` ends the tries of `nft list table inet <table>` at once, because a table that is not there gives such a text.
 `nft list tables` names no table, so the helper tries it again after an error text too.
 When no try works, the mode fails with `nft list tables failed` or `nft list table found no table <table> after the step`.
-The first reason ends with the error text of the last try, if `nft` gave one.
+The first reason has the error text of the last try, if `nft` gave one.
+
+A change of the rules can also make `nft delete table` fail.
+`reverse` and the restore of `apply` then run the delete and the listing again until the table is gone.
+They have the same number of tries, the same pause and the same 5 seconds.
+Only the listing decides, so a table that is already gone needs no new try.
+A listing that fails starts a new round, also when `nft` cannot start.
+When the table stays, the reason says that Seawall's rules are still loaded, and gives the command that removes them:
+
+```text
+seawall-helper: nft delete table failed, so Seawall's rules are still loaded in the table inet seawall-p1. To remove them, run "/usr/local/sbin/seawall-helper reverse p1" as root. The saved state stays
+```
+
+When the last listing failed, the reason begins with `nft list tables failed` and says that the rules can still be loaded.
 
 `seawall_tables` lists `/etc/seawall-target/nftables/` with no link on its path.
 It runs `nft` only when the folder holds a table file.
@@ -457,6 +470,7 @@ So `nft -f` on the file itself replaces the table in one transaction.
     The reason also says whether a restart can load the table again.
     When the folder is missing, is a link or is not a folder, both removals fail, because the files can come back with the folder.
     The table still goes, and the saved state stays for a later `reverse`.
+    When the delete of the table fails, the helper tries it again, as "How it reads a fact" says.
 *   `load-tables` loads each file with a valid table name whose mark is `confirmed` or `stopping-timer`, sorted, with `nft -f -`.
     The mark must be a regular file of root that nobody else can write.
     With `stopping-timer`, every check of a `confirm` had passed, and the timer can be gone.
@@ -532,7 +546,7 @@ So `nft -f` on the file itself replaces the table in one transaction.
 *   [src/run.rs](src/run.rs): runs a program and captures its standard output, or sends it to `/dev/null`, or writes to its standard input.
     `run_through` does both at the same time, so a full pipe cannot stop it.
     For the ruleset and for the listings of the write side, it also captures the standard error.
-*   [src/tries.rs](src/tries.rs): the new tries of a listing of `nft`, for the facts and for the write side.
+*   [src/tries.rs](src/tries.rs): the new tries of a listing of `nft`, for the facts and for the write side, and of the delete of a table.
     It starts no program.
 *   [src/fsops.rs](src/fsops.rs): all file access of both sides, with the owner and mode checks and the lock.
     `lock_is_free` tells whether a run holds the lock.
@@ -557,6 +571,7 @@ So `nft -f` on the file itself replaces the table in one transaction.
     When it refuses a new step, describe the step in `src/recipe.rs` of [crates/protocol](../protocol/README.md).
 *   [tests/fixtures/fix-calls.txt](tests/fixtures/fix-calls.txt): the calls, syncs, reasons and files of the fixes, from the code before the recipes.
     The runs of `reverse` have a later order, with the restore before the stop of the timer.
+    The undo of the firewall step tries its delete again, and has reasons of its own.
     A unit test of `write.rs` compares the helper with this list.
 *   [tests/dependencies.rs](tests/dependencies.rs): fails when `helper` has a direct dependency other than `protocol`, `rustix`, `sha2` and `ed25519-dalek`, or names `ed25519-dalek` as anything but a dev-dependency.
     The helper's code reaches it through `protocol`.

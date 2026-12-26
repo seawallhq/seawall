@@ -49,7 +49,7 @@ fn lines(actions: &[Action]) -> Vec<String> {
             Action::Remove(place) => format!("remove {}", place.path()),
             Action::PutBack(place) => format!("put back {} {:o}", place.path(), place.mode()),
             Action::Run(what, reason) => format!("{} || {reason}", call(what)),
-            Action::Try(what) => format!("{} || go on", call(what)),
+            Action::Repeat(what, check) => format!("{} until {check:?}", call(what)),
             Action::MakeFolder(folder) => format!("make {}", folder.path()),
             Action::SyncFolder(folder) => format!("sync {}", folder.path()),
             Action::Fail(reason) => format!("fail: {reason}"),
@@ -243,10 +243,7 @@ fn the_recipe_of_the_firewall_fix() {
     assert_eq!(lines(&undo.actions[..2]), take_back);
     assert_eq!(
         lines(&undo.actions[2..]),
-        [
-            "nft delete table inet seawall-p1 || go on",
-            "check TableRemoved(Table(\"seawall-p1\"))",
-        ]
+        ["nft delete table inet seawall-p1 until TableRemoved(Table(\"seawall-p1\"))"]
     );
 }
 
@@ -308,7 +305,7 @@ fn the_words_of_the_other_calls() {
     }
     let test = Call::TestRules(Ruleset::of_file(b"x"));
     assert_sentence(&test.sentence());
-    assert_eq!(lines(&[Action::Try(test)]), ["nft -c -f - < x || go on"]);
+    assert_eq!(lines(&[Action::Run(test, "a")]), ["nft -c -f - < x || a"]);
 }
 
 #[test]
@@ -454,7 +451,7 @@ fn each_part_of_a_recipe_is_in_its_checksum() {
         expire("1", "a"),
         expire("1", "b"),
         expire("2", "a"),
-        Action::Try(Call::SetExpiry(guest(), date("1"))),
+        Action::Repeat(Call::SetExpiry(guest(), date("1")), Check::DropInFolder),
         saved(Letter::L, None),
         saved(Letter::P, None),
         saved(Letter::L, Some(date(""))),
@@ -560,12 +557,15 @@ fn the_text_of_a_recipe_holds_the_undo_the_marks_and_the_timer() {
         assert_eq!(undo[..2], ["action \"put-back\"".to_string(), put_back]);
         assert_eq!(undo[2..], runs);
     }
-    for undo in undos(&firewall, &["path", "word", "check", "goes-on"]) {
+    for undo in undos(&firewall, &["action", "path", "word", "check", "goes-on"]) {
         assert_eq!(
             undo,
             [
-                format!("path \"{MARK}\"").as_str(),
+                "action \"remove\"",
+                &format!("path \"{MARK}\""),
+                "action \"remove\"",
                 &format!("path \"{FILE}\""),
+                "action \"repeat\"",
                 "word \"delete\"",
                 "word \"table\"",
                 "word \"inet\"",
