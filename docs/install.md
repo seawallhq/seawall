@@ -399,7 +399,7 @@ It prints the run's `corr` at once, then one line for each target as the gateway
 
 ## Uninstall
 
-Settle each plan that is not settled first. An approver approves a pending plan with `seawall fix approve <plan>`, or lets it expire. Each applied step that you do not want to keep needs `seawall fix reverse <plan>` by an approver. For a plan whose state is `unknown`, run `seawall fix settle <target>`. The uninstall reverses nothing: a step that stays applied stays on the target.
+Settle each plan that is not settled first. An approver approves a pending plan with `seawall fix approve <plan>`, declines it with `seawall fix decline <plan>`, or lets it expire. Each applied step that you do not want to keep needs `seawall fix reverse <plan>` by an approver. For a plan whose state is `unknown`, run `seawall fix settle <target>`. The uninstall reverses nothing: a step that stays applied stays on the target.
 
 Keep the record checkable without the tool. Anchor it and export a copy before you uninstall:
 
