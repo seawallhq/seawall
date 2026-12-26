@@ -212,6 +212,31 @@ To run every test in full, as the daily run does:
 SEAWALL_CHECK_ALL=true scripts/check.sh
 ```
 
+## Reuse of a pass
+
+After a clean PASS, `scripts/check.sh` stores the pass in the git folder of your clone. When you run the script again on the same commit, or push it, the script reuses the pass. It prints this line:
+
+```text
+check.sh: reuses the pass of 2026-12-26T12:00:00Z, SEAWALL_CHECK_FRESH=true runs every step
+```
+
+A reused pass runs only the tool check and the steps `helper-sums-untracked`, `gitleaks` and `docs`. These steps keep a secret or a private detail on your machine. The last line is the same `check.sh: PASS <sha>`. The results of the other steps can be up to 24 hours old. Some of them can change without a commit, because `deny`, for example, reads a database of advisories.
+
+The script runs every step in these cases:
+
+*   The tree has a change or an untracked file. A file that Git ignores does not count, but `gitleaks` still reads it.
+*   The commit, its merge base with `origin/main`, `SEAWALL_CHECK_ALL`, the system or the version of a tool differs from the stored pass.
+*   The clone has no `origin/main`, or a tool prints no version.
+*   The pass is older than 24 hours, or the script cannot read it.
+*   The last run of the commit failed. A failed run removes the pass.
+*   `CI` is set. CI and the merge queue run every step each time and store no pass.
+
+To run every step on a commit that already passed:
+
+```sh
+SEAWALL_CHECK_FRESH=true scripts/check.sh
+```
+
 ## Scheduled jobs
 
 | Workflow | When | What it does | On a failure |
