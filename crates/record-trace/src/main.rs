@@ -423,6 +423,20 @@ const DAY: u64 = 1;
 /// The standard error of a refusal of the helper, before its reason.
 const REFUSED: &str = "seawall-helper: refused: ";
 
+/// The calls of the case, each as its role and its call. A complete record holds each one once.
+const CASE_CALLS: [(&str, &str); 10] = [
+    ("signature_missing", "apply"),
+    ("plan_mismatch", "apply"),
+    ("plan_expired", "apply"),
+    ("key_unknown", "apply"),
+    ("host_key_mismatch", "apply"),
+    ("signed", "apply"),
+    ("signed", "reverse"),
+    ("replayed", "apply"),
+    ("cancel", "cancel"),
+    ("cancelled", "apply"),
+];
+
 /// `NotAfter(b)` of `specs/SignedPlans.tla`.
 fn not_after(block: u64) -> u64 {
     2 * block - 1
@@ -499,10 +513,21 @@ fn message(role: &str) -> Result<(&'static str, bool, bool), String> {
     })
 }
 
+/// The one reason for which the helper refuses a plan of this role; `None` for a role that it must
+/// not refuse. The five refused plans have their reason as the role.
+fn refusal_reason(role: &str) -> Option<&str> {
+    match role {
+        "signed" | "cancel" => None,
+        "replayed" | "cancelled" => Some("plan_replayed"),
+        reason => Some(reason),
+    }
+}
+
 /// What a call did, from its observed fields.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Outcome {
-    /// Exit 64, no standard output, the helper's refusal line and the object unchanged.
+    /// Exit 64, no standard output, the helper's refusal line with the reason of the role, and the
+    /// object unchanged.
     Refused,
     /// Exit 0, no output and the object changed.
     Applied,
@@ -510,30 +535,29 @@ enum Outcome {
     Cancelled,
 }
 
-/// The outcome of an apply or a cancel. Any other combination of the fields is an error, and so is
-/// a cancel that the helper refused.
+/// The outcome of an apply or a cancel. Any other combination of the fields is an error. So is a
+/// refusal for another reason than the one of the role, and a refusal of `signed` or `cancel`.
 fn outcome(call: &HelperCall) -> Result<Outcome, String> {
     let Some(changed) = call.changed else {
         return Err("changed is null: the case did not read the object".into());
     };
-    let refusal = call
-        .stderr
-        .strip_prefix(REFUSED)
-        .is_some_and(|reason| !reason.is_empty() && !reason.contains(char::is_whitespace));
+    let refusal = refusal_reason(&call.role)
+        .is_some_and(|reason| call.stderr.strip_prefix(REFUSED) == Some(reason));
     let cancel = call.call == "cancel";
     match (call.exit, call.stdout_empty, changed) {
-        (Some(64), true, false) if refusal && !cancel => Ok(Outcome::Refused),
+        (Some(64), true, false) if refusal => Ok(Outcome::Refused),
         (Some(0), true, true) if call.stderr.is_empty() && !cancel => Ok(Outcome::Applied),
         (Some(0), true, false) if call.stderr.is_empty() && cancel => Ok(Outcome::Cancelled),
         _ => Err(format!(
-            "exit {:?}, standard output {}, standard error {:?} and changed {changed} are not a refusal, an applied step or a cancelled plan",
+            "exit {:?}, standard output {}, standard error {:?} and changed {changed} are not a refusal for the reason of the role {:?}, an applied step or a cancelled plan",
             call.exit,
             if call.stdout_empty {
                 "empty"
             } else {
                 "not empty"
             },
-            call.stderr
+            call.stderr,
+            call.role
         )),
     }
 }
@@ -624,7 +648,8 @@ struct SignedTrace {
 
 /// Converts the calls of the case, in the order sent, into one trace in the actions of
 /// `specs/SignedPlans.tla`. Each plan id gets a block number in the order of its first apply
-/// or cancel.
+/// or cancel. Each call of `CASE_CALLS` must come exactly once, in any order: `everystate conform`
+/// judges the order.
 /// The blocks that the case signed with an enrolled key are signed and approved first, at clock 0.
 /// Before the call of the expired block, the clock ticks to its not-after plus one, so it is
 /// expired then and every other block is valid at its call. A refused call is a `Start` that
@@ -660,6 +685,24 @@ fn convert_signed_plans(lines: &[Value]) -> Result<SignedTrace, String> {
         if enrolled {
             signed.push(block);
         }
+    }
+    let mut missing = CASE_CALLS.to_vec();
+    for (n, call) in calls.iter().enumerate() {
+        let found = missing
+            .iter()
+            .position(|c| *c == (call.role.as_str(), call.call.as_str()));
+        let Some(found) = found else {
+            return Err(format!(
+                "line {}: the call {:?} of the role {:?} is not in the case or comes a second time",
+                n + 1,
+                call.call,
+                call.role
+            ));
+        };
+        missing.remove(found);
+    }
+    if let Some((role, call)) = missing.first() {
+        return Err(format!("the call {call:?} of the role {role:?} is missing"));
     }
     let mut state = HelperState::default();
     let mut out = vec![json!({ "state": state.observed(Some("idle"), None) }).to_string()];
@@ -1490,7 +1533,7 @@ mod tests {
     #[test]
     fn a_call_that_is_neither_refused_nor_applied_fails() {
         let base = signed_fixture();
-        let cases: [(&str, Value); 8] = [
+        let cases: [(&str, Value); 9] = [
             ("changed", json!(null)),
             ("changed", json!(true)),
             ("exit", json!(1)),
@@ -1499,6 +1542,8 @@ mod tests {
             ("stderr", json!("seawall-helper: refused: ")),
             ("stderr", json!("sudo: a password is required")),
             ("stderr", json!("seawall-helper: refused: a b")),
+            // A reason of the helper that is not the one of the role.
+            ("stderr", json!("seawall-helper: refused: plan_malformed")),
         ];
         for (key, value) in cases {
             let mut calls = base.clone();
@@ -1509,6 +1554,11 @@ mod tests {
         let mut calls = base.clone();
         calls[5]["stderr"] = json!("warning");
         assert!(convert_signed_plans(&calls).is_err());
+        // The replayed plan refused for another reason than its used nonce.
+        calls = base.clone();
+        calls[7]["stderr"] = json!("seawall-helper: refused: plan_expired");
+        let e = convert_signed_plans(&calls).unwrap_err();
+        assert!(e.starts_with("line 8: "), "{e}");
         calls = base.clone();
         calls[6]["exit"] = json!(2);
         assert!(
@@ -1587,6 +1637,15 @@ mod tests {
                 .unwrap_err()
                 .contains("more than 7 plans")
         );
+        // Without the replayed plan, and with it twice.
+        calls = base.clone();
+        let replayed = calls.remove(7);
+        let e = convert_signed_plans(&calls).unwrap_err();
+        assert!(e.contains("\"replayed\" is missing"), "{e}");
+        calls = base.clone();
+        calls.push(replayed);
+        let e = convert_signed_plans(&calls).unwrap_err();
+        assert!(e.starts_with("line 11: "), "{e}");
     }
 
     #[test]
