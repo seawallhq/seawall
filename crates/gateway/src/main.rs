@@ -3376,9 +3376,8 @@ impl<'a> Fix<'a> {
     /// block, the state of the target before the step, the move of the plan to running, then the run
     /// of `fix_flow::approve`.
     ///
-    /// The refusals come in this order: `stopped`,
-    /// `signature_missing`, the plan's `unknown_plan`, `plan_expired` and `plan_not_pending`,
-    /// `signature_invalid` for a plan with no block, `approvers_file_invalid`, then `key_unknown`,
+    /// The refusals come in this order: `stopped`, `signature_missing`, the plan's `unknown_plan`,
+    /// `plan_expired` and `plan_not_pending`, `approvers_file_invalid`, then `key_unknown`,
     /// `signature_invalid`, `key_revoked` and `key_not_yours` from `approvers::Approvers::check`,
     /// then the scope file and the read key, all before any target call, and last those of `start`.
     /// The tool-side approver files are read at each request, so a revocation takes effect at once.
@@ -3400,7 +3399,7 @@ impl<'a> Fix<'a> {
             return refused("unknown_plan");
         };
         if plan.block.is_empty() {
-            // No signature can verify over a plan that has no block.
+            // A second guard: only a plan that recovery kept has no block, and it is never pending.
             return refused("signature_invalid");
         }
         let approvers =

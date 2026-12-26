@@ -2494,9 +2494,8 @@ Each refusal line has `corr` the plan id, and the plan's target when the gateway
 | `stopped` | The gateway is stopped. See "The stop operation". |
 | `signature_missing` | The request has no `signature` string, or an empty one. |
 | `unknown_plan` | No plan has that id. |
-| `plan_not_pending` | The plan is not pending: it was approved before, it runs, or it has ended. |
+| `plan_not_pending` | The plan is not pending: it was approved before, it runs, or it has ended. A plan that the recovery at start kept gets this reason too, with or without a block. |
 | `plan_expired` | The plan expired. The gateway removes it, and the target is free. |
-| `signature_invalid` | The plan has no block. The recovery at start kept it, and its `intent` line has none. No signature can verify over it. |
 | `approvers_file_invalid` | `--approvers` or `--approvers-revoked` is missing, a link, not a regular file, over 64 KiB, or has a line of another form. The line's `outputs` hold the error in `detail`. |
 | `key_unknown` | The signature's key is not in the approvers file. |
 | `signature_invalid` | The signature is not one armored `SSHSIG`, or its namespace, its hash or its Ed25519 signature over the block is wrong. |

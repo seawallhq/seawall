@@ -1075,7 +1075,7 @@ The other built-in checks are in [check_library_catalogue.md](check_library_cata
     Without a block it is `unknown_plan`, as a plan id that the gateway does not hold.
     `fix_plan` builds the block and adds `block` and `block_sha256` to the plan ([check_library.md](check_library.md), "Approver-signed plans").
 *   **`fix_approve`.** `{"op":"fix_approve","plan_id":<id>,"signature":<armored SSHSIG>}`, by an approver only.
-    Refusals, each one `refusal` line with `corr` the plan id: `stopped`, `signature_missing`, `unknown_plan`, `plan_not_pending`, `plan_expired` (the plan is removed and the target is free), then the signature checks of [check_library.md](check_library.md), "Approver-signed plans": `signature_invalid` for a plan with no block, `approvers_file_invalid`, `key_unknown` or `signature_invalid`, `key_revoked` and `key_not_yours`, then `scope_file_invalid`, `not_in_scope` and `read_key_invalid`.
+    Refusals, each one `refusal` line with `corr` the plan id: `stopped`, `signature_missing`, `unknown_plan`, `plan_not_pending`, `plan_expired` (the plan is removed and the target is free), then the signature checks of [check_library.md](check_library.md), "Approver-signed plans": `approvers_file_invalid`, `key_unknown` or `signature_invalid`, `key_revoked` and `key_not_yours`, then `scope_file_invalid`, `not_in_scope` and `read_key_invalid`.
     These come before any target call.
     The plan checks are made under the lock, the others with no lock held.
     Then, for a plan with a health check that compares the target before and after the step, the gateway checks that fewer than 8 plans run (`executor_busy`) and reads the state of the target, for at most 110 seconds.
