@@ -5,7 +5,7 @@ mod common;
 
 use protocol::facts::Fact;
 use protocol::parse::ParseError;
-use protocol::parse::apt_sources::{Format, apt_sources, source_format};
+use protocol::parse::apt_sources::{Format, apt_sources, apt_sources_unsigned, source_format};
 
 use common::{
     TOKEN, cuts, fixture, fixture_names, holds_no_secret, takes_no_argument, value_or_error,
@@ -14,6 +14,7 @@ use common::{
 #[test]
 fn arguments() {
     takes_no_argument(Fact::AptSources);
+    takes_no_argument(Fact::AptSourcesUnsigned);
 }
 
 fn one_line(text: &str) -> Result<String, ParseError> {
@@ -22,6 +23,10 @@ fn one_line(text: &str) -> Result<String, ParseError> {
 
 fn deb822(text: &str) -> Result<String, ParseError> {
     apt_sources(&[(Format::Deb822, text.to_string())])
+}
+
+fn unsigned(format: Format, text: &str) -> Result<String, ParseError> {
+    apt_sources_unsigned(&[(format, text.to_string())])
 }
 
 /// The value of a recorded or made file, by the ending of its name.
@@ -396,6 +401,75 @@ fn apt_sources_deb822_rules() {
         ("deb http://h.example/d x main\nx\n", Err(SOURCE_FORM)),
     ] {
         assert_eq!(deb822(text), want.map(str::to_string), "{text:?}");
+    }
+}
+
+const SOURCE_OPTION: ParseError = ParseError("an option of an apt source is no plain yes or no");
+
+/// What apt 2.4 to 3.0 do with an unsigned repository decides each row but those of `Allow-Insecure`,
+/// which apt ignores in this form, and those with an error, which apt takes for a yes or a no.
+#[test]
+fn the_options_that_turn_signatures_off() {
+    let source = "deb http://h.example/*** x main";
+    let trusted = format!("trusted {source}");
+    let insecure = format!("allow-insecure {source}");
+    let both = format!("{trusted}\n{insecure}");
+    let none = "none".to_string();
+    for (options, want) in [
+        ("", Ok(&none)),
+        ("[trusted=yes]", Ok(&trusted)),
+        ("[allow-insecure=yes]", Ok(&insecure)),
+        ("[ allow-insecure=1 arch=amd64 trusted=ON ]", Ok(&both)),
+        ("[\"trusted\"=%79es]", Ok(&trusted)),
+        ("[trusted=no allow-insecure=0]", Ok(&none)),
+        // The last one counts.
+        ("[trusted=no trusted=yes]", Ok(&trusted)),
+        ("[trusted=yes trusted=no]", Ok(&none)),
+        // apt knows the names in lower case only.
+        ("[Trusted=yes Allow-Insecure=yes]", Ok(&none)),
+        ("[trusted=01]", Err(SOURCE_OPTION)),
+        ("[trusted=maybe]", Err(SOURCE_OPTION)),
+        ("[allow-insecure=2]", Err(SOURCE_OPTION)),
+        ("[trusted=\"yes no\"]", Err(SOURCE_OPTION)),
+    ] {
+        let line = format!("deb {options} http://h.example/d x main");
+        let got = unsigned(Format::OneLine, &line);
+        assert_eq!(got.as_ref(), want.as_ref().copied(), "{line}");
+        assert_eq!(one_line(&line).as_deref(), Ok(source), "{line}");
+        let off = unsigned(Format::OneLine, &format!("# {line}"));
+        assert_eq!(off.as_ref(), Ok(&none), "{line}");
+    }
+    for (fields, want) in [
+        ("", Ok(&none)),
+        ("Trusted: yes\n", Ok(&trusted)),
+        ("trusted: YES\n", Ok(&trusted)),
+        ("Trusted:\n yes\n", Ok(&trusted)),
+        ("Allow-Insecure: yes\nTrusted: 1\n", Ok(&both)),
+        ("Trusted: no\nAllow-Insecure: off\n", Ok(&none)),
+        ("Trusted:\n", Ok(&none)),
+        ("Trusted: no\nTrusted: yes\n", Ok(&trusted)),
+        ("Trusted: yes\nTrusted: no\n", Ok(&none)),
+        ("Trusted: 01\n", Err(SOURCE_OPTION)),
+        ("Trusted: yes no\n", Err(SOURCE_OPTION)),
+        ("Allow-Insecure: maybe\n", Err(SOURCE_OPTION)),
+    ] {
+        let entry =
+            format!("{fields}Types: deb\nURIs: http://h.example/d\nSuites: x\nComponents: main\n");
+        let got = unsigned(Format::Deb822, &entry);
+        assert_eq!(got.as_ref(), want.as_ref().copied(), "{entry}");
+        assert_eq!(deb822(&entry).as_deref(), Ok(source), "{entry}");
+        let off = unsigned(Format::Deb822, &format!("Enabled: no\n{entry}"));
+        assert_eq!(off.as_ref(), Ok(&none), "{entry}");
+    }
+    // One line per type, URI and suite, with the option on each.
+    let entry = "Trusted: yes\nTypes: deb deb-src\nURIs: file:/srv/repo\nSuites: ./\n";
+    let value = unsigned(Format::Deb822, entry).unwrap();
+    assert_eq!(
+        value,
+        "trusted deb file:/srv/repo ./ -\ntrusted deb-src file:/srv/repo ./ -"
+    );
+    for value in [value, both] {
+        assert!(Fact::AptSourcesUnsigned.can_print(&value), "{value}");
     }
 }
 
@@ -835,6 +909,8 @@ fn apt_sources_stops_at_the_output_limit() {
         deb822(&text),
         Err(ParseError("the value has an unexpected form"))
     );
+    // Without an option, not one of these lines is built.
+    assert_eq!(unsigned(Format::Deb822, &text).as_deref(), Ok("none"));
 }
 
 /// Whether the field of the URI can have this value.
@@ -849,6 +925,8 @@ fn no_secret_in_any_output() {
         vec![
             format!("{:?}", one_line(text)),
             format!("{:?}", deb822(text)),
+            format!("{:?}", unsigned(Format::OneLine, text)),
+            format!("{:?}", unsigned(Format::Deb822, text)),
         ]
     };
     holds_no_secret(outputs);
@@ -871,6 +949,9 @@ fn apt_sources_never_panics_on_a_cut_file() {
         for cut in cuts(&fixture("apt_sources", &name)) {
             value_or_error(Fact::AptSources, one_line(&cut));
             value_or_error(Fact::AptSources, deb822(&cut));
+            for format in [Format::OneLine, Format::Deb822] {
+                value_or_error(Fact::AptSourcesUnsigned, unsigned(format, &cut));
+            }
         }
     }
 }

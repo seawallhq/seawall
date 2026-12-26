@@ -1547,15 +1547,19 @@ modprobe -- 'squashfs'
 modprobe -- 'udf'
 
 # boot-apt-authenticated
-mkdir -p '/etc/apt/apt.conf.d'
-install -o 'root' -g 'root' -m '0644' /dev/null '/etc/apt/apt.conf.d/zz-seawall-range-unsigned.conf'
-printf '%s' 'APT::Get::AllowUnauthenticated "true";
-' >'/etc/apt/apt.conf.d/zz-seawall-range-unsigned.conf'
+mkdir -p '/etc/apt/sources.list.d'
+install -o 'root' -g 'root' -m '0644' /dev/null '/etc/apt/sources.list.d/zz-seawall-range-unsigned.sources'
+printf '%s' 'Types: deb
+URIs: file:/var/lib/seawall-range-unsigned
+Suites: ./
+Trusted: yes
+' >'/etc/apt/sources.list.d/zz-seawall-range-unsigned.sources'
 
 # boot-auto-security-updates
 mkdir -p '/etc/apt/apt.conf.d'
 install -o 'root' -g 'root' -m '0644' /dev/null '/etc/apt/apt.conf.d/zz-seawall-range-automatic.conf'
-printf '%s' 'APT::Periodic::Unattended-Upgrade "0";
+printf '%s' 'APT::Periodic::Unattended-Upgrade "1";
+APT::Periodic::Enable "0";
 ' >'/etc/apt/apt.conf.d/zz-seawall-range-automatic.conf'
 
 # boot-grub-password
@@ -1592,5 +1596,5 @@ printf '%s\n' 'Debian GNU/Linux 13' >>'/etc/motd'
 # boot-max-logins
 mkdir -p '/etc/security/limits.d'
 install -o 'root' -g 'root' -m '0644' /dev/null '/etc/security/limits.d/zz-seawall-range-maxlogins.conf'
-printf '%s' '* hard maxlogins 20
+printf '%s' '* hard maxlogins -5
 ' >'/etc/security/limits.d/zz-seawall-range-maxlogins.conf'

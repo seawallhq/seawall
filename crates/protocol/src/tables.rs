@@ -1316,7 +1316,7 @@ pub const CONFIG_FILES: [ConfigFile; 15] = [
 /// The keys that `config_value` can read, table `config_keys`: the file id, then the key. A key
 /// that can hold a secret is never in it. The `input_` keys and `action_forward` of `rsyslog`
 /// and `/usr/sbin/auditctl` name something that is `present` in the file or not.
-pub const CONFIG_KEYS: [(&str, &str); 51] = [
+pub const CONFIG_KEYS: [(&str, &str); 50] = [
     ("login_defs", "ENCRYPT_METHOD"),
     ("login_defs", "PASS_MAX_DAYS"),
     ("login_defs", "PASS_MIN_DAYS"),
@@ -1344,7 +1344,6 @@ pub const CONFIG_KEYS: [(&str, &str); 51] = [
     ("journald", "Compress"),
     ("journald", "ForwardToSyslog"),
     ("coredump", "Storage"),
-    ("coredump", "ProcessSizeMax"),
     ("timesyncd", "NTP"),
     ("chrony", "server"),
     ("chrony", "user"),
@@ -1451,14 +1450,18 @@ pub const BANNERS: [(&str, &str); 3] = [
 pub enum AptValue {
     /// As a yes or a no. `apt_setting` prints `true` or `false`.
     YesNo,
+    /// As a whole number, by a script of APT and not by APT itself. `apt_setting` prints it without
+    /// leading zeros.
+    Number,
     /// As a text or a number. `apt_setting` prints it as it is.
     Text,
 }
 
 /// The keys that `apt_setting` reads, table `apt_keys`. A key that can hold a secret is never in
 /// it.
-pub const APT_KEYS: [(&str, AptValue); 4] = [
+pub const APT_KEYS: [(&str, AptValue); 5] = [
     ("APT::Get::AllowUnauthenticated", AptValue::YesNo),
+    ("APT::Periodic::Enable", AptValue::Number),
     ("APT::Periodic::Unattended-Upgrade", AptValue::Text),
     ("Acquire::AllowInsecureRepositories", AptValue::YesNo),
     (

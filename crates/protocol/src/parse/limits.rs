@@ -37,6 +37,10 @@ const ANY_TYPE: [&str; 3] = ["maxlogins", "maxsyslogins", "nonewprivs"];
 /// The items for which `-1` is a number and no word means "no limit".
 const NO_INFINITE_WORD: [&str; 3] = ["nice", "nonewprivs", "priority"];
 
+/// The items that count logins. `pam_limits` counts them only for a limit above 0, and refuses every
+/// login for 0, so a negative number is no limit.
+const LOGINS: [&str; 2] = ["maxlogins", "maxsyslogins"];
+
 /// The hard limit of `item` for `*`: a whole number, `unlimited`, or `unset` when no line sets it.
 pub fn hard_limit<T: AsRef<str>>(item: &str, texts: &[T]) -> Result<String, ParseError> {
     let mut limit = None;
@@ -95,9 +99,8 @@ fn number(item: &str, value: &str) -> Result<Option<String>, ParseError> {
         (_, 0) => Ok(Some("0".to_string())),
         (false, u64::MAX) => Ok(Some("unlimited".to_string())),
         (false, n) => Ok(Some(n.to_string())),
-        (true, n) if NO_INFINITE_WORD.contains(&item) || ANY_TYPE.contains(&item) => {
-            Ok(Some(format!("-{n}")))
-        }
+        (true, _) if LOGINS.contains(&item) => Ok(Some("unlimited".to_string())),
+        (true, n) if NO_INFINITE_WORD.contains(&item) => Ok(Some(format!("-{n}"))),
         (true, _) => Err(ParseError("a limit is a negative number")),
     }
 }

@@ -1,8 +1,8 @@
-//! The package sources of apt: `apt_sources`.
+//! The package sources of apt: `apt_sources` and `apt_sources_unsigned`.
 
 use super::forms::{ESCAPED, MEMBERS, split_fields};
 use super::{Arguments, Compares, FactRecord, FieldForm, ItemKey, MAX_OUTPUT, ValueForm};
-use crate::parse::apt_sources::{TYPES, valid_uri, valid_words};
+use crate::parse::apt_sources::{OPTIONS, TYPES, valid_uri, valid_words};
 
 /// `apt_sources`: `none`, or lines `<type> <URI> <suite> <components>`. Field 1 is only the type of
 /// the source, so the whole line keys an item: one accepted source would accept every source of its
@@ -19,6 +19,20 @@ pub(super) const APT_SOURCES: FactRecord = FactRecord {
     max_output: MAX_OUTPUT,
 };
 
+/// `apt_sources_unsigned`: `none`, or lines `<option> <type> <URI> <suite> <components>`, the last four
+/// as in `apt_sources`. The whole line keys an item here too, so an exception covers one source and
+/// one option.
+pub(super) const APT_SOURCES_UNSIGNED: FactRecord = FactRecord {
+    name: "apt_sources_unsigned",
+    implemented: true,
+    arguments: Arguments::NONE,
+    value: ValueForm {
+        item_key: ItemKey::Line,
+        ..ValueForm::lines(valid_unsigned, UNSIGNED_FIELDS, &[Compares::NotEmpty])
+    },
+    max_output: MAX_OUTPUT,
+};
+
 const FIELDS: &[FieldForm] = &[
     FieldForm::OneOf(&TYPES),
     // The URI, with escapes and with `***@` in place of a user and password.
@@ -26,6 +40,21 @@ const FIELDS: &[FieldForm] = &[
     ESCAPED,
     MEMBERS,
 ];
+
+const UNSIGNED_FIELDS: &[FieldForm] = &[
+    FieldForm::OneOf(&OPTIONS),
+    FieldForm::OneOf(&TYPES),
+    FieldForm::Word(valid_uri),
+    ESCAPED,
+    MEMBERS,
+];
+
+fn valid_unsigned(value: &str) -> bool {
+    value == "none"
+        || value.split('\n').all(|line| {
+            split_fields(UNSIGNED_FIELDS, line).is_some_and(|f| valid_words(f[2], f[3], f[4]))
+        })
+}
 
 fn valid_sources(value: &str) -> bool {
     value == "none"
@@ -52,6 +81,24 @@ mod tests {
                 unknown_id: None,
             },
         );
+    }
+
+    #[test]
+    fn apt_sources_unsigned_value_form() {
+        let form = Fact::AptSourcesUnsigned.value_form();
+        assert!(form.check("none"));
+        field_cases(
+            form,
+            "trusted deb http://h.example/*** x main",
+            &[
+                (1, &["allow-insecure"], &["Trusted", "signed-by", "-"]),
+                (2, &["deb-src"], &["trusted"]),
+                (3, &["file:/srv"], &["http://h.example/d"]),
+                (4, &["***"], &["a/b"]),
+                (5, &["-"], &["a/b"]),
+            ],
+        );
+        assert!(!form.check("deb http://h.example/*** x main"));
     }
 
     #[test]

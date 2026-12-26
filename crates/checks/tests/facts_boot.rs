@@ -69,8 +69,13 @@ fn the_edge_values_of_the_boot_checks() {
         ),
         (
             "boot-apt-authenticated",
-            &[&["unset", "false"], &["false", "unset"]],
-            &[&["true", "false"], &["unset", "true"]],
+            &[&["unset", "false", "none"], &["false", "unset", "none"]],
+            &[
+                &["true", "false", "none"],
+                &["unset", "true", "none"],
+                &["unset", "false", "trusted deb file:/srv ./ -"],
+                &["unset", "false", "allow-insecure deb file:/srv ./ -"],
+            ],
         ),
         (
             "boot-apt-remove-unused",
@@ -79,13 +84,19 @@ fn the_edge_values_of_the_boot_checks() {
         ),
         (
             "boot-auto-security-updates",
-            &[&["1", "2.12"], &["1d", "2.12"], &["always", "2.12"]],
             &[
-                &["0", "2.12"],
-                &["7", "2.12"],
-                &["unset", "2.12"],
+                &["1", "unset", "2.12"],
+                &["1d", "1", "2.12"],
+                &["always", "unset", "2.12"],
+            ],
+            &[
+                &["0", "unset", "2.12"],
+                &["7", "unset", "2.12"],
+                &["unset", "unset", "2.12"],
+                // It turns every periodic run off.
+                &["1", "0", "2.12"],
                 // The settings file stays when the package is removed without a purge.
-                &["1", "not-installed"],
+                &["1", "unset", "not-installed"],
             ],
         ),
         (

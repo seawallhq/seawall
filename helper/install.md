@@ -632,7 +632,7 @@ A shell of each account cannot write to the key file, rename `.ssh` or make a fi
 
 ## The facts
 
-`seawall-helper inspect <fact> [<argument>...]` prints one fact and changes nothing on the target. Each fact is one line, except `pending`, `approver_keys`, `sshd_option`, `sshd_host_keys`, `sshd_match_keywords`, `listening_ports`, `seawall_tables`, `active_units`, `glob_meta`, `pam_stack`, `accounts`, `groups`, `shells`, `root_path`, `shell_settings`, `sudo_defaults`, `sudo_rules`, `package_versions` and `apt_sources`. These print one plan id, key, value, keyword, socket, table, service, file, rule, account, group, shell, folder, setting, command of a rule, package or package source per line. `config_value` takes two arguments. Every other fact takes at most one.
+`seawall-helper inspect <fact> [<argument>...]` prints one fact and changes nothing on the target. Each fact is one line, except `pending`, `approver_keys`, `sshd_option`, `sshd_host_keys`, `sshd_match_keywords`, `listening_ports`, `seawall_tables`, `active_units`, `glob_meta`, `pam_stack`, `accounts`, `groups`, `shells`, `root_path`, `shell_settings`, `sudo_defaults`, `sudo_rules`, `package_versions`, `apt_sources` and `apt_sources_unsigned`. These print one plan id, key, value, keyword, socket, table, service, file, rule, account, group, shell, folder, setting, command of a rule, package or package source per line. `config_value` takes two arguments. Every other fact takes at most one.
 
 | Fact | Argument | Values |
 | --- | --- | --- |
@@ -657,7 +657,7 @@ A shell of each account cannot write to the key file, rename `.ssh` or make a fi
 | `glob_meta` | A glob id, such as `sudoers_d` or `bin_dirs`: a key of `GLOB_PATTERNS` in the same file | `<path> <type> <mode> <owner> <group>` for each file that matches the patterns behind the id, one per line and sorted by the path, or `absent` when none matches |
 | `config_value` | A file id and one of its keys, from the table in "Configuration files" | The value that the program of the file uses, `present` for a key that has no value of its own, or `unset` |
 | `pam_stack` | `common-auth`, `common-password`, `login` or `su` | The rules of the PAM service, one per line as `<type> <control> <module> <arguments>`, `absent` when the service has no file, or `none` when it has no rule |
-| `limits` | A limit item that matches `^[a-z]{2,16}$`, such as `core` | The hard limit for every user: a whole number, `unlimited` or `unset` |
+| `limits` | A limit item that matches `^[a-z]{2,16}$`, such as `core` | The hard limit for every user: a whole number, `unlimited` or `unset`. A negative `maxlogins` or `maxsyslogins` is `unlimited`, because `pam_limits` then sets no limit |
 | `accounts` | None | One line for each account of `/etc/passwd`, with 15 fields. "The account and login files" lists them. A file with no account exits 1 |
 | `groups` | None | `<name> <GID> <members>` for each group of `/etc/group`. The members are separated by commas, and `-` stands for none. A file with no group exits 1 |
 | `shells` | None | The path of each line of `/etc/shells`, or `none` |
@@ -667,6 +667,7 @@ A shell of each account cannot write to the key file, rename `.ssh` or make a fi
 | `sudo_rules` | None | `<file> <users> <run-as> <tags> <command>` for each command of each sudo rule, one per line in the order that sudo reads them, or `none` |
 | `package_versions` | None | `<name> <architecture> <version> <source> <source version> <state>` for each installed or partly installed package, one per line, sorted by name and then architecture. "The package facts" gives the fields |
 | `apt_sources` | None | `<type> <URI> <suite> <components>` for each enabled package source, one per line in the order in which apt reads them, or `none` |
+| `apt_sources_unsigned` | None | `<option> <type> <URI> <suite> <components>` for each enabled package source with the option `trusted` or `allow-insecure` set to yes, one per line in the same order, or `none` |
 | `sysctl` | A kernel setting that matches `^[a-z0-9_]+(\.[a-z0-9_-]+){1,6}$`, such as `net.ipv4.ip_forward`. A key that ends in `.tcp_fastopen_key` or `.stable_secret` is refused, because its value is a secret | The running value on one line, `empty` for a value with no text, or `absent` when the kernel has no such setting |
 | `sysctl_persisted` | The same | The value that `systemd-sysctl` sets at boot, `empty` for a value with no text, or `unset` when no file sets the key |
 | `kernel_release` | None | The release of the running kernel, such as `6.8.0-155-generic` |
@@ -675,7 +676,7 @@ A shell of each account cannot write to the key file, rename `.ssh` or make a fi
 | `grub_password` | None | `set` when GRUB asks for a password, else `unset` |
 | `banner` | `issue`, `issue_net` or `motd` | `os-info` when the text tells the version of the system, `no-os-info` when it does not, or `absent` when there is no such file |
 | `apparmor` | None | `disabled`, or `enabled <enforce> <complain> <unconfined>`, such as `enabled 23 4 0`: the profiles in enforce mode, the profiles in complain mode, and the processes that have a profile and run without it |
-| `apt_setting` | `APT::Get::AllowUnauthenticated`, `APT::Periodic::Unattended-Upgrade`, `Acquire::AllowInsecureRepositories` or `Unattended-Upgrade::Remove-Unused-Dependencies` | `true` or `false`, for `APT::Periodic::Unattended-Upgrade` the number of days or `always`, or `unset` |
+| `apt_setting` | `APT::Get::AllowUnauthenticated`, `APT::Periodic::Enable`, `APT::Periodic::Unattended-Upgrade`, `Acquire::AllowInsecureRepositories` or `Unattended-Upgrade::Remove-Unused-Dependencies` | `true` or `false`, for `APT::Periodic::Enable` a whole number, for `APT::Periodic::Unattended-Upgrade` the number of days or `always`, or `unset` |
 | `mount` | A mount id: `dev_shm`, `home`, `tmp`, `var`, `var_log`, `var_log_audit` or `var_tmp` | `<file system type> <options>` of the mount at the folder, such as `tmpfs rw,nosuid,nodev` for `/dev/shm`, or `not-separate` when the folder is no mount point |
 | `mount_persisted` | A mount id, as for `mount` | The options that the next boot mounts the folder with, such as `defaults,nodev`, or `none` when the boot mounts nothing there |
 | `audit_status` | None | `<enabled flag> <failure flag> <backlog limit>` of `auditctl -s`, such as `1 1 8192`, or `not-installed` when `/sbin/auditctl` does not exist. The enabled flag `2` means that the rules are locked until a reboot |
@@ -812,6 +813,7 @@ The helper reads each fact with these commands, the same on each release:
 | `sudo_rules` | The same, the same command with `-e`, which expands the aliases, and the first one again for the text of each file of `/etc/sudoers.d/` that sudo reads |
 | `package_versions` | The numbered files of `/var/lib/dpkg/updates/`, then `/var/lib/dpkg/status`. It runs no command |
 | `apt_sources` | `/etc/apt/sources.list`, then the `*.list` and `*.sources` files of `/etc/apt/sources.list.d/`. It runs no command |
+| `apt_sources_unsigned` | The same files. It runs no command |
 | `sysctl <key>` | The file of the key in `/proc/sys/`, such as `/proc/sys/net/ipv4/ip_forward` |
 | `sysctl_persisted <key>` | The `*.conf` files of `/etc/sysctl.d/`, `/run/sysctl.d/`, `/usr/local/lib/sysctl.d/`, `/usr/lib/sysctl.d/` and `/lib/sysctl.d/`. It runs no command |
 | `kernel_release` | The system call `uname` |
@@ -858,7 +860,7 @@ When `nft` is missing, the helper tries only once, and the line ends with the sy
 | `pwquality` | `/etc/security/pwquality.conf` | `minlen`, `minclass`, `dcredit`, `ucredit`, `lcredit`, `ocredit`, `dictcheck`, `difok`, `enforcing`, `maxrepeat`, `maxsequence`, `enforce_for_root` |
 | `faillock` | `/etc/security/faillock.conf` | `deny`, `audit`, `fail_interval`, `even_deny_root`, `unlock_time` |
 | `journald` | `/etc/systemd/journald.conf` | `Storage`, `Compress`, `ForwardToSyslog` |
-| `coredump` | `/etc/systemd/coredump.conf` | `Storage`, `ProcessSizeMax` |
+| `coredump` | `/etc/systemd/coredump.conf` | `Storage` |
 | `timesyncd` | `/etc/systemd/timesyncd.conf` | `NTP` |
 | `chrony` | `/etc/chrony/chrony.conf` | `server`, `user`, `maxpoll` |
 | `auditd` | `/etc/audit/auditd.conf` | `admin_space_left_action`, `disk_error_action`, `disk_full_action`, `max_log_file`, `max_log_file_action`, `space_left_action` |
@@ -1007,7 +1009,7 @@ A file that cannot be read ends the fact only when the login reads it. A folder,
 
 ### The package facts
 
-No check reads `package_versions` or `apt_sources` yet. Both read files and run no program. In both, some bytes of a field print as a backslash and three octal digits: the space (`\040`), the backslash (`\134`) and each byte that is not printable ASCII.
+No check reads `package_versions` or `apt_sources` yet. `boot-apt-authenticated` reads `apt_sources_unsigned`. All three read files and run no program. In all three, some bytes of a field print as a backslash and three octal digits: the space (`\040`), the backslash (`\134`) and each byte that is not printable ASCII.
 
 A line of `package_versions` is, for example, `bash arm64 5.2.15-2+b10 bash 5.2.15-2 installed`. Its fields are:
 
@@ -1059,7 +1061,17 @@ Two sources of one host can print the same line. In a finding they are one item,
 
 A line of a `.list` file gives one line. An entry of a `.sources` file gives one line for each type, URI and suite, and none with `Enabled: no`. The options of a source, such as `signed-by`, do not print.
 
-A missing file or folder counts as empty, as for apt. The fact exits 1 in these cases:
+A line of `apt_sources_unsigned` is, for example, `trusted deb http://***@deb.example.org/*** trixie main,contrib`. The first field is the option, `trusted` or `allow-insecure`. The other fields are those of `apt_sources`, with the same hidden parts. A source with both options gives two lines.
+
+The fact reads the options in this way:
+
+*   In a `.list` file, the name of the option is in lower case, as for apt. In a `.sources` file, the fields `Trusted` and `Allow-Insecure` can have any case.
+*   When an option is repeated, the last one counts.
+*   `yes`, `true`, `with`, `on`, `enable` and `1` are a yes. `no`, `false`, `without`, `off`, `disable` and `0` are a no. The fact accepts each word in any case. An empty field of a `.sources` file is a no.
+*   For any other value, such as `01`, the fact exits 1. `apt_sources` still prints the source.
+*   apt ignores `Allow-Insecure` in a `.sources` file, although its manual names the field. The fact prints such a source, because a later version of apt can obey the field.
+
+A missing file or folder counts as empty, as for apt. Both facts exit 1 in these cases:
 
 *   A file cannot be read, or has a malformed entry, such as one with no suite or with an unknown type.
 *   A URI starts with a colon. apt accepts this.
@@ -1076,11 +1088,11 @@ A missing file or folder counts as empty, as for apt. The fact exits 1 in these 
 *   The files have more than 1 MiB together, or the folder has more than 1,024 source files.
 *   The value has more than 64 KiB.
 
-`apt_sources` has these limits:
+`apt_sources` and `apt_sources_unsigned` have these limits:
 
-*   It does not check the names or values of options. When apt refuses the value of an option, such as `signed-by`, the source still prints.
-*   It reads the default paths. A setting of apt that moves the source files, such as `Dir::Etc::sourcelist`, has no effect on it.
-*   It does not read `/etc/apt/auth.conf` or `/etc/apt/auth.conf.d/`, where apt also looks for passwords.
+*   `apt_sources` does not check the names or values of options. When apt refuses the value of an option, such as `signed-by`, the source still prints.
+*   Both read the default paths. A setting of apt that moves the source files, such as `Dir::Etc::sourcelist`, has no effect on them.
+*   Neither reads `/etc/apt/auth.conf` or `/etc/apt/auth.conf.d/`, where apt also looks for passwords.
 
 ### The kernel and boot facts
 
@@ -1130,6 +1142,8 @@ The helper reads neither `/etc/issue.d/` nor the message that the scripts of `/e
 *   `false`: `no`, `false`, `without`, `off`, `disable` and `0`.
 
 For any other value of these three keys, the fact exits 1. APT reads some of these values, such as `01`, as a yes. Write `true` or `false` in the file of APT, then read the fact again.
+
+`APT::Periodic::Enable` is a number, because the daily script of APT compares it with 0. It prints without leading zeros. The fact exits 1 for a value with any character other than a digit. It also exits 1 for a number that is too large for the script.
 
 ### The mounts and the audit rules
 

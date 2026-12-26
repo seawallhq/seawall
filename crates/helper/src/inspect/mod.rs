@@ -342,6 +342,7 @@ fn read(host: &dyn Host, fact: Fact, arguments: &[&str]) -> Result<String, Canno
         Fact::ApproverKeys => Ok(approver_keys::approver_keys(host)),
         Fact::AptSetting => apt_setting::apt_setting(host, arg),
         Fact::AptSources => apt_sources::apt_sources(host),
+        Fact::AptSourcesUnsigned => apt_sources::apt_sources_unsigned(host),
         Fact::AuditRuleset => audit::audit_ruleset(host, arg),
         Fact::AuditRulesetPersisted => audit::audit_ruleset_persisted(host, arg),
         Fact::AuditStatus => audit::audit_status(host),

@@ -88,7 +88,7 @@ The library must also stay true.
 A check that was right for one OpenSSH version can be wrong for the next, a distribution can change a default in a point release, and a benchmark renumbers its recommendations between versions.
 
 Two more problems come with the size.
-First, the helper: the shell helper that Seawall first shipped had 1609 lines for 7 facts and 3 step types, and the check library needs 47 facts, more than six times as many, with configuration parsing that is unsafe in root shell.
+First, the helper: the shell helper that Seawall first shipped had 1609 lines for 7 facts and 3 step types, and the check library needs 48 facts, more than six times as many, with configuration parsing that is unsafe in root shell.
 The owner decided that the helper becomes a Rust binary.
 Second, the reach of a compromised tool machine: with 18 step types, an attacker who holds the executor can apply many more changes than with the base design's 3.
 The owner decided (2026-12-18) that every change must carry an approver's signature, checked on the target.
@@ -97,7 +97,7 @@ The owner decided (2026-12-18) that every change must carry an approver's signat
 
 | Goal | Claim | Mechanism | Limit |
 | --- | --- | --- | --- |
-| CG1 Breadth | Seawall checks 17 areas of a Debian or Ubuntu server: `ssh`, `sudo`, `accounts`, `pam`, `sysctl`, `kmod`, `files`, `scans`, `services`, `time`, `logging`, `audit`, `cron`, `mounts`, `firewall`, `boot` and `packages`. 342 checks in the catalogue, against the owner's target of about 280. | 47 facts and 18 step types in the helper. Each check is an entry in an area file. | The count is the catalogue's. |
+| CG1 Breadth | Seawall checks 17 areas of a Debian or Ubuntu server: `ssh`, `sudo`, `accounts`, `pam`, `sysctl`, `kmod`, `files`, `scans`, `services`, `time`, `logging`, `audit`, `cron`, `mounts`, `firewall`, `boot` and `packages`. 342 checks in the catalogue, against the owner's target of about 280. | 48 facts and 18 step types in the helper. Each check is an entry in an area file. | The count is the catalogue's. |
 | CG2 Reversible where safe | Each check whose fix has a safe reverse gets one. Every other check is human-only, and the areas table states why. | Step types that change one object and save it. Property-gated steps. The lock-out guard on every step. An optional watch period. | A health check sees only what it tests. A failure later than the watch period is named on the fix card. |
 | CG3 Containment | A compromise of the tool's machine cannot run an arbitrary command on a target, and without an approver's private key it cannot change a target at all. | A Rust helper with closed tables, gated free arguments and no-follow file changes. Approver-signed plans checked by the helper. | An approver's key signs what its holder approves. A stolen key and an approver deceived about a plan are limits ("Approver-signed plans"). |
 | CG4 Defaults tracked | A change of default in a new pinned image or snapshot fails the `integration` job of the pull request that brings the new pin in. A weekly job reports a change in the newest image and notifies the maintainers. | Per-distribution expectations, default-machine expectations, the drift job. | A server can take an update that changes a default between two weekly runs. |
@@ -344,7 +344,7 @@ The changes against the base design:
 
 | Part | Base design | Check library |
 | --- | --- | --- |
-| Helper | Shell script, 7 facts, 3 step types | Rust binary per architecture, 47 facts, 18 step types |
+| Helper | Shell script, 7 facts, 3 step types | Rust binary per architecture, 48 facts, 18 step types |
 | Helper checksum | SHA-256 of `helper/seawall-helper`, embedded by `include_bytes!` | `helper/SHA256SUMS` (current, generated) and `helper/SHA256SUMS.previous`, embedded by `include_str!` |
 | `apply` | Words on the command line | The same words, and the signed plan block on standard input |
 | Approval | The approver's group membership | Group membership and a signature with the approver's enrolled key |
@@ -875,9 +875,9 @@ The base design, `docs/agents.md` and `docs/threat-model.md` describe these chan
     `sudo_rules` prints command paths without arguments.
     `kernel_cmdline` prints only the parameters of its table.
     URLs that a fact prints have their user and password part blanked (`http://<blanked>@proxy`).
-    `apt_sources` of [check_library_advisories.md](check_library_advisories.md) prints `***@` in their place.
+    `apt_sources` of [check_library_advisories.md](check_library_advisories.md) prints `***@` in their place, and so does `apt_sources_unsigned`.
     A path or a query of a package source can hold a token.
-    So it prints a path, also one in a suite or a component, only for the public archives of Debian and Ubuntu, and it never prints a query or a fragment.
+    So both print a path, also one in a suite or a component, only for the public archives of Debian and Ubuntu, and they never print a query or a fragment.
     Fixture tests hold secrets in every parsed file and check that none is printed.
 4.  **Files are changed through a no-follow descriptor.** A step opens its object with no link on its path ("Opens with no link on the path" of "The Rust helper"), refuses anything but the expected file type, changes mode and owner with `fchmod` and `fchown` on that descriptor, and writes a new file with `O_CREAT | O_EXCL` into a folder it opened the same way, then renames it.
     The saved state records the device and inode.
@@ -1015,12 +1015,13 @@ The facts `package_versions` and `apt_sources` are in [check_library_advisories.
 | `kernel_cmdline` | Table `cmdline_params`: `apparmor`, `audit`, `audit_backlog_limit`, `security` | The value of the parameter's last use in `/proc/cmdline`, `present` without a value or with an empty one, or `absent`. The line is read as the kernel reads it: `-` and `_` in a name are equal, double quotes group a value, and what follows `--` is not the kernel's |
 | `grub_password` | None | `set` or `unset` ("Kernel and boot values") |
 | `banner` | Table `banners`: `issue`, `issue_net`, `motd` | `absent`, `os-info` or `no-os-info` ("Kernel and boot values") |
-| `limits` | Free: `^[a-z]{2,16}$` | The hard limit of the item for `*` from `limits.conf` and `limits.d`: a whole number, `unlimited`, or `unset` |
-| `apt_setting` | Table `apt_keys`: `APT::Get::AllowUnauthenticated`, `APT::Periodic::Unattended-Upgrade`, `Acquire::AllowInsecureRepositories`, `Unattended-Upgrade::Remove-Unused-Dependencies` | `true` or `false` for a key that APT reads as a yes or a no, the text of `APT::Periodic::Unattended-Upgrade`, or `unset` ("Kernel and boot values") |
+| `limits` | Free: `^[a-z]{2,16}$` | The hard limit of the item for `*` from `limits.conf` and `limits.d`: a whole number, `unlimited`, or `unset`. A negative `maxlogins` or `maxsyslogins` is `unlimited` |
+| `apt_setting` | Table `apt_keys`: `APT::Get::AllowUnauthenticated`, `APT::Periodic::Enable`, `APT::Periodic::Unattended-Upgrade`, `Acquire::AllowInsecureRepositories`, `Unattended-Upgrade::Remove-Unused-Dependencies` | `true` or `false` for a key that APT reads as a yes or a no, a whole number for `APT::Periodic::Enable`, the text of `APT::Periodic::Unattended-Upgrade`, or `unset` ("Kernel and boot values") |
+| `apt_sources_unsigned` | None | `none`, or one line `<option> <type> <URI> <suite> <components>` for each enabled package source with the option `trusted` or `allow-insecure` set to yes ("Kernel and boot values") |
 | `approver_keys` | None | `<key id> <SHA256 fingerprint>` per key of `/etc/seawall-target/approvers`, `none`, or `invalid <reason>` ("Approver-signed plans") |
 | `nonce` | The nonce of a plan block: 32 lower-case hex digits | `unused`, `held` or `used` ("Approver-signed plans") |
 
-That is 38 new facts here and 2 in the advisories document: 47 with the base design's 7.
+That is 39 new facts here and 2 in the advisories document: 48 with the base design's 7.
 [check_library_catalogue.md](check_library_catalogue.md) names the facts that each check reads.
 
 **Declared facts.** The closed list can also have facts that the helper does not read yet, each marked in its own file.
@@ -1050,14 +1051,14 @@ How `config_value` reads a file:
     A link to `/dev/null` is an empty file that still hides.
 *   **Values.** A value is printed as the file has it, except where two spellings mean the same to the program.
     A systemd switch prints `yes` or `no`, an `auditd` action prints in lower case, `unlock_time = never` prints `0`, and a number prints in its shortest form.
-    A `UMASK` that starts with `0` prints as three octal digits, so `0027` is `027`, and a `ProcessSizeMax` of zero, such as `0K`, prints `0`.
+    A `UMASK` that starts with `0` prints as three octal digits, so `0027` is `027`.
     A flag, such as `audit` of `faillock`, prints `present`.
     Of a URL, the scheme, the host and the port print.
     The user, the password, the path and the query can hold a secret and print as `<blanked>`.
     If a `/`, `?` or `#` stands between the scheme and the last `@`, the parser cannot tell the host from a secret.
     Such a URL prints no host, only the scheme and `<blanked>`.
 *   **Empty values.** The result is what the program does with the line.
-    It ignores the line and an earlier value stays (`Storage`, `ForwardToSyslog`, `ProcessSizeMax` and the numbers of `faillock`), it goes back to its default (`yes` for `Compress`, `unset` for `NTP`, `URL`, `INACTIVE` and a `login_defs` value of `""`), or it refuses the file (exit 1 for the numbers of `pwquality` and for each key of `auditd`, `chrony`, `ssh_client` and `$FileCreateMode`).
+    It ignores the line and an earlier value stays (`Storage`, `ForwardToSyslog` and the numbers of `faillock`), it goes back to its default (`yes` for `Compress`, `unset` for `NTP`, `URL`, `INACTIVE` and a `login_defs` value of `""`), or it refuses the file (exit 1 for the numbers of `pwquality` and for each key of `auditd`, `chrony`, `ssh_client` and `$FileCreateMode`).
 *   **`chrony`.** `server` is the names of the `server`, `pool` and `peer` lines, sorted, with one space between.
     `maxpoll` is the greatest of the source lines, where a line that sets none counts as 10, or `unset` when no line sets one.
     `include`, `confdir` and `sourcedir` are followed.
@@ -1155,6 +1156,7 @@ So a check can find a value that this version does not use, and it never misses 
 
 `limits` reads `/etc/security/limits.conf`, then the `*.conf` files of `/etc/security/limits.d` by name, and the last line for `*` wins.
 A line for a user or a group does not count.
+`pam_limits` counts the logins only for a `maxlogins` or `maxsyslogins` above 0 and refuses each login for 0, so a negative number of these two prints `unlimited`.
 
 **File metadata.** The values of `file_meta`, `glob_meta` and `sshd_host_keys` have these rules:
 
@@ -1261,7 +1263,7 @@ Each new fact has a parser module in `crates/protocol/src/parse/` with fixtures 
 | `pam_stack` | `/etc/pam.d`, `/usr/lib/pam.d` | `pam` | built |
 | `account_state` | `getent passwd` for whether the account exists, and the line of the account in `/etc/shadow` | `passwd_shadow` | built |
 | `sudo_defaults`, `sudo_rules` | `/etc/sudoers` and the files that it includes, through `cvtsudoers -c '' -f sudoers` [Assumption A8] | `sudoers` | built |
-| `package_versions`, `apt_sources` | `/var/lib/dpkg/status`, `/var/lib/dpkg/updates`, `/etc/apt/sources.list`, `/etc/apt/sources.list.d` | `dpkg_status`, `apt_sources` | built |
+| `package_versions`, `apt_sources`, `apt_sources_unsigned` | `/var/lib/dpkg/status`, `/var/lib/dpkg/updates`, `/etc/apt/sources.list`, `/etc/apt/sources.list.d` | `dpkg_status`, `apt_sources` | built |
 | `accounts`, `groups` | `/etc/passwd`, `/etc/shadow`, `/etc/group`, `/etc/login.defs` | `passwd_shadow`, and `shell_settings` for `UID_MIN` | built |
 | `shells`, `root_path`, `shell_settings` | `/etc/shells`, `/etc/login.defs`, `/etc/environment`, the login shell's files, and `/etc/passwd` and `/etc/group` for the names of `root_path` | `shell_settings`, `login_shell` for `shell_settings`, and `passwd_shadow` for the names | built |
 | `file_meta`, `glob_meta` | `lstat`, `getent passwd <uid>`, `getent group <gid>` | none | built |
@@ -1316,7 +1318,15 @@ The base design's 7 facts keep their logic, in the modules `os_release`, `sshd`,
 *   **`apt_setting`** asks for the one key, so no other setting of APT is read.
     `yes`, `true`, `with`, `on`, `enable` and `1` print as `true`, and `no`, `false`, `without`, `off`, `disable` and `0` as `false`, in any case.
     Any other text of such a key cannot be read, because APT takes some spellings, such as `01`, as a yes.
+    `APT::Periodic::Enable` is a number, because `apt.systemd.daily` compares it with 0 in the shell and turns every periodic run off for 0.
+    It prints without leading zeros, and a value that is no plain number cannot be read.
     An empty value is `unset`, as for APT.
+*   **`apt_sources_unsigned`** reads the files of `apt_sources` with the same parser, and prints the same four fields after the name of the option.
+    A source with both options gives two lines, and a disabled one gives none.
+    An option name counts in lower case in a `.list` file and in any case in a `.sources` file, and the last of a repeated option counts, as for apt.
+    The words for yes and no are those of `apt_setting`, and any other value makes this fact unreadable, but not `apt_sources`.
+    apt ignores `Allow-Insecure` in a `.sources` file, although its manual names the field.
+    The fact prints it all the same, because a later apt can obey it.
 
 **The account and login facts.** The lines of `accounts`, `groups`, `shells`, `root_path` and `shell_settings` have a fixed number of fields, 15, 3, 1, 5 and 3, separated by one space, and no empty field, because the comparisons split a line on single spaces.
 In a name, a path or a shell, any byte outside `!` to `~`, and the backslash, prints as a backslash and three octal digits.
@@ -2185,7 +2195,7 @@ Facts arrive normalised, so no comparison parses a file:
 | `base_name` | The module of a PAM rule only, as a field comparison: the part after the last `/` is the given name, which ends in `.so`. A rule can name its module by path, such as `/usr/lib/x86_64-linux-gnu/security/pam_unix.so` |
 | `list_has_any` | The value split on commas and line feeds holds any given word. As a field comparison, it reads the arguments of a PAM rule, and each word is a flag of `PAM_ARGUMENTS` |
 | `has_line`, `lacks_line` | A line equals, or no line equals, the given text |
-| `any_line`, `no_line` | Any line, or no line, matches every field comparison of the table, by field number. A field comparison is one of the comparisons above, or a list of one or more of them that must all match. The item of `any_line` is field 1 of the line. For `pam_stack` it is the service, with all matching rules as its fields. For `file_meta` it is the path id of the read. For `package_versions` it is `<name>:<architecture>`, because a package can be installed for several architectures. For `sudo_rules` and `apt_sources` it is the whole line, because many rules share the file in field 1, and many sources the type. A false one settles the line, also when another cannot read its field, such as `int_above` on `unset`. A line without a field of the table is `unexpected_value`. A value of exactly `none` has no line |
+| `any_line`, `no_line` | Any line, or no line, matches every field comparison of the table, by field number. A field comparison is one of the comparisons above, or a list of one or more of them that must all match. The item of `any_line` is field 1 of the line. For `pam_stack` it is the service, with all matching rules as its fields. For `file_meta` it is the path id of the read. For `package_versions` it is `<name>:<architecture>`, because a package can be installed for several architectures. For `sudo_rules`, `apt_sources` and `apt_sources_unsigned` it is the whole line, because many rules share the file in field 1, and many sources the type. A false one settles the line, also when another cannot read its field, such as `int_above` on `unset`. A line without a field of the table is `unexpected_value`. A value of exactly `none` has no line |
 | `not_empty` | The fact printed a line other than `none` |
 | `duplicate_field` | Two lines share the value of the given field. A value of exactly `none` has no line |
 | `support_ended` | `os_release` only, written `support_ended = true`: the free security support of the release has ended on the day of the check, by the table `supported_releases` |
@@ -2238,8 +2248,8 @@ For `unit`, whose field 1 is the unit file state, the key is the argument of the
 For `file_meta`, whose field 1 is the file type, it is the argument of the read too, such as `passwd`.
 For `glob_meta` and `sshd_host_keys`, field 1 is the path of the file.
 For `package_versions`, the key is `<name>:<architecture>`, such as `libc6:amd64`, because a package can be installed for several architectures.
-For `sudo_rules` and `apt_sources`, the key is the whole line, because many rules share the file in field 1, and many sources the type.
-Equal lines of `apt_sources` are one item.
+For `sudo_rules`, `apt_sources` and `apt_sources_unsigned`, the key is the whole line, because many rules share the file in field 1, and many sources the type.
+Equal lines of the two facts on package sources are one item.
 For `listening_ports`, whose field 1 is only the protocol, the key is `<protocol>/<port>`.
 A finding of `duplicate_field` has one item per shared value, with that value as its key and field 1 of each of its lines as its fields.
 `fix_plan` takes the key as its argument ([seawall.md](seawall.md)).
@@ -2283,7 +2293,7 @@ For each area: the number of checks, the facts, the reversible steps, the human-
 | `cron` | 11 | `file_meta`, `glob_meta`, `unit`, `package_version` | `file_restrict`, `glob_restrict`, `service_enable` of `cron` | `cron.allow` and `at.allow`: the people are the site's. A user who is not listed can no longer change their cron jobs or schedule an `at` job |
 | `mounts` | 26 | `mount`, `mount_persisted` | `mount_option_add`, if A2 holds | A separate partition for `/tmp`, `/var`, `/var/tmp`, `/var/log`, `/var/log/audit` or `/home`: no reverse. Until A2 is checked, the option checks are human-only too |
 | `firewall` | 8 | `firewall_input`, `listening_ports`, `listening`, `seawall_tables` | `firewall_default_drop`, `firewall_restrict_port` | A target with ufw or firewalld active: advice in that tool's terms |
-| `boot` | 18 | `os_release`, `file_meta`, `grub_password`, `kernel_cmdline`, `banner`, `apparmor`, `limits`, `config_value`, `package_version`, `sysctl`, `apt_setting` | `file_restrict` of `grub.cfg`, `config_set` of `coredump` and a `limits.d` drop-in | The upgrade of a release without security updates: a person's project. The bootloader password: a secret. AppArmor at boot and enforce mode: a reboot, and enforce mode can stop a program. Banner text: the site's legal text. Automatic security updates: they upgrade packages |
+| `boot` | 18 | `os_release`, `file_meta`, `grub_password`, `kernel_cmdline`, `banner`, `apparmor`, `limits`, `config_value`, `package_version`, `sysctl`, `apt_setting`, `apt_sources_unsigned` | `file_restrict` of `grub.cfg`, `config_set` of `coredump` and a `limits.d` drop-in | The upgrade of a release without security updates: a person's project. The bootloader password: a secret. AppArmor at boot and enforce mode: a reboot, and enforce mode can stop a program. Banner text: the site's legal text. Automatic security updates: they upgrade packages |
 | `packages` | 5 | [check_library_advisories.md](check_library_advisories.md) | None | Upgrades are a non-goal |
 
 The counts come from [check_library_catalogue.md](check_library_catalogue.md) and add up to 342: 226 with a reversible fix and 116 advice only.
@@ -2680,7 +2690,7 @@ Ubuntu 26.04 LTS adds three machines.
     The variant `dpkg-unreadable` of `package-below-fixed` installs the planted version, then appends a line without a colon to `/var/lib/dpkg/status` with `append_line`.
     That line is not a dpkg field, so `dpkg-query` exits 2 and the check is `check_failed` with `read_failed`, as is every other check that reads `package_version`, except `ssh-x11-forwarding-off` and `boot-auto-security-updates`.
     Both stay a finding on a planted machine.
-    The first two reads of `ssh-x11-forwarding-off`, `x11forwarding` `yes` and `disableforwarding` `no`, prove its finding, and the `apt_setting` read of `boot-auto-security-updates` proves the other.
+    The first two reads of `ssh-x11-forwarding-off`, `x11forwarding` `yes` and `disableforwarding` `no`, prove its finding, and an `apt_setting` read of `boot-auto-security-updates` proves the other.
     Moving the file aside does not do it: `dpkg-query` then exits 1, the helper prints `not-installed`, and `version_below` is clean on it.
     The variant `ufw-allow-ssh` plants `firewall-ufw-rate-limit`: ufw is on, with the rules files that `ufw allow 22/tcp` writes.
     The variant `two-managers` plants `firewall-one-manager`: the same ufw beside the table of a clean machine.
@@ -2721,7 +2731,7 @@ Ubuntu 26.04 LTS adds three machines.
 
 ### Keeping the library's size manageable
 
-*   **Most checks are data.** 47 facts, 18 step types and 22 comparisons serve the 342 checks of [check_library_catalogue.md](check_library_catalogue.md).
+*   **Most checks are data.** 48 facts, 18 step types and 22 comparisons serve the 342 checks of [check_library_catalogue.md](check_library_catalogue.md).
     A new check in an existing fact and table is a few lines of TOML.
 *   **Root code changes are reviewed as root code.** A new fact, step type or table entry changes `crates/protocol` or `crates/helper`.
     AGENTS.md rule 3 gets a new condition: a change to either crate always needs the spec review.

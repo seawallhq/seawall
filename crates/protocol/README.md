@@ -89,6 +89,7 @@ The helper runs the programs of the program table, reads the files and passes th
     Also `package_versions` from the texts of `/var/lib/dpkg/status` and of dpkg's journal, whose files it applies in the order that the caller gives.
     Its module comment lists the rules of dpkg that it does not check, and the entries that it refuses and dpkg accepts.
 *   [src/parse/apt_sources.rs](src/parse/apt_sources.rs): `apt_sources` from the files of package sources, in both forms, `.list` and `.sources`.
+    Also `apt_sources_unsigned`, the sources with an option that turns the check of signatures off.
     It hides each part of a source that can hold a password or a token.
     It refuses a source whose password seems to continue in another field.
 *   [src/parse/ss.rs](src/parse/ss.rs): who can reach a port, from `ss -Hltn`, the first half of `listening`.

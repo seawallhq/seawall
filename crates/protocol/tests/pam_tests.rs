@@ -552,6 +552,10 @@ fn limits_lines() {
         ("maxlogins", "* x maxlogins 10", "10"),
         ("maxsyslogins", "* soft maxsyslogins 9", "9"),
         ("maxlogins", "* hard maxlogins unlimited", "unlimited"),
+        // pam_limits counts the logins only for a limit above 0, and refuses each login for 0.
+        ("maxlogins", "* hard maxlogins -5", "unlimited"),
+        ("maxsyslogins", "* hard maxsyslogins -2", "unlimited"),
+        ("maxlogins", "* hard maxlogins -0", "0"),
         ("nice", "* hard nice -5", "-5"),
         ("nice", "* hard nice -1", "-1"),
         ("nice", "* hard nice unlimited", "unset"),

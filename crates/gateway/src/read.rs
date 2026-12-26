@@ -991,6 +991,7 @@ mod tests {
             "sudo_rules",
             "package_versions",
             "apt_sources",
+            "apt_sources_unsigned",
             "kernel_release",
             "grub_password",
             "apparmor",

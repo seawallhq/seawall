@@ -215,7 +215,7 @@ It has six modes:
     `pam_stack` prints one rule per line, `absent` or `none`.
     `accounts`, `groups`, `shells`, `root_path` and `shell_settings` print one account, group, shell, folder or setting per line, and only `shells` can be `none`.
     `sudo_defaults` and `sudo_rules` print one setting or one command of a rule per line, or `none`.
-    `package_versions` prints one package per line, and `apt_sources` one package source per line, or `none`.
+    `package_versions` prints one package per line, and `apt_sources` and `apt_sources_unsigned` one package source per line, or `none`.
     `config_value` takes two argument words, a file id and a key.
     `approver_keys` prints `invalid <reason>` for an approvers file it refuses.
     Changes nothing: it writes no file, creates no temporary file and starts no long-running process.
@@ -599,7 +599,7 @@ They live in `crates/protocol`, and [check_library.md](check_library.md) extends
     [check_library.md](check_library.md), "Facts", gives their forms.
     `config_value <file id> <key>` (the effective value of a listed key of a configuration file, `present` for a key without a value, or `unset`).
     `pam_stack <service>` (the rules of a listed PAM service with its includes expanded, one per line as `<type> <control> <module> <arguments>`, `absent` or `none`).
-    `limits <item>` (the hard limit of the item for every user: a whole number, `unlimited` or `unset`).
+    `limits <item>` (the hard limit of the item for every user: a whole number, `unlimited` or `unset`, with `unlimited` for a negative `maxlogins` or `maxsyslogins`).
     The rules of these three are in [check_library.md](check_library.md), "Facts".
     `accounts` (one line of 15 fields per account of `/etc/passwd`, never a password hash).
     `groups` (`<name> <GID> <members or ->` per group).
@@ -615,7 +615,8 @@ They live in `crates/protocol`, and [check_library.md](check_library.md) extends
     `apt_sources` (`<type> <URI> <suite> <components>` for each enabled package source, one per line in the order in which apt reads them, or `none`.
     A user and password in a URI print as `***@`, and a query or a fragment does not print.
     Except for the public archives of Debian and Ubuntu, a path prints as `/***`, and a suite or a component with a path in it as `***`).
-    [check_library_advisories.md](check_library_advisories.md), "Facts", gives the fields of both.
+    `apt_sources_unsigned` (`<option> <type> <URI> <suite> <components>` for each enabled package source with the option `trusted` or `allow-insecure` set to yes, with the same hidden parts, or `none`).
+    [check_library_advisories.md](check_library_advisories.md), "Facts", gives the fields of the first two, and [check_library.md](check_library.md), "Kernel and boot values", the rules of the third.
     `sysctl <key>` (the running value of a kernel setting, `empty` or `absent`).
     `sysctl_persisted <key>` (the value that `systemd-sysctl` sets at boot, `empty` or `unset`).
     `kernel_release` (the release of the running kernel).
@@ -705,7 +706,7 @@ For a read that takes no argument, the key is the fact's name.
 A finding of a line comparison has other keys: `any_line` gives one item for each matching line, keyed by field 1 of the line, such as a keyword of `sshd_match_keywords` or a service of `active_units`, with all fields of the line in `fields`.
 For `unit`, whose field 1 is the unit file state, and for `file_meta`, whose field 1 is the file type, the key is the argument of the read.
 For `package_versions`, the key is `<name>:<architecture>`.
-For `sudo_rules` and `apt_sources`, the key is the whole line.
+For `sudo_rules`, `apt_sources` and `apt_sources_unsigned`, the key is the whole line.
 `has_line` gives one item for each matching line, keyed by the whole line, with empty `fields`.
 The plan of a finding item holds the words of the `apply` command form after the step type: none, the account name, or the port and the allowed addresses.
 

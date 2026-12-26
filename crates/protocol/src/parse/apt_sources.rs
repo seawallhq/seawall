@@ -2,8 +2,13 @@
 //! `/etc/apt/sources.list.d`, as apt reads them. A file has one of two forms ([`Format`]): one
 //! line per source, or deb822 entries of several fields.
 //!
-//! A malformed entry makes the fact unreadable. The names and values of options are not checked, so
-//! the fact prints a source that apt refuses for a bad `signed-by`. Eleven things that apt lets pass,
+//! `apt_sources_unsigned`: those of the sources with an option that turns the check of signatures off
+//! ([`OPTIONS`]). An option of a source that is on must be one of apt's plain words for yes and no.
+//! Any other value makes this fact unreadable, and `apt_sources` ignores it. apt ignores the field
+//! `Allow-Insecure` of a deb822 entry, which its manual names, and this fact prints it all the same.
+//!
+//! A malformed entry makes both facts unreadable. The names and values of other options are not
+//! checked, so a source prints that apt refuses for a bad `signed-by`. Eleven things that apt lets pass,
 //! always or in some entries, are refused:
 //!
 //! *   an empty suite or component
@@ -41,11 +46,16 @@
 //! lines stop at the output limit. So a long word that is hidden or refused costs no more than one that
 //! prints.
 
+use super::apt_config::yes_or_no;
 use super::{ParseError, is_space};
 use crate::facts::{MAX_OUTPUT, escape_with, valid_escaped};
 
 /// The types of a source.
 pub(crate) const TYPES: [&str; 2] = ["deb", "deb-src"];
+
+/// The options that turn the check of signatures off for one source, as a one-line entry names them.
+/// The field of a deb822 entry has the same name, in any case.
+pub(crate) const OPTIONS: [&str; 2] = ["trusted", "allow-insecure"];
 
 /// The schemes that name a path or a disc of the target and no host. apt takes them with `//` and
 /// without it.
@@ -76,6 +86,7 @@ const FORM: ParseError = ParseError("an apt source has an unexpected form");
 const TYPE: ParseError = ParseError("an apt source has an unknown type");
 const CREDENTIALS: ParseError =
     ParseError("an apt source has a user or password in an unexpected place");
+const OPTION: ParseError = ParseError("an option of an apt source is no plain yes or no");
 /// The value is over the output limit: the reason that the helper gives for such a value.
 const TOO_LONG: ParseError = ParseError("the value has an unexpected form");
 
@@ -109,7 +120,21 @@ pub fn source_format(name: &str) -> Option<Format> {
 /// one line `<type> <URI> <suite> <components>` per enabled source. A one-line entry gives one
 /// line, and a deb822 entry one per type, URI and suite.
 pub fn apt_sources(files: &[(Format, String)]) -> Result<String, ParseError> {
-    let mut value = Value(String::new());
+    read(files, false)
+}
+
+/// The value of `apt_sources_unsigned` from the same texts: `none`, or the lines of [`apt_sources`]
+/// for each source with an option of [`OPTIONS`] that is a yes, with the name of the option before the
+/// type. A source with both options gives two lines.
+pub fn apt_sources_unsigned(files: &[(Format, String)]) -> Result<String, ParseError> {
+    read(files, true)
+}
+
+fn read(files: &[(Format, String)], unsigned: bool) -> Result<String, ParseError> {
+    let mut value = Value {
+        text: String::new(),
+        unsigned,
+    };
     for (format, text) in files {
         if text.contains('\0') {
             return Err(FORM);
@@ -123,23 +148,51 @@ pub fn apt_sources(files: &[(Format, String)]) -> Result<String, ParseError> {
             Format::Deb822 => deb822(text, &mut value)?,
         }
     }
-    if value.0.is_empty() {
+    if value.text.is_empty() {
         return Ok("none".to_string());
     }
-    Ok(value.0)
+    Ok(value.text)
 }
 
+/// The values of [`OPTIONS`] of one source, each empty when the source does not set it.
+type Options = [Vec<u8>; OPTIONS.len()];
+
 /// The lines of the value so far.
-struct Value(String);
+struct Value {
+    text: String,
+    /// Whether the value is that of `apt_sources_unsigned`.
+    unsigned: bool,
+}
 
 impl Value {
+    /// What stands before the type in the lines of a source: nothing for `apt_sources`, or each option
+    /// that is a yes.
+    fn starts(&self, options: &Options) -> Result<Vec<String>, ParseError> {
+        if !self.unsigned {
+            return Ok(vec![String::new()]);
+        }
+        let mut starts = Vec::new();
+        for (name, value) in OPTIONS.iter().zip(options) {
+            if !value.is_empty() && yes_or_no(value).ok_or(OPTION)? {
+                starts.push(format!("{name} "));
+            }
+        }
+        Ok(starts)
+    }
+
     /// Adds one line per type, URI and suite. The URIs are printed ones.
     fn add_all(
         &mut self,
         kinds: &[&str],
         uris: &[String],
         words: &Words,
+        options: &Options,
     ) -> Result<(), ParseError> {
+        let starts = self.starts(options)?;
+        // A source without a line costs nothing, however many types, URIs and suites it has.
+        if starts.is_empty() {
+            return Ok(());
+        }
         let [local, public, other] =
             [Host::Local, Host::Public, Host::Other].map(|host| words.printed(host));
         for kind in kinds {
@@ -150,7 +203,9 @@ impl Value {
                     Host::Other => &other,
                 };
                 for suite in suites {
-                    self.add([kind, uri, suite, components])?;
+                    for start in &starts {
+                        self.add(start, [kind, uri, suite, components])?;
+                    }
                 }
             }
         }
@@ -159,14 +214,15 @@ impl Value {
 
     /// Adds a line of printed fields. It fails once the value, with its line feed, is over the
     /// output limit, so a short file with a large product of fields ends at once.
-    fn add(&mut self, fields: [&str; 4]) -> Result<(), ParseError> {
-        if !self.0.is_empty() {
-            self.0.push('\n');
+    fn add(&mut self, start: &str, fields: [&str; 4]) -> Result<(), ParseError> {
+        if !self.text.is_empty() {
+            self.text.push('\n');
         }
         let line = fields.join(" ");
-        count(line.len());
-        self.0.push_str(&line);
-        if self.0.len() >= MAX_OUTPUT {
+        count(start.len() + line.len());
+        self.text.push_str(start);
+        self.text.push_str(&line);
+        if self.text.len() >= MAX_OUTPUT {
             return Err(TOO_LONG);
         }
         Ok(())
@@ -474,8 +530,9 @@ fn one_line(line: &str, value: &mut Value) -> Result<(), ParseError> {
         return Err(TYPE);
     }
     let mut rest = trim_start(rest.as_bytes());
-    if let Some(options) = rest.strip_prefix(b"[") {
-        rest = after_options(options)?;
+    let mut options = Options::default();
+    if let Some(text) = rest.strip_prefix(b"[") {
+        rest = after_options(text, &mut options)?;
     }
     let source = escaped(&word(&mut rest)?.ok_or(FORM)?, b"");
     let printed = hide(&source)?;
@@ -493,12 +550,13 @@ fn one_line(line: &str, value: &mut Value) -> Result<(), ParseError> {
     {
         return Err(CREDENTIALS);
     }
-    value.add_all(&[kind], &[printed], &words)
+    value.add_all(&[kind], &[printed], &words, &options)
 }
 
 /// The text after the options, which start after their `[`. Each option is `<key>=<value>`, and the
-/// last one can have the `]` at its end.
-fn after_options(options: &[u8]) -> Result<&[u8], ParseError> {
+/// last one can have the `]` at its end. The last value of each of [`OPTIONS`] goes into `found`. apt
+/// takes their names only in lower case.
+fn after_options<'a>(options: &'a [u8], found: &mut Options) -> Result<&'a [u8], ParseError> {
     let mut rest = trim_start(options);
     while rest.first() != Some(&b']') {
         let mut option = word(&mut rest)?.ok_or(FORM)?;
@@ -516,7 +574,12 @@ fn after_options(options: &[u8]) -> Result<&[u8], ParseError> {
             rest = &options[end..];
         }
         match option.iter().position(|&c| c == b'=') {
-            Some(at) if at > 0 && at + 1 < option.len() => {}
+            Some(at) if at > 0 && at + 1 < option.len() => {
+                let (key, value) = (&option[..at], &option[at + 1..]);
+                if let Some(i) = OPTIONS.iter().position(|name| name.as_bytes() == key) {
+                    found[i] = value.to_vec();
+                }
+            }
             _ => return Err(FORM),
         }
     }
@@ -570,7 +633,7 @@ fn hex(digit: u8) -> Option<u8> {
         .and_then(|d| u8::try_from(d).ok())
 }
 
-/// The fields of a deb822 entry that the fact reads, each as its words.
+/// The fields of a deb822 entry that the facts read, each as its words.
 #[derive(Default)]
 struct Entry<'a> {
     types: Option<Vec<&'a str>>,
@@ -578,16 +641,21 @@ struct Entry<'a> {
     suites: Option<Vec<&'a str>>,
     components: Option<Vec<&'a str>>,
     enabled: Option<Vec<&'a str>>,
+    /// The fields of [`OPTIONS`].
+    options: [Option<Vec<&'a str>>; OPTIONS.len()],
 }
 
 impl<'a> Entry<'a> {
     fn field(&mut self, name: &str) -> Option<&mut Option<Vec<&'a str>>> {
+        let [trusted, allow_insecure] = &mut self.options;
         let fields = [
             ("Types", &mut self.types),
             ("URIs", &mut self.uris),
             ("Suites", &mut self.suites),
             ("Components", &mut self.components),
             ("Enabled", &mut self.enabled),
+            (OPTIONS[0], trusted),
+            (OPTIONS[1], allow_insecure),
         ];
         fields
             .into_iter()
@@ -621,7 +689,10 @@ impl<'a> Entry<'a> {
             return Err(CREDENTIALS);
         }
         let uris = uris.into_iter().map(uri).collect::<Result<Vec<_>, _>>()?;
-        value.add_all(&types, &uris, &Words::new(&suites, &components)?)
+        let options = self
+            .options
+            .map(|words| words.unwrap_or_default().join(" ").into_bytes());
+        value.add_all(&types, &uris, &Words::new(&suites, &components)?, &options)
     }
 }
 
