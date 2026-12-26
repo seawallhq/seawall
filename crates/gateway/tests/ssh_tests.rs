@@ -687,7 +687,8 @@ fn a_server_that_sends_nothing_back() {
     }
     let silent = SshConfig {
         port: address.port(),
-        connect_timeout: second,
+        // A shorter time would prove nothing.
+        connect_timeout: 4 * second,
         ..config(&server, &key)
     };
     assert_eq!(unreachable(&silent), (false, true));

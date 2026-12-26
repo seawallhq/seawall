@@ -51,7 +51,7 @@ If a fix was undone after the last check, the row says so. The server stays in t
 
 If undoing a fix failed or did not end, nobody knows whether the fix is still there. A server that was clean then moves to "Not checked" until the next check.
 
-"Checked" gives the time of the last complete check, in the time zone of your browser. For a failed check, it says since when the check fails for the same reason. The page gets new results by itself. While a check runs, the top of the page counts the servers whose check has begun.
+"Checked" gives the time of the last complete check, in the time zone of your browser. For a failed check, it says since when the check fails for the same reason. That time also starts again when a server that answered stops answering, or the other way round. The page gets new results by itself. While a check runs, the top of the page counts the servers whose check has begun.
 
 ### Read a line
 
@@ -65,7 +65,7 @@ A line can also have words on it:
 
 *   **No answer since 18:41.** The server sent nothing back since that time. It can be off, or a firewall can drop the connection. These words stand only in the 24-hour view, after more than 6 hours, and where they fit.
 *   **No change in 24 hours.** Seawall looked at the server in the last 24 hours. Its state is the same in the whole view. In the other views, the words name 7 or 30 days.
-*   **No change since the last check, 2 days ago.** Nobody has looked at the server since then.
+*   **No change since the last check, 2 days ago.** Seawall completed no check of the server since then. A later re-test that did not reach the server does not count.
 
 A server that refuses the connection or the sign-in did answer, so it never gets the words "No answer". Seawall also leaves them out when it cannot tell whether the server answered.
 

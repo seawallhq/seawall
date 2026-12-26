@@ -116,6 +116,8 @@ impl Contact {
         let kind = match line["kind"].as_str()? {
             "read" => ContactKind::Read,
             "check" if line["outputs"]["check"].is_string() => ContactKind::Read,
+            // The gateway made no connection, because it could not load its own key.
+            "check" if line["outputs"]["reason"] == "read_key_invalid" => ContactKind::Other,
             "check" => ContactKind::Whole(Whole::of(line)),
             "refusal" => {
                 let whole = Whole::of(line);

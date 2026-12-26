@@ -159,7 +159,7 @@ The passing line also holds `host_key` and `helper_checksum`. The refusal lines 
 
 A `check_failed` line of the gate holds `reason` and `detail`. [agents.md](agents.md), "The scope_check operation", gives the reasons. When the target refuses the sign-in, the reason is `auth_refused`. Earlier gateways wrote `unreachable` for that case too.
 
-A line with the reason `unreachable` can also hold `"no_answer":true`. The gateway writes this field only when nothing came back from any address of the target. A connection that timed out counts. "Host unreachable" counts only when the gateway's own machine or a router reports it. The gateway can tell that on Linux only. A line without the field does not say whether the target answered.
+A line with the reason `unreachable` can also hold `"no_answer":true`. The gateway writes this field only when nothing came back from any address of the target. A connection that timed out counts only when it had at least 3 seconds. "Host unreachable" counts only when the gateway's own machine or a router reports it. The gateway can tell that on Linux only. A line without the field does not say whether the target answered.
 
 The passing line of `scope_check` also holds `approver_keys`: the approver keys of the tool's machine that the target lacks, and the revoked keys that it still enrolls. When the gateway did not compare the keys, the field gives the reason. It holds key ids and fingerprints only, and [agents.md](agents.md), "The scope_check operation", gives its fields. The passing lines of `check`, `retest` and `fix_plan` do not hold it.
 

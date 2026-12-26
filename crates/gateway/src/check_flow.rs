@@ -14,10 +14,10 @@
 //! `os_release` first, then each read of the checks once, in check-id order and read order. Both
 //! evaluate the checks with `Check::evaluate`, a required check before the checks that require it.
 //! `run` takes the read as a function, so the unit tests give it a fake read with no SSH. After a
-//! read ends as `unreachable` or `host_key_mismatch`, `run` connects to the target no more: each
-//! remaining read fails with the cut-off reason, so an unreachable target costs one timeout. When
-//! `os_release` gives no distribution, `run` tries no read of a check either, because no check
-//! can be evaluated.
+//! read ends as `unreachable`, `auth_refused` or `host_key_mismatch`, `run` connects to the target
+//! no more: each remaining read fails with the cut-off reason. So an unreachable target costs one
+//! timeout, and a refused sign-in is not repeated. When `os_release` gives no distribution, `run`
+//! tries no read of a check either, because no check can be evaluated.
 
 use std::collections::{BTreeMap, BTreeSet};
 

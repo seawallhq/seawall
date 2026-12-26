@@ -258,6 +258,11 @@ fn closed_early(error: &russh::Error, key_seen: bool) -> bool {
     closed && !key_seen
 }
 
+/// A connect that ran out of time proves that the server is silent only when it had this much time. It
+/// is enough for a second try of the system and a slow answer. A slow name lookup or a name with many
+/// addresses can leave less.
+const SILENT_AFTER: Duration = Duration::from_secs(3);
+
 /// An ICMP or ICMPv6 message that ended a connect.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Icmp {
@@ -269,19 +274,20 @@ struct Icmp {
 /// What the connect to one address of a server gave, when it did not open.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Tried {
-    /// The connect used up its share of the time.
-    TimedOut,
+    /// The connect used up its share of the time, which was this long.
+    TimedOut(Duration),
     /// The system ended it with this error. The message is the one that the system kept for it.
     Failed(ErrorKind, Option<Icmp>),
 }
 
 /// Whether nothing at all came back from the server: every address was tried, and each connect timed
-/// out or ended with the message "host unreachable" of another machine. That message is the failed
-/// neighbour lookup of this machine or the answer of a router. The error `HostUnreachable` alone is no
-/// proof, because a firewall on a server that is on gives the same error.
+/// out after [`SILENT_AFTER`] or more, or ended with the message "host unreachable" of another machine.
+/// That message is the failed neighbour lookup of this machine or the answer of a router. The error
+/// `HostUnreachable` alone is no proof, because a firewall on a server that is on gives the same error.
 fn no_answer(addresses: &[SocketAddr], tried: &[Tried]) -> bool {
     let silent = |(address, tried): (&SocketAddr, &Tried)| match tried {
-        Tried::TimedOut | Tried::Failed(ErrorKind::TimedOut, _) => true,
+        Tried::TimedOut(share) => *share >= SILENT_AFTER,
+        Tried::Failed(ErrorKind::TimedOut, _) => true,
         Tried::Failed(ErrorKind::HostUnreachable, Some(icmp)) => {
             // "Host unreachable" of ICMP, and "address unreachable" of ICMPv6.
             let wanted = if address.is_ipv4() { (3, 1) } else { (1, 3) };
@@ -316,14 +322,15 @@ async fn first_open<S>(
             last = None;
             break;
         }
-        match tokio::time::timeout(left / waiting, connect(*address)).await {
+        let share = left / waiting;
+        match tokio::time::timeout(share, connect(*address)).await {
             Ok(Ok(opened)) => return Ok(opened),
             Ok(Err((error, icmp))) => {
                 tried.push(Tried::Failed(error.kind(), icmp));
                 last = Some(error);
             }
             Err(_) => {
-                tried.push(Tried::TimedOut);
+                tried.push(Tried::TimedOut(share));
                 last = None;
             }
         }
@@ -1021,7 +1028,7 @@ mod tests {
             Tried::Failed(HostUnreachable, Some(Icmp { kind, code, sender }))
         };
         let failed = |kind| Tried::Failed(kind, None);
-        let silent = Tried::TimedOut;
+        let silent = Tried::TimedOut(SILENT_AFTER);
         let rows: &[(&[SocketAddr], &[Tried], bool)] = &[
             (&[server], &[silent], true),
             (&[server], &[failed(ErrorKind::TimedOut)], true),
@@ -1081,6 +1088,12 @@ mod tests {
             let failed = failed.err().unwrap();
             assert!(failed.no_answer && failed.error.is_none());
             assert_eq!(start.elapsed(), limit);
+            // A slow name lookup left only a moment, in which a server that is on cannot answer.
+            let failed = first_open(&addresses[..1], end_of(limit / 200), silent).await;
+            assert!(!failed.err().unwrap().no_answer);
+            // The time was enough for one address, but not for two.
+            let failed = first_open(&addresses, end_of(limit / 2), silent).await;
+            assert!(!failed.err().unwrap().no_answer);
         });
     }
 

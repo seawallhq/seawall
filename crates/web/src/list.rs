@@ -268,7 +268,9 @@ impl<'a> Own<'a> {
         let Some(server) = failed.filter(|server| server.word == Word::CheckFailed) else {
             return lane.since;
         };
-        if server.lines.no_checks.is_some() {
+        // A target line that is only not checked stands beside the checks that failed.
+        let whole = server.lines.no_checks.as_ref();
+        if whole.is_some_and(|whole| whole.state != "not_checked") {
             return self.known_place(&self.began(server)?.at);
         }
         let parts = self.parts();
@@ -347,14 +349,18 @@ impl<'a> Own<'a> {
         })
     }
 
-    /// The word in the list. The last check of a server says nothing about now when a kept fix began to
-    /// leave after it and no line says how that ended.
-    fn listed_word(&self, server: &Server, lane: &Lane) -> Word {
-        let leaving = |left: &Left| !left.undone;
-        let left = lane.left.iter().any(leaving) || self.all_left(server).iter().any(leaving);
-        match server.word {
-            Word::Clean if left => Word::NotChecked,
-            word => word,
+    /// The word in the list, and the fix that the row names. The last check of a server says nothing about
+    /// now when a kept fix began to leave after it and no line says how that ended. So the row names such
+    /// a fix before one that is undone.
+    fn listed(&self, server: &Server, lane: &Lane) -> (Word, Option<Left>) {
+        let left = self.server_left(lane).map(|left| {
+            let all = self.all_left(server).into_iter().chain([left]);
+            let leaving = all.filter(|left| !left.undone);
+            leaving.max_by_key(|left| left.line.seq).unwrap_or(left)
+        });
+        match (server.word, left) {
+            (Word::Clean, Some(Left { undone: false, .. })) => (Word::NotChecked, left),
+            (word, left) => (word, left),
         }
     }
 
@@ -455,11 +461,11 @@ fn row(own: &Own) -> Value {
         })
         .collect();
     let whole = server.lines.no_checks.as_ref();
-    let left = own.server_left(&lane);
+    let (word, left) = own.listed(server, &lane);
     json!({
         "name": name,
         "line": own.newest_line(),
-        "word": lane::name(own.listed_word(server, &lane)),
+        "word": lane::name(word),
         "old": server.old,
         // A time after now is the time of a wrong clock.
         "checked": age(checked, own.now).0,

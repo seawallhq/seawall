@@ -185,6 +185,7 @@ fn line(time: &str, action: &str, id: &str, server: &str, check: &str, state: &s
             line
         }
         "host_key_mismatch" => whole(time, action, id, server, "refused", state),
+        "no_checks_for_distribution" => whole(time, action, id, server, "not_checked", state),
         reason => whole(time, action, id, server, "check_failed", reason),
     }
 }
@@ -409,7 +410,7 @@ fn a_failure_begins_where_its_reason_began() {
         Option<u64>,
         Option<u64>,
     );
-    let cases: [Case; 17] = [
+    let cases: [Case; 19] = [
         (
             "at the last try",
             |r| {
@@ -475,6 +476,20 @@ fn a_failure_begins_where_its_reason_began() {
                 r.check(&ago(10), &[("a", REFUSED)]);
                 let outputs = json!({"reason": "stopped"});
                 r.add([said(7, Kind::Refusal, "fix_plan", outputs)]);
+                r.check(&ago(5), &[("a", REFUSED)]);
+            },
+            "check_failed",
+            Some(10),
+            None,
+        ),
+        (
+            "at a line for which the gateway made no connection",
+            |r| {
+                r.check(&ago(10), &[("a", REFUSED)]);
+                let outputs = json!({"reason": "read_key_invalid"});
+                let line = said(7, Kind::Check, "scope_check", outputs);
+                let state = State::from_name("check_failed");
+                r.add([Event { state, ..line }]);
                 r.check(&ago(5), &[("a", REFUSED)]);
             },
             "check_failed",
@@ -577,6 +592,17 @@ fn a_failure_begins_where_its_reason_began() {
             None,
         ),
         (
+            "a failed check at the last line about its distribution",
+            |r| {
+                let lines = [("", "no_checks_for_distribution"), (LOGIN, "check_failed")];
+                r.check(&ago(10), &[("a", &lines)]);
+                r.check(&ago(5), &[("a", &lines)]);
+            },
+            "check_failed",
+            Some(10),
+            None,
+        ),
+        (
             "a failed check while the server had a problem",
             |r| {
                 let both = [(LOGIN, "finding"), (ROOT, "check_failed")];
@@ -638,20 +664,27 @@ fn said(hours: u64, kind: Kind, action: &str, outputs: Value) -> Event {
     Event { corr: None, ..line }
 }
 
-/// Fault: a server looks clean while nobody knows whether its fix is still there, or a problem hides
-/// behind that.
+/// Fault: a server looks clean while nobody knows whether its fix is still there, a problem hides
+/// behind that, or the row names only the fix that was undone.
 #[test]
 fn a_server_whose_undo_did_not_end_is_not_clean() {
-    // The state of the reverse of the fix for `LOGIN` and of the one for `ROOT`, and the last word
-    // about another check.
+    // The state of the reverse of the fix for `LOGIN` and of the one for `ROOT`, the last word about
+    // another check, and then the word and the `left` of the row.
+    let (undone, leaving) = (Some("undone"), Some("leaving"));
     let cases = [
-        (Some("reversed"), None, "clean", "clean"),
-        (Some("failed"), None, "clean", "not_checked"),
-        (Some("intent"), None, "clean", "not_checked"),
-        (Some("reversed"), Some("failed"), "clean", "not_checked"),
-        (Some("failed"), None, "finding", "problem"),
+        (Some("reversed"), None, "clean", "clean", undone),
+        (Some("failed"), None, "clean", "not_checked", leaving),
+        (Some("intent"), None, "clean", "not_checked", leaving),
+        (
+            Some("reversed"),
+            Some("failed"),
+            "clean",
+            "not_checked",
+            leaving,
+        ),
+        (Some("failed"), None, "finding", "problem", None),
     ];
-    for (login, root, other, word) in cases {
+    for (login, root, other, word, left) in cases {
         let mut record = Record::new(&["a"]);
         record.check(&ago(10), &[("a", TWO)]);
         for (id, check) in [("p-1", LOGIN), ("p-2", ROOT)] {
@@ -680,6 +713,12 @@ fn a_server_whose_undo_did_not_end_is_not_clean() {
         }
         let row = record.row("a");
         assert_eq!(row["word"], word, "{login:?} {root:?} {other}");
+        // The last check gets old, and the row still names the same fix.
+        for now in [NOW, NOW + 2 * DAY] {
+            let list = record.list_of(&Live::default(), true, now);
+            let own = &list.servers["a"]["left"];
+            assert_eq!(*own, json!(left), "{login:?} {root:?} {other} {now}");
+        }
     }
 }
 

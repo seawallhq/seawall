@@ -916,6 +916,7 @@ The other built-in checks are in [check_library_catalogue.md](check_library_cata
         The target's state and reason stay those of the gate.
     *   When the tool cannot tell, the line is a `check` with state `check_failed` and a reason: `read_key_invalid` (no connection made), `unreachable` (a timeout, a refused connection or one that broke off), `auth_refused` (the target refused the sign-in), `cannot_read` (the helper exited 1), `cannot_tell` (it exited 1 because it does not know what a line of a file does, and the detail names the file and the line), `helper_refused` (it exited 64, and not for a fact or an id that it does not know) or `helper_failed` (any other exit, no exit status, output over the limit of the fact, output that is not UTF-8, no value, or more than one line from a fact of one line).
         An `unreachable` line has `"no_answer": true` only when nothing came back from any address of the target.
+        A connect that timed out proves that only when it had at least 3 seconds.
         A line without the field does not say whether the target answered.
         A socket that cannot be reached makes the helper exit 1, which the record shows as `cannot_read` with the path of the socket.
         An answer that is cut makes it exit 4, which is `helper_failed`.
@@ -1704,7 +1705,7 @@ The versions were checked on 2026-12-18.
 | Generated input for the tests of the readers of server text | `proptest` | Yes | 1.12.0 with `default-features = false` and the feature `std`, only in tests. It makes a failing input smaller, and it runs on the pinned compiler, while `cargo-fuzz` needs a nightly one |
 | Passphrase prompt without echo | `rpassword` | Yes | 7.5.5, in the command line |
 | Random keys, the installation identifier, and the port, the code and the key of the page | `rand` | Yes | 0.10.5. `rand::rng()` is a cryptographic generator seeded from the operating system |
-| Caller's user and groups, record lock, record files in the open folder, stop signals of the gateway, owners and modes of `init`, the clock and the user check of the page | `nix` | Yes | 0.32.0 with the feature `fs` in `evidence`, `fs`, `signal`, `socket` and `user` in the gateway, `socket` and `user` in the executor, `fs` and `user` in the command line, and `socket`, `time` and `user` in `web` |
+| Caller's user and groups, record lock, record files in the open folder, stop signals of the gateway, owners and modes of `init`, the clock and the user check of the page | `nix` | Yes | 0.32.0 with the feature `fs` in `evidence`, `fs`, `net`, `signal`, `socket`, `uio` and `user` in the gateway, `socket` and `user` in the executor, `fs` and `user` in the command line, and `socket`, `time` and `user` in `web` |
 | Head of an HTTP request to the page | `httparse` | Yes, already used through `ureq` | 1.10.1, checked on 2026-12-24. The server around it is own code in `crates/web`, because a framework brings more code than one page needs |
 
 The page of `web/` uses npm packages, which its lock file pins: `solid-js`, `@solidjs/web` and `@solidjs/signals` 2.0.6 in the browser, `@solidjs/compiler` 2.0.5, `esbuild` 0.28.2 and `typescript` 7.1.2 for the build only, and `playwright-core` 1.66.1 for the tests only.
@@ -2454,6 +2455,7 @@ The data is a library that reads the record itself, checks every line and folds 
         So a line of a run that never ended counts, and so does a line of `scope_check` or `fix_plan`.
         "No answer" ends at every line about the server that does not have `no_answer`.
         Another reason of a failed gate ends only at a read, or at a gate line with another result.
+        A line of `scope_check` or `fix_plan` with `read_key_invalid` does not end it, because the gateway made no connection.
     *   Runs.
         The phase "started" says only that the record holds no end line.
         A gateway that was killed, or whose record write failed, leaves such a run until a later run of the same action starts.
@@ -2486,6 +2488,7 @@ The data is a library that reads the record itself, checks every line and folds 
     `no_answer_since` has that time only while the newest line about the server is a no-answer.
     `looked` is the time of the newest moment, also of a re-test.
     A clean server is Not checked in the list when the reverse of a kept fix began after its last check and did not end with `reversed`.
+    When another fix of that server was undone, its row still names the reverse that did not end.
     The answer about one server keeps the word of the last check, with the reverse beside it.
     The problems of a server come in the order of exposure of `report`, and then of the check id.
     A lane goes back 30 days, with at most one check an hour, or one in 5 minutes in the last day.
