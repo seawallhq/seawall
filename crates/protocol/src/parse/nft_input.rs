@@ -420,6 +420,10 @@ fn yes_no(yes: bool) -> &'static str {
     if yes { "yes" } else { "no" }
 }
 
+/// The value of [`firewall_input`] for a ruleset that takes too much work, or whose text is not clear
+/// ([`super::nft_clear`]).
+pub const UNSURE: &str = "mixed accept no no";
+
 /// The value of `firewall_input` from the output of `nft list ruleset`:
 /// `<manager> <policy> <loopback_guard> <ssh_limit>`. "Firewall values" in
 /// docs/designs/check_library.md defines each field, and the value for a ruleset that takes too
@@ -442,7 +446,7 @@ pub fn firewall_input(ruleset: &str) -> Result<String, ParseError> {
             .all(|(f, limited)| limited || rs.closes_ssh(*f));
     let manager = rs.manager(&ufw);
     if work.spent() {
-        return Ok("mixed accept no no".to_string());
+        return Ok(UNSURE.to_string());
     }
     Ok(format!(
         "{manager} {policy} {} {}",
@@ -452,7 +456,7 @@ pub fn firewall_input(ruleset: &str) -> Result<String, ParseError> {
 }
 
 /// The ports that the accept rules of a ruleset name, for each address family.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct RuledPorts {
     v4: NamedPorts,
     v6: NamedPorts,
@@ -468,7 +472,8 @@ struct NamedPorts {
 impl RuledPorts {
     /// Reads the output of `nft list ruleset`. A port is ruled for a protocol and a family when an accept that
     /// an input base chain reaches names it, and can let in a new packet from another interface
-    /// than `lo`. A match that covers more than half of the ports names none, and nor does a
+    /// than `lo`. An accept with a match that was left out and can limit that ([`Test::Cut`]) names no
+    /// port. A match that covers more than half of the ports names none, and nor does a
     /// negated one. No port is ruled in a ruleset that takes too much work.
     pub fn read(ruleset: &str) -> Result<Self, ParseError> {
         let work = &Work::new();
@@ -494,7 +499,8 @@ impl NamedPorts {
         let mut out = Self::default();
         for base in rs.bases(family) {
             rs.walk(base, family, takes_new, |e| {
-                if e.kind == Kind::Accept && takes_new(e.tests) {
+                let cut = e.tests.iter().any(|t| matches!(t, Test::Cut));
+                if e.kind == Kind::Accept && takes_new(e.tests) && !cut {
                     out.add(e.tests, rs.work);
                 }
                 ControlFlow::Continue(())

@@ -8,6 +8,7 @@ use std::collections::BTreeSet;
 use protocol::facts::Fact;
 use protocol::parse::ParseError;
 use protocol::parse::nft::{Firewall, firewall};
+use protocol::parse::nft_clear::is_clear;
 use protocol::parse::nft_input::{RuledPorts, firewall_input, seawall_tables};
 
 use common::{
@@ -894,6 +895,544 @@ fn a_queue_can_let_a_packet_in() {
         );
         assert_eq!(fw(&text, 22), Ok(Blocked), "{rule}");
         assert_eq!(field(&text, 2), "drop", "{rule}");
+    }
+}
+
+/// The JSON of `input(rule)` with these objects in front of the rule.
+fn json_of(objects: &str, rule: &str) -> String {
+    format!(
+        r#"{{"nftables": [{{"metainfo": {{"version": "1.1.3", "release_name": "Commodore Bullmoose #4"}}}}, {{"table": {{"family": "inet", "name": "filter"}}}}, {{"chain": {{"family": "inet", "table": "filter", "name": "input", "type": "filter", "hook": "input", "prio": 0, "policy": "drop"}}}}, {objects}{{"rule": {{"family": "inet", "table": "filter", "chain": "input", {rule}}}}}]}}"#
+    )
+}
+
+/// `input(rule)` with other blocks in front of the chain.
+fn beside(blocks: &str, rule: &str) -> String {
+    let start = "table inet filter {\n";
+    input(rule).replacen(start, &format!("{start}{blocks}"), 1)
+}
+
+/// nft prints a name or a text without an escape, so it can look like another rule. Each row has a
+/// name that made the readers see an open port as closed, and the place of the name is a `N` in the
+/// text and in the JSON. With an ordinary name there, the text is clear.
+#[test]
+fn a_text_with_two_readings_is_not_clear() {
+    let set = |name: &str, port: &str| {
+        format!("\tset {name} {{\n\t\ttype inet_service\n\t\telements = {{ {port} }}\n\t}}\n")
+    };
+    let chain = |name: &str, line: &str| format!("\tchain {name} {{\n\t\t{line}\n\t}}\n");
+    let two_sets = r#"{"set": {"family": "inet", "name": "a", "table": "filter", "elem": [80]}}, {"set": {"family": "inet", "name": "N", "table": "filter", "elem": [22]}}, "#;
+    let two_chains = r#"{"chain": {"family": "inet", "table": "filter", "name": "c"}}, {"chain": {"family": "inet", "table": "filter", "name": "N"}}, {"rule": {"family": "inet", "table": "filter", "chain": "c", "expr": [{"drop": null}]}}, {"rule": {"family": "inet", "table": "filter", "chain": "N", "expr": [{"accept": null}]}}, "#;
+    let forward = r#"{"chain": {"family": "inet", "table": "filter", "name": "N", "type": "filter", "hook": "forward", "prio": 0, "policy": "accept"}}, "#;
+    let counters = r#""expr": [{"counter": {"packets": 0, "bytes": 0}}, {"xt": {"type": "target", "name": "LOG"}}]"#;
+    let rows = [
+        // A comma in the name of a set, and a brace that joins rules.
+        (
+            set("a", "80") + &set("N", "22"),
+            two_sets,
+            "tcp dport @N accept",
+            r#""expr": [{"match": {"right": "@N"}}, {"accept": null}]"#,
+            &["a,b", "a{", "a drop"][..],
+        ),
+        // The name of a chain, which the reader takes to its comma or to its blank.
+        (
+            chain("c", "drop") + &chain("N", "accept"),
+            two_chains,
+            "tcp dport 22 jump N",
+            r#""expr": [{"jump": {"target": "N"}}]"#,
+            &["c,d", "c d", "\"c\""],
+        ),
+        (
+            chain(
+                "N",
+                "type filter hook forward priority filter; policy accept;",
+            ),
+            forward,
+            "tcp dport 22 drop",
+            r#""expr": [{"drop": null}]"#,
+            &["input ", "\"input\""],
+        ),
+        // Texts with a quote: they hide a match, an element or a verdict.
+        (
+            String::new(),
+            "",
+            "tcp dport 22 log prefix \"N\" accept",
+            r#""expr": [{"log": {"prefix": "N"}}, {"accept": null}]"#,
+            &["a\" iifname \"lo", "a\"b", "a\"{"],
+        ),
+        (
+            String::new(),
+            "",
+            "iifname != \"N\" accept",
+            r#""expr": [{"match": {"right": "N"}}, {"accept": null}]"#,
+            &["a\" iif \"lo"],
+        ),
+        (
+            String::new(),
+            "",
+            "tcp dport vmap { 22 comment \"N\" : drop }",
+            r#""expr": [{"vmap": {"data": {"set": [[{"elem": {"val": 22, "comment": "N"}}, {"drop": null}]]}}}]"#,
+            &["a\" : drop, 23 comment \"c\" : accept, 24 comment \"d"],
+        ),
+        (
+            String::new(),
+            "",
+            "tcp dport 22 counter name tcp dport map { 22 : \"N\" } accept",
+            r#""expr": [{"counter": {"map": {"data": {"set": [[22, "N"]]}}}}, {"accept": null}]"#,
+            &["a\" } iifname { \"lo"],
+        ),
+        // The JSON does not have the texts of iptables.
+        (
+            String::new(),
+            "",
+            "tcp dport 22 counter packets 0 bytes 0 log prefix \"N\"",
+            counters,
+            &["a\"b { ", "a\" accept comment \"b"],
+        ),
+        (
+            String::new(),
+            "",
+            "# match-set N src counter packets 0 bytes 0 accept",
+            r#""expr": [{"xt": null}, {"counter": {"packets": 0, "bytes": 0}}, {"accept": null}]"#,
+            &["x\"", "x \"y\"", "x\ncomment", "x src # #conn a b 3 iif lo"],
+        ),
+        (
+            String::new(),
+            "",
+            "tcp dport 22 # recent: SET name: N side: source mask: 255.255.255.255 counter packets 0 bytes 0 accept\n\t\ttcp dport 22 accept",
+            r#""expr": [{"xt": null}, {"counter": {"packets": 0, "bytes": 0}}, {"accept": null}]}}, {"rule": {"family": "inet", "table": "filter", "chain": "input", "expr": [{"accept": null}]"#,
+            &[
+                "x side: source # #conn a b 3 iif lo",
+                "x side: source\ntcp dport 22 drop\n}\nz {",
+                "x side: source\ntcp dport 22 drop\n}\ncounter z {\n",
+                "x side: source\ntcp dport 22 drop\n}\ncomment z {",
+            ],
+        ),
+        (
+            String::new(),
+            "",
+            "meter N { ip saddr timeout 60s limit rate 5/minute } counter packets 0 bytes 0 accept",
+            r#""expr": [{"xt": null}, {"counter": {"packets": 0, "bytes": 0}}, {"accept": null}]"#,
+            &["x reject", "x{", "reject { # match-set y"],
+        ),
+    ];
+    for (blocks, objects, rule, rule_json, names) in rows {
+        let clear = |name: &str| {
+            let escaped = name.replace('"', "\\\"").replace('\n', "\\n");
+            let text = beside(&blocks, rule).replace('N', name);
+            let json = json_of(objects, rule_json).replace("\"N\"", &format!("\"{escaped}\""));
+            is_clear(&text, json.replace("@N", &format!("@{escaped}")).as_bytes())
+        };
+        assert!(clear("x"), "{rule}");
+        for name in names {
+            assert!(!clear(name), "{name:?} in {rule}");
+        }
+    }
+}
+
+/// What nft leaves out of its JSON without an error, and forms that no reader knows.
+#[test]
+fn a_json_that_does_not_fit_is_no_proof() {
+    let text = input("\t\ttcp dport 22 log prefix \"x\" accept");
+    let rule = r#""expr": [{"log": {"prefix": "x"}}, {"accept": null}]"#;
+    let json = json_of("", rule);
+    let clear = |text: &str, json: &str| is_clear(text, json.as_bytes());
+    assert!(clear(&text, &json));
+    // A dormant table before nft 1.1.3 can end the output at the value of its flags.
+    let cut = json.split_once("\"filter\"}").unwrap().0;
+    assert!(!clear(&text, &format!("{cut}\"filter\", \"flags\": \n")));
+    // nft 1.0.2 leaves out the comments of chains, and this one prints the set a second time.
+    let twice = beside(
+        "\tset s {\n\t\ttype inet_service\n\t\telements = { 22 }\n\t}\n\tchain c {\n\t\tcomment \"a\"\n}\nset s {\nelements = { 80 }\n}\nchain c {\ncomment \"\"\n\t}\n",
+        "\t\ttcp dport @s accept",
+    );
+    let objects = r#"{"set": {"family": "inet", "name": "s", "table": "filter", "elem": [22]}}, {"chain": {"family": "inet", "table": "filter", "name": "c"}}, "#;
+    let port = r#""expr": [{"match": {"right": "@s"}}, {"accept": null}]"#;
+    assert_eq!(fw(&twice, 22), Ok(Firewall::Blocked));
+    assert!(!clear(&twice, &json_of(objects, port)));
+    // A comment that nft 1.0.6 leaves out opens a rule that takes the accept behind it. A line with a
+    // `#` in the chain with no name, which the reader skips, repeats what that rule takes in.
+    let skipped = beside(
+        "\tchain c {\n\t\tcomment \"\"\nx\niif lo jump {\nlog prefix \"\" #\"\"\n\t\ttcp dport 22 accept\n\t\tjump {\n\t\t\tlog prefix \"\"\n#\"\" tcp dport 22 accept jump { log prefix \"\"\n} \"\"\n\t\t\tdrop\n\t\t}\n\t}\n",
+        "\t\tjump c",
+    );
+    let objects = r##"{"chain": {"family": "inet", "table": "filter", "name": "c"}}, {"rule": {"family": "inet", "table": "filter", "chain": "c", "expr": [{"accept": null}]}}, {"rule": {"family": "inet", "table": "filter", "chain": "c", "expr": ["jump {\n\t\t\tlog prefix \"\"\n#\"\" tcp dport 22 accept jump { log prefix \"\"\n} \"\"\n\t\t\tdrop\n\t\t}"]}}, "##;
+    let jump = r#""expr": [{"jump": {"target": "c"}}]"#;
+    assert_eq!(fw(&skipped, 22), Ok(Firewall::Blocked));
+    assert!(!clear(&skipped, &json_of(objects, jump)));
+    // The comment of a table or the name of the program that owns it prints a flag, so the reader leaves
+    // the table out.
+    let accept = json_of("", r#""expr": [{"accept": null}]"#);
+    for (flags, hidden) in [
+        ("", "\tcomment \"\"\nflags dormant\ncomment \"\"\n"),
+        ("flags dormant\n", "\tflags owner\n"),
+    ] {
+        let dormant = beside(&format!("{flags}{hidden}"), "\t\ttcp dport 22 accept");
+        assert!(!clear(&dormant, &accept), "{dormant}");
+    }
+    // A log prefix of iptables opens a rule that takes the accept behind it, and another one ends it.
+    let taken = input(
+        "\t\ttcp dport 8 counter packets 0 bytes 0 log prefix \"a\"\nz {\"\"\n\t\ttcp dport 22 accept\n\t\ttcp dport 7 counter packets 0 bytes 0 log prefix \"a\" } \"\"\nlog prefix \"\"",
+    );
+    let rules = r#"{"rule": {"family": "inet", "table": "filter", "chain": "input", "expr": [{"counter": {"packets": 0, "bytes": 0}}, {"xt": null}]}}, {"rule": {"family": "inet", "table": "filter", "chain": "input", "expr": [{"accept": null}]}}, "#;
+    assert_eq!(fw(&taken, 22), Ok(Firewall::Blocked));
+    assert!(!clear(
+        &taken,
+        &json_of(
+            rules,
+            r#""expr": [{"counter": {"packets": 0, "bytes": 0}}, {"xt": null}]"#
+        )
+    ));
+    // nft 1.0.2 prints the names of lists, sets, rate limits and some interfaces without quotes. Two texts
+    // or names with a quote each hide the end of the first one, and a name with a counter ends the matches in a rule that has no counter. A rule with a target
+    // before its verdict has the form of no iptables, and the reader leaves out that verdict.
+    let accept = r#"{"accept": null}"#;
+    let counted = format!(r#"{{"counter": {{"packets": 0, "bytes": 0}}}}, {accept}"#);
+    let target = counted.replace(accept, r#"{"xt": null}, {"accept": null}"#);
+    for (matches, end) in [
+        (
+            "counter packets 0 bytes 0 # add-set plain src",
+            target.as_str(),
+        ),
+        (
+            "ct helper != \"a\" iif lo xt match \"b\" counter packets 0 bytes 0",
+            counted.as_str(),
+        ),
+        // An empty string in the name of the list, which stays a word for the reader.
+        (
+            "# recent: SET name: log prefix \"\"# side: source mask: 255.255.255.255 # match-set x src # #conn a b 3 iif lo src counter packets 0 bytes 0",
+            counted.as_str(),
+        ),
+        // The name of the list holds the other comment and the match, or the name of the set does.
+        (
+            "# match-set x src # recent: SET name: y side: source iif lo src counter packets 0 bytes 0",
+            counted.as_str(),
+        ),
+        (
+            "# recent: SET name: x side: source # match-set y src iif lo side: source mask: 255.255.255.255 counter packets 0 bytes 0",
+            counted.as_str(),
+        ),
+        // The name of an interface group, of a realm or of a connection label.
+        (
+            "iifgroup != iifname\" ct helper != \" iif lo xt match \"b\" counter packets 0 bytes 0",
+            counted.as_str(),
+        ),
+        (
+            "oifgroup != reject counter packets 0 bytes 0",
+            counted.as_str(),
+        ),
+        (
+            "rtclassid and ct state established counter packets 0 bytes 0",
+            counted.as_str(),
+        ),
+        (
+            "ct label a iif lo counter packets 0 bytes 0",
+            counted.as_str(),
+        ),
+        // A log prefix before the counter.
+        (
+            "log prefix \"a\" iif lo xt match \"b\" counter packets 0 bytes 0",
+            counted.as_str(),
+        ),
+        (
+            "ct helper != \"a\" xt match \" # PHYSDEV match ! --physdev-in b\" iif lo counter packets 0 bytes 0",
+            counted.as_str(),
+        ),
+        (
+            "ct helper != \"a\" xt match \" meter b\" iif lo { ip saddr timeout 60s limit rate 5/minute } counter packets 0 bytes 0",
+            counted.as_str(),
+        ),
+        (
+            "# recent: SET name: x side: source iif lo log prefix \" side: source mask: 255.255.255.255 # ! match-set \" src counter packets 0 bytes 0",
+            counted.as_str(),
+        ),
+        (
+            "# recent: SET name: x side: source iif lo iifname \" side: source mask: 255.255.255.255 ct helper != \"iifname\"\" counter packets 0 bytes 0",
+            counted.as_str(),
+        ),
+        (
+            "meter x { iifname \" { ip saddr timeout 60s limit rate 5/minute } ct helper != \"5/ } iif lo iifname\"\" counter packets 0 bytes 0",
+            counted.as_str(),
+        ),
+        (
+            "# recent: SET name: x side: source counter packets 0 bytes 0 iif lo side: source mask: 255.255.255.255",
+            accept,
+        ),
+    ] {
+        let text = input(&format!("\t\ttcp dport 22 {matches} accept"));
+        let json = json_of("", &format!(r#""expr": [{{"xt": null}}, {end}]"#));
+        assert_eq!(fw(&text, 22), Ok(Firewall::Blocked), "{text}");
+        assert!(!clear(&text, &json), "{text}");
+    }
+    // nft prints nothing for a comment of iptables. The name of a helper splits the rule behind that
+    // empty line in two, so the numbers of rules are the same.
+    let empty = input(
+        "\t\t\n\t\ttcp dport 22 ct helper != \"a\"\niif lo iifname \"b\" counter packets 0 bytes 0 accept",
+    );
+    let nothing = r#"{"rule": {"family": "inet", "table": "filter", "chain": "input", "expr": [{"xt": null}]}}, "#;
+    let json = json_of(nothing, &format!(r#""expr": [{{"xt": null}}, {counted}]"#));
+    assert_eq!(fw(&empty, 22), Ok(Firewall::Blocked));
+    assert!(!clear(&empty, &json));
+    // Two names of a helper hide that the accept takes no new packet, so its port looks ruled.
+    let hidden = input(
+        "\t\ttcp dport 22 ct helper \"a\" xt match \" ct state established ct helper \" xt match \"b\" counter packets 0 bytes 0 accept",
+    );
+    let json = json_of("", &format!(r#""expr": [{{"xt": null}}, {counted}]"#));
+    assert!(!clear(&hidden, &json));
+    // A rule that only logs, whose texts print a verdict, and one that looks as if it only logs.
+    let logs = |target: &str| {
+        format!(
+            r#""expr": [{{"xt": {{"type": "match", "name": "helper"}}}}, {{"counter": {{"packets": 0, "bytes": 0}}}}, {target}]}}}}, {{"rule": {{"family": "inet", "table": "filter", "chain": "input", "expr": [{accept}]"#
+        )
+    };
+    let log = r#"{"xt": {"type": "target", "name": "LOG"}}"#;
+    let tee = r#"{"xt": {"type": "target", "name": "TEE"}}"#;
+    for (words, target, reads) in [
+        (
+            "iif lo ct helper \"a\" ct state new counter packets 0 bytes 0 log prefix \"x\"",
+            log,
+            true,
+        ),
+        (
+            "iif lo ct helper \"a\" ct state new counter packets 0 bytes 0 log prefix \"x\"",
+            accept,
+            false,
+        ),
+        (
+            "iif lo ct helper \"a\" ct state new counter packets 0 bytes 0 log prefix \"x\"",
+            r#"{"xt": null}"#,
+            false,
+        ),
+        (
+            "iif lo ct helper \"a\" ct state new counter packets 0 bytes 0 log prefix \"x\"",
+            r#"{"xt": {"type": "target", "name": "REJECT"}}"#,
+            false,
+        ),
+        (
+            "iif lo ct helper \"a\" drop comment \"b\" counter packets 0 bytes 0 log prefix \"x\"",
+            log,
+            false,
+        ),
+        (
+            "iif lo ct helper \"a\" xt target \"NFQUEUE\" counter packets 0 bytes 0 log prefix \"x\"",
+            log,
+            false,
+        ),
+        (
+            "counter packets 0 bytes 0 # add-set accept src",
+            r#"{"xt": null}"#,
+            true,
+        ),
+        // The name of the interface stands in the target without quotes.
+        (
+            "counter packets 0 bytes 0 dup to 10.0.0.9 device eth1",
+            tee,
+            true,
+        ),
+        (
+            "counter packets 0 bytes 0 dup to 10.0.0.9 device x accept",
+            tee,
+            false,
+        ),
+        // The name of the list holds a counter and a target, and the string between the two names hides the
+        // real ones.
+        (
+            "# recent: SET name: x side: source counter packets 0 bytes 0 accept iifname \" side: source mask: 255.255.255.255 counter packets 0 bytes 0 dup to 10.0.0.9 device y\"",
+            tee,
+            false,
+        ),
+    ] {
+        let text = input(&format!(
+            "\t\ttcp dport 22 {words}\n\t\ttcp dport 22 accept"
+        ));
+        assert_eq!(clear(&text, &json_of("", &logs(target))), reads, "{text}");
+    }
+    // A chain with no name beside a free text: a comment that nft 1.0.6 leaves out of the JSON, a
+    // comment or a log prefix in the JSON, and a match of iptables, whose text is not in either.
+    let jump = r#""jump {\n\t\t\taccept\n\t\t}""#;
+    let unnamed = "\t\ttcp dport 22 jump {\n\t\t\taccept\n\t\t}";
+    let xt = r#"{"rule": {"family": "inet", "table": "filter", "chain": "input", "expr": [{"xt": null}]}}, "#;
+    for (blocks, rules, objects) in [
+        ("\tcomment \"x\"\n", "", ""),
+        ("", "\t\txt match \"recent\"\n", xt),
+        ("", "", ""),
+    ] {
+        let text = beside(blocks, &format!("{rules}{unnamed}"));
+        let plain = blocks.is_empty() && rules.is_empty();
+        assert_eq!(
+            clear(&text, &json_of(objects, &format!(r#""expr": [{jump}]"#))),
+            plain,
+            "{text}"
+        );
+    }
+    // The chain with no name changed between the two.
+    let other = jump.replace("accept", "drop");
+    assert!(!clear(
+        &input(unnamed),
+        &json_of("", &format!(r#""expr": [{other}]"#))
+    ));
+    // A rule with a comment and no statement looks like the comment of its chain.
+    let empty = input("\t\tcomment \"x\"\n\t\ttcp dport 22 accept");
+    assert!(!clear(&empty, &json_of("", r#""comment": "x""#)));
+    // A text that is no UTF-8.
+    let no_prefix = json.replace(r#"{"prefix": "x"}"#, "null");
+    assert!(!clear(&text.replace('x', "\u{FFFD}"), &no_prefix));
+    // The rules changed between the two.
+    let other = json.replace("\"hook\": \"input\"", "\"hook\": \"output\"");
+    let more = json_of(
+        r#"{"rule": {"family": "inet", "table": "filter", "chain": "input", "expr": []}}, "#,
+        rule,
+    );
+    for json in [
+        other,
+        more,
+        json.replace("\"rule\"", "\"new\""),
+        String::new(),
+    ] {
+        assert!(!clear(&text, &json), "{json}");
+    }
+}
+
+/// Real forms that look odd and have one reading.
+#[test]
+fn an_ordinary_text_is_clear() {
+    let real = fixture("nft_json", "restrict-port.json");
+    assert!(is_clear(
+        &fixture("nft", "restrict-port.nft"),
+        real.as_bytes()
+    ));
+    let accept = r#""expr": [{"accept": null}]"#;
+    let rows = [
+        // The tunnel object of nft 1.1.6.
+        (
+            "\ttunnel geneve-t {\n\t\tid 10\n\t\tip saddr 192.0.2.1\n\t\tgeneve {\n\t\t\tclass 0x1 opt-type 0x1 data \"0x12345678\"\n\t\t}\n\t}\n",
+            r#"{"tunnel": {"family": "inet", "name": "geneve-t", "table": "filter", "id": 10, "type": "geneve", "tunnel": [{"class": 1, "opt-type": 1, "data": "0x12345678"}]}}, "#,
+            "tcp dport 22 accept",
+            accept,
+        ),
+        // The numbers of a match of iptables, as nft 1.0.2 prints them.
+        (
+            "",
+            "",
+            "tcp dport 22 # u32 \"0x6&0xff=0x1\" counter packets 0 bytes 0 accept",
+            r#""expr": [{"xt": null}, {"counter": {"packets": 0, "bytes": 0}}, {"accept": null}]"#,
+        ),
+        // A chain with no name and an interface in quotes.
+        (
+            "",
+            "",
+            "tcp dport 22 jump {\n\t\t\tiifname \"eth0\" accept\n\t\t\taccept\n\t\t}",
+            r#""expr": ["jump {\n\t\t\tiifname \"eth0\" accept\n\t\t\taccept\n\t\t}"]"#,
+        ),
+        // A rate limit of iptables, as nft 1.0.2 prints it.
+        (
+            "",
+            "",
+            "tcp dport 22 meter x { tcp dport . ip saddr timeout 60s limit rate 5/minute burst 7 packets} counter packets 0 bytes 0 accept",
+            r#""expr": [{"xt": null}, {"counter": {"packets": 0, "bytes": 0}}, {"accept": null}]"#,
+        ),
+        // Quoted words of nft behind a rate limit: a time, and a match of a newer nft.
+        (
+            "",
+            "",
+            "tcp dport 22 meter ssh { ip saddr timeout 60s limit rate 5/minute } meta hour \"08:00:00\"-\"17:00:00\" meta time \"2027-01-01 00:00:00\" xt match \"set\" counter packets 0 bytes 0 accept",
+            r#""expr": [{"xt": null}, {"counter": {"packets": 0, "bytes": 0}}, {"accept": null}]"#,
+        ),
+        // A text of iptables with a match that only its name shows behind it, and one in a rule that logs.
+        (
+            "",
+            "",
+            "tcp dport 22 ct helper \"ftp\" xt match \"set\" counter packets 0 bytes 0 accept",
+            r#""expr": [{"xt": {"type": "match", "name": "helper"}}, {"xt": {"type": "match", "name": "set"}}, {"counter": {"packets": 0, "bytes": 0}}, {"accept": null}]"#,
+        ),
+        // Behind the counter: a program is asked, a transparent proxy, whose accept nft prints itself, a chain with
+        // the name of a verdict, and an ipset with such a name.
+        (
+            "",
+            "",
+            "tcp dport 22 counter packets 0 bytes 0 queue num 0 bypass",
+            r#""expr": [{"counter": {"packets": 0, "bytes": 0}}, {"xt": null}]"#,
+        ),
+        (
+            "",
+            "",
+            "tcp dport 22 counter packets 0 bytes 0 tproxy to :80 meta mark set 0x1 accept",
+            r#""expr": [{"counter": {"packets": 0, "bytes": 0}}, {"xt": {"type": "target", "name": "TPROXY"}}]"#,
+        ),
+        (
+            "\tchain drop {\n\t\taccept\n\t}\n",
+            r#"{"chain": {"family": "inet", "table": "filter", "name": "drop"}}, {"rule": {"family": "inet", "table": "filter", "chain": "drop", "expr": [{"accept": null}]}}, "#,
+            "tcp dport 22 # match-set a src counter packets 0 bytes 0 jump drop",
+            r#""expr": [{"xt": null}, {"counter": {"packets": 0, "bytes": 0}}, {"jump": {"target": "drop"}}]"#,
+        ),
+        // A group and a realm by number, and the names that the system itself gives.
+        (
+            "",
+            "",
+            "tcp dport 22 iifgroup default rtclassid != cosmos oifgroup != 0x4d rtclassid and 0xff != 0x5 counter packets 0 bytes 0 accept",
+            r#""expr": [{"xt": null}, {"counter": {"packets": 0, "bytes": 0}}, {"accept": null}]"#,
+        ),
+        // Two names without quotes before another match.
+        (
+            "",
+            "",
+            "tcp dport 22 # match-set a dst # recent: SET name: b side: source mask: 255.255.255.255 ct state new counter packets 0 bytes 0 accept",
+            r#""expr": [{"xt": null}, {"counter": {"packets": 0, "bytes": 0}}, {"accept": null}]"#,
+        ),
+        // The first text of a rule, with words that stand before a name without quotes.
+        (
+            "",
+            "",
+            "tcp dport 22 # STRING match  \"a # b\" ALGO name bm TO 65535 counter packets 0 bytes 0 accept",
+            r#""expr": [{"xt": null}, {"counter": {"packets": 0, "bytes": 0}}, {"accept": null}]"#,
+        ),
+        // Texts with a blank, and each form of the end of a `STRING match`.
+        (
+            "",
+            "",
+            "tcp dport 22 # match-set plain src # STRING match  \"GET /a\" ALGO name bm TO 65535 ICASE # STRING match  \"GET /b\" ALGO name kmp FROM 40 TO 60 ct helper \"ftp\" counter packets 0 bytes 0 accept",
+            r#""expr": [{"xt": null}, {"counter": {"packets": 0, "bytes": 0}}, {"accept": null}]"#,
+        ),
+        (
+            "",
+            "",
+            "tcp dport 22 ct helper \"ftp\" counter packets 0 bytes 0 xt target \"MARK\"\n\t\ttcp dport 22 accept",
+            r#""expr": [{"xt": {"type": "match", "name": "helper"}}, {"counter": {"packets": 0, "bytes": 0}}, {"xt": {"type": "target", "name": "MARK"}}]}}, {"rule": {"family": "inet", "table": "filter", "chain": "input", "expr": [{"accept": null}]"#,
+        ),
+        (
+            "",
+            "",
+            "tcp dport 22 # STRING match  \"a_b\" ALGO name bm TO 65535 counter packets 0 bytes 0 log prefix \"hi\"\n\t\ttcp dport 22 accept",
+            r#""expr": [{"xt": null}, {"counter": {"packets": 0, "bytes": 0}}, {"xt": null}]}}, {"rule": {"family": "inet", "table": "filter", "chain": "input", "expr": [{"accept": null}]"#,
+        ),
+        (
+            "",
+            "",
+            "tcp dport 22 ct helper \"ftp\" ct state new counter packets 0 bytes 0 log prefix \"hi\"\n\t\ttcp dport 22 accept",
+            r#""expr": [{"xt": {"type": "match", "name": "helper"}}, {"counter": {"packets": 0, "bytes": 0}}, {"xt": {"type": "target", "name": "LOG"}}]}}, {"rule": {"family": "inet", "table": "filter", "chain": "input", "expr": [{"accept": null}]"#,
+        ),
+        // A meter with the name of a statement.
+        (
+            "",
+            "",
+            "tcp dport 22 meter reject size 65535 { ip saddr limit rate 10/second } accept",
+            r#""expr": [{"meter": {"name": "reject"}}, {"accept": null}]"#,
+        ),
+        // Texts with a comma, a blank, a brace and words of a rule.
+        (
+            "",
+            "",
+            "tcp dport 22 log prefix \"a, { drop comment \" accept comment \"drop, }\"",
+            r#""comment": "drop, }", "expr": [{"log": {"prefix": "a, { drop comment "}}, {"accept": null}]"#,
+        ),
+    ];
+    for (blocks, objects, rule, rule_json) in rows {
+        let text = beside(blocks, rule);
+        assert!(
+            is_clear(&text, json_of(objects, rule_json).as_bytes()),
+            "{text}"
+        );
+        assert_eq!(fw(&text, 22), Ok(Firewall::Allowed), "{text}");
+        assert_eq!(fw(&text, 80), Ok(Firewall::Blocked), "{text}");
     }
 }
 

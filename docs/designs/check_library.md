@@ -1267,8 +1267,8 @@ Each new fact has a parser module in `crates/protocol/src/parse/` with fixtures 
 | `file_meta`, `glob_meta` | `lstat`, `getent passwd <uid>`, `getent group <gid>` | none | built |
 | `mount`, `mount_persisted` | `findmnt`, `systemctl show` and `systemctl cat` of the mount unit, and `/etc/fstab` for `/dev/shm` and for a line that systemd has not read | `findmnt`, `systemd_show`, `systemd_cat` (unit files with their drop-ins, the last `Options=` wins) and `fstab` | built |
 | `unit`, `active_units` | `systemctl show` | `systemd_show` | built |
-| `listening_ports` | `ss -Hlntu --cgroup`, or `ss -Hlntu` when `ss` has no `--cgroup`, and `nft list ruleset` | `ss`, `cgroup`, `nft_input` | built |
-| `firewall_input`, `seawall_tables` | `nft list ruleset`, `/etc/seawall-target/nftables/` | `nft_input` | built |
+| `listening_ports` | `ss -Hlntu --cgroup`, or `ss -Hlntu` when `ss` has no `--cgroup`, `nft list ruleset` and `nft -j list ruleset` | `ss`, `cgroup`, `nft_input`, `nft_clear` | built |
+| `firewall_input`, `seawall_tables` | `nft list ruleset`, `nft -j list ruleset`, `/etc/seawall-target/nftables/` | `nft_input`, `nft_clear` | built |
 | `kmod` | `/proc/modules`, `modprobe -n -v --show-depends`, and whether `/lib/modules/<release>/modules.dep.bin` exists | `modprobe_d` | built |
 | `audit_status`, `audit_ruleset`, `audit_ruleset_persisted` | `auditctl -s`, `auditctl -l`, `/etc/audit/rules.d` | `audit_rules` | built |
 | `time_sync` | `timedatectl show` | `timedatectl` | built |
@@ -1494,7 +1494,10 @@ These facts have limits:
 ### Firewall values
 
 The facts `listening_ports`, `firewall_input` and `seawall_tables` read the text form of `nft list ruleset`, as `listening` does.
-The JSON form does not show the ports of ufw's multi-port rules, and `nft` of Ubuntu 24.04 does not print the `dormant` flag in it.
+The JSON form alone has too little.
+In rules of ufw and iptables, it does not show the connection states, the ports of a multi-port match or a log prefix, and nftables 1.0.2 shows only that a match is there.
+Before nftables 1.1.3, the flags of a table are wrong in it, and a `dormant` table can cut the output off, with exit 0.
+So the JSON form is only the proof that the text is clear ("The text is clear" below).
 The helper reads the tables of the families `ip`, `ip6` and `inet`, leaves out tables with `flags dormant`, and follows each input base chain through its jumps and gotos.
 Only a chain of the type `filter` counts as an input base chain.
 The kernel passes a new connection through an input chain of the type `nat` only while something makes it track connections, such as a `ct` match in another chain.
@@ -1579,15 +1582,82 @@ They also leave out the first try of each listing and the other work under the l
 After the last try, the mode fails with the exit code of a listing that failed once.
 The listing after a load in `load-tables` has no such tries, because that mode has its own ("The firewall boot unit").
 
+**The text is clear.** `nft` prints a name, a comment and a log prefix without an escape, so a quote, a comma, a blank, a brace or a line end in one of them can look like another rule.
+`nft -j list ruleset` escapes them.
+So the helper runs it after the text, and a value that claims something counts only when both agree that the text has one reading.
+`is_clear` in `crates/protocol/src/parse/nft_clear.rs` decides this for the four facts, from a closed list:
+
+*   **Names.** A name of a table, a chain, a set or another object has only letters, digits and `_`, `.`, `/`, `-`, `:` and `@`, and starts with a letter, a digit or `_`.
+*   **Texts.** A comment and a log prefix hold no quote and no control character.
+    A comma, a blank or a brace is fine there, because the reader leaves quoted text out.
+    Any other string, such as the name of an interface, has no quote, comma or brace, and no word that starts a statement.
+*   **Structure.** Text and JSON have the same chains with the same hook, policy and number of rules, and the same sets and maps, each once.
+*   **Lines.** Before nftables 1.0.9, the JSON leaves out the comments of tables, chains and some objects, and such a comment can hold a line end.
+    A name or a text of iptables can too, and is never in the JSON.
+    Such a text can print a rule that is not there, and hide a real one in a block that it opens.
+    So a table holds only the first lines of blocks and `flags` and `comment` lines that open no brace, text and JSON have the same number of blocks, each line has an even number of quotes, and no comment or empty line stands behind a rule.
+    Only a chain with no name (`jump { ... }`) makes a rule longer than one line.
+    From its `jump {` on, such a rule is word for word the chain of the JSON, and the last brace of the chain is the one that ends it.
+    No line of such a rule starts with a `#`, because the reader skips that line and the JSON has it.
+    The flags of a table are one line before its comment.
+    A rule with only a comment, which nftables cannot load from text, makes the text unclear.
+*   **Chains with no name.** A ruleset with a chain with no name (`jump { ... }` or `goto { ... }`) and a free text is unclear, wherever the two stand.
+    A free text is a comment, a log prefix, or a match or target of iptables.
+    It can print a rule that takes in the lines of such a chain, and the forms of that have no end.
+    The check looks for both in the whole text and in the JSON, before the reader joins or skips a line.
+    The cost: a ruleset that a person wrote with both gets the unsure answer.
+    ufw, firewalld, Docker and iptables write no chain with no name, and without a free text such a chain keeps its exact answer.
+*   **Rules of iptables.** Their texts are not in the JSON.
+    iptables writes one counter in each rule and at most one target behind it, so any other form is unclear: `nft` prints an empty line for a rule that has only a comment, and a name with a line end can stand in for that line.
+    A rule that only matches, counts or logs closes and opens nothing, so its texts do not matter.
+    The JSON decides that a rule is such a one, and its text then has no word of a verdict outside quotes.
+    In any other rule, a quoted string can stand only at a known place: an interface, a time, the name of an extension, the numbers of `u32`, a log prefix, the name of a conntrack helper or the text of a `string` match.
+    A log prefix is the last string of its rule.
+    A quote in the name of a helper or in the text of a `string` match can make it look like two strings with a match between them.
+    So between such a string and the next one stand only words that close nothing: the start of a match that the reader does not know, or the counter and the start of a target.
+    A quote in each of two texts can also hide what is between them, in a string that runs from one into the other.
+    Such a string ends with the words that `nft` prints before the quote of a text, or it holds the `#` or the `meter` before a name that nftables 1.0.2 prints without quotes, or the counter before a target.
+    A string of this form makes the text unclear, unless it is the first text of its rule and no such name stands before it.
+    nftables 1.0.2 prints the name of a hashlimit without quotes, and it has to be one ordinary name before the braces with its rate.
+    It prints the names of an ipset and of a `recent` list behind a `#`, without quotes too.
+    A second `#` can be a part of such a name, and the matches behind it too.
+    `nft` prints `src`, `dst` or `side:` behind each such name, so with a second `#`, none of these words stands behind the matches that follow the last comment.
+    Text and JSON have the same number of counters in the rule, because such a name can print one.
+    All versions print the names of an interface group, a `realm` and a connection label without quotes, and a label can hold blanks.
+    So a rule with a connection label is unclear, and a group or a `realm` has to be a number, or the name that the system itself gives to the number 0.
+    The interface name of a `TEE` target has no quotes either, so no word of a verdict stands behind the first word of a target.
+    A jump and `tproxy` are exceptions, because the name of the chain is in the JSON and `nft` itself prints an `accept` for `tproxy`.
+*   **The rest.** JSON that is cut off, an object of a kind that is not in the list and a byte that is no UTF-8, which `nft` leaves out of the JSON without an error, make the text unclear.
+
+When the text is not clear, or `nft -j list ruleset` fails, the helper reads both once more, because another program can have changed the rules between the two.
+After the second time, the answer is the fixed answer of the work limit.
+When the second listing of the text fails after its new tries, the fact exits 1.
+The firewall reader gives at most 64 MiB, and a longer JSON is no proof.
+The JSON needs no other limit: a text over the work limit needs no JSON, and the check goes over the bytes once and keeps only the names of chains and sets.
+For 20,000 short rules it is about 8 times as long as the text.
+A value that claims nothing, such as `allowed`, needs no JSON and is read twice too: while a transaction replaces the ruleset, `nft` can show a new chain without its drop policy for a moment.
+A table with `flags dormant` can so make each answer unsure before nftables 1.1.3.
+The check was compared with the dumps of the test suite of nftables 1.1.6 and with rulesets of ufw, firewalld, Docker, fail2ban and iptables on nftables 1.0.2, 1.0.6, 1.0.9, 1.1.3 and 1.1.6.
+Of those, only the ones with a dormant table and cut-off JSON, and those that a person wrote with a chain with no name beside a comment or a log prefix, lose their answer.
+Ordered pairs of 26 ordinary matches of iptables and ordered triples of ten were loaded too, with `ACCEPT`, `DROP` and `LOG`, on the same five versions.
+Of these 19,350 rulesets, 520 lose their answer, in two forms:
+
+*   328 on nftables 1.0.2, whose JSON does not say that a target is `LOG`: a rule that logs with a prefix, with `-m helper` or `-m string` before another match that prints more than a quoted string, such as `ct helper "ftp" ct state new counter packets 0 bytes 0 log prefix "hi"`.
+*   192 on all versions, a rule with three matches: `-m helper`, or `-m string` on nftables 1.0.2, then a match that prints more than a quoted string, then one with a quoted string, such as `ct helper "ftp" ct state new xt match "recent" counter packets 0 bytes 0 accept`.
+
+Such a rule keeps its answer with `-m helper` or `-m string` as its last match.
+A log prefix or a text of `string` with a `#`, `meter` or `counter packets` between blanks, such as `fw # drop`, also loses its answer behind another such text or behind a name without quotes.
+A rule with `-m connlabel`, or with `-m devgroup` or `-m realm` and a group or `realm` that has a name, loses its answer on all versions, except when it only logs on nftables 1.0.6 and later.
+`nft` prints the name of a group or a `realm` also when the rule was written with its number, but not when it has a mask, such as `--src-group 5/0x7fffffff`.
+
 The text differs between nftables versions.
 nftables 1.0.2 of Ubuntu 22.04 prints a match that it does not know as a comment, such as `# recent: SET name: ...`, and newer versions print `xt match recent`.
 The helper reads both forms of `recent`, and it keeps a rule whose line starts with such a comment.
 Any other comment is an unknown match, and none of its words is read as a part of the rule: the name of a set or of a `recent` list can be `accept` or `reject`.
 The matches after a comment count when its end is clear, as for `recent`, `match-set` and `#conn`.
 Otherwise they are left out up to the counter, which leaves the accept or jump of the rule with fewer matches, so an open port is not hidden.
-A quote inside a name or a comment can make the number of quotes in the rule odd.
-nftables 1.0.2 prints such a name without quotes, and every version takes a comment with a quote as JSON and prints that quote without an escape.
-A log prefix that ends in `comment ` can then hide the verdict when more quoted text follows, and `listening` can say `blocked` for an open port.
+When a match on a connection state without `new` or on a destination port is left out, the accept names no port, because it can let in no new packet to that port.
+A quote inside the name of a set or of a `recent` list makes the text unclear.
 
 A rule of iptables with the target `NFQUEUE` prints as `queue`, or as `xt target "NFQUEUE"` when the extension files of iptables are missing.
 Both count as an accept, because a program decides about the packet.
@@ -1917,7 +1987,7 @@ A `confirm` that was cut off can leave a file.
 A table whose reverse failed to remove the file is a finding too.
 A restart of the unit then loads the reversed rule, so the advice of the check gives the signs that tell the two cases apart.
 A table with no mark is a finding that no restart clears, so the advice names that case before the restart.
-A loaded table is a finding too when the ruleset is over the work limit of the helper ("Firewall values").
+A loaded table is a finding too when the ruleset is over the work limit of the helper or its text is not clear ("Firewall values").
 So the advice starts with `nft list table inet seawall-<plan id>`, and a table that shows rules and no `flags dormant` needs no restart and no reverse.
 
 ### Health types
@@ -2497,6 +2567,7 @@ It adds a dependency surface: `rustix`, `sha2` and `ed25519-dalek` run as root i
     On an edited fixture, a reader must not panic, must stay within a limit of time and memory, and must give the same result twice.
     On a built text, whose right value is known, each built line must be in the value, or the read is an error.
     The readers of `nft list ruleset` also get texts that are made to be slow or large, such as chains that jump to each other many times, and each must give its exact value within 10 seconds and 64 MiB.
+    A ruleset with quotes, commas, blanks, braces and line ends in its names and texts must be unclear, or close nothing that plain names leave open.
     [CONTRIBUTING.md](../../CONTRIBUTING.md), "Add a reader", says how to run more inputs.
 *   `crates/helper/tests/refused_input.rs`: every refused case of the base design and of every new fact, step and signature reason, run on the library's argument and plan checks, on every host.
     The cases are in `crates/helper/tests/common/`, with one file for each fact or group of facts and the number of cases of each fact, so a fact with no cases fails.

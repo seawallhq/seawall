@@ -22,7 +22,7 @@ use protocol::args::ArgError;
 use protocol::batch::{self, DEADLINE_SECONDS, EntryStatus, UNKNOWN_FACT};
 use protocol::facts::Fact;
 use protocol::parse::approvers::ApproversError;
-use protocol::parse::{FileMeta, ParseError};
+use protocol::parse::{FileMeta, ParseError, nft_clear};
 use protocol::tables::Program;
 use rustix::fs::FileType;
 
@@ -513,6 +513,32 @@ fn ruleset(host: &dyn Host) -> Result<String, Cannot> {
     })
 }
 
+/// The value that `read` takes from the ruleset. `unsure`, which claims nothing, when two reads give
+/// it or a value from a text that is not clear.
+///
+/// The JSON of the same rules is the proof that the text is clear ([`nft_clear`]). When another
+/// program changes the rules between the two listings, they do not agree. While a transaction
+/// replaces the whole ruleset, `nft` can also show a new chain that does not have its drop policy
+/// yet. So one read is no proof that a port is open, and the second one counts.
+fn from_ruleset<T: PartialEq>(
+    host: &dyn Host,
+    unsure: T,
+    read: impl Fn(&str) -> Result<T, ParseError>,
+) -> Result<T, Cannot> {
+    for _ in 0..2 {
+        let text = ruleset(host)?;
+        let value = read(&text)?;
+        if value == unsure {
+            continue;
+        }
+        let json = host.run_with_stderr(Program::Nft, &["-j", "list", "ruleset"]);
+        if json.is_ok_and(|(out, _)| out.success() && nft_clear::is_clear(&text, &out.stdout)) {
+            return Ok(value);
+        }
+    }
+    Ok(unsure)
+}
+
 /// How a program failed: `exit <code>` with its [`tries::error_line`], if any, or `ended by a signal`.
 fn program_failure(code: Option<i32>, stderr: &[u8]) -> String {
     let Some(code) = code else {
@@ -767,6 +793,51 @@ mod tests {
         );
         assert_eq!(fake.ran.borrow().len(), 1);
         assert!(fake.pauses.borrow().is_empty());
+    }
+
+    /// A value counts only when the JSON of the same rules says that the text is clear. The two are read
+    /// twice, and then the value is the unsure one.
+    #[test]
+    fn a_value_needs_a_clear_text() {
+        let fake = || Fake::new().rules("inet", "filter", &["tcp dport 22 accept"]);
+        let Some(Exit::Code(_, json)) = fake().programs.remove(RULESET_JSON) else {
+            panic!("no JSON");
+        };
+        let json = String::from_utf8(json).unwrap();
+        let good = Answer::exit(0, &json);
+        // The rules of a moment before, and the JSON that nft 1.0.9 cuts off, with exit 0.
+        let other = Answer::exit(0, "{\"nftables\": []}");
+        let cut = Answer::exit(0, &json[..json.len() / 2]);
+        let (sure, unsure) = ("nftables drop no no", "mixed accept no no");
+        for (answers, want, runs) in [
+            (vec![good.clone()], sure, 1),
+            (vec![other.clone(), good.clone()], sure, 2),
+            (vec![Answer::exit(1, &json), good.clone()], sure, 2),
+            (vec![Answer::signal(), good.clone()], sure, 2),
+            (vec![cut.clone(), cut, good.clone()], unsure, 2),
+            (vec![other.clone(), other, good], unsure, 2),
+        ] {
+            let fake = fake().answers(RULESET_JSON, answers);
+            assert_eq!(fake.read(Fact::FirewallInput, None).unwrap(), want);
+            assert_eq!(*fake.ran.borrow(), [RULESET, RULESET_JSON].repeat(runs));
+        }
+        // The second listing of the text is as good as the first, so its failure is the result.
+        let first = fake().programs.remove(RULESET);
+        let Some(Exit::Code(_, text)) = first else {
+            panic!("no ruleset");
+        };
+        let text = Answer::exit(0, &String::from_utf8(text).unwrap());
+        let fake_text = Fake::new()
+            .answers(RULESET, vec![text])
+            .program(RULESET, 1, "");
+        assert_eq!(
+            fake_text.read(Fact::FirewallInput, None).unwrap_err(),
+            gave_up("exit 1").0
+        );
+        // An `nft` that does not start a second time.
+        let mut fake = fake();
+        fake.programs.remove(RULESET_JSON);
+        assert_eq!(fake.read(Fact::FirewallInput, None).unwrap(), unsure);
     }
 
     #[test]

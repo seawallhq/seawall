@@ -519,7 +519,7 @@ The check service, `seawall-check@.service`, reads and parses the files of the t
 
 *   The file reader, `seawall-files@.service`, runs as `seawall-files`. Its one right is to read every file that it sees. It copies one file or lists one folder, and starts no program. It gives `/etc/shadow` without the password hashes.
 *   The SSH reader, `seawall-read-ssh@.service`, runs as `seawall-read-ssh`. It runs `sshd -T`, or copies `/etc/ssh/sshd_config` or a `.conf` file directly in `/etc/ssh/sshd_config.d`. It can read every file that it sees, also the private host keys, and it has the network. Its unit hides only what `sshd` never needs, such as `/etc/shadow` and the sudo files.
-*   The firewall reader, `seawall-read-firewall@.service`, runs only `nft list ruleset`, as `seawall-read-firewall`. Its one right can also change the firewall, the network addresses, the interfaces and the routes, and read the private keys of WireGuard.
+*   The firewall reader, `seawall-read-firewall@.service`, runs only `nft list ruleset`, as text or as JSON, with the account `seawall-read-firewall`. Its one right can also change the firewall, the network addresses, the interfaces and the routes, and read the private keys of WireGuard.
 *   `seawall-check-root@.service` runs as root. It gives `nonce`, `pending`, `approver_keys`, `sysctl`, `kmod`, `apparmor`, `apt_setting`, `grub_password`, `mount`, `audit_status` and `audit_ruleset`. It also gives `glob_meta journal_files`, because systemd closes the folder of a journal in `/run`.
 
 Five of these facts are about the kernel, the boot and apt. They need root for these reasons:
@@ -581,7 +581,7 @@ The limits are:
 *   systemd ends a call after 5 minutes. A timer that guards a fix is not part of the call, so it still reverses the fix.
 *   `ask` waits at most 10 seconds for a service to answer the connection, and 310 seconds for the result.
 *   The check service waits at most 10 seconds for each file or folder from the file reader and the SSH reader. It waits for `sshd -T`, for `nft` and for `seawall-check-root@.service` until 280 seconds after the start of the call.
-*   An answer of the firewall reader has at most 64 MiB, and one of the other services 4 MiB. With a larger answer, the fact exits 1.
+*   An answer of the firewall reader has at most 64 MiB, and one of the other services 4 MiB. With a larger answer, the fact exits 1. When only the JSON of the ruleset is larger, the ruleset counts as unclear, and the fact gives the values for an unclear ruleset.
 *   The service waits at most 10 seconds for the whole request. It takes at most 64 words, 8,192 bytes of words and 65,537 bytes of input.
 
 Two failures belong to the way in:
@@ -717,9 +717,9 @@ The firewall part of `listening` reads `nft list ruleset` for the address famili
 *   `restricted`: the accept rules for the port together let in some source addresses and not all.
 *   `allowed`: every other case. Two accept rules that each let in half of all addresses give this value. So does an accept rule for a set with the element `*`.
 
-A rule that hands the packet to a program, such as `queue`, counts as an accept rule, because the program can let the packet in. A `ct state` verdict map that accepts only `established` and `related` does not count as one. A rule limited to one address family by an `ip` or `ip6` header match, such as `ip6 saddr`, counts only for that family. When the helper is unsure, or when the ruleset takes too much work to read, it reports `allowed`.
+A rule that hands the packet to a program, such as `queue`, counts as an accept rule, because the program can let the packet in. A `ct state` verdict map that accepts only `established` and `related` does not count as one. A rule limited to one address family by an `ip` or `ip6` header match, such as `ip6 saddr`, counts only for that family. When the helper is unsure, it reports `allowed`.
 
-While another program replaces the ruleset, `nft list ruleset` can show an input chain for a moment without its `policy drop`. So the helper reads the ruleset a second time when the first read gives `allowed`, and prints the result of the second. The other facts have no such second read. During a load, `firewall_input` can give the policy `accept` by mistake.
+While another program replaces the ruleset, `nft list ruleset` can show an input chain for a moment without its `policy drop`. So the helper reads the ruleset a second time when the first read gives `allowed`, and prints the result of the second. For the other facts, it does this only when the ruleset is unclear or the first read gives one of the values in the list below. During a load, `firewall_input` can give the policy `accept` by mistake.
 
 `firewall_input` describes all the rules for incoming traffic, except those in an input chain of the type `nat`:
 
@@ -729,7 +729,11 @@ While another program replaces the ruleset, `nft list ruleset` can show an input
 
 When the helper is unsure, it reports `accept` or `no`. Rules that ufw loads through `iptables-legacy` are not in `nft list ruleset`, so the helper does not see them. On Debian 12 and Ubuntu 22.04, the extension files of iptables can be missing. `nft` then prints a rule with the iptables target `NFQUEUE` without that target. The helper reads it as a rule that only counts packets. "Firewall values" in [docs/designs/check_library.md](../docs/designs/check_library.md) defines each value.
 
-The work of reading one ruleset has a limit, so that no ruleset keeps the helper busy for long. A ruleset of more than 8 MB is always over the limit. For a ruleset over the limit, the helper reports these values:
+The work of reading one ruleset has a limit, so that no ruleset keeps the helper busy for long. A ruleset of more than 8 MB is always over the limit.
+
+`nft list ruleset` prints names, comments and log prefixes as they are. A quote or a line end in one of them, or a comma, a blank or a brace in a name, can make a rule look like another rule. The helper compares the listing with `nft -j list ruleset`, which marks a quote and a line end and puts each name in quotes. If it cannot be sure where a name or a text ends, the ruleset is unclear. Before nftables 1.1.3, a table with `flags dormant` can also make it unclear.
+
+For a ruleset that is over the limit or unclear, the helper reports these values:
 
 *   `listening`: `allowed`
 *   `firewall_input`: `mixed accept no no`
@@ -783,7 +787,7 @@ The helper reads each fact with these commands, the same on each release:
 | --- | --- |
 | `ssh_password_login` | `sshd -T` and its `passwordauthentication` line, then `/etc/ssh/sshd_config` and its `Include` files, read for `Match` blocks |
 | `account_state <name>` | `getent passwd <name>` (exit 2 is `absent`), then the line of the account in `/etc/shadow`: field 2, the password, and field 8, the expiry date |
-| `listening <port>` | `ss -Hltn`, field 4, then `nft list ruleset`. When the firewall part is `allowed`, `nft list ruleset` a second time |
+| `listening <port>` | `ss -Hltn`, field 4, then `nft list ruleset`. For `blocked` and `restricted`, also `nft -j list ruleset`. When the firewall part is `allowed` or the ruleset is unclear, the same a second time |
 | `package_version <name>` | `dpkg-query -W -f='${db:Status-Status} ${Version}\n' <name>` |
 | `helper_checksum` | The SHA-256 of `/usr/local/sbin/seawall-helper` |
 | `pending` | The names in the folders `ssh`, `account` and `firewall` of `/var/lib/seawall-pending/`. For a folder that is missing, whether the folder of the same name in `/var/lib/seawall-target/` exists. Then `systemctl list-units --all --plain --no-legend --no-pager --type=timer 'seawall-reverse-*.timer'` |
@@ -793,9 +797,9 @@ The helper reads each fact with these commands, the same on each release:
 | `sshd_option <keyword>` | `sshd -T` |
 | `sshd_host_keys` | `sshd -T`, then the same as for `file_meta` for each path of its `hostkey` lines |
 | `sshd_match_keywords` | `/etc/ssh/sshd_config` and its `Include` files. It runs no command |
-| `listening_ports` | `ss -Hlntu --cgroup`, again when a name is missing, at most 3 times in all, then `nft list ruleset`. When `ss` does not know `--cgroup`, `ss -Hlntu` |
-| `firewall_input` | `nft list ruleset` |
-| `seawall_tables` | The names in `/etc/seawall-target/nftables/`, opened with no link on its path, then `nft list ruleset` when the folder holds a table file |
+| `listening_ports` | `ss -Hlntu --cgroup`, again when a name is missing, at most 3 times in all, then `nft list ruleset` and `nft -j list ruleset`. When `ss` does not know `--cgroup`, `ss -Hlntu` |
+| `firewall_input` | `nft list ruleset` and `nft -j list ruleset` |
+| `seawall_tables` | The names in `/etc/seawall-target/nftables/`, opened with no link on its path, then `nft list ruleset` and `nft -j list ruleset` when the folder holds a table file |
 | `unit <unit>` | `systemctl show --no-pager -p LoadState,UnitFileState,ActiveState -- <unit>` |
 | `active_units` | `systemctl show --no-pager -p Id,Type,ActiveState,SubState,NRestarts --type=service --state=active,reloading,refreshing,activating,failed '*'` |
 | `file_meta <path id>` | The system call `lstat` on the path, then `getent passwd <uid>` and `getent group <gid>` for the names (exit 2 gives the number) |
@@ -1504,7 +1508,7 @@ To look for a cycle after a boot, run `journalctl -b | grep 'ordering cycle'`.
 
 ### A table with a file that is not loaded
 
-The check `firewall-seawall-tables-loaded` finds a table that has a file and is not loaded, `missing` in `inspect seawall_tables`. The helper also reports `missing` for a loaded table when the ruleset is over its work limit. So look at the table first, as root:
+The check `firewall-seawall-tables-loaded` finds a table that has a file and is not loaded, `missing` in `inspect seawall_tables`. The helper also reports `missing` for a loaded table when the ruleset is over its work limit or unclear. So look at the table first, as root:
 
 ```sh
 nft list table inet seawall-<plan id>
@@ -1512,7 +1516,7 @@ nft list table inet seawall-<plan id>
 
 If the command prints the table with its rules and without `flags dormant`, the table is loaded. Do not restart the unit, and do not reverse the plan. A reverse removes a rule that protects the port.
 
-Then run the check again. If the finding stays, the ruleset is over the work limit. The finding goes away only when the ruleset is smaller, for example with a shorter blocklist.
+Then run the check again. If the finding stays, the ruleset is over the work limit or unclear. For a ruleset over the limit, the finding goes away when the ruleset is smaller, for example with a shorter blocklist. For an unclear one, look in `nft list ruleset` for a name with a comma, a blank or a brace. Look also for a name or a text with a quote or a line end. A line end there breaks the line in two. Look at the comments and at the names and log prefixes of iptables too. Remove the character. When the ruleset has a comment, a log prefix or a rule of iptables, a chain with no name (`jump { ... }`) makes it unclear too. Give that chain a name. Look at the rules of iptables with two or more matches too. If `-m helper` or `-m string` stands before another match, put it last. On Ubuntu 22.04, never put `#`, `meter` or `counter packets` between blanks in a log prefix or in the text of `-m string`. A rule with `-m connlabel` makes the ruleset unclear. So does one with `-m devgroup` or `-m realm` when the group or the `realm` has a name on the system, such as `--src-group wan`. Then write its number with a mask, such as `--src-group 5/0x7fffffff`. The number alone does not help, because `nft` prints the name for it. An interface of `-j TEE` with a verdict such as `accept` in its name makes it unclear too. Before nftables 1.1.3, a table with `flags dormant` can be the cause instead.
 
 If the table is not loaded, look at the mark of the plan, as root:
 

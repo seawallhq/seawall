@@ -100,6 +100,8 @@ The helper runs the programs of the program table, reads the files and passes th
     It says which source addresses, ports and protocols each match lets in.
 *   [src/parse/nft_input.rs](src/parse/nft_input.rs): `firewall_input`, `seawall_tables` and the ports that accept rules name, from `nft list ruleset`.
     "Firewall values" of [docs/designs/check_library.md](../../docs/designs/check_library.md) defines the values.
+*   [src/parse/nft_clear.rs](src/parse/nft_clear.rs): whether the text of `nft list ruleset` has one reading, from `nft -j list ruleset`.
+    The value of a firewall fact counts only then.
 *   [src/parse/approvers.rs](src/parse/approvers.rs): the keys of `/etc/seawall-target/approvers`, the line `hardware-keys-only`, the reasons of an invalid file and the value of `approver_keys`.
 *   [src/parse/systemd_show.rs](src/parse/systemd_show.rs): `unit` and `active_units` from `systemctl show`.
     `active_units` leaves out the running services of Seawall's own sockets, unless one has failed.

@@ -102,7 +102,7 @@ pub(super) fn unq(s: &str) -> &str {
 }
 
 /// Removes each quoted string `"[^"]*"`, as awk's `gsub(/"[^"]*"/, "")` does.
-fn drop_quoted(s: &str) -> String {
+pub(super) fn drop_quoted(s: &str) -> String {
     let mut out = String::new();
     let mut rest = s;
     while let Some(start) = rest.find('"') {
@@ -182,28 +182,30 @@ pub(super) fn drop_comments(s: &str) -> String {
 }
 
 /// The words of a line or a rule.
-fn words(s: &str) -> impl Iterator<Item = &str> {
+pub(super) fn words(s: &str) -> impl Iterator<Item = &str> {
     s.split([' ', '\t']).filter(|w| !w.is_empty())
 }
 
-/// The tokens of a rule text that [`drop_comments`] and [`quoted`] gave. A brace and a comma are tokens of their own.
-/// Empty when the work does not allow them.
+/// The pieces of a rule text. A brace and a comma are pieces of their own.
+pub(super) fn pieces(rule: &str) -> impl Iterator<Item = &str> {
+    rule.split_inclusive([' ', '\t', '{', '}', ','])
+        .flat_map(|piece| {
+            let mark = usize::from(piece.ends_with(['{', '}', ',']));
+            let (word, mark) = piece.split_at(piece.len() - mark);
+            [word.trim_end_matches([' ', '\t']), mark]
+        })
+        .filter(|token| !token.is_empty())
+}
+
+/// The tokens of a rule text that [`drop_comments`] and [`quoted`] gave: its [`pieces`], with the
+/// comment matches in one form. Empty when the work does not allow them.
 pub(super) fn tokens<'a>(rule: &'a str, work: &Work) -> Vec<&'a str> {
-    let split = || {
-        rule.split_inclusive([' ', '\t', '{', '}', ','])
-            .flat_map(|piece| {
-                let mark = usize::from(piece.ends_with(['{', '}', ',']));
-                let (word, mark) = piece.split_at(piece.len() - mark);
-                [word.trim_end_matches([' ', '\t']), mark]
-            })
-            .filter(|token| !token.is_empty())
-    };
-    let n = split().count();
+    let n = pieces(rule).count();
     if !work.spend(n * TOKEN) {
         return Vec::new();
     }
     let mut out = Vec::with_capacity(n);
-    out.extend(split());
+    out.extend(pieces(rule));
     comment_matches(out)
 }
 
@@ -220,7 +222,8 @@ fn has_comment_match(line: &str) -> bool {
 ///
 /// A name can hold blanks, so the end of a comment is not always clear. Then the rest of the matches
 /// is left out with it, up to the counter that iptables writes before the target. A rule with fewer
-/// matches lets more in, so this reading does not hide an open port. A comment after the counter is a
+/// matches lets more in, so this reading does not hide an open port. When one of them can leave out
+/// new packets, the name is [`CUT`], and an accept with it names no port. A comment after the counter is a
 /// target that gives no verdict, such as `# add-set x src`, and is left out.
 fn comment_matches(tokens: Vec<&str>) -> Vec<&str> {
     if !tokens.contains(&"#") {
@@ -239,16 +242,42 @@ fn comment_matches(tokens: Vec<&str>) -> Vec<&str> {
         if i >= end {
             break;
         }
-        let (name, next) = known_comment(&tokens[..end], i).unwrap_or(("#", end));
+        let (name, next) = known_comment(&tokens[..end], i).unwrap_or_else(|| {
+            let cut = &tokens[i..end];
+            (if limits_new(cut) { CUT } else { "#" }, end)
+        });
         out.extend(["xt", "match", name]);
         i = next;
     }
     out
 }
 
+/// The name of a comment that took a match with it which can leave out new packets or a port.
+pub(super) const CUT: &str = "#cut";
+
+/// Whether the words of a comment and of the matches behind it hold a match that can leave out every new
+/// packet, or name another port. One state that takes a new or an untracked packet does neither.
+fn limits_new(words: &[&str]) -> bool {
+    if words
+        .iter()
+        .any(|w| matches!(*w, "dport" | "iif" | "iifname"))
+    {
+        return true;
+    }
+    let mut states = (0..words.len()).filter(|i| words[*i] == "state");
+    let (Some(i), second) = (states.next(), states.next()) else {
+        return false;
+    };
+    let negated = words.get(i + 1) == Some(&"!=");
+    let mut values = words[i + 1 + usize::from(negated)..].chunks(2);
+    let takes = |value: &[&str]| matches!(value[0], "new" | "untracked");
+    let end = values.find(|value| takes(value) || value.get(1) != Some(&","));
+    second.is_some() || end.is_some_and(takes) == negated
+}
+
 /// The index after the matches of a rule of iptables: its last `counter packets <n> bytes <n>`, or
 /// without one the verdict at the end of the rule.
-fn matches_end(tokens: &[&str]) -> usize {
+pub(super) fn matches_end(tokens: &[&str]) -> usize {
     let counter = tokens.windows(5).rposition(|w| {
         w[0] == "counter"
             && w[1] == "packets"
@@ -282,7 +311,7 @@ fn starts_queue(tokens: &[&str], i: usize) -> bool {
 
 /// The name and the end of the comment at `i` of the matches of a rule, when its form is known and
 /// its end is clear.
-fn known_comment(matches: &[&str], i: usize) -> Option<(&'static str, usize)> {
+pub(super) fn known_comment(matches: &[&str], i: usize) -> Option<(&'static str, usize)> {
     let at = |i: usize| matches.get(i).copied().unwrap_or("");
     let negated = at(i + 1) == "!";
     let word = i + 1 + usize::from(negated);
@@ -520,6 +549,36 @@ pub(super) struct Structure<'a> {
     /// with no such line.
     pub(super) sets: Vec<String>,
     pub(super) set_numbers: Numbers<'a>,
+    /// How many lines start a table or a block of a table ([`starts_block`]).
+    pub(super) blocks: usize,
+    /// The length of the first line of each rule that spans lines, in order.
+    pub(super) first_lines: Vec<usize>,
+    /// The text has a line that nftables prints only for a name or a text with a quote or a line end:
+    /// one with an odd number of quotes, one that has no place in a table, one with a `#` at its start
+    /// in a rule that spans lines, or one that is no rule and stands behind a rule of its chain.
+    /// nftables prints the flags of a table on one line, before its comment.
+    pub(super) odd_line: bool,
+}
+
+/// Whether the line is the first one of a table or of a block of a table.
+fn starts_block(line: &str) -> bool {
+    let mut parts = words(line);
+    let words: [&str; 5] = std::array::from_fn(|_| parts.next().unwrap_or(""));
+    match words {
+        ["table", _, _, "{", _] | ["ct", "helper" | "timeout" | "expectation", _, "{", ""] => true,
+        [
+            "chain" | "set" | "map" | "counter" | "quota" | "limit" | "flowtable" | "secmark"
+            | "synproxy" | "tunnel",
+            name,
+            "{",
+            "",
+            "",
+        ] => {
+            // A rule can end in `counter jump {`. No name is one of these two words.
+            !matches!(name, "jump" | "goto")
+        }
+        _ => false,
+    }
 }
 
 /// The text of the elements in the text of the block of a set or a map.
@@ -550,6 +609,7 @@ pub(super) fn structure<'a>(ruleset: &'a str, work: &Work) -> Result<Structure<'
     // The numbers of the table and the chain that the line is in.
     let (mut tab, mut cur) = (0, 0);
     let mut in_rule = false;
+    let mut no_more_flags = false;
     let mut buf = String::new();
     let mut rb: i64 = 0;
     let mut skip: i64 = 0;
@@ -560,6 +620,23 @@ pub(super) fn structure<'a>(ruleset: &'a str, work: &Work) -> Result<Structure<'
             .trim_end_matches([' ', '\t']);
         // A rule of a chain starts with `#` when nftables 1.0.2 prints its first match as a comment.
         let rule_line = depth == 2 && !in_rule && skip <= 0;
+        let no_rule = line.is_empty()
+            || is_hook_line(line)
+            || line.starts_with("comment ")
+            || line.starts_with("devices ");
+        let table_line = depth == 1 && skip <= 0 && !matches!(line, "" | "}");
+        let block = starts_block(line);
+        out.blocks += usize::from(block);
+        let flags = table_line && line.starts_with("flags ");
+        out.odd_line |= in_rule && line.starts_with('#')
+            || flags && no_more_flags
+            || rule_line && no_rule && !out.chains[cur].rules.is_empty()
+            || !line.matches('"').count().is_multiple_of(2)
+            || table_line
+                && !block
+                && (bal(line) != 0
+                    || !(line.starts_with("flags ") || line.starts_with("comment ")));
+        no_more_flags |= flags || table_line && line.starts_with("comment ");
         if line.is_empty() || (line.starts_with('#') && !rule_line) {
             continue;
         }
@@ -615,6 +692,7 @@ pub(super) fn structure<'a>(ruleset: &'a str, work: &Work) -> Result<Structure<'
                     out.tables.len() - 1
                 });
                 depth = 1;
+                no_more_flags = false;
                 continue;
             }
             return Err(FORM);
@@ -683,6 +761,7 @@ pub(super) fn structure<'a>(ruleset: &'a str, work: &Work) -> Result<Structure<'
         };
         if b > 0 {
             in_rule = true;
+            out.first_lines.push(line.len());
             buf = line.to_string();
             rb = b;
             continue;

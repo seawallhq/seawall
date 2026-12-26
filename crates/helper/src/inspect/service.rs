@@ -801,6 +801,7 @@ mod tests {
     #[test]
     fn a_program_of_a_reader_is_never_run_here() {
         let config = "port 22\nhostkey /etc/ssh/a\npermitrootlogin no\n";
+        let json = "{\"nftables\": []}";
         let mut own = Fake::new()
             .program(
                 "ss -Hlntu --cgroup",
@@ -820,6 +821,7 @@ mod tests {
         let answer = |call: &str| match call {
             "read-ssh effective" => ran(&format!("0 0 {}", config.len()), config),
             "read-firewall text" => ran("0 0 0", ""),
+            "read-firewall json" => ran(&format!("0 0 {}", json.len()), json),
             _ => panic!("{call}"),
         };
         serve(&own, &answer, |host| {

@@ -4,7 +4,7 @@ use protocol::parse::nft::Firewall;
 use protocol::parse::{nft, ss};
 use protocol::tables::Program;
 
-use super::{Cannot, Host, ruleset, run_ok};
+use super::{Cannot, Host, from_ruleset, run_ok};
 
 pub(super) fn listening(host: &dyn Host, port: &str) -> Result<String, Cannot> {
     // parse_args checked the port, so this does not fail.
@@ -17,13 +17,9 @@ pub(super) fn listening(host: &dyn Host, port: &str) -> Result<String, Cannot> {
         ss::Listening::LocalOnly => return Ok("local-only".to_string()),
         ss::Listening::NonLocal { v4, v6 } => (v4, v6),
     };
-    let read = || -> Result<Firewall, Cannot> { Ok(nft::firewall(&ruleset(host)?, port, v4, v6)?) };
-    let mut firewall = read()?;
-    // While a transaction replaces the whole ruleset, `nft` can show a new chain that does not have
-    // its drop policy yet. So one read is no proof that the port is open, and the second one counts.
-    if firewall == Firewall::Allowed {
-        firewall = read()?;
-    }
+    let firewall = from_ruleset(host, Firewall::Allowed, |text| {
+        nft::firewall(text, port, v4, v6)
+    })?;
     Ok(format!("non-local firewall={}", firewall.name()))
 }
 
@@ -59,14 +55,20 @@ mod tests {
     /// only when a second read gives it too.
     #[test]
     fn allowed_needs_two_reads() {
-        let rules = |policy: &str| {
-            format!(
-                "table inet seawall-p1 {{\n\tchain input {{\n\t\ttype filter hook input priority -10; \
-                 policy {policy};\n\t\ttcp dport 22 ip saddr 10.0.0.1 accept\n\t}}\n}}\n"
-            )
+        let start = || {
+            Fake::new()
+                .rules(
+                    "inet",
+                    "seawall-p1",
+                    &["tcp dport 22 ip saddr 10.0.0.1 accept"],
+                )
+                .program("ss -Hltn", 0, "LISTEN 0 128 0.0.0.0:22 0.0.0.0:*\n")
         };
-        let (open, closed) = (rules("accept"), rules("drop"));
-        let start = || Fake::new().program("ss -Hltn", 0, "LISTEN 0 128 0.0.0.0:22 0.0.0.0:*\n");
+        let Some(Exit::Code(_, closed)) = start().programs.remove(RULESET) else {
+            panic!("no ruleset");
+        };
+        let closed = String::from_utf8(closed).unwrap();
+        let open = closed.replace("policy drop", "policy accept");
         for (first, second, want, reads) in [
             (&open, (0, closed.as_str()), Ok("restricted"), 2),
             (&open, (0, open.as_str()), Ok("allowed"), 2),

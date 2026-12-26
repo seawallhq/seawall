@@ -172,7 +172,7 @@ The exit codes are those of Debian 13 and Ubuntu 24.04. A dash means that the di
 | `modprobe-n-v-tipc` | `clean` | `modprobe -n -v tipc` | 0 | 0 | `kmod` |
 | `modprobe-n-v-udf` | `clean` | `modprobe -n -v udf` | 0 | 0 | `kmod` |
 | `modprobe-n-v-usb-storage` | `clean` | `modprobe -n -v usb-storage` | 1 | 0 | `kmod` |
-| `nft-j-list-ruleset` | `clean` | `nft -j list ruleset` | 0 | 0 | none: the facts read `nft list ruleset` |
+| `nft-j-list-ruleset` | `clean` | `nft -j list ruleset` | 0 | 0 | `listening`, `listening_ports`, `firewall_input`, `seawall_tables` |
 | `ss-Hlntup` | `clean` | `ss -Hlntup` | 0 | 0 | none: the fact reads `ss -Hlntu --cgroup` |
 | `ssh-Q-cipher` | `clean` | `ssh -Q cipher` | 0 | 0 | `sshd_set` (A5) |
 | `ssh-Q-kex` | `clean` | `ssh -Q kex` | 0 | 0 | `sshd_set` (A5) |

@@ -5,13 +5,13 @@ use std::io;
 use std::path::Path;
 
 use protocol::args::valid_seawall_table;
-use protocol::parse::nft_input;
+use protocol::parse::nft_input::{self, UNSURE};
 
-use super::{Cannot, Host, TABLES_DIR, ruleset};
+use super::{Cannot, Host, TABLES_DIR, from_ruleset};
 use crate::fsops::FsError;
 
 pub(super) fn firewall_input(host: &dyn Host) -> Result<String, Cannot> {
-    Ok(nft_input::firewall_input(&ruleset(host)?)?)
+    from_ruleset(host, UNSURE.to_string(), nft_input::firewall_input)
 }
 
 /// The table of each file in [`TABLES_DIR`], and whether the running ruleset has it. The name of a
@@ -31,7 +31,8 @@ pub(super) fn seawall_tables(host: &dyn Host) -> Result<String, Cannot> {
     if tables.is_empty() {
         return Ok("none".to_string());
     }
-    Ok(nft_input::seawall_tables(&ruleset(host)?, &tables)?)
+    let read = |text: &str| nft_input::seawall_tables(text, &tables);
+    from_ruleset(host, read("")?, read)
 }
 
 #[cfg(test)]
@@ -45,14 +46,24 @@ mod tests {
     fn firewall_input_values_and_reasons() {
         let read = |fake: Fake| fake.read(Fact::FirewallInput, None);
         assert_eq!(
-            read(Fake::new().program(RULESET, 0, "")).unwrap(),
+            read(Fake::new().program(RULESET, 0, "").program(
+                RULESET_JSON,
+                0,
+                "{\"nftables\": []}"
+            ))
+            .unwrap(),
             "none accept no no"
         );
-        let fake = Fake::new().program(RULESET, 0, &fixture("nft", "ufw-guard.nft"));
+        let guard = [
+            "iif \"lo\" accept",
+            "ip saddr 127.0.0.0/8 drop",
+            "ip6 saddr ::1 drop",
+        ];
+        let fake = Fake::new().rules("inet", "filter", &guard);
         for _ in 0..2 {
             assert_eq!(
                 fake.read(Fact::FirewallInput, None).unwrap(),
-                "ufw drop yes yes"
+                "nftables drop yes no"
             );
         }
         assert_eq!(
@@ -88,7 +99,9 @@ mod tests {
         }
         assert!(fake.ran.borrow().is_empty());
 
-        let mut fake = Fake::new().program(RULESET, 0, &fixture("nft", "restrict-port.nft"));
+        let mut fake = Fake::new()
+            .program(RULESET, 0, &fixture("nft", "restrict-port.nft"))
+            .program(RULESET_JSON, 0, &fixture("nft_json", "restrict-port.json"));
         fake.tables = names(&["seawall-p2.nft", "seawall-p1.nft", "x.nft"]);
         for _ in 0..2 {
             assert_eq!(

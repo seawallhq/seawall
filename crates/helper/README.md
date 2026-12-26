@@ -57,7 +57,7 @@ The helper refuses such a call from one of the two accounts with exit 64, before
     A home folder in a closed folder is the exception: its line in `accounts` has `closed`.
     For `sshd_config`, its drop-ins and their folder, it asks `serve read-ssh` in the same way.
 *   It never starts `sshd` or `nft`.
-    `serve read-ssh` runs `sshd -T`, and `serve read-firewall` runs `nft list ruleset`.
+    `serve read-ssh` runs `sshd -T`, and `serve read-firewall` runs `nft list ruleset`, as text or as JSON.
     The answer holds how the program ended, its standard error and its output, and the parsers here read it.
     The new tries of `nft` run here too.
 *   It sends each fact of `ROOT_FACTS`, and `glob_meta journal_files`, to `serve check-root` and never tries it here.
@@ -125,7 +125,7 @@ It prints the metadata of each listed host key file that exists, as `glob_meta` 
 `sshd_match_keywords` runs no program and reads `/etc/ssh/sshd_config` and its `Include` files with the scan that `ssh_password_login` uses.
 In a `Match` block, `ssh_password_login` also reads the old name `SKeyAuthentication`, which the shell helper did not read.
 
-`listening_ports` runs `ss -Hlntu --cgroup`, then `nft list ruleset`.
+`listening_ports` runs `ss -Hlntu --cgroup`, then `nft list ruleset` and `nft -j list ruleset`.
 When `ss` cannot name a control group, the helper runs it again, at most 3 times in all.
 A name that is still missing gives the unit `-`.
 When `ss` has no `--cgroup`, as on Ubuntu 20.04, it runs `ss -Hlntu` and every unit is `-`.
@@ -135,7 +135,12 @@ Every other failure of `ss` makes the fact unreadable.
 When another program changes the rules during the listing, `nft` can fail.
 `nft` 1.0.2 of Ubuntu 22.04 then sometimes exits 1 with no text.
 `nft` 1.1.3 of Debian 13 sometimes exits 0, but prints a table twice and leaves out rules.
-When its first read gives `allowed`, `listening` reads the ruleset a second time and prints that result.
+
+`from_ruleset` in [src/inspect/mod.rs](src/inspect/mod.rs) reads the ruleset for these four facts.
+The names and texts of `nft -j list ruleset` have escapes, so it runs that command to check that no name looks like a part of a rule.
+When the check fails, it reads the ruleset a second time.
+It does the same when the first read gives the unsure value of the fact, such as `allowed`.
+When the check fails again, it gives the unsure value.
 
 The helper drops the listing in each of these cases:
 
