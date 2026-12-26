@@ -7,8 +7,8 @@
 //!
 //! 1.  It reads the record and the scope file, when they exist, before it removes anything: the
 //!     `placed` lines with no `removed` line of the same `target` and `corr`, the plans that are
-//!     not settled, and the target names. A record or a scope file that cannot be read is named in the output and does not
-//!     stop the run.
+//!     not settled, and the target names. A record or a scope file that cannot be read is named in
+//!     the output and does not stop the run.
 //! 2.  `systemctl disable --now` each of the retest timer, the gateway, the lookup service and the
 //!     executor whose unit file exists, then `systemctl stop seawall-retest.service`, so a retest
 //!     that is running keeps no process of `seawall-retest` for `userdel`.
@@ -22,13 +22,15 @@
 //!     `userdel` and `groupdel`, while one of the tool's users or groups still exists, it gives
 //!     each folder to root with `chown -R 0:0`, so a user or group that later gets a freed id
 //!     cannot read it. A second run finds no user or group, so it runs no `chown`.
-//! 5.  It prints a warning for each plan that is not settled, then the commands that remove the
+//! 5.  It reads the record again, also after a failed step, because the gateway can start a plan
+//!     until step 2 stops it. When this read fails, the first one still counts.
+//! 6.  It prints a warning for each plan that is not settled, then the commands that remove the
 //!     items on each target. It reverses nothing: a step that stays applied stays.
 //!
 //! A failed command or removal stops the run with `uninstall_failed`, after the lines of what it
-//! removed so far, the `placed` lines, the target names, the warnings and the target commands. The scope file
-//! may be gone by then, so a second run may not name the targets. A second run goes on from
-//! there, and after a whole run it removes nothing.
+//! removed so far, the `placed` lines, the target names, the warnings and the target commands. The
+//! scope file may be gone by then, so a second run may not name the targets. A second run goes on
+//! from there, and after a whole run it removes nothing.
 //!
 //! See docs/designs/seawall.md, "What the tool places on a target", "Non-Functional
 //! Requirements" (Uninstall), "CUJ 6: Verify the record without the tool" and "Detailed
@@ -96,10 +98,11 @@ const PROBE_KEY: [&str; 2] = [
 ///
 /// 1.  The sockets close, so no new call starts.
 /// 2.  The loop waits for the fixes that run. `RuntimeMaxSec=300` of their units ends the wait.
-/// 3.  Each fix has its name in `pending` by now, and the timer list names the ones that still wait
-///     for their confirm. A person undoes what must not stay. The two lines that say so are comments
-///     of the shell. The second one also warns when the record of the tool's machine names no open
-///     plan.
+/// 3.  Each fix has its name in `pending` by now, and the timer list names the ones whose guard
+///     timer still runs. A plan with a timer has no confirm yet. A plan without one can be
+///     unconfirmed too, because a restart of the target ends the timers and `account_lock` can have
+///     none. A person undoes what must not stay. The two lines that say so are comments of the shell.
+///     The second one also warns when the record of the tool's machine names no open plan.
 /// 4.  The guard timers stop, so none fires later and runs a helper that is gone. The next loop
 ///     waits for a reverse that has started.
 /// 5.  The rest goes, the state folders last. The boot unit is disabled while its file still
@@ -111,7 +114,7 @@ pub(crate) const TARGET_COMMANDS: [&str; 18] = [
     "systemctl disable --now seawall-check.socket seawall-fix-ssh.socket seawall-fix-account.socket seawall-fix-firewall.socket",
     "while systemctl list-units --plain --no-legend --state=activating,active,deactivating 'seawall-fix-*@*.service' | grep -q .; do sleep 1; done",
     "/usr/local/sbin/seawall-helper inspect pending",
-    "systemctl --no-pager list-timers 'seawall-reverse-*'",
+    "systemctl --no-pager --full list-timers 'seawall-reverse-*'",
     "# Undo each listed plan that must not stay: /usr/local/sbin/seawall-helper reverse <plan id>",
     "# WARNING: a plan with a timer still waits for its confirm. The next command stops its automatic undo, so its step then stays",
     "systemctl stop 'seawall-reverse-*.timer'",
@@ -204,8 +207,8 @@ fn open_plans(fold: &Fold) -> Vec<OpenPlan> {
         .collect()
 }
 
-/// What step 1 read: the fingerprint, the `placed` lines and the open plans of the record, or why
-/// it could not read it.
+/// What a read of the record gave: the fingerprint, the `placed` lines and the open plans, or why it
+/// failed.
 #[derive(Default)]
 struct Record {
     fingerprint: Option<String>,
@@ -215,7 +218,9 @@ struct Record {
 }
 
 /// Reads the record with `read_chain`, once more after a short wait when it fails, since the
-/// gateway can still be in the middle of an append. A missing folder is no record.
+/// gateway can still be in the middle of an append. A missing folder is no record. A failed read
+/// keeps only the plans that are open in the lines before the failure, each of which passed its
+/// checks: a warning too many is safe, and a missing one is not.
 fn read_record(record: &Path) -> Record {
     if let Err(e) = fs::symlink_metadata(record)
         && e.kind() == io::ErrorKind::NotFound
@@ -224,11 +229,15 @@ fn read_record(record: &Path) -> Record {
     }
     let read = || {
         let (mut placed, mut fold) = (Placed::default(), Fold::default());
-        evidence::read_chain(record, |line| {
+        let end = evidence::read_chain(record, |line| {
             fold.line(&line);
             placed.line(line);
-        })
-        .map(|fp| (fp, placed.0, open_plans(&fold)))
+        });
+        let open = open_plans(&fold);
+        match end {
+            Ok(fp) => Ok((fp, placed.0, open)),
+            Err(e) => Err((e, open)),
+        }
     };
     match read().or_else(|_| {
         thread::sleep(RETRY_DELAY);
@@ -240,11 +249,35 @@ fn read_record(record: &Path) -> Record {
             open,
             error: None,
         },
-        Err(e) => Record {
+        Err((e, open)) => Record {
+            open,
             error: Some(e.to_string()),
             ..Record::default()
         },
     }
+}
+
+/// Reads the record again after the units have stopped. `first` is the read from before, which
+/// misses a plan that started in between. When this read fails, the `placed` lines and the open
+/// plans of `first` stay.
+fn read_again(record: &Path, first: Record) -> Record {
+    let mut later = read_record(record);
+    let had_none = first.fingerprint.is_none() && first.error.is_none();
+    if later.fingerprint.is_some() || had_none {
+        return later;
+    }
+    later
+        .error
+        .get_or_insert_with(|| "the record folder is gone".into());
+    later.placed = first.placed;
+    let mut open = first.open;
+    for plan in later.open {
+        if open.iter().all(|known| known.id != plan.id) {
+            open.push(plan);
+        }
+    }
+    later.open = open;
+    later
 }
 
 /// The target names of the scope file, or why it could not be read. A missing file names none.
@@ -433,10 +466,14 @@ fn open_text(plan: &OpenPlan) -> String {
     )
 }
 
+/// The warning about a record that cannot be read, after those of the open plans.
+const UNREAD_WARNING: &str = "warning: the record cannot be read to its end, so it can hide an open \
+                              plan. Look for open plans on each target";
+
 /// What the operator still needs after a run, whole or failed: the lines and the JSON fields of
 /// the unreadable record, the `placed` lines, the unreadable scope file, the target names, the
-/// open plans and the commands to run on each target. A failed run prints them too, because it may have
-/// removed the scope file already, and a second run can no longer name the targets.
+/// open plans and the commands to run on each target. A failed run prints them too, because it may
+/// have removed the scope file already, and a second run can no longer name the targets.
 fn target_part(
     record: &Record,
     targets: Vec<String>,
@@ -452,6 +489,9 @@ fn target_part(
     }
     lines.extend(targets.iter().map(|name| format!("target: {name}")));
     lines.extend(record.open.iter().map(open_text));
+    if record.error.is_some() {
+        lines.push(UNREAD_WARNING.into());
+    }
     lines.extend(
         TARGET_COMMANDS
             .iter()
@@ -490,6 +530,7 @@ pub(crate) fn uninstall(root: &Path) -> Outcome {
     };
     let content_dir = under(root, CONTENT);
     let result = removal.run(&record_dir, &content_dir);
+    let record = read_again(&record_dir, record);
     let removed_lines: Vec<String> = removal
         .removed
         .iter()

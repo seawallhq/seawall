@@ -435,7 +435,8 @@ With a guard delay, `confirm` writes both, and without one, `apply` writes them 
 *   `apply` refuses the step with exit 1, before any change but with the nonce used, when `systemctl is-enabled seawall-firewall.service` does not print `enabled`, when `systemctl show -p DropInPaths --value nftables.service` does not list `/etc/systemd/system/nftables.service.d/seawall.conf`, when the table folder is a link, not a folder, not owned by root or writable by its group or others, when the table file or its mark exists already, or when the helper or the table folder is on a mount of its own, which the boot unit does not wait for.
 *   After these checks, `apply` makes the table folder when it is missing, before the saved state and the timer.
     When that fails, it exits 1 with nothing saved or changed.
-    So each saved state has a table folder, and a `reverse` that finds none knows that somebody moved it.
+    So each saved state that this helper makes has a table folder, and a `reverse` that finds none knows that somebody moved it.
+    An earlier helper left the folder to `confirm`, so a `reverse` of its unconfirmed step can find none and fails in the same way.
 *   `confirm` of the step exits 1 when the table is not loaded, such as after a reboot inside the guard delay.
     Else it checks the unit, the drop-in and the mounts as `apply` does, writes the file, writes the mark `stopping-timer`, stops the timer, writes the mark `confirmed`, then stops the service, in this order.
     When one of these fails, it exits 2 with no `reverse-failed` marker.
@@ -2119,13 +2120,16 @@ Crate order, each depending only on those before it: `evidence`.
     Before the `userdel` and `groupdel` calls, while one of the tool's users or groups still exists, it gives both folders to root with `chown -R 0:0`, so a user or group that later gets a freed id cannot read it.
     Output: `removed <path>`, `removed user <name>` or `removed group <name>` for each item in order, or `nothing to remove`, then `kept <record folder>` with ` owner root` on a run that ran the chown, the same line for the content folder when it exists, the `placed` lines, the target names, one warning for each open plan and the target commands.
     The warning is `warning: plan <plan id> on <target> is not settled. Its step can still be in force, and the commands below remove its undo`.
+    The output comes from a second read of the record, after the units have stopped or a step failed, because the gateway can start a plan until it stops.
+    When the second read fails, the `placed` lines are those of the first read.
+    The open plans are then those of the first read and those in the lines before the failure, and one more warning follows them: `warning: the record cannot be read to its end, so it can hide an open plan. Look for open plans on each target`.
     The target commands, in this order:
 
     ```text
     systemctl disable --now seawall-check.socket seawall-fix-ssh.socket seawall-fix-account.socket seawall-fix-firewall.socket
     while systemctl list-units --plain --no-legend --state=activating,active,deactivating 'seawall-fix-*@*.service' | grep -q .; do sleep 1; done
     /usr/local/sbin/seawall-helper inspect pending
-    systemctl --no-pager list-timers 'seawall-reverse-*'
+    systemctl --no-pager --full list-timers 'seawall-reverse-*'
     # Undo each listed plan that must not stay: /usr/local/sbin/seawall-helper reverse <plan id>
     # WARNING: a plan with a timer still waits for its confirm. The next command stops its automatic undo, so its step then stays
     systemctl stop 'seawall-reverse-*.timer'
@@ -2165,6 +2169,7 @@ Crate order, each depending only on those before it: `evidence`.
     `advisories status` and `advisories import` with fresh, stale and missing data, and `advisories import` with unchanged, older and refused data and with a second request that fails, each with a refused request, no gateway and a bad response.
     `uninstall --root <temporary folder>` with every item laid out, a fake `etc/passwd` and `etc/group`, and stubs of `systemctl`, `chown`, `userdel` and `groupdel` first on `PATH` that log their arguments: the removed items and their order, the logged commands, the kept record and content folder given to root, the `placed` lines, the target commands, and a second run that removes nothing and runs no command.
     Also a record with a plan in each open state and settled ones, for the warnings of a failed run and of a whole one.
+    Also a plan that starts before the gateway stops, with a record that is whole, cut in its last line and unreadable after the stop.
     Also a group that `userdel` left, a stub that fails and a second run that goes on, an installation without the lookup service, a missing scope file and record, and a record and scope file that cannot be read.
     Also the two files of the probe key, one of them alone, a folder in the place of one, and one that cannot be removed.
     `model statement` with a stub `systemctl` first on `PATH`: the stored statement for a missing settings file, for the planned unit and for a unit that was not read, an invalid settings file, a mistyped `--config`, a `systemctl` that is missing, fails or is killed, and the arguments that it gets.

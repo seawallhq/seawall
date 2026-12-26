@@ -584,8 +584,10 @@ pub fn apply(
     if let Err(why) = plan.perform(&recipe.before) {
         return quit(EXIT_CANNOT, why);
     }
-    // The table folder comes before the saved state. So each saved state has a table folder, and an
-    // undo that finds none knows that somebody moved it, with the files that it can hold.
+    // The table folder comes before the saved state. So each saved state that this helper makes has a
+    // table folder, and an undo that finds none knows that somebody moved it, with the files that it
+    // can hold. A saved state of an earlier helper can have none: its undo fails in the same way, until
+    // somebody makes an empty folder.
     if step.is_firewall()
         && let Err(why) = plan.perform(&[Action::MakeFolder(Folder::Tables)])
     {

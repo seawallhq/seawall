@@ -376,7 +376,8 @@ So `nft -f` on the file itself replaces the table in one transaction.
     The table folder must pass `fsops::check_owned_dir`, and the table file and its mark must not exist.
     Else `apply` exits 1 with no change, and the nonce is used.
 *   After these checks and before the saved state, `apply` makes the table folder with `fsops::ensure_owned_dir`, also with a guard delay.
-    So each saved state has a table folder, and a `reverse` that finds none knows that somebody moved it.
+    So each saved state that this helper makes has a table folder, and a `reverse` that finds none knows that somebody moved it.
+    An earlier helper left the folder to `confirm`, so a `reverse` of its unconfirmed step can find none and fails in the same way.
 *   With a guard delay, `confirm` writes the file and its mark.
     It builds the rules from the saved `step` line, never from the running ruleset.
     It requires the loaded table and what `apply` requires of the unit, the drop-in and the mounts.

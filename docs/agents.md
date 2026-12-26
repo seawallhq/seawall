@@ -1637,7 +1637,9 @@ Then it prints:
 *   `target: <name>` for each target of the scope file.
 *   `warning: plan <plan id> on <target> is not settled. Its step can still be in force, and the commands below remove its undo` for each plan that the record leaves open.
     An `apply` or a reverse of such a plan has no result yet or an unknown one, a health check failed and the reverse did not start yet, or the reverse failed.
-    When the record cannot be read, there is no such line.
+    The command reads the record again after it stopped the gateway, so a plan that started during the uninstall has its line too.
+    When the record cannot be read to its end, only the open plans that the command found before the error have a line.
+*   `warning: the record cannot be read to its end, so it can hide an open plan. Look for open plans on each target` when the record cannot be read.
 *   `on each target: <command>` for each command that removes what the tool placed on a target.
     The person runs them in this order: they close the sockets first, and stop the guard timers only after the fixes that run have ended.
     Two of the lines are comments.
@@ -1651,8 +1653,8 @@ With `--json`:
 ```
 
 `kept_content` is null when there is no content folder.
-`open_plans` has the plans of the `warning:` lines.
-It is empty when the record cannot be read, and `record_error` then says why.
+`open_plans` has the plans of the `warning: plan` lines.
+When `record_error` is not null, the list can lack an open plan.
 
 | Reason | Exit | When |
 | --- | --- | --- |

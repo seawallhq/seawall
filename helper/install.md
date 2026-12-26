@@ -142,7 +142,7 @@ You can run each of steps 6 to 11 again after a failure. Until `usermod -d` has 
 If you install the new helper first, each old plan stays as it is on the target. The old version decides what happens then:
 
 *   A version that kept all state in one folder: the new helper does not find the saved state. An old timer reverses nothing. `confirm` and `reverse` exit 1 with `no applied step for <plan id>`. To repair this, do "Go back to an earlier helper" below, then start again at step 2.
-*   A version with the three folders: the new helper reads the saved state there. The timer, `confirm` and `reverse` still work.
+*   A version with the three folders: the new helper reads the saved state there. The timer, `confirm` and `reverse` still work, with one exception. A firewall plan that nobody confirmed can have no folder `/etc/seawall-target/nftables/`, because an earlier `apply` with a guard delay did not make it. A `reverse` of that plan, by the timer or by hand, deletes the table, keeps the saved state and exits 2. To finish the plan, make the empty folder and run `reverse` again, with the commands in "The saved states, the lock and the timers".
 
 The wait before step 5 is for copies of used signed plans. The old state holds the used nonces, which refuse a copy, and step 5 removes them. After step 5, a copy can run once more until its `not-after` time. Only somebody who holds the executor or the write key can send it.
 
