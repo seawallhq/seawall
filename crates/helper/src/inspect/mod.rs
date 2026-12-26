@@ -8,8 +8,9 @@
 //! the [`Host`] trait, so the unit tests drive every branch with a fake host. The parsers of
 //! `protocol::parse` turn the outputs into the values.
 //!
-//! A fact that is only declared has a read here that opens nothing and gives a fixed error.
-//! [`crate::parse_args`] and [`crate::parse_batch`] refuse the fact before.
+//! A fact that is only declared needs a read here that opens nothing and gives the error `the fact is
+//! not implemented`. [`crate::parse_args`] and [`crate::parse_batch`] refuse the fact before. No fact
+//! is only declared now.
 
 use std::cell::Cell;
 use std::io::{self, Read, Write};
@@ -429,11 +430,6 @@ pub fn batch_on(
     Ok(())
 }
 
-/// The error of a declared fact, whose read is not built yet. No call reaches it.
-fn not_implemented() -> Cannot {
-    Cannot::new("the fact is not implemented")
-}
-
 /// Runs a program and keeps its output when it exited 0, else gives `reason`.
 fn run_ok_output(
     host: &dyn Host,
@@ -613,7 +609,7 @@ mod tests {
     use super::*;
     use crate::tries::lists_a_table_twice;
 
-    /// The mark of a fact and its read change together.
+    /// The mark of a fact and its read change together: only a fact that is not built gives this error.
     #[test]
     fn a_fact_without_a_read_is_not_implemented() {
         for fact in Fact::ALL {
@@ -980,6 +976,28 @@ mod tests {
             (EntryStatus::Ok, b"debian 13"),
         ];
         assert_eq!(got, want);
+        // A later ruleset can have a hyphen in its name, which an id of the other tables cannot.
+        for (line, reason) in [
+            ("audit_ruleset later-2", "the audit ruleset is not valid"),
+            (
+                "audit_ruleset_persisted later-2",
+                "the audit ruleset is not valid",
+            ),
+            ("mount later_2", "the mount id is not valid"),
+            ("mount_persisted later_2", "the mount id is not valid"),
+        ] {
+            let entries = crate::parse_batch(format!("{line}\nos_release\n").as_bytes()).unwrap();
+            let out = run_batch(&batch_host(), &entries, clock(usize::MAX, Duration::ZERO));
+            let parsed = batch::parse_output(out.as_bytes()).unwrap();
+            let got: Vec<(EntryStatus, &[u8])> =
+                parsed.iter().map(|e| (e.status, e.bytes)).collect();
+            let refused = format!("seawall-helper: {reason}");
+            let want: [(EntryStatus, &[u8]); 2] = [
+                (EntryStatus::Refused, refused.as_bytes()),
+                (EntryStatus::Ok, b"debian 13"),
+            ];
+            assert_eq!(got, want, "{line}");
+        }
     }
 
     #[test]

@@ -8,11 +8,12 @@ use std::collections::BTreeSet;
 use std::fs;
 use std::path::Path;
 
-use protocol::args::valid_table_id;
+use protocol::args::{valid_audit_ruleset, valid_table_id};
 use protocol::steps::{STEP_TYPES, StepType};
 use protocol::tables::{
-    APT_KEYS, BANNERS, CMDLINE_PARAMS, CONFIG_FILES, CONFIG_KEYS, GLOB_PATTERNS, GLOBS,
-    PAM_SERVICES, PATH_FILES, PATHS, path_of, patterns_of,
+    APT_KEYS, AUDIT_FOLDERS, AUDIT_RULES, AUDIT_RULESETS, BANNERS, CMDLINE_PARAMS, CONFIG_FILES,
+    CONFIG_KEYS, GLOB_PATTERNS, GLOBS, MOUNT_POINTS, MOUNTS, PAM_SERVICES, PATH_FILES, PATHS,
+    path_of, patterns_of,
 };
 
 fn catalogue() -> String {
@@ -229,6 +230,51 @@ fn the_fact_tables_have_the_ids_of_the_catalogue() {
     }
     assert_eq!(path_of("bin_dirs"), None);
     assert_eq!(patterns_of("passwd"), None);
+}
+
+/// The mount ids are those that the catalogue reads and that a step changes.
+#[test]
+fn the_mount_points_are_those_of_the_catalogue() {
+    let ids: Vec<&str> = MOUNT_POINTS.iter().map(|(id, _)| *id).collect();
+    assert!(ids.windows(2).all(|w| w[0] < w[1]), "{ids:?}");
+    // An id of another form refuses the whole batch of a helper that does not know it.
+    assert!(ids.iter().all(|id| valid_table_id(id)), "{ids:?}");
+    let ids = BTreeSet::from_iter(ids);
+    let text = catalogue();
+    for fact in ["mount", "mount_persisted"] {
+        assert_eq!(arguments_of(&text, fact), ids, "{fact}");
+    }
+    let changed: BTreeSet<&str> = MOUNTS
+        .iter()
+        .map(|m| m.split(' ').next().unwrap())
+        .collect();
+    assert_eq!(changed, ids);
+    for (id, path) in MOUNT_POINTS {
+        assert_eq!(path.trim_start_matches('/').replace('/', "_"), *id);
+    }
+}
+
+/// Each audit ruleset that the catalogue reads has its rules. The argument `privileged` is no entry:
+/// its rules depend on the server.
+#[test]
+fn each_audit_ruleset_has_rules() {
+    let names: Vec<&str> = AUDIT_RULES.iter().map(|(name, _)| *name).collect();
+    assert_eq!(names, AUDIT_RULESETS);
+    assert!(names.iter().all(|name| valid_audit_ruleset(name)));
+    let text = catalogue();
+    let mut names = BTreeSet::from_iter(names);
+    assert_eq!(arguments_of(&text, "audit_ruleset"), names);
+    names.insert("privileged");
+    assert_eq!(arguments_of(&text, "audit_ruleset_persisted"), names);
+    for (name, rules) in AUDIT_RULES {
+        let distinct: BTreeSet<&&str> = rules.iter().collect();
+        assert!(!rules.is_empty() && distinct.len() == rules.len(), "{name}");
+    }
+    for folder in AUDIT_FOLDERS {
+        let watch = format!("-w {folder} -p wa");
+        let mut rules = AUDIT_RULES.iter().flat_map(|(_, rules)| *rules);
+        assert!(rules.any(|rule| *rule == watch), "{folder}");
+    }
 }
 
 fn capture(name: &str) -> String {

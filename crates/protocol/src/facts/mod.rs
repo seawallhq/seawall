@@ -155,6 +155,7 @@ struct FactRecord {
 impl FactRecord {
     /// A fact that the helper does not read yet. It takes no argument and can print no value, so
     /// it fails closed where it is read by mistake.
+    #[expect(dead_code, reason = "the helper reads every fact of the list")]
     const fn declared(name: &'static str) -> Self {
         Self {
             name,

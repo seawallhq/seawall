@@ -412,7 +412,9 @@ fn a_declared_fact_in_a_batch_is_status_64() {
     write_cases_run();
     let declared = Fact::ALL.iter().filter(|f| !f.is_implemented());
     let names: Vec<&str> = declared.map(|f| f.name()).collect();
-    let out = batch_with(format!("{}\nos_release\n", names.join("\n")).as_bytes());
+    // The list can be empty, and the helper refuses an input with an empty line.
+    let lines: Vec<&str> = names.iter().copied().chain(["os_release"]).collect();
+    let out = batch_with((lines.join("\n") + "\n").as_bytes());
     assert_eq!(out.status.code(), Some(0));
     assert!(out.stderr.is_empty());
     let unknown = b"seawall-helper: unknown fact".to_vec();

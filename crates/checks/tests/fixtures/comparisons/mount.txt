@@ -1,0 +1,10 @@
+common 2
+own 6
+common { word_missing = "a" }
+common { word_present = "a" }
+own fits { equals = "not-separate" }
+own refuses { equals = "separate" }
+own fits { word_missing = "nodev" }
+own fits { equals = "tmpfs rw,nodev" }
+own refuses { equals = "tmpfs rw,size=1k" }
+own refuses { any_line = { 1 = { equals = "tmpfs" } } }

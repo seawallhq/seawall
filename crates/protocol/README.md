@@ -103,6 +103,16 @@ The helper runs the programs of the program table, reads the files and passes th
 *   [src/parse/approvers.rs](src/parse/approvers.rs): the keys of `/etc/seawall-target/approvers`, the line `hardware-keys-only`, the reasons of an invalid file and the value of `approver_keys`.
 *   [src/parse/systemd_show.rs](src/parse/systemd_show.rs): `unit` and `active_units` from `systemctl show`.
     `active_units` leaves out the running services of Seawall's own sockets, unless one has failed.
+    `mounts_at_boot` says for `mount_persisted` whether the next boot starts a mount unit.
+*   [src/parse/systemd_cat.rs](src/parse/systemd_cat.rs): the options of a mount unit with its drop-ins, from `systemctl cat`, for `mount_persisted`.
+*   [src/parse/fstab.rs](src/parse/fstab.rs): the options of `/dev/shm` from `/etc/fstab`, and whether another folder has a line there, for `mount_persisted`.
+*   [src/parse/findmnt.rs](src/parse/findmnt.rs): `mount` from `findmnt`.
+    `print_options` serves both mount facts and blanks each option that is not in `OPTION_FLAGS`.
+*   [src/parse/audit_rules.rs](src/parse/audit_rules.rs): `audit_status` from `auditctl -s`, and the two ruleset facts from `auditctl -l` and the rule files.
+    One reader takes the lines of both and refuses every form that it does not know.
+    `ruleset` compares the rules with `AUDIT_RULES`.
+    "Audit rules" of [docs/designs/check_library.md](../../docs/designs/check_library.md) lists the forms and says when a rule is covered.
+*   [src/parse/timedatectl.rs](src/parse/timedatectl.rs): `time_sync` from `timedatectl show`.
 *   [src/parse/config.rs](src/parse/config.rs): `config_value`, with one function for each file syntax.
     The syntaxes with include lines have their own files in [src/parse/config/](src/parse/config/): `chrony`, `rsyslog`, `ssh_client` and `aide`.
     The caller gives the texts of the included files.
@@ -123,7 +133,8 @@ The helper runs the programs of the program table, reads the files and passes th
     The parser refuses the whole output when a line has a form that it does not know.
 *   [tests/args_tests.rs](tests/args_tests.rs), [tests/sums_tests.rs](tests/sums_tests.rs) and [tests/debver_tests.rs](tests/debver_tests.rs): each form at its edges, each refused sums file and the Debian version order of `deb-version(7)`.
 *   [tests/tables_tests.rs](tests/tables_tests.rs): the tables against the Fix column of [docs/designs/check_library_catalogue.md](../../docs/designs/check_library_catalogue.md), both ways.
-    The keys of `config_value` and the entries of the tables of `pam_stack`, `kernel_cmdline`, `banner` and `apt_setting` must be those that the catalogue reads, and [helper/install.md](../../helper/install.md) must list the same keys.
+    The keys of `config_value`, the entries of the tables of `pam_stack`, `kernel_cmdline`, `banner` and `apt_setting`, the mount ids and the audit rulesets must be those that the catalogue reads.
+    [helper/install.md](../../helper/install.md) must list the same keys of `config_value`.
 *   `tests/facts_*.rs`, one file for each file of `src/facts/` whose facts the helper reads: the arguments of the facts and their parsers.
     Each parser runs on the recorded outputs, on each rule of the shell helper that it ports and on each form that it refuses.
     [tests/common/mod.rs](tests/common/mod.rs) reads the fixtures for them.
@@ -136,7 +147,9 @@ The helper runs the programs of the program table, reads the files and passes th
 *   [tests/sshsig_tests.rs](tests/sshsig_tests.rs): the `ssh-keygen` signatures, each refused signature with its reason, a signature in another namespace, hardware-key signatures built from a fixed seed, and the fingerprints of an RSA and an Ed25519 public key file.
 *   [tests/fixtures/](tests/fixtures/): the recorded outputs, one folder per parser, and a made file (`made.*`, and the `rsyslog.conf` of Debian) for a program that an image does not have.
     The outputs come from Debian 13 and Ubuntu 24.04, the firewall rulesets from containers, and two ufw rulesets from a container of Ubuntu 22.04.
-    The files of the package facts come from containers of Debian 12 and 13 and Ubuntu 22.04 and 24.04.
+    The files of the package facts and the `findmnt` listings come from containers of Debian 12 and 13 and Ubuntu 22.04 and 24.04.
+    In each listing, one mount hides another.
+    The line of `/home` with the fake secret is added by hand.
     Each fake secret `seawall-fixture-secret-<n>` stands in for a secret of a real file, and the tests check that no value and no error holds one.
 *   [tests/fixtures/approvers/](tests/fixtures/approvers/): approvers files made from the committed public keys.
 *   [tests/fixtures/sshsig/](tests/fixtures/sshsig/): the signature vectors, which serve no parser.

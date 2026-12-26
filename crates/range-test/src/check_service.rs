@@ -7,7 +7,8 @@
 use protocol::batch::{Entry, EntryStatus, parse_output};
 use protocol::facts::Fact;
 use protocol::tables::{
-    APT_KEYS, BANNERS, CMDLINE_PARAMS, CONFIG_KEYS, GLOB_PATTERNS, PAM_SERVICES, PATH_FILES,
+    APT_KEYS, AUDIT_RULESETS, BANNERS, CMDLINE_PARAMS, CONFIG_KEYS, GLOB_PATTERNS, MOUNT_POINTS,
+    PAM_SERVICES, PATH_FILES,
 };
 
 /// Plants closed files and folders, and keeps what was there.
@@ -47,6 +48,12 @@ pub fn lines() -> Vec<String> {
             Fact::SshdOption => vec!["permitrootlogin".into()],
             Fact::Nonce => vec!["00112233445566778899aabbccddeeff".into()],
             Fact::AptSetting => APT_KEYS.map(|(key, _)| key.to_string()).to_vec(),
+            Fact::AuditRuleset | Fact::AuditRulesetPersisted => {
+                AUDIT_RULESETS.iter().map(|id| id.to_string()).collect()
+            }
+            Fact::Mount | Fact::MountPersisted => {
+                MOUNT_POINTS.iter().map(|(id, _)| id.to_string()).collect()
+            }
             Fact::Banner => BANNERS.map(|(id, _)| id.to_string()).to_vec(),
             Fact::KernelCmdline => CMDLINE_PARAMS.map(str::to_string).to_vec(),
             Fact::Kmod => vec!["seawall-range".into(), "usb-storage".into()],
@@ -62,10 +69,11 @@ pub fn lines() -> Vec<String> {
 }
 
 /// What the value of a line of the batch must hold, so that each planted file was read.
-const PLANTED: [(&str, &str); 16] = [
+const PLANTED: [(&str, &str); 17] = [
     ("apt_setting APT::Periodic::Unattended-Upgrade", "42"),
     ("kmod seawall-range", "disabled"),
     ("sysctl_persisted vm.seawall_range", "4242"),
+    ("audit_ruleset_persisted sudoers", "complete"),
     ("limits core", "4242"),
     ("config_value rsyslog input_imtcp", "present"),
     ("config_value chrony maxpoll", "9"),
@@ -118,6 +126,26 @@ fn steady(value: &[u8]) -> Vec<&[u8]> {
     value.split(|byte| *byte == b'\n').map(cut).collect()
 }
 
+/// The journal files in the answers. journald can archive or remove one between the two batches.
+const JOURNALS: &str = "glob_meta journal_files";
+
+/// The path of a line of `glob_meta`.
+fn path_of(line: &[u8]) -> &[u8] {
+    line.split(|byte| *byte == b' ').next().unwrap_or_default()
+}
+
+/// The lines without each archived journal that `other` does not name. An archive that both name
+/// stays, so its mode and owner are compared. Only the name of an archive has an `@`.
+fn without_rotated<'a>(lines: &[&'a [u8]], other: &[&[u8]]) -> Vec<&'a [u8]> {
+    let mut kept = lines.to_vec();
+    kept.retain(|line| {
+        let path = path_of(line);
+        let archived = path.contains(&b'@') && path.ends_with(b".journal");
+        !archived || other.iter().any(|line| path_of(line) == path)
+    });
+    kept
+}
+
 /// Compares the batch of the helper as root with the one through the check service. An error names the
 /// first line with another status or value.
 pub fn same_values(lines: &[String], root: &[u8], service: &[u8]) -> Result<(), String> {
@@ -139,7 +167,13 @@ pub fn same_values(lines: &[String], root: &[u8], service: &[u8]) -> Result<(), 
     for ((line, root), service) in lines.iter().zip(&root).zip(&service) {
         // The reason of a fact that fails in both can differ.
         let failed = root.status == EntryStatus::Cannot;
-        let values = (steady(root.bytes), steady(service.bytes));
+        let mut values = (steady(root.bytes), steady(service.bytes));
+        if line == JOURNALS {
+            values = (
+                without_rotated(&values.0, &values.1),
+                without_rotated(&values.1, &values.0),
+            );
+        }
         if root.status != service.status || (!failed && values.0 != values.1) {
             // A long value is cut, so the error shows the first line that differs.
             let same = values.0.iter().zip(&values.1).take_while(|(a, b)| a == b);
@@ -390,16 +424,19 @@ pub mod linux {
         on.script(PLANT_SCRIPT, &[]).await?;
         let lines = lines();
         let batch = lines.join("\n");
-        let mut result = Ok(());
-        for _ in 0..TRIES {
+        let mut errors = Vec::new();
+        for number in 1..=TRIES {
             let root = on.script(AS_ROOT, &[&batch]).await?;
             let service = on.script(AS_SERVICE, &[&batch]).await?;
-            result = same_values(&lines, root.as_bytes(), service.as_bytes());
-            if result.is_ok() {
-                break;
+            match same_values(&lines, root.as_bytes(), service.as_bytes()) {
+                Ok(()) => break,
+                Err(e) => errors.push(format!("try {number}: {e}")),
             }
         }
-        result?;
+        // Another cause in an earlier try is a fault of its own.
+        if errors.len() == TRIES {
+            return Err(errors.join("; "));
+        }
         on.script(BACK_SCRIPT, &[]).await?;
         same_text(&on.script(REFUSALS_SCRIPT, &[CALL_SCRIPT]).await?, REFUSALS)?;
         same_text(&on.script(SANDBOX_SCRIPT, &[CALL_SCRIPT]).await?, SANDBOX)?;
@@ -522,6 +559,43 @@ mod tests {
         ] {
             let error = same_values(&lines, &root, &units(bad)).unwrap_err();
             assert!(error.contains(want), "{error}");
+        }
+    }
+
+    /// The fault: a journal that is archived between the two batches fails the case, or the leave for
+    /// it hides a journal with other rights or an active one that is missing.
+    #[test]
+    fn only_an_archived_journal_can_be_in_one_answer() {
+        const PLANT: &str =
+            "/run/log/journal/seawall-range/seawall-range.journal file 0640 root root";
+        const ACTIVE: &str = "/run/log/journal/a/system.journal file 0640 root root";
+        const OLD: &str = "/run/log/journal/a/system@1-2-3.journal file 0640 root root";
+        const NEW: &str = "/run/log/journal/a/system@1-4-5.journal file 0640 root root";
+        let output = |files: &[&str]| {
+            let value = files.join("\n");
+            let mut out = protocol::batch::header(1, EntryStatus::Ok, value.len()).into_bytes();
+            out.extend(format!("{value}\n").into_bytes());
+            out
+        };
+        let open = OLD.replace("0640", "0644");
+        let same = |root: &[&str], service: &[&str]| {
+            same_values(&[JOURNALS.to_string()], &output(root), &output(service))
+        };
+        let root = [ACTIVE, OLD, PLANT];
+        for service in [
+            &[ACTIVE, OLD, NEW, PLANT][..],
+            &[ACTIVE, NEW, PLANT],
+            &[ACTIVE, PLANT],
+        ] {
+            assert_eq!(same(&root, service), Ok(()), "{service:?}");
+        }
+        for service in [
+            &[ACTIVE, &open, PLANT][..],
+            &[ACTIVE, &open, NEW, PLANT],
+            &[OLD, PLANT],
+            &[ACTIVE, OLD],
+        ] {
+            assert!(same(&root, service).is_err(), "{service:?}");
         }
     }
 

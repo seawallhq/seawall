@@ -1,0 +1,2 @@
+# <file system> <mount point> <type> <options> <dump> <pass>
+tmpfs /dev/shm tmpfs defaults,noexec,context="a,seawall-fixture-secret-2,nodev" 0 0

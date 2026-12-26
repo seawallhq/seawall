@@ -25,11 +25,14 @@ pub mod apparmor;
 pub mod approvers;
 pub mod apt_config;
 pub mod apt_sources;
+pub mod audit_rules;
 pub mod banner;
 pub mod cgroup;
 pub mod cmdline;
 pub mod config;
 pub mod dpkg_status;
+pub mod findmnt;
+pub mod fstab;
 pub mod grub;
 pub mod limits;
 pub mod login_shell;
@@ -45,7 +48,9 @@ pub mod ss;
 pub mod sshd;
 pub mod sudoers;
 pub mod sysctl_d;
+pub mod systemd_cat;
 pub mod systemd_show;
+pub mod timedatectl;
 
 /// The input cannot be read as the fact needs it. The reason is a fixed text: the same as the
 /// `cannot` line of the shell helper for that case, when the shell helper had the fact.
@@ -62,7 +67,7 @@ impl std::error::Error for ParseError {}
 
 /// The lines of a command's output, as `printf '%s\n' "$(cmd)"` hands them to awk: trailing
 /// newlines cut, then split on `\n`. An empty text is one empty line.
-pub(crate) fn lines(text: &str) -> impl Iterator<Item = &str> {
+pub(crate) fn lines(text: &str) -> impl Iterator<Item = &str> + Clone {
     text.trim_end_matches('\n').split('\n')
 }
 

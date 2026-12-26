@@ -223,7 +223,7 @@ It has six modes:
     It refuses the whole batch with exit 64 and one stderr line before it reads any fact, when the input cannot be read, is over 65,536 bytes, is not UTF-8, is empty or is over 512 lines, or when a line is not words separated by exactly one space (an empty line, a leading, trailing or doubled space, a tab or a carriage return), names the fact `batch`, or gives a known fact an argument that a single `inspect` refuses, except an unknown id.
     The checks run in that order, each line in input order, and the first that fails gives the reason.
     A line whose first word is no known fact is not refused: its entry gets status `64`, and the batch goes on.
-    The same holds for an unknown id: argument words of `file_meta`, `glob_meta`, `config_value`, `pam_stack`, `kernel_cmdline`, `banner` or `apt_setting` in the form of an id that the helper's table does not hold.
+    The same holds for an unknown id: argument words of `file_meta`, `glob_meta`, `config_value`, `pam_stack`, `kernel_cmdline`, `banner`, `apt_setting`, `audit_ruleset`, `audit_ruleset_persisted`, `mount` or `mount_persisted` in the form of an id that the helper's table does not hold.
     A fact's argument forms never change, and a new form needs a new fact name, so a previous helper that has `inspect batch` never refuses a whole batch for an argument that a later helper accepts.
     A helper from before `inspect batch` refuses the whole call with exit 64 and `seawall-helper: unknown fact`, and the caller then reads each fact with its own `inspect` call.
     The helper then reads the facts in order and prints, for each, a header line `#seawall <index> <status> <length>`, that many bytes and a line feed.
@@ -333,7 +333,7 @@ seawall-read -> check.sock -> seawall-check@       user seawall-check, no capabi
     The service refuses `/run/credentials` and `/run/systemd/incoming`, which systemd changes in every service.
 *   The check service keeps the network, because `getent passwd` can ask a directory of accounts there.
     Without it, an account that exists can read as `absent`.
-*   Nine reads come from a service that runs as root: `nonce`, `pending`, `approver_keys`, `sysctl`, `kmod`, `apparmor`, `apt_setting`, `grub_password` and `glob_meta journal_files`.
+*   Twelve reads come from a service that runs as root: `nonce`, `pending`, `approver_keys`, `sysctl`, `kmod`, `apparmor`, `apt_setting`, `grub_password`, `mount`, `audit_status`, `audit_ruleset` and `glob_meta journal_files`.
     A closed approvers file is valid, but a read without rights calls it invalid.
     systemd closes the folder of a volatile journal in `/run`, which the file reader does not see.
     It takes one fact at a time.
@@ -341,6 +341,8 @@ seawall-read -> check.sock -> seawall-check@       user seawall-check, no capabi
     So the check service never tries these facts itself.
     The kernel compares the user id for a closed file in `/proc/sys`, so `CAP_DAC_READ_SEARCH` does not open it.
     `grub.cfg` can hold a password hash, which must not reach the check service.
+    The kernel answers `auditctl` only for root.
+    The unit of the check service mounts most folders read-only, so `mount` there gives other options than the target has.
 *   The check service and the three readers compare their rights with those of their units before they read a request: the user ids, the groups, the capabilities, `NoNewPrivs`, the filter of system calls and, for the file reader and the firewall reader, the names in `/run`.
     The firewall reader needs this check most: without its right, `nft` of Ubuntu 20.04 prints no rules and exits 0.
     A difference gives `sandbox_missing: <what>` and exit 1.
@@ -625,6 +627,14 @@ They live in `crates/protocol`, and [check_library.md](check_library.md) extends
     `apt_setting <key>` (`true`, `false`, the text of a listed key of APT, or `unset`).
     [check_library.md](check_library.md), "Kernel and boot values", gives the rules of these nine.
     `nonce <nonce>` (`unused`, `held` or `used`: whether the signed block with this nonce, 32 lower-case hex digits, can still change the target, [check_library.md](check_library.md), "Approver-signed plans").
+    `mount <mount id>` (`not-separate`, or `<file system type> <options>` of the mount at the folder behind the id).
+    `mount_persisted <mount id>` (the options that the next boot mounts with, or `none`).
+    [check_library.md](check_library.md), "Mount options", gives the rules of both.
+    `audit_status` (`not-installed`, or `<enabled flag> <failure flag> <backlog limit>`).
+    `audit_ruleset <ruleset>` (`complete`, or `missing <n>`, the number of rules of the ruleset that the kernel does not have).
+    `audit_ruleset_persisted <ruleset>` (the same for the rules in `/etc/audit/rules.d`).
+    [check_library.md](check_library.md), "Audit rules", says when a rule is covered.
+    `time_sync` (`ntp=<yes or no> synced=<yes or no> local_rtc=<yes or no>`).
     The firewall part of `listening` reads `nft list ruleset` and leaves out tables with `flags dormant`: `blocked` when an input chain of the type `filter` with `policy drop` has no accept rule for the port, `restricted` when every such accept rule carries a source-address match, and `allowed` otherwise, when the helper is unsure or when the ruleset takes too much work to read ([check_library.md](check_library.md), "Firewall values").
     A rule that hands the packet to a program, such as `queue`, counts as an accept rule.
     A `ct state` verdict map that accepts only `established` and `related` does not count as an accept rule.

@@ -22,12 +22,14 @@ use protocol::parse::nft::{Firewall, firewall};
 use protocol::parse::nft_input::{RuledPorts, firewall_input, seawall_tables};
 use protocol::parse::ss::{Listening, Owner, Socket, listening, sockets};
 use protocol::parse::{
-    ParseError, apparmor, approvers, apt_config, banner, cgroup, cmdline, dpkg_status, grub,
-    limits, login_shell, modprobe_d, os_release, pam, passwd_shadow, shell_settings, sshd, sudoers,
-    sysctl_d, systemd_show,
+    ParseError, apparmor, approvers, apt_config, audit_rules, banner, cgroup, cmdline, dpkg_status,
+    findmnt, fstab, grub, limits, login_shell, modprobe_d, os_release, pam, passwd_shadow,
+    shell_settings, sshd, sudoers, sysctl_d, systemd_cat, systemd_show, timedatectl,
 };
+use protocol::sums::Arch;
 use protocol::tables::{
-    APT_KEYS, BANNERS, CMDLINE_PARAMS, CONFIG_FILES, CONFIG_KEYS, PAM_ARGUMENTS, config_file,
+    APT_KEYS, AUDIT_RULES, AUDIT_RULESETS, BANNERS, CMDLINE_PARAMS, CONFIG_FILES, CONFIG_KEYS,
+    MOUNT_POINTS, PAM_ARGUMENTS, config_file,
 };
 
 /// The inputs of each property. Not below 256, so that a rare form still comes up.
@@ -446,8 +448,59 @@ fn edited_apt_config() {
 }
 
 #[test]
+fn edited_audit_rules() {
+    check(CASES, edited(texts("audit_rules", all)), |text| {
+        let _ = read("audit_status", &text, || audit_rules::audit_status(&text));
+        for name in AUDIT_RULESETS {
+            let _ = fact(Fact::AuditRuleset, &text, || {
+                audit_rules::ruleset(
+                    name,
+                    Arch::X86_64,
+                    &audit_rules::loaded(&text, Arch::X86_64)?,
+                )
+            });
+            let _ = fact(Fact::AuditRulesetPersisted, &text, || {
+                audit_rules::ruleset(
+                    name,
+                    Arch::Aarch64,
+                    &audit_rules::rules(&text, Arch::Aarch64)?,
+                )
+            });
+        }
+        Ok(())
+    });
+}
+
+#[test]
+fn edited_mounts() {
+    check(CASES, edited(texts("findmnt", all)), |text| {
+        for (_, path) in MOUNT_POINTS {
+            let _ = fact(Fact::Mount, &text, || findmnt::mount(&text, path));
+        }
+        Ok(())
+    });
+    check(CASES, edited(texts("systemd_cat", all)), |text| {
+        let _ = fact(Fact::MountPersisted, &text, || {
+            systemd_cat::mount_options(&text)
+        });
+        Ok(())
+    });
+    check(CASES, edited(texts("fstab", all)), |text| {
+        let _ = fact(Fact::MountPersisted, &text, || fstab::dev_shm(&text));
+        Ok(())
+    });
+}
+
+#[test]
 fn edited_small_outputs() {
+    check(CASES, edited(texts("timedatectl", all)), |text| {
+        let _ = fact(Fact::TimeSync, &text, || timedatectl::time_sync(&text));
+        Ok(())
+    });
     check(CASES, edited(texts("systemd_show", all)), |text| {
+        let _ = read("mounts_at_boot", &text, || {
+            systemd_show::mounts_at_boot(&text)
+        });
         let _ = read("unit", &text, || systemd_show::unit(&text));
         let _ = read("active_units", &text, || systemd_show::active_units(&text));
         Ok(())
@@ -2206,6 +2259,107 @@ fn apparmor_has_every_count() {
             Ok(())
         },
     );
+}
+
+// --- audit rules and mounts -------------------------------------------------------------------
+
+/// Each rule of a ruleset that is gone counts, whatever the order and the other lines are.
+#[test]
+fn every_missing_audit_rule_counts() {
+    let noise = || {
+        some_of(&[
+            "# -a never,task",
+            "",
+            "-b 8192",
+            "-w /srv/a -p wa -k a",
+            "-a always,exit -F arch=b64 -S ptrace -k b",
+            "-a never,user -F subj_type=crond_t",
+        ])
+    };
+    let table = select(AUDIT_RULES);
+    let strategy = (table, any::<[bool; 32]>(), any::<Index>(), noise());
+    check(CASES, strategy, |((name, table), kept, turn, noise)| {
+        // A rule that is there twice is refused.
+        let mut lines = noise;
+        lines.sort();
+        lines.dedup();
+        let mut missing = 0;
+        for (rule, kept) in table.iter().zip(kept) {
+            if kept {
+                lines.push(format!("{rule} -k {SECRET}"));
+            } else {
+                missing += 1;
+            }
+        }
+        if !lines.is_empty() {
+            let turn = turn.index(lines.len());
+            lines.rotate_left(turn);
+        }
+        let text = lines.join("\n");
+        let got = fact(Fact::AuditRulesetPersisted, &text, || {
+            audit_rules::ruleset(
+                name,
+                Arch::X86_64,
+                &audit_rules::rules(&text, Arch::X86_64)?,
+            )
+        });
+        let want = match missing {
+            0 => "complete".to_string(),
+            n => format!("missing {n}"),
+        };
+        prop_assert_eq!(got, Ok(want), "{} {}", name, text);
+        Ok(())
+    });
+}
+
+/// The options of a mount print, each at its place and with no value, whichever of the three
+/// sources has them.
+#[test]
+fn every_mount_option_prints() {
+    let secret = format!("password={SECRET}");
+    let options = vec![
+        ("rw".to_string(), "rw"),
+        ("nodev".to_string(), "nodev"),
+        ("noexec".to_string(), "noexec"),
+        ("x-systemd.growfs".to_string(), "x-systemd.growfs"),
+        ("size=10%".to_string(), "<blanked>"),
+        ("nodev=1".to_string(), "<blanked>"),
+        (secret, "<blanked>"),
+    ];
+    let strategy = (
+        vec(select(options), 1..LINES),
+        some_of(&["/a tmpfs rw", "/dev/shm/a tmpfs ro", "/b ext4 ro"]),
+    );
+    check(CASES, strategy, |(options, before)| {
+        let mut given: Vec<&str> = Vec::new();
+        let mut want: Vec<&str> = Vec::new();
+        for (option, printed) in &options {
+            // The later one of two equal flags with an opposite is the one that prints.
+            if ["nodev", "noexec"].contains(printed) {
+                want.retain(|earlier| earlier != printed);
+            }
+            given.push(option);
+            want.push(printed);
+        }
+        let (given, want) = (given.join(","), want.join(","));
+        let mut text = format!("2 1 / ext4 rw\n3 2 /dev/shm tmpfs {given}\n");
+        for (line, id) in before.iter().zip(4..) {
+            text += &format!("{id} 2 {line}\n");
+        }
+        let got = fact(Fact::Mount, &text, || findmnt::mount(&text, "/dev/shm"));
+        prop_assert_eq!(got, Ok(format!("tmpfs {want}")), "{}", text);
+        let text = format!("# x\ntmpfs / tmpfs ro 0 0\ntmpfs /dev/shm tmpfs {given} 0 0\n");
+        let got = fact(Fact::MountPersisted, &text, || fstab::dev_shm(&text));
+        prop_assert_eq!(got.as_ref(), Ok(&want), "{}", text);
+        let text = format!(
+            "# /etc/systemd/system/a.mount\n[Mount]\nOptions=ro\n\n# /etc/systemd/system/a.mount.d/a.conf\n[Mount]\nOptions={given}\n"
+        );
+        let got = fact(Fact::MountPersisted, &text, || {
+            systemd_cat::mount_options(&text)
+        });
+        prop_assert_eq!(got, Ok(want), "{}", text);
+        Ok(())
+    });
 }
 
 // --- systemd, dpkg, apt, os-release, approvers and cgroup -------------------------------------
