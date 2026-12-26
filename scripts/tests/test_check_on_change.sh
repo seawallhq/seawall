@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
-# Tests which shell tests scripts/check.sh leaves out. A test with the line "check.sh runs this test when one of
+# Tests which shell tests scripts/check.sh leaves out, and when it reuses its own pass. A test with the line "check.sh runs this test when one of
 # these changes: <paths>" runs only when such a path differs from the merge base with origin/main, or with
-# SEAWALL_CHECK_ALL=true. The real check.sh runs in a temporary repository without Rust code, with stand-ins for
+# SEAWALL_CHECK_ALL=true. A second run of a commit that passed runs only the fast steps, and any doubt about the
+# stored pass gives a full run (CONTRIBUTING.md, "Reuse of a pass"). The real check.sh runs in a temporary repository without Rust code, with stand-ins for
 # the other tools. Last, it checks that the line of each real test names the files that the test reads.
 set -uo pipefail
 
@@ -10,20 +11,34 @@ root="$(cd "$(dirname "$0")/../.." && pwd)" || exit 1
 while IFS= read -r var; do
   unset "$var"
 done < <(env | sed -n 's/^\(GIT_[A-Za-z0-9_]*\)=.*/\1/p')
-unset SEAWALL_CHECK_ALL
+# The run that starts this test can have these set.
+unset SEAWALL_CHECK_ALL SEAWALL_CHECK_FRESH CI
 export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_AUTHOR_NAME=test GIT_AUTHOR_EMAIL=test@example.com \
   GIT_COMMITTER_NAME=test GIT_COMMITTER_EMAIL=test@example.com
 
 work="$(mktemp -d "${TMPDIR:-/tmp}/check-on-change.XXXXXX")" || exit 1
 trap 'rm -rf "$work"' EXIT
-mkdir -p "$work/bin"
+mkdir -p "$work/bin" "$work/no-hash"
 for cmd in shellcheck gitleaks; do
-  printf '#!/usr/bin/env bash\nexit 0\n' >"$work/bin/$cmd"
+  cat >"$work/bin/$cmd" <<'EOF'
+#!/usr/bin/env bash
+echo "${STAND_IN_VERSION-1.0}"
+EOF
 done
-chmod +x "$work/bin"/*
+# A git that cannot build a key. Every other command is the real one.
+REAL_GIT="$(command -v git)" || exit 1
+export REAL_GIT
+cat >"$work/no-hash/git" <<'EOF'
+#!/usr/bin/env bash
+[ "$1" != hash-object ] || exit 1
+exec "$REAL_GIT" "$@"
+EOF
+chmod +x "$work/bin"/* "$work/no-hash/git"
 
 repo="$work/repo"
 git init -q -b main "$repo" && cd "$repo" || exit 1
+# A person can have this setting. An untracked file must count all the same.
+git config --local status.showUntrackedFiles no
 mkdir -p scripts/tests/lib scripts/lib range .github/workflows
 cp "$root/scripts/check.sh" scripts/check.sh
 printf 'raise SystemExit(0)\n' >scripts/check_docs.py
@@ -32,24 +47,34 @@ for file in range/up.sh range/down.sh scripts/tool.sh scripts/lib/a.sh scripts/t
 done
 line="# check.sh runs this test when one of these changes:"
 printf '%s range/ scripts/tool.sh\necho "RAN sometimes"\n' "$line" >scripts/tests/test_sometimes.sh
-echo 'echo "RAN always"' >scripts/tests/test_always.sh
+# IN_RUN is what a row does in the middle of its run.
+cat >scripts/tests/test_always.sh <<'EOF'
+echo "RAN always"
+eval "${IN_RUN:-}"
+EOF
 git add -A && git commit -qm base && git update-ref refs/remotes/origin/main HEAD || exit 1
 
 failures=0
-# check <name> <want: runs, left-out or fails> [<env assignment>...]: runs check.sh, then puts the repository back.
+# check <name> <want> [<env assignment>...]: runs check.sh, sets out, then puts the repository back. <want> is runs
+# or left-out for a full run with or without the test "sometimes", reused, or "FAIL <step>".
 check() {
-  local name=$1 want=$2 out last got=left-out
+  local name=$1 want=$2 last head got=left-out
   shift 2
+  head="$(git rev-parse HEAD)"
   out="$(env PATH="$work/bin:$PATH" "$@" bash scripts/check.sh 2>&1)"
   last="$(tail -n 1 <<<"$out")"
   if [[ "$last" != "check.sh: PASS "* ]]; then
-    got=fails
+    got="${last#check.sh: }"
+  elif grep -qE '^check\.sh: reuses the pass of 20[0-9TZ:-]+, SEAWALL_CHECK_FRESH=true runs every step$' <<<"$out" &&
+    [ "$last" = "check.sh: PASS $head" ] && ! grep -q "^RAN " <<<"$out"; then
+    got=reused
   elif grep -qx "RAN sometimes" <<<"$out"; then
     got=runs
   elif ! grep -q "^SKIP .*scripts/tests/test_sometimes.sh" <<<"$out"; then
     got="left out with no SKIP line"
   fi
-  if [ "$got" != "$want" ] || [[ "$last" == *tool-skips* ]] || { [ "$want" != fails ] && ! grep -qx "RAN always" <<<"$out"; }; then
+  if [ "$got" != "$want" ] ||
+    { [[ "$want" =~ ^(runs|left-out)$ ]] && ! grep -qx "RAN always" <<<"$out"; }; then
     echo "FAIL check on change ($name): $got, want $want:"
     printf '%s\n' "$out" | sed 's/^/  | /'
     failures=$((failures + 1))
@@ -60,9 +85,63 @@ check() {
 base="$(git rev-parse HEAD)"
 
 check "no change" left-out
+store=.git/seawall-check
+stored=("$store"/*)
+pass="${stored[0]}"
+check "a second run" reused
+# The store holds nothing about the machine or its user.
+if [ "$(sed -E 's/^passed [0-9]+ 20[0-9-]+T[0-9:]+Z$/passed <time>/' "$pass")" != "check.sh pass 1
+key ${pass##*/}
+passed <time>" ]; then
+  echo "FAIL check on change: the stored pass has another form:"
+  sed 's/^/  | /' "$pass"
+  failures=$((failures + 1))
+fi
 check "everything" runs SEAWALL_CHECK_ALL=true
-echo x >>other.txt && git commit -qam change
+echo x >>other.txt && git commit -qam change && other="$(git rev-parse HEAD)"
 check "a change of another file" left-out
+git update-ref refs/remotes/origin/main "$other" && git reset -q --hard "$other"
+check "another merge base" left-out
+git update-ref refs/remotes/origin/main "$base" && git reset -q --hard "$base"
+
+# Each row below starts with a stored pass of the first commit.
+check "CI is set" left-out CI=true
+check "SEAWALL_CHECK_FRESH" left-out SEAWALL_CHECK_FRESH=true
+check "another tool version" left-out STAND_IN_VERSION=2.0
+check "a tool without a version" left-out STAND_IN_VERSION=
+check "a tool without a version, again" left-out STAND_IN_VERSION=
+check "a git hash-object that fails" left-out PATH="$work/no-hash:$work/bin:$PATH"
+check "a failed fresh run" "FAIL shell-tests (scripts/tests/test_always.sh)" SEAWALL_CHECK_FRESH=true IN_RUN=false
+check "the run after a failed fresh run" left-out
+check "a run that leaves an untracked file" left-out SEAWALL_CHECK_FRESH=true IN_RUN="touch new.txt"
+check "the run after an untracked file" left-out
+check "a commit during the run" left-out SEAWALL_CHECK_FRESH=true IN_RUN="git commit -q --allow-empty -m new"
+check "the run after a commit during the run" left-out
+printf 'check.sh pass 1\nkey %s\n' "${pass##*/}" >"$pass"
+check "a cut-off store file" left-out
+# set_age <seconds>: gives the stored pass this age.
+set_age() {
+  sed "s/^passed [0-9]*/passed $(($(date +%s) - $1))/" "$pass" >"$work/pass" && cp "$work/pass" "$pass"
+}
+set_age 86460
+check "a pass older than 24 hours" left-out
+set_age -3600
+check "a pass from the future" left-out
+rm -f "$pass" && mkdir "$pass"
+check "a store entry that is a folder" "FAIL pass-store"
+rm -rf "$store" && : >"$store"
+check "a store that cannot be written" left-out
+if ! grep -q "^check.sh: the pass is not stored" <<<"$out"; then
+  echo "FAIL check on change: a store that cannot be written gives no message"
+  failures=$((failures + 1))
+fi
+rm -f "$store" && mkdir "$store" && touch -t 202001010000 "$store/old"
+check "old files are removed" left-out
+if [ -e "$store/old" ]; then
+  echo "FAIL check on change: a file older than 24 hours is still in the store"
+  failures=$((failures + 1))
+fi
+
 for file in range/up.sh scripts/tool.sh scripts/tests/test_sometimes.sh scripts/check.sh scripts/lib/a.sh \
   scripts/tests/lib/b.sh .github/workflows/ci.yml; do
   echo "# x" >>"$file" && git commit -qam change
@@ -77,7 +156,7 @@ check "a file that Git does not track" runs
 git mv range/up.sh up.sh && git commit -qm rename
 check "a file that moved out of a named folder" runs
 git mv scripts/tool.sh scripts/tool2.sh && git commit -qm rename && git update-ref refs/remotes/origin/main HEAD
-check "a path that does not exist" fails
+check "a path that does not exist" "FAIL shell-tests (scripts/tests/test_sometimes.sh)"
 git update-ref -d refs/remotes/origin/main && git reset -q --hard "$base"
 check "no origin/main" runs
 

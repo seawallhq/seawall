@@ -3,16 +3,11 @@
 # of the conform step of scripts/check-integration.sh and makes the temporary folder, conform, which checks one
 # trace with everystate, and conform_end.
 
-# conform_start: sets $me, $tmp, $failures and the bounds, in the repository root. Without everystate, the test skips
-# only when the specs step of scripts/check.sh skipped (SEAWALL_SPECS_SKIPPED=1), so that check.sh reports the tool
-# skip. Otherwise it fails.
+# conform_start: sets $me, $tmp, $failures and the bounds, in the repository root. Without everystate, the test
+# fails.
 conform_start() {
   me="$(basename "$0")"
   if ! command -v everystate >/dev/null 2>&1; then
-    if [ "${SEAWALL_SPECS_SKIPPED:-}" = 1 ]; then
-      echo "$me: SKIP: everystate is not installed"
-      exit 0
-    fi
     echo "$me: everystate is required (docs/dependencies.md)"
     exit 1
   fi
