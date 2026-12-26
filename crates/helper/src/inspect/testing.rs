@@ -442,6 +442,17 @@ impl Host for Fake {
         Ok((self.run(program, args)?, Vec::new()))
     }
 
+    /// The key of the program ends in ` <` and the input, without its last line feed.
+    fn run_through(
+        &self,
+        program: Program,
+        args: &[&str],
+        input: &[u8],
+    ) -> Result<Output, RunError> {
+        let input = format!("<{}", String::from_utf8_lossy(input).trim_end_matches('\n'));
+        self.run(program, &[args, &[&input]].concat())
+    }
+
     fn read_config(&self, path: &Path) -> Result<String, FsError> {
         self.read.borrow_mut().push(path.to_path_buf());
         if self.null.contains(path) || self.pipes.contains(path) || self.folders.contains_key(path)
@@ -469,15 +480,13 @@ impl Host for Fake {
         Ok(bytes)
     }
 
-    fn glob(&self, pattern: &str) -> Vec<PathBuf> {
-        self.globs
-            .get(pattern)
-            .cloned()
-            .unwrap_or_else(|| vec![PathBuf::from(pattern)])
+    fn glob(&self, pattern: &str) -> Result<Vec<PathBuf>, FsError> {
+        let itself = || vec![PathBuf::from(pattern)];
+        Ok(self.globs.get(pattern).cloned().unwrap_or_else(itself))
     }
 
-    fn exists_or_link(&self, path: &Path) -> bool {
-        self.files.contains_key(path) || self.unreadable.contains(path)
+    fn exists_or_link(&self, path: &Path) -> Result<bool, FsError> {
+        Ok(self.files.contains_key(path) || self.unreadable.contains(path))
     }
 
     fn lstat(&self, path: &Path) -> Result<Option<Meta>, FsError> {
@@ -495,7 +504,7 @@ impl Host for Fake {
             return Ok(paths.clone());
         }
         let path = PathBuf::from(pattern);
-        let is_path = !pattern.contains(['*', '?', '[']) && self.exists_or_link(&path);
+        let is_path = !pattern.contains(['*', '?', '[']) && self.exists_or_link(&path)?;
         Ok(if is_path { vec![path] } else { Vec::new() })
     }
 
@@ -550,19 +559,47 @@ impl Host for Fake {
 
     fn stat(&self, path: &Path) -> Result<Option<Meta>, FsError> {
         self.stated.borrow_mut().push(path.to_path_buf());
+        // A `.` at the end needs the right to enter the folder.
+        let text = path.to_string_lossy();
+        let enters = text.trim_end_matches('/').ends_with("/.");
         match self.stats.get(path) {
             None => Ok(None),
+            Some(Ok(meta)) if enters && meta.mode & 0o001 == 0 => {
+                Err(io::Error::from(io::ErrorKind::PermissionDenied).into())
+            }
             Some(Ok(meta)) => Ok(Some(*meta)),
             Some(Err(kind)) => Err(io::Error::from(*kind).into()),
         }
     }
 
+    /// With a slash at its end, the path is what the link leads to, and no link.
     fn read_link(&self, path: &Path) -> Result<Option<PathBuf>, FsError> {
+        if path.to_string_lossy().ends_with('/') {
+            return Ok(None);
+        }
         match self.links.get(path) {
             None => Ok(None),
             Some(Ok(target)) => Ok(Some(target.clone())),
             Some(Err(kind)) => Err(io::Error::from(*kind).into()),
         }
+    }
+
+    /// Through a link that is the whole path or a folder in front of it. A path in a closed folder
+    /// cannot be resolved.
+    fn resolve(&self, path: &Path) -> Option<PathBuf> {
+        if path
+            .ancestors()
+            .skip(1)
+            .any(|folder| self.denied.contains(folder))
+        {
+            return None;
+        }
+        let link = path.ancestors().find_map(|folder| {
+            let target = self.links.get(folder)?.as_ref().ok()?;
+            Some(target.join(path.strip_prefix(folder).ok()?))
+        });
+        // `join` of an empty rest leaves a slash at the end.
+        Some(link.map_or_else(|| path.to_path_buf(), |real| real.components().collect()))
     }
 
     fn now(&self) -> SystemTime {

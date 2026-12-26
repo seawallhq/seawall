@@ -8,6 +8,15 @@ use super::{ParseError, lines};
 use crate::facts::LISTED_STATES;
 
 const FORM: ParseError = ParseError("systemctl show printed an unexpected form");
+/// The names of the services of `helper/` that a socket starts, without `seawall-`.
+const OWN_SERVICES: [&str; 6] = [
+    "check",
+    "check-root",
+    "files",
+    "fix-ssh",
+    "fix-account",
+    "fix-firewall",
+];
 const NO_SERVICE: ParseError = ParseError("systemctl show listed no active service");
 
 /// The blocks of the output, one per unit, each with one or more lines.
@@ -64,7 +73,7 @@ pub fn unit(systemctl_show: &str) -> Result<String, ParseError> {
     Ok(format!("{} {active}", or_dash(file)))
 }
 
-/// Whether the service is one connection of a socket of Seawall: an instance of one of the four services
+/// Whether the service is one connection of a socket of Seawall: an instance of one of the services
 /// of `helper/`, with the name that systemd gives it. For an `AF_UNIX` socket, that is the number of the
 /// connection, the PID and the uid of the client, and since systemd 257 the inode of a pidfd too.
 ///
@@ -74,7 +83,7 @@ fn own_instance(name: &str) -> bool {
     let service = name.strip_prefix("seawall-");
     let parts = service.and_then(|s| s.strip_suffix(".service")?.split_once('@'));
     parts.is_some_and(|(template, instance)| {
-        ["check", "fix-ssh", "fix-account", "fix-firewall"].contains(&template)
+        OWN_SERVICES.contains(&template)
             && instance.contains('-')
             && instance
                 .bytes()

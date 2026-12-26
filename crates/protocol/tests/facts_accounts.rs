@@ -5,8 +5,8 @@ mod common;
 
 use protocol::facts::Fact;
 use protocol::parse::passwd_shadow::{
-    self, AccountContext, Letter, account_state, accounts_value, expiry, group_name, groups_value,
-    owner_name, status_letter,
+    self, AccountContext, HomeError, Letter, account_shadow, account_state, accounts_value, expiry,
+    group_name, groups_value, owner_name, status_letter, without_hashes,
 };
 use protocol::parse::{FileMeta, ParseError};
 
@@ -127,7 +127,7 @@ fn accounts(passwd: &str, shadow: &str, group: &str) -> Result<String, ParseErro
             today: TODAY,
         },
         |path| {
-            Ok::<_, ParseError>(if path == "/nonexistent" {
+            Ok(if path == "/nonexistent" {
                 None
             } else {
                 home(0, 0o755)
@@ -301,10 +301,12 @@ fn accounts_lines() {
 /// The home is asked for only with an absolute path, and an error of it changes one line only.
 #[test]
 fn accounts_ask_only_for_absolute_homes() {
-    let read = |stat: &mut dyn FnMut(&str) -> Result<Option<FileMeta>, ParseError>| {
+    let read = |stat: &mut dyn FnMut(&str) -> Result<Option<FileMeta>, HomeError>| {
         accounts_value(
-            &passwd_shadow::passwd("a:x:7:0::/a:/s\nb:x:7:0:::/s\nc:x:7:0::rel:/s\nd:x:7:0::/d:/s")
-                .unwrap(),
+            &passwd_shadow::passwd(
+                "a:x:7:0::/a:/s\nb:x:7:0:::/s\nc:x:7:0::rel:/s\nd:x:7:0::/d:/s\ne:x:7:0::/e:/s",
+            )
+            .unwrap(),
             &AccountContext {
                 shadow: &[],
                 groups: &[],
@@ -320,10 +322,11 @@ fn accounts_ask_only_for_absolute_homes() {
         Ok(home(7, 0o4007))
     })
     .unwrap();
-    assert_eq!(asked, ["/a", "/d"]);
+    assert_eq!(asked, ["/a", "/d", "/e"]);
     assert!(value.starts_with("a 7 0 /s locked -1 -1 -1 -1 -1 no no 4007 no yes\n"));
     let value = read(&mut |path| match path {
-        "/a" => Err(ParseError("stat")),
+        "/a" => Err(HomeError::Unreadable),
+        "/e" => Err(HomeError::Closed),
         _ => Ok(home(7, 0o700)),
     })
     .unwrap();
@@ -338,6 +341,7 @@ fn accounts_ask_only_for_absolute_homes() {
             ["absent", "no", "-"],
             ["absent", "no", "-"],
             ["0700", "no", "yes"],
+            ["closed", "no", "-"],
         ]
     );
     assert!(Fact::Accounts.can_print(&value), "{value}");
@@ -459,6 +463,67 @@ fn owner_names() {
     }
 }
 
+/// The fault: a byte of a hash leaves the file reader, or a file that `accounts` reads is refused.
+#[test]
+fn no_hash_is_left_in_the_text_of_the_reader() {
+    let rest = "20000:0:99999:7:::";
+    let long = "seawallfixturehash".repeat(4);
+    for (start, kind) in [
+        ("$y$j9T$", "yescrypt"),
+        ("$gy$j9T$", "gost-yescrypt"),
+        ("$6$", "sha512"),
+        ("$5$", "sha256"),
+        ("$2a$10$", "bcrypt"),
+        ("$2b$10$", "bcrypt"),
+        ("$2x$10$", "bcrypt"),
+        ("$2y$10$", "bcrypt"),
+        ("$1$", "md5"),
+        ("$7$", "unknown"),
+        ("", "unknown"),
+        ("!$6$", "!"),
+        ("!!", "!"),
+        ("*", "!"),
+    ] {
+        let text = format!("a:{start}{long}:{rest}\n");
+        let sent = without_hashes(&text).unwrap();
+        assert_eq!(sent, format!("a:{kind}:{rest}\n"));
+        // The two texts read the same.
+        assert_eq!(passwd_shadow::shadow(&sent), passwd_shadow::shadow(&text));
+        assert_eq!(account_shadow(&sent, "a"), account_shadow(&text, "a"));
+    }
+    assert_eq!(
+        without_hashes(&format!("a:ab0./CDefghij:{rest}\nb::{rest}")).unwrap(),
+        format!("a:des:{rest}\nb::{rest}\n")
+    );
+    // An empty line refuses nothing, and a comment can hold an old hash.
+    let text = format!("\n \t\n# a:$6$old:{rest}\n  #x\na:!:{rest}\n");
+    assert_eq!(without_hashes(&text).unwrap(), format!("a:!:{rest}\n"));
+    for line in [
+        "a:$6$x".to_string(),
+        format!("a:$6$x:{rest}:"),
+        format!("a:b:$6$x{rest}"),
+        "a:!:20000:0:99999:7::$6$x:".to_string(),
+        "$6$x".to_string(),
+    ] {
+        let refused = without_hashes(&format!("b:!:{rest}\n{line}\n"));
+        let form = "a line of /etc/shadow has an unexpected form";
+        assert_eq!(refused, Err(ParseError(form)), "{line}");
+    }
+}
+
+/// The fault: another letter or expiry than the one of `passwd -S` and `getent shadow`.
+#[test]
+fn the_shadow_line_of_one_account() {
+    let text = "a:!x:1:::::20:\nb:::::::0:\nab:$y$x:1::::::\nc:*:::::::\nc:*:::::::\n";
+    assert_eq!(account_shadow(text, "a"), Ok((Letter::L, Some(20))));
+    assert_eq!(account_shadow(text, "b"), Ok((Letter::Np, Some(0))));
+    assert_eq!(account_shadow(text, "ab"), Ok((Letter::P, None)));
+    let lines = "/etc/shadow does not have exactly one line for the account";
+    for name in ["c", "d", ""] {
+        assert_eq!(account_shadow(text, name), Err(ParseError(lines)), "{name}");
+    }
+}
+
 #[test]
 fn no_secret_in_any_output() {
     each_file_has_a_secret("passwd_shadow");
@@ -470,6 +535,7 @@ fn no_secret_in_any_output() {
             format!("{:?}", expiry(text, "root")),
             format!("{:?}", accounts(text, text, text)),
             format!("{:?}", passwd_shadow::shadow(text)),
+            format!("{:?}", without_hashes(text)),
             format!(
                 "{:?}",
                 passwd_shadow::group(text).and_then(|g| groups_value(&g))

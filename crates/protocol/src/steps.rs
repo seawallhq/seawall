@@ -657,7 +657,16 @@ mod tests {
             ACCOUNTS,
             ["admin", "debian", "guest", "pi", "test", "ubuntu", "user"]
         );
-        assert_eq!(NEVER_LOCKED, ["root", "seawall-read", "seawall-write"]);
+        assert_eq!(
+            NEVER_LOCKED,
+            [
+                "root",
+                "seawall-read",
+                "seawall-write",
+                "seawall-check",
+                "seawall-files",
+            ]
+        );
         assert_eq!(
             NEVER_NOLOGIN,
             [
@@ -667,6 +676,8 @@ mod tests {
                 "halt",
                 "seawall-read",
                 "seawall-write",
+                "seawall-check",
+                "seawall-files",
             ]
         );
     }

@@ -998,3 +998,61 @@ fn sudo_value_forms() {
     }
     assert!(!Fact::SudoDefaults.value_form().check_field(4, "all"));
 }
+
+/// The forms of an include line. The fault: a form that sudo follows stays in the text, so its rules
+/// are lost in silence, or a comment is taken for one.
+#[test]
+fn sudoers_include_lines() {
+    use sudoers::Include::{File, Folder};
+    let odd = Err(ParseError(
+        "an include line of sudo has a form that is not read",
+    ));
+    for (line, want) in [
+        (
+            "@includedir /etc/sudoers.d\n",
+            Ok(Some(Folder("/etc/sudoers.d"))),
+        ),
+        (
+            "#includedir /etc/sudoers.d",
+            Ok(Some(Folder("/etc/sudoers.d"))),
+        ),
+        (
+            "@include /etc/sudoers.d/a.b-c_1",
+            Ok(Some(File("/etc/sudoers.d/a.b-c_1"))),
+        ),
+        (" \t#include\t/a \t\n", Ok(Some(File("/a")))),
+        ("#includes /a", Ok(None)),
+        ("#include\"/a\"", Ok(None)),
+        ("#includedirs /a", Ok(None)),
+        ("# @include /a", Ok(None)),
+        ("root ALL = ALL", Ok(None)),
+        ("", Ok(None)),
+        ("@include a", odd),
+        ("@include /a.%h", odd),
+        ("@include \"/a\"", odd),
+        ("@include /a # why", odd),
+        ("@include /a /b", odd),
+        ("@include /a\\ b", odd),
+        ("@include /a\\\n", odd),
+        ("@include \\\n", odd),
+        ("@include\\\n", odd),
+        ("@include /a\r\n", odd),
+        ("@include", odd),
+        ("@include\"/a\"", odd),
+        ("@includes /a", odd),
+    ] {
+        assert_eq!(sudoers::include(line.as_bytes(), false), want, "{line:?}");
+    }
+    assert_eq!(sudoers::include(b"@include /\xff", false), odd);
+    // After a line that ends in a backslash.
+    assert_eq!(sudoers::include(b"@include /a", true), odd);
+    assert_eq!(sudoers::include(b"root ALL = ALL", true), Ok(None));
+    for (line, want) in [
+        ("a \\\n", true),
+        ("a \\ \t\r\n", true),
+        ("a \\ b\n", false),
+        ("\n", false),
+    ] {
+        assert_eq!(sudoers::goes_on(line.as_bytes()), want, "{line:?}");
+    }
+}

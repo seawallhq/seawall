@@ -333,7 +333,7 @@ If a fix that this key signed fails, or the gateway restarts while the fix is un
 
 ## 11. Prepare each target
 
-Follow [helper/install.md](../helper/install.md) on each target. It installs the two accounts, the helper, the four sockets of the way in and the two public keys from step 4. It also installs the approvers file with the keys of your approvers, the lines that `seawall key show` printed in step 10.
+Follow [helper/install.md](../helper/install.md) on each target. It installs the accounts, the helper, the sockets of the way in and the two public keys from step 4. It also installs the approvers file with the keys of your approvers, the lines that `seawall key show` printed in step 10.
 
 Each target can take hardware keys only. The line `hardware-keys-only` in its approvers file refuses every key of the file type. It cannot prove that a key lives in a device. So the person with root on the target enrolls only a key that they know was made on one. The SSH fix and the account fix are as strong as root on the target. "Take hardware keys only" in [helper/install.md](../helper/install.md) gives the steps.
 
@@ -455,7 +455,7 @@ warning: the record cannot be read to its end, so it can hide an open plan. Look
 Then it prints the commands that remove what the tool placed on each target. Run them as root on each target:
 
 ```sh
-systemctl disable --now seawall-check.socket seawall-fix-ssh.socket seawall-fix-account.socket seawall-fix-firewall.socket
+systemctl disable --now seawall-check.socket seawall-files.socket seawall-check-root.socket seawall-fix-ssh.socket seawall-fix-account.socket seawall-fix-firewall.socket
 while systemctl list-units --plain --no-legend --state=activating,active,deactivating 'seawall-fix-*@*.service' | grep -q .; do sleep 1; done
 /usr/local/sbin/seawall-helper inspect pending
 systemctl --no-pager --full list-timers 'seawall-reverse-*'
@@ -463,11 +463,13 @@ systemctl --no-pager --full list-timers 'seawall-reverse-*'
 # WARNING: a plan with a timer still waits for its confirm. The next command stops its automatic undo, so its step then stays
 systemctl stop 'seawall-reverse-*.timer'
 while systemctl list-units --plain --no-legend --state=activating,active,deactivating 'seawall-reverse-*.service' | grep -q .; do sleep 1; done
-systemctl stop 'seawall-check@*.service'
+systemctl stop 'seawall-check@*.service' 'seawall-files@*.service' 'seawall-check-root@*.service'
 systemctl disable seawall-firewall.service
 userdel seawall-read
 userdel seawall-write
-rm -f /usr/local/sbin/seawall-helper /etc/sudoers.d/seawall /etc/systemd/system/seawall-check.socket /etc/systemd/system/seawall-check@.service /etc/systemd/system/seawall-fix-ssh.socket /etc/systemd/system/seawall-fix-ssh@.service /etc/systemd/system/seawall-fix-account.socket /etc/systemd/system/seawall-fix-account@.service /etc/systemd/system/seawall-fix-firewall.socket /etc/systemd/system/seawall-fix-firewall@.service /etc/systemd/system/seawall-firewall.service /etc/systemd/system/nftables.service.d/00-seawall.conf /etc/systemd/system/nftables.service.d/seawall.conf /etc/systemd/system/nftables.service.d/seawall-path.conf /etc/seawall-target/.lock
+userdel seawall-check
+userdel seawall-files
+rm -f /usr/local/sbin/seawall-helper /etc/sudoers.d/seawall /etc/systemd/system/seawall-check.socket /etc/systemd/system/seawall-check@.service /etc/systemd/system/seawall-files.socket /etc/systemd/system/seawall-files@.service /etc/systemd/system/seawall-check-root.socket /etc/systemd/system/seawall-check-root@.service /etc/systemd/system/seawall-fix-ssh.socket /etc/systemd/system/seawall-fix-ssh@.service /etc/systemd/system/seawall-fix-account.socket /etc/systemd/system/seawall-fix-account@.service /etc/systemd/system/seawall-fix-firewall.socket /etc/systemd/system/seawall-fix-firewall@.service /etc/systemd/system/seawall-firewall.service /etc/systemd/system/nftables.service.d/00-seawall.conf /etc/systemd/system/nftables.service.d/seawall.conf /etc/systemd/system/nftables.service.d/seawall-path.conf /etc/seawall-target/.lock
 systemctl daemon-reload
 rm -rf /run/seawall-target /etc/seawall-target/login /var/lib/seawall-read /var/lib/seawall-write
 rm -rf /etc/seawall-target/nftables
@@ -477,11 +479,11 @@ rm -rf /var/lib/seawall-pending
 
 Run them in this order, because a fix that runs when you start must not lose its undo:
 
-*   The first command closes the four sockets of the way in, so no new call starts. The loop after it waits for the fixes that run. systemd ends each of them after 5 minutes at most.
+*   The first command closes the sockets of the way in, so no new call starts. The loop after it waits for the fixes that run. systemd ends each of them after 5 minutes at most.
 *   `inspect pending` lists each plan that is still on the target, and `list-timers` lists the guard timers. A plan with a timer has no confirmation yet. A plan without a timer can be unconfirmed too. A restart of the target ends the timers, and a plan of `account_lock` can have none. Stop there. Run `/usr/local/sbin/seawall-helper reverse <plan id>` for each plan that must not stay. The step of a plan with a timer has no automatic undo once you go on.
 *   The next command stops the guard timers, so none fires later and runs a helper that is gone. The loop after it waits for a reverse that has started.
 *   `systemctl disable seawall-firewall.service` turns off the unit that loads the firewall tables when the target boots.
-*   The `userdel` commands remove the two accounts. They have no `-r`, because `userdel` does not remove a home folder that root owns. An `rm -rf` command below removes the login folders with their key files.
+*   The `userdel` commands remove the accounts. They have no `-r`, because `userdel` does not remove a home folder that root owns. An `rm -rf` command below removes the login folders of `seawall-read` and `seawall-write` with their key files.
 *   The `rm -f` command also removes `seawall-path.conf`, which you wrote yourself if `nftables.service` loads another file than `/etc/nftables.conf`. After `daemon-reload`, that service runs its own commands again.
 *   `/etc/sudoers.d/seawall`, `/var/lib/seawall-read` and `/var/lib/seawall-write` are from an earlier version. On most targets they do not exist.
 *   The last three commands remove the table files of the firewall steps, the saved states and the names of the waiting plans.

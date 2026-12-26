@@ -208,7 +208,8 @@ A part that relies on an assumption is built only after a run on the range check
 *   **A5.** OpenSSH 9.6 and 10.0 accept a `-` prefix in `Ciphers`, `MACs` and `KexAlgorithms`.
 *   **A8.** `cvtsudoers -f sudoers` ships with `sudo` on both distributions and expands `@include` and `@includedir`.
     Runs on Debian 13 (sudo 1.9.16p2) and Ubuntu 24.04 (sudo 1.9.15p5) confirmed it.
-    Its output does not name the file of a rule, so the helper also converts each drop-in alone ("Sudo values").
+    With no rights, it leaves out an included file that it cannot read and exits 0, so the helper replaces the include lines itself ("Sudo values").
+    Its output does not name the file of a rule, so the helper also converts each drop-in alone.
 *   **A9.** The drop-in `seawall.conf` of `nftables.service` ("The firewall boot unit") loads Seawall's tables again after a start, a restart, a reload and a stop of that service, whatever the state of `seawall-firewall.service` is.
     When that load fails, the drop-in restarts `seawall-firewall.service`, which loads once more and ends `failed` when it fails too.
     Container runs on Debian 12 and 13 and on Ubuntu 22.04 and 24.04 confirmed it, also for a start of `nftables.service` that fails.
@@ -813,6 +814,7 @@ The base design, `docs/agents.md` and `docs/threat-model.md` describe these chan
     The helper parses configuration in Rust with the parsers of `crates/protocol`, and uses a system's own tool where one gives the effective value: `sshd -T`, `systemctl show`, `findmnt`, `auditctl -l`, `modprobe -n`, `apt-config dump`, `aa-status`, `cvtsudoers`.
     It reads the running value of a kernel setting from `/proc/sys`.
     Only the value a check needs leaves the target, never a whole file.
+    The parsers of most facts run in a service with no right of root, which gets the closed files from the file reader ([seawall.md](seawall.md), "The services of the reads").
 2.  **Every argument is one of five kinds.** A key of a closed table.
     A free argument of a read-only fact, with a form that cannot name a secret: `sysctl` and `sysctl_persisted`, which refuse the two settings that hold one, `unit`, `kmod`, `limits`, and the excluded paths of `scan`, which only narrow what the walk reads.
     `sshd_option` takes any keyword of its form, and for the five keywords of rule 3 it prints only `set`, `unset` or `none`.
@@ -821,6 +823,7 @@ The base design, `docs/agents.md` and `docs/threat-model.md` describe these chan
     A plan id or guard delay.
     Nothing else is accepted.
 3.  **No fact prints a secret, and no fact takes a free key into a file that can hold one.** A password hash, a key or a credential never leaves the target.
+    The file reader takes the hashes out of `/etc/shadow` before the parsers get it.
     `accounts` prints whether a password field is empty, locked or set.
     `grub_password` prints `set` or `unset`.
     `sysctl` and `sysctl_persisted` refuse a key whose last part is `tcp_fastopen_key` or `stable_secret`: the key of TCP Fast Open and the secret behind the stable IPv6 addresses.
@@ -914,7 +917,8 @@ For a helper from before `inspect batch`, it reads each fact alone, within the s
 The gate of `scope_check` and the plan-time reads of the fix flow use one `inspect` call for each fact.
 A batch for the plan-time reads is not built yet.
 The health checks that compare the target before and after a step send one batch before the step and one after it ("Health types").
-One batch is one connection to `seawall-check.socket`, so a run leaves two lines of the way in per target in the target's journal instead of about 500.
+One batch is one connection to `seawall-check.socket`, so a run leaves two lines of the way in per target in the journal of `seawall-check@` instead of about 500.
+The file reader and the root service of the reads leave two lines for each inner call in their own journals.
 
 **Output limits.** Each fact has `Fact::max_output()` in `crates/protocol`, its line feed included: 4 MiB for `scan` and `package_versions`, 256 KiB for `accounts`, `groups`, `active_units`, `listening_ports`, `pam_stack` and `glob_meta`, and 64 KiB for every other fact.
 A value over the limit of its fact cannot be read: exit 1 alone, status 1 in a batch, with the reason `the value has an unexpected form`.
@@ -943,7 +947,7 @@ The facts `package_versions` and `apt_sources` are in [check_library_advisories.
 | `pam_stack` | Table `pam_services`: `common-auth`, `common-password`, `login`, `su` | The effective stack after `@include` and `include` and `substack` are expanded: one rule per line, `<type> <control> <module> <arguments>`, always four fields, with `-` for a rule with no argument. `absent` when the service has no file, `none` when it has no rule |
 | `sudo_defaults` | None | The `Defaults` settings, one `<name> <value> <scope>` per line, sorted, with `-` as the value of a flag, or `none` ("Sudo values") |
 | `sudo_rules` | None | One line per command of each rule: file, user list, run-as, tags, and the command path without its arguments, or `none` ("Sudo values") |
-| `accounts` | None | One line per account: 1 name, 2 UID, 3 GID, 4 shell, 5 `empty`, `locked`, `set` or `in-passwd`, 6 to 10 the aging fields minimum, maximum, warning, inactive, expiry (`-1` for an empty field, as `passwd -S` prints it), 11 `last_change_future`, 12 `gid_known`, 13 `home_mode` (four octal digits, `absent`, or `unreadable` when the helper cannot stat the home folder), 14 `system` (UID below `UID_MIN`), 15 `home_owned` (`yes` when the home folder's owner is the account's UID, else `root` when it is UID 0, `no` for any other owner, or `-` when the folder is absent or unreadable). Never a hash |
+| `accounts` | None | One line per account: 1 name, 2 UID, 3 GID, 4 shell, 5 `empty`, `locked`, `set` or `in-passwd`, 6 to 10 the aging fields minimum, maximum, warning, inactive, expiry (`-1` for an empty field, as `passwd -S` prints it), 11 `last_change_future`, 12 `gid_known`, 13 `home_mode` (four octal digits, `absent`, `closed` when the home folder is in a folder that the check service cannot open, or `unreadable` when the helper cannot stat it for another reason), 14 `system` (UID below `UID_MIN`), 15 `home_owned` (`yes` when the home folder's owner is the account's UID, else `root` when it is UID 0, `no` for any other owner, or `-` when field 13 has no mode). Never a hash |
 | `groups` | None | One line per group: name, GID, members separated by commas, or `-` |
 | `shells` | None | The path of each line of `/etc/shells`, comments left out, or `none` |
 | `root_path` | None | One line per folder of `ENV_SUPATH` in `/etc/login.defs` and of `PATH` in `/etc/environment`, each folder once: 1 the folder, 2 its type after links, `absent` or `relative`, 3 mode, 4 owner, 5 group. Fields 3 to 5 are `-` for `relative`. The read goes from `/` to the folder, and through each link to the place that it names. Fields 3 to 5 are those of the first folder on the way that has another owner than `root`, or that its group or others can write to, because its user can replace what comes after it. Without one, they are those of the folder itself, or of the nearest folder above an entry that is absent or a file. An empty element is `.`, which is `relative`. Links are followed, because `/bin` and `/sbin` are links with mode 0777. Id 0 is always `root`, and no other id is. With no `ENV_SUPATH`, the built-in folders of `su` and `login` on Debian 13 and Ubuntu 24.04 take its place: `/usr/local/sbin`, `/usr/local/bin`, `/usr/sbin`, `/usr/bin`, `/sbin` and `/bin`. When the last `ENV_SUPATH` is the name alone, with no value, the line `.` comes first and the folders without that entry follow. A `PATH` in `/etc/environment` replaces the empty one for a login through `su`, and `.` is then about `login.defs` alone. It stays listed, because the entry takes effect as soon as that `PATH` goes away |
@@ -954,7 +958,7 @@ The facts `package_versions` and `apt_sources` are in [check_library_advisories.
 | `mount` | Table `mounts` | `not-separate`, or `<fstype> <options>` of the mount at that exact point |
 | `mount_persisted` | Table `mounts` | The options of the next boot, from `findmnt --fstab` and the mount unit with its drop-ins (`systemctl cat`, because `systemctl show -p Options` prints the running options), or `none` |
 | `unit` | Free: `^[A-Za-z0-9@._:-]{1,128}\.(service\|socket\|timer\|mount\|path\|target)$`, with no `@` right before the suffix: `systemctl show` refuses a template with no instance, such as `getty@.service` | `not-found` for an inactive unit that systemd does not find, or `<unit file state> <active state>`, with `-` for a unit with no unit file. A unit whose file was deleted while it runs is `- active`, never `not-found`. An alias gives the state of its target |
-| `active_units` | None | One line per loaded service unit that is `active`, `reloading`, `refreshing`, `activating` or `failed`: name, service type, active state, sub-state, `NRestarts`, sorted by the bytes of the name. The type is `-` for a unit that has none, such as a running service whose file was deleted. A service that reloads or refreshes still runs, so it is listed. A `deactivating` service is stopping and a service in `maintenance` is stopped, so both are left out, as an `inactive` one is. So are the instances of the four services of the way in, whose names hold only numbers, unless one has failed: the call that reads the fact is one of them, and `units_unchanged` does not find it again after the step. A list with no service cannot be read: the helper takes it as an output that it cannot use, never as a clean value |
+| `active_units` | None | One line per loaded service unit that is `active`, `reloading`, `refreshing`, `activating` or `failed`: name, service type, active state, sub-state, `NRestarts`, sorted by the bytes of the name. The type is `-` for a unit that has none, such as a running service whose file was deleted. A service that reloads or refreshes still runs, so it is listed. A `deactivating` service is stopping and a service in `maintenance` is stopped, so both are left out, as an `inactive` one is. So are the instances of the services of the way in, whose names hold only numbers, unless one has failed: the call that reads the fact is one of them, and `units_unchanged` does not find it again after the step. A list with no service cannot be read: the helper takes it as an output that it cannot use, never as a clean value |
 | `listening_ports` | None | One line per listening TCP or UDP socket, each line once, sorted field by field, or `none`: protocol, port, `local` or `non-local`, the owning unit, such as `ssh.service`, or `-`, and `ruled` (`yes` when accept rules of the running ruleset name the port for each address family that the socket serves, else `no`). "Firewall values" defines the last two |
 | `firewall_input` | None | `<manager> <policy> <loopback_guard> <ssh_limit>`: manager `none`, `ufw`, `firewalld`, `nftables` or `mixed`. Policy `drop` when every address family has an input base chain with policy drop that no broad accept opens, else `accept`, and `accept` when unsure. `loopback_guard` `yes` when loopback addresses from other interfaces are dropped, else `no`. `ssh_limit` `yes` when ufw rate-limits every new connection to port 22, else `no`. "Firewall values" defines each |
 | `seawall_tables` | None | One line per Seawall firewall file in `/etc/seawall-target/nftables/`: its table name and `loaded` or `missing` in the running ruleset, sorted, or `none` |
@@ -1189,6 +1193,11 @@ Of identical lines only the last stays, because the last match wins:
 Hosts and options such as `NOTAFTER=` are left out, so a rule for another host or an expired rule still shows.
 Seawall installs no sudo rule, and the helper leaves none out.
 The rules of `/etc/sudoers.d/seawall` that an earlier version installed show like any other rule, until a person removes the file.
+The helper reads the sudoers files itself and gives `cvtsudoers` one text on its standard input, with the text of each included file in the place of its include line.
+It replaces an include line only in the plain form: the word, blanks, and an absolute path to `/etc/sudoers.d` or to a file directly in it.
+Every other include line, an included file that cannot be read, and files that include each other without an end make both facts unreadable.
+A link to nothing in an open `/etc/sudoers.d` is no file, as for sudo.
+
 `cvtsudoers` prints nothing when any sudoers file has a syntax error.
 The fact then cannot be read, and neither can it when the output has a form that the parser does not know.
 A rule is never skipped.
@@ -1206,7 +1215,8 @@ Each new fact has a parser module in `crates/protocol/src/parse/` with fixtures 
 | `sysctl`, `sysctl_persisted` | `/proc/sys`, and `/etc/sysctl.d`, `/run/sysctl.d`, `/usr/local/lib/sysctl.d`, `/usr/lib/sysctl.d`, `/lib/sysctl.d` | `sysctl_d` | built |
 | `config_value`, `limits` | The files of `config_files`, and `dpkg-query` for the version of `aide` | `config`, `limits`, and `dpkg_status` for the version | built |
 | `pam_stack` | `/etc/pam.d`, `/usr/lib/pam.d` | `pam` | built |
-| `sudo_defaults`, `sudo_rules` | `cvtsudoers -c '' -f sudoers` [Assumption A8] | `sudoers` | built |
+| `account_state` | `getent passwd` for whether the account exists, and the line of the account in `/etc/shadow` | `passwd_shadow` | built |
+| `sudo_defaults`, `sudo_rules` | `/etc/sudoers` and the files that it includes, through `cvtsudoers -c '' -f sudoers` [Assumption A8] | `sudoers` | built |
 | `package_versions`, `apt_sources` | `/var/lib/dpkg/status`, `/var/lib/dpkg/updates`, `/etc/apt/sources.list`, `/etc/apt/sources.list.d` | `dpkg_status`, `apt_sources` | built |
 | `accounts`, `groups` | `/etc/passwd`, `/etc/shadow`, `/etc/group`, `/etc/login.defs` | `passwd_shadow`, and `shell_settings` for `UID_MIN` | built |
 | `shells`, `root_path`, `shell_settings` | `/etc/shells`, `/etc/login.defs`, `/etc/environment`, the login shell's files, and `/etc/passwd` and `/etc/group` for the names of `root_path` | `shell_settings`, `login_shell` for `shell_settings`, and `passwd_shadow` for the names | built |
@@ -1331,6 +1341,7 @@ Another program can change the rules while `nft` lists them.
 `nft` 1.0.2 of Ubuntu 22.04 then sometimes exits 1 with no text, and `nft` 1.1.3 of Debian 13 sometimes exits 0 with a listing that has a table twice and lacks rules.
 So the helper drops a listing that failed or that has the same table twice, and lists the rules again, at most 10 times with 200 ms between two tries.
 The new tries of one helper call, a batch included, share 5 seconds, and a new try starts only when one as long as the last fits into what is left.
+The check service hands what is left of the 5 seconds to each call of the root service, which says what it left of it.
 So the new tries do not use up the channel timeout of a call or a batch.
 After the last try, the four facts exit 1.
 The reason has the number of tries and what the last one gave: the exit code with the first line of `nft`'s standard error, `ended by a signal` or `a table is listed twice`.
@@ -2236,14 +2247,14 @@ The base design's table holds, with these changes:
 | The tool machine's root | Everything above. When an approver signs on the tool's machine with a key file, steal that key and passphrase and sign any table entry. When an approver signs here with a hardware key, pass a block of its choice to the key at each touch | Sign without the key when approvers read and sign the block off the machine. Copy a hardware key |
 | An approver's key | Sign any plan for every target where it is enrolled, until it is removed there | Reach a target without the gateway's and executor's keys, or apply a step outside the tables |
 | A check file in a merged pull request | Name a table entry that approvers then sign. Turn a finding into a false clean through a wrong comparison | Reach a target without the helper's tables and a signature. A pull request needs review, the range test, and for a table change the spec review of AGENTS.md rule 3 |
-| The helper has a flaw | Possibly run code as root on that target | |
+| The helper has a flaw | Possibly run code as root on that target. In the check service or the file reader only read files ([seawall.md](seawall.md), "Threat model") | |
 | Advisory data | See [check_library_advisories.md](check_library_advisories.md) | Change a target |
 
 Every step type runs under the lock-out guard, with the boot-time reverse.
 The doc comments of `crates/protocol/src/tables.rs` give, per table entry, the worst effect of a signed change, such as `net.ipv4.ip_forward` to 0 stopping routing on a router.
 
 The Rust helper removes shell parsing from root code.
-It adds a dependency surface: `rustix`, `sha2` and `ed25519-dalek` run as root.
+It adds a dependency surface: `rustix`, `sha2` and `ed25519-dalek` run as root in the fixes.
 `cargo deny` and AGENTS.md rule 20 apply to them, and O4's outside review covers them.
 
 ### Testing
@@ -2315,9 +2326,9 @@ The Rust test `seawall-range-test --run <run folder> [--distribution <d>] [--cas
 [crates/range-test/README.md](../../crates/range-test/README.md) gives each case.
 It talks to the gateway and the command line that it builds from the tree.
 The fix cases and `refused-forced` read each fact and `pending` through the helper's `inspect` as `seawall-read` over SSH, as the tool sees it, and `guard-reverse`, `firewall-persist`, `firewall-reload`, `state-kinds` and `by-hand` apply their steps as `seawall-write` over SSH.
-Only `helper-checksum`, `signed-plans`, `hardware-keys-only`, `one-call`, `time`, `firewall-persist`, `firewall-reload`, `state-kinds`, `by-hand`, `way-in`, `way-in-cut` and `way-in-old` use the admin channel of "Range formats", which exists only on range machines.
+Only `helper-checksum`, `signed-plans`, `hardware-keys-only`, `one-call`, `time`, `firewall-persist`, `firewall-reload`, `state-kinds`, `by-hand`, `way-in`, `way-in-cut`, `way-in-old` and `check-service` use the admin channel of "Range formats", which exists only on range machines.
 `helper-checksum` changes the helper of its machine through it and puts the first file back.
-The next four and `state-kinds` read machine state through it, `hardware-keys-only` also changes the approvers file through it, `firewall-persist` reboots its machines, runs `systemctl` and replaces its table through it, and `firewall-reload` and the three cases of the way in run their scripts through it.
+The next four and `state-kinds` read machine state through it, `hardware-keys-only` also changes the approvers file through it, `firewall-persist` reboots its machines, runs `systemctl` and replaces its table through it, and `firewall-reload`, the three cases of the way in and `check-service` run their scripts through it.
 `by-hand` runs the printed commands through it, and reads and reboots its machines through it.
 After a failure, `firewall-persist` and `by-hand` also read the state of their machine through it.
 After a failed case, the program also reads the state of the apt jobs of the `default` machines through it.
@@ -2342,6 +2353,7 @@ After a failed case, the program also reads the state of the apt jobs of the `de
 | `way-in` | On each machine: the sockets have the state, group and mode of helper/install.md. `seawall-read`, `seawall-write` and `nobody` reach only the sockets of their own, and no account can change its key file or login folder. A killed service gives exit 4. A live one has a time limit of 5 minutes. After 300 connections in 2 seconds, `seawall-check.socket` is active and answers | built |
 | `way-in-cut` | On each `planted` machine: the SSH connection of a signed `apply` with a guard delay breaks while the `apply` waits for the lock. The change appears, and the timer reverses it | built |
 | `way-in-old` | On one `planted` machine, with the key lines, the `sudo` rule and the home folders of an earlier version beside the new helper: every call over SSH exits 64 with the reason. The case puts the new way in back | built |
+| `check-service` | On each machine: a batch of every built fact through `seawall-check.socket` has the statuses and values of the helper as root, with closed files, a home folder in `/var/tmp` and a folder of `PATH` in `/tmp`. The file reader refuses each path outside its list, and a closed path gives "cannot read". A service with one right too many, another user or no filter answers `sandbox_missing`. An attack program in the place of the helper can do exactly what the table of docs/threat-model.md says | built |
 | `two-keys` | Two `config_set` plans on two keys of `login.defs`: the second gets `busy` until the first is confirmed, and each reverse restores its own bytes | not built yet |
 | `group-run` | Three signed plans with a forced health failure in the second: the first applied, the second reversed, the third `not_started` | not built yet |
 | `allow-file` | With an allow file that lists one setting id, the helper refuses another with `not_allowed_here`. An invalid allow file refuses every `apply` | not built yet |
@@ -2384,7 +2396,7 @@ Ubuntu 26.04 LTS adds three machines.
 *   **`range/scope.toml`** lists every machine of `machines.toml`, the `default` machines included, so the check of `up.sh` that both files name the same machines and ports stays as it is.
     Each target has `profile = "strict"`.
     The copy of a run lists only the machines that `up.sh` started.
-*   **Roles.** `default`: `provision.sh` installs the Seawall accounts, the helper, its units, the forced-command keys, the approvers file, the guest agent of the admin channel and helper/install.md step 1 (`openssh-server iproute2 nftables sudo`), the same list as [crates/checks/tests/fixtures/range/README.md](../../crates/checks/tests/fixtures/range/README.md).
+*   **Roles.** `default`: `provision.sh` installs the Seawall accounts, the helper, its units, the forced-command keys, the approvers file, the guest agent of the admin channel and helper/install.md step 1 (`openssh-server iproute2 nftables sudo dbus`), the same list as [crates/checks/tests/fixtures/range/README.md](../../crates/checks/tests/fixtures/range/README.md).
     It takes them from the snapshot through apt folders of its own, so `/etc/apt` stays as the image has it.
     Nothing else changes: no timer masking, no package source change, no SSH configuration, and the image's default account stays.
     The header of the expectations file lists these differences from the stock image.
@@ -2393,7 +2405,7 @@ Ubuntu 26.04 LTS adds three machines.
 *   **The admin channel.** The cases `signed-plans`, `hardware-keys-only`, `one-call`, `time` and `state-kinds` of `seawall-range-test` read machine state through the QEMU guest agent, so the SSH and sudo fixes cannot cut them off and the machines carry no extra account or sudo rule.
     `hardware-keys-only` also changes the approvers file through it.
     `helper-checksum` changes the helper of a clean machine through it and puts the first file back.
-    The cases `firewall-reload`, `way-in`, `way-in-cut` and `way-in-old` run their scripts through it.
+    The cases `firewall-reload`, `way-in`, `way-in-cut`, `way-in-old` and `check-service` run their scripts through it.
     `firewall-persist` reboots its machines, runs `systemctl` and replaces its table through it.
     `by-hand` runs the commands of `seawall fix manual` through it, and reads and reboots its machines through it.
     The other cases read state over SSH.
@@ -2634,7 +2646,7 @@ Ubuntu 26.04 LTS adds three machines.
 | A secret reaches the record | It stays in the chained record and its exports, which cannot be edited | Table-keyed reads only, fixture tests with secrets | The operator rotates the secret and records the line's `seq` in an exception note. The record keeps the old value |
 | An approver key is stolen or lost | Signed changes on every target that enrolled it | Passphrase or hardware key, offline signing, revocation, plan expiry of at most 7 days | Until the line is removed from each target |
 | A target's clock is wrong | Plans expire early or late | The `time` area checks the clock's sync | A clock wrong by more than the plan expiry |
-| A flaw in the helper or its dependencies | Code runs as root | Rust with no unsafe code of its own, four dependencies, closed tables, refused-input tests, the spec review, an outside review | Not removed |
+| A flaw in the helper or its dependencies | Code runs as root, or reads closed files in the services of the reads | The parsers of most facts run with no right of root. Rust with no unsafe code of its own, four dependencies, closed tables, refused-input tests, the spec review, an outside review | Not removed |
 | The reproducible build breaks | Operators cannot compare | The check `helper-compare` of `ci.yml`, which compares a Linux and a macOS build when GitHub has a macOS machine, and `release.yml`, which publishes nothing without that comparison | A toolchain change, caught by the same check or at the latest by the release |
 | The library outgrows its maintainers | Checks go stale | Data-only checks, the cap on untested checks, expectations, the drift job | One maintainer |
 | The range outgrows the CI runner | The `integration` job fails or slows | Measurement of the job time, the matrix | [Assumption A4] |
@@ -2663,7 +2675,7 @@ Ubuntu 26.04 LTS adds three machines.
 ### Target Files
 
 Paths are relative to the repository root.
-The parts of the check library live in `crates/protocol`, `crates/helper`, `crates/xtask`, the range test `crates/range-test` (`src/main.rs`, `src/connect.rs`, `src/tools.rs`, `src/inspect.rs`, `src/expected.rs`, `src/fixes.rs`, `src/agent.rs`, `src/console.rs`, `src/qmp.rs`, `src/reload.py`, the script of `firewall-reload`, `src/way_in.rs` with the scripts in `src/way_in/`, and the domain suite in `src/domain/`, whose files [crates/range-test/README.md](../../crates/range-test/README.md) describes) with the expected files in `checks-library/expected/`, the area-file format and library API of `crates/checks` (`build.rs`, `src/areas.txt`, `src/format.rs`, `src/compare.rs`, `src/library.rs` and `src/profile.rs`), the form of a benchmark mapping in `src/mapping.rs` of the same crate, the loader of the outside check files (`src/outside.rs` of the same crate), the plants of the range in `range/plants.toml`, their loader `crates/checks/src/plants.rs` and the tool `crates/library-tool`, `helper/SHA256SUMS.release`, `helper/SHA256SUMS.previous`, `crates/gateway/build.rs`, `scripts/helper-sums.sh`, `.github/workflows/release.yml`, and the approvers files and the admin channel of `range/up.sh` and `range/provision.sh`.
+The parts of the check library live in `crates/protocol`, `crates/helper`, `crates/xtask`, the range test `crates/range-test` (`src/main.rs`, `src/connect.rs`, `src/tools.rs`, `src/inspect.rs`, `src/expected.rs`, `src/fixes.rs`, `src/agent.rs`, `src/console.rs`, `src/qmp.rs`, `src/reload.py`, the script of `firewall-reload`, `src/way_in.rs` with the scripts in `src/way_in/`, `src/check_service.rs` with those in `src/check_service/`, and the domain suite in `src/domain/`, whose files [crates/range-test/README.md](../../crates/range-test/README.md) describes) with the expected files in `checks-library/expected/`, the area-file format and library API of `crates/checks` (`build.rs`, `src/areas.txt`, `src/format.rs`, `src/compare.rs`, `src/library.rs` and `src/profile.rs`), the form of a benchmark mapping in `src/mapping.rs` of the same crate, the loader of the outside check files (`src/outside.rs` of the same crate), the plants of the range in `range/plants.toml`, their loader `crates/checks/src/plants.rs` and the tool `crates/library-tool`, `helper/SHA256SUMS.release`, `helper/SHA256SUMS.previous`, `crates/gateway/build.rs`, `scripts/helper-sums.sh`, `.github/workflows/release.yml`, and the approvers files and the admin channel of `range/up.sh` and `range/provision.sh`.
 The explanations of the checks live in the area files, the list of the missing ones in `checks-library/explanation-missing.txt`, and their wording rules in `crates/checks/tests/explanation_tests.rs`.
 The configuration loader lives in `crates/gateway/src/config.rs`.
 Runs, profiles and `status` of a run live in `crates/gateway/src/main.rs`, `crates/gateway/src/check_flow.rs`, `crates/gateway/src/scope.rs`, `crates/cli/src/commands/check.rs` and `crates/cli/src/commands/status.rs`.

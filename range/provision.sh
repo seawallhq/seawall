@@ -267,7 +267,7 @@ else
   step packages
   # helper/install.md step 1: the packages. qemu-guest-agent answers on the admin channel that
   # range/up.sh gives the machine, and python3 serves the planted listener.
-  packages="openssh-server iproute2 nftables sudo qemu-guest-agent"
+  packages="openssh-server iproute2 nftables sudo dbus qemu-guest-agent"
   [ "$SEAWALL_ROLE" = default ] || packages="$packages python3"
   # shellcheck disable=SC2086
   fetch_or_snapshot install $packages
@@ -313,19 +313,23 @@ EOF
 fi
 
 step accounts
-# Step 2: the two accounts, with login folders that root owns.
+# Step 2: the two accounts of the keys, with login folders that root owns, and the two accounts of the
+# services, with no login.
 install -d -o root -g root -m 0755 /etc/seawall-target /etc/seawall-target/login
 for account in seawall-read seawall-write; do
   useradd --system --user-group --no-create-home --home-dir "/etc/seawall-target/login/$account" --shell /bin/sh --password '*' "$account"
   install -d -o root -g "$account" -m 0750 "/etc/seawall-target/login/$account" "/etc/seawall-target/login/$account/.ssh"
 done
+for account in seawall-check seawall-files; do
+  useradd --system --user-group --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin "$account"
+done
 
-# Step 4: the way in, four sockets with a service each.
-for unit in seawall-check seawall-fix-ssh seawall-fix-account seawall-fix-firewall; do
+# Step 4: the way in, a service for each socket.
+for unit in seawall-check seawall-files seawall-check-root seawall-fix-ssh seawall-fix-account seawall-fix-firewall; do
   install -o root -g root -m 0644 "$stage/$unit.socket" "$stage/$unit@.service" /etc/systemd/system/
 done
 systemctl daemon-reload
-systemctl enable --now seawall-check.socket seawall-fix-ssh.socket seawall-fix-account.socket seawall-fix-firewall.socket
+systemctl enable --now seawall-check.socket seawall-files.socket seawall-check-root.socket seawall-fix-ssh.socket seawall-fix-account.socket seawall-fix-firewall.socket
 
 # Step 5: the public keys, with the forced command.
 install_key() {

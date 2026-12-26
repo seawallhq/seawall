@@ -1,0 +1,56 @@
+# seawall-files@.service: the file reader, which gives the check service the closed files of the facts.
+# systemd starts one instance for each connection of seawall-files.socket. Installed as
+# /etc/systemd/system/seawall-files@.service, root:root, mode 0644. Nobody enables or starts it by
+# hand. helper/install.md has the steps.
+#
+# It can read every file that it sees, so it does nothing else: it takes one path or one folder of a
+# closed list in the helper and copies the bytes. It starts no program and parses only /etc/shadow, to
+# take the hashes out. The helper checks its own rights first. With one right too many or too few, or
+# with another name in /run, it answers "sandbox_missing" and reads nothing.
+#
+# It has an account of its own. With the account of the check service, it could open the files that
+# InaccessiblePaths= hides through /proc/<pid>/root of a check service that runs. No other unit may use
+# this account.
+#
+# InaccessiblePaths= names no path below /run: on some releases, the service then does not start.
+# ProtectKernelTunables=, ProtectControlGroups= and RestrictSUIDSGID= are not here, because they break
+# the empty /run or the safe open of a file on older releases.
+#
+# RuntimeMaxSec= ends a run that hangs. "journalctl -u 'seawall-files@*'" shows each call.
+
+[Unit]
+Description=Seawall: the closed files for the check service
+CollectMode=inactive-or-failed
+
+[Service]
+ExecStart=/usr/local/sbin/seawall-helper serve files
+StandardInput=socket
+StandardOutput=journal
+StandardError=journal
+RuntimeMaxSec=300
+User=seawall-files
+Group=seawall-files
+CapabilityBoundingSet=CAP_DAC_READ_SEARCH
+AmbientCapabilities=CAP_DAC_READ_SEARCH
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadOnlyPaths=-/dev/shm -/dev/mqueue
+ReadOnlyPaths=/proc/sys /sys
+TemporaryFileSystem=/run:ro
+InaccessiblePaths=-/root/.ssh -/home -/etc/ssh -/etc/security/opasswd -/etc/gshadow -/var/lib/seawall-target
+PrivateTmp=yes
+PrivateDevices=yes
+PrivateNetwork=yes
+RestrictAddressFamilies=AF_UNIX
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+ProtectClock=yes
+ProtectHostname=yes
+SystemCallArchitectures=native
+SystemCallFilter=~open_by_handle_at name_to_handle_at @mount @debug @module @reboot @swap @raw-io @clock @cpu-emulation @obsolete
+SystemCallErrorNumber=EPERM
+UMask=0077

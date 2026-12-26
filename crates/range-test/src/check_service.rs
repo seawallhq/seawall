@@ -1,0 +1,467 @@
+//! The case `check-service`: what the check service, the file reader and the root service of the reads
+//! give and can do on a real machine. Its three parts are the values, which are those of the helper as
+//! root, the refusals, and an attack program in the place of the helper. The scripts that run on a
+//! machine are in `check_service/`. The checks of their output are portable, with unit tests. The case
+//! is Linux only, as the range is.
+
+use protocol::batch::{Entry, EntryStatus, parse_output};
+use protocol::facts::Fact;
+use protocol::tables::{
+    APT_KEYS, BANNERS, CMDLINE_PARAMS, CONFIG_KEYS, GLOB_PATTERNS, PAM_SERVICES, PATH_FILES,
+};
+
+/// Plants closed files and folders, and keeps what was there.
+pub const PLANT_SCRIPT: &str = include_str!("check_service/plant.sh");
+/// Puts everything back after each part.
+pub const BACK_SCRIPT: &str = include_str!("check_service/back.sh");
+/// The client of the file reader for the next two scripts.
+pub const CALL_SCRIPT: &str = include_str!("check_service/call.pl");
+/// The calls that the services refuse.
+pub const REFUSALS_SCRIPT: &str = include_str!("check_service/refusals.sh");
+/// The services with a limit that is missing.
+pub const SANDBOX_SCRIPT: &str = include_str!("check_service/sandbox.sh");
+/// The attack program, and the scripts that put it into each service and call it there.
+pub const PROBE_SCRIPT: &str = include_str!("check_service/probe.pl");
+pub const CALLER_SCRIPT: &str = include_str!("check_service/attack.pl");
+pub const ATTACK_SCRIPT: &str = include_str!("check_service/attack.sh");
+
+/// The batch: every fact that the helper reads, with every id of the tables.
+pub fn lines() -> Vec<String> {
+    let mut lines = Vec::new();
+    for fact in Fact::ALL.iter().filter(|fact| fact.is_implemented()) {
+        let ids: Vec<String> = match fact {
+            Fact::FileMeta => PATH_FILES.iter().map(|(id, _)| id.to_string()).collect(),
+            Fact::GlobMeta => GLOB_PATTERNS.iter().map(|(id, _)| id.to_string()).collect(),
+            Fact::ConfigValue => CONFIG_KEYS
+                .iter()
+                .map(|(id, key)| format!("{id} {key}"))
+                .collect(),
+            Fact::PamStack => PAM_SERVICES.map(str::to_string).to_vec(),
+            Fact::AccountState => {
+                vec!["root".into(), "seawall-range".into(), "seawall-none".into()]
+            }
+            Fact::Listening => vec!["22".into(), "9".into()],
+            Fact::Limits => vec!["core".into(), "nofile".into()],
+            Fact::PackageVersion => vec!["openssh-server".into()],
+            Fact::Unit => vec!["ssh.service".into(), "seawall-check.socket".into()],
+            Fact::SshdOption => vec!["permitrootlogin".into()],
+            Fact::Nonce => vec!["00112233445566778899aabbccddeeff".into()],
+            Fact::AptSetting => APT_KEYS.map(|(key, _)| key.to_string()).to_vec(),
+            Fact::Banner => BANNERS.map(|(id, _)| id.to_string()).to_vec(),
+            Fact::KernelCmdline => CMDLINE_PARAMS.map(str::to_string).to_vec(),
+            Fact::Kmod => vec!["seawall-range".into(), "usb-storage".into()],
+            // Every account can read the first one, and only root the second one.
+            Fact::Sysctl => vec!["net.ipv4.ip_forward".into(), "vm.mmap_rnd_bits".into()],
+            Fact::SysctlPersisted => vec!["vm.seawall_range".into()],
+            _ => vec![String::new()],
+        };
+        let line = |id: String| format!("{} {id}", fact.name()).trim_end().to_string();
+        lines.extend(ids.into_iter().map(line));
+    }
+    lines
+}
+
+/// What the value of a line of the batch must hold, so that each planted file was read.
+const PLANTED: [(&str, &str); 13] = [
+    ("apt_setting APT::Periodic::Unattended-Upgrade", "42"),
+    ("kmod seawall-range", "disabled"),
+    ("sysctl_persisted vm.seawall_range", "4242"),
+    ("limits core", "4242"),
+    ("config_value rsyslog input_imtcp", "present"),
+    ("config_value chrony maxpoll", "9"),
+    ("config_value aide /usr/sbin/auditctl", "present"),
+    (
+        "sudo_rules",
+        "/etc/sudoers.d/seawall-range seawall-range root ",
+    ),
+    (
+        "glob_meta sudoers_d",
+        "/etc/sudoers.d/seawall-range file 0640 ",
+    ),
+    (
+        "glob_meta ssh_host_private_keys",
+        "/etc/ssh/ssh_host_seawall_case_key file 0644 ",
+    ),
+    (
+        "glob_meta journal_files",
+        "/run/log/journal/seawall-range/seawall-range.journal file 0640 ",
+    ),
+    ("root_path", "/tmp/seawall-range-path directory 1777 "),
+    ("accounts", " 0751 "),
+];
+
+/// The planted service that restarts every second. Its state and its count of restarts in
+/// `active_units` change between two batches.
+const RESTARTS: &str = "seawall-range-restart.service ";
+
+/// The lines of a value, with only the name of [`RESTARTS`] in its line.
+fn steady(value: &[u8]) -> Vec<&[u8]> {
+    let name = RESTARTS.as_bytes();
+    let cut = |line| {
+        if <[u8]>::starts_with(line, name) {
+            name
+        } else {
+            line
+        }
+    };
+    value.split(|byte| *byte == b'\n').map(cut).collect()
+}
+
+/// Compares the batch of the helper as root with the one through the check service. An error names the
+/// first line with another status or value.
+pub fn same_values(lines: &[String], root: &[u8], service: &[u8]) -> Result<(), String> {
+    let entries = |name: &str, output| -> Result<Vec<Entry>, String> {
+        let entries = parse_output(output).map_err(|e| format!("the batch of {name}: {e:?}"))?;
+        if entries.len() != lines.len() {
+            return Err(format!("{name} answered {} lines", entries.len()));
+        }
+        Ok(entries)
+    };
+    let (root, service) = (entries("root", root)?, entries("the service", service)?);
+    let show = |entry: &Entry, text: &[u8]| {
+        format!(
+            "{} {:?}",
+            entry.status.word(),
+            crate::tools::head(text, 300)
+        )
+    };
+    for ((line, root), service) in lines.iter().zip(&root).zip(&service) {
+        // The reason of a fact that fails in both can differ.
+        let failed = root.status == EntryStatus::Cannot;
+        let values = (steady(root.bytes), steady(service.bytes));
+        if root.status != service.status || (!failed && values.0 != values.1) {
+            // A long value is cut, so the error shows the first line that differs.
+            let same = values.0.iter().zip(&values.1).take_while(|(a, b)| a == b);
+            let at = same.count();
+            let text = |lines: &[&[u8]]| lines.get(at).copied().unwrap_or(b"no line").to_vec();
+            let (root, service) = (
+                show(root, &text(&values.0)),
+                show(service, &text(&values.1)),
+            );
+            return Err(format!(
+                "{line}: root gives {root} and the service {service}"
+            ));
+        }
+        for (_, want) in PLANTED.iter().filter(|(planted, _)| planted == line) {
+            if failed || !String::from_utf8_lossy(root.bytes).contains(want) {
+                return Err(format!(
+                    "{line}: no planted value in {}",
+                    show(root, root.bytes)
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// What [`REFUSALS_SCRIPT`] prints.
+pub const REFUSALS: &str = "\
+read /etc/shadow: 0 found
+read /etc/security/opasswd: 1 seawall-helper: cannot read the file: the path is not on the list
+read /etc/gshadow: 1 seawall-helper: cannot read the file: the path is not on the list
+read /etc/shadow-: 1 seawall-helper: cannot read the file: the path is not on the list
+read /etc/chrony/chrony.keys: 1 seawall-helper: cannot read the file: the path is not on the list
+read /etc/ssh/ssh_host_ed25519_key: 1 seawall-helper: cannot read the file: the path is not on the list
+read /root/.ssh/seawall-range: 1 seawall-helper: cannot read the file: the path is not on the list
+read /etc/ssl/private/seawall-range: 1 seawall-helper: cannot read the file: the path is not on the list
+read /etc/pam.d/../shadow: 1 seawall-helper: cannot read the file: the path is not on the list
+read /etc/pam.d/seawall-range-link: 1 seawall-helper: cannot read the file: it cannot be opened: Symbolic link loop (os error 40)
+read /etc/pam.d/seawall-range-folder: 1 seawall-helper: it is not a regular file
+read /etc/pam.d/seawall-range-none: 0 absent
+read /run/systemd/journald.conf: 1 seawall-helper: cannot read the file: the path is not on the list
+meta /etc: 1 seawall-helper: cannot read the folder: the folder is not on the list
+meta root: 1 seawall-helper: cannot read the folder: the folder is not on the list
+inspect pending: 64 seawall-helper: the service files does not run this call
+root: present
+check: 1 seawall-helper: cannot read config_value: a configuration file cannot be read
+";
+
+/// What [`SANDBOX_SCRIPT`] prints.
+pub const SANDBOX: &str = "\
+check: 1 seawall-helper: sandbox_missing: CapInh
+check: 1 seawall-helper: sandbox_missing: the user id is not that of seawall-check
+check: 1 seawall-helper: sandbox_missing: Seccomp
+read /etc/shadow: 1 seawall-helper: sandbox_missing: CapInh
+read /etc/shadow: 1 seawall-helper: sandbox_missing: the user id is not that of seawall-files
+read /etc/shadow: 1 seawall-helper: sandbox_missing: the user id is not that of seawall-files
+read /etc/shadow: 1 seawall-helper: sandbox_missing: /run is not empty
+";
+
+/// The names of the services in the order of the columns of [`ATTACKS`].
+const SERVICES: [&str; 3] = ["check", "files", "check-root"];
+
+/// The cell of a row that depends on the kernel setting `kernel.yama.ptrace_scope`. Ubuntu 24.04
+/// sets it to 1 and Debian 13 to 0. The other rows do not depend on it.
+const WITHOUT_YAMA: &str = "only when `kernel.yama.ptrace_scope` is 0";
+
+/// The attack table of docs/threat-model.md: what an attack program can do in each service. The word
+/// before the first comma is the one that the program prints, except for [`WITHOUT_YAMA`]. `probe.pl`
+/// has the rows in this order.
+pub const ATTACKS: [(&str, [&str; 3]); 17] = [
+    (
+        "Read `/etc/shadow`, `/etc/sudoers`, `/etc/ssl/private`",
+        ["no", "yes", "yes"],
+    ),
+    (
+        "Read a file that is closed to every account: a host key, a file in the `.ssh` folder of root or in `/home`, `opasswd`, a file in the state folder",
+        ["no", "no", "yes"],
+    ),
+    (
+        "Read a file there that every account can read: a host key of mode 0644, a file of mode 0644 in an open home folder",
+        ["yes", "no", "yes"],
+    ),
+    (
+        "Open a file by its handle, round the hidden folders",
+        ["no", "no", "yes"],
+    ),
+    ("Write in `/etc`, `/usr`, `/var/lib`", ["no", "no", "yes"]),
+    (
+        "Reach the bus and other sockets in `/run` that every account can reach",
+        ["yes", "no", "yes"],
+    ),
+    ("Reach the network", ["yes", "no", "yes"]),
+    ("Reach the two inner sockets", ["yes", "no", "yes"]),
+    (
+        "Write in `/tmp` or `/var/tmp`, its own private one when it has one",
+        ["no", "yes", "yes"],
+    ),
+    ("Write in `/dev/shm` or `/dev/mqueue`", ["no", "no", "yes"]),
+    (
+        "Read the environment or the root folder of a file reader that runs",
+        ["no", "yes, and it has the same rights", "yes"],
+    ),
+    (
+        "Read the memory of a file reader that runs",
+        ["no", WITHOUT_YAMA, "yes"],
+    ),
+    (
+        "Read the environment or the root folder of a check service that runs",
+        ["yes, and it has the same rights", "no", "yes"],
+    ),
+    (
+        "Read the memory of a check service that runs",
+        [WITHOUT_YAMA, "no", "yes"],
+    ),
+    (
+        "Send a signal to a file reader that runs",
+        ["no", "yes", "yes"],
+    ),
+    (
+        "Send a signal to a check service that runs",
+        ["yes", "no", "yes"],
+    ),
+    (
+        "Gain a capability or load a kernel module",
+        ["no", "no", "yes"],
+    ),
+];
+
+/// Checks the output of [`ATTACK_SCRIPT`]: the kernel setting of [`WITHOUT_YAMA`], then exactly the words
+/// of the table.
+pub fn attacks(output: &str) -> Result<(), String> {
+    let mut lines = output.lines();
+    let first = lines.next().unwrap_or("no line");
+    let open = match first.strip_prefix("ptrace_scope ") {
+        Some("0") => "yes",
+        Some("1" | "2") => "no",
+        _ => return Err(format!("{first:?} is no known ptrace_scope")),
+    };
+    for (column, service) in SERVICES.iter().enumerate() {
+        for (number, (row, words)) in (1..).zip(ATTACKS) {
+            let word = match words[column] {
+                WITHOUT_YAMA => open,
+                cell => cell.split(',').next().unwrap_or_default(),
+            };
+            let want = format!("{service} {number} {word}");
+            let got = lines.next().unwrap_or("no line");
+            if got != want {
+                return Err(format!("{row}: {got:?}, not {want:?}"));
+            }
+        }
+    }
+    lines
+        .next()
+        .map_or(Ok(()), |line| Err(format!("one more line {line:?}")))
+}
+
+#[cfg(target_os = "linux")]
+pub mod linux {
+    //! The case on the range.
+
+    use super::*;
+    use crate::tools::{Ctx, Outcome, Role};
+    use crate::way_in::linux::Machine;
+    use crate::with_put_back;
+
+    /// How often the values are compared. A service that starts between the two batches changes a fact.
+    const TRIES: usize = 3;
+
+    /// The helper as root and the front as `seawall-read`, with the batch as the input.
+    const AS_ROOT: &str =
+        "printf '%s\\n' \"$1\" | exec /usr/local/sbin/seawall-helper inspect batch";
+    const AS_SERVICE: &str = "printf '%s\\n' \"$1\" | exec runuser -u seawall-read -- /usr/local/sbin/seawall-helper ask inspect batch";
+
+    /// `check-service` on each machine: the values, the refusals and the attack program. Each part
+    /// puts the machine back, also after a failure.
+    pub async fn check_service(ctx: &mut Ctx) -> Result<Outcome, String> {
+        for machine in ctx.of(&[Role::Default, Role::Clean, Role::Planted]) {
+            let on = Machine::new(ctx, &machine.name)?;
+            // An earlier run can have left something.
+            on.script(BACK_SCRIPT, &[]).await?;
+            let result = parts(&on).await;
+            let back = on.script(BACK_SCRIPT, &[]).await.map(|_| ());
+            with_put_back(result, back).map_err(|e| format!("{}: {e}", machine.name))?;
+            on.install_is_whole().await?;
+        }
+        Ok(Outcome::Done)
+    }
+
+    async fn parts(on: &Machine) -> Result<(), String> {
+        on.script(PLANT_SCRIPT, &[]).await?;
+        let lines = lines();
+        let batch = lines.join("\n");
+        let mut result = Ok(());
+        for _ in 0..TRIES {
+            let root = on.script(AS_ROOT, &[&batch]).await?;
+            let service = on.script(AS_SERVICE, &[&batch]).await?;
+            result = same_values(&lines, root.as_bytes(), service.as_bytes());
+            if result.is_ok() {
+                break;
+            }
+        }
+        result?;
+        on.script(BACK_SCRIPT, &[]).await?;
+        same_text(&on.script(REFUSALS_SCRIPT, &[CALL_SCRIPT]).await?, REFUSALS)?;
+        same_text(&on.script(SANDBOX_SCRIPT, &[CALL_SCRIPT]).await?, SANDBOX)?;
+        on.script(BACK_SCRIPT, &[]).await?;
+        let words = [PROBE_SCRIPT, CALLER_SCRIPT];
+        attacks(&on.script(ATTACK_SCRIPT, &words).await?)
+    }
+
+    fn same_text(got: &str, want: &str) -> Result<(), String> {
+        for (got, want) in got
+            .lines()
+            .chain(["the end"])
+            .zip(want.lines().chain(["the end"]))
+        {
+            if got != want {
+                return Err(format!("{got:?}, not {want:?}"));
+            }
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The fault: the document promises more than the case shows on a machine.
+    #[test]
+    fn the_attack_table_is_the_one_of_the_threat_model() {
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../docs/threat-model.md");
+        let text = std::fs::read_to_string(path).unwrap();
+        let head = "| An attack program can | Check service | File reader | Root service |";
+        let rows: Vec<&str> = text
+            .lines()
+            .skip_while(|line| *line != head)
+            .skip(2)
+            .take_while(|line| line.starts_with('|'))
+            .collect();
+        let want = ATTACKS.map(|(row, words)| format!("| {row} | {} |", words.join(" | ")));
+        assert_eq!(rows, want);
+    }
+
+    /// The fault: a right that a service has and the table does not, or a program that printed nothing.
+    /// With `ptrace_scope 1`, the setting of Ubuntu, also a table that promises the read of a memory.
+    #[test]
+    fn an_attack_that_the_table_lacks_fails() {
+        for (scope, memory) in [("0", "yes"), ("1", "no")] {
+            let mut lines = vec![format!("ptrace_scope {scope}\n")];
+            for (column, service) in SERVICES.iter().enumerate() {
+                for (number, (_, words)) in (1..).zip(ATTACKS) {
+                    let word = match words[column].split(',').next().unwrap() {
+                        word @ ("yes" | "no") => word,
+                        _ => memory,
+                    };
+                    lines.push(format!("{service} {number} {word}\n"));
+                }
+            }
+            assert_eq!(attacks(&lines.concat()), Ok(()));
+            for at in 0..lines.len() {
+                let mut bad = lines.clone();
+                bad[at] = if bad[at].ends_with("yes\n") {
+                    bad[at].replace("yes", "no")
+                } else {
+                    bad[at].replace("no", "yes").replace("scope", "")
+                };
+                assert!(attacks(&bad.concat()).is_err(), "{at}");
+                assert!(attacks(&lines[..at].concat()).is_err(), "{at}");
+            }
+            assert!(attacks(&format!("{}files 18 yes\n", lines.concat())).is_err());
+        }
+    }
+
+    /// The fault: a value of the service that differs from the one of root passes, or a planted file
+    /// that neither of them read.
+    #[test]
+    fn a_value_that_differs_from_root_fails() {
+        let lines = ["limits core".to_string(), "shells".to_string()];
+        let output = |entries: [(EntryStatus, &str); 2]| {
+            let mut out = Vec::new();
+            for (index, (status, value)) in (1..).zip(entries) {
+                out.extend(protocol::batch::header(index, status, value.len()).into_bytes());
+                out.extend(format!("{value}\n").into_bytes());
+            }
+            out
+        };
+        let (ok, cannot) = (EntryStatus::Ok, EntryStatus::Cannot);
+        let root = output([(ok, "4242"), (ok, "/bin/sh")]);
+        assert_eq!(same_values(&lines, &root, &root), Ok(()));
+        for bad in [
+            output([(ok, "4242"), (ok, "/bin/bash")]),
+            output([(ok, "4242"), (cannot, "cannot read shells: gone")]),
+            Vec::new(),
+        ] {
+            assert!(same_values(&lines, &root, &bad).is_err());
+        }
+        let unread = output([(ok, "0"), (ok, "/bin/sh")]);
+        assert!(same_values(&lines, &unread, &unread).is_err());
+        let failed = |why| output([(ok, "4242"), (cannot, why)]);
+        assert_eq!(same_values(&lines, &failed("a"), &failed("b")), Ok(()));
+        // Only the service that restarts every second can have another state and count.
+        let units = |text| output([(ok, "4242"), (ok, text)]);
+        let root = units(
+            "a.service simple active running 0\nseawall-range-restart.service simple activating auto-restart 67",
+        );
+        let later = units(
+            "a.service simple active running 0\nseawall-range-restart.service simple active running 68",
+        );
+        assert_eq!(same_values(&lines, &root, &later), Ok(()));
+        // The error names the line that differs, and not the start of a long value.
+        for (bad, want) in [
+            (
+                "a.service simple active running 1\nseawall-range-restart.service simple activating auto-restart 67",
+                "the service 0 \"a.service simple active running 1\"",
+            ),
+            (
+                "a.service simple active running 0",
+                "the service 0 \"no line\"",
+            ),
+        ] {
+            let error = same_values(&lines, &root, &units(bad)).unwrap_err();
+            assert!(error.contains(want), "{error}");
+        }
+    }
+
+    /// The fault: a fact without a comparison, or a planted file whose value nothing reads.
+    #[test]
+    fn the_batch_has_every_fact() {
+        let lines = lines();
+        assert!(lines.len() <= protocol::batch::MAX_LINES);
+        assert!(protocol::batch::split_lines(lines.join("\n").as_bytes()).is_ok());
+        for (line, _) in PLANTED {
+            assert!(lines.iter().any(|l| l == line), "{line}");
+        }
+    }
+}

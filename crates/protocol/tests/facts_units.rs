@@ -169,6 +169,9 @@ fn systemd_active_units() {
         // Seawall's own connections, of which one is this read. systemd 257 has the longer form.
         own("seawall-check@7-162-997", "active"),
         own("seawall-fix-ssh@0-163_4711-996", "activating"),
+        // The services that the check service asks.
+        own("seawall-files@3-170-994", "active"),
+        own("seawall-check-root@4-171-994", "active"),
         // One that failed, and services that only look like one.
         own("seawall-check@8-164-997", "failed"),
         own("seawall-check@", "active"),
