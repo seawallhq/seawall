@@ -160,8 +160,6 @@ pub trait Host {
     fn retry_time(&self) -> &Cell<Duration>;
     /// The approvers file after its file checks: [`signature::read_approvers`].
     fn approvers_file(&self) -> Result<Vec<u8>, ApproversError>;
-    /// The text of `/proc/<pid>/cgroup`. An error when the process has gone.
-    fn cgroup(&self, pid: u32) -> Result<String, FsError>;
     /// The names in a folder with no link on its path: [`fsops::list_names`].
     fn list_names(&self, dir: &Path) -> Result<Vec<String>, FsError>;
     /// Whether a folder holds an entry of any kind: [`fsops::has_entry`].
@@ -286,10 +284,6 @@ impl Host for RealHost {
 
     fn approvers_file(&self) -> Result<Vec<u8>, ApproversError> {
         signature::read_approvers(Path::new(APPROVERS_FILE), 0)
-    }
-
-    fn cgroup(&self, pid: u32) -> Result<String, FsError> {
-        fsops::read_config(Path::new(&format!("/proc/{pid}/cgroup")))
     }
 
     fn list_names(&self, dir: &Path) -> Result<Vec<String>, FsError> {
@@ -845,14 +839,10 @@ mod tests {
         }
     }
 
-    /// The real folder reads: this process has a cgroup, and a link in the place of the tables
-    /// folder is not followed.
+    /// The real folder reads: a link in the place of the tables folder is not followed.
     #[test]
-    fn the_real_host_reads_a_cgroup_and_refuses_a_linked_folder() {
+    fn the_real_host_refuses_a_linked_folder() {
         let host = RealHost::new();
-        let text = host.cgroup(std::process::id()).unwrap();
-        assert!(text.contains(":/"), "{text:?}");
-        assert!(host.cgroup(u32::MAX).is_err());
         // The write modes set this mask for the whole process, so every test has it.
         crate::fsops::private_umask();
         let base = std::env::temp_dir().join(format!("seawall-tables-{}", std::process::id()));
@@ -921,7 +911,7 @@ mod tests {
         let ss = "tcp LISTEN 0 128 0.0.0.0:8080 0.0.0.0:*\n";
         let mut fake = batch_host()
             .program(RULESET, 1, "")
-            .program("ss -Hlntup", 0, ss)
+            .program("ss -Hlntu --cgroup", 0, ss)
             .program("ss -Hltn", 0, "LISTEN 0 128 0.0.0.0:8080 0.0.0.0:*\n");
         fake.tables = Ok(vec!["seawall-p1.nft".to_string()]);
         fake.run_time = Duration::from_secs(4);
@@ -945,7 +935,7 @@ mod tests {
             );
         }
         assert_eq!(parsed[4].bytes, b"debian 13");
-        assert_eq!(fake.clock.get(), Duration::from_millis(20_200));
+        assert_eq!(fake.clock.get(), Duration::from_millis(24_200));
     }
 
     /// An id that a later helper can know costs its own entry only.

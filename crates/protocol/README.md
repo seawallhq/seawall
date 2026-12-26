@@ -58,7 +58,8 @@ The helper runs the programs of the program table, reads the files and passes th
     Its unit tests check the quotes of a word and the start order of the unit that loads a hand-made firewall table.
 *   [src/tables.rs](src/tables.rs): the closed tables of the step types and of the facts, the account and `listening` tables, and `Program`, the programs that the helper runs, each with its absolute path.
     Each entry of a step type's table is a name, and its doc comment says the worst that the entry can do.
-    It also holds the closed list of the file reader (`reader_gives` and `META_FOLDERS`) and `needs_root` with `ROOT_FACTS`, the facts that the check service gets from the root service.
+    It also holds the closed lists of the file reader (`reader_gives` and `META_FOLDERS`) and of the SSH reader (`ssh_reader_gives` and `SSH_META_FOLDERS`).
+    `needs_root` with `ROOT_FACTS` holds the facts that the check service gets from the root service.
 *   [src/args.rs](src/args.rs): the `valid_*` functions for each word form, and `ArgError`.
 *   [src/sums.rs](src/sums.rs): `HelperSums`, which parses `helper/SHA256SUMS` and `helper/SHA256SUMS.previous` and matches a checksum against them, and `sha256_hex`.
 *   [src/debver.rs](src/debver.rs): Debian version form and order.
@@ -91,8 +92,8 @@ The helper runs the programs of the program table, reads the files and passes th
     It hides each part of a source that can hold a password or a token.
     It refuses a source whose password seems to continue in another field.
 *   [src/parse/ss.rs](src/parse/ss.rs): who can reach a port, from `ss -Hltn`, the first half of `listening`.
-    Also `sockets`, which reads each socket of `ss -Hlntup` with its processes for `listening_ports`.
-*   [src/parse/cgroup.rs](src/parse/cgroup.rs): the systemd unit of a process, from `/proc/<pid>/cgroup`, for `listening_ports`.
+    Also `sockets`, which reads each socket of `ss -Hlntu --cgroup` with its unit for `listening_ports`, and the same output without `--cgroup`.
+*   [src/parse/cgroup.rs](src/parse/cgroup.rs): the systemd unit in the path of a control group, for `listening_ports`.
 *   [src/parse/nft.rs](src/parse/nft.rs): what the firewall does to the port, from `nft list ruleset`, the second half of `listening`.
     It also holds the reader of the tables and chains and the limit on the work, which `nft_rules.rs` and `nft_input.rs` use.
 *   [src/parse/nft_rules.rs](src/parse/nft_rules.rs): the reader of one rule and the walk through the chains, for `nft.rs` and `nft_input.rs`.

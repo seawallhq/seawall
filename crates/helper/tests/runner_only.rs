@@ -151,6 +151,26 @@ const ALLOWED: &[(&str, &[&str], &[&str])] = &[
             "{ inspect :: run_on ( & self . host , fact",
         ],
     ),
+    // The two readers, each with one fixed program.
+    (
+        "helper/src/program_reader.rs",
+        &["Program"],
+        &[
+            "protocol :: tables :: Program ;",
+            "program : Program ,",
+            "Program :: Sshd",
+            "Program :: Nft",
+        ],
+    ),
+    (
+        "helper/src/program_reader.rs",
+        &["run", "run_with_stderr"],
+        &[
+            "crate :: run :: { self , Output , RunError }",
+            "run :: run ( Program :: Sshd , call",
+            "run :: run_with_stderr ( Program :: Nft , call",
+        ],
+    ),
     ("helper/src/runner.rs", &TARGET_WRITERS, &["*"]),
     ("helper/src/runner.rs", &SHARED_WRITERS, &["*"]),
     // The state folder: the saved state of a plan with its name, and the nonces.
@@ -236,6 +256,11 @@ const ALLOWED: &[(&str, &[&str], &[&str])] = &[
         ],
     ),
     (
+        "helper/src/inspect/listening_ports.rs",
+        &["run_with_stderr"],
+        &[". run_with_stderr ( Program :: Ss"],
+    ),
+    (
         "helper/src/inspect/kmod.rs",
         &["run_with_stderr"],
         &[". run_with_stderr ( Program :: Modprobe"],
@@ -271,7 +296,6 @@ const ALLOWED: &[(&str, &[&str], &[&str])] = &[
             "inspect :: run (",
             "inspect :: batch (",
             "inspect :: service :: run (",
-            "inspect :: service :: run_as_root (",
             "inspect :: service :: batch (",
             "inspect :: Cannot (",
         ],

@@ -172,6 +172,8 @@ fn systemd_active_units() {
         // The services that the check service asks.
         own("seawall-files@3-170-994", "active"),
         own("seawall-check-root@4-171-994", "active"),
+        own("seawall-read-ssh@5-172-994", "active"),
+        own("seawall-read-firewall@6-173-994", "active"),
         // One that failed, and services that only look like one.
         own("seawall-check@8-164-997", "failed"),
         own("seawall-check@", "active"),

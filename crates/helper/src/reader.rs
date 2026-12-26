@@ -1,7 +1,8 @@
-//! The file reader: the service `files`. It can read every file of the target, so it does as little as
-//! possible. It takes one path of a closed list and copies the bytes, or one id of a fixed folder and
-//! copies the metadata of its entries. It starts no program, writes no file and parses nothing but the
-//! lines of `/etc/shadow`, which leave it without their hashes.
+//! The closed files: the service `files`, which is the file reader, and the words `read` and `meta` of the
+//! SSH reader. Both services can open files that are closed to every account, so this code does as little
+//! as possible. It takes one path of a closed list ([`List`]) and copies the bytes, or one id of a fixed
+//! folder and copies the metadata of its entries. It starts no program, writes no file and parses nothing
+//! but the lines of `/etc/shadow`, which leave it without their hashes.
 //!
 //! An answer starts with the line `found` or `absent`, so a file that does not exist never looks like
 //! an empty one. The check service reads an answer with [`file_of`] and [`folder_of`].
@@ -13,10 +14,12 @@ use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 
 use protocol::parse::passwd_shadow;
-use protocol::tables::{meta_folder, reader_gives};
+use protocol::tables::{
+    META_FOLDERS, SSH_META_FOLDERS, meta_folder, meta_id, reader_gives, ssh_reader_gives,
+};
 
 use crate::fsops::{self, FsError, Meta};
-use crate::way_in::MAX_INNER_ANSWER;
+use crate::way_in::{MAX_INNER_ANSWER, Service};
 
 const SHADOW: &str = "/etc/shadow";
 const FOUND: &[u8] = b"found\n";
@@ -26,38 +29,82 @@ const MAX_BYTES: usize = MAX_INNER_ANSWER - 64;
 /// The reason for a path that is anything but a regular file.
 pub const NOT_REGULAR: &str = "it is not a regular file";
 
-/// `read <path>`: the answer with the bytes of the file.
-pub fn read(path: &str) -> Result<Vec<u8>, String> {
-    read_in(Path::new("/"), path)
+/// The closed list of a service that gives out files.
+pub struct List {
+    /// The service.
+    pub service: Service,
+    /// Whether it gives out the file with this path.
+    gives: fn(&str) -> bool,
+    /// The folders whose entries it describes, by their ids.
+    folders: &'static [(&'static str, &'static str)],
 }
 
-/// `meta <folder id>`: the answer with the entries of the folder.
-pub fn meta(id: &str) -> Result<Vec<u8>, String> {
-    let folder = meta_folder(id).ok_or("the folder is not on the list")?;
-    meta_in(Path::new("/"), folder)
+/// The lists of the file reader and of the SSH reader. No file and no folder is on both.
+const LISTS: [List; 2] = [
+    List {
+        service: Service::Files,
+        gives: reader_gives,
+        folders: &META_FOLDERS,
+    },
+    List {
+        service: Service::ReadSsh,
+        gives: ssh_reader_gives,
+        folders: &SSH_META_FOLDERS,
+    },
+];
+
+impl List {
+    /// The list of a service, `None` for one that gives out no file.
+    pub fn of(service: Service) -> Option<&'static Self> {
+        LISTS.iter().find(|list| list.service == service)
+    }
+
+    /// The service that gives out the file with this path.
+    pub(crate) fn with_file(path: &str) -> Option<Service> {
+        let list = LISTS.iter().find(|list| (list.gives)(path));
+        list.map(|list| list.service)
+    }
+
+    /// The service that describes the folder, and the id of the folder there.
+    pub(crate) fn with_folder(folder: &str) -> Option<(Service, &'static str)> {
+        LISTS
+            .iter()
+            .find_map(|list| Some((list.service, meta_id(list.folders, folder)?)))
+    }
+
+    /// `read <path>`: the answer with the bytes of the file.
+    pub fn read(&self, path: &str) -> Result<Vec<u8>, String> {
+        self.read_in(Path::new("/"), path)
+    }
+
+    /// `meta <folder id>`: the answer with the entries of the folder.
+    pub fn meta(&self, id: &str) -> Result<Vec<u8>, String> {
+        let folder = meta_folder(self.folders, id).ok_or("the folder is not on the list")?;
+        meta_in(Path::new("/"), folder)
+    }
+
+    /// [`read`](Self::read) in the folder `root`, which is `/` outside the tests.
+    fn read_in(&self, root: &Path, path: &str) -> Result<Vec<u8>, String> {
+        if !(self.gives)(path) {
+            return Err("the path is not on the list".to_string());
+        }
+        let opened = fsops::read_with_meta(&under(root, path), MAX_BYTES);
+        let Some((meta, mut bytes)) = there(opened)? else {
+            return Ok(ABSENT.to_vec());
+        };
+        visible(meta)?;
+        if bytes.len() > MAX_BYTES {
+            return Err("it is too large".to_string());
+        }
+        if path == SHADOW {
+            let text = passwd_shadow::without_hashes(&String::from_utf8_lossy(&bytes));
+            bytes = text.map_err(|e| e.to_string())?.into_bytes();
+        }
+        Ok([FOUND, &bytes].concat())
+    }
 }
 
-/// [`read`] in the folder `root`, which is `/` outside the tests.
-fn read_in(root: &Path, path: &str) -> Result<Vec<u8>, String> {
-    if !reader_gives(path) {
-        return Err("the path is not on the list".to_string());
-    }
-    let opened = fsops::read_with_meta(&under(root, path), MAX_BYTES);
-    let Some((meta, mut bytes)) = there(opened)? else {
-        return Ok(ABSENT.to_vec());
-    };
-    visible(meta)?;
-    if bytes.len() > MAX_BYTES {
-        return Err("it is too large".to_string());
-    }
-    if path == SHADOW {
-        let text = passwd_shadow::without_hashes(&String::from_utf8_lossy(&bytes));
-        bytes = text.map_err(|e| e.to_string())?.into_bytes();
-    }
-    Ok([FOUND, &bytes].concat())
-}
-
-/// [`meta`] in the folder `root`. An entry is `<mode in octal> <owner> <group> <name>` and a zero
+/// [`List::meta`] in the folder `root`. An entry is `<mode in octal> <owner> <group> <name>` and a zero
 /// byte, which no name holds.
 fn meta_in(root: &Path, folder: &str) -> Result<Vec<u8>, String> {
     let Some((meta, entries)) = there(fsops::list_meta(&under(root, folder)))? else {
@@ -165,7 +212,11 @@ mod tests {
         }
 
         fn read(&self, path: &str) -> Result<Option<Vec<u8>>, String> {
-            let answer = read_in(&self.0, path)?;
+            self.read_from(Service::Files, path)
+        }
+
+        fn read_from(&self, service: Service, path: &str) -> Result<Option<Vec<u8>>, String> {
+            let answer = List::of(service).unwrap().read_in(&self.0, path)?;
             Ok(file_of(&answer)?.map(<[u8]>::to_vec))
         }
     }
@@ -239,6 +290,43 @@ mod tests {
         assert!(!refused.contains("seawall"), "{refused}");
     }
 
+    /// The fault: the SSH reader, which sees the host keys, gives out one, or a file behind a link.
+    #[test]
+    fn the_ssh_reader_gives_only_the_files_of_sshd() {
+        let root = Root::new("ssh");
+        let read = |path: &str| root.read_from(Service::ReadSsh, path);
+        for path in [
+            "/etc/ssh/sshd_config",
+            "/etc/ssh/sshd_config.d/50-a.conf",
+            "/etc/ssh/ssh_host_rsa_key",
+            "/etc/shadow",
+        ] {
+            root.file(path, "x", 0o600);
+        }
+        for path in ["/etc/ssh/sshd_config", "/etc/ssh/sshd_config.d/50-a.conf"] {
+            assert_eq!(read(path), Ok(Some(b"x".to_vec())), "{path}");
+            assert_eq!(List::with_file(path), Some(Service::ReadSsh));
+        }
+        for path in [
+            "/etc/ssh/ssh_host_rsa_key",
+            "/etc/shadow",
+            "/etc/ssh/sshd_config.d",
+            "/etc/ssh/sshd_config.d/",
+            "/etc/ssh/sshd_config.d/a",
+            "/etc/ssh/sshd_config.d/.conf",
+            "/etc/ssh/sshd_config.d/../ssh_host_rsa_key",
+            "/etc/ssh/sshd_config.d/d/a.conf",
+            "/etc/ssh/sshd_config.dx/a.conf",
+        ] {
+            let listed = Err("the path is not on the list".to_string());
+            assert_eq!(read(path), listed, "{path}");
+        }
+        let link = under(&root.0, "/etc/ssh/sshd_config.d/link.conf");
+        symlink(under(&root.0, "/etc/ssh/ssh_host_rsa_key"), link).unwrap();
+        let refused = read("/etc/ssh/sshd_config.d/link.conf").unwrap_err();
+        assert!(refused.starts_with("it cannot be opened"), "{refused}");
+    }
+
     /// The fault: a folder that cannot be read looks empty, or a name in it is lost.
     #[test]
     fn the_reader_describes_the_entries_of_a_folder() {
@@ -270,7 +358,11 @@ mod tests {
         root.mode(&path, 0o700);
         symlink(&path, under(&root.0, "/etc/audit")).unwrap();
         assert!(meta_in(&root.0, "/etc/audit").is_err());
-        assert!(meta("../etc").is_err());
+        let list = |service| List::of(service).unwrap();
+        assert!(list(Service::Files).meta("../etc").is_err());
+        // The file reader hides the folder of the drop-ins, and it would call it absent.
+        assert!(list(Service::Files).meta("sshd_dropins").is_err());
+        assert!(list(Service::ReadSsh).meta("ssl_private").is_err());
         for odd in [
             &b""[..],
             b"x",

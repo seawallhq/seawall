@@ -31,6 +31,8 @@ pub mod fsops;
 pub mod inspect;
 pub mod kind;
 #[cfg(target_os = "linux")]
+pub mod program_reader;
+#[cfg(target_os = "linux")]
 pub mod reader;
 #[cfg(target_os = "linux")]
 pub mod run;
@@ -110,18 +112,21 @@ pub enum Command {
         /// The plan id.
         plan_id: String,
     },
-    /// `read <path>`, only from the check service to the file reader: a file of its closed list
-    /// (`protocol::tables::reader_gives`).
+    /// `read <path>`, only from the check service to the file reader or the SSH reader: a file of the
+    /// closed list of that reader (`reader::List`).
     Read {
         /// The path, not checked yet.
         path: String,
     },
-    /// `meta <folder id>`, only from the check service to the file reader: the names and the metadata
-    /// of a folder of `protocol::tables::META_FOLDERS`.
+    /// `meta <folder id>`, only from the check service to the same two readers: the names and the
+    /// metadata of a folder of that list.
     Meta {
         /// The id, not checked yet.
         folder: String,
     },
+    /// `effective`, `text` or `json`, only from the check service to the SSH reader or the firewall
+    /// reader: one fixed run of a program.
+    RunProgram(way_in::Call),
     /// `load-tables`: loads the table files, for the boot unit `seawall-firewall.service` and the
     /// drop-in of `nftables.service`. No service behind a socket runs this mode.
     LoadTables,

@@ -6,7 +6,7 @@
 //! whose right answer is known, because a reader that skips a line it cannot read hides a finding.
 //! For `login_shell`, that part is `login_shell_generated.rs`, where the right answer is that of bash.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::time::Duration;
 
@@ -20,7 +20,7 @@ use protocol::parse::apt_sources::{Format, apt_sources};
 use protocol::parse::config::{MAX_INCLUDE_DEPTH, Texts, value};
 use protocol::parse::nft::{Firewall, firewall};
 use protocol::parse::nft_input::{RuledPorts, firewall_input, seawall_tables};
-use protocol::parse::ss::{Listening, Socket, listening, sockets};
+use protocol::parse::ss::{Listening, Owner, Socket, listening, sockets};
 use protocol::parse::{
     ParseError, apparmor, approvers, apt_config, banner, cgroup, cmdline, dpkg_status, grub,
     limits, login_shell, modprobe_d, os_release, pam, passwd_shadow, shell_settings, sshd, sudoers,
@@ -475,8 +475,8 @@ fn edited_small_outputs() {
         Ok(())
     });
     let paths = [
-        "0::/system.slice/ssh.service\n",
-        "12:pids:/user.slice\n0::/user.slice/user-0.slice/session-1.scope\n",
+        "/system.slice/ssh.service",
+        "/user.slice/user-0.slice/session-1.scope",
     ];
     check(CASES, edited(paths.map(str::to_string).to_vec()), |text| {
         if let Some(unit) = read("cgroup", &text, || cgroup::unit(&text)) {
@@ -928,7 +928,7 @@ fn read_ruled(text: &str) -> String {
         local: false,
         v4: !v6,
         v6,
-        pids: Vec::new(),
+        owner: Owner::Unknown,
     };
     let has = |ports: RuledPorts| [false, true].map(|v6| ports.has(&socket(v6)).to_string());
     RuledPorts::read(text).map_or_else(|e| e.to_string(), |ports| has(ports).join(" "))
@@ -1323,7 +1323,7 @@ fn ruled_ports_are_ports_that_a_rule_names() {
                 local: false,
                 v4: true,
                 v6: true,
-                pids: Vec::new(),
+                owner: Owner::Unknown,
             };
             let ruled = read("RuledPorts", &text, || RuledPorts::read(&text));
             let want = named.contains(&(port, udp));
@@ -1704,29 +1704,27 @@ fn ss_a_socket_beyond_the_loopback_is_seen() {
         0..36_usize,
         1..5_u32,
     );
-    // A process chooses its own name: at most 15 bytes, and any of them.
+    // An account chooses the names of the groups inside its own: any character but `/` and a line feed.
     let name = vec(any::<char>(), 1..=15).prop_map(|chars| {
-        let mut name: String = chars.into_iter().filter(|c| *c != '\0').collect();
-        while name.len() > 15 {
-            name.pop();
-        }
-        name
+        let allowed = |c: &char| !matches!(c, '\0' | '\n' | '/');
+        chars.into_iter().filter(allowed).collect::<String>()
     });
-    let name = prop_oneof![name, "[\"\n,()=a-z]{1,15}", Just("sshd".to_string())];
+    let hostile = " ?cgroup:(unreachable:1|/system.slice/ssh.service|ssh.socket)?";
+    let name = prop_oneof![name, hostile, Just("ssh.service".to_string())];
     check(CASES, vec((socket, name), 1..LINES), |list| {
-        let (mut hltn, mut hlntup) = (String::new(), String::new());
+        let (mut hltn, mut hlntu) = (String::new(), String::new());
         let mut want = Vec::new();
-        for ((udp, port, is_far, address, pid), name) in &list {
+        for ((udp, port, is_far, address, unit), name) in &list {
             let addresses = if *is_far { far } else { near };
             let address = addresses[address % addresses.len()];
             let start = if *udp { "udp UNCONN" } else { "tcp LISTEN" };
             if !udp {
                 hltn += &format!("LISTEN 0      128    {address}:{port}   0.0.0.0:*\n");
             }
-            hlntup += &format!(
-                "{start} 0      128  {address}:{port} 0.0.0.0:* users:((\"{name}\",pid={pid},fd=3))  \n"
+            hlntu += &format!(
+                "{start} 0      128  {address}:{port} 0.0.0.0:* cgroup:/system.slice/a{unit}.service/{name}  \n"
             );
-            want.push((*udp, *port, *is_far, *pid));
+            want.push((*udp, *port, *is_far, *unit));
         }
         for (_, port, _, _) in want.iter().filter(|w| !w.0) {
             let is_far = want
@@ -1739,20 +1737,17 @@ fn ss_a_socket_beyond_the_loopback_is_seen() {
                 got => prop_assert!(false, "{:?} {}", got, hltn),
             }
         }
-        let got = read("sockets", &hlntup, || sockets(&hlntup));
+        let got = read("sockets", &hlntu, || sockets(&hlntu));
         let Ok(got) = got else {
-            return Err(TestCaseError::fail(format!("{got:?}: {hlntup}")));
+            return Err(TestCaseError::fail(format!("{got:?}: {hlntu}")));
         };
-        prop_assert_eq!(got.len(), want.len(), "{}", hlntup);
-        for (socket, (udp, port, is_far, pid)) in got.iter().zip(&want) {
+        prop_assert_eq!(got.len(), want.len(), "{}", hlntu);
+        for (socket, (udp, port, is_far, unit)) in got.iter().zip(&want) {
             prop_assert_eq!(socket.protocol == "udp", *udp);
             prop_assert_eq!((socket.port, socket.local), (*port, !is_far));
-            // The name can hide the process, and never name another one.
-            prop_assert!(
-                socket.pids.is_empty() || socket.pids == [*pid],
-                "{}",
-                hlntup
-            );
+            // The inner name never names another unit.
+            let owner = Owner::Unit(format!("a{unit}.service"));
+            prop_assert_eq!(&socket.owner, &owner, "{}", hlntu);
         }
         Ok(())
     });
@@ -2514,20 +2509,20 @@ fn approvers_every_key_is_in_the_list() {
 /// A service chooses the folders inside its own, so only the outermost unit counts.
 #[test]
 fn a_service_cannot_take_another_name() {
-    let part = || "[a-z@:._-]{1,8}(\\.slice|\\.service|\\.scope)?";
-    let units: HashMap<bool, &str> = HashMap::from([(true, ".service"), (false, ".scope")]);
+    let part = || "[a-z@:._-]{1,8}(\\.slice|\\.service|\\.scope|\\.socket)?";
+    let kinds = select(&[".service", ".scope", ".socket"][..]);
     check(
         CASES,
         (
             vec("[a-z-]{1,8}\\.slice", 0..3),
             "[a-z@-]{1,9}",
-            any::<bool>(),
+            kinds,
             vec(part(), 0..3),
         ),
-        |(outer, name, service, inner)| {
-            let unit = format!("{name}{}", units[&service]);
+        |(outer, name, kind, inner)| {
+            let unit = format!("{name}{kind}");
             let path = [outer, vec![unit.clone()], inner].concat().join("/");
-            let text = format!("11:pids:/x.service\n0::/{path}\n");
+            let text = format!("/{path}");
             prop_assert_eq!(
                 read("cgroup", &text, || cgroup::unit(&text)),
                 Some(unit.as_str())

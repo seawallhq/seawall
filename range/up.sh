@@ -88,6 +88,8 @@ sums=$repo/helper/SHA256SUMS
 way_in_units="seawall-check.socket seawall-check@.service
   seawall-files.socket seawall-files@.service
   seawall-check-root.socket seawall-check-root@.service
+  seawall-read-ssh.socket seawall-read-ssh@.service
+  seawall-read-firewall.socket seawall-read-firewall@.service
   seawall-fix-ssh.socket seawall-fix-ssh@.service
   seawall-fix-account.socket seawall-fix-account@.service
   seawall-fix-firewall.socket seawall-fix-firewall@.service"

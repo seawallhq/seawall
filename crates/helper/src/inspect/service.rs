@@ -1,12 +1,15 @@
 //! The host of the check service, which has no right that another account does not have.
 //!
 //! It looks as its own account first, so links and open files work as everywhere else. Only after
-//! "permission denied" does it ask the file reader, for a path of the reader's closed list. For any
-//! other closed path, the fact cannot be read. A closed file never looks like one that is missing, and a
+//! "permission denied" does it ask the file reader or the SSH reader, for a path of the closed list of
+//! that reader. For any other closed path, the fact cannot be read. A closed file never looks like one that is missing, and a
 //! closed folder never looks like an empty one.
 //!
 //! The entries of a closed folder come from one answer of the reader, which the host keeps for one
 //! fact. The second look at an entry, such as the one for its mode, reads the same answer.
+//!
+//! It never runs `sshd` or `nft` itself, because `nft` of Ubuntu 20.04 without its right prints no rules
+//! and exits 0. The SSH reader and the firewall reader run them, and this host gets what they printed.
 //!
 //! The facts of [`needs_root`] are not read here. The root service reads them, because some of them give
 //! a wrong value without rights and no error.
@@ -22,17 +25,17 @@ use std::time::{Duration, Instant, SystemTime};
 use protocol::batch::DEADLINE_SECONDS;
 use protocol::facts::Fact;
 use protocol::parse::approvers::ApproversError;
-use protocol::tables::{Program, meta_id, needs_root, reader_gives};
+use protocol::tables::{Program, needs_root};
 
 use super::{Cannot, Host, RealHost, batch_on, run_on};
 use crate::BatchEntry;
 use crate::fsops::{self, FsError, Kind, Loops, Meta};
-use crate::reader::{self, Entries};
+use crate::program_reader;
+use crate::reader::{self, Entries, List};
 use crate::run::{Output, RunError};
-use crate::tries::RETRY_TIME;
-use crate::way_in::{self, SOCKET_DIR, Service, ask_inner};
+use crate::way_in::{Call, SOCKET_DIR, Service, ask_inner};
 
-/// The most time for one answer of the file reader.
+/// The most time for one closed file or folder.
 const READER_WAIT: Duration = Duration::from_secs(10);
 
 /// The folders that systemd changes inside a service. What the check service sees there is not what
@@ -55,38 +58,12 @@ pub fn batch(entries: &[BatchEntry], out: &mut dyn Write) -> io::Result<()> {
     batch_on(&CheckHost::new(&own, &ask), entries, out, Instant::now)
 }
 
-/// Reads the fact in the root service, for one call of the check service. `input` is what the check
-/// service has left for the new tries of [`super::ruleset`], and the second value is what is left after
-/// the read. Every call is a process of its own, so without this each one has the whole time again.
-pub fn run_as_root<T: AsRef<str>>(
-    fact: Fact,
-    arguments: &[T],
-    input: &[u8],
-) -> (Result<String, Cannot>, Duration) {
-    let host = RealHost::new();
-    host.retry_time.set(retry_time_of(input));
-    let value = run_on(&host, fact, arguments);
-    (value, host.retry_time.get())
+fn ask(service: Service, words: &[&str], wait: Duration) -> Result<Vec<u8>, String> {
+    ask_inner(Path::new(SOCKET_DIR), service, words, wait)
 }
 
-/// The time in a request, never more than one call of the helper has. An input that is no time gives
-/// none, and then the first try is the only one.
-fn retry_time_of(input: &[u8]) -> Duration {
-    way_in::millis_of(input).map_or(Duration::ZERO, |left| left.min(RETRY_TIME))
-}
-
-fn ask(
-    service: Service,
-    words: &[&str],
-    wait: Duration,
-    retry_time: &Cell<Duration>,
-) -> Result<Vec<u8>, String> {
-    ask_inner(Path::new(SOCKET_DIR), service, words, wait, retry_time)
-}
-
-/// Asks an inner service within a time, and takes from the cell what the service used of it:
-/// [`ask_inner`].
-type Ask<'a> = &'a dyn Fn(Service, &[&str], Duration, &Cell<Duration>) -> Result<Vec<u8>, String>;
+/// Asks an inner service within a time: [`ask_inner`].
+type Ask<'a> = &'a dyn Fn(Service, &[&str], Duration) -> Result<Vec<u8>, String>;
 
 /// The entries of a closed folder, `None` for one that does not exist, or why they are not known.
 type Listing = Rc<Result<Option<Entries>, String>>;
@@ -118,22 +95,37 @@ impl<'a> CheckHost<'a> {
         self.end.saturating_duration_since(self.own.instant())
     }
 
-    /// Asks the file reader. The reason of a failure goes into the reason of the fact, except the one
-    /// that some facts go on after.
-    fn reader(&self, words: &[&str]) -> Result<Vec<u8>, String> {
-        let answer = (self.ask)(
-            Service::Files,
-            words,
-            self.left().min(READER_WAIT),
-            self.retry_time(),
-        );
+    /// Asks the service that gives out a closed file or folder. The reason of a failure goes into the
+    /// reason of the fact, except the one that some facts go on after.
+    fn reader(&self, service: Service, words: &[&str]) -> Result<Vec<u8>, String> {
+        let answer = (self.ask)(service, words, self.left().min(READER_WAIT));
         if let Err(why) = &answer
             && why != reader::NOT_REGULAR
         {
-            let mut trouble = self.trouble.borrow_mut();
-            trouble.get_or_insert_with(|| why.clone());
+            self.note(why);
         }
         answer
+    }
+
+    /// Keeps the first reason of an inner service for the reason of the fact.
+    fn note(&self, why: &str) {
+        let mut trouble = self.trouble.borrow_mut();
+        trouble.get_or_insert_with(|| why.to_string());
+    }
+
+    /// The result of a program that only a reader may run, `None` for any other program. A program can
+    /// take as long as the batch has left, as one that runs here.
+    fn program(
+        &self,
+        program: Program,
+        args: &[&str],
+    ) -> Option<Result<(Output, Vec<u8>), RunError>> {
+        let call = Call::of(program, args)?;
+        Some(call.and_then(|call| {
+            let answer = (self.ask)(call.service(), &[call.name()], self.left());
+            let ran = answer.and_then(|answer| program_reader::unpack(&answer));
+            ran.map_err(|why| RunError(io::Error::other(why)))
+        }))
     }
 
     /// The path that a link or a folder behind a link leads to. The reader follows no link, so it is
@@ -150,10 +142,11 @@ impl<'a> CheckHost<'a> {
     /// The bytes of a file that `denied` says is closed.
     fn closed_file(&self, path: &Path, denied: FsError) -> Result<Vec<u8>, FsError> {
         let path = self.real(path);
-        let Some(path) = path.to_str().filter(|path| reader_gives(path)) else {
+        let listed = path.to_str().and_then(|p| Some((p, List::with_file(p)?)));
+        let Some((path, service)) = listed else {
             return Err(denied);
         };
-        let answer = self.reader(&["read", path]).map_err(|why| {
+        let answer = self.reader(service, &["read", path]).map_err(|why| {
             if why == reader::NOT_REGULAR {
                 FsError::NotRegular
             } else {
@@ -168,13 +161,14 @@ impl<'a> CheckHost<'a> {
 
     /// The entries of a folder that `denied` says is closed.
     fn closed_folder(&self, folder: &Path, denied: FsError) -> Result<Listing, FsError> {
-        let Some(id) = self.real(folder).to_str().and_then(meta_id) else {
+        let real = self.real(folder);
+        let Some((service, id)) = real.to_str().and_then(List::with_folder) else {
             return Err(denied);
         };
         if let Some(known) = self.folders.borrow().get(id) {
             return Ok(known.clone());
         }
-        let answer = self.reader(&["meta", id]);
+        let answer = self.reader(service, &["meta", id]);
         let listing = Rc::new(answer.and_then(|answer| reader::folder_of(&answer)));
         self.folders.borrow_mut().insert(id, listing.clone());
         Ok(listing)
@@ -251,7 +245,7 @@ impl Host for CheckHost<'_> {
             return None;
         }
         let words = [&["inspect", fact.name()], arguments].concat();
-        let answer = (self.ask)(Service::CheckRoot, &words, self.left(), self.retry_time());
+        let answer = (self.ask)(Service::CheckRoot, &words, self.left());
         Some(match answer.map(String::from_utf8) {
             Ok(Ok(value)) => Ok(value.strip_suffix('\n').unwrap_or(&value).to_string()),
             Ok(Err(_)) => Err(Cannot::new("the value has an unexpected form")),
@@ -267,7 +261,12 @@ impl Host for CheckHost<'_> {
     }
 
     fn run(&self, program: Program, args: &[&str]) -> Result<Output, RunError> {
-        self.own.run(program, args)
+        let Some(ran) = self.program(program, args) else {
+            return self.own.run(program, args);
+        };
+        // The callers of this function give a fixed reason, so the one of the service goes with it.
+        ran.map(|(output, _)| output)
+            .inspect_err(|why| self.note(&why.to_string()))
     }
 
     fn run_with_stderr(
@@ -275,7 +274,8 @@ impl Host for CheckHost<'_> {
         program: Program,
         args: &[&str],
     ) -> Result<(Output, Vec<u8>), RunError> {
-        self.own.run_with_stderr(program, args)
+        self.program(program, args)
+            .unwrap_or_else(|| self.own.run_with_stderr(program, args))
     }
 
     fn run_through(
@@ -430,10 +430,6 @@ impl Host for CheckHost<'_> {
         self.own.approvers_file()
     }
 
-    fn cgroup(&self, pid: u32) -> Result<String, FsError> {
-        self.own.cgroup(pid)
-    }
-
     fn list_names(&self, dir: &Path) -> Result<Vec<String>, FsError> {
         self.own.list_names(dir)
     }
@@ -481,7 +477,7 @@ mod tests {
         test: impl FnOnce(&CheckHost),
     ) -> Vec<String> {
         let calls = RefCell::new(Vec::new());
-        let ask = |service: Service, words: &[&str], wait: Duration, _: &Cell<Duration>| {
+        let ask = |service: Service, words: &[&str], wait: Duration| {
             let call = format!("{} {}", service.name(), words.join(" "));
             let limit = match service {
                 Service::Files => READER_WAIT,
@@ -709,7 +705,7 @@ mod tests {
         // What the plain read of a closed approvers file gives.
         own.approvers = Err(ApproversError::NotRegular);
         let answer = |call: &str| match call {
-            "check-root inspect listening 22" => Ok(b"local-only\n".to_vec()),
+            "check-root inspect sysctl a.b" => Ok(b"1\n".to_vec()),
             "check-root inspect nonce p1" => Ok(b"a b\nc\n".to_vec()),
             "check-root inspect pending" => Err("cannot read pending: gone".to_string()),
             "check-root inspect glob_meta journal_files" => Ok(b"absent\n".to_vec()),
@@ -717,7 +713,7 @@ mod tests {
             _ => Err("cannot reach /x/check-root.sock: gone".to_string()),
         };
         serve(&own, &answer, |host| {
-            assert_eq!(read(host, Fact::Listening, "22"), Ok("local-only".into()));
+            assert_eq!(read(host, Fact::Sysctl, "a.b"), Ok("1".into()));
             assert!(read(host, Fact::Nonce, "p1").is_err());
             assert_eq!(read(host, Fact::Pending, ""), Err("gone".to_string()));
             assert_eq!(read(host, Fact::ApproverKeys, ""), Ok("none".to_string()));
@@ -775,40 +771,118 @@ mod tests {
         assert!(asked("/srv/private/.") && asked("/srv/."));
     }
 
-    /// The fault: each fact of the root service has the whole time for its new tries again.
+    /// An answer of a reader to `sshd -T` or to `nft`.
+    fn ran(line: &str, bytes: &str) -> Result<Vec<u8>, String> {
+        Ok(format!("{line}\n{bytes}").into_bytes())
+    }
+
+    /// The fault: each fact of a batch has the whole time for its new tries again.
     #[test]
     fn the_facts_of_a_batch_share_the_time_for_new_tries() {
         let own = Fake::new();
-        let tries = RefCell::new(Vec::new());
-        // The root service on a machine whose listing takes 4 seconds and fails.
-        let ask = |_: Service, _: &[&str], _: Duration, left: &Cell<Duration>| {
-            let mut root = Fake::new().program(RULESET, 1, "");
-            root.run_time = Duration::from_secs(4);
-            root.retry_time
-                .set(retry_time_of(&way_in::millis(left.get())));
-            let answer = root.read(Fact::FirewallInput, None);
-            left.set(root.retry_time.get());
-            tries.borrow_mut().push(root.ran.borrow().len());
-            answer.map(String::into_bytes)
+        let calls = Cell::new(0);
+        // The firewall reader on a machine whose listing takes 4 seconds and fails.
+        let ask = |service: Service, words: &[&str], _: Duration| {
+            assert_eq!((service, words), (Service::ReadFirewall, &["text"][..]));
+            own.clock.set(own.clock.get() + Duration::from_secs(4));
+            calls.set(calls.get() + 1);
+            ran("1 0 0", "")
         };
         let host = CheckHost::new(&own, &ask);
-        for _ in 0..3 {
+        for tries in [2, 1, 1] {
+            let before = calls.get();
             assert!(read(&host, Fact::FirewallInput, "").is_err());
+            assert_eq!(calls.get() - before, tries);
         }
-        assert_eq!(*tries.borrow(), [2, 1, 1]);
-        assert_eq!(retry_time_of(b"4000"), Duration::from_secs(4));
-        assert_eq!(retry_time_of(b"3600000"), RETRY_TIME);
-        for odd in [&b""[..], b"-1", b"x"] {
-            assert_eq!(retry_time_of(odd), Duration::ZERO);
+    }
+
+    /// The fault: `sshd -T` or `nft` runs in the check service, where `nft` of Ubuntu 20.04 finds no rules
+    /// and no error, or an answer that never came reads as no rules.
+    #[test]
+    fn a_program_of_a_reader_is_never_run_here() {
+        let config = "port 22\nhostkey /etc/ssh/a\npermitrootlogin no\n";
+        let mut own = Fake::new()
+            .program(
+                "ss -Hlntu --cgroup",
+                0,
+                "udp UNCONN 0 0 0.0.0.0:9 0.0.0.0:*\n",
+            )
+            .program("ss -Hltn", 0, "LISTEN 0 1 0.0.0.0:22 0.0.0.0:*\n");
+        own.tables = Ok(vec!["seawall-p1.nft".to_string()]);
+        let facts = [
+            (Fact::SshdOption, "permitrootlogin", "no"),
+            (Fact::SshdHostKeys, "", "absent"),
+            (Fact::FirewallInput, "", "none accept no no"),
+            (Fact::SeawallTables, "", "seawall-p1 missing"),
+            (Fact::Listening, "22", "non-local firewall=allowed"),
+            (Fact::ListeningPorts, "", "udp 9 non-local - no"),
+        ];
+        let answer = |call: &str| match call {
+            "read-ssh effective" => ran(&format!("0 0 {}", config.len()), config),
+            "read-firewall text" => ran("0 0 0", ""),
+            _ => panic!("{call}"),
+        };
+        serve(&own, &answer, |host| {
+            for (fact, word, want) in facts {
+                assert_eq!(read(host, fact, word), Ok(want.to_string()), "{fact:?}");
+            }
+            // No reader has such a call.
+            for args in [&["-t"][..], &["-T", "-f", "/a"]] {
+                assert!(host.run(Program::Sshd, args).is_err());
+            }
+            assert!(
+                host.run_with_stderr(Program::Nft, &["flush", "ruleset"])
+                    .is_err()
+            );
+        });
+        // The reader is gone, has no right, or gives a cut result.
+        let gone = "cannot reach /x/r.sock: gone";
+        let missing = "sandbox_missing: CapInh";
+        for (answer, why) in [
+            (Err(gone.to_string()), gone),
+            (Err(missing.to_string()), missing),
+            (ran("0 0 9", ""), "the reader gave an unexpected answer"),
+        ] {
+            serve(&own, &|_| answer.clone(), |host| {
+                for (fact, word, _) in facts {
+                    let refused = read(host, fact, word).unwrap_err();
+                    assert!(refused.contains(why), "{fact:?}: {refused}");
+                }
+            });
         }
+        let ran = own.ran.borrow();
+        assert!(ran.iter().all(|call| call.starts_with("ss ")), "{ran:?}");
+    }
+
+    /// The fault: a drop-in of sshd of mode 0600, as some cloud images have one, makes the facts of the SSH
+    /// server unreadable, or its text is left out.
+    #[test]
+    fn a_closed_drop_in_of_sshd_comes_from_the_ssh_reader() {
+        let config = "/etc/ssh/sshd_config";
+        let mut own = Fake::new()
+            .file(config, "Include /etc/ssh/sshd_config.d/*.conf\n")
+            .denied("/etc/ssh/sshd_config.d/a.conf");
+        own.closed
+            .insert("/etc/ssh/sshd_config.d/*.conf".to_string());
+        let answer = |call: &str| match call {
+            "read-ssh meta sshd_dropins" => entries(&[("a.conf", FILE | 0o600)]),
+            "read-ssh read /etc/ssh/sshd_config.d/a.conf" => found("Match User x\nBanner none\n"),
+            _ => panic!("{call}"),
+        };
+        serve(&own, &answer, |host| {
+            let keywords = read(host, Fact::SshdMatchKeywords, "");
+            assert_eq!(keywords, Ok("banner".to_string()));
+        });
     }
 
     /// The fault: an inner call waits longer than the time that the batch has left.
     #[test]
     fn an_inner_call_ends_with_the_time_of_the_batch() {
-        let own = Fake::new().denied("/etc/login.defs");
+        let own = Fake::new()
+            .denied("/etc/login.defs")
+            .denied("/etc/ssh/sshd_config");
         let waits = RefCell::new(Vec::new());
-        let ask = |_: Service, _: &[&str], wait: Duration, _: &Cell<Duration>| {
+        let ask = |_: Service, _: &[&str], wait: Duration| {
             waits.borrow_mut().push(wait.as_secs());
             Err("late".to_string())
         };
@@ -816,8 +890,19 @@ mod tests {
         for passed in [0, 275, 400] {
             own.clock.set(Duration::from_secs(passed));
             assert!(read(&host, Fact::Pending, "").is_err());
-            assert!(read(&host, Fact::ConfigValue, "login_defs UMASK").is_err());
+            for (fact, word) in [
+                (Fact::ConfigValue, "login_defs UMASK"),
+                (Fact::SshdMatchKeywords, ""),
+                (Fact::SshdOption, "port"),
+                (Fact::FirewallInput, ""),
+            ] {
+                assert!(read(&host, fact, word).is_err());
+            }
         }
-        assert_eq!(*waits.borrow(), [DEADLINE_SECONDS, 10, 5, 5, 0, 0]);
+        let all = DEADLINE_SECONDS;
+        assert_eq!(
+            *waits.borrow(),
+            [[all, 10, 10, all, all], [5; 5], [0; 5]].concat()
+        );
     }
 }

@@ -7,7 +7,7 @@
 
 /// The look at the sockets, of step 7 of helper/install.md.
 pub const LOOK_SCRIPT: &str = include_str!("way_in/look.sh");
-/// The connections of each account to the two inner sockets.
+/// The connections of each account to the four inner sockets.
 pub const INNER_SCRIPT: &str = include_str!("way_in/inner.sh");
 /// The tries of an account to change its key file.
 pub const KEYS_SCRIPT: &str = include_str!("way_in/keys.sh");
@@ -37,6 +37,10 @@ enabled
 enabled
 enabled
 enabled
+enabled
+enabled
+active
+active
 active
 active
 active
@@ -49,6 +53,8 @@ active
 /run/seawall-target/fix-account.sock root seawall-write 660
 /run/seawall-target/fix-firewall.sock root seawall-write 660
 /run/seawall-target/fix-ssh.sock root seawall-write 660
+/run/seawall-target/read-firewall.sock root seawall-check 660
+/run/seawall-target/read-ssh.sock root seawall-check 660
 ";
 
 /// What [`INNER_SCRIPT`] prints: only the check service reaches the inner sockets. The front has no
@@ -64,6 +70,16 @@ check-root seawall-write no
 check-root seawall-files no
 check-root nobody no
 check-root seawall-check yes
+read-ssh seawall-read no
+read-ssh seawall-write no
+read-ssh seawall-files no
+read-ssh nobody no
+read-ssh seawall-check yes
+read-firewall seawall-read no
+read-firewall seawall-write no
+read-firewall seawall-files no
+read-firewall nobody no
+read-firewall seawall-check yes
 ";
 
 /// What [`KEYS_SCRIPT`] prints when no try worked.

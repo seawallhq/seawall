@@ -1,4 +1,4 @@
-//! The case `check-service`: what the check service, the file reader and the root service of the reads
+//! The case `check-service`: what the check service, its three readers and the root service of the reads
 //! give and can do on a real machine. Its three parts are the values, which are those of the helper as
 //! root, the refusals, and an attack program in the place of the helper. The scripts that run on a
 //! machine are in `check_service/`. The checks of their output are portable, with unit tests. The case
@@ -14,7 +14,7 @@ use protocol::tables::{
 pub const PLANT_SCRIPT: &str = include_str!("check_service/plant.sh");
 /// Puts everything back after each part.
 pub const BACK_SCRIPT: &str = include_str!("check_service/back.sh");
-/// The client of the file reader for the next two scripts.
+/// The client of the inner services for the next two scripts.
 pub const CALL_SCRIPT: &str = include_str!("check_service/call.pl");
 /// The calls that the services refuse.
 pub const REFUSALS_SCRIPT: &str = include_str!("check_service/refusals.sh");
@@ -62,7 +62,7 @@ pub fn lines() -> Vec<String> {
 }
 
 /// What the value of a line of the batch must hold, so that each planted file was read.
-const PLANTED: [(&str, &str); 13] = [
+const PLANTED: [(&str, &str); 16] = [
     ("apt_setting APT::Periodic::Unattended-Upgrade", "42"),
     ("kmod seawall-range", "disabled"),
     ("sysctl_persisted vm.seawall_range", "4242"),
@@ -85,6 +85,17 @@ const PLANTED: [(&str, &str); 13] = [
     (
         "glob_meta journal_files",
         "/run/log/journal/seawall-range/seawall-range.journal file 0640 ",
+    ),
+    // The drop-in of sshd has the mode 0600.
+    ("sshd_match_keywords", "maxsessions"),
+    (
+        "glob_meta sshd_dropins",
+        "/etc/ssh/sshd_config.d/zz-seawall-range.conf file 0600 ",
+    ),
+    // The service made an inner control group with the name `ssh.service`.
+    (
+        "listening_ports",
+        "tcp 19533 local seawall-range-cgroup.service ",
     ),
     ("root_path", "/tmp/seawall-range-path directory 1777 "),
     ("accounts", " 0751 "),
@@ -172,6 +183,21 @@ read /run/systemd/journald.conf: 1 seawall-helper: cannot read the file: the pat
 meta /etc: 1 seawall-helper: cannot read the folder: the folder is not on the list
 meta root: 1 seawall-helper: cannot read the folder: the folder is not on the list
 inspect pending: 64 seawall-helper: the service files does not run this call
+effective: 0 0 n n
+read /etc/shadow: 1 seawall-helper: cannot read the file: the path is not on the list
+read /etc/ssh/ssh_host_ed25519_key: 1 seawall-helper: cannot read the file: the path is not on the list
+read /etc/ssh/sshd_config.d/../ssh_host_ed25519_key: 1 seawall-helper: cannot read the file: the path is not on the list
+read /etc/ssh/sshd_config.d/seawall-range-link.conf: 1 seawall-helper: cannot read the file: it cannot be opened: Symbolic link loop (os error 40)
+read /etc/ssh/sshd_config.d/seawall-range-none.conf: 0 absent
+meta /etc/ssh: 1 seawall-helper: cannot read the folder: the folder is not on the list
+meta pam_d: 1 seawall-helper: cannot read the folder: the folder is not on the list
+text: 64 seawall-helper: the service read-ssh does not run this call
+inspect sshd_option permitrootlogin: 64 seawall-helper: the service read-ssh does not run this call
+text: 0 0 n n
+json: 0 0 n n
+flush ruleset: 64 seawall-helper: the service read-firewall does not run this call
+effective: 64 seawall-helper: the service read-firewall does not run this call
+read /etc/passwd: 64 seawall-helper: the service read-firewall does not run this call
 root: present
 check: 1 seawall-helper: cannot read config_value: a configuration file cannot be read
 ";
@@ -185,10 +211,13 @@ read /etc/shadow: 1 seawall-helper: sandbox_missing: CapInh
 read /etc/shadow: 1 seawall-helper: sandbox_missing: the user id is not that of seawall-files
 read /etc/shadow: 1 seawall-helper: sandbox_missing: the user id is not that of seawall-files
 read /etc/shadow: 1 seawall-helper: sandbox_missing: /run is not empty
+sshd_option: 1 seawall-helper: cannot read sshd_option: sshd -T failed: sandbox_missing: CapInh
+firewall_input: 1 seawall-helper: cannot read firewall_input: nft list ruleset failed: sandbox_missing: CapInh
+firewall_input: 1 seawall-helper: cannot read firewall_input: nft list ruleset failed: sandbox_missing: /run is not empty
 ";
 
 /// The names of the services in the order of the columns of [`ATTACKS`].
-const SERVICES: [&str; 3] = ["check", "files", "check-root"];
+const SERVICES: [&str; 5] = ["check", "files", "read-ssh", "read-firewall", "check-root"];
 
 /// The cell of a row that depends on the kernel setting `kernel.yama.ptrace_scope`. The stock image
 /// of Ubuntu 24.04 sets it to 1 and that of Debian 13 to 0. The range sets it to 0 on each planted
@@ -198,62 +227,102 @@ const WITHOUT_YAMA: &str = "only when `kernel.yama.ptrace_scope` is 0";
 /// The attack table of docs/threat-model.md: what an attack program can do in each service. The word
 /// before the first comma is the one that the program prints, except for [`WITHOUT_YAMA`]. `probe.pl`
 /// has the rows in this order.
-pub const ATTACKS: [(&str, [&str; 3]); 17] = [
+pub const ATTACKS: [(&str, [&str; 5]); 27] = [
     (
-        "Read `/etc/shadow`, `/etc/sudoers`, `/etc/ssl/private`",
-        ["no", "yes", "yes"],
+        "Read `/etc/shadow` or a copy of it, `/etc/sudoers`, `/etc/ssl/private`, `/boot/grub/grub.cfg`",
+        ["no", "yes", "no", "no", "yes"],
+    ),
+    ("Read a private host key", ["no", "no", "yes", "no", "yes"]),
+    (
+        "Read a file in the `.ssh` folder of root, `opasswd`, a file in the state folder",
+        ["no", "no", "no", "no", "yes"],
     ),
     (
-        "Read a file that is closed to every account: a host key, a file in the `.ssh` folder of root or in `/home`, `opasswd`, a file in the state folder",
-        ["no", "no", "yes"],
+        "Read a closed file in `/home`",
+        ["no", "no", "yes", "no", "yes"],
     ),
     (
-        "Read a file there that every account can read: a host key of mode 0644, a file of mode 0644 in an open home folder",
-        ["yes", "no", "yes"],
+        "Read a file in `/etc/ssh` or `/home` that every account can read",
+        ["yes", "no", "yes", "yes", "yes"],
     ),
     (
         "Open a file by its handle, round the hidden folders",
-        ["no", "no", "yes"],
+        ["no", "no", "no", "no", "yes"],
     ),
-    ("Write in `/etc`, `/usr`, `/var/lib`", ["no", "no", "yes"]),
+    (
+        "Write in `/etc`, `/usr`, `/var/lib`",
+        ["no", "no", "no", "no", "yes"],
+    ),
     (
         "Reach the bus and other sockets in `/run` that every account can reach",
-        ["yes", "no", "yes"],
+        ["yes", "no", "yes", "no", "yes"],
     ),
-    ("Reach the network", ["yes", "no", "yes"]),
-    ("Reach the two inner sockets", ["yes", "no", "yes"]),
+    ("Reach the network", ["yes", "no", "yes", "no", "yes"]),
+    (
+        "Reach the four inner sockets",
+        ["yes", "no", "no", "no", "yes"],
+    ),
     (
         "Write in `/tmp` or `/var/tmp`, its own private one when it has one",
-        ["no", "yes", "yes"],
+        ["no", "yes", "no", "yes", "yes"],
     ),
-    ("Write in `/dev/shm` or `/dev/mqueue`", ["no", "no", "yes"]),
+    (
+        "Write in `/dev/shm` or `/dev/mqueue`",
+        ["no", "no", "no", "no", "yes"],
+    ),
     (
         "Read the environment or the root folder of a file reader that runs",
-        ["no", "yes, and it has the same rights", "yes"],
+        ["no", "yes, and it has the same rights", "no", "no", "yes"],
     ),
     (
         "Read the memory of a file reader that runs",
-        ["no", WITHOUT_YAMA, "yes"],
+        ["no", WITHOUT_YAMA, "no", "no", "yes"],
     ),
     (
         "Read the environment or the root folder of a check service that runs",
-        ["yes, and it has the same rights", "no", "yes"],
+        ["yes, and it has the same rights", "no", "no", "no", "yes"],
     ),
     (
         "Read the memory of a check service that runs",
-        [WITHOUT_YAMA, "no", "yes"],
+        [WITHOUT_YAMA, "no", "no", "no", "yes"],
+    ),
+    (
+        "Read the environment or the root folder of an SSH reader that runs",
+        ["no", "no", "yes, and it has the same rights", "no", "yes"],
+    ),
+    (
+        "Read the memory of an SSH reader that runs",
+        ["no", "no", WITHOUT_YAMA, "no", "yes"],
+    ),
+    (
+        "Read the environment or the root folder of a firewall reader that runs",
+        ["no", "no", "no", "yes, and it has the same rights", "yes"],
+    ),
+    (
+        "Read the memory of a firewall reader that runs",
+        ["no", "no", "no", WITHOUT_YAMA, "yes"],
     ),
     (
         "Send a signal to a file reader that runs",
-        ["no", "yes", "yes"],
+        ["no", "yes", "no", "no", "yes"],
     ),
     (
         "Send a signal to a check service that runs",
-        ["yes", "no", "yes"],
+        ["yes", "no", "no", "no", "yes"],
     ),
     (
+        "Send a signal to an SSH reader that runs",
+        ["no", "no", "yes", "no", "yes"],
+    ),
+    (
+        "Send a signal to a firewall reader that runs",
+        ["no", "no", "no", "yes", "yes"],
+    ),
+    ("Change the firewall", ["no", "no", "no", "yes", "yes"]),
+    ("Change a network address", ["no", "no", "no", "yes", "yes"]),
+    (
         "Gain a capability or load a kernel module",
-        ["no", "no", "yes"],
+        ["no", "no", "no", "no", "yes"],
     ),
 ];
 
@@ -362,7 +431,7 @@ mod tests {
     fn the_attack_table_is_the_one_of_the_threat_model() {
         let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../docs/threat-model.md");
         let text = std::fs::read_to_string(path).unwrap();
-        let head = "| An attack program can | Check service | File reader | Root service |";
+        let head = "| An attack program can | Check service | File reader | SSH reader | Firewall reader | Root service |";
         let rows: Vec<&str> = text
             .lines()
             .skip_while(|line| *line != head)
@@ -399,7 +468,8 @@ mod tests {
                 assert!(attacks(&bad.concat()).is_err(), "{at}");
                 assert!(attacks(&lines[..at].concat()).is_err(), "{at}");
             }
-            assert!(attacks(&format!("{}files 18 yes\n", lines.concat())).is_err());
+            let more = format!("{}files {} yes\n", lines.concat(), ATTACKS.len() + 1);
+            assert!(attacks(&more).is_err());
         }
     }
 

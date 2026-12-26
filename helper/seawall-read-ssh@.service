@@ -1,0 +1,51 @@
+# seawall-read-ssh@.service: the SSH reader, which gives the check service the configuration of the SSH
+# server.
+# systemd starts one instance for each connection of seawall-read-ssh.socket. Installed as
+# /etc/systemd/system/seawall-read-ssh@.service, root:root, mode 0644. Nobody enables or starts it by
+# hand. helper/install.md has the steps.
+#
+# It runs "sshd -T", or copies one file or lists the one folder of a closed list in the helper. The check
+# service parses the result. The helper checks its own rights first. With one right too many or too few,
+# it answers "sandbox_missing" and reads nothing.
+#
+# It can read every file that it sees, also the private host keys, and it has the network, because a
+# ListenAddress can hold a host name. An Include can name a file in any folder, and sshd skips a missing
+# one without a word. So InaccessiblePaths= names only what sshd never needs, and the four directives
+# that seawall-check@.service leaves out are not here either.
+#
+# It has an account of its own. With the account of another reader, each could open the files that the
+# other one's unit hides through /proc/<pid>/root. No other unit may use this account.
+#
+# RuntimeMaxSec= ends a run that hangs. "journalctl -u 'seawall-read-ssh@*'" shows each call.
+
+[Unit]
+Description=Seawall: the SSH configuration for the check service
+CollectMode=inactive-or-failed
+
+[Service]
+ExecStart=/usr/local/sbin/seawall-helper serve read-ssh
+StandardInput=socket
+StandardOutput=journal
+StandardError=journal
+RuntimeMaxSec=300
+User=seawall-read-ssh
+Group=seawall-read-ssh
+CapabilityBoundingSet=CAP_DAC_READ_SEARCH
+AmbientCapabilities=CAP_DAC_READ_SEARCH
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadOnlyPaths=-/dev/shm -/dev/mqueue
+ReadOnlyPaths=/proc/sys /sys
+InaccessiblePaths=-/etc/shadow -/etc/shadow- -/etc/gshadow -/etc/gshadow- -/var/backups/shadow.bak -/var/backups/gshadow.bak
+InaccessiblePaths=-/etc/security/opasswd -/etc/sudoers -/etc/sudoers.d -/etc/ssl/private -/root/.ssh -/boot/grub/grub.cfg -/var/lib/seawall-target
+DevicePolicy=closed
+RestrictNamespaces=yes
+RestrictRealtime=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+ProtectClock=yes
+ProtectHostname=yes
+SystemCallArchitectures=native
+SystemCallFilter=~open_by_handle_at name_to_handle_at @mount @debug @module @reboot @swap @raw-io @clock @cpu-emulation @obsolete syslog
+SystemCallErrorNumber=EPERM
+UMask=0077

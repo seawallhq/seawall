@@ -63,10 +63,10 @@ id = "firewall-unexpected-listener"
 title = "No unknown service listens on the network"
 class = "human-only"
 read = [
-  { fact = "listening_ports", finding_when = { any_line = { 1 = { equals = "tcp" }, 3 = { equals = "non-local" }, 4 = { not_in = ["ssh.service", "systemd-resolved.service", "chrony.service", "systemd-networkd.service", "networking.service"] } } }, unset_is = "clean" },
-  { fact = "listening_ports", finding_when = { any_line = { 1 = { equals = "udp" }, 2 = { not_in = ["68", "546"] }, 3 = { equals = "non-local" }, 4 = { not_in = ["ssh.service", "systemd-resolved.service", "chrony.service", "systemd-networkd.service", "networking.service"] } } }, unset_is = "clean" },
+  { fact = "listening_ports", finding_when = { any_line = { 1 = { equals = "tcp" }, 3 = { equals = "non-local" }, 4 = { not_in = ["ssh.service", "ssh.socket", "systemd-resolved.service", "chrony.service", "systemd-networkd.service", "networking.service"] } } }, unset_is = "clean" },
+  { fact = "listening_ports", finding_when = { any_line = { 1 = { equals = "udp" }, 2 = { not_in = ["68", "546"] }, 3 = { equals = "non-local" }, 4 = { not_in = ["ssh.service", "ssh.socket", "systemd-resolved.service", "chrony.service", "systemd-networkd.service", "networking.service"] } } }, unset_is = "clean" },
 ]
-advice = "A service that Seawall does not expect listens on a non-local address. Decide whether it belongs on this server. Stop and disable it when it does not, or bind it to a loopback address when only this server uses it. The unit is - when the helper cannot tell which service holds the port. The check leaves out the UDP ports 68 and 546 of DHCP clients, so it does not see another program that listens there."
+advice = "A service that Seawall does not expect listens on a non-local address. Decide whether it belongs on this server. Stop and disable it when it does not, or bind it to a loopback address when only this server uses it. A unit of - means \"service unknown\": the helper cannot tell which service holds the port. Ubuntu 20.04 shows it for every port. The check leaves out the UDP ports 68 and 546 of DHCP clients, so it does not see another program that listens there."
 refs = "cis-pending"
 
 [[check]]

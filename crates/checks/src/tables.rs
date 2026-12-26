@@ -10,11 +10,13 @@ use crate::compare::Unexpected;
 pub const MANAGEMENT_PORTS: [u16; 1] = [8080];
 
 /// The units that can listen on a non-local address without a finding of
-/// `firewall-unexpected-listener`. `networking.service` holds the DHCP client of an interface
+/// `firewall-unexpected-listener`. The SSH port has the unit that opened it, `ssh.socket` on Ubuntu 24.04.
+/// `networking.service` holds the DHCP client of an interface
 /// that ifupdown starts at boot. A hotplug interface has it in `ifup@<interface>.service`, which
 /// no exact name can hold, so the check leaves out the UDP ports of DHCP clients instead.
-pub const EXPECTED_LISTENERS: [&str; 5] = [
+pub const EXPECTED_LISTENERS: [&str; 6] = [
     "ssh.service",
+    "ssh.socket",
     "systemd-resolved.service",
     "chrony.service",
     "systemd-networkd.service",

@@ -1,6 +1,6 @@
 #!/bin/sh
-# Starts the check service and the file reader with one right too many, one after another, and prints
-# the answer of each. $1 is the text of call.pl. back.sh takes the drop-ins away. The agent runs it as
+# Starts the check service and the file reader with one right too many, and each program reader without
+# its right, one after another, and prints the answer of each. $1 is the text of call.pl. back.sh takes the drop-ins away. The agent runs it as
 # root.
 set -eu
 # with <service> <directive>...: the service has these directives too.
@@ -16,7 +16,7 @@ check() {
   echo "check: $code $said"
 }
 files() {
-  runuser -u seawall-check -- perl -e "$1" "read /etc/shadow"
+  runuser -u seawall-check -- perl -e "$1" files "read /etc/shadow"
 }
 with check CapabilityBoundingSet=CAP_KILL AmbientCapabilities=CAP_KILL
 check
@@ -34,3 +34,15 @@ with files User=seawall-check
 files "$1"
 with files TemporaryFileSystem=
 files "$1"
+rm /run/systemd/system/seawall-files@.service.d/range.conf
+# fact <words>: the fact through the check service, which asks the reader.
+fact() {
+  said=$(runuser -u seawall-read -- /usr/local/sbin/seawall-helper ask inspect "$@" 2>&1) && code=0 || code=$?
+  echo "$1: $code $said"
+}
+with read-ssh CapabilityBoundingSet= AmbientCapabilities=
+fact sshd_option permitrootlogin
+with read-firewall CapabilityBoundingSet= AmbientCapabilities=
+fact firewall_input
+with read-firewall TemporaryFileSystem=
+fact firewall_input

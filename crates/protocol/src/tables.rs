@@ -19,16 +19,18 @@ use crate::parse::sudoers::is_drop_in;
 pub const ACCOUNTS: [&str; 7] = ["admin", "debian", "guest", "pi", "test", "ubuntu", "user"];
 
 /// The accounts that `account_lock` never locks, whatever a list says.
-pub const NEVER_LOCKED: [&str; 5] = [
+pub const NEVER_LOCKED: [&str; 7] = [
     "root",
     "seawall-read",
     "seawall-write",
     CHECK_ACCOUNT,
     FILES_ACCOUNT,
+    READ_SSH_ACCOUNT,
+    READ_FIREWALL_ACCOUNT,
 ];
 
 /// The accounts that `account_nologin` never changes, whatever their shell.
-pub const NEVER_NOLOGIN: [&str; 8] = [
+pub const NEVER_NOLOGIN: [&str; 10] = [
     "root",
     "sync",
     "shutdown",
@@ -37,6 +39,8 @@ pub const NEVER_NOLOGIN: [&str; 8] = [
     "seawall-write",
     CHECK_ACCOUNT,
     FILES_ACCOUNT,
+    READ_SSH_ACCOUNT,
+    READ_FIREWALL_ACCOUNT,
 ];
 
 /// The account of the check service, which has no right that another account does not have.
@@ -45,28 +49,26 @@ pub const CHECK_ACCOUNT: &str = "seawall-check";
 /// The account of the file reader.
 pub const FILES_ACCOUNT: &str = "seawall-files";
 
+/// The account of the SSH reader, which runs `sshd -T`.
+pub const READ_SSH_ACCOUNT: &str = "seawall-read-ssh";
+
+/// The account of the firewall reader, which runs `nft`.
+pub const READ_FIREWALL_ACCOUNT: &str = "seawall-read-firewall";
+
 /// The facts that the check service does not read itself, but asks from the root service, beside the one
 /// that [`needs_root`] adds. Without rights, some of them give a wrong value and no error. One is
 /// `approver_keys`: a closed approvers file is valid, and it would read as an invalid one. `apt-config`
 /// and `modprobe` leave out a closed file and end with 0. The kernel gives the AppArmor profiles only to
 /// an account that can change them, and some files of `/proc/sys` only to the user id of root.
 /// `grub.cfg` can hold a password, which the check service never gets.
-pub const ROOT_FACTS: [Fact; 16] = [
+pub const ROOT_FACTS: [Fact; 8] = [
     Fact::Apparmor,
     Fact::ApproverKeys,
     Fact::AptSetting,
-    Fact::FirewallInput,
     Fact::GrubPassword,
     Fact::Kmod,
-    Fact::Listening,
-    Fact::ListeningPorts,
     Fact::Nonce,
     Fact::Pending,
-    Fact::SeawallTables,
-    Fact::SshPasswordLogin,
-    Fact::SshdHostKeys,
-    Fact::SshdMatchKeywords,
-    Fact::SshdOption,
     Fact::Sysctl,
 ];
 
@@ -121,15 +123,21 @@ pub const META_FOLDERS: [(&str, &str); 31] = [
     ("timesyncd_local", "/usr/local/lib/systemd/timesyncd.conf.d"),
 ];
 
-/// The folder behind an id of [`META_FOLDERS`].
-pub fn meta_folder(id: &str) -> Option<&'static str> {
-    value_of(&META_FOLDERS, id)
+/// The one folder whose entries the SSH reader describes. It is not in [`META_FOLDERS`], because the file
+/// reader gives every folder of that list and hides `/etc/ssh`.
+pub const SSH_META_FOLDERS: [(&str, &str); 1] = [("sshd_dropins", SSHD_DROP_INS)];
+
+const SSHD_DROP_INS: &str = "/etc/ssh/sshd_config.d";
+
+/// The folder behind an id of [`META_FOLDERS`] or [`SSH_META_FOLDERS`].
+pub fn meta_folder(folders: &[(&str, &'static str)], id: &str) -> Option<&'static str> {
+    value_of(folders, id)
 }
 
-/// The id of a folder of [`META_FOLDERS`]. A slash at the end changes nothing.
-pub fn meta_id(folder: &str) -> Option<&'static str> {
+/// The id of a folder of [`META_FOLDERS`] or [`SSH_META_FOLDERS`]. A slash at the end changes nothing.
+pub fn meta_id(folders: &[(&'static str, &str)], folder: &str) -> Option<&'static str> {
     let folder = folder.strip_suffix('/').unwrap_or(folder);
-    META_FOLDERS
+    folders
         .iter()
         .find(|(_, path)| *path == folder)
         .map(|(id, _)| *id)
@@ -178,13 +186,11 @@ pub fn reader_gives(path: &str) -> bool {
     let Some((folder, name)) = path.rsplit_once('/') else {
         return false;
     };
-    let plain = |c: u8| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'.' | b'-');
-    let is_name = !name.is_empty() && !name.starts_with('.') && name.bytes().all(plain);
     match folder {
         // The program ignores every other name.
         "/etc/apt/sources.list.d" => source_format(name).is_some(),
         "/etc/sudoers.d" if is_drop_in(name) => true,
-        _ if !is_name => false,
+        _ if !is_plain_name(name) => false,
         "/etc/sudoers.d" | "/etc/pam.d" | "/usr/lib/pam.d" | "/etc/bash_completion.d" => true,
         "/etc/aide/aide.conf.d" => !name.contains('.'),
         "/etc/rsyslog.d"
@@ -202,6 +208,23 @@ pub fn reader_gives(path: &str) -> bool {
                     .any(|file| file.drop_ins.contains(&folder))
         }
     }
+}
+
+/// Whether the name of a file has only ASCII letters, digits, `_`, `.` and `-`, and does not start with a
+/// dot.
+fn is_plain_name(name: &str) -> bool {
+    let plain = |c: u8| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'.' | b'-');
+    !name.is_empty() && !name.starts_with('.') && name.bytes().all(plain)
+}
+
+/// Whether the SSH reader gives out the file with this path. This is its closed list: the main file of
+/// sshd and its drop-ins with a plain name. An `Include` can name any other file, and such a closed file
+/// cannot be read.
+pub fn ssh_reader_gives(path: &str) -> bool {
+    let drop_in = path.strip_prefix(SSHD_DROP_INS);
+    let name = drop_in.and_then(|rest| rest.strip_prefix('/'));
+    path == "/etc/ssh/sshd_config"
+        || name.is_some_and(|name| is_plain_name(name) && name.ends_with(".conf"))
 }
 
 /// Declares a closed table of a step type, a plain list of its entries. Each entry needs a doc
@@ -1384,7 +1407,7 @@ mod tests {
         for file in CONFIG_FILES {
             for folder in file.drop_ins {
                 let known = !hidden_from_reader(folder);
-                assert_eq!(meta_id(folder).is_some(), known, "{folder}");
+                assert_eq!(meta_id(&META_FOLDERS, folder).is_some(), known, "{folder}");
                 assert_eq!(reader_gives(&format!("{folder}/a.conf")), known);
                 assert!(!reader_gives(&format!("{folder}/a.conf.bak")), "{folder}");
             }
@@ -1393,18 +1416,22 @@ mod tests {
         for folder in
             ["/etc", "/usr/local/lib", "/usr/lib", "/lib"].map(|f| f.to_string() + "/sysctl.d")
         {
-            assert!(meta_id(&folder).is_some(), "{folder}");
+            assert!(meta_id(&META_FOLDERS, &folder).is_some(), "{folder}");
             assert!(reader_gives(&format!("{folder}/99-a.conf")), "{folder}");
             assert!(!reader_gives(&format!("{folder}/README")), "{folder}");
         }
         for id in ["audit_conf", "audit_logs", "ssl_private", "sudoers_d"] {
             for pattern in patterns_of(id).unwrap().iter().filter(|p| p.contains('*')) {
                 let (folder, _) = pattern.rsplit_once('/').unwrap();
-                assert!(meta_id(folder).is_some(), "{pattern}");
+                assert!(meta_id(&META_FOLDERS, folder).is_some(), "{pattern}");
             }
         }
         for (id, folder) in META_FOLDERS {
-            assert_eq!((meta_folder(id), meta_id(folder)), (Some(folder), Some(id)));
+            let found = (
+                meta_folder(&META_FOLDERS, id),
+                meta_id(&META_FOLDERS, folder),
+            );
+            assert_eq!(found, (Some(folder), Some(id)));
             assert!(!folder.starts_with("/run") && folder != "/etc/ssh");
         }
         for path in [
