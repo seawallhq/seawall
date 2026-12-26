@@ -12,7 +12,7 @@ use protocol::args::ArgError;
 use protocol::facts::Fact;
 use protocol::parse::nft::{Firewall, firewall};
 use protocol::parse::nft_input::RuledPorts;
-use protocol::parse::ss::Socket;
+use protocol::parse::ss::{Owner, Socket};
 use protocol::parse::{FileMeta, ParseError};
 
 pub const TOKEN: &str = "seawall-fixture-secret";
@@ -60,7 +60,7 @@ pub fn socket(
     port: u16,
     local: bool,
     (v4, v6): Serves,
-    pids: &[u32],
+    owner: Owner,
 ) -> Socket {
     Socket {
         protocol,
@@ -68,7 +68,7 @@ pub fn socket(
         local,
         v4,
         v6,
-        pids: pids.to_vec(),
+        owner,
     }
 }
 
@@ -89,7 +89,9 @@ pub fn ruled(ruleset: &str, protocol: &'static str, ports: &[u16]) -> Vec<u16> {
     ports
         .iter()
         .copied()
-        .filter(|p| [V4, V6].map(|f| r.has(&socket(protocol, *p, false, f, &[]))) != [false; 2])
+        .filter(|p| {
+            [V4, V6].map(|f| r.has(&socket(protocol, *p, false, f, Owner::Unknown))) != [false; 2]
+        })
         .collect()
 }
 

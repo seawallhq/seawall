@@ -1,6 +1,6 @@
 # Range captures
 
-Most of these files are raw command outputs from the clean machines of the test range: `debian-clean` (Debian 13) and `ubuntu-clean` (Ubuntu 24.04 LTS). Both machines were freshly provisioned and had no plant. We read the outputs through the admin channel of [range/README.md](../../../../../range/README.md), the QEMU guest agent, with `guest-exec`. They are the commands that the facts and step types of [docs/designs/check_library.md](../../../../../docs/designs/check_library.md) run. Each parser copies its fixtures from these files.
+Most of these files are raw command outputs from the clean machines of the test range: `debian-clean` (Debian 13) and `ubuntu-clean` (Ubuntu 24.04 LTS). Both machines were freshly provisioned and had no plant. We read the outputs through the admin channel of [range/README.md](../../../../../range/README.md), the QEMU guest agent, with `guest-exec`. They are the commands that the facts and step types of [docs/designs/check_library.md](../../../../../docs/designs/check_library.md) run. Each parser copies its fixtures from these files, except the parser of `ss -Hlntu --cgroup`, whose fixtures come from containers.
 
 [crates/protocol/tests/tables_tests.rs](../../../../protocol/tests/tables_tests.rs) reads the `stat-paths` and `stat-globs` files. It compares their paths and patterns with the tables of `file_meta` and `glob_meta`. The captures do not name two patterns of the `glob_meta` table, `/run/log/journal/*` and `/run/log/journal/*/*`. The test lists them. [crates/checks/tests/facts_accounts.rs](../../facts_accounts.rs) gives the account checks the `clean` files of `/etc/passwd`, `/etc/shadow`, `/etc/group`, `/etc/login.defs`, `/etc/default/useradd`, `/etc/environment`, `/etc/shells` and the login shell. No test reads the other files.
 
@@ -173,7 +173,7 @@ The exit codes are those of Debian 13 and Ubuntu 24.04. A dash means that the di
 | `modprobe-n-v-udf` | `clean` | `modprobe -n -v udf` | 0 | 0 | `kmod` |
 | `modprobe-n-v-usb-storage` | `clean` | `modprobe -n -v usb-storage` | 1 | 0 | `kmod` |
 | `nft-j-list-ruleset` | `clean` | `nft -j list ruleset` | 0 | 0 | none: the facts read `nft list ruleset` |
-| `ss-Hlntup` | `clean` | `ss -Hlntup` | 0 | 0 | `listening_ports` |
+| `ss-Hlntup` | `clean` | `ss -Hlntup` | 0 | 0 | none: the fact reads `ss -Hlntu --cgroup` |
 | `ssh-Q-cipher` | `clean` | `ssh -Q cipher` | 0 | 0 | `sshd_set` (A5) |
 | `ssh-Q-kex` | `clean` | `ssh -Q kex` | 0 | 0 | `sshd_set` (A5) |
 | `ssh-Q-key` | `clean` | `ssh -Q key` | 0 | 0 | `sshd_set` (A5) |

@@ -8,7 +8,9 @@ use std::path::Path;
 
 use checks::{Class, Fact, NoPlan, PlanInputs, ReadKey, State};
 use protocol::parse::{FileMeta, config, login_shell, passwd_shadow, shell_settings};
-use protocol::tables::{CHECK_ACCOUNT, FILES_ACCOUNT, NEVER_NOLOGIN};
+use protocol::tables::{
+    CHECK_ACCOUNT, FILES_ACCOUNT, NEVER_NOLOGIN, READ_FIREWALL_ACCOUNT, READ_SSH_ACCOUNT,
+};
 
 use common::{
     NO_LOGIN_SHELLS, RELEASES, accounts::ACCOUNT_CHECKS, built_in, get, item, key, repo, state_of,
@@ -229,7 +231,14 @@ fn the_exceptions_of_the_system_accounts() {
         .map(|name| name.as_str().unwrap())
         .collect();
     let mut never = NEVER_NOLOGIN.to_vec();
-    never.retain(|name| ![CHECK_ACCOUNT, FILES_ACCOUNT].contains(name));
+    // The accounts of the services have no shell.
+    let services = [
+        CHECK_ACCOUNT,
+        FILES_ACCOUNT,
+        READ_SSH_ACCOUNT,
+        READ_FIREWALL_ACCOUNT,
+    ];
+    never.retain(|name| !services.contains(name));
     assert_eq!(names, never);
 
     let line =

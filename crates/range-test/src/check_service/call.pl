@@ -1,6 +1,8 @@
-# Sends calls to the file reader as the account that runs it, and prints one line for each: the words,
-# the exit code, and the first line of the answer. "hash" at the end of a line says that the answer
-# has a character that only a password hash has. The arguments are the calls, each with its words.
+# Sends calls to one inner service as the account that runs it, and prints one line for each: the words,
+# the exit code, and the first line of the answer. "hash" at the end of a line says that the answer of
+# the file reader has a character that only a password hash has. The first argument is the name of the
+# service, and the others are the calls, each with its words. The first line of a program result has two
+# lengths, which differ between machines, so each is printed as "n".
 use strict;
 use warnings;
 use IO::Socket::UNIX;
@@ -10,8 +12,9 @@ sub frame {
     return pack("a N", $kind, length $data) . $data;
 }
 
+my $service = shift @ARGV;
 for my $call (@ARGV) {
-    my $socket = IO::Socket::UNIX->new(Peer => "/run/seawall-target/files.sock")
+    my $socket = IO::Socket::UNIX->new(Peer => "/run/seawall-target/$service.sock")
       or die "cannot connect: $!\n";
     my $request = join("", map { frame("W", $_) } split(/ /, $call)) . frame("E", "");
     # A service that stops before the request can close the socket first.
@@ -26,6 +29,8 @@ for my $call (@ARGV) {
         $text .= $data if $kind eq "O" || $kind eq "R";
         $code = ord $data if $kind eq "X";
     }
-    my ($first) = split(/\n/, $text);
-    print "$call: $code ", $first // "", ($text =~ /\$/ ? " hash" : ""), "\n";
+    my $hash = $service eq "files" && $text =~ /\$/ ? " hash" : "";
+    my $first = (split(/\n/, $text))[0] // "";
+    $first =~ s/^(\d+) \d+ \d+$/$1 n n/;
+    print "$call: $code $first$hash\n";
 }

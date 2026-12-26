@@ -1,15 +1,14 @@
-//! The unit that owns a process, from `/proc/<pid>/cgroup`, for `listening_ports`.
-
-use super::lines;
+//! The unit that a control group belongs to, for `listening_ports`.
 
 /// The longest name of a systemd unit.
 const MAX_UNIT_LEN: usize = 255;
 
-/// Whether the text is the full name of a service or scope unit, such as `ssh.service`.
+/// The kinds of units that can own a socket.
+const SUFFIXES: [&str; 3] = [".service", ".scope", ".socket"];
+
+/// Whether the text is the full name of a service, scope or socket unit, such as `ssh.service`.
 pub fn valid_unit(name: &str) -> bool {
-    let stem = name
-        .strip_suffix(".service")
-        .or_else(|| name.strip_suffix(".scope"));
+    let stem = SUFFIXES.iter().find_map(|kind| name.strip_suffix(kind));
     stem.is_some_and(|s| !s.is_empty())
         && name.len() <= MAX_UNIT_LEN
         && name
@@ -17,12 +16,11 @@ pub fn valid_unit(name: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || b":_.\\@-".contains(&c))
 }
 
-/// The unit of the `0::` line, the line of cgroup v2: the first part of its path that ends in
-/// `.service` or `.scope`. A service can make folders of any name inside its own, so an inner part
-/// never counts. `None` when there is no such line or part, or the name is not [`valid_unit`].
-pub fn unit(cgroup: &str) -> Option<&str> {
-    let path = lines(cgroup).find_map(|line| line.strip_prefix("0::"))?;
+/// The unit of the path of a control group, as `ss --cgroup` prints it: the first part that ends in
+/// `.service`, `.scope` or `.socket`. A service can make folders of any name inside its own, so an inner
+/// part never counts. `None` when there is no such part, or the name is not [`valid_unit`].
+pub fn unit(path: &str) -> Option<&str> {
     path.split('/')
-        .find(|part| part.ends_with(".service") || part.ends_with(".scope"))
+        .find(|part| SUFFIXES.iter().any(|kind| part.ends_with(kind)))
         .filter(|part| valid_unit(part))
 }

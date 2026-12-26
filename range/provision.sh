@@ -318,23 +318,28 @@ EOF
 fi
 
 step accounts
-# Step 2: the two accounts of the keys, with login folders that root owns, and the two accounts of the
+# Step 2: the two accounts of the keys, with login folders that root owns, and the accounts of the
 # services, with no login.
 install -d -o root -g root -m 0755 /etc/seawall-target /etc/seawall-target/login
 for account in seawall-read seawall-write; do
   useradd --system --user-group --no-create-home --home-dir "/etc/seawall-target/login/$account" --shell /bin/sh --password '*' "$account"
   install -d -o root -g "$account" -m 0750 "/etc/seawall-target/login/$account" "/etc/seawall-target/login/$account/.ssh"
 done
-for account in seawall-check seawall-files; do
+for account in seawall-check seawall-files seawall-read-ssh; do
   useradd --system --user-group --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin "$account"
 done
 
 # Step 4: the way in, a service for each socket.
-for unit in seawall-check seawall-files seawall-check-root seawall-fix-ssh seawall-fix-account seawall-fix-firewall; do
+for unit in seawall-check seawall-files seawall-check-root seawall-read-ssh seawall-fix-ssh seawall-fix-account seawall-fix-firewall; do
   install -o root -g root -m 0644 "$stage/$unit.socket" "$stage/$unit@.service" /etc/systemd/system/
 done
 systemctl daemon-reload
-systemctl enable --now seawall-check.socket seawall-files.socket seawall-check-root.socket seawall-fix-ssh.socket seawall-fix-account.socket seawall-fix-firewall.socket
+systemctl enable --now seawall-check.socket seawall-files.socket seawall-check-root.socket seawall-read-ssh.socket seawall-fix-ssh.socket seawall-fix-account.socket seawall-fix-firewall.socket
+# The firewall reader, which the guide installs with commands of its own.
+useradd --system --user-group --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin seawall-read-firewall
+install -o root -g root -m 0644 "$stage/seawall-read-firewall.socket" "$stage/seawall-read-firewall@.service" /etc/systemd/system/
+systemctl daemon-reload
+systemctl enable --now seawall-read-firewall.socket
 
 # Step 5: the public keys, with the forced command.
 install_key() {

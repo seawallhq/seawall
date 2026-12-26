@@ -181,11 +181,11 @@ It does not mean the target is secure.
 | --- | --- | --- | --- |
 | Account `seawall-read` | System account | Runs the helper in read-only mode | `seawall uninstall` prints the commands. The operator runs them |
 | Account `seawall-write` | System account | Runs the helper to apply and reverse steps | Same |
-| Accounts `seawall-check` and `seawall-files` | System accounts with no login shell, no password and no other group | Run the check service and the file reader ("The services of the reads" below) | Same |
+| Accounts `seawall-check`, `seawall-files`, `seawall-read-ssh` and `seawall-read-firewall` | System accounts with no login shell, no password and no other group | Run the check service, the file reader, the SSH reader and the firewall reader ("The services of the reads" below) | Same |
 | Login folders | `/etc/seawall-target/login/seawall-read` and `/etc/seawall-target/login/seawall-write`, each with `.ssh`, owner root, group the account, mode 0750 | The home folders of the accounts. They hold the SSH key files, and the accounts cannot change them | Same |
 | Key files | `.ssh/authorized_keys` in each login folder, owner root, group the account, mode 0640 | Hold the tool's read key and write key, with the options `restrict,command="set -f; exec /usr/local/sbin/seawall-helper ask $SSH_ORIGINAL_COMMAND"`, so that a key runs only the helper, with the rights of its account | Same |
 | Helper | `/usr/local/sbin/seawall-helper`, owned by root | The only program of Seawall on a target. The accounts run it with their own rights. The services of the fixes run it as root, and the service of the checks as `seawall-check` | Same |
-| Sockets | `seawall-check.socket`, `seawall-files.socket`, `seawall-check-root.socket`, `seawall-fix-ssh.socket`, `seawall-fix-account.socket` and `seawall-fix-firewall.socket` in `/etc/systemd/system/`, each with the template of its service. The socket files are in `/run/seawall-target/`, owner root, mode 0660 | Pass a call to the helper ("The way in" below). The group of a socket decides who can connect: `seawall-read` for the first one, `seawall-check` for the next two and `seawall-write` for the three of the fixes | Same |
+| Sockets | `seawall-check.socket`, `seawall-files.socket`, `seawall-read-ssh.socket`, `seawall-read-firewall.socket`, `seawall-check-root.socket`, `seawall-fix-ssh.socket`, `seawall-fix-account.socket` and `seawall-fix-firewall.socket` in `/etc/systemd/system/`, each with the template of its service. The socket files are in `/run/seawall-target/`, owner root, mode 0660 | Pass a call to the helper ("The way in" below). The group of a socket decides who can connect: `seawall-read` for the first one, `seawall-check` for the next four and `seawall-write` for the three of the fixes | Same |
 | Firewall boot unit | `/etc/systemd/system/seawall-firewall.service` and the drop-ins `seawall.conf` and `00-seawall.conf` in `/etc/systemd/system/nftables.service.d/` | Load the tables of the confirmed firewall steps at boot, and keep them through each start, reload and stop of `nftables.service` ([check_library.md](check_library.md), "The firewall boot unit"). A table that does not load leaves `seawall-firewall.service` `failed`, and the journal names the table and the port. The helper refuses a firewall step on a target that lacks the unit or `seawall.conf` | Same. The operator writes `seawall-path.conf` in the same folder when the service loads another file, and uninstall removes it too |
 | Table files | `/etc/seawall-target/nftables/seawall-<plan id>.nft` with the mark `seawall-<plan id>.mark`, owned by root, mode 0644, written by the helper, and the lock file `/etc/seawall-target/.lock` | The table of each confirmed firewall step | `seawall-helper reverse` removes each. Uninstall removes the rest |
 | Saved states | `/var/lib/seawall-target/`, with the lock file `.lock` of the write modes and the folders `ssh/`, `account/` and `firewall/`, each with the folder `signed/` of the nonces of its signed plans | Prior state for each applied step, in the folder of its kind | `seawall-helper reverse` removes each after it restores the state. Uninstall removes the rest |
@@ -276,7 +276,7 @@ The fix services run as root, and the check service as `seawall-check`.
     So the gateway takes a cut answer for `helper_failed` and the executor for `no_result`, never for a result.
 *   The service runs a whole request to its end, also when the connection breaks.
     It runs nothing for a request that is not whole after 10 seconds or is over a limit.
-*   systemd ends an instance after 5 minutes and takes at most 16 calls at a time on `check.sock`, 64 on each of the two sockets behind it and 8 on each fix socket.
+*   systemd ends an instance after 5 minutes and takes at most 16 calls at a time on `check.sock`, 64 on each of the four sockets behind it and 8 on each fix socket.
     systemd counts a call until its service has ended, so the inner sockets need more room than the 16 calls that can run.
     No number of connections closes a socket for good (`TriggerLimitIntervalSec=0`).
 *   Each call leaves a `call` line and an `exit` line in the journal, with the uid and the words.
@@ -284,13 +284,16 @@ The fix services run as root, and the check service as `seawall-check`.
     So a target where somebody replaced only the helper does not keep the old way to root.
 
 The fix services run the whole helper as root, so their sockets do not contain a fault in the helper.
+The SSH fix and the account fix stay as strong as root.
 
 **The services of the reads.** The part that parses the files of a target has no right of root.
 
 ```text
 seawall-read -> check.sock -> seawall-check@       user seawall-check, no capability, the parsers
-                                |-> files.sock      -> seawall-files@       user seawall-files, CAP_DAC_READ_SEARCH only
-                                |-> check-root.sock -> seawall-check-root@  root, a short list of facts
+                                |-> files.sock         -> seawall-files@          user seawall-files, CAP_DAC_READ_SEARCH only
+                                |-> read-ssh.sock      -> seawall-read-ssh@       user seawall-read-ssh, CAP_DAC_READ_SEARCH only
+                                |-> read-firewall.sock -> seawall-read-firewall@  user seawall-read-firewall, CAP_NET_ADMIN only
+                                |-> check-root.sock    -> seawall-check-root@     root, a short list of facts
 ```
 
 *   The check service reads each path as the plain account first.
@@ -303,27 +306,44 @@ seawall-read -> check.sock -> seawall-check@       user seawall-check, no capabi
     It starts no program and writes no file.
 *   Its unit hides `/home`, the `.ssh` folder of root, `/etc/ssh`, `opasswd`, `/etc/gshadow`, the state folder and `/run`, and refuses the system calls that open a file by its handle.
     A hidden path has mode 0, which the file reader refuses.
-*   The file reader has an account of its own.
-    With one account for both services, it can open the hidden paths through `/proc/<pid>/root` of a check service that runs.
+*   The SSH reader runs `sshd -T`, copies `sshd_config` or one `.conf` file of `/etc/ssh/sshd_config.d`, or lists that folder.
+    These three words are its whole input, and no word of a request becomes an argument of `sshd`.
+    Its unit hides only what `sshd` never needs, such as `/etc/shadow`, the sudo files and the state folder.
+    An `Include` can name a file in any folder, and `sshd` skips a missing one without an error, so a hidden folder can give a wrong value.
+    The service keeps the network, because a `ListenAddress` can hold a host name.
+    So a flaw there can show nearly every file, also the private host keys, and send it.
+*   The firewall reader runs `nft list ruleset`, as text or as JSON, and takes no other input.
+    The kernel shows the rules only to a process with `CAP_NET_ADMIN`, and with this right a flaw can also delete the whole firewall.
+    So the install steps give this service a command block of its own.
+    Without it, the facts that read the rules give an error and never "no rules".
+*   Both program readers hand over how the program ended, its standard error and its output, and the check service parses them.
+    The standard error of `sshd` stays out, because it can name the content of a file.
+*   The check service names the unit of a port itself, with `ss --cgroup`, which needs no right.
+    `ss` calls `name_to_handle_at` for that, so only the filter of this service leaves that call open.
+    `open_by_handle_at`, which opens a file by its handle, stays refused in every service here but the one that runs as root.
+*   Each reader has an account of its own.
+    With one account for two services, a reader can open the paths that its unit hides through `/proc/<pid>/root` of the other service.
 *   The unit of the check service has no `PrivateTmp=`, `PrivateDevices=`, `ProtectKernelModules=` or `ProtectKernelLogs=`.
     Each of them replaces or hides a part of the file system, and a home folder or a folder of `PATH` there then reads as `absent`.
     The service refuses `/run/credentials` and `/run/systemd/incoming`, which systemd changes in every service.
 *   The check service keeps the network, because `getent passwd` can ask a directory of accounts there.
     Without it, an account that exists can read as `absent`.
-*   Seventeen facts come from a third service, which runs as root: the facts of the SSH server, the listening ports, the firewall, `nonce`, `pending`, `approver_keys`, `sysctl`, `kmod`, `apparmor`, `apt_setting`, `grub_password` and `glob_meta journal_files`.
+*   Nine reads come from a service that runs as root: `nonce`, `pending`, `approver_keys`, `sysctl`, `kmod`, `apparmor`, `apt_setting`, `grub_password` and `glob_meta journal_files`.
     A closed approvers file is valid, but a read without rights calls it invalid.
     systemd closes the folder of a volatile journal in `/run`, which the file reader does not see.
     It takes one fact at a time.
-    `ss` with no rights gives a wrong list and no error, and so do `modprobe` and `apt-config` when a file is closed.
+    `modprobe` and `apt-config` leave out a file that they cannot read, and give no error.
     So the check service never tries these facts itself.
     The kernel compares the user id for a closed file in `/proc/sys`, so `CAP_DAC_READ_SEARCH` does not open it.
     `grub.cfg` can hold a password hash, which must not reach the check service.
-    The facts of the SSH server and the firewall leave this service when they have services with fewer rights.
-*   The check service and the file reader compare their rights with those of their units before they read a request: the user ids, the groups, the capabilities, `NoNewPrivs`, the filter of system calls and, for the file reader, the names in `/run`.
+*   The check service and the three readers compare their rights with those of their units before they read a request: the user ids, the groups, the capabilities, `NoNewPrivs`, the filter of system calls and, for the file reader and the firewall reader, the names in `/run`.
+    The firewall reader needs this check most: without its right, `nft` of Ubuntu 20.04 prints no rules and exits 0.
     A difference gives `sandbox_missing: <what>` and exit 1.
 *   An inner call uses the frames of the way in.
     An answer with no last frame makes the fact unreadable.
-    A call to the file reader gets at most 10 seconds, and every inner call ends with the 280 seconds of the batch.
+    A call that reads a file or a folder gets at most 10 seconds, and every inner call ends with the 280 seconds of the batch.
+    So an `sshd` or an `nft` that hangs can use up the batch: its fact is then unreadable, and the facts after it are skipped.
+    An answer has at most 4 MiB, and one of the firewall reader at most 64 MiB.
 *   `seawall-helper inspect` as root uses none of these services.
     The range case `check-service` compares its values with those of the check service, and runs an attack program in each service against the table of [docs/threat-model.md](../threat-model.md).
 
@@ -1251,7 +1271,7 @@ The other built-in checks are in [check_library_catalogue.md](check_library_cata
 | Software that runs as the approver, such as an agent in the approver's account | With a key file, open a terminal, catch the passphrase or sign with other tools, then sign any plan. With a hardware key, give it another plan at a touch | Sign with a hardware key that nobody touches. Sign a plan when the approver signs on another, clean machine |
 | An approver's key, with its passphrase | Sign any plan for every target where the key is enrolled, until a person removes its line there | Reach a target without the gateway's and the executor's keys. Apply a step outside the helper's step types |
 | An area file of the check library in a merged pull request | Name a step that approvers then sign. Turn a finding into a false clean through a wrong comparison | Reach a target without the helper's rules and an approver's signature |
-| The helper has a flaw | Possibly run commands as root on that target, when the flaw is in a fix or in a read that needs root. In the file reader, read nearly every file. In the check service, show each file that the file reader gives out | With a flaw in the check service or the file reader only, change a file of the target or gain more rights ([docs/threat-model.md](../threat-model.md) has the table) |
+| The helper has a flaw | Possibly run commands as root on that target, when the flaw is in a fix or in a read that needs root. In the file reader or the SSH reader, read nearly every file. In the firewall reader, change or delete every firewall rule. In the check service, show each file that the readers give out | With a flaw in the check service or a reader only, change a file of the target or gain more rights ([docs/threat-model.md](../threat-model.md) has the table) |
 | A website that the person visits, or a foreign name that points to 127.0.0.1 | Send a request to the page of `seawall web` | Read an answer or use the session |
 | A target that an attacker controls, through the text that a check brings to the page | Show the person any text as the name of a finding or as a value that was read | Run a script, add a link, load a file, or turn the direction of the text on the page |
 | Another user of the tool's machine, while a person has the page open | Make the page slow by connecting without a pause. Before Linux 6.9, stop it for as long as one program holds the lock of the user check. On macOS, use the code before the person does, and take every place of the page, which also holds back the warning about a second use | On Linux, get more than a refusal or take a place. Elsewhere, use the code without a warning when the person's own try reaches the page |
@@ -1789,7 +1809,7 @@ Crate order, each depending only on those before it: `evidence`.
 
 *   `helper/SHA256SUMS.release` and `helper/SHA256SUMS.previous` (Create): the SHA-256 lines of the helper binaries of the newest release and of the one before ([check_library.md](check_library.md), "The Rust helper").
     `crates/xtask` generates `helper/SHA256SUMS` for the binaries of the tree, and Git ignores it.
-*   `helper/seawall-check.socket`, `helper/seawall-files.socket`, `helper/seawall-check-root.socket`, `helper/seawall-fix-ssh.socket`, `helper/seawall-fix-account.socket` and `helper/seawall-fix-firewall.socket` (Create): the sockets of the way in, each with its template service, such as `helper/seawall-check@.service`.
+*   `helper/seawall-check.socket`, `helper/seawall-files.socket`, `helper/seawall-read-ssh.socket`, `helper/seawall-read-firewall.socket`, `helper/seawall-check-root.socket`, `helper/seawall-fix-ssh.socket`, `helper/seawall-fix-account.socket` and `helper/seawall-fix-firewall.socket` (Create): the sockets of the way in, each with its template service, such as `helper/seawall-check@.service`.
 *   `helper/seawall-firewall.service` (Create): the firewall boot unit, which runs `seawall-helper load-tables` before the network services and waits for no mount.
 *   `helper/nftables-seawall.conf` (Create): the drop-in `seawall.conf` of `nftables.service`, which runs `load-tables` after each start, reload and stop, and restarts the boot unit when that fails.
 *   `helper/nftables-seawall-ruleset.conf` (Create): the drop-in `00-seawall.conf` of `nftables.service`, which runs `load-ruleset` in place of the stock commands, with these as the fallback.
@@ -2184,7 +2204,8 @@ Crate order, each depending only on those before it: `evidence`.
     The target commands, in this order:
 
     ```text
-    systemctl disable --now seawall-check.socket seawall-files.socket seawall-check-root.socket seawall-fix-ssh.socket seawall-fix-account.socket seawall-fix-firewall.socket
+    systemctl disable --now seawall-check.socket seawall-files.socket seawall-check-root.socket seawall-read-ssh.socket seawall-fix-ssh.socket seawall-fix-account.socket seawall-fix-firewall.socket
+    systemctl disable --now seawall-read-firewall.socket
     while systemctl list-units --plain --no-legend --state=activating,active,deactivating 'seawall-fix-*@*.service' | grep -q .; do sleep 1; done
     /usr/local/sbin/seawall-helper inspect pending
     systemctl --no-pager --full list-timers 'seawall-reverse-*'
@@ -2192,13 +2213,15 @@ Crate order, each depending only on those before it: `evidence`.
     # WARNING: a plan with a timer still waits for its confirm. The next command stops its automatic undo, so its step then stays
     systemctl stop 'seawall-reverse-*.timer'
     while systemctl list-units --plain --no-legend --state=activating,active,deactivating 'seawall-reverse-*.service' | grep -q .; do sleep 1; done
-    systemctl stop 'seawall-check@*.service' 'seawall-files@*.service' 'seawall-check-root@*.service'
+    systemctl stop 'seawall-check@*.service' 'seawall-files@*.service' 'seawall-check-root@*.service' 'seawall-read-ssh@*.service' 'seawall-read-firewall@*.service'
     systemctl disable seawall-firewall.service
     userdel seawall-read
     userdel seawall-write
     userdel seawall-check
     userdel seawall-files
-    rm -f /usr/local/sbin/seawall-helper /etc/sudoers.d/seawall /etc/systemd/system/seawall-check.socket /etc/systemd/system/seawall-check@.service /etc/systemd/system/seawall-files.socket /etc/systemd/system/seawall-files@.service /etc/systemd/system/seawall-check-root.socket /etc/systemd/system/seawall-check-root@.service /etc/systemd/system/seawall-fix-ssh.socket /etc/systemd/system/seawall-fix-ssh@.service /etc/systemd/system/seawall-fix-account.socket /etc/systemd/system/seawall-fix-account@.service /etc/systemd/system/seawall-fix-firewall.socket /etc/systemd/system/seawall-fix-firewall@.service /etc/systemd/system/seawall-firewall.service /etc/systemd/system/nftables.service.d/00-seawall.conf /etc/systemd/system/nftables.service.d/seawall.conf /etc/systemd/system/nftables.service.d/seawall-path.conf /etc/seawall-target/.lock
+    userdel seawall-read-ssh
+    userdel seawall-read-firewall
+    rm -f /usr/local/sbin/seawall-helper /etc/sudoers.d/seawall /etc/systemd/system/seawall-check.socket /etc/systemd/system/seawall-check@.service /etc/systemd/system/seawall-files.socket /etc/systemd/system/seawall-files@.service /etc/systemd/system/seawall-check-root.socket /etc/systemd/system/seawall-check-root@.service /etc/systemd/system/seawall-read-ssh.socket /etc/systemd/system/seawall-read-ssh@.service /etc/systemd/system/seawall-read-firewall.socket /etc/systemd/system/seawall-read-firewall@.service /etc/systemd/system/seawall-fix-ssh.socket /etc/systemd/system/seawall-fix-ssh@.service /etc/systemd/system/seawall-fix-account.socket /etc/systemd/system/seawall-fix-account@.service /etc/systemd/system/seawall-fix-firewall.socket /etc/systemd/system/seawall-fix-firewall@.service /etc/systemd/system/seawall-firewall.service /etc/systemd/system/nftables.service.d/00-seawall.conf /etc/systemd/system/nftables.service.d/seawall.conf /etc/systemd/system/nftables.service.d/seawall-path.conf /etc/seawall-target/.lock
     systemctl daemon-reload
     rm -rf /run/seawall-target /etc/seawall-target/login /var/lib/seawall-read /var/lib/seawall-write
     rm -rf /etc/seawall-target/nftables

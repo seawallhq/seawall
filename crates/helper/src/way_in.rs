@@ -9,9 +9,9 @@
 //! who can connect. The service trusts nothing from the front: it checks the words and the input
 //! again, and it runs only the modes of its own socket ([`Service::parse`]).
 //!
-//! The check service has no right that another account does not have. It asks two inner services with
-//! [`ask_inner`]: the file reader, and the root service for the facts of [`needs_root`]. Only its
-//! account can open their sockets, and [`ask`] never picks one of them.
+//! The check service has no right that another account does not have. It asks four inner services with
+//! [`ask_inner`]: the file reader, the SSH reader, the firewall reader, and the root service for the
+//! facts of [`needs_root`]. Only its account can open their sockets, and [`ask`] never picks one of them.
 //!
 //! The frames between them are those of [`protocol::frames`]. The front tells two failures apart.
 //! Without a hello it sent nothing, so nothing ran: [`EXIT_CANNOT`]. After it sent the request, an
@@ -23,7 +23,6 @@
 //! The folders, the limits of time and the function that performs a command are arguments, so the
 //! unit tests run on every host.
 
-use std::cell::Cell;
 use std::ffi::OsStr;
 use std::io::{self, BufWriter, Read, Write};
 use std::net::Shutdown;
@@ -53,8 +52,11 @@ pub const ANSWER_WAIT: Duration = Duration::from_secs(310);
 /// How long the service waits for the whole request.
 pub const REQUEST_WAIT: Duration = Duration::from_secs(10);
 
-/// The most bytes of the answer of an inner service.
+/// The most bytes of the answer of an inner service, except of the firewall reader.
 pub const MAX_INNER_ANSWER: usize = 4 * 1024 * 1024 + 64;
+/// The most bytes of the answer of the firewall reader. A ruleset with a set of blocked addresses can
+/// have many megabytes. A longer one is an error and is never cut.
+pub const MAX_RULESET_ANSWER: usize = 64 * 1024 * 1024 + 64;
 
 /// The most words of a request.
 const MAX_WORDS: usize = 64;
@@ -92,16 +94,22 @@ pub enum Service {
     CheckRoot,
     /// The closed files, for the check service.
     Files,
+    /// The effective configuration of the SSH server and its closed files, for the check service.
+    ReadSsh,
+    /// The rules of the firewall, for the check service.
+    ReadFirewall,
     /// The fixes of one kind, for `seawall-write`.
     Fix(Kind),
 }
 
 impl Service {
     /// Every service.
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 8] = [
         Self::Check,
         Self::CheckRoot,
         Self::Files,
+        Self::ReadSsh,
+        Self::ReadFirewall,
         Self::Fix(Kind::Ssh),
         Self::Fix(Kind::Account),
         Self::Fix(Kind::Firewall),
@@ -113,6 +121,8 @@ impl Service {
             Self::Check => "check",
             Self::CheckRoot => "check-root",
             Self::Files => "files",
+            Self::ReadSsh => "read-ssh",
+            Self::ReadFirewall => "read-firewall",
             Self::Fix(Kind::Ssh) => "fix-ssh",
             Self::Fix(Kind::Account) => "fix-account",
             Self::Fix(Kind::Firewall) => "fix-firewall",
@@ -130,16 +140,28 @@ impl Service {
             .ok_or_else(|| Refusal::new("unknown service"))
     }
 
+    /// The most bytes of its answer to the check service.
+    const fn max_answer(self) -> usize {
+        match self {
+            Self::ReadFirewall => MAX_RULESET_ANSWER,
+            _ => MAX_INNER_ANSWER,
+        }
+    }
+
     /// The command of a request, when the service runs it.
     fn parse(self, words: &[&str]) -> Result<Command, Refusal> {
         let command = match (self, words) {
-            (Self::Files, ["read", path]) => Some(Command::Read {
+            (Self::Files | Self::ReadSsh, ["read", path]) => Some(Command::Read {
                 path: path.to_string(),
             }),
-            (Self::Files, ["meta", folder]) => Some(Command::Meta {
+            (Self::Files | Self::ReadSsh, ["meta", folder]) => Some(Command::Meta {
                 folder: folder.to_string(),
             }),
-            (Self::Files, _) => None,
+            (Self::ReadSsh | Self::ReadFirewall, [word]) => Call::ALL
+                .into_iter()
+                .find(|call| call.service() == self && call.name() == *word)
+                .map(Command::RunProgram),
+            (Self::Files | Self::ReadSsh | Self::ReadFirewall, _) => None,
             _ => Some(parse_call(words)?).filter(|command| self.serves(command)),
         };
         command.ok_or_else(|| {
@@ -179,6 +201,40 @@ impl Service {
                 Self::Fix(Kind::ALL.into_iter().find(named).unwrap_or(Kind::Ssh))
             }
             _ => Self::Check,
+        }
+    }
+}
+
+/// One fixed run of a program in the SSH reader or the firewall reader. No word of a request becomes an
+/// argument.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Call {
+    /// `effective`: `sshd -T`, the configuration that the SSH server has.
+    Effective,
+    /// `text`: `nft list ruleset`.
+    Text,
+    /// `json`: `nft -j list ruleset`.
+    Json,
+}
+
+impl Call {
+    /// Every call.
+    pub const ALL: [Self; 3] = [Self::Effective, Self::Text, Self::Json];
+
+    /// The word of the request.
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Effective => "effective",
+            Self::Text => "text",
+            Self::Json => "json",
+        }
+    }
+
+    /// The service that runs the call.
+    pub const fn service(self) -> Service {
+        match self {
+            Self::Effective => Service::ReadSsh,
+            Self::Text | Self::Json => Service::ReadFirewall,
         }
     }
 }
@@ -330,14 +386,24 @@ fn exchange(
 
 /// An output in memory with a limit, so that a service with a flaw cannot fill the memory of the one
 /// that asks it.
-struct Limited(Vec<u8>);
+struct Limited {
+    bytes: Vec<u8>,
+    max: usize,
+}
+
+impl Limited {
+    fn new(max: usize) -> Self {
+        let bytes = Vec::new();
+        Self { bytes, max }
+    }
+}
 
 impl Write for Limited {
     fn write(&mut self, data: &[u8]) -> io::Result<usize> {
-        if self.0.len() + data.len() > MAX_INNER_ANSWER {
+        if self.bytes.len() + data.len() > self.max {
             return Err(io::Error::other("it is too long"));
         }
-        self.0.extend_from_slice(data);
+        self.bytes.extend_from_slice(data);
         Ok(data.len())
     }
 
@@ -346,58 +412,20 @@ impl Write for Limited {
     }
 }
 
-/// The start of the line on standard error in which the root service says what is left for new tries.
-const RETRY_LEFT: &str = "retry-left ";
-
-/// A time as the input of a request has it: its whole milliseconds.
-pub(crate) fn millis(time: Duration) -> Vec<u8> {
-    time.as_millis().to_string().into_bytes()
-}
-
-/// The time in a text of [`millis`].
-pub(crate) fn millis_of(text: &[u8]) -> Option<Duration> {
-    let text = std::str::from_utf8(text).ok()?;
-    text.parse().ok().map(Duration::from_millis)
-}
-
-/// Writes the line in which the root service says what is left for new tries. It comes before the
-/// reason of a failure.
-pub fn write_retry_left(err: &mut dyn Write, left: Duration) {
-    let line = [RETRY_LEFT.as_bytes(), &millis(left), b"\n"].concat();
-    let _ = err.write_all(&line);
-}
-
 /// Asks an inner service, and gives the output of a run that exited 0. Any other end is an error, and
 /// nothing of a cut answer is used. `wait` is the limit for the whole call.
-///
-/// The root service gets `retry_time` as its input, and the cell then has what the service left of it.
-/// When the answer does not say it, the whole time of the call counts as used.
 pub fn ask_inner(
     sockets: &Path,
     service: Service,
     words: &[&str],
     wait: Duration,
-    retry_time: &Cell<Duration>,
 ) -> Result<Vec<u8>, String> {
-    let input = match service {
-        Service::CheckRoot => millis(retry_time.get()),
-        _ => Vec::new(),
-    };
-    let start = Instant::now();
-    let mut err = Limited(Vec::new());
-    let answer = answer_of(sockets, service, (words, &input), wait, &mut err);
-    let text = String::from_utf8_lossy(&err.0);
-    let mut lines = text.lines().peekable();
-    let said = lines.next_if(|line| line.starts_with(RETRY_LEFT));
-    if service == Service::CheckRoot {
-        let said = said.and_then(|line| millis_of(line.strip_prefix(RETRY_LEFT)?.as_bytes()));
-        let left = retry_time.get();
-        retry_time.set(left.min(said.unwrap_or_else(|| left.saturating_sub(start.elapsed()))));
-    }
-    match answer? {
+    let mut err = Limited::new(MAX_INNER_ANSWER);
+    match answer_of(sockets, service, words, wait, &mut err)? {
         (EXIT_OK, out) => Ok(out),
         _ => {
-            let reason = lines.next().unwrap_or_default();
+            let text = String::from_utf8_lossy(&err.bytes);
+            let reason = text.lines().next().unwrap_or_default();
             Err(reason.strip_prefix(PREFIX).unwrap_or(reason).to_string())
         }
     }
@@ -407,7 +435,7 @@ pub fn ask_inner(
 fn answer_of(
     sockets: &Path,
     service: Service,
-    (words, input): (&[&str], &[u8]),
+    words: &[&str],
     wait: Duration,
     err: &mut Limited,
 ) -> Result<(i32, Vec<u8>), String> {
@@ -418,11 +446,11 @@ fn answer_of(
     let socket = sockets.join(format!("{}.sock", service.name()));
     let name = socket.display();
     let stream = greeted(&socket, wait).map_err(|why| format!("cannot reach {name}: {why}"))?;
-    let mut out = Limited(Vec::new());
+    let mut out = Limited::new(service.max_answer());
     let limits = (wait, end.saturating_duration_since(Instant::now()));
-    let code = exchange(&stream, words, input, limits, &mut out, err)
+    let code = exchange(&stream, words, b"", limits, &mut out, err)
         .map_err(|why| format!("the answer of {name} is cut: {why}"))?;
-    Ok((code, out.0))
+    Ok((code, out.bytes))
 }
 
 /// Connects to the socket and waits for the hello. The connect has no time limit of its own, so both
@@ -759,7 +787,7 @@ mod tests {
             std::fs::create_dir_all(&dir).unwrap();
             std::fs::write(dir.join(plan), "").unwrap();
         }
-        let cases: [(&str, Result<&str, &str>); 16] = [
+        let cases: [(&str, Result<&str, &str>); 18] = [
             ("inspect pending", Ok("check")),
             ("inspect batch", Ok("check")),
             ("inspect approver_keys", Ok("check")),
@@ -782,6 +810,8 @@ mod tests {
             // The calls of the inner services.
             ("read /etc/shadow", Err("unknown mode")),
             ("meta sudoers_d", Err("unknown mode")),
+            ("effective", Err("unknown mode")),
+            ("text", Err("unknown mode")),
             ("ask inspect pending", Err("unknown mode")),
         ];
         for (call, want) in cases {
@@ -945,22 +975,35 @@ mod tests {
     /// The fault: a socket gives the modes of another one.
     #[test]
     fn a_service_runs_only_its_own_calls() {
-        let [check, root, files, ssh, account, firewall] = Service::ALL;
+        let [
+            check,
+            root,
+            files,
+            read_ssh,
+            read_firewall,
+            ssh,
+            account,
+            firewall,
+        ] = Service::ALL;
         let fixes = [ssh, account, firewall];
-        let cases: [(&str, &[Service]); 20] = [
+        let cases: [(&str, &[Service]); 24] = [
             ("inspect pending", &[check, root]),
-            ("inspect listening 22", &[check, root]),
+            ("inspect listening 22", &[check]),
             ("inspect batch", &[check]),
             ("inspect accounts", &[check]),
             ("inspect glob_meta journal_files", &[check, root]),
             ("inspect glob_meta ssl_private", &[check]),
             ("inspect helper_checksum", &[check]),
-            ("read /etc/shadow", &[files]),
-            ("meta sudoers_d", &[files]),
+            ("read /etc/shadow", &[files, read_ssh]),
+            ("meta sudoers_d", &[files, read_ssh]),
             ("read", &[]),
             ("read /etc/shadow /etc/sudoers", &[]),
             ("meta sudoers_d audit", &[]),
             ("list /etc", &[]),
+            ("effective", &[read_ssh]),
+            ("text", &[read_firewall]),
+            ("json", &[read_firewall]),
+            ("text json", &[]),
             ("apply ssh_disable_password_login p1", &[ssh]),
             ("apply cancel account_lock admin p1", &[account]),
             ("apply firewall_restrict_port 22 10.0.0.1 p1", &[firewall]),
@@ -986,9 +1029,10 @@ mod tests {
     #[test]
     fn an_inner_answer_is_whole_or_an_error() {
         const SHORT: Duration = Duration::from_millis(80);
-        let ask = |answer: Option<Vec<u8>>, wait: Duration| {
+        let ask_of = |service: Service, answer: Option<Vec<u8>>, wait: Duration| {
             let place = Place::new();
-            let listener = UnixListener::bind(place.0.join("files.sock")).unwrap();
+            let socket = place.0.join(format!("{}.sock", service.name()));
+            let listener = UnixListener::bind(socket).unwrap();
             let serve = thread::spawn(move || {
                 let (mut stream, _) = listener.accept().unwrap();
                 match answer {
@@ -999,10 +1043,11 @@ mod tests {
                 let _ = stream.read_to_end(&mut Vec::new());
             });
             let words = ["read", "/etc/shadow"];
-            let answer = ask_inner(&place.0, Service::Files, &words, wait, &Cell::default());
+            let answer = ask_inner(&place.0, service, &words, wait);
             serve.join().unwrap();
             answer
         };
+        let ask = |answer, wait| ask_of(Service::Files, answer, wait);
         let hello = frame(Frame::Hello, b"");
         let bytes = [&hello[..], &frame(Frame::Out, b"found\na")].concat();
         let end = |code: u8| frame(Frame::Exit, &[code]);
@@ -1016,9 +1061,22 @@ mod tests {
         let refused = [&bytes[..], &line, &end(1)].concat();
         assert_eq!(ask(Some(refused), LONG), Err("it is hidden".to_string()));
         let long = frame(Frame::Out, &[b'x'; frames::MAX_DATA]);
-        let long = long.repeat(MAX_INNER_ANSWER / frames::MAX_DATA + 1);
-        let why = ask(Some([&hello[..], &long, &end(0)].concat()), LONG).unwrap_err();
-        assert!(why.contains("it is too long"), "{why}");
+        // A ruleset is longer than any other answer, and it has a limit too.
+        for (service, max) in [
+            (Service::Files, MAX_INNER_ANSWER),
+            (Service::ReadFirewall, MAX_RULESET_ANSWER),
+        ] {
+            for (count, fits) in [
+                (max / frames::MAX_DATA, true),
+                (max / frames::MAX_DATA + 1, false),
+            ] {
+                let answer = [&hello[..], &long.repeat(count), &end(0)].concat();
+                match ask_of(service, Some(answer), LONG) {
+                    Ok(answer) => assert!(fits && answer.len() == count * frames::MAX_DATA),
+                    Err(why) => assert!(!fits && why.contains("it is too long"), "{why}"),
+                }
+            }
+        }
         // A silent service, before its hello.
         let start = Instant::now();
         assert!(ask(None, SHORT).unwrap_err().contains("no answer in"));
@@ -1026,48 +1084,10 @@ mod tests {
         // No socket, as on a target with an earlier version, and no time.
         let place = Place::new();
         let words = ["meta", "audit"];
-        let ask = |wait| ask_inner(&place.0, Service::Files, &words, wait, &Cell::default());
+        let ask = |wait| ask_inner(&place.0, Service::Files, &words, wait);
         let why = ask(LONG).unwrap_err();
         assert!(why.starts_with("cannot reach ") && why.contains("files.sock"));
         assert_eq!(ask(Duration::ZERO), Err("no time is left".to_string()));
-    }
-
-    /// The fault: the root service does not get the time that is left for new tries, or its use of it is
-    /// lost, so each fact of a batch has the whole time again.
-    #[test]
-    fn the_root_service_uses_up_the_time_for_new_tries() {
-        const FIVE: Duration = Duration::from_secs(5);
-        let ask = |answer: Vec<u8>| {
-            let place = Place::new();
-            let end = place.listen(Service::CheckRoot, move |mut stream| {
-                write_frame(&mut stream, Frame::Hello, b"").unwrap();
-                let request = read_request(&mut stream).ok().unwrap();
-                assert_eq!(request.input, b"5000");
-                thread::sleep(Duration::from_millis(5));
-                stream.write_all(&answer).unwrap();
-            });
-            let (words, left) = (["inspect", "seawall_tables"], Cell::new(FIVE));
-            let answer = ask_inner(&place.0, Service::CheckRoot, &words, LONG, &left);
-            end.join().unwrap();
-            (answer, left.get())
-        };
-        let mut line = Vec::new();
-        write_retry_left(&mut line, Duration::from_millis(1200));
-        let said = frame(Frame::Err, &line);
-        let value = frame(Frame::Out, b"none\n");
-        let why = frame(Frame::Err, b"seawall-helper: cannot read it\n");
-        let end = |code: u8| frame(Frame::Exit, &[code]);
-        let left = Duration::from_millis(1200);
-        let whole = [&said[..], &value, &end(0)].concat();
-        assert_eq!(ask(whole), (Ok(b"none\n".to_vec()), left));
-        let failed = [&said[..], &why, &end(1)].concat();
-        assert_eq!(ask(failed), (Err("cannot read it".to_string()), left));
-        // An answer that does not say it, and one that gives more than there was.
-        let (answer, left) = ask([&why[..], &end(1)].concat());
-        assert_eq!(answer, Err("cannot read it".to_string()));
-        assert!(left < FIVE, "{left:?}");
-        let more = frame(Frame::Err, b"retry-left 6000\n");
-        assert_eq!(ask([&more[..], &value, &end(0)].concat()).1, FIVE);
     }
 
     /// The fault: a service that must not run reads the request, or its front gets no reason.

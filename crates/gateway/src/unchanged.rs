@@ -29,14 +29,17 @@ pub struct Reachable {
     pub over: usize,
 }
 
-/// The unit of the SSH server on the target distributions.
-const SSH_UNIT: &str = "ssh.service";
+/// The units of the SSH port on the target distributions: the one that opened it.
+const SSH_UNITS: [&str; 2] = ["ssh.service", "ssh.socket"];
+
+/// The unit of a socket whose unit nobody knows.
+const NO_UNIT: &str = "-";
 
 /// The default range of the ports that Linux gives to client sockets. A target can have another one
 /// (`net.ipv4.ip_local_port_range`), which no fact gives.
 const CLIENT_PORTS: RangeInclusive<u16> = 32768..=60999;
 
-/// The usual port of WireGuard, the one known port of the kernel in [`CLIENT_PORTS`].
+/// The usual port of WireGuard, the one known port of a server in [`CLIENT_PORTS`].
 const WIREGUARD_PORT: u16 = 51820;
 
 /// The types of the services that stay for as long as they run. `oneshot` is a job that ends, and
@@ -107,11 +110,11 @@ fn stops_when_unused(unit: &str) -> bool {
 }
 
 /// Whether a line can be the socket of a client, which ends with its answer: a UDP port of the
-/// client range. The owner `-` does not tell a socket of the kernel from one whose process ended
-/// during the read, so only WireGuard's usual port with that owner is compared.
+/// client range. WireGuard's usual port is compared for every unit, because the kernel's socket has the
+/// unit that made it, such as `networking.service`, or `-` after that unit has ended. So a client socket
+/// that gets this port by chance counts as a lost port when it ends.
 fn client_socket(port: &Port<'_>) -> bool {
-    let kernel = port.owner == "-" && port.number == WIREGUARD_PORT;
-    port.protocol == "udp" && CLIENT_PORTS.contains(&port.number) && !kernel
+    port.protocol == "udp" && CLIENT_PORTS.contains(&port.number) && port.number != WIREGUARD_PORT
 }
 
 /// The end of the detail of a [`Lost`]: the compared line from before the step and the one from
@@ -160,16 +163,19 @@ fn compared<'a>(value: &'a str, expected_closed: &[u16]) -> impl Iterator<Item =
 /// The ports to connect to before the step: the compared TCP ports that listen on a non-local
 /// address, lowest first and at most `limit`. The ports of the SSH server get no connection, because
 /// `ssh_reconnect` tests the login and `ufw limit` counts the connections there: `target_port`, the
-/// port of the scope file, and each port that the SSH server owns, which differs behind a port
-/// forward.
+/// port of the scope file, and each port of one of [`SSH_UNITS`], which differs behind a port forward.
+/// When no TCP port has one of these units, each TCP port without a known unit can be the SSH port and
+/// gets no connection. [`lost_port`] still compares it.
 pub fn reachable(
     value: &str,
     target_port: u16,
     expected_closed: &[u16],
     limit: usize,
 ) -> Reachable {
-    let ssh: BTreeSet<u16> = ports(value)
-        .filter(|p| p.protocol == "tcp" && p.owner == SSH_UNIT)
+    let tcp = || ports(value).filter(|p| p.protocol == "tcp");
+    let known = tcp().any(|p| SSH_UNITS.contains(&p.owner));
+    let ssh: BTreeSet<u16> = tcp()
+        .filter(|p| SSH_UNITS.contains(&p.owner) || (!known && p.owner == NO_UNIT))
         .map(|p| p.number)
         .chain([target_port])
         .collect();
@@ -416,14 +422,15 @@ mod tests {
             "tcp 9000 non-local ssh@3-10.0.0.1:22-10.0.0.2:50000.service yes",
             "udp 32768 non-local named.service no",
             "udp 60999 local systemd-timesyncd.service no",
-            // The process ended between `ss` and the read of its unit.
+            // The unit ended while `ss` read its name.
             "udp 45123 non-local - no",
         ] {
             assert_eq!(port(line, "none", &[], &[]), None, "{line}");
         }
         for (line, item) in [
-            // The kernel owns the socket of WireGuard.
+            // The kernel owns the socket of WireGuard, and the unit is the one that made it.
             ("udp 51820 non-local - yes", "udp/51820"),
+            ("udp 51820 non-local networking.service no", "udp/51820"),
             ("udp 4789 non-local - no", "udp/4789"),
             ("udp 32767 non-local a.service no", "udp/32767"),
             ("udp 61000 non-local a.service no", "udp/61000"),
@@ -446,6 +453,11 @@ mod tests {
         assert_eq!(ports(PORTS, 22, &[], 64), (vec![80], 0));
         // Behind a port forward, the scope file has another port than the SSH server.
         assert_eq!(ports(PORTS, 2201, &[], 64), (vec![80], 0));
+        let socket = "tcp 22 non-local ssh.socket yes\ntcp 80 non-local - no";
+        assert_eq!(ports(socket, 2201, &[], 64), (vec![80], 0));
+        // The name of the SSH port is missing, so each port without a name can be the SSH port.
+        let missed = "tcp 22 non-local - yes\ntcp 80 non-local nginx.service no";
+        assert_eq!(ports(missed, 2201, &[], 64), (vec![80], 0));
         assert_eq!(ports(PORTS, 80, &[], 64), (vec![], 0));
         assert_eq!(ports(PORTS, 22, &[80], 64), (vec![], 0));
         assert_eq!(ports("none", 22, &[], 64), (vec![], 0));

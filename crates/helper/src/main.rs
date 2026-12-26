@@ -26,11 +26,12 @@ mod linux {
     use std::path::Path;
 
     use helper::inspect::{self, PENDING_DIR};
+    use helper::reader::{self, List};
     use helper::signature::{MAX_INPUT, Reason};
     use helper::way_in::{self, Front, Service, fail};
     use helper::write::{self, Failure, RealTarget};
     use helper::{Command, Refusal, fsops, parse_args, parse_batch, read_batch, words_from_os};
-    use helper::{reader, sandbox};
+    use helper::{program_reader, sandbox};
     use protocol::{EXIT_CANNOT, EXIT_OK, EXIT_REFUSED};
 
     /// The standard input of `apply` and `apply cancel`: at most one byte more than a signed plan can
@@ -56,8 +57,8 @@ mod linux {
         Root,
         /// This process as the check service, which has no rights.
         Check,
-        /// This process as the root service, which reads one fact for the check service.
-        CheckRoot,
+        /// This process as the service of a closed list of files, which reads no fact.
+        List(&'static List),
     }
 
     /// Runs a command and gives its exit code: for a direct call with the streams of the process, and
@@ -76,16 +77,8 @@ mod linux {
         let result = match command {
             Command::Inspect { fact, arguments } => {
                 let value = match reads {
-                    Reads::Root => inspect::run(*fact, arguments),
                     Reads::Check => inspect::service::run(*fact, arguments),
-                    Reads::CheckRoot => {
-                        let mut left = Vec::new();
-                        // An input that cannot be read is no time.
-                        let _ = input.read_to_end(&mut left);
-                        let (value, left) = inspect::service::run_as_root(*fact, arguments, &left);
-                        way_in::write_retry_left(err, left);
-                        value
-                    }
+                    _ => inspect::run(*fact, arguments),
                 };
                 return match value {
                     Ok(value) => {
@@ -107,18 +100,24 @@ mod linux {
                     Err(Refusal(reason)) => return fail(err, EXIT_REFUSED, &reason),
                 };
                 let written = match reads {
-                    // The root service takes no batch.
-                    Reads::Root | Reads::CheckRoot => inspect::batch(&entries, out),
                     Reads::Check => inspect::service::batch(&entries, out),
+                    _ => inspect::batch(&entries, out),
                 };
                 return match written.and_then(|()| out.flush()) {
                     Ok(()) => EXIT_OK,
                     Err(_) => fail(err, EXIT_CANNOT, "cannot write batch"),
                 };
             }
-            Command::Read { path } => return copied(reader::read(path), "the file", out, err),
+            Command::Read { path } => {
+                let answer = listed(reads).and_then(|list| list.read(path));
+                return copied(answer, "cannot read the file: ", out, err);
+            }
             Command::Meta { folder } => {
-                return copied(reader::meta(folder), "the folder", out, err);
+                let answer = listed(reads).and_then(|list| list.meta(folder));
+                return copied(answer, "cannot read the folder: ", out, err);
+            }
+            Command::RunProgram(call) => {
+                return copied(program_reader::answer(*call), "", out, err);
             }
             Command::Apply {
                 step,
@@ -145,7 +144,14 @@ mod linux {
         }
     }
 
-    /// Writes an answer of the file reader. The path of the request is not in a reason.
+    fn listed(reads: Reads) -> Result<&'static List, String> {
+        match reads {
+            Reads::List(list) => Ok(list),
+            _ => Err("no list".to_string()),
+        }
+    }
+
+    /// Writes an answer of a reader. The path of the request is not in a reason, which starts with `what`.
     fn copied(
         answer: Result<Vec<u8>, String>,
         what: &str,
@@ -159,7 +165,7 @@ mod linux {
         match written {
             Ok(()) => EXIT_OK,
             Err(why) if why == reader::NOT_REGULAR => fail(err, EXIT_CANNOT, &why),
-            Err(why) => fail(err, EXIT_CANNOT, &format!("cannot read {what}: {why}")),
+            Err(why) => fail(err, EXIT_CANNOT, &format!("{what}{why}")),
         }
     }
 
@@ -182,8 +188,7 @@ mod linux {
         }
         let reads = match service {
             Service::Check => Reads::Check,
-            Service::CheckRoot => Reads::CheckRoot,
-            _ => Reads::Root,
+            _ => List::of(service).map_or(Reads::Root, Reads::List),
         };
         way_in::serve(
             service,

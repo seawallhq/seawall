@@ -1,8 +1,9 @@
 //! `listening`, first half: the output of `ss -Hltn`, as `ss_awk` of the shell helper reads it.
 //! [`super::nft`] gives the second half for a port that listens beyond the loopback.
-//! [`sockets`] reads the output of `ss -Hlntup` for `listening_ports`, with the same address rules.
+//! [`sockets`] reads the output of `ss -Hlntu --cgroup` for `listening_ports`, with the same address
+//! rules.
 
-use super::{ParseError, all_digits, decimal, fields, lines};
+use super::{ParseError, all_digits, cgroup, decimal, fields, lines};
 
 /// Who can reach the port.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -123,7 +124,19 @@ pub fn listening(ss_hltn: &str, port: u16) -> Result<Listening, ParseError> {
     })
 }
 
-/// A listening socket of `ss -Hlntup`.
+/// The unit that opened a socket.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Owner {
+    /// The first unit of the control group.
+    Unit(String),
+    /// `ss` gave no control group, or one that is in no unit with a valid name.
+    Unknown,
+    /// `ss` knows the number of the control group and found no name for it. The group is gone, or its
+    /// folder changed while `ss` looked for the names. Then a new run of `ss` can find it.
+    Unreachable,
+}
+
+/// A listening socket of `ss -Hlntu --cgroup`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Socket {
     /// `tcp` or `udp`.
@@ -136,9 +149,8 @@ pub struct Socket {
     pub v4: bool,
     /// The socket can take IPv6 packets.
     pub v6: bool,
-    /// The processes that hold the socket, sorted and with no repeat. Empty when `ss` names none
-    /// or names them in a form that cannot be read for certain.
-    pub pids: Vec<u32>,
+    /// The unit that opened the socket.
+    pub owner: Owner,
 }
 
 const SOCKETS: ParseError = ParseError("ss printed a socket of an unexpected form");
@@ -169,45 +181,31 @@ fn socket_start(line: &str) -> Option<(&'static str, &str)> {
     (all_digits(start[2]) && all_digits(start[3])).then_some((protocol, rest))
 }
 
-/// The processes of `users:(("<name>",pid=<digits>,fd=<digits>),...)`. `ss` prints a process name
-/// raw, and a process chooses its own name. So a name that is empty or holds a double quote, or
-/// any other text, gives none, and a name cannot claim the pid of another process.
-fn users(text: &str) -> Option<Vec<u32>> {
-    let mut rest = text.strip_prefix("users:(")?.strip_suffix(')')?;
-    let mut pids = Vec::new();
-    loop {
-        let (name, tail) = rest.strip_prefix("(\"")?.split_once('"')?;
-        let (pid, tail) = tail.strip_prefix(",pid=")?.split_once(',')?;
-        let (fd, tail) = tail.strip_prefix("fd=")?.split_once(')')?;
-        if name.is_empty() || !all_digits(pid) || !all_digits(fd) {
-            return None;
+/// The owner in the rest of a line after the peer address. `ss` prints the path of the control group
+/// raw, and an account chooses the names of the groups inside its own. So everything after the first
+/// `cgroup:` is one path, whatever it holds.
+fn owner(rest: &str) -> Owner {
+    match rest.strip_prefix("cgroup:") {
+        Some(path) if path.starts_with("unreachable:") => Owner::Unreachable,
+        Some(path) if path.starts_with('/') => {
+            let unit = cgroup::unit(path.trim_end_matches([' ', '\t']));
+            unit.map_or(Owner::Unknown, |unit| Owner::Unit(unit.to_string()))
         }
-        pids.push(pid.parse().ok()?);
-        if tail.is_empty() {
-            break;
-        }
-        rest = tail.strip_prefix(',')?;
+        _ => Owner::Unknown,
     }
-    pids.sort_unstable();
-    pids.dedup();
-    Some(pids)
 }
 
-/// Reads the output of `ss -Hlntup`. A process name can hold a line feed. A line that is not the
-/// start of a socket ([`socket_start`]) is then the rest of the line before it, and that socket
-/// has no pids. The start has 15 bytes or more, and the line feed before it makes 16. A name has
-/// at most 15 bytes, so it cannot forge a socket. A first line of another form is refused, and so
-/// is a socket whose address has another form than [`reach`] reads.
-pub fn sockets(ss_hlntup: &str) -> Result<Vec<Socket>, ParseError> {
+/// Reads the output of `ss -Hlntu --cgroup`, or of `ss -Hlntu`, where every owner is unknown. The name
+/// of a control group cannot hold a line feed, so each line is one socket. A line of another form
+/// ([`socket_start`]) is refused, and so is a socket whose address has another form than [`reach`]
+/// reads.
+pub fn sockets(ss_hlntu: &str) -> Result<Vec<Socket>, ParseError> {
     let mut out: Vec<Socket> = Vec::new();
-    if ss_hlntup.trim_end_matches('\n').is_empty() {
+    if ss_hlntu.trim_end_matches('\n').is_empty() {
         return Ok(out);
     }
-    for line in lines(ss_hlntup) {
-        let Some((protocol, rest)) = socket_start(line) else {
-            out.last_mut().ok_or(SOCKETS)?.pids.clear();
-            continue;
-        };
+    for line in lines(ss_hlntu) {
+        let (protocol, rest) = socket_start(line).ok_or(SOCKETS)?;
         let (local, rest) = word(rest);
         let (peer, rest) = word(rest);
         if peer.is_empty() {
@@ -224,7 +222,7 @@ pub fn sockets(ss_hlntup: &str) -> Result<Vec<Socket>, ParseError> {
             local,
             v4,
             v6,
-            pids: users(rest.trim_end_matches([' ', '\t'])).unwrap_or_default(),
+            owner: owner(rest),
         });
     }
     Ok(out)

@@ -5,13 +5,20 @@
 # run that was killed before that.
 set -eu
 kept=/var/lib/seawall-range-kept
-rm -f /run/systemd/system/seawall-check@.service.d/range.conf \
-  /run/systemd/system/seawall-files@.service.d/range.conf \
-  /run/systemd/system/seawall-check-root@.service.d/range.conf
+for service in check files read-ssh read-firewall check-root; do
+  rm -f "/run/systemd/system/seawall-$service@.service.d/range.conf"
+done
+systemctl stop seawall-range-cgroup.service 2>/dev/null || true
+rm -f /run/systemd/system/seawall-range-cgroup.service
 systemctl daemon-reload
+nft delete table inet seawall_range_probe 2>/dev/null || true
+# Only the copy that attack.sh planted has this text.
+for path in /etc/shadow- /var/backups/shadow.bak; do
+  if [ "$(cat "$path" 2>/dev/null)" = seawall-range ]; then rm "$path"; fi
+done
 rm -rf /etc/pam.d/seawall-range-link /etc/pam.d/seawall-range-folder /etc/seawall-range.conf \
   /etc/rsyslog.d/seawall-range.conf /root/.ssh/seawall-range /etc/ssl/private/seawall-range \
-  /etc/ssh/seawall-range-open /home/seawall-range /var/lib/seawall-target/seawall-range \
+  /etc/ssh/seawall-range-open /etc/ssh/sshd_config.d/seawall-range-link.conf /home/seawall-range /var/lib/seawall-target/seawall-range \
   /usr/local/lib/seawall-range
 if id seawall-range >/dev/null 2>&1; then userdel seawall-range; fi
 [ -d "$kept" ] || exit 0

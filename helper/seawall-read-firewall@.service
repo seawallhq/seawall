@@ -1,0 +1,54 @@
+# seawall-read-firewall@.service: the firewall reader, which gives the check service the firewall rules.
+# systemd starts one instance for each connection of seawall-read-firewall.socket. Installed as
+# /etc/systemd/system/seawall-read-firewall@.service, root:root, mode 0644. Nobody enables or starts it
+# by hand. helper/install.md has the steps.
+#
+# The kernel shows the rules only to a process with CAP_NET_ADMIN, and this right can also change or
+# delete every rule. So the service does nothing else: it runs "nft list ruleset", as text or as JSON,
+# and copies the output. It parses nothing. The helper checks its own rights first. With one right too
+# many or too few, or with another name in /run, it answers "sandbox_missing" and starts no program. The
+# nft of Ubuntu 20.04 prints no rules and no error without the right.
+#
+# It has an account of its own, and no other unit may use it.
+#
+# PrivateNetwork= is not here, because it would show the rules of an empty network.
+# RestrictAddressFamilies= leaves only the sockets of nft and of the connection.
+# ProtectKernelTunables=, ProtectControlGroups= and RestrictSUIDSGID= are not here, for the reason in
+# seawall-files@.service.
+#
+# RuntimeMaxSec= ends a run that hangs. "journalctl -u 'seawall-read-firewall@*'" shows each call.
+
+[Unit]
+Description=Seawall: the firewall rules for the check service
+CollectMode=inactive-or-failed
+
+[Service]
+ExecStart=/usr/local/sbin/seawall-helper serve read-firewall
+StandardInput=socket
+StandardOutput=journal
+StandardError=journal
+RuntimeMaxSec=300
+User=seawall-read-firewall
+Group=seawall-read-firewall
+CapabilityBoundingSet=CAP_NET_ADMIN
+AmbientCapabilities=CAP_NET_ADMIN
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadOnlyPaths=-/dev/shm -/dev/mqueue
+ReadOnlyPaths=/proc/sys /sys
+TemporaryFileSystem=/run:ro
+PrivateTmp=yes
+PrivateDevices=yes
+RestrictAddressFamilies=AF_UNIX AF_NETLINK
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+ProtectClock=yes
+ProtectHostname=yes
+SystemCallArchitectures=native
+SystemCallFilter=~open_by_handle_at name_to_handle_at @mount @debug @module @reboot @swap @raw-io @clock @cpu-emulation @obsolete
+SystemCallErrorNumber=EPERM
+UMask=0077

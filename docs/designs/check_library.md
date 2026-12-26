@@ -814,7 +814,7 @@ The base design, `docs/agents.md` and `docs/threat-model.md` describe these chan
     The helper parses configuration in Rust with the parsers of `crates/protocol`, and uses a system's own tool where one gives the effective value: `sshd -T`, `systemctl show`, `findmnt`, `auditctl -l`, `modprobe -n`, `apt-config dump`, `aa-status`, `cvtsudoers`.
     It reads the running value of a kernel setting from `/proc/sys`.
     Only the value a check needs leaves the target, never a whole file.
-    The parsers of most facts run in a service with no right of root, which gets the closed files from the file reader ([seawall.md](seawall.md), "The services of the reads").
+    The parsers of most facts run in a service with no right of root, which gets the closed files, the SSH configuration and the firewall rules from three readers ([seawall.md](seawall.md), "The services of the reads").
 2.  **Every argument is one of five kinds.** A key of a closed table.
     A free argument of a read-only fact, with a form that cannot name a secret: `sysctl` and `sysctl_persisted`, which refuse the two settings that hold one, `unit`, `kmod`, `limits`, and the excluded paths of `scan`, which only narrow what the walk reads.
     `sshd_option` takes any keyword of its form, and for the five keywords of rule 3 it prints only `set`, `unset` or `none`.
@@ -918,7 +918,7 @@ The gate of `scope_check` and the plan-time reads of the fix flow use one `inspe
 A batch for the plan-time reads is not built yet.
 The health checks that compare the target before and after a step send one batch before the step and one after it ("Health types").
 One batch is one connection to `seawall-check.socket`, so a run leaves two lines of the way in per target in the journal of `seawall-check@` instead of about 500.
-The file reader and the root service of the reads leave two lines for each inner call in their own journals.
+The three readers and the root service of the reads leave two lines for each inner call in their own journals.
 
 **Output limits.** Each fact has `Fact::max_output()` in `crates/protocol`, its line feed included: 4 MiB for `scan` and `package_versions`, 256 KiB for `accounts`, `groups`, `active_units`, `listening_ports`, `pam_stack` and `glob_meta`, and 64 KiB for every other fact.
 A value over the limit of its fact cannot be read: exit 1 alone, status 1 in a batch, with the reason `the value has an unexpected form`.
@@ -959,7 +959,7 @@ The facts `package_versions` and `apt_sources` are in [check_library_advisories.
 | `mount_persisted` | Table `mounts` | The options of the next boot, from `findmnt --fstab` and the mount unit with its drop-ins (`systemctl cat`, because `systemctl show -p Options` prints the running options), or `none` |
 | `unit` | Free: `^[A-Za-z0-9@._:-]{1,128}\.(service\|socket\|timer\|mount\|path\|target)$`, with no `@` right before the suffix: `systemctl show` refuses a template with no instance, such as `getty@.service` | `not-found` for an inactive unit that systemd does not find, or `<unit file state> <active state>`, with `-` for a unit with no unit file. A unit whose file was deleted while it runs is `- active`, never `not-found`. An alias gives the state of its target |
 | `active_units` | None | One line per loaded service unit that is `active`, `reloading`, `refreshing`, `activating` or `failed`: name, service type, active state, sub-state, `NRestarts`, sorted by the bytes of the name. The type is `-` for a unit that has none, such as a running service whose file was deleted. A service that reloads or refreshes still runs, so it is listed. A `deactivating` service is stopping and a service in `maintenance` is stopped, so both are left out, as an `inactive` one is. So are the instances of the services of the way in, whose names hold only numbers, unless one has failed: the call that reads the fact is one of them, and `units_unchanged` does not find it again after the step. A list with no service cannot be read: the helper takes it as an output that it cannot use, never as a clean value |
-| `listening_ports` | None | One line per listening TCP or UDP socket, each line once, sorted field by field, or `none`: protocol, port, `local` or `non-local`, the owning unit, such as `ssh.service`, or `-`, and `ruled` (`yes` when accept rules of the running ruleset name the port for each address family that the socket serves, else `no`). "Firewall values" defines the last two |
+| `listening_ports` | None | One line per listening TCP or UDP socket, each line once, sorted field by field, or `none`: protocol, port, `local` or `non-local`, the unit that opened the socket, such as `ssh.service` or `ssh.socket`, or `-` for an unknown one, and `ruled` (`yes` when accept rules of the running ruleset name the port for each address family that the socket serves, else `no`). "Firewall values" defines the last two |
 | `firewall_input` | None | `<manager> <policy> <loopback_guard> <ssh_limit>`: manager `none`, `ufw`, `firewalld`, `nftables` or `mixed`. Policy `drop` when every address family has an input base chain with policy drop that no broad accept opens, else `accept`, and `accept` when unsure. `loopback_guard` `yes` when loopback addresses from other interfaces are dropped, else `no`. `ssh_limit` `yes` when ufw rate-limits every new connection to port 22, else `no`. "Firewall values" defines each |
 | `seawall_tables` | None | One line per Seawall firewall file in `/etc/seawall-target/nftables/`: its table name and `loaded` or `missing` in the running ruleset, sorted, or `none` |
 | `kmod` | Free: `^[a-z0-9_-]{1,56}$` | `<loaded or not-loaded> <loadable, disabled or absent>` ("Kernel and boot values") |
@@ -1223,7 +1223,7 @@ Each new fact has a parser module in `crates/protocol/src/parse/` with fixtures 
 | `file_meta`, `glob_meta` | `lstat`, `getent passwd <uid>`, `getent group <gid>` | none | built |
 | `mount`, `mount_persisted` | `findmnt`, `findmnt --fstab`, `systemctl cat` of the mount unit | `findmnt`, `systemd_cat` (unit files with their drop-ins, the last `Options=` wins) | not built yet |
 | `unit`, `active_units` | `systemctl show` | `systemd_show` | built |
-| `listening_ports` | `ss -Hlntup`, `/proc/<pid>/cgroup`, `nft list ruleset` | `ss`, `cgroup`, `nft_input` | built |
+| `listening_ports` | `ss -Hlntu --cgroup`, or `ss -Hlntu` when `ss` has no `--cgroup`, and `nft list ruleset` | `ss`, `cgroup`, `nft_input` | built |
 | `firewall_input`, `seawall_tables` | `nft list ruleset`, `/etc/seawall-target/nftables/` | `nft_input` | built |
 | `kmod` | `/proc/modules`, `modprobe -n -v --show-depends`, and whether `/lib/modules/<release>/modules.dep.bin` exists | `modprobe_d` | built |
 | `audit_status`, `audit_ruleset`, `audit_ruleset_persisted` | `auditctl -s`, `auditctl -l`, `/etc/audit/rules.d` | `audit_rules` | not built yet |
@@ -1281,6 +1281,7 @@ A line of `/etc/passwd`, `/etc/shadow` or `/etc/group` of an unexpected form mak
 
 The raw outputs of these sources on freshly provisioned clean machines of Debian 13 and Ubuntu 24.04 are in `crates/checks/tests/fixtures/range/`, and each parser copies its fixtures from them.
 The firewall fixtures of `nft_input` were recorded in containers, because the clean machines have no firewall.
+The fixtures of `ss -Hlntu --cgroup` were recorded in containers too, as the account of the check service in its unit.
 
 ### Firewall values
 
@@ -1341,7 +1342,7 @@ Another program can change the rules while `nft` lists them.
 `nft` 1.0.2 of Ubuntu 22.04 then sometimes exits 1 with no text, and `nft` 1.1.3 of Debian 13 sometimes exits 0 with a listing that has a table twice and lacks rules.
 So the helper drops a listing that failed or that has the same table twice, and lists the rules again, at most 10 times with 200 ms between two tries.
 The new tries of one helper call, a batch included, share 5 seconds, and a new try starts only when one as long as the last fits into what is left.
-The check service hands what is left of the 5 seconds to each call of the root service, which says what it left of it.
+The new tries run in the check service, which asks the firewall reader again for each one.
 So the new tries do not use up the channel timeout of a call or a batch.
 After the last try, the four facts exit 1.
 The reason has the number of tries and what the last one gave: the exit code with the first line of `nft`'s standard error, `ended by a signal` or `a table is listed twice`.
@@ -1379,10 +1380,17 @@ Both count as an accept, because a program decides about the packet.
 Without these files, nftables 1.0.6 of Debian 12 and 1.0.2 of Ubuntu 22.04 print no target at all.
 The helper cannot tell such a rule from one that only counts packets, so it does not see that the rule can let a packet in.
 
-*   **Unit.** The unit comes from the `0::` line of `/proc/<pid>/cgroup` of each process that holds the socket: the outermost part of the path that ends in `.service` or `.scope`, so a service cannot take another name with a folder of its own.
-    Pid 1 does not count when another process holds the socket too, as with socket activation.
-    The unit is `-` when `ss` names no process, a process has gone, the processes have different units, or the process name does not let the helper read the line for certain.
-    A process chooses its own name.
+*   **Unit.** `ss --cgroup` prints the path of the control group that opened the socket.
+    The unit is the outermost part of that path that ends in `.service`, `.socket` or `.scope`, so a service cannot take another name with a folder of its own.
+    A socket that systemd opened has the name of the socket unit: port 22 of Ubuntu 24.04 has `ssh.socket`.
+    The unit is `-`, "service unknown", in these cases:
+    *   The path has no unit, or `ss` prints no path.
+    *   `ss` finds no folder for the control group, because the unit has ended or because another folder went away while `ss` looked.
+        The helper then runs `ss` again, at most 3 times in all.
+    *   `ss` has no `--cgroup`, as on Ubuntu 20.04, where every unit is `-`.
+    A socket of the kernel, such as the one of WireGuard, has the unit that made it, for as long as that unit has a control group.
+    Nothing tells it from a socket of a program.
+    So `firewall-unexpected-listener` does not find WireGuard from `systemd-networkd.service`, or from `networking.service` while its control group exists, because it expects both units.
 *   **Ruled.** An accept that an input base chain reaches names the port for that protocol, by a value, a range, a set or a verdict map, and can let in a new packet from another interface than `lo`.
     The value is `yes` only when such an accept is there for each address family that the socket serves, so a rule for IPv4 only does not rule the port of an IPv6 socket.
     The addresses `*`, `[::]` and an IPv4-mapped address count for both families.
@@ -1713,9 +1721,11 @@ Three types compare the target after the step with the target before it:
         Each closes at once, with nothing sent.
         A connection that opens counts as accepted.
         The record gives the number of ports over the 64, which are still compared by `listening_ports`.
-    *   The port of the scope file and the ports of `ssh.service` get no connection.
+    *   The port of the scope file and the TCP ports of `ssh.service` and `ssh.socket` get no connection.
         `ssh_reconnect` tests the login there, and `ufw limit` counts the connections to that port.
         Behind a port forward, the two can differ.
+        When no TCP port has one of the two units, one of the ports with the unit `-` can be the SSH port, so none of them gets a connection.
+        `listening_ports` still compares them.
     *   The plan's expected closed ports are left out, for TCP and UDP.
 *   **`units_unchanged`.** Before the step, the fix flow reads `active_units`, and it reads them again after the step.
     The check compares the services that were `active`, `reloading` or `refreshing` before the step.
@@ -1751,15 +1761,17 @@ Some ports and services end in normal use, and a fix must not be reversed for th
 | The service `user@<uid>.service`, and the ports of such a service or of a `session-<id>.scope` | It ends when the person logs out |
 | A service that a socket with `Accept=yes` started for one IPv4 or IPv6 connection, and its ports. Its instance name is `<n>-<address>:<port>-<address>:<port>`, with the socket's cookie after `<n>` in newer versions of systemd | It ends with its connection, which can be the gateway's own. The name for an `AF_UNIX` socket, `<n>-<pid>-<uid>`, is only numbers, so such a service is compared |
 | `systemd-hostnamed.service`, `systemd-localed.service`, `systemd-timedated.service`, `systemd-machined.service`, `packagekit.service` and `fwupd.service`, when the service is only gone | They stop by themselves when nothing uses them. A failure or a restart still counts |
-| A UDP port from 32768 to 60999, except 51820 with the owner `-` | It can be the socket of a client, such as a DNS query. The owner `-` can be the kernel, and also a process that ended during the read or processes of two units. Port 51820 is the usual port of WireGuard, whose socket the kernel owns |
+| A UDP port from 32768 to 60999, except 51820 | It can be the socket of a client, such as a DNS query. Port 51820 is the usual port of WireGuard, whose socket the kernel owns. The unit does not tell such a socket from another one, so the port is compared for every unit that the first two rows do not leave out |
 
-Three limits follow from this list:
+Five limits follow from this list:
 
 *   A TCP port that a service opens for one transfer, such as a passive FTP data port, is compared.
     When it closes, the check fails and the step is reversed.
 *   The UDP range is the default of Linux, and no fact gives the range of the target.
     On a target with another `net.ipv4.ip_local_port_range`, the socket of a client outside the default range can fail the check, and the step is reversed.
 *   A WireGuard port from 32768 to 60999 other than 51820 is not compared, so its loss is not seen.
+*   A client socket that gets port 51820 by chance counts as a lost port when it ends, and the step is reversed.
+*   A WireGuard port that a person made in a login session is not compared while that session is open, because its unit is the session.
 
 **When the reads run.** A plan can wait for days, so `fix_plan` reads no state for these checks.
 `fix_approve` reads it after its other refusals, immediately before the plan starts: one batch with every fact of the plan's checks, which ends within 30 seconds, then the connections to the ports.
@@ -2250,7 +2262,7 @@ The base design's table holds, with these changes:
 | The tool machine's root | Everything above. When an approver signs on the tool's machine with a key file, steal that key and passphrase and sign any table entry. When an approver signs here with a hardware key, pass a block of its choice to the key at each touch | Sign without the key when approvers read and sign the block off the machine. Copy a hardware key |
 | An approver's key | Sign any plan for every target where it is enrolled, until it is removed there | Reach a target without the gateway's and executor's keys, or apply a step outside the tables |
 | A check file in a merged pull request | Name a table entry that approvers then sign. Turn a finding into a false clean through a wrong comparison | Reach a target without the helper's tables and a signature. A pull request needs review, the range test, and for a table change the spec review of AGENTS.md rule 3 |
-| The helper has a flaw | Possibly run code as root on that target. In the check service or the file reader only read files ([seawall.md](seawall.md), "Threat model") | |
+| The helper has a flaw | Possibly run code as root on that target. In the check service, the file reader or the SSH reader only read files, and in the firewall reader change the firewall ([seawall.md](seawall.md), "Threat model") | |
 | Advisory data | See [check_library_advisories.md](check_library_advisories.md) | Change a target |
 
 Every step type runs under the lock-out guard, with the boot-time reverse.
@@ -2356,7 +2368,7 @@ After a failed case, the program also reads the state of the apt jobs of the `de
 | `way-in` | On each machine: the sockets have the state, group and mode of helper/install.md. `seawall-read`, `seawall-write` and `nobody` reach only the sockets of their own, and no account can change its key file or login folder. A killed service gives exit 4. A live one has a time limit of 5 minutes. After 300 connections in 2 seconds, `seawall-check.socket` is active and answers | built |
 | `way-in-cut` | On each `planted` machine: the SSH connection of a signed `apply` with a guard delay breaks while the `apply` waits for the lock. The change appears, and the timer reverses it | built |
 | `way-in-old` | On one `planted` machine, with the key lines, the `sudo` rule and the home folders of an earlier version beside the new helper: every call over SSH exits 64 with the reason. The case puts the new way in back | built |
-| `check-service` | On each machine: a batch of every built fact through `seawall-check.socket` has the statuses and values of the helper as root, with closed files, a home folder in `/var/tmp` and a folder of `PATH` in `/tmp`. The file reader refuses each path outside its list, and a closed path gives "cannot read". A service with one right too many, another user or no filter answers `sandbox_missing`. An attack program in the place of the helper can do exactly what the table of docs/threat-model.md says | built |
+| `check-service` | On each machine: a batch of every built fact through `seawall-check.socket` has the statuses and values of the helper as root, with closed files, an sshd drop-in of mode 0600, a home folder in `/var/tmp` and a folder of `PATH` in `/tmp`. A service whose inner control group is named `ssh.service` keeps its own name in `listening_ports`. The three readers refuse each word and path outside their lists, and a closed path gives "cannot read". A service with one right too many or too few, another user or no filter answers `sandbox_missing`. An attack program in the place of the helper can do exactly what the table of docs/threat-model.md says | built |
 | `two-keys` | Two `config_set` plans on two keys of `login.defs`: the second gets `busy` until the first is confirmed, and each reverse restores its own bytes | not built yet |
 | `group-run` | Three signed plans with a forced health failure in the second: the first applied, the second reversed, the third `not_started` | not built yet |
 | `allow-file` | With an allow file that lists one setting id, the helper refuses another with `not_allowed_here`. An invalid allow file refuses every `apply` | not built yet |

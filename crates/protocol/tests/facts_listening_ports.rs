@@ -7,7 +7,7 @@ use protocol::facts::Fact;
 use protocol::parse::ParseError;
 use protocol::parse::cgroup::unit;
 use protocol::parse::nft_input::RuledPorts;
-use protocol::parse::ss::sockets;
+use protocol::parse::ss::{Owner, sockets};
 
 use common::{
     Serves, V4, V6, fixture, holds_no_secret, input, open_chain, ruled, socket, takes_no_argument,
@@ -22,6 +22,12 @@ const SOCKET_FORM: ParseError = ParseError("ss printed a socket of an unexpected
 
 const BOTH: Serves = (true, true);
 
+fn unit_of(name: &str) -> Owner {
+    Owner::Unit(name.to_string())
+}
+
+/// The recordings are from systemd containers of the three releases, with the check service's account and
+/// unit. `ss` of Ubuntu 20.04 has no `--cgroup`.
 #[test]
 fn fixtures_sockets() {
     let read = |name| {
@@ -30,71 +36,80 @@ fn fixtures_sockets() {
         s.dedup();
         s
     };
+    let (ssh, resolved) = (
+        || unit_of("ssh.service"),
+        || unit_of("systemd-resolved.service"),
+    );
     assert_eq!(
-        read("debian-clean.ss-Hlntup"),
+        read("debian-13.ss-Hlntu--cgroup"),
         [
-            socket("tcp", 22, false, V4, &[771]),
-            socket("tcp", 22, false, BOTH, &[771]),
-            socket("tcp", 53, true, V4, &[365]),
-            socket("tcp", 5355, false, V4, &[365]),
-            socket("tcp", 5355, false, BOTH, &[365]),
-            socket("udp", 53, true, V4, &[365]),
-            socket("udp", 68, false, V4, &[649]),
-            socket("udp", 5355, false, V4, &[365]),
-            socket("udp", 5355, false, BOTH, &[365]),
+            socket("tcp", 22, false, V4, ssh()),
+            socket("tcp", 22, false, BOTH, ssh()),
+            socket("tcp", 53, true, V4, resolved()),
+            socket("tcp", 5355, false, V4, resolved()),
+            socket("tcp", 5355, false, BOTH, resolved()),
+            socket("udp", 53, true, V4, resolved()),
+            socket("udp", 5355, false, V4, resolved()),
+            socket("udp", 5355, false, BOTH, resolved()),
+        ]
+    );
+    let ssh = || unit_of("ssh.socket");
+    assert_eq!(
+        read("ubuntu-24.04.ss-Hlntu--cgroup"),
+        [
+            socket("tcp", 22, false, V4, ssh()),
+            socket("tcp", 22, false, BOTH, ssh()),
+            socket("tcp", 53, true, V4, resolved()),
+            socket("udp", 53, true, V4, resolved()),
         ]
     );
     assert_eq!(
-        read("ubuntu-clean.ss-Hlntup"),
+        read("ubuntu-20.04.ss-Hlntu"),
         [
-            socket("tcp", 22, false, V4, &[1, 995]),
-            socket("tcp", 22, false, BOTH, &[1, 995]),
-            socket("tcp", 53, true, V4, &[494]),
-            socket("udp", 53, true, V4, &[494]),
-            socket("udp", 68, false, V4, &[666]),
+            socket("tcp", 22, false, V4, Owner::Unknown),
+            socket("tcp", 22, false, BOTH, Owner::Unknown),
+            socket("tcp", 53, true, V4, Owner::Unknown),
+            socket("udp", 53, true, V4, Owner::Unknown),
         ]
     );
 }
 
+/// The fault: a control group whose name an account chose names another unit, or a socket with no
+/// control group fails the whole fact or asks for a new run.
 #[test]
-fn sockets_owners() {
-    let one = |users: &str| {
+fn sockets_owner() {
+    let one = |rest: &str| {
         let text = format!(
-            "tcp   LISTEN 0      128   0.0.0.0:22 0.0.0.0:* {users}\nudp UNCONN 0 0 [::1]:53 [::]:*\n"
+            "tcp   LISTEN 0      128   0.0.0.0:22 0.0.0.0:* {rest}\nudp UNCONN 0 0 [::1]:53 [::]:*\n"
         );
-        let s = sockets(&text).unwrap_or_else(|e| panic!("{users:?}: {e}"));
-        assert_eq!(s.len(), 2, "{users:?}");
-        assert_eq!(s[1], socket("udp", 53, true, V6, &[]), "{users:?}");
-        assert!(!s[0].local);
-        s[0].pids.clone()
+        let s = sockets(&text).unwrap_or_else(|e| panic!("{rest:?}: {e}"));
+        assert_eq!(s.len(), 2, "{rest:?}");
+        assert_eq!(
+            s[1],
+            socket("udp", 53, true, V6, Owner::Unknown),
+            "{rest:?}"
+        );
+        s[0].owner.clone()
     };
-    for (users, want) in [
-        ("users:((\"sshd\",pid=7,fd=3))", &[7][..]),
-        ("users:((\"sshd\",pid=7,fd=3))  ", &[7]),
-        ("users:((\"a b\",pid=7,fd=3))", &[7]),
-        ("users:((\"a),(b\",pid=7,fd=3))", &[7]),
+    for (rest, want) in [
+        ("cgroup:/system.slice/ssh.service  ", unit_of("ssh.service")),
+        // As `ss` prints the groups that an account made below a unit of its own.
         (
-            "users:((\"b\",pid=9,fd=3),(\"a\",pid=7,fd=3),(\"a\",pid=7,fd=4))",
-            &[7, 9],
+            "cgroup:/system.slice/evil.service/a b cgroup:/system.slice/ssh.service",
+            unit_of("evil.service"),
         ),
-        ("", &[]),
-        // The process name `",pid=1,fd=3`, as `ss` prints it.
-        ("users:((\"\",pid=1,fd=3\",pid=560,fd=3))", &[]),
-        ("users:((\"a\",pid=1,fd=3),\",pid=560,fd=3))", &[]),
-        ("users:((\"a\"b\",pid=7,fd=3))", &[]),
-        ("users:((\"a\",pid=7,fd=3)", &[]),
-        ("users:((\"a\",pid=7", &[]),
-        ("users:((\"a\",pid=,fd=3))", &[]),
-        ("users:((\"a\",pid=99999999999,fd=3))", &[]),
-        ("users:((\"a\",pid=7,fd=3)) x", &[]),
-        ("ino:5", &[]),
-        // A line feed in a name. The rest of the name looks like the start of a line of `ss`.
-        ("users:((\"x\ny\",pid=7,fd=3))", &[]),
-        ("users:((\"\ntcp LISTEN\",pid=7,fd=3))", &[]),
-        ("users:((\"\ntcp LISTEN 0 0\",pid=7,fd=3))", &[]),
-        ("users:((\"\n\n\",pid=7,fd=3))", &[]),
+        (
+            "cgroup:/user.slice/user-7.slice/user@7.service/unreachable:1/ssh.socket",
+            unit_of("user@7.service"),
+        ),
+        ("cgroup:/", Owner::Unknown),
+        ("cgroup:unreachable:e94", Owner::Unreachable),
+        ("", Owner::Unknown),
+        ("cgroup:", Owner::Unknown),
+        ("cgroup:ssh.service", Owner::Unknown),
+        ("ino:5 cgroup:/system.slice/ssh.service", Owner::Unknown),
     ] {
-        assert_eq!(one(users), want, "{users:?}");
+        assert_eq!(one(rest), want, "{rest:?}");
     }
 }
 
@@ -117,7 +132,7 @@ fn sockets_addresses() {
         let text = format!("tcp LISTEN 0 128 {local} *:*\n");
         assert_eq!(
             sockets(&text),
-            Ok(vec![socket("tcp", port, want, serves, &[])]),
+            Ok(vec![socket("tcp", port, want, serves, Owner::Unknown)]),
             "{local}"
         );
     }
@@ -133,6 +148,7 @@ fn sockets_refuses() {
         "udp LISTEN 0 128 0.0.0.0:22 0.0.0.0:*\n",
         "tcp LISTEN 0 x 0.0.0.0:22 0.0.0.0:*\n",
         "tcp LISTEN 0 128\n",
+        "tcp LISTEN 0 128 0.0.0.0:22 0.0.0.0:* cgroup:/a\nb.service\n",
         // Cut off after the local address.
         "tcp LISTEN 0 128 0.0.0.0:22\n",
         "tcp LISTEN 0 128 0.0.0.0:0 0.0.0.0:*\n",
@@ -153,43 +169,43 @@ fn sockets_refuses() {
 
 #[test]
 fn cgroup_units() {
-    let long = format!("0::/{}.service\n", "a".repeat(248));
-    for (text, want) in [
-        ("0::/system.slice/ssh.service\n", Some("ssh.service")),
-        ("0::/init.scope\n", Some("init.scope")),
+    let long = format!("/{}.service", "a".repeat(248));
+    for (path, want) in [
+        ("/system.slice/ssh.service", Some("ssh.service")),
+        ("/system.slice/ssh.socket", Some("ssh.socket")),
+        ("/init.scope", Some("init.scope")),
         (
-            "0::/system.slice/system-getty.slice/getty@tty1.service",
+            "/system.slice/system-getty.slice/getty@tty1.service",
             Some("getty@tty1.service"),
         ),
         (
-            "0::/user.slice/user-1000.slice/user@1000.service/app.slice/x.service\n",
+            "/user.slice/user-1000.slice/user@1000.service/app.slice/x.service",
             Some("user@1000.service"),
         ),
         (
-            "0::/user.slice/user-1000.slice/session-3.scope\n",
+            "/user.slice/user-1000.slice/session-3.scope",
             Some("session-3.scope"),
         ),
-        // A service that names an inner folder after another service.
+        // A service that names an inner folder after another unit.
         (
-            "0::/system.slice/evil.service/ssh.service\n",
+            "/system.slice/evil.service/ssh.service",
             Some("evil.service"),
         ),
         (
-            "1:name=systemd:/system.slice/a.service\n0::/system.slice/b.service\n",
-            Some("b.service"),
+            "/system.slice/evil.service/ssh.socket",
+            Some("evil.service"),
         ),
-        ("0::/a\\x2db.service\n", Some("a\\x2db.service")),
+        ("/a\\x2db.service", Some("a\\x2db.service")),
         // A bad outer name is not passed over for an inner one.
-        ("0::/a b.service/ssh.service\n", None),
-        ("0::/.service\n", None),
-        ("0::/\n", None),
-        ("0::/user.slice\n", None),
-        ("0::/docker/ssh.service.d\n", None),
-        ("12:pids:/system.slice/ssh.service\n", None),
+        ("/a b.service/ssh.service", None),
+        ("/.service", None),
+        ("/", None),
+        ("/user.slice", None),
+        ("/docker/ssh.service.d", None),
         ("", None),
         (long.as_str(), None),
     ] {
-        assert_eq!(unit(text), want, "{text:?}");
+        assert_eq!(unit(path), want, "{path:?}");
     }
 }
 
@@ -267,10 +283,10 @@ fn ruled_ports_of_each_family() {
     ] {
         let r = RuledPorts::read(&ruleset).unwrap();
         for local in [false, true] {
-            let got = [V4, V6, BOTH].map(|f| r.has(&socket("tcp", port, local, f, &[])));
+            let got = [V4, V6, BOTH].map(|f| r.has(&socket("tcp", port, local, f, Owner::Unknown)));
             assert_eq!(got, want, "{ruleset}");
         }
-        let none = socket("tcp", port, false, (false, false), &[]);
+        let none = socket("tcp", port, false, (false, false), Owner::Unknown);
         assert!(!r.has(&none));
     }
 }
@@ -283,7 +299,13 @@ fn no_secret_in_any_output() {
             format!("{:?}", unit(text)),
             format!(
                 "{:?}",
-                RuledPorts::read(text).map(|r| r.has(&socket("tcp", 22, false, V4, &[])))
+                RuledPorts::read(text).map(|r| r.has(&socket(
+                    "tcp",
+                    22,
+                    false,
+                    V4,
+                    Owner::Unknown
+                )))
             ),
         ]
     });

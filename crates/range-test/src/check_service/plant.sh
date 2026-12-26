@@ -5,7 +5,8 @@ set -eu
 kept=/var/lib/seawall-range-kept
 mkdir -m 0700 "$kept"
 # Every path that this script makes or changes, a folder before its files.
-for path in etc/ssh/ssh_host_seawall_case_key etc/environment etc/security/limits.d \
+for path in etc/ssh/ssh_host_seawall_case_key etc/ssh/sshd_config.d \
+  etc/ssh/sshd_config.d/zz-seawall-range.conf etc/environment etc/security/limits.d \
   etc/security/limits.d/zz-seawall-range.conf etc/sudoers.d etc/sudoers.d/seawall-range \
   etc/rsyslog.conf etc/rsyslog.d etc/rsyslog.d/seawall-range.conf \
   etc/chrony etc/chrony/chrony.conf etc/chrony/conf.d etc/chrony/conf.d/seawall-range.conf \
@@ -27,6 +28,31 @@ closed() {
 # No key, and a name that sshd does not read. The host keys of the machine stay as they are.
 echo "# Seawall range: not a key." >/etc/ssh/ssh_host_seawall_case_key
 chmod 0644 /etc/ssh/ssh_host_seawall_case_key
+# A drop-in as cloud images have one, which only root can read. Its block is about no account that logs in.
+closed /etc/ssh/sshd_config.d/zz-seawall-range.conf <<EOF
+Match User seawall-range
+  MaxSessions 7
+EOF
+chmod 0600 /etc/ssh/sshd_config.d/zz-seawall-range.conf
+# sshd as root needs this folder for -T, and the SSH reader does not. It stays: systemd makes the same one.
+install -d -m 0755 /run/sshd
+# A service that may make control groups, and gives its own one the name of the SSH server.
+cat >/run/systemd/system/seawall-range-cgroup.service <<'EOF'
+[Unit]
+Description=Seawall range: a listener in a control group with the name of another service
+
+[Service]
+Delegate=yes
+ExecStart=/bin/sh -c 'group="/sys/fs/cgroup$$(cut -d: -f3 /proc/self/cgroup)/ssh.service" && mkdir "$$group" && echo $$$$ >"$$group/cgroup.procs" && exec perl -MIO::Socket::INET -e "@kept = IO::Socket::INET->new(LocalAddr => q(127.0.0.1:19533), Listen => 1) or die; sleep"'
+EOF
+systemctl daemon-reload
+systemctl start seawall-range-cgroup.service
+tries=0
+until ss -Hltn | grep -qF 127.0.0.1:19533; do
+  tries=$((tries + 1))
+  [ "$tries" -lt 50 ] || { echo "the planted listener does not start" >&2; exit 1; }
+  sleep 0.1
+done
 closed /etc/security/limits.d/zz-seawall-range.conf <<EOF
 * hard core 4242
 EOF

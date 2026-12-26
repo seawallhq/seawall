@@ -455,7 +455,8 @@ warning: the record cannot be read to its end, so it can hide an open plan. Look
 Then it prints the commands that remove what the tool placed on each target. Run them as root on each target:
 
 ```sh
-systemctl disable --now seawall-check.socket seawall-files.socket seawall-check-root.socket seawall-fix-ssh.socket seawall-fix-account.socket seawall-fix-firewall.socket
+systemctl disable --now seawall-check.socket seawall-files.socket seawall-check-root.socket seawall-read-ssh.socket seawall-fix-ssh.socket seawall-fix-account.socket seawall-fix-firewall.socket
+systemctl disable --now seawall-read-firewall.socket
 while systemctl list-units --plain --no-legend --state=activating,active,deactivating 'seawall-fix-*@*.service' | grep -q .; do sleep 1; done
 /usr/local/sbin/seawall-helper inspect pending
 systemctl --no-pager --full list-timers 'seawall-reverse-*'
@@ -463,13 +464,15 @@ systemctl --no-pager --full list-timers 'seawall-reverse-*'
 # WARNING: a plan with a timer still waits for its confirm. The next command stops its automatic undo, so its step then stays
 systemctl stop 'seawall-reverse-*.timer'
 while systemctl list-units --plain --no-legend --state=activating,active,deactivating 'seawall-reverse-*.service' | grep -q .; do sleep 1; done
-systemctl stop 'seawall-check@*.service' 'seawall-files@*.service' 'seawall-check-root@*.service'
+systemctl stop 'seawall-check@*.service' 'seawall-files@*.service' 'seawall-check-root@*.service' 'seawall-read-ssh@*.service' 'seawall-read-firewall@*.service'
 systemctl disable seawall-firewall.service
 userdel seawall-read
 userdel seawall-write
 userdel seawall-check
 userdel seawall-files
-rm -f /usr/local/sbin/seawall-helper /etc/sudoers.d/seawall /etc/systemd/system/seawall-check.socket /etc/systemd/system/seawall-check@.service /etc/systemd/system/seawall-files.socket /etc/systemd/system/seawall-files@.service /etc/systemd/system/seawall-check-root.socket /etc/systemd/system/seawall-check-root@.service /etc/systemd/system/seawall-fix-ssh.socket /etc/systemd/system/seawall-fix-ssh@.service /etc/systemd/system/seawall-fix-account.socket /etc/systemd/system/seawall-fix-account@.service /etc/systemd/system/seawall-fix-firewall.socket /etc/systemd/system/seawall-fix-firewall@.service /etc/systemd/system/seawall-firewall.service /etc/systemd/system/nftables.service.d/00-seawall.conf /etc/systemd/system/nftables.service.d/seawall.conf /etc/systemd/system/nftables.service.d/seawall-path.conf /etc/seawall-target/.lock
+userdel seawall-read-ssh
+userdel seawall-read-firewall
+rm -f /usr/local/sbin/seawall-helper /etc/sudoers.d/seawall /etc/systemd/system/seawall-check.socket /etc/systemd/system/seawall-check@.service /etc/systemd/system/seawall-files.socket /etc/systemd/system/seawall-files@.service /etc/systemd/system/seawall-check-root.socket /etc/systemd/system/seawall-check-root@.service /etc/systemd/system/seawall-read-ssh.socket /etc/systemd/system/seawall-read-ssh@.service /etc/systemd/system/seawall-read-firewall.socket /etc/systemd/system/seawall-read-firewall@.service /etc/systemd/system/seawall-fix-ssh.socket /etc/systemd/system/seawall-fix-ssh@.service /etc/systemd/system/seawall-fix-account.socket /etc/systemd/system/seawall-fix-account@.service /etc/systemd/system/seawall-fix-firewall.socket /etc/systemd/system/seawall-fix-firewall@.service /etc/systemd/system/seawall-firewall.service /etc/systemd/system/nftables.service.d/00-seawall.conf /etc/systemd/system/nftables.service.d/seawall.conf /etc/systemd/system/nftables.service.d/seawall-path.conf /etc/seawall-target/.lock
 systemctl daemon-reload
 rm -rf /run/seawall-target /etc/seawall-target/login /var/lib/seawall-read /var/lib/seawall-write
 rm -rf /etc/seawall-target/nftables
@@ -479,7 +482,7 @@ rm -rf /var/lib/seawall-pending
 
 Run them in this order, because a fix that runs when you start must not lose its undo:
 
-*   The first command closes the sockets of the way in, so no new call starts. The loop after it waits for the fixes that run. systemd ends each of them after 5 minutes at most.
+*   The first two commands close the sockets of the way in, so no new call starts. The socket of the firewall reader has a command of its own, because a target can lack it. The loop after them waits for the fixes that run. systemd ends each of them after 5 minutes at most.
 *   `inspect pending` lists each plan that is still on the target, and `list-timers` lists the guard timers. A plan with a timer has no confirmation yet. A plan without a timer can be unconfirmed too. A restart of the target ends the timers, and a plan of `account_lock` can have none. Stop there. Run `/usr/local/sbin/seawall-helper reverse <plan id>` for each plan that must not stay. The step of a plan with a timer has no automatic undo once you go on.
 *   The next command stops the guard timers, so none fires later and runs a helper that is gone. The loop after it waits for a reverse that has started.
 *   `systemctl disable seawall-firewall.service` turns off the unit that loads the firewall tables when the target boots.

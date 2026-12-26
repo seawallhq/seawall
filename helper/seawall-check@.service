@@ -4,14 +4,19 @@
 # hand. helper/install.md has the steps.
 #
 # It runs as the account seawall-check with no capability, and it holds the parsers. It asks
-# seawall-files.socket for a closed file and seawall-check-root.socket for a fact that needs root. The
-# helper checks its own rights first. With one right too many it answers "sandbox_missing" and reads
-# nothing.
+# seawall-files.socket for a closed file, seawall-read-ssh.socket for the SSH configuration,
+# seawall-read-firewall.socket for the firewall rules and seawall-check-root.socket for a fact that needs
+# root. The helper checks its own rights first. With one right too many it answers "sandbox_missing" and
+# reads nothing.
 #
 # A folder that a directive replaces or hides looks empty to the service, and a fact would then say
 # that a file is missing. So these four are not here: PrivateTmp=, PrivateDevices=,
 # ProtectKernelModules= and ProtectKernelLogs=. DevicePolicy=, ReadOnlyPaths= and SystemCallFilter=
 # do their work. It keeps the network, because "getent passwd" can ask a source of accounts there.
+#
+# name_to_handle_at is not in SystemCallFilter=, because "ss --cgroup" needs it to name the unit of a
+# port. It gives a number for a path that the service can already reach. The call that opens a file by
+# that number, open_by_handle_at, stays refused and needs a capability that this service does not have.
 #
 # RuntimeMaxSec= ends a run that hangs. The answer then has no last frame, and the front says that the
 # result is unknown.
@@ -45,6 +50,6 @@ MemoryDenyWriteExecute=yes
 ProtectClock=yes
 ProtectHostname=yes
 SystemCallArchitectures=native
-SystemCallFilter=~open_by_handle_at name_to_handle_at @mount @debug @module @reboot @swap @raw-io @clock @cpu-emulation @obsolete syslog
+SystemCallFilter=~open_by_handle_at @mount @debug @module @reboot @swap @raw-io @clock @cpu-emulation @obsolete syslog
 SystemCallErrorNumber=EPERM
 UMask=0077

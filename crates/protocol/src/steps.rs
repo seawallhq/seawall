@@ -665,6 +665,8 @@ mod tests {
                 "seawall-write",
                 "seawall-check",
                 "seawall-files",
+                "seawall-read-ssh",
+                "seawall-read-firewall",
             ]
         );
         assert_eq!(
@@ -678,6 +680,8 @@ mod tests {
                 "seawall-write",
                 "seawall-check",
                 "seawall-files",
+                "seawall-read-ssh",
+                "seawall-read-firewall",
             ]
         );
     }

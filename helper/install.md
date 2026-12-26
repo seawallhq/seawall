@@ -55,17 +55,17 @@ usermod -p '*' seawall-read
 usermod -p '*' seawall-write
 ```
 
-Two more accounts are only for services on the target:
+Three more accounts are only for services on the target:
 
 ```sh
-for account in seawall-check seawall-files; do
+for account in seawall-check seawall-files seawall-read-ssh; do
   useradd --system --user-group --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin "$account"
 done
 ```
 
-The service that reads the facts runs as `seawall-check`, and the file reader runs as `seawall-files`. "The way in" below describes both. The accounts have no password, no login shell and no key, so nobody can log in to them.
+The service that reads the facts runs as `seawall-check`, the file reader as `seawall-files` and the SSH reader as `seawall-read-ssh`. "The way in" below describes them. Step 4 makes one more account, for the firewall reader. The accounts have no password, no login shell and no key, so nobody can log in to them.
 
-Never add one of them to a group, and never run anything else as `seawall-files`. The two services check their own rights and groups at each start, but they cannot see another process.
+Never add one of them to a group, and never run anything else as one of them. The services check their own rights and groups at each start, but they cannot see another process.
 
 ## 3. Install the helper
 
@@ -128,9 +128,9 @@ If the folder does not exist, or if it holds only `.lock`, `ssh`, `account` and 
     ```
 
 6.  Install the binary as above, then do "Install the firewall boot unit" again.
-7.  If `seawall-check` and `seawall-files` do not exist yet, make them with the last command block of step 2. Then do step 4 of this guide, which installs the sockets and their services. If `dbus` is not installed, install it with `apt-get install dbus`.
+7.  Make each of the accounts `seawall-check`, `seawall-files` and `seawall-read-ssh` that does not exist yet, with the last command block of step 2. The command leaves an account that exists as it is. Then do step 4 of this guide, which installs the sockets and their services. If `dbus` is not installed, install it with `apt-get install dbus`.
 
-    Between step 6 and the end of this step, each check fails. The reason is `sandbox_missing` when the new helper still has the old unit.
+    Between step 6 and the end of this step, each check fails. The reason is `sandbox_missing` when the new helper still has the old unit. With units from before the SSH reader and the firewall reader, the reason of their facts is `cannot reach` with the socket.
 8.  Give the two accounts login folders that root owns:
 
     ```sh
@@ -181,15 +181,20 @@ An earlier helper cannot read the state of this one. Finish each plan of this he
 5.  Close the way in and remove it. An earlier helper does not know it and refuses each of its calls:
 
     ```sh
-    systemctl disable --now seawall-check.socket seawall-files.socket seawall-check-root.socket seawall-fix-ssh.socket seawall-fix-account.socket seawall-fix-firewall.socket
-    systemctl stop 'seawall-check@*.service' 'seawall-files@*.service' 'seawall-check-root@*.service'
+    systemctl disable --now seawall-check.socket seawall-files.socket seawall-check-root.socket seawall-read-ssh.socket seawall-fix-ssh.socket seawall-fix-account.socket seawall-fix-firewall.socket
+    systemctl disable --now seawall-read-firewall.socket
+    systemctl stop 'seawall-check@*.service' 'seawall-files@*.service' 'seawall-check-root@*.service' 'seawall-read-ssh@*.service' 'seawall-read-firewall@*.service'
     rm -f /etc/systemd/system/seawall-check.socket /etc/systemd/system/seawall-check@.service
     rm -f /etc/systemd/system/seawall-files.socket /etc/systemd/system/seawall-files@.service
     rm -f /etc/systemd/system/seawall-check-root.socket /etc/systemd/system/seawall-check-root@.service
+    rm -f /etc/systemd/system/seawall-read-ssh.socket /etc/systemd/system/seawall-read-ssh@.service
+    rm -f /etc/systemd/system/seawall-read-firewall.socket /etc/systemd/system/seawall-read-firewall@.service
     rm -f /etc/systemd/system/seawall-fix-*.socket /etc/systemd/system/seawall-fix-*@.service
     systemctl daemon-reload
     userdel seawall-check
     userdel seawall-files
+    userdel seawall-read-ssh
+    userdel seawall-read-firewall
     ```
 
 6.  Give the accounts home folders again, as the earlier version needs them:
@@ -295,14 +300,27 @@ On a target that has the boot unit of an earlier version, do the same steps agai
 ## 4. Install the way in
 
 ```sh
-for unit in seawall-check seawall-files seawall-check-root seawall-fix-ssh seawall-fix-account seawall-fix-firewall; do
+for unit in seawall-check seawall-files seawall-check-root seawall-read-ssh seawall-fix-ssh seawall-fix-account seawall-fix-firewall; do
   install -o root -g root -m 0644 "$unit.socket" "$unit@.service" /etc/systemd/system/
 done
 systemctl daemon-reload
-systemctl enable --now seawall-check.socket seawall-files.socket seawall-check-root.socket seawall-fix-ssh.socket seawall-fix-account.socket seawall-fix-firewall.socket
+systemctl enable --now seawall-check.socket seawall-files.socket seawall-check-root.socket seawall-read-ssh.socket seawall-fix-ssh.socket seawall-fix-account.socket seawall-fix-firewall.socket
 ```
 
 The mode and the group of each socket file decide which account can connect. "The way in" below says what each socket takes. The accounts need no rule of `sudo`.
+
+The firewall reader has a command block of its own, because of its right. The kernel shows the firewall rules only to a process with the capability `CAP_NET_ADMIN`. With this right, a process can also change or delete every firewall rule of the server. The service runs one fixed command, `nft list ruleset`, and parses nothing. Its unit takes every other right away:
+
+```sh
+useradd --system --user-group --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin seawall-read-firewall
+install -o root -g root -m 0644 seawall-read-firewall.socket seawall-read-firewall@.service /etc/systemd/system/
+systemctl daemon-reload
+systemctl enable --now seawall-read-firewall.socket
+```
+
+If the account exists already, `useradd` says so and changes nothing. Go on with the next command.
+
+If you leave this block out, `firewall_input`, `listening`, `listening_ports` and `seawall_tables` exit 1 when they need the rules. They never say that the server has no rules. Each check that reads one of them is then `check_failed`, and Seawall makes no plan for the fix of `management-port-public`.
 
 ## 5. Install the public keys
 
@@ -431,8 +449,8 @@ sudo -u seawall-read /usr/local/sbin/seawall-helper ask inspect approver_keys
 It prints the keys of step 6. Then look at the sockets:
 
 ```sh
-systemctl is-enabled seawall-check.socket seawall-files.socket seawall-check-root.socket seawall-fix-ssh.socket seawall-fix-account.socket seawall-fix-firewall.socket
-systemctl is-active seawall-check.socket seawall-files.socket seawall-check-root.socket seawall-fix-ssh.socket seawall-fix-account.socket seawall-fix-firewall.socket
+systemctl is-enabled seawall-check.socket seawall-files.socket seawall-check-root.socket seawall-read-ssh.socket seawall-read-firewall.socket seawall-fix-ssh.socket seawall-fix-account.socket seawall-fix-firewall.socket
+systemctl is-active seawall-check.socket seawall-files.socket seawall-check-root.socket seawall-read-ssh.socket seawall-read-firewall.socket seawall-fix-ssh.socket seawall-fix-account.socket seawall-fix-firewall.socket
 stat -c '%n %U %G %a' /run/seawall-target/*.sock
 ```
 
@@ -445,6 +463,8 @@ The first command prints `enabled` once for each socket, and the second `active`
 /run/seawall-target/fix-account.sock root seawall-write 660
 /run/seawall-target/fix-firewall.sock root seawall-write 660
 /run/seawall-target/fix-ssh.sock root seawall-write 660
+/run/seawall-target/read-firewall.sock root seawall-check 660
+/run/seawall-target/read-ssh.sock root seawall-check 660
 ```
 
 If one of them differs, do step 4 again. If a line of `stat` still differs, run `systemctl restart` for that socket.
@@ -475,6 +495,8 @@ An SSH key of Seawall reaches the sockets of its account and nothing else. The f
 | --- | --- | --- | --- |
 | `check.sock` | `seawall-read` | `seawall-check@.service` | Every `inspect` |
 | `files.sock` | `seawall-check` | `seawall-files@.service` | A read of one file or one folder of a closed list |
+| `read-ssh.sock` | `seawall-check` | `seawall-read-ssh@.service` | `sshd -T`, or a read of `sshd_config`, one of its drop-ins or their folder |
+| `read-firewall.sock` | `seawall-check` | `seawall-read-firewall@.service` | `nft list ruleset`, as text or as JSON |
 | `check-root.sock` | `seawall-check` | `seawall-check-root@.service` | One `inspect` of a fact that needs root |
 | `fix-ssh.sock` | `seawall-write` | `seawall-fix-ssh@.service` | `apply` and `apply cancel` of `ssh_disable_password_login` |
 | `fix-account.sock` | `seawall-write` | `seawall-fix-account@.service` | `apply` and `apply cancel` of `account_lock` |
@@ -484,14 +506,16 @@ Each of the three fix sockets also takes `confirm` and `reverse`. `ask` picks th
 
 `ask inspect helper_checksum` uses no socket, because every account can read the helper file. So `seawall-write` gets this fact too, which the executor reads before each mode.
 
-A stolen write key still needs a signed plan for each `apply`. The fix services and `seawall-check-root@.service` run as root with every right of root. The sockets do not limit a fault in the helper there.
+A stolen write key still needs a signed plan for each `apply`. The fix services and `seawall-check-root@.service` run as root with every right of root. The sockets do not limit a fault in the helper there. The SSH fix and the account fix stay as strong as root.
 
 ### The services of the reads
 
-The check service, `seawall-check@.service`, reads and parses the files of the target. It runs as `seawall-check` with no right of root. It asks two other services for what it cannot read:
+The check service, `seawall-check@.service`, reads and parses the files of the target. It runs as `seawall-check` with no right of root. It asks four other services for what it cannot read:
 
 *   The file reader, `seawall-files@.service`, runs as `seawall-files`. Its one right is to read every file that it sees. It copies one file or lists one folder, and starts no program. It gives `/etc/shadow` without the password hashes.
-*   `seawall-check-root@.service` runs as root. It gives `ssh_password_login`, `sshd_option`, `sshd_host_keys`, `sshd_match_keywords`, `listening`, `listening_ports`, `firewall_input`, `seawall_tables`, `nonce`, `pending`, `approver_keys`, `sysctl`, `kmod`, `apparmor`, `apt_setting` and `grub_password`. It also gives `glob_meta journal_files`, because systemd closes the folder of a journal in `/run`.
+*   The SSH reader, `seawall-read-ssh@.service`, runs as `seawall-read-ssh`. It runs `sshd -T`, or copies `/etc/ssh/sshd_config` or a `.conf` file directly in `/etc/ssh/sshd_config.d`. It has the right to read every file that it sees, also the private host keys, and it has the network. Its unit hides only what `sshd` never needs, such as `/etc/shadow` and the sudo files.
+*   The firewall reader, `seawall-read-firewall@.service`, runs as `seawall-read-firewall`. It runs `nft list ruleset` and nothing else. Its one right can also change the firewall.
+*   `seawall-check-root@.service` runs as root. It gives `nonce`, `pending`, `approver_keys`, `sysctl`, `kmod`, `apparmor`, `apt_setting` and `grub_password`. It also gives `glob_meta journal_files`, because systemd closes the folder of a journal in `/run`.
 
 Five of these facts are about the kernel, the boot and apt. They need root for these reasons:
 
@@ -499,7 +523,9 @@ Five of these facts are about the kernel, the boot and apt. They need root for t
 *   `modprobe` and `apt-config` leave out a file that they cannot read, and still exit 0. The value is then wrong.
 *   `/boot/grub/grub.cfg` can hold a password. `grub_password` gives only `set` or `unset` to the check service.
 
-`ask` never connects to these two sockets, and no key reaches them.
+`ask` never connects to these four sockets, and no key reaches them.
+
+The check service parses the output of the SSH reader and the firewall reader. It names the unit of each listening port itself, with `ss --cgroup`, which needs no right.
 
 The file reader gives only these files:
 
@@ -514,12 +540,12 @@ The file reader gives only these files:
 
 It also lists the names, types, modes and owners in a fixed set of folders, such as `/etc/ssl/private` and `/var/log/audit`. It refuses every other path, a path through a link, and everything that is no regular file. So it refuses `/etc/security/opasswd`, `/etc/gshadow`, `/etc/chrony/chrony.keys`, the SSH host keys and the `.ssh` folder of root. The full list is `reader_gives` in [crates/protocol/src/tables.rs](../crates/protocol/src/tables.rs).
 
-A fact exits 1 when the check service cannot read a file and the file reader does not give it. In these cases, `seawall-helper inspect` as root still gives a value:
+A fact exits 1 when the check service cannot read a file and no reader gives it. In these cases, `seawall-helper inspect` as root still gives a value:
 
 *   A link or an include leads to a file outside the list above, which only root can read. For a link to a file in the list, the check service asks for that file.
 *   A link is in a folder that only root can open.
 *   A file or folder that only root can read is below `/run`, such as in `/run/systemd` or `/run/sysctl.d`, or is `/etc/ssh/ssh_config` or a file that it includes.
-*   Only root can open a folder, and the file reader does not list it. Examples are `/etc/ssh/sshd_config.d` for `glob_meta sshd_dropins` and a folder below `/root` in the `PATH` of root. One such folder of `PATH` ends the whole fact `root_path`.
+*   Only root can open a folder, and the file reader does not list it. An example is a folder below `/root` in the `PATH` of root. One such folder of `PATH` ends the whole fact `root_path`.
 *   Only root can read a file that packages install for every account, such as `/etc/group`, `/etc/os-release` or `/var/lib/dpkg/status`. When only root can read `/etc/passwd`, every fact ends with `sandbox_missing`.
 *   A path is in `/run/credentials` or `/run/systemd/incoming`, such as the home folder of an account. systemd changes both folders inside a service.
 *   An include line of sudo has a form that the helper does not read. "The facts" below gives the form.
@@ -527,18 +553,21 @@ A fact exits 1 when the check service cannot read a file and the file reader doe
 *   For `account_state`, the account comes from a directory on the network, such as LDAP, and has no line in `/etc/shadow`.
 *   The name of a closed file in `/etc/sudoers.d` is not valid UTF-8.
 *   A file or folder that only root can read has the mode 0000. The file reader takes it as hidden.
+*   For `sshd_host_keys`, a `HostKey` line names a file in a folder that only root can open, such as `/etc/ssh` with the mode 0700.
+*   For `sshd_match_keywords` and `ssh_password_login`, an `Include` line names a closed file outside `/etc/ssh/sshd_config.d`.
 *   For `unit` and `active_units`, the system bus does not run. `systemctl` reaches systemd through the bus when it does not run as root. The package `dbus` of step 1 has the bus.
 
 The value of `accounts` has one difference. For a home folder inside a folder that the check service cannot open, it has `closed` in place of the mode. The checks `accounts-home-owner-mode` and `accounts-home-exists` do not report such an account, also when its home folder is absent.
 
-Before it reads a request, each of the two services compares its own rights with those of its unit. When one differs, it answers `sandbox_missing: <what>` and exits 1. Examples are another user, another group, one right too many or too few, and no filter of system calls. The file reader also stops when it sees another file in `/run` than the ones that systemd puts there. When a service answers `sandbox_missing`, do step 4 again and look for a drop-in of the unit with `systemctl cat seawall-check@.service seawall-files@.service`. `id seawall-check` and `id seawall-files` show a group too many.
+Before it reads a request, the check service and each reader compares its own rights with those of its unit. When one differs, it answers `sandbox_missing: <what>` and exits 1. Examples are another user, another group, one right too many or too few, and no filter of system calls. The file reader and the firewall reader also stop when they see another file in `/run` than the ones that systemd puts there. When a service answers `sandbox_missing`, do step 4 again and look for a drop-in of the unit with `systemctl cat seawall-check@.service seawall-files@.service seawall-read-ssh@.service seawall-read-firewall@.service`. `id` with the name of an account, such as `id seawall-files`, shows a group too many.
 
 The limits are:
 
-*   `check.sock` takes 16 calls at the same time, `files.sock` and `check-root.sock` 64 each, and each fix socket 8. systemd closes a connection over the limit.
+*   `check.sock` takes 16 calls at the same time, `files.sock`, `read-ssh.sock`, `read-firewall.sock` and `check-root.sock` 64 each, and each fix socket 8. systemd closes a connection over the limit.
 *   systemd ends a call after 5 minutes. A timer that guards a fix is not part of the call, so it still reverses the fix.
 *   `ask` waits at most 10 seconds for a service to answer the connection, and 310 seconds for the result.
-*   The check service waits at most 10 seconds for each answer of the file reader. It waits for `seawall-check-root@.service` until 280 seconds after the start of the call.
+*   The check service waits at most 10 seconds for each file or folder from the file reader and the SSH reader. It waits for `sshd -T`, for `nft` and for `seawall-check-root@.service` until 280 seconds after the start of the call.
+*   An answer of the firewall reader has at most 64 MiB, and one of the other services 4 MiB. A larger one makes the fact exit 1 and is never cut in silence.
 *   The service waits at most 10 seconds for the whole request. It takes at most 64 words, 8,192 bytes of words and 65,537 bytes of input.
 
 Two failures belong to the way in:
@@ -555,7 +584,7 @@ After exit 4 of a check, run the check again. After exit 4 of a fix, "The saved 
 Each call leaves two lines in the journal, one before the run and one after it. To read them, run as root:
 
 ```sh
-journalctl -u 'seawall-check@*' -u 'seawall-files@*' -u 'seawall-check-root@*' -u 'seawall-fix-*@*'
+journalctl -u 'seawall-check@*' -u 'seawall-files@*' -u 'seawall-check-root@*' -u 'seawall-read-*@*' -u 'seawall-fix-*@*'
 ```
 
 ```text
@@ -567,7 +596,7 @@ The words are the ones of the call, and the last number is the exit code. The ui
 
 The service leaves a single line `refused <service> uid=<uid> <reason>` for a request that it cannot read whole or that is over a limit. It runs nothing then. The reason is `sandbox_missing: <what>` for a service with other rights than its unit gives.
 
-A `call` line of `files` or `check-root` comes from the check service, so its uid is the one of `seawall-check`. A check leaves many of them.
+A `call` line of `files`, `read-ssh`, `read-firewall` or `check-root` comes from the check service, so its uid is the one of `seawall-check`. A check leaves many of them.
 
 ### Refused calls
 
@@ -605,7 +634,7 @@ A shell of each account cannot write to the key file, rename `.ssh` or make a fi
 | `sshd_option` | A keyword of the SSH server in lower case that matches `^[a-z][a-z0-9]{1,40}$`, such as `permitrootlogin` | The keyword's value in `sshd -T`. A keyword that `sshd -T` prints on several lines, such as `port` or `allowgroups`, gives one value per line in the same order. `unset` when `sshd -T` prints no line of the keyword. `setenv`, `forcecommand`, `authorizedkeyscommand`, `authorizedprincipalscommand` and `subsystem` give `set`, `none` or `unset`, never the value |
 | `sshd_host_keys` | None | `<path> <type> <mode> <owner> <group>` for each file that a `hostkey` line of `sshd -T` names, one per line and sorted by the path, or `absent` when none of the files exists |
 | `sshd_match_keywords` | None | The keywords that the `Match` blocks of `/etc/ssh/sshd_config` and its `Include` files set, in lower case, one per line and sorted, or `none` |
-| `listening_ports` | None | `<tcp or udp> <port> <local or non-local> <unit> <yes or no>` for each listening socket, or `none`. The lines are sorted, and none appears twice. The unit is the systemd unit that owns the socket, such as `ssh.service`, or `-` when the helper cannot tell. The last word is `yes` when accept rules name the port for every address family of the socket. An accept rule in an input chain of the type `nat` does not count |
+| `listening_ports` | None | `<tcp or udp> <port> <local or non-local> <unit> <yes or no>` for each listening socket, or `none`. The lines are sorted, and none appears twice. The unit is the systemd unit that opened the socket, such as `ssh.service`, or `ssh.socket` on Ubuntu 24.04. It is `-`, "service unknown", when the helper cannot tell. A socket of the kernel, such as the one of WireGuard, has the unit that made it while that unit runs, and `-` after that. The last word is `yes` when accept rules name the port for every address family of the socket. An accept rule in an input chain of the type `nat` does not count |
 | `firewall_input` | None | `<manager> <policy> <loopback guard> <SSH limit>`, such as `ufw drop no yes`. The manager is `none`, `ufw`, `firewalld`, `nftables` or `mixed`. The policy is `drop` or `accept`. The last two are `yes` or `no` |
 | `seawall_tables` | None | `<table> <loaded or missing>` for each file `<table>.nft` in `/etc/seawall-target/nftables/`, sorted, or `none`. The table name is `seawall-<plan id>`. The helper leaves out every other file name |
 | `unit` | A unit name that matches `^[A-Za-z0-9@._:-]{1,128}\.(service\|socket\|timer\|mount\|path\|target)$`, with no `@` right before the suffix. A template such as `getty@.service` needs its instance, as in `getty@tty1.service` | `<unit file state> <active state>`, such as `enabled active` or `masked inactive`, or `not-found` for an inactive unit that systemd does not find. The unit file state is `-` for a unit with no unit file. An alias gives the state of its target |
@@ -689,6 +718,11 @@ The work of reading one ruleset has a limit, so that no ruleset keeps the helper
 
 So a loaded table is `missing` there too. The manager is `mixed` also on a target with one manager. Before you restart the unit or reverse a plan, read "A table with a file that is not loaded".
 
+The unit in `listening_ports` has two limits for WireGuard, whose socket belongs to the kernel and has the unit that made it:
+
+*   The check `firewall-unexpected-listener` does not find the port when that unit is `systemd-networkd.service`, or `networking.service` while it has a control group. The check expects both units.
+*   When a person made the interface in a login session, the unit is that session. The health check `ports_unchanged` does not compare the port while the session is open.
+
 The two sudo facts read `/etc/sudoers` and every file that it includes. The helper reads the files itself, puts their text in the place of each include line, and gives the whole text to `cvtsudoers`.
 
 It reads an include line only when the line has one of the words `@include`, `@includedir`, `#include` and `#includedir`, blanks, and an absolute path. The path has only letters, digits and the characters `_`, `.`, `/` and `-`, and it is `/etc/sudoers.d` or a file directly in it. Every other include line makes both facts exit 1. Examples are a relative path, `%h`, a path in quotes and a comment after the path. A file that cannot be read makes both facts exit 1 too, and so does a file that includes itself.
@@ -740,7 +774,7 @@ The helper reads each fact with these commands, the same on each release:
 | `sshd_option <keyword>` | `sshd -T` |
 | `sshd_host_keys` | `sshd -T`, then the same as for `file_meta` for each path of its `hostkey` lines |
 | `sshd_match_keywords` | `/etc/ssh/sshd_config` and its `Include` files. It runs no command |
-| `listening_ports` | `ss -Hlntup`, then `/proc/<pid>/cgroup` of each process that `ss` names, then `nft list ruleset` |
+| `listening_ports` | `ss -Hlntu --cgroup`, again when a name is missing, at most 3 times in all, then `nft list ruleset`. When `ss` does not know `--cgroup`, `ss -Hlntu` |
 | `firewall_input` | `nft list ruleset` |
 | `seawall_tables` | The names in `/etc/seawall-target/nftables/`, opened with no link on its path, then `nft list ruleset` when the folder holds a table file |
 | `unit <unit>` | `systemctl show --no-pager -p LoadState,UnitFileState,ActiveState -- <unit>` |
@@ -786,7 +820,7 @@ Two other texts can stand in place of the exit code:
 
 When `nft` is missing, the helper tries only once, and the line ends with the system's error.
 
-`ssh_password_login`, `sshd_option` and `sshd_host_keys` run `sshd -T`, which needs the folder `/run/sshd` that the `ssh` service creates. When `ssh` is not running, the three facts exit 1. `sshd_match_keywords` does not need the folder. A read over SSH always finds `ssh` running, also on Ubuntu 24.04, where the first connection starts it.
+`ssh_password_login`, `sshd_option` and `sshd_host_keys` run `sshd -T`, which as root needs the folder `/run/sshd` that the `ssh` service creates. When `ssh` is not running, the three facts exit 1 for `seawall-helper inspect` as root. Through the socket they give the value, because `sshd -T` needs the folder only as root. The same holds when every host key has a mode that `sshd` refuses. `sshd_match_keywords` does not run `sshd`.
 
 ### Configuration files
 
@@ -1579,7 +1613,8 @@ The limits on Debian 11 and Ubuntu 20.04 are:
 *   Ubuntu 20.04 has Linux 5.4, which has no `openat2` system call. The helper then opens a path one part at a time, and still refuses a link on it. The runs of this second way used a newer kernel with `openat2` turned off. No run on Linux 5.4 is done yet.
 *   On Ubuntu 20.04, `ufw` loads its rules through `iptables-legacy` by default, and the helper does not see them. `listening` can then give `firewall=allowed` for a port that `ufw` blocks, and `firewall_input` gives `none accept no no`. With these values, two checks can be `clean` by mistake. `firewall-ufw-rate-limit` can miss a `ufw` that does not limit SSH. `firewall-one-manager` can miss a `ufw` beside another firewall manager.
 *   On Ubuntu 20.04 and Debian 11, `sshd_option` gives `unset` for `pubkeyacceptedalgorithms` and `hostbasedacceptedalgorithms`. `sshd -T` prints them there as `pubkeyacceptedkeytypes` and `hostbasedacceptedkeytypes`.
-*   On Ubuntu 20.04, systemd uses control groups of version 1 and version 2 together. `listening_ports` reads the unit of a socket from the version 2 line of `/proc/<pid>/cgroup`. No run on such a system is done yet. If that line does not name the unit, the fact prints `-`. That can cause a false finding, never a false `clean`.
+*   On Ubuntu 20.04, `ss` has no option `--cgroup`. `listening_ports` then prints `-` for every unit, which means "service unknown". That can cause a false finding, never a false `clean`.
+*   The SSH reader and the firewall reader also ran there only in containers, so not on the kernels 5.4 and 5.10 of the two releases.
 *   `kmod` has not run on Debian 11 yet. `apparmor` has not run on Debian 11 or Ubuntu 20.04 with AppArmor on.
 
 ## The saved states, the lock and the timers

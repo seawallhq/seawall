@@ -96,7 +96,9 @@ const PROBE_KEY: [&str; 2] = [
 /// The commands that remove the items of "What the tool places on a target", the same on every
 /// target. The order keeps the undo of a fix that runs when they start:
 ///
-/// 1.  The sockets close, so no new call starts.
+/// 1.  The sockets close, so no new call starts. The one of the firewall reader has a command of its own,
+///     because a target can lack it. With a unit that is missing, `systemctl disable` of Ubuntu 24.04
+///     closes none of the others.
 /// 2.  The loop waits for the fixes that run. `RuntimeMaxSec=300` of their units ends the wait.
 /// 3.  Each fix has its name in `pending` by now, and the timer list names the ones whose guard
 ///     timer still runs. A plan with a timer has no confirm yet. A plan without one can be
@@ -110,8 +112,9 @@ const PROBE_KEY: [&str; 2] = [
 ///     restart of the target. `userdel` has no `-r`, because it refuses a home folder that root
 ///     owns. `/etc/sudoers.d/seawall` and the two folders in `/var/lib` are from an earlier
 ///     version.
-pub(crate) const TARGET_COMMANDS: [&str; 20] = [
-    "systemctl disable --now seawall-check.socket seawall-files.socket seawall-check-root.socket seawall-fix-ssh.socket seawall-fix-account.socket seawall-fix-firewall.socket",
+pub(crate) const TARGET_COMMANDS: [&str; 23] = [
+    "systemctl disable --now seawall-check.socket seawall-files.socket seawall-check-root.socket seawall-read-ssh.socket seawall-fix-ssh.socket seawall-fix-account.socket seawall-fix-firewall.socket",
+    "systemctl disable --now seawall-read-firewall.socket",
     "while systemctl list-units --plain --no-legend --state=activating,active,deactivating 'seawall-fix-*@*.service' | grep -q .; do sleep 1; done",
     "/usr/local/sbin/seawall-helper inspect pending",
     "systemctl --no-pager --full list-timers 'seawall-reverse-*'",
@@ -119,13 +122,15 @@ pub(crate) const TARGET_COMMANDS: [&str; 20] = [
     "# WARNING: a plan with a timer still waits for its confirm. The next command stops its automatic undo, so its step then stays",
     "systemctl stop 'seawall-reverse-*.timer'",
     "while systemctl list-units --plain --no-legend --state=activating,active,deactivating 'seawall-reverse-*.service' | grep -q .; do sleep 1; done",
-    "systemctl stop 'seawall-check@*.service' 'seawall-files@*.service' 'seawall-check-root@*.service'",
+    "systemctl stop 'seawall-check@*.service' 'seawall-files@*.service' 'seawall-check-root@*.service' 'seawall-read-ssh@*.service' 'seawall-read-firewall@*.service'",
     "systemctl disable seawall-firewall.service",
     "userdel seawall-read",
     "userdel seawall-write",
     "userdel seawall-check",
     "userdel seawall-files",
-    "rm -f /usr/local/sbin/seawall-helper /etc/sudoers.d/seawall /etc/systemd/system/seawall-check.socket /etc/systemd/system/seawall-check@.service /etc/systemd/system/seawall-files.socket /etc/systemd/system/seawall-files@.service /etc/systemd/system/seawall-check-root.socket /etc/systemd/system/seawall-check-root@.service /etc/systemd/system/seawall-fix-ssh.socket /etc/systemd/system/seawall-fix-ssh@.service /etc/systemd/system/seawall-fix-account.socket /etc/systemd/system/seawall-fix-account@.service /etc/systemd/system/seawall-fix-firewall.socket /etc/systemd/system/seawall-fix-firewall@.service /etc/systemd/system/seawall-firewall.service /etc/systemd/system/nftables.service.d/00-seawall.conf /etc/systemd/system/nftables.service.d/seawall.conf /etc/systemd/system/nftables.service.d/seawall-path.conf /etc/seawall-target/.lock",
+    "userdel seawall-read-ssh",
+    "userdel seawall-read-firewall",
+    "rm -f /usr/local/sbin/seawall-helper /etc/sudoers.d/seawall /etc/systemd/system/seawall-check.socket /etc/systemd/system/seawall-check@.service /etc/systemd/system/seawall-files.socket /etc/systemd/system/seawall-files@.service /etc/systemd/system/seawall-check-root.socket /etc/systemd/system/seawall-check-root@.service /etc/systemd/system/seawall-read-ssh.socket /etc/systemd/system/seawall-read-ssh@.service /etc/systemd/system/seawall-read-firewall.socket /etc/systemd/system/seawall-read-firewall@.service /etc/systemd/system/seawall-fix-ssh.socket /etc/systemd/system/seawall-fix-ssh@.service /etc/systemd/system/seawall-fix-account.socket /etc/systemd/system/seawall-fix-account@.service /etc/systemd/system/seawall-fix-firewall.socket /etc/systemd/system/seawall-fix-firewall@.service /etc/systemd/system/seawall-firewall.service /etc/systemd/system/nftables.service.d/00-seawall.conf /etc/systemd/system/nftables.service.d/seawall.conf /etc/systemd/system/nftables.service.d/seawall-path.conf /etc/seawall-target/.lock",
     "systemctl daemon-reload",
     "rm -rf /run/seawall-target /etc/seawall-target/login /var/lib/seawall-read /var/lib/seawall-write",
     "rm -rf /etc/seawall-target/nftables",

@@ -169,10 +169,6 @@ pub(crate) struct Fake {
     pub(crate) retry_time: Cell<Duration>,
     pub(crate) read: RefCell<Vec<PathBuf>>,
     pub(crate) approvers: Result<Vec<u8>, ApproversError>,
-    /// The cgroup file of each process.
-    pub(crate) cgroups: HashMap<u32, String>,
-    /// The pids whose cgroup file was read, in order.
-    pub(crate) cgroups_read: RefCell<Vec<u32>>,
     /// The names in the tables folder, or how it fails.
     pub(crate) tables: Result<Vec<String>, fn() -> FsError>,
     /// The programs that ran, in order.
@@ -221,8 +217,6 @@ impl Fake {
             retry_time: Cell::new(RETRY_TIME),
             read: RefCell::new(Vec::new()),
             approvers: Err(ApproversError::Missing),
-            cgroups: HashMap::new(),
-            cgroups_read: RefCell::new(Vec::new()),
             tables: Err(|| FsError::Io(io::Error::from(io::ErrorKind::NotFound))),
             ran: RefCell::new(Vec::new()),
             metas: HashMap::new(),
@@ -621,14 +615,6 @@ impl Host for Fake {
 
     fn approvers_file(&self) -> Result<Vec<u8>, ApproversError> {
         self.approvers.clone()
-    }
-
-    fn cgroup(&self, pid: u32) -> Result<String, FsError> {
-        self.cgroups_read.borrow_mut().push(pid);
-        self.cgroups
-            .get(&pid)
-            .cloned()
-            .ok_or_else(|| FsError::Io(io::Error::from(io::ErrorKind::NotFound)))
     }
 
     fn list_names(&self, dir: &Path) -> Result<Vec<String>, FsError> {

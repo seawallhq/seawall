@@ -1276,11 +1276,11 @@ WantedBy=multi-user.target
 ''' },
   { action = "systemctl", verb = "enable-now", unit = "seawall-range-8081.service" },
 ]
-values = [{ fact = "listening_ports", planted_value = "tcp 22 non-local ssh.service no\ntcp 53 local systemd-resolved.service no\ntcp 5355 non-local systemd-resolved.service no\ntcp 8080 non-local seawall-range-www.service no\ntcp 8081 non-local seawall-range-8081.service no\ntcp 9999 non-local seawall-range-9999.service no\ntcp 19532 local init.scope no\nudp 53 local systemd-resolved.service no\nudp 68 non-local systemd-networkd.service no\nudp 5355 non-local systemd-resolved.service no", clean_value = "tcp 22 non-local ssh.service yes\ntcp 53 local systemd-resolved.service no\ntcp 5355 non-local systemd-resolved.service yes\nudp 53 local systemd-resolved.service no\nudp 68 non-local systemd-networkd.service yes\nudp 5355 non-local systemd-resolved.service yes" }]
+values = [{ fact = "listening_ports", planted_value = "tcp 22 non-local ssh.service no\ntcp 53 local systemd-resolved.service no\ntcp 5355 non-local systemd-resolved.service no\ntcp 8080 non-local seawall-range-www.service no\ntcp 8081 non-local seawall-range-8081.service no\ntcp 9999 non-local seawall-range-9999.service no\ntcp 19532 local systemd-journal-remote.socket no\nudp 53 local systemd-resolved.service no\nudp 68 non-local systemd-networkd.service no\nudp 5355 non-local systemd-resolved.service no", clean_value = "tcp 22 non-local ssh.service yes\ntcp 53 local systemd-resolved.service no\ntcp 5355 non-local systemd-resolved.service yes\nudp 53 local systemd-resolved.service no\nudp 68 non-local systemd-networkd.service yes\nudp 5355 non-local systemd-resolved.service yes" }]
 
 [[plant]]
 check = "firewall-open-ports-ruled"
-distributions = ["ubuntu 24.04", "ubuntu 22.04"]
+distributions = ["ubuntu 24.04"]
 planted = [
   { action = "write_file", path = "/etc/systemd/system/seawall-range-8081.service", mode = "0644", owner = "root", group = "root", content = '''
 [Unit]
@@ -1296,7 +1296,27 @@ WantedBy=multi-user.target
 ''' },
   { action = "systemctl", verb = "enable-now", unit = "seawall-range-8081.service" },
 ]
-values = [{ fact = "listening_ports", planted_value = "tcp 22 non-local ssh.service no\ntcp 53 local systemd-resolved.service no\ntcp 8080 non-local seawall-range-www.service no\ntcp 8081 non-local seawall-range-8081.service no\ntcp 9999 non-local seawall-range-9999.service no\ntcp 19532 local init.scope no\nudp 53 local systemd-resolved.service no\nudp 68 non-local systemd-networkd.service no", clean_value = "tcp 22 non-local ssh.service yes\ntcp 53 local systemd-resolved.service no\nudp 53 local systemd-resolved.service no\nudp 68 non-local systemd-networkd.service yes" }]
+values = [{ fact = "listening_ports", planted_value = "tcp 22 non-local ssh.socket no\ntcp 53 local systemd-resolved.service no\ntcp 8080 non-local seawall-range-www.service no\ntcp 8081 non-local seawall-range-8081.service no\ntcp 9999 non-local seawall-range-9999.service no\ntcp 19532 local systemd-journal-remote.socket no\nudp 53 local systemd-resolved.service no\nudp 68 non-local systemd-networkd.service no", clean_value = "tcp 22 non-local ssh.socket yes\ntcp 53 local systemd-resolved.service no\nudp 53 local systemd-resolved.service no\nudp 68 non-local systemd-networkd.service yes" }]
+
+[[plant]]
+check = "firewall-open-ports-ruled"
+distributions = ["ubuntu 22.04"]
+planted = [
+  { action = "write_file", path = "/etc/systemd/system/seawall-range-8081.service", mode = "0644", owner = "root", group = "root", content = '''
+[Unit]
+Description=Seawall range: the planted listener on port 8081
+After=network.target
+
+[Service]
+DynamicUser=yes
+ExecStart=/usr/bin/python3 -m http.server 8081 --directory /var/lib/seawall-range/www
+
+[Install]
+WantedBy=multi-user.target
+''' },
+  { action = "systemctl", verb = "enable-now", unit = "seawall-range-8081.service" },
+]
+values = [{ fact = "listening_ports", planted_value = "tcp 22 non-local ssh.service no\ntcp 53 local systemd-resolved.service no\ntcp 8080 non-local seawall-range-www.service no\ntcp 8081 non-local seawall-range-8081.service no\ntcp 9999 non-local seawall-range-9999.service no\ntcp 19532 local systemd-journal-remote.socket no\nudp 53 local systemd-resolved.service no\nudp 68 non-local systemd-networkd.service no", clean_value = "tcp 22 non-local ssh.service yes\ntcp 53 local systemd-resolved.service no\nudp 53 local systemd-resolved.service no\nudp 68 non-local systemd-networkd.service yes" }]
 
 [[plant]]
 check = "firewall-unexpected-listener"
@@ -1316,11 +1336,11 @@ WantedBy=multi-user.target
 ''' },
   { action = "systemctl", verb = "enable-now", unit = "seawall-range-9999.service" },
 ]
-values = [{ fact = "listening_ports", planted_value = "tcp 22 non-local ssh.service no\ntcp 53 local systemd-resolved.service no\ntcp 5355 non-local systemd-resolved.service no\ntcp 8080 non-local seawall-range-www.service no\ntcp 8081 non-local seawall-range-8081.service no\ntcp 9999 non-local seawall-range-9999.service no\ntcp 19532 local init.scope no\nudp 53 local systemd-resolved.service no\nudp 68 non-local systemd-networkd.service no\nudp 5355 non-local systemd-resolved.service no", clean_value = "tcp 22 non-local ssh.service yes\ntcp 53 local systemd-resolved.service no\ntcp 5355 non-local systemd-resolved.service yes\nudp 53 local systemd-resolved.service no\nudp 68 non-local systemd-networkd.service yes\nudp 5355 non-local systemd-resolved.service yes" }]
+values = [{ fact = "listening_ports", planted_value = "tcp 22 non-local ssh.service no\ntcp 53 local systemd-resolved.service no\ntcp 5355 non-local systemd-resolved.service no\ntcp 8080 non-local seawall-range-www.service no\ntcp 8081 non-local seawall-range-8081.service no\ntcp 9999 non-local seawall-range-9999.service no\ntcp 19532 local systemd-journal-remote.socket no\nudp 53 local systemd-resolved.service no\nudp 68 non-local systemd-networkd.service no\nudp 5355 non-local systemd-resolved.service no", clean_value = "tcp 22 non-local ssh.service yes\ntcp 53 local systemd-resolved.service no\ntcp 5355 non-local systemd-resolved.service yes\nudp 53 local systemd-resolved.service no\nudp 68 non-local systemd-networkd.service yes\nudp 5355 non-local systemd-resolved.service yes" }]
 
 [[plant]]
 check = "firewall-unexpected-listener"
-distributions = ["ubuntu 24.04", "ubuntu 22.04"]
+distributions = ["ubuntu 24.04"]
 planted = [
   { action = "write_file", path = "/etc/systemd/system/seawall-range-9999.service", mode = "0644", owner = "root", group = "root", content = '''
 [Unit]
@@ -1336,7 +1356,31 @@ WantedBy=multi-user.target
 ''' },
   { action = "systemctl", verb = "enable-now", unit = "seawall-range-9999.service" },
 ]
-values = [{ fact = "listening_ports", planted_value = "tcp 22 non-local ssh.service no\ntcp 53 local systemd-resolved.service no\ntcp 8080 non-local seawall-range-www.service no\ntcp 8081 non-local seawall-range-8081.service no\ntcp 9999 non-local seawall-range-9999.service no\ntcp 19532 local init.scope no\nudp 53 local systemd-resolved.service no\nudp 68 non-local systemd-networkd.service no", clean_value = "tcp 22 non-local ssh.service yes\ntcp 53 local systemd-resolved.service no\nudp 53 local systemd-resolved.service no\nudp 68 non-local systemd-networkd.service yes" }]
+values = [{ fact = "listening_ports", planted_value = "tcp 22 non-local ssh.socket no\ntcp 53 local systemd-resolved.service no\ntcp 8080 non-local seawall-range-www.service no\ntcp 8081 non-local seawall-range-8081.service no\ntcp 9999 non-local seawall-range-9999.service no\ntcp 19532 local systemd-journal-remote.socket no\nudp 53 local systemd-resolved.service no\nudp 68 non-local systemd-networkd.service no", clean_value = "tcp 22 non-local ssh.socket yes\ntcp 53 local systemd-resolved.service no\nudp 53 local systemd-resolved.service no\nudp 68 non-local systemd-networkd.service yes" }]
+
+# The file of a table that is not loaded. It has no mark seawall-range.mark beside it, so
+# load-tables leaves the table out, and no restart of seawall-firewall.service or nftables.service
+# and no reboot loads it. The case firewall-persist sets the file aside while it restarts them,
+# because the unit fails with this file.
+[[plant]]
+check = "firewall-unexpected-listener"
+distributions = ["ubuntu 22.04"]
+planted = [
+  { action = "write_file", path = "/etc/systemd/system/seawall-range-9999.service", mode = "0644", owner = "root", group = "root", content = '''
+[Unit]
+Description=Seawall range: the planted listener on port 9999
+After=network.target
+
+[Service]
+DynamicUser=yes
+ExecStart=/usr/bin/python3 -m http.server 9999 --directory /var/lib/seawall-range/www
+
+[Install]
+WantedBy=multi-user.target
+''' },
+  { action = "systemctl", verb = "enable-now", unit = "seawall-range-9999.service" },
+]
+values = [{ fact = "listening_ports", planted_value = "tcp 22 non-local ssh.service no\ntcp 53 local systemd-resolved.service no\ntcp 8080 non-local seawall-range-www.service no\ntcp 8081 non-local seawall-range-8081.service no\ntcp 9999 non-local seawall-range-9999.service no\ntcp 19532 local systemd-journal-remote.socket no\nudp 53 local systemd-resolved.service no\nudp 68 non-local systemd-networkd.service no", clean_value = "tcp 22 non-local ssh.service yes\ntcp 53 local systemd-resolved.service no\nudp 53 local systemd-resolved.service no\nudp 68 non-local systemd-networkd.service yes" }]
 
 # The file of a table that is not loaded. It has no mark seawall-range.mark beside it, so
 # load-tables leaves the table out, and no restart of seawall-firewall.service or nftables.service
@@ -2049,7 +2093,7 @@ values = [{ fact = "listening_ports", planted_value = "tcp 22 non-local ssh.serv
 check = "service-mta-local-only"
 distributions = ["ubuntu 24.04"]
 planted = [{ action = "install_package", name = "postfix", version = "3.8.6-1ubuntu0.1" }]
-values = [{ fact = "listening_ports", planted_value = "tcp 22 non-local ssh.service no\ntcp 25 non-local postfix@-.service no", clean_value = "tcp 22 non-local ssh.service no" }]
+values = [{ fact = "listening_ports", planted_value = "tcp 22 non-local ssh.socket no\ntcp 25 non-local postfix@-.service no", clean_value = "tcp 22 non-local ssh.socket no" }]
 
 [[plant]]
 check = "service-mta-local-only"

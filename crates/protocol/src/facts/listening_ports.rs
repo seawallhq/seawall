@@ -23,7 +23,7 @@ const FIELDS: &[FieldForm] = &[
     FieldForm::OneOf(&["tcp", "udp"]),
     PORT,
     FieldForm::OneOf(&["local", "non-local"]),
-    // The full name of a service or scope unit.
+    // The full name of the service, scope or socket unit that opened the socket. `-` is "service unknown".
     FieldForm::Word(|word| word == "-" || valid_unit(word)),
     YES_NO,
 ];
@@ -62,7 +62,7 @@ mod tests {
                 "tcp 1 local - no",
                 "udp 65535 local user@1000.service no",
                 "tcp 9 local - no\ntcp 10 local - no\ntcp 10 non-local - no\nudp 2 local - no",
-                "tcp 22 local a.service no\ntcp 22 local b.scope no",
+                "tcp 22 local a.service no\ntcp 22 local b.scope no\ntcp 22 local c.socket no",
             ],
             &[
                 "",

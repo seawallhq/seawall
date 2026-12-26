@@ -9,10 +9,12 @@ use crate::facts::LISTED_STATES;
 
 const FORM: ParseError = ParseError("systemctl show printed an unexpected form");
 /// The names of the services of `helper/` that a socket starts, without `seawall-`.
-const OWN_SERVICES: [&str; 6] = [
+const OWN_SERVICES: [&str; 8] = [
     "check",
     "check-root",
     "files",
+    "read-ssh",
+    "read-firewall",
     "fix-ssh",
     "fix-account",
     "fix-firewall",

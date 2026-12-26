@@ -1,0 +1,6 @@
+udp UNCONN 0      0         127.0.0.54:53 0.0.0.0:* cgroup:/system.slice/systemd-resolved.service
+udp UNCONN 0      0      127.0.0.53%lo:53 0.0.0.0:* cgroup:/system.slice/systemd-resolved.service
+tcp LISTEN 0      4096      127.0.0.54:53 0.0.0.0:* cgroup:/system.slice/systemd-resolved.service
+tcp LISTEN 0      4096   127.0.0.53%lo:53 0.0.0.0:* cgroup:/system.slice/systemd-resolved.service
+tcp LISTEN 0      4096         0.0.0.0:22 0.0.0.0:* cgroup:/system.slice/ssh.socket              
+tcp LISTEN 0      4096            [::]:22    [::]:* cgroup:/system.slice/ssh.socket              

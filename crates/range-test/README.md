@@ -458,7 +458,7 @@ Each step below runs through the admin channel, unless it names SSH.
 2.  `seawall-read`, `seawall-write` and `nobody` each send one call to the socket of the checks and to each fix socket.
     The account of a socket gets the answer of the service.
     Any other account gets `Permission denied` and exit 1.
-    A script then connects to the two sockets of the check service as each account, and only `seawall-check` gets a connection.
+    A script then connects to the four inner sockets as each account, and only `seawall-check` gets a connection.
 3.  Each account tries to overwrite, remove and rename its key file and its folders.
     Every try must fail, and the file must stay the same.
 4.  A script holds the lock of the helper and starts a `reverse` as `seawall-write`, which then waits.
@@ -484,21 +484,25 @@ The case then puts the new way in back and checks it as in step 1 of `way-in`, a
 `check-service` runs on every machine of the chosen distributions, through the admin channel:
 
 1.  A script closes some files and folders that a fact reads, and plants a value in each.
-    One of the closed files is behind a link.
+    One of the closed files is behind a link, and one is an sshd drop-in of mode 0600.
+    It also starts a listener in a control group with the name `ssh.service`, inside the group of another service.
+    `listening_ports` must name the outer service.
     It also gives an account a home folder in `/var/tmp`, and adds a folder in `/tmp` to the `PATH` of root.
     The case then sends one batch of every fact to the helper as root, and the same batch through the socket as `seawall-read`.
     Every status and every value must be the same, and every planted value must be there.
     When a value differs, the case compares both again, at most 3 times, because a service of the machine can start between the two batches.
     The planted `seawall-range-restart.service` restarts every second, so the case compares only its name.
 2.  A script asks the file reader for paths that it must refuse, such as `/etc/security/opasswd`, a host key and a link.
+    It asks the SSH reader and the firewall reader for paths and words that they must refuse too, and for each run that they have.
     It also gives an include of rsyslog a closed file outside the list, and the check service must say that it cannot read it.
 3.  A script starts the check service and the file reader with one right too many, as another user and without the filter of system calls.
+    It also starts the SSH reader and the firewall reader without their right.
     Each must answer `sandbox_missing`.
-4.  A script puts an attack program in the place of the helper in the three services of the reads.
+4.  A script puts an attack program in the place of the helper in the five services of the reads.
     The program must be able to do exactly what the table in [docs/threat-model.md](../../docs/threat-model.md), "What the services of the reads can do", says.
-    It tries each path also through the root folder of a check service and of a file reader that run.
-    The script closes `/etc/shadow`, `/etc/sudoers` and `opasswd` to other accounts while it runs, because a planted machine has them open.
-    The script also prints `kernel.yama.ptrace_scope`, which decides the two rows on the memory of a process.
+    It tries each path also through the root folder of a check service and of each reader that run.
+    The script closes `/etc/shadow` and its copies, `/etc/sudoers`, `/boot/grub/grub.cfg` and `opasswd` to other accounts while it runs, because a planted machine has them open.
+    The script also prints `kernel.yama.ptrace_scope`, which decides the four rows on the memory of a process.
 
 The case puts everything back, also after a failure.
 A unit test compares the table of the document with the one of the case.

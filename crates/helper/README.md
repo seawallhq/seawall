@@ -55,10 +55,13 @@ The helper refuses such a call from one of the two accounts with exit 64, before
     It asks only for a path that `reader_gives` or `meta_id` of [crates/protocol](../protocol/README.md) allows.
     For every other closed path, the fact cannot be read.
     A home folder in a closed folder is the exception: its line in `accounts` has `closed`.
+    For `sshd_config`, its drop-ins and their folder, it asks `serve read-ssh` in the same way.
+*   It never starts `sshd` or `nft`.
+    `serve read-ssh` runs `sshd -T`, and `serve read-firewall` runs `nft list ruleset`.
+    The answer holds how the program ended, its standard error and its output, and the parsers here read it.
+    The new tries of `nft` are here too.
 *   It sends each fact of `ROOT_FACTS`, and `glob_meta journal_files`, to `serve check-root` and never tries it here.
-    `ss` gives a wrong list without the rights of root, and no error.
-    `modprobe` and `apt-config` do the same when they cannot read a file.
-    The request holds the time that is left for new tries of `nft`, and the answer holds what remains of it.
+    `modprobe` and `apt-config` leave out a file that they cannot read, and give no error.
 *   It refuses `/run/credentials` and `/run/systemd/incoming` before the look, because systemd changes both inside a service.
 
 An inner call that fails, stays silent or gives a cut answer makes the fact unreadable, and the reason names the cause.
@@ -68,7 +71,11 @@ The inner calls use the frames of the way in, through `ask_inner` in `src/way_in
 It opens a path with no link on it, takes only regular files, and refuses a file or folder of mode 0, which is how systemd hides one.
 It takes the hashes out of `/etc/shadow` and parses nothing else.
 
-`serve check` and `serve files` first compare their rights with those of their units, in `src/sandbox.rs`.
+`serve read-ssh` uses the same code with a list of its own, `ssh_reader_gives` and `SSH_META_FOLDERS`.
+The programs of `serve read-ssh` and `serve read-firewall` are in `src/program_reader.rs`.
+Each word is one fixed run, and no word of a request becomes an argument.
+
+`serve check` and the three readers first compare their rights with those of their units, in `src/sandbox.rs`.
 They answer `sandbox_missing` and read no request when one differs.
 
 A direct `inspect` as root uses none of these services and reads everything itself.
@@ -117,8 +124,10 @@ It prints the metadata of each listed host key file that exists, as `glob_meta` 
 `sshd_match_keywords` runs no program and reads `/etc/ssh/sshd_config` and its `Include` files with the scan that `ssh_password_login` uses.
 In a `Match` block, `ssh_password_login` also reads the old name `SKeyAuthentication`, which the shell helper did not read.
 
-`listening_ports` runs `ss -Hlntup`, reads `/proc/<pid>/cgroup` once for each process, then runs `nft list ruleset`.
-A process that has gone gives the unit `-`, and the fact is still printed.
+`listening_ports` runs `ss -Hlntu --cgroup`, then `nft list ruleset`.
+When `ss` cannot name a control group, the helper runs it again, at most 3 times in all, and then gives the unit `-`.
+When `ss` has no `--cgroup`, as on Ubuntu 20.04, it runs `ss -Hlntu` and every unit is `-`.
+Every other failure of `ss` makes the fact unreadable.
 
 `listening`, `listening_ports`, `firewall_input` and `seawall_tables` read `nft list ruleset`.
 When another program changes the rules during the listing, `nft` can fail.
@@ -134,7 +143,7 @@ The helper drops the listing in each of these cases:
 
 It then runs `nft` again after 200 ms, at most 10 times for each read.
 The new tries of one helper call, a batch included, take about 5 seconds together at most.
-This includes the calls that the check service makes to `serve check-root`.
+This includes the calls that the check service makes to `serve read-firewall`.
 The helper starts a new try only when one as long as the last fits into the rest of that time.
 When too little of that time is left, a fact makes one try.
 So the new tries do not use up the time that the gateway gives a fact or a batch.
@@ -489,7 +498,8 @@ So `nft -f` on the file itself replaces the table in one transaction.
     It builds on every host.
 *   [src/way_in.rs](src/way_in.rs): `ask` and `serve`, the table of the sockets and the limits of a request.
     Its unit tests use a socket pair and run no mode of the helper.
-*   [src/reader.rs](src/reader.rs): the file reader, and the form of its answers.
+*   [src/reader.rs](src/reader.rs): the file reader, the files of the SSH reader, and the form of their answers.
+*   [src/program_reader.rs](src/program_reader.rs): the program runs of the SSH reader and the firewall reader, and the form of their answers.
 *   [src/sandbox.rs](src/sandbox.rs): the check of a service's own rights at its start.
 *   [src/main.rs](src/main.rs): the thin binary.
     Off Linux, it prints `seawall-helper: Linux only` and exits 64.
