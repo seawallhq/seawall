@@ -1349,6 +1349,7 @@ mod tests {
     use crate::saved::private_folder;
     use crate::signature::{SigEnv, testing};
     use crate::skip::skip;
+    use crate::tries::RETRY_TIME;
 
     pub(super) const P: &str = "p1";
     const SSH: &str = "ssh_disable_password_login";
@@ -1356,7 +1357,10 @@ mod tests {
     /// How a fake program ends.
     #[derive(Clone)]
     pub(super) enum Reply {
+        /// The exit code and the standard output.
         Exit(i32, String),
+        /// The exit code and the standard error. The standard output is empty.
+        Error(i32, String),
         Missing,
     }
 
@@ -1382,6 +1386,8 @@ mod tests {
         nft_time: Duration,
         /// The clock of [`Target::instant`]. Only a pause and a run of `nft` move it on.
         clock: Cell<Instant>,
+        /// The time that is left for new tries of the listings.
+        retry_time: Cell<Duration>,
         mounts: Option<String>,
         hosts: Vec<Vec<u8>>,
         approvers: Result<Vec<u8>, ApproversError>,
@@ -1539,6 +1545,7 @@ mod tests {
                 pauses: RefCell::new(Vec::new()),
                 nft_time: Duration::ZERO,
                 clock: Cell::new(Instant::now()),
+                retry_time: Cell::new(RETRY_TIME),
                 mounts: Some(mounts(&["/", "/proc", "/var"])),
                 hosts: vec![testing::host_key_file(testing::HOST)],
                 approvers: Ok(testing::approvers("alice", testing::APPROVER)),
@@ -1796,13 +1803,30 @@ mod tests {
         fn capture(&self, program: Program, args: &[&str]) -> Result<Output, RunError> {
             match self.call(program, args) {
                 Reply::Exit(code, out) => Ok(Output::new(Some(code), out.into_bytes())),
+                Reply::Error(code, _) => Ok(Output::new(Some(code), Vec::new())),
+                Reply::Missing => Err(RunError(io::Error::from(io::ErrorKind::NotFound))),
+            }
+        }
+
+        fn run_with_stderr(
+            &self,
+            program: Program,
+            args: &[&str],
+        ) -> Result<(Output, Vec<u8>), RunError> {
+            match self.call(program, args) {
+                Reply::Exit(code, out) => {
+                    Ok((Output::new(Some(code), out.into_bytes()), Vec::new()))
+                }
+                Reply::Error(code, text) => {
+                    Ok((Output::new(Some(code), Vec::new()), text.into_bytes()))
+                }
                 Reply::Missing => Err(RunError(io::Error::from(io::ErrorKind::NotFound))),
             }
         }
 
         fn status(&self, program: Program, args: &[&str]) -> Result<Option<i32>, RunError> {
             match self.call(program, args) {
-                Reply::Exit(code, _) => Ok(Some(code)),
+                Reply::Exit(code, _) | Reply::Error(code, _) => Ok(Some(code)),
                 Reply::Missing => Err(RunError(io::Error::from(io::ErrorKind::NotFound))),
             }
         }
@@ -1897,6 +1921,10 @@ mod tests {
         fn instant(&self) -> Instant {
             self.clock.get()
         }
+
+        fn retry_time(&self) -> &Cell<Duration> {
+            &self.retry_time
+        }
     }
 
     /// A `/proc/self/mountinfo` with a mount at each of these paths.
@@ -1983,6 +2011,7 @@ mod tests {
     const STOP_TIMER: &str = "systemctl stop seawall-reverse-p1.timer";
     const STOP_SERVICE: &str = "systemctl stop seawall-reverse-p1.service";
     const LIST: &str = "nft list tables";
+    const FIND: &str = "nft list table inet seawall-p1";
     const DELETE: &str = "nft delete table inet seawall-p1";
     const LOADED: (i32, &str) = (0, "table inet seawall-p1");
     const LOAD_TIMER: &str = "systemctl show -p LoadState --value seawall-reverse-p1.timer";
@@ -2319,6 +2348,85 @@ mod tests {
                  failed: nft list tables failed. The saved state stays"
             )
         );
+    }
+
+    /// Another program changes the rules while `nft` lists them. One listing that failed with no
+    /// text ends no mode, and a wrong listing never counts as an answer.
+    #[test]
+    fn a_listing_that_fails_without_a_reason_is_tried_again() {
+        type Mode = fn(&Fake) -> Result<(), Failure>;
+        const FAILS: (i32, &str) = (1, "");
+        const WRONG: (i32, &str) = (0, "table ip nat\ntable ip nat");
+        let apply: Mode = |fake| apply_fw(fake, Some(300));
+        let confirm: Mode = |fake| confirm(fake, P);
+        let reverse: Mode = |fake| reverse(fake, P);
+        let applied = || Fake::new("list-again").with_saved(&FW_SAVED);
+        let ok = Ok(());
+        // The last column is whether the saved state stays.
+        let rows = [
+            (
+                apply,
+                fw("list-again"),
+                LIST,
+                vec![FAILS, (0, "")],
+                &ok,
+                true,
+            ),
+            (
+                apply,
+                fw("list-again"),
+                FIND,
+                vec![FAILS, (0, "")],
+                &ok,
+                true,
+            ),
+            (confirm, applied(), LIST, vec![FAILS, LOADED], &ok, true),
+            (reverse, applied(), LIST, vec![FAILS, (0, "")], &ok, false),
+            (
+                reverse,
+                applied(),
+                LIST,
+                vec![WRONG, LOADED],
+                &fail(2, "nft delete table failed. The saved state stays"),
+                true,
+            ),
+            (
+                reverse,
+                applied(),
+                LIST,
+                vec![WRONG],
+                &fail(2, "nft list tables failed. The saved state stays"),
+                true,
+            ),
+        ];
+        let (mut got, mut want) = (Vec::new(), Vec::new());
+        for (row, (mode, fake, command, replies, result, stays)) in rows.into_iter().enumerate() {
+            let fake = fake.reply(command, &replies);
+            got.push((row, mode(&fake), fake.saved().exists()));
+            want.push((row, result.clone(), stays));
+        }
+        assert_eq!(got, want);
+    }
+
+    /// The listings of one `apply` have one time for their new tries, because the run holds the lock
+    /// that `load-ruleset` waits for.
+    #[test]
+    fn the_listings_of_one_run_share_their_time() {
+        let mut fake = fw("list-time")
+            .reply(LIST, &[(1, ""), (0, ""), (1, "")])
+            .reply(FIND, &[(1, "")]);
+        fake.nft_time = Duration::from_secs(1);
+        assert_eq!(
+            apply_fw(&fake, Some(300)),
+            fail(
+                2,
+                "nft list table found no table seawall-p1 after the step, and the restore \
+                 failed: nft list tables failed. The saved state stays"
+            )
+        );
+        let runs = |command| fake.calls().iter().filter(|call| *call == command).count();
+        // With a time for each listing, these are 5 and 7.
+        assert_eq!((runs(FIND), runs(LIST)), (4, 3));
     }
 
     #[test]
@@ -7723,7 +7831,7 @@ mod tests {
         }
 
         /// One run of `mode` on the machine of `machine`. With `faults`, also one more run for each
-        /// call that exits 1, that has no program, and for each sync that fails.
+        /// call that exits 1 with an error text, that has no program, and for each sync that fails.
         fn run(
             &mut self,
             name: &str,
@@ -7762,7 +7870,8 @@ mod tests {
                     }
                     Event::Call(call, _) => {
                         calls += 1;
-                        let exits = fault(&Fault::Call(calls - 1, Reply::Exit(1, String::new())));
+                        let error = Reply::Error(1, "Error: planted\n".to_string());
+                        let exits = fault(&Fault::Call(calls - 1, error));
                         let missing = fault(&Fault::Call(calls - 1, Reply::Missing));
                         // A second list of the same files has its number only.
                         let last = exits.rfind("  files ").unwrap();

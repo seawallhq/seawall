@@ -1087,6 +1087,17 @@ With a guard delay, `apply` changes the running ruleset only, and `confirm` writ
 
 When a step does not take effect, `apply` restores the prior state and exits 1. A `Match` block that sets `PasswordAuthentication yes` is such a case for `ssh_disable_password_login`.
 
+`apply`, `confirm` and `reverse` of a firewall step list the tables of `nft`. When another program changes the rules at that moment, the helper lists them again, as for the facts ("The facts").
+
+The reason `nft list tables failed` means that no try worked, or that `nft` gave an error. Run `nft list tables` as root on the target to see the error, and solve it first. If the command works, look for a program that changes the rules all the time.
+
+Then continue with the mode that failed:
+
+*   `apply` with exit 1: the target is as before. Make a new plan.
+*   `apply` with exit 2: the step failed, and its restore failed too. The saved state stays, so run `reverse`.
+*   `confirm`: it exits 2 and does not stop the timer. Send `confirm` again before the guard delay ends, or the timer reverses the step.
+*   `reverse`: it exits 2, and the saved state stays. Run `reverse` again.
+
 ### A signed plan
 
 `apply` reads its standard input after it checked the words. It needs a signed plan there, at most 8192 bytes: empty input is refused with `signature_missing`, so no plan runs without a signature. It holds the eleven lines of the plan block, then the approver's armored signature and a line feed. The signature runs from `-----BEGIN SSH SIGNATURE-----` to `-----END SSH SIGNATURE-----`. The approver signs the block with `ssh-keygen -Y sign -n seawall-plan`. The block is:

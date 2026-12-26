@@ -15,13 +15,11 @@ use rustix::fs::FileType;
 use super::accounts::{GROUP, PASSWD, SHADOW};
 use super::login_files::{ENVIRONMENT, PROFILE_D, SHELLS};
 use super::packages::DPKG_FORMAT;
-use super::{
-    Cannot, HELPER_PATH, Host, LOGIN_DEFS, PENDING_DIR, RULESET_RETRY_TIME, TABLES_DIR, batch_on,
-    run_on,
-};
+use super::{Cannot, HELPER_PATH, Host, LOGIN_DEFS, PENDING_DIR, TABLES_DIR, batch_on, run_on};
 use crate::BatchEntry;
 use crate::fsops::{FsError, Kind, Loops, Meta};
 use crate::run::{Output, RunError};
+use crate::tries::RETRY_TIME;
 
 pub(crate) const MACHINES: [&str; 4] = [
     "debian-clean",
@@ -217,7 +215,7 @@ impl Fake {
             clock: Cell::new(Duration::ZERO),
             start: Instant::now(),
             run_time: Duration::ZERO,
-            retry_time: Cell::new(RULESET_RETRY_TIME),
+            retry_time: Cell::new(RETRY_TIME),
             read: RefCell::new(Vec::new()),
             approvers: Err(ApproversError::Missing),
             cgroups: HashMap::new(),

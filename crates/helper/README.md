@@ -124,6 +124,14 @@ In the other two cases, the text `ended by a signal` or `a table is listed twice
 The helper cuts the line of `nft` to 200 bytes and replaces each control character with a space.
 When `nft` cannot start, the helper does not try again, and the reason has the system's error.
 
+`apply`, `confirm` and `reverse` of a firewall step also list the tables, and a change of the rules can make that listing fail too.
+The helper then lists again, with the same number of tries, the same pause and the same 5 seconds.
+All listings of one call share this time, and so does the read of `listening` in `apply`.
+The time limits when a new try starts, and not how long the last one runs.
+
+An error text of `nft` ends these tries at once.
+When no try works, the mode fails with `nft list tables failed` or `nft list table found no table <table> after the step`.
+
 `seawall_tables` lists `/etc/seawall-target/nftables/` with no link on its path.
 It runs `nft` only when the folder holds a table file.
 
@@ -465,7 +473,9 @@ So `nft -f` on the file itself replaces the table in one transaction.
     The unit tests of `write.rs` give it a temporary folder, fake programs and a fixed clock.
 *   [src/saved.rs](src/saved.rs): the saved state of a plan and its name for `pending`, which it writes, reads and removes.
 *   [src/run.rs](src/run.rs): runs a program and captures its standard output, or sends it to `/dev/null`, or writes to its standard input.
-    For the ruleset, it also captures the standard error.
+    For the ruleset and for the listings of the write side, it also captures the standard error.
+*   [src/tries.rs](src/tries.rs): the new tries of a listing of `nft`, for the facts and for the write side.
+    It starts no program.
 *   [src/fsops.rs](src/fsops.rs): all file access of both sides, with the owner and mode checks and the lock.
     `lock_is_free` tells whether a run holds the lock.
     `is_read_only` has a test hook, because a unit test cannot mount.
@@ -494,7 +504,7 @@ So `nft -f` on the file itself replaces the table in one transaction.
     The helper's code reaches it through `protocol`.
 *   [tests/linux_only.rs](tests/linux_only.rs): on macOS, says how many tests of this crate run on Linux only.
 
-`inspect/`, `files.rs`, `write.rs`, `runner.rs`, `saved.rs`, `run.rs` and `fsops.rs` are Linux only (`#[cfg(target_os = "linux")]`), and so are their unit tests, `tests/binary.rs` and `tests/dependencies.rs`.
+`inspect/`, `files.rs`, `write.rs`, `runner.rs`, `saved.rs`, `run.rs`, `tries.rs` and `fsops.rs` are Linux only (`#[cfg(target_os = "linux")]`), and so are their unit tests, `tests/binary.rs` and `tests/dependencies.rs`.
 `tests/refused_input.rs`, `tests/runner_only.rs` and the tests of `lib.rs` and of the checks in `signature.rs` run on every host.
 
 ## Test

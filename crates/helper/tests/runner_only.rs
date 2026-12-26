@@ -141,8 +141,8 @@ const ALLOWED: &[(&str, &[&str], &[&str])] = &[
         "helper/src/runner.rs",
         &["inspect"],
         &[
-            "inspect :: { self , PENDING_DIR , STATE_DIR }",
-            "{ inspect :: run ( fact",
+            "inspect :: { self , Host , PENDING_DIR , RealHost , STATE_DIR }",
+            "{ inspect :: run_on ( & self . host , fact",
         ],
     ),
     ("helper/src/runner.rs", &TARGET_WRITERS, &["*"]),
