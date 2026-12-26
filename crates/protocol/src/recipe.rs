@@ -645,8 +645,8 @@ impl Action {
 
 /// The rights that a fix needs, beside its saved state and its undo timer.
 ///
-/// Nothing grants or limits a right with this data yet. The helper runs as full root today, so a
-/// fix can do more than its folders and capabilities say, and [`Rights::today`] tells the person so.
+/// Nothing grants or limits a right with this data yet. The helper runs each fix as full root today, so
+/// a fix can do more than its folders and capabilities say, and [`Rights::today`] tells the person so.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Rights {
     /// The folders in which the fix writes, makes or removes a file or a folder.

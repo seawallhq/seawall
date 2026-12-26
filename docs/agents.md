@@ -855,7 +855,7 @@ The fix card has these rows:
 | `Why` | Why a person wants the fix |
 | `Last seen` | When the gateway found the weakness and made the plan. It is `unknown` when the answer has no `found_at` |
 | `Changes` | Each action of the fix, in the order of the helper, with the text of each file and of the firewall rules. The row leaves out the checks that the helper makes first, because they change nothing. For the same reason, it leaves out the look at the firewall table at the confirmation. It also leaves out what the helper keeps for its own work, such as its locks and the used nonce. Some of these files and folders stay after an undo. With an undo timer, a second part says what the helper does after the gateway confirms the fix |
-| `Rights` | What somebody who controls the fix can do, and that the helper runs as root with no other limit today |
+| `Rights` | What somebody who controls the fix can do, and that the helper runs each fix as root with no other limit today |
 | `Folders`, `Capabilities` | The folders in which the fix writes, and the capabilities that it needs. A fix that needs no capability has no row `Capabilities` |
 | `Can go wrong` | The worst effect of the step |
 | `Before` | What the person makes sure of before the approval |

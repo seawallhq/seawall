@@ -492,7 +492,7 @@ An action gives its sentence and each value that it holds, also the ones that th
 The checksum covers the description of the fix, and not the code that carries it out: the runner and the `judge_` functions.
 The gate covers that code, because it reads the checksum of the helper binary.
 `Rights` describes the folders and the capabilities that a fix needs.
-Nothing grants or limits rights with it yet, and the helper runs as full root.
+Nothing grants or limits rights with it yet, and the helper runs each fix as full root.
 `Rights::today` says so in the fix card.
 The fixes for SSH and for accounts are as strong as root, and their `rights` say so.
 
