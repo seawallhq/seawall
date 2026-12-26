@@ -190,10 +190,13 @@ fn valid_setting_name(name: &str) -> bool {
             .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'_')
 }
 
-/// Whether field 2 of a line of `sudo_defaults` can stand next to field 1.
-pub(crate) fn valid_setting_value(name: &str, value: &str) -> bool {
+/// Whether field 2 of a line of `sudo_defaults` can stand next to field 1. A `logfile` prints only
+/// an absolute path, and any other text as `set`.
+pub fn valid_setting_value(name: &str, value: &str) -> bool {
     match name {
-        "logfile" => valid_escaped(value),
+        "logfile" => {
+            matches!(value, "-" | "set") || (value.starts_with('/') && valid_escaped(value))
+        }
         "timestamp_timeout" => {
             matches!(value, "-" | "set")
                 || value.parse::<i64>().is_ok_and(|n| n.to_string() == value)

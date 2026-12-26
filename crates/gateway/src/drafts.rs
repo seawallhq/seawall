@@ -381,7 +381,8 @@ fn recorded(error: &FormatError) -> String {
         }
         FormatError::BadId(_) => Some("id".to_owned()),
         FormatError::BadArea(_) => Some("area".to_owned()),
-        // The id is valid here, so it has no colon, and the key comes after it.
+        // The id is valid here, or `[defaults]` stands in its place. Neither has a colon, and the key
+        // comes after it.
         _ => detail.split(": ").nth(1).and_then(known_key),
     };
     match key {

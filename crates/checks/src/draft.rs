@@ -345,6 +345,16 @@ fn continues_token(c: char) -> bool {
     c.is_alphanumeric() || matches!(c, '.' | '+' | '~' | ':' | '-')
 }
 
+/// Whether the text after a value goes on with the same token. A `.`, `:` or `-` can also end a
+/// sentence or a clause, so it continues the token only when a token character follows it.
+fn goes_on(after: &str) -> bool {
+    let mut chars = after.chars();
+    match chars.next() {
+        Some('.' | ':' | '-') => chars.next().is_some_and(continues_token),
+        next => next.is_some_and(continues_token),
+    }
+}
+
 fn presence(text: &str, value: &str) -> Presence {
     let Some(first) = value.chars().next() else {
         return Presence::NotInInput;
@@ -354,8 +364,8 @@ fn presence(text: &str, value: &str) -> Presence {
     while let Some(at) = text[from..].find(value) {
         let start = from + at;
         let before = text[..start].chars().next_back();
-        let after = text[start + value.len()..].chars().next();
-        if !before.is_some_and(continues_token) && !after.is_some_and(continues_token) {
+        let after = &text[start + value.len()..];
+        if !before.is_some_and(continues_token) && !goes_on(after) {
             return Presence::InInput;
         }
         from = start + first.len_utf8();

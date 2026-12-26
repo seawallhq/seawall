@@ -11,6 +11,7 @@ use std::collections::BTreeSet;
 
 use super::{ParseError, fields, lines};
 use crate::args::valid_sshd_keyword;
+use crate::facts::Fact;
 
 /// The deepest `Include` nesting that [`match_flags`] and [`match_keywords`] follow. The main file
 /// is depth 0.
@@ -106,11 +107,6 @@ const SECRET_KEYWORDS: [&str; 5] = [
     "subsystem",
 ];
 
-/// The words that a check reads as not set, so no value can be one of them. The word `none` reads
-/// as not set too, and is handled apart, because `sshd -T` prints it for a string with no value,
-/// such as `banner none`.
-const NOT_SET_WORDS: [&str; 3] = ["unset", "absent", "not-found"];
-
 /// The keywords that list users and groups. `sshd -T` prints no line for an empty list, so the word
 /// `none` is the name of a user or a group there.
 const NAME_LISTS: [&str; 4] = ["allowusers", "allowgroups", "denyusers", "denygroups"];
@@ -120,8 +116,9 @@ const NAME_LISTS: [&str; 4] = ["allowusers", "allowgroups", "denyusers", "denygr
 /// it. A keyword of [`SECRET_KEYWORDS`] gives `set` in place of its value, and keeps `none`.
 ///
 /// Refused: an output with no `port` line, which is no output of `sshd -T`, a line of the keyword
-/// with no value, and a value that would read as not set although it is set: one of
-/// [`NOT_SET_WORDS`], or `none` for a keyword of [`NAME_LISTS`].
+/// with no value, and a value that would read as not set although it is set: one of the unset words
+/// of the fact. `none` is refused only for a keyword of [`NAME_LISTS`], because `sshd -T` prints it
+/// for a string with no value, such as `banner none`.
 pub fn option(sshd_t: &str, keyword: &str) -> Result<String, ParseError> {
     let mut dump = false;
     let mut values = Vec::new();
@@ -147,9 +144,10 @@ pub fn option(sshd_t: &str, keyword: &str) -> Result<String, ParseError> {
         return Ok(if none { "none" } else { "set" }.to_string());
     }
     let names = NAME_LISTS.contains(&keyword);
+    let unset_words = Fact::SshdOption.value_form().unset_words();
     if values
         .iter()
-        .any(|v| NOT_SET_WORDS.contains(v) || (names && *v == "none"))
+        .any(|v| unset_words.contains(v) && (names || *v != "none"))
     {
         return Err(OPTION_UNSET);
     }

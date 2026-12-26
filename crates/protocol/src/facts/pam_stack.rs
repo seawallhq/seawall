@@ -1,10 +1,11 @@
 //! The rules of a PAM service: `pam_stack`.
 
-use super::forms::{all_lines, valid_pam_word};
+use super::forms::all_lines;
 use super::{
     ArgForm, Arguments, Compares, FactRecord, FieldForm, ItemKey, MAX_LONG_OUTPUT, ValueForm,
 };
 use crate::args::valid_pam_service;
+use crate::parse::pam::valid_control;
 use crate::tables::PAM_SERVICES;
 
 /// `pam_stack <service>`: `absent`, `none`, or the rules of the stack, one per line: exactly four
@@ -39,7 +40,7 @@ pub(crate) const PAM_TYPES: [&str; 4] = ["auth", "account", "password", "session
 
 const FIELDS: &[FieldForm] = &[
     FieldForm::OneOf(&PAM_TYPES),
-    FieldForm::Word(valid_pam_word),
+    FieldForm::Word(valid_control),
     FieldForm::PamModule,
     FieldForm::PamArguments,
 ];

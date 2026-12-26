@@ -41,7 +41,8 @@ pub(crate) const MAX_READS: usize = 8;
 /// in the lines of both. It bounds the time and the answer of a `fix_plan` of any check.
 pub const MAX_TOTAL_READS: usize = 12;
 
-/// Why an area file was refused. The message names the area, the check id and the key.
+/// Why an area file was refused. The message names the area, the check id and the key. For a key of
+/// the `[defaults]` table, `[defaults]` stands in the place of the check id.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FormatError {
     /// The text is not TOML, a key is unknown, or a key is missing or has the wrong type.
@@ -92,7 +93,8 @@ pub enum FormatError {
     /// list, or a pattern.
     BadComparison(String),
     /// `unset_is` is missing for a fact that can print an unset word, present for one that
-    /// cannot, or not `finding` or `clean`.
+    /// cannot, or not `finding` or `clean`. Or it is `finding` on an account that the fix of the check
+    /// locks. The same holds for an entry of `unset_is_by_distribution`.
     BadUnsetIs(String),
     /// `module_line` is on a read that no PAM module can set by an argument that the helper prints,
     /// or it is not a service of `pam_stack`.
@@ -239,7 +241,8 @@ struct RawFix {
     glob: Option<String>,
 }
 
-/// Where a refusal is: the area, the check id and the key.
+/// Where a refusal is: the area, the check id and the key. In the `[defaults]` table, the id is
+/// `[defaults]`.
 struct At<'a> {
     area: &'a str,
     id: &'a str,
@@ -251,8 +254,8 @@ impl At<'_> {
     }
 }
 
-/// Parses one area file into its checks. `requires` is checked over the whole library by
-/// [`check_requires`].
+/// Parses one area file into its checks. The keys of `[defaults]` are checked first and on their own,
+/// also in a file with no check. `requires` is checked over the whole library by [`check_requires`].
 pub(crate) fn parse_area(name: &str, text: &str) -> Result<Vec<Check>, FormatError> {
     if !is_area(name) {
         return Err(FormatError::BadArea(format!(
@@ -262,6 +265,7 @@ pub(crate) fn parse_area(name: &str, text: &str) -> Result<Vec<Check>, FormatErr
     let raw: RawArea =
         toml::from_str(text).map_err(|e| FormatError::Toml(format!("{name}: {e}")))?;
     let defaults = raw.defaults.unwrap_or_default();
+    check_defaults(name, &defaults)?;
     let mut checks: Vec<Check> = Vec::new();
     for check in raw.check {
         let check = parse_check(name, &defaults, check)?;
@@ -276,14 +280,80 @@ pub(crate) fn parse_area(name: &str, text: &str) -> Result<Vec<Check>, FormatErr
     Ok(checks)
 }
 
-/// A list of distinct values of a closed or checked set.
-fn checked_list(
+/// Checks each key that `[defaults]` has. The rules that need the reads of a check are left to
+/// [`parse_check`].
+fn check_defaults(area: &str, defaults: &RawDefaults) -> Result<(), FormatError> {
+    let at = At {
+        area,
+        id: "[defaults]",
+    };
+    if let Some(value) = &defaults.area {
+        check_area(&at, value)?;
+    }
+    if let Some(value) = &defaults.class {
+        parse_class(&at, value)?;
+    }
+    if let Some(value) = &defaults.exposure {
+        check_exposure(&at, value)?;
+    }
+    if let Some(values) = &defaults.distributions {
+        check_distributions(&at, values)?;
+    }
+    if let Some(values) = &defaults.profiles {
+        check_profiles(&at, values)?;
+    }
+    if let Some(value) = &defaults.combine {
+        parse_combine(&at, value)?;
+    }
+    if let Some(value) = &defaults.retest {
+        check_retest(&at, value)?;
+    }
+    Ok(())
+}
+
+/// Checks `area`: it is the area of the file.
+fn check_area(at: &At<'_>, value: &str) -> Result<(), FormatError> {
+    let refused = |detail: &str| {
+        let detail = format_args!("{value:?} is not {detail}");
+        Err(FormatError::BadArea(at.key("area", detail)))
+    };
+    if !is_area(value) {
+        return refused("one of the 17 areas");
+    }
+    if value != at.area {
+        return refused("the area of the file");
+    }
+    Ok(())
+}
+
+fn parse_class(at: &At<'_>, value: &str) -> Result<Class, FormatError> {
+    match value {
+        "reversible" => Ok(Class::Reversible),
+        "human-only" => Ok(Class::HumanOnly),
+        other => Err(FormatError::BadClass(at.key(
+            "class",
+            format_args!("{other:?} is not reversible or human-only"),
+        ))),
+    }
+}
+
+fn check_exposure(at: &At<'_>, value: &str) -> Result<(), FormatError> {
+    if !EXPOSURES.contains(&value) {
+        return Err(FormatError::BadExposure(at.key(
+            "exposure",
+            format_args!("{value:?} is not one of {}", EXPOSURES.join(", ")),
+        )));
+    }
+    Ok(())
+}
+
+/// Checks a list of distinct values of a closed or checked set.
+fn check_list(
     at: &At<'_>,
     key: &str,
-    values: Option<Vec<String>>,
+    values: &[String],
     valid: impl Fn(&str) -> bool,
-) -> Result<Vec<String>, String> {
-    let values = values.ok_or_else(|| at.key(key, "missing"))?;
+) -> Result<(), String> {
     if values.is_empty() {
         return Err(at.key(key, "needs one or more values"));
     }
@@ -295,7 +365,57 @@ fn checked_list(
             return Err(at.key(key, format_args!("{value:?} is repeated")));
         }
     }
-    Ok(values)
+    Ok(())
+}
+
+fn check_distributions(at: &At<'_>, values: &[String]) -> Result<(), FormatError> {
+    check_list(at, "distributions", values, |d| {
+        valid_distribution(d) || pattern_id(d).is_some()
+    })
+    .map_err(FormatError::BadDistributions)?;
+    for pattern in values.iter().filter(|d| pattern_id(d).is_some()) {
+        let beside = |d: &&String| *d != pattern && covers(std::slice::from_ref(pattern), d);
+        if let Some(release) = values.iter().find(beside) {
+            return Err(FormatError::BadDistributions(at.key(
+                "distributions",
+                format_args!("{pattern:?} already covers {release:?}"),
+            )));
+        }
+    }
+    Ok(())
+}
+
+fn check_profiles(at: &At<'_>, values: &[String]) -> Result<(), FormatError> {
+    check_list(at, "profiles", values, |p| PROFILES.contains(&p))
+        .map_err(FormatError::BadProfiles)?;
+    if !values.iter().any(|p| p == "strict") {
+        return Err(FormatError::BadProfiles(
+            at.key("profiles", "every check is in strict"),
+        ));
+    }
+    Ok(())
+}
+
+fn parse_combine(at: &At<'_>, value: &str) -> Result<Combine, FormatError> {
+    match value {
+        "any" => Ok(Combine::Any),
+        "all" => Ok(Combine::All),
+        "first-and-any" => Ok(Combine::FirstAndAny),
+        other => Err(FormatError::BadCombine(at.key(
+            "combine",
+            format_args!("{other:?} is not any, all or first-and-any"),
+        ))),
+    }
+}
+
+fn check_retest(at: &At<'_>, value: &str) -> Result<(), FormatError> {
+    if value != "findings" && value != "always" {
+        return Err(FormatError::BadRetest(at.key(
+            "retest",
+            format_args!("{value:?} is not findings or always"),
+        )));
+    }
+    Ok(())
 }
 
 fn parse_check(area: &str, defaults: &RawDefaults, raw: RawCheck) -> Result<Check, FormatError> {
@@ -319,71 +439,31 @@ fn parse_check(area: &str, defaults: &RawDefaults, raw: RawCheck) -> Result<Chec
             format_args!("needs 1 to 600 characters, not {advice_len}"),
         )));
     }
-    let check_area = raw
+    let own_area = raw
         .area
         .or_else(|| defaults.area.clone())
         .ok_or_else(|| FormatError::BadArea(at.key("area", "missing")))?;
-    if !is_area(&check_area) {
-        return Err(FormatError::BadArea(at.key(
-            "area",
-            format_args!("{check_area:?} is not one of the 17 areas"),
-        )));
-    }
-    if check_area != area {
-        return Err(FormatError::BadArea(at.key(
-            "area",
-            format_args!("{check_area:?} is not the area of the file"),
-        )));
-    }
-    let class = match raw.class.or_else(|| defaults.class.clone()).as_deref() {
-        Some("reversible") => Class::Reversible,
-        Some("human-only") => Class::HumanOnly,
-        Some(other) => {
-            return Err(FormatError::BadClass(at.key(
-                "class",
-                format_args!("{other:?} is not reversible or human-only"),
-            )));
-        }
-        None => return Err(FormatError::BadClass(at.key("class", "missing"))),
-    };
+    check_area(&at, &own_area)?;
+    let class = raw
+        .class
+        .or_else(|| defaults.class.clone())
+        .ok_or_else(|| FormatError::BadClass(at.key("class", "missing")))?;
+    let class = parse_class(&at, &class)?;
     let exposure = raw
         .exposure
         .or_else(|| defaults.exposure.clone())
         .ok_or_else(|| FormatError::BadExposure(at.key("exposure", "missing")))?;
-    if !EXPOSURES.contains(&exposure.as_str()) {
-        return Err(FormatError::BadExposure(at.key(
-            "exposure",
-            format_args!("{exposure:?} is not one of {}", EXPOSURES.join(", ")),
-        )));
-    }
-    let distributions = checked_list(
-        &at,
-        "distributions",
-        raw.distributions.or_else(|| defaults.distributions.clone()),
-        |d| valid_distribution(d) || pattern_id(d).is_some(),
-    )
-    .map_err(FormatError::BadDistributions)?;
-    for pattern in distributions.iter().filter(|d| pattern_id(d).is_some()) {
-        let beside = |d: &&String| *d != pattern && covers(std::slice::from_ref(pattern), d);
-        if let Some(release) = distributions.iter().find(beside) {
-            return Err(FormatError::BadDistributions(at.key(
-                "distributions",
-                format_args!("{pattern:?} already covers {release:?}"),
-            )));
-        }
-    }
-    let profiles = checked_list(
-        &at,
-        "profiles",
-        raw.profiles.or_else(|| defaults.profiles.clone()),
-        |p| PROFILES.contains(&p),
-    )
-    .map_err(FormatError::BadProfiles)?;
-    if !profiles.iter().any(|p| p == "strict") {
-        return Err(FormatError::BadProfiles(
-            at.key("profiles", "every check is in strict"),
-        ));
-    }
+    check_exposure(&at, &exposure)?;
+    let distributions = raw
+        .distributions
+        .or_else(|| defaults.distributions.clone())
+        .ok_or_else(|| FormatError::BadDistributions(at.key("distributions", "missing")))?;
+    check_distributions(&at, &distributions)?;
+    let profiles = raw
+        .profiles
+        .or_else(|| defaults.profiles.clone())
+        .ok_or_else(|| FormatError::BadProfiles(at.key("profiles", "missing")))?;
+    check_profiles(&at, &profiles)?;
     if raw.read.is_empty() || raw.read.len() > MAX_READS {
         return Err(FormatError::BadReads(at.key(
             "read",
@@ -411,39 +491,25 @@ fn parse_check(area: &str, defaults: &RawDefaults, raw: RawCheck) -> Result<Chec
             ),
         )));
     }
-    let combine = match raw.combine.or_else(|| defaults.combine.clone()).as_deref() {
-        None | Some("any") => Combine::Any,
-        Some("all") => Combine::All,
-        Some("first-and-any") if reads.len() < 2 => {
-            return Err(FormatError::BadCombine(
-                at.key("combine", "first-and-any needs two or more reads"),
-            ));
-        }
-        Some("first-and-any") => Combine::FirstAndAny,
-        Some(other) => {
-            return Err(FormatError::BadCombine(at.key(
-                "combine",
-                format_args!("{other:?} is not any, all or first-and-any"),
-            )));
-        }
-    };
+    let combine = raw.combine.or_else(|| defaults.combine.clone());
+    let combine = parse_combine(&at, combine.as_deref().unwrap_or("any"))?;
+    if combine == Combine::FirstAndAny && reads.len() < 2 {
+        return Err(FormatError::BadCombine(
+            at.key("combine", "first-and-any needs two or more reads"),
+        ));
+    }
     let retest = raw
         .retest
         .or_else(|| defaults.retest.clone())
         .unwrap_or_else(|| "findings".to_string());
-    if retest != "findings" && retest != "always" {
-        return Err(FormatError::BadRetest(at.key(
-            "retest",
-            format_args!("{retest:?} is not findings or always"),
-        )));
-    }
+    check_retest(&at, &retest)?;
     let fix = parse_fix(&at, class, raw.fix, &reads)?;
     let refs = parse_refs(&at, raw.refs.as_deref(), raw.refs_reason)?;
     let explanation = parse_explanation(&at, raw.problem, raw.problem_one, raw.means, raw.why)?;
     Ok(Check {
         id: raw.id.clone(),
         title: raw.title,
-        area: check_area,
+        area: own_area,
         class,
         exposure,
         distributions,
@@ -797,6 +863,7 @@ fn parse_fix(
     check_setting(at, step, raw.setting.as_deref(), &arguments)?;
     check_unit(at, step, raw.unit.as_deref(), &arguments)?;
     check_path_and_glob(at, step, &raw, &arguments)?;
+    check_absent_account(at, step, reads)?;
     for key in arguments {
         let argument = key.words.join(" ");
         let refused = match step {
@@ -827,6 +894,29 @@ fn parse_fix(
         setting: raw.setting,
         unit: raw.unit,
     }))
+}
+
+/// Refuses an absent account as a finding of a check that locks accounts: its plan would lock an
+/// account that is not there. `account_state` has no other unset word that it prints.
+fn check_absent_account(at: &At<'_>, step: StepType, reads: &[Read]) -> Result<(), FormatError> {
+    if step != StepType::AccountLock {
+        return Ok(());
+    }
+    for (i, read) in reads.iter().enumerate() {
+        if read.key.fact != Fact::AccountState {
+            continue;
+        }
+        let of_release = read.unset_by_distribution.iter().find(|(_, f)| **f);
+        let key = match (read.unset_is_finding, of_release) {
+            (Some(true), _) => format!("read[{i}].unset_is"),
+            (_, Some((release, _))) => format!("read[{i}].unset_is_by_distribution.{release}"),
+            _ => continue,
+        };
+        return Err(FormatError::BadUnsetIs(
+            at.key(&key, "account_lock cannot lock an absent account"),
+        ));
+    }
+    Ok(())
 }
 
 /// Checks `fix.setting`: `sshd_set`, `config_set` and `sudo_default_set` need it, and no other step

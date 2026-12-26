@@ -330,6 +330,20 @@ fn control_pairs(control: &str) -> Option<Vec<String>> {
     (!pairs.is_empty()).then_some(pairs)
 }
 
+/// Whether the word is field 2 of a line of `pam_stack`: a word of [`CONTROLS`], or a list in brackets
+/// as [`rule`] prints it, with one pair between two commas.
+pub(crate) fn valid_control(word: &str) -> bool {
+    let list = word
+        .strip_prefix('[')
+        .and_then(|rest| rest.strip_suffix(']'));
+    match list {
+        None => CONTROLS.contains(&word),
+        Some(list) => list
+            .split(',')
+            .all(|pair| control_pairs(pair).is_some_and(|pairs| pairs == [pair])),
+    }
+}
+
 /// The printed form of an argument, or `None` for one that [`PAM_ARGUMENTS`] does not let through.
 fn print_argument(module: &str, argument: &str) -> Option<String> {
     let module = module.rsplit('/').next().unwrap_or(module);

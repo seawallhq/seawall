@@ -175,12 +175,17 @@ pub enum FieldForm {
     ModeOr(&'static [&'static str]),
     /// The name of an owner or a group, or `-`.
     NameOrNone,
-    /// The module of a PAM rule: any word with no blank and no control character.
+    /// The module of a PAM rule: any word with no blank and no control character, because a PAM file
+    /// can name a module without `.so`. A check that names one must end it in `.so`.
     PamModule,
     /// The arguments of a PAM rule, one word: joined by commas, or `-` for none.
     PamArguments,
     /// The tags of a sudo rule, such as `NOPASSWD`, joined by commas, or `-` for none.
     SudoTags,
+    /// The value of a sudo setting: a word with escapes, which can be a number. Which values it can
+    /// have depends on the name of the setting, field 1 of the line:
+    /// [`valid_setting_value`](crate::parse::sudoers::valid_setting_value).
+    SudoValue,
     /// A word that this function accepts.
     Word(fn(&str) -> bool),
     /// A word that this function accepts and that can be a number, with the smallest and the
@@ -197,6 +202,7 @@ impl FieldForm {
             Self::NameOrNone => word == "-" || valid_name(word),
             Self::PamModule | Self::PamArguments => valid_pam_word(word),
             Self::SudoTags => crate::parse::sudoers::valid_tags(word),
+            Self::SudoValue => valid_escaped(word),
             Self::Word(check) | Self::Number(check, ..) => check(word),
         }
     }
@@ -206,6 +212,7 @@ impl FieldForm {
     pub fn numbers(self) -> Option<(i64, i64)> {
         match self {
             Self::Number(_, min, max) => Some((min, max)),
+            Self::SudoValue => Some((i64::MIN, i64::MAX)),
             _ => None,
         }
     }
@@ -268,8 +275,8 @@ pub(super) fn valid_text(value: &str) -> bool {
     !value.is_empty() && !value.contains(char::is_control)
 }
 
-/// A word of a PAM rule: any word with no blank and no control character.
-pub(super) fn valid_pam_word(word: &str) -> bool {
+/// The module or the arguments of a PAM rule: any word with no blank and no control character.
+fn valid_pam_word(word: &str) -> bool {
     !word.is_empty() && !word.contains(|c: char| c == ' ' || c.is_control())
 }
 
