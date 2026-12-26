@@ -1629,13 +1629,15 @@ So the helper runs it after the text, and a value that claims something counts o
     A jump and `tproxy` are exceptions, because the name of the chain is in the JSON and `nft` itself prints an `accept` for `tproxy`.
 *   **The rest.** JSON that is cut off, an object of a kind that is not in the list and a byte that is no UTF-8, which `nft` leaves out of the JSON without an error, make the text unclear.
 
-When the text is not clear, the helper waits 200 ms and reads both once more, because another program can have changed the rules between the two.
-After the second time, the answer is the fixed answer of the work limit.
-A listing of the JSON that fails gets the same new tries as one of the text, and counts as unclear when the last try fails too.
-A JSON that uses up the time of a batch gives no answer: the second listing of the text then fails, and the fact exits 1.
-These tries and the 200 ms are a part of the 5 seconds.
-When the second listing of the text fails after its new tries, the fact exits 1.
-The firewall reader gives at most 64 MiB, and a longer JSON is no proof.
+When the text is not clear, another program can have changed the rules between the two listings, so the helper waits 200 ms and lists both again.
+The JSON has the handle of each table, chain and rule, and the kernel gives each new one a new handle.
+Two JSON listings in a row with the same handles prove that the ruleset stood still while the text between them was read.
+Only then is the answer the fixed answer of the work limit.
+When the handles change in each of 10 tries, the fact exits 1, as it does for a text that never settles.
+The first two tries are free, because an unclear ruleset needs both, and the later ones and each pause are a part of the 5 seconds.
+A listing of the JSON gets the same new tries as one of the text, also when it has the same table twice.
+After its last try, the fact exits 1: a JSON that nobody read says nothing about the text.
+So does a JSON over the 64 MiB that the firewall reader gives at most, and one that uses up the time of a batch.
 The JSON needs no other limit: a text over the work limit needs no JSON, and the check goes over the bytes once and keeps only the names of chains and sets.
 For 20,000 short rules it is about 8 times as long as the text.
 A value that claims nothing, such as `allowed`, needs no JSON and is read twice too: while a transaction replaces the ruleset, `nft` can show a new chain without its drop policy for a moment.

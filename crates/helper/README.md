@@ -138,12 +138,15 @@ When another program changes the rules during the listing, `nft` can fail.
 
 `from_ruleset` in [src/inspect/mod.rs](src/inspect/mod.rs) reads the ruleset for these four facts.
 The names and texts of `nft -j list ruleset` have escapes, so it runs that command to check that no name looks like a part of a rule.
-When the check fails, it waits 200 ms and reads the ruleset a second time.
-This pause is a part of the time for new tries.
-It does the same when the first read gives the unsure value of the fact, such as `allowed`.
-When the check fails again, it gives the unsure value.
-A `nft -j list ruleset` that fails in each of its tries is a failed check.
-When it uses up the time of the batch, the second read of the ruleset fails, and the fact exits 1.
+When the first read gives the unsure value of the fact, such as `allowed`, it reads the ruleset a second time at once.
+
+When the check fails, another program can have changed the rules between the two commands.
+So the helper waits 200 ms and runs both again.
+The JSON has the handles of all tables, chains and rules, and the kernel gives each new one a new handle.
+When the check fails again, it compares the handles with those before.
+If they are the same, the rules did not change, and the fact gives its unsure value.
+When the rules change in each of the 10 tries, the fact exits 1.
+The pauses and the tries after the second are a part of the time for new tries.
 
 The helper drops the listing in each of these cases:
 
@@ -158,7 +161,7 @@ The helper starts a new try only when one as long as the last fits into the rest
 When too little of that time is left, a fact makes one try.
 So the new tries do not use up the time that the gateway gives a fact or a batch.
 
-When the last try of `nft list ruleset` fails too, the fact exits 1.
+When the last try of `nft list ruleset` or `nft -j list ruleset` fails too, the fact exits 1.
 The reason has the number of tries and what the last one gave.
 When `nft` exited with a code other than 0, that is the code and the first line that `nft` wrote to standard error:
 
@@ -168,7 +171,7 @@ seawall-helper: cannot read listening: nft list ruleset failed: exit 1 (10 tries
 
 When `nft` wrote such a line, the reason gives it with the number of tries only: `(10 tries)`.
 
-In the other two cases, the text `ended by a signal` or `a table is listed twice` stands in place of the exit code.
+In the other cases, the text `ended by a signal`, `a table is listed twice` or `the rules changed during each of 10 tries` stands in place of the exit code.
 
 The helper cuts the line of `nft` to 200 bytes and replaces each control character with a space.
 When `nft` cannot start, the helper does not try again, and the reason has the system's error.

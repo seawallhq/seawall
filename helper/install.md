@@ -731,7 +731,7 @@ When the helper is unsure, it reports `accept` or `no`. Rules that ufw loads thr
 
 The work of reading one ruleset has a limit, so that no ruleset keeps the helper busy for long. A ruleset of more than 8 MB is always over the limit.
 
-`nft list ruleset` prints names, comments and log prefixes as they are. A quote or a line end in one of them, or a comma, a blank or a brace in a name, can make a rule look like another rule. The helper compares the listing with `nft -j list ruleset`, which marks a quote and a line end and puts each name in quotes. If it cannot be sure where a name or a text ends, the ruleset is unclear. It is also unclear when `nft -j list ruleset` fails each time, or does not agree with the text in two reads. Before nftables 1.1.3, a table with `flags dormant` can also make it unclear.
+`nft list ruleset` prints names, comments and log prefixes as they are. A quote or a line end in one of them, or a comma, a blank or a brace in a name, can make a rule look like another rule. The helper compares the listing with `nft -j list ruleset`, which marks a quote and a line end and puts each name in quotes. If it cannot be sure where a name or a text ends, the ruleset is unclear. It is also unclear when `nft -j list ruleset` does not agree with the text, although the rules did not change. Before nftables 1.1.3, a table with `flags dormant` can also make it unclear.
 
 For a ruleset that is over the limit or unclear, the helper reports these values:
 
@@ -836,7 +836,7 @@ The helper reads each fact with these commands, the same on each release:
 
 Debian and Ubuntu use nftables as the firewall tool. On Ubuntu 22.04 and 24.04, and on Debian with `ufw` installed, an enabled `ufw` writes its rules through `iptables-nft`. `nft list ruleset` shows them as the tables `ip filter` and `ip6 filter`, and the helper reads them there.
 
-When another program changes the rules while `nft` lists them, the listing can fail or miss rules. The helper then lists the rules again, at most 10 times for each read. The new tries of one call take about 5 seconds together at most, so a slow listing gets fewer tries. When the last try fails too, the fact exits 1 with a line such as this one:
+When another program changes the rules while `nft` lists them, the listing can fail or miss rules. The helper then lists the rules again, at most 10 times for each read. The new tries of one call take about 5 seconds together at most, so a slow listing gets fewer tries. When the last try fails too, the fact exits 1. The line names the command that failed, `nft list ruleset` or `nft -j list ruleset`:
 
 ```text
 seawall-helper: cannot read listening: nft list ruleset failed: exit 1 (10 tries, the rules may have changed during each of them)
@@ -844,9 +844,10 @@ seawall-helper: cannot read listening: nft list ruleset failed: exit 1 (10 tries
 
 After the exit code comes the error text of `nft`, when it printed one. The line then ends with the number of tries only. With an error text, solve that error first. Without one, look for a program that changes the rules all the time, and read the fact again.
 
-Two other texts can stand in place of the exit code:
+Three other texts can stand in place of the exit code:
 
 *   `a table is listed twice`: the last listing was wrong. Look for a program that changes the rules all the time.
+*   `the rules changed during each of 10 tries`: `nft list ruleset` and `nft -j list ruleset` never showed the same rules. Look for a program that changes the rules all the time.
 *   `ended by a signal`: something stopped `nft`. Look in the system journal for the reason, such as a lack of memory.
 
 When `nft` is missing, the helper tries only once, and the line ends with the system's error.
@@ -1520,9 +1521,9 @@ If the command prints the table with its rules and without `flags dormant`, the 
 
 Then run the check again. If the finding stays, the ruleset is over the work limit or unclear. For a ruleset over the limit, the finding goes away when the ruleset is smaller, for example with a shorter blocklist.
 
-For an unclear one, run `nft -j list ruleset` as root first. If it fails, solve that error. If it works, look in `nft list ruleset` for one of these causes:
+For an unclear one, look in `nft list ruleset` for one of these causes:
 
-*   **A name.** The name of a table, a chain or a set can have only letters, digits and `_`, `.`, `/`, `-`, `:` and `@`. It starts with a letter, a digit or `_`. So a chain `web+api` makes the ruleset unclear. The name of an interface has no comma, quote, brace or `#`. It is also no word of a rule, such as `log` or `accept`. Choose another name.
+*   **A name.** The name of a table, a chain or a set can have only letters, digits and `_`, `.`, `/`, `-`, `:` and `@`. It starts with a letter, a digit or `_`. So a chain `web+api` makes the ruleset unclear. For the name of an interface, use only the letters a to z, digits and `_`, `.`, `-`, `:`, `@` and `+`. A word of a rule, such as `log` or `accept`, is no name for an interface either. Choose another name.
 *   **A text.** A comment, a log prefix or a name of iptables holds a quote or a line end. A line end breaks the line in two. Remove the character. With such a line end, the fact can also exit 1 with `nft printed a ruleset of an unexpected form`.
 *   **A chain with no name** (`jump { ... }`), when the ruleset also has a comment, a log prefix or a rule of iptables. Give that chain a name.
 *   **A rule of iptables with two or more matches.** If `-m helper` or `-m string` stands before another match, put it last.

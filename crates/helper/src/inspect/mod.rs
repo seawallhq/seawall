@@ -30,7 +30,7 @@ use crate::files;
 use crate::fsops::{self, FsError, Kind, Loops, Meta};
 use crate::run::{self, Output, RunError};
 use crate::signature::{self, APPROVERS_FILE};
-use crate::tries::{self, PAUSE, RETRY_TIME};
+use crate::tries::{self, PAUSE, RETRY_TIME, TRIES};
 use crate::{BatchEntry, PREFIX, argument_reason};
 
 mod accounts;
@@ -481,6 +481,12 @@ fn exit_code(host: &dyn Host, program: Program, args: &[&str]) -> (Option<i32>, 
 fn listing(host: &dyn Host, json: bool) -> Result<Output, Cannot> {
     let args = ["-j", "list", "ruleset"];
     let args = &args[usize::from(!json)..];
+    let command = args.join(" ");
+    let twice = if json {
+        tries::json_lists_a_table_twice
+    } else {
+        tries::lists_a_table_twice
+    };
     let listed = tries::until_answer(
         host.retry_time(),
         || host.instant(),
@@ -489,7 +495,7 @@ fn listing(host: &dyn Host, json: bool) -> Result<Output, Cannot> {
             let (out, stderr) = match host.run_with_stderr(Program::Nft, args) {
                 Ok(ran) => ran,
                 Err(e) => {
-                    let reason = format!("nft list ruleset failed: {e}");
+                    let reason = format!("nft {command} failed: {e}");
                     return ControlFlow::Break(Err(Cannot(reason)));
                 }
             };
@@ -497,7 +503,7 @@ fn listing(host: &dyn Host, json: bool) -> Result<Output, Cannot> {
             let named = tries::gave_a_reason(out.code, &stderr);
             if !out.success() {
                 ControlFlow::Continue((program_failure(out.code, &stderr), named))
-            } else if !json && tries::lists_a_table_twice(&out.text()) {
+            } else if twice(&out.text()) {
                 ControlFlow::Continue(("a table is listed twice".to_string(), named))
             } else {
                 ControlFlow::Break(Ok(out))
@@ -511,7 +517,7 @@ fn listing(host: &dyn Host, json: bool) -> Result<Output, Cannot> {
             (1, false) => "1 try, the rules may have changed during it".to_string(),
             (n, false) => format!("{n} tries, the rules may have changed during each of them"),
         };
-        Err(Cannot(format!("nft list ruleset failed: {last} ({tries})")))
+        Err(Cannot(format!("nft {command} failed: {last} ({tries})")))
     })
 }
 
@@ -520,37 +526,69 @@ fn ruleset(host: &dyn Host) -> Result<String, Cannot> {
     Ok(listing(host, false)?.text())
 }
 
-/// The value that `read` takes from the ruleset. `unsure`, which claims nothing, when two reads give
-/// it or a value from a text that is not clear.
+/// The value that `read` takes from the ruleset, or `unsure`, which claims nothing.
 ///
 /// The JSON of the same rules is the proof that the text is clear ([`nft_clear`]). When another
-/// program changes the rules between the two listings, they do not agree. While a transaction
-/// replaces the whole ruleset, `nft` can also show a new chain that does not have its drop policy
-/// yet. So one read is no proof that a port is open, and the second one counts.
+/// program changes the rules between the two listings, they do not agree, so both are read again. The
+/// answer is `unsure` only when the ruleset stood still from one JSON to the next: the kernel gives each
+/// new table, chain and rule a new handle. When the rules change in every try, there is no answer.
+///
+/// While a transaction replaces the whole ruleset, `nft` can also show a new chain that does not have
+/// its drop policy yet. So one read is no proof that a port is open, and the second one counts.
 fn from_ruleset<T: PartialEq>(
     host: &dyn Host,
     unsure: T,
     read: impl Fn(&str) -> Result<T, ParseError>,
 ) -> Result<T, Cannot> {
-    for last in [false, true] {
-        let text = ruleset(host)?;
-        let value = read(&text)?;
+    let left = host.retry_time();
+    let mut before = None;
+    let mut tries = 0;
+    loop {
+        tries += 1;
+        let (start, had) = (host.instant(), left.get());
+        let mut text = ruleset(host)?;
+        let mut value = read(&text)?;
         if value == unsure {
-            continue;
+            text = ruleset(host)?;
+            value = read(&text)?;
         }
-        // A JSON that fails in all its tries is no proof. When it used up the time of the batch, the second
-        // listing of the text fails, and with it the fact.
-        if listing(host, true).is_ok_and(|json| nft_clear::is_clear(&text, &json.stdout)) {
+        if value == unsure {
+            return Ok(unsure);
+        }
+        let json = listing(host, true)?;
+        if nft_clear::is_clear(&text, &json.stdout) {
             return Ok(value);
         }
-        // The change that a program makes can take a moment. The pause is a part of the time for new tries.
-        let left = host.retry_time();
-        if !last && left.get() >= PAUSE {
+        let now = Some(handles(&json.text()));
+        if now == before {
+            return Ok(unsure);
+        }
+        before = now;
+        // An unclear ruleset needs two tries, so they are free. Any other has its time and its pause in
+        // the time for new tries, which has the new tries of its listings already.
+        let took = host.instant().duration_since(start);
+        if tries > 2 {
+            left.set(left.get().min(had.saturating_sub(took)));
+        }
+        if tries == TRIES || (tries > 1 && took + PAUSE > left.get()) {
+            return Err(Cannot(format!(
+                "nft list ruleset failed: the rules changed during each of {tries} tries"
+            )));
+        }
+        if left.get() >= PAUSE {
             left.set(left.get() - PAUSE);
             host.pause(PAUSE);
         }
     }
-    Ok(unsure)
+}
+
+/// The handles in the output of `nft -j`, in its order. A quote in a name or a text has a `\` there, so
+/// no name looks like one.
+fn handles(json: &str) -> Vec<String> {
+    json.split("\"handle\": ")
+        .skip(1)
+        .map(|rest| rest.chars().take_while(char::is_ascii_digit).collect())
+        .collect()
 }
 
 /// How a program failed: `exit <code>` with its [`tries::error_line`], if any, or `ended by a signal`.
@@ -810,7 +848,7 @@ mod tests {
     }
 
     /// A value counts only when the JSON of the same rules says that the text is clear. When they do
-    /// not agree, the two are read once more, and then the value is the unsure one.
+    /// not agree, both are read again, and the value is the unsure one when the rules did not change.
     #[test]
     fn a_value_needs_a_clear_text() {
         let fake = || Fake::new().rules("inet", "filter", &["tcp dport 22 accept"]);
@@ -825,6 +863,11 @@ mod tests {
         let (sure, unsure) = ("nftables drop no no", "mixed accept no no");
         let failed = Answer::exit(1, &json);
         let twice = [RULESET, RULESET_JSON].repeat(2);
+        // A table that another program replaces has a new handle, and nft 1.1.3 can list it twice.
+        let table =
+            |n| format!("{{\"table\": {{\"family\": \"ip\", \"name\": \"x\", \"handle\": {n}}}}}");
+        let at = |n| Answer::exit(0, &format!("{{\"nftables\": [{}]}}", table(n)));
+        let torn = format!("{{\"nftables\": [{}, {}]}}", table(1), table(2));
         for (answers, want, runs, pauses) in [
             (vec![good.clone()], sure, twice[..2].to_vec(), 0),
             (vec![other.clone(), good.clone()], sure, twice.clone(), 1),
@@ -837,22 +880,42 @@ mod tests {
             (vec![other.clone(), other, good.clone()], unsure, twice, 1),
             // A listing that fails is tried again, as one of the text is.
             (
-                vec![failed.clone(), Answer::signal(), good],
+                vec![failed.clone(), Answer::exit(0, &torn), good.clone()],
                 sure,
                 [vec![RULESET], vec![RULESET_JSON; 3]].concat(),
                 2,
             ),
             (
-                vec![failed; 20],
+                vec![at(1), at(2), at(3), good],
+                sure,
+                [RULESET, RULESET_JSON].repeat(4),
+                3,
+            ),
+            (
+                vec![at(1), at(2), at(2)],
                 unsure,
-                [vec![RULESET], vec![RULESET_JSON; 10]].concat().repeat(2),
-                19,
+                [RULESET, RULESET_JSON].repeat(3),
+                2,
             ),
         ] {
             let fake = fake().answers(RULESET_JSON, answers);
             assert_eq!(fake.read(Fact::FirewallInput, None).unwrap(), want);
             assert_eq!(*fake.ran.borrow(), runs);
             assert_eq!(fake.pauses.borrow().len(), pauses);
+        }
+        // Without a JSON, or with rules that never stand still, there is no answer.
+        for (answers, why) in [
+            (
+                vec![failed; 10],
+                "nft -j list ruleset failed: exit 1 (10 tries, the rules may have changed during each of them)",
+            ),
+            (
+                (1..=10).map(at).collect(),
+                "nft list ruleset failed: the rules changed during each of 10 tries",
+            ),
+        ] {
+            let fake = fake().answers(RULESET_JSON, answers);
+            assert_eq!(fake.read(Fact::FirewallInput, None).unwrap_err(), why);
         }
         // The second listing of the text is as good as the first, so its failure is the result.
         let first = fake().programs.remove(RULESET);
@@ -862,7 +925,8 @@ mod tests {
         let text = Answer::exit(0, &String::from_utf8(text).unwrap());
         let fake_text = Fake::new()
             .answers(RULESET, vec![text])
-            .program(RULESET, 1, "");
+            .program(RULESET, 1, "")
+            .program(RULESET_JSON, 0, "{\"nftables\": []}");
         assert_eq!(
             fake_text.read(Fact::FirewallInput, None).unwrap_err(),
             gave_up("exit 1").0
@@ -870,7 +934,10 @@ mod tests {
         // An `nft` that does not start for the JSON.
         let mut fake = fake();
         fake.programs.remove(RULESET_JSON);
-        assert_eq!(fake.read(Fact::FirewallInput, None).unwrap(), unsure);
+        assert_eq!(
+            fake.read(Fact::FirewallInput, None).unwrap_err(),
+            "nft -j list ruleset failed: entity not found"
+        );
     }
 
     #[test]
