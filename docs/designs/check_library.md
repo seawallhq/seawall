@@ -104,7 +104,7 @@ The owner decided (2026-12-18) that every change must carry an approver's signat
 | CG5 One helper anyone can rebuild | The helper is one static binary per architecture, and an operator can rebuild it from the source and get the checksum that the tool pins. | Reproducible builds through `cargo run -p xtask -- helper-build`, `helper/SHA256SUMS.release` for a release. | The operator trusts the pinned Rust toolchain. |
 | CG6 Traceable | Each check that serves a STIG rule is mapped to it, and the STIG coverage is published once the mapping files are built. The mapping to CIS identifiers waits for CIS's answer, and CIS coverage is not published yet. | [check_library_profiles.md](check_library_profiles.md). | Seawall never claims compliance. |
 | CG7 Packages | Every installed package below a fixed version of its distribution is a finding. | [check_library_advisories.md](check_library_advisories.md). | Human-only. |
-| CG8 A check is data | A check that uses an existing fact and step type is an entry in an area file, a plant on the range and a line in a mapping file. Table-driven tests cover it with no new test code. | Table-driven tests over every check. | A new table entry, fact or step type is root code: it needs a spec review when AGENTS.md rule 3 makes the change full, and a new helper on every target. |
+| CG8 A check is data | A check that uses an existing fact and step type is an entry in an area file, a plant on the range and a line in a mapping file. Table-driven tests cover it with no new test code. | Table-driven tests over every check. | A new table entry, fact or step type is root code: it needs a spec review and a new helper on every target. |
 | CG9 Exposure first | The checks tagged `initial-access` or `privilege-escalation` come first in `seawall report`. | The `exposure` key. | Ordering only. No check is left out. |
 
 The coverage targets are in [check_library_profiles.md](check_library_profiles.md), "Coverage targets".
@@ -2311,7 +2311,7 @@ The base design's table holds, with these changes:
 | The executor service | Reverse or keep (confirm) changes that an approver signed. Run `reverse --boot` | Apply an unsigned or altered plan, replay a signed one, or use it on another target. Run an arbitrary command. Follow a symbolic link to another file |
 | The tool machine's root | Everything above. When an approver signs on the tool's machine with a key file, steal that key and passphrase and sign any table entry. When an approver signs here with a hardware key, pass a block of its choice to the key at each touch | Sign without the key when approvers read and sign the block off the machine. Copy a hardware key |
 | An approver's key | Sign any plan for every target where it is enrolled, until it is removed there | Reach a target without the gateway's and executor's keys, or apply a step outside the tables |
-| A check file in a merged pull request | Name a table entry that approvers then sign. Turn a finding into a false clean through a wrong comparison | Reach a target without the helper's tables and a signature. A pull request needs review, the range test, and for a table change the spec review when AGENTS.md rule 3 makes the change full |
+| A check file in a merged pull request | Name a table entry that approvers then sign. Turn a finding into a false clean through a wrong comparison | Reach a target without the helper's tables and a signature. A pull request needs review, the range test, and for a table change the spec review of AGENTS.md rule 3 |
 | The helper has a flaw | Possibly run code as root on that target. In the check service, the file reader or the SSH reader only read files, and in the firewall reader change the firewall and the network, and read the private keys of WireGuard ([seawall.md](seawall.md), "Threat model") | |
 | Advisory data | See [check_library_advisories.md](check_library_advisories.md) | Change a target |
 
@@ -2558,7 +2558,7 @@ Ubuntu 26.04 LTS adds three machines.
 *   **Most checks are data.** 47 facts, 18 step types and 22 comparisons serve the 342 checks of [check_library_catalogue.md](check_library_catalogue.md).
     A new check in an existing fact and table is a few lines of TOML.
 *   **Root code changes are reviewed as root code.** A new fact, step type or table entry changes `crates/protocol` or `crates/helper`.
-    AGENTS.md rule 3 says when a change needs the spec review, and it names neither crate.
+    AGENTS.md rule 3 gets a new condition: a change to either crate always needs the spec review.
     Every target needs the new helper, and the previous-helper rule keeps reads working until it is installed.
 *   **Tests over every check, with no code per check**, as above.
 *   **Area files and defaults.** An area's shared distributions, profiles and exposure are written once.
@@ -2721,7 +2721,7 @@ Ubuntu 26.04 LTS adds three machines.
 | A secret reaches the record | It stays in the chained record and its exports, which cannot be edited | Table-keyed reads only, fixture tests with secrets | The operator rotates the secret and records the line's `seq` in an exception note. The record keeps the old value |
 | An approver key is stolen or lost | Signed changes on every target that enrolled it | Passphrase or hardware key, offline signing, revocation, plan expiry of at most 7 days | Until the line is removed from each target |
 | A target's clock is wrong | Plans expire early or late | The `time` area checks the clock's sync | A clock wrong by more than the plan expiry |
-| A flaw in the helper or its dependencies | Code runs as root, or reads closed files in the services of the reads | The parsers of most facts run with no right of root. Rust with no unsafe code of its own, four dependencies, closed tables, refused-input tests, the spec review of a full change (AGENTS.md rule 3), an outside review | Not removed |
+| A flaw in the helper or its dependencies | Code runs as root, or reads closed files in the services of the reads | The parsers of most facts run with no right of root. Rust with no unsafe code of its own, four dependencies, closed tables, refused-input tests, the spec review, an outside review | Not removed |
 | The reproducible build breaks | Operators cannot compare | The check `helper-compare` of `ci.yml`, which compares a Linux and a macOS build when GitHub has a macOS machine, and `release.yml`, which publishes nothing without that comparison | A toolchain change, caught by the same check or at the latest by the release |
 | The library outgrows its maintainers | Checks go stale | Data-only checks, the cap on untested checks, expectations, the drift job | One maintainer |
 | The range outgrows the CI runner | The `integration` job fails or slows | Measurement of the job time, the matrix | [Assumption A4] |
