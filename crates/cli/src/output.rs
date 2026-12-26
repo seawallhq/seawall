@@ -28,7 +28,7 @@ pub(crate) fn print_line(text: &str) {
 
 /// The JSON text with each character outside printable ASCII as `\uXXXX`. Such a character stands
 /// only inside a string, so the value stays the same.
-fn ascii(json: &str) -> String {
+pub(crate) fn ascii(json: &str) -> String {
     let mut text = String::with_capacity(json.len());
     for c in json.chars() {
         if (' '..='~').contains(&c) {

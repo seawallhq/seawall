@@ -674,17 +674,20 @@ impl OutsideLibrary {
         &self.dkim_selectors
     }
 
-    /// The data that decides the passive results about a domain itself: each check file of that phase
-    /// and scope, and the DKIM selectors. Each entry is the logical name, which is the path under
-    /// checks-library/, and the text.
-    pub fn domain_data(&self) -> Vec<(String, &'static str)> {
+    /// The data that decides the results of a passive run, about a domain and about its hosts: each
+    /// passive check file, the DKIM selectors and the host labels. Each entry is the logical name,
+    /// which is the path under checks-library/, and the text.
+    pub fn passive_data(&self) -> Vec<(String, &'static str)> {
         let files = FILES.iter().filter(|(file_name, _)| {
             let id = file_name.strip_suffix(".toml");
             id.and_then(|id| self.check(id))
-                .is_some_and(OutsideCheck::is_passive_of_domain)
+                .is_some_and(|check| check.phase() == Phase::Passive)
         });
         files
-            .chain([&("dkim-selectors.txt", DKIM_SELECTORS)])
+            .chain([
+                &("dkim-selectors.txt", DKIM_SELECTORS),
+                &("labels.txt", LABELS),
+            ])
             .map(|(file_name, text)| (format!("outside/{file_name}"), *text))
             .collect()
     }

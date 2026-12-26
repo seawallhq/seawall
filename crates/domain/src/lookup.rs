@@ -461,7 +461,7 @@ where
 }
 
 /// An address in its canonical text form.
-fn address<'de, D: Deserializer<'de>>(deserializer: D) -> Result<IpAddr, D::Error> {
+pub(crate) fn address<'de, D: Deserializer<'de>>(deserializer: D) -> Result<IpAddr, D::Error> {
     canonical(String::deserialize(deserializer)?)
 }
 
@@ -893,17 +893,20 @@ impl Certificates {
     }
 }
 
+/// Whether the text has the form that [`Network`] gives its texts.
+pub(crate) fn valid_owner_text(text: &str) -> bool {
+    !text.is_empty()
+        && text.chars().count() <= MAX_OWNER_TEXT
+        && !text
+            .chars()
+            .any(|c| c.is_control() || hides_or_moves_text(c))
+        && text.trim() == text
+}
+
 impl Network {
     fn check(&self) -> Result<(), BadMessage> {
-        let good = |text: &String| {
-            !text.is_empty()
-                && text.chars().count() <= MAX_OWNER_TEXT
-                && !text
-                    .chars()
-                    .any(|c| c.is_control() || hides_or_moves_text(c))
-                && text.trim() == text
-        };
-        if ![&self.network, &self.owner].into_iter().flatten().all(good) {
+        let mut texts = [&self.network, &self.owner].into_iter().flatten();
+        if !texts.all(|text| valid_owner_text(text)) {
             return bad(
                 "`network` or `owner` is empty, is too long, has a control or invisible character, or has white space at an end",
             );

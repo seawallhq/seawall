@@ -1,13 +1,15 @@
-//! `discover`: starts a passive run of one domain in the gateway, which checks the proof of the domain
-//! and then its mail and DNS settings.
+//! `discover`: starts a passive run of one domain in the gateway, which checks the proof of the domain,
+//! then its mail and DNS settings, and then searches for its hosts.
 //!
 //! The gateway answers at once, and the command prints `run: <id>`. With `--wait` it follows the
-//! record and prints `<target> <check> <state> [<reason>]` for each check of the run, and
-//! `outcome: <state>` when the run has ended. It opens the record before it sends the request, so it
+//! record and prints `<target> <check> <state> [<reason>]` for each check of the run. When the run has
+//! ended, it prints the state of each certificate source, the counts of the hosts, a time cut and
+//! `outcome: <state>`. `domain hosts` lists the hosts. It opens the record before it sends the request, so it
 //! starts no run that it cannot follow. An interrupted command leaves the run going.
 //!
 //! The exit code is 0 without `--wait` when the run started. With it, the run must also be
-//! `completed` with at least one check, and every check `clean`.
+//! `completed` in its time with at least one check, and every check `clean`. A certificate source that
+//! failed does not change it.
 
 use std::mem;
 use std::path::{Path, PathBuf};
@@ -108,6 +110,7 @@ fn discover_with(
         .or(fingerprint);
     fields.push(("checks", Value::from(run.checks.clone())));
     fields.push(("outcome", json!(run.outcome)));
+    fields.push(("result", json!(run.result)));
     let mut outcome = Outcome::success(fields, Vec::new(), fingerprint);
     let mut fail = |error: &str, detail: Option<&str>, text: String| {
         outcome.json.insert("ok".into(), Value::Bool(false));
@@ -137,6 +140,11 @@ fn discover_with(
                 format!("the domain was not checked: {reason}"),
             );
         }
+        (Ok(()), Some("completed"), None) if run.is_cut() => {
+            outcome.error_text = Some(format!(
+                "the time of the run {id} ended before every answer was there"
+            ));
+        }
         (Ok(()), Some("completed"), None) => {}
         (Ok(()), Some(state), _) => {
             outcome.error_text = Some(format!("the run {id} is {state}"));
@@ -154,6 +162,8 @@ struct Run {
     refusal: Option<Value>,
     /// The state of the `outcome` line.
     outcome: Option<String>,
+    /// The entry of the domain in the `outcome` line.
+    result: Option<Value>,
     /// The `seq` of the last line.
     last: Option<u64>,
     /// What the command printed.
@@ -196,6 +206,9 @@ impl Run {
                 }
                 "refusal" => self.refusal = Some(outputs),
                 "outcome" => {
+                    let entry = outputs.pointer_mut("/domains/0").map(Value::take);
+                    entry.iter().flat_map(result_lines).for_each(&mut show);
+                    self.result = entry;
                     show(format!("outcome: {state}"));
                     self.outcome = Some(state);
                 }
@@ -204,11 +217,51 @@ impl Run {
         }
     }
 
+    /// Whether the time of the domain ended before every answer was there.
+    fn is_cut(&self) -> bool {
+        let result = self.result.as_ref();
+        result.is_some_and(|result| !result["truncated"].is_null())
+    }
+
     fn is_clean(&self) -> bool {
         self.outcome.as_deref() == Some("completed")
+            && !self.is_cut()
             && !self.checks.is_empty()
             && self.checks.iter().all(|check| check["state"] == "clean")
     }
+}
+
+/// The lines about the entry of a domain in the `outcome` line. A run without a whole search has none
+/// about sources and hosts.
+fn result_lines(entry: &Value) -> Vec<String> {
+    let mut lines = Vec::new();
+    for source in ["crt.sh", "certspotter"] {
+        let of = &entry["ct"][source];
+        let Some(state) = of["state"].as_str() else {
+            continue;
+        };
+        let words = [&of["reason"], &of["truncated"]];
+        let words: String = words
+            .into_iter()
+            .filter_map(Value::as_str)
+            .map(|word| format!(" {word}"))
+            .collect();
+        let names = match state {
+            "off" => String::new(),
+            _ => format!(", {} names", of["names"]),
+        };
+        lines.push(format!("{source}: {state}{words}{names}"));
+    }
+    if let Some(hosts) = entry["hosts"].as_object() {
+        let counts = ["found", "new", "changed", "gone", "unanswered"];
+        let count = |word| Some(format!("{} {word}", hosts.get(word)?));
+        let counts: Vec<String> = counts.into_iter().filter_map(count).collect();
+        lines.push(format!("hosts: {}", counts.join(", ")));
+    }
+    if let Some(word) = entry["truncated"].as_str() {
+        lines.push(format!("truncated: {word}"));
+    }
+    lines
 }
 
 /// The record from its last file on.
@@ -350,6 +403,29 @@ mod tests {
         let timeout = format!(
             "wait_timeout: run {RUN} has no outcome after 0 seconds\ndetail: {TIMEOUT_DETAIL}"
         );
+        // The outcome of a run with a search. Its time was cut, or Cert Spotter failed.
+        let searched = |truncated: Option<&str>| {
+            let entry = json!({
+                "domain": "a.example",
+                "truncated": truncated,
+                "ct": {
+                    "crt.sh": { "state": "ok", "reason": null, "truncated": "names", "names": 12 },
+                    "certspotter": match truncated {
+                        Some(_) => json!({
+                            "state": "off", "reason": null, "truncated": null, "names": 0,
+                        }),
+                        None => json!({
+                            "state": "failed", "reason": "http_503", "truncated": null, "names": 3,
+                        }),
+                    },
+                },
+                "wildcard_dns": null,
+                "wildcard_reason": null,
+                "hosts": { "found": 5, "new": 4, "changed": 3, "gone": 2, "unanswered": 1 },
+            });
+            let outputs = json!({ "domains": [entry] });
+            line(RUN, Kind::Outcome, Some(State::Completed), outputs)
+        };
         // The events, the printed lines after the run id, the error and its text, the exit code and
         // the event whose fingerprint is the last line.
         for (name, events, expected, error, text, code, last) in [
@@ -390,6 +466,39 @@ mod tests {
                 None,
                 1,
                 Some(2),
+            ),
+            (
+                "source",
+                vec![clean(), searched(None)],
+                vec![
+                    "a.example spf-missing clean",
+                    "crt.sh: ok names, 12 names",
+                    "certspotter: failed http_503, 3 names",
+                    "hosts: 5 found, 4 new, 3 changed, 2 gone, 1 unanswered",
+                    "outcome: completed",
+                ],
+                None,
+                None,
+                0,
+                Some(1),
+            ),
+            (
+                "cut",
+                vec![clean(), searched(Some("time"))],
+                vec![
+                    "a.example spf-missing clean",
+                    "crt.sh: ok names, 12 names",
+                    "certspotter: off",
+                    "hosts: 5 found, 4 new, 3 changed, 2 gone, 1 unanswered",
+                    "truncated: time",
+                    "outcome: completed",
+                ],
+                None,
+                Some(format!(
+                    "the time of the run {RUN} ended before every answer was there"
+                )),
+                1,
+                Some(1),
             ),
             (
                 "stopped",
@@ -449,6 +558,8 @@ mod tests {
                 .last()
                 .and_then(|line| line.strip_prefix("outcome: "));
             assert_eq!(json["outcome"], json!(end), "{name}");
+            let entry = events.last().map(|event| &event.outputs["domains"][0]);
+            assert_eq!(&json["result"], entry.unwrap_or(&Value::Null), "{name}");
             let checks = printed.iter().filter(|line| line.starts_with("a.example "));
             assert_eq!(json["checks"].as_array().unwrap().len(), checks.count());
         }

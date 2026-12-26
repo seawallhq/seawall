@@ -58,7 +58,7 @@ pub struct ProofResult {
 pub struct BadLine {
     /// The number of the line in the record, when it has one.
     pub seq: Option<u64>,
-    problem: &'static str,
+    pub(crate) problem: &'static str,
 }
 
 impl fmt::Display for BadLine {

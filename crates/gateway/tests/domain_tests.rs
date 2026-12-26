@@ -5,14 +5,16 @@
 mod domain_gateway;
 
 use std::fs;
+use std::net::IpAddr;
 use std::path::Path;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use domain::data::{ROOT_HINTS, ROOT_HINTS_NAME, data_sha256};
+use domain::ct::{LoggedName, Source};
+use domain::data::{DATE, ROOT_HINTS, ROOT_HINTS_NAME, data_sha256};
 use domain::lookup::{
-    Answer, Answers, MAX_RESPONSE, Mx, ProofError, Rcode, RecordType, Refusal, Request,
-    ResolveError, Response,
+    Answer, Answers, Certificates, Cut, MAX_RESPONSE, Mx, Network, ProofError, Rcode, RecordType,
+    Refusal, Request, ResolveError, Response, SourceError, SourceState, Sources,
 };
 use domain_gateway::{
     Gateway, NO_GROUP, PATIENCE, Question, Service, add, bad, daily, discover, good, group,
@@ -873,9 +875,12 @@ fn a_proof_line_that_is_not_known_stops_the_start() {
 }
 
 /// The files of checks-library/ whose content decides the results of a `discover`.
-const DISCOVER_DATA: [&str; 11] = [
+const DISCOVER_DATA: [&str; 15] = [
     "providers/root-hints.txt",
+    "providers/ranges.txt",
+    "providers/cname-suffixes.txt",
     "outside/caa-missing.toml",
+    "outside/cname-dangling.toml",
     "outside/dkim-weak.toml",
     "outside/dmarc-missing.toml",
     "outside/dmarc-weak.toml",
@@ -885,6 +890,7 @@ const DISCOVER_DATA: [&str; 11] = [
     "outside/spf-permissive.toml",
     "outside/spoofing-risk.toml",
     "outside/dkim-selectors.txt",
+    "outside/labels.txt",
 ];
 
 fn library_file(name: &str) -> Vec<u8> {
@@ -901,6 +907,7 @@ fn discover_intent(run: &Value, domain: &str, scope_domains: &[&str]) -> Value {
     line["inputs"]["trigger"] = json!("manual");
     line["inputs"]["domains"] = json!([domain]);
     line["inputs"]["data_sha256"] = json!(data_sha256(&files));
+    line["inputs"]["provider_list_date"] = json!(DATE.trim());
     line["outputs"]["wait_seconds"] = json!(1860);
     line
 }
@@ -919,15 +926,169 @@ fn discover_refusal(
     line
 }
 
-/// The bare `outcome` line of a `discover`. `listed` says whether the domain got its `proof` or
-/// `refusal` line.
+/// The bare `outcome` line of a `discover` without a whole search for hosts. `listed` says whether the
+/// domain got its `proof` or `refusal` line.
 fn discover_outcome(run: &Value, state: &str, domain: &str, listed: bool) -> Value {
     let mut line = outcome_line(run, state, &[]);
     line["target"] = json!(domain);
     if listed {
-        line["outputs"]["domains"] = json!([{ "domain": domain, "truncated": null }]);
+        line["outputs"]["domains"] = json!([{
+            "domain": domain,
+            "truncated": null,
+            "ct": null,
+            "wildcard_dns": null,
+            "wildcard_reason": null,
+            "hosts": null,
+        }]);
     }
     line
+}
+
+/// The entry of one certificate source in an `outcome` line.
+fn source_entry(state: &str, reason: Option<&str>, names: usize) -> Value {
+    json!({ "state": state, "reason": reason, "truncated": null, "names": names })
+}
+
+/// The counts of the hosts in an `outcome` line: found, new, changed, gone and unanswered.
+fn counts([found, new, changed, gone, unanswered]: [usize; 5]) -> Value {
+    json!({
+        "found": found,
+        "new": new,
+        "changed": changed,
+        "gone": gone,
+        "unanswered": unanswered,
+    })
+}
+
+/// The bare `outcome` line of a `discover` whose search asked crt.sh alone and got this many names.
+fn search_outcome(run: &Value, domain: &str, names: usize, hosts: [usize; 5]) -> Value {
+    let mut line = discover_outcome(run, "completed", domain, true);
+    let entry = &mut line["outputs"]["domains"][0];
+    entry["ct"] = json!({
+        "crt.sh": source_entry("ok", None, names),
+        "certspotter": source_entry("off", None, 0),
+    });
+    entry["hosts"] = counts(hosts);
+    line
+}
+
+/// What the fake service answers to the lookups of a run.
+#[derive(Clone)]
+struct World {
+    /// Name, type and values with a space between them. A name without an entry does not exist.
+    records: Vec<(&'static str, RecordType, &'static str)>,
+    /// The names of the certificates, in order, all from the first source that is `ok`.
+    logged: Vec<&'static str>,
+    sources: Sources,
+}
+
+impl World {
+    fn new(records: &[(&'static str, RecordType, &'static str)]) -> Self {
+        World {
+            records: records.to_vec(),
+            logged: Vec::new(),
+            sources: Sources {
+                crtsh: SourceState::Ok { truncated: None },
+                certspotter: SourceState::Off,
+            },
+        }
+    }
+
+    fn answer(&self, request: &Request) -> Response {
+        match request {
+            Request::ProofDns { domain, .. } => good(domain),
+            Request::Resolve { name, types, .. } => self.resolve(name, types[0]),
+            Request::ResolveAgreed {
+                name, record_type, ..
+            } => self.resolve(name, *record_type),
+            Request::Ct { .. } => {
+                let first = matches!(self.sources.crtsh, SourceState::Ok { .. });
+                let source = if first {
+                    Source::CrtSh
+                } else {
+                    Source::CertSpotter
+                };
+                let logged = |name: &&str| LoggedName {
+                    name: name.to_string(),
+                    sources: vec![source],
+                    wildcard_below: *name == A,
+                };
+                Response::Ct(Certificates {
+                    sources: self.sources.clone(),
+                    names: self.logged.iter().map(logged).collect(),
+                })
+            }
+            Request::Rdap { address, .. } => Response::Rdap(Ok(Network {
+                network: Some("NET".into()),
+                owner: address.is_ipv4().then(|| "Example Net, Inc.".into()),
+            })),
+            Request::EndRun { .. } => Response::Ended,
+        }
+    }
+
+    fn resolve(&self, asked: &str, record: RecordType) -> Response {
+        let of_name = || self.records.iter().filter(|(name, ..)| *name == asked);
+        let Some((.., values)) = of_name().find(|(_, of, _)| *of == record) else {
+            let dangles = of_name().all(|(_, of, _)| *of == RecordType::Cname);
+            let rcode = if dangles {
+                Rcode::Nxdomain
+            } else {
+                Rcode::Noerror
+            };
+            return no_record(asked, rcode, record);
+        };
+        let values: Vec<&str> = values.split(' ').collect();
+        let addresses = || values.iter().map(|value| value.parse::<IpAddr>().unwrap());
+        let mut answers = Answers::default();
+        match record {
+            RecordType::A => {
+                let v4 = |address| match address {
+                    IpAddr::V4(address) => address,
+                    IpAddr::V6(_) => panic!("not an A record"),
+                };
+                answers.a = Some(addresses().map(v4).collect());
+            }
+            RecordType::Aaaa => {
+                let v6 = |address| match address {
+                    IpAddr::V6(address) => address,
+                    IpAddr::V4(_) => panic!("not an AAAA record"),
+                };
+                answers.aaaa = Some(addresses().map(v6).collect());
+            }
+            RecordType::Cname => answers.cname = Some(Some(values[0].to_owned())),
+            RecordType::Ptr => answers.ptr = Some(values.iter().map(|v| v.to_string()).collect()),
+            other => panic!("no test has a record of {other:?}"),
+        }
+        resolved(asked, Rcode::Noerror, None, answers)
+    }
+}
+
+/// Runs a whole `discover` of [`A`], the `count`th of the gateway. It gives the run, its lines after the
+/// checks of the domain, and its requests.
+fn search(
+    gateway: &Gateway,
+    service: &mut Service,
+    count: usize,
+    answer: impl Fn(&Request) -> Response,
+) -> (Value, Vec<Value>, Vec<Request>) {
+    let run = start_discover(gateway, service, A);
+    let (lines, asked) = service.serve(gateway, count, answer);
+    let mut lines: Vec<Value> = lines
+        .into_iter()
+        .filter(|line| line["corr"] == run)
+        .collect();
+    let of_hosts = lines.split_off(2 + CHECKS.len());
+    assert!(lines[2..].iter().all(|line| line["target"] == A));
+    (run, of_hosts, asked)
+}
+
+/// The kind and the target of each line, and its state when it has one.
+fn told(lines: &[Value]) -> Vec<String> {
+    let told = lines.iter().map(|line| {
+        let words = ["kind", "target", "state"].map(|key| line[key].as_str());
+        words.into_iter().flatten().collect::<Vec<_>>().join(" ")
+    });
+    told.collect()
 }
 
 /// The bare `check` line of a `discover`.
@@ -1051,6 +1212,7 @@ fn a_passive_run_writes_one_line_for_each_check() {
 
     let call = service.proof(run, A);
     service.answer(call, &good(A));
+    let nothing = World::new(&[]);
     let asked = service.resolve_all(run, QUESTIONS + 1, |name, record| {
         no_record(name, Rcode::Noerror, record)
     });
@@ -1069,7 +1231,7 @@ fn a_passive_run_writes_one_line_for_each_check() {
     questions.sort();
     assert_eq!(asked, questions);
 
-    let lines = gateway.after_outcomes(1);
+    let (lines, _) = service.serve(&gateway, 1, |request| nothing.answer(request));
     let result = |check, value: &str, state: &str, reason: &Value, evidence: Value| {
         let mut line = check_line(run, A, check, state, reason);
         line["outputs"]["results"] = json!([{
@@ -1110,7 +1272,7 @@ fn a_passive_run_writes_one_line_for_each_check() {
             finding(spf, "missing", &none),
             not_checked(end, "no_spf"),
             finding(risk, "high", &["dmarc_record: missing"]),
-            discover_outcome(run, "completed", A, true),
+            search_outcome(run, A, 0, [0; 5]),
         ]
     );
     gateway.verify();
@@ -1205,7 +1367,8 @@ fn a_failed_lookup_fails_its_checks_only() {
         let call = service.proof(&run, A);
         service.answer(call, &good(A));
         service.resolve_all(&run, count, answer);
-        let lines = gateway.after_outcomes(1);
+        let nothing = World::new(&[]);
+        let (lines, _) = service.serve(&gateway, 1, |request| nothing.answer(request));
         let found: Vec<&str> = lines[3..12]
             .iter()
             .map(|line| {
@@ -1217,7 +1380,7 @@ fn a_failed_lookup_fails_its_checks_only() {
             })
             .collect();
         assert_eq!(found, expected);
-        assert_eq!(lines[12], discover_outcome(&run, "completed", A, true));
+        assert_eq!(lines[12], search_outcome(&run, A, 0, [0; 5]));
         gateway.verify();
     }
 }
@@ -1365,5 +1528,273 @@ fn a_domain_that_is_not_proved_gets_no_check() {
             discover_outcome(&second, "completed", A, true),
         ]
     );
+    gateway.verify();
+}
+
+const ONE: &str = "8.8.8.8";
+const TWO: &str = "8.8.4.4";
+const SIX: &str = "2001:4860:4860::8888";
+
+/// The records of a domain with three hosts. Only a certificate names `signup`, and only the list of labels
+/// names `www`.
+fn three_hosts() -> World {
+    let six = "8.8.8.8.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.6.8.4.0.6.8.4.1.0.0.2.ip6.arpa";
+    World {
+        logged: vec![A, "signup.a.example"],
+        ..World::new(&[
+            (A, RecordType::A, ONE),
+            ("www.a.example", RecordType::A, TWO),
+            ("www.a.example", RecordType::Aaaa, SIX),
+            ("signup.a.example", RecordType::Cname, "d1.cloudfront.net"),
+            ("signup.a.example", RecordType::A, ONE),
+            ("8.8.8.8.in-addr.arpa", RecordType::Ptr, "one.example"),
+            (six, RecordType::Ptr, "six.example"),
+        ])
+    }
+}
+
+#[test]
+fn a_run_records_each_host_of_the_domain() {
+    let gateway = Gateway::start(&[]);
+    gateway.write_scope(&format!("{}ranges = [\"8.8.4.0/24\"]\n", scope(&[A])));
+    gateway.add(A);
+    let mut service = gateway.service();
+    let world = three_hosts();
+    let (run, lines, _) = search(&gateway, &mut service, 1, |request| world.answer(request));
+    let owner = json!("Example Net, Inc.");
+    let address = |address: &str, class: &str, owner: &Value, reverse: Option<&str>| {
+        json!({
+            "address": address,
+            "class": class,
+            "provider": (class == "third_party").then_some("aws"),
+            "rdap_owner": owner,
+            "rdap_reason": null,
+            "reverse": reverse,
+            "reverse_reason": null,
+        })
+    };
+    let host = |names: &[&str], addresses: Value, sources: &[&str], covered: bool| {
+        json!({
+            "kind": "discovery",
+            "action": "discover",
+            "target": format!("{A}/{}", names[0]),
+            "corr": run,
+            "inputs": {},
+            "outputs": {
+                "names": names,
+                "cname": names.get(1),
+                "addresses": addresses,
+                "sources": sources,
+                "wildcard_certificate": covered,
+                "new": true,
+                "gone": false,
+            },
+            "state": null,
+        })
+    };
+    let one = Some("one.example");
+    let signup = ["signup.a.example", "d1.cloudfront.net"];
+    let mut check = check_line(
+        &run,
+        &format!("{A}/{}", signup[0]),
+        ["cname-dangling", "cname_target"],
+        "clean",
+        &Value::Null,
+    );
+    check["outputs"]["results"] = lines[1]["outputs"]["results"].clone();
+    assert_eq!(check["outputs"]["results"][0]["value"], "resolves");
+    let www = json!([
+        address(TWO, "declared", &owner, None),
+        address(SIX, "unconfirmed", &Value::Null, Some("six.example")),
+    ]);
+    assert_eq!(
+        lines,
+        [
+            host(
+                &[A],
+                json!([address(ONE, "unconfirmed", &owner, one)]),
+                &["crt.sh", "dns"],
+                false
+            ),
+            check,
+            host(
+                &signup,
+                json!([address(ONE, "third_party", &owner, one)]),
+                &["crt.sh", "dns"],
+                true
+            ),
+            host(&["www.a.example"], www, &["dns", "label"], true),
+            search_outcome(&run, A, 2, [3, 3, 0, 0, 0]),
+        ]
+    );
+    gateway.verify();
+}
+
+#[test]
+fn a_second_run_writes_only_what_changed() {
+    let gateway = Gateway::start(&[A]);
+    gateway.add(A);
+    let mut service = gateway.service();
+    let mut world = three_hosts();
+    search(&gateway, &mut service, 1, |request| world.answer(request));
+    let facts = |asked: &[Request]| {
+        let is_fact = |request: &&Request| match request {
+            Request::Rdap { .. } => true,
+            Request::Resolve { types, .. } => types[..] == [RecordType::Ptr],
+            _ => false,
+        };
+        asked.iter().filter(is_fact).count()
+    };
+    let (run, lines, asked) = search(&gateway, &mut service, 2, |request| world.answer(request));
+    let signup = "check a.example/signup.a.example clean";
+    assert_eq!(told(&lines[..1]), [signup]);
+    assert_eq!(lines[1..], [search_outcome(&run, A, 2, [3, 0, 0, 0, 0])]);
+    assert_eq!(facts(&asked), 0);
+
+    // `www` ends, the domain gets a new address, and crt.sh names `mail`, which is a label too.
+    world.records.retain(|(name, ..)| *name != "www.a.example");
+    world.records[0].2 = "8.8.4.4 8.8.8.8";
+    world.records.push(("mail.a.example", RecordType::A, ONE));
+    let (run, lines, asked) = search(&gateway, &mut service, 3, |request| world.answer(request));
+    assert_eq!(
+        told(&lines),
+        [
+            "discovery a.example/a.example",
+            "discovery a.example/mail.a.example",
+            signup,
+            "discovery a.example/www.a.example",
+            "outcome a.example completed",
+        ]
+    );
+    // The record has the facts of the address from the line of `www`.
+    assert_eq!(facts(&asked), 0);
+    assert_eq!(lines[3]["outputs"]["gone"], true);
+    assert_eq!(lines[4], search_outcome(&run, A, 2, [3, 1, 1, 1, 0]));
+
+    // The first certificate source of a host gives one line and no second one.
+    world.logged.insert(1, "mail.a.example");
+    for (count, changed) in [(4, 1), (5, 0)] {
+        let (run, lines, _) = search(&gateway, &mut service, count, |request| {
+            world.answer(request)
+        });
+        let hosts = [3, 0, changed, 0, 0];
+        assert_eq!(lines.last(), Some(&search_outcome(&run, A, 3, hosts)));
+        assert_eq!(lines.len(), 2 + changed);
+    }
+    gateway.verify();
+}
+
+#[test]
+fn a_failed_certificate_source_keeps_its_reason() {
+    let ok = SourceState::Ok { truncated: None };
+    let whole = source_entry("ok", None, 2);
+    let mut cut = whole.clone();
+    cut["truncated"] = json!("pages");
+    let failed = |reason| source_entry("failed", Some(reason), 0);
+    let pages = SourceState::Ok {
+        truncated: Some(Cut::Pages),
+    };
+    let sources = |crtsh, certspotter| Some(Sources { crtsh, certspotter });
+    let http = SourceState::Failed(SourceError::Http(503));
+    let timeout = SourceState::Failed(SourceError::Timeout);
+    // Without sources, the service refuses the request.
+    for (sources, crtsh, certspotter, hosts) in [
+        (sources(http, ok), failed("http_503"), whole, 3),
+        (sources(timeout, pages), failed("timeout"), cut, 3),
+        (
+            None,
+            failed("lookup_unavailable"),
+            failed("lookup_unavailable"),
+            2,
+        ),
+    ] {
+        let gateway = Gateway::start(&[A]);
+        gateway.add(A);
+        let mut service = gateway.service();
+        let mut world = three_hosts();
+        let is_refused = sources.is_none();
+        world.sources = sources.unwrap_or(world.sources);
+        let answer = |request: &Request| match request {
+            Request::Ct { .. } if is_refused => Response::refused(Refusal::BadRequest, None),
+            _ => world.answer(request),
+        };
+        let (run, lines, _) = search(&gateway, &mut service, 1, answer);
+        let mut expected = search_outcome(&run, A, 0, [hosts, hosts, 0, 0, 0]);
+        let entry = &mut expected["outputs"]["domains"][0];
+        entry["ct"] = json!({ "crt.sh": crtsh, "certspotter": certspotter });
+        assert_eq!(lines.last(), Some(&expected));
+        gateway.verify();
+    }
+}
+
+#[test]
+fn a_stop_ends_the_search_for_hosts() {
+    let gateway = Gateway::start(&[A]);
+    gateway.add(A);
+    let mut service = gateway.service();
+    let world = three_hosts();
+    search(&gateway, &mut service, 1, |request| world.answer(request));
+    let run = start_discover(&gateway, &mut service, A);
+    // Every request before the names of the search gets its answer.
+    let mut open = Vec::new();
+    let mut searched = false;
+    while open.len() < 8 {
+        let call = service.lookup();
+        if searched {
+            open.push(call);
+        } else {
+            searched = matches!(call.request, Request::Ct { .. });
+            let response = world.answer(&call.request);
+            service.answer(call, &response);
+        }
+    }
+    gateway.send(&control("stop"));
+    for call in &mut open {
+        service.closed(call);
+    }
+    let lines = gateway.after_outcomes(2);
+    let at = lines.iter().position(|line| line["kind"] == "control");
+    let at = at.expect("the stop");
+    let before = lines[..at].iter().filter(|line| line["corr"] == run);
+    assert_eq!(before.count(), 2 + CHECKS.len());
+    let signup = "a.example/signup.a.example";
+    let check = ["cname-dangling", "cname_target"];
+    assert_eq!(
+        lines[at + 1..],
+        [
+            check_line(&run, signup, check, "not_checked", &json!("stopped")),
+            discover_outcome(&run, "stopped", A, true),
+        ]
+    );
+    service.quiet();
+    gateway.verify();
+}
+
+#[test]
+fn a_host_line_that_is_not_known_fails_the_run_after_the_checks() {
+    let mut gateway = Gateway::start(&[A]);
+    gateway.add(A);
+    gateway.kill();
+    let mut writer = Writer::open(gateway.record(), 1024 * 1024).expect("the record");
+    let event = Event {
+        version: VERSION,
+        installation: "test-install".into(),
+        time: "2026-12-23T09:00:00Z".into(),
+        corr: None,
+        kind: Kind::Discovery,
+        component: Some("gateway".into()),
+        target: Some("a.example/www.a.example".into()),
+        action: Some("discover".into()),
+        inputs: json!({}),
+        outputs: json!({ "names": [] }),
+        state: None,
+    };
+    writer.append(&event).expect("a line");
+    drop(writer);
+    gateway.restart();
+    let mut service = gateway.service();
+    let world = three_hosts();
+    let (run, lines, _) = search(&gateway, &mut service, 1, |request| world.answer(request));
+    assert_eq!(lines, [discover_outcome(&run, "failed", A, true)]);
     gateway.verify();
 }

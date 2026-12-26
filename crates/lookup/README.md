@@ -2,7 +2,7 @@
 
 This crate is `seawall-lookupd`, the lookup service of domain assessment. It asks the DNS servers of the internet, the certificate search service crt.sh and the address registries. With `--certspotter`, it also asks a second certificate search service, Cert Spotter. It parses their answers and gives checked results over a Unix socket. At its start, the service reads the certificate store of the system. It holds no key, opens no file of Seawall and writes no record line. "The lookup service" in [docs/designs/domain_assessment.md](../../docs/designs/domain_assessment.md) is its design.
 
-Its socket is for the gateway only. The gateway asks it through a client ([src/lookup_client.rs](../gateway/src/lookup_client.rs)), for the operations `domain_prove`, `discover` and `domain_daily`. The service answers `resolve`, `resolve_agreed`, `proof_dns`, `ct`, `rdap` and `end_run`. No operation of the gateway sends `ct` or `rdap` yet. The operation `proof_file` of the design is not built yet, and a request for it gets `bad_request`.
+Its socket is for the gateway only. The gateway asks it through a client ([src/lookup_client.rs](../gateway/src/lookup_client.rs)), for the operations `domain_prove`, `discover` and `domain_daily`. The service answers `resolve`, `resolve_agreed`, `proof_dns`, `ct`, `rdap` and `end_run`. Only `discover` sends `resolve`, `resolve_agreed`, `ct` and `rdap`. The operation `proof_file` of the design is not built yet, and a request for it gets `bad_request`.
 
 ## Run
 
@@ -19,7 +19,7 @@ seawall-lookupd --socket <path> [--certspotter]
 | `--ct-certspotter-url` | The base address of a server in place of Cert Spotter. It needs `--certspotter`. Only a build with the feature has it. |
 | `--rdap-url` | The base address of one server in place of all address registries, also for a reserved address. Only a build with the feature has it. |
 
-The host in the last three must be a DNS name. The test range has no DNS name for its stub server yet, so these arguments cannot reach the stub.
+The host in the last three must be a DNS name. In the test range, it is `stub-ct.range-infra`.
 
 The service trusts the authorities of the system's certificate store. If it cannot read the store at its start, it prints one line to standard error and runs. `ct` and `rdap` then give `source_unavailable`, and the other operations work. To repair this, install the package `ca-certificates` and restart the service. Without `--certspotter`, a `ct` still gives `off` for Cert Spotter.
 
