@@ -370,14 +370,19 @@ pub async fn connect_again(
     let config = ssh_config(target, user, key, inactivity);
     loop {
         attempts.count += 1;
-        match ssh::connect(&config).await {
+        match ssh::open(&config).await {
             Err(SshError::Unreachable {
                 detail,
                 closed_early: true,
             }) => attempts.last_failure = Some(detail),
-            result => {
+            opened => {
+                // The caller's limit can end the sign-in, so the field is cleared before it.
                 attempts.last_failure = None;
-                return match result {
+                let signed_in = match opened {
+                    Ok(handle) => ssh::sign_in(&config, handle).await,
+                    Err(error) => Err(error),
+                };
+                return match signed_in {
                     Ok(ssh) => Ok(Connection { ssh }),
                     Err(error) => Err(connect_failed(&config, error)),
                 };
@@ -437,21 +442,11 @@ fn no_result(timeout: Duration) -> ReadError {
     ReadError::Unreachable(format!("no result within {} seconds", timeout.as_secs()))
 }
 
-/// Runs the checked command of a fact on a connected session, with the call timeout and the
-/// fact's output limit, and maps its result as `inspect` does.
-async fn read_fact(
-    connection: &mut Connection,
-    fact: Fact,
-    command: &str,
-) -> Result<String, ReadError> {
-    let end = Instant::now() + CALL_TIMEOUT;
-    let ran = connection
-        .ssh
-        .exec(command, None, fact.max_output(), MAX_OUTPUT, end)
-        .await
-        .map_err(run_failed)?;
+/// The value of a fact from the run of its command, which had to end within `limit`.
+fn fact_value(fact: Fact, ran: Result<Ran, RunFail>, limit: Duration) -> Result<String, ReadError> {
+    let ran = ran.map_err(run_failed)?;
     if ran.timed_out {
-        return Err(no_result(CALL_TIMEOUT));
+        return Err(no_result(limit));
     }
     let output = ran.output;
     outcome(fact.name(), output.exit, &output.stdout, &output.stderr)
@@ -462,12 +457,36 @@ async fn read_fact(
 /// checksum for the caller to compare with `scope::expected_helper_checksums`.
 pub async fn gate_checksum(connection: &mut Connection) -> Result<String, ReadError> {
     let command = command("helper_checksum", None)?;
-    read_fact(connection, Fact::HelperChecksum, &command).await
+    let fact = Fact::HelperChecksum;
+    let end = Instant::now() + CALL_TIMEOUT;
+    let ran = connection
+        .ssh
+        .exec(&command, None, fact.max_output(), MAX_OUTPUT, end)
+        .await;
+    fact_value(fact, ran, CALL_TIMEOUT)
+}
+
+/// Runs the three steps of one call, which ends after `limit`: the connect, the read until the
+/// instant that it gets, and the close. No timeout stands around the read, because one could drop a
+/// value that has arrived. The end of the close changes nothing.
+async fn in_call<C>(
+    limit: Duration,
+    connect: impl Future<Output = Result<C, ReadError>>,
+    read: impl AsyncFnOnce(&mut C, Instant) -> Result<String, ReadError>,
+    close: impl AsyncFnOnce(C),
+) -> Result<String, ReadError> {
+    let end = Instant::now() + limit;
+    let connected = tokio::time::timeout_at(end, connect).await;
+    let mut connection = connected.unwrap_or_else(|_| Err(no_result(limit)))?;
+    let result = read(&mut connection, end).await;
+    let _ = tokio::time::timeout_at(end, close(connection)).await;
+    result
 }
 
 /// Runs `seawall-helper inspect <fact> [<argument>]` on the target as `seawall-read` and
-/// returns the value. The whole call ends after `limit`, connect included. The fact and its
-/// argument are checked before any connection.
+/// returns the value. The whole call ends after `limit`, connect included. A value whose exit
+/// status arrived before that is the result, also when the limit cuts off the close of the
+/// connection. The fact and its argument are checked before any connection.
 pub async fn inspect(
     target: &Target,
     key: Arc<PrivateKey>,
@@ -478,16 +497,15 @@ pub async fn inspect(
     let command = command(fact, argument)?;
     // `command` refuses a fact that is not on the closed list.
     let known = Fact::from_name(fact).ok_or_else(|| ReadError::InvalidFact(fact.into()))?;
-    let call = async {
-        let mut connection = connect(target, READ_USER, key, CALL_TIMEOUT).await?;
-        let result = read_fact(&mut connection, known, &command).await;
-        connection.disconnect().await;
-        result
+    let read = async |connection: &mut Connection, end| {
+        let ran = connection
+            .ssh
+            .exec_last(&command, known.max_output(), MAX_OUTPUT, end)
+            .await;
+        fact_value(known, ran, limit)
     };
-    match tokio::time::timeout(limit, call).await {
-        Ok(result) => result,
-        Err(_) => Err(no_result(limit)),
-    }
+    let connect = connect(target, READ_USER, key, CALL_TIMEOUT);
+    in_call(limit, connect, read, Connection::disconnect).await
 }
 
 /// The stderr line of a helper that does not know the fact it is asked. A helper from before
@@ -810,7 +828,7 @@ mod ssh_server;
 mod tests {
     use russh::keys::PublicKey;
 
-    use super::ssh_server::{Reply, SshServer, helper_checksum, random_key};
+    use super::ssh_server::{Reply, SshServer, Step, helper_checksum, random_key};
     use super::*;
 
     fn target(port: u16, pin: &PublicKey) -> Target {
@@ -840,6 +858,83 @@ mod tests {
         };
         assert_eq!(error.reason(), "unreachable");
         assert_eq!(server.connections(), 1);
+    }
+
+    /// The failure of an earlier attempt is not the cause once a connection has opened.
+    #[test]
+    fn a_sign_in_that_hangs_names_no_earlier_failure() {
+        let key = random_key();
+        let server = SshServer::start(&key, Reply::checksum(&helper_checksum()));
+        server.reset_next(1);
+        server.hold_sign_ins();
+        let target = target(server.port, &server.host_key);
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_io()
+            .enable_time()
+            .build()
+            .unwrap();
+        let mut attempts = Attempts::default();
+        runtime.block_on(async {
+            let key = Arc::new(key);
+            let connecting = connect_again(&target, READ_USER, key, CALL_TIMEOUT, &mut attempts);
+            let held = async {
+                while server.sign_ins_held() == 0 {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            };
+            tokio::select! {
+                _ = connecting => panic!("the sign-in ended"),
+                held = tokio::time::timeout(CALL_TIMEOUT, held) => held.expect("a sign-in"),
+            }
+        });
+        assert_eq!(
+            attempts.describe("x".into()),
+            "x, after 2 attempts to connect"
+        );
+    }
+
+    /// The clock of the test goes on by itself while every task waits.
+    #[tokio::test(start_paused = true)]
+    async fn the_limit_of_a_call_covers_each_step_and_keeps_a_value_that_arrived() {
+        let limit = CALL_TIMEOUT;
+        // The timer of tokio counts whole milliseconds.
+        let ends = limit..limit + Duration::from_millis(10);
+        // The value comes shortly before the limit, and the close never ends.
+        let start = Instant::now();
+        let read = async |_: &mut (), _| {
+            tokio::time::sleep(limit - Duration::from_millis(5)).await;
+            Ok("value".to_string())
+        };
+        let close = async |()| std::future::pending().await;
+        let result = in_call(limit, async { Ok(()) }, read, close).await;
+        assert_eq!(result, Ok("value".into()));
+        assert!(ends.contains(&start.elapsed()), "{:?}", start.elapsed());
+        // The connect never ends.
+        let start = Instant::now();
+        let connect = std::future::pending::<Result<(), ReadError>>();
+        let read = async |_: &mut (), _| panic!("a read without a connection");
+        let result = in_call(limit, connect, read, async |()| ()).await;
+        assert_eq!(result, Err(no_result(limit)));
+        assert!(ends.contains(&start.elapsed()), "{:?}", start.elapsed());
+    }
+
+    #[test]
+    fn a_value_counts_when_the_server_leaves_the_channel_open() {
+        let key = random_key();
+        let server = SshServer::start(&key, Reply::checksum(&helper_checksum()));
+        let steps = vec![Step::Out(b"value\n".to_vec()), Step::Exit(0)];
+        server.script_command("inspect helper_checksum", steps);
+        let target = target(server.port, &server.host_key);
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_io()
+            .enable_time()
+            .build()
+            .unwrap();
+        let limit = Duration::from_secs(3);
+        let start = Instant::now();
+        let call = inspect(&target, Arc::new(key), "helper_checksum", None, limit);
+        assert_eq!(runtime.block_on(call), Ok("value".into()));
+        assert!(start.elapsed() < CALL_TIMEOUT, "{:?}", start.elapsed());
     }
 
     #[test]

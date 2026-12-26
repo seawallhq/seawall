@@ -701,13 +701,15 @@ fn words<const N: usize>(value: &str) -> Option<[&str; N]> {
     value.splitn(N, ' ').collect::<Vec<_>>().try_into().ok()
 }
 
-/// A domain of the scope file: a name with two or more labels and no `_` that is no IPv4 address,
-/// short enough for the name of its proof record.
-pub(crate) fn valid_domain(domain: &str) -> bool {
+/// A domain of the scope file: a name with two or more labels and no `_`, short enough for the name
+/// of its proof record. Its last label is not only digits: no such domain exists, and `192.0.2.10`
+/// and `127.1` are forms of an IPv4 address.
+pub fn valid_domain(domain: &str) -> bool {
+    let numeric = |label: &str| label.bytes().all(|byte| byte.is_ascii_digit());
     valid_name(&record_name(domain))
         && domain.contains('.')
         && !domain.contains('_')
-        && domain.parse::<IpAddr>().is_err()
+        && !domain.rsplit('.').next().is_some_and(numeric)
 }
 
 /// A host of the domain: the domain or a name under it.
@@ -763,7 +765,7 @@ fn valid_text(text: &str, least: usize, most: usize) -> bool {
 /// These are the characters of Unicode 18.0 with the general category `Cf`, `Zl` or `Zp`, or with the
 /// property `Default_Ignorable_Code_Point`. The table is fixed, so that the form of a state does not
 /// change with a toolchain.
-pub(crate) fn hides_or_moves_text(c: char) -> bool {
+pub fn hides_or_moves_text(c: char) -> bool {
     matches!(
         c,
         '\u{ad}'

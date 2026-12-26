@@ -1467,32 +1467,17 @@ impl Drop for RunEnd<'_> {
     }
 }
 
-/// The largest `value` of a `read` line. A longer value is kept as its first bytes in
-/// `value_head`, with its `bytes` and `sha256`.
-const READ_VALUE_BYTES: usize = 16 * 1024;
-
 /// The `outputs` of the `read` line of one read of a batch, which is also the form of the reads that
 /// a health check compares: `fact`, `argument`, `status`
-/// (`complete`, or the reason of a read that gave no value, with its `detail`), and `value`,
-/// or for a value over 16 KiB `value_head` (its first 16 KiB, cut at a character boundary),
-/// `bytes` and `sha256`.
+/// (`complete`, or the reason of a read that gave no value, with its `detail`), and the value as
+/// [`check_flow::add_value`] writes it.
 fn read_outputs(key: &ReadKey, result: Result<&str, &ReadError>) -> Value {
     let argument = (!key.words.is_empty()).then(|| key.words.join(" "));
     let mut outputs = json!({ "fact": key.fact.name(), "argument": argument });
     match result {
-        Ok(value) if value.len() <= READ_VALUE_BYTES => {
-            outputs["status"] = json!("complete");
-            outputs["value"] = json!(value);
-        }
         Ok(value) => {
-            let mut end = READ_VALUE_BYTES;
-            while !value.is_char_boundary(end) {
-                end -= 1;
-            }
             outputs["status"] = json!("complete");
-            outputs["value_head"] = json!(value[..end]);
-            outputs["bytes"] = json!(value.len());
-            outputs["sha256"] = json!(fix_flow::sha256_hex(value.as_bytes()));
+            check_flow::add_value(&mut outputs, value);
         }
         Err(e) => {
             outputs["status"] = json!(e.reason());
@@ -5284,14 +5269,21 @@ pub(crate) mod tests {
             short,
             json!({"fact": "package_version", "argument": "openssl", "status": "complete", "value": "3.0.0"})
         );
-        let exact = "x".repeat(READ_VALUE_BYTES);
+        let exact = "x".repeat(check_flow::WHOLE_VALUE_BYTES);
         assert_eq!(read_outputs(&key, Ok(&exact))["value"], exact);
         // A value over 16 KiB keeps its head, cut at a character boundary, its size and hash.
-        let long = format!("{}é{}", "a".repeat(READ_VALUE_BYTES - 1), "b".repeat(10));
+        let long = format!(
+            "{}é{}",
+            "a".repeat(check_flow::WHOLE_VALUE_BYTES - 1),
+            "b".repeat(10)
+        );
         let outputs = read_outputs(&key, Ok(&long));
         assert!(outputs.get("value").is_none(), "{outputs}");
         assert_eq!(outputs["status"], "complete");
-        assert_eq!(outputs["value_head"], "a".repeat(READ_VALUE_BYTES - 1));
+        assert_eq!(
+            outputs["value_head"],
+            "a".repeat(check_flow::WHOLE_VALUE_BYTES - 1)
+        );
         assert_eq!(outputs["bytes"], long.len());
         assert_eq!(outputs["sha256"], fix_flow::sha256_hex(long.as_bytes()));
         let key = ReadKey {

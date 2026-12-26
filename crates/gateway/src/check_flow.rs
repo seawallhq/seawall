@@ -29,6 +29,8 @@ use serde_json::{Value, json};
 
 use gateway::read::ReadError;
 
+use crate::fix_flow::sha256_hex;
+
 /// A read that gave no value: the reason of `read.rs` and its text.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Failure {
@@ -343,6 +345,21 @@ fn distribution(os_release: &Result<String, Failure>) -> Option<String> {
         .cloned()
 }
 
+/// The largest value that a record line holds whole.
+pub const WHOLE_VALUE_BYTES: usize = 16 * 1024;
+
+/// Adds the value of a read to its entry in a record line: `value`, or for a value over 16 KiB
+/// `value_head` (its first 16 KiB, cut at a character boundary), `bytes` and `sha256`.
+pub fn add_value(entry: &mut Value, value: &str) {
+    if value.len() <= WHOLE_VALUE_BYTES {
+        entry["value"] = json!(value);
+    } else {
+        entry["value_head"] = json!(value[..value.floor_char_boundary(WHOLE_VALUE_BYTES)]);
+        entry["bytes"] = json!(value.len());
+        entry["sha256"] = json!(sha256_hex(value.as_bytes()));
+    }
+}
+
 /// Evaluates the checks in this order from the read values. `profile` is the profile of the run
 /// and the ids of its checks, or `None` for lines with no `profile`. The target line comes first, so
 /// a run that ends between two lines never leaves a `clean` line alone on a target that was not
@@ -418,15 +435,15 @@ fn evaluate(
         let results: Vec<Value> = needed
             .iter()
             .map(|key| {
-                let value = values.get(key);
-                let mut result = json!({
-                    "fact": key.fact.name(),
-                    "argument": argument(key),
-                    "value": value.and_then(|v| v.as_ref().ok()),
-                });
-                if let Some(Err(failure)) = value {
-                    result["read_reason"] = json!(failure.reason);
-                    result["detail"] = json!(failure.detail);
+                let mut result = json!({ "fact": key.fact.name(), "argument": argument(key) });
+                match values.get(key) {
+                    Some(Ok(value)) => add_value(&mut result, value),
+                    Some(Err(failure)) => {
+                        result["value"] = Value::Null;
+                        result["read_reason"] = json!(failure.reason);
+                        result["detail"] = json!(failure.detail);
+                    }
+                    None => result["value"] = Value::Null,
                 }
                 result
             })
@@ -2256,9 +2273,20 @@ read = [
             for os_release in [Ok("debian 13".to_string()), hostile.clone()] {
                 let mut results = vec![hostile.clone(); reads.len()];
                 results[0] = os_release;
-                let lines = run_batch(&library, &checks, Some("strict"), &reads, results, TODAY);
+                let mut lines =
+                    run_batch(&library, &checks, Some("strict"), &reads, results, TODAY);
                 assert_eq!(lines.len(), 1);
                 assert_eq!(lines[0].state, "check_failed");
+                // A line of an earlier version holds the whole values.
+                if let Ok(value) = &hostile {
+                    for result in lines[0].outputs["results"].as_array_mut().unwrap() {
+                        let result = result.as_object_mut().unwrap();
+                        for key in ["value_head", "bytes", "sha256"] {
+                            result.remove(key);
+                        }
+                        result.insert("value".into(), json!(value));
+                    }
+                }
                 let bytes = lines[0].entry("web-1", "fp").to_string().len();
                 assert!(bytes <= max, "{bytes}");
             }
@@ -2343,7 +2371,15 @@ read = [
                 let outputs = &lines[0].outputs;
                 let items = outputs["items"].as_array().unwrap();
                 assert_eq!(items.len(), value.lines().count(), "{id} {start}");
-                let bytes = json!({"items": items, "results": outputs["results"]})
+                // The line holds the start of the value, and the items come from all of it.
+                let result = &outputs["results"][0];
+                assert!(result.get("value").is_none(), "{id} {start}");
+                let head = result["value_head"].as_str().unwrap();
+                assert!(head.len() <= WHOLE_VALUE_BYTES && value.starts_with(head));
+                assert_eq!(result["bytes"], value.len());
+                assert_eq!(result["sha256"], sha256_hex(value.as_bytes()));
+                // A line of an earlier version holds the whole value.
+                let bytes = json!({"items": items, "results": [{"value": value}]})
                     .to_string()
                     .len();
                 let factor = usize::try_from(gateway::limits::result_factor(fact)).unwrap();

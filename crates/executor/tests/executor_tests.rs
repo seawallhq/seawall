@@ -7,7 +7,7 @@ use std::collections::HashMap;
 use std::fs;
 use std::io::{BufRead, BufReader, ErrorKind, Read, Write};
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
-use std::os::unix::net::UnixStream;
+use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -21,6 +21,10 @@ use russh::keys::{Algorithm, PrivateKey, PublicKey};
 use russh::server::{self, Auth, ChannelOpenHandle, Msg, Session, VerifiedPublicKey};
 use russh::{Channel, ChannelId};
 use serde_json::Value;
+
+#[cfg(target_os = "linux")]
+#[path = "../../gateway/tests/support/backlog.rs"]
+mod backlog;
 
 const BIN: &str = env!("CARGO_BIN_EXE_seawall-executord");
 const TIMEOUT: Duration = Duration::from_secs(10);
@@ -69,9 +73,10 @@ fn uid_of(user: Option<&str>) -> Option<u32> {
     id(&args).map(|uid| uid.parse().unwrap())
 }
 
-fn spawn(socket: &Path, gateway_user: &str) -> Child {
+fn command(socket: &Path, gateway_user: &str) -> Command {
     let dir = socket.parent().unwrap();
-    Command::new(BIN)
+    let mut command = Command::new(BIN);
+    command
         .arg("--socket")
         .arg(socket)
         .arg("--write-key")
@@ -79,9 +84,12 @@ fn spawn(socket: &Path, gateway_user: &str) -> Child {
         .arg("--scope")
         .arg(dir.join("scope.toml"))
         .args(["--gateway-user", gateway_user])
-        .stdin(Stdio::null())
-        .spawn()
-        .unwrap()
+        .stdin(Stdio::null());
+    command
+}
+
+fn spawn(socket: &Path, gateway_user: &str) -> Child {
+    command(socket, gateway_user).spawn().unwrap()
 }
 
 /// Waits for the process to exit, at most `TIMEOUT`.
@@ -112,10 +120,6 @@ struct Executor {
 impl Executor {
     /// Starts an executor for `gateway_user` whose folder holds the scope file `scope.toml` when
     /// `scope` is given, and the write key `write-key` with mode 0600 when `key` is given.
-    ///
-    /// It waits until a connection succeeds, because the socket file exists before the socket
-    /// listens. The first `connect` returns that connection: one that closed here could still hold
-    /// one of the executor's slots when the test starts.
     fn start(gateway_user: &str, scope: Option<&str>, key: Option<&PrivateKey>) -> Executor {
         let dir = TempDir::new();
         if let Some(scope) = scope {
@@ -132,6 +136,15 @@ impl Executor {
                 .write_all(text.as_bytes())
                 .unwrap();
         }
+        Executor::start_in(dir, gateway_user)
+    }
+
+    /// Starts an executor in this folder.
+    ///
+    /// It waits until a connection succeeds, because the socket file exists before the socket
+    /// listens. The first `connect` returns that connection: one that closed here could still hold
+    /// one of the executor's slots when the test starts.
+    fn start_in(dir: TempDir, gateway_user: &str) -> Executor {
         let socket = dir.path("s.sock");
         let mut child = spawn(&socket, gateway_user);
         let start = Instant::now();
@@ -995,4 +1008,38 @@ fn a_second_executor_on_the_same_socket_exits_1() {
     let mut second = spawn(&executor.socket, &user_name());
     assert_eq!(wait_exit(&mut second).code(), Some(1));
     refused(&executor.connect().send(CONFIRM), "not_in_scope");
+}
+
+/// The socket file of an executor that was killed refuses connections, and a new start takes its
+/// place.
+#[test]
+fn a_stale_socket_is_replaced() {
+    let dir = TempDir::new();
+    drop(UnixListener::bind(dir.path("s.sock")).unwrap());
+    let executor = Executor::start_in(dir, &user_name());
+    refused(&executor.connect().send(CONFIRM), "scope_file_invalid");
+}
+
+/// A socket whose process accepts nothing and whose backlog is full is in use. The start neither
+/// waits nor removes it.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_socket_with_a_full_backlog_stops_the_start_at_once() {
+    let dir = TempDir::new();
+    let socket = dir.path("s.sock");
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_io()
+        .build()
+        .unwrap();
+    let _full = runtime.block_on(backlog::full_backlog(&socket));
+    let mut child = command(&socket, &user_name())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    assert_eq!(wait_exit(&mut child).code(), Some(1));
+    let mut stderr = String::new();
+    let mut pipe = child.stderr.take().unwrap();
+    pipe.read_to_string(&mut stderr).unwrap();
+    assert_eq!(stderr, "seawall-executord: socket in use\n");
+    assert!(socket.exists());
 }

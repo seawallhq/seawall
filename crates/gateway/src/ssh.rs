@@ -28,9 +28,9 @@ use crate::scope;
 /// so that a server that stops reading cannot hold a run whose output has arrived.
 pub(crate) const CLOSE_TIMEOUT: Duration = Duration::from_secs(1);
 
-/// The most messages that a run of [`SshConnection::exec_lines`] still takes from its channel when
-/// its time has passed. It is more than the 100 that the channel buffers, and it ends the run when
-/// the server never stops sending.
+/// The most messages that a run of [`SshConnection::exec`] or [`SshConnection::exec_lines`] still
+/// takes from its channel when its time has passed. It is more than the 100 that the channel
+/// buffers, and it ends the run when the server never stops sending.
 const MAX_WAITING: usize = 128;
 
 /// How long a run of [`SshConnection::exec_lines`] still takes those messages. On a runtime with
@@ -164,7 +164,7 @@ pub(crate) fn session_config(
 
 /// The SSH client handler: it accepts only the pinned host key, and keeps the fingerprint of
 /// any other key that the server offers.
-struct Pin {
+pub(crate) struct Pin {
     pinned: PublicKey,
     offered: Arc<Mutex<Option<String>>>,
     /// Whether the server showed a host key, the pinned one included.
@@ -254,6 +254,13 @@ fn closed_early(error: &russh::Error, key_seen: bool) -> bool {
 /// `connect_timeout` does not cover the sign-in. A server that stays silent then is only cut off
 /// by `inactivity`, so a caller that needs a shorter bound runs this under its own limit.
 pub async fn connect(cfg: &SshConfig) -> Result<SshConnection, SshError> {
+    let handle = open(cfg).await?;
+    sign_in(cfg, handle).await
+}
+
+/// The first step of [`connect`]: the TCP connect and the SSH handshake, with the check of the host
+/// key. Only this step gives an error with `closed_early` true.
+pub(crate) async fn open(cfg: &SshConfig) -> Result<Handle<Pin>, SshError> {
     let offered = Arc::new(Mutex::new(None));
     let seen = Arc::new(AtomicBool::new(false));
     let handler = Pin {
@@ -271,24 +278,27 @@ pub async fn connect(cfg: &SshConfig) -> Result<SshConnection, SshError> {
     if let Some(offered) = mismatch {
         return Err(SshError::HostKeyMismatch { offered });
     }
-    let mut handle = match connected {
-        Ok(Ok(handle)) => handle,
-        Ok(Err(e)) => {
-            return Err(SshError::Unreachable {
-                closed_early: closed_early(&e, seen.load(Ordering::SeqCst)),
-                detail: format!("connecting: {e}"),
-            });
-        }
-        Err(_) => {
-            return Err(SshError::Unreachable {
-                detail: format!(
-                    "no connection within {} seconds",
-                    cfg.connect_timeout.as_secs()
-                ),
-                closed_early: false,
-            });
-        }
-    };
+    match connected {
+        Ok(Ok(handle)) => Ok(handle),
+        Ok(Err(e)) => Err(SshError::Unreachable {
+            closed_early: closed_early(&e, seen.load(Ordering::SeqCst)),
+            detail: format!("connecting: {e}"),
+        }),
+        Err(_) => Err(SshError::Unreachable {
+            detail: format!(
+                "no connection within {} seconds",
+                cfg.connect_timeout.as_secs()
+            ),
+            closed_early: false,
+        }),
+    }
+}
+
+/// The second step of [`connect`]: the sign-in. When it fails, the session is closed.
+pub(crate) async fn sign_in(
+    cfg: &SshConfig,
+    mut handle: Handle<Pin>,
+) -> Result<SshConnection, SshError> {
     let key = PrivateKeyWithHashAlg::new(Arc::clone(&cfg.key), None);
     let signed_in = match handle.authenticate_publickey(cfg.user.as_str(), key).await {
         Ok(auth) if auth.success() => Ok(()),
@@ -332,17 +342,59 @@ impl SshConnection {
         stderr_limit: usize,
         end: Instant,
     ) -> Result<Ran, RunFail> {
+        let (result, channel) = self
+            .run(command, stdin, stdout_limit, stderr_limit, end)
+            .await;
+        if let Some((reader, writer)) = channel {
+            end_channel(reader, &writer).await;
+        }
+        result
+    }
+
+    /// Runs the last command of a session, as [`SshConnection::exec`] does with no `stdin`. It does
+    /// not wait for a close of the channel, so nothing holds a result that has arrived. The caller
+    /// ends the session next, which closes the channel too.
+    pub(crate) async fn exec_last(
+        &mut self,
+        command: &str,
+        stdout_limit: usize,
+        stderr_limit: usize,
+        end: Instant,
+    ) -> Result<Ran, RunFail> {
+        // The channel is dropped here: a full buffer that nobody reads would hold the session.
+        self.run(command, None, stdout_limit, stderr_limit, end)
+            .await
+            .0
+    }
+
+    /// The run of [`SshConnection::exec`] without the close of its channel, and the channel when it
+    /// opened.
+    async fn run(
+        &mut self,
+        command: &str,
+        stdin: Option<&[u8]>,
+        stdout_limit: usize,
+        stderr_limit: usize,
+        end: Instant,
+    ) -> (Result<Ran, RunFail>, Option<SplitChannel>) {
         // A target that never confirms the channel or the command would hold the run until the
         // session ends, so the end instant bounds both.
         let opening = tokio::time::timeout_at(end, self.handle.channel_open_session()).await;
-        let Ok(opened) = opening else {
-            return Ok(Ran {
-                output: Output::default(),
-                timed_out: true,
-                opened: false,
-            });
+        let channel = match opening {
+            Ok(Ok(channel)) => channel,
+            Ok(Err(e)) => {
+                let failed = RunFail::NotStarted(format!("opening a channel: {e}"));
+                return (Err(failed), None);
+            }
+            Err(_) => {
+                let ran = Ran {
+                    output: Output::default(),
+                    timed_out: true,
+                    opened: false,
+                };
+                return (Ok(ran), None);
+            }
         };
-        let channel = opened.map_err(|e| RunFail::NotStarted(format!("opening a channel: {e}")))?;
         let (mut reader, writer) = channel.split();
         let result = async {
             match tokio::time::timeout_at(end, writer.exec(true, command)).await {
@@ -361,8 +413,7 @@ impl SshConnection {
             read_output(&mut reader, &writer, stdin, stdout_limit, stderr_limit, end).await
         }
         .await;
-        end_channel(reader, &writer).await;
-        result
+        (result, Some((reader, writer)))
     }
 
     /// Runs one command and hands each line of its stdout to `on_line` when it arrives, without
@@ -422,6 +473,9 @@ impl SshConnection {
     }
 }
 
+/// The two halves of an open channel.
+type SplitChannel = (ChannelReadHalf, ChannelWriteHalf<client::Msg>);
+
 /// The error of a channel open or a command that was not sent: `Closed` for a session that had
 /// ended, else `Protocol`.
 fn lost_or_refused(step: &str, error: &russh::Error) -> SshError {
@@ -463,7 +517,9 @@ async fn next_message(
     }
 }
 
-/// The run of [`SshConnection::exec`] after its command was sent, until `end`.
+/// The run of [`SshConnection::exec`] after its command was sent, until `end`. After `end`, it still
+/// takes the messages that wait already, at most `MAX_WAITING`, because an exit status that arrived
+/// in time can be behind them.
 async fn read_output(
     reader: &mut ChannelReadHalf,
     writer: &ChannelWriteHalf<client::Msg>,
@@ -482,10 +538,20 @@ async fn read_output(
     });
     let mut writing = true;
     let mut output = Output::default();
-    // The channel ends, or the end instant comes.
-    while let Ok(Some(msg)) =
-        tokio::time::timeout_at(end, next_message(reader, &mut input, &mut writing)).await
-    {
+    let mut late = 0;
+    loop {
+        // Messages that never stop are always ready, so the timeout alone may not end the run.
+        if Instant::now() >= end {
+            if late == MAX_WAITING {
+                break;
+            }
+            late += 1;
+        }
+        let next = next_message(reader, &mut input, &mut writing);
+        // The channel ends, or the end instant comes.
+        let Ok(Some(msg)) = tokio::time::timeout_at(end, next).await else {
+            break;
+        };
         let (buf, data, limit) = match msg {
             ChannelMsg::Data { ref data } => (&mut output.stdout, data, stdout_limit),
             ChannelMsg::ExtendedData { ref data, ext: 1 } => {

@@ -18,7 +18,7 @@
 use std::io;
 use std::sync::MutexGuard;
 
-use domain::lookup::{DnsProof, RecordType, Request, Response, valid_name};
+use domain::lookup::{DnsProof, RecordType, Request, Response};
 use domain::mail::Reply;
 use domain::proof::{new_token, proved, record_name, record_value};
 use domain::reasons::Reason;
@@ -193,9 +193,9 @@ pub(crate) async fn ask_end_run(client: &LookupClient, run: &str) -> Result<(), 
 
 impl Gateway {
     /// Runs `domain_add`: makes the token of a domain and writes it in a `proof` line. The refusals
-    /// come in this order: `scope_file_invalid`, `not_in_scope`, `not_available` for a name that is
-    /// too long for a proof record, and `domain_exists`, whose answer has the `value` of the token
-    /// that the domain has.
+    /// come in this order: `scope_file_invalid`, `not_in_scope`, and `domain_exists`, whose answer has
+    /// the `value` of the token that the domain has. The scope file holds no name that is too long for
+    /// a proof record.
     pub(crate) fn domain_add(&self, caller: &Caller, request: &Value, domain: &str) -> Value {
         let refuse = |reason: &str, detail: Option<String>| {
             self.refuse_domain(caller, "domain_add", request, Some(domain), reason, detail)
@@ -204,10 +204,6 @@ impl Gateway {
             return refuse(refused.reason.as_str(), refused.detail);
         }
         let label = record_name(domain);
-        if !valid_name(&label) {
-            let detail = "the name is too long: with _seawall-proof. it is over 253 characters";
-            return refuse("not_available", Some(detail.into()));
-        }
         // The lock is held from the test to the line, so two requests make one token.
         let Some(mut domains) = self.current_domains() else {
             return record_failed();

@@ -97,7 +97,7 @@ Version 2 adds no key to a line. Its new fields live in `outputs`, and lines of 
 | --- | --- |
 | `run` | `phase` (`started`, `complete` or `stopped`), `targets`, `profiles`, `hosts` on the `started` line only, and `advisories` on the `complete` or `stopped` line only |
 | `read` | `fact`, `argument`, `status`, and `value` when it is at most 16 KiB, or else `value_head` (its first 16 KiB), `bytes` and `sha256` |
-| `check` | `profile` (the target's profile, or `requirement` for a check outside it that a check of the profile requires), `reads` (the `seq` of each read line used), `results` (at most 200 items, or 500 for packages, then `result_count`), `reason`, `exceptions` (the `seq` of each exception line that covered items when the line was written) and `uncovered_items` (the item keys that no exception covered then) |
+| `check` | `profile` (the target's profile, or `requirement` for a check outside it that a check of the profile requires), `reads` (the `seq` of each read line used), `results` (at most 200 items, or 500 for packages, then `result_count`, each value in the form of a `read` line), `reason`, `exceptions` (the `seq` of each exception line that covered items when the line was written) and `uncovered_items` (the item keys that no exception covered then) |
 | `exception` | `outputs` is empty. The request is in `inputs`: `check`, `items` (a list of item keys, or `["*"]` for every item), `reason` (1 to 600 characters), `expires` (a date, `YYYY-MM-DD`) and `by` (the approver's user name) for `add`, or `exception` (the `seq` of the line it removes), `reason` and `by` for `remove` |
 | `data_import` | `url`, `sha256`, `fetch_time`, `feed_time` (or `null`), `data_time`, `entries`, `form_version`, and `older_than` only when the data replaced newer data |
 | `approval` | `key_id`, `key_fingerprint`, `block_sha256`, `signature`, `watch_hours` |
@@ -210,7 +210,7 @@ A `refusal` line has one of these reasons. A request refused before its operatio
 | --- | --- | --- |
 | `scope_file_invalid` | all four | The scope file is missing, unreadable or invalid |
 | `not_in_scope` | `domain_add`, `domain_prove`, `discover` | The scope file does not have the domain |
-| `not_available` | `domain_add` | The domain has more than 238 characters, so the name of its TXT record does not fit. Also a request for a proof by file, which is not built yet |
+| `not_available` | `domain_add` | The request asks for a proof by file, which is not built yet |
 | `domain_exists` | `domain_add` | The domain has a token |
 | `no_token` | `domain_prove`, `discover`, `domain_daily` with a `corr` | The domain has no token |
 | `not_proved` | `discover` with a `corr` | The proof check of the run failed |
