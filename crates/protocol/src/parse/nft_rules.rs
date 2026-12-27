@@ -15,8 +15,8 @@ use std::ops::ControlFlow;
 use std::rc::Rc;
 
 use super::nft::{
-    KEPT, MAX_JUMP_DEPTH, Numbers, Structure, Table, Work, drop_comments, hfield, quoted, tokens,
-    unq,
+    CUT, KEPT, MAX_JUMP_DEPTH, Numbers, Structure, Table, Work, drop_comments, hfield, quoted,
+    tokens, unq,
 };
 use super::{all_digits, decimal};
 
@@ -208,6 +208,9 @@ pub(super) enum Test {
     /// The iptables match `recent`: `xt match "recent"`, without its parameters. [`tokens`] gives
     /// the older form of nftables 1.0.2 the same words.
     Recent,
+    /// A match of iptables that nftables 1.0.2 prints as a comment, with other matches that can leave out
+    /// new packets ([`CUT`]).
+    Cut,
     /// Any other match, and any statement that is not known.
     Other,
 }
@@ -880,7 +883,7 @@ fn part_field(word: &str) -> bool {
 
 /// Whether the word starts a statement, or ends the text. nftables prints no such word as a value: the
 /// name of a label or of an interface has quotes.
-fn starts_statement(word: &str) -> bool {
+pub(super) fn starts_statement(word: &str) -> bool {
     matches!(
         word,
         "" | "accept"
@@ -1116,10 +1119,10 @@ impl<'a> Reader<'a, '_> {
                     return;
                 }
                 "xt" if self.at(i + 1) == "match" => {
-                    self.test(if unq(self.at(i + 2)) == "recent" {
-                        Test::Recent
-                    } else {
-                        Test::Other
+                    self.test(match unq(self.at(i + 2)) {
+                        "recent" => Test::Recent,
+                        CUT => Test::Cut,
+                        _ => Test::Other,
                     });
                     i + 3
                 }
@@ -1135,6 +1138,11 @@ impl<'a> Reader<'a, '_> {
                 "accept" | "drop" | "return" => {
                     self.verdict = self.verdict_at(i);
                     i + 1
+                }
+                // The name behind it can be a word such as `reject`.
+                "meter" => {
+                    self.test(Test::Other);
+                    i + 2
                 }
                 "set" | "to" => self.statement_value(i),
                 "vmap" => match self.value(&Fields::default(), i) {
@@ -1694,6 +1702,7 @@ impl<'a> Ruleset<'a> {
             chain_numbers,
             sets,
             set_numbers,
+            ..
         } = text;
         let mut values = Values {
             work,

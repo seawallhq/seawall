@@ -19,7 +19,8 @@ use protocol::facts::Fact;
 use protocol::parse::apt_sources::{Format, apt_sources, apt_sources_unsigned};
 use protocol::parse::config::{MAX_INCLUDE_DEPTH, Texts, value};
 use protocol::parse::nft::{Firewall, firewall};
-use protocol::parse::nft_input::{RuledPorts, firewall_input, seawall_tables};
+use protocol::parse::nft_clear::is_clear;
+use protocol::parse::nft_input::{RuledPorts, UNSURE, firewall_input, seawall_tables};
 use protocol::parse::ss::{Listening, Owner, Socket, listening, sockets};
 use protocol::parse::{
     ParseError, apparmor, approvers, apt_config, audit_rules, banner, cgroup, cmdline, dpkg_status,
@@ -122,6 +123,11 @@ fn edited_nft() {
             seawall_tables(&text, &tables)
         });
         let _ = read("RuledPorts", &text, || RuledPorts::read(&text));
+        Ok(())
+    });
+    let text = &self::texts("nft", |name| name == "restrict-port.nft")[0];
+    check(CASES, edited(self::texts("nft_json", all)), |json| {
+        let _ = read("is_clear", &json, || is_clear(text, json.as_bytes()));
         Ok(())
     });
 }
@@ -1005,9 +1011,6 @@ fn read_tables(text: &str) -> String {
 /// A row of the slow texts: its name, the text, a reader and the value that it gives.
 type Slow = (&'static str, String, fn(&str) -> String, &'static str);
 
-/// The answer of `firewall_input` to a ruleset that takes too much work.
-const UNSURE: &str = "mixed accept no no";
-
 /// Texts that are made to be slow or large. Each one finds a loop of the readers that the limit on
 /// their work leaves out, by its value, its time or its memory.
 #[test]
@@ -1428,6 +1431,253 @@ fn a_seawall_table_is_loaded_only_with_a_rule() {
         prop_assert_eq!(got, Ok(want.join("\n")), "{}", text);
         Ok(())
     });
+}
+
+/// The pieces of the names and texts of a ruleset.
+const PIECES: &[&str] = &[
+    "a",
+    "b",
+    "q",
+    "\"",
+    "\"",
+    ",",
+    " ",
+    "{",
+    "}",
+    "\n",
+    "#",
+    ".",
+    "-",
+    "accept",
+    "drop",
+    "reject",
+    "comment ",
+    "side:",
+    "src",
+    "/",
+    "\nset n2 {\n",
+    "\nchain n6 {\n",
+    "elements = { 80 }",
+    " jump {\n",
+    "side: source # #conn a b 3 iif lo ",
+    "src # #conn a b 3 iif lo ",
+    "\"\nx # {\n\"",
+    "tcp dport 22 drop\n",
+    "\n}\nz {\n",
+    "\nz {",
+    "\n}\ncomment {",
+    "\ntcp dport 9 jump {\naccept\n} comment \"\" {\n",
+    "accept\n",
+    " } ",
+    "side: source\n",
+    "side: source iif lo log prefix \"",
+    "side: source iif lo iifname \"",
+    "counter packets 0 bytes 0 ",
+    "\"\n}\nx # }\n",
+];
+
+/// A ruleset with each kind of name and text that nft prints, and its JSON. The names of iptables, the
+/// last four, are not in the JSON.
+fn named(names: &[String], verdicts: &[&str], table_comment: bool) -> (String, String) {
+    let [
+        t,
+        tc,
+        s,
+        s2,
+        sc,
+        ec,
+        c,
+        c2,
+        cc,
+        n,
+        eth,
+        rc,
+        lp,
+        m,
+        xp,
+        xh,
+        xs,
+        xr,
+    ] = names
+    else {
+        panic!("{} names", names.len());
+    };
+    let [v1, v2, v3, v4, v5] = verdicts else {
+        panic!("{} verdicts", verdicts.len());
+    };
+    let counter = "counter packets 0 bytes 0";
+    let text = format!(
+        "table inet {t} {{
+\tcomment \"{tc}\"
+\tcounter {n} {{
+\t\tcomment \"{ec}\"
+\t\tpackets 0 bytes 0
+\t}}
+
+\tset {s} {{
+\t\ttype inet_service
+\t\tcomment \"{sc}\"
+\t\telements = {{ 22 comment \"{ec}\", 443 }}
+\t}}
+
+\tset {s2} {{
+\t\ttype inet_service
+\t\telements = {{ 80 }}
+\t}}
+
+\tchain {c} {{
+\t\tcomment \"{cc}\"
+\t\t{v1}
+\t}}
+
+\tchain {c2} {{
+\t\t{v2}
+\t}}
+
+\tchain i {{
+\t\ttype filter hook input priority filter; policy drop;
+\t\tiif \"lo\" accept
+\t\tct helper \"{xh}\" {counter} drop
+\t\t# match-set {xs} src {counter} {v5}
+\t\ttcp dport 25 # recent: SET name: {xr} side: source mask: 255.255.255.255 {counter} accept
+\t\ttcp dport 26 {counter} log prefix \"{xp}\"
+\t\ttcp dport 26 {counter} accept
+\t\tiifname \"{eth}\" tcp dport 5000 {v3} comment \"{rc}\"
+\t\ttcp dport @{s2} log prefix \"{lp}\" jump {c2}
+\t\ttcp dport {{ 22 comment \"{ec}\", 23 }} meter {m} size 65535 {{ ip saddr limit rate 10/second }} {v4}
+\t\ttcp dport @{s} counter name \"{n}\" jump {c}
+\t}}
+}}
+"
+    );
+    let string = |text: &str| {
+        let text = text.replace('\\', "\\\\").replace('"', "\\\"");
+        format!("\"{}\"", text.replace('\n', "\\n"))
+    };
+    let table = string(t);
+    let object =
+        |kind: &str, fields: String| format!("{{\"{kind}\": {{\"family\": \"inet\", {fields}}}}}");
+    let set = |name: &str, more: &str| {
+        let name = string(name);
+        object(
+            "set",
+            format!("\"name\": {name}, \"table\": {table}, \"type\": \"inet_service\"{more}"),
+        )
+    };
+    let chain = |name: &str, more: &str| {
+        object(
+            "chain",
+            format!("\"table\": {table}, \"name\": {}{more}", string(name)),
+        )
+    };
+    let rule = |chain: &str, more: &str| {
+        let chain = string(chain);
+        object(
+            "rule",
+            format!("\"table\": {table}, \"chain\": {chain}, \"handle\": 1{more}"),
+        )
+    };
+    let port = |right: &str| {
+        format!(
+            "{{\"match\": {{\"op\": \"==\", \"left\": {{\"payload\": {{\"protocol\": \"tcp\", \"field\": \"dport\"}}}}, \"right\": {right}}}}}"
+        )
+    };
+    let verdict = |v: &str| format!("{{\"{v}\": null}}");
+    let expr = |items: &[String]| format!(", \"expr\": [{}]", items.join(", "));
+    // iptables writes a counter in each rule.
+    let iptables = || "{\"xt\": null}, {\"counter\": {\"packets\": 0, \"bytes\": 0}}".to_string();
+    let jump = |chain: &str| format!("{{\"jump\": {{\"target\": {}}}}}", string(chain));
+    let (tc, ec, lp) = (string(tc), string(ec), string(lp));
+    let interface = format!(
+        "{{\"match\": {{\"op\": \"==\", \"left\": {{\"meta\": {{\"key\": \"iifname\"}}}}, \"right\": {}}}}}",
+        string(eth)
+    );
+    let with_comment = format!("{{\"elem\": {{\"val\": 22, \"comment\": {ec}}}}}");
+    let objects = [
+        object("table", if table_comment {
+            format!("\"name\": {table}, \"comment\": {tc}")
+        } else {
+            format!("\"name\": {table}")
+        }),
+        object("counter", format!("\"name\": {}, \"table\": {table}, \"comment\": {ec}", string(n))),
+        set(s, &format!(", \"comment\": {}, \"elem\": [{with_comment}, 443]", string(sc))),
+        set(s2, ", \"elem\": [80]"),
+        chain(c, &if table_comment { format!(", \"comment\": {}", string(cc)) } else { String::new() }),
+        chain(c2, ""),
+        chain("i", ", \"type\": \"filter\", \"hook\": \"input\", \"prio\": 0, \"policy\": \"drop\""),
+        rule(c, &expr(&[verdict(v1)])),
+        rule(c2, &expr(&[verdict(v2)])),
+        rule("i", &expr(&["{\"match\": {\"op\": \"==\", \"left\": {\"meta\": {\"key\": \"iif\"}}, \"right\": \"lo\"}}".to_string(), verdict("accept")])),
+        rule("i", &expr(&[iptables(), verdict("drop")])),
+        rule("i", &expr(&[iptables(), verdict(v5)])),
+        rule("i", &expr(&[port("25"), iptables(), verdict("accept")])),
+        rule("i", &expr(&[port("26"), iptables()])),
+        rule("i", &expr(&[port("26"), verdict("accept")])),
+        rule("i", &format!(", \"comment\": {}{}", string(rc), expr(&[interface, port("5000"), verdict(v3)]))),
+        rule("i", &expr(&[port(&string(&format!("@{s2}"))), format!("{{\"log\": {{\"prefix\": {lp}}}}}"), jump(c2)])),
+        rule("i", &expr(&[port(&format!("{{\"set\": [{with_comment}, 23]}}")), format!("{{\"meter\": {{\"key\": 1, \"name\": {}}}}}", string(m)), verdict(v4)])),
+        rule("i", &expr(&[port(&string(&format!("@{s}"))), format!("{{\"counter\": {}}}", string(n)), jump(c)])),
+    ];
+    (text, format!("{{\"nftables\": [{}]}}", objects.join(", ")))
+}
+
+/// What the readers say is closed: ports, the policy, the guard and the limit, and the ports that no
+/// rule names.
+fn closed(text: &str) -> Vec<bool> {
+    let ports = [22, 23, 25, 26, 80, 443, 5000, 9999]
+        .iter()
+        .flat_map(|port| {
+            let state = firewall(text, *port, true, false);
+            [Ok(Firewall::Blocked), Ok(Firewall::Restricted)]
+                .map(|s| state == s || state == Ok(Firewall::Blocked))
+        });
+    let input = firewall_input(text).unwrap_or_default();
+    let input = input
+        .split(' ')
+        .skip(1)
+        .map(|word| matches!(word, "drop" | "yes"));
+    ports
+        .chain(input)
+        .chain([read_ruled(text).starts_with("true")])
+        .collect()
+}
+
+/// Names and texts with a quote, a comma, a blank, a brace or a line end are either not clear, or they
+/// close nothing that the same ruleset with plain names leaves open.
+#[test]
+fn nft_no_name_closes_a_port() {
+    let hostile = || vec(select(PIECES), 1..5).prop_map(|pieces| Some(pieces.concat()));
+    let name = || prop_oneof![9 => Just(None), 1 => hostile()];
+    let verdicts = vec(select(&["accept", "drop"][..]), 5);
+    let strategy = (vec(name(), 18), verdicts, any::<bool>());
+    let clear = std::cell::Cell::new(0);
+    check(CASES * 16, strategy, |(names, verdicts, table_comment)| {
+        let plain: Vec<String> = (0..names.len()).map(|i| format!("n{i}")).collect();
+        let (want, json) = named(&plain, &verdicts, true);
+        prop_assert!(is_clear(&want, json.as_bytes()), "{} {}", want, json);
+        let hostile = names.iter().any(Option::is_some);
+        let names: Vec<String> = names
+            .into_iter()
+            .zip(plain)
+            .map(|(n, p)| n.unwrap_or(p))
+            .collect();
+        // The kernel refuses two sets or two chains of one name.
+        if names[2] == names[3] || names[6] == names[7] {
+            return Ok(());
+        }
+        let (text, json) = named(&names, &verdicts, table_comment);
+        if is_clear(&text, json.as_bytes()) {
+            clear.set(clear.get() + u32::from(hostile));
+            let wrong = closed(&text)
+                .iter()
+                .zip(closed(&want))
+                .any(|(got, want)| *got && !want);
+            prop_assert!(!wrong, "{:?} {:?}\n{}", closed(&text), closed(&want), text);
+        }
+        Ok(())
+    });
+    // Texts with a comma, a blank or a brace are clear.
+    assert!(clear.get() > CASES, "{}", clear.get());
 }
 
 // --- sshd -------------------------------------------------------------------------------------

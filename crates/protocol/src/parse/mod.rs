@@ -38,6 +38,7 @@ pub mod limits;
 pub mod login_shell;
 pub mod modprobe_d;
 pub mod nft;
+pub mod nft_clear;
 pub mod nft_input;
 mod nft_rules;
 pub mod os_release;

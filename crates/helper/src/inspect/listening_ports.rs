@@ -3,12 +3,12 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use protocol::parse::{
-    nft_input,
+    nft_input::RuledPorts,
     ss::{self, Owner, Socket},
 };
 use protocol::tables::Program;
 
-use super::{Cannot, Host, ruleset, run_ok};
+use super::{Cannot, Host, from_ruleset, run_ok};
 
 const SS_FAILED: &str = "ss failed";
 
@@ -22,7 +22,7 @@ pub(super) fn listening_ports(host: &dyn Host) -> Result<String, Cannot> {
     if sockets.is_empty() {
         return Ok("none".to_string());
     }
-    let ruled = nft_input::RuledPorts::read(&ruleset(host)?)?;
+    let ruled = from_ruleset(host, RuledPorts::default(), RuledPorts::read)?;
     let lines: BTreeSet<(&str, u16, &str, &str, &str)> = sockets
         .iter()
         .map(|s| {
@@ -145,7 +145,7 @@ mod tests {
                     .program(SS, 0, &sockets)
                     .program(RULESET, 0, &fixture("nft", rules));
             assert_eq!(fake.read(Fact::ListeningPorts, None).unwrap(), want);
-            assert_eq!(*fake.ran.borrow(), [SS, RULESET]);
+            assert_eq!(*fake.ran.borrow(), [SS, RULESET, RULESET]);
         }
     }
 
@@ -185,7 +185,7 @@ mod tests {
             let fake = Fake::new().answers(SS, answers).program(RULESET, 0, "");
             let value = fake.read(Fact::ListeningPorts, None).unwrap();
             assert_eq!(value, format!("tcp 22 non-local {unit} no"));
-            assert_eq!(fake.ran.borrow().len(), runs + 1);
+            assert_eq!(fake.ran.borrow().len(), runs + 2);
         }
     }
 
@@ -239,7 +239,6 @@ mod tests {
     /// A rule for IPv4 only leaves the port of an IPv6 or a dual-family socket without a rule.
     #[test]
     fn listening_ports_ruled_for_each_family() {
-        let rules = "table ip filter {\n\tchain input {\n\t\ttype filter hook input priority 0; policy drop;\n\t\ttcp dport 8080 accept\n\t}\n}\n";
         for (addresses, want) in [
             (&["0.0.0.0"][..], "tcp 8080 non-local - yes"),
             (&["[2001:db8::1]"], "tcp 8080 non-local - no"),
@@ -254,9 +253,11 @@ mod tests {
                 .iter()
                 .map(|a| format!("tcp LISTEN 0 128 {a}:8080 *:*\n"))
                 .collect();
-            let fake = Fake::new()
-                .program(SS, 0, &sockets)
-                .program(RULESET, 0, rules);
+            let fake = Fake::new().program(SS, 0, &sockets).rules(
+                "ip",
+                "filter",
+                &["tcp dport 8080 accept"],
+            );
             assert_eq!(
                 fake.read(Fact::ListeningPorts, None).unwrap(),
                 want,

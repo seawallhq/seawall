@@ -43,6 +43,7 @@ pub(crate) const SHOW_SSH: &str =
 pub(crate) const SHOW_SERVICES: &str = "systemctl show --no-pager -p Id,Type,ActiveState,SubState,NRestarts --type=service --state=active,reloading,refreshing,activating,failed *";
 
 pub(crate) const RULESET: &str = "nft list ruleset";
+pub(crate) const RULESET_JSON: &str = "nft -j list ruleset";
 
 /// The words of an argument text, one space between them.
 pub(crate) fn words(arguments: Option<&str>) -> Vec<String> {
@@ -244,6 +245,26 @@ impl Fake {
         self.programs
             .insert(command.to_string(), Exit::Code(code, out.to_vec()));
         self
+    }
+
+    /// The ruleset of `table <family> <name>` with a drop-policy input chain that holds the rules, as
+    /// text and as JSON.
+    pub(crate) fn rules(self, family: &str, name: &str, rules: &[&str]) -> Self {
+        let lines: String = rules.iter().map(|rule| format!("\t\t{rule}\n")).collect();
+        let text = format!(
+            "table {family} {name} {{\n\tchain input {{\n\t\ttype filter hook input priority filter; \
+             policy drop;\n{lines}\t}}\n}}\n"
+        );
+        let of = format!("\"family\": \"{family}\", \"table\": \"{name}\"");
+        let rule = format!(", {{\"rule\": {{{of}, \"chain\": \"input\", \"expr\": [null]}}}}");
+        let json = format!(
+            "{{\"nftables\": [{{\"table\": {{\"family\": \"{family}\", \"name\": \"{name}\"}}}}, \
+             {{\"chain\": {{{of}, \"name\": \"input\", \"type\": \"filter\", \
+             \"hook\": \"input\", \"policy\": \"drop\"}}}}{}]}}",
+            rule.repeat(rules.len())
+        );
+        self.program(RULESET, 0, &text)
+            .program(RULESET_JSON, 0, &json)
     }
 
     pub(crate) fn signal(mut self, command: &str) -> Self {

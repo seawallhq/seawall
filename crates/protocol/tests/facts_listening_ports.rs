@@ -242,6 +242,42 @@ fn ruled_ports() {
         ("tcp dport 22 jump absent", &[], &[]),
         ("iif \"lo\" tcp dport 22 accept", &[], &[]),
         ("ct state established tcp dport 22 accept", &[], &[]),
+        // nft 1.0.2 prints a match as a comment, and the matches behind it are left out.
+        (
+            "tcp dport 22 # STRING match  \"a\" ALGO name bm TO 65535 ct state established counter packets 0 bytes 0 accept",
+            &[],
+            &[],
+        ),
+        (
+            "tcp dport 22 # STRING match  \"a\" ALGO name bm TO 65535 ct state related,new,untracked counter packets 0 bytes 0 accept",
+            &[22],
+            &[],
+        ),
+        (
+            "tcp dport 22 # STRING match  \"a\" ALGO name bm TO 65535 tcp dport != 22 counter packets 0 bytes 0 accept",
+            &[],
+            &[],
+        ),
+        (
+            "tcp dport 22 # STRING match  \"a\" ALGO name bm TO 65535 ct state untracked counter packets 0 bytes 0 accept",
+            &[22],
+            &[],
+        ),
+        (
+            "tcp dport 22 # STRING match  \"a\" ALGO name bm TO 65535 ct state != invalid counter packets 0 bytes 0 accept",
+            &[22],
+            &[],
+        ),
+        (
+            "tcp dport 22 # STRING match  \"a\" ALGO name bm TO 65535 iifname \"lo\" counter packets 0 bytes 0 accept",
+            &[],
+            &[],
+        ),
+        (
+            "tcp dport 22 # PHYSDEV match --physdev-in state new ct state established counter packets 0 bytes 0 accept",
+            &[],
+            &[],
+        ),
     ] {
         assert_eq!(r(rule, "tcp"), tcp, "{rule}: tcp");
         assert_eq!(r(rule, "udp"), udp, "{rule}: udp");
