@@ -28,13 +28,16 @@ Each plan holds its plan block, which an approver signs.
 `fix_approve` needs the approver's signature over the block.
 The gateway checks it against the approvers files of the tool's machine before any target call (`src/approvers.rs`).
 It then sends the plan with the block and the signature to the executor, runs its health checks and reverses the plan when a check fails.
+`fix_decline`, by an approver, ends a pending plan and writes a `decline` line with the reason.
+The answers for a later plan of the same finding name that decline.
+A check line says when a declined finding is gone (`src/declines.rs`).
 `fix_reverse` reverses an applied plan.
 `fix_settle` settles the plans of one target that are `unknown`.
 It takes the steps of the recovery at start.
 `stop` makes the gateway refuse new plans and finish no further steps of running ones.
 It also stops the runs of `check` and `retest` that are going, each before its next target.
 `resume`, by an approver, clears the stop.
-`retest` reads the record and starts a run of the checks behind closed findings and open findings that only a person can fix (`src/retest.rs`).
+`retest` reads the record and starts a run of the checks behind closed findings, open findings that only a person can fix and open findings with a declined plan (`src/retest.rs`).
 It also runs every check with `retest = "always"` on every target (`src/check_flow.rs`).
 The packaged timer runs it once a day.
 `advisories_import` reads the security data that [crates/fetch](../fetch/README.md) wrote to its folder (`src/advisories.rs`).
@@ -53,7 +56,7 @@ The run then searches for the hosts of the domain, in the certificate logs and i
 `domain_daily` starts a run that checks the proof of every domain.
 One run of domains goes at a time, one `domain_daily` more can wait, and `stop` ends both at once.
 At start, before it binds the socket, the gateway reads the record once (`src/startup.rs`).
-It takes the stop state, the state of the domains, the approved check files, the taken ids and the imports of security data from it.
+It takes the stop state, the state of the domains, the approved check files, the taken ids, the declined findings and the imports of security data from it.
 It removes the unfinished files that a stopped gateway left in the content folder (`src/content.rs`).
 Then it writes the outcome of each interrupted run of `discover` and `domain_daily` and settles the fix actions that the record leaves unfinished, as far as it can (`src/recover.rs`).
 After that, it imports the security data.
@@ -162,14 +165,19 @@ The step `feature-leak` of [scripts/check.sh](../../scripts/check.sh) fails when
     These follow from the limits of one check, so a new check does not change them.
     The file also has the limit of one request to the executor, with its reason.
     It has the times of the parts of a `fix_approve` and the limits of the connections of `ports_unchanged` too.
-    The command line takes its limits from this file.
-*   [src/fix_flow.rs](src/fix_flow.rs): the plan table, the stop flag, the plan block with its nonce, the executor client, and the run of `fix_approve` and `fix_reverse`.
+    `valid_reason` gives the form of the reason of a decline.
+    The command line takes its limits and that form from this file.
+*   [src/fix_flow.rs](src/fix_flow.rs): the plan table, the stop flag, the plan block with its nonce, the executor client, and the run of `fix_approve`, `fix_decline` and `fix_reverse`.
+    `Table::start_approve` and `Table::start_decline` check and move a pending plan under one lock, so only one of the two gets it.
     `call` sends every request to the executor, with one deadline for the connect, the write and the read together.
     A `confirm` or `reverse` waits inside that deadline while the backlog of the executor's socket is full.
     An `apply` does not wait.
     `Table::start_settle` gives a `fix_settle` the `unknown` plans of its target, and keeps the wait before the next attempt.
     `approve` settles a plan whose `apply` failed or gave no answer, through the steps of `src/recover.rs`, before it writes the outcome.
-*   [src/startup.rs](src/startup.rs): the one read of the record at start, for the recovery, the check files, the state of the domains and the imports of security data.
+*   [src/startup.rs](src/startup.rs): the one read of the record at start, for the recovery, the check files, the state of the domains, the declined findings and the imports of security data.
+*   [src/declines.rs](src/declines.rs): the declined findings, folded from the record lines.
+    It gives the last decline of a finding, and the marks of a check line that shows a declined finding gone.
+    Only texts depend on it: a declined plan cannot run because of the plan table.
 *   [src/drafts.rs](src/drafts.rs): the drafts, the approved check files and the taken ids, built from the record lines.
     It holds the validation of a draft and the rules of `check_approve` and `check_withdraw`.
     It reads and writes no file.
@@ -195,7 +203,7 @@ The step `feature-leak` of [scripts/check.sh](../../scripts/check.sh) fails when
 *   [src/run_line.rs](src/run_line.rs): one record line of a run, as `status`, `report` and [crates/web](../web/README.md) read it.
 *   [src/retest.rs](src/retest.rs): the pairs of target and check id that `retest` runs, from the record lines.
     A closed pair stays closed, so a weakness that returns after a fix is found again.
-    An open finding runs too when only a person can fix it.
+    An open finding runs too when only a person can fix it, or when a person declined its plan.
 *   [src/ssh.rs](src/ssh.rs): the one SSH client: it accepts only the pinned host key and runs commands for a user that the caller names.
     `KEX_ORDER` also offers the three NIST curves after Curve25519, for a server that has no Curve25519.
     `session_config` turns on TCP_NODELAY for every session, so that a small message does not wait until the server confirms the one before.

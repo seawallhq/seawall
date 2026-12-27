@@ -17,8 +17,10 @@ pub enum PlanState {
     Planned,
     /// The gateway stopped while it made the plan, and kept none.
     NotKept,
-    /// An approval came after the expiry, and the gateway removed the plan.
+    /// An approval or a decline came after the expiry, and the gateway removed the plan.
     Expired,
+    /// An approver declined the plan, so it can never run.
+    Declined,
     /// The approval is written, and the record has no line of the apply. The record does not say what
     /// became of the plan. When the gateway cannot write the `intent` line, the plan waits for a new
     /// approval, and a gateway that starts again forgets it. The gateway answers that (`plan_show`).
@@ -48,9 +50,9 @@ pub enum PlanState {
 pub struct PlanLine {
     /// The place and time of the line.
     pub at: At,
-    /// The kind: `check`, `approval`, `intent`, `outcome` or `refusal`.
+    /// The kind: `check`, `approval`, `decline`, `intent`, `outcome` or `refusal`.
     pub kind: String,
-    /// The action: `fix_plan`, `fix_approve`, `fix_reverse`, `apply` or `reverse`.
+    /// The action: `fix_plan`, `fix_approve`, `fix_decline`, `fix_reverse`, `apply` or `reverse`.
     pub action: String,
     /// The state of an `outcome` line, as the record has it.
     pub state: Option<String>,
@@ -122,6 +124,7 @@ impl PlanStep {
                 Effect::Set(PlanState::Planned)
             }
             ("approval", "fix_approve") => Effect::Set(PlanState::Approved),
+            ("decline", "fix_decline") => Effect::Set(PlanState::Declined),
             ("intent", "apply") => {
                 made = Made::of(line, outputs, id);
                 Effect::Set(PlanState::Applying)
@@ -139,11 +142,13 @@ impl PlanStep {
                 Some("failed") => PlanState::ReverseFailed,
                 _ => PlanState::Unknown,
             }),
-            ("refusal", "fix_plan" | "fix_approve" | "fix_reverse") => match (action, reason) {
-                ("fix_plan", Some("stopped")) => Effect::Set(PlanState::NotKept),
-                ("fix_approve", Some("plan_expired")) => Effect::Expire,
-                _ => Effect::Keep,
-            },
+            ("refusal", "fix_plan" | "fix_approve" | "fix_decline" | "fix_reverse") => {
+                match (action, reason) {
+                    ("fix_plan", Some("stopped")) => Effect::Set(PlanState::NotKept),
+                    ("fix_approve" | "fix_decline", Some("plan_expired")) => Effect::Expire,
+                    _ => Effect::Keep,
+                }
+            }
             _ => return None,
         };
         Some(PlanStep {

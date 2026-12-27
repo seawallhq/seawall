@@ -3,9 +3,9 @@
 This page is for an agent that runs Seawall for a person.
 It covers the commands of `seawall`, the gateway socket, the limits of an agent and the checks of its own work.
 It describes the code on `main`: setup, the scope check, the record, and the operations `check`, `status` and `report` with their commands.
-Then it describes the fix operations of the gateway: `fix_plan`, `fix_approve`, `fix_reverse` and `fix_settle`.
+Then it describes the fix operations of the gateway: `fix_plan`, `fix_approve`, `fix_decline`, `fix_reverse` and `fix_settle`.
 Then it describes the operations `stop` and `resume`, and the recovery at start.
-Then it describes the commands that send these operations: `seawall fix plan`, `seawall fix approve`, `seawall fix reverse`, `seawall fix settle`, `seawall stop` and `seawall resume`.
+Then it describes the commands that send these operations: `seawall fix plan`, `seawall fix approve`, `seawall fix decline`, `seawall fix reverse`, `seawall fix settle`, `seawall stop` and `seawall resume`.
 It describes `seawall fix manual`, which prints a fix as commands for a person.
 It also describes the operation `retest`, the command `seawall retest` that its timer runs, and `seawall uninstall`.
 It describes the command `seawall web`, which asks the gateway only whether a check still runs.
@@ -24,12 +24,13 @@ Give the agent's user the operators group only:
 *   The approver role is a person (design, "Vocabulary" and "Processes on the tool's machine").
 *   Run the agent as a user of its own, never as a user who approves.
 *   Never add the agent's user to the approvers group.
-*   Never approve a plan, never reverse a fix and never resume a stopped gateway.
-    These are the commands `seawall fix approve`, `seawall fix reverse` and `seawall resume`, and the operations `fix_approve`, `fix_reverse` and `resume`.
+*   Never approve or decline a plan, never reverse a fix and never resume a stopped gateway.
+    These are the commands `seawall fix approve`, `seawall fix decline`, `seawall fix reverse` and `seawall resume`, and the operations `fix_approve`, `fix_decline`, `fix_reverse` and `resume`.
     They are for a person in the approvers group.
     The gateway refuses each to an operator with `not_allowed`.
     The gateway checks the role, and the command line does not.
 *   Never answer the question of `seawall fix approve`, also not with `d` or `m`, and never type for the person.
+    The same holds for the question of `seawall fix decline`.
     The person reads the fix card and decides.
 *   Never approve or withdraw a check file.
     These are the operations `check_approve` and `check_withdraw`, for a person in the approvers group.
@@ -60,7 +61,7 @@ An agent in the operators group can run the commands `seawall scope check`, `sea
 They send the operations `scope_check`, `check`, `report`, `discover`, `retest`, `fix_plan`, `plan_show`, `fix_settle`, `stop`, `advisories_import` and `advisories_status`.
 An agent can also send `domain_add`, `domain_prove` and `domain_daily` on the gateway socket.
 No command of `seawall` sends these three operations yet.
-A plan from `fix plan` waits for a person in the approvers group to run `seawall fix approve`.
+A plan from `fix plan` waits for a person in the approvers group to run `seawall fix approve` or `seawall fix decline`.
 An agent runs `fix settle` only after the person says that the cause is repaired.
 The command never applies and never reverses a step.
 An agent can stop the gateway, and only a person in the approvers group can resume it.
@@ -77,7 +78,7 @@ It uses no socket of Seawall and no record.
 
 The program is `seawall`.
 Its code is in [crates/cli/](../crates/cli/README.md), with one file for each command group in [crates/cli/src/commands/](../crates/cli/src/commands/mod.rs).
-It has twenty-seven commands:
+It has twenty-eight commands:
 
 | Command | What it does |
 | --- | --- |
@@ -96,13 +97,14 @@ It has twenty-seven commands:
 | `seawall evidence anchor <file>` | Writes the last fingerprint of the record to a file |
 | `seawall fix plan <target> <check> [<argument>]` | Asks the gateway to plan the fix of one finding, and prints the fix card: what changes, why, with which rights, what can go wrong and how to undo it |
 | `seawall fix approve <plan>...` | Shows the fix card of each pending plan and asks for the decision, then signs the plans and applies them. For a person in the approvers group only |
+| `seawall fix decline <plan>` | Shows the fix card of a pending plan, asks for a reason and declines the plan, so that it can never run. Then it prints the commands for the change by hand. For a person in the approvers group only |
 | `seawall fix export <plan>... --out <folder>` | Prints the fix card of each plan and writes its plan block to a file, to sign on another machine. For a person in the approvers group only |
 | `seawall fix manual <plan>` | Prints the commands with which a person makes the change of a plan, and takes it back, without Seawall |
 | `seawall fix reverse <plan>` | Reverses a plan. For a person in the approvers group only |
 | `seawall fix settle <target>` | Settles the plans of a target whose end is `unknown`, after a person repaired the cause |
 | `seawall stop` | Stops the gateway: no new plan, and no further step of a running one |
 | `seawall resume` | Clears the stop. For a person in the approvers group only |
-| `seawall retest` | Asks the gateway to run again the checks behind closed findings and open findings that only a person can fix, and every check with `retest = "always"` on every target |
+| `seawall retest` | Asks the gateway to run again the checks behind closed findings, open findings that only a person can fix and open findings with a declined plan. It also runs every check with `retest = "always"` on every target |
 | `seawall advisories import` | Makes the gateway read new security data of the distributions, and prints the result and the age of the data of each release |
 | `seawall advisories status` | Prints the time, the age and the source of the security data of each release |
 | `seawall web` | Serves a page on 127.0.0.1 that shows the servers, their states and each problem, until a signal ends it |
@@ -130,7 +132,7 @@ A refusal with any other reason is `bad_response`.
 
 | Exit | Meaning |
 | --- | --- |
-| 0 | The command did what it asked. For `scope check`, every target is `clean`, with no approver key line. For `retest`, the run completed and every result is `clean`. For `status`, every result is `clean`, and every target that a run named had a full check. A target that has left the scope file does not count for `status`. For `check` and `status --run`, the run's `exit` is 0. For `report`, the answer's `exit` is 0. For `discover`, the run started, and with `--wait` it also completed in its time with at least one check and every check is `clean`. For `domain hosts`, the record has a host of the domain. For `fix plan`, the gateway made a plan. For `key create`, the key pair is written, and for `key show`, the line is printed. For `probe key`, the key pair is written. For `fix approve`, every plan ended `applied`. For `fix export`, every file is written. For `fix manual`, the commands are printed. For `fix reverse`, the plan state is `reversed`. For `fix settle`, no plan of the target is left `unknown` or `reverse_failed`. For `stop` and `resume`, the gateway accepted the request. For `advisories import` and `advisories status`, every release has data that is not stale. For `model statement`, the settings file is missing or valid, also when systemd gave no answer. For `uninstall`, every removal and command succeeded. `web` never ends with 0. |
+| 0 | The command did what it asked. For `scope check`, every target is `clean`, with no approver key line. For `retest`, the run completed and every result is `clean`. For `status`, every result is `clean`, and every target that a run named had a full check. A target that has left the scope file does not count for `status`. For `check` and `status --run`, the run's `exit` is 0. For `report`, the answer's `exit` is 0. For `discover`, the run started, and with `--wait` it also completed in its time with at least one check and every check is `clean`. For `domain hosts`, the record has a host of the domain. For `fix plan`, the gateway made a plan. For `key create`, the key pair is written, and for `key show`, the line is printed. For `probe key`, the key pair is written. For `fix approve`, every plan ended `applied`. For `fix decline`, the plan is declined, also when it was declined before. For `fix export`, every file is written. For `fix manual`, the commands are printed. For `fix reverse`, the plan state is `reversed`. For `fix settle`, no plan of the target is left `unknown` or `reverse_failed`. For `stop` and `resume`, the gateway accepted the request. For `advisories import` and `advisories status`, every release has data that is not stale. For `model statement`, the settings file is missing or valid, also when systemd gave no answer. For `uninstall`, every removal and command succeeded. `web` never ends with 0. |
 | 1 | Any other result. `error` gives the reason. For `fix approve` and `fix reverse`, `state` gives the result when `error` is null. For `fix settle`, `plans` and `reverse_failed` give it. |
 | 2 | A usage error, such as an unknown command or a missing argument |
 
@@ -365,6 +367,10 @@ The text output has these lines, in this order:
     A gate entry has no check id, and neither has the target line of "The check operation".
     Their line has `-` in its place.
     The states and reasons are in "The check operation".
+    When a declined finding is gone and Seawall did not change it, one more line follows the line of the check.
+    It starts with two spaces and is `Clean since the check at <time>. Seawall did not make this change.`
+    For a finding with an argument, it is `<argument>: clean since the check at <time>. Seawall did not make this change.`
+    After 20 such lines, `And <n> more that Seawall did not change.` gives the number of the others.
 *   The fingerprint of the last response.
 
 With `--json`, the command prints one object when the run has ended.
@@ -372,7 +378,8 @@ It has `ok`, `error`, `detail`, and the `corr`, `state`, `exit` and `targets` of
 Its `lines` holds the entries of the results of every target, and `fingerprint` comes last.
 So the command holds the results of all targets in memory with `--json`.
 Without `--json`, it holds one page.
-It checks `target`, `check`, `state` and `reason` of each entry and passes `items` and `results` through unchecked.
+It checks `target`, `check`, `state` and `reason` of each entry, and `not_changed_by_seawall` and `not_changed_by_seawall_more` when the entry has them.
+It passes `items` and `results` through unchecked.
 
 | Reason | Exit | When |
 | --- | --- | --- |
@@ -849,6 +856,7 @@ The fix card has these rows:
 
 | Row | What it says |
 | --- | --- |
+| `Declined before` | Who declined an earlier plan for the same finding on the same machine, when, and the reason. It is the first row, and only a finding that was declined before has it |
 | `Plan`, `Server`, `Host key`, `Finding`, `Step`, `Valid until` | The values of the plan block |
 | `Plan SHA-256` | The SHA-256 of the plan block |
 | `Fix` | What the fix does and what is different after it |
@@ -995,6 +1003,7 @@ It checks that the block's SHA-256 is `block_sha256`, that the block parses, and
 The answer of the gateway names the check a second time, and that name must be the one of the block.
 The health checks come from the gateway, and they must be those of the step in the block.
 The guard delay of the block must fit its step, and `found_at` must be missing, null or a UTC time.
+`declined_before` must be missing, null or of the form in "The plan_show operation".
 The `state` of the answer must have the form of a plan state.
 Any other answer is `bad_response`, and a refusal stops the command with `seawall: fix approve refused: <reason>`, such as `unknown_plan`.
 It also compares the checksum of the recipe in the block with that of its own recipe.
@@ -1020,15 +1029,17 @@ The person types one letter and presses Enter:
 | Answer | What the command does |
 | --- | --- |
 | `a` | Goes on to the next plan. After the last one, it asks for the passphrase or the touch |
-| `d` | Prints on the terminal that the plan is declined, with the commands of `seawall fix manual`, and ends with `declined` |
+| `d` | Asks for a reason and declines the plan at the gateway, as `seawall fix decline` does. When the gateway confirms it, the command prints the commands of `seawall fix manual` on the terminal and ends with `declined` |
 | `m` | Prints the commands of `seawall fix manual` on the terminal and asks again |
 | Enter alone, or the end of the input | Ends with `not_approved` |
 | Anything else | Asks again |
 
-After `d` or Enter, nothing is signed or sent, also for the plans that got an `a` before.
-The gateway does not know of the answer, and the record has no line about it.
-Another approver can approve the plan while the question waits, or after the decline until the plan expires.
-So the text of a decline does not say what the state of the plan or the server is.
+After `d` or Enter, nothing is signed and no approval is sent, also for the plans that got an `a` before.
+Those plans still wait.
+After Enter, the gateway does not know of the answer, and the record has no line about it.
+After `d`, the plan can never run, and the record has its `decline` line.
+Another approver can approve or decline the plan while the question waits.
+The gateway then refuses the decline, and the command ends with the reason and the text of "seawall fix decline".
 The command drops the keys that were pressed before a question, so a key pressed too early approves nothing.
 The question has no time limit.
 
@@ -1179,17 +1190,97 @@ Let the running fixes end first, and make the pending plans again after it.
 | `terminal_required` | 1 | Standard input is not a terminal or `/dev/tty` does not open, and `--signatures` is not given. Nothing was sent. Or the terminal failed while the command showed the plan or asked. Nothing was signed or sent after `plan_show`. |
 | `not_approved` | 1 | The person pressed Enter alone, or the input ended. `detail` names the plan. Nothing was signed or sent after `plan_show`. |
 | `plan_not_pending` | 1 | The gateway holds the plan in another state than `pending`, such as `applied`. `detail` names the state. The command shows no fix card, and nothing was signed or sent after `plan_show`. When the plan leaves the state `pending` after `plan_show`, the gateway refuses `fix_approve` with the same reason. |
-| `declined` | 1 | The person answered `d`. `detail` names the plan and says until when another approver can approve it. Nothing was signed or sent after `plan_show`. |
+| `declined` | 1 | The person answered `d`, and the gateway declined the plan. `detail` names it. Nothing was signed, also not for the other plans of the command. |
+| `not_declined` | 1 | The person answered `d`, and the input ended at the question for the reason. The plan still waits, and nothing was signed or sent after `plan_show`. |
+| Another reason after `d` | 1 | The gateway refused the decline, or its answer did not come. "seawall fix decline" gives the reasons and their texts. Nothing was signed. |
 | `key_invalid` | 1 | The key file cannot be read, is not a private key in OpenSSH form, or has another type than `ssh-ed25519` or `sk-ssh-ed25519@openssh.com`. Or it is a hardware key without `--signer ssh-keygen`, the terminal does not open, or the passphrase does not open the key. Nothing was signed or sent after `plan_show`. |
 | `key_not_locked` | 1 | The key file is an `ssh-ed25519` key without a passphrase. Standard error names `ssh-keygen -p -f <file>`, which sets one. Nothing was signed or sent after `plan_show`. |
 | `signing_failed` | 1 | Signing failed, or `ssh-keygen` failed. Nothing was sent after `plan_show`. |
 | `signature_unreadable` | 1 | A file of `--signatures` is missing, unreadable, not UTF-8 or over 8192 bytes. Nothing was sent after `plan_show`. |
 | `gateway_unreachable` | 1 | The connection failed, the gateway closed it before it answered, or no answer came in time. |
-| `bad_response` | 1 | The response is not of the gateway's form, or a block does not match its `block_sha256`, its plan id or its target. Or the answer names another check than the finding of the block, or health checks that are not those of the step. Or the guard delay does not fit the step, or `found_at` has another form. |
+| `bad_response` | 1 | The response is not of the gateway's form, or a block does not match its `block_sha256`, its plan id or its target. Or the answer names another check than the finding of the block, or health checks that are not those of the step. Or the guard delay does not fit the step, or `found_at` or `declined_before` has another form. |
 | `recipe_mismatch` | 1 | The block holds the checksum of another recipe than the one of this command. Usually the command and the gateway are not of one release. Nothing was signed or sent after `plan_show`. Install the command and the gateway of one release, restart the gateway and make a new plan. |
 
 After a timeout, the plan can still be running.
 The `outcome` line of the plan id in the record gives its end: run `seawall evidence verify` and read the record files.
+
+### seawall fix decline
+
+```text
+seawall fix decline <plan> [--socket <path>]
+```
+
+This command is for a person in the approvers group.
+An agent never runs it.
+The gateway refuses it to an operator with `not_allowed`.
+It ends a pending plan: the plan can never run, and its target is free for another plan.
+It changes nothing on the target and needs no key, because it signs nothing.
+The finding stays open until a check sees the new value.
+
+The command works in this order:
+
+1.  It checks that standard input is a terminal and that `/dev/tty` opens.
+    Otherwise it ends with `terminal_required`, before any request.
+2.  It sends `plan_show` and checks the block as `fix approve` does.
+3.  It shows the fix card on the terminal and asks for the reason.
+4.  It sends `{"op":"fix_decline","plan_id":"<plan>","reason":"<text or null>","commands_sha256":"<hex>"}`.
+5.  When the gateway confirms the decline, it prints the commands for the change by hand on the terminal.
+    They have the form that `fix manual` has for a declined plan.
+
+The question is:
+
+```text example
+Why? This goes into the record, so write no secret. Enter declines with no
+reason, Ctrl-C stops:
+>
+```
+
+The record keeps the reason, and nobody can remove it later.
+The reason has at most 600 characters on one line.
+It has no control character, no invisible character and no blank except the ordinary space.
+For another text, the command prints `Use at most 600 characters, on one line, with ordinary spaces and no control or invisible characters.` and asks again.
+It does the same when more text follows the line, such as the second line of a pasted text.
+It drops that text and sends nothing.
+No option gives the reason, and none leaves the question out.
+The end of the input declines nothing.
+
+After the decline, the command prints this text and then the commands:
+
+```text example
+Declined. Seawall changed nothing on <target> with this plan, and this plan
+can never run. The finding stays open until a check sees the new value.
+```
+
+The commands come only after the answer of the gateway.
+While a plan can still run, a change by hand spoils the state that Seawall saves for its undo.
+`commands_sha256` is the SHA-256 of the printed commands ([evidence-schema.md](evidence-schema.md), "Lines of a declined plan").
+The text and the commands go to `/dev/tty`.
+Standard output has `plan: <plan id>`, `target: <target>`, `state: declined` and the fingerprint.
+The JSON has `plan_id`, `target` and `state`.
+
+After the change by hand, run `seawall check --target <target>`, or wait for the daily `seawall retest`.
+When the check no longer finds the weakness, its output says that Seawall did not make the change.
+
+The write has a timeout of 60 seconds, and so has the read.
+After a lost answer, run the command again.
+When the gateway holds the plan as `declined`, the command sends no `fix_decline`.
+It says that the plan is declined already, prints the commands and exits 0.
+Its fingerprint is then unknown, because `plan_show` writes no record line.
+
+| Reason | Exit | When |
+| --- | --- | --- |
+| None | 0 | The plan is declined, by this command or before it. |
+| `terminal_required` | 1 | Standard input is not a terminal, `/dev/tty` does not open, or the terminal failed. The command declined nothing. |
+| `not_declined` | 1 | The input ended at the question for the reason, and the plan still waits. Or the gateway is writing another decline of the plan: run the command again to see the result. |
+| `plan_not_pending` | 1 | The plan is in another state, such as `applied`, or another approver approved or declined it while the question waited. |
+| `plan_expired` | 1 | The plan has expired and can never be approved. |
+| `unknown_plan` | 1 | The gateway holds no plan with that id that waits for an answer, for example after its restart. The plan can never be approved. An earlier run with a lost answer can have declined it: the record tells. |
+| `not_allowed` | 1 | The user is not an approver. The plan can still be approved. |
+| `unknown_operation` | 1 | The gateway is older and does not know the decline. The plan can still be approved. |
+| `record_failed` | 1 | The gateway did not write its line, so the plan still waits. |
+| `gateway_unreachable`, `bad_response` | 1 | For `plan_show`, as for `fix approve`, and nothing was sent after it. For `fix_decline`, the gateway did not confirm the decline: run the command again. |
+| Another refusal reason of the gateway | 1 | The gateway refused `plan_show`, such as with `no_role`. The command declined nothing. |
+| `recipe_mismatch` | 1 | As for `fix approve`. The command declined nothing. |
 
 ### seawall fix export
 
@@ -1223,7 +1314,7 @@ Then they copy the `.sig` files back and run `seawall fix approve <plan>... --si
 | `plan_not_pending` | 1 | The gateway holds the plan in another state than `pending`, such as `applied`. The command shows no fix card and writes no file. |
 | `export_failed` | 1 | A file exists, or writing a file or the folder failed. |
 | `gateway_unreachable` | 1 | The connection failed, the gateway closed it before it answered, or no answer came in time. |
-| `bad_response` | 1 | The response is not of the gateway's form, or a block does not match its `block_sha256`, its plan id or its target. Or the answer names another check than the finding of the block, or health checks that are not those of the step. Or the guard delay does not fit the step, or `found_at` has another form. |
+| `bad_response` | 1 | The response is not of the gateway's form, or a block does not match its `block_sha256`, its plan id or its target. Or the answer names another check than the finding of the block, or health checks that are not those of the step. Or the guard delay does not fit the step, or `found_at` or `declined_before` has another form. |
 | `recipe_mismatch` | 1 | The block holds the checksum of another recipe than the one of this command. Usually the command and the gateway are not of one release. No file was written. Install the command and the gateway of one release, restart the gateway and make a new plan. |
 
 ### seawall fix manual
@@ -1246,17 +1337,22 @@ When the state of the plan is `unknown`, nobody knows yet whether the step is ap
 So the text sends the person to `seawall fix settle <target>` first.
 The person goes on only when the state is then `failed` or `reversed`.
 
-The gateway does not see a change by hand, so the plan stays open.
+The gateway does not see a change by hand, so a waiting plan stays open.
+An approver ends it with `seawall fix decline <plan>`.
 An approver never approves it after the person starts, also not with a signature that exists already.
 An approval does not look for the finding again.
 The target then saves the changed state as the earlier one.
 A later `seawall fix reverse` ends with the state `reversed`, and the old setting does not come back.
-No command ends a pending plan.
 `seawall fix settle` ends only a plan with the state `unknown`.
-The pending plan stays open until an approver approves it, until `not_after`, or until the gateway restarts.
+Without a decline, the pending plan stays open until an approver approves it, until `not_after`, or until the gateway restarts.
 Until then, the gateway refuses another fix of the target, and a reverse of its other plans, with `target_busy`.
 The text says this before the first step.
-After `UNDO`, an approver can approve the plan again.
+After `UNDO`, an approver can approve a plan that still waits.
+
+For a declined plan, the text says that the plan is declined and can never run.
+It has no time limit and no advice about an applied or an unknown plan.
+Seawall takes no part in that change, and `seawall fix reverse` does not undo it.
+While the gateway holds the plan, the command prints the same bytes as after the decline.
 
 The gateway keeps a waiting plan in memory only.
 After a restart of the gateway, the command answers `unknown_plan` for it and cannot print the text again.
@@ -1264,8 +1360,8 @@ So the text tells the person to save it before the first step, because `UNDO` is
 
 The text has these parts, in this order:
 
-*   The target, the change, the plan id and the end of the plan's validity.
-*   The warning not to approve the plan, and what to do before the first step.
+*   The target, the change and the plan id, with the end of the plan's validity or the word `declined`.
+*   The warning not to approve the plan, or that the plan is declined, and what to do before the first step.
 *   The reason for the fix, its worst effect and what its rights allow.
     The SSH fix and the account fix are as strong as root, and the text says so.
 *   What is not the same as with Seawall.
@@ -1300,6 +1396,7 @@ The JSON has `plan_id`, `target`, `title`, `not_after`, `warning`, `why`, `worst
 Each part has a `kind` (`look`, `step`, `check`, `confirm` or `undo`), a `number`, `sentences` and `commands`.
 The `number` of the undo is null.
 `warning` says not to approve the plan after the start, why, and how long the plan stays open.
+For a declined plan, it says that the plan can never run and that Seawall takes no part in the change.
 The JSON leaves out the other sentences at the start and the end of the text.
 So an agent that passes on the commands also passes on `warning`, and tells the person three things:
 
@@ -1570,7 +1667,7 @@ It also checks that `skipped` is an array of strings, and that `skipped_checks` 
 | Reason | Exit | When |
 | --- | --- | --- |
 | None | 0 | The run completed and every entry is `clean`, or there was nothing to check because the scope file holds no target. A skipped target or check does not change the exit code. |
-| None | 1 | At least one entry is not `clean`. For example, a weakness has returned, a read failed, the checks do not cover the release of a target, or a target failed its gate. An open finding that only a person can fix, such as a package below its fixed version, counts too. |
+| None | 1 | At least one entry is not `clean`. For example, a weakness has returned, a read failed, the checks do not cover the release of a target, or a target failed its gate. An open finding that only a person can fix, such as a package below its fixed version, counts too. So does an open finding with a declined plan. |
 | None | 1 | The run is `stopped` or `interrupted`. Standard error has `seawall: the run <corr> is <state>` and how to read it. |
 | A refusal reason of the gateway | 1 | The gateway refused the request, such as `record_unreadable`, `scope_file_invalid` or `run_in_progress`. Standard error has `seawall: retest refused: <reason>`. |
 | `gateway_unreachable` | 1 | A connection failed, the gateway closed it before it answered, or no answer came in time. |
@@ -1578,10 +1675,11 @@ It also checks that `skipped` is an array of strings, and that `skipped_checks` 
 
 An open finding that only a person can fix gives exit 1 at every run until that person fixes it.
 That is a finding of a human-only check, or one whose fix the helper does not perform yet.
+An open finding with a declined plan does the same until the change is made.
 So the timer's unit fails each day until then.
 A failed `seawall-retest.service` in the system journal has one or more of these causes:
 
-*   A finding that only a person can fix is open, a finding has returned, or a check gave no result.
+*   A finding that only a person can fix is open, a finding with a declined plan is open, a finding has returned, or a check gave no result.
     `seawall status` tells which.
 *   A target failed its gate, for example because the gateway cannot reach it.
     `seawall status` does not count gate lines or refusals.
@@ -1840,8 +1938,8 @@ The gateway reads the caller's user from the socket and gives the user a role by
 
 | Role | Group | Operations |
 | --- | --- | --- |
-| Approver | `seawall-approvers`, or the name in `--approvers-group` | All twenty-two |
-| Operator | `seawall-operators`, or the name in `--operators-group` | All but `fix_approve`, `fix_reverse`, `resume`, `check_approve` and `check_withdraw` |
+| Approver | `seawall-approvers`, or the name in `--approvers-group` | All twenty-three |
+| Operator | `seawall-operators`, or the name in `--operators-group` | All but `fix_approve`, `fix_decline`, `fix_reverse`, `resume`, `check_approve` and `check_withdraw` |
 | None | Neither group | None: every request is `no_role`, or `line_too_long` |
 
 A user is in a group when the group is its primary group or the group's member list names it.
@@ -1895,6 +1993,7 @@ The gateway ignores any other field.
 | `fix_plan` | Yes | Yes | Built |
 | `plan_show` | Yes | Yes | Built |
 | `fix_approve` | No: `not_allowed` | Yes | Built |
+| `fix_decline` | No: `not_allowed` | Yes | Built |
 | `fix_reverse` | No: `not_allowed` | Yes | Built |
 | `fix_settle` | Yes | Yes | Built |
 | `retest` | Yes | Yes | Built |
@@ -1932,13 +2031,14 @@ The gateway checks the refusal reasons in this order:
     So is a `check` with a `profile` that is not a string.
     So is a `status` whose `corr` or `target` is not a string, or whose `results` is not a boolean.
     So is a `status` with `results` true and no `target`.
-    So is a `fix_plan` without a `target` string and a `check` string, or with an `argument` that is not a string or `null`, and a `plan_show`, `fix_approve` or `fix_reverse` without a `plan_id` string.
+    So is a `fix_plan` without a `target` string and a `check` string, or with an `argument` that is not a string or `null`, and a `plan_show`, `fix_approve`, `fix_decline` or `fix_reverse` without a `plan_id` string.
+    So is a `fix_decline` whose `reason` or `commands_sha256` does not have the form in "The fix_decline operation".
     So is a `fix_settle` without a `target` string.
     So is a `draft_add` without a `text` string, or with a `source` that does not have the form in "The draft_add operation".
     So is a `check_approve` without a `digest` string, and a `check_withdraw` without an `id` string.
     So is a `domain_add`, `domain_prove` or `discover` without a `domain` string, and a `domain_add` whose `proof` is not `"dns"` or `"file"`.
     The gateway checks these fields after `not_allowed`, so an operator's `fix_approve` is `not_allowed` whatever its fields.
-4.  `unknown_operation`: `op` is not one of the twenty-two operations.
+4.  `unknown_operation`: `op` is not one of the twenty-three operations.
 5.  `not_allowed`: the role cannot run the operation.
 6.  `not_available`: this version does not build the operation, or the form of it that the request asks for.
 
@@ -2124,6 +2224,10 @@ A check that another check names in `requires` runs too, before the check that r
 ```json
 {"target":"<name>","check":"<id or null>","state":"<state>","reason":"<reason or null>","items":[],"results":[],"fingerprint":"<fp>"}
 ```
+
+An entry of a check line can also have `not_changed_by_seawall` and `not_changed_by_seawall_more`.
+They name the declined findings that the line shows gone while Seawall did not change them.
+[evidence-schema.md](evidence-schema.md), "Declined findings in check lines", gives their form.
 
 | State | `check` | Meaning |
 | --- | --- | --- |
@@ -2365,7 +2469,7 @@ Then the gateway runs the gate and the one check on the target, as `check` runs 
 When the helper performs the fix of the check and the finding has an item for the argument, the gateway keeps a pending plan and answers:
 
 ```json
-{"ok":true,"plan":{"plan_id":"<id>","check":"<check id>","argument":"<argument or null>","step":"<step type>","params":[],"reachability_affecting":true,"guard_delay":300,"health":[{"health":"ssh_reconnect","argument":null}],"expires":"<RFC 3339 UTC>","block":"<plan block>","block_sha256":"<hex>"},"found_at":"<UTC time>","lines":[],"fingerprint":"<fp>"}
+{"ok":true,"plan":{"plan_id":"<id>","check":"<check id>","argument":"<argument or null>","step":"<step type>","params":[],"reachability_affecting":true,"guard_delay":300,"health":[{"health":"ssh_reconnect","argument":null}],"expires":"<RFC 3339 UTC>","block":"<plan block>","block_sha256":"<hex>"},"found_at":"<UTC time>","declined_before":null,"lines":[],"fingerprint":"<fp>"}
 ```
 
 *   `lines` has the form of the `check` response.
@@ -2388,6 +2492,7 @@ When the helper performs the fix of the check and the finding has an item for th
     `block_sha256` is the SHA-256 of the block in 64 lower-case hex digits.
 *   `found_at` is the time at which the gateway made the plan, right after its check found the weakness, as `YYYY-MM-DDTHH:MM:SSZ`.
     The record line does not hold it.
+*   `declined_before` is null, or says that an approver declined an earlier plan for this finding, in the form of "The plan_show operation".
 *   The check line holds the plan under `plan` in its `outputs`, and its `corr` is the plan id.
 
 A human-only check, such as `package-below-fixed`, has no fix, so its finding never becomes a plan.
@@ -2463,7 +2568,7 @@ An operator and an approver can run it.
 The answer is:
 
 ```json
-{"ok":true,"plan_id":"<id>","target":"<name>","block":"<block>","block_sha256":"<hex>","card":{"check":"<check id>","step":"<step type>","words":["..."],"health":["ssh_reconnect","tcp_connect <port>"],"worst_effect":"<text>"},"not_after":"<RFC 3339 UTC>","found_at":"<UTC time>","state":"<plan state>"}
+{"ok":true,"plan_id":"<id>","target":"<name>","block":"<block>","block_sha256":"<hex>","card":{"check":"<check id>","step":"<step type>","words":["..."],"health":["ssh_reconnect","tcp_connect <port>"],"worst_effect":"<text>"},"not_after":"<RFC 3339 UTC>","found_at":"<UTC time>","declined_before":<null or {"plan_id":"<id>","at":"<UTC time>","by":"<user or null>","reason":"<text or null>"}>,"state":"<plan state>"}
 ```
 
 `block` and `block_sha256` are those of the `fix_plan` answer.
@@ -2472,8 +2577,14 @@ The answer is:
 `not_after` is the plan's expiry, the `not-after` time of the block.
 `found_at` is that of the `fix_plan` answer, and the block does not hold it.
 It is null for a plan that the recovery at start kept.
+`declined_before` is the last decline of another plan for the same target, check and argument, on a machine with the same host key.
+`at` is the time of its record line, `by` the approver and `reason` the text that they gave.
+No signature covers these values.
+The field is null when there is no such decline.
+The gateway reads the declines from its record at each start.
 `state` is the plan state at the time of the answer.
-It is `pending`, `running` or one of the five end states that "The fix_approve operation" lists.
+It is `pending`, `running`, `declining`, `declined` or one of the five end states that "The fix_approve operation" lists.
+`declining` lasts only while the gateway writes the line of the decline.
 A plan that waits for an approval is `pending`, also after `not_after`.
 The recovery at start keeps a plan as `unknown` or `reverse_failed`, with the block of its `intent` line.
 If that line has no block, the answer is `{"ok":false,"error":"unknown_plan"}`.
@@ -2699,6 +2810,42 @@ When a record write after the intent fails, the gateway finishes the flow and an
 With the state `unknown`, this response of `fix_approve` has the three fields too.
 The record then misses the line that failed.
 
+### The fix_decline operation
+
+`{"op":"fix_decline","plan_id":"<id>","reason":"<text or null>","commands_sha256":"<hex>"}` ends a pending plan, which then can never run.
+Only an approver can run it.
+An agent never runs it.
+A stopped gateway still runs it, because it starts nothing.
+
+*   `reason` is null, or at most 600 characters on one line.
+    It has no control character, no line separator and no blank except the ordinary space.
+    It has no character that is invisible or changes the direction of the text.
+*   `commands_sha256` is the SHA-256 of the commands by hand that the command line prints after the decline.
+    It is 64 lower-case hexadecimal characters, and the gateway checks only this form.
+
+The refusals have the refusal form, with `corr` the plan id:
+
+| Reason | When |
+| --- | --- |
+| `unknown_plan` | No plan has that id, for example after a restart of the gateway. |
+| `plan_expired` | The plan expired. The gateway removes it, and the target is free. |
+| `plan_not_pending` | The plan is not pending: it runs, it has ended, or another request declines or declined it. |
+
+One step checks the plan and takes it, as for `fix_approve`.
+So of a decline and an approval at the same time, one gets the plan and the other gets `plan_not_pending`.
+The plan is `declining` while the gateway writes one `decline` line, action `fix_decline`, with the plan and `commands_sha256` in `outputs`.
+In that time, another `fix_plan`, `fix_reverse` or `fix_settle` of the target is `target_busy`.
+After the write, the plan is `declined` and its target is free.
+When the write fails, the plan is pending again, and the response is `{"ok":false,"error":"record_failed"}`.
+Nothing goes to the executor or the target.
+
+The response is `{"ok":true,"plan_id":"<id>","target":"<name>","state":"declined","fingerprint":"<fp>"}`.
+
+A declined plan never comes back, also not after a restart.
+After a restart, the gateway does not hold it, and every request for it is `unknown_plan`.
+A signature that an approver made before the decline is still valid for the helper on the target until `not-after`.
+The gateway never sends it, so this needs an attacker who holds the executor ([threat-model.md](threat-model.md)).
+
 ### The fix_reverse operation
 
 `{"op":"fix_reverse","plan_id":"<id>"}` reverses a plan that ended `applied`, `reverse_failed` or `unknown`.
@@ -2810,7 +2957,7 @@ While the gateway is stopped:
     With a guard delay, the timer on the target reverses the step.
     After `resume`, an approver can reverse the plan with `fix_reverse`.
 *   A failed health check still runs its reverse, because the reverse restores a state in which the tool was connected.
-    `fix_reverse`, `scope_check`, `check` and `retest` still run.
+    `fix_decline`, `fix_reverse`, `scope_check`, `check` and `retest` still run.
 *   A start of the gateway and a `fix_settle` still send the executor the `cancel` of each open plan ("Recovery at start").
     The `cancel` only stops a signed plan from running later.
 *   A run of `check` and a re-test that are going each stop before their next target.
@@ -2837,7 +2984,7 @@ When the write fails, the response is `record_failed` and the gateway is not sto
 
 ### The retest operation
 
-`{"op":"retest"}` runs again the checks behind closed findings and open findings that only a person can fix.
+`{"op":"retest"}` runs again the checks behind closed findings, open findings that only a person can fix and open findings with a declined plan.
 It also runs every check with `retest = "always"` on every target of the scope file, whatever the profile of the target.
 `package-below-fixed` and `firewall-seawall-tables-loaded` are such checks.
 An operator and an approver can run it.
@@ -2848,7 +2995,7 @@ First the gateway reads the record up to the line that is the last when the read
 Other requests can write lines during the read.
 A finding is a pair of target and check id.
 The lines of a pair are the lines with kind `check`, component `gateway`, action `check`, `fix_plan` or `retest`, the pair's `target` and the pair's check id in `outputs.check`.
-The gateway picks two kinds of pair:
+The gateway picks three kinds of pair:
 
 *   A closed pair: a line of the pair has state `finding`, and a later line closes it.
     That later line is a line of the pair with state `clean`, or an `outcome` line, action `apply`, state `applied`.
@@ -2861,6 +3008,10 @@ The gateway picks two kinds of pair:
     It is also a check whose step type the helper does not perform yet, such as `firewall-default-drop`.
     A line of the pair has state `finding`, and the latest line of the pair is not `clean`.
     So the timer writes the `clean` line that closes a package finding once a person upgrades the package.
+*   An open pair with a declined plan.
+    A `decline` line has the id of a plan of the pair as its `corr`.
+    A line of the pair has state `finding`, and the latest line of the pair is not `clean`.
+    So the timer also closes a finding that a person fixed by hand after a decline.
 
 Then the gateway loads the scope file and reads `check_deadline_seconds` and the table `[advisories]`, as `check` does.
 It starts a run and answers at once.

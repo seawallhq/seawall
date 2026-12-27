@@ -104,8 +104,11 @@ pub struct ByHand {
     pub title: String,
     /// The end of the plan's validity, as a UTC time.
     pub not_after: String,
-    /// Why nobody may approve the plan after the change by hand, and how long it stays open.
+    /// Why nobody may approve the plan after the change by hand, and how long it stays open. For a
+    /// declined plan, what Seawall does not do.
     pub warning: String,
+    /// Whether an approver declined the plan ([`Self::declined`]).
+    declined: bool,
     /// [`Recipe::why`].
     pub why: &'static str,
     /// [`Recipe::worst_effect`].
@@ -153,7 +156,8 @@ impl ByHand {
             target: block.target.clone(),
             plan_id: block.plan_id.clone(),
             title: recipe.title.clone(),
-            warning: warning(&block.target, &not_after),
+            warning: warning(block, &not_after),
+            declined: false,
             not_after,
             why: recipe.why,
             worst_effect: recipe.worst_effect,
@@ -163,21 +167,41 @@ impl ByHand {
         })
     }
 
+    /// The form for a plan that an approver declined: it can never run, so its text has no time limit
+    /// and no advice about an applied or an unknown plan. It has no date, because the record line of
+    /// the decline holds the SHA-256 of [`Self::text`], which is made before the line has its time.
+    #[must_use]
+    pub fn declined(mut self) -> Self {
+        self.declined = true;
+        self.warning =
+            "This plan is declined and can never run. Seawall takes no part in this change, \
+                        and \"seawall fix reverse\" does not undo it."
+                .to_string();
+        self
+    }
+
     /// The whole text, as a person reads and pastes it.
     pub fn text(&self) -> String {
-        let mut text = format!(
-            "BY HAND ON {}: {}\n\
-             Plan {}, valid until {}. Later, ask for a new plan first.\n\
-             Do not run these when Seawall has applied this plan.\n",
-            self.target, self.title, self.plan_id, self.not_after
-        );
-        // Nobody knows whether the step of such a plan is applied, and `plan_show` does not give the state.
-        let settle = format!(
-            "If the state of this plan is unknown, run \"seawall fix settle {}\" first. Go on only when \
-             the state is then failed or reversed.",
-            self.target
-        );
-        text.push_str(&wrapped(&settle, "", ""));
+        let mut text = format!("BY HAND ON {}: {}\n", self.target, self.title);
+        if self.declined {
+            text.push_str(&format!(
+                "Plan {}, declined. Later, ask for a new plan first.\n",
+                self.plan_id
+            ));
+        } else {
+            text.push_str(&format!(
+                "Plan {}, valid until {}. Later, ask for a new plan first.\n\
+                 Do not run these when Seawall has applied this plan.\n",
+                self.plan_id, self.not_after
+            ));
+            // Nobody knows whether the step of such a plan is applied.
+            let settle = format!(
+                "If the state of this plan is unknown, run \"seawall fix settle {}\" first. Go on only \
+                 when the state is then failed or reversed.",
+                self.target
+            );
+            text.push_str(&wrapped(&settle, "", ""));
+        }
         text.push_str(&wrapped(&self.warning, "", ""));
         text.push_str(
             "Save this whole text before step 1, because UNDO is in it. You cannot print it\n\
@@ -217,14 +241,15 @@ impl ByHand {
     }
 }
 
-/// The gateway does not see the change by hand, so the plan stays pending. No request ends a pending plan.
-/// An approval does not look for the finding again, and the helper then saves the changed state as the
+/// The gateway does not see the change by hand, so the plan stays pending until an approver declines it. An
+/// approval does not look for the finding again, and the helper then saves the changed state as the
 /// one from before.
-fn warning(target: &str, not_after: &str) -> String {
+fn warning(block: &PlanBlock, not_after: &str) -> String {
+    let (plan, target) = (&block.plan_id, &block.target);
     format!(
         "Do not approve this plan after you start, and tell the other approvers. Otherwise Seawall \
          takes your change as the earlier state. A later \"seawall fix reverse\" then does not bring \
-         back the old setting. While the plan waits for approval, no command ends it. While nobody \
+         back the old setting. An approver ends the plan with \"seawall fix decline {plan}\". While nobody \
          approves it, it stays open until {not_after}. Until then, Seawall makes and reverses no \
          other fix for {target}."
     )
@@ -1029,6 +1054,44 @@ impl Form<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::plan_block::Finding;
+    use crate::recipe::checksum_of;
+
+    /// A declined plan is neither applied nor unknown and does not wait, so no such sentence stays.
+    #[test]
+    fn the_text_of_a_declined_plan_speaks_of_no_other_state() {
+        let id = "p0123456789abcdef";
+        let block = PlanBlock {
+            target: "web-1".into(),
+            host_key: format!("SHA256:{}", "A".repeat(43)),
+            plan_id: id.into(),
+            finding: Finding {
+                check: "ssh-password-login".into(),
+                item: None,
+            },
+            step: StepType::SshDisablePasswordLogin,
+            args: vec![],
+            guard: Some(300),
+            recipe: checksum_of(StepType::SshDisablePasswordLogin, &[], id, Some(300)).unwrap(),
+            not_after: 1_798_000_000,
+            nonce: "0".repeat(32),
+        };
+        let waiting = ByHand::new(&block).unwrap();
+        let declined = waiting.clone().declined().text();
+        let steps = |text: &str| text[text.find("Save this").unwrap()..].to_string();
+        assert_eq!(steps(&declined), steps(&waiting.text()));
+        let head = declined.split("Save this").next().unwrap();
+        assert_eq!(
+            head,
+            format!(
+                "BY HAND ON web-1: {}\n\
+                 Plan {id}, declined. Later, ask for a new plan first.\n\
+                 This plan is declined and can never run. Seawall takes no part in this change,\n\
+                 and \"seawall fix reverse\" does not undo it.\n",
+                waiting.title
+            )
+        );
+    }
 
     /// A word with a sign of the shell reaches the program as the same word.
     #[test]

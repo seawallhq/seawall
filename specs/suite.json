@@ -223,6 +223,14 @@
         "-deadlock"
       ],
       "expect": "safety"
+    },
+    {
+      "spec": "Record.tla",
+      "cfg": "Record.DeclineClaims.cfg",
+      "args": [
+        "-deadlock"
+      ],
+      "expect": "safety"
     }
   ]
 }

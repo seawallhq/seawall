@@ -1,12 +1,13 @@
 -------------------------------- MODULE Record --------------------------------
 (***************************************************************************)
 (* The order of the record lines that the gateway writes for a plan:       *)
-(* fix_plan, fix_approve, fix_reverse, fix_settle, a stop, failed record   *)
-(* writes, and the recovery of unfinished actions after a restart.         *)
+(* fix_plan, fix_approve, fix_decline, fix_reverse, fix_settle, a stop,    *)
+(* failed record writes, and the recovery of unfinished actions after a    *)
+(* restart.                                                                *)
 (*                                                                         *)
 (* It follows docs/designs/seawall.md, "Processes on the tool's machine"   *)
-(* (fix_plan, fix_approve, fix_reverse, fix_settle, Stop) and "Record"     *)
-(* (Write order, Unfinished actions), and the code of                      *)
+(* (fix_plan, fix_approve, fix_decline, fix_reverse, fix_settle, Stop) and *)
+(* "Record" (Write order, Unfinished actions), and the code of             *)
 (* crates/gateway/src/main.rs, fix_flow.rs and recover.rs. The variable    *)
 (* log holds what the record converter (crates/record-trace) reads from    *)
 (* the lines of one plan, so the spec also checks a real record with       *)
@@ -22,7 +23,8 @@ CONSTANTS
     \* them to FALSE and expects the violation of the invariant it protects.
     WriteApprovalFirst, \* ApprovalBeforeApply: a failed approval write ends fix_approve
     WriteIntentFirst,   \* IntentBeforeAction: a failed apply intent write ends fix_approve
-    SettleClaims        \* SettledOnce: fix_settle moves the plan out of unknown before its steps
+    SettleClaims,       \* SettledOnce: fix_settle moves the plan out of unknown before its steps
+    DeclineClaims       \* DeclinedNeverRuns: fix_decline moves the plan out of pending
 
 VARIABLES
     log,      \* log[p]: the lines with corr p, in write order, as [kind, action, state]
@@ -113,19 +115,32 @@ PlanDropped(p) ==
     /\ UNCHANGED <<run, sent, applyOk, stopped, restarts, settles>>
 
 -----------------------------------------------------------------------------
-(* fix_approve and fix_reverse *)
+(* fix_approve, fix_decline and fix_reverse *)
 
-\* A refused fix_approve or fix_reverse: one refusal line with the plan id as
-\* its corr, in any plan state. The gateway writes it for an id that it never
+\* A refused fix_approve, fix_decline or fix_reverse: one refusal line with the
+\* plan id as its corr, in any plan state. The gateway writes it for an id that it never
 \* planned or no longer holds (unknown_plan), and, since each connection runs
 \* on its own thread, also while the plan runs (plan_not_pending,
 \* plan_not_applied). plan_expired removes a pending plan; every other
 \* refusal leaves the plan as it was.
 Refuse(p) ==
     /\ Serving
-    /\ \E a \in {"fix_approve", "fix_reverse"} : WriteOrFail(p, Line("refusal", a, "none"))
+    /\ \E a \in {"fix_approve", "fix_decline", "fix_reverse"} :
+          WriteOrFail(p, Line("refusal", a, "none"))
     /\ \/ UNCHANGED gw
        \/ gw[p] = "pending" /\ SetGw(p, "gone")
+    /\ UNCHANGED <<run, sent, applyOk, stopped, restarts, settles>>
+
+\* An approver ends a pending plan, also while the gateway is stopped. The plan
+\* takes no other request while its line is written, so the write is one step
+\* here. After a failed write, the plan is pending again. Nothing goes to the
+\* executor.
+WriteDecline(p) ==
+    /\ Serving
+    /\ gw[p] = "pending"
+    /\ \/ /\ Write(p, Line("decline", "fix_decline", "none"))
+          /\ SetGw(p, IF DeclineClaims THEN "declined" ELSE "pending")
+       \/ UNCHANGED <<log, gw>>
     /\ UNCHANGED <<run, sent, applyOk, stopped, restarts, settles>>
 
 \* The plan moves from pending to running, then the approval line.
@@ -297,7 +312,8 @@ OutcomeSettle(p) ==
 Next ==
     \/ \E p \in Plans :
           \/ NoPlan(p) \/ PlanLine(p) \/ PlanKept(p) \/ PlanDropped(p)
-          \/ Refuse(p) \/ WriteApproval(p) \/ WriteIntent(p) \/ SendApply(p)
+          \/ Refuse(p) \/ WriteDecline(p)
+          \/ WriteApproval(p) \/ WriteIntent(p) \/ SendApply(p)
           \/ OutcomeApply(p) \/ StartReverse(p) \/ IntentReverse(p)
           \/ OutcomeReverse(p) \/ Recover(p) \/ StartSettle(p) \/ OutcomeSettle(p)
     \/ StopOrResume \/ Restart
@@ -334,5 +350,16 @@ SettledOnce ==
     \A p \in Plans : \A i, j \in FixLines(p) : i < j =>
         /\ log[p][i] # Line("outcome", "reverse", "reversed")
         /\ log[p][i] = Line("outcome", "apply", "failed") => log[p][j].action = "reverse"
+
+\* A declined plan never runs, also after a restart: no apply was sent for it,
+\* no intent line stands before its decline line, and only refusals come after
+\* it. An approval line can stand before it, when the intent line after it
+\* failed to write.
+DeclinedNeverRuns ==
+    \A p \in Plans : \A i \in At(p, "decline", "fix_decline") :
+        /\ Count(sent[p], "apply") = 0
+        /\ \A j \in 1..Len(log[p]) :
+              /\ j < i => log[p][j].kind # "intent"
+              /\ j > i => log[p][j].kind = "refusal"
 
 =============================================================================

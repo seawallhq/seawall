@@ -7,7 +7,7 @@ It runs the checks and the fixes of the tool through them.
 It talks to the machines over SSH, with the keys and the pinned host keys of the run folder.
 The fix cases and `refused-forced` read each fact and `pending` as `seawall-read` over SSH.
 `guard-reverse`, `firewall-persist`, `firewall-reload`, `state-kinds` and `by-hand` apply their steps as `seawall-write`.
-Only `helper-checksum`, `signed-plans`, `hardware-keys-only`, `one-call`, `time`, `firewall-persist`, `firewall-reload`, `state-kinds`, `by-hand`, `way-in`, `way-in-cut`, `way-in-old` and `check-service` use the admin channel, the QEMU guest agent of each machine.
+Only `helper-checksum`, `signed-plans`, `hardware-keys-only`, `one-call`, `time`, `firewall-persist`, `firewall-reload`, `state-kinds`, `by-hand`, `decline`, `way-in`, `way-in-cut`, `way-in-old` and `check-service` use the admin channel, the QEMU guest agent of each machine.
 `helper-checksum` changes the helper of a clean machine through it and puts the first file back.
 The next four and `state-kinds` read machine state through it.
 `hardware-keys-only` also changes the approvers file through it.
@@ -15,6 +15,7 @@ The next four and `state-kinds` read machine state through it.
 After a failure, it also reads the state of its machine through it.
 `firewall-reload` starts its script through it.
 `by-hand` runs the commands of `seawall fix manual` through it, and reads and reboots its machines through it.
+`decline` runs those commands through it too.
 The three cases of the way in run their scripts through it, as root or as one account.
 After a failed case, the program also reads the state of the apt jobs of the default machines through it.
 
@@ -36,7 +37,7 @@ cargo run --locked --release -p range-test -- --run <run folder> [--distribution
 It needs `cargo` and `python3`, and no root.
 The run folder is `<dir>/run/` of `range/up.sh`.
 It must hold `scope.toml`, `read_key`, `write_key`, `approver_ed25519` and `approvers`.
-The cases `helper-checksum`, `one-call`, `time`, `firewall-persist`, `firewall-reload`, `state-kinds`, `by-hand`, `way-in`, `way-in-cut`, `way-in-old`, `check-service`, `signed-plans` and `hardware-keys-only` use the admin channel.
+The cases `helper-checksum`, `one-call`, `time`, `firewall-persist`, `firewall-reload`, `state-kinds`, `by-hand`, `decline`, `way-in`, `way-in-cut`, `way-in-old`, `check-service`, `signed-plans` and `hardware-keys-only` use the admin channel.
 They also need the socket `<machine>.qga` of their machine, and check it themselves.
 After a failure, `firewall-persist` and `by-hand` also read the socket `<machine>.qmp`, `<machine>.console-file` and the console file that it names.
 When one of them is missing, the log says so.
@@ -48,7 +49,7 @@ Without `--case`, the program runs every case, in this order:
 2.  The check cases: `full-check`, `clean-target`, `host-key`, `helper-checksum`, `helper-fails` and `detect`
 3.  The cases of the default machines: `default-expected` and `one-call`
 4.  `time`
-5.  The fix cases: `check`, `fix-closes`, `reverse`, `health-fails`, `guard-reverse`, `firewall-persist`, `firewall-reload`, `state-kinds` and `by-hand`
+5.  The fix cases: `check`, `fix-closes`, `reverse`, `decline`, `health-fails`, `guard-reverse`, `firewall-persist`, `firewall-reload`, `state-kinds` and `by-hand`
 6.  The cases of the way in: `way-in`, `way-in-cut` and `way-in-old`
 7.  `check-service`
 8.  `refused-forced`, `signed-plans` and `hardware-keys-only`
@@ -279,12 +280,17 @@ Each response of the command line must have a fingerprint.
 | `check` | `seawall check` on the planted machines | Exit 1. `ssh-password-login`, `default-account-unlocked` and `management-port-public` are `finding` on each planted machine |
 | `fix-closes` | For each of those three checks on each planted machine: `fix plan`, `fix approve`, then `seawall check --target` | `fix plan` exits 0 with a plan id for the check. The plan state is `applied`. The check exits 0 or 1, and the check is `clean` |
 | `reverse` | `fix reverse` of each of those plans | The plan state is `reversed`. The fact equals its value before the plan, and `pending` does not list the plan id |
+| `decline` | One planted machine after the other. For each of those checks: `fix plan`, `fix export` and a signature, then `fix_decline`, the signed `fix_approve`, the commands of `fix manual` as root, and `seawall check --target`. Then a restart of the gateway, each `fix_approve` again, one more check and the printed undo | The state is `declined`, and the approval is refused with `plan_not_pending`. `fix manual` prints the text whose SHA-256 the request had. The check is `clean`, and its entry has the plan in `not_changed_by_seawall`. After the restart, the approval is refused with `unknown_plan`, and the text output still says since when Seawall did not make the change. After the undo, each fact equals its value before the plan, and no file of the commands is left |
 | `health-fails` | With `gateway-changed`, `fix plan` and `fix approve` for each of those checks on each planted machine | `fix approve` exits 1. The plan state is `reversed`, and the one `ssh_reconnect` line failed with `timeout`. The fact equals its value before the plan, and `pending` does not list the plan id |
 | `guard-reverse` | On each planted machine, `ssh_disable_password_login`, `account_lock guest` and `firewall_restrict_port 8080 10.0.0.0/8`, applied as `seawall-write` with a guard delay of 30 seconds and no `confirm` | Each apply exits 0, and each fact changes. Within 120 seconds of the last apply, `pending` lists none of the plan ids, and each fact equals its value before the apply. The case reads `pending` every 5 seconds |
 | `firewall-persist` | On all planted machines at the same time, `firewall_restrict_port 8080 10.0.0.0/8`, applied as `seawall-write` with a guard delay of 600 seconds. First with a reboot before `confirm`, then with `confirm` and a reboot, then with `reverse` and a reboot | The port is open after the first reboot, `confirm` exits 1 and `reverse` exits 0. The port is restricted after the second reboot, after a start, a reload, a restart and a stop of `nftables.service`, and in each of 2000 reads while the table is replaced. After `reverse` and the third reboot, the port is open, and neither the table nor its files are left |
 | `firewall-reload` | On each planted machine, the same step, confirmed. Then [src/reload.py](src/reload.py) runs as root on all planted machines at the same time. It reloads and restarts `nftables.service` while it opens connections to port 8080 from an address outside the list. It then goes through the faults below | The script ends with success and `end` as the last line of its result file. No connection gets through and no read of `listening 8080` gives `allowed`. After `reverse`, the port is open and the table file is gone |
 | `state-kinds` | On each planted machine, a signed block for each of the three steps of `guard-reverse`. First each block with the words of each other step, then `apply cancel` of each block. Then a new block for each step, applied as `seawall-write` with a guard delay of 600 seconds and reversed | Each call with the words of another step exits 64 with `plan_mismatch`, and `inspect nonce` of the block prints `unused`. After `apply cancel`, it prints `used`. Each applied plan has its folders and files in the folders of its kind, with the expected owner, mode and type. `seawall-read`, `seawall-write` and `nobody` cannot open the lock file, and they see the names of the plans. `pending` lists each plan until its `reverse`, and each fact then equals its value before the apply |
 | `by-hand` | On each planted machine, at the same time. First the three steps of `guard-reverse`, applied and confirmed as `seawall-write`, then a reboot and `reverse`. Then the commands of `seawall fix manual` for the same plans, run as root through the admin channel, a start, a reload, a restart and a stop of `nftables.service`, a reboot and the printed undo. Last, the printed SSH and firewall commands with a guard delay of 30 seconds and no confirm step, and the printed undo after the timers | Each printed command answers as its text says. The drop-in, the shadow line of `guest`, the rules, the table file and the three facts are the same in both forms, after the change and after the reboot. The hand-made table is loaded after each command to `nftables.service`. After each undo, they are as before. Within 120 seconds, the timers undo both changes. After each printed undo, no file of the commands is left |
+
+`decline` sends `fix_decline` and `fix_approve` on the socket of the gateway, because `seawall fix decline` needs a terminal.
+The user of the range has both roles, so the refusal of an operator is a case of the tests of `crates/gateway`.
+Its lines are in the record of the fix cases, so the conformance check and `verify-chain` read them too.
 
 `guard-reverse` stands for a tool that is gone.
 The case sends the steps itself and never confirms them, so the target's own timer reverses them.
@@ -593,10 +599,10 @@ In this crate, a new check changes these lists:
     Such a check is in `strict` only, so that `clean-target` passes.
 *   `REVERSIBLE` in [src/fixes.rs](src/fixes.rs), for a reversible check that the range plants and whose step the helper performs.
     A unit test holds the list to `plants.toml` and the built-in library.
-    The cases `check`, `fix-closes`, `reverse` and `health-fails` run every check of this list on every planted machine, and `guard-reverse` runs its step.
+    The cases `check`, `fix-closes`, `reverse`, `decline` and `health-fails` run every check of this list on every planted machine, and `guard-reverse` runs its step.
     A new entry needs a block in `guard_blocks` of the same file.
     Keep a check out of the list when it has `not_on_range`, or when the helper does not perform its step yet.
-    A reversible check that leaves out a distribution needs a change to these five cases.
+    A reversible check that leaves out a distribution needs a change to these six cases.
 
 `full-check` expects a finding of every planted check outside `VARIANT_ONLY` on each planted machine.
 `helper-fails` expects the same on `debian-planted`, except for `package-below-fixed`.

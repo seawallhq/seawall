@@ -3,13 +3,14 @@
 //! and `evidence anchor`), `check`, `status`, `report`, `discover`, `domain` (`domain hosts`),
 //! `fix` (`fix plan`, `fix approve`,
 //! `fix reverse` and `fix settle`), `approve` (the signing of `fix approve`, and `fix export`), `manual`
-//! (`fix manual`), `screen` (the screen of a plan and its question), `control` (`stop` and `resume`), `probe` (`probe key`), `retest`, `advisories` (`advisories import` and
+//! (`fix manual`), `decline` (`fix decline`), `screen` (the screen of a plan and its question), `control` (`stop` and `resume`), `probe` (`probe key`), `retest`, `advisories` (`advisories import` and
 //! `advisories status`), `web`, `model` (`model statement`) and `uninstall`.
 
 pub(crate) mod advisories;
 pub(crate) mod approve;
 pub(crate) mod check;
 pub(crate) mod control;
+pub(crate) mod decline;
 pub(crate) mod discover;
 pub(crate) mod domain;
 pub(crate) mod evidence;

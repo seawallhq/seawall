@@ -16,6 +16,8 @@ use crate::output::Outcome;
 
 pub(crate) fn manual(socket: &Path, plan: &str) -> Outcome {
     let by_hand = match plan_show(socket, plan, "fix manual") {
+        // The same text as after the decline, whose SHA-256 is in the record.
+        Ok((shown, state)) if state == "declined" => shown.by_hand.declined(),
         // The undo is in the text, so a plan of any state gets it.
         Ok((shown, _)) => shown.by_hand,
         Err(outcome) => return outcome,

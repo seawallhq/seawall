@@ -104,8 +104,9 @@ fn record_action(line: &Value, kind: &str, action: &str) -> Result<&'static str,
         ("outcome", "apply" | "reverse") if settled(line) => "OutcomeSettle",
         ("check", "fix_plan") => "PlanLine",
         ("refusal", "fix_plan") => "PlanDropped",
-        ("refusal", "fix_approve" | "fix_reverse") => "Refuse",
+        ("refusal", "fix_approve" | "fix_decline" | "fix_reverse") => "Refuse",
         ("approval", "fix_approve") => "WriteApproval",
+        ("decline", "fix_decline") => "WriteDecline",
         ("intent", "apply") => "WriteIntent",
         ("outcome", "apply") => "OutcomeApply",
         ("intent", "reverse") => "IntentReverse",
@@ -140,8 +141,9 @@ fn fixflow_step(line: &Value, kind: &str, action: &str, state: Option<&str>) -> 
                 state: Some(json!({ "gw": { PLAN: "pending" }, "guard": { PLAN: guard } })),
             }
         }
-        ("refusal", "fix_plan", _) => step("GwDrop", Some("dropped")),
-        ("refusal", "fix_approve", _)
+        // A pending plan ends with nothing sent, by a stop or by a decline.
+        ("refusal", "fix_plan", _) | ("decline", ..) => step("GwDrop", Some("dropped")),
+        ("refusal", "fix_approve" | "fix_decline", _)
             if line.pointer("/outputs/reason").and_then(Value::as_str) == Some("plan_expired") =>
         {
             step("GwExpire", Some("expired"))
@@ -1120,6 +1122,39 @@ mod tests {
         );
         assert_eq!(actions(&c.plans[1].fixflow), ["GwPlan", "GwExpire"]);
         assert_eq!(actions(&c.plans[1].record), ["PlanLine", "Refuse"]);
+    }
+
+    #[test]
+    fn a_decline_and_its_refusals_map_apart() {
+        let refusal = |id, reason: &str| {
+            let mut refusal = line(id, "refusal", "fix_decline", None);
+            refusal["outputs"] = json!({ "reason": reason });
+            refusal
+        };
+        let (declined, expired) = (Some("p0h"), Some("p0i"));
+        let lines = [
+            line(declined, "check", "fix_plan", Some("finding")),
+            line(declined, "decline", "fix_decline", None),
+            refusal(declined, "plan_not_pending"),
+            line(expired, "check", "fix_plan", Some("finding")),
+            refusal(expired, "plan_expired"),
+        ];
+        let c = convert(&lines).unwrap();
+        for (plan, record, fixflow) in [
+            (
+                &c.plans[0],
+                &["PlanLine", "WriteDecline", "Refuse"][..],
+                &["GwPlan", "GwDrop", "GwRefuse"][..],
+            ),
+            (
+                &c.plans[1],
+                &["PlanLine", "Refuse"],
+                &["GwPlan", "GwExpire"],
+            ),
+        ] {
+            assert_eq!(actions(&plan.record), record);
+            assert_eq!(actions(&plan.fixflow), fixflow);
+        }
     }
 
     #[test]

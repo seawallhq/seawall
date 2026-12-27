@@ -416,7 +416,9 @@ GwPlan(p) ==
                    uninstalled, revOk, nonce, faults, replays>>
     /\ Wrote
 
-\* A stop during the check of fix_plan keeps no plan.
+\* A pending plan ends with nothing sent and its target free: a stop during the
+\* check of fix_plan keeps no plan, and an approver declines one with
+\* fix_decline.
 GwDrop(p) ==
     /\ UNCHANGED given
     /\ Request

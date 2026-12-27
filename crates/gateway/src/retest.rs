@@ -14,7 +14,11 @@
 //! no plan (`Check::no_plan`: the check is human-only, or the helper does not perform its step),
 //! that has a check line with state `finding`, and whose latest check line is not `clean`.
 //! `retest` runs it too, so the timer writes the `clean` line once a person has fixed it. An open
-//! pair whose step the helper performs is not run.
+//! pair whose step the helper performs is not run, with one exception.
+//!
+//! The exception is a pair with a declined plan: a line of kind `decline` whose `corr` is the id of a
+//! plan of the pair. A person said no to the change by Seawall and can make it by hand, so `retest`
+//! runs the pair while it is open.
 //!
 //! `Scanner` takes the record lines one at a time, as `evidence::read_chain` gives them, and
 //! `finish` gives the selection. The module reads no file and runs no command.
@@ -38,6 +42,8 @@ struct Track {
     finding: bool,
     /// The pair is closed.
     closed: bool,
+    /// An approver declined a plan of the pair.
+    declined: bool,
     /// The state of the latest check line of the pair.
     latest: String,
 }
@@ -76,6 +82,12 @@ impl Scanner {
                     track.closed = true;
                 }
             }
+            (Some("decline"), _) => {
+                let pair = text("corr").and_then(|corr| self.plans.get(corr));
+                if let Some(track) = pair.and_then(|pair| self.pairs.get_mut(pair)) {
+                    track.declined = true;
+                }
+            }
             _ => {}
         }
     }
@@ -110,7 +122,7 @@ impl Scanner {
         let mut selection = Selection::default();
         for ((target, check), track) in self.pairs {
             let file = library.check(&check);
-            let open_for_a_person = file.is_some_and(|c| c.no_plan().is_some())
+            let open_for_a_person = file.is_some_and(|c| track.declined || c.no_plan().is_some())
                 && track.finding
                 && track.latest != "clean";
             if !(track.closed || open_for_a_person) {
@@ -289,6 +301,19 @@ mod tests {
             checked("web-1", LOGIN, "finding"),
         ];
         assert_eq!(select(&lines), runs(&[]));
+    }
+
+    #[test]
+    fn an_open_finding_with_a_declined_plan_is_run() {
+        let mut declined = line("decline", "fix_decline", "web-1", None, json!({}));
+        declined["corr"] = json!("p1");
+        let lines = [
+            planned("web-1", LOGIN, "p1"),
+            // The other finding of the target has no declined plan.
+            checked("web-1", PORT, "finding"),
+            declined,
+        ];
+        assert_eq!(select(&lines), runs(&[("web-1", LOGIN)]));
     }
 
     #[test]

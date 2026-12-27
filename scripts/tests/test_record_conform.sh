@@ -16,6 +16,8 @@
 # Four records of an apply that the gateway settled itself must conform to
 # both specs: the executor refused the apply, or its reply was lost (executor_no_response), each with
 # the outcome failed and with unknown.
+# A record with a decline and a refused approval after it must conform to both specs. A declined plan that
+# is approved and applied must conform to neither (exit 20).
 # test_signed_plans_conform.sh does the same for the helper calls of the case signed-plans.
 set -uo pipefail
 
@@ -48,7 +50,8 @@ done
 # unknown:apply stands for its apply outcome with the state unknown, and recover:apply for the
 # same line written by the recovery at a start. settle:<state> stands for that line with this state,
 # written by a fix_settle. settled:<error>:<state> stands for the apply outcome
-# with this state after an apply with this error, with the fields of the settlement.
+# with this state after an apply with this error, with the fields of the settlement. decline stands for the
+# decline line of the plan.
 # Lines 17 to 20 are the plan, approval, apply intent and applied outcome of plan
 # pce91868a6b071a52, and lines 65 and 66 its reverse intent and outcome.
 plan=pce91868a6b071a52
@@ -61,6 +64,10 @@ altered() {
       refusal:*)
         jq -c --arg r "${seq#refusal:}" \
           'select(.seq == 18) | .kind = "refusal" | .outputs = {reason: $r}' \
+          docs/runs/fixes/evidence-000001.jsonl
+        ;;
+      decline)
+        jq -c 'select(.seq == 18) | .kind = "decline" | .action = "fix_decline"' \
           docs/runs/fixes/evidence-000001.jsonl
         ;;
       unknown:apply)
@@ -120,6 +127,12 @@ altered many-settlements 17 18 19 unknown:apply settle:unknown settle:unknown se
 conform Record "$tmp/many-settlements-traces/$plan.record.jsonl" 0
 altered settled-twice 17 18 19 unknown:apply settle:unknown settle:failed settle:failed
 conform Record "$tmp/settled-twice-traces/$plan.record.jsonl" 20
+altered declined 17 decline refusal:plan_not_pending
+conform Record "$tmp/declined-traces/$plan.record.jsonl" 0
+conform FixFlow "$tmp/declined-traces/$plan.fixflow.jsonl" 0
+altered declined-and-applied 17 decline 18 19 20
+conform Record "$tmp/declined-and-applied-traces/$plan.record.jsonl" 20
+conform FixFlow "$tmp/declined-and-applied-traces/$plan.fixflow.jsonl" 20
 for error in unreachable executor_no_response; do
   for state in failed unknown; do
     altered "$error-$state" 17 18 19 "settled:$error:$state"

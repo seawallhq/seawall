@@ -13,8 +13,9 @@
 //! <domain>` lists the hosts of the record.
 //! The fix commands are `fix plan`, `fix approve`, `fix export`, `fix manual`, which prints the
 //! commands of a plan for a person, `fix reverse`, `fix settle`, `stop` and `resume`, `retest`,
-//! which asks the gateway to run again the checks behind closed findings and open findings that
-//! only a person can fix, and every check with `retest = "always"` on every target, and
+//! which asks the gateway to run again the checks behind closed findings, open findings that
+//! only a person can fix and open findings with a declined plan, and every check with
+//! `retest = "always"` on every target, and
 //! `uninstall`, which removes the tool's own files. The commands of the security data are
 //! `advisories import`, which makes the gateway read new data, and `advisories status`, which shows
 //! how old the data in use is. `web` serves the page to the person who started it, until a signal
@@ -212,8 +213,8 @@ enum Command {
         #[arg(long, default_value = DEFAULT_SOCKET)]
         socket: PathBuf,
     },
-    /// Ask the gateway to run again the checks behind closed findings and open findings that only
-    /// a person can fix, and every check with `retest = "always"` on every target.
+    /// Ask the gateway to run again the checks behind closed findings, open findings that only
+    /// a person can fix and open findings with a declined plan, and every check with `retest = "always"` on every target.
     Retest {
         /// The gateway's socket.
         #[arg(long, default_value = DEFAULT_SOCKET)]
@@ -340,6 +341,16 @@ enum FixCommand {
     /// Print the commands with which a person makes the change of a plan, and takes it back, without
     /// Seawall. It changes nothing and approves nothing.
     Manual {
+        /// The plan id.
+        plan: String,
+        /// The gateway's socket.
+        #[arg(long, default_value = DEFAULT_SOCKET)]
+        socket: PathBuf,
+    },
+    /// Show a pending plan on the terminal, ask for a reason and decline it: the plan can then never
+    /// run. The record gets the decline, and the command prints the commands to make the change by
+    /// hand. Only a person in the approvers group can run it.
+    Decline {
         /// The plan id.
         plan: String,
         /// The gateway's socket.
@@ -601,6 +612,7 @@ fn main() -> ExitCode {
                 commands::approve::export(&socket, &plans, &out, cli.json)
             }
             FixCommand::Manual { plan, socket } => commands::manual::manual(&socket, &plan),
+            FixCommand::Decline { plan, socket } => commands::decline::decline(&socket, &plan),
             FixCommand::Reverse { plan, socket } => commands::fix::reverse(&socket, &plan),
             FixCommand::Settle { target, socket } => commands::fix::settle(&socket, &target),
         },
@@ -653,7 +665,7 @@ mod tests {
 
     #[test]
     fn json_goes_before_or_after_the_command_words() {
-        let commands: [&[&str]; 46] = [
+        let commands: [&[&str]; 47] = [
             &["init"],
             &["key", "create", "--id", "alice-laptop"],
             &["key", "show"],
@@ -675,6 +687,7 @@ mod tests {
             &["fix", "export", "p1", "p2", "--out", "plans"],
             &["fix", "export", "p1", "--out", "plans"],
             &["fix", "manual", "p1"],
+            &["fix", "decline", "p1"],
             &["scope", "check", "web-1"],
             &["check"],
             &["check", "--target", "web-1"],

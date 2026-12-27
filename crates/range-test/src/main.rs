@@ -8,7 +8,7 @@
 //! `seawall-read` over SSH, and `guard-reverse`, `firewall-persist`, `firewall-reload`,
 //! `state-kinds` and `by-hand` apply their steps as `seawall-write`. Only `helper-checksum`, `signed-plans`,
 //! `hardware-keys-only`, `one-call`, `time`, `firewall-persist`, `firewall-reload`, `state-kinds`,
-//! `by-hand`, `check-service` and the three cases of [`way_in`] use the admin channel, the QEMU guest
+//! `by-hand`, `decline`, `check-service` and the three cases of [`way_in`] use the admin channel, the QEMU guest
 //! agent of [`agent`].
 //! `helper-checksum` changes the helper of a clean machine through it and puts the first file back. The next
 //! four and `state-kinds` read machine state through it,
@@ -17,15 +17,15 @@
 //! machine through it, and then the state of the processors from QEMU ([`qmp`]) and the last console
 //! lines ([`console`]). `firewall-reload` runs its script through the admin channel. `by-hand` runs the
 //! commands that `seawall fix manual` prints through it, and restarts and reads its machines as
-//! `firewall-persist` does. After a failed case, the program also reads the state of the apt jobs of the
+//! `firewall-persist` does. `decline` runs them through it too. After a failed case, the program also reads the state of the apt jobs of the
 //! default machines through that channel. The cases, in the order of [`CASES`]:
 //!
 //! *   `build`, then the check cases `full-check`, `clean-target`, `host-key`, `helper-checksum`,
 //!     `helper-fails` and `detect` ([`inspect`]).
 //! *   `default-expected` and `one-call` on the default machines, and `time` on the planted Debian
 //!     machine ([`expected`]).
-//! *   The fix cases `check`, `fix-closes`, `reverse`, `health-fails`, `guard-reverse`,
-//!     `firewall-persist`, `firewall-reload`, `state-kinds` and `by-hand` ([`fixes`]).
+//! *   The fix cases `check`, `fix-closes`, `reverse`, `decline`, `health-fails`,
+//!     `guard-reverse`, `firewall-persist`, `firewall-reload`, `state-kinds` and `by-hand` ([`fixes`]).
 //! *   `way-in`, `way-in-cut` and `way-in-old`: the sockets of the way in, a connection that breaks,
 //!     and the way in of an earlier version ([`way_in`]).
 //! *   `check-service`: the values, the refusals and the rights of the services that read the facts
@@ -100,7 +100,7 @@ use tools::{Distribution, Role};
 mod cases;
 
 /// The cases of the program, in the order that a run without `--case` runs them.
-const CASES: [&str; 27] = [
+const CASES: [&str; 28] = [
     "build",
     "full-check",
     "clean-target",
@@ -114,6 +114,7 @@ const CASES: [&str; 27] = [
     "check",
     "fix-closes",
     "reverse",
+    "decline",
     "health-fails",
     "guard-reverse",
     "firewall-persist",
@@ -131,7 +132,7 @@ const CASES: [&str; 27] = [
 ];
 
 /// The cases that use a gateway of the build, so that `--case` runs `build` first.
-const GATEWAY_CASES: [&str; 13] = [
+const GATEWAY_CASES: [&str; 14] = [
     "full-check",
     "clean-target",
     "host-key",
@@ -144,6 +145,7 @@ const GATEWAY_CASES: [&str; 13] = [
     "check",
     "fix-closes",
     "reverse",
+    "decline",
     "health-fails",
 ];
 
@@ -1810,6 +1812,7 @@ mod linux {
             "check" => fixes::linux::check(ctx),
             "fix-closes" => fixes::linux::fix_closes(ctx).await,
             "reverse" => fixes::linux::reverse(ctx).await,
+            "decline" => fixes::linux::decline(ctx).await,
             "health-fails" => fixes::linux::health_fails(ctx).await,
             "guard-reverse" => fixes::linux::guard_reverse(ctx).await,
             "firewall-persist" => fixes::linux::firewall_persist(ctx).await,
@@ -2209,6 +2212,7 @@ mod tests {
                 "check",
                 "fix-closes",
                 "reverse",
+                "decline",
                 "health-fails",
                 "guard-reverse",
                 "firewall-persist",

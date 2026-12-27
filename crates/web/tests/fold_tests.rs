@@ -444,6 +444,7 @@ fn a_plan_has_the_state_of_its_last_line() {
     let mut ran = ended("apply", State::Failed);
     ran.outputs = json!({ "apply": { "ok": true } });
     let applied = || ended("apply", State::Applied);
+    let declined = || line(Kind::Decline, "fix_decline", plan("p1"), None);
     let cases = [
         (vec![made()], PlanState::Planned),
         (vec![made(), approval()], PlanState::Approved),
@@ -509,6 +510,19 @@ fn a_plan_has_the_state_of_its_last_line() {
         (
             vec![made(), refusal("fix_approve", "plan_expired")],
             PlanState::Expired,
+        ),
+        (
+            vec![made(), refusal("fix_decline", "plan_expired")],
+            PlanState::Expired,
+        ),
+        (vec![made(), approval(), declined()], PlanState::Declined),
+        (
+            vec![
+                made(),
+                declined(),
+                refusal("fix_approve", "plan_not_pending"),
+            ],
+            PlanState::Declined,
         ),
     ];
     for (events, state) in cases {

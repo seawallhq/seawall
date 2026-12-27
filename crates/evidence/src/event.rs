@@ -3,7 +3,7 @@
 use serde_json::Value;
 
 /// The version of new events, which the writer writes in `v`.
-pub const VERSION: u64 = 4;
+pub const VERSION: u64 = 5;
 
 /// The lowest version that the reader accepts. Each line is checked under its own version, from
 /// `MIN_VERSION` to [`VERSION`].
@@ -115,10 +115,12 @@ pub enum Kind {
     Withdrawal,
     /// An evaluation of a model ended. Version 4.
     Evaluation,
+    /// An approver declined a plan. Version 5.
+    Decline,
 }
 
 impl Kind {
-    const ALL: [Kind; 18] = [
+    const ALL: [Kind; 19] = [
         Kind::Check,
         Kind::Intent,
         Kind::Outcome,
@@ -137,6 +139,7 @@ impl Kind {
         Kind::Draft,
         Kind::Withdrawal,
         Kind::Evaluation,
+        Kind::Decline,
     ];
 
     /// The name of the kind on the wire.
@@ -160,6 +163,7 @@ impl Kind {
             Kind::Draft => "draft",
             Kind::Withdrawal => "withdrawal",
             Kind::Evaluation => "evaluation",
+            Kind::Decline => "decline",
         }
     }
 
@@ -172,14 +176,15 @@ impl Kind {
     ///
     /// Each version keeps the kinds of the version before it. The eight kinds of version 1 exist
     /// in every version, `run`, `read`, `exception` and `data_import` from version 2 on, `proof`
-    /// and `discovery` from version 3 on, and `model_call`, `draft`, `withdrawal` and
-    /// `evaluation` from version 4 on. No kind exists in a version outside [`MIN_VERSION`] to
-    /// [`VERSION`].
+    /// and `discovery` from version 3 on, `model_call`, `draft`, `withdrawal` and `evaluation`
+    /// from version 4 on, and `decline` from version 5 on. No kind exists in a version outside
+    /// [`MIN_VERSION`] to [`VERSION`].
     pub fn exists_in(self, version: u64) -> bool {
         let first = match self {
             Kind::Run | Kind::Read | Kind::Exception | Kind::DataImport => 2,
             Kind::Proof | Kind::Discovery => 3,
             Kind::ModelCall | Kind::Draft | Kind::Withdrawal | Kind::Evaluation => 4,
+            Kind::Decline => 5,
             _ => MIN_VERSION,
         };
         (first..=VERSION).contains(&version)
@@ -406,12 +411,14 @@ mod tests {
                 k,
                 Kind::ModelCall | Kind::Draft | Kind::Withdrawal | Kind::Evaluation
             );
+            let v5 = k == Kind::Decline;
             assert!(!k.exists_in(0), "{k:?}");
-            assert_eq!(k.exists_in(1), !v2 && !v3 && !v4, "{k:?}");
-            assert_eq!(k.exists_in(2), !v3 && !v4, "{k:?}");
-            assert_eq!(k.exists_in(3), !v4, "{k:?}");
-            assert!(k.exists_in(4), "{k:?}");
-            assert!(!k.exists_in(5), "{k:?}");
+            assert_eq!(k.exists_in(1), !v2 && !v3 && !v4 && !v5, "{k:?}");
+            assert_eq!(k.exists_in(2), !v3 && !v4 && !v5, "{k:?}");
+            assert_eq!(k.exists_in(3), !v4 && !v5, "{k:?}");
+            assert_eq!(k.exists_in(4), !v5, "{k:?}");
+            assert!(k.exists_in(5), "{k:?}");
+            assert!(!k.exists_in(6), "{k:?}");
         }
     }
 
@@ -440,7 +447,7 @@ mod tests {
         let v3_outcome = [State::Completed, State::Stopped];
         let proof_states = [State::Proved, State::NotProved];
         let model_call_states = [State::Answered, State::Failed, State::Refused];
-        for version in [1, 2, 3, 4] {
+        for version in [1, 2, 3, 4, 5] {
             for s in State::ALL {
                 assert_eq!(
                     Kind::Check.allows(version, Some(s)),
@@ -497,7 +504,9 @@ mod tests {
             }
             assert!(k.allows(4, None), "{k:?}");
         }
-        for version in [0, 5] {
+        assert!(!Kind::Decline.allows(4, None));
+        assert!(Kind::Decline.allows(5, None));
+        for version in [0, 6] {
             for k in Kind::ALL {
                 assert!(!k.allows(version, None), "{k:?}");
                 for s in State::ALL {
@@ -511,7 +520,7 @@ mod tests {
     fn control_is_a_kind_with_no_state() {
         assert_eq!(Kind::Control.name(), "control");
         assert_eq!(Kind::from_name("control"), Some(Kind::Control));
-        for version in [1, 2, 3, 4] {
+        for version in [1, 2, 3, 4, 5] {
             assert!(Kind::Control.allows(version, None));
             for s in State::ALL {
                 assert!(!Kind::Control.allows(version, Some(s)), "{s:?}");
@@ -536,7 +545,7 @@ mod tests {
         };
         assert_eq!(
             event.to_line(7, "p"),
-            r#"{"v":4,"installation":"a\"b\n","seq":7,"time":"t","corr":null,"kind":"refusal","component":null,"target":null,"action":null,"inputs":null,"outputs":"x","state":null,"prev":"p"}"#
+            r#"{"v":5,"installation":"a\"b\n","seq":7,"time":"t","corr":null,"kind":"refusal","component":null,"target":null,"action":null,"inputs":null,"outputs":"x","state":null,"prev":"p"}"#
         );
         // Each event writes its own version.
         event.version = 1;
