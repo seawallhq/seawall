@@ -2599,7 +2599,7 @@ It adds a dependency surface: `rustix`, `sha2` and `ed25519-dalek` run as root i
 *   **Generated input.** `tests/generated_tests.rs` of `crates/protocol`, `crates/advisories`, `crates/checks` and `crates/domain` runs every reader of server text on inputs that `crates/generated-input` makes with a fixed seed.
     On an edited fixture, a reader must not panic, must stay within a limit of time and memory, and must give the same result twice.
     On a built text, whose right value is known, each built line must be in the value, or the read is an error.
-    The readers of `nft list ruleset` also get texts that are made to be slow or large, such as chains that jump to each other many times, and each must give its exact value within 10 seconds and 64 MiB.
+    The readers of `nft list ruleset` also get texts that are made to be slow or large, such as chains that jump to each other many times, and each must give its exact value within 10 seconds of processor time and 64 MiB.
     A ruleset with quotes, commas, blanks, braces and line ends in its names and texts must be unclear, or close nothing that plain names leave open.
     [CONTRIBUTING.md](../../CONTRIBUTING.md), "Add a reader", says how to run more inputs.
 *   `crates/helper/tests/refused_input.rs`: every refused case of the base design and of every new fact, step and signature reason, run on the library's argument and plan checks, on every host.
