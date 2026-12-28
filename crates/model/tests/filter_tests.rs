@@ -121,8 +121,8 @@ fn a_private_key_of_another_form_is_refused() {
         putty("3: ssh-ed25519"),
         age("SECRET-KEY-1", 20),
         age("SECRET-KEY-PQ-1", 20),
-        // The name of the plugin holds a `-1` itself.
-        age("PLUGIN-X-1A-1", 20),
+        // The name of the plugin holds a `-1` itself, and each sign that a name can have.
+        age("PLUGIN-X+._-1A-1", 20),
         dnssec(" v1.3"),
         wireguard("PrivateKey = ", 43),
         wireguard("privatekey=", 43),
@@ -152,7 +152,9 @@ fn a_private_key_of_another_form_is_refused() {
         ),
         dnssec(" version 1 is affected"),
         "The option PrivateKey of WireGuard is shown in a log.".to_string(),
-        wireguard("PrivateKey = ", 42),
+        // A character that is not base64, then a value with no `=` in the last place of a key.
+        wireguard("PrivateKey = <", 42),
+        wireguard("PrivateKey = ", 44),
         wireguard("PublicKey = ", 43),
     ] {
         assert_eq!(form(&text), None, "{text}");
