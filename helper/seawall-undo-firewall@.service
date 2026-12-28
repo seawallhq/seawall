@@ -1,0 +1,55 @@
+# seawall-undo-firewall@.service: the undo of a firewall fix that nobody confirmed.
+# The timer seawall-undo-firewall@<plan id>.timer starts it. seawall-guard-firewall@.service makes that
+# timer for each fix with an undo timer. Installed as /etc/systemd/system/seawall-undo-firewall@.service,
+# root:root, mode 0644. Nobody enables or starts it by hand. helper/install.md has the steps.
+#
+# It has the limits of seawall-fix-firewall@.service, which says why each one is here. A test compares
+# the two files.
+#
+# There is no RuntimeMaxSec=, because nothing starts an undo again. It waits for the lock of another run
+# for as long as that takes.
+#
+# "journalctl -u 'seawall-undo-firewall@*'" shows why an undo failed. The saved state then stays, and
+# "seawall-helper reverse <plan id>" as root undoes the fix.
+
+[Unit]
+Description=Seawall: the undo of the firewall fix %i
+CollectMode=inactive-or-failed
+
+[Service]
+ExecStart=/usr/local/sbin/seawall-helper undo firewall %i
+StandardInput=null
+StandardOutput=journal
+StandardError=journal
+CapabilityBoundingSet=CAP_NET_ADMIN
+AmbientCapabilities=
+NoNewPrivileges=yes
+ProtectSystem=strict
+RootDirectory=/etc/seawall-target/root
+BindReadOnlyPaths=/usr -/bin -/sbin -/lib -/lib64
+BindReadOnlyPaths=/usr/local/sbin/seawall-helper
+BindReadOnlyPaths=-/etc/ld.so.cache -/etc/passwd -/etc/group -/etc/nsswitch.conf -/etc/protocols -/etc/services -/etc/iproute2
+BindReadOnlyPaths=-/etc/seawall-target/approvers -/etc/seawall-target/.lock
+BindReadOnlyPaths=-/etc/ssh/ssh_host_rsa_key.pub -/etc/ssh/ssh_host_ecdsa_key.pub -/etc/ssh/ssh_host_ed25519_key.pub
+BindReadOnlyPaths=-/run/seawall-target/guard-firewall.sock
+BindReadOnlyPaths=-/var/lib/seawall-target -/var/lib/seawall-pending
+BindPaths=-/var/lib/seawall-target/firewall -/var/lib/seawall-pending/firewall
+BindPaths=-/etc/seawall-target/nftables
+PrivateTmp=yes
+PrivateDevices=yes
+RestrictAddressFamilies=AF_UNIX AF_NETLINK
+RestrictNamespaces=yes
+RestrictRealtime=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+ProtectClock=yes
+SystemCallArchitectures=native
+SystemCallFilter=~open_by_handle_at name_to_handle_at @mount @debug @module @reboot @swap @raw-io @clock @cpu-emulation @obsolete process_vm_readv process_vm_writev pidfd_getfd kcmp sethostname setdomainname syslog
+SystemCallErrorNumber=EPERM
+UMask=0077
+BindLogSockets=no
+MountAPIVFS=no
+TemporaryFileSystem=/run:ro /var:ro /etc:ro /usr/local:ro /proc:ro /sys:ro /root:ro
+BindReadOnlyPaths=/proc/self /proc/1/mountinfo
+ReadOnlyPaths=-+/dev/shm -+/dev/mqueue
+InaccessiblePaths=-+/dev/pts -+/dev/hugepages

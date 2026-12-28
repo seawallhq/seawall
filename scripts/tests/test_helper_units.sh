@@ -5,7 +5,8 @@
 # stubs in place of the helper, nft and systemctl. It refuses an order that can make a cycle at boot, in the
 # files and in altered copies in a temporary folder. It also checks that the test range, the install
 # steps and the uninstall commands name the same paths, and that the uninstall commands have the order
-# that keeps the undo of a fix. It reads only repository files.
+# that keeps the undo of a fix. crates/helper/tests/units.rs holds the limits of the firewall fix and of
+# its undo. It reads only repository files.
 set -uo pipefail
 root="$(cd "$(dirname "$0")/../.." && pwd)"
 unit="$root/helper/seawall-firewall.service"
@@ -399,8 +400,9 @@ grep -qF "\"$tables_dir\"" "$recipe" ||
 # The way in: the sockets, each with a service of its name for each connection.
 way_in="$root/crates/helper/src/way_in.rs"
 names="fix-ssh fix-account fix-firewall check files check-root read-ssh read-firewall"
+# The socket of the guard is not in "names", because the uninstall closes it later than the others.
 # Every socket but the one of the firewall reader, which a target can lack.
-sockets="seawall-check.socket seawall-files.socket seawall-check-root.socket seawall-read-ssh.socket seawall-fix-ssh.socket seawall-fix-account.socket seawall-fix-firewall.socket"
+sockets="seawall-check.socket seawall-files.socket seawall-check-root.socket seawall-read-ssh.socket seawall-fix-ssh.socket seawall-fix-account.socket seawall-fix-firewall.socket seawall-guard-firewall.socket"
 
 # The limits that the check service and its three readers all have.
 shared_limits=(NoNewPrivileges=yes ProtectSystem=strict "ReadOnlyPaths=-/dev/shm -/dev/mqueue"
@@ -417,7 +419,7 @@ refused_calls="SystemCallFilter=~open_by_handle_at name_to_handle_at $refused_gr
 # service or of a reader gives a flaw there more rights than docs/threat-model.md says.
 # name_to_handle_at in the filter of the check service hides the unit of each port.
 bad_way_in() {
-  local kind="$1" name="$2" file="$3" group=seawall-write most=8 limits=() about want got
+  local kind="$1" name="$2" file="$3" group=seawall-write most=8 mode=0660 longest=300 limits=() about want got line
   case "$name" in
     check)
       group=seawall-read most=16 about="the reads of seawall-read"
@@ -457,18 +459,26 @@ bad_way_in() {
       ;;
     fix-ssh) about="the fixes of the SSH server for seawall-write" ;;
     fix-account) about="the fixes of the local accounts for seawall-write" ;;
-    fix-firewall) about="the fixes of the firewall for seawall-write" ;;
+    fix-firewall)
+      about="the fixes of the firewall for seawall-write"
+      # units.rs compares both files with the recipe, so this holds only that no line is lost.
+      while read -r line; do limits+=("$line"); done \
+        < <(sed -n '/^CapabilityBoundingSet=/,$p' "$root/helper/seawall-undo-firewall@.service")
+      ;;
+    guard-firewall)
+      group=root most=64 mode=0600 longest=60 about="the undo timers of the firewall fixes"
+      ;;
     *) fail "bad_way_in has no name $name" ;;
   esac
   if [ "$kind" = socket ]; then
     want="$(printf '%s\n' '[Unit]' "Description=Seawall: the way in for $about" '[Socket]' \
       "ListenStream=/run/seawall-target/$name.sock" SocketUser=root "SocketGroup=$group" \
-      SocketMode=0660 DirectoryMode=0755 Accept=yes "MaxConnections=$most" \
+      "SocketMode=$mode" DirectoryMode=0755 Accept=yes "MaxConnections=$most" \
       TriggerLimitIntervalSec=0 '[Install]' WantedBy=sockets.target)"
   else
     want="$(printf '%s\n' '[Unit]' "Description=Seawall: $about" CollectMode=inactive-or-failed \
       '[Service]' "ExecStart=/usr/local/sbin/seawall-helper serve $name" StandardInput=socket \
-      StandardOutput=journal StandardError=journal RuntimeMaxSec=300 ${limits[@]+"${limits[@]}"})"
+      StandardOutput=journal StandardError=journal "RuntimeMaxSec=$longest" ${limits[@]+"${limits[@]}"})"
   fi
   got="$(grep -v -e '^#' -e '^$' "$file")"
   [ "$got" != "$want" ] || return 1
@@ -476,7 +486,7 @@ bad_way_in() {
   return 0
 }
 
-for name in $names; do
+for name in $names guard-firewall; do
   for kind in socket service; do
     file="$root/helper/seawall-$name.socket"
     [ "$kind" = socket ] || file="$root/helper/seawall-$name@.service"
@@ -493,6 +503,7 @@ for name in $names; do
   grep -qF "\"$name\"" "$way_in" || fail "the helper has no service $name"
 done
 for change in fix-ssh:SocketGroup=seawall-write:SocketGroup=seawall-read \
+  guard-firewall:SocketMode=0600:SocketMode=0660 guard-firewall:SocketGroup=root:SocketGroup=seawall-write \
   check:SocketMode=0660:SocketMode=0666 check:SocketUser=root:SocketUser=seawall-read \
   check:DirectoryMode=0755:DirectoryMode=0777; do
   name="${change%%:*}"
@@ -528,7 +539,7 @@ wait="$(sed -n 's/^.*const ANSWER_WAIT: Duration = Duration::from_secs(\([0-9]*\
 # enable the sockets and give root the login folders. The key line starts the front and not sudo.
 for f in range/provision.sh helper/install.md; do
   # shellcheck disable=SC2016 # The text of the files.
-  for text in "for unit in seawall-check seawall-files seawall-check-root seawall-read-ssh seawall-fix-ssh seawall-fix-account seawall-fix-firewall; do" \
+  for text in "for unit in seawall-check seawall-files seawall-check-root seawall-read-ssh seawall-fix-ssh seawall-fix-account seawall-fix-firewall seawall-guard-firewall; do" \
     "for account in seawall-check seawall-files seawall-read-ssh; do" \
     'useradd --system --user-group --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin "$account"' \
     "systemctl enable --now $sockets" /etc/seawall-target/login \
@@ -537,10 +548,21 @@ for f in range/provision.sh helper/install.md; do
     'command=\"set -f; exec /usr/local/sbin/seawall-helper ask \$SSH_ORIGINAL_COMMAND\"'; do
     grep -qF -- "$text" "$root/$f" || fail "$f lacks '$text'"
   done
+  grep -qE '^install .*seawall-undo-firewall@\.service"? /etc/systemd/system/$' "$root/$f" ||
+    fail "$f does not install seawall-undo-firewall@.service"
   if grep -qF 'exec sudo' "$root/$f"; then fail "$f has a key line with sudo"; fi
 done
-for name in $names; do
+# folders_of <file>: the lines that make the folders and the lock files of the firewall fix.
+folders_of() {
+  sed -n '/^# The folders and lock files of the firewall fix/,/^(umask 077/p' "$1"
+}
+[ "$(folders_of "$root/helper/install.md" | wc -l)" -eq 7 ] ||
+  fail "helper/install.md does not make the folders of the firewall fix"
+diff <(folders_of "$root/helper/install.md") <(folders_of "$root/range/provision.sh") ||
+  fail "helper/install.md and range/provision.sh make different folders for the firewall fix"
+for name in $names guard-firewall undo-firewall; do
   for file in "seawall-$name.socket" "seawall-$name@.service"; do
+    [ "$file" != seawall-undo-firewall.socket ] || continue
     grep -qF "$file" "$root/range/up.sh" || fail "range/up.sh does not give the machine $file"
   done
 done
@@ -586,9 +608,10 @@ for name in $names; do systemctl disable --now seawall-\$name.socket; done
 while systemctl list-units --plain --no-legend --state=activating,active,deactivating 'seawall-fix-*@*.service' | grep -q .; do sleep 1; done
 /usr/local/sbin/seawall-helper inspect pending
 # Undo each listed plan that must not stay: /usr/local/sbin/seawall-helper reverse <plan id>
-systemctl stop 'seawall-reverse-*.timer'
-while systemctl list-units --plain --no-legend --state=activating,active,deactivating 'seawall-reverse-*.service' | grep -q .; do sleep 1; done
-systemctl stop 'seawall-check@*.service' 'seawall-files@*.service' 'seawall-check-root@*.service' 'seawall-read-ssh@*.service' 'seawall-read-firewall@*.service'
+systemctl stop 'seawall-reverse-*.timer' 'seawall-undo-firewall@*.timer'
+while systemctl list-units --plain --no-legend --state=activating,active,deactivating 'seawall-reverse-*.service' 'seawall-undo-firewall@*.service' | grep -q .; do sleep 1; done
+systemctl disable --now seawall-guard-firewall.socket
+systemctl stop 'seawall-check@*.service' 'seawall-files@*.service' 'seawall-check-root@*.service' 'seawall-read-ssh@*.service' 'seawall-read-firewall@*.service' 'seawall-guard-firewall@*.service'
 userdel seawall-read
 userdel seawall-write
 userdel seawall-check
@@ -612,6 +635,10 @@ why="$(bad_uninstall "$scratch/commands")" && fail "the commands for a target: $
 { grep -F "systemctl stop 'seawall-reverse-*.timer'" "$scratch/commands"
   grep -vF "systemctl stop 'seawall-reverse-*.timer'" "$scratch/commands"; } >"$scratch/altered"
 bad_uninstall "$scratch/altered" >/dev/null || fail "bad_uninstall takes the timers first"
+# With the guard first, an undo that runs cannot stop its timer.
+guard="systemctl disable --now seawall-guard-firewall.socket"
+{ echo "$guard"; grep -vxF "$guard" "$scratch/commands"; } >"$scratch/altered"
+bad_uninstall "$scratch/altered" >/dev/null || fail "bad_uninstall takes the socket of the guard first"
 # Without the wait, the state of a fix that runs goes away under it.
 grep -v 'seawall-fix-\*@\*.service' "$scratch/commands" >"$scratch/altered"
 bad_uninstall "$scratch/altered" >/dev/null || fail "bad_uninstall takes no wait for the fixes"
@@ -620,13 +647,14 @@ bad_uninstall "$scratch/altered" >/dev/null || fail "bad_uninstall takes no wait
 bad_uninstall "$scratch/altered" >/dev/null || fail "bad_uninstall takes the state folders first"
 
 # They remove every file that the install steps put on the target.
-for name in $names; do
+for name in $names guard-firewall undo-firewall; do
   for text in "/etc/systemd/system/seawall-$name.socket" "/etc/systemd/system/seawall-$name@.service"; do
+    [ "$text" != /etc/systemd/system/seawall-undo-firewall.socket ] || continue
     grep -qF "$text" < <(grep -F "rm -f " "$scratch/commands") || fail "the uninstall commands leave $text"
   done
 done
 for text in "systemctl disable seawall-firewall.service" "$unit_path" "$drop_in_path" \
-  "$ruleset_drop_in_path" "$path_drop_in" "rm -rf $tables_dir" "$tables_lock" \
+  "$ruleset_drop_in_path" "$path_drop_in" "rm -rf $tables_dir /etc/seawall-target/root" "$tables_lock" \
   /etc/seawall-target/login /etc/sudoers.d/seawall /var/lib/seawall-read /var/lib/seawall-write; do
   grep -qF "$text" "$scratch/commands" || fail "the uninstall commands lack '$text'"
 done

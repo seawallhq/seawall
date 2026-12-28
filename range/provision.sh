@@ -353,11 +353,19 @@ for account in seawall-check seawall-files seawall-read-ssh; do
 done
 
 # Step 4: the way in, a service for each socket.
-for unit in seawall-check seawall-files seawall-check-root seawall-read-ssh seawall-fix-ssh seawall-fix-account seawall-fix-firewall; do
+# The folders and lock files of the firewall fix, which its service cannot make. A second run changes
+# nothing. The names of the plans come before the saved states. A folder of saved states with no folder of
+# the names is a fault, so the third command leaves it as it is. No command replaces a lock file.
+install -d -o root -g root -m 0755 /etc/seawall-target/nftables /etc/seawall-target/root
+[ -d /var/lib/seawall-target/firewall ] || install -d -o root -g root -m 0755 /var/lib/seawall-pending /var/lib/seawall-pending/firewall
+install -d -o root -g root -m 0700 /var/lib/seawall-target /var/lib/seawall-target/firewall
+(umask 077 && : >>/etc/seawall-target/.lock && : >>/var/lib/seawall-target/.lock)
+for unit in seawall-check seawall-files seawall-check-root seawall-read-ssh seawall-fix-ssh seawall-fix-account seawall-fix-firewall seawall-guard-firewall; do
   install -o root -g root -m 0644 "$stage/$unit.socket" "$stage/$unit@.service" /etc/systemd/system/
 done
+install -o root -g root -m 0644 "$stage/seawall-undo-firewall@.service" /etc/systemd/system/
 systemctl daemon-reload
-systemctl enable --now seawall-check.socket seawall-files.socket seawall-check-root.socket seawall-read-ssh.socket seawall-fix-ssh.socket seawall-fix-account.socket seawall-fix-firewall.socket
+systemctl enable --now seawall-check.socket seawall-files.socket seawall-check-root.socket seawall-read-ssh.socket seawall-fix-ssh.socket seawall-fix-account.socket seawall-fix-firewall.socket seawall-guard-firewall.socket
 # The firewall reader, which the guide installs with commands of its own.
 useradd --system --user-group --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin seawall-read-firewall
 install -o root -g root -m 0644 "$stage/seawall-read-firewall.socket" "$stage/seawall-read-firewall@.service" /etc/systemd/system/

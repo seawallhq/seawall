@@ -1062,9 +1062,17 @@ pub fn read_self_cgroup() -> Result<String, FsError> {
     Ok(String::from_utf8_lossy(&bytes).into_owned())
 }
 
-/// The text of `/proc/self/mountinfo`, read through the link `/proc/self`.
-pub fn read_self_mounts() -> Result<String, FsError> {
-    let bytes = std::fs::read("/proc/self/mountinfo")?;
+/// Makes `/dev/null` the standard input of this process.
+pub fn null_stdin() -> Result<(), FsError> {
+    let null = std::fs::File::open("/dev/null")?;
+    rustix::stdio::dup2_stdin(&null).map_err(io::Error::from)?;
+    Ok(())
+}
+
+/// The text of `/proc/1/mountinfo`: the mounts of the target. Those of this process can be the ones of
+/// its service, where a folder that the service may write is a mount of its own.
+pub fn read_target_mounts() -> Result<String, FsError> {
+    let bytes = std::fs::read("/proc/1/mountinfo")?;
     Ok(String::from_utf8_lossy(&bytes).into_owned())
 }
 

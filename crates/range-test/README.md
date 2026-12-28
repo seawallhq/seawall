@@ -468,7 +468,7 @@ Each step below runs through the admin channel, unless it names SSH.
 2.  `seawall-read`, `seawall-write` and `nobody` each send one call to the socket of the checks and to each fix socket.
     The account of a socket gets the answer of the service.
     Any other account gets `Permission denied` and exit 1.
-    A script then connects to the four inner sockets as each account, and only `seawall-check` gets a connection.
+    A script then connects to the four inner sockets of the reads as each account, and only `seawall-check` gets a connection.
 3.  Each account tries to overwrite, remove and rename its key file and its folders.
     Every try must fail, and the file must stay the same.
 4.  A script holds the lock of the helper and starts a `reverse` as `seawall-write`, which then waits.
@@ -510,11 +510,17 @@ The case then puts the new way in back and checks it as in step 1 of `way-in`, a
     It also gives an include of rsyslog a closed file outside the list, and the check service must say that it cannot read it.
 3.  A script starts the check service and the file reader with one right too many, as another user and without the filter of system calls.
     It also starts the SSH reader and the firewall reader without their right.
+    Last, it starts the firewall fix with one capability too many, with all of `/proc` and with the `/run` of the machine.
     Each must answer `sandbox_missing`.
-4.  A script puts an attack program in the place of the helper in the five services of the reads.
-    The program must be able to do exactly what the table in [docs/threat-model.md](../../docs/threat-model.md), "What the services of the reads can do", says.
+4.  A script puts an attack program in the place of the helper.
+    It does this in the five services of the reads and in the service of the firewall fix.
+    The program must be able to do exactly what the table in [docs/threat-model.md](../../docs/threat-model.md), "What the services on a target can do", says.
     It tries each path also through the root folder of a check service and of each reader that run.
     The script closes `/etc/shadow` and its copies, `/etc/sudoers`, `/boot/grub/grub.cfg` and `opasswd` to other accounts while it runs, because a planted machine has them open.
+    It plants keys and sockets of root in `/etc`, in `/run` and in a new folder of `/`, which no unit names.
+    Two processes of root run during the attack: `systemd-localed`, and one with the rights of `seawall-firewall.service`.
+    The program tries to read files and memory through them.
+    When one of the two does not run, the case fails, because a "no" of the program shows nothing then.
     The script also prints `kernel.yama.ptrace_scope`, which decides the four rows on the memory of a process.
 
 The case puts everything back, also after a failure.

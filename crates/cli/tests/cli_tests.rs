@@ -5870,12 +5870,13 @@ fn uninstall_tail(owner_root: bool, placed: &[&str], targets: &[&str]) -> Vec<St
             "for name in fix-ssh fix-account fix-firewall check files check-root read-ssh read-firewall; do systemctl disable --now seawall-$name.socket; done",
             "while systemctl list-units --plain --no-legend --state=activating,active,deactivating 'seawall-fix-*@*.service' | grep -q .; do sleep 1; done",
             "/usr/local/sbin/seawall-helper inspect pending",
-            "systemctl --no-pager --full list-timers 'seawall-reverse-*'",
+            "systemctl --no-pager --full list-timers 'seawall-reverse-*' 'seawall-undo-firewall@*'",
             "# Undo each listed plan that must not stay: /usr/local/sbin/seawall-helper reverse <plan id>",
             "# WARNING: a plan with a timer still waits for its confirm. The next command stops its automatic undo, so its step then stays",
-            "systemctl stop 'seawall-reverse-*.timer'",
-            "while systemctl list-units --plain --no-legend --state=activating,active,deactivating 'seawall-reverse-*.service' | grep -q .; do sleep 1; done",
-            "systemctl stop 'seawall-check@*.service' 'seawall-files@*.service' 'seawall-check-root@*.service' 'seawall-read-ssh@*.service' 'seawall-read-firewall@*.service'",
+            "systemctl stop 'seawall-reverse-*.timer' 'seawall-undo-firewall@*.timer'",
+            "while systemctl list-units --plain --no-legend --state=activating,active,deactivating 'seawall-reverse-*.service' 'seawall-undo-firewall@*.service' | grep -q .; do sleep 1; done",
+            "systemctl disable --now seawall-guard-firewall.socket",
+            "systemctl stop 'seawall-check@*.service' 'seawall-files@*.service' 'seawall-check-root@*.service' 'seawall-read-ssh@*.service' 'seawall-read-firewall@*.service' 'seawall-guard-firewall@*.service'",
             "systemctl disable seawall-firewall.service",
             "userdel seawall-read",
             "userdel seawall-write",
@@ -5883,10 +5884,10 @@ fn uninstall_tail(owner_root: bool, placed: &[&str], targets: &[&str]) -> Vec<St
             "userdel seawall-files",
             "userdel seawall-read-ssh",
             "userdel seawall-read-firewall",
-            "rm -f /usr/local/sbin/seawall-helper /etc/sudoers.d/seawall /etc/systemd/system/seawall-check.socket /etc/systemd/system/seawall-check@.service /etc/systemd/system/seawall-files.socket /etc/systemd/system/seawall-files@.service /etc/systemd/system/seawall-check-root.socket /etc/systemd/system/seawall-check-root@.service /etc/systemd/system/seawall-read-ssh.socket /etc/systemd/system/seawall-read-ssh@.service /etc/systemd/system/seawall-read-firewall.socket /etc/systemd/system/seawall-read-firewall@.service /etc/systemd/system/seawall-fix-ssh.socket /etc/systemd/system/seawall-fix-ssh@.service /etc/systemd/system/seawall-fix-account.socket /etc/systemd/system/seawall-fix-account@.service /etc/systemd/system/seawall-fix-firewall.socket /etc/systemd/system/seawall-fix-firewall@.service /etc/systemd/system/seawall-firewall.service /etc/systemd/system/nftables.service.d/00-seawall.conf /etc/systemd/system/nftables.service.d/seawall.conf /etc/systemd/system/nftables.service.d/seawall-path.conf /etc/seawall-target/.lock",
+            "rm -f /usr/local/sbin/seawall-helper /etc/sudoers.d/seawall /etc/systemd/system/seawall-check.socket /etc/systemd/system/seawall-check@.service /etc/systemd/system/seawall-files.socket /etc/systemd/system/seawall-files@.service /etc/systemd/system/seawall-check-root.socket /etc/systemd/system/seawall-check-root@.service /etc/systemd/system/seawall-read-ssh.socket /etc/systemd/system/seawall-read-ssh@.service /etc/systemd/system/seawall-read-firewall.socket /etc/systemd/system/seawall-read-firewall@.service /etc/systemd/system/seawall-fix-ssh.socket /etc/systemd/system/seawall-fix-ssh@.service /etc/systemd/system/seawall-fix-account.socket /etc/systemd/system/seawall-fix-account@.service /etc/systemd/system/seawall-fix-firewall.socket /etc/systemd/system/seawall-fix-firewall@.service /etc/systemd/system/seawall-guard-firewall.socket /etc/systemd/system/seawall-guard-firewall@.service /etc/systemd/system/seawall-undo-firewall@.service /etc/systemd/system/seawall-firewall.service /etc/systemd/system/nftables.service.d/00-seawall.conf /etc/systemd/system/nftables.service.d/seawall.conf /etc/systemd/system/nftables.service.d/seawall-path.conf /etc/seawall-target/.lock",
             "systemctl daemon-reload",
             "rm -rf /run/seawall-target /etc/seawall-target/login /var/lib/seawall-read /var/lib/seawall-write",
-            "rm -rf /etc/seawall-target/nftables",
+            "rm -rf /etc/seawall-target/nftables /etc/seawall-target/root",
             "rm -rf /var/lib/seawall-target",
             "rm -rf /var/lib/seawall-pending",
         ]
@@ -6000,7 +6001,7 @@ fn uninstall_removes_each_item_and_a_second_run_removes_nothing() {
         json["target_commands"][0],
         "for name in fix-ssh fix-account fix-firewall check files check-root read-ssh read-firewall; do systemctl disable --now seawall-$name.socket; done"
     );
-    assert_eq!(json["target_commands"].as_array().unwrap().len(), 22);
+    assert_eq!(json["target_commands"].as_array().unwrap().len(), 23);
     assert_eq!(json["fingerprint"], fp);
 }
 
@@ -6178,7 +6179,7 @@ fn uninstall_stops_at_a_failed_command_and_a_second_run_goes_on() {
     assert_eq!(json["removed"], json!([]));
     assert_eq!(json["placed"][0]["corr"], "p2");
     assert_eq!(json["targets"], json!([]));
-    assert_eq!(json["target_commands"].as_array().unwrap().len(), 22);
+    assert_eq!(json["target_commands"].as_array().unwrap().len(), 23);
     assert_eq!(json["kept"], Value::Null);
     assert_eq!(json["fingerprint"], fp);
     t.commands();

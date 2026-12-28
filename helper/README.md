@@ -1,8 +1,8 @@
 # helper
 
-This folder holds the install files of `seawall-helper` and the checksums of its binaries. The helper is the one program of Seawall on a target. The accounts of the SSH keys start it with no rights of root. The services for the fixes run it as root, and the one for the checks does not. It implements "The helper" and "2. `helper/`" of [docs/designs/seawall.md](../docs/designs/seawall.md).
+This folder holds the install files of `seawall-helper` and the checksums of its binaries. The helper is the one program of Seawall on a target. The accounts of the SSH keys start it with no rights of root. The services for the fixes run it as root, and the one for the firewall fix has only one capability. The service for the checks has no right of root. It implements "The helper" and "2. `helper/`" of [docs/designs/seawall.md](../docs/designs/seawall.md).
 
-The helper is a static Rust binary, one for each architecture: `seawall-helper-x86_64` and `seawall-helper-aarch64`. Its source is [crates/helper](../crates/helper/README.md), and "The Rust helper" in [docs/designs/check_library.md](../docs/designs/check_library.md) gives its design. It has the modes `inspect`, `apply`, `confirm`, `reverse`, `load-tables` and `load-ruleset`, and [install.md](install.md) lists their arguments and exit codes. The modes `ask` and `serve` are the two ends of the way in, which "The way in" there describes.
+The helper is a static Rust binary, one for each architecture: `seawall-helper-x86_64` and `seawall-helper-aarch64`. Its source is [crates/helper](../crates/helper/README.md), and "The Rust helper" in [docs/designs/check_library.md](../docs/designs/check_library.md) gives its design. It has the modes `inspect`, `apply`, `confirm`, `reverse`, `load-tables` and `load-ruleset`, and [install.md](install.md) lists their arguments and exit codes. The modes `ask` and `serve` are the two ends of the way in, which "The way in" there describes. The undo timer of a firewall fix runs the mode `undo`.
 
 ## Files
 
@@ -17,7 +17,9 @@ The helper is a static Rust binary, one for each architecture: `seawall-helper-x
 *   [seawall-check-root.socket](seawall-check-root.socket) and [seawall-check-root@.service](seawall-check-root@.service): the facts that still need root, for the check service.
 *   [seawall-fix-ssh.socket](seawall-fix-ssh.socket) and [seawall-fix-ssh@.service](seawall-fix-ssh@.service): the same for the calls of `seawall-write` that change the SSH setting.
 *   [seawall-fix-account.socket](seawall-fix-account.socket) and [seawall-fix-account@.service](seawall-fix-account@.service): the same for the account fixes.
-*   [seawall-fix-firewall.socket](seawall-fix-firewall.socket) and [seawall-fix-firewall@.service](seawall-fix-firewall@.service): the same for the firewall fixes.
+*   [seawall-fix-firewall.socket](seawall-fix-firewall.socket) and [seawall-fix-firewall@.service](seawall-fix-firewall@.service): the same for the firewall fixes. This service has one capability and sees only the files that it needs. [install.md](install.md), "The service of the firewall fix", lists its rights.
+*   [seawall-undo-firewall@.service](seawall-undo-firewall@.service): the undo of a firewall fix that nobody confirmed. A timer starts it, and it has the limits of the firewall fix.
+*   [seawall-guard-firewall.socket](seawall-guard-firewall.socket) and [seawall-guard-firewall@.service](seawall-guard-firewall@.service): start and stop that timer for the firewall fix, which cannot reach systemd. Only root can connect.
 *   [seawall-firewall.service](seawall-firewall.service): the firewall boot unit. It runs `seawall-helper load-tables` before the network services start and waits for no mount. So a confirmed firewall fix is in force again after a reboot.
 *   [nftables-seawall.conf](nftables-seawall.conf): a drop-in of `nftables.service`. It runs `load-tables` after each start, reload and stop of that service. If the load fails, it restarts `seawall-firewall.service`, which is then `failed` when its own load fails too.
 *   [nftables-seawall-ruleset.conf](nftables-seawall-ruleset.conf): a second drop-in of `nftables.service`. It runs `load-ruleset` in place of the stock commands, which flush every table. A restricted port then stays closed during a start, a reload and a stop. If the helper fails, the stock command runs.
@@ -41,4 +43,6 @@ The binaries go to `target/helper/seawall-helper-x86_64` and `target/helper/seaw
 cargo test -p helper --locked
 ```
 
-`scripts/tests/test_helper_units.sh` checks the directives of the sockets, the services, the boot unit and the drop-ins. It runs the commands of both drop-ins with stubs. It refuses a start order that can make a cycle at boot, and a dependency on the state of `nftables.service`. It also checks that the install steps, the test range and the uninstall commands use the same paths. The uninstall commands must close the sockets and wait for the fixes before they stop a timer.
+`scripts/tests/test_helper_units.sh` checks the directives of the sockets, the services, the boot unit and the drop-ins. It runs the commands of both drop-ins with stubs. It refuses a start order that can make a cycle at boot, and a dependency on the state of `nftables.service`. It also checks that the install steps, the test range and the uninstall commands use the same paths. The uninstall commands must close the sockets and wait for the fixes before they stop a timer. The socket of `seawall-guard-firewall` must stay open until the last undo has ended.
+
+`crates/helper/tests/units.rs` compares the units of the firewall fix and of its undo with the rights in the recipe. One right more or less in a unit fails the test.

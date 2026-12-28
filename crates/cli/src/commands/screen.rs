@@ -211,17 +211,18 @@ pub(super) fn entries(
 /// What the helper does, in its order. The list `before` of the recipe is left out, because its checks
 /// change nothing.
 fn changes(rows: &mut Rows, block: &PlanBlock, recipe: &Recipe, plan: &PlanId) {
+    let timer = recipe.undo_timer(plan);
     let mut first = recipe.first.clone();
     first.extend(recipe.save.iter().cloned());
     let delay = block.guard.and_then(|delay| u32::try_from(delay).ok());
-    first.extend(delay.map(|delay| Action::StartTimer(plan.clone(), delay)));
+    first.extend(delay.map(|delay| Action::StartTimer(timer.clone(), delay)));
     first.extend(recipe.change.iter().cloned());
     let mut last = recipe.keep.clone();
     if delay.is_some() {
         last.extend(recipe.mark(STOPPING));
-        last.push(Action::Stop(plan.clone(), Guard::Timer));
+        last.push(Action::Stop(timer.clone(), Guard::Timer));
         last.extend(recipe.mark(CONFIRMED));
-        last.push(Action::Stop(plan.clone(), Guard::Service));
+        last.push(Action::Stop(timer, Guard::Service));
     } else {
         last.extend(recipe.mark(CONFIRMED));
     }

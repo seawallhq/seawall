@@ -13,6 +13,10 @@
 //! [`ask_inner`]: the file reader, the SSH reader, the firewall reader, and the root service for the
 //! facts of [`needs_root`]. Only its account can open their sockets, and [`ask`] never picks one of them.
 //!
+//! The firewall fix and the service of its undo timer cannot reach systemd. They ask one more inner
+//! service with [`ask_guard`]: the guard, which runs as root and makes one fixed call of systemd for
+//! each verb. Only root can open its socket.
+//!
 //! The frames between them are those of [`protocol::frames`]. The front tells two failures apart.
 //! Without a hello it sent nothing, so nothing ran: [`EXIT_CANNOT`]. After it sent the request, an
 //! answer without its last frame gives [`EXIT_UNKNOWN`]: the run can have ended in any way.
@@ -32,9 +36,11 @@ use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
 
+use protocol::args::valid_guard_delay;
 use protocol::batch::MAX_BYTES;
 use protocol::facts::{Fact, escape};
 use protocol::frames::{self, FrameError, Kind as Frame, read_frame, write_frame};
+use protocol::recipe::{self, Guard, PlanId, UndoTimer};
 use protocol::tables::needs_root;
 use protocol::{EXIT_CANNOT, EXIT_OK, EXIT_REFUSED, EXIT_UNKNOWN};
 
@@ -51,6 +57,10 @@ pub const HELLO_WAIT: Duration = Duration::from_secs(10);
 pub const ANSWER_WAIT: Duration = Duration::from_secs(310);
 /// How long the service waits for the whole request.
 pub const REQUEST_WAIT: Duration = Duration::from_secs(10);
+
+/// How long the runner waits for the whole answer of the guard to one call. The guard has a longer
+/// limit of its own in its unit.
+pub const GUARD_WAIT: Duration = Duration::from_secs(30);
 
 /// The most bytes of the answer of an inner service, except of the firewall reader.
 pub const MAX_INNER_ANSWER: usize = 4 * 1024 * 1024 + 64;
@@ -100,11 +110,13 @@ pub enum Service {
     ReadFirewall,
     /// The fixes of one kind, for `seawall-write`.
     Fix(Kind),
+    /// The calls of systemd of the firewall fix, for its service and the service of its undo timer.
+    GuardFirewall,
 }
 
 impl Service {
     /// Every service.
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 9] = [
         Self::Check,
         Self::CheckRoot,
         Self::Files,
@@ -113,6 +125,7 @@ impl Service {
         Self::Fix(Kind::Ssh),
         Self::Fix(Kind::Account),
         Self::Fix(Kind::Firewall),
+        Self::GuardFirewall,
     ];
 
     /// The word after `serve`, and the name of the socket file without `.sock`.
@@ -126,6 +139,7 @@ impl Service {
             Self::Fix(Kind::Ssh) => "fix-ssh",
             Self::Fix(Kind::Account) => "fix-account",
             Self::Fix(Kind::Firewall) => "fix-firewall",
+            Self::GuardFirewall => "guard-firewall",
         }
     }
 
@@ -140,7 +154,7 @@ impl Service {
             .ok_or_else(|| Refusal::new("unknown service"))
     }
 
-    /// The most bytes of its answer to the check service.
+    /// The most bytes of its answer to the service that asks it.
     const fn max_answer(self) -> usize {
         match self {
             Self::ReadFirewall => MAX_RULESET_ANSWER,
@@ -162,6 +176,7 @@ impl Service {
                 .find(|call| call.service() == self && call.name() == *word)
                 .map(Command::RunProgram),
             (Self::Files | Self::ReadSsh | Self::ReadFirewall, _) => None,
+            (Self::GuardFirewall, _) => guard_call(words).map(Command::Guard),
             _ => Some(parse_call(words)?).filter(|command| self.serves(command)),
         };
         command.ok_or_else(|| {
@@ -239,10 +254,58 @@ impl Call {
     }
 }
 
+/// The words of a call for the guard, or `None` for a call that it does not make. [`guard_call`] is the
+/// other direction.
+pub(crate) fn guard_words(call: &recipe::Call) -> Option<Vec<String>> {
+    use recipe::Call;
+    let unit = |verb: &str, guard: Guard, plan: &PlanId| {
+        let unit = match guard {
+            Guard::Timer => "timer",
+            Guard::Service => "service",
+        };
+        [verb, unit, plan.as_str()].map(str::to_string).to_vec()
+    };
+    match call {
+        Call::StartTimer(UndoTimer::Firewall(plan), delay) => Some(vec![
+            "start-timer".to_string(),
+            plan.to_string(),
+            delay.to_string(),
+        ]),
+        Call::StopUnit(UndoTimer::Firewall(plan), guard) => Some(unit("stop", *guard, plan)),
+        Call::ReadLoadState(UndoTimer::Firewall(plan), guard) => Some(unit("state", *guard, plan)),
+        Call::ReadBootUnit => Some(vec!["boot-unit".to_string()]),
+        Call::ReadDropIns => Some(vec!["drop-ins".to_string()]),
+        _ => None,
+    }
+}
+
+/// The call of the words, or `None` for any other words. The guard trusts nothing of the service that
+/// asks it: a word is a verb, a unit of the undo timer, a plan id or a delay, and the names of the units
+/// come from [`UndoTimer`].
+fn guard_call(words: &[&str]) -> Option<recipe::Call> {
+    use recipe::Call;
+    let timer = |plan: &str| PlanId::new(plan).map(UndoTimer::Firewall);
+    let guard = |unit: &str| match unit {
+        "timer" => Some(Guard::Timer),
+        "service" => Some(Guard::Service),
+        _ => None,
+    };
+    match *words {
+        ["start-timer", plan, delay] if valid_guard_delay(delay) => {
+            Some(Call::StartTimer(timer(plan)?, delay.parse().ok()?))
+        }
+        ["stop", unit, plan] => Some(Call::StopUnit(timer(plan)?, guard(unit)?)),
+        ["state", unit, plan] => Some(Call::ReadLoadState(timer(plan)?, guard(unit)?)),
+        ["boot-unit"] => Some(Call::ReadBootUnit),
+        ["drop-ins"] => Some(Call::ReadDropIns),
+        _ => None,
+    }
+}
+
 /// The checks of [`parse_args`], without the modes that only the units of a target call.
 fn parse_call(words: &[&str]) -> Result<Command, Refusal> {
     match words.first() {
-        Some(&("load-tables" | "load-ruleset")) => Err(Refusal::new("unknown mode")),
+        Some(&("load-tables" | "load-ruleset" | "undo")) => Err(Refusal::new("unknown mode")),
         _ => parse_args(words),
     }
 }
@@ -423,11 +486,32 @@ pub fn ask_inner(
     let mut err = Limited::new(MAX_INNER_ANSWER);
     match answer_of(sockets, service, words, wait, &mut err)? {
         (EXIT_OK, out) => Ok(out),
-        _ => {
-            let text = String::from_utf8_lossy(&err.bytes);
-            let reason = text.lines().next().unwrap_or_default();
-            Err(reason.strip_prefix(PREFIX).unwrap_or(reason).to_string())
-        }
+        _ => Err(reason_in(&err)),
+    }
+}
+
+/// The reason in the first line of a standard error.
+fn reason_in(err: &Limited) -> String {
+    let text = String::from_utf8_lossy(&err.bytes);
+    let reason = text.lines().next().unwrap_or_default();
+    reason.strip_prefix(PREFIX).unwrap_or(reason).to_string()
+}
+
+/// Asks the guard for one call of systemd, and gives the exit code and the output of the program. A
+/// guard that refused the call or could not run the program gives a reason, which is an error.
+pub fn ask_guard(
+    sockets: &Path,
+    call: &recipe::Call,
+    wait: Duration,
+) -> Result<(i32, Vec<u8>), String> {
+    let words = guard_words(call).ok_or_else(|| "the guard has no such call".to_string())?;
+    let words: Vec<&str> = words.iter().map(String::as_str).collect();
+    let mut err = Limited::new(MAX_INNER_ANSWER);
+    let answer = answer_of(sockets, Service::GuardFirewall, &words, wait, &mut err)?;
+    if err.bytes.is_empty() {
+        Ok(answer)
+    } else {
+        Err(reason_in(&err))
     }
 }
 
@@ -787,7 +871,7 @@ mod tests {
             std::fs::create_dir_all(&dir).unwrap();
             std::fs::write(dir.join(plan), "").unwrap();
         }
-        let cases: [(&str, Result<&str, &str>); 18] = [
+        let cases: [(&str, Result<&str, &str>); 21] = [
             ("inspect pending", Ok("check")),
             ("inspect batch", Ok("check")),
             ("inspect approver_keys", Ok("check")),
@@ -806,12 +890,15 @@ mod tests {
             ),
             ("load-tables", Err("unknown mode")),
             ("load-ruleset none", Err("unknown mode")),
+            ("undo firewall p3", Err("unknown mode")),
             ("serve check", Err("unknown mode")),
             // The calls of the inner services.
             ("read /etc/shadow", Err("unknown mode")),
             ("meta sudoers_d", Err("unknown mode")),
             ("effective", Err("unknown mode")),
             ("text", Err("unknown mode")),
+            ("stop timer p3", Err("unknown mode")),
+            ("boot-unit", Err("unknown mode")),
             ("ask inspect pending", Err("unknown mode")),
         ];
         for (call, want) in cases {
@@ -984,9 +1071,10 @@ mod tests {
             ssh,
             account,
             firewall,
+            guard,
         ] = Service::ALL;
         let fixes = [ssh, account, firewall];
-        let cases: [(&str, &[Service]); 24] = [
+        let cases: [(&str, &[Service]); 42] = [
             ("inspect pending", &[check, root]),
             ("inspect listening 22", &[check]),
             ("inspect batch", &[check]),
@@ -1011,6 +1099,24 @@ mod tests {
             ("reverse p1", &fixes),
             ("load-tables", &[]),
             ("load-ruleset none", &[]),
+            ("undo firewall p1", &[]),
+            ("start-timer p1 30", &[guard]),
+            ("stop timer p1", &[guard]),
+            ("stop service p1", &[guard]),
+            ("state timer p1", &[guard]),
+            ("state service p1", &[guard]),
+            ("boot-unit", &[guard]),
+            ("drop-ins", &[guard]),
+            ("start-timer p1", &[]),
+            ("start-timer p1 29", &[]),
+            ("start-timer p1 3601", &[]),
+            ("start-timer p1 30s", &[]),
+            ("start-timer a.b 30", &[]),
+            ("stop timer ../ssh", &[]),
+            ("stop socket p1", &[]),
+            ("stop ssh.service", &[]),
+            ("drop-ins ssh.service", &[]),
+            ("start service p1", &[]),
         ];
         for (call, services) in cases {
             let words: Vec<&str> = call.split(' ').collect();
@@ -1088,6 +1194,49 @@ mod tests {
         let why = ask(LONG).unwrap_err();
         assert!(why.starts_with("cannot reach ") && why.contains("files.sock"));
         assert_eq!(ask(Duration::ZERO), Err("no time is left".to_string()));
+    }
+
+    /// The fault: the guard makes another call than the runner asked for, or a guard that could not run
+    /// the program looks like a program that exited 1.
+    #[test]
+    fn the_guard_makes_the_call_that_was_asked() {
+        use recipe::Call;
+        let timer = || UndoTimer::Firewall(PlanId::new("p-1_x").unwrap());
+        for call in [
+            Call::StartTimer(timer(), 3600),
+            Call::StopUnit(timer(), Guard::Timer),
+            Call::StopUnit(timer(), Guard::Service),
+            Call::ReadLoadState(timer(), Guard::Timer),
+            Call::ReadLoadState(timer(), Guard::Service),
+            Call::ReadBootUnit,
+            Call::ReadDropIns,
+        ] {
+            let words = guard_words(&call).unwrap();
+            let words: Vec<&str> = words.iter().map(String::as_str).collect();
+            assert_eq!(guard_call(&words), Some(call));
+        }
+        let place = Place::new();
+        let ssh = UndoTimer::Transient(PlanId::new("p1").unwrap());
+        for call in [
+            Call::ReloadSsh,
+            Call::ReadMainPid(timer()),
+            Call::StopUnit(ssh, Guard::Timer),
+        ] {
+            let why = ask_guard(&place.0, &call, LONG).unwrap_err();
+            assert_eq!(why, "the guard has no such call");
+        }
+        let out = frame(Frame::Out, b"disabled\n");
+        let line = frame(Frame::Err, b"seawall-helper: no program\n");
+        let end = frame(Frame::Exit, &[1]);
+        for (bytes, want) in [
+            ([&out[..], &end].concat(), Ok((1, b"disabled\n".to_vec()))),
+            ([&line[..], &end].concat(), Err("no program".to_string())),
+        ] {
+            let place = Place::new();
+            let served = place.listen(Service::GuardFirewall, answering(bytes));
+            assert_eq!(ask_guard(&place.0, &Call::ReadBootUnit, LONG), want);
+            served.join().unwrap();
+        }
     }
 
     /// The fault: a service that must not run reads the request, or its front gets no reason.

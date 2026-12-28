@@ -66,7 +66,7 @@ VARIABLES
     fact,        \* fact[p]: the fact that the step of p changes, "orig" or "changed"
     saved,       \* saved[p]: the saved state of p, "none" or the fact value it recorded
     marker,      \* marker[p]: the file reverse-failed in the saved state of p
-    timer,       \* timer[p]: the guard timer seawall-reverse-<p>.timer, "none" or "armed"
+    timer,       \* timer[p]: the guard timer of the plan, "none" or "armed"
     pc,          \* pc[p][r]: where the helper process of role r of plan p is
     lock,        \* the processes that hold /var/lib/seawall-target/.lock, as <<plan, role>>
     gw,          \* gw[p]: the gateway's plan state

@@ -1,5 +1,5 @@
-//! `apply`, `confirm` and `reverse` of the helper's 3 step types, `load-tables` and
-//! `load-ruleset`. The first three work as `apply`, `confirm`,
+//! `apply`, `confirm` and `reverse` of the helper's 3 step types, `undo` for the timer of the firewall
+//! fix, `load-tables` and `load-ruleset`. The first three work as `apply`, `confirm`,
 //! `reverse` and the functions that they call in `helper/seawall-helper` do them: the same order
 //! of checks and effects, the same saved state, lock, reverse timer, `reverse-failed` marker,
 //! reasons and exit codes.
@@ -42,6 +42,9 @@
 //! `apply cancel` takes neither lock. Both files are opened for reading, which also works on a
 //! read-only file system, so the three modes ask for that themselves ([`writable`]).
 //!
+//! `undo` is a `reverse` that knows from its name that the timer started it ([`undo`]), so what this
+//! file says of `reverse` also holds for it.
+//!
 //! `apply` first checks the signed plan block of its standard input, when one comes
 //! ([`crate::signature`]), and compares the checksum of its own recipe with the one in the block.
 //! Then it claims the block's nonce as its first change under the first lock, before it waits for
@@ -61,7 +64,9 @@ use std::os::fd::OwnedFd;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use protocol::recipe::{Action, CONFIRMED, Guard, Place, PlanId, Recipe, Ruleset, STOPPING, Table};
+use protocol::recipe::{
+    Action, CONFIRMED, Guard, Place, PlanId, Recipe, Ruleset, STOPPING, Table, UndoTimer,
+};
 use protocol::steps::StepType;
 use protocol::{EXIT_CANNOT, EXIT_CHANGED, EXIT_IN_USE, EXIT_REFUSED};
 
@@ -215,8 +220,9 @@ fn take_lock(target: &dyn Target, wait: LockWait) -> Result<OwnedFd, Failure> {
 }
 
 /// Takes the second lock ([`tables_lock_path`]) of a write mode that holds the first one. It makes
-/// the file when it is missing. A file that cannot be opened, or whose folder is read-only, exits
-/// `cannot_code`.
+/// the file when it is missing. A file that cannot be opened, or a table folder that is read-only,
+/// exits `cannot_code`. The service of the firewall fix can write that folder and not its parent, so the
+/// parent is asked only when the folder is not there.
 fn take_tables_lock(
     target: &dyn Target,
     wait: LockWait,
@@ -226,8 +232,13 @@ fn take_tables_lock(
     let Ok(fd) = fsops::open_lock(&path) else {
         return quit(cannot_code, format!("cannot open {}", path.display()));
     };
-    path.parent()
-        .map_or(Ok(()), |dir| writable(dir, cannot_code))?;
+    let tables = target.tables_dir();
+    let dir = if fsops::is_dir_no_follow(&tables) {
+        Some(tables.as_path())
+    } else {
+        tables.parent()
+    };
+    dir.map_or(Ok(()), |dir| writable(dir, cannot_code))?;
     wait_for_lock(target, &fd, &path, wait)?;
     Ok(fd)
 }
@@ -344,6 +355,7 @@ struct Plan<'a> {
     target: &'a dyn Target,
     id: PlanId,
     table: Table,
+    timer: UndoTimer,
     saved: Saved,
 }
 
@@ -353,6 +365,7 @@ impl<'a> Plan<'a> {
             target,
             id: id.clone(),
             table: Table::of_plan(id),
+            timer: kind.undo_timer(id),
             saved: Saved::new(folders(target), kind, id.clone()),
         }
     }
@@ -379,7 +392,7 @@ impl<'a> Plan<'a> {
 
     /// Stops a unit of the undo timer.
     fn stop(&self, guard: Guard) -> Result<(), String> {
-        self.perform(&[Action::Stop(self.id.clone(), guard)])
+        self.perform(&[Action::Stop(self.timer.clone(), guard)])
     }
 }
 
@@ -540,7 +553,8 @@ pub fn apply(
                 }
             }
         });
-    // In any kind: the timer has one name for each plan id, so two kinds cannot share one.
+    // In any kind: `reverse` and the timer of the SSH and account fixes undo a plan id in every kind, so
+    // two kinds cannot share one.
     if Plan::of_each_kind(target, &id)
         .iter()
         .any(|plan| plan.saved.is_in_use())
@@ -550,7 +564,7 @@ pub fn apply(
             format!("plan {plan_id} already has a saved state"),
         );
     }
-    match runner::timer_loaded(target, &plan.id) {
+    match runner::timer_loaded(target, &plan.timer) {
         Some(false) => {}
         Some(true) => {
             return quit(
@@ -610,7 +624,7 @@ pub fn apply(
 
     // The guard: the reverse is scheduled before the step, so a step never runs without it.
     if let Some(delay) = delay
-        && let Err(why) = plan.perform(&[Action::StartTimer(plan.id.clone(), delay)])
+        && let Err(why) = plan.perform(&[Action::StartTimer(plan.timer.clone(), delay)])
     {
         plan.saved.discard();
         return quit(EXIT_CANNOT, why);
@@ -646,12 +660,20 @@ pub fn apply(
     quit(EXIT_CANNOT, format!("{step_why}. The state is restored"))
 }
 
-/// What `confirm` and `reverse` hold after their first checks.
+/// The modes that end a plan.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Ending {
+    Confirm,
+    Reverse,
+    Undo,
+}
+
+/// What `confirm`, `reverse` and `undo` hold after their first checks.
 struct WriteMode<'a> {
     /// The plan in each kind that has a saved state of it: at least one. Only a fault or a person can
     /// put one plan id in two kinds.
     plans: Vec<Plan<'a>>,
-    /// Whether this is the run that the timer started.
+    /// Whether this is a run that a timer started.
     timer_run: bool,
     /// The wait that is left for the second lock.
     wait: LockWait,
@@ -670,24 +692,31 @@ fn no_applied_step(plan_id: &str) -> String {
 /// A plan with no saved state exits 1. A `reverse` then also clears the name that a run which was
 /// cut off left for `pending`, or says why the name stays ([`Saved::clear_stale_name`]). With no
 /// state folder there is no lock, so nothing is created and every name stays. `confirm` clears
-/// nothing.
+/// nothing. `undo` is a `reverse` of the firewall kind alone, the only one that its service can write.
 fn write_mode_plan<'a>(
     target: &'a dyn Target,
-    reverse: bool,
+    ending: Ending,
     plan_id: &'a str,
 ) -> Result<WriteMode<'a>, Failure> {
     if plan_id == SIGNED_DIR {
         return reserved_plan_id();
     }
     let id = plan_of(plan_id)?;
-    let service = Guard::Service.unit(&id);
-    let mut timer_run = false;
-    // The reverse that the timer starts runs in the control group of its transient service. A
+    let reverse = ending != Ending::Confirm;
+    let mut timer_run = ending == Ending::Undo;
+    let plans = || match ending {
+        Ending::Undo => vec![Plan::new(target, Kind::Firewall, &id)],
+        Ending::Confirm | Ending::Reverse => Plan::of_each_kind(target, &id).into(),
+    };
+    // The reverse that the timer of an SSH or account fix starts runs in the control group of its
+    // transient service. The timer of a firewall fix starts `undo`, which needs no such look. A
     // reverse over SSH runs in an instance of a fix service, whose name starts with seawall-fix-, and
     // the account that asked for it chooses no part of that name but its own uid. A host with the
     // legacy or hybrid hierarchy lists one line per hierarchy, so any line that ends in the service
     // counts.
-    if reverse {
+    let transient = UndoTimer::Transient(id.clone());
+    if ending == Ending::Reverse {
+        let service = transient.unit(Guard::Service);
         let cgroup = target.self_cgroup().unwrap_or_default();
         if format!("\n{cgroup}\n").contains(&format!(":/system.slice/{service}\n")) {
             timer_run = true;
@@ -699,7 +728,7 @@ fn write_mode_plan<'a>(
         if reverse {
             // A name that cannot be looked up counts as one that stays.
             reasons.extend(
-                Plan::of_each_kind(target, &id)
+                plans()
                     .iter()
                     .filter(|plan| plan.saved.may_have_name())
                     .map(|plan| plan.saved.name_stays()),
@@ -708,8 +737,12 @@ fn write_mode_plan<'a>(
         return quit(EXIT_CANNOT, reasons.join(", and "));
     }
     // The timer runs the helper as the main process of the service, so its PID tells that run
-    // also when the control group check above does not.
-    if reverse && !timer_run && runner::main_pid(target, &id) == std::process::id().to_string() {
+    // also when the control group check above does not. The guard of the firewall fix does not answer
+    // this, and no timer starts a `reverse` there.
+    if !timer_run
+        && ending == Ending::Reverse
+        && runner::main_pid(target, &transient) == std::process::id().to_string()
+    {
         timer_run = true;
     }
     let wait = if timer_run {
@@ -718,9 +751,8 @@ fn write_mode_plan<'a>(
         LockWait::Mode(Instant::now())
     };
     let lock = take_lock(target, wait)?;
-    let (plans, others): (Vec<_>, Vec<_>) = Plan::of_each_kind(target, &id)
-        .into_iter()
-        .partition(|plan| plan.saved.is_there());
+    let (plans, others): (Vec<_>, Vec<_>) =
+        plans().into_iter().partition(|plan| plan.saved.is_there());
     if plans.is_empty() {
         let mut reasons = vec![no_applied_step(plan_id)];
         if reverse {
@@ -786,7 +818,7 @@ fn saved_step(plan: &Plan<'_>) -> Result<Step, String> {
 ///
 /// A failed `confirm` leaves no `reverse-failed` marker, so it can be sent again.
 pub fn confirm(target: &dyn Target, plan_id: &str) -> Result<(), Failure> {
-    let mode = write_mode_plan(target, false, plan_id)?;
+    let mode = write_mode_plan(target, Ending::Confirm, plan_id)?;
     // One timer guards both, and nothing tells which of the two it was made for.
     let [plan] = mode.plans.as_slice() else {
         return quit(
@@ -837,7 +869,7 @@ pub fn confirm(target: &dyn Target, plan_id: &str) -> Result<(), Failure> {
             }
             Mark::Missing => take_back_table(plan, &step, failure.reason),
             Mark::Stopping | Mark::Other
-                if runner::timer_loaded(target, &plan.id).unwrap_or(false) =>
+                if runner::timer_loaded(target, &plan.timer).unwrap_or(false) =>
             {
                 take_back_table(plan, &step, failure.reason)
             }
@@ -909,14 +941,25 @@ fn keep_and_stop_timer(plan: &Plan<'_>, step: &Step) -> Result<(), Failure> {
 /// `reverse <plan id>`: restores the prior state from the saved state, stops the timer and its service,
 /// then removes the saved state. So a run that is cut off, by the time limit of its service or a kill,
 /// leaves the timer that the plan still had, or the restored state. A plan with no timer keeps its
-/// saved state, and a second `reverse` restores it. When the timer runs this, the reason goes to the
-/// journal of `seawall-reverse-<plan id>.service`.
+/// saved state, and a second `reverse` restores it. When the timer of an SSH or account fix runs this,
+/// the reason goes to the journal of `seawall-reverse-<plan id>.service`.
 ///
 /// When a plan id has a saved state in two kinds, each one is reversed, and a failure of one does not
 /// stop the other. The run then gives every reason and the highest exit code, and [`EXIT_CHANGED`]
 /// when one kind was reversed, because the target is no longer as before.
 pub fn reverse(target: &dyn Target, plan_id: &str) -> Result<(), Failure> {
-    let mode = write_mode_plan(target, true, plan_id)?;
+    take_back(write_mode_plan(target, Ending::Reverse, plan_id)?)
+}
+
+/// `undo firewall <plan id>`: the [`reverse`] of a firewall fix that its undo timer starts, in the
+/// service `seawall-undo-firewall@<plan id>.service`, whose journal gets the reason. Nothing starts it
+/// again, so it waits for the locks with no limit. It never stops its own service.
+pub fn undo(target: &dyn Target, plan_id: &str) -> Result<(), Failure> {
+    take_back(write_mode_plan(target, Ending::Undo, plan_id)?)
+}
+
+/// Reverses each plan of the mode.
+fn take_back(mode: WriteMode<'_>) -> Result<(), Failure> {
     let failures: Vec<Failure> = mode
         .plans
         .iter()
@@ -973,7 +1016,7 @@ fn reverse_kind(plan: &Plan<'_>, timer_run: bool, wait: LockWait) -> Result<(), 
     }
     // A manual reverse also stops the reverse service, which ends a reverse of the timer that
     // waits for the lock, so that it never acts on a later apply of the same plan id. This run still
-    // holds the lock. The timer's own run, told by its control group or its PID, never stops its
+    // holds the lock. The timer's own run, told by its mode, its control group or its PID, never stops its
     // service, which would end the run itself.
     if !timer_run && plan.stop(Guard::Service).is_err() {
         return fail_reverse(
@@ -1344,7 +1387,7 @@ mod tests {
     use protocol::facts::Fact;
     use protocol::parse::approvers::ApproversError;
     use protocol::recipe::{
-        DROP_IN_NAME, DROP_IN_TEXT, NFTABLES_DROP_IN, firewall_rules, table_file_text,
+        self, DROP_IN_NAME, DROP_IN_TEXT, NFTABLES_DROP_IN, firewall_rules, table_file_text,
     };
     use protocol::tables::Program;
     use sha2::{Digest, Sha256};
@@ -1354,6 +1397,7 @@ mod tests {
     use crate::signature::{SigEnv, testing};
     use crate::skip::skip;
     use crate::tries::RETRY_TIME;
+    use crate::way_in;
 
     pub(super) const P: &str = "p1";
     const SSH: &str = "ssh_disable_password_login";
@@ -1381,6 +1425,11 @@ mod tests {
         calls: RefCell<Vec<String>>,
         inputs: RefCell<Vec<String>>,
         cgroup: Option<String>,
+        /// In a service with a guard: whether the answer of the guard to a call comes back. The call has
+        /// its effect all the same.
+        guard: Option<fn(&recipe::Call) -> bool>,
+        /// Whether the guard makes the next call.
+        asked: Cell<bool>,
         wait: Duration,
         load_wait: Duration,
         ruleset_wait: Duration,
@@ -1491,6 +1540,7 @@ mod tests {
                 }
                 ["systemd-run", unit, ..] => {
                     let unit = unit.strip_prefix("--unit=").unwrap();
+                    let unit = unit.strip_suffix(".service").unwrap_or(unit);
                     self.units.insert(format!("{unit}.timer"));
                     done(true)
                 }
@@ -1543,6 +1593,8 @@ mod tests {
                 calls: RefCell::new(Vec::new()),
                 inputs: RefCell::new(Vec::new()),
                 cgroup: Some("0::/user.slice/user-1000.slice/session-1.scope\n".to_string()),
+                guard: None,
+                asked: Cell::new(false),
                 wait: Duration::from_millis(300),
                 load_wait: Duration::from_millis(300),
                 ruleset_wait: Duration::from_millis(300),
@@ -1652,6 +1704,11 @@ mod tests {
                 .chain(args.iter().copied())
                 .collect::<Vec<_>>()
                 .join(" ");
+            let systemd = matches!(program, Program::Systemctl | Program::SystemdRun);
+            assert!(
+                self.asked.replace(false) || !systemd || self.guard.is_none(),
+                "{key} went past the guard"
+            );
             // systemd-run must find the saved state complete.
             if program == Program::SystemdRun {
                 let saved = self.saved().join("step").exists();
@@ -1901,6 +1958,18 @@ mod tests {
             self.cgroup.clone()
         }
 
+        fn ask_guard(&self, call: &recipe::Call) -> Option<Result<Output, String>> {
+            self.guard.map(|answers| {
+                way_in::guard_words(call).ok_or("the guard has no such call")?;
+                let words = call.words();
+                let words: Vec<&str> = words.iter().map(String::as_str).collect();
+                self.asked.set(true);
+                let result = self.capture(call.program(), &words);
+                let result = result.map_err(|e| e.to_string());
+                result.and_then(|output| answers(call).then_some(output).ok_or("cut".to_string()))
+            })
+        }
+
         fn mounts(&self) -> Option<String> {
             self.mounts.clone()
         }
@@ -1931,7 +2000,7 @@ mod tests {
         }
     }
 
-    /// A `/proc/self/mountinfo` with a mount at each of these paths.
+    /// A `/proc/1/mountinfo` with a mount at each of these paths.
     fn mounts(at: &[&str]) -> String {
         at.iter()
             .map(|at| format!("36 35 98:0 / {at} rw,noatime master:1 - ext4 /dev/root rw\n"))
@@ -2035,6 +2104,33 @@ mod tests {
     const SYSTEMD_RUN: &str = "systemd-run --unit=seawall-reverse-p1 --on-active=300s \
         --timer-property=AccuracySec=1s --timer-property=RemainAfterElapse=no --collect \
         /usr/local/sbin/seawall-helper reverse p1";
+    /// The same calls for the firewall fix, whose undo is an installed service.
+    const STOP_UNDO_TIMER: &str = "systemctl stop seawall-undo-firewall@p1.timer";
+    const STOP_UNDO: &str = "systemctl stop seawall-undo-firewall@p1.service";
+    const LOAD_UNDO_TIMER: &str =
+        "systemctl show -p LoadState --value seawall-undo-firewall@p1.timer";
+    const LOAD_UNDO: &str = "systemctl show -p LoadState --value seawall-undo-firewall@p1.service";
+    const UNDO_RUN: &str = "systemd-run --unit=seawall-undo-firewall@p1.service --on-active=300s \
+        --timer-property=AccuracySec=1s --timer-property=RemainAfterElapse=no --collect";
+
+    /// The calls of [`STOP_TIMER`] and [`LOAD_TIMER`] for a plan of the kind.
+    fn timer_calls(kind: Kind) -> [&'static str; 2] {
+        match kind {
+            Kind::Firewall => [STOP_UNDO_TIMER, LOAD_UNDO_TIMER],
+            Kind::Ssh | Kind::Account => [STOP_TIMER, LOAD_TIMER],
+        }
+    }
+
+    const TIMER_CGROUP: &str = "0::/system.slice/seawall-reverse-p1.service\n";
+
+    /// The undo that the timer of the plan starts.
+    fn by_the_timer(fake: &mut Fake) -> Result<(), Failure> {
+        if fsops::exists_or_link(&fake.kind(Kind::Firewall).join(P)) {
+            return undo(fake, P);
+        }
+        fake.cgroup = Some(TIMER_CGROUP.to_string());
+        reverse(fake, P)
+    }
     const PASSWD_P: &str = "admin P 2026-01-01 0 99999 7 -1";
     const PASSWD_L: &str = "admin L 2026-01-01 0 99999 7 -1";
     const SHADOW_NEVER: &str = "admin:x:20000:0:99999:7:::";
@@ -2262,7 +2358,7 @@ mod tests {
         assert_eq!(
             fake.calls(),
             [
-                LOAD_TIMER,
+                LOAD_UNDO_TIMER,
                 "nft list tables",
                 ENABLED,
                 DROP_INS,
@@ -2709,10 +2805,10 @@ mod tests {
                         std::fs::create_dir_all(fake.pending().join(kind.folder())).unwrap();
                     }
                 }
-                let command = if guard.is_some() {
-                    SYSTEMD_RUN
-                } else {
-                    command
+                let command = match guard {
+                    Some(_) if command.starts_with("nft") => UNDO_RUN,
+                    Some(_) => SYSTEMD_RUN,
+                    None => command,
                 };
                 let fake = fake.on(command, |f| {
                     assert_saved_on_the_disk(f);
@@ -3002,15 +3098,11 @@ mod tests {
             for mode in ["hand", "timer", "apply"] {
                 let run = |fail: std::ops::Range<usize>| {
                     let mut fake = undo_machine(kind, mode != "apply");
-                    if mode == "timer" {
-                        fake.cgroup =
-                            Some("0::/system.slice/seawall-reverse-p1.service\n".to_string());
-                    }
                     fsops::sync_log::start(fail);
-                    let result = if mode == "apply" {
-                        undo_apply(&fake, kind)
-                    } else {
-                        reverse(&fake, P)
+                    let result = match mode {
+                        "apply" => undo_apply(&fake, kind),
+                        "timer" => by_the_timer(&mut fake),
+                        _ => reverse(&fake, P),
                     };
                     let names = sync_names(&fake);
                     let count = fsops::sync_log::paths().len();
@@ -3056,7 +3148,7 @@ mod tests {
                         if at < undo.len() - 2 {
                             assert!(failure.reason.contains("sync"), "{}", failure.reason);
                             // The guard runs its reverse again.
-                            assert!(!fake.called(STOP_TIMER), "{why}");
+                            assert!(guard_stays(&fake), "{why}");
                         }
                         let fake = fake.on(RELOAD, sshd_reloads);
                         let again = if done {
@@ -3139,7 +3231,7 @@ mod tests {
             assert_eq!(sync_names(&fake), [""; 0], "{kind}");
         }
         let run = |fail: std::ops::Range<usize>| {
-            let fake = guarded("confirm-sync").reply(LOAD_TIMER, &[(0, "loaded")]);
+            let fake = guarded("confirm-sync").reply(LOAD_UNDO_TIMER, &[(0, "loaded")]);
             fsops::sync_log::start(fail);
             let result = confirm(&fake, P);
             let names = sync_names(&fake);
@@ -3153,8 +3245,8 @@ mod tests {
             let (fake, result, _) = run(at..at + 1);
             assert_eq!(result.unwrap_err().code, 2, "{at}");
             let stopped = at >= CONFIRM.len() - 2;
-            assert_eq!(fake.called(STOP_TIMER), stopped, "{at}");
-            assert_eq!(fake.called(STOP_SERVICE), stopped, "{at}");
+            assert_eq!(fake.called(STOP_UNDO_TIMER), stopped, "{at}");
+            assert_eq!(fake.called(STOP_UNDO), stopped, "{at}");
             assert_eq!(fake.table_file().exists(), stopped, "{at}");
             assert!(!fake.called(DELETE), "{at}");
             assert_eq!(confirm(&fake, P), Ok(()), "{at}");
@@ -3543,6 +3635,55 @@ mod tests {
                 .calls()
                 .contains(&"systemctl stop seawall-reverse-p1.service".to_string())
         );
+
+        // The mode tells the run of the firewall fix. It stops its timer, and ends neither its own
+        // service nor a plan of another kind.
+        let fake = undo_machine("firewall", true);
+        assert_eq!(undo(&fake, P), Ok(()));
+        assert!(fake.called(STOP_UNDO_TIMER) && !fake.called(STOP_UNDO));
+        assert_undone(&fake, "firewall", "undo");
+        let fake = undo_machine("ssh-copy", true);
+        assert_eq!(undo(&fake, P), fail(1, "no applied step for p1"));
+        assert!(fake.calls().is_empty() && fake.saved().exists());
+    }
+
+    /// The faults: a firewall fix in its service calls systemd itself, which it cannot reach, or it
+    /// changes the rules although no answer says that the undo timer runs.
+    #[test]
+    fn a_fix_with_a_guard_never_changes_the_rules_without_a_timer() {
+        type Answers = fn(&recipe::Call) -> bool;
+        let machine = |answers: Answers| {
+            let mut fake = fw("guard");
+            fake.guard = Some(answers);
+            fake
+        };
+        // Every mode works through the guard, and a call that goes past it panics.
+        let applied = || {
+            let fake = machine(|_| true).reply(LIST, &[(0, ""), LOADED]);
+            assert_eq!(apply_fw(&fake, Some(300)), Ok(()));
+            assert!(fake.called(&format!("{UNDO_RUN} [saved=true]")));
+            fake
+        };
+        let fake = applied();
+        assert_eq!(confirm(&fake, P), Ok(()));
+        assert!(fake.called(STOP_UNDO_TIMER) && fake.called(STOP_UNDO));
+        for end in [reverse, undo] {
+            let fake = applied().reply(LIST, &[(0, "")]);
+            assert_eq!(end(&fake, P), Ok(()));
+            assert!(fake.called(DELETE) && !fake.saved().exists());
+        }
+        // The answer to the start is lost, or the start fails. The timer can run, so it is stopped.
+        let lost = machine(|call| !matches!(call, recipe::Call::StartTimer(..)));
+        for fake in [lost, machine(|_| true).reply(UNDO_RUN, &[(1, "")])] {
+            let failed = fail(1, "systemd-run failed, so the step did not run");
+            assert_eq!(apply_fw(&fake, Some(300)), failed);
+            assert!(fake.called(STOP_UNDO_TIMER) && fake.called(STOP_UNDO));
+            assert!(!fake.called("nft -f -") && !fake.saved().exists());
+        }
+        // The guard does not answer at all.
+        let fake = machine(|_| false);
+        assert_eq!(apply_fw(&fake, Some(300)), fail(1, "systemctl show failed"));
+        assert!(!fake.called("nft -f -") && !fake.saved().exists());
     }
 
     #[test]
@@ -3794,7 +3935,7 @@ mod tests {
         let calls = fake.calls();
         assert_eq!(
             calls[calls.len() - 4..],
-            [DELETE, LIST, STOP_TIMER, STOP_SERVICE]
+            [DELETE, LIST, STOP_UNDO_TIMER, STOP_UNDO]
         );
         assert!(!fake.saved().exists());
     }
@@ -4068,7 +4209,7 @@ mod tests {
             Some(mounts(&["/", "/usr/local", "/usr/local/sbin"])),
             reason("/usr/local/sbin"),
         ));
-        cases.push((None, "cannot read /proc/self/mountinfo".to_string()));
+        cases.push((None, "cannot read /proc/1/mountinfo".to_string()));
         for (mounts, reason) in cases {
             let mut fake = fw("mount-apply");
             fake.mounts = mounts.clone();
@@ -4080,7 +4221,7 @@ mod tests {
             let mut fake = guarded("mount-confirm");
             fake.mounts = mounts;
             assert_eq!(confirm(&fake, P), fail(2, &reason));
-            assert!(!fake.called(STOP_TIMER), "{reason}");
+            assert!(!fake.called(STOP_UNDO_TIMER), "{reason}");
             assert!(!fake.table_file().exists(), "{reason}");
         }
         let mut fake = fw("mount-other");
@@ -4099,17 +4240,17 @@ mod tests {
     #[test]
     fn confirm_writes_the_file_before_it_stops_the_timer() {
         let fake = guarded("keep")
-            .on(STOP_TIMER, |f| {
+            .on(STOP_UNDO_TIMER, |f| {
                 assert_eq!(text(&f.table_file()), file_text());
                 assert_eq!(f.mark_text().as_deref(), Some(STOPPING));
             })
-            .on(STOP_SERVICE, |f| {
+            .on(STOP_UNDO, |f| {
                 assert_eq!(f.mark_text().as_deref(), Some(CONFIRMED))
             });
         assert_eq!(confirm(&fake, P), Ok(()));
         assert_eq!(
             fake.calls(),
-            [LIST, ENABLED, DROP_INS, STOP_TIMER, STOP_SERVICE]
+            [LIST, ENABLED, DROP_INS, STOP_UNDO_TIMER, STOP_UNDO]
         );
         assert_eq!(text(&fake.table_file()), file_text());
         let meta = std::fs::metadata(fake.table_file()).unwrap();
@@ -4174,7 +4315,7 @@ mod tests {
             confirm(&fake, P),
             fail(2, &format!("cannot write {}", fake.table_file().display()))
         );
-        assert!(!fake.called(STOP_TIMER));
+        assert!(!fake.called(STOP_UNDO_TIMER));
         assert_eq!(entries(&fake.tables()), 1);
         no_marker(&fake);
         // Sent again after the cause is gone, it succeeds.
@@ -4201,8 +4342,8 @@ mod tests {
     #[test]
     fn a_confirm_that_cannot_stop_the_timer_takes_the_file_back() {
         let fake = guarded("stop-timer")
-            .reply(STOP_TIMER, &[(1, ""), (0, "")])
-            .reply(LOAD_TIMER, &[(0, "loaded")]);
+            .reply(STOP_UNDO_TIMER, &[(1, ""), (0, "")])
+            .reply(LOAD_UNDO_TIMER, &[(0, "loaded")]);
         assert_eq!(
             confirm(&fake, P),
             fail(2, "cannot stop the reverse timer of p1")
@@ -4219,8 +4360,8 @@ mod tests {
         let stuck = |name: &str| {
             let fake = guarded(name)
                 .reply(LIST, &[LOADED, (0, "")])
-                .reply(STOP_SERVICE, &[(1, ""), (0, "")])
-                .reply(LOAD_SERVICE, &[(0, "loaded")]);
+                .reply(STOP_UNDO, &[(1, ""), (0, "")])
+                .reply(LOAD_UNDO, &[(0, "loaded")]);
             assert_eq!(
                 confirm(&fake, P),
                 fail(
@@ -4229,7 +4370,7 @@ mod tests {
                      file stays, so the step lasts, unless a reverse that waits already removes both"
                 )
             );
-            assert!(fake.called(STOP_TIMER));
+            assert!(fake.called(STOP_UNDO_TIMER));
             assert_eq!(text(&fake.table_file()), file_text());
             no_marker(&fake);
             fake
@@ -4240,8 +4381,7 @@ mod tests {
         assert_eq!(text(&fake.table_file()), file_text());
         // A reverse of the timer that waited for the lock removes both.
         let mut fake = stuck("stop-service-waiting");
-        fake.cgroup = Some("0::/system.slice/seawall-reverse-p1.service\n".to_string());
-        assert_eq!(reverse(&fake, P), Ok(()));
+        assert_eq!(by_the_timer(&mut fake), Ok(()));
         assert!(!fake.table_file().exists());
         assert!(fake.called(DELETE));
         assert!(!fake.saved().exists());
@@ -4304,7 +4444,7 @@ mod tests {
             ),
             (
                 "at the stop of the timer",
-                || killed_at("kill-stop", STOP_TIMER),
+                || killed_at("kill-stop", STOP_UNDO_TIMER),
                 Some(STOPPING),
                 true,
                 true,
@@ -4321,7 +4461,7 @@ mod tests {
             ),
             (
                 "at the stop of the service",
-                || killed_at("kill-service", STOP_SERVICE),
+                || killed_at("kill-service", STOP_UNDO),
                 Some(CONFIRMED),
                 true,
                 true,
@@ -4331,7 +4471,7 @@ mod tests {
             // The transient timer is gone after the restart, and so is the table until the load.
             let restarted = || {
                 let fake = start()
-                    .reply(LOAD_TIMER, &[(0, "not-found")])
+                    .reply(LOAD_UNDO_TIMER, &[(0, "not-found")])
                     .reply(LIST, &[if loads { LOADED } else { (0, "") }]);
                 fake.calls.borrow_mut().clear();
                 fake
@@ -4381,12 +4521,6 @@ mod tests {
         fake
     }
 
-    /// The run is the one that the timer started.
-    fn by_the_timer(mut fake: Fake) -> Fake {
-        fake.cgroup = Some("0::/system.slice/seawall-reverse-p1.service\n".to_string());
-        fake
-    }
-
     /// The fault: a `reverse` that is killed leaves a change with no guard and no way back. Until the
     /// state is restored, the timer is armed. The timer, or a person, then does the whole undo.
     #[test]
@@ -4406,17 +4540,25 @@ mod tests {
         ];
         for (kind, restore) in restores {
             // The kill at the stop of the timer comes right after the restore, before the stop acts.
-            for command in restore.iter().chain(&[STOP_TIMER]) {
-                for again in [by_the_timer, |fake| fake] {
+            let stop = if kind == "firewall" {
+                STOP_UNDO_TIMER
+            } else {
+                STOP_TIMER
+            };
+            for command in restore.iter().chain(&[stop]) {
+                for again in [by_the_timer, |fake: &mut Fake| reverse(fake, P)] {
                     let why = format!("{kind} {command}");
                     let fake = killed(undo_machine(kind, true), command, reverse);
                     assert_eq!(fake.calls().last().unwrap(), command, "{why}");
-                    assert_eq!(fake.called(STOP_TIMER), *command == STOP_TIMER, "{why}");
-                    assert!(!fake.called(STOP_SERVICE), "{why}");
+                    assert_eq!(fake.called(stop), *command == stop, "{why}");
+                    assert!(
+                        !fake.called(STOP_SERVICE) && !fake.called(STOP_UNDO),
+                        "{why}"
+                    );
                     assert!(fake.saved().join("step").exists(), "{why}");
                     assert_eq!(fake.listed().len(), 1, "{why}");
-                    let fake = again(fake.on(RELOAD, sshd_reloads));
-                    assert_eq!(reverse(&fake, P), Ok(()), "{why}");
+                    let mut fake = fake.on(RELOAD, sshd_reloads);
+                    assert_eq!(again(&mut fake), Ok(()), "{why}");
                     assert_undone(&fake, kind, &why);
                     assert!(!fake.saved().exists(), "{why}");
                     assert_eq!(fake.listed(), [], "{why}");
@@ -4431,7 +4573,12 @@ mod tests {
     #[test]
     fn a_confirm_that_is_killed_can_be_ended_both_ways() {
         for kind in ["ssh-copy", "account", "firewall"] {
-            for command in [STOP_TIMER, STOP_SERVICE] {
+            let stops = if kind == "firewall" {
+                [STOP_UNDO_TIMER, STOP_UNDO]
+            } else {
+                [STOP_TIMER, STOP_SERVICE]
+            };
+            for command in stops {
                 let why = format!("{kind} {command}");
                 let cut = || {
                     let fake = if kind == "firewall" {
@@ -4445,9 +4592,9 @@ mod tests {
                     fake
                 };
                 assert_eq!(confirm(&cut(), P), Ok(()), "{why}");
-                for fake in [cut(), by_the_timer(cut())] {
-                    let fake = fake.reply(LIST, &[(0, "")]);
-                    assert_eq!(reverse(&fake, P), Ok(()), "{why}");
+                for end in [by_the_timer, |fake: &mut Fake| reverse(fake, P)] {
+                    let mut fake = cut().reply(LIST, &[(0, "")]);
+                    assert_eq!(end(&mut fake), Ok(()), "{why}");
                     assert_undone(&fake, kind, &why);
                     assert!(!fake.saved().exists(), "{why}");
                     assert_eq!(fake.listed(), [], "{why}");
@@ -4529,7 +4676,7 @@ mod tests {
     #[test]
     fn a_mark_that_cannot_be_read_then_a_restart() {
         let fake = kept("mark-unreadable", None)
-            .reply(LOAD_TIMER, &[(0, "not-found")])
+            .reply(LOAD_UNDO_TIMER, &[(0, "not-found")])
             .reply(LIST, &[(0, "")]);
         std::fs::create_dir(fake.mark()).unwrap();
         for _ in 0..2 {
@@ -4566,7 +4713,7 @@ mod tests {
         assert_eq!(synced[3], fake.tables().canonicalize().unwrap());
         let reason = format!("cannot write {}", fake.table_file().display());
         assert_eq!(result, fail(2, &reason));
-        assert!(!fake.called(STOP_TIMER));
+        assert!(!fake.called(STOP_UNDO_TIMER));
         assert_eq!(text(&fake.table_file()), file_text());
     }
 
@@ -4575,7 +4722,7 @@ mod tests {
     fn a_repeated_confirm_syncs_the_folder_of_its_file() {
         let fake = guarded("repeat-sync");
         assert_eq!(confirm(&fake, P), Ok(()));
-        let stops = |f: &Fake| f.calls().iter().filter(|c| *c == STOP_TIMER).count();
+        let stops = |f: &Fake| f.calls().iter().filter(|c| *c == STOP_UNDO_TIMER).count();
         assert_eq!(stops(&fake), 1);
         // An earlier run can have been killed between the rename of the file and the sync.
         fsops::sync_log::start(0..1);
@@ -4600,7 +4747,7 @@ mod tests {
     /// next run, which must not take it for a folder that is on the disk.
     #[test]
     fn a_folder_that_was_not_synced_is_synced_by_the_next_confirm() {
-        let fake = guarded("folder-sync").reply(LOAD_TIMER, &[(0, "loaded")]);
+        let fake = guarded("folder-sync").reply(LOAD_UNDO_TIMER, &[(0, "loaded")]);
         let confirm_with = |fail: std::ops::Range<usize>| {
             fsops::sync_log::start(fail);
             let result = confirm(&fake, P);
@@ -4625,13 +4772,13 @@ mod tests {
             );
             assert!(fake.tables().is_dir());
             assert_eq!(entries(&fake.tables()), 0);
-            assert!(!fake.called(STOP_TIMER));
+            assert!(!fake.called(STOP_UNDO_TIMER));
             no_marker(&fake);
         }
         let (result, names) = confirm_with(0..0);
         assert_eq!(result, Ok(()));
         assert_eq!(names, CONFIRM);
-        assert!(fake.called(STOP_TIMER));
+        assert!(fake.called(STOP_UNDO_TIMER));
         assert_eq!(text(&fake.table_file()), file_text());
     }
 
@@ -4639,8 +4786,8 @@ mod tests {
     #[test]
     fn a_repeated_confirm_that_fails_keeps_the_file() {
         let fake = guarded("repeat")
-            .reply(STOP_TIMER, &[(0, ""), (1, "")])
-            .reply(LOAD_TIMER, &[(1, "")]);
+            .reply(STOP_UNDO_TIMER, &[(0, ""), (1, "")])
+            .reply(LOAD_UNDO_TIMER, &[(1, "")]);
         assert_eq!(confirm(&fake, P), Ok(()));
         let inode = std::fs::metadata(fake.table_file()).unwrap().ino();
         assert_eq!(
@@ -4685,8 +4832,8 @@ mod tests {
             (
                 "timer",
                 |f| {
-                    f.reply(STOP_TIMER, &[(1, "")])
-                        .reply(LOAD_TIMER, &[(0, "loaded")])
+                    f.reply(STOP_UNDO_TIMER, &[(1, "")])
+                        .reply(LOAD_UNDO_TIMER, &[(0, "loaded")])
                 },
                 2,
                 "cannot stop the reverse timer of p1",
@@ -4706,8 +4853,8 @@ mod tests {
                 assert_eq!(confirm(&fake, P), fail(code, &reason), "{name} {confirmed}");
                 assert_eq!(fake.table_file().exists(), confirmed, "{name} {confirmed}");
                 assert_eq!(fake.mark_text().as_deref(), mark, "{name} {confirmed}");
-                assert_eq!(fake.called(STOP_TIMER), name == "timer");
-                assert!(!fake.called(STOP_SERVICE));
+                assert_eq!(fake.called(STOP_UNDO_TIMER), name == "timer");
+                assert!(!fake.called(STOP_UNDO));
                 assert!(fake.saved().join("step").exists());
                 no_marker(&fake);
             }
@@ -4728,7 +4875,7 @@ mod tests {
             ("not-found", STOPPING),
             ("not-found", CONFIRMED),
         ] {
-            let fake = kept("link-mark", Some(mark)).reply(LOAD_TIMER, &[(0, timer)]);
+            let fake = kept("link-mark", Some(mark)).reply(LOAD_UNDO_TIMER, &[(0, timer)]);
             let real = aside(&fake);
             let dir = fake.tables().display().to_string();
             let left = if timer == "loaded" {
@@ -4774,7 +4921,7 @@ mod tests {
                 .with_tables(&[("seawall-p1.nft", "old")])
                 .with_marks(&[P])
         };
-        let fake = old("text-ok").on(STOP_TIMER, |f| {
+        let fake = old("text-ok").on(STOP_UNDO_TIMER, |f| {
             assert_eq!(f.mark_text().as_deref(), Some(CONFIRMED))
         });
         assert_eq!(confirm(&fake, P), Ok(()));
@@ -4788,11 +4935,11 @@ mod tests {
             fail(2, &format!("cannot write {}", fake.table_file().display()))
         );
         assert_eq!(text(&fake.table_file()), "old");
-        assert!(!fake.called(STOP_TIMER));
+        assert!(!fake.called(STOP_UNDO_TIMER));
 
         let fake = old("text-timer")
-            .reply(STOP_TIMER, &[(1, "")])
-            .reply(LOAD_TIMER, &[(0, "loaded")]);
+            .reply(STOP_UNDO_TIMER, &[(1, "")])
+            .reply(LOAD_UNDO_TIMER, &[(0, "loaded")]);
         assert_eq!(
             confirm(&fake, P),
             fail(2, "cannot stop the reverse timer of p1")
@@ -4805,7 +4952,7 @@ mod tests {
     #[test]
     fn a_mark_that_cannot_be_written_stops_the_confirm() {
         for mark in [None, Some("")] {
-            let fake = kept("mark-write", mark).reply(LOAD_TIMER, &[(0, "loaded")]);
+            let fake = kept("mark-write", mark).reply(LOAD_UNDO_TIMER, &[(0, "loaded")]);
             // A folder at the temporary name fails the write, also for root.
             let temporary = fake.tables().join(".seawall-p1.mark.new");
             std::fs::create_dir(&temporary).unwrap();
@@ -4813,7 +4960,7 @@ mod tests {
             assert_eq!(confirm(&fake, P), fail(2, &reason));
             assert!(!fake.table_file().exists());
             assert!(!fake.mark().exists());
-            assert!(!fake.called(STOP_TIMER));
+            assert!(!fake.called(STOP_UNDO_TIMER));
             no_marker(&fake);
             std::fs::remove_dir(&temporary).unwrap();
             assert_eq!(confirm(&fake, P), Ok(()));
@@ -4823,7 +4970,7 @@ mod tests {
     /// The timer is stopped, so the step lasts with the mark that is there.
     #[test]
     fn a_mark_that_cannot_be_changed_keeps_the_file() {
-        let fake = guarded("mark-stuck").on(STOP_TIMER, |f| {
+        let fake = guarded("mark-stuck").on(STOP_UNDO_TIMER, |f| {
             std::fs::create_dir(f.tables().join(".seawall-p1.mark.new")).unwrap()
         });
         let reason = format!(
@@ -4834,12 +4981,12 @@ mod tests {
         assert_eq!(text(&fake.table_file()), file_text());
         assert_eq!(fake.mark_text().as_deref(), Some(STOPPING));
         // A reverse that waits for the lock ends all the same.
-        assert!(fake.called(STOP_SERVICE));
+        assert!(fake.called(STOP_UNDO));
         assert_eq!(load_tables(&fake), Ok(()));
         // A second confirm that fails keeps the file: the first one stopped the timer.
         let fake = fake
             .reply(ENABLED, &[(1, "disabled"), (0, "enabled")])
-            .reply(LOAD_TIMER, &[(0, "not-found")]);
+            .reply(LOAD_UNDO_TIMER, &[(0, "not-found")]);
         assert_eq!(confirm(&fake, P).unwrap_err().code, 2);
         assert_eq!(text(&fake.table_file()), file_text());
         std::fs::remove_dir(fake.tables().join(".seawall-p1.mark.new")).unwrap();
@@ -4879,7 +5026,7 @@ mod tests {
             for (mark, timer, stays) in starts {
                 let case = format!("{name} {mark:?} {timer:?}");
                 let fake =
-                    damage(kept(&format!("stopped-{name}"), mark)).reply(LOAD_TIMER, &[timer]);
+                    damage(kept(&format!("stopped-{name}"), mark)).reply(LOAD_UNDO_TIMER, &[timer]);
                 let expected = if stays {
                     fail(code, &format!("{reason}{KEPT}"))
                 } else {
@@ -4888,7 +5035,7 @@ mod tests {
                 assert_eq!(confirm(&fake, P), expected, "{case}");
                 assert_eq!(fake.table_file().exists(), stays, "{case}");
                 assert_eq!(fake.mark().exists(), stays, "{case}");
-                assert!(!fake.called(STOP_TIMER), "{case}");
+                assert!(!fake.called(STOP_UNDO_TIMER), "{case}");
                 no_marker(&fake);
                 if stays {
                     // Sent again after the cause is gone, it succeeds with the same file.
@@ -4908,8 +5055,8 @@ mod tests {
     #[test]
     fn a_stop_of_the_timer_with_no_answer_keeps_the_file() {
         let fake = guarded("stop-unknown")
-            .reply(STOP_TIMER, &[(1, ""), (0, "")])
-            .reply(LOAD_TIMER, &[(1, "")]);
+            .reply(STOP_UNDO_TIMER, &[(1, ""), (0, "")])
+            .reply(LOAD_UNDO_TIMER, &[(1, "")]);
         assert_eq!(
             confirm(&fake, P),
             fail(
@@ -4934,9 +5081,9 @@ mod tests {
         }
         let fake = guarded("stuck-file")
             .reply(LIST, &[LOADED, (0, "")])
-            .reply(LOAD_TIMER, &[(0, "loaded")])
-            .reply(STOP_TIMER, &[(1, "")])
-            .on(STOP_TIMER, |f| chmod(&f.tables(), 0o555));
+            .reply(LOAD_UNDO_TIMER, &[(0, "loaded")])
+            .reply(STOP_UNDO_TIMER, &[(1, "")])
+            .on(STOP_UNDO_TIMER, |f| chmod(&f.tables(), 0o555));
         let reason = format!(
             "cannot stop the reverse timer of p1, and cannot remove {} or sync its folder, and \
              cannot remove {} or sync its folder",
@@ -4947,7 +5094,15 @@ mod tests {
         no_marker(&fake);
         assert_eq!(
             fake.calls(),
-            [LIST, ENABLED, DROP_INS, STOP_TIMER, LOAD_TIMER, LOAD_TIMER].map(String::from)
+            [
+                LIST,
+                ENABLED,
+                DROP_INS,
+                STOP_UNDO_TIMER,
+                LOAD_UNDO_TIMER,
+                LOAD_UNDO_TIMER
+            ]
+            .map(String::from)
         );
         // Both stay, and the timer is still there: a later confirm that fails takes both back.
         assert!(fake.table_file().exists());
@@ -5070,9 +5225,7 @@ mod tests {
             if marked {
                 fake = fake.with_marks(&[P]);
             }
-            if timer {
-                fake.cgroup = Some("0::/system.slice/seawall-reverse-p1.service\n".to_string());
-            }
+            let end = if timer { undo } else { reverse };
             chmod(&fake.tables(), 0o555);
             let file = fake.table_file().display().to_string();
             let reason = if marked {
@@ -5088,7 +5241,7 @@ mod tests {
                      loads it. The saved state stays"
                 )
             };
-            assert_eq!(reverse(&fake, P), fail(2, &reason), "{timer}");
+            assert_eq!(end(&fake, P), fail(2, &reason), "{timer}");
             assert!(fake.saved().join("reverse-failed").exists());
             assert!(fake.called(DELETE));
             assert!(fake.table_file().exists());
@@ -5136,10 +5289,8 @@ mod tests {
         for (i, (place, why)) in places.into_iter().enumerate() {
             for timer in [false, true] {
                 let name = format!("rev-place-{i}-{timer}");
-                let mut fake = kept(&name, Some(CONFIRMED)).reply(LIST, &[(0, "")]);
-                if timer {
-                    fake.cgroup = Some("0::/system.slice/seawall-reverse-p1.service\n".to_string());
-                }
+                let fake = kept(&name, Some(CONFIRMED)).reply(LIST, &[(0, "")]);
+                let end = if timer { undo } else { reverse };
                 let aside = fake.root.join("aside");
                 std::fs::rename(fake.tables(), &aside).unwrap();
                 place(&fake);
@@ -5153,7 +5304,7 @@ mod tests {
                     left(fake.mark()),
                     left(fake.table_file())
                 );
-                assert_eq!(reverse(&fake, P), fail(2, &reason), "{name}");
+                assert_eq!(end(&fake, P), fail(2, &reason), "{name}");
                 assert!(fake.called(DELETE), "{name}");
                 assert!(fake.saved().join("reverse-failed").exists(), "{name}");
                 assert_eq!(entries(&aside), 2, "{name}");
@@ -5993,7 +6144,7 @@ mod tests {
         let reason = lock_reason(&fake.tables_lock());
         assert_eq!(confirm(&fake, P), fail(1, &reason));
         assert_eq!(reverse(&fake, P), fail(1, &reason));
-        for change in [STOP_TIMER, STOP_SERVICE, DELETE] {
+        for change in [STOP_UNDO_TIMER, STOP_UNDO, DELETE] {
             assert!(!fake.called(change), "{change}");
         }
         assert_eq!(entries(&fake.tables()), 2);
@@ -6002,14 +6153,13 @@ mod tests {
         assert_eq!(confirm(&fake, P), Ok(()));
         // The timer's own reverse has no limit: it acts when the lock is free.
         let mut fake = fake.reply(LIST, &[(0, "")]);
-        fake.cgroup = Some("0::/system.slice/seawall-reverse-p1.service\n".to_string());
         fake.wait = Duration::ZERO;
         let held = hold(&fake.tables_lock());
         let holder = std::thread::spawn(move || {
             std::thread::sleep(Duration::from_millis(300));
             drop(held);
         });
-        assert_eq!(reverse(&fake, P), Ok(()));
+        assert_eq!(undo(&fake, P), Ok(()));
         holder.join().unwrap();
         assert_eq!(entries(&fake.tables()), 0);
     }
@@ -6099,7 +6249,7 @@ mod tests {
         assert!(fake.ticks.borrow().is_empty());
         assert!(nonce_file(&fake).exists());
         assert!(!fake.saved().exists());
-        assert_eq!(fake.calls(), [LOAD_TIMER]);
+        assert_eq!(fake.calls(), [LOAD_UNDO_TIMER]);
         fake.now = testing::NOW;
         assert_eq!(apply_fw_block(&fake), fail(64, "refused: plan_replayed"));
     }
@@ -6127,7 +6277,7 @@ mod tests {
                     "plan p1 already has a saved state",
                 ),
                 (
-                    fw("tables-lock-timer").reply(LOAD_TIMER, &[(0, "loaded")]),
+                    fw("tables-lock-timer").reply(LOAD_UNDO_TIMER, &[(0, "loaded")]),
                     "plan p1 already has a scheduled reverse",
                 ),
             ] {
@@ -6448,12 +6598,9 @@ mod tests {
             (old_mark, &firewall, &mark, |f| {
                 std::fs::remove_file(f.mark()).unwrap();
             }),
-            (
-                no_mounts,
-                &firewall,
-                "cannot read /proc/self/mountinfo",
-                |f| f.mounts = Some(mounts(&["/", "/proc"])),
-            ),
+            (no_mounts, &firewall, "cannot read /proc/1/mountinfo", |f| {
+                f.mounts = Some(mounts(&["/", "/proc"]))
+            }),
         ];
         for (mut fake, (step, words), reason, repair) in cases {
             let block = testing::with_recipe(protocol::plan_block::PlanBlock {
@@ -6469,7 +6616,8 @@ mod tests {
             repair(&mut fake);
             fake.calls.borrow_mut().clear();
             assert_eq!(run(&fake), fail(64, "refused: plan_replayed"), "{reason}");
-            assert_eq!(fake.calls(), [LOAD_TIMER], "{reason}");
+            let [_, load] = timer_calls(Kind::of(*step).unwrap());
+            assert_eq!(fake.calls(), [load], "{reason}");
             assert!(!fake.saved().exists(), "{reason}");
         }
     }
@@ -7034,7 +7182,7 @@ mod tests {
 
     /// `systemctl` never stopped the timer of the plan.
     fn guard_stays(fake: &Fake) -> bool {
-        !fake.called(STOP_TIMER) && !fake.called(STOP_SERVICE)
+        !fake.calls().iter().any(|c| c.starts_with("systemctl stop"))
     }
 
     /// Each mode of each kind, also when its step fails, leaves the folders of the other kinds alone:
@@ -7553,7 +7701,7 @@ mod tests {
                     // A cancel needs no name, so it still uses up its block. It fails only when it
                     // has to make the folders of its kind.
                     if there {
-                        assert_eq!(fake.calls(), [LOAD_TIMER], "{why}");
+                        assert_eq!(fake.calls(), [timer_calls(kind)[1]], "{why}");
                         assert_eq!(cancel_kind(&fake, kind), Ok(()), "{why}");
                         assert!(!fake.pending().exists(), "{why}");
                     } else {
@@ -7658,16 +7806,13 @@ mod tests {
         for kind in Kind::ALL {
             for mode in ["confirm", "reverse", "timer"] {
                 let mut fake = confirm_machine(kind);
-                if mode == "timer" {
-                    fake.cgroup = Some("0::/system.slice/seawall-reverse-p1.service\n".to_string());
-                }
                 let dir = fake.kind(kind);
                 let before = machine(&fake);
                 fsops::read_only::set(&[&dir]);
-                let result = if mode == "confirm" {
-                    confirm(&fake, P)
-                } else {
-                    reverse(&fake, P)
+                let result = match mode {
+                    "confirm" => confirm(&fake, P),
+                    "timer" => by_the_timer(&mut fake),
+                    _ => reverse(&fake, P),
                 };
                 fsops::read_only::set(&[]);
                 assert_eq!(result, fail(1, &read_only_reason(&dir)), "{kind:?} {mode}");
@@ -7683,21 +7828,38 @@ mod tests {
             fsops::read_only::set(&[]);
             assert_eq!(result, fail(1, &read_only_reason(&dir)), "{kind:?}");
             assert_eq!(machine(&fake), before, "{kind:?}");
-            assert_eq!(fake.calls(), [LOAD_TIMER], "{kind:?}");
+            assert_eq!(fake.calls(), [timer_calls(kind)[1]], "{kind:?}");
         }
     }
 
     /// The lock of the table files opens on a read-only file system, and counts as one that does not.
+    /// The parent of the table folder counts only while that folder is missing: the service of the fix
+    /// can write the folder below a parent that it cannot write.
     #[test]
     fn a_read_only_folder_of_the_tables_lock() {
-        let run = |fake: &Fake, mode: &dyn Fn(&Fake) -> Result<(), Failure>| {
-            let dir = fake.tables_lock().parent().unwrap().to_path_buf();
+        let run_at = |fake: &Fake, dir: PathBuf, mode: &dyn Fn(&Fake) -> Result<(), Failure>| {
             fsops::read_only::set(&[&dir]);
             let result = mode(fake);
             fsops::read_only::set(&[]);
             (result, read_only_reason(&dir))
         };
-        let fake = fw("read-only-apply");
+        let run = |fake: &Fake, mode: &dyn Fn(&Fake) -> Result<(), Failure>| {
+            run_at(fake, fake.tables(), mode)
+        };
+        let parent = |fake: &Fake, mode: &dyn Fn(&Fake) -> Result<(), Failure>| {
+            run_at(fake, fake.root.clone(), mode)
+        };
+        let fake = fw("read-only-parent");
+        let (result, reason) = parent(&fake, &|f| apply_fw(f, Some(300)));
+        assert_eq!(result, fail(1, &reason));
+        assert!(!fake.saved().exists() && !fake.called("nft -f -"));
+        let fake = fw("read-only-below").with_tables(&[]);
+        let (result, _) = parent(&fake, &|f| apply_fw(f, Some(300)));
+        assert_eq!(result, Ok(()));
+        let fake = fake.reply(LIST, &[LOADED]);
+        assert_eq!(parent(&fake, &|f| confirm(f, P)).0, Ok(()));
+        assert_eq!(fake.mark_text().as_deref(), Some(CONFIRMED));
+        let fake = fw("read-only-apply").with_tables(&[]);
         let (result, reason) = run(&fake, &|f| apply_fw(f, Some(300)));
         assert_eq!(result, fail(1, &reason));
         assert!(!fake.saved().exists());
@@ -7781,6 +7943,7 @@ mod tests {
 # The runs of reverse have a later order: the restore comes before the stop of the timer.\n\
 # So have the runs of apply of the firewall step: the table folder comes before the saved state.\n\
 # The undo of the firewall step tries the delete of its table again, and has reasons of its own.\n\
+# Its timer has units of its own, and starts the installed service of the undo.\n\
 # The test calls_and_files_are_those_of_the_old_list of src/write.rs compares the helper with it.\n\
 # A sync shows as \"sync <path>\", the temporary folder as <root>. A fault shows what comes after it.\n";
 
@@ -8041,8 +8204,6 @@ mod tests {
         fake
     }
 
-    const TIMER_CGROUP: &str = "0::/system.slice/seawall-reverse-p1.service\n";
-
     fn old_ssh(list: &mut OldList) {
         let step = StepType::SshDisablePasswordLogin;
         for prior in [false, true] {
@@ -8182,12 +8343,8 @@ mod tests {
         list.run(
             "firewall, the step never ran: reverse of the timer",
             true,
-            || {
-                let mut fake = live("P", "").with_private_saved(&FW_SAVED).with_tables(&[]);
-                fake.cgroup = Some(TIMER_CGROUP.to_string());
-                fake
-            },
-            |f| reverse(f, P),
+            || live("P", "").with_private_saved(&FW_SAVED).with_tables(&[]),
+            |f| undo(f, P),
         );
         for (name, file, mark) in [
             ("a confirmed file", file_text(), Some(CONFIRMED)),

@@ -240,9 +240,9 @@ impl Ruleset {
 /// The unit of the undo timer of a plan.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Guard {
-    /// `seawall-reverse-<plan id>.timer`
+    /// The timer.
     Timer,
-    /// `seawall-reverse-<plan id>.service`, which runs the reverse.
+    /// The service that the timer starts, which undoes the plan.
     Service,
 }
 
@@ -254,10 +254,33 @@ impl Guard {
             Self::Service => "service",
         }
     }
+}
 
-    /// The name of the unit of the plan.
-    pub fn unit(self, plan: &PlanId) -> String {
-        format!("seawall-reverse-{plan}.{}", self.word())
+/// The undo timer of a plan, with the names of its two units.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum UndoTimer {
+    /// `seawall-reverse-<plan id>`, whose service systemd makes with the timer and which runs the helper
+    /// as root with no other limit.
+    Transient(PlanId),
+    /// `seawall-undo-firewall@<plan id>`, whose service is the installed unit
+    /// `helper/seawall-undo-firewall@.service` with the limits of the firewall fix.
+    Firewall(PlanId),
+}
+
+impl UndoTimer {
+    /// The plan.
+    pub fn plan(&self) -> &PlanId {
+        let (Self::Transient(plan) | Self::Firewall(plan)) = self;
+        plan
+    }
+
+    /// The name of one of its units.
+    pub fn unit(&self, guard: Guard) -> String {
+        let end = guard.word();
+        match self {
+            Self::Transient(plan) => format!("seawall-reverse-{plan}.{end}"),
+            Self::Firewall(plan) => format!("seawall-undo-firewall@{plan}.{end}"),
+        }
     }
 }
 
@@ -270,14 +293,14 @@ pub enum Call {
     TestSshd,
     /// Makes a running SSH server read its configuration again.
     ReloadSsh,
-    /// Starts the undo timer of the plan, with the delay in seconds.
-    StartTimer(PlanId, u32),
+    /// Starts the undo timer, with the delay in seconds.
+    StartTimer(UndoTimer, u32),
     /// Stops a unit of the undo timer.
-    StopUnit(PlanId, Guard),
+    StopUnit(UndoTimer, Guard),
     /// Reads whether a unit of the undo timer is loaded.
-    ReadLoadState(PlanId, Guard),
+    ReadLoadState(UndoTimer, Guard),
     /// Reads the main process of the undo service.
-    ReadMainPid(PlanId),
+    ReadMainPid(UndoTimer),
     /// Reads whether the boot unit is enabled.
     ReadBootUnit,
     /// Reads the drop-ins of `nftables.service`.
@@ -338,22 +361,31 @@ impl Call {
         match self {
             Self::TestSshd => words(&["-t"]),
             Self::ReloadSsh => words(&["try-reload-or-restart", SSH_UNIT]),
-            Self::StartTimer(plan, delay) => words(&[
-                &format!("--unit=seawall-reverse-{plan}"),
-                &format!("--on-active={delay}s"),
-                "--timer-property=AccuracySec=1s",
-                "--timer-property=RemainAfterElapse=no",
-                "--collect",
-                HELPER_PATH,
-                "reverse",
-                plan.as_str(),
-            ]),
-            Self::StopUnit(plan, guard) => words(&["stop", &guard.unit(plan)]),
-            Self::ReadLoadState(plan, guard) => {
-                words(&["show", "-p", "LoadState", "--value", &guard.unit(plan)])
+            Self::StartTimer(timer, delay) => {
+                // With no command, systemd-run makes the timer only, for a service that is installed.
+                let (unit, command) = match timer {
+                    UndoTimer::Transient(plan) => (
+                        format!("seawall-reverse-{plan}"),
+                        vec![HELPER_PATH, "reverse", plan.as_str()],
+                    ),
+                    UndoTimer::Firewall(_) => (timer.unit(Guard::Service), Vec::new()),
+                };
+                let mut all: Vec<String> = words(&[
+                    &format!("--unit={unit}"),
+                    &format!("--on-active={delay}s"),
+                    "--timer-property=AccuracySec=1s",
+                    "--timer-property=RemainAfterElapse=no",
+                    "--collect",
+                ]);
+                all.extend(command.iter().map(|word| word.to_string()));
+                all
             }
-            Self::ReadMainPid(plan) => {
-                let service = Guard::Service.unit(plan);
+            Self::StopUnit(timer, guard) => words(&["stop", &timer.unit(*guard)]),
+            Self::ReadLoadState(timer, guard) => {
+                words(&["show", "-p", "LoadState", "--value", &timer.unit(*guard)])
+            }
+            Self::ReadMainPid(timer) => {
+                let service = timer.unit(Guard::Service);
                 words(&["show", "-p", "MainPID", "--value", &service])
             }
             Self::ReadBootUnit => words(&["is-enabled", BOOT_UNIT]),
@@ -389,21 +421,22 @@ impl Call {
                 "Makes the SSH server read its configuration again, and open sessions stay open."
                     .to_string()
             }
-            Self::StartTimer(plan, delay) => {
-                format!("Starts a timer that undoes plan {plan} after {delay} seconds.")
+            Self::StartTimer(timer, delay) => format!(
+                "Starts a timer that undoes plan {} after {delay} seconds.",
+                timer.plan()
+            ),
+            Self::StopUnit(timer, guard) => {
+                format!("Stops the undo {} of plan {}.", guard.word(), timer.plan())
             }
-            Self::StopUnit(plan, guard) => {
-                format!("Stops the undo {} of plan {plan}.", guard.word())
-            }
-            Self::ReadLoadState(plan, guard) => {
-                format!(
-                    "Reads whether the undo {} of plan {plan} is loaded.",
-                    guard.word()
-                )
-            }
-            Self::ReadMainPid(plan) => {
-                format!("Reads the main process of the undo service of plan {plan}.")
-            }
+            Self::ReadLoadState(timer, guard) => format!(
+                "Reads whether the undo {} of plan {} is loaded.",
+                guard.word(),
+                timer.plan()
+            ),
+            Self::ReadMainPid(timer) => format!(
+                "Reads the main process of the undo service of plan {}.",
+                timer.plan()
+            ),
             Self::ReadBootUnit => format!("Reads whether {BOOT_UNIT} is enabled."),
             Self::ReadDropIns => format!("Reads which drop-ins of {NFTABLES_UNIT} are loaded."),
             Self::FindAccount(account) => format!("Looks up the account {account}."),
@@ -606,10 +639,10 @@ pub enum Action {
     MakeFolder(Folder),
     /// Writes the names of the folder to the disk.
     SyncFolder(Folder),
-    /// Starts the undo timer of the plan, with the delay in seconds.
-    StartTimer(PlanId, u32),
+    /// Starts the undo timer, with the delay in seconds.
+    StartTimer(UndoTimer, u32),
     /// Stops a unit of the undo timer. A unit that is not loaded counts as stopped.
-    Stop(PlanId, Guard),
+    Stop(UndoTimer, Guard),
     /// Ends the list with this reason, because the saved state does not say how to go on.
     Fail(&'static str),
 }
@@ -649,8 +682,8 @@ impl Action {
                     folder.path()
                 )
             }
-            Self::StartTimer(plan, delay) => Call::StartTimer(plan.clone(), *delay).sentence(),
-            Self::Stop(plan, guard) => Call::StopUnit(plan.clone(), *guard).sentence(),
+            Self::StartTimer(timer, delay) => Call::StartTimer(timer.clone(), *delay).sentence(),
+            Self::Stop(timer, guard) => Call::StopUnit(timer.clone(), *guard).sentence(),
             Self::Fail(why) => format!("Stops, because {why}."),
         }
     }
@@ -658,8 +691,9 @@ impl Action {
 
 /// The rights that a fix needs, beside its saved state and its undo timer.
 ///
-/// Nothing grants or limits a right with this data yet. The helper runs each fix as full root today, so
-/// a fix can do more than its folders and capabilities say, and [`Rights::today`] tells the person so.
+/// The unit of the firewall fix grants exactly these rights, and `crates/helper/tests/units.rs` compares
+/// the two. Nothing limits the other fixes yet: each runs as full root, so it can do more than its folders
+/// and capabilities say. [`Rights::today`] tells the person which of the two holds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Rights {
     /// The folders in which the fix writes, makes or removes a file or a folder.
@@ -672,7 +706,11 @@ pub struct Rights {
     pub today: &'static str,
 }
 
-/// [`Rights::today`] of every fix, until a service of its own limits one.
+/// [`Rights::today`] of a fix whose service has limits.
+const OWN_SERVICE: &str = "On the server, a service of its own holds this fix to these folders and \
+                           capabilities, beside its saved state and its undo timer.";
+
+/// [`Rights::today`] of a fix whose service has no limits yet.
 const NO_LIMIT: &str = "Seawall's helper runs as root with no other limit today, so nothing holds \
                         this fix to these folders and capabilities.";
 
@@ -893,12 +931,13 @@ impl Recipe {
             why: "Addresses that do not need the port can open a connection to it.",
             worst_effect: StepType::FirewallRestrictPort.worst_effect(),
             rights: Rights {
-                // The lock of the table files is in the first folder, and so is the second folder.
-                folders: &["/etc/seawall-target", TABLES_DIR],
+                // The folder above holds the approvers file and the login keys, so the install makes this
+                // one and the lock file beside it, and the fix makes neither.
+                folders: &[TABLES_DIR],
                 capabilities: &["CAP_NET_ADMIN"],
                 sentence: "This fix can change every firewall rule, network address and route of \
                            the machine.",
-                today: NO_LIMIT,
+                today: OWN_SERVICE,
             },
             before: vec![
                 Action::Check(Check::TableAbsent(table.clone())),
@@ -936,6 +975,14 @@ impl Recipe {
                 word.to_string(),
             )),
             _ => None,
+        }
+    }
+
+    /// The undo timer of the plan.
+    pub fn undo_timer(&self, plan: &PlanId) -> UndoTimer {
+        match &self.subject {
+            Subject::Table(_) => UndoTimer::Firewall(plan.clone()),
+            Subject::Ssh | Subject::Account(_) => UndoTimer::Transient(plan.clone()),
         }
     }
 
@@ -1098,12 +1145,13 @@ impl Recipe {
             }
         }
         if let Some(delay) = guard {
-            let timer = [
-                Action::StartTimer(plan.clone(), delay),
-                Action::Stop(plan.clone(), Guard::Timer),
-                Action::Stop(plan.clone(), Guard::Service),
+            let timer = self.undo_timer(plan);
+            let actions = [
+                Action::StartTimer(timer.clone(), delay),
+                Action::Stop(timer.clone(), Guard::Timer),
+                Action::Stop(timer, Guard::Service),
             ];
-            text.list("timer", &timer);
+            text.list("timer", &actions);
         }
         text.0
     }
@@ -1189,8 +1237,10 @@ impl Text {
             Action::MakeFolder(folder) | Action::SyncFolder(folder) => {
                 self.value("folder", folder.path());
             }
-            Action::StartTimer(plan, delay) => self.call(&Call::StartTimer(plan.clone(), *delay)),
-            Action::Stop(plan, guard) => self.call(&Call::StopUnit(plan.clone(), *guard)),
+            Action::StartTimer(timer, delay) => {
+                self.call(&Call::StartTimer(timer.clone(), *delay));
+            }
+            Action::Stop(timer, guard) => self.call(&Call::StopUnit(timer.clone(), *guard)),
             Action::Fail(reason) => self.value("reason", reason),
         }
     }
@@ -1509,12 +1559,13 @@ pub fn judge_drop_ins(output: Option<&str>) -> Result<(), String> {
     ))
 }
 
-/// The text of `/proc/self/mountinfo`, or `None` when it cannot be read. The boot unit must not
+/// The text of `/proc/1/mountinfo`, the mounts of the target, or `None` when it cannot be read. The
+/// mounts of the helper itself can be those of its service. The boot unit must not
 /// start before the helper or the table files are there. It waits for no mount, because a mount can
 /// need the network, and the unit comes before it.
 pub fn judge_mounts(mounts: Option<&str>) -> Result<(), String> {
     let Some(mounts) = mounts else {
-        return Err("cannot read /proc/self/mountinfo".to_string());
+        return Err("cannot read /proc/1/mountinfo".to_string());
     };
     for path in [HELPER_PATH, TABLES_DIR] {
         if let Some(at) = own_mount(mounts, path) {
@@ -1528,7 +1579,7 @@ pub fn judge_mounts(mounts: Option<&str>) -> Result<(), String> {
     Ok(())
 }
 
-/// The mount of its own that holds `dir`, from the text of `/proc/self/mountinfo`. The mounts at
+/// The mount of its own that holds `dir`, from the text of `/proc/1/mountinfo`. The mounts at
 /// `/`, `/usr` and `/etc` do not count: the system has them before it starts any unit.
 fn own_mount<'a>(mounts: &'a str, dir: &str) -> Option<&'a str> {
     mounts

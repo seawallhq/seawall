@@ -1,8 +1,9 @@
 //! The kinds of fix. The helper keeps the state of each kind in a folder of its own, so that a fault
-//! in one kind cannot change what another kind puts back. The three kinds still run in one program
-//! with every right of root, so this limits a fault of the code and not a helper that somebody took
-//! over.
+//! in one kind cannot change what another kind puts back. The service of the firewall fix can write only
+//! the folder of its own kind. The other two kinds still run with every right of root, so there this
+//! limits a fault of the code and not a helper that somebody took over.
 
+use protocol::recipe::{PlanId, UndoTimer};
 use protocol::steps::StepType;
 
 /// A kind of fix.
@@ -27,6 +28,14 @@ impl Kind {
             Self::Ssh => "ssh",
             Self::Account => "account",
             Self::Firewall => "firewall",
+        }
+    }
+
+    /// The undo timer of a plan of the kind.
+    pub fn undo_timer(self, plan: &PlanId) -> UndoTimer {
+        match self {
+            Self::Ssh | Self::Account => UndoTimer::Transient(plan.clone()),
+            Self::Firewall => UndoTimer::Firewall(plan.clone()),
         }
     }
 

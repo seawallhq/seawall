@@ -14,7 +14,7 @@
 use crate::plan_block::{PlanBlock, format_utc};
 use crate::recipe::{
     Action, Call, Check, DROP_IN_DIR, Difference, Folder, Guard, HELPER_PATH, Keep, NFTABLES_UNIT,
-    Place, PlanId, Prior, Recipe, Table,
+    Place, PlanId, Prior, Recipe, Table, UndoTimer,
 };
 use crate::steps::StepType;
 use crate::tables::Program;
@@ -683,10 +683,10 @@ impl Form<'_> {
                 vec![format!("{who}{command}")]
             }
             Action::SyncFolder(folder) => vec![format!("{who}sync {}", folder.path())],
-            Action::StartTimer(plan, delay) => {
-                self.call(&Call::StartTimer(plan.clone(), *delay), who)
+            Action::StartTimer(timer, delay) => {
+                self.call(&Call::StartTimer(timer.clone(), *delay), who)
             }
-            Action::Stop(plan, guard) => self.call(&Call::StopUnit(plan.clone(), *guard), who),
+            Action::Stop(timer, guard) => self.call(&Call::StopUnit(timer.clone(), *guard), who),
             Action::Fail(why) => vec![format!("echo {} >&2; exit 1", quoted(why))],
         }
     }
@@ -748,13 +748,18 @@ impl Form<'_> {
     fn start_timer(&self, delay: u32, restart: &str) -> Option<Part> {
         let more =
             format!("Do the next steps within this time. After an error, stop here. {restart}");
-        self.part(&Action::StartTimer(self.plan.clone(), delay), &more)
+        self.part(&Action::StartTimer(self.undo_timer(), delay), &more)
+    }
+
+    /// The timer whose name and command [`Form::words`] replaces, the same for every fix.
+    fn undo_timer(&self) -> UndoTimer {
+        UndoTimer::Transient(self.plan.clone())
     }
 
     fn stop_timer(&self) -> Vec<String> {
         [Guard::Timer, Guard::Service]
             .iter()
-            .flat_map(|guard| self.action(&Action::Stop(self.plan.clone(), *guard), SUDO))
+            .flat_map(|guard| self.action(&Action::Stop(self.undo_timer(), *guard), SUDO))
             .collect()
     }
 

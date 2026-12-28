@@ -1,7 +1,7 @@
 #!/bin/sh
-# Starts the check service and the file reader with one right too many, and each program reader without
-# its right, one after another, and prints the answer of each. $1 is the text of call.pl. back.sh takes the drop-ins away. The agent runs it as
-# root.
+# Starts the check service, the file reader and the firewall fix with one right too many, and each program
+# reader without its right, one after another, and prints the answer of each. $1 is the text of call.pl.
+# back.sh takes the drop-ins away. The agent runs it as root.
 set -eu
 # with <service> <directive>...: the service has these directives too.
 with() {
@@ -46,3 +46,18 @@ with read-firewall CapabilityBoundingSet= AmbientCapabilities=
 fact firewall_input
 with read-firewall TemporaryFileSystem=
 fact firewall_input
+# fix: a call with no signed plan. The service looks at its own rights first.
+fix() {
+  said=$(runuser -u seawall-write -- /usr/local/sbin/seawall-helper ask \
+    apply firewall_restrict_port 8080 10.0.0.0/8 sandbox 30 </dev/null 2>&1) && code=0 || code=$?
+  echo "fix-firewall: $code $said"
+}
+with fix-firewall CapabilityBoundingSet=CAP_KILL
+fix
+with fix-firewall BindReadOnlyPaths=/proc
+fix
+# The folders of the unit that are empty, without /run.
+empty=$(sed -n 's/^TemporaryFileSystem=//p' /etc/systemd/system/seawall-fix-firewall@.service)
+with fix-firewall TemporaryFileSystem= "TemporaryFileSystem=$(echo "$empty" | sed 's|/run:ro ||')" \
+  BindReadOnlyPaths=/run
+fix
