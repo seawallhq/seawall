@@ -218,7 +218,7 @@ A copy is a virtual machine on a Linux machine of the operator, the copy machine
 | --- | --- | --- |
 | The way in for copies on a server | Pass on or hold back signed plans and the sorted data | Read a file without a signed plan |
 | The sorter on a server, which replaces secrets | Send what this signed copy is allowed to read, unsorted | Open a file itself |
-| The file reader for copies on a server | Read every file, except those that its unit hides, when the flaw is before or in the check of the signature | Change a file outside its own state folder |
+| The file reader for copies on a server | Read every file, except those that its unit hides. With a flaw before or in the check of the signature, the attacker needs no signed plan | Change a file outside its own state folder |
 | The service `seawall-copyd` on the copy machine | Read all copies there, and lie about their state, the trials and the deletion | Make a server accept a plan that nobody signed. For a copy from a backup, this service itself checks the plan |
 | The SSH key for copies, or the service `seawall-copy-pull` that holds it | Use a plan that a person signed, with all its readings | Get more than the plan allows. Change a server |
 | The package download, `seawall-copy-fetch` | Offer false packages | Pass the signature check in the copy |
@@ -248,7 +248,7 @@ These limits stay:
 *   Program code in a folder that a person signed for leaves after the replacement and the search. Its other text is not judged. A named text file, or one of a named kind, is treated the same way unless its name says settings or logins. A secret there that no list, form or rule recognizes leaves readable, also when its key is called `password`. The card counts the keys that sound like a secret.
 *   No rule lets out a private key or a password hash. A folder below `/home` also needs a change by root on the server.
 *   An exported database structure leaves with the real names of its tables, columns, types and accounts. Its default values are judged like settings. The bodies of its functions, views, triggers and events are treated like program code, with the same limit.
-*   Host names, domains and the server's own addresses stay real in a copy. A reader learns whose server it is.
+*   Host names, domains and the server's own addresses stay real in a copy. A reader learns whose server it is. A domain can also be the name of a person.
 *   For a copy from a backup, real data passes through the memory of the copy machine and one encrypted working file there.
 *   The test of the closed network runs once, before content goes in, and covers normal traffic. A flaw in QEMU or in the kernel can still open the network. Without hardware virtualization, QEMU itself promises no separation.
 *   The deletion does not cover a snapshot or a backup that includes the memory of the copy machine. It also leaves out the database files that a person put on the server, and content that a person took out. The copy machine must not hibernate. The lists of file and folder names stay with the record.
