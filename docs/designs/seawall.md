@@ -2450,8 +2450,12 @@ The data is a library that reads the record itself, checks every line and folds 
     *   The form.
         One request for each connection, HTTP/1.1 only, no chunked body, a head of at most 16 KiB and 64 fields, and a body of at most 4 KiB.
         A whole request has 10 seconds, and so has a whole answer.
-        A connection without a place gets one write from the accept loop, which never waits for a client.
-        On Linux, up to 4096 connections wait for that loop, and not the 128 of the standard library, so one process of another user does not crowd out the person.
+        Four threads accept connections, and a connection without a place gets one write from such a thread, which never waits for a client.
+        On Linux, up to 4096 connections wait for these threads, and not the 128 of the standard library.
+        When that queue is full, the system drops new connections, those of the person too, and the person's system tries again only after longer and longer pauses.
+        The four threads, and the look at a closed connection in `caller.rs`, empty the queue faster than one process of another user fills it.
+        Several such processes together can still fill it, and the page then loads some seconds late.
+        A longer queue only delays the drops.
     *   The routes.
         The files of the page, `POST /api/session`, `GET /api/state`, `GET /api/server/<name>` and `POST /api/end`.
         There is none for approve, undo, decline, stop or resume.
@@ -2475,13 +2479,16 @@ The data is a library that reads the record itself, checks every line and folds 
     A second use of a code ends the session and tells the terminal, also when the session has ended before.
     The clock also runs while the machine sleeps.
 *   `crates/web/src/caller.rs` (Create): the user check.
-    On Linux, the program asks the kernel for the client's end of the one connection, over `NETLINK_SOCK_DIAG`, by its exact addresses and ports.
-    It does not read `/proc/net/tcp`: the kernel walks its whole table for each read, and one process of another user that opens connections without a pause then stops the page.
+    On Linux, the program first looks with one `poll` whether the client has closed its end, and refuses such a connection.
+    That look costs much less than the question to the kernel, and it can only refuse, because the question refuses a closed connection too.
+    Then the program asks the kernel for the client's end of the one connection, over `NETLINK_SOCK_DIAG`, by its exact addresses and ports.
+    It does not read `/proc/net/tcp`: the kernel walks its whole table for each read.
+    With such a read for each connection, one process of another user that opens and closes connections without a pause stops the page, unless the closed ones are refused before it.
     Before Linux 6.9, one lock of the whole machine (`sock_diag_mutex`) guards the question, and any user can hold it for many seconds with one call.
     The page then waits until that program ends, and nobody gets in.
     This is a known limit: Debian 13 has Linux 6.12, and Ubuntu 24.04 has 6.8 with a newer kernel to install.
     A question from another thread waits for the same lock.
-    One read of `/proc/net/tcp` for many connections needs no lock, but one process that connects without a pause still stopped the page in a trial.
+    One read of `/proc/net/tcp` for many connections needs no lock, but one process that connects without a pause still stopped the page in a trial that did not refuse closed connections first.
     Only an established connection of the own user passes, because the kernel gives user 0 for a closed one.
     No entry and every error mean no.
     At the start, the program asks for a connection to itself, and does not start when the kernel gives no answer or another user.

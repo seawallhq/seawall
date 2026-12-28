@@ -3,8 +3,9 @@
 //! On Linux, the kernel says who owns a connection of this machine, so the server can refuse every
 //! other user before it reads a byte. The program asks for the one connection by the addresses and
 //! ports of both its ends (`NETLINK_SOCK_DIAG`, sock_diag(7)). It does not read the list in
-//! `/proc/net/tcp`: the kernel walks its whole table for each read of that, and another user who
-//! opens connections without a pause then stops the page.
+//! `/proc/net/tcp`: the kernel walks its whole table for each read of that. With such a read for each
+//! connection, another user who opens and closes connections without a pause stops the page, unless
+//! the closed ones are refused before it.
 //!
 //! Before Linux 6.9, one lock of the whole machine guards these questions, and every user can hold it
 //! for many seconds with one call. The question then waits, and the page with it. Another thread
@@ -106,8 +107,10 @@ mod message {
 mod system {
     use std::io;
     use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4, TcpListener, TcpStream};
-    use std::os::fd::AsRawFd;
+    use std::os::fd::{AsFd, AsRawFd};
 
+    use nix::libc;
+    use nix::poll::{PollFd, PollFlags, PollTimeout, poll};
     use nix::sys::socket::{
         AddressFamily, MsgFlags, NetlinkAddr, SockFlag, SockProtocol, SockType, recv, sendto,
         socket,
@@ -158,7 +161,24 @@ mod system {
         Err(io::Error::other("the kernel names another user"))
     }
 
+    /// Whether the client has not closed its end yet. An error is a no. It looks at the state of the
+    /// connection, so bytes that the client sent before do not hide the close.
+    fn is_open(stream: &TcpStream) -> bool {
+        // `nix` has no name for this flag, so only the count of the answer can be read.
+        let closed = PollFlags::from_bits_retain(libc::POLLRDHUP);
+        poll(
+            &mut [PollFd::new(stream.as_fd(), closed)],
+            PollTimeout::ZERO,
+        ) == Ok(0)
+    }
+
     pub(crate) fn is_own(stream: &TcpStream, uid: u32) -> bool {
+        // This look costs much less than the question, and a program that connects without a pause
+        // leaves many closed connections. It can only refuse: an open connection still gets the
+        // question, and the question refuses a closed one too.
+        if !is_open(stream) {
+            return false;
+        }
         // The client's end is the other end of this one.
         ends(stream).is_ok_and(|(server, client)| matches!(ask(client, server, uid), Ok(true)))
     }
