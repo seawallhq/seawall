@@ -1295,14 +1295,20 @@ The database is a SQLite file with a write-ahead log, and the reader takes both 
 The files are `rpmdb.sqlite` and `rpmdb.sqlite-wal`, in `/var/lib/rpm` on release 9 and in `/usr/lib/sysimage/rpm` on release 10.
 The helper takes no lock, so rpm can write during the read.
 It reads both files whole, then again piece by piece against the first copy, and compares the device, the inode, the size and the times of each file from before and after.
-When something differs, it tries again, 3 times in all, and then the read fails.
+When something differs, it waits 200 ms and tries again, 3 times in all, and then the read fails.
+A missing main file counts as a failed try too, because a rebuild of the database moves the old folder away before the new one takes its place.
 The bytes alone are not enough, because rpm empties the log, and a page can change and change back between two reads.
 A write in the same clock tick as the last write before the read can still stay unseen.
 A mix of two lists then needs the whole first read and several transactions inside that tick.
 The reader refuses every form that it does not know, and a database with no package.
-Its limits are 128 MiB for the main file, 64 MiB for the log, 8 MiB for a row and 10,000 packages, and it reads each page once.
+Its limits are 256 MiB for the main file, 64 MiB for the log, 8 MiB for a row and 10,000 packages, and it reads each page once.
 During a large update of release 9, the log can be longer than its limit, so the packages cannot be read until the update ends.
-The main file keeps its free pages, so after such an update a server with very many packages can stay over the limit.
+The main file keeps its free pages.
+On release 10, a server with 1,347 packages, all installed again in one update, had a file of 148 MiB, which is below the limit.
+With both files near their limits, the read took 328 MiB of memory at its peak.
+The units of the reads set no limit for the memory.
+A log with an incomplete last frame or an invalid header is an error.
+SQLite reads on without that part, but a commit can be lost there.
 
 The base design's 7 facts keep their logic, in the modules `os_release`, `sshd`, `passwd_shadow`, `dpkg_status`, `ss` and `nft`.
 

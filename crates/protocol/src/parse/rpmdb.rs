@@ -6,17 +6,22 @@
 //! that rpm uses (<https://sqlite.org/fileformat2.html>), and any other form is an error. So another
 //! kind of database is never an empty list.
 //!
-//! The log counts as SQLite reads it. Its frames count from the start while the salts are those of
-//! its header and the running checksum is right. The first other frame ends that part, and this is
+//! The frames of a sound log count as SQLite counts them: from the start, while the salts are those
+//! of the header and the running checksum is right. The first other frame ends that part, and this is
 //! no error: rpm starts the log again from its beginning and leaves old frames behind the new ones.
 //! Frames after the last commit do not count.
+//!
+//! A log with an incomplete last frame or an invalid header is an error here, although SQLite reads
+//! on. SQLite drops the incomplete frame, or takes no frame at all from the log. But a file that is
+//! cut or unknown does not show whether a commit is lost, and an old list could hide a weak package.
+//! So the answer must be "not sure". The next write of rpm makes the log sound again.
 //!
 //! The input is not trusted, so the work has limits. Each page counts once, for the trees and the
 //! overflow chains together, so no loop is possible. The limits come from measured servers:
 //!
 //! *   [`MAX_MAIN`]: 1,347 packages, all installed again in one update, gave a file of 148 MiB on
-//!     release 10, which is over the limit. On release 9, 1,256 packages gave 114 MiB. The file does
-//!     not get smaller, because its free pages stay in it.
+//!     release 10. On release 9, 1,256 packages gave 114 MiB. The file does not get smaller, because
+//!     its free pages stay in it.
 //! *   [`MAX_LOG`]: the log is empty after an update. During one, it reached 42 MiB on release 10. On
 //!     release 9, it can reach 929 MiB, more than a small server has memory for. There the list
 //!     cannot be read until the update ends.
@@ -27,7 +32,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use super::ParseError;
 
 /// The most bytes of the main file.
-pub const MAX_MAIN: usize = 128 << 20;
+pub const MAX_MAIN: usize = 256 << 20;
 /// The most bytes of the log.
 pub const MAX_LOG: usize = 64 << 20;
 /// The most bytes of one row, with the few bytes in front of its header block.

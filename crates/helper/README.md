@@ -555,7 +555,8 @@ So `nft -f` on the file itself replaces the table in one transaction.
     No fact is only declared now.
     `rpm_packages` reads the RPM database, and no fact uses it yet.
 *   [src/rpmdb.rs](src/rpmdb.rs): the folder of the RPM database on each release, and the read of its two files while rpm can write them.
-    It reads both files twice and compares the bytes and the file times, and tries again when they differ.
+    It reads both files twice and compares the bytes and the file times.
+    When they differ or the main file is missing, it tries again after a short pause.
     It builds on every host, and its unit tests let a simulated writer change the files between the pieces of a read.
 *   [src/files.rs](src/files.rs): the reads of `config_value`, `pam_stack` and `limits`.
     It holds which files each fact opens, in which order, and what a missing file means.

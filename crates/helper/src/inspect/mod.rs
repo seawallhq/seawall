@@ -334,6 +334,10 @@ impl rpmdb::Files for RpmFiles<'_> {
         let stamp = self.fd(part)?.map(|fd| fsops::stamp(&fd)).transpose();
         stamp.map_err(|e| format!("{} cannot be read: {e}", part.name()))
     }
+
+    fn pause(&self) {
+        std::thread::sleep(PAUSE);
+    }
 }
 
 /// Gives the header block of each installed package to `header` and returns what it made of them, on a

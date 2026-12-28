@@ -11,6 +11,9 @@
 //! between two reads, and a page can change and change back. The stamps alone miss a write in the same
 //! clock tick as the last write before the first stamp, at most 10 ms, and there the bytes still help.
 //! A mix then needs the first read and several transactions inside that one tick.
+//!
+//! A try fails when something differs, and also when the main file is missing: a rebuild of the
+//! database moves the old folder away before the new one takes its place.
 
 use std::io::{self, ErrorKind, Read};
 use std::path::Path;
@@ -77,6 +80,8 @@ pub trait Files {
     fn open(&self, part: Part) -> Result<Option<impl Read>, String>;
     /// The stamp of a file.
     fn stamp(&self, part: Part) -> Result<Option<Stamp>, String>;
+    /// Waits before a new try, so that a short write of rpm can end.
+    fn pause(&self);
 }
 
 /// The folder of the database on a release of the Red Hat family, such as `rocky 9.9`.
@@ -96,44 +101,53 @@ pub fn read<T>(
     files: &impl Files,
     header: impl FnMut(&[u8]) -> Result<T, ParseError>,
 ) -> Result<Vec<T>, String> {
-    for _ in 0..TRIES {
-        let before = stamps(files)?;
-        let main = whole(files, Part::Main, before.0.size)?;
-        let log = whole(files, Part::Log, before.1.map_or(0, |stamp| stamp.size))?;
-        if is_same(files, Part::Main, &main)?
-            && is_same(files, Part::Log, &log)?
-            && stamps(files)? == before
-        {
-            return packages(&main, &log, header).map_err(|e| e.0.to_string());
+    let mut tries = 1;
+    loop {
+        let why = match copies(files)? {
+            Ok((main, log)) => return packages(&main, &log, header).map_err(|e| e.0.to_string()),
+            Err(why) => why,
+        };
+        if tries == TRIES {
+            return Err(why);
         }
+        files.pause();
+        tries += 1;
     }
-    Err("the RPM database changed during the read".to_string())
+}
+
+/// The main file and the log.
+type Copies = (Vec<u8>, Vec<u8>);
+
+/// One try to copy both files as they were at one moment. The inner error is the reason of a failed
+/// try, and a new one can succeed. The outer error is final.
+fn copies(files: &impl Files) -> Result<Result<Copies, String>, String> {
+    let before = stamps(files)?;
+    let Some(stamp) = before.0 else {
+        return Ok(Err(Part::Main.cannot(&"it does not exist")));
+    };
+    let main = whole(files, Part::Main, stamp.size)?;
+    let log = whole(files, Part::Log, before.1.map_or(0, |stamp| stamp.size))?;
+    let is_one_moment = is_same(files, Part::Main, &main)?
+        && is_same(files, Part::Log, &log)?
+        && stamps(files)? == before;
+    Ok(if is_one_moment {
+        Ok((main, log))
+    } else {
+        Err("the RPM database changed during the read".to_string())
+    })
 }
 
 /// The stamps of the main file and of the log.
-fn stamps(files: &impl Files) -> Result<(Stamp, Option<Stamp>), String> {
-    let main = files.stamp(Part::Main)?.ok_or_else(missing)?;
-    Ok((main, files.stamp(Part::Log)?))
+fn stamps(files: &impl Files) -> Result<(Option<Stamp>, Option<Stamp>), String> {
+    Ok((files.stamp(Part::Main)?, files.stamp(Part::Log)?))
 }
 
-fn missing() -> String {
-    Part::Main.cannot(&"it does not exist")
-}
-
-/// Opens a file for one read. A missing log is `None`.
-fn open(files: &impl Files, part: Part) -> Result<Option<impl Read>, String> {
-    match files.open(part)? {
-        None if part == Part::Main => Err(missing()),
-        file => Ok(file),
-    }
-}
-
-/// All bytes of a file, none for a missing log. `size` is only a guess that saves memory.
+/// All bytes of a file, none for a missing one. `size` is only a guess that saves memory.
 fn whole(files: &impl Files, part: Part, size: u64) -> Result<Vec<u8>, String> {
     let limit = part.limit();
     let size = usize::try_from(size).map_or(limit, |size| size.min(limit));
     let mut bytes = Vec::with_capacity(size + 1);
-    if let Some(file) = open(files, part)? {
+    if let Some(file) = files.open(part)? {
         file.take(limit as u64 + 1)
             .read_to_end(&mut bytes)
             .map_err(|e| part.cannot(&e))?;
@@ -146,7 +160,7 @@ fn whole(files: &impl Files, part: Part, size: u64) -> Result<Vec<u8>, String> {
 
 /// Whether a file still has the bytes of the first read.
 fn is_same(files: &impl Files, part: Part, first: &[u8]) -> Result<bool, String> {
-    match open(files, part)? {
+    match files.open(part)? {
         Some(file) => has_bytes(file, first).map_err(|e| part.cannot(&e)),
         None => Ok(first.is_empty()),
     }
@@ -190,6 +204,8 @@ mod tests {
         Write(Part, usize, Vec<u8>),
         /// Leaves no byte of the log.
         CutLog,
+        /// Takes the main file away until the next pause of the reader.
+        HideMain,
     }
 
     /// What the writer does after each piece that the reader gets.
@@ -205,6 +221,9 @@ mod tests {
         pieces: Cell<usize>,
         /// How often the reader opened the main file.
         opened: Cell<usize>,
+        /// Whether the main file is missing.
+        is_hidden: Cell<bool>,
+        pauses: Cell<usize>,
         writer: RefCell<Writer<'a>>,
     }
 
@@ -220,6 +239,8 @@ mod tests {
                 has_stamps,
                 pieces: Cell::new(0),
                 opened: Cell::new(0),
+                is_hidden: Cell::new(false),
+                pauses: Cell::new(0),
                 writer: RefCell::new(Box::new(writer)),
             }
         }
@@ -237,6 +258,7 @@ mod tests {
                     files[Part::Log as usize].clear();
                     Part::Log
                 }
+                Step::HideMain => return self.is_hidden.set(true),
             };
             if self.has_stamps {
                 let mut stamps = self.stamps.get();
@@ -274,6 +296,9 @@ mod tests {
     impl Files for Disk<'_> {
         fn open(&self, part: Part) -> Result<Option<impl Read>, String> {
             if part == Part::Main {
+                if self.is_hidden.get() {
+                    return Ok(None);
+                }
                 self.opened.set(self.opened.get() + 1);
             }
             Ok(Some(Open {
@@ -284,6 +309,9 @@ mod tests {
         }
 
         fn stamp(&self, part: Part) -> Result<Option<Stamp>, String> {
+            if part == Part::Main && self.is_hidden.get() {
+                return Ok(None);
+            }
             let time = (0, self.stamps.get()[part as usize]);
             Ok(Some(Stamp {
                 device: 1,
@@ -292,6 +320,11 @@ mod tests {
                 modified: time,
                 changed: time,
             }))
+        }
+
+        fn pause(&self) {
+            self.pauses.set(self.pauses.get() + 1);
+            self.is_hidden.set(false);
         }
     }
 
@@ -408,6 +441,22 @@ mod tests {
         }
     }
 
+    /// The main file goes away before the read or at any point of it, and is back after one pause.
+    #[test]
+    fn a_main_file_that_is_missing_for_a_moment() {
+        let (main, want) = state(1);
+        let pieces = quiet_pieces(&main, &want);
+        for start in 0..=pieces {
+            let disk = Disk::new(&main, false, |piece| {
+                let is_turn = piece + 1 == start;
+                is_turn.then_some(Step::HideMain).into_iter().collect()
+            });
+            disk.is_hidden.set(start == 0);
+            assert!(blocks(&disk).as_ref() == Ok(&want), "{start}");
+            assert_eq!(disk.pauses.get(), 1, "{start}");
+        }
+    }
+
     /// Files of which one never ends.
     struct Endless {
         part: Part,
@@ -441,6 +490,8 @@ mod tests {
                 changed: (0, 0),
             }))
         }
+
+        fn pause(&self) {}
     }
 
     #[test]
