@@ -25,7 +25,7 @@ cargo run --locked -p lock-lab -- clean debian-13
 
 | Command | What it does |
 | --- | --- |
-| `clean <release> [<service>]` | Puts the locks on and takes the inventory of each service in four states: idle, with work open, after a reload with work open, and 20 times while short requests run. Each must be clean |
+| `clean <release> [<service>]` | Puts the locks on and takes the inventory of each service in four states: idle, with work open, after a reload during that work, and 20 times while short requests run. Each must be clean |
 | `cases <release> [<case>]` | Runs the cases of [tests/cases.toml](tests/cases.toml). Each one adds a thing or makes a lock looser. The inventory must name it, and must be clean again without it |
 | `faults <release>` | Runs three locks with a known fault. Each fault must show as a difference, and the whole lock must show none |
 | `compare <release> <service> <transcript> [<drop-in file>]` | Runs the service without a lock and with the drop-in file, prints the differences and writes the transcript as JSON. Without a file, it takes the lock of `tests/locks/` |
@@ -35,7 +35,7 @@ The last line of `clean`, `cases` and `faults` counts the good and the failed re
 
 The first run of a release builds its image, which takes some minutes. The image stays until `remove`. Docker keeps the layers in its build cache, which the lab does not empty, because other projects share it.
 
-The lab removes its container at the end. If something kills a run, the container stays. The next run of that release then refuses to start, and prints the command that removes the container.
+The lab removes its container at the end. If something kills a run, the container stays. The container can also stay if Docker does not answer in time at its start. The next run of that release then refuses to start, and prints the command that removes the container.
 
 Two more commands work in the container only. `inventory <service> <release> [--list <file>]` prints the whole inventory. `calls <service> <release>` prints the complete list of kernel calls of the lock.
 
@@ -81,6 +81,8 @@ The report also prints these things, which it does not compare:
 ## Limits
 
 *   The reviewed list allows every port, because a lock does not limit the network. So a new port is not named with it. The case `udp-port` uses a copy of the list that allows only the ports from before the case.
+*   The lab stops Exim and iscsid before each run. The results hold only while both are stopped.
+*   A reload of PHP-FPM ends its open pages, so the look after it finds no page open. MariaDB has no reload, so the lab restarts it. That ends its open query.
 *   The inventory does not see where an open connection or pipe goes. It counts them by type.
 *   It does not look at private mappings of files.
 *   The container runs are not in CI. `scripts/check.sh` runs the comparison and the readers on made-up input.

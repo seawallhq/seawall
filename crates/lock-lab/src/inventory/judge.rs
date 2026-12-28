@@ -96,7 +96,7 @@ pub struct UnitFacts {
     /// The value of `SystemCallFilter`, one word for each call.
     pub filter: Vec<String>,
     pub settings: BTreeMap<String, String>,
-    /// The commands that run with `+`, so without the lock.
+    /// The commands that run outside the lock, such as one with `+`.
     pub outside: Vec<String>,
 }
 

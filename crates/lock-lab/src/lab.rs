@@ -143,6 +143,43 @@ until ls -l /proc/[0-9]*/fd 2>/dev/null | grep -q /var/lib/nginx/body/ &&
 do sleep 0.2; done'
 ";
 
+/// What a reload does to the open work of a service: the name of the state, a script that waits
+/// before the look, and a script that fails after the look when the work is not as the name says.
+fn after_reload(service: Service) -> (&'static str, &'static str, &'static str) {
+    // Only `curl` itself counts, because the shell of [`WORK`] has the same addresses in its text.
+    const OPEN: &str = "after a reload with work open";
+    match service {
+        Service::Nginx => (
+            OPEN,
+            "true",
+            "pgrep -ax curl | grep 'http://127.0.0.1/large.bin' &&
+             pgrep -ax curl | grep upload.bin &&
+             ls -l /proc/[0-9]*/fd 2>/dev/null | grep /var/lib/nginx/body/",
+        ),
+        Service::Haproxy => (
+            OPEN,
+            "true",
+            "pgrep -ax curl | grep 'http://127.0.0.1:8080/large.bin'",
+        ),
+        // PHP-FPM ends its workers at once, and with them the page that is open.
+        Service::Php => (
+            "after a reload that ended its open page",
+            "timeout 20 sh -c 'while pgrep -ax curl | grep session.php; do sleep 0.2; done'",
+            "true",
+        ),
+        Service::Postgresql => (
+            OPEN,
+            "true",
+            "runuser -u postgres -- psql -Atc 'select query from pg_stat_activity' | grep '^select pg_sleep'",
+        ),
+        Service::Mariadb => (
+            "after a restart, because it has no reload",
+            "true",
+            "test \"$(systemctl show mariadb -p CanReload --value)\" = no",
+        ),
+    }
+}
+
 const SHORT_REQUESTS: &str = "
 while :; do
     curl -s -o /dev/null http://127.0.0.1/page.html
@@ -156,8 +193,8 @@ done
 
 const STOP_WORK: &str = "pkill -x curl || true; pkill -x psql || true; pkill -x mariadb || true";
 
-/// Each service must be clean when it is idle, at work, after a reload with work open, and while
-/// many short requests start and end processes.
+/// Each service must be clean when it is idle, at work, after a reload that comes during the work,
+/// and while many short requests start and end processes.
 pub fn clean(release: Release, only: Option<Service>) -> Result<(), String> {
     let machine = Machine::start(release)?;
     let services = locked_services(&release, only);
@@ -182,8 +219,15 @@ pub fn clean(release: Release, only: Option<Service>) -> Result<(), String> {
             &format!("timeout 40 systemctl reload-or-restart '{unit}'"),
             SHORT,
         )?;
-        let state = "after a reload with work open";
-        results.clean(&name(*service, state), &look(&machine, *service, None)?);
+        let (state, before, after) = after_reload(*service);
+        machine.shell(before, SHORT)?;
+        let look = look(&machine, *service, None)?;
+        // Work that is open after the look was open during it.
+        let problem = match machine.shell(after, SHORT) {
+            _ if look.code != Some(CLEAN) => Some(look.to_string()),
+            result => result.err(),
+        };
+        results.add(&name(*service, state), problem);
     }
     machine.shell(STOP_WORK, SHORT)?;
     machine.background(SHORT_REQUESTS)?;

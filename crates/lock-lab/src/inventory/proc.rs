@@ -640,4 +640,25 @@ mod tests {
         assert_eq!(open, ["tcp 80", "udp 53"]);
         assert_eq!(sockets(&tables).unwrap()["9"], "udp6");
     }
+
+    #[test]
+    fn a_signal_needs_the_right_or_an_equal_account() {
+        let with = |uids: [u32; 4], rights: u64| Status {
+            uids,
+            permitted: rights,
+            ..Status::default()
+        };
+        let other = with([1, 2, 3, 4], 0);
+        // The real and the effective account count against the real and the saved one of the other.
+        for (who, may) in [
+            (with([9; 4], 1 << 5), true),
+            (with([1, 9, 9, 9], 0), true),
+            (with([9, 1, 9, 9], 0), true),
+            (with([3, 9, 9, 9], 0), true),
+            (with([9, 3, 9, 9], 0), true),
+            (with([2, 4, 1, 3], 1 << 6), false),
+        ] {
+            assert_eq!(who.may_signal(&other), may, "{who:?}");
+        }
+    }
 }

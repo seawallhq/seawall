@@ -175,7 +175,96 @@ struct Unit {
     main: u32,
 }
 
-/// The commands of a unit that run with `+`, from the output of `systemctl cat`.
+/// The blanks between the words of a command, as systemd has them.
+const BLANKS: [char; 4] = [' ', '\t', '\n', '\r'];
+
+/// The character of an escape such as `\x2b`, and the text after it. `text` starts behind the
+/// backslash.
+fn escaped(text: &str) -> Option<(char, &str)> {
+    let first = text.chars().next()?;
+    let (skip, digits, base) = match first {
+        'x' => (1, 2, 16),
+        'u' => (1, 4, 16),
+        'U' => (1, 8, 16),
+        '0'..='7' => (0, 3, 8),
+        // The others give no mark of a command, so their value does not matter here.
+        _ => return Some((first, &text[first.len_utf8()..])),
+    };
+    let number = text.get(skip..skip + digits)?;
+    let c = char::from_u32(u32::from_str_radix(number, base).ok()?)?;
+    Some((c, &text[skip + digits..]))
+}
+
+/// The first word of a command without its quotes and escapes, and the text after the word. systemd
+/// drops a line with an unknown escape or an open quote, and this reads it as well as it can: at
+/// worst, the inventory names a command that never runs.
+fn word(text: &str) -> (String, &str) {
+    let mut out = String::new();
+    let mut quote = None;
+    let mut rest = text;
+    while let Some(c) = rest.chars().next() {
+        let after = &rest[c.len_utf8()..];
+        rest = after;
+        match quote {
+            _ if c == '\\' => {
+                if let Some((c, after)) = escaped(after) {
+                    out.push(c);
+                    rest = after;
+                }
+            }
+            Some(open) if c == open => quote = None,
+            None if c == '"' || c == '\'' => quote = Some(c),
+            None if BLANKS.contains(&c) => break,
+            _ => out.push(c),
+        }
+    }
+    (out, rest.trim_start_matches(BLANKS))
+}
+
+/// The marks and the program at the start of a command, such as `+-` and `/usr/bin/a`.
+pub fn marks_and_program(command: &str) -> (String, String) {
+    let (word, _) = word(command);
+    let end = word.find(|c| !"-@:!|+".contains(c)).unwrap_or(word.len());
+    (word[..end].to_string(), word[end..].to_string())
+}
+
+/// The text after a sign that stands alone, or nothing when the text does not start with it.
+fn after_sign<'a>(text: &'a str, sign: &str) -> Option<&'a str> {
+    let after = text.strip_prefix(sign)?;
+    let rest = after.trim_start_matches(BLANKS);
+    (after.is_empty() || rest.len() < after.len()).then_some(rest)
+}
+
+/// The commands of one value. A `;` alone stands between two of them, and `\;` is an argument.
+fn split_commands(value: &str) -> Vec<&str> {
+    let mut commands = Vec::new();
+    let mut rest = value.trim_start_matches(BLANKS);
+    while !rest.is_empty() {
+        let (first, mut after) = word(rest);
+        if first == ";" {
+            rest = after;
+            continue;
+        }
+        let start = rest;
+        let mut end = start.len();
+        while !after.is_empty() {
+            if let Some(next) = after_sign(after, ";") {
+                end = start.len() - after.len();
+                after = next;
+                break;
+            }
+            after = after_sign(after, "\\;").unwrap_or_else(|| word(after).1);
+        }
+        commands.push(start[..end].trim_end_matches(BLANKS));
+        rest = after;
+    }
+    commands
+}
+
+/// The commands of a unit that run outside the lock, from the output of `systemctl cat`. These are
+/// the ones with `+`. systemd reads the marks of each command on a line, after it has taken the
+/// quotes and escapes away. With the old setting `PermissionsStartOnly=yes`, each command that is
+/// not in `ExecStart` runs without the limits on rights, calls and writes, so it counts too.
 pub fn commands_outside(unit: &str) -> Vec<String> {
     // A line that ends with a backslash goes on after the comments that follow it.
     let mut lines: Vec<String> = Vec::new();
@@ -184,10 +273,9 @@ pub fn commands_outside(unit: &str) -> Vec<String> {
         if line.trim_start().starts_with(['#', ';']) {
             continue;
         }
-        let (part, more) = match line.strip_suffix('\\') {
-            Some(part) => (part, true),
-            None => (line, false),
-        };
+        // Two backslashes at the end are one that is escaped, and join nothing.
+        let more = (line.len() - line.trim_end_matches('\\').len()) % 2 == 1;
+        let part = if more { &line[..line.len() - 1] } else { line };
         match lines.last_mut() {
             Some(last) if goes_on => {
                 last.push(' ');
@@ -198,27 +286,35 @@ pub fn commands_outside(unit: &str) -> Vec<String> {
         goes_on = more;
     }
     let mut commands: Vec<(String, String)> = Vec::new();
+    let mut start_only = false;
     for line in &lines {
         let Some((name, command)) = line.split_once('=') else {
             continue;
         };
         let (name, command) = (name.trim(), command.trim());
+        if name == "PermissionsStartOnly" {
+            // systemd passes over a value that it does not know.
+            match command.to_ascii_lowercase().as_str() {
+                "1" | "yes" | "y" | "true" | "t" | "on" => start_only = true,
+                "0" | "no" | "n" | "false" | "f" | "off" => start_only = false,
+                _ => {}
+            }
+        }
         if !name.starts_with("Exec") || !name.bytes().all(|b| b.is_ascii_alphanumeric()) {
             continue;
         }
         if command.is_empty() {
             commands.retain(|(n, _)| n != name);
         } else {
-            commands.push((name.to_string(), command.to_string()));
+            let each = split_commands(command).into_iter();
+            commands.extend(each.map(|c| (name.to_string(), c.to_string())));
         }
     }
-    let marks = |command: &str| {
-        let end = command.find(|c| !"-@:!|+".contains(c));
-        command[..end.unwrap_or(command.len())].contains('+')
-    };
     commands
         .into_iter()
-        .filter(|(_, command)| marks(command))
+        .filter(|(name, command)| {
+            (start_only && name != "ExecStart") || marks_and_program(command).0.contains('+')
+        })
         .map(|(name, command)| format!("{name}={command}"))
         .collect()
 }
@@ -555,7 +651,7 @@ impl Inventory<'_> {
         });
         let root_main = kinds.iter().any(|k| k.role == MAIN && k.status.uid() == 0);
         let others = self.others(unit, own, missing);
-        let seen: BTreeSet<Key> = kinds.iter().map(|k| k.key.clone()).collect();
+        let seen = kinds.clone();
         // The start and stop commands of root live shortly, so nobody sees them here. One look as
         // root with the upper limit of the unit stands for them.
         if let Some(main) = kinds.iter().find(|k| k.role == MAIN).filter(|_| !root_main) {
@@ -603,7 +699,7 @@ impl Inventory<'_> {
 
         // A kind of process that came up during the look, or a role of the list that did not run.
         let now = self.members(unit)?;
-        let new = |k: &Kind| !seen.contains(&k.key);
+        let new = |k: &Kind| came_up(&seen, k);
         for kind in self
             .settled(unit, &now, missing, new)
             .iter()
@@ -796,6 +892,13 @@ impl Inventory<'_> {
         }
         (report, code)
     }
+}
+
+/// Whether no look has seen a kind of process, because it came up afterwards.
+fn came_up(seen: &[Kind], kind: &Kind) -> bool {
+    !seen
+        .iter()
+        .any(|k| k.role == kind.role && k.key == kind.key)
 }
 
 /// Whether a control group is the one of the unit or lies below it.
@@ -1252,6 +1355,72 @@ mod tests {
                     # /b\n[Service]\nExecStartPre=\nExecStartPre = -+/bin/c \\\n  d\n\
                     ExecStop=/bin/e + f\n";
         assert_eq!(commands_outside(unit), ["ExecStartPre=-+/bin/c    d"]);
+        // systemd reads the marks of each command on a line, and after it has taken away quotes and
+        // escapes. An odd number of backslashes at the end joins two lines, an even one does not.
+        let rows = [
+            ("/bin/a ; +/bin/b x", &["+/bin/b x"][..]),
+            (
+                "+/bin/a x ; /bin/b ; ; -+/bin/c",
+                &["+/bin/a x", "-+/bin/c"],
+            ),
+            ("\"+/bin/a\" x", &["\"+/bin/a\" x"]),
+            ("-'+'/bin/a", &["-'+'/bin/a"]),
+            ("\\x2b/bin/a", &["\\x2b/bin/a"]),
+            ("\\053/bin/a", &["\\053/bin/a"]),
+            ("/bin/a \\; +/bin/b", &[]),
+            ("/bin/a ';' +/bin/b", &[]),
+            ("/bin/a '; +/bin/b'", &[]),
+            ("/bin/a x; +/bin/b", &[]),
+            ("/bin/a \\\\\nExecStop=+/bin/b", &["+/bin/b"]),
+        ];
+        let wrong = rows.iter().filter_map(|(value, outside)| {
+            let found = commands_outside(&format!("ExecStop={value}\n"));
+            let wanted: Vec<_> = outside.iter().map(|c| format!("ExecStop={c}")).collect();
+            (found != wanted).then_some((value, found))
+        });
+        assert_eq!(wrong.collect::<Vec<_>>(), []);
+        // With this old setting, only the commands of `ExecStart` have the lock.
+        let unit = |value: &str| {
+            let text = "ExecStart=/bin/a\nExecStop=/bin/b\nPermissionsStartOnly=no\n";
+            commands_outside(&format!("{text}PermissionsStartOnly = {value}\n"))
+        };
+        assert_eq!(unit("yes"), ["ExecStop=/bin/b"]);
+        assert_eq!(unit("no"), [""; 0]);
+    }
+
+    #[test]
+    fn a_kind_that_came_up_during_the_look_is_new() {
+        let tree = Tree::new("new-kind");
+        let list = List::tracked().unwrap();
+        let process = |pid: u32, uid: u32| {
+            tree.write(&format!("{pid}/status"), &status_text("p", uid, 0));
+            tree.path(&format!("{pid}/task/{pid}/status"));
+            tree.link(&format!("{pid}/root"), Path::new("/"));
+            for space in SPACES {
+                tree.link(&format!("{pid}/ns/{space}"), Path::new("a"));
+            }
+        };
+        let inventory = inventory(&tree, &list, "");
+        let kinds = |pids: &[u32]| {
+            let mut missing = Vec::new();
+            let kinds = inventory.kinds(7, pids, &mut missing);
+            assert!(missing.is_empty(), "{missing:?}");
+            kinds
+        };
+        for (pid, uid) in [(7, 0), (8, 5), (9, 5), (10, 6), (11, 0)] {
+            process(pid, uid);
+        }
+        let seen = kinds(&[7, 8]);
+        let new = |pids: &[u32]| -> Vec<u32> {
+            let now = kinds(pids);
+            let new = now.iter().filter(|k| came_up(&seen, k));
+            new.flat_map(|k| k.tasks.iter().map(|t| t.pid)).collect()
+        };
+        // One more of a known kind, then another account, then a worker that is like the main
+        // process.
+        assert_eq!(new(&[7, 8, 9]), [0; 0]);
+        assert_eq!(new(&[7, 8, 10]), [10]);
+        assert_eq!(new(&[7, 8, 11]), [11]);
     }
 
     #[test]

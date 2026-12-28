@@ -9,6 +9,8 @@ use std::path::Path;
 
 use serde::Serialize;
 
+use crate::inventory::marks_and_program;
+
 /// The result of one command of the unit, as systemd keeps it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Ran {
@@ -65,20 +67,17 @@ pub fn commands(text: &str) -> Result<Vec<Ran>, String> {
         .collect()
 }
 
-/// The programs of a unit that run inside its lock. `outside` has the commands with `+`, which do
+/// The programs of a unit that run inside its lock. `outside` has the commands that do
 /// not, such as `ExecStop=+/usr/bin/a stop`.
 pub fn programs_inside(commands: &[Ran], outside: &[String]) -> BTreeSet<String> {
-    let outside: BTreeSet<(&str, &str)> = outside
+    let outside: BTreeSet<(&str, String)> = outside
         .iter()
         .filter_map(|line| line.split_once('='))
-        .filter_map(|(setting, command)| {
-            let command = command.trim_start_matches(|c| "-@:!|+".contains(c));
-            Some((setting, command.split_whitespace().next()?))
-        })
+        .map(|(setting, command)| (setting, marks_and_program(command).1))
         .collect();
     commands
         .iter()
-        .filter(|ran| !outside.contains(&(ran.setting.as_str(), ran.program.as_str())))
+        .filter(|ran| !outside.contains(&(ran.setting.as_str(), ran.program.clone())))
         .map(|ran| ran.program.clone())
         .collect()
 }
@@ -249,6 +248,10 @@ mod tests {
         };
         assert_eq!(
             outside("ExecStop=+-/sbin/start-stop-daemon --quiet"),
+            ["/bin/a"]
+        );
+        assert_eq!(
+            outside("ExecStop=\"+/sbin/start-stop-daemon\" --quiet"),
             ["/bin/a"]
         );
         // The same program in another setting still runs inside.

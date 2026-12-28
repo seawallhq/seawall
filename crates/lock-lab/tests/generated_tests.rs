@@ -7,7 +7,7 @@ use generated_input::proptest::collection::vec;
 use generated_input::proptest::prelude::*;
 use generated_input::{check, edited};
 use lock_lab::inventory::proc::{self, Mapping, Mount, Opened};
-use lock_lab::inventory::{calls, list::List};
+use lock_lab::inventory::{calls, commands_outside, list::List};
 use lock_lab::transcript::{Ran, commands, without_numbers};
 
 /// The inputs of each property.
@@ -170,6 +170,7 @@ fn an_edited_text_gives_one_result() {
         "aaaa0000-aaaa1000 rw-s 00001000 08:1f 55     /a b (deleted)\n",
         "pos:\t0\nflags:\t0100001\nmnt_id:\t40\n",
         "ExecStop={ path=/a ; argv[]=/a b ; ignore_errors=no ; code=exited ; status=203 }\n",
+        "ExecStop=+/a \\\n b ; \"\\x2b/é\" '\\053' \\; \\U0000002b/d\n",
         "Num RefCount Protocol Flags Type St Inode Path\n0: 2 0 00010000 0001 01 11 @a  b\n",
         "h\n0: 0100007F:0050 00000000:0000 0A 0:0 0:0 0 0 0 9\n",
         "Name:\ta\nState:\tS\nPPid:\t1\nUid:\t1 1 1 1\nGid:\t1 1 1 1\nGroups:\t\nCapPrm:\t0\nCapBnd:\tff\n",
@@ -182,6 +183,7 @@ fn an_edited_text_gives_one_result() {
         let _ = read("maps", &text, proc::maps);
         let _ = read("fdinfo", &text, proc::fdinfo);
         let _ = read("commands", &text, commands);
+        let _ = read("commands outside", &text, commands_outside);
         let _ = read("names", &text, proc::names);
         let _ = read("status", &text, proc::status);
         let _ = read("ports", &text, |t| {
