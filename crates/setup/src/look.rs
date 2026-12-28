@@ -43,6 +43,9 @@ const FOLDERS: [&str; 10] = [
     SSH_DIR,
 ];
 
+/// The account of the write key, which only the guide makes.
+const WRITE_ACCOUNT: &str = "seawall-write";
+
 /// The permission rule of an earlier version, with which the old way in still works.
 const OLD_SUDO_RULE: &str = "/etc/sudoers.d/seawall";
 
@@ -147,7 +150,7 @@ impl Look {
             accounts: Accounts::read(system)?,
         };
         if look.meta(OLD_SUDO_RULE)?.is_some() {
-            return Err(earlier_version(OLD_SUDO_RULE));
+            return Err(earlier_version(OLD_SUDO_RULE, true));
         }
         for folder in FOLDERS {
             look.folder(folder)?;
@@ -170,12 +173,18 @@ impl Look {
     }
 }
 
-/// What stops the program at a file of another version.
-fn earlier_version(path: &str) -> Stop {
+/// What stops the program at a file of another version. The section of the guide for a server with the
+/// fixes installs every reader, so a server without them gets another one.
+fn earlier_version(path: &str, fixes: bool) -> Stop {
+    let section = if fixes {
+        "Replace an earlier helper"
+    } else {
+        "Replace the helper of the setup program"
+    };
     let text = format!(
-        "{path} is there, and not as this version installs it. Nothing was changed. If an earlier \
-         version of Seawall left it, do \"Replace an earlier helper\" in helper/install.md. \
-         Otherwise find out who made it."
+        "{path} is there, and not as this version installs it. Nothing was changed. If another \
+         version of Seawall left it, do \"{section}\" in helper/install.md. Otherwise find out who \
+         made it."
     );
     Stop::new("file_differs", text)
 }
@@ -277,7 +286,8 @@ impl<S: System> Looking<'_, S> {
         let form =
             meta.is_file() && self.system.owner(path, &meta) == (0, 0) && mode_of(&meta) == mode;
         if !form || meta.len() != bytes.len() as u64 || self.read(path)? != bytes {
-            return Err(earlier_version(path));
+            let fixes = line_of(&self.accounts.passwd, WRITE_ACCOUNT).is_some();
+            return Err(earlier_version(path, fixes));
         }
         Ok(true)
     }

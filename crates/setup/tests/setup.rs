@@ -116,6 +116,23 @@ fn only_install_changes_something() {
     assert!(during.exists("/run/seawall-target/files.sock"));
 }
 
+/// The first command of a whole part fails when its account is there, and the person then stops. So the
+/// commands of a part that is there in part have only the steps that are missing.
+#[test]
+fn the_commands_finish_a_part() {
+    let fake = Fake::new();
+    fake.install(&[0, 1]).unwrap();
+    let whole = fake.state();
+    fs::remove_file(fake.path("/run/active/seawall-read-ssh.socket")).unwrap();
+    fs::remove_file(fake.path("/run/seawall-target/files.sock")).unwrap();
+    let shown = ask(&fake, "commands\nno\nno\nno\n", || {});
+    let commands = shown.split_once("# INSTALL\n").unwrap().1;
+    let commands = commands.split_once("# CHECK\n").unwrap().0;
+    let out = fake.shell(&["set -e".to_string(), commands.to_string()]);
+    assert!(out.status.success(), "{out:?}");
+    assert_same(&fake.state(), &whole, "the part is whole");
+}
+
 /// What the commands of a part say while the part that they need is not installed.
 const LATER: &str = "Do not run these commands yet";
 
@@ -150,7 +167,7 @@ type Row = (&'static str, fn(&Fake), &'static str, &'static str);
 /// reason of the refusal and a part of its text.
 #[test]
 fn the_look_refuses() {
-    let rows: [Row; 15] = [
+    let rows: [Row; 16] = [
         (
             "a user that is not root",
             |f| f.is_root.set(false),
@@ -221,6 +238,18 @@ fn the_look_refuses() {
             "a helper of another version",
             |f| f.write(HELPER_PATH, "another version"),
             "file_differs",
+            UPGRADE,
+        ),
+        (
+            "a helper of another version beside the fixes",
+            |f| {
+                let passwd = fs::read_to_string(f.path("/etc/passwd")).unwrap();
+                let write =
+                    "seawall-write:x:980:980::/etc/seawall-target/login/seawall-write:/bin/sh\n";
+                f.write("/etc/passwd", &(passwd + write));
+                f.write(HELPER_PATH, "another version");
+            },
+            "file_differs",
             "Replace an earlier helper",
         ),
         (
@@ -285,6 +314,40 @@ fn the_look_refuses() {
     }
 }
 
+/// The section of the guide for a server that has only parts of this program.
+const UPGRADE: &str = "Replace the helper of the setup program";
+
+/// The guide's way to another version must not bring a part that the person declined.
+#[test]
+fn the_upgrade_keeps_the_choice() {
+    let guide = include_str!("../../../helper/install.md");
+    let section = guide.split_once(&format!("### {UPGRADE}\n")).unwrap().1;
+    let section = section.split("\n## ").next().unwrap();
+    let blocks = section.split("```sh\n").skip(1);
+    let commands: Vec<String> = blocks
+        .map(|block| block.split("```").next().unwrap().to_string())
+        .filter(|block| block.contains("install -o root"))
+        .collect();
+
+    let fake = Fake::new();
+    fake.install(&[0, 1]).unwrap();
+    let whole = fake.state();
+    fake.write(HELPER_PATH, "another version");
+    for unit in PARTS[..2].iter().flat_map(|part| part.units) {
+        for (name, _) in unit.files() {
+            fake.write(&format!("/etc/systemd/system/{name}"), "another version");
+        }
+    }
+    let out = fake.shell(&commands);
+    assert!(out.status.success() && out.stderr.is_empty(), "{out:?}");
+    assert_same(&fake.state(), &whole, "the parts of before");
+    for socket in ["check", "files", "read-ssh"] {
+        // systemd reads the new units before the sockets start again.
+        let calls = format!("systemctl daemon-reload\nsystemctl restart seawall-{socket}.socket\n");
+        assert!(fake.calls().contains(&calls), "{}", fake.calls());
+    }
+}
+
 /// "Installed" must not stand above a part that gives no answer.
 #[test]
 fn a_failed_read_is_an_error() {
@@ -342,7 +405,10 @@ fn a_second_run_goes_on() {
         f.by_hand(1);
         fs::remove_file(f.path("/run/active/seawall-read-ssh.socket")).unwrap();
     };
-    let changes: [Change; 4] = [
+    // A start does nothing for a socket that runs, so only a restart brings its file back.
+    let no_file = |f: &Fake| fs::remove_file(f.path("/run/seawall-target/check.sock")).unwrap();
+    let changes: [Change; 5] = [
+        (&no_file, 2),
         (&|f| f.write(KEY_FILE, ""), 1),
         (&|f| f.mode(READ_HOME, 0o700), 1),
         (&remove, 2),
@@ -356,7 +422,8 @@ fn a_second_run_goes_on() {
         fake.install(&[0, 1]).unwrap();
         assert_same(&fake.state(), &whole, "a change");
         let calls = fake.calls();
-        let start = "systemctl daemon-reload\nsystemctl enable --now seawall-check.socket\n";
+        let start = "systemctl daemon-reload\nsystemctl enable seawall-check.socket\n\
+                     systemctl restart seawall-check.socket\n";
         assert_eq!(calls.matches(start).count(), starts, "{calls}");
     }
 }

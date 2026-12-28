@@ -25,7 +25,7 @@ A Debian 13 install with a root password has no `sudo` until you install it. Run
 
 ## The setup program
 
-`seawall-setup` installs the read side of Seawall. It explains each part and its rights, asks you for each one, and installs only the parts that you accept. It can also print the commands of a part, so that you run them yourself. Both ways leave the same server. The fixes are not in it yet, so steps 2 to 6 below still install those.
+`seawall-setup` installs the read side of Seawall. It explains each part and its rights, asks you for each one, and installs only the parts that you accept. It can also print the commands of a part, so that you run them yourself. Both ways leave the same server. The fixes are not in it yet. Steps 2 to 6 below install them. Those steps also install parts 2 and 4, even if you declined them in the program.
 
 No release holds the program yet. Build it in the source tree of the tool's version, for the architecture that `uname -m` prints on the server:
 
@@ -64,13 +64,13 @@ Parts 2 to 4 need part 1. Without one of them, each check that needs its facts f
 
 You can accept part 1 and run the commands of part 2, 3 or 4 yourself. Save the text of the commands, and run them after the program has ended. They do not work before part 1 is installed.
 
-After the install, the program reads one fact through each service. If a step fails, repair the cause and start the program again. The new run does only the steps that are missing, and starts a socket that does not run. When the program finds a file or an account that it does not know, such as the helper of another version, it names it and changes nothing.
+After the install, the program reads one fact through each service. If a step fails, repair the cause and start the program again. The new run does only the steps that are missing, and starts a socket again when it does not run or its file is gone. When the program finds a file or an account that it does not know, it names it and changes nothing. For the helper of another version, do "Replace the helper of the setup program" below.
 
 The program also stops when one of its accounts is in a group besides its own. On a server with `AllowGroups` in the SSH settings, do not add `seawall-read` to an allowed group. Add the group `seawall-read` to `AllowGroups` instead, and reload the SSH server.
 
 A person must answer the questions, so the program needs a terminal. This does not stop software that already has root on the server, because such software can open a terminal of its own.
 
-To take a part back, answer `commands` before you install it and save the text. Its last block is `UNDO`. Undo part 1 last. The UNDO of part 1 keeps the helper while a fix or the firewall boot unit still needs it. The program cannot remove a part yet.
+To take a part back, answer `commands` before you install it and save the text. Its last block is `UNDO`. The program does not show this text for a part that is installed. Undo part 1 last. The UNDO of part 1 keeps the helper while a fix or the firewall boot unit still needs it. The program cannot remove a part yet.
 
 To see which parts a server has, run as root:
 
@@ -79,6 +79,36 @@ To see which parts a server has, run as root:
 ```
 
 The test range runs the program on Debian 13, Debian 12, Ubuntu 24.04 and Ubuntu 22.04, on `x86_64` only.
+
+### Replace the helper of the setup program
+
+Use this section for a server that has only parts of the setup program. It replaces the helper and the units of these parts, and adds no other part. If the server has the account `seawall-write`, it also has the fixes. Then do "Replace an earlier helper" below instead.
+
+1.  Copy the `helper/` folder of the new version to the server, with the helper binary, `SHA256SUMS`, `seawall-setup` and the setup file in it, as for the first install.
+2.  In that folder on the server, replace the helper as root. The install runs only when the check passes:
+
+    ```sh
+    arch=$(uname -m)
+    grep "  seawall-helper-$arch\$" SHA256SUMS | sha256sum -c - &&
+      install -o root -g root -m 0755 "seawall-helper-$arch" /usr/local/sbin/seawall-helper
+    ```
+
+    If it does not print `seawall-helper-<arch>: OK`, stop there. The binary is then not the one of this version.
+3.  Replace the units of the parts that the server has, and start their sockets again:
+
+    ```sh
+    for name in check files read-ssh read-firewall check-root; do
+      if [ -e /etc/systemd/system/seawall-$name.socket ]; then
+        install -o root -g root -m 0644 seawall-$name.socket seawall-$name@.service /etc/systemd/system/
+        systemctl daemon-reload
+        systemctl restart seawall-$name.socket
+      fi
+    done
+    ```
+
+4.  Start the setup program again with `./seawall-setup <name>.setup`. For each part that is whole, it prints `Installed already` and the commands that test it. Run them. If a part needs something new, the program asks about that part again. Answer `no` to each part that you do not want.
+
+A check that runs between steps 2 and 3 can fail. If a step fails, repair the cause and do the step again.
 
 ## 1. Install the packages
 
@@ -140,7 +170,9 @@ grep "  seawall-helper-$arch\$" SHA256SUMS | sha256sum -c - &&
 
 ### Replace an earlier helper
 
-Do the whole of this section. It replaces the helper, the state of an earlier version and the way in of an earlier version. That way in used `sudo`, and the accounts owned their own key files.
+If the server has only parts of the setup program and no account `seawall-write`, do "Replace the helper of the setup program" above instead. The steps of this section also install parts that you declined.
+
+Otherwise, do the whole of this section. It replaces the helper, the state of an earlier version and the way in of an earlier version. That way in used `sudo`, and the accounts owned their own key files.
 
 If you replace only the helper, it refuses each call of the old way in with exit 64. The reason is `this way in is from an earlier version: do "Replace an earlier helper" in helper/install.md`. The old helper no longer matches the tool, so Seawall does not act on that target either.
 

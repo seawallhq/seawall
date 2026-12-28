@@ -234,7 +234,7 @@ pub enum Step {
     Helper,
     /// The unit files.
     Units(&'static [Unit]),
-    /// A reload of systemd. Then the sockets start, now and with each start of the server.
+    /// A reload of systemd. Then the sockets start again, and from now on with each start of the server.
     Enable(&'static [Unit]),
     /// The key file.
     KeyFile,

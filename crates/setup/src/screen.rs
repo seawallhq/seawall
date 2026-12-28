@@ -107,7 +107,7 @@ pub fn run<S: System>(
         let answer = loop {
             match terminal.answer()? {
                 Answer::Commands => {
-                    terminal.say(&by_hand::text(part, setup, now))?;
+                    terminal.say(&by_hand::text(part, look.to_do(at), setup, now))?;
                     terminal.say(if now {
                         "If you ran these commands, answer no."
                     } else {
@@ -164,7 +164,8 @@ fn show(terminal: &mut Terminal<'_>, part: &Part) -> Result<(), Stop> {
         ("Risk", part.risk),
         (
             "Way back",
-            "the UNDO of its commands, which the answer \"commands\" shows.",
+            "the UNDO of its commands. Answer \"commands\" and save the text before you install, \
+             because the program does not show it for a part that is installed.",
         ),
     ] {
         let text = wrapped(&format!("{name}: {text}"), "", "  ");

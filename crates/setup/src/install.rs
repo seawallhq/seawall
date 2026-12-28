@@ -120,11 +120,19 @@ pub fn call_words(fact: &[&'static str]) -> Vec<&'static str> {
     [&call, fact].concat()
 }
 
-/// The words of `systemctl` that start the sockets, now and with each start of the server.
-pub fn enable_words(units: &[Unit]) -> Vec<String> {
-    let mut words = vec!["enable".to_string(), "--now".to_string()];
-    words.extend(units.iter().map(Unit::socket_file));
-    words
+/// The words of each call of `systemctl` that starts the sockets, now and with each start of the server.
+/// A start does nothing for a socket that runs, also when its file is gone or its unit is new, so the
+/// last call is a restart.
+pub fn enable_calls(units: &[Unit]) -> [Vec<String>; 3] {
+    let with_sockets = |verb: &str| {
+        let sockets = units.iter().map(Unit::socket_file);
+        std::iter::once(verb.to_string()).chain(sockets).collect()
+    };
+    [
+        vec!["daemon-reload".to_string()],
+        with_sockets("enable"),
+        with_sockets("restart"),
+    ]
 }
 
 /// Removes what an interrupted run left. Only the run that holds the lock comes here.
@@ -165,12 +173,10 @@ fn carry_out<S: System>(system: &S, sources: &Sources, step: &Step) -> Result<()
                     UNIT_MODE,
                 )
             }),
-        Step::Enable(units) => {
-            system.run("systemctl", &["daemon-reload"])?;
-            let words = enable_words(units);
+        Step::Enable(units) => enable_calls(units).iter().try_for_each(|words| {
             let words: Vec<&str> = words.iter().map(String::as_str).collect();
             system.run("systemctl", &words).map(drop)
-        }
+        }),
         Step::KeyFile => {
             let line = format!("{}\n", sources.setup.authorized_key());
             write(KEY_FILE, line.as_bytes(), READ_ACCOUNT, KEY_FILE_MODE)

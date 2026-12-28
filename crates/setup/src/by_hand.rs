@@ -7,7 +7,7 @@ use protocol::recipe::HELPER_PATH;
 use protocol::setup_file::{READ_ACCOUNT, SetupFile};
 use protocol::tables::{UNITS_DIR, WANTS_DIR};
 
-use crate::install::{TEMPORARY, call_words, enable_words};
+use crate::install::{TEMPORARY, call_words, enable_calls};
 use crate::parts::{
     HELPER_MODE, KEY_FILE, KEY_FILE_MODE, LOGIN_DIR, PARTS, Part, READ_HOME, SOCKET_DIR, SSH_DIR,
     Step, TARGET_DIR, UNIT_MODE, Unit,
@@ -25,22 +25,26 @@ pub const END: &str = "# END";
 /// The folder of the drop-ins with which `nftables.service` starts the helper.
 const NFTABLES_DROP_INS: &str = "/etc/systemd/system/nftables.service.d";
 
-/// The whole text for a part, as a person reads and pastes it. `now` is false while the first part, which
-/// this one needs, is not installed.
-pub fn text(part: &Part, setup: &SetupFile, now: bool) -> String {
+/// The whole text for a part, as a person reads and pastes it. INSTALL has only `steps`, the ones that
+/// are still to do, because `useradd` fails for an account that is there. `now` is false while the first
+/// part, which this one needs, is not installed.
+pub fn text(part: &Part, steps: &[Step], setup: &SetupFile, now: bool) -> String {
     let say = |text: &str| wrapped(text, "# ", "# ");
     let mut out = format!("# BY HAND: {}\n", part.title);
     out += &say(if now {
         "Run these commands as root in another terminal, in the folder in which you started this \
-         program. Stop when one of them prints an error. Do not run them while this program \
-         installs. Save the whole text, because UNDO is in it."
+         program. Do not run them while this program installs. Save the whole text, because \
+         UNDO is in it."
     } else {
         "Do not run these commands yet. They need part 1, which is not installed. Save the whole \
          text, because UNDO is in it. After this program has installed part 1 and ended, run the \
-         commands as root, in the folder in which you started the program. Stop when one of them \
-         prints an error."
+         commands as root, in the folder in which you started the program."
     });
-    out += &format!("{INSTALL}\n{}\n", install(part, setup).join("\n"));
+    out += &say(
+        "Stop when one of them prints an error. Repair the cause, start the program again and take the \
+         new commands: they are only the steps that are still missing.",
+    );
+    out += &format!("{INSTALL}\n{}\n", install(steps, setup).join("\n"));
     out += &format!("{CHECK}\n");
     out += &say("It must print \"enabled\" and \"active\" for each socket, then the facts.");
     out += &format!("{}\n{UNDO}\n", check(part).join("\n"));
@@ -52,9 +56,9 @@ pub fn text(part: &Part, setup: &SetupFile, now: bool) -> String {
     out
 }
 
-/// The commands that install the part.
-pub fn install(part: &Part, setup: &SetupFile) -> Vec<String> {
-    part.steps()
+/// The commands of these steps of an install.
+pub fn install(steps: &[Step], setup: &SetupFile) -> Vec<String> {
+    steps
         .iter()
         .flat_map(|step| commands(step, setup))
         .collect()
@@ -88,10 +92,10 @@ fn commands(step: &Step, setup: &SetupFile) -> Vec<String> {
                 names.join(" ")
             )]
         }
-        Step::Enable(units) => vec![
-            "systemctl daemon-reload".to_string(),
-            format!("systemctl {}", enable_words(units).join(" ")),
-        ],
+        Step::Enable(units) => enable_calls(units)
+            .iter()
+            .map(|words| format!("systemctl {}", words.join(" ")))
+            .collect(),
         Step::KeyFile => vec![
             format!(
                 "install -o root -g {READ_ACCOUNT} -m {KEY_FILE_MODE:04o} /dev/null {KEY_FILE}"

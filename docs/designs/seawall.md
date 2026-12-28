@@ -210,7 +210,8 @@ Part 1 has `seawall-read`, `seawall-check`, the helper, the key file and the che
 Part 2 has the file reader and the SSH reader, part 3 the firewall reader, and part 4 the root service of the reads.
 Parts 2 to 4 need part 1, because only `seawall-check` can connect to their sockets.
 The program names the rights of each part and asks for each one, and it changes nothing before the word `install`.
-It can also print the commands of a part with their undo, and both forms leave the same server.
+It can also print the commands that a part still needs, with the undo of the whole part, and both forms leave the same server.
+On a server that has only such parts, a person replaces the helper with a section of [helper/install.md](../../helper/install.md) that adds no other part.
 It reads a setup file with the name of the target and the public read key, which `seawall target setup` writes.
 Its text has exactly three lines, `seawall-setup 1`, `target <name>` and `read_key ssh-ed25519 <base64>`, and every other text is refused.
 The fact `parts` says which parts a target has.

@@ -12,7 +12,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use protocol::sums::sha256_hex;
-use setup::look::Sources;
+use setup::look::{Look, Sources};
 use setup::parts::{KEY_FILE, PARTS, Unit};
 use setup::system::{System, run_within};
 use setup::{Stop, by_hand, install};
@@ -65,6 +65,14 @@ done"#,
     (
         "/usr/sbin/systemctl",
         r#"units=@R@/etc/systemd/system
+start() {
+  mkdir -p @R@/run/seawall-target
+  name=${1#seawall-}
+  : >@R@/run/seawall-target/${name%.socket}.sock
+  group=$(sed -n 's/^SocketGroup=//p' $units/$1)
+  grep -q "^$group:" @R@/etc/group || { echo "no group $group" >&2; exit 1; }
+  : >@R@/run/active/$1
+}
 if [ "$1" = is-active ]; then
   shift 2
   for unit; do if [ -e @R@/run/active/$unit ]; then exit 0; fi; done
@@ -73,19 +81,18 @@ fi
 echo "systemctl $*" >>@R@/log/calls
 case $1 in
   enable)
-    shift 2
-    mkdir -p @R@/run/seawall-target
+    shift
+    now=
+    if [ "$1" = --now ]; then now=1; shift; fi
     for unit; do
       [ -e $units/$unit ] || { echo "no $unit" >&2; exit 1; }
       ln -sf /etc/systemd/system/$unit $units/sockets.target.wants/$unit
     done
+    # A start does nothing for a socket that runs, also when its file is gone.
     for unit; do
-      name=${unit#seawall-}
-      : >@R@/run/seawall-target/${name%.socket}.sock
-      group=$(sed -n 's/^SocketGroup=//p' $units/$unit)
-      grep -q "^$group:" @R@/etc/group || { echo "no group $group" >&2; exit 1; }
-      : >@R@/run/active/$unit
+      if [ -n "$now" ] && [ ! -e @R@/run/active/$unit ]; then start $unit; fi
     done ;;
+  restart) shift; for unit; do start $unit; done ;;
   disable) rm -f $units/sockets.target.wants/$3 @R@/run/active/$3 ;;
   list-timers) if [ -e @R@/timers ]; then . @R@/timers; fi ;;
 esac"#,
@@ -253,8 +260,9 @@ impl Fake {
 
     /// Runs the printed commands of a part, which must all work.
     pub fn by_hand(&self, part: usize) {
-        let setup = self.sources().unwrap().setup;
-        let out = self.shell(&by_hand::install(&PARTS[part], &setup));
+        let sources = self.sources().unwrap();
+        let look = Look::new(self, &sources).unwrap();
+        let out = self.shell(&by_hand::install(look.to_do(part), &sources.setup));
         let error = String::from_utf8_lossy(&out.stderr).into_owned();
         assert!(out.status.success() && error.is_empty(), "{error}");
     }
