@@ -22,7 +22,7 @@ const LOOKS: usize = 20;
 /// The path of the test copy of the list in the container.
 const LIST: &str = "/etc/seawall-lock-lab.list";
 
-/// How long one command of a transcript may take. A failed reload of haproxy does not return.
+/// How long one command of a transcript may take. A failed reload of haproxy can hang.
 const STEP: u32 = 40;
 
 struct Look {
@@ -627,7 +627,9 @@ const FAULTS: [Fault; 3] = [
         service: Service::Haproxy,
         lock: |text| text.replace("Paths=/usr/sbin ", "Paths=/usr/sbin/haproxy "),
         before_reload: Some("dpkg --unpack /var/cache/seawall-lock-lab/haproxy.deb"),
-        difference: "reload, exit code: 0 free, no answer in ",
+        // `systemctl reload` mostly gives no answer, but it can also return 0. The state shows the
+        // fault each time.
+        difference: "reload, state: Result=success ActiveState=active SubState=running free, Result=success ActiveState=reloading",
     },
 ];
 
