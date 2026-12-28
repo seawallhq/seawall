@@ -620,7 +620,7 @@ Questions for the operator's lawyer:
 | Test gateway or test executor | Give a false result of a trial | Reach the real executor. Sign for a server |
 | The gateway of the tool, with its key to the copy machine | Start, try and delete copies within signed plans. Read results and lists, and show false ones | Sign a copy plan. Change a signed one |
 | The executor of the tool, with the key for a cancel | Take copy plans back | Do anything else at the account `seawall-copy` |
-| The whole copy machine | Read the copies that run, use the SSH key for copies within signed plans, and lie about the wire, the trials and the deletion. For a backup, read the stream | Change a server |
+| The whole copy machine | Read the copies that run, use the SSH key for copies within signed plans, and lie about the wire, the trials and the deletion. For a backup, read the stream | Change a server, unless the tool runs on the same machine |
 | An account that writes into a folder that leaves | Cause a stop each time, so that root must look. When it also sees results, narrow a list of values to one part until the first stop | Learn a value from a copy that was made |
 
 The real servers trust no word of the copy machine. An owner who does not want the reader on a server uses the backup way, and then trusts the copy machine with real data.

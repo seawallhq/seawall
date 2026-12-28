@@ -221,14 +221,14 @@ A copy is a virtual machine on a Linux machine of the operator, the copy machine
 | The file reader for copies on a server | Read every file, except those that its unit hides. With a flaw before or in the check of the signature, the attacker needs no signed plan | Change a file outside its own state folder |
 | The service `seawall-copyd` on the copy machine | Read all copies there, and lie about their state, the trials and the deletion | Make a server accept a plan that nobody signed. For a copy from a backup, this service itself checks the plan |
 | The SSH key for copies, or the service `seawall-copy-pull` that holds it | Use a plan that a person signed, with all its readings | Get more than the plan allows. Change a server |
-| The package download, `seawall-copy-fetch` | Offer false packages | Pass the signature check in the copy |
+| The package download, `seawall-copy-fetch` | Offer false packages, and see which public packages are asked for | Pass the signature check in the copy |
 | One copy, or its virtual machine | Read this copy and its key | Reach a network or another copy, except those of its group. A flaw in the kernel removes this limit |
 | The network program of a group, the wire | Read and change the traffic of this group, and lie about ports and counts | Reach another network |
 | The way into the copies of a group, the door | Connect into these copies, and read the traffic of the test programs to them | Reach another network |
 | The test gateway or the test executor on the copy machine | Give a false result of a trial | Reach the real executor, or sign for a server |
 | The gateway of the tool, with its key to the copy machine | Start, try and delete copies within signed plans, and show false results | Sign a copy plan or change a signed one |
 | The executor of the tool, with the key for a cancel | Take copy plans back | Do anything else on the account for copies |
-| The whole copy machine | Read the copies that run, use signed plans, and lie about the closed network, the trials and the deletion. For a copy from a backup, read the real data that passes through | Change a server |
+| The whole copy machine | Read the copies that run, use signed plans, and lie about the closed network, the trials and the deletion. For a copy from a backup, read the real data that passes through | Change a server, unless the tool runs on the same machine |
 | An account that writes into a folder that leaves a server | Stop each copy of this server until root has looked. When it also sees the results, narrow a list of possible passwords to one part, until the first stop | Get the value from a copy that was made |
 
 Who holds each new key:
@@ -252,4 +252,7 @@ These limits stay:
 *   For a copy from a backup, real data passes through the memory of the copy machine and one encrypted working file there.
 *   The test of the closed network runs once, before content goes in, and covers normal traffic. A flaw in QEMU or in the kernel can still open the network. Without hardware virtualization, QEMU itself promises no separation.
 *   The deletion does not cover a snapshot or a backup that includes the memory of the copy machine. It also leaves out the database files that a person put on the server, and content that a person took out. The copy machine must not hibernate. The lists of file and folder names stay with the record.
+*   The copy machine can be the tool's machine. An attacker who takes it over then also has everything that the row "The whole machine" above lists. We recommend that you use a machine of its own.
+*   One signature allows up to three readings of the server for each copy. A server cannot know whether a transfer broke.
+*   A look is a signed run that counts what a copy lets out. It sends no content, but it lists the names of the files that a copy lets out. Such a name can hold a secret.
 *   What the copy machine reports is not signed, and Seawall does not check it. A trial is no approval, and a failed or missing trial blocks none.
