@@ -67,10 +67,10 @@ A run of every case leaves `copy-shelf` out and prints `skip copy-shelf` with th
 The options:
 
 *   `--case <name>` runs one case.
-    Only `--case validation` runs `validation`.
     It first runs the cases that the case needs: `build` for `copy-shelf` and for each case that uses a gateway, and `build`, `check` and `fix-closes` for `reverse`.
     After `fix-closes`, it runs `reverse`, so that a run that passes leaves no fix applied.
     `verify-chain` checks the records of a run of every case, so `--case verify-chain` is a usage error.
+    Only `--case validation` runs `validation`.
 *   `--distribution <list>` limits every case to the machines of the listed distributions.
     The list has one or more of `debian-13`, `ubuntu-24.04`, `debian-12` and `ubuntu-22.04`, with commas between them, such as `debian-12,ubuntu-22.04`.
     The entry `debian-12` stands for the value `debian 12` of `distribution` in the machines file.
@@ -584,8 +584,11 @@ It loads the planted kernel modules again, starts rsyslog and sets the modes bel
 Then it compares every check state and every planted fact with the ones from before, and names each difference.
 It does not compare two facts, which a restart changes by itself: `active_units` and `glob_meta journal_files`.
 
-When the program is killed, a file of the case can stay on a machine.
-The next run finds it, names it and asks for a new range.
+Before it reads or changes anything on a planted machine, the case makes the folder `/var/lib/seawall-range/validation.running` there.
+It removes the folder last, when the machine is as before.
+The folder stays when the program is killed or a machine cannot be put back.
+While the folder is there, another run of the case fails before it changes anything.
+When no other run is going, start a new range.
 
 The log holds only fixed words, counts and names of machines, such as:
 

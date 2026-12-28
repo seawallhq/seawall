@@ -14,6 +14,7 @@
 //! is Linux only, as the range is.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::future::Future;
 
 use checks::plants::{Action, Plants, Role};
 
@@ -195,8 +196,14 @@ pub fn port_answer(output: &str, place: &str) -> Answered {
     }
 }
 
-/// Compares the answers with those that the phase must give.
-pub fn compare(phase: &Phase, ssh: Answered, ports: Option<[Answered; 2]>) -> Result<(), String> {
+/// Compares the answers with those that the phase must give. The error holds the one of the log check
+/// too.
+pub fn compare(
+    phase: &Phase,
+    ssh: Answered,
+    ports: Option<[Answered; 2]>,
+    log: Result<(), String>,
+) -> Result<(), String> {
     let mut wrong = Vec::new();
     let mut check = |what: &str, got: Option<Answered>, want: Option<Answer>| {
         if got.map(|(answer, _)| answer) != want {
@@ -211,6 +218,7 @@ pub fn compare(phase: &Phase, ssh: Answered, ports: Option<[Answered; 2]>) -> Re
     for (i, place) in PLACES.iter().enumerate() {
         check(place, ports.map(|p| p[i]), phase.ports.map(|p| p[i]));
     }
+    wrong.extend(log.err());
     if wrong.is_empty() {
         return Ok(());
     }
@@ -319,6 +327,18 @@ pub fn same_state(before: &State, after: &State) -> Result<(), String> {
     Err(format!("not as before the case: {}", differs.join(", ")))
 }
 
+/// Ends the put-back of a machine that had these errors. `unmark` tells the next run that the machine
+/// is as before, so it runs only without an error.
+pub async fn end_put_back(
+    errors: Vec<String>,
+    unmark: impl Future<Output = Result<(), String>>,
+) -> Result<(), String> {
+    if errors.is_empty() {
+        return unmark.await;
+    }
+    Err(errors.join("; "))
+}
+
 #[cfg(target_os = "linux")]
 pub mod linux {
     //! The case on the range.
@@ -333,8 +353,8 @@ pub mod linux {
 
     use super::{
         Answer, CLEAN, CONTROL_FAILED, INSIDE_FACTS, Inside, PHASES, PLACES, Phase, SCRIPT, State,
-        compare, compared_facts, log_counts, planted_modules, port_answer, same_state,
-        shown_methods, ssh_answer,
+        compare, compared_facts, end_put_back, log_counts, planted_modules, port_answer,
+        same_state, shown_methods, ssh_answer,
     };
     use crate::fixes::linux::{Persist, Reader, approve, fix_spec, plan};
     use crate::fixes::{all_of, ended, line_state, refused_with, shown};
@@ -350,6 +370,11 @@ pub mod linux {
     /// servers shut out an address for a while that asks for unknown users again and again, and the
     /// question comes from the address of Seawall.
     const PACE: Duration = Duration::from_secs(60);
+
+    /// The folder that marks a machine from before the first change until everything is put back. It
+    /// stays over a restart, so the next run sees an unfinished machine, and a run at the same time
+    /// sees this one.
+    const MARK: &str = "/var/lib/seawall-range/validation.running";
 
     /// The drop-ins of the case. They sort before the planted ones, and sshd keeps the first value.
     const LOG_FILE: &str = "/etc/ssh/sshd_config.d/05-seawall-range-validation-log.conf";
@@ -372,9 +397,6 @@ pub mod linux {
         "/var/log/auth.log",
         "/var/log/syslog",
     ];
-
-    /// Prints the paths of its arguments that exist.
-    const PRESENT: &str = "for p; do [ ! -e \"$p\" ] || echo \"$p\"; done";
 
     /// Prints the mode and the path of each argument that exists.
     const READ_MODES: &str = "for p; do [ ! -e \"$p\" ] || stat -c '%a %n' \"$p\" || exit 1; done";
@@ -438,6 +460,8 @@ pub mod linux {
         asked: Cell<Option<Instant>>,
         /// The plans that can be applied, in the order of their fixes.
         plans: RefCell<Vec<String>>,
+        /// This run made [`MARK`] on the machine.
+        marked: Cell<bool>,
         before: RefCell<Option<Before>>,
     }
 
@@ -470,18 +494,20 @@ pub mod linux {
             Ok(shown(&out))
         }
 
-        /// Fails when an earlier run was stopped before it put everything back, or when another run
-        /// works on the machine now.
-        async fn nothing_left(&self) -> Result<(), String> {
-            let left = self.sh(PRESENT, &[LOG_FILE, OFF_FILE, INPUT_ASIDE]).await?;
-            if left.is_empty() {
-                return Ok(());
-            }
-            Err(format!(
-                "{}: an earlier run left {}: start a new range",
-                self.name,
-                left.trim_end().replace('\n', " and ")
-            ))
+        /// Makes [`MARK`]. It fails when the folder is there: an earlier run did not put everything
+        /// back, or another run works on the machine now. Without `-p`, only one of two runs gets it.
+        async fn mark(&self) -> Result<(), String> {
+            self.on.at("the mark");
+            let made = self.on.root("/usr/bin/mkdir", &["-m", "0700", MARK]).await;
+            made.map_err(|e| {
+                format!("{e}: if the folder is there and no other run is going, start a new range")
+            })?;
+            self.marked.set(true);
+            Ok(())
+        }
+
+        async fn unmark(&self) -> Result<(), String> {
+            self.on.root("/usr/bin/rmdir", &[MARK]).await.map(|_| ())
         }
 
         /// Reads facts one after another on one connection. `None` is a fact that the helper could not
@@ -638,7 +664,15 @@ pub mod linux {
                 Some(_) => {
                     let args = ["-c", SCRIPT, "ask", &number.to_string()];
                     // A script that failed printed no whole line, so its answer is not known.
-                    let run = self.on.exec("/usr/bin/python3", &args).await?;
+                    let run = match self.on.exec("/usr/bin/python3", &args).await {
+                        Ok(run) => run,
+                        Err(e) => {
+                            return Err(match log {
+                                Ok(()) => e,
+                                Err(log) => format!("{e}; {log}"),
+                            });
+                        }
+                    };
                     let output = String::from_utf8_lossy(&run.stdout).into_owned();
                     Some(PLACES.map(|place| port_answer(&output, place)))
                 }
@@ -655,8 +689,7 @@ pub mod linux {
                 line.push_str(&format!(", {place} {} ({why})", answer.word()));
             }
             println!("{line}");
-            compare(phase, ssh, ports)?;
-            log
+            compare(phase, ssh, ports, log)
         }
 
         /// Without a route from `outside`, the answer must be `not known`, or a missing route would
@@ -718,10 +751,15 @@ pub mod linux {
         }
 
         /// Gives the machine its planted state again. It tries every step, also after one failed, and
-        /// compares the machine with the notes at the end.
+        /// compares the machine with the notes at the end. [`MARK`] goes last, and stays after an
+        /// error.
         async fn put_back(&self, ctx: &Ctx, plants: &Plants) -> Result<(), String> {
-            let Some(before) = self.before.take() else {
+            if !self.marked.get() {
                 return Ok(());
+            }
+            let Some(before) = self.before.take() else {
+                // Nothing is changed before the notes are complete.
+                return self.unmark().await;
             };
             self.on.at("putting the machine back");
             self.pace().await;
@@ -763,10 +801,9 @@ pub mod linux {
                 Err(e) => Err(e),
             };
             done(now.and_then(|now| same_state(&before.state, &now)));
-            if errors.is_empty() {
-                return Ok(());
-            }
-            Err(self.on.named(&errors.join("; ")))
+            end_put_back(errors, self.unmark())
+                .await
+                .map_err(|e| self.on.named(&e))
         }
     }
 
@@ -778,6 +815,10 @@ pub mod linux {
         planted: &[Site<'_>],
         clean: &[Site<'_>],
     ) -> Result<(), String> {
+        // On every machine before the first other step, so that a run at the same time changes nothing.
+        for site in planted {
+            site.mark().await.map_err(|e| site.on.named(&e))?;
+        }
         for site in planted {
             let start = async {
                 site.note(ctx, plants).await?;
@@ -850,15 +891,13 @@ pub mod linux {
                         reader: &reader,
                         asked: Cell::new(None),
                         plans: RefCell::new(Vec::new()),
+                        marked: Cell::new(false),
                         before: RefCell::new(None),
                     })
                 })
                 .collect()
         };
         let (planted, clean) = (sites(Role::Planted)?, sites(Role::Clean)?);
-        for site in &planted {
-            site.nothing_left().await?;
-        }
         let result = phases(ctx, &plants, &planted, &clean).await;
         let mut errors = Vec::new();
         for site in &planted {
@@ -935,6 +974,11 @@ mod tests {
     }
 
     #[test]
+    fn an_unknown_method_name_stays_out_of_the_log() {
+        assert_eq!(shown_methods(&list("publickey,secret")), "publickey,other");
+    }
+
+    #[test]
     fn the_port_answer() {
         for (output, want) in [
             ("outside open open open\n", Yes),
@@ -969,8 +1013,37 @@ mod tests {
             (after, No, None, false),
             (files_only, Yes, None, true),
         ] {
-            let result = compare(phase, (ssh, "a reason"), ports);
+            let result = compare(phase, (ssh, "a reason"), ports, Ok(()));
             assert_eq!(result.is_ok(), passes, "{ssh:?} {ports:?} {result:?}");
+        }
+    }
+
+    #[test]
+    fn a_wrong_answer_does_not_hide_the_log() {
+        let error = compare(
+            &PHASES[4],
+            (No, "a reason"),
+            None,
+            Err("a login try".into()),
+        );
+        let error = error.unwrap_err();
+        assert!(
+            error.contains("ssh is no") && error.contains("a login try"),
+            "{error}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_failed_put_back_keeps_the_mark() {
+        for errors in [vec![], vec!["modprobe".to_string()]] {
+            let failed = !errors.is_empty();
+            let unmarked = std::cell::Cell::new(false);
+            let unmark = async {
+                unmarked.set(true);
+                Ok(())
+            };
+            assert_eq!(end_put_back(errors, unmark).await.is_err(), failed);
+            assert_eq!(unmarked.get(), !failed, "failed: {failed}");
         }
     }
 
