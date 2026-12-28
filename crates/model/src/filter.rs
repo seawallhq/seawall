@@ -15,7 +15,7 @@ const MIN_AKIA_KEY: usize = 16;
 /// The fewest characters after the `1` of an age identity. A whole one has more, but a key that is
 /// cut off must not pass.
 const MIN_AGE_KEY: usize = 20;
-/// The characters of a WireGuard key before its last `=`.
+/// The base64 characters of a WireGuard key. The `=` after them holds nothing of the key.
 const WIREGUARD_KEY: usize = 43;
 
 /// The values of the scope file that no prompt can hold.
@@ -173,7 +173,8 @@ fn has_dnssec_key(text: &str) -> bool {
 }
 
 /// Whether the text holds the option `PrivateKey` of WireGuard with a key. `wg` ignores the case of
-/// the option and the white space around the `=`. A mail can break the line there.
+/// the option and the white space around the `=`. A mail can break the line there. A longer run of
+/// base64 characters is no key.
 fn has_wireguard_key(text: &str) -> bool {
     const OPTION: &str = "privatekey";
     // Lower case changes ASCII letters only, so an offset is the same in both texts.
@@ -181,14 +182,14 @@ fn has_wireguard_key(text: &str) -> bool {
         .match_indices(OPTION)
         .any(|(at, _)| {
             let value = text[at + OPTION.len()..].trim_start().strip_prefix('=');
-            value
-                .and_then(|value| value.trim_start().as_bytes().get(..=WIREGUARD_KEY))
-                .is_some_and(|key| {
-                    key[WIREGUARD_KEY] == b'='
-                        && key[..WIREGUARD_KEY]
-                            .iter()
-                            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'+' | b'/'))
-                })
+            value.is_some_and(|value| {
+                let key = value
+                    .trim_start()
+                    .bytes()
+                    .take(WIREGUARD_KEY + 1)
+                    .take_while(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'+' | b'/'));
+                key.count() == WIREGUARD_KEY
+            })
         })
 }
 

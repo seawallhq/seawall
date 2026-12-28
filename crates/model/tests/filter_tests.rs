@@ -120,6 +120,8 @@ fn a_private_key_of_another_form_is_refused() {
         putty("2: ssh-rsa"),
         putty("3: ssh-ed25519"),
         age("SECRET-KEY-1", 20),
+        // The other characters of a key.
+        age("SECRET-KEY-1", 0) + "54KHCE6MUA7L54KHCE6M",
         age("SECRET-KEY-PQ-1", 20),
         // The name of the plugin holds a `-1` itself, and each sign that a name can have.
         age("PLUGIN-X+._-1A-1", 20),
@@ -127,6 +129,8 @@ fn a_private_key_of_another_form_is_refused() {
         wireguard("PrivateKey = ", 43),
         wireguard("privatekey=", 43),
         wireguard("PrivateKey\t=\n", 43),
+        // The last `=` holds nothing of the key, so a copy without it is a whole key too.
+        wireguard("PrivateKey = ", 43).trim_end_matches('=').into(),
     ] {
         for text in [
             first.clone(),
@@ -145,14 +149,15 @@ fn a_private_key_of_another_form_is_refused() {
         putty("3 files are affected"),
         putty(": x"),
         putty(""),
-        format!("{}.", age("SECRET-KEY-1", 19)),
+        // One character too few, then a letter that no key holds.
+        format!("{}B", age("SECRET-KEY-1", 19)),
         format!(
             "The identity starts with {} here.",
             age("PLUGIN-YUBIKEY-1", 0)
         ),
         dnssec(" version 1 is affected"),
         "The option PrivateKey of WireGuard is shown in a log.".to_string(),
-        // A character that is not base64, then a value with no `=` in the last place of a key.
+        // A character that is not base64, then a value that is longer than a key.
         wireguard("PrivateKey = <", 42),
         wireguard("PrivateKey = ", 44),
         wireguard("PublicKey = ", 43),
