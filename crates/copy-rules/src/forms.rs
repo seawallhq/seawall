@@ -69,23 +69,37 @@ fn is_der_key(bytes: &[u8]) -> bool {
 }
 
 /// Whether the bytes of a file hold a private key: one in text form anywhere, or a file that is a
-/// key or a key store in binary form. A text of two bytes for each letter, as Windows
-/// programs write it, has a zero byte beside each ASCII letter, so the zero bytes are also left out.
+/// key or a key store in binary form.
 pub(crate) fn file_has_private_key(bytes: &[u8]) -> bool {
-    if is_der_key(bytes) || KEY_STORES.iter().any(|store| bytes.starts_with(store)) {
-        return true;
-    }
-    if has_private_key(&String::from_utf8_lossy(bytes)) {
-        return true;
-    }
-    bytes.contains(&0) && {
-        let letters: Vec<u8> = bytes.iter().copied().filter(|&byte| byte != 0).collect();
-        has_private_key(&String::from_utf8_lossy(&letters))
-    }
+    is_der_key(bytes)
+        || KEY_STORES.iter().any(|store| bytes.starts_with(store))
+        || in_text(bytes, has_private_key)
+}
+
+/// Whether a line of the file is a name, a colon and then a password hash, as in `/etc/shadow` and in
+/// the password files of web servers. A hash at another place of a line does not count, because
+/// program code holds such texts too.
+pub(crate) fn file_has_hash_line(bytes: &[u8]) -> bool {
+    in_text(bytes, |text| {
+        text.lines().any(|line| {
+            line.split_once(':')
+                .is_some_and(|(name, rest)| !name.is_empty() && starts_with_hash(rest))
+        })
+    })
+}
+
+/// Tests the bytes as text, and once more without the zero bytes of a text of two bytes for each
+/// letter.
+fn in_text(bytes: &[u8], test: fn(&str) -> bool) -> bool {
+    test(&String::from_utf8_lossy(bytes))
+        || bytes.contains(&0) && {
+            let letters: Vec<u8> = bytes.iter().copied().filter(|&byte| byte != 0).collect();
+            test(&String::from_utf8_lossy(&letters))
+        }
 }
 
 /// The marks of a password hash that has no `$<name>$`, in lower case.
-const HASH_MARKS: [&str; 11] = [
+const HASH_MARKS: [&str; 12] = [
     "{sha",
     "{ssha",
     "{md5}",
@@ -97,7 +111,43 @@ const HASH_MARKS: [&str; 11] = [
     "pbkdf2_sha",
     "pbkdf2:sha",
     "scrypt:",
+    "scram-sha-",
 ];
+
+/// Whether the text starts with a whole password hash in one of the forms of [`has_password_hash`].
+/// A `!` before it, which locks an account, does not count.
+fn starts_with_hash(text: &str) -> bool {
+    let text = text.trim_start_matches('!').to_ascii_lowercase();
+    // The letters of a hash up to a colon, a space or the end. Another end means program code.
+    let hash = |text: &str| {
+        let letter = |c: char| c.is_ascii_alphanumeric() || "./$=,+-_".contains(c);
+        let end = text.find(|c| !letter(c)).unwrap_or(text.len());
+        let whole = text[end..].starts_with(|c: char| c == ':' || c.is_whitespace());
+        (whole || end == text.len()).then(|| text[..end].to_string())
+    };
+    let is_name = |name: &str| {
+        let known = |c: u8| c.is_ascii_alphanumeric() || c == b'-';
+        (1..=16).contains(&name.len()) && name.bytes().all(known)
+    };
+    if let Some((name, rest)) = text.strip_prefix('$').and_then(|t| t.split_once('$')) {
+        // A salt and a hash, or both in one long part. `$home$path` in a script is neither.
+        let long = |hash: String| hash.len() >= 22 || (hash.len() >= 8 && hash.contains('$'));
+        return is_name(name) && hash(rest).is_some_and(long);
+    }
+    let hex = |text: &str, length| {
+        hash(text).is_some_and(|h| h.len() == length && h.bytes().all(|b| b.is_ascii_hexdigit()))
+    };
+    if text.strip_prefix('*').is_some_and(|rest| hex(rest, 40))
+        || text.strip_prefix("md5").is_some_and(|rest| hex(rest, 32))
+    {
+        return true;
+    }
+    HASH_MARKS.iter().any(|mark| text.starts_with(mark))
+        && match text.strip_prefix('{').and_then(|t| t.split_once('}')) {
+            Some((name, rest)) => is_name(name) && hash(rest).is_some_and(|hash| hash.len() >= 8),
+            None => !text.starts_with('{') && text.contains('$'),
+        }
+}
 
 /// Whether the text holds a password hash in a known form: `$<name>$` as in `/etc/shadow`, a mark
 /// of LDAP or of a web framework, SCRAM, or the forms of MySQL and PostgreSQL.
@@ -114,7 +164,6 @@ pub(crate) fn has_password_hash(text: &str) -> bool {
     });
     named
         || HASH_MARKS.iter().any(|mark| lower.contains(mark))
-        || lower.contains("scram-sha-")
         || lower
             .match_indices('*')
             .any(|(at, _)| hex(&lower[at + 1..], 40))

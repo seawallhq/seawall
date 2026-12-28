@@ -190,6 +190,22 @@ fn content_takes_away() {
         "/srv/app/cert.php",
         der(b"\x30\x81\x25\x30\x03\x02\x01\x02\x30\x20"),
     );
+    // Lists of names and password hashes, and a program and a settings file, which are none.
+    let hash = "$6$salt$madeupmadeup";
+    server.file("/srv/app/users", format!("# made up\nanna:{hash}:1:0:::\n"));
+    server.file("/srv/app/locked.ini", format!("anna:!{hash}\r\n"));
+    server.file("/srv/app/old/logins.bak", "anna:{SHA}bWFkZSB1cA==\n");
+    server.file(
+        "/srv/app/web.ini",
+        "anna:pbkdf2:sha256:600000$salt$madeup\n",
+    );
+    let database = format!("anna:md5{}\n", "89ab".repeat(8));
+    server.file("/srv/app/database.ini", database);
+    server.file(
+        "/srv/app/money.php",
+        "$a = $b ? $c:$d$e;\ncase A:$total$currency\nhash:{sha256:1}\nreplace(a, \"$1:$2$30$4000000\");\n",
+    );
+    server.file("/srv/app/value.yml", format!("password: {hash}\n"));
     let large = fs::File::create(server.at("/srv/app/large.sql")).expect("a file");
     large.set_len((32 << 20) + 1).expect("a length");
     server.file("/etc/shadow", "anna:made up\n");
@@ -197,7 +213,8 @@ fn content_takes_away() {
     let link = |from: &str, to: &str| fs::hard_link(server.at(from), server.at(to)).expect("link");
     link("/etc/shadow", "/srv/app/shadow.php");
     link("/var/lib/mysql/a.frm", "/srv/app/rows.php");
-    let files = "files = [\"/srv/app/large.sql\", \"/srv/app/named\", \"/srv/app/named.sh\"]\n";
+    let files = "files = [\"/srv/app/large.sql\", \"/srv/app/named\", \"/srv/app/named.sh\", \"/srv/app/users\"]\n\
+        also = [{ folder = \"/srv/app/old\", kinds = [\".bak\"] }]\n";
     let listing = server.listing(&format!("{APP}{files}"));
     for (path, class, reason) in [
         ("/srv/app/key.php", Class::C, Reason::PrivateKey),
@@ -208,6 +225,13 @@ fn content_takes_away() {
         ("/srv/app/locked.php", Class::C, Reason::PrivateKey),
         ("/srv/app/store.php", Class::C, Reason::PrivateKey),
         ("/srv/app/cert.php", Class::D, Reason::NamedFolder),
+        ("/srv/app/users", Class::C, Reason::PasswordHash),
+        ("/srv/app/locked.ini", Class::C, Reason::PasswordHash),
+        ("/srv/app/old/logins.bak", Class::C, Reason::PasswordHash),
+        ("/srv/app/web.ini", Class::C, Reason::PasswordHash),
+        ("/srv/app/database.ini", Class::C, Reason::PasswordHash),
+        ("/srv/app/money.php", Class::D, Reason::NamedFolder),
+        ("/srv/app/value.yml", Class::D, Reason::NamedFolder),
         ("/srv/app/program.sh", Class::F, Reason::Compiled),
         ("/srv/app/named", Class::D, Reason::NamedFile),
         ("/srv/app/large.sql", Class::F, Reason::TooLarge),
@@ -256,7 +280,7 @@ fn links() {
 #[test]
 fn moved_places_keep_their_class() {
     type Links<'a> = &'a [(&'a str, &'a str)];
-    let cases: [(Links, &str, Class); 16] = [
+    let cases: [(Links, &str, Class); 18] = [
         (
             &[("/home", "data/home")],
             "/data/home/anna/app/a.php",
@@ -336,6 +360,18 @@ fn moved_places_keep_their_class() {
             &[("/etc/ssh", "/disk/ssh")],
             "/disk/ssh/ssh_host_a",
             Class::C,
+        ),
+        // A deeper link in a home moves no home, but a secret store in it moves.
+        (
+            &[("/home/anna/.ssh", "/srv/keys")],
+            "/srv/keys/a.php",
+            Class::C,
+        ),
+        // A folder above a place that is never copied.
+        (
+            &[("/var/lib/systemd", "/data/systemd")],
+            "/data/systemd/coredump/a.php",
+            Class::F,
         ),
         // These two move nothing: a link from a home to a program, and a circle.
         (
@@ -477,6 +513,11 @@ fn unreadable_and_missing() {
     server.link("/srv/linked", "/data/app");
     server.file("/disk/backups/shadow.bak", "word\n");
     server.link("/var/backups", "/disk/backups");
+    server.file(
+        "/srv/app/key.ini",
+        format!("pin = 1\npin = 2\n{}", private_key()),
+    );
+    server.file("/srv/app/users.ini", "anna:$6$salt$madeupmadeup\n");
     let keep =
         |file: &str, key: &str| format!("{APP}keep = [{{ file = \"{file}\", key = \"{key}\" }}]");
     for (rules, problem) in [
@@ -510,6 +551,13 @@ fn unreadable_and_missing() {
         (
             keep("/disk/backups/shadow.bak", "other"),
             Some(Problem::Stays),
+        ),
+        // A file that stays because of its content is not read for a rule and gets no report.
+        (keep("/srv/app/key.ini", "mode"), None),
+        (keep("/srv/app/users.ini", "mode"), None),
+        (
+            "folders = [\"/srv/app\"]\nnot_secret = [{ file = \"/srv/app/key.ini\", key = \"pin\", value = \"1\" }]".to_string(),
+            None,
         ),
         (
             "folders = [\"/srv/app\"]\nnot_secret = [{ file = \"/srv/app/a.ini\", value = \"none\" }]".to_string(),

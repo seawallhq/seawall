@@ -41,6 +41,8 @@ pub enum Reason {
     SecretPlace,
     SecretName,
     PrivateKey,
+    /// A list of names and password hashes.
+    PasswordHash,
     /// The same file, under another name, as one of a secret store.
     LinkedSecret,
     Database,
@@ -75,6 +77,7 @@ impl Reason {
             Reason::SecretPlace => "a secret store by its place",
             Reason::SecretName => "a secret store by its name",
             Reason::PrivateKey => "private key",
+            Reason::PasswordHash => "a list of password hashes",
             Reason::LinkedSecret => "a second name of a file of a secret store",
             Reason::Database => "a raw database folder",
             Reason::LinkedDatabase => "a second name of a file of a raw database folder",

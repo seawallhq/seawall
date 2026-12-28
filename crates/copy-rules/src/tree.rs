@@ -117,8 +117,8 @@ pub enum Problem {
     IsLink(Class),
     /// A folder where the rule names a file, or the other way round.
     OtherKind,
-    /// The place is there, and nothing of it leaves. A file that stays because of a private key gets
-    /// no report, because a look does not name it.
+    /// The place is there, and nothing of it leaves. A file that stays because it holds a private key
+    /// or a list of password hashes gets no report, because a look does not name it.
     Stays,
 }
 
@@ -734,6 +734,9 @@ impl ServerRules {
         if forms::file_has_private_key(&bytes) {
             return taken(Class::C, Reason::PrivateKey);
         }
+        if forms::file_has_hash_line(&bytes) {
+            return taken(Class::C, Reason::PasswordHash);
+        }
         if bytes.starts_with(b"\x7fELF") && reason != Reason::NamedFile {
             return taken(Class::F, Reason::Compiled);
         }
@@ -796,8 +799,11 @@ fn problem_of(nodes: &[Node], entries: &[Entry], named: &Named) -> Option<Proble
     if node.kind != wanted {
         return Some(Problem::OtherKind);
     }
-    let stays = !leaves(entries[at].class) && entries[at].reason != Reason::PrivateKey;
-    stays.then_some(Problem::Stays)
+    let by_content = matches!(
+        entries[at].reason,
+        Reason::PrivateKey | Reason::PasswordHash
+    );
+    (!leaves(entries[at].class) && !by_content).then_some(Problem::Stays)
 }
 
 /// Refuses a `not_secret` whose key or value stands twice in its file. A file that stays is not read.

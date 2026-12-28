@@ -43,7 +43,7 @@ An unknown key, a second server and a rule that stands twice are errors. The tex
 
 No rule can open these places:
 
-*   A secret store, such as `/etc/shadow`, `/etc/ssl/private`, a `.ssh` folder, a file `*.key` or a key store `*.keystore`.
+*   A secret store, such as `/etc/shadow`, `/etc/ssl/private`, a `.ssh` folder, a file `*.key` or a key store `*.keystore`. A password file such as `.htpasswd` is one too. A hash file such as `shadow` counts in every folder `etc`, also in `/srv/chroot/etc`.
 *   A raw database folder, such as `/var/lib/mysql`.
 *   A place that is never copied, such as `/proc`, `/tmp` or the state of Seawall.
 *   A folder that holds one of them, such as `/etc` or `/var`.
@@ -64,7 +64,7 @@ No rule can open these places:
 "What is copied" of the design gives the order in which the classes are tried. Three rules hold at every step:
 
 *   A path that no list and no rule names is F.
-*   The content of a file only takes away. A file with a private key is C, whatever the rules say.
+*   The content of a file only takes away. A file with a private key or a list of password hashes is C, whatever the rules say.
 *   Nothing follows a link. A link has the class of its own place, and its target shows only as a class.
 
 The word "judged" means that the file has a place for a secret. The path and the rules decide it before the file is opened, so the word never depends on a secret there.
@@ -79,7 +79,7 @@ let look = listing.look();
 ```
 
 *   `shown_homes` holds the folders below `/home` that root on the server has opened. The caller fills it. A rule for any other place below `/home` is refused.
-*   `listing.reports()` names each rule whose place is missing, stays, is a link or is of another kind. A file that stays because of a private key gets no report, because a look does not name it.
+*   `listing.reports()` names each rule whose place is missing, stays, is a link or is of another kind. A file that stays because of a private key or a list of password hashes gets no report. A look does not name it either.
 *   No report says that a key of `keep`, `secret_at`, `not_secret` or `pair` is missing from its file. The word in the rule can be a guess at a secret, and such a report confirms a right guess.
 *   `look` gives the names of the files that leave through `folders`, `files` and `also`. For every other file it gives the folder, the class, the ending from a closed list and the number. Files below a data place count at its top folder. So a look shows no name of a person below `/home`.
 *   An error of `read` can depend on the content of a file, such as a key that stands twice. A program that reads a server treats each error as a stop and does not pass it on.
@@ -89,9 +89,11 @@ let look = listing.look();
 *   The folder must not change during a read. A live server needs a reader of its own, which is not built yet.
 *   Class B does not say that a parser for the file exists.
 *   A private key in text form is found anywhere in a file. A key in binary form is found by the ending of the file. The start of a DER key, a Java key store and a KeePass database is known too. A key of another binary form under another name, such as a renamed `secring.gpg`, is not found.
-*   A password hash or another secret inside a program file is not found. When a token in a program file of a package changes, its word goes from "same" to "changed".
+*   A list of password hashes is known by a line with a name, a colon and then the hash. The hash has a known form, such as `$6$...`, `{SHA}...` or `pbkdf2:sha256:...`. A hash at another place of a line is not found. A hash without a mark, such as an old DES hash or a bare MD5, is not found either.
+*   Another secret inside a program file is not found. When a token in a program file of a package changes, its word goes from "same" to "changed".
 *   Outside `/etc`, a settings file of a package is "judged" only when its kind or its name is on a list. `app.conf.default` and every `.json` and `.xml` file are on it. A name such as `users.txt` is not, and its word can go from "same" to "changed" with a password in it.
 *   A link directly below `/home` moves the home of a person to its target. A link deeper in a home moves no home, because people also link from there to a program or to `/`.
+*   A link in a home closes its target when its name says that it is a secret, such as `.ssh` or `.pgpass`. So a user of the server can keep a program folder out of a copy, or everything with a link to `/`. When a folder or a file of the rules stays for this reason, a report names the rule. When only one file in an opened folder stays, no report says so.
 *   A file that a package installed and that is no longer there gets no entry and no word.
 *   A raw database folder outside the fixed places is known only by a file `PG_VERSION`, `ibdata1` or `aria_log_control`. A folder of another database, or a single database file that was copied elsewhere, is not recognized.
 *   Only Debian and Ubuntu are supported. The Red Hat family is refused.

@@ -454,6 +454,23 @@ pub(crate) fn secret_place(path: &CleanPath) -> bool {
         || path.parts().any(|part| part == ".ssh")
 }
 
+/// Whether the name says that the file holds password hashes: `htpasswd` between dots, also in a
+/// backup such as `.htpasswd.bak`, or a hash file of a system below another folder, such as
+/// `/srv/chroot/etc/shadow`.
+fn hash_name(path: &CleanPath, name: &str) -> bool {
+    let web = name
+        .split('.')
+        .any(|part| part.trim_end_matches(['-', '~']) == "htpasswd");
+    let folder = path.parent();
+    let folder = folder.as_ref().map_or("", CleanPath::as_str);
+    let system = HASH_FOLDERS.iter().any(|end| folder.ends_with(end))
+        && HASH_FILES.iter().any(|hash| {
+            name.strip_prefix(hash)
+                .is_some_and(|tail| !tail.starts_with(|c: char| c.is_ascii_alphabetic()))
+        });
+    (web && kind_of(name) != FileKind::Code) || system
+}
+
 /// Whether the name of a file says that the whole file is a secret.
 pub(crate) fn secret_name(path: &CleanPath) -> bool {
     let name = path.name().to_ascii_lowercase();
@@ -473,6 +490,7 @@ pub(crate) fn secret_name(path: &CleanPath) -> bool {
     let folder = folder.as_ref().map_or("", CleanPath::name);
     key || host_key
         || ends
+        || hash_name(path, &name)
         || SECRET_NAMES.contains(&name.as_str())
         || SECRET_PAIRS.contains(&(folder, name.as_str()))
 }
@@ -538,7 +556,8 @@ pub(crate) fn file_refusal(file: &CleanPath) -> Option<&'static str> {
     }
 }
 
-/// The places with a guard that a link can move to another folder.
+/// The places with a guard that a link can move to another folder. The package lists of Debian lie
+/// below `/var/lib`, so a link there already stops the read. Another family can have them elsewhere.
 pub(crate) fn guarded() -> impl Iterator<Item = CleanPath> {
     let places = SECRET_PLACES.iter().chain(&HASH_FOLDERS).chain(&DATABASES);
     let places = places.chain(&NEVER).chain(&SEAWALL_IN);
