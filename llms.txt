@@ -28,6 +28,7 @@ The links are relative to the repository root. The specs in docs/designs/ descri
 - [docs/designs/check_library_profiles.md](docs/designs/check_library_profiles.md): the profiles, benchmark mappings and exceptions of the check library
 - [docs/designs/domain_assessment.md](docs/designs/domain_assessment.md): the spec of domain assessment
 - [docs/designs/models_local_operation.md](docs/designs/models_local_operation.md): the spec of models and local operation
+- [docs/designs/copies.md](docs/designs/copies.md): the spec of copies of servers for trying a fix first, not built yet
 - [docs/dagger-pilot.md](docs/dagger-pilot.md): the Dagger and sccache pilot and its recommendation
 
 ## Code
@@ -60,7 +61,7 @@ The links are relative to the repository root. The specs in docs/designs/ descri
 - [web/README.md](web/README.md): the source of the page, how to build and check it, and the form of its list of hashes
 - [helper/README.md](helper/README.md): the install files of the helper and the SHA-256 lines of its binaries
 - [scripts/README.md](scripts/README.md): the checks, the merge gate and the verifier
-- [range/README.md](range/README.md): the test range of six virtual machines
+- [range/README.md](range/README.md): the test range of twelve virtual machines
 - [range/domain/README.md](range/domain/README.md): the domain range, the containers that test domain assessment
 
 ## Project

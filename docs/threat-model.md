@@ -1,6 +1,6 @@
 # Threat model
 
-This page is for the operator who installs Seawall. It says what the tool protects, from whom, where its trust boundaries are, and which limits it has. Three design sections are the source: [Threat model](designs/seawall.md#threat-model) of the tool, [Threat model](designs/domain_assessment.md#threat-model) of domain assessment, and [Threat model](designs/check_library_advisories.md#threat-model) of the security data. This page covers only the parts that are built. When this page and a design disagree, this page is wrong.
+This page is for the operator who installs Seawall. It says what the tool protects, from whom, where its trust boundaries are, and which limits it has. Four design sections are the source: [Threat model](designs/seawall.md#threat-model) of the tool, [Threat model](designs/domain_assessment.md#threat-model) of domain assessment, [Threat model](designs/check_library_advisories.md#threat-model) of the security data, and [Threat model](designs/copies.md#threat-model) of copies of servers. This page covers only the parts that are built, except the section [Copies of servers](#copies-of-servers). When this page and a design disagree, this page is wrong.
 
 ## What the tool protects, and from whom
 
@@ -12,7 +12,7 @@ It does not protect a target from attackers who already have other access to it.
 
 ## If a part is compromised
 
-The table restates the three designs.
+The table restates the first three designs.
 
 | If this is compromised | The attacker can | The attacker cannot |
 | --- | --- | --- |
@@ -207,3 +207,49 @@ Signed plans have these limits:
 *   An `apply` can still be on its way when the gateway restarts. The same is true when the executor answers that it failed, or when its answer is lost. In each case, the gateway asks the executor to use up the plan with `apply cancel`, unless the plan's key is revoked. It does not trust the executor's answer, and reads from the target whether the plan is used. A compromised executor can keep the plan from being used up. The plan then stays `unknown` and its target busy until a `fix_settle` or a start of the gateway later than 5 minutes after the `not-after` time. A `not-after` is at most 7 days ahead.
 *   The gateway sends no `apply cancel` for a plan whose key is revoked, at its start, after a failed `apply` or for a `fix_settle`. A key that it does not know counts as revoked. So does every key when it cannot read an approvers file of the tool's machine. An `apply` of such a plan that is still on its way can run until the `not-after` time. When the target does not show the plan as used, the plan stays `unknown` and its target busy until a `fix_settle` or a start of the gateway later than 5 minutes after that time.
 *   `apply cancel` can give a compromised executor a signed plan that it did not have. This needs a gateway that stopped before it sent the `apply`, or a connection that broke while the gateway wrote it. The executor can then apply the plan instead. The step is one that the approver signed for this target. The plan does not end `failed` while the step is in place, because the gateway reads the target after the `cancel`.
+
+## Copies of servers
+
+Copies are not built yet. This section describes what [copies.md](designs/copies.md) plans.
+
+A copy is a virtual machine on a Linux machine of the operator, the copy machine. Seawall tries a fix there before the fix goes to the server. The part on a server is off by default, and checks and fixes work without it.
+
+| Part that is taken over | The attacker can | The attacker cannot |
+| --- | --- | --- |
+| The way in for copies on a server | Pass on or hold back signed plans and the sorted data | Read a file without a signed plan |
+| The sorter on a server, which replaces secrets | Send what this signed copy is allowed to read, unsorted | Open a file itself |
+| The file reader for copies on a server | Read every file, except those that its unit hides, when the flaw is before or in the check of the signature | Change a file outside its own state folder |
+| The service `seawall-copyd` on the copy machine | Read all copies there, and lie about their state, the trials and the deletion | Make a server accept a plan that nobody signed. For a copy from a backup, this service itself checks the plan |
+| The SSH key for copies, or the service `seawall-copy-pull` that holds it | Use a plan that a person signed, with all its readings | Get more than the plan allows. Change a server |
+| The package download, `seawall-copy-fetch` | Offer false packages | Pass the signature check in the copy |
+| One copy, or its virtual machine | Read this copy and its key | Reach a network or another copy, except those of its group. A flaw in the kernel removes this limit |
+| The network program of a group, the wire | Read and change the traffic of this group, and lie about ports and counts | Reach another network |
+| The way into the copies of a group, the door | Connect into these copies, and read the traffic of the test programs to them | Reach another network |
+| The test gateway or the test executor on the copy machine | Give a false result of a trial | Reach the real executor, or sign for a server |
+| The gateway of the tool, with its key to the copy machine | Start, try and delete copies within signed plans, and show false results | Sign a copy plan or change a signed one |
+| The executor of the tool, with the key for a cancel | Take copy plans back | Do anything else on the account for copies |
+| The whole copy machine | Read the copies that run, use signed plans, and lie about the closed network, the trials and the deletion. For a copy from a backup, read the real data that passes through | Change a server |
+| An account that writes into a folder that leaves a server | Stop each copy of this server until root has looked. When it also sees the results, narrow a list of possible passwords to one part, until the first stop | Get the value from a copy that was made |
+
+Who holds each new key:
+
+*   The SSH key for copies: `seawall-copy-pull` on the copy machine.
+*   The key for a cancel: the executor of the tool.
+*   The key to the copy machine: the gateway of the tool.
+*   The key of each copy, which signs trials: the test programs of one trial. Only that copy accepts it.
+*   The disk keys: `seawall-copyd`, and QEMU for its own copy, in memory only.
+
+An approver signs each copy with their own key. The signature is never valid for a fix, and a fix signature is never valid for a copy.
+
+These limits stay:
+
+*   Seawall cannot promise that a copy holds no secret. It replaces the secrets that it knows.
+*   In a settings file, a value that the server cannot classify does not leave without a signature for this value. A file of an unknown kind does not leave without a signature that names the file, or its kind in one folder. A compiled program needs the single file.
+*   Program code in a folder that a person signed for leaves after the replacement and the search. Its other text is not judged. A named text file, or one of a named kind, is treated the same way unless its name says settings or logins. A secret there that no list, form or rule recognizes leaves readable, also when its key is called `password`. The card counts the keys that sound like a secret.
+*   No rule lets out a private key or a password hash. A folder below `/home` also needs a change by root on the server.
+*   An exported database structure leaves with the real names of its tables, columns, types and accounts. Its default values are judged like settings. The bodies of its functions, views, triggers and events are treated like program code, with the same limit.
+*   Host names, domains and the server's own addresses stay real in a copy. A reader learns whose server it is.
+*   For a copy from a backup, real data passes through the memory of the copy machine and one encrypted working file there.
+*   The test of the closed network runs once, before content goes in, and covers normal traffic. A flaw in QEMU or in the kernel can still open the network. Without hardware virtualization, QEMU itself promises no separation.
+*   The deletion does not cover a snapshot or a backup that includes the memory of the copy machine. It also leaves out the database files that a person put on the server, and content that a person took out. The copy machine must not hibernate. The lists of file and folder names stay with the record.
+*   What the copy machine reports is not signed, and Seawall does not check it. A trial is no approval, and a failed or missing trial blocks none.

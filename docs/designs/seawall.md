@@ -84,7 +84,8 @@ It does not address gap 2.
 *   No login attempts with guessed or default passwords against a target.
 *   No fix applied without approval.
 *   No package upgrade applied by the tool.
-*   No copies of real servers.
+*   No copy of a server today.
+    [copies.md](copies.md) designs one for trying a fix first, and it is not built yet.
 *   No managed service, console or hosting by the author.
 *   No action on a target that is not in the scope file with a matching host key.
 
@@ -1667,9 +1668,8 @@ The SSH range on the first node is for local and builder runs only.
 *   **Pros**: A fix is tried before it touches the target.
 *   **Cons**: A copy differs from its target.
     Building one needs base images and a package source.
-    Here it serves one check.
-*   **Reason for Rejection**: Deferred.
-    Seawall applies only fixes whose reverse restores a saved state.
+*   **Reason for Rejection**: Deferred at first, because Seawall applies only fixes whose reverse restores a saved state.
+    [copies.md](copies.md) now designs such copies, and they are not built yet.
 
 #### A benchmark with an AI attack agent
 
@@ -1754,7 +1754,7 @@ The reasons are in the author's landscape research and the investigation notes, 
 
 ### Additional Resources
 
-The other designs in `docs/designs/`: [check_library.md](check_library.md), [domain_assessment.md](domain_assessment.md) and [models_local_operation.md](models_local_operation.md).
+The other designs in `docs/designs/`: [check_library.md](check_library.md), [domain_assessment.md](domain_assessment.md), [models_local_operation.md](models_local_operation.md) and [copies.md](copies.md).
 
 --------------------------------------------------------------------------------
 
