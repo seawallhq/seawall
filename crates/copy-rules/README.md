@@ -71,7 +71,7 @@ The word "judged" means that the file has a place for a secret. The path and the
 
 ## Known forms
 
-The crate finds a private key or a password hash only in a form of this table. A secret in another form can leave when a signed rule names its file or its folder. So a copy can hold a list of passwords in an unknown form when a signed rule names the folder of the list.
+The crate finds a private key or a password hash only in a form of this table. A secret in another form can leave from a known settings place, such as `/etc/nginx`, or when a signed rule names its file or its folder. So a copy can hold a list of passwords in an unknown form when a signed rule names the folder of the list.
 
 | What | Known by |
 | --- | --- |
@@ -120,6 +120,8 @@ let look = listing.look();
 *   Class B does not say that a parser for the file exists.
 *   A private key in another form is known only by the name of its file. So a renamed `secring.gpg` is not found. A key that is only base64 text, such as one of WireGuard, is not found under another name either.
 *   A password hash at another place of a line is not found. A hash without a mark, such as an old DES hash or a bare MD5, is not found either.
+*   A map of users is not found: `anna: $6$...` in YAML, with a space after the colon, or `"anna": "$6$..."` in JSON. Such a line has the form of a setting, such as `password: $6$...`. The search inside a file has to replace the hash there, and it is not built yet.
+*   A hash in a rare spelling is not found. Examples are `$pbkdf2_sha512$...`, `$sm3$...` or `$sha256$...` before a quote, `\$6\$...` in a shell script, and a hash inside a command or a function call.
 *   Three variables in a row at the end of a line, such as `key:$host$uri$name`, can look like a hash. The file then stays, and no report says so.
 *   A bind mount gives a folder a second name, and the crate does not see that. So a rule can open a home, a secret store or a database under its second name, without a change by root. The files then have the class of the second name, but the check of the content still counts. The reader of a live server has to close this, and it is not built yet.
 *   Another secret inside a program file is not found. When a token in a program file of a package changes, its word goes from "same" to "changed".
