@@ -1762,7 +1762,6 @@ h4 {
   font-weight: 500;
 }
 
-/* Icons only. The words stay for a screen reader. */
 /* The words beside the counts go first, so that the person and the end of the session always have their place. */
 @media (max-width: 1340px) {
   .tb .keys,
@@ -1790,6 +1789,7 @@ h4 {
   }
 }
 
+/* Icons only. The words stay for a screen reader. */
 @media (max-width: 1180px) {
   .two {
     grid-template-columns: minmax(0, 1fr) 240px;

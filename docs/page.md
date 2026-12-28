@@ -76,7 +76,7 @@ The header of the list has a search and a filter:
 *   **Search.** It finds a server by its name, by the word of its state, or by the title of a problem. Press Enter to go to the first server that fits.
 *   **Filter.** Choose one or more groups. A count in the header, such as "5 with a problem", chooses its groups too. To take a group away, select it in the header.
 
-While a search or a filter is on, the header says how many servers it shows, such as "4 of 8 shown". To see all servers again, press Esc.
+While a search or a filter is on, the header says how many servers it shows, such as "4 of 8 shown". While a check runs, it shows the progress of the check instead. To see all servers again, press Esc.
 
 While the page hides every state, there is no filter, and the search looks only at the names.
 
@@ -86,7 +86,7 @@ One row of the list is always selected, and the keys for a row work on it. No ke
 
 | Key | What it does |
 | --- | --- |
-| J and K, or ↓ and ↑ | Select the next or the previous row. On the screen of a server, go to the next or the previous problem |
+| J and K, or ↓ and ↑ | Select the next or the previous row. On the screen of a server, go to the next or the previous problem. If there is none, scroll the page |
 | Enter | Open the row |
 | Space | Open or close peek, a short look at the row beside the list. While peek is open, J and K change the row that it shows |
 | → and ← | Show or hide the problems of a server |

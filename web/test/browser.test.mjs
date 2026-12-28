@@ -78,6 +78,21 @@ test("the list works with keys only", { skip }, async (t) => {
   const gone = (selector) => page.locator(selector).waitFor({ state: "detached" });
   const problems = answer.names.filter((name) => answer.servers.find((server) => server.name === name).word === "problem");
   const [first, second] = problems;
+  const clean = page.locator("section", { has: page.locator("h2", { hasText: "Clean" }) });
+
+  // Peek over the whole page stays at its server when another one becomes the first row, before a row was chosen.
+  await page.setViewportSize({ width: 360, height: 800 });
+  await press("Space");
+  await focusOn(page, "peek", "Space on a narrow page");
+  const firstRow = answer.servers.find(({ name }) => name === first);
+  server.send({ ...answer, all: false, servers: [{ ...firstRow, word: "clean", parts: [] }] });
+  await clean.locator(".name", { hasText: first }).waitFor();
+  assert.equal(await page.locator(".peek h2").textContent(), first);
+  server.send(answer);
+  await clean.locator(".name", { hasText: first }).waitFor({ state: "detached" });
+  await press("Escape");
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await focusOn(page, first, "Esc in peek");
 
   // The way back ends on the same row and at the same place, also on a check below a server.
   await press("j");
@@ -104,6 +119,12 @@ test("the list works with keys only", { skip }, async (t) => {
   await page.locator(".problems").waitFor();
   await press("j", "j");
   await focusOn(page, "primary group", "J on a server");
+  // After the last problem, J goes on to the end of the screen.
+  for (let i = 0; i < 40; i++) await press("j");
+  const left = await page.locator(".screen").evaluate((screen) => screen.scrollHeight - screen.clientHeight - screen.scrollTop);
+  assert.ok(left <= 1, `${left} pixels of the server stay below the edge`);
+  await press("k");
+  await focusOn(page, "primary group", "K on a server");
   await press("Enter");
   await page.locator(".problems").waitFor({ state: "detached" });
   await press("Escape");
@@ -174,7 +195,6 @@ test("the list works with keys only", { skip }, async (t) => {
   for (let i = 0; i < 20 && (await focused(page)) !== "log-01"; i++) await press("k");
   const log = answer.servers.find(({ name }) => name === "log-01");
   server.send({ ...answer, all: false, servers: [{ ...log, word: "clean", parts: [] }] });
-  const clean = page.locator("section", { has: page.locator("h2", { hasText: "Clean" }) });
   await clean.locator(".name", { hasText: "log-01" }).waitFor();
   await focusOn(page, "log-01", "another group");
 
@@ -205,6 +225,9 @@ test("the list works with keys only", { skip }, async (t) => {
   await press("j", "Escape");
   const [, next] = await page.locator(".row .name").allTextContents().then((all) => all.slice(all.indexOf("db-01")));
   await focusOn(page, next, "Esc in peek of a narrow page");
+  await press("Space", "/");
+  await focusOn(page, "input", "the search with peek over the page");
+  await gone(".peek");
   assert.deepEqual(faults, []);
 });
 

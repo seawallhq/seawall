@@ -52,12 +52,20 @@ export function closePeek(): void {
 }
 
 export function openPeek(): void {
-  if (selected() === undefined) return;
+  const key = selected();
+  if (key === undefined) return;
+  // The row can be only the first one so far. Then news could put another one there.
+  select(key);
   setPeek(true);
   focusRow();
 }
 
 export function goToSearch(): void {
+  // Nothing behind peek can take the focus while it covers the page.
+  if (peekCovers()) {
+    setPeek(false);
+    flush();
+  }
   document.querySelector<HTMLInputElement>(".search input")?.focus();
 }
 
@@ -66,7 +74,7 @@ export const hashOf = (key: string) => {
   return check === undefined ? serverHash(server) : problemHash(server, check);
 };
 
-/** Without a row, a step scrolls the screen by this many pixels. */
+/** Without another row or problem, a step scrolls the screen by this many pixels. */
 const SCROLL = 60;
 
 /** Goes to the next or the previous row, or problem of a server. */
@@ -81,7 +89,8 @@ function step(by: 1 | -1): void {
   }
   const links = [...document.querySelectorAll<HTMLElement>(".problems a")];
   const at = links.indexOf(document.activeElement as HTMLElement);
-  if (links.length > 0) links[at < 0 ? 0 : Math.min(Math.max(at + by, 0), links.length - 1)]!.focus();
+  const next = links[at < 0 ? 0 : at + by];
+  if (next) next.focus();
   else document.querySelector(".screen")?.scrollBy(0, by * SCROLL);
 }
 
