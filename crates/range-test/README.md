@@ -21,6 +21,8 @@ After a failed case, the program also reads the state of the apt jobs of the def
 
 With `--suite domain`, the program runs the domain suite instead, on the containers of [range/domain/](../../range/domain/README.md).
 "The domain suite" below describes it.
+With `--suite copies`, it runs the copies suite, on a network of its own.
+"The copies suite" below describes it.
 The other sections describe the machine suite.
 
 "Testing", "On the range", in [docs/designs/check_library.md](../../docs/designs/check_library.md), gives the range cases.
@@ -572,6 +574,46 @@ When a cleanup runs over its limit, `run/` stays, and the output names the `down
 The suite calls it in the container `tool`.
 Without an answer within 95 seconds, it exits 1.
 
+## The copies suite
+
+The suite makes the witness, runs its cases and removes the witness.
+The witness is a network namespace that records each packet that comes in.
+[range/README.md](../../range/README.md), "The witness", describes its network, what it lets pass and how to run the suite.
+The suite runs on Linux only and needs root:
+
+```sh
+sudo target/debug/seawall-range-test --suite copies --kvm <yes|no>
+```
+
+`--kvm` says whether the unit of `empty-unit` gets `/dev/kvm`.
+
+The cases run in this order:
+
+| Case | What passes |
+| --- | --- |
+| `witness-control` | The suite sends nothing, and it refuses the recording because the packets are missing |
+| `witness-sees` | The suite sends one packet to each address, and it accepts the recording |
+| `witness-reports` | The host also opens a TCP connection to port 22 of the server. The witness refuses the connection, and the suite refuses the recording because of that packet |
+| `empty-unit` | A systemd unit with no work ends with exit 0. It can open `/dev/kvm` exactly when `--kvm yes` is given. The witness sees only the packets of the suite |
+
+The copy machine is not built yet, so `empty-unit` stands in for its units.
+
+A case that passes prints `ok <case>`.
+The first failure prints `FAIL <case>: <what differed>`, and the suite removes the witness.
+The last line is `seawall-range-test: PASS copies` or `seawall-range-test: FAIL copies <case>`.
+The case is `setup` when the start of the witness failed, `down` when the cleanup failed, and `interrupted` after a signal.
+
+| Exit | Meaning |
+| --- | --- |
+| 0 | Every case passed |
+| 1 | A case, the setup or the cleanup failed, or a signal came |
+| 2 | A usage error, or a run without root. The program prints one line on standard error, then the usage lines |
+| 64 | The host does not run Linux |
+
+Each call of `ip` and `systemctl` has 30 seconds.
+Each wait for `tcpdump` or for the packets has 10 seconds.
+The unit ends after 60 seconds, and the suite stops waiting for it after 90.
+
 ## Run on a new range
 
 A plant turns rsyslog off at boot and leaves it running, and `firewall-persist` reboots the planted machines.
@@ -804,9 +846,11 @@ The case writes no line to `signed-plans.jsonl`.
     [src/domain/tests.rs](src/domain/tests.rs) runs it with stub scripts.
 *   [src/domain/lookup.rs](src/domain/lookup.rs): the cases of the stage `lookup`.
 *   [src/domain/discovery.rs](src/domain/discovery.rs): the cases of the stage `discovery`.
-*   [src/domain/capture.rs](src/domain/capture.rs): the reader of the capture and the rule for where a packet can go.
+*   [src/domain/capture.rs](src/domain/capture.rs): the reader of a capture, and the rule for where a packet of the domain suite can go.
+    The copies suite uses the reader too.
 *   [src/domain/request.rs](src/domain/request.rs): `--lookup-request`.
 *   [src/domain/range_files.rs](src/domain/range_files.rs): unit tests of the files of `range/domain/`, such as the Rust version of `pins.env`, the build context of the image `builder` and the records of the zone files.
+*   [src/copies.rs](src/copies.rs): the copies suite: its arguments, the witness, the recordings, the rule for what the witness can see, the cases and the cleanup.
 *   [src/tools.rs](src/tools.rs): the machines file, the scratch folder, the builds, the gateway and executor processes, the calls of the command line and the scratch scope files.
 *   [src/inspect.rs](src/inspect.rs): the check cases, with the checks of their JSON and of the text form as functions that the unit tests call.
     The states that `detect` expects come from `range/plants.toml`, through the loader of `crates/checks`.

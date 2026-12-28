@@ -16,12 +16,14 @@ use tokio::signal::unix::{SignalKind, signal};
 use tokio::sync::watch;
 use tokio::time::timeout;
 
-mod capture;
+pub(crate) mod capture;
 mod discovery;
 mod lookup;
 #[cfg(test)]
 mod range_files;
 pub mod request;
+
+pub(crate) use lookup::nothing_dropped;
 
 /// The usage lines of the two forms.
 pub const USAGE: &str = "usage: seawall-range-test --suite domain --run <run folder> [--stage <lookup|discovery>]... [--case <name>]
@@ -139,7 +141,7 @@ struct Suite {
 }
 
 /// Prints one line. A reader that is gone is no reason to stop before the cleanup.
-fn say(line: &str) {
+pub(crate) fn say(line: &str) {
     let _ = writeln!(io::stdout(), "{line}");
 }
 
@@ -167,7 +169,7 @@ pub fn main(args: &Args) -> i32 {
 }
 
 /// Prints why a case failed. The result is the name of the case.
-fn failure(case: &str, why: &str) -> String {
+pub(crate) fn failure(case: &str, why: &str) -> String {
     say(&format!("FAIL {case}: {why}"));
     case.to_owned()
 }
@@ -192,7 +194,7 @@ fn prepare(args: &Args) -> Result<(Suite, tokio::runtime::Runtime), String> {
 }
 
 /// A value that turns true at the first HUP, INT or TERM and stays true. The later ones do nothing.
-fn signals() -> io::Result<watch::Receiver<bool>> {
+pub(crate) fn signals() -> io::Result<watch::Receiver<bool>> {
     let (sender, receiver) = watch::channel(false);
     for kind in [
         SignalKind::hangup(),
@@ -211,20 +213,20 @@ fn signals() -> io::Result<watch::Receiver<bool>> {
 }
 
 /// Waits for a signal. It never ends when none can come any more.
-async fn signalled(signals: &mut watch::Receiver<bool>) {
+pub(crate) async fn signalled(signals: &mut watch::Receiver<bool>) {
     if signals.wait_for(|signal| *signal).await.is_err() {
         std::future::pending::<()>().await;
     }
 }
 
 /// A child in a process group of its own. Dropping it before its end sends KILL to the group.
-struct Group {
-    child: Child,
+pub(crate) struct Group {
+    pub(crate) child: Child,
     ended: bool,
 }
 
 impl Group {
-    fn spawn(command: &mut Command) -> io::Result<Self> {
+    pub(crate) fn spawn(command: &mut Command) -> io::Result<Self> {
         let child = command.process_group(0).spawn()?;
         Ok(Group {
             child,
@@ -232,14 +234,14 @@ impl Group {
         })
     }
 
-    async fn wait(&mut self) -> io::Result<ExitStatus> {
+    pub(crate) async fn wait(&mut self) -> io::Result<ExitStatus> {
         let status = self.child.wait().await?;
         self.ended = true;
         Ok(status)
     }
 
     /// Sends a signal to the whole group. The leader is not reaped yet, so its id is not reused.
-    fn send(&self, signal: &str) {
+    pub(crate) fn send(&self, signal: &str) {
         if let (Some(id), false) = (self.child.id(), self.ended) {
             let _ = std::process::Command::new("kill")
                 .args([&format!("-{signal}"), "--", &format!("-{id}")])
@@ -256,15 +258,15 @@ impl Drop for Group {
 }
 
 /// What a call of a case gave.
-struct Output {
-    status: ExitStatus,
+pub(crate) struct Output {
+    pub(crate) status: ExitStatus,
     stdout: String,
     stderr: String,
 }
 
 impl Output {
     /// The standard output of a call that ended with exit 0.
-    fn success(self) -> Result<String, String> {
+    pub(crate) fn success(self) -> Result<String, String> {
         if self.status.success() {
             Ok(self.stdout)
         } else {
@@ -447,39 +449,51 @@ impl Suite {
     }
 
     /// Runs one program of a case to its end, with the input on its standard input.
-    async fn call(&self, mut command: Command, input: Option<&str>) -> Result<Output, String> {
-        command
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-        let mut group = Group::spawn(&mut command).map_err(|error| error.to_string())?;
-        let (stdin, stdout, stderr) = (
-            group.child.stdin.take(),
-            group.child.stdout.take(),
-            group.child.stderr.take(),
-        );
-        let work = async {
-            let feed = async {
-                if let (Some(mut stdin), Some(input)) = (stdin, input) {
-                    // A program that does not read its input says why with its exit code.
-                    let _ = stdin.write_all(input.as_bytes()).await;
-                }
-            };
-            let ((), stdout, stderr) = tokio::join!(feed, read_all(stdout), read_all(stderr));
-            Ok::<_, io::Error>(Output {
-                status: group.wait().await?,
-                stdout: stdout?,
-                stderr: stderr?,
-            })
-        };
-        match timeout(self.limits.call, work).await {
-            Ok(done) => done.map_err(|error| error.to_string()),
-            Err(_) => Err(format!("no end after {:?}", self.limits.call)),
-        }
+    async fn call(&self, command: Command, input: Option<&str>) -> Result<Output, String> {
+        call(command, input, self.limits.call).await
     }
 }
 
-async fn read_all<R: tokio::io::AsyncRead + Unpin>(stream: Option<R>) -> io::Result<String> {
+/// Runs one program to its end, with the input on its standard input. At the limit, its process group gets
+/// KILL.
+pub(crate) async fn call(
+    mut command: Command,
+    input: Option<&str>,
+    limit: Duration,
+) -> Result<Output, String> {
+    command
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut group = Group::spawn(&mut command).map_err(|error| error.to_string())?;
+    let (stdin, stdout, stderr) = (
+        group.child.stdin.take(),
+        group.child.stdout.take(),
+        group.child.stderr.take(),
+    );
+    let work = async {
+        let feed = async {
+            if let (Some(mut stdin), Some(input)) = (stdin, input) {
+                // A program that does not read its input says why with its exit code.
+                let _ = stdin.write_all(input.as_bytes()).await;
+            }
+        };
+        let ((), stdout, stderr) = tokio::join!(feed, read_all(stdout), read_all(stderr));
+        Ok::<_, io::Error>(Output {
+            status: group.wait().await?,
+            stdout: stdout?,
+            stderr: stderr?,
+        })
+    };
+    match timeout(limit, work).await {
+        Ok(done) => done.map_err(|error| error.to_string()),
+        Err(_) => Err(format!("no end after {limit:?}")),
+    }
+}
+
+pub(crate) async fn read_all<R: tokio::io::AsyncRead + Unpin>(
+    stream: Option<R>,
+) -> io::Result<String> {
     let mut bytes = Vec::new();
     if let Some(mut stream) = stream {
         tokio::io::AsyncReadExt::read_to_end(&mut stream, &mut bytes).await?;
