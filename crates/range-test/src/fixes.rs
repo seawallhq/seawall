@@ -6,6 +6,7 @@
 
 use std::path::Path;
 use std::task::Poll;
+use std::time::Duration;
 
 use protocol::by_hand::{Kind, Part};
 use protocol::plan_block::{Finding, PlanBlock};
@@ -765,6 +766,41 @@ where
     }
 }
 
+/// The end of the error of a look that meets the moment in which a timer removes the drop-in of
+/// sshd. The helper lists the folder first and reads each file after that, so a listed file can be
+/// gone at its read.
+const SSHD_FILE_GONE: &str = "inspect ssh_password_login exited Some(1): seawall-helper: cannot \
+    read ssh_password_login: an sshd configuration file cannot be read";
+
+/// Looks at the state of the machine until the timers of the printed commands undid the change, so
+/// that it is `before` again. The first entry, the files, does not count: the rules file stays until
+/// the printed undo. A look that ends with [`SSHD_FILE_GONE`] counts as not undone yet, and every
+/// other error ends the wait at once. The limit is checked after each look.
+pub async fn wait_for_timers(
+    machine: &str,
+    look: impl AsyncFn() -> Result<Vec<(String, String)>, String>,
+    before: &[(String, String)],
+    limit: Duration,
+    pause: Duration,
+) -> Result<(), String> {
+    let start = tokio::time::Instant::now();
+    loop {
+        let last = match look().await {
+            Ok(state) if state[1..] == before[1..] => return Ok(()),
+            Ok(state) => format!("{:?}", &state[1..]),
+            Err(e) if e.trim_end().ends_with(SSHD_FILE_GONE) => e,
+            Err(e) => return Err(e),
+        };
+        if start.elapsed() >= limit {
+            return Err(format!(
+                "{machine}: the timers did not undo the change in {} seconds: {last}",
+                limit.as_secs()
+            ));
+        }
+        tokio::time::sleep(pause).await;
+    }
+}
+
 /// The `apply` command of a block: the step, its words, the plan id and the guard delay.
 pub fn apply_words(block: &PlanBlock) -> String {
     let mut words = vec!["apply".to_string(), block.step.name().to_string()];
@@ -844,7 +880,7 @@ pub mod linux {
         diagnose, ended, fact_of, first_start_drop_in, first_start_file, guard_blocks, guard_ids,
         health_timeout, kind_blocks, line_state, lists, not_changed_since, persist_block,
         plan_id_of, refused_with, reload_result, restricted, shown, sign_exported, so_far,
-        sorted_tables, state_paths,
+        sorted_tables, state_paths, wait_for_timers,
     };
     use crate::agent::{Agent, Exec};
     use crate::console;
@@ -2268,23 +2304,14 @@ pub mod linux {
                 self.paste(&text.title, &text.parts[..confirm]).await?;
             }
             self.at("the wait for the timers of the printed commands");
-            let start = Instant::now();
-            loop {
-                let state = self.fixed_state(&id).await?;
-                // The rules file stays until the undo, so the files differ.
-                if state[1..] == before[1..] {
-                    break;
-                }
-                if start.elapsed() >= GUARD_DEADLINE {
-                    return Err(format!(
-                        "{}: the timers did not undo the change in {} seconds: {:?}",
-                        self.machine,
-                        GUARD_DEADLINE.as_secs(),
-                        &state[1..]
-                    ));
-                }
-                tokio::time::sleep(GUARD_POLL).await;
-            }
+            wait_for_timers(
+                self.machine,
+                async || self.fixed_state(&id).await,
+                before,
+                GUARD_DEADLINE,
+                GUARD_POLL,
+            )
+            .await?;
             for (text, undo) in &texts {
                 self.paste(&text.title, std::slice::from_ref(undo)).await?;
             }
@@ -2944,6 +2971,47 @@ mod tests {
             counts.check().unwrap_err().contains("not 2000 reads"),
             "{counts}"
         );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_wait_for_the_timers() {
+        // The answer of the range machine in the moment of the removal, with its line feed.
+        const GONE: &str = "debian-planted as seawall-read: inspect ssh_password_login exited \
+            Some(1): seawall-helper: cannot read ssh_password_login: an sshd configuration file \
+            cannot be read\n";
+        let state = |files: &str, fact: &str| {
+            vec![
+                ("the files".to_string(), files.to_string()),
+                ("inspect ssh_password_login".to_string(), fact.to_string()),
+            ]
+        };
+        let before = state("none", "enabled");
+        let undone = Ok(state("the rules file", "enabled"));
+        let changed = Ok(state("the rules file", "disabled"));
+        let gone = Err(GONE.to_string());
+        let other = Err(format!("{}: connection refused\n", GONE.trim_end()));
+        let limit = "the timers did not undo the change in 120 seconds: ";
+        // The first answer, the answer of every later look, the parts of the error, and the looks.
+        for (first, later, want, looks) in [
+            (&gone, &undone, None, 2),
+            (&other, &undone, Some(["read: connection refused", ""]), 1),
+            (&gone, &gone, Some([limit, GONE.trim_end()]), 25),
+            (&changed, &changed, Some([limit, "\"disabled\""]), 25),
+        ] {
+            let looked = std::cell::Cell::new(0);
+            let look = async || {
+                looked.set(looked.get() + 1);
+                if looked.get() == 1 { first } else { later }.clone()
+            };
+            let (limit, pause) = (Duration::from_secs(120), Duration::from_secs(5));
+            let result = wait_for_timers("debian-planted", look, &before, limit, pause).await;
+            match (&result, want) {
+                (Ok(()), None) => {}
+                (Err(e), Some(parts)) if parts.iter().all(|part| e.contains(part)) => {}
+                _ => panic!("{first:?}, then {later:?}: {result:?}"),
+            }
+            assert_eq!(looked.get(), looks, "{first:?}, then {later:?}");
+        }
     }
 
     /// Runs [`diagnose`] with one answer for each command, and gives the printed lines and the
