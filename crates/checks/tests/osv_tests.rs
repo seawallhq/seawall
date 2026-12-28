@@ -181,6 +181,8 @@ fn every_release_that_a_draft_can_name_is_read() {
     for release in RELEASES {
         let ecosystems = match release.feed {
             Feed::DebianTracker { .. } => vec![release.os_release.replace("debian ", "Debian:")],
+            // The import reads no ecosystem of these releases.
+            Feed::Rpm => continue,
             Feed::UbuntuOsv { free, .. } => {
                 vec![free.to_string(), free.trim_end_matches(":LTS").to_string()]
             }
@@ -262,7 +264,7 @@ fn a_fix_on_ubuntu_26_04_for_one_of_two_packages_refuses_the_draft_of_both() {
 fn every_other_ecosystem_is_listed() {
     let pro = RELEASES.iter().flat_map(|release| match release.feed {
         Feed::UbuntuOsv { pro, .. } => pro,
-        Feed::DebianTracker { .. } => &[],
+        Feed::DebianTracker { .. } | Feed::Rpm => &[],
     });
     let others = [
         "Debian:11",

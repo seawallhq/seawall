@@ -25,7 +25,8 @@ const DEFAULT_RELEASES: [&str; 6] = [
 
 const MAX_AGE_DAYS: u32 = 60;
 const MAX_FEED_DIR_BYTES: usize = 200;
-const MAX_SOURCES: usize = 8;
+/// One source for each release.
+const MAX_SOURCES: usize = releases::RELEASES.len();
 
 /// The form in which a distribution publishes its feed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
@@ -33,6 +34,8 @@ const MAX_SOURCES: usize = 8;
 pub enum Format {
     DebianTracker,
     UbuntuOsv,
+    /// The data of a release by RPM package. No converter reads it yet.
+    RpmAdvisories,
 }
 
 /// Where the data of one release comes from.
@@ -89,17 +92,18 @@ impl Default for AdvisoriesConfig {
         let sources = releases::RELEASES
             .iter()
             .filter(|release| DEFAULT_RELEASES.contains(&release.id))
-            .map(|release| {
+            .filter_map(|release| {
                 let format = format_of(release);
                 let url = match format {
                     Format::DebianTracker => DEBIAN_URL,
                     Format::UbuntuOsv => UBUNTU_URL,
+                    Format::RpmAdvisories => return None,
                 };
-                Source {
+                Some(Source {
                     release,
                     format,
                     url: url.to_string(),
-                }
+                })
             })
             .collect();
         Self {
@@ -191,5 +195,6 @@ fn format_of(release: &Release) -> Format {
     match release.feed {
         Feed::DebianTracker { .. } => Format::DebianTracker,
         Feed::UbuntuOsv { .. } => Format::UbuntuOsv,
+        Feed::Rpm => Format::RpmAdvisories,
     }
 }

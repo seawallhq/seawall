@@ -1,10 +1,13 @@
-//! The fixes of one release, by source package.
+//! The fixes of one release, by source package or by binary RPM package.
 
 use protocol::debver::{compare_debian_versions, valid_debian_version};
 
 use crate::aliases::signed_kernel;
-use crate::form::{Channel, DataError, Entry, Meta, ReleaseFile, check_form_version};
+use crate::form::{
+    AdvisoryFile, Channel, DataError, Entry, FORM_VERSION, Meta, check_form_version,
+};
 use crate::releases::{Feed, Release};
+use crate::rpm::{Module, RpmEntry, check_names, check_version, compare_versions};
 
 /// How far the data time can be ahead of the caller's clock, in seconds. Two clocks can differ a
 /// little. Data dated further ahead can stay "fresh" for years, so it is refused.
@@ -61,45 +64,57 @@ const MODULE_SOURCES: [&str; 4] = [
 pub struct AdvisoryIndex {
     release: &'static Release,
     data_time: u64,
-    /// By source, and the highest version of a source first.
-    entries: Vec<Entry>,
+    /// Its entries are sorted by package, and the highest version of a package comes first. In a
+    /// file by RPM package, that holds for each module stream of a package.
+    file: AdvisoryFile,
 }
 
 impl AdvisoryIndex {
     /// Builds the index of a release file and the `meta.json` of its generation. The fields of
     /// both are public, so every rule that the index relies on is checked again. That covers the
     /// whole release file, and the form version and the release's own part of `meta.json`.
-    pub fn build(file: ReleaseFile, meta: &Meta) -> Result<Self, DataError> {
+    pub fn build(file: impl Into<AdvisoryFile>, meta: &Meta) -> Result<Self, DataError> {
+        let mut file = file.into();
         let release = file.check()?;
-        check_form_version(meta.form_version.into())?;
+        check_form_version(meta.form_version.into(), &[FORM_VERSION])?;
         let release_meta = meta.releases.get(release.id).ok_or_else(|| {
             DataError::missing(format_args!("meta.json does not list {}", release.id))
         })?;
         release_meta.check(release.id)?;
-        if release_meta.entries as usize != file.entries.len() {
+        if release_meta.entries as usize != file.entries() {
             return Err(DataError::invalid(format_args!(
                 "the file of {} has {} entries, and meta.json says {}",
                 release.id,
-                file.entries.len(),
+                file.entries(),
                 release_meta.entries
             )));
         }
         let data_time = release_meta.data_time(release.id)?;
-        let mut entries = file.entries;
-        entries.sort_by(|a, b| {
-            a.source
-                .cmp(&b.source)
-                .then_with(|| compare_debian_versions(&b.version, &a.version))
-        });
+        match &mut file {
+            AdvisoryFile::Source(file) => file.entries.sort_by(|a, b| {
+                a.source
+                    .cmp(&b.source)
+                    .then_with(|| compare_debian_versions(&b.version, &a.version))
+            }),
+            AdvisoryFile::Rpm(file) => file.entries.sort_by(RpmEntry::order),
+        }
         Ok(Self {
             release,
             data_time,
-            entries,
+            file,
         })
     }
 
     pub fn release(&self) -> &'static Release {
         self.release
+    }
+
+    /// The form version of the release file.
+    pub fn form_version(&self) -> u32 {
+        match &self.file {
+            AdvisoryFile::Source(file) => file.form_version,
+            AdvisoryFile::Rpm(file) => file.form_version,
+        }
     }
 
     /// The time of the data in Unix seconds.
@@ -125,13 +140,13 @@ impl AdvisoryIndex {
         }
         Ok(FreshIndex { index: self })
     }
+}
 
-    /// The entries of a source, the highest version first.
-    fn of_source(&self, source: &str) -> &[Entry] {
-        let start = self.entries.partition_point(|e| e.source.as_str() < source);
-        let rest = &self.entries[start..];
-        &rest[..rest.partition_point(|e| e.source == source)]
-    }
+/// The entries of a package. `entries` is sorted by the name that `name` gives.
+fn of_package<'a, T>(entries: &'a [T], name: impl Fn(&T) -> &str, package: &str) -> &'a [T] {
+    let start = entries.partition_point(|e| name(e) < package);
+    let rest = &entries[start..];
+    &rest[..rest.partition_point(|e| name(e) == package)]
 }
 
 /// An index whose data is not too old.
@@ -159,6 +174,8 @@ impl<'a> FreshIndex<'a> {
     /// For a signed kernel source, one with a [`signed_kernel`] alias, `installed` is the version
     /// of the binary package, not of the source.
     ///
+    /// Data by RPM package is [`DataError::Invalid`]: [`Self::rpm_fixes_above`] reads it.
+    ///
     /// Each of these is an error of this one package:
     ///
     /// * An installed version that is not a Debian version is [`DataError::Invalid`].
@@ -172,6 +189,12 @@ impl<'a> FreshIndex<'a> {
     /// * On Ubuntu 26.04, a source of kernel modules, such as `linux-main-modules-aws`, with no
     ///   entry to compare it with is [`DataError::Missing`].
     pub fn fixes_above(&self, source: &str, installed: &str) -> Result<Fixes<'a>, DataError> {
+        let AdvisoryFile::Source(file) = &self.index.file else {
+            return Err(DataError::invalid(format_args!(
+                "the data of {} is by RPM package, not by source package",
+                self.index.release.id
+            )));
+        };
         if !valid_debian_version(installed) {
             return Err(DataError::invalid(format_args!(
                 "bad installed version of {source}: {installed}"
@@ -186,7 +209,9 @@ impl<'a> FreshIndex<'a> {
                 index.release.id
             )));
         }
-        let mut entries: Vec<&Entry> = index.of_source(source).iter().collect();
+        let mut entries: Vec<&Entry> = of_package(&file.entries, |e| &e.source, source)
+            .iter()
+            .collect();
         if matches!(index.release.feed, Feed::UbuntuOsv { .. }) {
             let fips = is_fips(installed);
             let fips_source = source.ends_with("-fips");
@@ -222,6 +247,56 @@ impl<'a> FreshIndex<'a> {
             subscription.retain(|e| above(e, &highest.version));
         }
         Ok(Fixes { free, subscription })
+    }
+
+    /// The fixes of a binary RPM package above the version `installed`, the highest version first.
+    /// `module` is the module and the stream of the installed package, or `None` for a normal
+    /// build. An empty list means that the data is complete and lists no fix above the version.
+    ///
+    /// `installed` is `<epoch>:<version>-<release>`. The caller writes `0:` for a package without
+    /// an epoch.
+    ///
+    /// Data by source package is [`DataError::Invalid`]. Each of these is an error of this one
+    /// package:
+    ///
+    /// * A package, a module or a stream with a name that no entry can have is
+    ///   [`DataError::Invalid`].
+    /// * An installed version of another form, and the build of a module without a `module`, is
+    ///   [`DataError::Invalid`].
+    /// * A package whose entries are all of other streams is [`DataError::Missing`], because the
+    ///   order between two streams means nothing. A normal build counts as a stream of its own.
+    /// * A package with no fix above `installed` in data that is not complete is
+    ///   [`DataError::Missing`].
+    pub fn rpm_fixes_above(
+        &self,
+        package: &str,
+        module: Option<&Module>,
+        installed: &str,
+    ) -> Result<Vec<&'a RpmEntry>, DataError> {
+        let id = self.index.release.id;
+        let AdvisoryFile::Rpm(file) = &self.index.file else {
+            return Err(DataError::invalid(format_args!(
+                "the data of {id} is by source package, not by RPM package"
+            )));
+        };
+        check_names(package, module)?;
+        check_version(package, installed, module)?;
+        let entries = of_package(&file.entries, |e| &e.package, package);
+        let same_stream = || entries.iter().filter(|e| e.module.as_ref() == module);
+        if !entries.is_empty() && same_stream().next().is_none() {
+            return Err(DataError::missing(format_args!(
+                "the data of {id} has no entry of the installed stream of {package}"
+            )));
+        }
+        let fixes: Vec<&RpmEntry> = same_stream()
+            .filter(|e| compare_versions(&e.version, installed).is_gt())
+            .collect();
+        if fixes.is_empty() && !file.complete {
+            return Err(DataError::missing(format_args!(
+                "the data of {id} is not complete and lists no fix of {package} above {installed}"
+            )));
+        }
+        Ok(fixes)
     }
 }
 

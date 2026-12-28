@@ -419,7 +419,7 @@ fn distribution_of(ecosystem: &str) -> Option<&'static str> {
             Feed::UbuntuOsv { free, .. } => {
                 ecosystem == free || Some(ecosystem) == free.strip_suffix(":LTS")
             }
-            Feed::DebianTracker { .. } => false,
+            Feed::DebianTracker { .. } | Feed::Rpm => false,
         })
     };
     release

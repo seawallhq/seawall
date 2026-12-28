@@ -2,8 +2,11 @@
 
 use std::collections::BTreeMap;
 
-use advisories::form::{Channel, DataError, Entry, FORM_VERSION, Meta, ReleaseFile, ReleaseMeta};
+use advisories::form::{
+    Channel, DataError, Entry, FORM_VERSION, Meta, RPM_FORM_VERSION, ReleaseFile, ReleaseMeta,
+};
 use advisories::index::{AdvisoryIndex, FreshIndex};
+use advisories::rpm::{Module, RpmEntry, RpmFile};
 use protocol::plan_block::parse_utc;
 
 use Channel::{DebianElts, Free, UbuntuPro};
@@ -129,6 +132,11 @@ fn a_value_made_by_hand_is_checked_again() {
     let error = build(&|f| f.release = "debian-10".to_string());
     assert!(matches!(error, DataError::Invalid(_)), "{error:?}");
     let error = build(&|f| f.form_version = 2);
+    assert!(matches!(error, DataError::UnknownForm(_)), "{error:?}");
+    // The parser picks the form by the version, so only a file made by hand reaches this check.
+    let mut rpm = rpm_file(true, &[("alpha", None, "0:1.0-1")]);
+    rpm.form_version = FORM_VERSION;
+    let error = AdvisoryIndex::build(rpm, &meta(&[("rocky-9", 1)])).unwrap_err();
     assert!(matches!(error, DataError::UnknownForm(_)), "{error:?}");
 
     for bad in ["", "2026-02-30T00:00:00Z", "1969-12-31T23:59:59Z"] {
@@ -611,4 +619,164 @@ fn data_past_its_age_or_from_the_future_is_stale() {
     assert!(stale(0));
     assert!(stale(u64::MAX));
     assert!(index.fresh(u64::MAX, u32::MAX).is_err());
+}
+
+// --- RPM packages ----------------------------------------------------------------------------
+
+/// A file of Rocky Linux 9. Each entry has a package, a stream of the module `nodejs` or none,
+/// and a version.
+fn rpm_file(complete: bool, entries: &[(&str, Option<&str>, &str)]) -> RpmFile {
+    RpmFile {
+        form_version: RPM_FORM_VERSION,
+        release: "rocky-9".to_string(),
+        complete,
+        credits: vec!["Made-up data".to_string()],
+        entries: entries
+            .iter()
+            .map(|(package, stream, version)| RpmEntry {
+                package: package.to_string(),
+                version: version.to_string(),
+                module: stream.map(nodejs),
+                ids: vec!["CVE-2026-0001".to_string()],
+            })
+            .collect(),
+    }
+}
+
+fn rpm_index(complete: bool, entries: &[(&str, Option<&str>, &str)]) -> AdvisoryIndex {
+    let meta = meta(&[("rocky-9", entries.len())]);
+    AdvisoryIndex::build(rpm_file(complete, entries), &meta).unwrap()
+}
+
+fn nodejs(stream: &str) -> Module {
+    Module {
+        name: "nodejs".to_string(),
+        stream: stream.to_string(),
+    }
+}
+
+/// The versions of the fixes, or the reason of the error.
+fn rpm_fixes<'a>(
+    index: &'a AdvisoryIndex,
+    package: &str,
+    stream: Option<&str>,
+    installed: &str,
+) -> Result<Vec<&'a str>, &'static str> {
+    let module = stream.map(nodejs);
+    let fixes = fresh(index).rpm_fixes_above(package, module.as_ref(), installed);
+    fixes
+        .map(|fixes| fixes.iter().map(|e| e.version.as_str()).collect())
+        .map_err(|error| match error {
+            DataError::Missing(_) => "missing",
+            DataError::Invalid(_) => "invalid",
+            other => panic!("{other:?}"),
+        })
+}
+
+/// An empty list reads as "no fix is missing", so data with gaps must never give one.
+#[test]
+fn data_that_is_not_complete_never_gives_an_empty_list() {
+    let entries = [("alpha", None, "0:2.0-1")];
+    for (package, installed, fixes) in [
+        ("alpha", "0:1.0-1", &["0:2.0-1"][..]),
+        ("alpha", "0:2.0-1", &[]),
+        ("alpha", "0:3.0-1", &[]),
+        ("absent", "0:1.0-1", &[]),
+    ] {
+        let answer = |complete| {
+            let index = rpm_index(complete, &entries);
+            rpm_fixes(&index, package, None, installed).map(|f| f.len())
+        };
+        assert_eq!(answer(true), Ok(fixes.len()), "{package} {installed}");
+        let expected = if fixes.is_empty() {
+            Err("missing")
+        } else {
+            Ok(fixes.len())
+        };
+        assert_eq!(answer(false), expected, "{package} {installed}");
+    }
+}
+
+#[test]
+fn rpm_fixes_come_in_rpm_order_with_the_epoch_first() {
+    let index = rpm_index(
+        true,
+        &[
+            ("openssh", None, "0:9.9p1-16.el9_9"),
+            ("bind", None, "32:9.16.23-1.el9"),
+            ("openssh", None, "0:9.9p1-16.el9_9.rocky.0.1"),
+            ("openssh-server", None, "0:99-1"),
+        ],
+    );
+    let (low, high) = ("0:9.9p1-16.el9_9", "0:9.9p1-16.el9_9.rocky.0.1");
+    let fixes = |package, installed| rpm_fixes(&index, package, None, installed);
+    assert_eq!(fixes("openssh", "0:9.9p1-9.el9"), Ok(vec![high, low]));
+    assert_eq!(fixes("openssh", low), Ok(vec![high]));
+    assert_eq!(fixes("openssh", high), Ok(vec![]));
+    assert_eq!(
+        fixes("bind", "2:9.18.0-1.el9"),
+        Ok(vec!["32:9.16.23-1.el9"])
+    );
+}
+
+#[test]
+fn a_package_is_compared_with_its_own_stream_only() {
+    let index = rpm_index(
+        true,
+        &[
+            ("nodejs", Some("18"), "1:18.2-1.module_el9"),
+            ("nodejs", Some("20"), "1:20.2-1.module_el9"),
+            ("both", None, "0:1.2-1"),
+            ("both", Some("18"), "0:3.2-1.module_el9"),
+            ("normal", None, "0:1.2-1"),
+        ],
+    );
+    let fixes = |package, stream, installed| rpm_fixes(&index, package, stream, installed);
+    let installed = "1:18.1-1.module_el9";
+    assert_eq!(
+        fixes("nodejs", Some("18"), installed),
+        Ok(vec!["1:18.2-1.module_el9"])
+    );
+    assert_eq!(fixes("both", None, "0:1.1-1"), Ok(vec!["0:1.2-1"]));
+    // Entries of other streams only, a normal build among them, cannot answer.
+    for (package, stream, installed) in [
+        ("nodejs", Some("22"), "1:22.1-1.module_el9"),
+        ("nodejs", None, "1:99.1-1"),
+        ("normal", Some("18"), "0:9.1-1.module_el9"),
+    ] {
+        assert_eq!(
+            fixes(package, stream, installed),
+            Err("missing"),
+            "{package}"
+        );
+    }
+}
+
+#[test]
+fn an_installed_rpm_version_outside_the_form_is_invalid() {
+    let index = rpm_index(true, &[("alpha", None, "0:1.0-1")]);
+    for package in ["alpha", "absent"] {
+        for bad in ["", "not-installed", "1.0-1", "0:1.0", "0:9.0-1.module_el9"] {
+            let fixes = rpm_fixes(&index, package, None, bad);
+            assert_eq!(fixes, Err("invalid"), "{package} {bad}");
+        }
+    }
+}
+
+/// Complete data has no entry of such a name, and an empty list would read as "no fix is missing".
+#[test]
+fn a_name_that_no_entry_can_have_is_invalid() {
+    let index = rpm_index(true, &[("alpha", None, "0:2.0-1")]);
+    let answers = [("alpha ", None), ("absent", Some("1 8"))]
+        .map(|(package, stream)| rpm_fixes(&index, package, stream, "0:1.0-1"));
+    assert_eq!(answers, [Err("invalid"), Err("invalid")]);
+}
+
+#[test]
+fn a_question_for_the_other_form_is_invalid() {
+    let rpm = rpm_index(true, &[("alpha", None, "0:1.0-1")]);
+    let error = fresh(&rpm).fixes_above("alpha", "0:1.0-1").unwrap_err();
+    assert!(matches!(error, DataError::Invalid(_)), "{error:?}");
+    let debian = index("debian-13", &[("alpha", "1.0-1", Free)]);
+    assert_eq!(rpm_fixes(&debian, "alpha", None, "0:1.0-1"), Err("invalid"));
 }

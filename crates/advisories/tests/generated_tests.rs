@@ -8,9 +8,12 @@ use std::path::Path;
 use advisories::aliases::signed_kernel;
 use advisories::config::AdvisoriesConfig;
 use advisories::convert::Converted;
-use advisories::form::{Channel, DataError, FORM_VERSION, Meta, ReleaseFile};
+use advisories::form::{
+    AdvisoryFile, Channel, DataError, FORM_VERSION, Meta, RPM_FORM_VERSION, ReleaseFile,
+};
 use advisories::index::AdvisoryIndex;
-use advisories::releases::{RELEASES, Release, by_id};
+use advisories::releases::{Feed, RELEASES, Release, by_id};
+use advisories::rpm::Module;
 use advisories::{debian, ubuntu};
 use generated_input::proptest::collection::vec;
 use generated_input::proptest::prelude::*;
@@ -122,6 +125,30 @@ fn release_file(release: &str, entries: &[(String, u32, &str)]) -> Value {
     json!({"form_version": FORM_VERSION, "release": release, "entries": entries})
 }
 
+/// A package, its stream of the module `nodejs` or none, its epoch and a number for its version.
+type RpmFix<'a> = (&'a str, Option<&'a str>, u32, u32);
+
+fn rpm_version(stream: Option<&str>, epoch: u32, n: u32) -> String {
+    let build = if stream.is_some() { ".module_el9" } else { "" };
+    format!("{epoch}:{n}-1{build}")
+}
+
+fn rpm_file(complete: bool, fixes: &[RpmFix]) -> Value {
+    let entry = |(package, stream, epoch, n): &RpmFix| {
+        let module = stream.map(|stream| json!({"name": "nodejs", "stream": stream}));
+        json!({"package": package, "version": rpm_version(*stream, *epoch, *n), "module": module, "ids": ["CVE-2026-1"]})
+    };
+    let entries: Vec<Value> = fixes.iter().map(entry).collect();
+    json!({"form_version": RPM_FORM_VERSION, "release": "rocky-9", "complete": complete, "credits": ["Made-up data"], "entries": entries})
+}
+
+fn nodejs(stream: &str) -> Module {
+    Module {
+        name: "nodejs".to_string(),
+        stream: stream.to_string(),
+    }
+}
+
 fn meta(release: &str, entries: usize) -> Value {
     json!({
         "form_version": FORM_VERSION,
@@ -167,6 +194,30 @@ fn edited_own_files() {
             Ok(())
         },
     );
+}
+
+#[test]
+fn edited_rpm_files() {
+    let fixes = [("sudo", None, 0, 1), ("node", Some("18"), 1, 2)];
+    let pretty = |value: &Value| serde_json::to_string_pretty(value).expect("JSON");
+    let files = [true, false].map(|complete| pretty(&rpm_file(complete, &fixes)));
+    let meta = Meta::parse(meta("rocky-9", 2).to_string().as_bytes()).expect("a meta.json");
+    check(CASES, edited(files.to_vec()), |text| {
+        let file = read("AdvisoryFile", &text, || {
+            AdvisoryFile::parse(text.as_bytes())
+        });
+        if let Ok(file) = file {
+            read("AdvisoryIndex", &text, || {
+                let index = AdvisoryIndex::build(file.clone(), &meta)?;
+                let fresh = index.fresh(DATA_TIME, 7)?;
+                let sudo = fresh.rpm_fixes_above("sudo", None, "0:1-1");
+                let node = fresh.rpm_fixes_above("node", Some(&nodejs("18")), "1:1-1.module_el9");
+                Ok::<_, DataError>(format!("{sudo:?} {node:?}"))
+            })
+            .ok();
+        }
+        Ok(())
+    });
 }
 
 const CONFIG: &str = "max_age_days = 7
@@ -243,6 +294,48 @@ fn index_every_fix_above_the_installed_version_is_there() {
             .filter(|(source, n)| *source == "sudo" && *n > installed);
         let want: Vec<String> = above.map(|(_, n)| format!("{n}-1")).collect();
         prop_assert_eq!(found, Ok(want), "{}", input);
+        Ok(())
+    });
+}
+
+/// The epochs and the versions are numbers, so the order of the entries is known without a
+/// comparison of versions.
+#[test]
+fn rpm_index_every_fix_of_the_stream_is_there_and_gaps_never_give_an_empty_list() {
+    let stream = || select(&[None, Some("18"), Some("20")][..]);
+    let entry = (
+        select(&["sudo", "node", "zlib"][..]),
+        stream(),
+        0..3_u32,
+        1..9_u32,
+    );
+    let installed = (stream(), 0..3_u32, 0..9_u32);
+    let strategy = (vec(entry, 1..RECORDS), installed, any::<bool>());
+    check(CASES, strategy, |(fixes, (stream, epoch, n), complete)| {
+        let unique: BTreeSet<RpmFix> = fixes.into_iter().collect();
+        let fixes: Vec<RpmFix> = unique.iter().copied().collect();
+        let file = rpm_file(complete, &fixes).to_string();
+        let meta = meta("rocky-9", fixes.len()).to_string();
+        let installed = rpm_version(stream, epoch, n);
+        let input = format!("{file}\n{meta}\ninstalled {installed} of {stream:?}");
+        let found = read("AdvisoryIndex", &input, || {
+            let file = AdvisoryFile::parse(file.as_bytes())?;
+            let index = AdvisoryIndex::build(file, &Meta::parse(meta.as_bytes())?)?;
+            let fresh = index.fresh(DATA_TIME, 7)?;
+            let fixes = fresh.rpm_fixes_above("sudo", stream.map(nodejs).as_ref(), &installed)?;
+            Ok::<_, DataError>(fixes.iter().map(|e| e.version.clone()).collect::<Vec<_>>())
+        });
+        let of_package = || unique.iter().filter(|fix| fix.0 == "sudo");
+        let of_stream = || of_package().filter(|fix| fix.1 == stream);
+        let above = of_stream().rev().filter(|fix| (fix.2, fix.3) > (epoch, n));
+        let want: Vec<String> = above.map(|fix| rpm_version(fix.1, fix.2, fix.3)).collect();
+        let other_streams = of_package().count() > 0 && of_stream().count() == 0;
+        if other_streams || (want.is_empty() && !complete) {
+            let missing = matches!(found, Err(DataError::Missing(_)));
+            prop_assert!(missing, "{:?} {}", found, input);
+        } else {
+            prop_assert_eq!(found, Ok(want), "{}", input);
+        }
         Ok(())
     });
 }
@@ -439,13 +532,9 @@ fn a_signed_kernel_has_the_name_of_its_source() {
         };
         let source = format!("linux-signed{line}{end}");
         let name = read("signed_kernel", &source, || signed_kernel(release, &source));
-        prop_assert_eq!(
-            name,
-            Some(format!("linux{line}")),
-            "{} {}",
-            release.id,
-            source
-        );
+        // The data of an RPM release is by binary package, so nothing has an alias.
+        let expected = (release.feed != Feed::Rpm).then(|| format!("linux{line}"));
+        prop_assert_eq!(name, expected, "{} {}", release.id, source);
         let other = format!("linux{line}{end}");
         if !other.starts_with("linux-signed") {
             prop_assert_eq!(signed_kernel(release, &other), None);

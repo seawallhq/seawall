@@ -7,15 +7,27 @@ This crate holds what each distribution says it fixed, and in which version. It 
 ## Files
 
 *   [src/lib.rs](src/lib.rs): the contract of the crate and its modules.
-*   [src/releases.rs](src/releases.rs): the releases, Debian 11, 12 and 13 and Ubuntu 20.04, 22.04, 24.04 and 26.04 LTS, with their names in the feeds.
+*   [src/releases.rs](src/releases.rs): the releases of Debian, Ubuntu, RHEL, Rocky Linux and AlmaLinux, with their names in the feeds.
 *   [src/debian.rs](src/debian.rs): the converter of the Debian Security Tracker's JSON.
 *   [src/ubuntu.rs](src/ubuntu.rs): the converter of Ubuntu's security notices and CVE records, one tar.xz in OSV form.
 *   [src/convert.rs](src/convert.rs): what both converters share, such as the result `Converted` and the limits of a release.
-*   [src/form.rs](src/form.rs): the form of a release file and of `meta.json`, its limits, and `DataError`.
+*   [src/form.rs](src/form.rs): the form of a release file by source package and of `meta.json`, their limits, and `DataError`. Its `AdvisoryFile` reads a release file of either form.
+*   [src/rpm.rs](src/rpm.rs): the form of a release file by binary RPM package.
 *   [src/index.rs](src/index.rs): `AdvisoryIndex`, which pairs the two files, and `FreshIndex`, which gives the fixes above an installed version.
 *   [src/aliases.rs](src/aliases.rs): the feed's name of a signed kernel source, such as `linux` for `linux-signed-amd64`.
 *   [src/config.rs](src/config.rs): the loader of the `[advisories]` table and its defaults.
 *   [tests/](tests/): one test file per module, and [tests/generated_tests.rs](tests/generated_tests.rs), which runs every reader and converter on generated input. The test of the releases also reads the table "Releases" of the design. The test of the converters uses small excerpts of the real feeds, which [tests/fixtures/README.md](tests/fixtures/README.md) describes. All other advisory data in the tests is synthetic.
+
+## The two forms
+
+A release file has one of two form versions, and each release accepts only one of them:
+
+| Form version | Releases | An entry names |
+| --- | --- | --- |
+| 1 | Debian and Ubuntu | A source package, a Debian version and a channel |
+| 2 | RHEL, Rocky Linux and AlmaLinux | A binary package, an RPM version with its epoch, and the module stream if there is one |
+
+A file of form version 2 also says whether its data is complete, and it has a credit line for each source of the data. "The form by RPM package" in the design gives every rule. No converter writes this form yet.
 
 ## Converters
 
@@ -40,12 +52,16 @@ Data that is missing, too old, too large, malformed or of an unknown form is a `
 
 ## Contract for callers
 
-*   Only `AdvisoryIndex::fresh` gives a `FreshIndex`, and only a `FreshIndex` has `fixes_above`. Data older than `max_age_days`, or dated more than one hour in the future, is `Stale`.
+*   Only `AdvisoryIndex::fresh` gives a `FreshIndex`, and only a `FreshIndex` has `fixes_above` and `rpm_fixes_above`. Data older than `max_age_days`, or dated more than one hour in the future, is `Stale`.
 *   `fixes_above` gives two lists. `free` holds the fixes of the free archive. `subscription` holds the fixes above every free one, which a server gets only with Ubuntu Pro or the paid extended support of Debian.
 *   For a source with a `signed_kernel` alias, the caller passes the version of the binary package. The version of the signed source can sort above the feed's version of the same kernel.
 *   Two empty lists mean that the data lists no fix above the installed version. They do not say that the package has no known weakness.
 *   On Ubuntu, a FIPS version is compared with FIPS versions only. When the data has none for the package, the answer is `Missing`. The answer is also `Missing` for any version of a `-fips` source with no entry. The error is for that package, and the caller can go on with the others.
 *   On Ubuntu, the answer can also be `Missing` for a kernel or for a source of kernel modules. This happens when the data has no entry to compare it with. "Limits of the data" says for which names. This error is also for that package only.
+*   `fixes_above` answers for data by source package, and `rpm_fixes_above` for data by RPM package. For data of the other form, each one gives `Invalid`.
+*   For `rpm_fixes_above`, the installed version has the form `<epoch>:<version>-<release>`. The caller writes `0:` for a package without an epoch. For the build of a module, the caller passes the module and its stream. A version of another form, or a module build without its stream, is `Invalid`. So is a package, module or stream name that the form does not allow.
+*   An empty list of `rpm_fixes_above` means that the data is complete and lists no fix above the installed version. Data that is not complete gives the fixes that it has, and otherwise `Missing`.
+*   An RPM package is compared with the entries of its own stream only. When the data has entries of the package for other streams only, the answer is `Missing`, with complete data too. A normal build counts as a stream of its own. So the answer for a normal build is `Missing` when the package has only module entries.
 *   `AdvisoryIndex::build` does not compare `file_sha256` with the file. The program that reads the file does.
 
 ## Limits of the data

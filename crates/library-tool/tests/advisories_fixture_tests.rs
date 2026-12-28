@@ -504,6 +504,11 @@ fn refused_machines_files() {
             &["[image.debian]: ", "debian 10"],
         ),
         (
+            "distribution = \"debian 13\"",
+            "distribution = \"rocky 9.9\"",
+            &["[image.debian]: ", "rocky 9.9"],
+        ),
+        (
             "distribution = \"debian 13\"\n",
             "",
             &["[image.debian]: ", "no distribution"],

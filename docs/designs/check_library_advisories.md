@@ -8,14 +8,14 @@
 
 ## Overview
 
-This document designs the `packages` area of the check library: every installed package below a version that its distribution has published as a security fix is a finding. It is one of the four documents of the check library of Seawall. The shared decisions are in [check_library.md](check_library.md) ("the core document" below): the Rust helper and `crates/protocol`, signed plans, the record version, the check format and the range. The crate `crates/advisories` is built: the converters of the two feeds, Seawall's form, the releases, the loader of the `[advisories]` table and the index. `crates/checks` uses its releases to convert one OSV record into a draft check ([models_local_operation.md](models_local_operation.md), "Structured import (OSV)"). That conversion is separate from the converters of the feeds. The program `seawall-fetch` in `crates/fetch` is built too: it downloads the feeds, converts them and writes the generations. The command `seawall-library advisories-fixture` in `crates/library-tool` is built: it writes a fixed generation for the test range. The import of the gateway is built, with its kept copy and the operations `advisories_import` and `advisories_status`, and so are the commands `seawall advisories import` and `seawall advisories status`. The helper reads the two facts of "Facts". The weekly feed job of "Testing" is built. No check reads the data or the facts yet, no service runs `seawall-fetch`, and no case of the range test reads the fixed generation. The rest of this document is not built yet: the units and the user of `seawall-fetch`, the change of the gateway's unit, the evaluators and the five checks, and the range cases.
+This document designs the `packages` area of the check library: every installed package below a version that its distribution has published as a security fix is a finding. It is one of the four documents of the check library of Seawall. The shared decisions are in [check_library.md](check_library.md) ("the core document" below): the Rust helper and `crates/protocol`, signed plans, the record version, the check format and the range. The crate `crates/advisories` is built: the converters of the two feeds, Seawall's form, the releases, the loader of the `[advisories]` table and the index. `crates/checks` uses its releases to convert one OSV record into a draft check ([models_local_operation.md](models_local_operation.md), "Structured import (OSV)"). That conversion is separate from the converters of the feeds. The program `seawall-fetch` in `crates/fetch` is built too: it downloads the feeds, converts them and writes the generations. The command `seawall-library advisories-fixture` in `crates/library-tool` is built: it writes a fixed generation for the test range. The form, the releases, the settings and the index for the RPM packages of RHEL, Rocky Linux and AlmaLinux are built. No converter writes that form yet. The import of the gateway is built, with its kept copy and the operations `advisories_import` and `advisories_status`, and so are the commands `seawall advisories import` and `seawall advisories status`. The helper reads the two facts of "Facts". The weekly feed job of "Testing" is built. No check reads the data or the facts yet, no service runs `seawall-fetch`, and no case of the range test reads the fixed generation. The rest of this document is not built yet: the units and the user of `seawall-fetch`, the change of the gateway's unit, the evaluators and the five checks, and the range cases.
 
 The base design's check `package-below-fixed` ([seawall.md](seawall.md)) names one package, with its fixed versions written in the check file. The core document moves it into `checks-library/packages.toml` unchanged. This document keeps the check id and replaces its data with the full security data of each distribution, fetched daily on the tool's machine.
 
 ## Vocabulary
 
 *   **Feed:** a distribution's published security data: the Debian Security Tracker's JSON, and Ubuntu's security notices and CVE records in OSV form.
-*   **Advisory data:** Seawall's own bounded form of a feed: per release, each source package with its fixed versions, the channel of each fix, and its advisory and CVE ids.
+*   **Advisory data:** Seawall's own bounded form of a feed: per release, each source package with its fixed versions, the channel of each fix, and its advisory and CVE ids. For RHEL, Rocky Linux and AlmaLinux, it names binary packages and module streams, and has no channel.
 *   **Channel:** the archive that has a fix: `free` for the distribution's free archive, `ubuntu-pro` for a fix that only Ubuntu Pro gives, and `debian-elts` for a fix that only the paid extended support of Debian gives. A **subscription fix** has one of the last two.
 *   **Generation:** the result of one run of `seawall-fetch`, in its own folder, made current by one atomic rename. It has a file for each release that has data: a new one, or the one carried over from the generation before.
 *   **Data time:** the time of the data of one release in a generation: the earlier of its fetch time and the feed's own generation time, when the feed states one. A carried release keeps its data time.
@@ -60,7 +60,16 @@ Three things make the data hard:
 *   **AA2.** Ubuntu publishes its security data in OSV form as one archive, `https://security-metadata.canonical.com/osv/osv-all.tar.xz`, with one JSON file per notice under `osv/usn/` and one per CVE under `osv/cve/`. Each record lists affected packages per release with a fixed version, and gives its CVE ids in `upstream` with the prefix `UBUNTU-`, such as `UBUNTU-CVE-2026-0001`. If the feed has another form, the Ubuntu converter follows it, and the archive reader follows that form. The feed of 2026-12-22 has this form. The archive has 73 MB and 81820 members, 15.1 GB when it is unpacked. Its largest record has 13.8 MB, and its xz decoder needs 64 MiB of memory.
 *   **AA3.** On both distributions, the running kernel's binary package is `linux-image-<uname release>` or one of the two unsigned spellings, and its binary version equals the version of the `linux` (or `linux-hwe-*`) source that the feeds list, even when the signed source's own version differs.
 *   **AA4.** Neither feed states its own generation time in its content. The two feeds of 2026-12-22 hold none, so the converters give no feed time. If a feed starts to state one, the data time uses it.
-*   **AA5.** The converted file of each release is below 64 MiB. From the feeds of 2026-12-22, the largest one has about 5.6 MB.
+*   **AA5.** The converted file of each release is below 64 MiB. From the feeds of 2026-12-22, the largest one has about 5.6 MB. For the releases by RPM package, a script wrote one entry per package and fixed version from the public OSV archives of 2026-12-28, main streams only:
+
+    | Release | Entries | Bytes | Most ids of an entry |
+    | --- | --- | --- | --- |
+    | AlmaLinux 9 | 30376 | 6175079 | 308 |
+    | AlmaLinux 10 | 16729 | 3741597 | 156 |
+    | RHEL 9 | 47762 | 12605629 | 596 |
+    | RHEL 10 | 25611 | 5727002 | 156 |
+
+    Rocky Linux was not measured.
 
 ## Critical User Journeys (CUJs)
 
@@ -133,7 +142,7 @@ sources = [
 | --- | --- | --- | --- |
 | `max_age_days` | Integer, 1 to 60 | 7 | No |
 | `feed_dir` | Absolute path, at most 200 bytes, no part `..`, no NUL | `/var/lib/seawall-feed` | No |
-| `sources` | 1 to 8 entries, at most one per release. `release` is a built one from "Releases". `format` is `debian-tracker` for Debian and `ubuntu-osv` for Ubuntu. `url` starts with `https://`, has a host and at most 512 bytes, all visible ASCII, and has no user name or password. A port after the host is 1 to 5 digits with a value of 1 to 65535. A host in `[...]` is an IPv6 address without a zone, and no other host has a `[` or `]` | The six entries above | No |
+| `sources` | 1 to 13 entries, at most one per release. `release` is a built one from "Releases". `format` is `debian-tracker` for Debian, `ubuntu-osv` for Ubuntu, and `rpm-advisories` for RHEL, Rocky Linux and AlmaLinux. `url` starts with `https://`, has a host and at most 512 bytes, all visible ASCII, and has no user name or password. A port after the host is 1 to 5 digits with a value of 1 to 65535. A host in `[...]` is an IPv6 address without a zone, and no other host has a `[` or `]` | The six entries above | No |
 
 A missing table gives every default. `/etc/seawall/config.toml` holds no secret and is installed `0644 root root`, so the fetcher can read it.
 
@@ -148,8 +157,16 @@ A missing table gives every default. `/etc/seawall/config.toml` holds no secret 
 | `ubuntu-22.04` | `ubuntu 22.04` | `jammy` | none | `Ubuntu:22.04:LTS` | `Ubuntu:Pro:22.04:LTS`, `Ubuntu:Pro:FIPS-updates:22.04:LTS`, `Ubuntu:Pro:Realtime:22.04:LTS` | Yes | built |
 | `ubuntu-24.04` | `ubuntu 24.04` | `noble` | none | `Ubuntu:24.04:LTS` | `Ubuntu:Pro:24.04:LTS`, `Ubuntu:Pro:FIPS-updates:24.04:LTS`, `Ubuntu:Pro:Realtime:24.04:LTS` | Yes | built |
 | `ubuntu-26.04` | `ubuntu 26.04` | `resolute` | none | `Ubuntu:26.04:LTS` | `Ubuntu:Pro:26.04:LTS` | Yes | built |
+| `rhel-9` | `rhel 9` | `9` | none | none | none | No | built |
+| `rhel-10` | `rhel 10` | `10` | none | none | none | No | built |
+| `rocky-9` | `rocky 9` | `9` | none | none | none | No | built |
+| `rocky-10` | `rocky 10` | `10` | none | none | none | No | built |
+| `almalinux-9` | `almalinux 9` | `9` | none | none | none | No | built |
+| `almalinux-10` | `almalinux 10` | `10` | none | none | none | No | built |
 
 `crates/advisories/src/releases.rs` holds these rows. It has no date of support: `crates/checks/src/tables.rs` holds those.
+
+*   **The six releases by RPM package have no default source and no names in a feed.** No converter reads a feed for them yet. Their format `rpm-advisories` names no kind of feed, because the source for Rocky Linux is not decided. The `os_release` column has the release that `release_of` of `crates/protocol/src/release.rs` gives: a server states `rocky 9.9`, and its release is `rocky 9`.
 
 *   **Debian 11 has no default source.** Debian's own tracker no longer lists it. The extended-support tracker of Freexian does, but it belongs to a third party, and its records do not say which fix is in the paid channel only. An operator can add a source for `debian-11`. Without one, the release has no data, which is `no_advisory_data` and never `clean`.
 *   **The ecosystems of FIPS and Realtime count as Ubuntu Pro.** Without them, a server with such a kernel looks clean, because no other ecosystem has the later fixes of these kernels.
@@ -157,7 +174,7 @@ A missing table gives every default. `/etc/seawall/config.toml` holds no secret 
 
 ### Seawall's form
 
-A generation is a folder `<feed_dir>/generations/<name>/`, where the name matches `^[0-9]{8}T[0-9]{6}Z$` (its UTC creation time). It holds `meta.json` and one `<release id>.json` per release. `crates/advisories/src/form.rs` defines both with `serde` and `deny_unknown_fields`:
+A generation is a folder `<feed_dir>/generations/<name>/`, where the name matches `^[0-9]{8}T[0-9]{6}Z$` (its UTC creation time). It holds `meta.json` and one `<release id>.json` per release. A release file has one of two form versions. Version 1 is by source package, for Debian and Ubuntu. Version 2 is by binary RPM package, for RHEL, Rocky Linux and AlmaLinux ("The form by RPM package" below). `meta.json` always has version 1. `crates/advisories/src/form.rs` defines version 1 and `meta.json` with `serde` and `deny_unknown_fields`:
 
 ```rust
 pub const FORM_VERSION: u32 = 1;
@@ -174,18 +191,41 @@ pub struct ReleaseMeta {
 *   **One entry per source package and fixed version.** `source` matches `^[a-z0-9][a-z0-9+.-]{0,99}$`. `version` passes `protocol::debver::valid_debian_version`. `ids` holds 1 to 10000 advisory ids, each `^[A-Z]{2,8}-[0-9A-Za-z.:-]{1,40}$` (CVE, DSA, DLA or USN numbers). Two fixes of one source at two versions are two entries, and a source, version and channel come together only once in a file.
 *   **One fix, one entry.** Two spellings of a version that Debian order calls equal, such as `1.0-1` and `0:1.0-1`, or `1.0` and `1.0-0`, are one version. A file that has both for one source and channel is refused. The converters merge them into one entry with the ids of all. The entry keeps the shortest spelling, and of two with the same length the first in byte order.
 *   **Channel.** `ubuntu-pro` is refused in the file of a Debian release, and `debian-elts` in the file of an Ubuntu release. For a `debian-11` source that an operator adds, an entry is `free` when the newest version of the source in the free archive (release, security and updates suites) is equal to or above the entry's version, and `debian-elts` otherwise, also when the free archive does not have the source. An archive index keeps only the newest version, so a test for the exact version marks a replaced free fix as paid. The Debian converter has no index of the free archive, so it cannot apply this rule. It answers `Missing` for `debian-11` and never shows a paid fix as a free one.
-*   **Limits.** A release file of at most 64 MiB and 200000 entries. `meta.json` of at most 64 KiB. A `form_version` other than 1 is refused, and it is read first, so a later form is named as such and not as an unknown key.
+*   **Limits.** A release file of at most 64 MiB and 200000 entries. `meta.json` of at most 64 KiB. A `form_version` other than 1 and 2 is refused, and in `meta.json` one other than 1. It is read first, so a later form is named as such and not as an unknown key.
 *   **`meta.json`.** Each key of `releases` is a built release of "Releases". `url` has the form of the `[advisories]` table. Times are `YYYY-MM-DDTHH:MM:SSZ`, and `data_time` is the earlier of `fetch_time` and `feed_time`. `feed_time` can be absent or `null`, and `data_time` is then `fetch_time`. Both checksums are 64 lower-case hexadecimal digits. `entries` is 0 to 200000: a release with 0 entries is missing data for that release only.
 *   **Other JSON forms.** The parser also accepts an entry, and a release of `meta.json`, as a list of its values in the order of the fields, and a channel as an object with `null`, such as `{"free": null}`. The values pass the same checks.
 *   **Refusals.** Each one is a `DataError` with a reason of the record and a message of at most 200 printable ASCII characters, because the message can quote the file:
 
 | `DataError` | When | Reason |
 | --- | --- | --- |
-| `Missing` | No bytes, a release file with no entry, a `meta.json` with no release or without the release of the file, a FIPS version with no entry to compare it with, a `-fips` source with no entry, a source that the data does not cover, a signed Ubuntu kernel with no entry to compare it with, a listed kernel of Ubuntu 22.04, 24.04 or 26.04 with no entry, a source of kernel modules of Ubuntu 26.04 with no entry | `no_advisory_data` |
+| `Missing` | No bytes, a release file with no entry, a `meta.json` with no release or without the release of the file, a FIPS version with no entry to compare it with, a `-fips` source with no entry, a source that the data does not cover, a signed Ubuntu kernel with no entry to compare it with, a listed kernel of Ubuntu 22.04, 24.04 or 26.04 with no entry, a source of kernel modules of Ubuntu 26.04 with no entry, an RPM package with entries of other streams only, an RPM package with no fix above the installed version in data that is not complete | `no_advisory_data` |
 | `Stale` | Data older than `max_age_days`, or dated more than one hour in the future | `advisory_data_stale` |
 | `TooLarge` | More bytes, entries or ids than a limit | `advisory_parse_failed` |
-| `UnknownForm` | `form_version` is not 1 | `advisory_parse_failed` |
+| `UnknownForm` | `form_version` is not 1 or 2, or not 1 in `meta.json` | `advisory_parse_failed` |
 | `Invalid` | Any other break of the form | `advisory_parse_failed` |
+
+#### The form by RPM package
+
+`crates/advisories/src/rpm.rs` defines it, also with `deny_unknown_fields`:
+
+```rust
+pub struct RpmFile { pub form_version: u32, pub release: String, pub complete: bool, pub credits: Vec<String>, pub entries: Vec<RpmEntry> }
+pub struct RpmEntry { pub package: String, pub version: String, pub module: Option<Module>, pub ids: Vec<String> }
+pub struct Module { pub name: String, pub stream: String }
+```
+
+`AdvisoryFile::parse` of `form.rs` reads the form version once and then the file of that version.
+
+*   **One form for each release.** A file of version 1 for an RPM release and a file of version 2 for a Debian or Ubuntu release are `Invalid`. So RPM versions are never compared in Debian order.
+*   **Names.** `package`, `module.name` and `module.stream` match `^[A-Za-z0-9][A-Za-z0-9+._-]{0,99}$`.
+*   **Version.** `version` is `<epoch>:<version>-<release>` and passes `RpmVersion::parse` of `crates/protocol/src/rpmver.rs`. A version without an epoch is refused and never read as epoch 0, because a lost epoch hides a missing fix. A converter whose feed leaves out epoch 0 writes `0:` itself.
+*   **Module.** A version with `.module` in its release needs a `module`. Without this rule, an entry that lost its stream counts as a normal build, and a server with that module looks clean. An entry with another version can have a `module` too.
+*   **One fix, one entry.** A package, module, stream and version come together only once. Versions are compared in RPM order, where `0:1.05-1` and `0:1.5-1` are equal.
+*   **`complete`** is required and is `true` or `false`. Data with `false` can prove a finding and never a clean package. A converter with one doubtful package sets `false` for the whole release. It never leaves the package out of data that it marks complete. The form cannot detect a wrong `true`, so the measurement of each source decides the value.
+*   **`credits`** has 1 to 8 lines, one for each source of the data. A line has 1 to 200 printable ASCII characters that are not only blanks. No answer shows the lines yet.
+*   **Limits.** Those of version 1: 64 MiB, 200000 entries, and 1 to 10000 ids for each entry. `serde_json` refuses a depth of 128 or more.
+
+#### What the converters keep
 
 The converters filter each feed. They keep:
 
@@ -213,30 +253,43 @@ The rows that depend on the feeds' forms rely on AA1 and AA2, and a difference i
 `crates/advisories/src/index.rs`:
 
 ```rust
-pub struct AdvisoryIndex { /* release, data time, entries by source */ }
+pub struct AdvisoryIndex { /* release, data time, the sorted file */ }
 impl AdvisoryIndex {
-    pub fn build(file: ReleaseFile, meta: &Meta) -> Result<AdvisoryIndex, DataError>;
+    pub fn build(file: impl Into<AdvisoryFile>, meta: &Meta) -> Result<AdvisoryIndex, DataError>;
     pub fn release(&self) -> &'static Release;
+    pub fn form_version(&self) -> u32;
     pub fn data_time(&self) -> u64; // Unix seconds
     pub fn fresh(&self, now: u64, max_age_days: u32) -> Result<FreshIndex<'_>, DataError>;
 }
 pub struct FreshIndex<'a> { /* the index */ }
 impl<'a> FreshIndex<'a> {
     pub fn fixes_above(&self, source: &str, installed: &str) -> Result<Fixes<'a>, DataError>;
+    pub fn rpm_fixes_above(&self, package: &str, module: Option<&Module>, installed: &str)
+        -> Result<Vec<&'a RpmEntry>, DataError>;
 }
 pub struct Fixes<'a> { pub free: Vec<&'a Entry>, pub subscription: Vec<&'a Entry> }
 ```
 
 `build` checks the release file again, and the form version and the release's own part of `meta.json`. It refuses an entry count that differs from `meta.json`. It does not compare `file_sha256`: the import does.
 
-`fresh` is the only way to `fixes_above`, so no caller can skip the age check. It refuses data older than `max_age_days`, and data dated more than one hour in the future, which otherwise stays fresh for years.
+`fresh` is the only way to `fixes_above` and `rpm_fixes_above`, so no caller can skip the age check. It refuses data older than `max_age_days`, and data dated more than one hour in the future, which otherwise stays fresh for years.
 
 `fixes_above` maps `source` through `aliases.rs` and returns the entries whose version is above `installed` in Debian version order, the highest first. A subscription fix is in `subscription` only when no free entry has an equal or higher version. Two empty lists mean that the data lists no fix above the version. An installed version that is not a Debian version is an error.
+
+**RPM packages.** `rpm_fixes_above` takes a binary package, its module stream or none, and the installed version. It answers in this order:
+
+1.  Data by source package is `Invalid`. In the same way, `fixes_above` on data by RPM package is `Invalid`.
+2.  A package, a module or a stream whose name breaks the name rule of "The form by RPM package" is `Invalid`, because an empty list for it reads as clean. An installed version that breaks the version or the module rule of that section is `Invalid` too. The caller writes `0:` for a package without an epoch.
+3.  A package with entries, but none of the installed stream, is `Missing`, because the order between two streams means nothing. A normal build counts as a stream of its own. So a normal build of a package that has only module entries is `Missing`, with complete data too.
+4.  The fixes of the stream above the installed version, the highest first, also when the data is not complete.
+5.  With no such fix, data that is not complete is `Missing`.
+6.  Otherwise the list is empty. So an empty list exists only for complete data.
 
 **Signed kernels.** `aliases.rs` holds a rule and no list, so it covers later kernel lines too:
 
 *   Debian: `linux-signed-<architecture>` gives `linux`, and `linux-signed-<line>-<architecture>` gives `linux-<line>`, for `amd64`, `arm64` and `i386`.
 *   Ubuntu: `linux-signed` gives `linux`, and `linux-signed-<rest>` gives `linux-<rest>`.
+*   RHEL, Rocky Linux and AlmaLinux: none, because their data names binary packages.
 
 For such a source, the caller passes the version of the binary package. The signed source's own version can sort above the feed's: `5.10.262+1` of `linux-signed-amd64` is the kernel `5.10.262-1`.
 
@@ -261,7 +314,7 @@ For such a source, the caller passes the version of the binary package. The sign
 
 **Sources of kernel modules.** The sources `linux-main-modules*`, `linux-main-signed*`, `linux-restricted-modules*` and `linux-restricted-signatures*` build modules and no kernel, and they have no alias. The feed of 2026-12-23 lists none of them. On Ubuntu 26.04, such a source is `Missing` while the data has no entry to compare its version with, so a fix that the feed adds later is used at once. The rule goes by the start of the name, so it covers later kernel lines too. On the older releases, such a source gets two empty lists, which say nothing about its modules, unless its name ends in `-fips`.
 
-So `no_advisory_data` also covers one FIPS package with no entry to compare it with, one source that the data does not cover, and one kernel or source of kernel modules with no entry to compare it with. `advisory_data_stale` also covers data dated more than one hour in the future. `advisory_parse_failed` also covers one installed version that cannot be read. No check writes these lines yet. The change that first writes them also updates their rows in `docs/evidence-schema.md`.
+So `no_advisory_data` also covers one FIPS package with no entry to compare it with, one source that the data does not cover, one kernel or source of kernel modules with no entry to compare it with, and one RPM package without an answer. `advisory_data_stale` also covers data dated more than one hour in the future. `advisory_parse_failed` also covers one installed version that cannot be read. No check writes these lines yet. The change that first writes them also updates their rows in `docs/evidence-schema.md`.
 
 The crate edges: `crates/advisories` depends on `protocol`, `serde`, `serde_json`, `toml`, `tar` and `lzma-rust2`. The last two read the Ubuntu archive, which is a tar.xz. Both are pure Rust and build no C code. `lzma-rust2` gives a reader with a limit on its memory. Its feature `optimization`, the only one with unsafe code, stays off. `lzma-rs` was not chosen: it only pushes into a writer, and its last release is of January 2023. `crates/checks` depends on `crates/advisories` and uses its releases. `crates/gateway` uses it directly, for the loader of the table, the form and the index. `crates/library-tool` uses it directly, for the form and the releases of the fixture generation. It does not use `crates/fetch`, because `range/up.sh` builds the tool on the range host, and that crate brings an HTTPS client into the build. `crates/fetch` uses it directly, for the converters, the form and the loader of the table. `crates/advisories` depends on none of them.
 
@@ -322,6 +375,7 @@ Unknown values of any depth are skipped without recursion.
 | 64 | A usage error, also a `--from-file` for a release that has no entry in `sources` |
 
 *   **Messages.** Each failure is one line on standard error, with at most 200 printable ASCII characters of reason. An error that stops the run is the last line, after the other failures of the run, also a failed removal after the stop. When the run has at least one failure line and the certificate store was read only in part, one more line comes before the failures. It names the first load error of the store. A new generation is one line on standard output, with the number of entries of each release.
+*   **No converter for `rpm-advisories` yet.** Each release with this format is a failure line, and the run exits with 1. The fetcher sends no request for it and does not open its file of `--from-file`. The other releases convert, and current data of the release is carried.
 *   **One request per feed.** Sources with the same format and URL are one feed: one request and one conversion for all its releases. Files of `--from-file` with the same path are grouped the same way.
 *   **HTTPS only**, also for each of at most 10 redirects. Only status 200 is a feed. The fetcher takes no proxy from the environment, and it sends nothing but the requests for the files.
 *   **Trust.** The authorities are those of the system's certificate store. `rustls-native-certs` reads `SSL_CERT_FILE` and `SSL_CERT_DIR` before that store, so the fetcher refuses a download when one of them is set. A store without a certificate that can be read stops the run. When only a part of the store can be read, the run goes on with the certificates that were loaded, and names the first load error when it has at least one failure line ("Messages").
@@ -366,8 +420,8 @@ No `files` means a download. `main.rs` passes the certificates of the system's s
     *   `form`: every other error of a file. It is missing, a link, not regular or unreadable, or it breaks a rule of "Seawall's form", such as the limit of entries. `detail` names the rule.
 *   **No data** is not a refusal and writes no line: no `feed_dir`, no link `current`, or a release that the generation lacks or lists with 0 entries. The data in use stays, and the answer gives `no_advisory_data` for the release, so that a configured release without data is visible.
 *   **Older data** is accepted, because an operator can load an older file with `--from-file`. It is a step back when its data time is earlier than the one of the data in use for the release, which at the start is the kept copy. The gateway then gives the data time of the replaced data as `older_than`, in the answer and in `outputs` of the `data_import` line, next to the `data_time` of the new data. Other bytes with the same data time are no step back. The same bytes with an earlier data time write no line, because the data did not change, and only the answer has `older_than`. A gateway that starts without a kept copy has nothing to compare with. The step back then shows only in the `data_time` of the last two `data_import` lines of the release.
-*   **The kept copy.** After a good import, the gateway writes each release to `--advisories-dir` (default `/var/lib/seawall/advisories`): the data as `<release id>.<sha256>.json`, then `<release id>.meta.json`, a `meta.json` with that release only. Each goes through a temporary name, `fsync` and `rename`. The second `rename` is the switch, and the older data file goes after it. Each release has files of its own, so a bad release never touches the copy of a good one. At the start, the copy passes the same checks as the feed, and a damaged one is a refusal. A copy that cannot be written is a line on standard error. The import stays in use, and the next import writes the copy again. The packaged unit does not let the gateway create the folder yet (not built yet), so a packaged gateway works from the feed only. The range test gives its gateways a scratch `--advisories-dir`.
-*   **Record.** One `data_import` line per release, with the fields of the core document's "Record" and `older_than` for a step back, only when the file's SHA-256 differs from the last `data_import` line of the release. The line comes before the kept copy and the use of the data, so no data is in use that the record does not name. When the line cannot be written, the data in use stays: a request answers `record_failed`, a run ends as `interrupted`, and a start exits with code 1. A kept copy that no line of the record names, such as with a new record folder, gets its line at the start. Every line of an import has action `import`. An import at the start of a run uses the run's `corr`, and an `advisories_import` request and the start of the gateway a new one.
+*   **The kept copy.** After a good import, the gateway writes each release to `--advisories-dir` (default `/var/lib/seawall/advisories`): the data as `<release id>.<sha256>.json`, then `<release id>.meta.json`, a `meta.json` with that release only. Each goes through a temporary name, `fsync` and `rename`. The second `rename` is the switch, and the older data file goes after it. Each release has files of its own, so a bad release never touches the copy of a good one. The data file keeps its form version. At the start, the copy passes the same checks as the feed, and a damaged one is a refusal. A copy that cannot be written is a line on standard error. The import stays in use, and the next import writes the copy again. The packaged unit does not let the gateway create the folder yet (not built yet), so a packaged gateway works from the feed only. The range test gives its gateways a scratch `--advisories-dir`.
+*   **Record.** One `data_import` line per release, with the fields of the core document's "Record" and `older_than` for a step back, and with the form version of the release file as `form_version`, only when the file's SHA-256 differs from the last `data_import` line of the release. The line comes before the kept copy and the use of the data, so no data is in use that the record does not name. When the line cannot be written, the data in use stays: a request answers `record_failed`, a run ends as `interrupted`, and a start exits with code 1. A kept copy that no line of the record names, such as with a new record folder, gets its line at the start. Every line of an import has action `import`. An import at the start of a run uses the run's `corr`, and an `advisories_import` request and the start of the gateway a new one.
 *   **The end line of a run** has `advisories` in `outputs`: the release ids of the data that the run used, each with its SHA-256. The `data_import` lines alone do not tell that, because an import can come during a run. A run without a target imports nothing and has `{}`.
 *   **Wire forms.** `{"op":"advisories_import"}`, operators and approvers, answers `{"ok":true,"releases":[{"release":<id>,"imported":<true or false>,"reason":<null, "unchanged", "advisory_parse_failed" or "no_advisory_data">,"sha256":<hex or null>,"data_time":<time or null>,"older_than":<time or null>,"entries":<n or null>}]}`, with one entry per release of `sources`. `sha256`, `data_time` and `entries` are those of the data in use after the import. `older_than` is null when the import made no step back. An answer after a written line also has `fingerprint`, as every answer of the gateway. No approver gate: data cannot change a target (AG4), and the approver role is for people. `{"op":"advisories_status"}`, operators and approvers, answers `{"ok":true,"releases":[{"release":<id>,"source":<"feed", "kept_copy" or null>,"data_time":<time or null>,"age_hours":<n or null>,"stale":<bool or null>,"entries":<n or null>,"sha256":<hex or null>}]}`. The fields but `release` are null when the release has no data. Both answer while the gateway is stopped.
 *   **Command line.** `seawall advisories import` and `seawall advisories status`, each with `--json`. Each prints the state, the source, the data time and the age of the data of each release. `import` first prints the result of each release. It sends `advisories_import` and then `advisories_status`, because the answer to an import has no age and no source. When the second request fails, the result of the import still prints, with exit 1. Exit 0 when every configured release has data that is not stale, 1 otherwise, and the command line's usual code for a refused or failed request. The exit code tells the state of the data in use: refused data, or a folder without data, exits 0 while the data in use is not stale. The result of the import is in the output. [agents.md](../agents.md) gives the output, and what to do when data is missing, stale or refused.
@@ -448,9 +502,10 @@ The checksum of each import is in the record, and the end line of a run names th
 
 ### Testing
 
-The first eight items are built. The others are not built yet.
+The first nine items are built. The others are not built yet.
 
 *   `crates/advisories/tests/form_tests.rs`, `releases_tests.rs`, `aliases_tests.rs`, `index_tests.rs`, `config_tests.rs`: the form's refusals and limits, the rows of "Releases", the signed kernel sources of each release, `fixes_above` with several fixes, free and subscription entries and FIPS versions, the kernels and the sources of kernel modules with no entry, the age of the data, and every key of the table at its edges.
+*   `crates/advisories/tests/rpm_tests.rs`: the refusals and limits of the form by RPM package, and one form for each release. `index_tests.rs` has the answers of `rpm_fixes_above`, among them that data that is not complete never gives an empty list.
 *   `crates/advisories/tests/parse_tests.rs`: the converters on small excerpts of the real feeds in `crates/advisories/tests/fixtures/`, whose README gives their source and date. The excerpts have each case of the filter table. The tests make the malformed feeds themselves: states, records, ecosystems, cut and damaged archives, unexpected members, repeated keys, two spellings of a version and deep values. The limits have unit tests in `convert.rs`, `debian.rs` and `ubuntu.rs`, with small limits. No test uses the network.
 *   `crates/advisories/tests/generated_tests.rs`: every reader and converter on generated input, as "Testing" of [check_library.md](check_library.md) describes. Each built fix has its entry, and a cut feed or a changed byte of the archive is an error.
 *   `crates/fetch/tests/fetch_tests.rs`: the generation folder, the switch of `current`, the failures that keep the old data, damaged and unreadable old data, the lock, what a killed run leaves, a switch that fails, the removal of old generations, `--from-file`, a release that is new in the configuration, the refused servers, and each exit code, against a local HTTPS server with a test authority. The limits of size and time have unit tests in `src/`, with small limits. So do a download that cannot be read back and a certificate store that is readable only in part.
@@ -519,6 +574,8 @@ The first eight items are built. The others are not built yet.
 | `linux-bluefield` on Ubuntu 22.04 and 24.04 has no entry | No answer for that kernel | The error `Missing` for that kernel, never an empty answer | The operator checks the kernel by hand, until its ecosystems are in "Releases" |
 | The feed lists no fix for a kernel of the archive | No answer for that kernel | The error `Missing` for a signed kernel on every Ubuntu release, and for the listed kernels of Ubuntu 22.04, 24.04 and 26.04 under their own name | The operator checks the kernel by hand. A kernel that is not in the list gets an empty answer under its own name |
 | The feed does not list the sources of kernel modules | No answer for these modules on Ubuntu 26.04, and an empty answer on the older releases | The error `Missing` for these sources on Ubuntu 26.04 | The operator checks the modules by hand |
+| An RPM package has entries of other streams only | No answer for that package | The error `Missing` for that package, never an empty answer. On 2026-12-28, 67 package names of AlmaLinux 9 and 103 of RHEL 9 had module entries only | The operator checks a normal build of such a package by hand |
+| One module build of an RPM release lost its stream | The whole release is refused, and its old data goes stale | The refusal names the package | Days without package findings for that release |
 | A Pro-only fix confuses the operator | Wasted effort on an upgrade that cannot work | `ubuntu-pro-fix-available` | None |
 
 ## Additional Resources
@@ -535,7 +592,7 @@ The first eight items are built. The others are not built yet.
 
 Paths are relative to the repository root. Built:
 
-*   `crates/advisories/`: the converters of the feeds (`debian.rs`, `ubuntu.rs`, and `convert.rs` for what both share), Seawall's form (`form.rs`), the releases (`releases.rs`), the configuration (`config.rs`), the index (`index.rs`) and the kernel aliases (`aliases.rs`).
+*   `crates/advisories/`: the converters of the feeds (`debian.rs`, `ubuntu.rs`, and `convert.rs` for what both share), Seawall's form (`form.rs`, and `rpm.rs` for the form by RPM package), the releases (`releases.rs`), the configuration (`config.rs`), the index (`index.rs`) and the kernel aliases (`aliases.rs`).
 *   `crates/fetch/`: `seawall-fetch`, with the run (`lib.rs`), the HTTPS client (`download.rs`), the generations (`store.rs`) and the command line (`main.rs`).
 *   `crates/protocol/src/facts/packages.rs`, `crates/protocol/src/facts/apt_sources.rs`, `crates/protocol/src/parse/dpkg_status.rs` and `crates/protocol/src/parse/apt_sources.rs`: the forms and the parsers of the facts `package_versions`, `apt_sources` and `apt_sources_unsigned`. `crates/helper/src/inspect/packages.rs` and `crates/helper/src/inspect/apt_sources.rs` read their files.
 *   `crates/library-tool/src/fixture.rs`: `seawall-library advisories-fixture`, with the pins of each image in `range/machines.toml`.

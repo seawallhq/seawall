@@ -20,6 +20,8 @@ The folder `feed_dir` must exist, and it must be a real folder and not a link. T
 
 **Without internet access.** Download the feeds on another machine and copy them with their modification times. Then pass one `--from-file` for each release, such as `--from-file debian-13=<file>`. The modification time of a file becomes the fetch time of its data. The program then opens no connection, and every release that you do not name keeps its data.
 
+**RHEL, Rocky Linux and AlmaLinux.** The table accepts a source with the format `rpm-advisories` for these releases, but the program has no converter for it yet. Each such release gives a failure line, so the run exits with 1. The program sends no request for it and does not open its file of `--from-file`. The other releases get new data, and a release that already has data keeps it.
+
 ## Exit codes
 
 | Code | Meaning |

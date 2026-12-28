@@ -7,7 +7,7 @@ use advisories::config::AdvisoriesConfig;
 use advisories::releases::{Feed, RELEASES, by_id, by_os_release};
 
 #[test]
-fn the_list_has_the_seven_releases() {
+fn the_list_has_every_release() {
     assert_eq!(
         RELEASES.map(|r| r.id),
         [
@@ -18,6 +18,12 @@ fn the_list_has_the_seven_releases() {
             "ubuntu-22.04",
             "ubuntu-24.04",
             "ubuntu-26.04",
+            "rhel-9",
+            "rhel-10",
+            "rocky-9",
+            "rocky-10",
+            "almalinux-9",
+            "almalinux-10",
         ]
     );
 }
@@ -35,12 +41,16 @@ fn each_release_is_found_by_its_two_names() {
         "debian 10",
         "ubuntu-26.10",
         "Debian 13",
+        "rocky 8",
+        "rocky 9.9.1",
     ] {
         assert_eq!(by_id(unknown), None, "{unknown}");
         assert_eq!(by_os_release(unknown), None, "{unknown}");
     }
     assert_eq!(by_id("debian 13"), None);
     assert_eq!(by_os_release("debian-13"), None);
+    // The fact of a server has the minor release too.
+    assert_eq!(by_os_release("rocky 9.9"), by_id("rocky-9"));
 }
 
 /// The back-quoted names of a cell.
@@ -71,6 +81,7 @@ fn the_design_has_the_same_rows() {
         let (key, free, pro) = match release.feed {
             Feed::DebianTracker { key } => (vec![key], vec![], vec![]),
             Feed::UbuntuOsv { free, pro } => (vec![], vec![free], pro.to_vec()),
+            Feed::Rpm => (vec![], vec![], vec![]),
         };
         assert_eq!(names(row[3]), key);
         assert_eq!(names(row[4]), free);

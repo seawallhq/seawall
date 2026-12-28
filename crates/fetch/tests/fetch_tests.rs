@@ -157,6 +157,8 @@ fn config(dir: &Temp, base: &str, ids: &[&str]) -> AdvisoriesConfig {
     let source = |id: &&str| {
         let (format, path) = if id.starts_with("debian") {
             (Format::DebianTracker, "/debian")
+        } else if id.starts_with("rhel") {
+            (Format::RpmAdvisories, "/rpm")
         } else {
             (Format::UbuntuOsv, "/ubuntu")
         };
@@ -949,6 +951,44 @@ fn a_release_that_is_new_in_the_configuration_waits_for_its_first_data() {
     let (bytes, time) = data(&setup.dir, "ubuntu-26.04");
     assert_eq!(time, "2023-11-14T22:15:20Z");
     assert!(!ReleaseFile::parse(&bytes).unwrap().entries.is_empty());
+}
+
+#[test]
+fn data_by_rpm_package_has_no_converter_and_is_carried() {
+    let setup = Setup::new();
+    setup.good(&["debian-12"], NOW);
+    let file = json!({
+        "form_version": 2,
+        "release": "rhel-9",
+        "complete": false,
+        "credits": ["Made-up data"],
+        "entries": [{"package": "vim-X11", "version": "2:8.2-1", "ids": ["CVE-2026-0001"]}],
+    });
+    let bytes = file.to_string().into_bytes();
+    fs::write(current_file(&setup.dir, "rhel-9.json"), &bytes).unwrap();
+    change_meta(&setup.dir, |meta| {
+        let mut release = meta["releases"]["debian-12"].clone();
+        release["file_sha256"] = json!(sha256(&bytes));
+        release["entries"] = json!(1);
+        meta["releases"]["rhel-9"] = release;
+    });
+    let old = data(&setup.dir, "rhel-9");
+    let ids = ["rhel-9", "debian-12"];
+    let says = "no converter reads the format rpm-advisories";
+
+    let outcome = setup.run(&ids, NOW + 60);
+    failed(&outcome, &["rhel-9"], says);
+    let requests = setup.server.requests();
+    assert!(requests.iter().all(|r| r.starts_with("GET /debian ")));
+    assert_eq!(requests.len(), 2);
+    assert_eq!(data(&setup.dir, "rhel-9"), old);
+    assert_eq!(data(&setup.dir, "debian-12").1, "2023-11-14T22:14:20Z");
+
+    // The copied file is not opened: this one does not exist.
+    let missing = setup.dir.join("missing");
+    let outcome = setup.copied(&ids, &[("rhel-9", &missing)], NOW + 120);
+    failed(&outcome, &["rhel-9"], says);
+    assert_eq!(outcome.generation, None);
 }
 
 // --- The program -----------------------------------------------------------------------------

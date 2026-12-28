@@ -3,6 +3,7 @@
 use std::path::Path;
 
 use advisories::config::{AdvisoriesConfig, ConfigError, Format};
+use advisories::releases::RELEASES;
 
 fn load(text: &str) -> Result<AdvisoriesConfig, ConfigError> {
     AdvisoriesConfig::from_table(text.parse().unwrap())
@@ -140,10 +141,25 @@ fn sources_replace_the_default_ones() {
 }
 
 #[test]
+fn each_release_can_have_a_source() {
+    let sources = RELEASES.map(|release| {
+        let format = match release.id.split_once('-').unwrap().0 {
+            "debian" => "debian-tracker",
+            "ubuntu" => "ubuntu-osv",
+            _ => "rpm-advisories",
+        };
+        source(release.id, format, "https://feed.example/")
+    });
+    let config = load(&format!("sources = [{}]", sources.join(", "))).unwrap();
+    let releases: Vec<_> = config.sources.iter().map(|s| *s.release).collect();
+    assert_eq!(releases, RELEASES);
+}
+
+#[test]
 fn a_bad_list_of_sources_is_refused() {
     let one = source("debian-13", "debian-tracker", "https://feed.example/");
     refused("sources = []");
-    refused(&format!("sources = [{}]", [one.as_str(); 9].join(", ")));
+    refused(&format!("sources = [{}]", [one.as_str(); 14].join(", ")));
     refused("sources = 1");
     refused("sources = [1]");
     // Two sources of one release, also with another URL.
@@ -152,6 +168,8 @@ fn a_bad_list_of_sources_is_refused() {
     for (release, format) in [
         ("debian-13", "ubuntu-osv"),
         ("ubuntu-24.04", "debian-tracker"),
+        ("rhel-9", "ubuntu-osv"),
+        ("debian-13", "rpm-advisories"),
         ("debian-13", "osv"),
         ("debian-10", "debian-tracker"),
         ("ubuntu-26.10", "ubuntu-osv"),
