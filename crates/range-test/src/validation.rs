@@ -326,9 +326,18 @@ fn port_of(line: &str) -> String {
     line.split(' ').take(2).collect::<Vec<_>>().join(" ")
 }
 
-/// The part of a compared fact that must be the same again: all of it, but for the lines that
-/// [`JOURNAL_DIRS`] and [`LISTENING_PORTS`] leave out.
+/// The name of the state of the boot unit in a [`State`]. An earlier case, such as
+/// `firewall-persist`, can leave the unit `active`. The restart of this case ends it `failed`, because
+/// the planted table file has no mark, and the put-back resets it to `inactive`. Both words say that
+/// the unit has not failed, so they count as the same. Whether its tables are loaded is a fact.
+const BOOT_UNIT_STATE: &str = "unit seawall-firewall.service";
+
+/// The part of a compared value that must be the same again: all of it, but for the lines that
+/// [`JOURNAL_DIRS`] and [`LISTENING_PORTS`] leave out, and the word `active` of [`BOOT_UNIT_STATE`].
 pub fn compared_part(command: &str, value: &str, ports: &BTreeSet<String>) -> String {
+    if (command, value) == (BOOT_UNIT_STATE, "active") {
+        return "inactive".to_string();
+    }
     let counts = |line: &&str| match command {
         JOURNAL_DIRS => !line.starts_with(RUNNING_JOURNAL),
         LISTENING_PORTS => ports.contains(&port_of(line)),
@@ -394,9 +403,9 @@ pub mod linux {
     use tokio::time::Instant;
 
     use super::{
-        Answer, CLEAN, CONTROL_FAILED, INSIDE_FACTS, Inside, PHASES, PLACES, Phase, SCRIPT, State,
-        compare, compared_facts, compared_part, end_put_back, log_counts, planted_modules,
-        planted_ports, port_answer, same_state, shown_methods, ssh_answer,
+        Answer, BOOT_UNIT_STATE, CLEAN, CONTROL_FAILED, INSIDE_FACTS, Inside, PHASES, PLACES,
+        Phase, SCRIPT, State, compare, compared_facts, compared_part, end_put_back, log_counts,
+        planted_modules, planted_ports, port_answer, same_state, shown_methods, ssh_answer,
     };
     use crate::fixes::linux::{Persist, Reader, approve, fix_spec, plan};
     use crate::fixes::{all_of, ended, line_state, refused_with, shown};
@@ -605,7 +614,8 @@ pub mod linux {
                 state.insert(format!("mode {path}"), mode.to_string());
             }
             let unit = ["show", "-p", "ActiveState", "--value", BOOT_UNIT];
-            state.insert(format!("unit {BOOT_UNIT}"), self.systemctl(&unit).await?);
+            let unit = compared_part(BOOT_UNIT_STATE, &self.systemctl(&unit).await?, &ports);
+            state.insert(BOOT_UNIT_STATE.to_string(), unit);
             Ok(state)
         }
 
@@ -619,9 +629,8 @@ pub mod linux {
             let loaded = self.sh(LOADED, &modules).await?;
             let rsyslog = ["is-active", "--quiet", "rsyslog.service"];
             let rsyslog = self.on.exec("/usr/bin/systemctl", &rsyslog).await?;
-            let boot_unit = format!("unit {BOOT_UNIT}");
             self.before.replace(Some(Before {
-                boot_unit_failed: state.get(&boot_unit).is_some_and(|s| s == "failed"),
+                boot_unit_failed: state.get(BOOT_UNIT_STATE).is_some_and(|s| s == "failed"),
                 state,
                 modes: modes.lines().map(str::to_string).collect(),
                 modules: loaded.lines().map(str::to_string).collect(),
@@ -1141,6 +1150,13 @@ mod tests {
         assert!(is_same(command, &chosen("50057"), &chosen("43996")));
         let gone = chosen("50057").replace(&format!("{planted}\n"), "");
         assert!(!is_same(command, &chosen("50057"), &gone));
+    }
+
+    #[test]
+    fn a_boot_unit_that_an_earlier_case_left_active_is_no_difference() {
+        let command = "unit seawall-firewall.service";
+        assert!(is_same(command, "active", "inactive"));
+        assert!(!is_same(command, "active", "failed"));
     }
 
     #[test]

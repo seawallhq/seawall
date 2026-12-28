@@ -587,6 +587,8 @@ It leaves out what a restart changes by itself:
 *   The facts `active_units` and `glob_meta journal_files`.
 *   The lines of `glob_meta journal_dirs` for folders in `/run/log/journal`, because journald makes a new one there.
 *   The lines of `listening_ports` for a port that no plant names, because some services choose a new port at each start.
+*   Whether `seawall-firewall.service` is `active` or `inactive`.
+    An earlier case can leave it `active`, and after the restart of this case it is `inactive`.
 
 Before it reads or changes anything on a planted machine, the case makes the folder `/var/lib/seawall-range/validation.running` there.
 It removes the folder last, when the machine is as before.
