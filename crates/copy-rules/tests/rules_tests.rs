@@ -186,6 +186,7 @@ fn rules_accepted() {
         value("$scheme$proxy_host$request_uri"),
         value("cache:$scheme$proxy_host$request_uri"),
         value("$1$2"),
+        value("$scheme://$host:8443/index"),
         value("/srv/{shared}/x"),
         // A text without keys can hold more than one value.
         "not_secret = [{ file = \"/srv/a\", value = \"blue\" }, { file = \"/srv/a\", value = \"green\" }]"

@@ -39,7 +39,7 @@ archive = [{ url = "https://deb.example.net/shop", suite = "stable", components 
 | `pair` | Two places with the same secret |
 | `archive` | A package archive with the key that signs it |
 
-An unknown key, a second server and a rule that stands twice are errors. So is a place of a `pair` that `keep` or `not_secret` keeps readable. The value of a `not_secret` is never a private key or a password hash. The text has at most 256 KiB. An error names the line and never quotes the rules.
+An unknown key, a second server and a rule that stands twice are errors. So is a place of a `pair` that `keep` or `not_secret` keeps readable. The value of a `not_secret` is never a private key or a password hash in a known form. The text has at most 256 KiB. An error names the line and never quotes the rules.
 
 No rule can open these places:
 
@@ -127,6 +127,7 @@ let look = listing.look();
 *   A hash without a mark is not found. Examples are an old DES hash, a bare MD5, and the lines of a renamed `htdigest` or `smbpasswd` file.
 *   A hash in a rare spelling is not found. Examples are `$pbkdf2_sha512$...`, `$sm3$...` or `$sha256$...` before a quote, a tab behind the closing quote, `\$6\$...` in a shell script, and a hash inside a command or a function call.
 *   Three variables in a row at the end of a line, such as `key:$host$uri$name`, can look like a hash. The file then stays, and no report says so.
+*   In the value of a `not_secret`, a name between two `$` that is not on the list of names counts as a variable when only small letters follow, as in `$scheme$proxy_host$request_uri`. With a digit or a capital letter behind it, as in `$host$uri/v2/index`, the value is refused, also when it is no secret. A placeholder with the name of a scheme, such as `{git_sha}`, is refused too.
 *   A second name (hard link) of a file in a home counts by its own place. So a rule for a program folder also lets out a file there that has another name in a home. The crate does not close this, because package managers such as pnpm link program files from a cache in a home.
 *   A bind mount gives a folder a second name, and the crate does not see that. So a rule can open a home, a secret store or a database under its second name, without a change by root. The files then have the class of the second name, but the check of the content still counts. The reader of a live server has to close this, and it is not built yet.
 *   Another secret inside a program file is not found. When a token in a program file of a package changes, its word goes from "same" to "changed".
