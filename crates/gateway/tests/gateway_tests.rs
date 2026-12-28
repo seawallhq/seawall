@@ -58,6 +58,10 @@ const TIMEOUT: Duration = Duration::from_secs(10);
 /// The longest time without a change in the `status` of a run. A target writes the line of every
 /// read, each synced to the disk, before its first change shows.
 const PROGRESS_TIMEOUT: Duration = Duration::from_secs(60);
+/// The longest wait for a gateway that starts or answers. It only stops a test whose gateway hangs.
+/// A gateway reads its whole record at its start and for each page of results, which takes long on a
+/// busy machine.
+const HANG_TIMEOUT: Duration = Duration::from_secs(60);
 /// A group that no test machine has.
 const NO_GROUP: &str = "seawall-test-no-such-group";
 
@@ -190,7 +194,7 @@ impl Gateway {
             .spawn()
             .unwrap();
         Gateway {
-            child: wait_listening(child, &socket, TIMEOUT),
+            child: wait_listening(child, &socket, HANG_TIMEOUT),
             socket,
             record,
             dir,
@@ -272,7 +276,7 @@ fn prepare(scope: Option<&str>, key: Option<&PrivateKey>) -> TempDir {
 /// Starts a gateway and waits until its socket answers.
 fn launch(socket: &Path, record: &Path, operators: &str, approvers: &str) -> Child {
     let child = spawn(socket, record, operators, approvers);
-    wait_listening(child, socket, TIMEOUT)
+    wait_listening(child, socket, HANG_TIMEOUT)
 }
 
 /// Waits until the socket of the started gateway answers, at most `limit`.
@@ -308,8 +312,9 @@ impl Client {
         let stream = UnixStream::connect(socket).unwrap();
         // macOS refuses the option with `InvalidInput` when the gateway has already closed the
         // connection. A read then returns what was sent before and the end, without a wait, so
-        // it needs no timeout. A zero timeout gives the same error, and `TIMEOUT` is not zero.
-        if let Err(e) = stream.set_read_timeout(Some(TIMEOUT)) {
+        // it needs no timeout. A zero timeout gives the same error, and `HANG_TIMEOUT` is not
+        // zero.
+        if let Err(e) = stream.set_read_timeout(Some(HANG_TIMEOUT)) {
             assert_eq!(e.kind(), ErrorKind::InvalidInput, "{e}");
         }
         let reader = BufReader::new(stream.try_clone().unwrap());
@@ -437,7 +442,7 @@ fn stoppable_gateway(stderr: Stdio) -> Gateway {
         .spawn()
         .unwrap();
     Gateway {
-        child: wait_listening(child, &socket, TIMEOUT),
+        child: wait_listening(child, &socket, HANG_TIMEOUT),
         socket,
         record,
         dir,
@@ -9861,7 +9866,7 @@ mod set_time {
             .env("SEAWALL_TEST_NOW", time)
             .spawn()
             .unwrap();
-        gw.child = wait_listening(child, &gw.socket, TIMEOUT);
+        gw.child = wait_listening(child, &gw.socket, HANG_TIMEOUT);
         gw
     }
 

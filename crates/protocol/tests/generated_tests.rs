@@ -1303,6 +1303,7 @@ fn nft_a_slow_text_has_a_limit() {
         let limits = Limits {
             time: Duration::from_secs(10),
             memory: 64 << 20,
+            ..Limits::default()
         };
         // A report names the row, because the text is too long for it.
         let got = read_within(limits, "the reader of a slow text", name, || reader(&text));

@@ -4,11 +4,13 @@
 use std::env;
 use std::path::Path;
 use std::process::Output;
+use std::thread;
 use std::time::Duration;
 
 use generated_input::proptest::prelude::*;
 use generated_input::proptest::test_runner::{TestError, TestRunner};
 use generated_input::{Edit, Limits, config, edited, read, read_within, seeds};
+use nix::time::{ClockId, clock_gettime};
 
 /// Set for a child, so that its tests do nothing when a person runs the ignored tests.
 const CHILD: &str = "SEAWALL_HARNESS_CHILD";
@@ -116,20 +118,49 @@ fn the_seed_and_the_number_repeat_a_run() {
     }
 }
 
-/// One second and 1 MiB.
+/// One second of processor time and 1 MiB.
 const SMALL: Limits = Limits {
     time: Duration::from_secs(1),
+    wall: Duration::from_secs(600),
     memory: 1 << 20,
+};
+
+/// Little processor time.
+const SHORT: Limits = Limits {
+    time: Duration::from_millis(50),
+    ..SMALL
 };
 
 #[test]
 #[ignore = "a child of a_reader_over_a_limit_ends_the_program"]
 fn child_never_returns() {
     if is_child() {
-        read_within(SMALL, "endless", "the input", || {
+        let limits = Limits {
+            wall: Duration::from_secs(1),
+            ..SMALL
+        };
+        read_within(limits, "endless", "the input", || {
             loop {
                 std::hint::spin_loop();
             }
+        });
+    }
+}
+
+/// The processor time that this thread has used.
+fn processor_time() -> Duration {
+    clock_gettime(ClockId::CLOCK_THREAD_CPUTIME_ID)
+        .unwrap()
+        .into()
+}
+
+#[test]
+#[ignore = "a child of a_reader_over_a_limit_ends_the_program"]
+fn child_works_too_long() {
+    if is_child() {
+        read_within(SHORT, "slow", "the input", || {
+            let start = processor_time();
+            while processor_time() - start <= SHORT.time {}
         });
     }
 }
@@ -163,6 +194,10 @@ fn a_reader_over_a_limit_ends_the_program() {
             "endless did not return in time. Its input:\nthe input\n",
         ),
         (
+            "child_works_too_long",
+            "slow used too much processor time. Its input:\nthe input\n",
+        ),
+        (
             "child_holds_too_much",
             "large held too much memory. Its input:\nthe input\n",
         ),
@@ -176,6 +211,14 @@ fn a_reader_over_a_limit_ends_the_program() {
         let text = String::from_utf8(out.stderr).unwrap();
         assert!(text.contains(report), "{test}: {text}");
     }
+}
+
+/// Time in which the reader does not run is the load of the machine.
+#[test]
+fn a_reader_that_waits_uses_no_time() {
+    read_within(SHORT, "waits", "", || {
+        thread::sleep(Duration::from_millis(200));
+    });
 }
 
 #[test]

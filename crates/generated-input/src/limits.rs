@@ -10,6 +10,8 @@ use std::sync::{Mutex, MutexGuard, Once, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use nix::time::{ClockId, clock_gettime};
+
 use crate::memory::Count;
 
 /// How often the watchdog looks at the calls.
@@ -21,7 +23,11 @@ const EXIT: i32 = 3;
 /// The most time and memory of one call.
 #[derive(Debug, Clone, Copy)]
 pub struct Limits {
+    /// Processor time of the thread that calls the reader. The load of the machine does not count.
+    /// It is compared when the reader returns.
     pub time: Duration,
+    /// Time on the clock, for a reader that never returns. A busy machine must not reach it.
+    pub wall: Duration,
     /// In bytes, of the thread that calls the reader.
     pub memory: usize,
 }
@@ -31,6 +37,7 @@ impl Default for Limits {
     fn default() -> Self {
         Self {
             time: Duration::from_secs(30),
+            wall: Duration::from_secs(600),
             memory: 256 << 20,
         }
     }
@@ -94,14 +101,14 @@ fn watch() {
 struct Running(u64);
 
 impl Running {
-    fn start(reader: &'static str, input: &str, time: Duration) -> Self {
+    fn start(reader: &'static str, input: &str, wall: Duration) -> Self {
         watch();
         let mut calls = calls();
         let key = calls.last_key_value().map_or(0, |(key, _)| key + 1);
         let call = Call {
             reader,
             input: input.to_string(),
-            end: Instant::now() + time,
+            end: Instant::now() + wall,
         };
         calls.insert(key, call);
         CURRENT.set(key);
@@ -115,6 +122,13 @@ impl Drop for Running {
     }
 }
 
+/// The processor time that this thread has used.
+fn processor_time() -> Duration {
+    clock_gettime(ClockId::CLOCK_THREAD_CPUTIME_ID)
+        .expect("the clock of the thread")
+        .into()
+}
+
 /// Calls the reader within the limits and gives its result. `reader` is its name, and `input` is
 /// what the report shows. The reader runs twice, and a second result that differs is a failure.
 pub fn read_within<T: PartialEq + Debug>(
@@ -124,9 +138,16 @@ pub fn read_within<T: PartialEq + Debug>(
     call: impl Fn() -> T,
 ) -> T {
     let once = || {
-        let _running = Running::start(reader, input, limits.time);
-        let _count = Count::start(limits.memory);
-        call()
+        let _running = Running::start(reader, input, limits.wall);
+        let start = processor_time();
+        let result = {
+            let _count = Count::start(limits.memory);
+            call()
+        };
+        if processor_time() - start > limits.time {
+            end("used too much processor time");
+        }
+        result
     };
     let first = once();
     assert_eq!(first, once(), "{reader}: two results for one input");
