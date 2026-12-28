@@ -642,9 +642,23 @@ fn machine_selection() {
         "boot-banner-motd",
         "boot-max-logins",
     ];
+    // On Debian 12, rsyslog comes before inetutils-inetd, or that package takes /dev/log away.
+    let order = |distribution: &str| -> Vec<&str> {
+        let mut ids = base.to_vec();
+        if distribution == "debian 12" {
+            ids.retain(|id| *id != "logging-rsyslog-active");
+            let inetd = ids.iter().position(|id| *id == "service-inetd-off");
+            ids.insert(inetd.unwrap(), "logging-rsyslog-active");
+        }
+        ids
+    };
     for distribution in RELEASES {
         for role in [Role::Planted, Role::Clean] {
-            assert_eq!(checks_of(role, distribution, None), base, "{distribution}");
+            assert_eq!(
+                checks_of(role, distribution, None),
+                order(distribution),
+                "{distribution}"
+            );
         }
     }
     // The checks that only a variant plants have no base plant on a machine.
@@ -666,6 +680,7 @@ fn machine_selection() {
         for distribution in RELEASES {
             let checks = checks_of(Role::Planted, distribution, Some(variant));
             let end = at + planted.len();
+            let base = order(distribution);
             assert_eq!(checks[..at], base[..at], "{variant} {distribution}");
             assert_eq!(checks[at..end], *planted, "{variant} {distribution}");
             assert_eq!(checks[end..], base[at..], "{variant} {distribution}");

@@ -33,7 +33,8 @@
 #
 # The script stops at the first error. Then it writes "seawall-range: provision failed" to the
 # serial console, where up.sh looks for it. It installs the helper as its last command, so a
-# helper_checksum read that works means that every step before it is done.
+# helper_checksum read that works means that every step before it is done. Directly before that, it checks
+# that a line written to /dev/log reaches the journal.
 #
 # At the start of each step, it writes "seawall-range: step <name> <epoch seconds> <uptime seconds>"
 # to the serial console, from which up.sh says how long each step took. The steps are package-lists,
@@ -224,6 +225,28 @@ plant_packages() {
   sed -n "s/^DEBIAN_FRONTEND=noninteractive apt-get .* install '\([^']*\)'\$/\1/p" "$1"
 }
 
+# check_log <socket>: fails unless a line that a program writes to the socket of the system log is in the
+# journal. The process id keeps out a line of an earlier run, and _TRANSPORT=syslog keeps out a line that came
+# another way. A line can reach the journal a moment later, so the read is tried 10 times, 1 second apart.
+check_log() {
+  if [ ! -S "$1" ]; then
+    echo "provision.sh: the system log has no socket $1" >&2
+    exit 1
+  fi
+  line="the provision script $$ checks the system log"
+  logger --socket-errors=on -u "$1" -t seawall-range "$line"
+  journalctl --sync
+  attempt=1
+  until journalctl -q -b -o cat -t seawall-range _TRANSPORT=syslog | grep -qxF "$line"; do
+    if [ "$attempt" -ge 10 ]; then
+      echo "provision.sh: a line written to $1 is not in the journal" >&2
+      exit 1
+    fi
+    attempt=$((attempt + 1))
+    sleep 1
+  done
+}
+
 # The seed, read-only, from up.sh. After a reboot its device can come up after this script starts. apt reads
 # the lists on it as the user _apt.
 seed=$stage/seed
@@ -393,6 +416,9 @@ install -o root -g root -m 0644 "$stage/nftables-seawall-ruleset.conf" \
   /etc/systemd/system/nftables.service.d/00-seawall.conf
 systemctl daemon-reload
 systemctl enable seawall-firewall.service
+
+# A plant can take the socket of the system log away, and then no program logs.
+check_log /dev/log
 
 # Step 3, last: the helper binary, from the seed. Nothing writes the helper's path before.
 install -o root -g root -m 0755 "$seed/seawall-helper" /usr/local/sbin/seawall-helper

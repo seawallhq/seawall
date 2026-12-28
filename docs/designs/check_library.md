@@ -2824,6 +2824,7 @@ Ubuntu 26.04 LTS adds three machines.
     `range/up.sh` runs `cargo run --locked -p library-tool -- plants <machine> [<variant>]`, or takes the script from the folder that `SEAWALL_RANGE_PLANTS` names, for a range host without `cargo`, and copies it as `plants.sh` with the helper binary onto the machine's cloud-init disk with `mcopy`.
     The disk is 64 MiB.
     `range/provision.sh` runs the script before the helper install.
+    Between the two, it checks on every machine that `/dev/log` is a socket and that a line written to it reaches the journal, and stops the setup when it does not.
     `second_disk = true` makes `up.sh` attach an empty 1 GiB raw disk image from the run folder.
     `boot_kernel` makes `provision.sh` install that kernel from the snapshot, make it the boot default and reboot once, and run again from a systemd unit after the reboot.
     `up.sh` waits for the second boot.
