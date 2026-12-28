@@ -81,6 +81,19 @@ fn read_flags() -> OFlags {
     OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NOCTTY | OFlags::NONBLOCK
 }
 
+/// The most names that a listing reads, and the most entries that [`remove_tree`] removes. The account
+/// of the firewall fix can fill its folders, and a run of root that reads them must end.
+const MAX_NAMES: usize = 100_000;
+/// The most levels of folders that [`remove_tree`] goes down.
+const MAX_LEVELS: usize = 16;
+/// The most bytes of a file that [`read_text`] reads.
+const MAX_TEXT: usize = 64 * 1024;
+
+/// The error of a listing, a removal or a read that is over its limit.
+fn too_much() -> FsError {
+    FsError::Io(io::Error::other("it is over the limit of the helper"))
+}
+
 /// Opens `path`, relative to `dir` unless it is absolute, and refuses a link anywhere on it. Every
 /// open of the helper that must not follow a link goes through here. The kernel is asked first, at
 /// each open. Only `ENOSYS`, the answer of a kernel with no `openat2`, leads to
@@ -580,6 +593,13 @@ pub fn is_file(path: &Path) -> bool {
         .is_ok_and(|s| FileType::from_raw_mode(s.st_mode) == FileType::RegularFile)
 }
 
+/// Whether the path itself is a regular file. A link is not followed, because it can lead to a mount
+/// that does not answer.
+pub fn is_regular(path: &Path) -> bool {
+    rustix::fs::lstat(path)
+        .is_ok_and(|s| FileType::from_raw_mode(s.st_mode) == FileType::RegularFile)
+}
+
 /// Whether the path itself is a symbolic link: the shell's `[ -L ]`.
 pub fn is_link(path: &Path) -> bool {
     rustix::fs::lstat(path).is_ok_and(|s| FileType::from_raw_mode(s.st_mode) == FileType::Symlink)
@@ -851,11 +871,13 @@ pub mod sync_log {
 }
 
 /// Writes each file of the folder `path` to the disk, then the names of the folder. The folder
-/// holds files only.
+/// holds files only: anything else is refused, and no open waits for the other end of a pipe.
 pub fn sync_files(path: &Path) -> Result<(), FsError> {
     let folder = open_dir(path)?;
     for name in names_in(&folder)? {
-        sync(open_in(&folder, OsStr::new(&name), OFlags::RDONLY, 0)?)?;
+        let file = open_in(&folder, OsStr::new(&name), read_flags(), 0)?;
+        regular(&file)?;
+        sync(&file)?;
     }
     Ok(sync(&folder)?)
 }
@@ -883,11 +905,28 @@ fn open_in(dir: &OwnedFd, name: &OsStr, flags: OFlags, mode: u32) -> Result<Owne
 }
 
 /// Creates the folder `path` with mode 0700, as `mkdir -m 0700` does under `umask 077`. A path
-/// that exists is an error.
+/// that exists is an error. The folder gets the owner of the folder around it ([`as_folder`]).
 pub fn make_private_dir(path: &Path) -> Result<(), FsError> {
     let (parent, name) = split(path)?;
     let dir = open_dir(parent)?;
     rustix::fs::mkdirat(&dir, name, Mode::from_raw_mode(0o700))?;
+    let new = open_in(&dir, name, OFlags::RDONLY | OFlags::DIRECTORY, 0)?;
+    as_folder(&dir, &new)
+}
+
+/// Gives `new`, a file or folder that this run made in the open folder `dir`, the owner and the group
+/// of that folder. A run of root in a folder of the firewall fix needs this: the undo of the fix runs
+/// as the account of that folder and must read and remove what root left. The change is on the
+/// descriptor. Only an entry of root changes, so one that the account put there stays its own.
+fn as_folder(dir: &OwnedFd, new: &OwnedFd) -> Result<(), FsError> {
+    let (dir, stat) = (rustix::fs::fstat(dir)?, rustix::fs::fstat(new)?);
+    if stat.st_uid == 0 && (dir.st_uid, dir.st_gid) != (stat.st_uid, stat.st_gid) {
+        rustix::fs::fchown(
+            new,
+            Some(Uid::from_raw(dir.st_uid)),
+            Some(Gid::from_raw(dir.st_gid)),
+        )?;
+    }
     Ok(())
 }
 
@@ -904,7 +943,7 @@ pub fn rename(from: &Path, to: &Path) -> Result<(), FsError> {
 }
 
 /// The names in the folder `dir`, opened with no link on its path, without `.` and `..`. A name
-/// that is not UTF-8 is skipped.
+/// that is not UTF-8 is skipped. A folder with more than [`MAX_NAMES`] entries is an error.
 pub fn list_names(dir: &Path) -> Result<Vec<String>, FsError> {
     names_in(&open_dir(dir)?)
 }
@@ -912,8 +951,12 @@ pub fn list_names(dir: &Path) -> Result<Vec<String>, FsError> {
 /// The names in the open folder, for [`list_names`] and [`list_owned_dir`].
 fn names_in(folder: &OwnedFd) -> Result<Vec<String>, FsError> {
     let mut names = Vec::new();
-    for entry in Dir::read_from(folder)? {
+    for (count, entry) in Dir::read_from(folder)?.enumerate() {
         let entry = entry?;
+        // Two of the entries are `.` and `..`.
+        if count >= MAX_NAMES + 2 {
+            return Err(too_much());
+        }
         let Ok(name) = std::str::from_utf8(entry.file_name().to_bytes()) else {
             continue;
         };
@@ -967,15 +1010,18 @@ pub fn remove_synced(path: &Path) -> Result<(), OwnedDirError> {
 }
 
 /// Removes a path and, for a folder, everything in it: the shell's `rm -rf`. An absent path
-/// counts as removed. A link is removed, never followed.
+/// counts as removed. A link is removed, never followed. More than [`MAX_NAMES`] entries, or more than
+/// [`MAX_LEVELS`] levels, are an error.
 pub fn remove_tree(path: &Path) -> Result<(), FsError> {
     let (parent, name) = split(path)?;
     let dir = open_dir(parent)?;
-    remove_in(&dir, name)
+    let mut left = MAX_NAMES;
+    remove_in(&dir, name, MAX_LEVELS, &mut left)
 }
 
-/// Removes `name` from the open folder `dir`, a folder with what it holds.
-fn remove_in(dir: &OwnedFd, name: &OsStr) -> Result<(), FsError> {
+/// Removes `name` from the open folder `dir`, a folder with what it holds, down to `levels` levels.
+/// `left` is the number of entries that this removal can still read.
+fn remove_in(dir: &OwnedFd, name: &OsStr, levels: usize, left: &mut usize) -> Result<(), FsError> {
     let stat = match rustix::fs::statat(dir, name, AtFlags::SYMLINK_NOFOLLOW) {
         Ok(stat) => stat,
         Err(rustix::io::Errno::NOENT) => return Ok(()),
@@ -984,17 +1030,19 @@ fn remove_in(dir: &OwnedFd, name: &OsStr) -> Result<(), FsError> {
     if FileType::from_raw_mode(stat.st_mode) != FileType::Directory {
         return unlink_in(dir, name);
     }
+    let levels = levels.checked_sub(1).ok_or_else(too_much)?;
     let inner = open_in(dir, name, OFlags::RDONLY | OFlags::DIRECTORY, 0)?;
     let mut names = Vec::new();
     for entry in Dir::read_from(&inner)? {
         let entry = entry?;
         let entry_name = entry.file_name().to_bytes();
         if entry_name != b"." && entry_name != b".." {
+            *left = left.checked_sub(1).ok_or_else(too_much)?;
             names.push(OsStr::from_bytes(entry_name).to_os_string());
         }
     }
     for entry_name in names {
-        remove_in(&inner, &entry_name)?;
+        remove_in(&inner, &entry_name, levels, left)?;
     }
     rustix::fs::unlinkat(dir, name, AtFlags::REMOVEDIR)?;
     Ok(())
@@ -1008,7 +1056,7 @@ pub fn write_new(path: &Path, bytes: &[u8]) -> Result<(), FsError> {
 }
 
 /// Creates the empty file of [`write_new`], for a caller that must tell a file that it could not
-/// create from one that it could not write.
+/// create from one that it could not write. The file gets the owner of its folder ([`as_folder`]).
 pub fn create_new(path: &Path) -> Result<File, FsError> {
     #[cfg(test)]
     sync_log::take_create()?;
@@ -1020,6 +1068,7 @@ pub fn create_new(path: &Path) -> Result<File, FsError> {
         OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL,
         0o666,
     )?;
+    as_folder(&dir, &fd)?;
     Ok(File::from(fd))
 }
 
@@ -1030,26 +1079,29 @@ pub fn fill(file: &mut File, bytes: &[u8]) -> Result<(), FsError> {
     Ok(file.write_all(bytes)?)
 }
 
-/// Creates the file `path` empty, or empties it: the shell's `true >"$saved/reverse-failed"`.
-/// A link on the path is refused.
+/// Creates the file `path` empty, with the owner of its folder ([`as_folder`]). An entry that has the
+/// name already is enough, whatever it is, and it is not opened: an open of a pipe could wait without
+/// end. A link on the path of the folder is refused.
 pub fn touch(path: &Path) -> Result<(), FsError> {
     let (parent, name) = split(path)?;
     let dir = open_dir(parent)?;
-    open_in(
-        &dir,
-        name,
-        OFlags::WRONLY | OFlags::CREATE | OFlags::TRUNC,
-        0o666,
-    )?;
-    Ok(())
+    let flags = OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL;
+    match open_in(&dir, name, flags, 0o666) {
+        Ok(new) => as_folder(&dir, &new),
+        Err(FsError::Io(e)) if e.kind() == io::ErrorKind::AlreadyExists => Ok(()),
+        Err(e) => Err(e),
+    }
 }
 
 /// The text of a small file of a saved state, opened with no link on its path and read to the
 /// end: the shell's `$(cat <file>)`, which also cuts every trailing newline. Anything but a regular
-/// file is refused. Each invalid UTF-8 byte becomes U+FFFD.
+/// file is refused, and so is a file of more than [`MAX_TEXT`] bytes. Each invalid UTF-8 byte becomes
+/// U+FFFD.
 pub fn read_text(path: &Path) -> Result<String, FsError> {
-    let mut bytes = Vec::new();
-    File::from(open_no_follow(path)?).read_to_end(&mut bytes)?;
+    let bytes = read_no_follow_max(path, MAX_TEXT)?;
+    if bytes.len() > MAX_TEXT {
+        return Err(too_much());
+    }
     let mut text = String::from_utf8_lossy(&bytes).into_owned();
     text.truncate(text.trim_end_matches('\n').len());
     Ok(text)
@@ -1062,9 +1114,17 @@ pub fn read_self_cgroup() -> Result<String, FsError> {
     Ok(String::from_utf8_lossy(&bytes).into_owned())
 }
 
-/// The text of `/proc/self/mountinfo`, read through the link `/proc/self`.
-pub fn read_self_mounts() -> Result<String, FsError> {
-    let bytes = std::fs::read("/proc/self/mountinfo")?;
+/// Makes `/dev/null` the standard input of this process.
+pub fn null_stdin() -> Result<(), FsError> {
+    let null = std::fs::File::open("/dev/null")?;
+    rustix::stdio::dup2_stdin(&null).map_err(io::Error::from)?;
+    Ok(())
+}
+
+/// The text of `/proc/1/mountinfo`: the mounts of the target. Those of this process can be the ones of
+/// its service, where a folder that the service may write is a mount of its own.
+pub fn read_target_mounts() -> Result<String, FsError> {
+    let bytes = std::fs::read("/proc/1/mountinfo")?;
     Ok(String::from_utf8_lossy(&bytes).into_owned())
 }
 
@@ -1235,9 +1295,10 @@ pub fn restore_copy(from: &Path, dir: &Path, name: &str) -> Result<bool, FsError
 }
 
 /// Opens the lock file `path` for reading, created with mode 0600 when absent, with no link on its
-/// path. Reading is enough for an exclusive `flock`, so a run that may not write the file can still
-/// take the lock. It excludes a run that opened the file for writing too. NFS is the exception: an
-/// exclusive lock needs a file that is open for writing there, and [`lock`] fails.
+/// path. The install makes it with mode 0640 and the group of the firewall fix, which may lock it.
+/// Reading is enough for an exclusive `flock`, so a run that may not write the file can still take the
+/// lock. It excludes a run that opened the file for writing too. NFS is the exception: an exclusive
+/// lock needs a file that is open for writing there, and [`lock`] fails.
 ///
 /// This open also works on a read-only file system, so a write mode asks [`is_read_only`] about the
 /// folder that it changes.
@@ -2436,11 +2497,24 @@ mod tests {
         for taken in [&new, &link] {
             assert!(write_new(taken, b"x").is_err());
         }
-        touch(&new).unwrap();
-        assert_eq!(std::fs::read(&new).unwrap(), b"");
+        // What is there is enough, and an open of the pipe would wait for a reader.
+        for taken in [&new, &link, &s.0.join("fifo")] {
+            touch(taken).unwrap();
+        }
+        assert_eq!(std::fs::read(&new).unwrap(), b"new");
         touch(&s.0.join("touched")).unwrap();
         assert!(s.0.join("touched").exists());
-        assert!(touch(&link).is_err());
+        std::fs::write(&new, "x".repeat(MAX_TEXT)).unwrap();
+        assert!(read_text(&new).is_ok());
+        std::fs::write(&new, "x".repeat(MAX_TEXT + 1)).unwrap();
+        assert!(read_text(&new).is_err());
+        // An open for reading of a pipe waits for a writer.
+        let folder = s.0.join("folder");
+        std::fs::create_dir(&folder).unwrap();
+        std::fs::write(folder.join("step"), "x").unwrap();
+        sync_files(&folder).unwrap();
+        std::fs::rename(s.0.join("fifo"), folder.join("fifo")).unwrap();
+        assert!(matches!(sync_files(&folder), Err(FsError::NotRegular)));
         assert!(touch(&s.0.join("dirlink/touched")).is_err());
 
         chmod(&f, 0o640);
@@ -2485,6 +2559,11 @@ mod tests {
         remove_tree(&tree).unwrap();
         assert!(remove_tree(&s.0.join("dirlink/e")).is_err());
         assert!(s.0.join("d/e/h").exists());
+        // Too many levels are an error, because each one takes a part of the stack.
+        for (levels, is_removed) in [(MAX_LEVELS, true), (MAX_LEVELS + 1, false)] {
+            std::fs::create_dir_all(tree.join(vec!["in"; levels - 1].join("/"))).unwrap();
+            assert_eq!(remove_tree(&tree).is_ok(), is_removed);
+        }
     }
 
     /// Each call syncs the folder and then its parent, whichever call created the folder, and a

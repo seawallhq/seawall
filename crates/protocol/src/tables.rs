@@ -19,7 +19,7 @@ use crate::parse::sudoers::is_drop_in;
 pub const ACCOUNTS: [&str; 7] = ["admin", "debian", "guest", "pi", "test", "ubuntu", "user"];
 
 /// The accounts that `account_lock` never locks, whatever a list says.
-pub const NEVER_LOCKED: [&str; 7] = [
+pub const NEVER_LOCKED: [&str; 8] = [
     "root",
     "seawall-read",
     "seawall-write",
@@ -27,10 +27,11 @@ pub const NEVER_LOCKED: [&str; 7] = [
     FILES_ACCOUNT,
     READ_SSH_ACCOUNT,
     READ_FIREWALL_ACCOUNT,
+    FIX_FIREWALL_ACCOUNT,
 ];
 
 /// The accounts that `account_nologin` never changes, whatever their shell.
-pub const NEVER_NOLOGIN: [&str; 10] = [
+pub const NEVER_NOLOGIN: [&str; 11] = [
     "root",
     "sync",
     "shutdown",
@@ -41,6 +42,7 @@ pub const NEVER_NOLOGIN: [&str; 10] = [
     FILES_ACCOUNT,
     READ_SSH_ACCOUNT,
     READ_FIREWALL_ACCOUNT,
+    FIX_FIREWALL_ACCOUNT,
 ];
 
 /// The account of the check service, which has no right that another account does not have.
@@ -54,6 +56,9 @@ pub const READ_SSH_ACCOUNT: &str = "seawall-read-ssh";
 
 /// The account of the firewall reader, which runs `nft`.
 pub const READ_FIREWALL_ACCOUNT: &str = "seawall-read-firewall";
+
+/// The account of the firewall fix and of its undo.
+pub const FIX_FIREWALL_ACCOUNT: &str = "seawall-fix-firewall";
 
 /// The facts that the check service does not read itself, but asks from the root service, beside the one
 /// that [`needs_root`] adds. Without rights, some of them give a wrong value and no error. One is

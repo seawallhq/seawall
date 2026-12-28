@@ -35,7 +35,7 @@ pub(crate) const ROOT_BASHRC: &str = "/root/.bashrc";
 
 pub(crate) const DISTRIBUTIONS: [&str; 2] = ["debian-13", "ubuntu-24.04"];
 
-pub(crate) const LIST_UNITS: &str = "systemctl list-units --all --plain --no-legend --no-pager --type=timer seawall-reverse-*.timer";
+pub(crate) const LIST_UNITS: &str = "systemctl list-units --all --plain --no-legend --no-pager --type=timer seawall-reverse-*.timer seawall-undo-firewall@*.timer";
 
 pub(crate) const SHOW_SSH: &str =
     "systemctl show --no-pager -p LoadState,UnitFileState,ActiveState -- ssh.service";

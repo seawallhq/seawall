@@ -60,6 +60,8 @@ The helper runs the programs of the program table, reads the files and passes th
     `checksum_of` gives it for the step of a block.
     A `judge_*` function decides whether a value that the helper read is right, and gives the reason when it is not.
     `Recipe::differences` lists what is not the same when a person makes the change by hand.
+    `TableText` is the text of a table file that a recipe writes, and `Ruleset` gives `nft` the rules of a file only from this type.
+    When a change gives the table another text, `TableText` must also accept the earlier one, because targets have such files.
 *   [src/by_hand.rs](src/by_hand.rs): `ByHand`, the commands for a person that `seawall fix manual` prints.
     It takes their words, files and modes from the recipe of the plan.
     Its unit tests check the quotes of a word and the start order of the unit that loads a hand-made firewall table.

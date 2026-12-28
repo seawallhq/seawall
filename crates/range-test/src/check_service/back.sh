@@ -5,11 +5,12 @@
 # run that was killed before that.
 set -eu
 kept=/var/lib/seawall-range-kept
-for service in check files read-ssh read-firewall check-root; do
+for service in check files read-ssh read-firewall check-root fix-firewall; do
   rm -f "/run/systemd/system/seawall-$service@.service.d/range.conf"
 done
-systemctl stop seawall-range-cgroup.service 2>/dev/null || true
-rm -f /run/systemd/system/seawall-range-cgroup.service
+systemctl stop seawall-range-cgroup.service seawall-range-victim.service seawall-range-udev.service 2>/dev/null || true
+rm -f /run/systemd/system/seawall-range-cgroup.service /run/systemd/system/seawall-range-victim.service \
+  /run/systemd/system/seawall-range-udev.service
 systemctl daemon-reload
 nft delete table inet seawall_range_probe 2>/dev/null || true
 ip address delete 203.0.113.77/32 dev lo 2>/dev/null || true
@@ -19,8 +20,8 @@ for path in /etc/shadow- /var/backups/shadow.bak; do
 done
 rm -rf /etc/pam.d/seawall-range-link /etc/pam.d/seawall-range-folder /etc/seawall-range.conf \
   /etc/rsyslog.d/seawall-range.conf /root/.ssh/seawall-range /etc/ssl/private/seawall-range \
-  /etc/ssh/seawall-range-open /etc/ssh/sshd_config.d/seawall-range-link.conf /home/seawall-range /var/lib/seawall-target/seawall-range \
-  /usr/local/lib/seawall-range
+  /etc/ssh/seawall-range-open /etc/ssh/sshd_config.d/seawall-range-link.conf /home/seawall-range /var/lib/seawall-target/ssh/seawall-range \
+  /usr/lib/seawall-range /seawall-range /etc/seawall-range.key /etc/seawall-range.sock /run/seawall-range.sock
 if id seawall-range >/dev/null 2>&1; then userdel seawall-range; fi
 [ -d "$kept" ] || exit 0
 if [ -f "$kept/new" ]; then

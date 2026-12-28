@@ -196,9 +196,14 @@ impl Case {
                 let delete = format!("/usr/sbin/nft delete table inet {table}");
                 let timer_command =
                     format!("/bin/sh -c for i in 1 2 3 4 5; do sleep 1; {delete} && break; done");
+                // The undo of the helper is an installed service, so its timer has no command.
+                let (undo, collect) =
+                    ("seawall-undo-firewall@p1", "RemainAfterElapse=no --collect");
+                let unit = format!("undo-port-{port}");
                 vec![
-                    pair(helper, &timer_command),
-                    pair(timer, &format!("undo-port-{port}")),
+                    pair(collect, &format!("{collect} {timer_command}")),
+                    pair(&format!("--unit={undo}.service"), &format!("--unit={unit}")),
+                    pair(undo, &unit),
                     pair("seawall-p1", &table),
                     pair("nft -f -", &rules),
                 ]
@@ -227,13 +232,18 @@ impl Case {
 
     /// The calls that only the helper makes. All but the stops are reads.
     fn helper_alone(&self) -> Vec<(&'static str, String)> {
-        let unit = self.renamed("seawall-reverse-p1");
+        // A `reverse` of any plan asks for the process of the undo that a timer of the first name starts.
+        let (unit, process) = match self.step {
+            StepType::FirewallRestrictPort => ("seawall-undo-firewall@p1", "seawall-reverse-p1"),
+            _ => ("seawall-reverse-p1", "seawall-reverse-p1"),
+        };
+        let (unit, process) = (self.renamed(unit), self.renamed(process));
         let mut alone = Vec::new();
         for phase in ["apply", "confirm", "undo"] {
             for call in [
                 format!("systemctl show -p LoadState --value {unit}.timer"),
                 format!("systemctl show -p LoadState --value {unit}.service"),
-                format!("systemctl show -p MainPID --value {unit}.service"),
+                format!("systemctl show -p MainPID --value {process}.service"),
             ] {
                 alone.push((phase, call));
             }

@@ -39,6 +39,8 @@ enabled
 enabled
 enabled
 enabled
+enabled
+active
 active
 active
 active
@@ -53,6 +55,7 @@ active
 /run/seawall-target/fix-account.sock root seawall-write 660
 /run/seawall-target/fix-firewall.sock root seawall-write 660
 /run/seawall-target/fix-ssh.sock root seawall-write 660
+/run/seawall-target/guard-firewall.sock seawall-fix-firewall root 600
 /run/seawall-target/read-firewall.sock root seawall-check 660
 /run/seawall-target/read-ssh.sock root seawall-check 660
 ";

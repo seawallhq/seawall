@@ -1,63 +1,99 @@
 //! The self-check of a service that must run with few rights. An old systemd ignores a directive that
 //! it does not know, and a person can change a unit. So the check service and its three readers look at
 //! their own rights before they read a request, and stop with `sandbox_missing: <what>` when one is not
-//! as the unit of `helper/` gives it. The firewall reader needs this most: without its right, `nft` of
+//! as the unit of `helper/` gives it. So do the service of the firewall fix and the one of its undo timer,
+//! before a request or a change. The firewall reader needs this most: without its right, `nft` of
 //! Ubuntu 20.04 prints no rules and exits 0.
 
 use std::path::Path;
 
-use protocol::tables::{CHECK_ACCOUNT, FILES_ACCOUNT, READ_FIREWALL_ACCOUNT, READ_SSH_ACCOUNT};
+use protocol::tables::{
+    CHECK_ACCOUNT, FILES_ACCOUNT, FIX_FIREWALL_ACCOUNT, READ_FIREWALL_ACCOUNT, READ_SSH_ACCOUNT,
+};
 
 use crate::fsops;
+use crate::kind::Kind;
 use crate::way_in::Service;
 
 /// The one capability of the file reader and of the SSH reader, `CAP_DAC_READ_SEARCH`, as the kernel
 /// prints a set.
 const READ_SEARCH: u64 = 1 << 2;
 
-/// The one capability of the firewall reader, `CAP_NET_ADMIN`.
+/// The one capability of the firewall reader and of the firewall fix, `CAP_NET_ADMIN`.
 const NET_ADMIN: u64 = 1 << 12;
 
 /// The capability sets of `/proc/self/status`.
 const SETS: [&str; 5] = ["CapInh", "CapPrm", "CapEff", "CapBnd", "CapAmb"];
 
+/// The folders of the firewall fix that show what the unit binds, and every name that each of them can
+/// have there. `lib64` is a name of amd64, and `host` one of systemd 255 and later. Any other name is a
+/// file, a socket or a process that the unit does not give.
+const FIX_FOLDERS: [(&str, &[&str]); 7] = [
+    (
+        "/",
+        &[
+            "bin", "dev", "etc", "lib", "lib64", "proc", "root", "run", "sbin", "sys", "tmp",
+            "usr", "var",
+        ],
+    ),
+    ("/proc", &["1", "self"]),
+    ("/proc/1", &["mountinfo"]),
+    ("/run", &["host", "seawall-target", "systemd"]),
+    ("/run/host", &["os-release"]),
+    ("/run/seawall-target", &["guard-firewall.sock"]),
+    ("/run/systemd", &["incoming"]),
+];
+
 /// Checks the rights of this process against those of the service. A service that runs as root with no
-/// other limit has nothing to check.
+/// other limit has nothing to check. The undo of the firewall fix has the rights of that fix.
 pub fn check(service: Service) -> Result<(), String> {
     let (account, capabilities) = match service {
         Service::Check => (CHECK_ACCOUNT, 0),
         Service::Files => (FILES_ACCOUNT, READ_SEARCH),
         Service::ReadSsh => (READ_SSH_ACCOUNT, READ_SEARCH),
         Service::ReadFirewall => (READ_FIREWALL_ACCOUNT, NET_ADMIN),
-        Service::CheckRoot | Service::Fix(_) => return Ok(()),
+        Service::Fix(Kind::Firewall) => (FIX_FIREWALL_ACCOUNT, NET_ADMIN),
+        Service::CheckRoot | Service::Fix(_) | Service::GuardFirewall => return Ok(()),
     };
-    // A file that cannot be read gives an empty text, which has no line that the check needs.
-    let read = |path: &str| fsops::read_config(Path::new(path)).unwrap_or_default();
     let (status, passwd) = (read("/proc/self/status"), read("/etc/passwd"));
-    rights(&status, &passwd, account, capabilities)
+    rights_of(&status, &passwd, account, capabilities)
         .and_then(|()| match service {
             Service::Files | Service::ReadFirewall => only_incoming(Path::new("/run")),
+            Service::Fix(_) => only_bound(Path::new("/")),
             _ => Ok(()),
         })
         .map_err(|what| format!("sandbox_missing: {what}"))
 }
 
-/// What is wrong with the rights in the text of `/proc/self/status`. A line that is missing is wrong
-/// too.
-fn rights(status: &str, passwd: &str, account: &str, capabilities: u64) -> Result<(), String> {
+/// The text of a file. One that cannot be read gives an empty text, which has no line that a check needs.
+fn read(path: &str) -> String {
+    fsops::read_config(Path::new(path)).unwrap_or_default()
+}
+
+/// The user id and the group id of the account of the firewall fix, which owns the files of that fix.
+/// Root when `/etc/passwd` has no such account, two of them, or one with the user id of root. A file
+/// of an unknown user id is then refused.
+pub fn firewall_owner() -> (u32, u32) {
+    ids_of(&read("/etc/passwd"), FIX_FIREWALL_ACCOUNT)
+        .and_then(|(uid, gid)| Some((uid.parse().ok()?, gid.parse().ok()?)))
+        .filter(|(uid, _)| *uid != 0)
+        .unwrap_or((0, 0))
+}
+
+/// What is wrong with the rights in the text of `/proc/self/status`: each service has an account of its
+/// own and these capabilities. A line that is missing is wrong too.
+fn rights_of(status: &str, passwd: &str, account: &str, capabilities: u64) -> Result<(), String> {
+    let (uid, gid) = ids_of(passwd, account).ok_or_else(|| format!("the account {account}"))?;
     let values = |name: &str| -> Vec<&str> {
         let mut lines = status.lines();
         let line = lines.find_map(|line| line.strip_prefix(name)?.strip_prefix(':'));
         line.unwrap_or_default().split_ascii_whitespace().collect()
     };
-    let (uid, gid) = ids_of(passwd, account).ok_or_else(|| format!("the account {account}"))?;
-    let uids = values("Uid");
-    if uid == "0" || uids.len() != 4 || uids.iter().any(|id| *id != uid) {
+    if uid == "0" || values("Uid") != [uid; 4] {
         return Err(format!("the user id is not that of {account}"));
     }
     // Another group, such as `shadow`, opens files that the account must not read.
-    let gids = values("Gid");
-    if gids.len() != 4 || gids.iter().any(|id| *id != gid) || values("Groups") != [gid] {
+    if values("Gid") != [gid; 4] || values("Groups") != [gid] {
         return Err(format!("the groups are not those of {account}"));
     }
     for set in SETS {
@@ -90,8 +126,8 @@ fn ids_of<'a>(passwd: &'a str, account: &str) -> Option<(&'a str, &'a str)> {
     }
 }
 
-/// Whether `folder`, which is `/run` outside the tests, holds nothing but `systemd` with nothing but `incoming` in it, which some
-/// versions of systemd leave in the empty `/run` of a service.
+/// Whether `folder`, which is `/run` outside the tests, holds nothing but `systemd` with nothing but
+/// `incoming` in it, which some versions of systemd leave in the empty `/run` of a service.
 fn only_incoming(folder: &Path) -> Result<(), String> {
     let holds_only = |folder: &Path, name: &str| {
         let names = fsops::list_config(folder).ok();
@@ -107,6 +143,22 @@ fn only_incoming(folder: &Path) -> Result<(), String> {
     Ok(())
 }
 
+/// Whether each folder of [`FIX_FOLDERS`] below `root`, which is `/` outside the tests, holds only its
+/// names. A folder that is not there holds none.
+fn only_bound(root: &Path) -> Result<(), String> {
+    for (folder, names) in FIX_FOLDERS {
+        let path = root.join(folder.trim_start_matches('/'));
+        if !fsops::exists_or_link(&path) {
+            continue;
+        }
+        let found = fsops::list_config(&path).map_err(|_| format!("{folder} cannot be listed"))?;
+        if !found.iter().all(|name| names.contains(&name.as_str())) {
+            return Err(format!("{folder} has another name than the unit gives it"));
+        }
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -114,7 +166,8 @@ mod tests {
     const PASSWD: &str = "root:x:0:0::/root:/bin/sh\nseawall-check:x:994:894::/:/x\n\
                           seawall-files:x:993:893::/:/x\n\
                           seawall-read-ssh:x:992:892::/:/x\n\
-                          seawall-read-firewall:x:991:891::/:/x\n";
+                          seawall-read-firewall:x:991:891::/:/x\n\
+                          seawall-fix-firewall:x:990:890::/:/x\n";
 
     /// The text of a process whose group is the one of the account with the id at the start of `uid`.
     fn status(uid: &str, sets: [&str; 5], privileges: &str, filter: &str) -> String {
@@ -127,6 +180,7 @@ mod tests {
             Some("994") => "894",
             Some("992") => "892",
             Some("991") => "891",
+            Some("990") => "890",
             _ => "893",
         };
         format!(
@@ -141,10 +195,10 @@ mod tests {
     fn a_right_too_many_or_too_few_stops_the_service() {
         let own = "993\t993\t993\t993";
         let good = status(own, ["4"; 5], "1", "2");
-        let files = |status: &str| rights(status, PASSWD, FILES_ACCOUNT, READ_SEARCH);
+        let files = |status: &str| rights_of(status, PASSWD, FILES_ACCOUNT, READ_SEARCH);
         assert_eq!(files(&good), Ok(()));
         let none = status("994\t994\t994\t994", ["0"; 5], "1", "2");
-        assert_eq!(rights(&none, PASSWD, CHECK_ACCOUNT, 0), Ok(()));
+        assert_eq!(rights_of(&none, PASSWD, CHECK_ACCOUNT, 0), Ok(()));
         for (i, set) in SETS.iter().enumerate() {
             for other in ["6", "0", "1ffffffffff"] {
                 let mut sets = ["4"; 5];
@@ -168,9 +222,16 @@ mod tests {
                 NET_ADMIN,
                 ["0", "4", "3000"],
             ),
+            (
+                "990",
+                FIX_FIREWALL_ACCOUNT,
+                "1000",
+                NET_ADMIN,
+                ["0", "1020", "1ffffffffff"],
+            ),
         ] {
             let read = |set| {
-                rights(
+                rights_of(
                     &status(&[uid; 4].join("\t"), [set; 5], "1", "2"),
                     PASSWD,
                     account,
@@ -181,7 +242,10 @@ mod tests {
             for other in others {
                 assert_eq!(read(other), Err("CapInh".to_string()), "{account} {other}");
             }
-            assert!(rights(&good, PASSWD, account, right).is_err(), "{account}");
+            assert!(
+                rights_of(&good, PASSWD, account, right).is_err(),
+                "{account}"
+            );
         }
         let uid = "the user id is not that of seawall-files";
         for other in [
@@ -226,8 +290,42 @@ mod tests {
             "seawall-files:x:993:893:\nseawall-files:x:993:893:\n",
             "seawall-files:x:0:893:\n",
         ] {
-            assert!(rights(&good, passwd, FILES_ACCOUNT, READ_SEARCH).is_err());
+            assert!(rights_of(&good, passwd, FILES_ACCOUNT, READ_SEARCH).is_err());
         }
+    }
+
+    /// The fault: the firewall fix sees a file, a socket or a process that its unit does not give it.
+    #[test]
+    fn one_more_name_stops_the_firewall_fix() {
+        let root = std::env::temp_dir().join(format!("seawall-root-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let make = |name: &str| std::fs::create_dir_all(root.join(name)).unwrap();
+        for name in [
+            "lib64",
+            "proc/self",
+            "proc/1/mountinfo",
+            "run/host/os-release",
+            "run/systemd/incoming",
+            "run/seawall-target/guard-firewall.sock",
+        ] {
+            make(name);
+        }
+        assert_eq!(only_bound(&root), Ok(()));
+        for name in [
+            "srv",
+            "proc/2",
+            "proc/1/root",
+            "run/dbus",
+            "run/host/x",
+            "run/systemd/private",
+            "run/seawall-target/fix-ssh.sock",
+        ] {
+            make(name);
+            assert!(only_bound(&root).is_err(), "{name}");
+            std::fs::remove_dir(root.join(name)).unwrap();
+        }
+        assert_eq!(only_bound(&root), Ok(()));
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]

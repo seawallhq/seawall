@@ -5,11 +5,11 @@
 //! A recipe is data. Nothing here runs a program, opens a file or asks a clock. [`Call`] is the
 //! closed list of the program calls of the write side, reads included, and no part of a call takes
 //! a free word: a plan id, an account, a table and an expiry date have types that check their form.
-//! The input of `nft` can also hold the bytes of a table file and the path of the operator's own
-//! ruleset, which the caller has checked ([`Ruleset`]). A path names the place on a target
-//! ([`Place`], [`Folder`]), and the runner finds the place on the machine that it works on. What a
-//! read must say is judged here too, by the `judge_` functions, with the reason of a value that
-//! does not fit.
+//! The input of `nft` can also hold the path of the operator's own ruleset, which the caller has
+//! checked ([`Ruleset`]). Of a table file it holds only a text that a recipe writes ([`TableText`]).
+//! A path names the place on a target ([`Place`], [`Folder`]), and the runner finds the place on the
+//! machine that it works on. What a read must say is judged here too, by the `judge_` functions, with
+//! the reason of a value that does not fit.
 //!
 //! [`Recipe::text`] writes down everything that a recipe says, and [`Recipe::checksum`] is the
 //! SHA-256 of that text. A signed plan holds the checksum, so a helper with another recipe refuses
@@ -25,7 +25,7 @@ use crate::args::{valid_plan_id, valid_seawall_table};
 use crate::parse::passwd_shadow::{self, Letter};
 use crate::steps::{IMPLEMENTED_STEPS, StepType, WordForm};
 use crate::sums::sha256_hex;
-use crate::tables::Program;
+use crate::tables::{FIX_FIREWALL_ACCOUNT, Program};
 
 /// The folder of the sshd drop-ins.
 pub const DROP_IN_DIR: &str = "/etc/ssh/sshd_config.d";
@@ -175,42 +175,85 @@ impl fmt::Display for Expiry {
 /// The line that removes every rule of the machine in a transaction.
 const FLUSH_ALL: &str = "flush ruleset\n";
 
+/// The text of a table file, after the check that the recipe of `firewall_restrict_port` writes this
+/// text, byte for byte, for some port and addresses. The files belong to the account of the firewall
+/// fix, and root loads them. `nft` has more statements than those of the recipe, such as an `include`
+/// of a file that only root can read, so no other text may reach it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TableText {
+    table: Table,
+    /// The table block, without the first two lines of the file.
+    rules: String,
+}
+
+impl TableText {
+    /// Every form of the text that a recipe wrote until now. When the recipe gets another form, the
+    /// earlier one stays here, because the files on the targets still have it.
+    const FORMS: [fn(&str, u16, &str) -> String; 1] = [firewall_rules];
+
+    /// The text of the file of `table`, or `None` for one that no recipe writes. The port and the
+    /// addresses come from the file. They get the checks of the words of the step, then the text is
+    /// written again and compared.
+    pub fn new(table: &Table, file: &[u8]) -> Option<Self> {
+        let rules = std::str::from_utf8(file)
+            .ok()?
+            .strip_prefix(&table_file_head(&table.0))?;
+        let (mut port, mut addresses) = ("", Vec::new());
+        for line in rules.lines() {
+            let Some((word, rest)) = line
+                .strip_prefix("\t\ttcp dport ")
+                .and_then(|line| line.split_once(' '))
+            else {
+                continue;
+            };
+            let list = rest
+                .strip_prefix("ip saddr { ")
+                .or_else(|| rest.strip_prefix("ip6 saddr { "));
+            if let Some(list) = list.and_then(|list| list.strip_suffix(" } accept")) {
+                port = word;
+                addresses.extend(list.split(", "));
+            }
+        }
+        let addresses = addresses.join(",");
+        StepType::FirewallRestrictPort
+            .check_words(&[port, &addresses])
+            .ok()?;
+        let port = port.parse().ok()?;
+        Self::FORMS
+            .iter()
+            .any(|form| form(&table.0, port, &addresses) == rules)
+            .then(|| Self {
+                table: table.clone(),
+                rules: rules.to_string(),
+            })
+    }
+}
+
 /// What `nft -f -` reads: the rules of a step, a table file, or the operator's file with tables.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Ruleset(Vec<u8>);
 
 impl Ruleset {
-    /// The bytes of a table file as they are. The caller has checked the owner, the mode and the
-    /// size of the file, and its mark, here and in the two functions below.
-    pub fn of_file(file: &[u8]) -> Self {
-        Self(file.to_vec())
+    /// The text of a table file as it is written.
+    pub fn as_written(text: &TableText) -> Self {
+        Self(table_file_text(&text.table.0, &text.rules).into_bytes())
     }
 
     /// The text of a table file with `flush table` in place of `delete table`. The load then keeps
     /// a table that is loaded, with its chain and the drop policy of the chain. A load that deletes
     /// and creates the table leaves the port open for a moment.
-    ///
-    /// `None` for a text that is not whole: the two lines of [`table_file_text`], then one table
-    /// block up to its last `}`. A text that is cut after the two lines would empty a loaded table,
-    /// and the chain would drop all new traffic.
-    pub fn in_place(table: &Table, file: &[u8]) -> Option<Self> {
-        let rules = std::str::from_utf8(file)
-            .ok()?
-            .strip_prefix(&table_file_head(&table.0))?;
-        let whole =
-            rules.starts_with(&format!("table inet {table} {{\n")) && rules.ends_with("\n}\n");
-        whole.then(|| {
-            Self(format!("table inet {table}\nflush table inet {table}\n{rules}").into_bytes())
-        })
+    pub fn in_place(text: &TableText) -> Self {
+        let TableText { table, rules } = text;
+        Self(format!("table inet {table}\nflush table inet {table}\n{rules}").into_bytes())
     }
 
     /// [`Ruleset::in_place`] with a last rule that drops the rest. `nft` can apply the drop policy
     /// of a new chain a moment after its rules, and the rule closes that moment.
-    pub fn closed(table: &Table, file: &[u8]) -> Option<Self> {
-        let mut rules = Self::in_place(table, file)?;
-        let last = format!("add rule inet {table} input drop\n");
+    pub fn closed(text: &TableText) -> Self {
+        let mut rules = Self::in_place(text);
+        let last = format!("add rule inet {} input drop\n", text.table);
         rules.0.extend_from_slice(last.as_bytes());
-        Some(rules)
+        rules
     }
 
     /// The operator's own ruleset `file` and then the tables, as one transaction. Without a file,
@@ -240,9 +283,9 @@ impl Ruleset {
 /// The unit of the undo timer of a plan.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Guard {
-    /// `seawall-reverse-<plan id>.timer`
+    /// The timer.
     Timer,
-    /// `seawall-reverse-<plan id>.service`, which runs the reverse.
+    /// The service that the timer starts, which undoes the plan.
     Service,
 }
 
@@ -254,10 +297,33 @@ impl Guard {
             Self::Service => "service",
         }
     }
+}
 
-    /// The name of the unit of the plan.
-    pub fn unit(self, plan: &PlanId) -> String {
-        format!("seawall-reverse-{plan}.{}", self.word())
+/// The undo timer of a plan, with the names of its two units.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum UndoTimer {
+    /// `seawall-reverse-<plan id>`, whose service systemd makes with the timer and which runs the helper
+    /// as root with no other limit.
+    Transient(PlanId),
+    /// `seawall-undo-firewall@<plan id>`, whose service is the installed unit
+    /// `helper/seawall-undo-firewall@.service` with the limits of the firewall fix.
+    Firewall(PlanId),
+}
+
+impl UndoTimer {
+    /// The plan.
+    pub fn plan(&self) -> &PlanId {
+        let (Self::Transient(plan) | Self::Firewall(plan)) = self;
+        plan
+    }
+
+    /// The name of one of its units.
+    pub fn unit(&self, guard: Guard) -> String {
+        let end = guard.word();
+        match self {
+            Self::Transient(plan) => format!("seawall-reverse-{plan}.{end}"),
+            Self::Firewall(plan) => format!("seawall-undo-firewall@{plan}.{end}"),
+        }
     }
 }
 
@@ -270,14 +336,14 @@ pub enum Call {
     TestSshd,
     /// Makes a running SSH server read its configuration again.
     ReloadSsh,
-    /// Starts the undo timer of the plan, with the delay in seconds.
-    StartTimer(PlanId, u32),
+    /// Starts the undo timer, with the delay in seconds.
+    StartTimer(UndoTimer, u32),
     /// Stops a unit of the undo timer.
-    StopUnit(PlanId, Guard),
+    StopUnit(UndoTimer, Guard),
     /// Reads whether a unit of the undo timer is loaded.
-    ReadLoadState(PlanId, Guard),
+    ReadLoadState(UndoTimer, Guard),
     /// Reads the main process of the undo service.
-    ReadMainPid(PlanId),
+    ReadMainPid(UndoTimer),
     /// Reads whether the boot unit is enabled.
     ReadBootUnit,
     /// Reads the drop-ins of `nftables.service`.
@@ -338,22 +404,31 @@ impl Call {
         match self {
             Self::TestSshd => words(&["-t"]),
             Self::ReloadSsh => words(&["try-reload-or-restart", SSH_UNIT]),
-            Self::StartTimer(plan, delay) => words(&[
-                &format!("--unit=seawall-reverse-{plan}"),
-                &format!("--on-active={delay}s"),
-                "--timer-property=AccuracySec=1s",
-                "--timer-property=RemainAfterElapse=no",
-                "--collect",
-                HELPER_PATH,
-                "reverse",
-                plan.as_str(),
-            ]),
-            Self::StopUnit(plan, guard) => words(&["stop", &guard.unit(plan)]),
-            Self::ReadLoadState(plan, guard) => {
-                words(&["show", "-p", "LoadState", "--value", &guard.unit(plan)])
+            Self::StartTimer(timer, delay) => {
+                // With no command, systemd-run makes the timer only, for a service that is installed.
+                let (unit, command) = match timer {
+                    UndoTimer::Transient(plan) => (
+                        format!("seawall-reverse-{plan}"),
+                        vec![HELPER_PATH, "reverse", plan.as_str()],
+                    ),
+                    UndoTimer::Firewall(_) => (timer.unit(Guard::Service), Vec::new()),
+                };
+                let mut all: Vec<String> = words(&[
+                    &format!("--unit={unit}"),
+                    &format!("--on-active={delay}s"),
+                    "--timer-property=AccuracySec=1s",
+                    "--timer-property=RemainAfterElapse=no",
+                    "--collect",
+                ]);
+                all.extend(command.iter().map(|word| word.to_string()));
+                all
             }
-            Self::ReadMainPid(plan) => {
-                let service = Guard::Service.unit(plan);
+            Self::StopUnit(timer, guard) => words(&["stop", &timer.unit(*guard)]),
+            Self::ReadLoadState(timer, guard) => {
+                words(&["show", "-p", "LoadState", "--value", &timer.unit(*guard)])
+            }
+            Self::ReadMainPid(timer) => {
+                let service = timer.unit(Guard::Service);
                 words(&["show", "-p", "MainPID", "--value", &service])
             }
             Self::ReadBootUnit => words(&["is-enabled", BOOT_UNIT]),
@@ -389,21 +464,22 @@ impl Call {
                 "Makes the SSH server read its configuration again, and open sessions stay open."
                     .to_string()
             }
-            Self::StartTimer(plan, delay) => {
-                format!("Starts a timer that undoes plan {plan} after {delay} seconds.")
+            Self::StartTimer(timer, delay) => format!(
+                "Starts a timer that undoes plan {} after {delay} seconds.",
+                timer.plan()
+            ),
+            Self::StopUnit(timer, guard) => {
+                format!("Stops the undo {} of plan {}.", guard.word(), timer.plan())
             }
-            Self::StopUnit(plan, guard) => {
-                format!("Stops the undo {} of plan {plan}.", guard.word())
-            }
-            Self::ReadLoadState(plan, guard) => {
-                format!(
-                    "Reads whether the undo {} of plan {plan} is loaded.",
-                    guard.word()
-                )
-            }
-            Self::ReadMainPid(plan) => {
-                format!("Reads the main process of the undo service of plan {plan}.")
-            }
+            Self::ReadLoadState(timer, guard) => format!(
+                "Reads whether the undo {} of plan {} is loaded.",
+                guard.word(),
+                timer.plan()
+            ),
+            Self::ReadMainPid(timer) => format!(
+                "Reads the main process of the undo service of plan {}.",
+                timer.plan()
+            ),
             Self::ReadBootUnit => format!("Reads whether {BOOT_UNIT} is enabled."),
             Self::ReadDropIns => format!("Reads which drop-ins of {NFTABLES_UNIT} are loaded."),
             Self::FindAccount(account) => format!("Looks up the account {account}."),
@@ -526,7 +602,8 @@ pub enum Check {
     /// `nftables.service` is loaded, and neither the helper nor the table files are on a mount that
     /// the boot unit does not wait for.
     TableLasts,
-    /// The folder of the table files is one that only root can change, or it can be made.
+    /// The folder of the table files is one that only the account of the firewall fix can change, or it
+    /// can be made.
     TableFolder,
     /// No file is at the place.
     NoFile(Place),
@@ -566,7 +643,9 @@ impl Check {
                 "Checks that the firewall table would be loaded again after a restart.".to_string()
             }
             Self::TableFolder => {
-                format!("Checks that only root can change the folder {TABLES_DIR}.")
+                format!(
+                    "Checks that only {FIX_FIREWALL_ACCOUNT} and root can change the folder {TABLES_DIR}."
+                )
             }
             Self::NoFile(place) => format!("Checks that {} does not exist yet.", place.path()),
         }
@@ -606,10 +685,10 @@ pub enum Action {
     MakeFolder(Folder),
     /// Writes the names of the folder to the disk.
     SyncFolder(Folder),
-    /// Starts the undo timer of the plan, with the delay in seconds.
-    StartTimer(PlanId, u32),
+    /// Starts the undo timer, with the delay in seconds.
+    StartTimer(UndoTimer, u32),
     /// Stops a unit of the undo timer. A unit that is not loaded counts as stopped.
-    Stop(PlanId, Guard),
+    Stop(UndoTimer, Guard),
     /// Ends the list with this reason, because the saved state does not say how to go on.
     Fail(&'static str),
 }
@@ -649,8 +728,8 @@ impl Action {
                     folder.path()
                 )
             }
-            Self::StartTimer(plan, delay) => Call::StartTimer(plan.clone(), *delay).sentence(),
-            Self::Stop(plan, guard) => Call::StopUnit(plan.clone(), *guard).sentence(),
+            Self::StartTimer(timer, delay) => Call::StartTimer(timer.clone(), *delay).sentence(),
+            Self::Stop(timer, guard) => Call::StopUnit(timer.clone(), *guard).sentence(),
             Self::Fail(why) => format!("Stops, because {why}."),
         }
     }
@@ -658,13 +737,15 @@ impl Action {
 
 /// The rights that a fix needs, beside its saved state and its undo timer.
 ///
-/// Nothing grants or limits a right with this data yet. The helper runs each fix as full root today, so
-/// a fix can do more than its folders and capabilities say, and [`Rights::today`] tells the person so.
+/// The unit of the firewall fix grants exactly these rights, and `crates/helper/tests/units.rs` compares
+/// the two. Nothing limits the other fixes yet: each runs as full root, so it can do more than its folders
+/// and capabilities say. [`Rights::today`] tells the person which of the two holds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Rights {
     /// The folders in which the fix writes, makes or removes a file or a folder.
     pub folders: &'static [&'static str],
-    /// The capabilities that the fix needs, beside the user id of root.
+    /// The capabilities that the fix needs. A fix with no service of its own also needs the user id of
+    /// root.
     pub capabilities: &'static [&'static str],
     /// What somebody who controls the fix can do, in one sentence.
     pub sentence: &'static str,
@@ -672,7 +753,11 @@ pub struct Rights {
     pub today: &'static str,
 }
 
-/// [`Rights::today`] of every fix, until a service of its own limits one.
+/// [`Rights::today`] of a fix whose service has limits.
+const OWN_SERVICE: &str = "On the server, a service with an account of its own holds this fix to these \
+                           folders and capabilities, beside its saved state and its undo timer.";
+
+/// [`Rights::today`] of a fix whose service has no limits yet.
 const NO_LIMIT: &str = "Seawall's helper runs as root with no other limit today, so nothing holds \
                         this fix to these folders and capabilities.";
 
@@ -893,12 +978,13 @@ impl Recipe {
             why: "Addresses that do not need the port can open a connection to it.",
             worst_effect: StepType::FirewallRestrictPort.worst_effect(),
             rights: Rights {
-                // The lock of the table files is in the first folder, and so is the second folder.
-                folders: &["/etc/seawall-target", TABLES_DIR],
+                // The folder above holds the approvers file and the login keys, so the install makes this
+                // one and the lock file beside it, and the fix makes neither.
+                folders: &[TABLES_DIR],
                 capabilities: &["CAP_NET_ADMIN"],
                 sentence: "This fix can change every firewall rule, network address and route of \
                            the machine.",
-                today: NO_LIMIT,
+                today: OWN_SERVICE,
             },
             before: vec![
                 Action::Check(Check::TableAbsent(table.clone())),
@@ -936,6 +1022,14 @@ impl Recipe {
                 word.to_string(),
             )),
             _ => None,
+        }
+    }
+
+    /// The undo timer of the plan.
+    pub fn undo_timer(&self, plan: &PlanId) -> UndoTimer {
+        match &self.subject {
+            Subject::Table(_) => UndoTimer::Firewall(plan.clone()),
+            Subject::Ssh | Subject::Account(_) => UndoTimer::Transient(plan.clone()),
         }
     }
 
@@ -1098,12 +1192,13 @@ impl Recipe {
             }
         }
         if let Some(delay) = guard {
-            let timer = [
-                Action::StartTimer(plan.clone(), delay),
-                Action::Stop(plan.clone(), Guard::Timer),
-                Action::Stop(plan.clone(), Guard::Service),
+            let timer = self.undo_timer(plan);
+            let actions = [
+                Action::StartTimer(timer.clone(), delay),
+                Action::Stop(timer.clone(), Guard::Timer),
+                Action::Stop(timer, Guard::Service),
             ];
-            text.list("timer", &timer);
+            text.list("timer", &actions);
         }
         text.0
     }
@@ -1189,8 +1284,10 @@ impl Text {
             Action::MakeFolder(folder) | Action::SyncFolder(folder) => {
                 self.value("folder", folder.path());
             }
-            Action::StartTimer(plan, delay) => self.call(&Call::StartTimer(plan.clone(), *delay)),
-            Action::Stop(plan, guard) => self.call(&Call::StopUnit(plan.clone(), *guard)),
+            Action::StartTimer(timer, delay) => {
+                self.call(&Call::StartTimer(timer.clone(), *delay));
+            }
+            Action::Stop(timer, guard) => self.call(&Call::StopUnit(timer.clone(), *guard)),
             Action::Fail(reason) => self.value("reason", reason),
         }
     }
@@ -1509,12 +1606,13 @@ pub fn judge_drop_ins(output: Option<&str>) -> Result<(), String> {
     ))
 }
 
-/// The text of `/proc/self/mountinfo`, or `None` when it cannot be read. The boot unit must not
+/// The text of `/proc/1/mountinfo`, the mounts of the target, or `None` when it cannot be read. The
+/// mounts of the helper itself can be those of its service. The boot unit must not
 /// start before the helper or the table files are there. It waits for no mount, because a mount can
 /// need the network, and the unit comes before it.
 pub fn judge_mounts(mounts: Option<&str>) -> Result<(), String> {
     let Some(mounts) = mounts else {
-        return Err("cannot read /proc/self/mountinfo".to_string());
+        return Err("cannot read /proc/1/mountinfo".to_string());
     };
     for path in [HELPER_PATH, TABLES_DIR] {
         if let Some(at) = own_mount(mounts, path) {
@@ -1528,7 +1626,7 @@ pub fn judge_mounts(mounts: Option<&str>) -> Result<(), String> {
     Ok(())
 }
 
-/// The mount of its own that holds `dir`, from the text of `/proc/self/mountinfo`. The mounts at
+/// The mount of its own that holds `dir`, from the text of `/proc/1/mountinfo`. The mounts at
 /// `/`, `/usr` and `/etc` do not count: the system has them before it starts any unit.
 fn own_mount<'a>(mounts: &'a str, dir: &str) -> Option<&'a str> {
     mounts

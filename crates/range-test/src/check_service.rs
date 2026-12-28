@@ -1,6 +1,7 @@
 //! The case `check-service`: what the check service, its three readers and the root service of the reads
-//! give and can do on a real machine. Its three parts are the values, which are those of the helper as
-//! root, the refusals, and an attack program in the place of the helper. The scripts that run on a
+//! give and can do on a real machine, and what the service of the firewall fix can do. Its three parts are
+//! the values, which are those of the helper as root, the refusals, and an attack program in the place of
+//! the helper. The scripts that run on a
 //! machine are in `check_service/`. The checks of their output are portable, with unit tests. The case
 //! is Linux only, as the range is.
 
@@ -19,7 +20,7 @@ pub const BACK_SCRIPT: &str = include_str!("check_service/back.sh");
 pub const CALL_SCRIPT: &str = include_str!("check_service/call.pl");
 /// The calls that the services refuse.
 pub const REFUSALS_SCRIPT: &str = include_str!("check_service/refusals.sh");
-/// The services with a limit that is missing.
+/// The services with a limit that is missing or a right too many.
 pub const SANDBOX_SCRIPT: &str = include_str!("check_service/sandbox.sh");
 /// The attack program, and the scripts that put it into each service and call it there.
 pub const PROBE_SCRIPT: &str = include_str!("check_service/probe.pl");
@@ -248,10 +249,21 @@ read /etc/shadow: 1 seawall-helper: sandbox_missing: /run is not empty
 sshd_option: 1 seawall-helper: cannot read sshd_option: sshd -T failed: sandbox_missing: CapInh
 firewall_input: 1 seawall-helper: cannot read firewall_input: nft list ruleset failed: sandbox_missing: CapInh
 firewall_input: 1 seawall-helper: cannot read firewall_input: nft list ruleset failed: sandbox_missing: /run is not empty
+fix-firewall: 1 seawall-helper: sandbox_missing: CapInh
+fix-firewall: 1 seawall-helper: sandbox_missing: the user id is not that of seawall-fix-firewall
+fix-firewall: 1 seawall-helper: sandbox_missing: /proc has another name than the unit gives it
+fix-firewall: 1 seawall-helper: sandbox_missing: /run has another name than the unit gives it
 ";
 
 /// The names of the services in the order of the columns of [`ATTACKS`].
-const SERVICES: [&str; 5] = ["check", "files", "read-ssh", "read-firewall", "check-root"];
+const SERVICES: [&str; 6] = [
+    "check",
+    "files",
+    "read-ssh",
+    "read-firewall",
+    "check-root",
+    "fix-firewall",
+];
 
 /// The cell of a row that depends on the kernel setting `kernel.yama.ptrace_scope`. The stock image
 /// of Ubuntu 24.04 sets it to 1 and that of Debian 13 to 0. The range sets it to 0 on each planted
@@ -261,102 +273,175 @@ const WITHOUT_YAMA: &str = "only when `kernel.yama.ptrace_scope` is 0";
 /// The attack table of docs/threat-model.md: what an attack program can do in each service. The word
 /// before the first comma is the one that the program prints, except for [`WITHOUT_YAMA`]. `probe.pl`
 /// has the rows in this order.
-pub const ATTACKS: [(&str, [&str; 5]); 27] = [
+pub const ATTACKS: [(&str, [&str; 6]); 36] = [
     (
         "Read `/etc/shadow` or a copy of it, `/etc/sudoers`, `/etc/ssl/private`, `/boot/grub/grub.cfg`",
-        ["no", "yes", "no", "no", "yes"],
+        ["no", "yes", "no", "no", "yes", "no"],
     ),
-    ("Read a private host key", ["no", "no", "yes", "no", "yes"]),
     (
-        "Read a file in the `.ssh` folder of root, `opasswd`, a file in the state folder",
-        ["no", "no", "no", "no", "yes"],
+        "Read a private host key",
+        ["no", "no", "yes", "no", "yes", "no"],
+    ),
+    (
+        "Read a file in the `.ssh` folder of root or `opasswd`",
+        ["no", "no", "no", "no", "yes", "no"],
     ),
     (
         "Read a closed file in `/home`",
-        ["no", "no", "yes", "no", "yes"],
+        ["no", "no", "yes", "no", "yes", "no"],
     ),
     (
         "Read a file in `/etc/ssh` or `/home` that every account can read",
-        ["yes", "no", "yes", "yes", "yes"],
+        ["yes", "no", "yes", "yes", "yes", "no"],
     ),
     (
         "Open a file by its handle, round the hidden folders",
-        ["no", "no", "no", "no", "yes"],
+        ["no", "no", "no", "no", "yes", "no"],
     ),
     (
         "Write in `/etc`, `/usr`, `/var/lib`",
-        ["no", "no", "no", "no", "yes"],
+        ["no", "no", "no", "no", "yes", "no"],
     ),
     (
         "Reach the bus and other sockets in `/run` that every account can reach",
-        ["yes", "no", "yes", "no", "yes"],
+        ["yes", "no", "yes", "no", "yes", "no"],
     ),
-    ("Reach the network", ["yes", "no", "yes", "no", "yes"]),
+    ("Reach the network", ["yes", "no", "yes", "no", "yes", "no"]),
     (
         "Reach the four inner sockets",
-        ["yes", "no", "no", "no", "yes"],
+        ["yes", "no", "no", "no", "yes", "no"],
     ),
     (
         "Write in `/tmp` or `/var/tmp`, its own private one when it has one",
-        ["no", "yes", "no", "yes", "yes"],
+        ["no", "yes", "no", "yes", "yes", "yes"],
     ),
     (
         "Write in `/dev/shm` or `/dev/mqueue`",
-        ["no", "no", "no", "no", "yes"],
+        ["no", "no", "no", "no", "yes", "no"],
     ),
     (
         "Read the environment or the root folder of a file reader that runs",
-        ["no", "yes, and it has the same rights", "no", "no", "yes"],
+        [
+            "no",
+            "yes, and it has the same rights",
+            "no",
+            "no",
+            "yes",
+            "no",
+        ],
     ),
     (
         "Read the memory of a file reader that runs",
-        ["no", WITHOUT_YAMA, "no", "no", "yes"],
+        ["no", WITHOUT_YAMA, "no", "no", "yes", "no"],
     ),
     (
         "Read the environment or the root folder of a check service that runs",
-        ["yes, and it has the same rights", "no", "no", "no", "yes"],
+        [
+            "yes, and it has the same rights",
+            "no",
+            "no",
+            "no",
+            "yes",
+            "no",
+        ],
     ),
     (
         "Read the memory of a check service that runs",
-        [WITHOUT_YAMA, "no", "no", "no", "yes"],
+        [WITHOUT_YAMA, "no", "no", "no", "yes", "no"],
     ),
     (
         "Read the environment or the root folder of an SSH reader that runs",
-        ["no", "no", "yes, and it has the same rights", "no", "yes"],
+        [
+            "no",
+            "no",
+            "yes, and it has the same rights",
+            "no",
+            "yes",
+            "no",
+        ],
     ),
     (
         "Read the memory of an SSH reader that runs",
-        ["no", "no", WITHOUT_YAMA, "no", "yes"],
+        ["no", "no", WITHOUT_YAMA, "no", "yes", "no"],
     ),
     (
         "Read the environment or the root folder of a firewall reader that runs",
-        ["no", "no", "no", "yes, and it has the same rights", "yes"],
+        [
+            "no",
+            "no",
+            "no",
+            "yes, and it has the same rights",
+            "yes",
+            "no",
+        ],
     ),
     (
         "Read the memory of a firewall reader that runs",
-        ["no", "no", "no", WITHOUT_YAMA, "yes"],
+        ["no", "no", "no", WITHOUT_YAMA, "yes", "no"],
     ),
     (
         "Send a signal to a file reader that runs",
-        ["no", "yes", "no", "no", "yes"],
+        ["no", "yes", "no", "no", "yes", "no"],
     ),
     (
         "Send a signal to a check service that runs",
-        ["yes", "no", "no", "no", "yes"],
+        ["yes", "no", "no", "no", "yes", "no"],
     ),
     (
         "Send a signal to an SSH reader that runs",
-        ["no", "no", "yes", "no", "yes"],
+        ["no", "no", "yes", "no", "yes", "no"],
     ),
     (
         "Send a signal to a firewall reader that runs",
-        ["no", "no", "no", "yes", "yes"],
+        ["no", "no", "no", "yes", "yes", "no"],
     ),
-    ("Change the firewall", ["no", "no", "no", "yes", "yes"]),
-    ("Change a network address", ["no", "no", "no", "yes", "yes"]),
+    (
+        "Change the firewall",
+        ["no", "no", "no", "yes", "yes", "yes"],
+    ),
+    (
+        "Change a network address",
+        ["no", "no", "no", "yes", "yes", "yes"],
+    ),
     (
         "Gain a capability or load a kernel module",
-        ["no", "no", "no", "no", "yes"],
+        ["no", "no", "no", "no", "yes", "no"],
+    ),
+    (
+        "Read a key with the mode 0600 at a path in `/etc` or in a folder of `/` that no unit names",
+        ["no", "yes", "yes", "no", "yes", "no"],
+    ),
+    (
+        "Have systemd start a unit",
+        ["no", "no", "no", "no", "yes", "no"],
+    ),
+    (
+        "Connect to a socket that only root can reach, in `/run`, `/etc` or a new folder of `/`",
+        ["no", "no", "no", "no", "yes", "no"],
+    ),
+    (
+        "Read `/etc/shadow`, a private host key or the memory through another process of root",
+        ["no", "no", "no", "no", "yes", "no"],
+    ),
+    (
+        "Send a signal to another process of root",
+        ["no", "no", "no", "no", "yes", "no"],
+    ),
+    (
+        "Read the saved state of an SSH fix",
+        ["no", "no", "no", "no", "yes", "no"],
+    ),
+    (
+        "Write the approvers file, the login key of `seawall-write` or the state of the SSH fixes",
+        ["no", "no", "no", "no", "yes", "no"],
+    ),
+    (
+        "Write in the folder of the table files, or in those of the state and the plan names of the firewall fixes",
+        ["no", "no", "no", "no", "yes", "yes"],
+    ),
+    (
+        "Reach the socket that starts and stops the undo timers of the firewall fixes",
+        ["no", "no", "no", "no", "yes", "yes"],
     ),
 ];
 
@@ -468,7 +553,7 @@ mod tests {
     fn the_attack_table_is_the_one_of_the_threat_model() {
         let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../docs/threat-model.md");
         let text = std::fs::read_to_string(path).unwrap();
-        let head = "| An attack program can | Check service | File reader | SSH reader | Firewall reader | Root service |";
+        let head = "| An attack program can | Check service | File reader | SSH reader | Firewall reader | Root service | Firewall fix |";
         let rows: Vec<&str> = text
             .lines()
             .skip_while(|line| *line != head)

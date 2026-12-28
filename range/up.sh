@@ -86,7 +86,7 @@ ovmf_vars=${SEAWALL_RANGE_OVMF_VARS:-/usr/share/edk2/ovmf/OVMF_VARS.fd}
 helper_var=${SEAWALL_RANGE_HELPER:-}
 plants_var=${SEAWALL_RANGE_PLANTS:-}
 sums=$repo/helper/SHA256SUMS
-# The sockets of the way in and the services behind them, in helper/.
+# The sockets of the way in, the services behind them and the undo service, in helper/.
 way_in_units="seawall-check.socket seawall-check@.service
   seawall-files.socket seawall-files@.service
   seawall-check-root.socket seawall-check-root@.service
@@ -94,7 +94,8 @@ way_in_units="seawall-check.socket seawall-check@.service
   seawall-read-firewall.socket seawall-read-firewall@.service
   seawall-fix-ssh.socket seawall-fix-ssh@.service
   seawall-fix-account.socket seawall-fix-account@.service
-  seawall-fix-firewall.socket seawall-fix-firewall@.service"
+  seawall-fix-firewall.socket seawall-fix-firewall@.service
+  seawall-guard-firewall.socket seawall-guard-firewall@.service seawall-undo-firewall@.service"
 boot_unit=$repo/helper/seawall-firewall.service
 boot_drop_in=$repo/helper/nftables-seawall.conf
 ruleset_drop_in=$repo/helper/nftables-seawall-ruleset.conf

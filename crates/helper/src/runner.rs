@@ -14,7 +14,7 @@
 
 use std::cell::Cell;
 use std::ops::ControlFlow;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use protocol::facts::Fact;
@@ -22,16 +22,19 @@ use protocol::parse::approvers::ApproversError;
 use protocol::parse::passwd_shadow::Letter;
 use protocol::recipe::{
     self, ACCOUNT_DIR, Account, Action, Call, Check, DROP_IN_DIR, Expiry, Folder, Guard, Keep,
-    Place, PlanId, Ruleset, TABLES_DIR, TABLES_FAILED, Table, Undo,
+    Place, Ruleset, TABLES_DIR, TABLES_FAILED, Table, TableText, Undo, UndoTimer,
 };
 use protocol::tables::Program;
 
 use crate::fsops;
 use crate::inspect::{self, Host, PENDING_DIR, RealHost, STATE_DIR};
+use crate::kind::Kind;
 use crate::run::{self, Output, RunError};
+use crate::sandbox;
 use crate::saved::Saved;
 use crate::signature::{RealSigEnv, SigEnv};
 use crate::tries;
+use crate::way_in;
 use crate::write::{LOAD_LOCK_WAIT, LOCK_WAIT, RULESET_LOCK_WAIT};
 
 /// What the write modes need from the machine, the checks of a signed plan included.
@@ -63,15 +66,20 @@ pub trait Target: SigEnv {
     fn account_dir(&self) -> PathBuf;
     /// The folder of the table files, [`TABLES_DIR`].
     fn tables_dir(&self) -> PathBuf;
-    /// The owner and group of the drop-in, of the table files, of their folder and of the folders
-    /// of the names of the waiting plans: root:root.
-    fn file_owner(&self) -> (u32, u32);
+    /// The owner and group of the files and folders that a fix of the kind writes: its files on the
+    /// target, its saved states and the names of its waiting plans. For the firewall fix this is the
+    /// account of its service, else root.
+    fn owner(&self, kind: Kind) -> (u32, u32);
     /// The value of an `inspect` fact, or an empty value when it cannot be read: the shell's
     /// `read_fact`, which drops the reason.
     fn read_fact(&self, fact: Fact, argument: Option<&str>) -> String;
     /// The text of `/proc/self/cgroup`, or `None` when it cannot be read.
     fn self_cgroup(&self) -> Option<String>;
-    /// The text of `/proc/self/mountinfo`, or `None` when it cannot be read.
+    /// Sends a call of systemd to the guard of the service that this process runs in, and gives its
+    /// result. `None` for a process that asks systemd itself. In a service with a guard, a call that the
+    /// guard does not know is an error, and no program starts.
+    fn ask_guard(&self, call: &Call) -> Option<Result<Output, String>>;
+    /// The text of `/proc/1/mountinfo`, or `None` when it cannot be read.
     fn mounts(&self) -> Option<String>;
     /// The longest wait for the locks of a mode, the timer's own reverse left out, [`LOCK_WAIT`].
     fn lock_wait(&self) -> Duration;
@@ -92,12 +100,18 @@ pub trait Target: SigEnv {
 pub struct RealTarget {
     /// The machine of the facts. The reads and the listings share its time for new tries.
     host: RealHost,
+    /// Whether this process runs in the service of the firewall fix or of its undo, which cannot reach
+    /// systemd.
+    limited: bool,
 }
 
-impl Default for RealTarget {
-    fn default() -> Self {
+impl RealTarget {
+    /// The machine for a process that can do everything that root can, or for one in a service that has
+    /// a guard.
+    pub fn new(limited: bool) -> Self {
         Self {
             host: RealHost::new(),
+            limited,
         }
     }
 }
@@ -162,8 +176,11 @@ impl Target for RealTarget {
         PathBuf::from(TABLES_DIR)
     }
 
-    fn file_owner(&self) -> (u32, u32) {
-        (0, 0)
+    fn owner(&self, kind: Kind) -> (u32, u32) {
+        match kind {
+            Kind::Ssh | Kind::Account => (0, 0),
+            Kind::Firewall => sandbox::firewall_owner(),
+        }
     }
 
     fn read_fact(&self, fact: Fact, argument: Option<&str>) -> String {
@@ -175,7 +192,15 @@ impl Target for RealTarget {
     }
 
     fn mounts(&self) -> Option<String> {
-        fsops::read_self_mounts().ok()
+        fsops::read_target_mounts().ok()
+    }
+
+    fn ask_guard(&self, call: &Call) -> Option<Result<Output, String>> {
+        self.limited.then(|| {
+            let sockets = Path::new(way_in::SOCKET_DIR);
+            let (code, stdout) = way_in::ask_guard(sockets, call, way_in::GUARD_WAIT)?;
+            Ok(Output::new(Some(code), stdout))
+        })
     }
 
     fn lock_wait(&self) -> Duration {
@@ -203,8 +228,27 @@ impl Target for RealTarget {
     }
 }
 
+/// Runs a call of the guard ([`way_in::guard_call`]), as root with every right.
+pub fn run_for_guard(call: &Call) -> Result<Output, RunError> {
+    let words = call.words();
+    let words: Vec<&str> = words.iter().map(String::as_str).collect();
+    run::run(call.program(), &words)
+}
+
+/// The result of a call of systemd that goes through a guard, or `None` for a call that this process
+/// makes itself.
+fn through_guard(target: &dyn Target, call: &Call) -> Option<Option<Output>> {
+    matches!(call.program(), Program::Systemctl | Program::SystemdRun)
+        .then(|| target.ask_guard(call))
+        .flatten()
+        .map(Result::ok)
+}
+
 /// The standard output of a call that exited 0, else `None`: the shell's `x=$(...) || ...`.
 fn output(target: &dyn Target, call: &Call) -> Option<String> {
+    if let Some(answer) = through_guard(target, call) {
+        return answer.filter(Output::success).map(|out| out.text());
+    }
     let words = call.words();
     let words: Vec<&str> = words.iter().map(String::as_str).collect();
     match target.capture(call.program(), &words) {
@@ -216,6 +260,9 @@ fn output(target: &dyn Target, call: &Call) -> Option<String> {
 /// The exit code of a call, with its input when it has one. `None` when the program did not start,
 /// a signal ended it, or its input was not written whole.
 fn exit_code(target: &dyn Target, call: &Call) -> Option<i32> {
+    if let Some(answer) = through_guard(target, call) {
+        return answer?.code;
+    }
     let words = call.words();
     let words: Vec<&str> = words.iter().map(String::as_str).collect();
     match call.input() {
@@ -310,6 +357,15 @@ fn folder_path(target: &dyn Target, folder: Folder) -> PathBuf {
     }
 }
 
+/// The owner and group of a folder of a recipe and of the files in it.
+fn owner_of(target: &dyn Target, folder: Folder) -> (u32, u32) {
+    target.owner(match folder {
+        Folder::DropIns => Kind::Ssh,
+        Folder::Accounts => Kind::Account,
+        Folder::Tables => Kind::Firewall,
+    })
+}
+
 /// The path of a file of a recipe on this machine.
 pub fn path_of(target: &dyn Target, place: &Place) -> PathBuf {
     folder_path(target, place.folder()).join(place.name())
@@ -355,31 +411,35 @@ pub fn perform(target: &dyn Target, saved: &Saved, action: &Action) -> Result<()
             // This syncs the folder and its parent in every run. An earlier run can have failed or
             // been killed before its own sync, also after the rename of a file in it.
             let dir = folder_path(target, *folder);
-            fsops::ensure_owned_dir(&dir, target.file_owner(), 0o755)
+            fsops::ensure_owned_dir(&dir, owner_of(target, *folder), 0o755)
                 .map_err(|e| format!("{} {e}", dir.display()))
         }
         Action::SyncFolder(folder) => {
             let dir = folder_path(target, *folder);
             fsops::sync_dir(&dir).map_err(|_| format!("cannot sync {}", dir.display()))
         }
-        Action::StartTimer(plan, delay) => {
-            if works(target, &Call::StartTimer(plan.clone(), *delay)) {
+        Action::StartTimer(timer, delay) => {
+            if works(target, &Call::StartTimer(timer.clone(), *delay)) {
                 return Ok(());
             }
-            // systemd-run can fail after it created the units, which would block a retry.
-            stop(target, plan, Guard::Timer);
-            stop(target, plan, Guard::Service);
+            // systemd-run can fail after it created the units, which would block a retry. The answer of
+            // a guard can also be lost after the start.
+            stop(target, timer, Guard::Timer);
+            stop(target, timer, Guard::Service);
             Err("systemd-run failed, so the step did not run".to_string())
         }
-        Action::Stop(plan, guard) => {
-            if stop(target, plan, *guard) {
+        Action::Stop(timer, guard) => {
+            if stop(target, timer, *guard) {
                 return Ok(());
             }
             let unit = match guard {
                 Guard::Timer => "timer",
                 Guard::Service => "service",
             };
-            Err(format!("cannot stop the reverse {unit} of {plan}"))
+            Err(format!(
+                "cannot stop the reverse {unit} of {}",
+                timer.plan()
+            ))
         }
         Action::Fail(reason) => Err((*reason).to_string()),
     }
@@ -412,20 +472,21 @@ pub fn undo(target: &dyn Target, saved: &Saved, undo: &Undo) -> Result<(), Strin
 
 /// Stops a unit of the undo timer: the shell's `stop_unit`. A unit that is not loaded counts as
 /// stopped.
-fn stop(target: &dyn Target, plan: &PlanId, guard: Guard) -> bool {
-    works(target, &Call::StopUnit(plan.clone(), guard))
-        || output(target, &Call::ReadLoadState(plan.clone(), guard))
+fn stop(target: &dyn Target, timer: &UndoTimer, guard: Guard) -> bool {
+    works(target, &Call::StopUnit(timer.clone(), guard))
+        || output(target, &Call::ReadLoadState(timer.clone(), guard))
             .is_some_and(|state| state == "not-found")
 }
 
-/// Whether the undo timer of the plan is loaded, or `None` when systemd does not say.
-pub fn timer_loaded(target: &dyn Target, plan: &PlanId) -> Option<bool> {
-    output(target, &Call::ReadLoadState(plan.clone(), Guard::Timer)).map(|state| state == "loaded")
+/// Whether the undo timer is loaded, or `None` when systemd does not say.
+pub fn timer_loaded(target: &dyn Target, timer: &UndoTimer) -> Option<bool> {
+    output(target, &Call::ReadLoadState(timer.clone(), Guard::Timer)).map(|state| state == "loaded")
 }
 
-/// The main process of the undo service, as systemd prints it. An empty text when it does not say.
-pub fn main_pid(target: &dyn Target, plan: &PlanId) -> String {
-    output(target, &Call::ReadMainPid(plan.clone())).unwrap_or_default()
+/// The main process of the undo service, as systemd prints it. An empty text when it does not say, and
+/// in a service with a guard, which has no verb for it.
+pub fn main_pid(target: &dyn Target, timer: &UndoTimer) -> String {
+    output(target, &Call::ReadMainPid(timer.clone())).unwrap_or_default()
 }
 
 /// Whether the table is loaded, or the reason why `nft` does not say.
@@ -433,13 +494,11 @@ pub fn table_loaded(target: &dyn Target, table: &Table) -> Result<bool, String> 
     list_tables(target).map(|tables| recipe::lists_table(&tables, table))
 }
 
-/// Loads the bytes of a table file. A table that is loaded stays in place ([`Ruleset::in_place`]).
-/// When `nft` refuses that form, for example over a chain with another priority, or when the text
-/// is not whole, it gets the text as written. `nft` accepts an empty file, so the table must also
-/// be there after the load.
-pub fn load_table(target: &dyn Target, table: &Table, file: &[u8]) -> bool {
-    (Ruleset::in_place(table, file).is_some_and(|rules| load_rules(target, rules))
-        || load_rules(target, Ruleset::of_file(file)))
+/// Loads the text of a table file. A table that is loaded stays in place ([`Ruleset::in_place`]).
+/// When `nft` refuses that form, for example over a chain with another priority, it gets the text as
+/// written. The table must also be there after the load.
+pub fn load_table(target: &dyn Target, table: &Table, text: &TableText) -> bool {
+    (load_rules(target, Ruleset::in_place(text)) || load_rules(target, Ruleset::as_written(text)))
         && works(target, &Call::FindTable(table.clone()))
 }
 
@@ -519,7 +578,7 @@ fn check(target: &dyn Target, check: &Check) -> Result<(), String> {
         }
         Check::TableFolder => {
             let dir = folder_path(target, Folder::Tables);
-            fsops::check_owned_dir(&dir, target.file_owner().0)
+            fsops::check_owned_dir(&dir, owner_of(target, Folder::Tables).0)
                 .map_err(|e| format!("{} {e}", dir.display()))
         }
         Check::NoFile(place) => {
@@ -566,7 +625,8 @@ fn keep(target: &dyn Target, saved: &Saved, what: &Keep) -> Result<(), String> {
 fn write(target: &dyn Target, place: &Place, text: &str) -> Result<(), String> {
     let dir = folder_path(target, place.folder());
     let path = path_of(target, place);
-    let (name, bytes, owner) = (place.name(), text.as_bytes(), target.file_owner());
+    let owner = owner_of(target, place.folder());
+    let (name, bytes) = (place.name(), text.as_bytes());
     let written = match place {
         Place::SshDropIn => fsops::write_replace(&dir, &name, bytes, owner, place.mode()),
         Place::TableFile(_)

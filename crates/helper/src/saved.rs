@@ -49,8 +49,10 @@ pub struct Folders {
     pub state: PathBuf,
     /// The folder of the names of the waiting plans.
     pub pending: PathBuf,
-    /// The owner and group of the folders of the names.
-    pub owner: (u32, u32),
+    /// The owner and group of the folder `pending` and of the folders of the SSH and the account kind.
+    pub root: (u32, u32),
+    /// The owner and group of the folders of the firewall kind.
+    pub firewall: (u32, u32),
 }
 
 impl Folders {
@@ -62,6 +64,24 @@ impl Folders {
     /// The folder of the names of the kind.
     fn names_dir(&self, kind: Kind) -> PathBuf {
         self.pending.join(kind.folder())
+    }
+
+    /// The owner and group of the folders of the kind.
+    fn owner(&self, kind: Kind) -> (u32, u32) {
+        match kind {
+            Kind::Ssh | Kind::Account => self.root,
+            Kind::Firewall => self.firewall,
+        }
+    }
+
+    /// Makes sure that a folder exists with this owner and mode ([`fsops::ensure_dir_with_mode`]).
+    fn ensure_dir(dir: &Path, owner: (u32, u32), mode: u32) -> Result<(), String> {
+        fsops::ensure_dir_with_mode(dir, owner, mode).map_err(|e| match e {
+            fsops::OwnedDirError::NotDirectory | fsops::OwnedDirError::BadOwner => {
+                format!("{} {e}", dir.display())
+            }
+            _ => format!("cannot create {}", dir.display()),
+        })
     }
 
     /// The state folder and the folder of the kind in it, each created with mode 0700 when it is
@@ -78,7 +98,7 @@ impl Folders {
         if !fsops::is_directory(&dir) {
             let names = self.names_dir(kind);
             self.names_are_there()
-                .and_then(|()| self.ensure_names_dir(&names))
+                .and_then(|()| self.ensure_names_dir(kind))
                 .and_then(|()| {
                     (names.ancestors().take(3).try_for_each(fsops::sync_dir))
                         .map_err(|_| format!("cannot sync {}", names.display()))
@@ -86,23 +106,30 @@ impl Folders {
                 .and_then(|()| self.no_lost_state())
                 .or_else(|why| quit(EXIT_CANNOT, why))?;
             private_folder(&self.state)?;
-            private_folder(&dir)?;
+            if fsops::exists_or_link(&dir) && !fsops::is_directory(&dir) {
+                return quit(EXIT_CANNOT, format!("{} is not a directory", dir.display()));
+            }
+            Self::ensure_dir(&dir, self.owner(kind), 0o700)
+                .or_else(|why| quit(EXIT_CANNOT, why))?;
         }
         Ok(dir)
     }
 
     /// Gives the reason when a kind has names and no folder of its state. It takes no lock: the
-    /// names are read first, and a name comes after the folder, so a first run at the same time is
-    /// no fault.
+    /// folder is looked up again after the names are read, and a name comes after the folder, so a
+    /// first run at the same time is no fault. Names beside a folder that is there are never listed:
+    /// the account of the firewall fix can fill its folder of the names.
     fn no_lost_state(&self) -> Result<(), String> {
         for kind in Kind::ALL {
-            let names = self.names_dir(kind);
+            let (names, dir) = (self.names_dir(kind), self.kind_dir(kind));
+            if fsops::is_directory(&dir) {
+                continue;
+            }
             let waiting = match fsops::list_names(&names) {
                 Ok(list) => !list.is_empty(),
                 Err(e) if e.is_missing() => false,
                 Err(_) => return Err(format!("{} cannot be read", names.display())),
             };
-            let dir = self.kind_dir(kind);
             if waiting && !fsops::is_directory(&dir) {
                 return Err(format!(
                     "{}, but {} has names",
@@ -114,19 +141,12 @@ impl Folders {
         Ok(())
     }
 
-    /// Makes sure that the folder `names` of a kind and its parent exist. They get mode 0755 on
+    /// Makes sure that the folder of the names of a kind and its parent exist. They get mode 0755 on
     /// their descriptors, because the mask of the write modes is 0077. They hold no secret: the
     /// timers show the plan ids to every account already.
-    fn ensure_names_dir(&self, names: &Path) -> Result<(), String> {
-        for dir in [self.pending.as_path(), names] {
-            fsops::ensure_dir_with_mode(dir, self.owner, 0o755).map_err(|e| match e {
-                fsops::OwnedDirError::NotDirectory | fsops::OwnedDirError::BadOwner => {
-                    format!("{} {e}", dir.display())
-                }
-                _ => format!("cannot create {}", dir.display()),
-            })?;
-        }
-        Ok(())
+    fn ensure_names_dir(&self, kind: Kind) -> Result<(), String> {
+        Self::ensure_dir(&self.pending, self.root, 0o755)?;
+        Self::ensure_dir(&self.names_dir(kind), self.owner(kind), 0o755)
     }
 
     /// Gives the reason when a kind has saved states and its folder of the names is gone. A new
@@ -134,19 +154,21 @@ impl Folders {
     /// once a file system that is not mounted is back, with the name of the new plan in it. With no
     /// saved state there is nothing to leave out, and [`Saved::write_name`] makes the folder again.
     ///
-    /// [`Folders::kind_folder`] calls it without the lock. The saved states are read first, and a
-    /// saved state comes after its folder of the names, so a first run at the same time is no
-    /// fault.
+    /// [`Folders::kind_folder`] calls it without the lock. The folder of the names is looked up again
+    /// after the saved states are read, and a saved state comes after its folder of the names, so a
+    /// first run at the same time is no fault. The saved states beside a folder of the names that is
+    /// there are never listed: the account of the firewall fix can fill its folder of the saved states.
     pub fn names_are_there(&self) -> Result<(), String> {
         for kind in Kind::ALL {
             let (names, dir) = (self.names_dir(kind), self.kind_dir(kind));
-            // A path that is no folder holds no saved state.
-            if !fsops::is_directory(&dir) {
+            // A path that is no folder holds no saved state. A path of the names that is no folder
+            // gets its reason from write_name.
+            let has_names = || fsops::has_entry(&names).unwrap_or(true);
+            if !fsops::is_directory(&dir) || has_names() {
                 continue;
             }
             let states = fsops::list_names(&dir);
-            // A path of the names that is no folder gets its reason from write_name.
-            if fsops::has_entry(&names).unwrap_or(true) {
+            if has_names() {
                 continue;
             }
             let Ok(states) = states else {
@@ -232,7 +254,7 @@ impl Saved {
 
     /// Whether the saved state is there.
     pub fn is_there(&self) -> bool {
-        fsops::is_directory(&self.folder())
+        fsops::is_dir_no_follow(&self.folder())
     }
 
     /// Starts a new saved state: an empty temporary folder, which [`Saved::finish`] renames when it
@@ -280,7 +302,7 @@ impl Saved {
     /// a run left is set again ([`Folders::ensure_names_dir`]).
     fn write_name(&self) -> Result<(), String> {
         let names = self.names_dir();
-        self.folders.ensure_names_dir(&names)?;
+        self.folders.ensure_names_dir(self.kind)?;
         let file = self.name_file();
         let cannot = |what: &str| format!("cannot {what} {}", file.display());
         match fsops::create_new(&file) {
@@ -384,7 +406,7 @@ impl Saved {
     /// The step line of the saved state: one line in a regular file.
     pub fn step_line(&self) -> Result<String, String> {
         let (plan, file) = (&self.plan, self.folder().join("step"));
-        if !fsops::is_file(&file) || fsops::is_link(&file) {
+        if !fsops::is_regular(&file) {
             return Err(format!("the saved state of {plan} has no step file"));
         }
         let Some(line) = read(&file) else {
@@ -412,8 +434,7 @@ impl Saved {
                 // helper never changed the expiry date, so the reverse leaves it as it is.
                 let expire = folder.join("expire");
                 if fsops::exists_or_link(&expire) {
-                    let valid = fsops::is_file(&expire)
-                        && !fsops::is_link(&expire)
+                    let valid = fsops::is_regular(&expire)
                         && read(&expire).is_some_and(|e| e.bytes().all(|c| c.is_ascii_digit()));
                     if !valid {
                         return Err(format!("the saved expiry date of {plan} is not valid"));
@@ -445,12 +466,12 @@ impl Saved {
     /// The path of the copy of an earlier sshd drop-in, or `None` when there was none.
     pub fn drop_in_copy(&self) -> Option<PathBuf> {
         let copy = self.folder().join("sshd_conf");
-        fsops::is_file(&copy).then_some(copy)
+        fsops::is_regular(&copy).then_some(copy)
     }
 
     /// Whether a reverse of the plan failed.
     pub fn reverse_failed(&self) -> bool {
-        fsops::exists(&self.folder().join("reverse-failed"))
+        fsops::exists_or_link(&self.folder().join("reverse-failed"))
     }
 
     /// Leaves the marker `reverse-failed`. A failure to write it is ignored, because the exit 2

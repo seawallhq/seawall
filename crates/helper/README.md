@@ -38,11 +38,33 @@ The forced command of each SSH key runs `seawall-helper ask` and the words of th
     It then runs the call, writes the output as frames, and sends the last frame with the exit code.
     A client that leaves does not stop the run.
     One line in the journal goes before the run and one after it.
+    For the run, the standard input of the process is `/dev/null`.
+    `nft` 1.0.9 refuses to run when `/dev/stdin` is a socket, and in the service of the firewall fix it sees the standard input of the helper there.
 
 The frames come from `frames` of [crates/protocol](../protocol/README.md).
 An earlier version used `sudo` as its way in.
 The helper refuses such a call from one of the two accounts with exit 64, before it reads the words.
 [helper/install.md](../../helper/install.md), "The way in", gives the sockets, the limits and the journal lines.
+
+## How the firewall fix reaches systemd
+
+The service of the firewall fix has an account of its own with one capability, and sees no socket of systemd.
+[helper/install.md](../../helper/install.md), "The service of the firewall fix", lists its rights.
+
+*   `serve fix-firewall` compares its rights with those of its unit in `src/sandbox.rs`, before it reads a request.
+*   `src/main.rs` tells `RealTarget` in `src/runner.rs` that the process runs in this service.
+    `RealTarget` then sends each call of `systemctl` and `systemd-run` to `serve guard-firewall`, through `ask_guard` in `src/way_in.rs`.
+    The words are a closed list, and the guard makes each unit name itself.
+    A call that the guard does not have is an error.
+*   The runner waits at most 30 seconds for an answer.
+    When no answer says that the timer runs, `apply` stops before the change and exits 1.
+*   The timer of a firewall fix is `seawall-undo-firewall@<plan id>.timer`, and its service runs `undo firewall <plan id>`.
+    `undo` makes the same check of its rights, waits for the locks with no limit and never stops its own service.
+    `ask` and `serve` refuse the word.
+*   The SSH fix and the account fix keep the timer `seawall-reverse-<plan id>.timer` and call systemd themselves.
+    So does a `reverse` that root runs by hand, also for a firewall plan.
+
+`tests/units.rs` compares the units of the fix and of the undo with `Recipe` in [crates/protocol](../protocol/README.md).
 
 ## How the check service reads
 
@@ -360,7 +382,8 @@ The state of each kind of fix is separate.
 
 No run of a step touches the folders of another kind.
 This limits a fault in the code of one kind.
-It does not limit a helper that somebody took over, because every kind runs as root in this one program.
+The unit of the firewall fix also limits a helper that somebody took over.
+The units of the other two kinds have no such limit.
 The helper does not read, move or report the state that an earlier version left directly in `/var/lib/seawall-target/`.
 [helper/install.md](../../helper/install.md), "Replace an earlier helper", says how to finish the old plans first.
 
@@ -377,11 +400,13 @@ The helper does not read, move or report the state that an earlier version left 
     `apply cancel` writes no name, so it does this only when it has to make the folders of its own kind.
     The nonce of the block is unused each time.
 *   The write modes have the mask 0077, so `apply` sets the mode 0755 of the folders of the names on their descriptors.
-    It repairs the mode of a folder that root owns.
+    A folder or a file that root makes in a folder of the account `seawall-fix-firewall` gets this owner.
+    It repairs the mode of a folder with the right owner: this account for the kind `firewall`, root for the others.
     It refuses a folder of another owner, a link and a path that is not a folder.
 *   `confirm` and `reverse` look for the plan id in each kind.
     A saved state whose step has another kind than its folder gives exit 2.
-    With a plan id in two kinds, `confirm` exits 2 and leaves the timer armed.
+    A saved state of the kind `firewall` does not count beside one of another kind with the same plan id.
+    With a plan id in the other two kinds, `confirm` exits 2 and leaves the timer armed.
     `reverse` then handles each kind on its own, and gives the highest exit code and every reason.
     When it reversed one kind and failed in another, it exits 2, because the target is no longer as before.
     For each kind, it restores the state first, then stops the timer and the service, and removes the saved state last.
@@ -431,7 +456,7 @@ The helper does not read, move or report the state that an earlier version left 
     No run takes the first lock while it holds the second, so no two runs wait for each other.
     To see whether a mode holds the write lock, look at the first one: `apply` takes it first.
 *   `load-tables` waits at most 5 minutes for its lock, and `load-ruleset` at most 10 seconds.
-    The timer's own reverse waits with no limit, and every other run at most 60 seconds for both locks together.
+    The run of an undo timer waits with no limit, and every other run at most 60 seconds for both locks together.
     An `apply` that does not get the first lock claims the nonce of its block without it and exits 1.
     That is an `apply` whose wait ended or whose lock file cannot be opened.
     It exits 3 when another run claimed the nonce first.
@@ -456,12 +481,14 @@ So `nft -f` on the file itself replaces the table in one transaction.
 *   `apply` first runs `systemctl is-enabled seawall-firewall.service`, which must print `enabled`.
     Then `systemctl show -p DropInPaths --value nftables.service` must list the drop-in `/etc/systemd/system/nftables.service.d/seawall.conf`.
     The helper asks systemd because a file that systemd has not loaded protects nothing.
-    `/proc/self/mountinfo` must show no mount of its own above the helper or the table folder, except `/`, `/usr` and `/etc`.
+    `/proc/1/mountinfo` must show no mount of its own above the helper or the table folder, except `/`, `/usr` and `/etc`.
     The boot unit waits for no mount, so files on such a mount are not there when it starts.
+    The helper reads the mounts of process 1, because the service of the fix has mounts of its own.
     The table folder must pass `fsops::check_owned_dir`, and the table file and its mark must not exist.
     Else `apply` exits 1 with no change, and the nonce is used.
 *   After these checks and before the saved state, `apply` performs the list `first` of the recipe, also with a guard delay.
     It makes the table folder with `fsops::ensure_owned_dir`.
+    The service of the fix cannot make it, so the install makes it, and `apply` exits 1 when it is missing.
     So each saved state that this helper makes has a table folder, and a `reverse` that finds none knows that somebody moved it.
     An earlier helper left the folder to `confirm`, so a `reverse` of its unconfirmed step can find none and fails in the same way.
 *   With a guard delay, `confirm` writes the file and its mark.
@@ -499,11 +526,12 @@ So `nft -f` on the file itself replaces the table in one transaction.
     The table still goes, and the saved state stays for a later `reverse`.
     When the delete of the table fails, the helper tries it again, as "How it reads a fact" says.
 *   `load-tables` loads each file with a valid table name whose mark is `confirmed` or `stopping-timer`, sorted, with `nft -f -`.
-    The mark must be a regular file of root that nobody else can write.
+    The mark and the file must be regular files of `seawall-fix-firewall` that nobody else but root can write.
+    The text must be the one that the recipe writes (`TableText` in [crates/protocol](../protocol/README.md)), and only the first 256 files are looked at.
     With `stopping-timer`, every check of a `confirm` had passed, and the timer can be gone.
     It gives `nft` the line `flush table` in place of `delete table`, so a loaded table stays in place during the load.
-    It gives the text as it is written when `nft` refuses that form, or when the text is not whole.
-    It then requires the table in `nft list table`, because `nft` accepts an empty file.
+    It gives the text with `delete table` when `nft` refuses that form.
+    It then requires the table in `nft list table`.
     When `nft` did not load a table, it loads all of them again, at most 5 times in all.
     Before each new try, it waits 200 ms.
     The first try always goes through all tables.
@@ -599,6 +627,7 @@ So `nft -f` on the file itself replaces the table in one transaction.
     An accepted `apply` comes with no input, so it must be refused with exactly `signature_missing`.
     The test refuses to run as root unless `SEAWALL_HELPER_TEST_AS_ROOT=1` is set.
     With the variable, it leaves out the accepted write cases and says so, as "Test" explains.
+*   [tests/units.rs](tests/units.rs): fails when the unit of the firewall fix or of its undo gives one right more or less than the recipe.
 *   [tests/runner_only.rs](tests/runner_only.rs): fails when a file other than the runner can start a program or change a file for a step.
     It reads the source of this crate and of `protocol`, and holds each file to a table of the names that the file can use.
     When it refuses a new step, describe the step in `src/recipe.rs` of [crates/protocol](../protocol/README.md).
@@ -611,7 +640,7 @@ So `nft -f` on the file itself replaces the table in one transaction.
 *   [tests/linux_only.rs](tests/linux_only.rs): on macOS, says how many tests of this crate run on Linux only.
 
 `inspect/`, `reader.rs`, `sandbox.rs`, `files.rs`, `write.rs`, `runner.rs`, `saved.rs`, `run.rs`, `tries.rs` and `fsops.rs` are Linux only (`#[cfg(target_os = "linux")]`), and so are their unit tests, `tests/binary.rs` and `tests/dependencies.rs`.
-`tests/refused_input.rs`, `tests/runner_only.rs` and the tests of `lib.rs`, of `rpmdb.rs` and of the checks in `signature.rs` run on every host.
+`tests/refused_input.rs`, `tests/runner_only.rs`, `tests/units.rs` and the tests of `lib.rs`, of `rpmdb.rs` and of the checks in `signature.rs` run on every host.
 
 ## Test
 

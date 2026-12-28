@@ -364,16 +364,36 @@ for account in seawall-read seawall-write; do
   useradd --system --user-group --no-create-home --home-dir "/etc/seawall-target/login/$account" --shell /bin/sh --password '*' "$account"
   install -d -o root -g "$account" -m 0750 "/etc/seawall-target/login/$account" "/etc/seawall-target/login/$account/.ssh"
 done
-for account in seawall-check seawall-files seawall-read-ssh; do
+for account in seawall-check seawall-files seawall-read-ssh seawall-fix-firewall; do
   useradd --system --user-group --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin "$account"
 done
 
 # Step 4: the way in, a service for each socket.
-for unit in seawall-check seawall-files seawall-check-root seawall-read-ssh seawall-fix-ssh seawall-fix-account seawall-fix-firewall; do
+# The folders and lock files of the firewall fix, which its service cannot make. A second run changes
+# nothing. The names of the plans come before the saved states. A folder of saved states with no folder of
+# the names is a fault, so no command makes the names there. No command replaces a lock file. The
+# commands with -hR give the account the files of an earlier version, or of an account with another user id.
+install -d -o root -g root -m 0755 /etc/seawall-target/root
+install -d -o seawall-fix-firewall -g seawall-fix-firewall -m 0755 /etc/seawall-target/nftables
+if [ -d /var/lib/seawall-pending/firewall ] || [ ! -d /var/lib/seawall-target/firewall ]; then
+  install -d -o root -g root -m 0755 /var/lib/seawall-pending
+  install -d -o seawall-fix-firewall -g seawall-fix-firewall -m 0755 /var/lib/seawall-pending/firewall
+  chown -hR seawall-fix-firewall:seawall-fix-firewall /var/lib/seawall-pending/firewall
+fi
+install -d -o root -g root -m 0700 /var/lib/seawall-target
+install -d -o seawall-fix-firewall -g seawall-fix-firewall -m 0700 /var/lib/seawall-target/firewall
+for lock in /etc/seawall-target/.lock /var/lib/seawall-target/.lock; do
+  (umask 077 && : >>"$lock")
+  chown root:seawall-fix-firewall "$lock"
+  chmod 0640 "$lock"
+done
+chown -hR seawall-fix-firewall:seawall-fix-firewall /etc/seawall-target/nftables /var/lib/seawall-target/firewall
+for unit in seawall-check seawall-files seawall-check-root seawall-read-ssh seawall-fix-ssh seawall-fix-account seawall-fix-firewall seawall-guard-firewall; do
   install -o root -g root -m 0644 "$stage/$unit.socket" "$stage/$unit@.service" /etc/systemd/system/
 done
+install -o root -g root -m 0644 "$stage/seawall-undo-firewall@.service" /etc/systemd/system/
 systemctl daemon-reload
-systemctl enable --now seawall-check.socket seawall-files.socket seawall-check-root.socket seawall-read-ssh.socket seawall-fix-ssh.socket seawall-fix-account.socket seawall-fix-firewall.socket
+systemctl enable --now seawall-check.socket seawall-files.socket seawall-check-root.socket seawall-read-ssh.socket seawall-fix-ssh.socket seawall-fix-account.socket seawall-fix-firewall.socket seawall-guard-firewall.socket
 # The firewall reader, which the guide installs with commands of its own.
 useradd --system --user-group --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin seawall-read-firewall
 install -o root -g root -m 0644 "$stage/seawall-read-firewall.socket" "$stage/seawall-read-firewall@.service" /etc/systemd/system/

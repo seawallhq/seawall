@@ -1,0 +1,24 @@
+# seawall-guard-firewall@.service: the undo timers of the firewall fixes.
+# systemd starts one instance for each connection of seawall-guard-firewall.socket. Installed as
+# /etc/systemd/system/seawall-guard-firewall@.service, root:root, mode 0644. Nobody enables or starts it
+# by hand. helper/install.md has the steps.
+#
+# It runs as root with no other limit, because systemd takes a new timer only from root. The helper makes
+# only these calls: start the timer of one plan, stop the timer or the undo service of one plan, and read
+# whether one of the two is loaded, whether seawall-firewall.service is enabled and which drop-ins
+# nftables.service has. A request gives a plan id and a delay, and never the name of a unit.
+#
+# RuntimeMaxSec= ends a call that hangs. The firewall fix waits for an answer for 30 seconds. The limit
+# is shorter, so that no timer starts for a plan that the fix gave up.
+# "journalctl -u 'seawall-guard-firewall@*'" shows each call.
+
+[Unit]
+Description=Seawall: the undo timers of the firewall fixes
+CollectMode=inactive-or-failed
+
+[Service]
+ExecStart=/usr/local/sbin/seawall-helper serve guard-firewall
+StandardInput=socket
+StandardOutput=journal
+StandardError=journal
+RuntimeMaxSec=25

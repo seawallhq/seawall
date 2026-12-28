@@ -4,8 +4,8 @@
 use protocol::parse::passwd_shadow::Letter;
 use protocol::recipe::{
     Account, Action, Call, Check, Expiry, Folder, Guard, Place, PlanId, Prior, Recipe, Ruleset,
-    Table, checksum_of, firewall_rules, judge_boot_unit, judge_drop_ins, judge_expiry,
-    judge_letter, judge_mounts, judge_password_login, judge_port, table_undo_reason,
+    Table, TableText, UndoTimer, checksum_of, firewall_rules, judge_boot_unit, judge_drop_ins,
+    judge_expiry, judge_letter, judge_mounts, judge_password_login, judge_port, table_undo_reason,
 };
 use protocol::steps::StepType;
 
@@ -55,8 +55,10 @@ fn lines(actions: &[Action]) -> Vec<String> {
             Action::Fail(reason) => format!("fail: {reason}"),
             Action::Check(check) => format!("check {check:?}"),
             Action::Keep(keep) => format!("keep {keep:?}"),
-            Action::StartTimer(plan, delay) => format!("start {plan} {delay}"),
-            Action::Stop(plan, guard) => format!("stop {}", guard.unit(plan)),
+            Action::StartTimer(timer, delay) => {
+                format!("start {} {delay}", timer.unit(Guard::Timer))
+            }
+            Action::Stop(timer, guard) => format!("stop {}", timer.unit(*guard)),
         })
         .collect()
 }
@@ -251,33 +253,43 @@ fn the_recipe_of_the_firewall_fix() {
 #[test]
 fn the_words_of_the_other_calls() {
     let plan = || PlanId::new(PLAN).expect("a plan id");
+    let timer = || UndoTimer::Transient(plan());
     let account_name = || Account::new("guest").expect("an account");
     let table = || Table::of_plan(&plan());
     for (call, want) in [
         (
-            Call::StartTimer(plan(), 600),
+            Call::StartTimer(timer(), 600),
             "systemd-run --unit=seawall-reverse-p1 --on-active=600s \
              --timer-property=AccuracySec=1s --timer-property=RemainAfterElapse=no --collect \
              /usr/local/sbin/seawall-helper reverse p1",
         ),
         (
-            Call::StopUnit(plan(), Guard::Timer),
+            Call::StartTimer(UndoTimer::Firewall(plan()), 600),
+            "systemd-run --unit=seawall-undo-firewall@p1.service --on-active=600s \
+             --timer-property=AccuracySec=1s --timer-property=RemainAfterElapse=no --collect",
+        ),
+        (
+            Call::StopUnit(UndoTimer::Firewall(plan()), Guard::Timer),
+            "systemctl stop seawall-undo-firewall@p1.timer",
+        ),
+        (
+            Call::StopUnit(timer(), Guard::Timer),
             "systemctl stop seawall-reverse-p1.timer",
         ),
         (
-            Call::StopUnit(plan(), Guard::Service),
+            Call::StopUnit(timer(), Guard::Service),
             "systemctl stop seawall-reverse-p1.service",
         ),
         (
-            Call::ReadLoadState(plan(), Guard::Timer),
+            Call::ReadLoadState(timer(), Guard::Timer),
             "systemctl show -p LoadState --value seawall-reverse-p1.timer",
         ),
         (
-            Call::ReadLoadState(plan(), Guard::Service),
+            Call::ReadLoadState(timer(), Guard::Service),
             "systemctl show -p LoadState --value seawall-reverse-p1.service",
         ),
         (
-            Call::ReadMainPid(plan()),
+            Call::ReadMainPid(timer()),
             "systemctl show -p MainPID --value seawall-reverse-p1.service",
         ),
         (
@@ -303,9 +315,12 @@ fn the_words_of_the_other_calls() {
         assert_eq!(call.input(), None);
         assert_sentence(&call.sentence());
     }
-    let test = Call::TestRules(Ruleset::of_file(b"x"));
+    let test = Call::TestRules(Ruleset::with_operator_file(None, &[]));
     assert_sentence(&test.sentence());
-    assert_eq!(lines(&[Action::Run(test, "a")]), ["nft -c -f - < x || a"]);
+    assert_eq!(
+        lines(&[Action::Run(test, "a")]),
+        ["nft -c -f - < flush ruleset\n || a"]
+    );
 }
 
 #[test]
@@ -321,6 +336,69 @@ fn the_places() {
         assert_eq!(place.mode(), mode);
     }
     assert_eq!(Folder::Accounts.path(), "/etc");
+}
+
+/// Root loads the files of the account of the firewall fix, so a text that no recipe writes must never
+/// get through.
+#[test]
+fn only_a_text_of_a_recipe_is_the_text_of_a_table_file() {
+    // The bytes that are on the targets. When the recipe gets another text, this one must still pass.
+    const TEXT: &str = "table inet seawall-p1\ndelete table inet seawall-p1\n\
+        table inet seawall-p1 {\n\tchain input {\n\
+        \t\ttype filter hook input priority -10; policy drop;\n\
+        \t\tiif \"lo\" accept\n\
+        \t\tct state established,related accept\n\
+        \t\tmeta l4proto { 0-5, 7-255 } accept\n\
+        \t\ttcp dport { 0-21, 23-65535 } accept\n\
+        \t\ttcp dport 22 ip saddr { 10.0.0.0/8, 192.0.2.1 } accept\n\
+        \t\ttcp dport 22 ip6 saddr { fd00::1 } accept\n\
+        \t}\n}\n";
+    let table = Table::named("seawall-p1").expect("a table");
+    let read = |text: &str| TableText::new(&table, text.as_bytes());
+    let text = read(TEXT).expect("a text of the recipe");
+    assert_eq!(
+        Call::LoadRules(Ruleset::as_written(&text)).input(),
+        Some(TEXT.as_bytes())
+    );
+    for (port, addresses) in [("1", "10.0.0.1"), ("65535", "fd00::/8")] {
+        let keep = firewall(port, addresses).keep;
+        let written = keep.iter().find_map(|action| match action {
+            Action::Write(_, text) => Some(text),
+            _ => None,
+        });
+        assert!(written.is_some_and(|text| read(text).is_some()), "{port}");
+    }
+
+    let end = TEXT.rfind("\t}\n").expect("the end of the chain");
+    for (old, new) in [
+        (
+            "table inet seawall-p1 {\n",
+            "include \"/etc/x\"\ntable inet seawall-p1 {\n",
+        ),
+        ("\n}\n", "\n}\ninclude \"/etc/x\"\n"),
+        ("\n}\n", "\n}\nflush ruleset\n"),
+        ("\n}\n", "\n}"),
+        ("\t\tiif", "\t\taccept\n\t\tiif"),
+        ("0-21, 23-65535", "0-65535"),
+        ("tcp dport 22 ip saddr", "tcp dport 23 ip saddr"),
+        ("dport 22", "dport 022"),
+        ("10.0.0.0/8, 192.0.2.1", "0.0.0.0/0"),
+        ("10.0.0.0/8", "10.0.0.0/8, @set"),
+        ("10.0.0.0/8, 192.0.2.1", "192.0.2.1,10.0.0.0/8"),
+        ("seawall-p1", "seawall-p2"),
+        ("delete table", "flush table"),
+        ("fd00::1", "fd00::1 } accept # {"),
+    ] {
+        assert!(TEXT.contains(old), "{old:?}");
+        assert_eq!(read(&TEXT.replace(old, new)), None, "{new:?}");
+    }
+    for cut in [0, 1, end, TEXT.len() - 1] {
+        assert_eq!(read(&TEXT[..cut]), None, "{cut}");
+    }
+    assert_eq!(
+        TableText::new(&table, &[TEXT.as_bytes(), b"\xff"].concat()),
+        None
+    );
 }
 
 #[test]
@@ -407,8 +485,9 @@ fn each_part_says_what_it_does_in_one_sentence() {
         }
     }
     let plan = PlanId::new(PLAN).expect("a plan id");
-    assert_sentence(&Action::StartTimer(plan.clone(), 600).sentence());
-    assert_sentence(&Action::Stop(plan, Guard::Timer).sentence());
+    let timer = UndoTimer::Transient(plan);
+    assert_sentence(&Action::StartTimer(timer.clone(), 600).sentence());
+    assert_sentence(&Action::Stop(timer, Guard::Timer).sentence());
 }
 
 /// Two recipes that differ in one part, or in one value of one action, have two checksums. Many of the
@@ -421,7 +500,10 @@ fn each_part_of_a_recipe_is_in_its_checksum() {
     let table = Table::of_plan(&plan);
     let file = Place::TableFile(table.clone());
     let write = |place: &Place, text: &str| Action::Write(place.clone(), text.to_string());
-    let load = |rules: &[u8]| Action::Run(Call::LoadRules(Ruleset::of_file(rules)), "a");
+    let load = |file| {
+        let rules = Ruleset::with_operator_file(Some(file), &[]);
+        Action::Run(Call::LoadRules(rules), "a")
+    };
     let expire = |text, reason| Action::Run(Call::SetExpiry(guest(), date(text)), reason);
     let saved = |letter, date| Action::Check(Check::AccountAsSaved(guest(), letter, date));
 
@@ -446,8 +528,8 @@ fn each_part_of_a_recipe_is_in_its_checksum() {
         write(&Place::SshDropIn, "a"),
         write(&Place::SshDropIn, "b"),
         write(&file, "a"),
-        load(b"a"),
-        load(b"b"),
+        load("a"),
+        load("b"),
         expire("1", "a"),
         expire("1", "b"),
         expire("2", "a"),
@@ -588,21 +670,38 @@ fn the_text_of_a_recipe_holds_the_undo_the_marks_and_the_timer() {
     let loads = "input \"table inet seawall-p1 {\\n\\tchain input {\\n";
     assert!(text.contains(loads), "{text}");
 
-    for recipe in [ssh(), account(), firewall] {
+    // The service of the firewall undo has its command in the unit, so the timer names none.
+    let reverse = "word \"/usr/local/sbin/seawall-helper\"\nword \"reverse\"\nword \"p1\"\n";
+    for (recipe, unit, service, command) in [
+        (ssh(), "seawall-reverse-p1", "seawall-reverse-p1", reverse),
+        (
+            account(),
+            "seawall-reverse-p1",
+            "seawall-reverse-p1",
+            reverse,
+        ),
+        (
+            firewall,
+            "seawall-undo-firewall@p1",
+            "seawall-undo-firewall@p1.service",
+            "",
+        ),
+    ] {
         let guarded = recipe.text(&plan, Some(300));
         let timer = guarded.strip_prefix(&recipe.text(&plan, None));
         assert_eq!(
             timer.expect("the timer comes last"),
-            "list \"timer\"\naction \"start-timer\"\n\
-             sentence \"Starts a timer that undoes plan p1 after 300 seconds.\"\n\
-             program \"/usr/bin/systemd-run\"\nword \"--unit=seawall-reverse-p1\"\n\
-             word \"--on-active=300s\"\nword \"--timer-property=AccuracySec=1s\"\n\
-             word \"--timer-property=RemainAfterElapse=no\"\nword \"--collect\"\n\
-             word \"/usr/local/sbin/seawall-helper\"\nword \"reverse\"\nword \"p1\"\n\
-             action \"stop\"\nsentence \"Stops the undo timer of plan p1.\"\n\
-             program \"/bin/systemctl\"\nword \"stop\"\nword \"seawall-reverse-p1.timer\"\n\
-             action \"stop\"\nsentence \"Stops the undo service of plan p1.\"\n\
-             program \"/bin/systemctl\"\nword \"stop\"\nword \"seawall-reverse-p1.service\"\n"
+            format!(
+                "list \"timer\"\naction \"start-timer\"\n\
+                 sentence \"Starts a timer that undoes plan p1 after 300 seconds.\"\n\
+                 program \"/usr/bin/systemd-run\"\nword \"--unit={service}\"\n\
+                 word \"--on-active=300s\"\nword \"--timer-property=AccuracySec=1s\"\n\
+                 word \"--timer-property=RemainAfterElapse=no\"\nword \"--collect\"\n{command}\
+                 action \"stop\"\nsentence \"Stops the undo timer of plan p1.\"\n\
+                 program \"/bin/systemctl\"\nword \"stop\"\nword \"{unit}.timer\"\n\
+                 action \"stop\"\nsentence \"Stops the undo service of plan p1.\"\n\
+                 program \"/bin/systemctl\"\nword \"stop\"\nword \"{unit}.service\"\n"
+            )
         );
     }
     // The checksum of a plan block is the one of the recipe with the delay of the block.
@@ -625,7 +724,7 @@ fn the_rights_and_the_worst_effect() {
         (
             firewall("22", "10.0.0.1"),
             StepType::FirewallRestrictPort,
-            &["/etc/seawall-target", "/etc/seawall-target/nftables"],
+            &["/etc/seawall-target/nftables"],
             &["CAP_NET_ADMIN"],
         ),
     ] {

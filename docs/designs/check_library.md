@@ -364,7 +364,7 @@ The changes against the base design:
 The gateway, the executor, the command line and `crates/checks` depend on `crates/protocol`, so the tool and the helper have one copy of every fact, form, table, step type and of Debian and RPM version order.
 This replaced the earlier tests that held four copies of the lists equal.
 
-**Same interface.** The modes, argument words, exit codes (0, 1, 2, 64, 3 for `apply` only and 4 for `ask` only, which [seawall.md](seawall.md), "The helper", gives), the one stderr line, the plan id and guard delay forms, the saved-state folder `/var/lib/seawall-target/` with a folder for each kind of fix, the lock, the transient timers `seawall-reverse-<plan id>.timer` and the `reverse-failed` marker stay as the base design and [helper/install.md](../../helper/install.md) define them.
+**Same interface.** The modes, argument words, exit codes (0, 1, 2, 64, 3 for `apply` only and 4 for `ask` only, which [seawall.md](seawall.md), "The helper", gives), the one stderr line, the plan id and guard delay forms, the saved-state folder `/var/lib/seawall-target/` with a folder for each kind of fix, the lock, the transient timers and the `reverse-failed` marker stay as the base design and [helper/install.md](../../helper/install.md) define them.
 The check library adds five things to that interface: `apply` reads a required signed plan block from standard input ("Approver-signed plans"), `inspect batch` reads its list from standard input ("Batched reads"), `load-tables` loads the table files of the confirmed firewall steps ("The firewall boot unit"), `load-ruleset` loads the operator's ruleset and those tables as one transaction (the same section), and `reverse --boot` reverses every unconfirmed saved state.
 It changes one step type: `firewall_restrict_port` needs the enabled boot unit and keeps its table in a file.
 The binary is installed at `/usr/local/sbin/seawall-helper`.
@@ -493,8 +493,9 @@ An action gives its sentence and each value that it holds, also the ones that th
 The checksum covers the description of the fix, and not the code that carries it out: the runner and the `judge_` functions.
 The gate covers that code, because it reads the checksum of the helper binary.
 `Rights` describes the folders and the capabilities that a fix needs.
-Nothing grants or limits rights with it yet, and the helper runs each fix as full root.
-`Rights::today` says so in the fix card.
+The unit of the firewall fix gives exactly these rights, and a test compares the two ([seawall.md](seawall.md), "The service of the firewall fix").
+The helper runs the other two fixes as full root.
+`Rights::today` says in the fix card which of the two holds.
 The fixes for SSH and for accounts are as strong as root, and their `rights` say so.
 
 **The same fix by hand.** `crates/protocol/src/by_hand.rs` turns a recipe into commands for `/bin/sh`, with a sentence, a check and an undo, and `seawall fix manual` prints them.
@@ -741,7 +742,7 @@ It refuses with exit 64, the target unchanged, and one stderr line `seawall-help
 | `signature_missing` | A valid block with nothing after it, or empty input once signed plans are required |
 | `plan_malformed` | More than 8192 bytes, first eleven lines that are not exactly the block's form, or bytes after the block that are not one armored signature (the `BEGIN` line first, the `END` line and one line feed last, neither line between) |
 | `plan_mismatch` | The block's plan id, step, arguments or guard differ from the command line |
-| `host_key_mismatch` | The block's `host-key` is the fingerprint of none of the target's `/etc/ssh/ssh_host_*_key.pub` files |
+| `host_key_mismatch` | The block's `host-key` is the fingerprint of none of the target's `/etc/ssh/ssh_host_*_key.pub` files. The service of the firewall fix sees only the names with `rsa`, `ecdsa` and `ed25519` |
 | `approvers_file_invalid` | As above |
 | `key_unknown` | The signature's public key is none of the keys of the approvers file |
 | `signature_invalid` | The namespace, the hash or the Ed25519 signature is wrong, or a hardware-key signature lacks the user-presence flag |
@@ -755,6 +756,8 @@ The gate of the gateway already refuses a plan for a target with another helper,
 The helper verifies with `ed25519-dalek` (BSD-3-Clause, `verify_strict`) and `sha2`, and parses `SSHSIG` and the OpenSSH public key form in `crates/protocol`.
 For a hardware key, the signed message is the SHA-256 of the key's application string, the flags byte, the counter and the SHA-256 of the `SSHSIG` data, as OpenSSH defines it.
 The host keys are the files `/etc/ssh/ssh_host_*_key.pub` of any key type, read with no link on the path and at most 16 KiB each.
+The unit of the firewall fix binds each path by its name, and systemd takes no pattern there.
+So that service sees only the three names that `ssh-keygen -A` makes, and it refuses a plan for a host key in another file before any change.
 Their fingerprint is the SHA-256 of the decoded blob, as `ssh-keygen -l` prints it.
 The claim of the nonce is the first change under the lock.
 Two checks come before it: the folder of the kind is not on a read-only file system, and no folder of the names is lost.
@@ -1908,7 +1911,9 @@ The first libseccomp of Ubuntu 20.04 does not know `openat2`, so the filter refu
     `reverse` needs the saved state in `/var/lib/seawall-target/firewall/<plan id>`, and `helper/install.md` gives the removal by hand for a plan that lost it.
 *   **The loader is a mode of the helper.** The unit runs `seawall-helper load-tables`, not `nft -f` in a shell line.
     So the load uses the helper's file access with no link on the path, its owner and mode checks, its table names and its lock.
-    Each file goes to `nft -f -`, and the table must then be loaded, because `nft` accepts an empty file.
+    Each file belongs to the account of the firewall fix, so root compares its text with the one of the recipe first and gives `nft` no other text ("The service of the firewall fix" in [seawall.md](seawall.md)).
+    The text goes to `nft -f -`, and the table must then be loaded.
+    The mode looks at 256 table files at most, because that account can make any number of them and the network waits for the load.
     A file that fails does not stop the others.
     The mode then exits 1 with one line that names each table that is not loaded, with its port and the reason.
     The port comes from the table file, also from one that fails its checks, and is used in the line only.
@@ -1964,8 +1969,8 @@ The first libseccomp of Ubuntu 20.04 does not know `openat2`, so the filter refu
 *   **Loads in place.** Both modes give `nft` the line `flush table inet <table>` where the file has `delete table inet <table>`, so a loaded chain and its policy stay during the load.
     They do so only for a text that is whole: it has the two first lines and ends with the last `}` of the table.
     The flush form of a cut text empties a loaded chain, and the chain then drops all new traffic.
-    `load-tables` gives `nft` any other text as it is written, and also a whole text whose flush form `nft` refuses, such as for a loaded chain with another priority.
-    `load-ruleset` leaves out a text that is not whole.
+    `load-tables` gives `nft` the text with `delete table` when `nft` refuses the flush form, such as for a loaded chain with another priority.
+    Neither mode uses a text that is not whole, because it is not the one of the recipe.
 *   **The stock command is the fallback.** After any exit code but 0, the shell line of the drop-in runs the stock command, and the exit code of that command counts.
     This covers a helper that is missing, older, killed or hung, a lock that is held, and an error in the operator's file or an `include` in one outside `/etc`.
     So the service never loses the operator's rules because of Seawall, and the `load-tables` lines then bring the tables back.
@@ -2745,7 +2750,7 @@ After a failed case, the program also reads the state of the apt jobs of the `de
 | `way-in` | On each machine: the sockets have the state, group and mode of helper/install.md. `seawall-read`, `seawall-write` and `nobody` reach only the sockets of their own, and no account can change its key file or login folder. A killed service gives exit 4. A live one has a time limit of 5 minutes. After 300 connections in 2 seconds, `seawall-check.socket` is active and answers | built |
 | `way-in-cut` | On each `planted` machine: the SSH connection of a signed `apply` with a guard delay breaks while the `apply` waits for the lock. The change appears, and the timer reverses it | built |
 | `way-in-old` | On one `planted` machine, with the key lines, the `sudo` rule and the home folders of an earlier version beside the new helper: every call over SSH exits 64 with the reason. The case puts the new way in back | built |
-| `check-service` | On each machine: a batch of every built fact through `seawall-check.socket` has the statuses and values of the helper as root, with closed files, an sshd drop-in of mode 0600, a home folder in `/var/tmp` and a folder of `PATH` in `/tmp`. A service whose inner control group is named `ssh.service` keeps its own name in `listening_ports`. The three readers refuse each word and path outside their lists, and a closed path gives "cannot read". A service with one right too many or too few, another user or no filter answers `sandbox_missing`. An attack program in the place of the helper can do exactly what the table of docs/threat-model.md says | built |
+| `check-service` | On each machine: a batch of every built fact through `seawall-check.socket` has the statuses and values of the helper as root, with closed files, an sshd drop-in of mode 0600, a home folder in `/var/tmp` and a folder of `PATH` in `/tmp`. A service whose inner control group is named `ssh.service` keeps its own name in `listening_ports`. The three readers refuse each word and path outside their lists, and a closed path gives "cannot read". A service with one right too many or too few, another user or no filter answers `sandbox_missing`, and so does the firewall fix with one capability more, all of `/proc` or the real `/run`. An attack program in the place of the helper, in each service of the reads and in that of the firewall fix, can do exactly what the table of docs/threat-model.md says | built |
 | `two-keys` | Two `config_set` plans on two keys of `login.defs`: the second gets `busy` until the first is confirmed, and each reverse restores its own bytes | not built yet |
 | `group-run` | Three signed plans with a forced health failure in the second: the first applied, the second reversed, the third `not_started` | not built yet |
 | `allow-file` | With an allow file that lists one setting id, the helper refuses another with `not_allowed_here`. An invalid allow file refuses every `apply` | not built yet |

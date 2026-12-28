@@ -288,7 +288,7 @@ Each response of the command line must have a fingerprint.
 | `reverse` | `fix reverse` of each of those plans | The plan state is `reversed`. The fact equals its value before the plan, and `pending` does not list the plan id |
 | `decline` | One planted machine after the other. For each of those checks: `fix plan`, `fix export` and a signature, then `fix_decline`, the signed `fix_approve`, the commands of `fix manual` as root, and `seawall check --target`. Then a restart of the gateway, each `fix_approve` again, one more check and the printed undo | The state is `declined`, and the approval is refused with `plan_not_pending`. `fix manual` prints the text whose SHA-256 the request had. The check is `clean`, and its entry has the plan in `not_changed_by_seawall`. After the restart, the approval is refused with `unknown_plan`, and the text output still says since when Seawall did not make the change. After the undo, each fact equals its value before the plan, and no file of the commands is left |
 | `health-fails` | With `gateway-changed`, `fix plan` and `fix approve` for each of those checks on each planted machine | `fix approve` exits 1. The plan state is `reversed`, and the one `ssh_reconnect` line failed with `timeout`. The fact equals its value before the plan, and `pending` does not list the plan id |
-| `guard-reverse` | On each planted machine, `ssh_disable_password_login`, `account_lock guest` and `firewall_restrict_port 8080 10.0.0.0/8`, applied as `seawall-write` with a guard delay of 30 seconds and no `confirm` | Each apply exits 0, and each fact changes. Within 120 seconds of the last apply, `pending` lists none of the plan ids, and each fact equals its value before the apply. The case reads `pending` every 5 seconds |
+| `guard-reverse` | On each planted machine, `ssh_disable_password_login`, `account_lock guest` and `firewall_restrict_port 8080 10.0.0.0/8`, applied as `seawall-write` with a guard delay of 30 seconds and no `confirm` | Each apply exits 0, and each fact changes. Within 120 seconds of the last apply, `pending` lists none of the plan ids, and each fact equals its value before the apply. Then root applies the firewall step with no service, and the same holds for it. The case reads `pending` every 5 seconds |
 | `firewall-persist` | On all planted machines at the same time, `firewall_restrict_port 8080 10.0.0.0/8`, applied as `seawall-write` with a guard delay of 600 seconds. First with a reboot before `confirm`, then with `confirm` and a reboot, then with `reverse` and a reboot | The port is open after the first reboot, `confirm` exits 1 and `reverse` exits 0. The port is restricted after the second reboot, after a start, a reload, a restart and a stop of `nftables.service`, and in each of 2000 reads while the table is replaced. After `reverse` and the third reboot, the port is open, and neither the table nor its files are left |
 | `firewall-reload` | On each planted machine, the same step, confirmed. Then [src/reload.py](src/reload.py) runs as root on all planted machines at the same time. It reloads and restarts `nftables.service` while it opens connections to port 8080 from an address outside the list. It then goes through the faults below | The script ends with success and `end` as the last line of its result file. No connection gets through and no read of `listening 8080` gives `allowed`. After `reverse`, the port is open and the table file is gone |
 | `state-kinds` | On each planted machine, a signed block for each of the three steps of `guard-reverse`. First each block with the words of each other step, then `apply cancel` of each block. Then a new block for each step, applied as `seawall-write` with a guard delay of 600 seconds and reversed | Each call with the words of another step exits 64 with `plan_mismatch`, and `inspect nonce` of the block prints `unused`. After `apply cancel`, it prints `used`. Each applied plan has its folders and files in the folders of its kind, with the expected owner, mode and type. `seawall-read`, `seawall-write` and `nobody` cannot open the lock file, and they see the names of the plans. `pending` lists each plan until its `reverse`, and each fact then equals its value before the apply |
@@ -470,7 +470,7 @@ Each step below runs through the admin channel, unless it names SSH.
 2.  `seawall-read`, `seawall-write` and `nobody` each send one call to the socket of the checks and to each fix socket.
     The account of a socket gets the answer of the service.
     Any other account gets `Permission denied` and exit 1.
-    A script then connects to the four inner sockets as each account, and only `seawall-check` gets a connection.
+    A script then connects to the four inner sockets of the reads as each account, and only `seawall-check` gets a connection.
 3.  Each account tries to overwrite, remove and rename its key file and its folders.
     Every try must fail, and the file must stay the same.
 4.  A script holds the lock of the helper and starts a `reverse` as `seawall-write`, which then waits.
@@ -512,11 +512,20 @@ The case then puts the new way in back and checks it as in step 1 of `way-in`, a
     It also gives an include of rsyslog a closed file outside the list, and the check service must say that it cannot read it.
 3.  A script starts the check service and the file reader with one right too many, as another user and without the filter of system calls.
     It also starts the SSH reader and the firewall reader without their right.
+    Last, it starts the firewall fix with another capability, as root, with all of `/proc` and with the `/run` of the machine.
     Each must answer `sandbox_missing`.
-4.  A script puts an attack program in the place of the helper in the five services of the reads.
-    The program must be able to do exactly what the table in [docs/threat-model.md](../../docs/threat-model.md), "What the services of the reads can do", says.
+4.  A script puts an attack program in the place of the helper.
+    It does this in the five services of the reads and in the service of the firewall fix.
+    The program must be able to do exactly what the table in [docs/threat-model.md](../../docs/threat-model.md), "What the services on a target can do", says.
     It tries each path also through the root folder of a check service and of each reader that run.
     The script closes `/etc/shadow` and its copies, `/etc/sudoers`, `/boot/grub/grub.cfg` and `opasswd` to other accounts while it runs, because a planted machine has them open.
+    It plants keys and sockets of root in `/etc`, in `/run` and in a new folder of `/`, which no unit names.
+    Two processes of root run during the attack: `systemd-localed`, and one with the rights of `seawall-firewall.service`.
+    The program tries to read files and memory through them.
+    When one of the two does not run, the case fails, because a "no" of the program shows nothing then.
+    The program tries two ways to have systemd start a unit: `systemctl`, and a message about a new device, as udev sends it.
+    The script looks whether the planted unit of the device runs.
+    In the root service it must run.
     The script also prints `kernel.yama.ptrace_scope`, which decides the four rows on the memory of a process.
 
 The case puts everything back, also after a failure.
