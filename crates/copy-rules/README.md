@@ -1,0 +1,114 @@
+# crates/copy-rules
+
+This crate decides which files of a server can go into a copy. It reads the rules of one server, `copy.toml`, and a folder with the files of the server. Each path gets one class and the reason. The crate also writes the lines of the card that an approver reads before signing.
+
+It implements "What is copied" and "The card" of [docs/designs/copies.md](../../docs/designs/copies.md), and the part of "Finding and replacing" that checks the rules. The copy of a server is not built yet, and no program uses the rules or the classes. [crates/model](../model/README.md) uses the check for a private key, `forms::has_private_key`.
+
+The crate changes no file, opens no network connection and starts no program.
+
+## Rules
+
+The file holds one `[[server]]` entry. Only `name` is required, so rules with nothing else are valid.
+
+```toml
+[[server]]
+name = "web1"
+folders = ["/srv/app"]
+files = ["/opt/tool/run"]
+also = [{ folder = "/srv/app/lists", kinds = [".csv"] }]
+own = ["192.0.2.0/24"]
+keep_name = ["shop"]
+keep = [{ file = "/srv/app/app.ini", key = "mode" }]
+secret_at = [{ file = "/srv/app/app.ini", key = "pin" }]
+not_secret = [{ file = "/srv/app/app.ini", key = "greeting", value = "hello" }]
+pair = [[{ file = "/srv/app/app.ini", key = "token" }, { file = "/srv/app/job.ini", key = "token" }]]
+archive = [{ url = "https://deb.example.net/shop", suite = "stable", components = ["main"], key = "<fingerprint of 40 or 64 hex digits>" }]
+```
+
+| Key | What it says |
+| --- | --- |
+| `name` | The name of the server in the scope file |
+| `folders` | Program code and settings in this folder leave |
+| `files` | This one file leaves |
+| `also` | Files of this kind leave too, in a folder that `folders` opens |
+| `own` | A public address or network of the operator, which stays readable. A network has no host bits and is never `/0` |
+| `keep_name` | An account name that stays readable |
+| `keep` | A value that nothing can classify, and that stays as it is |
+| `secret_at` | A place for a secret |
+| `not_secret` | A value that is no secret. `value` is required. `key` is left out only for a text without keys |
+| `pair` | Two places with the same secret |
+| `archive` | A package archive with the key that signs it |
+
+An unknown key, a second server and a rule that stands twice are errors. The text has at most 256 KiB. An error names the line and never quotes the rules.
+
+No rule can open these places:
+
+*   A secret store, such as `/etc/shadow`, `/etc/ssl/private`, a `.ssh` folder or a file `*.key`.
+*   A raw database folder, such as `/var/lib/mysql`.
+*   A place that is never copied, such as `/proc`, `/tmp` or the state of Seawall.
+*   A folder that holds one of them, such as `/etc` or `/var`.
+*   `/home` as a whole. A folder below `/home` also needs root on the server.
+
+## Classes
+
+| Class | What it is |
+| --- | --- |
+| A | A file of an installed package. It has a word: "same", "changed" or "judged" |
+| B | Known settings |
+| C | A secret store |
+| D | A file of an own program that the rules let out |
+| E | Data |
+| F | Everything else |
+
+"What is copied" of the design gives the order in which the classes are tried. Three rules hold at every step:
+
+*   A path that no list and no rule names is F.
+*   The content of a file only takes away. A file with a private key is C, whatever the rules say.
+*   Nothing follows a link. A link has the class of its own place, and its target shows only as a class.
+
+The word "judged" means that the file has a place for a secret. The path and the rules decide it before the file is opened, so the word never depends on a secret there.
+
+## Use
+
+```rust
+let rules = Rules::parse(&text, Family::Debian)?;
+let card = rules.card();
+let listing = rules.for_server(&shown_homes)?.read(root)?;
+let look = listing.look();
+```
+
+*   `shown_homes` holds the folders below `/home` that root on the server has opened. The caller fills it. A rule for any other place below `/home` is refused.
+*   `listing.reports()` names each rule whose place is missing, is a link or is of another kind.
+*   `look` gives the names of the files that leave through `folders`, `files` and `also`. For every other file it gives the folder, the class, the ending from a closed list and the number. Files below a data place count at its top folder. So a look shows no name of a person below `/home`.
+*   An error of `read` can depend on the content of a file, such as a key that stands twice. A program that reads a server treats each error as a stop and does not pass it on.
+
+## Limits
+
+*   The folder must not change during a read. A live server needs a reader of its own, which is not built yet.
+*   Class B does not say that a parser for the file exists.
+*   The crate looks for private keys in text form only. A password hash or another secret inside a program file is not found. When a token in a program file of a package changes, its word goes from "same" to "changed".
+*   Outside `/etc`, a settings file of a package is "judged" only when its kind or its name is on a list.
+*   A raw database folder outside the fixed places is known only by a file `PG_VERSION`, `ibdata1` or `aria_log_control`. A folder of another database, or a single database file that was copied elsewhere, is not recognized.
+*   Only Debian and Ubuntu are supported. The Red Hat family is refused.
+
+## Files
+
+*   [src/rules.rs](src/rules.rs): the form of `copy.toml`, its checks and the rules for one server.
+*   [src/card.rs](src/card.rs): the line of each rule on the card. A new kind of rule does not build without its line.
+*   [src/path.rs](src/path.rs): the form of a path, and the folders that moved below `/usr`.
+*   [src/places.rs](src/places.rs): the closed lists of places, names and kinds of files.
+*   [src/accounts.rs](src/accounts.rs): the account names that say nothing about a person.
+*   [src/forms.rs](src/forms.rs): the forms of a private key and of a password hash.
+*   [src/class.rs](src/class.rs): the classes, the words and the reasons.
+*   [src/tree.rs](src/tree.rs): the walk through a folder, and the class of each path.
+*   [src/look.rs](src/look.rs): what a look shows.
+*   [src/system/](src/system/): what differs between the families of systems, with the package lists of `dpkg`.
+*   [tests/](tests/): the rules and the card, the classes, the package lists, and the readers on generated input. Each test makes its server in a temporary folder.
+
+## Test
+
+Run the tests of this crate from the repository root:
+
+```sh
+cargo test -p copy-rules --locked
+```

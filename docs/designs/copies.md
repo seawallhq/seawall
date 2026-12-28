@@ -8,7 +8,7 @@
 
 ## Overview
 
-This document designs copies of servers. Only two parts are in the code: the form and the check of the signed plan ("The signed plan"), and the package shelf, the program `seawall-copy-fetch` ([crates/copy-fetch/README.md](../../crates/copy-fetch/README.md)). Nothing uses them yet. The rest is not built yet, and the present tense below describes the plan.
+This document designs copies of servers. The present tense below describes the plan. Three parts are built. The library `crates/copy-rules/` reads the rules of one server, gives each path of a folder its class, and writes the lines of the card. `crates/protocol/src/copy_block.rs` holds the form and the check of the signed plan ("The signed plan"). The package shelf is the program `seawall-copy-fetch` ([crates/copy-fetch/README.md](../../crates/copy-fetch/README.md)). No program uses the rules, the classes, the signed plan or the shelf yet. `crates/model/` uses the check for a private key from `crates/copy-rules/`. Every other part is not built yet, so nobody can make a copy.
 
 Before a fix goes to a real server, Seawall tries it on a copy of that server:
 
@@ -191,11 +191,28 @@ After the signature, the copy machine starts an empty virtual machine and tests 
 | E. Data: rows, `/home`, uploads, mail, logs, backups, caches | How many, of which type. A person can name one table or one folder that leaves | Made-up data of the same shape |
 | F. Everything else | Folder, ending and number | Nothing. The gap is listed |
 
-*   **No checksum of a file leaves the server**, because a checksum of a file with a short password lets somebody test guesses. "Same" means "as its package installed it", and not "public". A file with a place for a secret is always "judged".
+*   **No checksum of a file leaves the server**, because a checksum of a file with a short password lets somebody test guesses. "Same" means "as its package installed it", and not "public". A file with a place for a secret is always "judged". That is decided from the path and the rules alone. "Changed" also covers a file for which the package recorded nothing, such as a link. Seawall compares the MD5 that `dpkg` recorded, because `dpkg` records no other checksum. The crate `md-5` computes it.
 *   **Public is only what the copy machine finds in a signed list** of Debian, of Ubuntu or of an archive that the rules name. The content of a "same" file comes from there and never from the server.
 *   **A look gives names only for files that otherwise leave.** For all others it gives the folder, the ending from a closed list and the number, and never a size. For files that stay because they hold a private key, it gives only the folder and the number too. It does not say whether the server stops a copy.
-*   **Links leave as links.** The reader never opens a link and never walks through one, except from `/bin`, `/sbin`, `/lib` and `/lib64` to the folders below `/usr`. The target is judged as a path of its own. The build makes a link only when its target exists in the copy, or when it points to `/dev/null`, which switches a unit off. Every other link is a gap on the list.
+*   **Links leave as links.** The reader never opens a link and never walks through one, except from `/bin`, `/sbin`, `/lib`, `/lib32`, `/lib64` and `/libx32` to the folders below `/usr`. The target is judged as a path of its own. The build makes a link only when its target exists in the copy, or when it points to `/dev/null`, which switches a unit off. Every other link is a gap on the list.
 *   **Never copied:** `/proc`, `/sys`, `/dev`, `/run`, `/tmp`, swap, core dumps, the state of Seawall and its approvers file. The copy gets a fresh install of the same helper with new keys.
+
+**The order of the answers.** Several rows of the table can fit one path. The first of these that fits counts:
+
+1.  A place that is never copied, and a socket, a pipe or a device: F.
+2.  A secret store, by its place or by the name of the file: C. A file of a package that only its name makes a secret store, and that lies in no named folder, is A and "judged".
+3.  A raw database folder: E. It is known by its place, or by a file `PG_VERSION`, `ibdata1` or `aria_log_control` in it. No rule opens it.
+4.  A file that the rules name: B when its place or its kind is one of settings, else D.
+5.  A folder of a known framework for uploads, caches, sessions or logs, or a `.git` folder, inside a named folder: E, whatever `also` says.
+6.  A known place of settings: B. A file of a package there is A when it is "same" and has no place for a secret.
+7.  A folder that the rules name: D for program code, settings and the kinds of `also`, E for data and texts, F for every other kind.
+8.  A file of an installed package: A.
+9.  A place for data, such as `/home`, `/var/log` or a volume: E.
+10. Everything else: F.
+
+After that, the content of a file can only take it away. A file with a private key is C. A compiled program that the rules do not name, or a file over 32 MiB, is F. A second name (hard link) of a file in a secret store or a database has the class of the first. When a link moves a secret store, a database or `/home` to another folder, that folder keeps the class of the place.
+
+**The families of systems.** The lists of the installed packages, the form of an archive and the form of its key stand behind one interface, by family. The family of Debian and Ubuntu is built. The Red Hat family is refused.
 
 **Host names, domains and the server's own addresses stay real**, and so do port numbers and the names of other servers. So the settings work without a change, and a reader of the copy learns whose server it is. A domain can also be the name of a person. The card says so. The signed list `own` names the operator's public addresses. Every other public address can point to a person and is replaced: one network by one stand-in network of the same size from `198.18.0.0/15` or `2001:db8::/32`, and an address inside it by a random place there. Private ranges and ranges larger than a /16 stay. When the block is full, no copy is made (`address_block_full`), and the operator puts networks that are no secret into `own`. One IPv6 network of size /32 fills the whole block, so a server that names the large networks of a provider needs this.
 
@@ -422,7 +439,7 @@ The sorter reads everything that can leave three times. The first pass collects 
 
 Comments are dropped. The operator can add a value that is not clear to the rules (`keep`), and the search still runs over it.
 
-**Values that are not searched elsewhere** are words such as `null`, `yes` or `0`, a closed list of well-known sample texts such as `changeme`, and a value with a signed `not_secret`. A real password that is such a sample text stays readable where it stands a second time, and the card says so. A line `not_secret` names the file, the key and the value. Any other value at this place later is a stop.
+**Values that are not searched elsewhere** are words such as `null`, `yes` or `0`, a closed list of well-known sample texts such as `changeme`, and a value with a signed `not_secret`. A real password that is such a sample text stays readable where it stands a second time, and the card says so. A line `not_secret` names the file, the value and, where the text has one, the key. When the key stands twice in the file, or a value without a key does, the line is refused. Any other value at this place later is a stop.
 
 #### Files of own programs
 
@@ -853,14 +870,14 @@ Paths are relative to the repository root.
 
 ### Target Files to Create/Modify
 
-*   **Rules and sorter:** `crates/copy-rules/` (Create) holds the rules, the classes, the formats, the search and the lines for the card. The form rules of `crates/model/src/filter.rs` move to a place that both use.
+*   **Rules and sorter:** `crates/copy-rules/` holds the rules, the classes and the lines for the card, which are built, and the formats and the search, which are not built yet. The check for a private key moved there from `crates/model/src/filter.rs`. The other form rules of that file move with the sorter.
 *   **Signed plan:** `crates/protocol/src/copy_block.rs` (Create) and `src/sshsig.rs` (Modify). The lists of what matters for a fix stand beside `src/steps.rs` and `src/recipe.rs`.
 *   **Server:** `crates/copy-source/` (Create) is the program `seawall-copy-source`. `helper/` gets its units and install steps. `crates/xtask/` builds and compares it. The accounts of the part join `checks-library/accounts.toml` and the lists that no fix touches.
 *   **Copy machine:** `crates/copyd/`, `crates/copy-pull/`, `crates/copy-fetch/`, `crates/copy-net/` and `crates/copy-guest/` (Create), with units in `packaging/` and steps in `docs/install.md`. `crates/copy-guest/` holds the programs that run inside a copy: the wire test, the build, made-up rows and the second scanner.
 *   **Tool:** `crates/gateway/src/copy_flow.rs` and `copy_compare.rs` (Create), the trial mode in `crates/gateway/` and `crates/executor/` (Modify), and `crates/cli/src/commands/copy.rs` (Create).
 *   **Record:** `crates/evidence/src/event.rs`, `scripts/verify_chain.py` and `docs/evidence-schema.md` (Modify).
 *   **Tests:** `range/` and `crates/range-test/` (Modify), `specs/Copy.tla` and `.github/workflows/copies.yml` (Create). `scripts/check-integration.sh` and `.github/workflows/integration.yml` are gate files, so each change to them stands alone and needs the owner's acceptance.
-*   **Dependencies:** `smoltcp` is new, with its license in `deny.toml`. `rcgen` moves from the tests into a product program, for the certificates. `docs/dependencies.md` names both.
+*   **Dependencies:** `md-5` 0.11.0 is in `crates/copy-rules/`. `smoltcp` is new, with its license in `deny.toml`. `rcgen` moves from the tests into a product program, for the certificates. `docs/dependencies.md` names each one when a crate uses it.
 
 No person can copy a real server before the second scanner, the cancel, the check and the removal of `seawall-copy-source` work. Until then, only tests make copies, of test servers and with test keys.
 

@@ -1815,7 +1815,8 @@ Crate order, each depending only on those before it: `evidence`.
 `protocol`.
 `advisories` (uses `protocol`).
 `checks` (uses `advisories` and `protocol`).
-`model` (uses `checks`).
+`copy-rules` (uses `protocol`).
+`model` (uses `checks` and `copy-rules`).
 `modeld` (uses `model`).
 `domain` (uses `protocol`).
 `range-stubs` (uses `domain`).
@@ -1831,7 +1832,7 @@ Crate order, each depending only on those before it: `evidence`.
 `library-tool` (uses `advisories`, `checks` and `protocol`).
 `fetch` (uses `advisories` and `protocol`).
 `record-trace` and `xtask` (use none).
-`generated-input` (uses none), which the tests of `protocol`, `advisories`, `checks`, `domain` and `lock-lab` use.
+`generated-input` (uses none), which the tests of `protocol`, `advisories`, `checks`, `copy-rules`, `domain` and `lock-lab` use.
 `lock-lab` (uses none).
 
 ### Target Files to Create/Modify

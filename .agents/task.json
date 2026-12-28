@@ -11,7 +11,8 @@
     "docs/designs/check_library_advisories.md",
     "docs/designs/check_library_profiles.md",
     "docs/designs/domain_assessment.md",
-    "docs/designs/models_local_operation.md"
+    "docs/designs/models_local_operation.md",
+    "docs/designs/copies.md"
   ],
   "scripts": {
     "check": "scripts/check.sh",

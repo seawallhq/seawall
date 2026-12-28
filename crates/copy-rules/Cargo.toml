@@ -1,0 +1,18 @@
+[package]
+name = "copy-rules"
+version = "0.0.0"
+publish = false
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+md-5 = "0.11.0"
+nix = { version = "0.32.0", features = ["fs"] }
+protocol = { path = "../protocol" }
+serde = { version = "1.0.230", features = ["derive"] }
+toml = { version = "1.2.3", default-features = false, features = ["std", "parse", "serde"] }
+
+[dev-dependencies]
+generated-input = { path = "../generated-input" }
+nix = { version = "0.32.0", features = ["fs"] }

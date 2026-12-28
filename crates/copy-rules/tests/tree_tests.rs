@@ -1,0 +1,478 @@
+//! The class of each path of a made-up server.
+
+mod common;
+
+use std::fs;
+use std::os::unix::fs::PermissionsExt;
+
+use common::{Server, entry, private_key, problems, rules};
+use copy_rules::class::{Class, Reason, Word};
+use copy_rules::look::Count;
+use copy_rules::tree::Problem;
+use nix::sys::stat::Mode;
+use nix::unistd::mkfifo;
+
+#[path = "../../cli/tests/support/skip.rs"]
+mod skip;
+
+const APP: &str = "folders = [\"/srv/app\"]\n";
+
+#[test]
+fn each_path_has_its_class() {
+    let server = Server::new();
+    server.package(
+        "shop",
+        &[
+            ("/etc/nginx/mime.types", "types\n"),
+            ("/etc/nginx/nginx.conf", "worker\n"),
+            ("/srv/app/packaged.php", "code\n"),
+            ("/usr/share/shop/example.key", "sample\n"),
+            ("/usr/share/shop/run.php", "code\n"),
+            ("/var/cache/shop/list", "list\n"),
+        ],
+        "",
+    );
+    for path in [
+        "/etc/security/opasswd",
+        "/etc/shadow-",
+        "/etc/ssl/private/web.pem",
+        "/etc/unknown.conf",
+        "/home/anna/letter.txt",
+        "/opt/stray.php",
+        "/opt/tool.ini",
+        "/opt/tool.sh",
+        "/srv/app/.env.local",
+        "/srv/app/.git/config.php",
+        "/srv/app/.ssh/config",
+        "/srv/app/bad\nname.php",
+        "/srv/app/index.php",
+        "/srv/app/libx.so.1",
+        "/srv/app/list.csv",
+        "/srv/app/lists/list.csv",
+        "/srv/app/old/PG_VERSION",
+        "/srv/app/old/dump.php",
+        "/srv/app/server.key",
+        "/srv/app/shop.service",
+        "/srv/app/uploads/a.csv",
+        "/srv/app/uploads/a.php",
+        "/srv/app/what",
+        "/tmp/not-entered",
+        "/var/lib/mysql/ibdata1",
+        "/var/lib/mysql/shop/a.php",
+    ] {
+        server.file(path, "text\n");
+    }
+    server.link("/etc/nginx/enabled", "nginx.conf");
+    server.link("/srv/app/current", "index.php");
+    mkfifo(&server.at("/srv/app/x.php"), Mode::S_IRWXU).expect("a pipe");
+    let listing = server.listing(
+        "folders = [\"/srv/app\"]\n\
+         files = [\"/opt/tool.ini\", \"/opt/tool.sh\", \"/srv/app/uploads/a.php\"]\n\
+         also = [{ folder = \"/srv/app/lists\", kinds = [\".csv\"] },\n\
+                 { folder = \"/srv/app/uploads\", kinds = [\".csv\"] }]\n",
+    );
+    let expected = "
+A /
+F /etc
+B /etc/nginx
+B /etc/nginx/enabled
+A /etc/nginx/mime.types
+B /etc/nginx/nginx.conf
+F /etc/security
+C /etc/security/opasswd
+C /etc/shadow-
+F /etc/ssl
+C /etc/ssl/private
+C /etc/ssl/private/web.pem
+F /etc/unknown.conf
+E /home
+E /home/anna
+E /home/anna/letter.txt
+F /opt
+F /opt/stray.php
+B /opt/tool.ini
+D /opt/tool.sh
+F /srv
+D /srv/app
+D /srv/app/.env.local
+E /srv/app/.git
+E /srv/app/.git/config.php
+C /srv/app/.ssh
+C /srv/app/.ssh/config
+F /srv/app/bad\\nname.php
+D /srv/app/current
+D /srv/app/index.php
+F /srv/app/libx.so.1
+E /srv/app/list.csv
+D /srv/app/lists
+D /srv/app/lists/list.csv
+E /srv/app/old
+E /srv/app/old/PG_VERSION
+E /srv/app/old/dump.php
+D /srv/app/packaged.php
+C /srv/app/server.key
+F /srv/app/shop.service
+E /srv/app/uploads
+E /srv/app/uploads/a.csv
+D /srv/app/uploads/a.php
+F /srv/app/what
+F /srv/app/x.php
+F /tmp
+F /usr
+F /usr/share
+F /usr/share/base
+A /usr/share/base/readme
+F /usr/share/shop
+A /usr/share/shop/example.key
+A /usr/share/shop/run.php
+F /var
+E /var/cache
+E /var/cache/shop
+A /var/cache/shop/list
+F /var/lib
+F /var/lib/dpkg
+F /var/lib/dpkg/diversions
+F /var/lib/dpkg/info
+F /var/lib/dpkg/info/base.list
+F /var/lib/dpkg/info/base.md5sums
+F /var/lib/dpkg/info/shop.list
+F /var/lib/dpkg/info/shop.md5sums
+F /var/lib/dpkg/status
+F /var/lib/dpkg/updates
+E /var/lib/mysql
+E /var/lib/mysql/ibdata1
+E /var/lib/mysql/shop
+E /var/lib/mysql/shop/a.php
+";
+    let mut found: Vec<String> = listing
+        .entries()
+        .iter()
+        .map(|e| {
+            let path = e.path().display().to_string().replace('\n', "\\n");
+            format!("{:?} {path}", e.class())
+        })
+        .collect();
+    let mut expected: Vec<&str> = expected.trim().lines().collect();
+    // Sorted as text on both sides, because a tree sorts by the parts of a path.
+    found.sort();
+    expected.sort();
+    assert_eq!(found, expected);
+}
+
+#[test]
+fn content_takes_away() {
+    let server = Server::new();
+    let key = private_key();
+    server.file("/srv/app/key.php", format!("<?php\n$a = '\n{key}';\n"));
+    let wide: Vec<u8> = key.bytes().flat_map(|byte| [byte, 0]).collect();
+    server.file("/srv/app/wide.ini", wide);
+    server.file("/etc/nginx/key.conf", &key);
+    server.file("/srv/app/named.sh", &key);
+    server.file("/srv/app/program.sh", b"\x7fELF...");
+    server.file("/srv/app/named", b"\x7fELF...");
+    let large = fs::File::create(server.at("/srv/app/large.sql")).expect("a file");
+    large.set_len((32 << 20) + 1).expect("a length");
+    server.file("/etc/shadow", "anna:made up\n");
+    server.file("/var/lib/mysql/a.frm", "rows\n");
+    let link = |from: &str, to: &str| fs::hard_link(server.at(from), server.at(to)).expect("link");
+    link("/etc/shadow", "/srv/app/shadow.php");
+    link("/var/lib/mysql/a.frm", "/srv/app/rows.php");
+    let files = "files = [\"/srv/app/large.sql\", \"/srv/app/named\", \"/srv/app/named.sh\"]\n";
+    let listing = server.listing(&format!("{APP}{files}"));
+    for (path, class, reason) in [
+        ("/srv/app/key.php", Class::C, Reason::PrivateKey),
+        ("/srv/app/wide.ini", Class::C, Reason::PrivateKey),
+        ("/etc/nginx/key.conf", Class::C, Reason::PrivateKey),
+        ("/srv/app/named.sh", Class::C, Reason::PrivateKey),
+        ("/srv/app/program.sh", Class::F, Reason::Compiled),
+        ("/srv/app/named", Class::D, Reason::NamedFile),
+        ("/srv/app/large.sql", Class::F, Reason::TooLarge),
+        ("/srv/app/shadow.php", Class::C, Reason::LinkedSecret),
+        ("/srv/app/rows.php", Class::E, Reason::LinkedDatabase),
+    ] {
+        let entry = entry(&listing, path);
+        assert_eq!((entry.class(), entry.reason()), (class, reason), "{path}");
+    }
+}
+
+#[test]
+fn links() {
+    let server = Server::new();
+    server.file("/etc/shadow", "anna:made up\n");
+    server.file("/srv/app/a.php", "code\n");
+    for (path, target, class, of_target) in [
+        (
+            "/etc/systemd/system/a.service",
+            "/dev/null",
+            Class::B,
+            Class::F,
+        ),
+        ("/srv/app/hashes.php", "/etc/shadow", Class::D, Class::C),
+        ("/srv/app/server.key", "../app/./a.php", Class::D, Class::D),
+        ("/srv/app/gone", "/home/anna/a.php", Class::D, Class::E),
+        (
+            "/etc/letsencrypt/live/web/privkey.pem",
+            "../../archive/web/privkey1.pem",
+            Class::B,
+            Class::C,
+        ),
+        ("/opt/app", "/srv/app", Class::F, Class::D),
+    ] {
+        server.link(path, target);
+        let listing = server.listing(APP);
+        let entry = entry(&listing, path);
+        assert_eq!(entry.class(), class, "{path}");
+        assert_eq!(entry.target(), Some(of_target), "{path}");
+        assert!(!format!("{entry:?}").contains(target), "{path}");
+    }
+}
+
+/// A link moves a place with a guard to another disk, and the rules name the other disk.
+#[test]
+fn moved_places_keep_their_class() {
+    let server = Server::new();
+    server.file("/data/home/anna/app/a.php", "code\n");
+    server.file("/disk/backups/shadow.bak", "hash\n");
+    server.file("/data/redis/a.php", "rows\n");
+    server.link("/home", "data/home");
+    server.link("/var/backups", "/data/backups");
+    server.link("/data/backups", "../disk/backups");
+    server.link("/var/lib/redis", "/data/redis");
+    let listing = server.listing(
+        "folders = [\"/data/home/anna/app\", \"/data/redis\"]\n\
+         files = [\"/disk/backups/shadow.bak\"]\n",
+    );
+    for (path, class) in [
+        ("/data/home/anna/app/a.php", Class::E),
+        ("/disk/backups/shadow.bak", Class::C),
+        ("/data/redis/a.php", Class::E),
+    ] {
+        assert_eq!(entry(&listing, path).class(), class, "{path}");
+    }
+    let look = format!("{:?}", listing.look());
+    assert!(!look.contains("anna"), "{look}");
+}
+
+#[test]
+fn words() {
+    let read = |password: &str| {
+        let server = Server::new();
+        let default = "password = changeme\n";
+        server.package(
+            "shop",
+            &[
+                ("/usr/share/shop/shop.ini", default),
+                ("/usr/lib/systemd/system/shop.service", default),
+                ("/usr/share/shop/config.php", default),
+                ("/usr/share/shop/pin.txt", default),
+                ("/etc/shop/list", default),
+                ("/etc/shop.list", default),
+                ("/usr/share/shop/run.php", "code\n"),
+                ("/usr/share/shop/edited.php", "code\n"),
+                ("/usr/share/shop/form.php", "code\n"),
+                ("/usr/share/shop/table", default),
+            ],
+            &format!(" /usr/share/shop/table {}", common::sum(default.as_bytes())),
+        );
+        for path in [
+            "/usr/share/shop/shop.ini",
+            "/usr/lib/systemd/system/shop.service",
+            "/usr/share/shop/config.php",
+            "/usr/share/shop/pin.txt",
+            "/etc/shop/list",
+            "/etc/shop.list",
+            "/usr/share/shop/table",
+        ] {
+            server.file(path, format!("password = {password}\n"));
+        }
+        server.file("/usr/share/shop/edited.php", "other\n");
+        let sums = "/var/lib/dpkg/info/shop.md5sums";
+        let text = fs::read_to_string(server.at(sums)).expect("the sums");
+        let line = "usr/share/shop/form.php";
+        server.file(sums, text.replace(line, &format!("./{line}")));
+        server.package("bare", &[("/usr/share/bare/run.php", "code\n")], "");
+        fs::remove_file(server.at("/var/lib/dpkg/info/bare.md5sums")).expect("the sums");
+        server.link("/usr/share/bare/link", "run.php");
+        server.add("/var/lib/dpkg/info/bare.list", "/usr/share/bare/link\n");
+        server.listing("secret_at = [{ file = \"/usr/share/shop/pin.txt\", key = \"password\" }]")
+    };
+    // The default of the package, then another value.
+    let listing = read("changeme");
+    assert_eq!(listing, read("48213377"));
+    for (path, word) in [
+        ("/usr/share/shop/shop.ini", Word::Judged),
+        ("/usr/lib/systemd/system/shop.service", Word::Judged),
+        ("/usr/share/shop/config.php", Word::Judged),
+        ("/usr/share/shop/pin.txt", Word::Judged),
+        ("/usr/share/shop/table", Word::Judged),
+        ("/etc/shop.list", Word::Judged),
+        ("/usr/share/shop/run.php", Word::Same),
+        ("/usr/share/shop/edited.php", Word::Changed),
+        ("/usr/share/shop/form.php", Word::Changed),
+        ("/usr/share/bare/run.php", Word::Changed),
+        ("/usr/share/bare/link", Word::Changed),
+    ] {
+        assert_eq!(entry(&listing, path).word(), Some(word), "{path}");
+    }
+}
+
+#[test]
+fn merged_folders() {
+    let server = Server::new();
+    server.package("shop", &[("/usr/lib/shop/run", "code\n")], "");
+    let list = "/var/lib/dpkg/info/shop.list";
+    server.file(list, "/.\n/lib\n/lib/shop/run\n");
+    let sums = format!("{}  lib/shop/run\n", common::sum(b"code\n"));
+    server.file("/var/lib/dpkg/info/shop.md5sums", sums);
+    server.link("/lib", "usr/lib");
+    server.link("/srv/run", "/lib/shop/run");
+    let listing = server.listing("");
+    let run = entry(&listing, "/usr/lib/shop/run");
+    assert_eq!((run.class(), run.word()), (Class::A, Some(Word::Same)));
+    assert_eq!(entry(&listing, "/lib").class(), Class::A);
+    assert_eq!(entry(&listing, "/srv/run").target(), Some(Class::A));
+
+    fs::remove_file(server.at("/lib")).expect("a link");
+    server.folder("/lib");
+    assert!(server.read("").is_err());
+}
+
+#[test]
+fn unreadable_and_missing() {
+    let server = Server::new();
+    server.file("/srv/app/a.ini", "mode = 1\n");
+    server.file("/data/app/a.php", "code\n");
+    server.link("/srv/linked", "/data/app");
+    let keep = |file: &str, key: &str| format!("keep = [{{ file = \"{file}\", key = \"{key}\" }}]");
+    for (rules, problem) in [
+        (
+            "folders = [\"/srv/none\"]".to_string(),
+            Some(Problem::Missing),
+        ),
+        (
+            "files = [\"/srv/none.php\"]".to_string(),
+            Some(Problem::Missing),
+        ),
+        (
+            "folders = [\"/srv/linked\"]".to_string(),
+            Some(Problem::IsLink(Class::F)),
+        ),
+        (
+            "files = [\"/srv/linked/a.php\"]".to_string(),
+            Some(Problem::IsLink(Class::F)),
+        ),
+        (
+            "files = [\"/srv/app\"]".to_string(),
+            Some(Problem::OtherKind),
+        ),
+        (keep("/srv/app/a.ini", "mod"), Some(Problem::MissingKey)),
+        (keep("/srv/app/a.ini", "mode"), None),
+        (
+            "not_secret = [{ file = \"/srv/app/a.ini\", value = \"none\" }]".to_string(),
+            None,
+        ),
+    ] {
+        let listing = server.listing(&rules);
+        assert_eq!(problems(&listing), Vec::from_iter(problem), "{rules}");
+    }
+    for path in ["/srv/app/a.ini", "/srv/app"] {
+        let mode = |mode| fs::set_permissions(server.at(path), fs::Permissions::from_mode(mode));
+        mode(0o000).expect("a mode");
+        let readable = fs::File::open(server.at(path)).is_ok();
+        let result = server.read(APP);
+        mode(0o755).expect("a mode");
+        if readable {
+            skip::skip("this user can read a file without any right");
+            return;
+        }
+        assert!(result.is_err(), "{path}");
+    }
+}
+
+#[test]
+fn not_secret_twice() {
+    let server = Server::new();
+    let rule = |key: &str, value: &str| {
+        format!("not_secret = [{{ file = \"/srv/a.ini\", {key}value = \"{value}\" }}]")
+    };
+    for (text, rule, accepted) in [
+        ("salt = a\n", rule("key = \"salt\", ", "a"), true),
+        (
+            "salt = a\nother_salt = b\n",
+            rule("key = \"salt\", ", "a"),
+            true,
+        ),
+        ("salt = a\nsalt = b\n", rule("key = \"salt\", ", "a"), false),
+        (
+            "salt = a\n# Salt: b\n",
+            rule("key = \"salt\", ", "a"),
+            false,
+        ),
+        (
+            "[a]\nsalt = a\n[b]\nx.salt=b\n",
+            rule("key = \"salt\", ", "a"),
+            false,
+        ),
+        ("blue\n", rule("", "blue"), true),
+        ("blue\nlightblue\n", rule("", "blue"), false),
+        ("aaa\n", rule("", "aa"), false),
+    ] {
+        server.file("/srv/a.ini", text);
+        assert_eq!(server.read(&rule).is_ok(), accepted, "{text}");
+    }
+}
+
+#[test]
+fn look_names_only_what_leaves() {
+    let server = Server::new();
+    let person = "/home/zacharias";
+    for path in [
+        "/home/zacharias/.ssh/id_ed25519",
+        "/home/zacharias/.pgpass",
+        "/home/zacharias/letter.zacharias",
+        "/home/zacharias/app/run.php",
+        "/home/zacharias/app/stays.key",
+        "/srv/app/uploads/zacharias/photo.jpg",
+        "/srv/app/secret-project.csv",
+        "/srv/app/key-of-zacharias.php",
+        "/var/lib/mysql/zacharias/a.ibd",
+    ] {
+        server.file(path, "text\n");
+    }
+    server.file("/srv/app/key-of-zacharias.php", private_key());
+    let rules = rules("folders = [\"/srv/app\", \"/home/zacharias/app\"]");
+    let rules = rules.for_server(&[format!("{person}/app")]).expect("rules");
+    let look = || rules.read(server.root()).expect("a listing").look();
+    let first = look();
+    let paths: Vec<&str> = first.leaving.iter().map(|l| l.path.as_str()).collect();
+    assert_eq!(
+        paths,
+        ["/home/zacharias/app/run.php"],
+        "only the opened folder keeps its path"
+    );
+    let counts = format!("{:?}", first.counts);
+    for hidden in ["zacharias", "project", "key-of"] {
+        assert!(!counts.contains(hidden), "{counts}");
+    }
+    assert!(!format!("{first:?}").contains(&common::sum(b"text\n")));
+    // The ending says which secret a person has.
+    let secret = |count: &&Count| count.class == Class::C;
+    assert!(first.counts.iter().any(|count| secret(&count)));
+    assert!(
+        first
+            .counts
+            .iter()
+            .filter(secret)
+            .all(|c| c.ending.is_none())
+    );
+    let home: u64 = first
+        .counts
+        .iter()
+        .filter(|count| count.folder == "/home")
+        .map(|count| count.number)
+        .sum();
+    assert_eq!(home, 4);
+    server.file("/home/zacharias/letter.zacharias", "a longer text\n");
+    server.file("/srv/app/secret-project.csv", "a longer text\n");
+    assert_eq!(first, look());
+}
