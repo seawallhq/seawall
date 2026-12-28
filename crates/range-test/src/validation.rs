@@ -260,7 +260,7 @@ pub fn log_counts(text: &str) -> Result<(), String> {
 }
 
 /// The planted facts that a restart can change by itself, with the words after `inspect`. Nothing else
-/// may be left out of the comparison. The states of their checks are still compared.
+/// may be left out of the comparison as a whole. The states of their checks are still compared.
 const EXCEPTIONS: [(&str, &str); 2] = [
     (
         "active_units",
@@ -271,6 +271,17 @@ const EXCEPTIONS: [(&str, &str); 2] = [
         "a boot can add a journal file with a new name",
     ),
 ];
+
+/// Two compared facts have lines that a restart changes by itself. [`compared_part`] leaves only those
+/// lines out:
+///
+/// *   A journald that starts with the planted `Storage=volatile` writes to a new folder below
+///     `/run/log/journal`. The running journald of a new range started before that file came.
+/// *   Services such as `avahi-daemon` and `rpc.mountd` listen on ports that are chosen anew at each
+///     start. So only the ports of [`planted_ports`] count.
+const JOURNAL_DIRS: &str = "inspect glob_meta journal_dirs";
+const RUNNING_JOURNAL: &str = "/run/log/journal/";
+const LISTENING_PORTS: &str = "inspect listening_ports";
 
 /// Two reads that no plant has a value for: the port of the planted input of rsyslog, which no program
 /// of a planted machine opens, and the plans that wait on the machine.
@@ -293,6 +304,37 @@ pub fn compared_facts(plants: &Plants, release: &str) -> Result<Vec<String>, Str
         .filter(|fact| EXCEPTIONS.iter().all(|(name, _)| name != fact))
         .collect();
     Ok(facts.iter().map(|fact| format!("inspect {fact}")).collect())
+}
+
+/// The ports that a base plant of the release has in its planted value of `listening_ports`, such as
+/// `tcp 8080`.
+pub fn planted_ports(plants: &Plants, release: &str) -> Result<BTreeSet<String>, String> {
+    let selected = plants
+        .selected(Role::Planted, release, None)
+        .map_err(|e| format!("range/plants.toml: {}", e.message()))?;
+    Ok(selected
+        .iter()
+        .flat_map(|(plant, _)| plant.values())
+        .filter(|value| value.key.fact.name() == "listening_ports")
+        .flat_map(|value| value.planted.iter().flat_map(|text| text.lines()))
+        .map(port_of)
+        .collect())
+}
+
+/// The protocol and the port of a line of `listening_ports`.
+fn port_of(line: &str) -> String {
+    line.split(' ').take(2).collect::<Vec<_>>().join(" ")
+}
+
+/// The part of a compared fact that must be the same again: all of it, but for the lines that
+/// [`JOURNAL_DIRS`] and [`LISTENING_PORTS`] leave out.
+pub fn compared_part(command: &str, value: &str, ports: &BTreeSet<String>) -> String {
+    let counts = |line: &&str| match command {
+        JOURNAL_DIRS => !line.starts_with(RUNNING_JOURNAL),
+        LISTENING_PORTS => ports.contains(&port_of(line)),
+        _ => true,
+    };
+    value.lines().filter(counts).collect::<Vec<_>>().join("\n")
 }
 
 /// The kernel modules that the plants of the release load.
@@ -353,8 +395,8 @@ pub mod linux {
 
     use super::{
         Answer, CLEAN, CONTROL_FAILED, INSIDE_FACTS, Inside, PHASES, PLACES, Phase, SCRIPT, State,
-        compare, compared_facts, end_put_back, log_counts, planted_modules, port_answer,
-        same_state, shown_methods, ssh_answer,
+        compare, compared_facts, compared_part, end_put_back, log_counts, planted_modules,
+        planted_ports, port_answer, same_state, shown_methods, ssh_answer,
     };
     use crate::fixes::linux::{Persist, Reader, approve, fix_spec, plan};
     use crate::fixes::{all_of, ended, line_state, refused_with, shown};
@@ -538,14 +580,12 @@ pub mod linux {
             Ok(out.json)
         }
 
-        /// The check states, the facts of `commands`, the modes of `paths` and the state of the boot
-        /// unit.
-        async fn state(
-            &self,
-            ctx: &Ctx,
-            commands: &[String],
-            paths: &[&str],
-        ) -> Result<State, String> {
+        /// The check states, the compared parts of the planted facts, the modes of `paths` and the
+        /// state of the boot unit.
+        async fn state(&self, ctx: &Ctx, plants: &Plants, paths: &[&str]) -> Result<State, String> {
+            let release = self.release.machines_value();
+            let commands = compared_facts(plants, release)?;
+            let ports = planted_ports(plants, release)?;
             let mut state = State::new();
             let out = self.checked(ctx)?;
             for line in crate::inspect::lines(&out)? {
@@ -558,7 +598,7 @@ pub mod linux {
             let commands: Vec<&str> = commands.iter().map(String::as_str).collect();
             for (command, fact) in commands.iter().zip(self.facts(&commands).await?) {
                 let fact = fact.ok_or_else(|| format!("{}: cannot read {command}", self.name))?;
-                state.insert(command.to_string(), fact);
+                state.insert(command.to_string(), compared_part(command, &fact, &ports));
             }
             for line in self.sh(READ_MODES, paths).await?.lines() {
                 let (mode, path) = line.split_once(' ').unwrap_or((line, ""));
@@ -572,12 +612,9 @@ pub mod linux {
         /// Notes what the machine is like, before the first change.
         async fn note(&self, ctx: &Ctx, plants: &Plants) -> Result<(), String> {
             self.on.at("the notes before the first change");
-            let release = self.release.machines_value();
-            let state = self
-                .state(ctx, &compared_facts(plants, release)?, &MODES)
-                .await?;
+            let state = self.state(ctx, plants, &MODES).await?;
             let modes = self.sh(READ_MODES, &MODES).await?;
-            let modules = planted_modules(plants, release)?;
+            let modules = planted_modules(plants, self.release.machines_value())?;
             let modules: Vec<&str> = modules.iter().map(String::as_str).collect();
             let loaded = self.sh(LOADED, &modules).await?;
             let rsyslog = ["is-active", "--quiet", "rsyslog.service"];
@@ -796,10 +833,7 @@ pub mod linux {
                 done(self.systemctl(&args).await.map(|_| ()));
             }
             let paths: Vec<&str> = modes.iter().skip(1).step_by(2).copied().collect();
-            let now = match compared_facts(plants, self.release.machines_value()) {
-                Ok(commands) => self.state(ctx, &commands, &paths).await,
-                Err(e) => Err(e),
-            };
+            let now = self.state(ctx, plants, &paths).await;
             done(now.and_then(|now| same_state(&before.state, &now)));
             end_put_back(errors, self.unmark())
                 .await
@@ -1065,11 +1099,53 @@ mod tests {
         assert!(same_state(&before, &State::new()).is_err());
     }
 
+    fn plants() -> Plants {
+        let library = Library::built_in().unwrap();
+        Plants::parse(include_str!("../../../range/plants.toml"), &library).unwrap()
+    }
+
+    /// Whether the fact with these two values is as before, on each release.
+    fn is_same(command: &str, before: &str, after: &str) -> bool {
+        let plants = plants();
+        let results = Distribution::ALL.map(|release| {
+            let ports = planted_ports(&plants, release.machines_value()).unwrap();
+            let state = |value: &str| {
+                State::from([(command.into(), compared_part(command, value, &ports))])
+            };
+            same_state(&state(before), &state(after)).is_ok()
+        });
+        assert!(results.iter().all(|r| *r == results[0]), "{results:?}");
+        results[0]
+    }
+
+    #[test]
+    fn a_new_folder_of_the_running_journal_is_no_difference() {
+        let command = "inspect glob_meta journal_dirs";
+        let before = "/run/log/journal directory 2755 root systemd-journal\n\
+            /var/log/journal directory 2757 root systemd-journal";
+        let new =
+            "/run/log/journal/0123456789abcdef0123456789abcdef directory 2750 root systemd-journal";
+        let (run, var) = before.split_once('\n').unwrap();
+        assert!(is_same(command, before, &format!("{run}\n{new}\n{var}")));
+        // The planted mode, and the folder above the new one.
+        assert!(!is_same(command, before, &before.replace("2757", "2755")));
+        assert!(!is_same(command, before, var));
+    }
+
+    #[test]
+    fn a_port_that_a_service_chose_is_no_difference() {
+        let command = "inspect listening_ports";
+        let planted = "tcp 9999 non-local seawall-range-9999.service no";
+        let chosen =
+            |port: &str| format!("{planted}\nudp {port} non-local avahi-daemon.service no");
+        assert!(is_same(command, &chosen("50057"), &chosen("43996")));
+        let gone = chosen("50057").replace(&format!("{planted}\n"), "");
+        assert!(!is_same(command, &chosen("50057"), &gone));
+    }
+
     #[test]
     fn every_planted_fact_is_compared_or_a_named_exception() {
-        let library = Library::built_in().unwrap();
-        let text = include_str!("../../../range/plants.toml");
-        let plants = Plants::parse(text, &library).unwrap();
+        let plants = plants();
         for release in Distribution::ALL.map(Distribution::machines_value) {
             let compared = compared_facts(&plants, release).unwrap();
             let mut left_out = BTreeSet::new();

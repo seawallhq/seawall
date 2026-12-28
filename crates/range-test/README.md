@@ -582,7 +582,11 @@ At its end, also after a failure, the case puts each planted machine back.
 It reverses the fixes that are left and removes its files.
 It loads the planted kernel modules again, starts rsyslog and sets the modes below `/var/log` that a boot changed.
 Then it compares every check state and every planted fact with the ones from before, and names each difference.
-It does not compare two facts, which a restart changes by itself: `active_units` and `glob_meta journal_files`.
+It leaves out what a restart changes by itself:
+
+*   The facts `active_units` and `glob_meta journal_files`.
+*   The lines of `glob_meta journal_dirs` for folders in `/run/log/journal`, because journald makes a new one there.
+*   The lines of `listening_ports` for a port that no plant names, because some services choose a new port at each start.
 
 Before it reads or changes anything on a planted machine, the case makes the folder `/var/lib/seawall-range/validation.running` there.
 It removes the folder last, when the machine is as before.
