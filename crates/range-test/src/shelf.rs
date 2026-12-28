@@ -153,9 +153,9 @@ pub mod linux {
     use tokio::task::JoinSet;
 
     use super::{LIMIT, check, packages, progress, request};
+    use crate::Account;
     use crate::linux::{inspect, load_key, read_scope};
     use crate::tools::{Ctx, Outcome, Role};
-    use crate::{Account, check_all};
 
     /// One run of the program.
     struct Run {
@@ -166,14 +166,8 @@ pub mod linux {
     }
 
     /// `copy-shelf`: the program puts the packages of each chosen default machine on a shelf, or names
-    /// each gap. The machines run at the same time. A slow archive must not stop a change of another
-    /// part, so only the daily run and a release run the case.
+    /// each gap. The machines run at the same time.
     pub async fn copy_shelf(ctx: &Ctx) -> Result<Outcome, String> {
-        if !check_all() {
-            return Ok(Outcome::Skip(
-                "it runs with SEAWALL_CHECK_ALL=true only".to_owned(),
-            ));
-        }
         let start = Instant::now();
         let targets = read_scope(&ctx.run)?;
         let key = load_key(&ctx.run, Account::Read)?;

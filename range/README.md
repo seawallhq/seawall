@@ -304,7 +304,7 @@ The cases, in order:
 | `refused-forced` | Every refused case of the helper's tests, sent through the forced commands of both accounts to each planted machine, is refused. Each other machine gets one case for each account. With `SEAWALL_CHECK_ALL=true`, every machine gets every case. `pending` is unchanged, and `none` on each clean machine |
 | `signed-plans` | On `debian-planted`, a plan signed with the range's approver key applies and reverses, and each bad plan is refused with its reason. A plan that `apply cancel` used up is refused too |
 | `hardware-keys-only` | On the same machine, with the line `hardware-keys-only` in its approvers file, a plan signed by the range's key file is refused. A plan signed by an emulated hardware key applies and reverses |
-| `copy-shelf` | `seawall-copy-fetch` puts the packages of each `default` machine on a shelf, from the real archives of Debian and Ubuntu. Each one is there with its SHA-256, or the report names its gap. The name of a made-up in-house package is in no request. The case runs only with `SEAWALL_CHECK_ALL=true`. It has 20 minutes for all machines together, and it needs the internet |
+| `copy-shelf` | `seawall-copy-fetch` puts the packages of each `default` machine on a shelf, from the real archives of Debian and Ubuntu. Each one is there with its SHA-256, or the report names its gap. The name of a made-up in-house package is in no request. Only `--case copy-shelf` runs it. The jobs `shelf` of [copies.yml](../.github/workflows/copies.yml) do that every day and before a release. It has 20 minutes for all machines together, and it needs the internet |
 | `verify-chain` | The export of each record of the run passes `scripts/verify_chain.py` |
 
 The fixture of `helper-fails` is on `debian-planted`: `provision.sh` adds a `dpkg` status entry for the package `seawall-range-broken` in the state `half-installed`, after the plant script. `inspect package_version` exits 1 for that state, as [helper/install.md](../helper/install.md) says. No shipped check names the package, so the full check of `debian-planted` still gives a finding of every planted check. A clean machine has no such entry, so it stays clean for every check that reads packages.
@@ -374,7 +374,7 @@ sudo ip link del sw-runner
 sudo ip netns del seawall-witness
 ```
 
-The workflow [copies.yml](../.github/workflows/copies.yml) runs the suite in two jobs, with and without `/dev/kvm` for the unit. Each job also starts the range machine `debian-default` with `up.sh --machine`, as the target. No case uses the target yet.
+The workflow [copies.yml](../.github/workflows/copies.yml) runs the suite in two jobs, with and without `/dev/kvm` for the unit. Each of these jobs also starts the range machine `debian-default` with `up.sh --machine`, as the target. No case uses the target yet.
 
 ## How a machine is provisioned
 

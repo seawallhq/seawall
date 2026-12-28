@@ -59,7 +59,7 @@ Without `--case`, the program runs every case, in this order:
 10. `verify-chain`
 
 With `SEAWALL_CHECK_ALL=true` in the environment, `refused-forced` sends its whole list to every machine ("The case refused-forced" below).
-Only then does `copy-shelf` run ("The case copy-shelf" below).
+A run of every case leaves `copy-shelf` out and prints `skip copy-shelf` with the way to run it ("The case copy-shelf" below).
 
 `scripts/check-integration.sh` runs every case with `--export <dir>/fixes-record --out <dir>/signed-plans-record`, as [AGENTS.md](../../AGENTS.md) "The integration check" says.
 
@@ -847,19 +847,20 @@ It reads `package_versions` of each `default` machine of the chosen distribution
 The request has every package.
 It also has the made-up package `seawall-range-in-house`, which no archive knows.
 
-The case runs only with `SEAWALL_CHECK_ALL=true`, which the daily run and the run before a release set.
-On a pull request and in the merge queue, it prints `skip copy-shelf`, because a slow archive must not stop a change of another part.
+The case runs only with `--case copy-shelf`, because a slow archive must not stop a change of another part.
+The two jobs `shelf` of [copies.yml](../../.github/workflows/copies.yml) run it, in the daily run and before a release.
+Each job starts the default machines of two distributions.
 To run it by hand on a range that is up, use this command on the range host:
 
 ```sh
-SEAWALL_CHECK_ALL=true cargo run --locked --release -p range-test -- --run <run folder> --case copy-shelf
+cargo run --locked --release -p range-test -- --run <run folder> --case copy-shelf
 ```
 
-To run it on GitHub, start the daily run on your branch.
-It runs everything else too:
+To run it on GitHub, start the workflow on your branch.
+It runs the copies suite too:
 
 ```sh
-gh workflow run daily.yml --ref <branch>
+gh workflow run copies.yml --ref <branch>
 ```
 
 The case passes when all of this holds:

@@ -501,34 +501,53 @@ for name in feeds issue; do
     problem "workflow time limits" "the steps of the job $name take $sum minutes, the job ${job_limit:-none}"
 done
 
-# The same for copies.yml: its one job runs once for each entry of the matrix, and one step and the job take their
-# limits from there.
+# The same for copies.yml. Its job copies runs once for each entry of the matrix, and one step and the job take their
+# limits from there. The entries of the job shelf have the same limits.
+# copies_job <name>: the lines of that job of copies.yml.
+copies_job() {
+  awk -v key="  $1:" '$0 == "jobs:" { jobs = 1; next } jobs && $0 == key { on = 1; next }
+    on && /^  [^ #]/ { on = 0 } on' "$copies"
+}
+[ "$(awk '$0 == "jobs:" { on = 1; next } on && /^  [^ #]/' "$copies")" = "  copies:
+  shelf:" ] || problem "copies jobs" "the jobs are not copies and shelf"
 # shellcheck disable=SC2016 # the literal text of a GitHub expression
 {
   suite_limit='${{ matrix.suite-minutes }}'
   job_limit='    timeout-minutes: ${{ matrix.job-minutes }}'
 }
-grep -Fxq -- "$job_limit" "$copies" || problem "copies time limits" "the job does not take its limit from the matrix"
-steps="$(grep -c '^      - ' "$copies")"
-limits="$(sed -n 's/^        timeout-minutes: //p' "$copies")"
-[ "$(grep -c . <<<"$limits")" = "$steps" ] || problem "copies time limits" "not one limit for each of the $steps steps"
-[ "$(grep -Fxc -- "$suite_limit" <<<"$limits")" = 1 ] ||
-  problem "copies time limits" "not one step takes its limit from the matrix"
-sum="$(awk '/^[0-9]+$/ { sum += $1 } END { print sum + 0 }' <<<"$limits")"
-legs=0
-while read -r leg suite_minutes job_minutes; do
-  legs=$((legs + 1))
-  [ "$((sum + suite_minutes))" -lt "$job_minutes" ] ||
-    problem "copies time limits" "the steps of $leg take $((sum + suite_minutes)) minutes, the job $job_minutes"
-done < <(awk '$1 == "-" && $2 == "leg:" { leg = $3 }
-  $1 == "suite-minutes:" { suite = $2 }
-  $1 == "job-minutes:" { print leg, suite, $2 }' "$copies")
-[ "$legs" = 2 ] || problem "copies time limits" "$legs entries of the matrix have limits, not 2"
+grep -Fxq -- "$job_limit" <<<"$(copies_job copies)" ||
+  problem "copies time limits" "the job copies does not take its limit from the matrix"
+for name in copies shelf; do
+  steps="$(copies_job "$name" | grep -c '^      - ')"
+  limits="$(copies_job "$name" | sed -n 's/^        timeout-minutes: //p')"
+  [ "$(grep -c . <<<"$limits")" = "$steps" ] ||
+    problem "copies time limits" "not one limit for each of the $steps steps of the job $name"
+  sum="$(awk '/^[0-9]+$/ { sum += $1 } END { print sum + 0 }' <<<"$limits")"
+  if [ "$name" = shelf ]; then
+    [ "$(grep -Exc '[0-9]+' <<<"$limits")" = "$steps" ] ||
+      problem "copies time limits" "a limit of the job shelf is no number"
+    job_minutes="$(copies_job shelf | sed -n 's/^    timeout-minutes: \([0-9]*\)$/\1/p')"
+    [ "$sum" -lt "${job_minutes:-0}" ] ||
+      problem "copies time limits" "the steps of the job shelf take $sum minutes, the job ${job_minutes:-none}"
+    continue
+  fi
+  [ "$(grep -Fxc -- "$suite_limit" <<<"$limits")" = 1 ] ||
+    problem "copies time limits" "not one step takes its limit from the matrix"
+  legs=0
+  while read -r leg suite_minutes job_minutes; do
+    legs=$((legs + 1))
+    [ "$((sum + suite_minutes))" -lt "$job_minutes" ] ||
+      problem "copies time limits" "the steps of $leg take $((sum + suite_minutes)) minutes, the job $job_minutes"
+  done < <(copies_job copies | awk '$1 == "-" && $2 == "leg:" { leg = $3 }
+    $1 == "suite-minutes:" { suite = $2 }
+    $1 == "job-minutes:" { print leg, suite, $2 }')
+  [ "$legs" = 2 ] || problem "copies time limits" "$legs entries of the matrix have limits, not 2"
+done
 
 for pin in RUSTUP_VERSION RUSTUP_SHA256; do
   value="$(sed -n "s/^      $pin: //p" "$workflow")"
   for other in "$integration" "$release" "$copies"; do
-    [ -n "$value" ] && [ "$value" = "$(sed -n "s/^      $pin: //p" "$other")" ] ||
+    [ -n "$value" ] && [ "$value" = "$(sed -n "s/^      $pin: //p" "$other" | sort -u)" ] ||
       problem "workflow rustup" "$pin differs from ${other##*/}"
   done
 done

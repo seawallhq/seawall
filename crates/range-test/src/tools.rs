@@ -973,8 +973,7 @@ impl Record {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Outcome {
     Done,
-    /// The case needs a machine outside the chosen distributions, or the daily run: the message after
-    /// `skip <case>: `.
+    /// The case needs a machine outside the chosen distributions: the message after `skip <case>: `.
     Skip(String),
 }
 
