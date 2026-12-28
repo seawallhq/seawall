@@ -283,6 +283,7 @@ The files of each of these three facts have a size limit and a count limit, and 
 Neither runs a program.
 A listed file that is a link to `/dev/null` or to nothing counts as empty and still hides the files of its name.
 `kernel_cmdline`, `grub_password` and `banner` read one file each.
+In the Red Hat family, `grub_password` also reads `user.cfg` when `grub.cfg` uses the password of that file.
 `kernel_release` calls `uname`.
 
 `kmod` reads `/proc/modules` and then runs `modprobe -n -v --show-depends`, which loads nothing.

@@ -422,7 +422,7 @@ fn edited_modprobe_d() {
 #[test]
 fn edited_grub() {
     check(CASES, edited(texts("grub", all)), |text| {
-        let _ = read("password", &text, || grub::password(&text));
+        let _ = read("password", &text, || grub::password(&text, false));
         Ok(())
     });
 }

@@ -146,6 +146,7 @@ pub const UNITS: &[ByFamily<&str>] = &[
     debian_only("tftpd-hpa.service"),
     debian_only("xinetd.service"),
     debian_only("ypserv.service"),
+    both("auditd.service"),
     both("autofs.service"),
     both("avahi-daemon.service"),
     both("avahi-daemon.socket"),
@@ -173,6 +174,9 @@ pub const UNITS: &[ByFamily<&str>] = &[
     both("squid.service"),
     both("systemd-journal-remote.socket"),
     both("systemd-journald.service"),
+    both("systemd-networkd.service"),
+    both("systemd-resolved.service"),
+    both("systemd-timesyncd.service"),
     both("vsftpd.service"),
 ];
 
@@ -203,6 +207,9 @@ pub const AUTH_LOG: ByFamily<&str> = differs("/var/log/auth.log", "/var/log/secu
 pub const SYSLOG_FILE: ByFamily<&str> = differs("/var/log/syslog", "/var/log/messages");
 /// The generated configuration of GRUB.
 pub const GRUB_CFG: ByFamily<&str> = differs("/boot/grub/grub.cfg", "/boot/grub2/grub.cfg");
+/// The file that `grub2-setpassword` writes and that [`GRUB_CFG`] of the Red Hat family reads. Debian and
+/// Ubuntu have no such file, and that is known, so their value is `None` and no error.
+pub const GRUB_USER_CFG: ByFamily<Option<&str>> = differs(None, Some("/boot/grub2/user.cfg"));
 /// The file that bash reads for each interactive shell.
 pub const SYSTEM_BASHRC: ByFamily<&str> = differs("/etc/bash.bashrc", "/etc/bashrc");
 /// The main file of chrony, as the paths of a configuration file.
@@ -214,6 +221,11 @@ pub const AIDE_CONF: ByFamily<&[&str]> = differs(&["/etc/aide/aide.conf"], &["/e
 pub const APT_SOURCES: ByFamily<&str> = debian_only("/etc/apt/sources.list");
 /// The folder of the other lists of APT.
 pub const APT_SOURCES_D: ByFamily<&str> = debian_only("/etc/apt/sources.list.d");
+/// The status of every package of dpkg.
+pub const DPKG_STATUS: ByFamily<&str> = debian_only("/var/lib/dpkg/status");
+/// The folder of dpkg's journal: the changes that are not in the status file yet, in files whose
+/// names are numbers.
+pub const DPKG_JOURNAL: ByFamily<&str> = debian_only("/var/lib/dpkg/updates");
 /// The folder of the added settings of chrony.
 pub const CHRONY_CONF_D: ByFamily<&str> = debian_only("/etc/chrony/conf.d");
 /// The folder of the added time servers of chrony.

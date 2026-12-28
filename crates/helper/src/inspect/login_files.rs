@@ -186,6 +186,7 @@ mod tests {
     use rustix::fs::FileType;
 
     use super::*;
+    use crate::family::OS_RELEASE;
     use crate::inspect::accounts::{GROUP, PASSWD, SHADOW};
     use crate::inspect::testing::*;
 
@@ -740,7 +741,21 @@ fi
                 .folder("/etc/bash_completion.d/old files", &[])
                 .folder(folder, names)
         };
+        let system = |os_release: &str| Fake::new().file(OS_RELEASE, os_release);
         for (fake, want) in [
+            // The shipped profile of Debian sources a file whose name is not known when the family is not.
+            (
+                system("VERSION_ID=9.9\n")
+                    .file(PROFILE, &fixture("shell_settings", "debian-13.profile")),
+                Err("cannot tell: /etc/profile line 16"),
+            ),
+            // The Red Hat family has another name for it.
+            (
+                system("ID=rocky\n")
+                    .file(PROFILE, ". /etc/bashrc\n")
+                    .file("/etc/bashrc", "umask 027\n"),
+                Ok("umask_system 027 -\numask_root 027 -\ntmout unset not-readonly"),
+            ),
             (
                 completion(&["b", "a"]),
                 Err("cannot tell: /etc/bash_completion.d/a line 1"),

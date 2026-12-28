@@ -149,6 +149,7 @@ The helper runs the programs of the program table, reads the files and passes th
 *   [src/parse/modprobe_d.rs](src/parse/modprobe_d.rs): `kmod` from `/proc/modules` and from the output of `modprobe -n -v --show-depends`.
     It reads no file of `modprobe.d`, because `modprobe` does.
 *   [src/parse/grub.rs](src/parse/grub.rs): `grub_password` from the lines of `grub.cfg`.
+    In the Red Hat family, a block of that file counts only when `user.cfg` sets a password.
 *   [src/parse/banner.rs](src/parse/banner.rs): `banner` from the text of a login banner.
 *   [src/parse/apparmor.rs](src/parse/apparmor.rs): `apparmor` from the text of `aa-status`.
 *   [src/parse/apt_config.rs](src/parse/apt_config.rs): `apt_setting` from the output of `apt-config dump`.
@@ -181,7 +182,8 @@ The helper runs the programs of the program table, reads the files and passes th
 *   [tests/fixtures/](tests/fixtures/): the recorded outputs, one folder per parser, and a made file (`made.*`, and the `rsyslog.conf` of Debian) for a program that an image does not have.
     The outputs come from Debian 13 and Ubuntu 24.04, the firewall rulesets from containers, and two ufw rulesets from a container of Ubuntu 22.04.
     The files of the package facts and the `findmnt` listings come from containers of Debian 12 and 13 and Ubuntu 22.04 and 24.04.
-    In each listing, one mount hides another.
+    `almalinux-9.grub.cfg` is the output of `grub2-mkconfig` in a container of AlmaLinux 9, with a fake secret in `GRUB_CMDLINE_LINUX`.
+    In each `findmnt` listing, one mount hides another.
     The line of `/home` with the fake secret is added by hand.
     The files of `rpmdb/` come from SQLite, with made-up packages, and `rpmdb_tests.rs` gives the commands that made them.
     Each fake secret `seawall-fixture-secret-<n>` stands in for a secret of a real file, and the tests check that no value and no error holds one.

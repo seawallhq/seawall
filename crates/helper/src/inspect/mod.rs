@@ -789,6 +789,10 @@ mod tests {
             .program(&show("made-up.service"), 0, absent)
             .program(&dpkg("vim"), 1, "")
             .program("apt-config dump APT::Get::AllowUnauthenticated", 0, "")
+            .file(
+                "/var/lib/dpkg/status",
+                "Package: a\nStatus: install ok installed\nArchitecture: all\nVersion: 1\n",
+            )
             .file("/etc/pam.d/common-auth", "auth required pam_unix.so\n")
             .file("/etc/chrony/chrony.conf", "user root\n")
             .file("/etc/chrony.conf", "user chrony\n")
@@ -810,6 +814,10 @@ mod tests {
     fn a_name_that_the_system_does_not_have_is_never_clean() {
         const RED_HAT: &str = "ID=\"rocky\"\nVERSION_ID=\"9.9\"\n";
         const UNKNOWN: &str = "VERSION_ID=9.9\n";
+        // The family of the first is that of Debian when one of two lines counts, and that of the second
+        // when a value of another form is one more distribution.
+        const REPEATED: &str = "ID=debian\nID=debian\n";
+        const MALFORMED: &str = "ID=\"Rocky Linux\"\n";
         let unknown = |id: &str| Err(format!("this system has no known name for {id}"));
         let failed = |why: &str| Err(why.to_string());
         let value = |text: &str| Ok(text.to_string());
@@ -842,6 +850,12 @@ mod tests {
             ),
             (
                 RED_HAT,
+                Fact::PackageVersions,
+                "",
+                unknown("package_versions"),
+            ),
+            (
+                RED_HAT,
                 Fact::AptSetting,
                 "APT::Get::AllowUnauthenticated",
                 failed("apt-config dump failed"),
@@ -862,6 +876,18 @@ mod tests {
             (RED_HAT, Fact::GrubPassword, "", value("set")),
             (UNKNOWN, Fact::FileMeta, "grub_cfg", unknown("grub_cfg")),
             (UNKNOWN, Fact::Unit, "cron.service", unknown("cron.service")),
+            (
+                REPEATED,
+                Fact::Unit,
+                "cron.service",
+                unknown("cron.service"),
+            ),
+            (
+                MALFORMED,
+                Fact::Unit,
+                "cron.service",
+                unknown("cron.service"),
+            ),
             (
                 UNKNOWN,
                 Fact::FileMeta,

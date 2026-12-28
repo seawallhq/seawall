@@ -228,6 +228,8 @@ pub(crate) fn support_ended(value: &str, today: &str) -> Result<Option<Vec<Strin
 mod tests {
     use protocol::args::valid_distribution;
     use protocol::facts::Fact;
+    use protocol::steps::StepType;
+    use protocol::tables::UNITS_ENABLE;
 
     use super::*;
     use crate::compare::Comparison;
@@ -333,13 +335,30 @@ mod tests {
                 );
             }
         }
-        // The fault: a check reads a unit whose name in the Red Hat family nobody decided about.
+        // The fault: a check, a step or the list of listeners names a unit whose name in the Red Hat
+        // family nobody decided about.
+        let mut units = expected_listeners(Family::Debian);
         for read in strict.iter().flat_map(|check| &check.reads) {
             if read.key.fact == Fact::Unit {
-                let unit = read.key.words[0].as_str();
-                let known = names::UNITS.iter().any(|row| row.debian == unit);
-                assert!(known, "{unit} has no row in names.rs");
+                units.push(read.key.words[0].as_str());
             }
+        }
+        for (step, entries) in [
+            (StepType::ServiceEnable, UNITS_ENABLE),
+            (
+                StepType::ConfigSet,
+                &["journald", "timesyncd", "auditd"][..],
+            ),
+        ] {
+            units.extend(
+                entries
+                    .iter()
+                    .map(|entry| step.unit_value(&[entry]).unwrap().unit),
+            );
+        }
+        for unit in units {
+            let known = names::UNITS.iter().any(|row| row.debian == unit);
+            assert!(known, "{unit} has no row in names.rs");
         }
         // A pattern, such as "debian *", needs no list.
         let checks: Vec<(&str, Vec<&str>)> = strict

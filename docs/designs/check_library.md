@@ -764,7 +764,7 @@ The gateway makes the block with the recipe of the target's family, from the `os
 The helper uses the family of its own system, so a block for the other family ends in `recipe_mismatch`.
 Before this last check, `apply` exits 1 when the family of the system is not known, and the block stays unused.
 `apply cancel` does not read the family.
-`confirm`, `reverse` and the undo timer then use the recipe of the Debian family, so an undo still runs.
+When the family is not known, `confirm`, `reverse` and the undo timer use the recipe of the Debian family, so an undo still runs.
 
 The helper verifies with `ed25519-dalek` (BSD-3-Clause, `verify_strict`) and `sha2`, and parses `SSHSIG` and the OpenSSH public key form in `crates/protocol`.
 For a hardware key, the signed message is the SHA-256 of the key's application string, the flags byte, the counter and the SHA-256 of the `SSHSIG` data, as OpenSSH defines it.
@@ -1002,8 +1002,9 @@ The table under "Sources and parsers" gives the Status of each new fact.
 The facts `package_versions` and `apt_sources` are in [check_library_advisories.md](check_library_advisories.md).
 "Free" names the form of a free argument.
 "Table" names a table of `crates/protocol`.
-When the family of the target has no name for what a fact reads, the helper exits 1 with `cannot read <fact>: this system has no known name for <id>`, before it opens the file or starts the program.
+When the family of the target has no name for the unit, the file, the folder or the PAM service that a fact reads, the helper exits 1 with `cannot read <fact>: this system has no known name for <id>`, before it opens the file or asks systemd.
 So a name that the target does not have never reads as `absent` or `not-found`.
+A fact whose program has no path in the family keeps its own reason, such as `dpkg-query failed`, and the program never starts.
 On the Red Hat family, `unit` answers only a name of that family in `names.rs`, because systemd says `not-found` for every other one.
 When the family is not known, `unit` answers only the names that both families share.
 
@@ -1307,7 +1308,7 @@ Each new fact has a parser module in `crates/protocol/src/parse/` with fixtures 
 | `kernel_release` | `uname` | none | built |
 | `apparmor` | `/sys/module/apparmor/parameters/enabled`, `aa-status` | `apparmor` | built |
 | `kernel_cmdline` | `/proc/cmdline` | `cmdline` | built |
-| `grub_password` | `/boot/grub/grub.cfg` | `grub` | built |
+| `grub_password` | `/boot/grub/grub.cfg`. In the Red Hat family, `/boot/grub2/grub.cfg`, and `/boot/grub2/user.cfg` when the first file uses its password | `grub` | built |
 | `banner` | `/etc/issue`, `/etc/issue.net`, `/etc/motd` | `banner` | built |
 | `apt_setting` | `apt-config dump <key>` | `apt_config` | built |
 | `scan` | The walk, `/var/lib/dpkg/info/*.list`, `dpkg --verify`, `getent` | `dpkg_info` | not built yet |
@@ -1361,6 +1362,9 @@ The base design's 7 facts keep their logic, in the modules `os_release`, `sshd`,
     Exit 2 of `aa-status` means that no profile is loaded and gives `enabled 0 0 0`.
 *   **`grub_password`** is `set` with a `password` or `password_pbkdf2` line and a `superusers` list that is not empty, because GRUB asks for no password without a superuser.
     It reads the lines of `grub.cfg` and not the script: it follows no `source` line, and a line in a block that GRUB does not run counts.
+    In the Red Hat family, each `grub.cfg` has the block `if [ -n "${GRUB2_PASSWORD}" ]`, also on a server with no password.
+    `grub2-setpassword` writes that variable to `user.cfg`, so the lines of the block count only when this file sets it.
+    A missing `user.cfg` sets no password, and one that cannot be read ends the fact.
 *   **`banner`** is `os-info` with `Debian` or `Ubuntu` before a version number, in upper or lower case, also with `GNU/Linux` between them.
     In `issue`, one of the escapes `\S`, `\s`, `\r`, `\m` and `\v` is `os-info` too, because `agetty` prints the system, its version or its machine type in their place.
     Nothing replaces them in `issue_net` and `motd`, so a backslash there is plain text.

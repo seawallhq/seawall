@@ -24,8 +24,9 @@ fn rust_files(folder: &Path, files: &mut Vec<PathBuf>) {
 }
 
 /// The lines without the comments and without the items under `#[cfg(test)]`, and the names of the test
-/// modules that have a file of their own. `cargo fmt` gives the layout: an item that does not end on its
-/// first line ends at the bracket with the indent of the attribute.
+/// modules that have a file beside this one. A module with a `#[path]` has its file in a folder of tests.
+/// `cargo fmt` gives the layout: an item that does not end on its first line ends at the bracket with the
+/// indent of the attribute.
 fn product_lines(text: &str) -> (Vec<&str>, Vec<String>) {
     let (mut kept, mut modules) = (Vec::new(), Vec::new());
     let mut lines = text.lines();
@@ -39,9 +40,13 @@ fn product_lines(text: &str) -> (Vec<&str>, Vec<String>) {
             continue;
         }
         let indent = &line[..line.len() - item.len()];
-        let first = lines.by_ref().find(|l| !l.trim_start().starts_with("#["));
+        let mut elsewhere = false;
+        let first = lines.by_ref().find(|l| {
+            elsewhere |= l.trim_start().starts_with("#[path");
+            !l.trim_start().starts_with("#[")
+        });
         let first = first.unwrap_or_default().trim();
-        if let Some((_, module)) = first.rsplit_once("mod ") {
+        if let Some((_, module)) = first.rsplit_once("mod ").filter(|_| !elsewhere) {
             modules.extend(module.strip_suffix(';').map(str::to_string));
         }
         if !first.ends_with([';', ',', '}']) {
@@ -53,6 +58,18 @@ fn product_lines(text: &str) -> (Vec<&str>, Vec<String>) {
         }
     }
     (kept, modules)
+}
+
+/// The two files that can hold a module of the file at `path`.
+fn module_files(path: &Path, module: &str) -> [PathBuf; 2] {
+    let folder = match path.file_stem().and_then(|stem| stem.to_str()) {
+        Some("lib" | "main" | "mod") => path.parent().unwrap().to_path_buf(),
+        _ => path.with_extension(""),
+    };
+    [
+        folder.join(format!("{module}.rs")),
+        folder.join(module).join("mod.rs"),
+    ]
 }
 
 /// Whether the text has the unit as a whole name: `ssh.service` is not in `seawall-ssh.service`.
@@ -92,14 +109,13 @@ fn a_unit_name_of_one_family_stands_only_in_the_table() {
         .iter()
         .map(|(p, text)| (p, product_lines(text)))
         .collect();
-    let test_files: BTreeSet<String> = read
+    let test_files: BTreeSet<PathBuf> = read
         .iter()
-        .flat_map(|(_, (_, modules))| modules.iter().map(|name| format!("{name}.rs")))
+        .flat_map(|(path, (_, modules))| modules.iter().flat_map(|name| module_files(path, name)))
         .collect();
     let (mut found, mut exceptions) = (Vec::new(), 0);
     for (path, (lines, _)) in &read {
-        let file = path.file_name().unwrap().to_str().unwrap();
-        if path.ends_with("protocol/src/names.rs") || test_files.contains(file) {
+        if path.ends_with("protocol/src/names.rs") || test_files.contains(*path) {
             continue;
         }
         let mut text = lines.join("\n");

@@ -842,7 +842,7 @@ The exit code tells the result:
 *   64: the helper refused the input: no mode, an unknown mode, an unknown fact, a wrong number of arguments or an argument that breaks its rule. It prints one line with the reason on stderr and runs no command.
 *   4: only over SSH, when the answer was cut. The fact is unknown ("The way in").
 
-The helper reads each fact with these commands, the same on each release:
+The helper reads each fact with these commands. The names of units, programs and files are those of Debian and Ubuntu. "The names in the Red Hat family" below gives the other ones.
 
 | Fact | Command |
 | --- | --- |
@@ -913,6 +913,32 @@ Three other texts can stand in place of the exit code:
 When `nft` is missing, the helper tries only once, and the line ends with the system's error.
 
 `ssh_password_login`, `sshd_option` and `sshd_host_keys` run `sshd -T`, which as root needs the folder `/run/sshd` that the `ssh` service creates. When `ssh` is not running, the three facts exit 1 for `seawall-helper inspect` as root. Through the socket they give the value, because `sshd -T` needs the folder only as root. The same holds when every host key has a mode that `sshd` refuses. `sshd_match_keywords` does not run `sshd`.
+
+### The names in the Red Hat family
+
+RHEL, Rocky Linux and AlmaLinux have other names for some units, programs and files. The helper knows these names, but the steps of this guide do not hold there. It takes the family from the `ID` line of `/etc/os-release`. Another distribution gets the names of Debian.
+
+| Fact | Debian and Ubuntu | Red Hat family |
+| --- | --- | --- |
+| `grub_password` | `/boot/grub/grub.cfg` | `/boot/grub2/grub.cfg`, then `/boot/grub2/user.cfg` when the first file uses its password |
+| `shell_settings` | `/etc/bash.bashrc` | `/etc/bashrc` |
+| `config_value chrony <key>` | `/etc/chrony/chrony.conf` | `/etc/chrony.conf` |
+| `config_value aide <key>` | `/etc/aide/aide.conf` | `/etc/aide.conf` |
+| `unit <unit>` | Any unit | Only a unit in the list `UNITS` of [crates/protocol/src/names.rs](../crates/protocol/src/names.rs), by its name there, such as `sshd.service` |
+
+That file has every name that differs, also the paths that `file_meta` and `glob_meta` read.
+
+When the system has no name for what a fact reads, the fact exits 1 and never says `absent`:
+
+```text
+seawall-helper: cannot read unit: this system has no known name for cron.service
+```
+
+This happens in three cases:
+
+*   The Red Hat family does not have what the fact reads. An example is the package sources of apt. `package_version` and `apt_setting` give another reason there, such as `dpkg-query failed`, because that family does not have their program.
+*   In the Red Hat family, `unit` gets a name that is not in its list, such as `cron.service`.
+*   `/etc/os-release` cannot be read, or its `ID` line is missing, repeated or malformed. The helper then knows only the names that both families share. `apply` also exits 1, and the signed plan stays unused. Repair the file, then run the command again.
 
 ### Configuration files
 
@@ -1187,7 +1213,11 @@ Ask for a module by its own name and not by an alias. An alias can stand for sev
 
 An upgrade can remove the files of the running kernel. `kmod` then exits 1 for a module that it does not find. Restart the target and read the fact again.
 
-`grub_password` is `set` when `grub.cfg` has a password and names a superuser. The helper reads the lines of this one file and does not run the script. The fact can be wrong in two cases:
+`grub_password` is `set` when `grub.cfg` has a password and names a superuser. The helper reads the lines of this file and does not run the script.
+
+In the Red Hat family, `grub.cfg` always has a block for the password that `grub2-setpassword` writes to `/boot/grub2/user.cfg`. The helper counts the lines of this block only when `user.cfg` sets `GRUB2_PASSWORD`. When `user.cfg` exists and the helper cannot read it, the fact exits 1.
+
+The fact can be wrong in two cases:
 
 *   A password in another file that `grub.cfg` reads with `source` does not count. The fact prints `unset`, although GRUB asks for the password.
 *   A password in a block that GRUB does not run counts, such as in an `if` that is false. The fact prints `set`, although GRUB asks for no password. Check this at the console of the target.
