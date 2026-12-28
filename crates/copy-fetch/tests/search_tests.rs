@@ -215,40 +215,63 @@ fn moments(requests: &[String]) -> Vec<&str> {
 fn ubuntu_goes_by_the_install_days_and_then_by_months() {
     let (archives, root) = (Archives::default(), Folder::new());
     let (day, month) = ("20261001T235959Z", "20260701T000000Z");
+    let (morning, today) = ("20261001T000000Z", "20261216T000000Z");
     archives.noble(
         TIME,
-        &[("one", "3"), ("two", "4"), ("two", "3"), ("three", "2")],
+        &[
+            ("one", "3"),
+            ("two", "4"),
+            ("two", "3"),
+            ("three", "2"),
+            ("five", "2"),
+            ("six", "2"),
+        ],
     );
-    archives.noble(day, &[("one", "2")]);
+    archives.noble(day, &[("one", "2"), ("five", "2")]);
     archives.noble(month, &[("three", "1")]);
+    archives.noble(morning, &[("five", "1")]);
+    archives.noble(today, &[("six", "1")]);
     let packages = [
         "one amd64 2 20261001",
         // No state of its day, and a smaller version than the two others.
         "two amd64 2 20260820",
         "three amd64 1 -",
-        // The state of `time` has what was installed on its day.
         "four amd64 1 20261216",
+        // A newer version took their place later on the day of their installation.
+        "five amd64 1 20261001",
+        "six amd64 1 20261216",
     ];
     let report = archives.run(&root.0, &request("ubuntu 24.04", &packages));
     let report = report.unwrap();
     let requests = archives.requests();
-    let expected = [TIME, day, "20260820T235959Z", "20260801T000000Z", month];
-    let mut asked = moments(&requests);
-    asked.truncate(expected.len());
-    assert_eq!(asked, expected);
-    let names = ["one", "two", "three", "four"];
+    let expected = [
+        TIME,
+        day,
+        "20260820T235959Z",
+        "20260801T000000Z",
+        month,
+        today,
+        morning,
+        "20260820T000000Z",
+    ];
+    assert_eq!(moments(&requests), expected);
+    let names = ["one", "two", "three", "four", "five", "six"];
     let asks = |path: &String| names.iter().any(|name| path.contains(name));
     let packages: Vec<_> = requests.into_iter().filter(asks).collect();
     let expected = [
         package("ubuntu", day, "one", "2"),
         package("ubuntu", TIME, "two", "3"),
         package("ubuntu", month, "three", "1"),
+        package("ubuntu", morning, "five", "1"),
+        package("ubuntu", today, "six", "1"),
     ];
     assert_eq!(packages, expected);
     assert!(line(&report, "one", "2").starts_with("exact "));
     assert!(line(&report, "two", "2").starts_with("later 3 "));
     assert!(line(&report, "three", "1").starts_with("exact "));
     assert_eq!(line(&report, "four", "1"), "gap unknown_name");
+    assert!(line(&report, "five", "1").starts_with("exact "));
+    assert!(line(&report, "six", "1").starts_with("exact "));
 }
 
 #[test]
@@ -298,15 +321,23 @@ fn a_version_of_sid_never_takes_the_place_of_another() {
 
 #[test]
 fn a_package_that_the_archive_lost_is_a_gap_and_others_stay() {
-    let (archives, root) = (Archives::default(), Folder::new());
-    archives.trixie(TIME, &[("bash", "5"), ("curl", "8")]);
-    archives.remove(&package("debian", TIME, "bash", "5"));
-    archives.knows("bash", &[("5", "20260301T000000Z")]);
-    let packages = ["bash amd64 5 -", "curl amd64 8 -"];
-    let report = archives.run(&root.0, &request("debian 13", &packages));
-    let report = report.unwrap();
-    assert_eq!(line(&report, "bash", "5"), "gap not_in_archive");
-    assert!(line(&report, "curl", "8").starts_with("exact "));
+    let both = [("bash", "5"), ("curl", "8")];
+    for (archive, release) in [("debian", "debian 13"), ("ubuntu", "ubuntu 24.04")] {
+        let (archives, root) = (Archives::default(), Folder::new());
+        if archive == "debian" {
+            archives.trixie(TIME, &both);
+            // Only this archive can say when it first had a package.
+            archives.knows("bash", &[("5", "20260301T000000Z")]);
+        } else {
+            archives.noble(TIME, &both);
+        }
+        archives.remove(&package(archive, TIME, "bash", "5"));
+        let packages = ["bash amd64 5 -", "curl amd64 8 -"];
+        let report = archives.run(&root.0, &request(release, &packages));
+        let report = report.unwrap();
+        assert_eq!(line(&report, "bash", "5"), "gap not_in_archive");
+        assert!(line(&report, "curl", "8").starts_with("exact "));
+    }
 }
 
 #[test]

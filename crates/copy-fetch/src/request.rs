@@ -133,6 +133,14 @@ impl Day {
         (day.year >= 1993 && (1..=days).contains(&day.day)).then_some(day)
     }
 
+    /// The first second of the day.
+    pub fn start(self) -> Moment {
+        Moment {
+            day: self,
+            second: [0; 3],
+        }
+    }
+
     /// The last second of the day.
     pub fn end(self) -> Moment {
         Moment {

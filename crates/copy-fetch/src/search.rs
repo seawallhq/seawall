@@ -10,15 +10,14 @@ use std::rc::Rc;
 use std::thread;
 use std::time::Duration;
 
-use https::Limits;
 use protocol::debver::compare_debian_versions;
 
 use crate::keys::Key;
 use crate::lists::{self, Entry, File, Release};
 use crate::openpgp::{self, Refused};
-use crate::request::{Arch, Archive, Fetch, Item, Moment, Wanted};
+use crate::request::{Arch, Archive, Day, Fetch, Item, Moment, Wanted};
 use crate::shelf::{Shelf, StoreError};
-use crate::web::{self, FILE_TIME, SMALL, Web, WebError};
+use crate::web::{self, SMALL, Web, WebError};
 
 /// The most dated states of one request.
 const MAX_STATES: usize = 64;
@@ -29,7 +28,7 @@ const MAX_MONTHS: usize = 24;
 const EARLIER: [u64; 2] = [6, 24];
 /// A file that is missing for so many hours after its state is lost.
 const SERVED_AFTER: u64 = 24;
-/// The tries of each request to an archive.
+/// The tries of each request to an archive that fails.
 const TRIES: u32 = 3;
 /// The parts of an archive.
 const COMPONENTS: [&str; 7] = [
@@ -151,24 +150,38 @@ impl<'a> Search<'a> {
             return Ok(());
         }
 
-        // The state of `time` already has what was installed on its day.
         let day_of_time = self.request.time.day;
         let days = self.wanted.iter().filter_map(|wanted| wanted.day);
-        let days: BTreeSet<_> = days.filter(|day| *day < day_of_time).collect();
+        let days: BTreeSet<_> = days.filter(|day| *day <= day_of_time).collect();
         for day in days.iter().rev() {
-            let wants = |at: usize| self.wanted[at].day == Some(*day);
-            if self.missing().any(wants) && !self.own_suites(day.end())? {
+            // The state of `time` is the last one of its day.
+            if *day < day_of_time && self.wants(*day) && !self.own_suites(day.end())? {
                 return Ok(());
             }
         }
         let oldest = days.first().copied().unwrap_or(day_of_time);
         for month in oldest.months_back().take(MAX_MONTHS) {
             let without_day = |at: usize| self.wanted[at].day.is_none();
-            if !self.missing().any(without_day) || !self.own_suites(month)? {
+            if !self.missing().any(without_day) {
                 break;
+            }
+            if !self.own_suites(month)? {
+                return Ok(());
+            }
+        }
+        // A newer version can take the place of a package later on its install day. This comes last,
+        // because a package that no archive has costs a state here too.
+        for day in days.iter().rev() {
+            if self.wants(*day) && !self.own_suites(day.start())? {
+                return Ok(());
             }
         }
         Ok(())
+    }
+
+    /// Whether a package that was installed on this day is missing.
+    fn wants(&self, day: Day) -> bool {
+        self.missing().any(|at| self.wanted[at].day == Some(day))
     }
 
     /// Asks the Debian archive when it first had the version of each missing package with a known name,
@@ -524,10 +537,7 @@ impl<'a> Search<'a> {
         if self.shelf.has(path, signed).map_err(WebError::Failed)? {
             return Ok(());
         }
-        let limits = Limits {
-            bytes: signed.size,
-            time: FILE_TIME,
-        };
+        let limits = web::file_limits(signed.size);
         self.tries(|| {
             let stored = self
                 .shelf
@@ -553,12 +563,13 @@ impl<'a> Search<'a> {
         })
     }
 
+    /// Repeats a request that failed. A 404 is an answer, which another try does not change.
     fn tries<T>(&self, mut attempt: impl FnMut() -> Result<T, WebError>) -> Result<T, WebError> {
         for number in 1..TRIES {
-            if let Ok(value) = attempt() {
-                return Ok(value);
+            match attempt() {
+                Err(WebError::Failed(_)) => thread::sleep(self.tools.pause * number),
+                answered => return answered,
             }
-            thread::sleep(self.tools.pause * number);
         }
         attempt()
     }

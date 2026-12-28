@@ -59,7 +59,7 @@ Without `--case`, the program runs every case, in this order:
 10. `verify-chain`
 
 With `SEAWALL_CHECK_ALL=true` in the environment, `refused-forced` sends its whole list to every machine ("The case refused-forced" below).
-`copy-shelf` then takes every package ("The case copy-shelf" below).
+Only then does `copy-shelf` run ("The case copy-shelf" below).
 
 `scripts/check-integration.sh` runs every case with `--export <dir>/fixes-record --out <dir>/signed-plans-record`, as [AGENTS.md](../../AGENTS.md) "The integration check" says.
 
@@ -844,10 +844,23 @@ It shows that the tests of that crate use the real form of the archives and of a
 It needs the internet, also for DNS queries to any server.
 
 It reads `package_versions` of each `default` machine of the chosen distributions and writes a request from it.
-On a pull request, the request has every tenth package.
-With `SEAWALL_CHECK_ALL=true`, it has every package.
+The request has every package.
 It also has the made-up package `seawall-range-in-house`, which no archive knows.
-For Debian, that package costs the lists of 24 months, so it is there only with `SEAWALL_CHECK_ALL=true`.
+
+The case runs only with `SEAWALL_CHECK_ALL=true`, which the daily run and the run before a release set.
+On a pull request and in the merge queue, it prints `skip copy-shelf`, because a slow archive must not stop a change of another part.
+To run it by hand on a range that is up, use this command on the range host:
+
+```sh
+SEAWALL_CHECK_ALL=true cargo run --locked --release -p range-test -- --run <run folder> --case copy-shelf
+```
+
+To run it on GitHub, start the daily run on your branch.
+It runs everything else too:
+
+```sh
+gh workflow run daily.yml --ref <branch>
+```
 
 The case passes when all of this holds:
 
@@ -856,7 +869,7 @@ The case passes when all of this holds:
 *   At least half of the packages are there in their exact version.
 *   The made-up package is a gap, and its name is in no address that the program asked for.
 
-The machines run at the same time, and the whole case has 8 minutes.
+The machines run at the same time, and the whole case has 20 minutes.
 After that, it fails with `the archives were too slow`, the number of states, the bytes and the seconds.
 A wrong result has another message.
 For each machine, the case prints the exact packages, the later ones and the gaps.

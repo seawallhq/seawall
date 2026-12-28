@@ -352,11 +352,9 @@ impl Archives {
         }
     }
 
-    /// The requests since the last call. A request that was sent again at once counts once.
+    /// The requests since the last call, with each new try.
     pub fn requests(&self) -> Vec<String> {
-        let mut requests = self.requests.take();
-        requests.dedup();
-        requests
+        self.requests.take()
     }
 
     /// Runs the program with the known key for each archive.

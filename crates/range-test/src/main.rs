@@ -46,7 +46,7 @@
 //!     approvers file, a plan signed by the range's file key is refused, and a plan signed by an
 //!     emulated hardware key applies and reverses. The case puts the first file back.
 //! *   `copy-shelf`: `seawall-copy-fetch` puts the packages of the default machines on a shelf, from the
-//!     real archives ([`shelf`]). With `SEAWALL_CHECK_ALL=true`, it takes every package, else one of ten.
+//!     real archives ([`shelf`]). It runs with `SEAWALL_CHECK_ALL=true` only.
 //! *   `verify-chain`: the export of both records of the run and `scripts/verify_chain.py` on
 //!     each.
 //!

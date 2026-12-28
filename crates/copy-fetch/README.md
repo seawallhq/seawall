@@ -36,7 +36,7 @@ end
 *   `release` is `debian 12`, `debian 13`, `ubuntu 22.04` or `ubuntu 24.04`.
 *   `arch` is `amd64` or `arm64`. A package can also have `i386` or `all`.
 *   `time` is the moment of the package list, in UTC.
-*   A `package` line has the name, the architecture, the version and the day of the installation. The day is `-` when nobody knows it.
+*   A `package` line has the name, the architecture, the version and the day of the installation. This is the day in UTC, not in the time zone of the server. It is `-` when nobody knows it.
 
 A request has at most 1 MiB and 10,000 packages. The program stops reading at the line `end`, so the caller can keep its side of the connection open.
 
@@ -88,7 +88,8 @@ Debian and Ubuntu keep old states of their archives, each under its date. The pr
 2.  For Ubuntu, it loads the state at the end of each install day before `time`, the newest day first. It leaves out a day whose packages it already has.
 3.  For Debian, it asks the archive for the versions of each missing name that a signed list has. When the archive knows the version, the program asks when it first had it, and loads the suites of the release at that moment. The newest moment goes first, because its state often has the older packages too. When they lack the package, the program looks in the proposed updates and in `sid` of the same moment.
 4.  It goes back over the first day of each month, for at most 24 months. For Debian, it does this while a package has a name that no list has shown. For Ubuntu, it does this while a package without an install day is missing.
-5.  For a package that is still missing, it takes a later version from the lists that it has.
+5.  For Ubuntu, it loads the state at the start of each install day whose packages are still missing, the newest day first. It does this for the day of `time` too. So it finds a version that a newer one replaced later on the same day. It does not find a version that the archive got and replaced on the same day.
+6.  For a package that is still missing, it takes a later version from the lists that it has.
 
 ## What the archives learn
 
@@ -107,7 +108,7 @@ Seawall's own resolver finds the address of the host, so the DNS servers on the 
 
 ## When a file is missing
 
-A download gets three tries. When the third fails, the run ends with an error and without a report. When the archive answers that it does not have a file, the state of the file decides.
+A download gets three tries. When the third fails, the run ends with an error and without a report. A try for a package or a package list has 10 minutes, and one more second for each 512 KiB of the signed size. When the archive answers that it does not have a file, there is no second try, and the state of the file decides.
 
 The Debian archive names a new state before it serves all its files. The rest can take most of an hour. So the program takes a state as new for 24 hours, by the clock of the machine.
 

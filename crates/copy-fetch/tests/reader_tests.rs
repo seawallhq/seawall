@@ -9,6 +9,7 @@ use copy_fetch::lists::{
     Release, first_seen, packages, packed_packages, valid_pool_path, versions,
 };
 use copy_fetch::request::{self, Action, Arch, Item, MAX_PACKAGES, MAX_REQUEST, Request};
+use copy_fetch::web::file_limits;
 use generated_input::proptest::prelude::*;
 use generated_input::{check, edited, read};
 use support::{request, xz};
@@ -168,6 +169,16 @@ fn list(names: &[&str]) -> String {
         )
     };
     names.iter().map(one).collect()
+}
+
+#[test]
+fn a_large_file_has_the_time_that_it_needs() {
+    // A debug package of the Debian kernel, on a slow line.
+    let size = 1_041_404_444;
+    let seconds = file_limits(size).time.as_secs();
+    assert!(seconds > size / 700_000, "{seconds}");
+    // The service ends a run after an hour.
+    assert!(seconds < 3600, "{seconds}");
 }
 
 #[test]

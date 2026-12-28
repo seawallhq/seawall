@@ -13,27 +13,24 @@ use russh::keys::ssh_key::sha2::{Digest, Sha256};
 use crate::tools::Distribution;
 
 /// The time of the whole case, with all its machines.
-pub const LIMIT: Duration = Duration::from_secs(8 * 60);
+pub const LIMIT: Duration = Duration::from_secs(20 * 60);
 /// The copy whose shelf the program fills.
 const COPY: &str = "c-range";
 /// A package that no archive has. Its name must never leave the machine.
 const IN_HOUSE: &str = "seawall-range-in-house";
-/// A run on a pull request takes one package of so many.
-const SAMPLE: usize = 10;
 
 /// The packages of a machine, `<name> <architecture> <version>` each, from the value of
-/// `package_versions`. All of them, or one of [`SAMPLE`].
-pub fn packages(value: &str, all: bool) -> Vec<String> {
-    let step = if all { 1 } else { SAMPLE };
+/// `package_versions`.
+pub fn packages(value: &str) -> Vec<String> {
     let words = |line: &str| line.split(' ').take(3).collect::<Vec<_>>().join(" ");
-    value.lines().step_by(step).map(words).collect()
+    value.lines().map(words).collect()
 }
 
 /// The request for the packages of a machine at `now`, `YYYY-MM-DDTHH:MM:SSZ`.
 ///
-/// The in-house package has the day of today on Ubuntu, so the state of `now` is all that it costs. On
-/// Debian it costs the lists of 24 months, so it comes only with all packages.
-pub fn request(distribution: Distribution, packages: &[String], all: bool, now: &str) -> String {
+/// The in-house package has the day of today on Ubuntu, so it costs only one more state, the one of the
+/// start of the day. On Debian it costs the lists of 24 months.
+pub fn request(distribution: Distribution, packages: &[String], now: &str) -> String {
     let time = now.replace(['-', ':'], "");
     let debian = matches!(
         distribution,
@@ -46,10 +43,8 @@ pub fn request(distribution: Distribution, packages: &[String], all: bool, now: 
     for package in packages {
         text.push_str(&format!("package {package} -\n"));
     }
-    if all || !debian {
-        let day = if debian { "-" } else { &time[..8] };
-        text.push_str(&format!("package {IN_HOUSE} amd64 1.0-1 {day}\n"));
-    }
+    let day = if debian { "-" } else { &time[..8] };
+    text.push_str(&format!("package {IN_HOUSE} amd64 1.0-1 {day}\n"));
     text + "end\n"
 }
 
@@ -171,8 +166,14 @@ pub mod linux {
     }
 
     /// `copy-shelf`: the program puts the packages of each chosen default machine on a shelf, or names
-    /// each gap. The machines run at the same time.
+    /// each gap. The machines run at the same time. A slow archive must not stop a change of another
+    /// part, so only the daily run and a release run the case.
     pub async fn copy_shelf(ctx: &Ctx) -> Result<Outcome, String> {
+        if !check_all() {
+            return Ok(Outcome::Skip(
+                "it runs with SEAWALL_CHECK_ALL=true only".to_owned(),
+            ));
+        }
         let start = Instant::now();
         let targets = read_scope(&ctx.run)?;
         let key = load_key(&ctx.run, Account::Read)?;
@@ -185,12 +186,12 @@ pub mod linux {
             let target = target.ok_or_else(|| format!("{} is no target", machine.name))?;
             let value = inspect(target, key.clone(), "inspect package_versions").await?;
             let value = String::from_utf8(value).map_err(|_| "the packages are not UTF-8")?;
-            let packages = packages(&value, check_all());
+            let packages = packages(&value);
             let shelves = ctx.path(&format!("shelves-{}", machine.name));
             std::fs::create_dir(&shelves)
                 .map_err(|e| format!("cannot create {}: {e}", shelves.display()))?;
             runs.push(Run {
-                request: request(machine.distribution, &packages, check_all(), &now),
+                request: request(machine.distribution, &packages, &now),
                 log: ctx.path(&format!("copy-fetch-{}.log", machine.name)),
                 machine: machine.name.clone(),
                 shelves,
@@ -217,6 +218,9 @@ pub mod linux {
         let mut child = Command::new(&program)
             .arg("--shelf")
             .arg(&run.shelves)
+            // `cargo run` can set them, and the program refuses them.
+            .env_remove("SSL_CERT_FILE")
+            .env_remove("SSL_CERT_DIR")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(log)
@@ -257,18 +261,15 @@ mod tests {
         "bash amd64 5.2-1 bash 5.2-1 installed\nzlib1g amd64 1:1.3 zlib 1:1.3 installed";
 
     #[test]
-    fn a_request_has_the_packages_and_sometimes_the_in_house_one() {
-        assert_eq!(packages(VALUE, false), ["bash amd64 5.2-1"]);
-        let packages = packages(VALUE, true);
-        let of = |distribution, all| request(distribution, &packages, all, "2026-12-28T10:11:12Z");
+    fn a_request_has_the_packages_and_the_in_house_one() {
+        let packages = packages(VALUE);
+        let of = |distribution| request(distribution, &packages, "2026-12-28T10:11:12Z");
         let start = "seawall-copy-fetch 1\ncopy c-range\nrelease debian 13\narch amd64\ntime 20261228T101112Z\npackage bash amd64 5.2-1 -\npackage zlib1g amd64 1:1.3 -\n";
-        assert_eq!(of(Distribution::Debian13, false), format!("{start}end\n"));
-        let all = of(Distribution::Debian13, true);
         assert_eq!(
-            all,
+            of(Distribution::Debian13),
             format!("{start}package {IN_HOUSE} amd64 1.0-1 -\nend\n")
         );
-        let ubuntu = of(Distribution::Ubuntu2204, false);
+        let ubuntu = of(Distribution::Ubuntu2204);
         assert!(ubuntu.contains("release ubuntu 22.04\n"));
         assert!(ubuntu.ends_with(&format!("{IN_HOUSE} amd64 1.0-1 20261228\nend\n")));
     }
@@ -282,8 +283,7 @@ mod tests {
         let sum = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
         let request = request(
             Distribution::Ubuntu2404,
-            &packages(VALUE, true),
-            true,
+            &packages(VALUE),
             "2026-12-28T10:11:12Z",
         );
         let bash = format!("package bash amd64 5.2-1 exact a.deb {sum} 3\n");

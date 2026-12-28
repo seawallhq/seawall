@@ -16,8 +16,16 @@ pub const SMALL: Limits = Limits {
     bytes: 4 * 1024 * 1024,
     time: Duration::from_secs(60),
 };
-/// For a list or a package.
-pub const FILE_TIME: Duration = Duration::from_secs(600);
+/// The slowest speed at which a large file still arrives in time, in bytes for each second.
+const SLOWEST: u64 = 512 * 1024;
+
+/// For a list or a package of a signed size: 10 minutes, and more for a large file.
+pub fn file_limits(size: u64) -> Limits {
+    Limits {
+        bytes: size,
+        time: Duration::from_secs(600 + size / SLOWEST),
+    }
+}
 
 /// Why an archive gave no answer.
 #[derive(Debug, Clone, PartialEq, Eq)]
