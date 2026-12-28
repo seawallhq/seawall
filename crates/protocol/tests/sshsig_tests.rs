@@ -1,20 +1,24 @@
 //! The `SSHSIG` check: the vectors that `ssh-keygen -Y sign` made, and hardware-key signatures
-//! built here from a fixed seed, as OpenSSH's PROTOCOL.u2f and `ssh-ed25519-sk.c` define them.
+//! that `signing` builds from a fixed seed.
 
 use std::fs;
 use std::path::Path;
 
-use ed25519_dalek::{Signature, Signer, SigningKey, Verifier, VerifyingKey};
+use ed25519_dalek::{Signature, Verifier, VerifyingKey};
 use protocol::parse::approvers::{self, Approver};
 use protocol::sshsig::{
-    HASH, KeyId, MAX_SIGNATURE, NAMESPACE, PublicKey, SK_SSH_ED25519, SSH_ED25519, SigError,
+    COPY_NAMESPACE, MAX_SIGNATURE, NAMESPACE, PublicKey, SK_SSH_ED25519, SSH_ED25519, SigError,
     fingerprint_of_blob, fingerprint_of_public_key_line, verify, verify_in,
 };
-use sha2::{Digest, Sha256, Sha512};
 
-const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-const BEGIN: &str = "-----BEGIN SSH SIGNATURE-----";
-const END: &str = "-----END SSH SIGNATURE-----";
+#[path = "common/signing.rs"]
+mod signing;
+
+use signing::{
+    ALPHABET, BEGIN, Blob, END, approver, armor, blob, ed25519_key, ed25519_signature, put_string,
+    signed_data, sk_key, sk_signature,
+};
+
 const UP: u8 = 0x01;
 
 fn vector(name: &str) -> String {
@@ -36,36 +40,6 @@ fn enrolled(id: &str, public: &str) -> Approver {
     list.remove(0)
 }
 
-fn approver(id: &str, key: PublicKey) -> Approver {
-    Approver {
-        id: KeyId::new(id).unwrap(),
-        key,
-    }
-}
-
-fn put_string(out: &mut Vec<u8>, bytes: &[u8]) {
-    out.extend_from_slice(&u32::try_from(bytes.len()).unwrap().to_be_bytes());
-    out.extend_from_slice(bytes);
-}
-
-fn b64_encode(data: &[u8]) -> String {
-    let mut out = String::new();
-    for chunk in data.chunks(3) {
-        let mut acc = 0u32;
-        for (i, &b) in chunk.iter().enumerate() {
-            acc |= u32::from(b) << (16 - 8 * i);
-        }
-        for i in 0..4 {
-            if i <= chunk.len() {
-                out.push(char::from(ALPHABET[((acc >> (18 - 6 * i)) & 63) as usize]));
-            } else {
-                out.push('=');
-            }
-        }
-    }
-    out
-}
-
 fn b64_decode(text: &str) -> Vec<u8> {
     let values: Vec<u32> = text
         .bytes()
@@ -83,132 +57,9 @@ fn b64_decode(text: &str) -> Vec<u8> {
     out
 }
 
-fn armor(blob: &[u8]) -> String {
-    let b64 = b64_encode(blob);
-    let lines: Vec<&str> = b64
-        .as_bytes()
-        .chunks(70)
-        .map(|c| std::str::from_utf8(c).unwrap())
-        .collect();
-    format!("{BEGIN}\n{}\n{END}\n", lines.join("\n"))
-}
-
 fn dearmor(text: &str) -> Vec<u8> {
     let b64: String = text.lines().filter(|l| !l.starts_with("-----")).collect();
     b64_decode(&b64)
-}
-
-/// The fields of an `SSHSIG` blob, to build one or to change one.
-#[derive(Clone)]
-struct Blob {
-    version: u32,
-    public_key: Vec<u8>,
-    namespace: Vec<u8>,
-    reserved: Vec<u8>,
-    hash: Vec<u8>,
-    signature: Vec<u8>,
-}
-
-impl Blob {
-    fn read(blob: &[u8]) -> Self {
-        assert_eq!(&blob[..6], b"SSHSIG");
-        let version = u32::from_be_bytes(blob[6..10].try_into().unwrap());
-        let mut rest = &blob[10..];
-        let mut string = || {
-            let len = u32::from_be_bytes(rest[..4].try_into().unwrap()) as usize;
-            let s = rest[4..4 + len].to_vec();
-            rest = &rest[4 + len..];
-            s
-        };
-        let b = Self {
-            version,
-            public_key: string(),
-            namespace: string(),
-            reserved: string(),
-            hash: string(),
-            signature: string(),
-        };
-        assert!(rest.is_empty());
-        b
-    }
-
-    fn bytes(&self) -> Vec<u8> {
-        let mut out = b"SSHSIG".to_vec();
-        out.extend_from_slice(&self.version.to_be_bytes());
-        for field in [
-            &self.public_key,
-            &self.namespace,
-            &self.reserved,
-            &self.hash,
-            &self.signature,
-        ] {
-            put_string(&mut out, field);
-        }
-        out
-    }
-
-    fn armored(&self) -> String {
-        armor(&self.bytes())
-    }
-}
-
-/// PROTOCOL.sshsig, "Signed Data".
-fn signed_data(namespace: &[u8], reserved: &[u8], block: &[u8]) -> Vec<u8> {
-    let mut data = b"SSHSIG".to_vec();
-    put_string(&mut data, namespace);
-    put_string(&mut data, reserved);
-    put_string(&mut data, b"sha512");
-    put_string(&mut data, &Sha512::digest(block));
-    data
-}
-
-fn seed_key() -> SigningKey {
-    SigningKey::from_bytes(&[7u8; 32])
-}
-
-fn ed25519_key() -> PublicKey {
-    PublicKey::Ed25519(seed_key().verifying_key().to_bytes())
-}
-
-fn sk_key(application: &str) -> PublicKey {
-    PublicKey::SkEd25519 {
-        key: seed_key().verifying_key().to_bytes(),
-        application: application.to_string(),
-    }
-}
-
-/// An `ssh-ed25519` signature blob from the seed key over the data.
-fn ed25519_signature(data: &[u8]) -> Vec<u8> {
-    let mut sig = Vec::new();
-    put_string(&mut sig, SSH_ED25519.as_bytes());
-    put_string(&mut sig, &seed_key().sign(data).to_bytes());
-    sig
-}
-
-/// A hardware-key signature blob from the seed key: the key signs the SHA-256 of the application,
-/// the flags, the counter and the SHA-256 of the data (`ssh_ed25519_sk_verify`).
-fn sk_signature(application: &str, flags: u8, counter: u32, data: &[u8]) -> Vec<u8> {
-    let mut message = Sha256::digest(application.as_bytes()).to_vec();
-    message.push(flags);
-    message.extend_from_slice(&counter.to_be_bytes());
-    message.extend_from_slice(&Sha256::digest(data));
-    let mut sig = Vec::new();
-    put_string(&mut sig, SK_SSH_ED25519.as_bytes());
-    put_string(&mut sig, &seed_key().sign(&message).to_bytes());
-    sig.push(flags);
-    sig.extend_from_slice(&counter.to_be_bytes());
-    sig
-}
-
-fn blob(key: &PublicKey, signature: Vec<u8>) -> Blob {
-    Blob {
-        version: 1,
-        public_key: key.to_blob(),
-        namespace: NAMESPACE.as_bytes().to_vec(),
-        reserved: Vec::new(),
-        hash: HASH.as_bytes().to_vec(),
-        signature,
-    }
 }
 
 fn sk_blob(flags: u8, counter: u32) -> Blob {
@@ -446,7 +297,6 @@ fn a_hardware_key_signature_verifies_with_user_presence() {
 /// A signature counts in the namespace that it was made in, and in no other.
 #[test]
 fn a_signature_verifies_only_in_its_own_namespace() {
-    const OTHER: &str = "seawall-test";
     let list = [
         approver("seed", ed25519_key()),
         approver("fido", sk_key("ssh:")),
@@ -459,8 +309,8 @@ fn a_signature_verifies_only_in_its_own_namespace() {
         sk.namespace = namespace.as_bytes().to_vec();
         [("seed", plain.armored()), ("fido", sk.armored())]
     };
-    for (id, sig) in signed_in(OTHER) {
-        let found = verify_in(OTHER, &block(), &sig, &list).unwrap();
+    for (id, sig) in signed_in(COPY_NAMESPACE) {
+        let found = verify_in(COPY_NAMESPACE, &block(), &sig, &list).unwrap();
         assert_eq!(found.as_str(), id);
         assert_eq!(
             verify(&block(), &sig, &list),
@@ -471,7 +321,7 @@ fn a_signature_verifies_only_in_its_own_namespace() {
     for (id, sig) in signed_in(NAMESPACE) {
         assert_eq!(verify(&block(), &sig, &list).unwrap().as_str(), id);
         assert_eq!(
-            verify_in(OTHER, &block(), &sig, &list),
+            verify_in(COPY_NAMESPACE, &block(), &sig, &list),
             Err(SigError::SignatureInvalid),
             "{id}"
         );

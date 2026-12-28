@@ -3,7 +3,8 @@
 //! `listening` values, the exit codes, Debian version order and the form of `helper/SHA256SUMS`. [`parse`] holds the parsers that
 //! turn the raw outputs behind the helper's facts into their values, and the parser of the
 //! approvers file. [`plan_block`] writes and parses the plan block that an approver signs, and
-//! [`sshsig`] checks the approver's `SSHSIG` signature over it or over a domain state. [`SIGNED_PLANS_REQUIRED`] says
+//! [`sshsig`] checks the approver's `SSHSIG` signature over it or over a domain state.
+//! [`copy_block`] does both for the plan of a copy of a server. [`SIGNED_PLANS_REQUIRED`] says
 //! that the helper's `apply` refuses a plan that comes with no signature. [`recipe`] describes each
 //! fix as a list of actions, which the helper carries out, and [`by_hand`] writes the same actions as
 //! commands for a person. [`release`] gives the family of a distribution and the release that the
@@ -22,6 +23,7 @@ use std::ops::RangeInclusive;
 pub mod args;
 pub mod batch;
 pub mod by_hand;
+pub mod copy_block;
 pub mod debver;
 pub mod facts;
 pub mod frames;

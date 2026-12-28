@@ -161,33 +161,6 @@ impl PlanBlock {
     /// feeds, at most [`MAX_BLOCK`] bytes, [`LINES`] lines each ending in a line feed, the fields in
     /// their order, each name and value separated by one space.
     pub fn parse(bytes: &[u8]) -> Result<Self, PlanError> {
-        if bytes.len() > MAX_BLOCK
-            || !bytes
-                .iter()
-                .all(|&c| c == b'\n' || (0x20..=0x7e).contains(&c))
-        {
-            return Err(PlanError);
-        }
-        let text = std::str::from_utf8(bytes).map_err(|_| PlanError)?;
-        let lines: Vec<&str> = text
-            .strip_suffix('\n')
-            .ok_or(PlanError)?
-            .split('\n')
-            .collect();
-        let [first, rest @ ..] = lines.as_slice() else {
-            return Err(PlanError);
-        };
-        if *first != FIRST_LINE || rest.len() != FIELDS.len() {
-            return Err(PlanError);
-        }
-        let mut values = [""; FIELDS.len()];
-        for ((value, line), name) in values.iter_mut().zip(rest).zip(FIELDS) {
-            *value = line
-                .strip_prefix(name)
-                .and_then(|v| v.strip_prefix(' '))
-                .filter(|v| !v.is_empty() && !v.starts_with(' ') && !v.ends_with(' '))
-                .ok_or(PlanError)?;
-        }
         let [
             target,
             host_key,
@@ -199,7 +172,7 @@ impl PlanBlock {
             recipe,
             not_after,
             nonce,
-        ] = values;
+        ] = field_values(bytes, FIRST_LINE, FIELDS)?;
         let step = StepType::implemented(step).ok_or(PlanError)?;
         let args: Vec<&str> = if args == "-" {
             Vec::new()
@@ -235,6 +208,45 @@ impl PlanBlock {
     }
 }
 
+/// The values of a signed block's fields, in the order of `names`: the framing that every kind of
+/// block shares. The bytes are printable ASCII and line feeds, at most [`MAX_BLOCK`] of them. The
+/// first line is `first_line`, and then comes one line for each name, with one space between the name
+/// and its value. Each line ends in a line feed.
+pub(crate) fn field_values<'a, const N: usize>(
+    bytes: &'a [u8],
+    first_line: &str,
+    names: [&str; N],
+) -> Result<[&'a str; N], PlanError> {
+    if bytes.len() > MAX_BLOCK
+        || !bytes
+            .iter()
+            .all(|&c| c == b'\n' || (0x20..=0x7e).contains(&c))
+    {
+        return Err(PlanError);
+    }
+    let text = std::str::from_utf8(bytes).map_err(|_| PlanError)?;
+    let lines: Vec<&str> = text
+        .strip_suffix('\n')
+        .ok_or(PlanError)?
+        .split('\n')
+        .collect();
+    let [first, rest @ ..] = lines.as_slice() else {
+        return Err(PlanError);
+    };
+    if *first != first_line || rest.len() != N {
+        return Err(PlanError);
+    }
+    let mut values = [""; N];
+    for ((value, line), name) in values.iter_mut().zip(rest).zip(names) {
+        *value = line
+            .strip_prefix(name)
+            .and_then(|v| v.strip_prefix(' '))
+            .filter(|v| !v.is_empty() && !v.starts_with(' ') && !v.ends_with(' '))
+            .ok_or(PlanError)?;
+    }
+    Ok(values)
+}
+
 /// A target name: `^[a-z0-9][a-z0-9.-]{0,62}$`, the form of the gateway's scope file.
 pub fn valid_target_name(name: &str) -> bool {
     let b = name.as_bytes();
@@ -251,7 +263,7 @@ pub fn valid_nonce(s: &str) -> bool {
 }
 
 /// Whether the text is `len` lower-case hexadecimal digits.
-fn lower_hex(s: &str, len: usize) -> bool {
+pub(crate) fn lower_hex(s: &str, len: usize) -> bool {
     s.len() == len && s.bytes().all(|c| matches!(c, b'0'..=b'9' | b'a'..=b'f'))
 }
 

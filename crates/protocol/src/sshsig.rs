@@ -1,8 +1,9 @@
 //! OpenSSH signatures (`SSHSIG`, the form of `ssh-keygen -Y sign`) over the bytes that an approver
 //! signs, and the OpenSSH public keys that check them. Plan blocks use it, by the rules of
 //! "Approver-signed plans" of docs/designs/check_library.md, and so do domain states, by the rules
-//! of "Signed domain decisions" of docs/designs/domain_assessment.md. Each kind has its own
-//! namespace, so a signature of one is never valid for the other.
+//! of "Signed domain decisions" of docs/designs/domain_assessment.md. Copy plans are the third kind,
+//! by "The signed plan" of docs/designs/copies.md. Each kind has its own namespace, so a signature of
+//! one is never valid for another.
 //!
 //! The wire forms are OpenSSH's: `PROTOCOL.sshsig` for the armor, the blob and the signed data,
 //! and `PROTOCOL.u2f` and `ssh-ed25519-sk.c` for `sk-ssh-ed25519@openssh.com`. Two key types are
@@ -23,6 +24,9 @@ use crate::parse::approvers::Approver;
 
 /// The namespace of a plan signature, `ssh-keygen -Y sign -n seawall-plan`.
 pub const NAMESPACE: &str = "seawall-plan";
+
+/// The namespace of a copy plan signature, `ssh-keygen -Y sign -n seawall-copy`.
+pub const COPY_NAMESPACE: &str = "seawall-copy";
 
 /// The hash of a signature in every namespace, the default of `ssh-keygen -Y sign`.
 pub const HASH: &str = "sha512";

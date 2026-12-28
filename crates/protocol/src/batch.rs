@@ -7,6 +7,7 @@
 //! the whole output back.
 
 use std::fmt;
+use std::str::FromStr;
 
 /// The most lines of a batch.
 pub const MAX_LINES: usize = 512;
@@ -213,8 +214,9 @@ impl fmt::Display for FramingError {
     }
 }
 
-/// Whether the word is a decimal with no leading zero: `0` or `[1-9][0-9]*`.
-fn decimal(word: &str) -> Option<usize> {
+/// The number of a decimal with no sign and no leading zero, `0` or `[1-9][0-9]*`, if it fits the
+/// type.
+pub(crate) fn decimal<T: FromStr>(word: &str) -> Option<T> {
     let digits = !word.is_empty() && word.bytes().all(|b| b.is_ascii_digit());
     if !digits || (word.len() > 1 && word.starts_with('0')) {
         return None;
