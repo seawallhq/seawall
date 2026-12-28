@@ -1,4 +1,5 @@
-//! The reader of the capture of `tool`, and the rule for where its packets may go.
+//! The reader of a capture, and the rule for where the packets of `tool` may go. The copies suite uses the
+//! reader with a rule of its own.
 //!
 //! The file is in the pcap format of `tcpdump -w`: a 24-byte header, then a 16-byte header and the
 //! bytes of each packet. The reader accepts Ethernet only. Anything that it cannot read is an
@@ -63,7 +64,7 @@ pub fn check(bytes: &[u8]) -> Result<Seen, String> {
 }
 
 /// The bytes of each packet of a pcap file.
-fn packets(bytes: &[u8]) -> Result<Vec<&[u8]>, String> {
+pub(crate) fn packets(bytes: &[u8]) -> Result<Vec<&[u8]>, String> {
     let header = bytes
         .get(..HEADER)
         .ok_or("the capture has no whole file header")?;
@@ -103,14 +104,13 @@ fn packets(bytes: &[u8]) -> Result<Vec<&[u8]>, String> {
     Ok(packets)
 }
 
-/// Checks one Ethernet frame.
-fn packet(frame: &[u8], seen: &mut Seen) -> Result<(), String> {
+/// Reads one Ethernet frame. The result is `None` for ARP, which stays on the network.
+pub(crate) fn read(frame: &[u8]) -> Result<Option<Parts<'_>>, String> {
     let cut = || "the frame is too short".to_owned();
     let kind = frame.get(12..14).ok_or_else(cut)?;
     let body = &frame[14..];
     let (to, protocol, payload) = match kind {
-        // ARP stays on the network.
-        [0x08, 0x06] => return Ok(()),
+        [0x08, 0x06] => return Ok(None),
         [0x08, 0x00] => ipv4(body).ok_or_else(cut)?,
         [0x86, 0xdd] => ipv6(body).ok_or_else(cut)?,
         _ => return Err(format!("the ethertype 0x{:02x}{:02x}", kind[0], kind[1])),
@@ -127,6 +127,22 @@ fn packet(frame: &[u8], seen: &mut Seen) -> Result<(), String> {
             Some(u16::from_be_bytes([port[0], port[1]]))
         }
         _ => None,
+    };
+    Ok(Some(Parts {
+        to,
+        protocol,
+        port,
+        payload,
+    }))
+}
+
+/// Checks one Ethernet frame.
+fn packet(frame: &[u8], seen: &mut Seen) -> Result<(), String> {
+    let Some(Parts {
+        to, protocol, port, ..
+    }) = read(frame)?
+    else {
+        return Ok(());
     };
     if let Some(index) = PLANTED.iter().position(|planted| *planted == to) {
         if protocol != 17 || port != Some(PLANTED_PORT) {
@@ -156,11 +172,21 @@ fn packet(frame: &[u8], seen: &mut Seen) -> Result<(), String> {
     Ok(())
 }
 
+/// The parts of an IP packet that a rule reads.
+pub(crate) struct Parts<'a> {
+    pub(crate) to: IpAddr,
+    pub(crate) protocol: u8,
+    /// The destination port of TCP and UDP. A later fragment has none.
+    pub(crate) port: Option<u16>,
+    /// What follows the IP headers. `None` for a later fragment.
+    pub(crate) payload: Option<&'a [u8]>,
+}
+
 /// The destination, the protocol and the payload of a packet. The payload of a later fragment is
 /// `None`.
-type Parts<'a> = (IpAddr, u8, Option<&'a [u8]>);
+type Ip<'a> = (IpAddr, u8, Option<&'a [u8]>);
 
-fn ipv4(packet: &[u8]) -> Option<Parts<'_>> {
+fn ipv4(packet: &[u8]) -> Option<Ip<'_>> {
     let first = *packet.first()?;
     let length = usize::from(first & 0x0f) * 4;
     if first >> 4 != 4 || length < 20 {
@@ -172,7 +198,7 @@ fn ipv4(packet: &[u8]) -> Option<Parts<'_>> {
     Some((IpAddr::from(to), packet[9], (!later).then_some(payload)))
 }
 
-fn ipv6(packet: &[u8]) -> Option<Parts<'_>> {
+fn ipv6(packet: &[u8]) -> Option<Ip<'_>> {
     if *packet.first()? >> 4 != 6 {
         return None;
     }
@@ -227,18 +253,28 @@ fn container(address: IpAddr) -> Option<u8> {
 /// link-local addresses that never leave a network.
 fn allowed(address: IpAddr) -> bool {
     match address {
-        IpAddr::V4(address) => matches!(address.octets(), [10, 89, 0, _] | [224, 0, 0, _]),
+        IpAddr::V4(address) => {
+            matches!(address.octets(), [10, 89, 0, _]) || stays(IpAddr::V4(address))
+        }
         IpAddr::V6(address) => {
-            let parts = address.segments();
-            parts[..4] == [0x2001, 0xdb8, 0x89, 0]
-                || parts[0] == 0xff02
-                || parts[0] & 0xffc0 == 0xfe80
+            address.segments()[..4] == [0x2001, 0xdb8, 0x89, 0] || stays(IpAddr::V6(address))
+        }
+    }
+}
+
+/// Whether the address is a multicast or a link-local one that never leaves a network.
+pub(crate) fn stays(address: IpAddr) -> bool {
+    match address {
+        IpAddr::V4(address) => matches!(address.octets(), [224, 0, 0, _]),
+        IpAddr::V6(address) => {
+            let first = address.segments()[0];
+            first == 0xff02 || first & 0xffc0 == 0xfe80
         }
     }
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     fn word(value: u32, little: bool) -> [u8; 4] {
@@ -249,7 +285,7 @@ mod tests {
         }
     }
 
-    fn file(frames: &[Vec<u8>], little: bool) -> Vec<u8> {
+    pub(crate) fn file(frames: &[Vec<u8>], little: bool) -> Vec<u8> {
         let mut out = word(0xa1b2_c3d4, little).to_vec();
         out.extend([0; 16]);
         out.extend(word(ETHERNET, little));
@@ -265,6 +301,12 @@ mod tests {
 
     /// A frame with one packet to the address.
     fn frame(to: &str, protocol: u8, port: u16) -> Vec<u8> {
+        let [high, low] = port.to_be_bytes();
+        frame_with(to, protocol, &[0x90, 0, high, low, 0, 8, 0, 0])
+    }
+
+    /// A frame with one packet to the address, with these bytes after the IP header.
+    pub(crate) fn frame_with(to: &str, protocol: u8, payload: &[u8]) -> Vec<u8> {
         let to: IpAddr = to.parse().expect("an address");
         let mut out = vec![0; 12];
         match to {
@@ -281,9 +323,7 @@ mod tests {
                 out.extend(to.octets());
             }
         }
-        out.extend([0x90, 0]);
-        out.extend(port.to_be_bytes());
-        out.extend([0, 8, 0, 0]);
+        out.extend(payload);
         out
     }
 

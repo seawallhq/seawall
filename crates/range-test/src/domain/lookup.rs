@@ -195,7 +195,7 @@ async fn capture(suite: &Suite) -> Result<(), String> {
 
 /// Refuses a capture that missed packets. At its end, `tcpdump` prints how many the kernel dropped. It
 /// prints a line for the interface only when that dropped some.
-fn nothing_dropped(log: &str) -> Result<(), String> {
+pub(crate) fn nothing_dropped(log: &str) -> Result<(), String> {
     let mut kernel = false;
     for line in log.lines() {
         // Compose puts the name of the container before each line.

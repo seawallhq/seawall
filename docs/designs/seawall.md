@@ -1595,7 +1595,8 @@ Hardware virtualisation is needed to run the tests, not to run the tool.
 The range has twelve machines, three per distribution, Debian 13, Debian 12, Ubuntu 24.04 and Ubuntu 22.04, in three roles: `planted` has one weakness for each check, except the checks that only a variant plants (`VARIANT_ONLY` in `crates/range-test/src/inspect.rs`) or that no machine plants (`NOT_PLANTED`), `clean` has none, and `default` is the cloud image with only the helper, its accounts and the guest agent installed.
 [check_library.md](check_library.md), "Range formats", defines the roles, the plant scripts that `range/up.sh` puts on each machine and the arguments of `up.sh`.
 
-The machines run unprivileged under QEMU with user-mode networking, so the range needs no root on its host.
+The machines run unprivileged under QEMU with user-mode networking, so they need no root on their host.
+The copies suite is the exception: it makes a network namespace and starts a systemd unit, so it needs root.
 Each machine's SSH forward is bound to `127.0.0.1` of the range host.
 Each planted machine also has a loopback address of its own on the range host, `127.0.0.2` to `127.0.0.5` (the key `address` in `range/machines.toml`), with a second SSH forward and a forward of port 8080 on it.
 The health check `tcp_connect` connects to port 8080 of the target's `host`, so the fix range test names each planted machine by its address in a scratch copy of the scope file.
@@ -1624,6 +1625,16 @@ A third leg runs the domain range, a set of containers that needs no virtual mac
 A clean rebase of a pull request whose legs passed does not run them again, and the merge queue always runs them on the merged tree.
 The last job, `integration`, reports for every pull request and every entry of the merge queue, and fails unless each leg passed or the workflow has a reason to skip them.
 The workflow `daily` runs every leg and every test in full once a day and before a release.
+It also calls the workflow `copies`, `.github/workflows/copies.yml`, which prepares the tests of a copy of a server.
+The copy machine is not built yet, so a systemd unit with no work runs in its place.
+The job `kvm` gives this unit `/dev/kvm`, and the job `without-kvm` does not.
+Each job starts one range machine, `debian-default`, as the target, and it has `/dev/kvm` in both jobs, because `range/up.sh` stops without it.
+Each job also has the witness, a network namespace with the addresses of a made-up server, its database and its mail server, which records each packet that comes in.
+The suite `seawall-range-test --suite copies` first shows that the witness sees packets that are sent on purpose, and that a recording without them fails.
+[range/README.md](../../range/README.md), "The witness", describes the network and what a pass does not prove.
+The workflow runs on `ubuntu-24.04` and not on the newest runner image, because Ubuntu 24.04 is the first system that the copy machine supports.
+It moves to `ubuntu-26.04` once the copy machine supports that release.
+No check of a pull request needs this workflow, but a failed job makes the full run fail, which holds back a release and every heavy merge.
 CI never reaches the owner's first node.
 The SSH range on the first node is for local and builder runs only.
 
@@ -1841,8 +1852,10 @@ Crate order, each depending only on those before it: `evidence`.
 *   `.github/workflows/integration.yml` and `scripts/check-integration.sh` (Create): the `integration` workflow and its script.
     They run the range tests on a GitHub-hosted Linux runner, as "Test range" says, and the domain range of [domain_assessment.md](domain_assessment.md).
     They are gate files of AGENTS.md.
-*   `.github/workflows/daily.yml` (Create): runs `ci.yml` and `integration.yml` once a day on `main`, with the tests that a pull request leaves out.
+*   `.github/workflows/daily.yml` (Create): runs `ci.yml`, `integration.yml` and `copies.yml` once a day on `main`, with the tests that a pull request leaves out.
     `release.yml` calls it, and publishes nothing when it does not pass.
+*   `.github/workflows/copies.yml` (Create): the jobs `kvm` and `without-kvm` of "Test range", with read-only rights and no secrets.
+    `daily.yml` calls it, and a person can start it by hand.
 *   `specs/` (Create): TLA+ models of the fix flow, the approver-signed plans and the order of the record lines, with their TLC `.cfg` files, a seeded config for each invariant, `suite.json` and a README.
     `scripts/check.sh` checks them with everystate ([docs/dependencies.md](../dependencies.md)), a build-time tool that never ships.
 *   `web/` (Create): the source of the page, its lock file, its fonts, its build script `build.mjs` and its tests.
@@ -2396,6 +2409,7 @@ Crate order, each depending only on those before it: `evidence`.
 #### 9. `range/`
 
 *   `range/up.sh` and `range/down.sh` (Create): start and stop the range machines.
+    `up.sh --machine <name>` starts one of them.
 *   `range/provision.sh` (Create): provisions a range machine from inside, at its first boot.
 *   `range/package-lists.sh` (Create): gets the apt package lists of a release at the dated snapshot, once for all its machines.
 *   `range/machines.toml` (Create): four machines, two per distribution: one with all planted weaknesses, one with none.

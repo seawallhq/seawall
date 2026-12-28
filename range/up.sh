@@ -9,6 +9,8 @@
 #                                          machines file, such as debian-13 or
 #                                          debian-12,ubuntu-22.04. The first - of each is read as
 #                                          a blank.
+#   up.sh --machine <name>                 start this one machine of the machines file, such as
+#                                          debian-default
 #   up.sh --variant <name> <run folder>    restart each planted machine of the running range
 #                                          whose distribution has the variant in range/plants.toml,
 #                                          with the variant's plant script
@@ -106,7 +108,7 @@ die() {
 }
 
 usage() {
-  echo "usage: up.sh [--distribution <d>[,<d>...] | --variant <name> <run folder> | --variant-end <run folder>]" >&2
+  echo "usage: up.sh [--distribution <d>[,<d>...] | --machine <name> | --variant <name> <run folder> | --variant-end <run folder>]" >&2
   exit 2
 }
 
@@ -117,6 +119,7 @@ mode=all
 some=""
 want_list=""
 want_dists=""
+want_machine=""
 variant=""
 run_arg=""
 case "${1:-}" in
@@ -125,6 +128,10 @@ case "${1:-}" in
     [ "$#" -eq 2 ] || usage
     some=yes
     want_list=$2
+    ;;
+  --machine)
+    [ "$#" -eq 2 ] && [ -n "$2" ] || usage
+    want_machine=$2
     ;;
   --variant)
     [ "$#" -eq 3 ] || usage
@@ -330,6 +337,11 @@ table_of() {
   die "$machines_file has no machine $1"
 }
 
+only=""
+if [ -n "$want_machine" ]; then
+  only=$(table_of "$want_machine") || usage
+fi
+
 # variant_distributions <variant>: one line per distribution of the plants of that variant in
 # range/plants.toml, or "*" for a plant that names no distribution and so applies to each.
 variant_distributions() {
@@ -348,12 +360,12 @@ variant_distributions() {
   ' "$plants_file"
 }
 
-# The machines of this start: every machine, the machines of the chosen distributions, or the
-# machines of the running range that a variant restarts.
+# The machines of this start: every machine, the machines of the chosen distributions, the one chosen
+# machine, or the machines of the running range that a variant restarts.
 machines=""
 case "$mode" in
   all)
-    for m in $all_machines; do
+    for m in ${only:-$all_machines}; do
       if [ -z "$some" ] || printf '%s\n' "$want_dists" | grep -qxF -e "$(get "$m" distribution)"; then
         machines="$machines $m"
       fi

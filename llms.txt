@@ -52,7 +52,7 @@ The links are relative to the repository root. The specs in docs/designs/ descri
 - [crates/modeld/README.md](crates/modeld/README.md): the model service seawall-modeld, which passes the calls of the gateway to the model on the same machine, and the stand-in seawall-model-stub for its tests
 - [crates/protocol/README.md](crates/protocol/README.md): the library of the lists, forms, exit codes and fact parsers that the helper and the tool share
 - [crates/range-stubs/README.md](crates/range-stubs/README.md): the stub servers of the domain range
-- [crates/range-test/README.md](crates/range-test/README.md): the range test seawall-range-test, run on the machines of a range run or on the containers of the domain range
+- [crates/range-test/README.md](crates/range-test/README.md): the range test seawall-range-test, run on the machines of a range run, on the containers of the domain range or on the witness of the copies suite
 - [crates/record-trace/README.md](crates/record-trace/README.md): the build-time converter seawall-record-trace, from the record of a run to traces for everystate conform
 - [specs/README.md](specs/README.md): the TLA+ models of the fix flow, signed plans and the record, their invariants and the trace conformance check
 - [crates/web/README.md](crates/web/README.md): the page of seawall web: its server, the library that follows the record and folds it into states, and the answers that the page gets

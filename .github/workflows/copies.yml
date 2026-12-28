@@ -1,0 +1,148 @@
+# copies: the machine for the tests of a copy of a server, with and without /dev/kvm. AGENTS.md, "Build and test",
+# describes it, and CONTRIBUTING.md, "Scheduled jobs", says how to start it by hand.
+#
+# The copy machine is not built yet, so a systemd unit with no work runs in its place. Each job has:
+#
+# *   the witness, a network namespace on the runner that plays a server, its database and its mail server, and
+#     records each packet that comes in (range/README.md, "The witness"). seawall-range-test --suite copies sets it
+#     up, sends it packets on purpose, and fails when it does not see them, or when it sees any other.
+# *   one machine of the range as the target, debian-default, which range/up.sh starts.
+#
+# The two jobs differ in the unit only: the job kvm gives it /dev/kvm, and the job without-kvm does not. The machine
+# of the range has /dev/kvm in both, because range/up.sh stops without it.
+#
+# daily.yml calls this workflow every day and for a release, so it has no schedule of its own. It starts on no pull
+# request and in no merge queue. A failed job here makes the daily run fail, which holds back a release and every
+# heavy merge.
+#
+# The suite needs root on the runner, for the namespace and the unit. Only the built program runs as root, and
+# cargo and the machine run as the user of the job. The token is read-only, and there are no secrets.
+#
+# Ubuntu 24.04 is the first system that the copy machine is for (docs/designs/seawall.md, "Test range").
+#
+# Time limits: each step has one, and the limit of each job is above their sum. A step at its limit fails, so the
+# steps that stop the range and print the logs still run. A job at its limit is cancelled, and then they may not.
+name: copies
+
+on:
+  workflow_dispatch:
+  workflow_call:
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  copies:
+    name: ${{ matrix.leg }}
+    runs-on: ubuntu-24.04
+    strategy:
+      # Each job says something of its own, so one goes on when the other failed.
+      fail-fast: false
+      matrix:
+        include:
+          - leg: kvm
+            kvm: "yes"
+            suite-minutes: 20
+            job-minutes: 90
+          # Without /dev/kvm, QEMU translates each instruction. The build of a copy then took up to 52 minutes and a
+          # trial of a fix up to 10, on processors whose speed differs by about half. The limit has room for both.
+          - leg: without-kvm
+            kvm: "no"
+            suite-minutes: 110
+            job-minutes: 180
+    timeout-minutes: ${{ matrix.job-minutes }}
+    env:
+      # The rustup pin of integration.yml. scripts/tests/test_advisory_feeds.sh compares the two.
+      RUSTUP_VERSION: 1.29.4
+      RUSTUP_SHA256: dd881cd289f588cae10e098b675fe77e2dc66cba7246a2ef2381f33a0f363c13
+      # The UEFI firmware of Ubuntu's ovmf package. range/up.sh defaults to the paths of RHEL.
+      SEAWALL_RANGE_OVMF_CODE: /usr/share/OVMF/OVMF_CODE_4M.fd
+      SEAWALL_RANGE_OVMF_VARS: /usr/share/OVMF/OVMF_VARS_4M.fd
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        timeout-minutes: 3
+        with:
+          persist-credentials: false
+
+      # These are packages of the image's distribution, not version pins: QEMU, the UEFI firmware and the tools of
+      # range/up.sh, and tcpdump for the witness.
+      - name: Install system packages
+        timeout-minutes: 8
+        run: |
+          sudo apt-get update
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+            qemu-system-x86 qemu-utils ovmf dosfstools mtools tcpdump
+          dpkg-query -W qemu-system-x86 qemu-utils ovmf dosfstools mtools tcpdump systemd
+
+      # Lets the job's user open /dev/kvm, so that range/up.sh runs qemu-kvm without root. The unit of the suite gets
+      # the device from its own settings only.
+      - name: Enable KVM
+        timeout-minutes: 1
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' |
+            sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          ls -l /dev/kvm
+
+      - name: Install Rust
+        timeout-minutes: 4
+        run: |
+          dir="${RUNNER_TEMP}/rustup"
+          mkdir -p "$dir"
+          curl -fsSL --proto '=https' --tlsv1.2 --retry 5 --retry-all-errors --connect-timeout 20 \
+            -o "$dir/rustup-init" \
+            "https://static.rust-lang.org/rustup/archive/${RUSTUP_VERSION}/x86_64-unknown-linux-gnu/rustup-init"
+          echo "${RUSTUP_SHA256}  $dir/rustup-init" | sha256sum -c -
+          chmod +x "$dir/rustup-init"
+          "$dir/rustup-init" -y --no-modify-path --default-toolchain none
+          echo "${HOME}/.cargo/bin" >> "$GITHUB_PATH"
+          # Installs the channel, components and targets of rust-toolchain.toml.
+          "${HOME}/.cargo/bin/rustup" toolchain install
+          "${HOME}/.cargo/bin/rustc" --version
+
+      - name: Start the target
+        timeout-minutes: 35
+        env:
+          SEAWALL_RANGE_DIR: ${{ runner.temp }}/seawall-range
+        run: |
+          range/up.sh --machine debian-default
+          machines="$(cat "$SEAWALL_RANGE_DIR/run/machines")"
+          if [ "$machines" != debian-default ]; then
+            echo "::error::range/up.sh started other machines than debian-default: $machines"
+            exit 1
+          fi
+
+      - name: Build seawall-range-test
+        timeout-minutes: 12
+        run: cargo build --locked -p range-test
+
+      - name: Run the copies suite
+        timeout-minutes: ${{ matrix.suite-minutes }}
+        env:
+          KVM: ${{ matrix.kvm }}
+        run: sudo target/debug/seawall-range-test --suite copies --kvm "$KVM"
+
+      # It also moves the console logs to the folder logs, for the step below.
+      - name: Stop the target
+        if: always()
+        timeout-minutes: 2
+        env:
+          SEAWALL_RANGE_DIR: ${{ runner.temp }}/seawall-range
+        run: range/down.sh
+
+      - name: Print the console of the target
+        if: failure()
+        timeout-minutes: 1
+        env:
+          SEAWALL_RANGE_DIR: ${{ runner.temp }}/seawall-range
+        run: |
+          for log in "$SEAWALL_RANGE_DIR"/logs/*; do
+            [ -f "$log" ] || continue
+            echo "--- ${log##*/}, the last 50 lines"
+            tail -n 50 "$log"
+          done
