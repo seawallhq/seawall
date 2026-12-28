@@ -97,29 +97,63 @@ fn a_private_key_is_refused_from_its_first_line() {
 }
 
 #[test]
-fn a_private_key_of_another_form_is_refused_from_its_first_line() {
+fn a_private_key_of_another_form_is_refused() {
     let ssh2 = |label: &str| ["---- BEGIN SSH2 ", label, " KEY ----"].concat();
     let putty = |rest: &str| ["PuTTY-User", "-Key-File-", rest].concat();
+    let age = |rest: &str, length: usize| {
+        let data = "QPZRY9X8GF2TVDW0S3JN54KHCE6MUA7L".chars().take(length);
+        ["AGE", "-", rest]
+            .concat()
+            .chars()
+            .chain(data)
+            .collect::<String>()
+    };
+    let dnssec = |rest: &str| ["Private-key", "-format:", rest].concat();
+    let wireguard = |option: &str, length: usize| {
+        let data = "aZ7+/".chars().cycle().take(length);
+        option.chars().chain(data).chain(['=']).collect::<String>()
+    };
+    let mut missed = Vec::new();
     for first in [
         ssh2("ENCRYPTED PRIVATE"),
         ssh2("PRIVATE"),
         putty("2: ssh-rsa"),
         putty("3: ssh-ed25519"),
+        age("SECRET-KEY-1", 20),
+        age("SECRET-KEY-PQ-1", 20),
+        // The name of the plugin holds a `-1` itself.
+        age("PLUGIN-X-1A-1", 20),
+        dnssec(" v1.3"),
+        wireguard("PrivateKey = ", 43),
+        wireguard("privatekey=", 43),
+        wireguard("PrivateKey\t=\n", 43),
     ] {
         for text in [
             first.clone(),
             format!("log: {first}\nComment: x\n"),
             format!("{ADVISORY}{first}"),
         ] {
-            assert_eq!(form(&text), Some(Refusal::PrivateKey), "{text}");
+            if form(&text) != Some(Refusal::PrivateKey) {
+                missed.push(text);
+            }
         }
     }
-    // A public key, and an advisory that only names the form.
+    assert!(missed.is_empty(), "not refused: {missed:#?}");
+    // A public key, a value that is no key, and an advisory that only names the form.
     for text in [
         ssh2("PUBLIC"),
         putty("3 files are affected"),
         putty(": x"),
         putty(""),
+        format!("{}.", age("SECRET-KEY-1", 19)),
+        format!(
+            "The identity starts with {} here.",
+            age("PLUGIN-YUBIKEY-1", 0)
+        ),
+        dnssec(" version 1 is affected"),
+        "The option PrivateKey of WireGuard is shown in a log.".to_string(),
+        wireguard("PrivateKey = ", 42),
+        wireguard("PublicKey = ", 43),
     ] {
         assert_eq!(form(&text), None, "{text}");
     }

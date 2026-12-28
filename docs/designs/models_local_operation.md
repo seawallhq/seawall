@@ -461,7 +461,14 @@ The prompt is a chat completions request built by `crates/model` from these fiel
 
 **The filter** runs on the advisory text on both routes, before the gateway builds the prompt. It refuses the whole request, and never edits the text, when it finds one of these. The first one in this order is the reason:
 
-*   The first line of a private key (`private_key`): a `BEGIN` line of the PEM, OpenSSH or SSH2 form whose label holds `PRIVATE KEY`, or `PuTTY-User-Key-File-` with a version number and a colon. The line refuses alone, also when the rest of the key is cut off. A certificate and a public key block pass.
+*   A private key of a known form (`private_key`), anywhere in a line. The filter checks the form and decodes nothing. These are the known forms, and a private key in another form is not found:
+    *   PEM, OpenSSH and SSH2: a `BEGIN` line whose label holds `PRIVATE KEY`. This line refuses alone, also when the rest of the key is cut off. A certificate and a public key block pass.
+    *   PuTTY: `PuTTY-User-Key-File-` with a version number and a colon. This line refuses alone too.
+    *   DNSSEC: `Private-key-format:`, then `v` and a digit, the first line of a private key file. The case counts, and white space can stand before the `v`. This line refuses alone too.
+    *   age: `AGE-SECRET-KEY-1`, `AGE-SECRET-KEY-PQ-1`, or `AGE-PLUGIN-` with the name of a plugin and `-1`, followed by at least 20 upper-case Bech32 characters. A whole identity has more, but a key that is cut off must not pass. `age` refuses an identity in lower case, so lower case is no form of one.
+    *   WireGuard: the option `PrivateKey` in any case, a `=` and a whole key, which is 43 base64 characters and a `=`. White space, also a line break, can stand on both sides of the first `=`.
+
+    A text that only names a form passes, such as a sentence about the option `PrivateKey` with no value.
 *   A value of the scope file as a whole token (`scope_value`): a target name, a host name or an address of a target, a public key, a domain or an address range of a domain.
 *   The installation identifier, anywhere and in any case (`installation_id`).
 *   A string of the form of a common provider key (`key_like`): `sk-ant-`, `sk-or-` or `sk-` followed by at least 20 key characters, or `AKIA` followed by at least 16 upper-case letters or digits. A key character is an ASCII letter, a digit, `_` or `-`. A bare `sk-` counts only with no letter or digit right before it, because `task-`, `risk-` and `disk-` with a long tail are normal words of an advisory. The other prefixes count anywhere, because a key that is joined to a letter must not pass.
@@ -485,8 +492,13 @@ The refusal writes a `refusal` line with `outbound_refused`, the filter's reason
 *   An IPv6 address in a form that is neither the one of the scope file nor the canonical one.
 *   An IPv6 range in another form than the one of the scope file. With the range `2a01:04f8:0:0::/48` in the scope file, the text `2a01:4f8::/48` passes.
 *   A value or a bare `sk-` key right after an escape that the filter does not know, such as the octal `\012`.
+*   A WireGuard key without its option name, because it is 44 characters of base64 like many other values.
+*   A WireGuard key in quotes, after a colon in place of the `=`, or with its `=` written as an escape.
+*   A WireGuard key that is cut off, or that lacks its last `=`.
+*   A WireGuard `PresharedKey`.
+*   An age identity that is cut to fewer than 20 characters after its last `1`.
 
-The filter also refuses some harmless texts. `sk-or-` and `sk-ant-` count inside a word, so a slug such as `disk-or-partition-table-corruption` gives `key_like`. Such a text is rare, and the refusal sends nothing. The operator can take the slug out of the advisory.
+The filter also refuses some harmless texts. `sk-or-` and `sk-ant-` count inside a word, so a slug such as `disk-or-partition-table-corruption` gives `key_like`. Such a text is rare, and the refusal sends nothing. The operator can take the slug out of the advisory. A text that quotes the line `Private-key-format: v1.3`, or a sample key in its full form, gives `private_key`.
 
 ### Drafts, the content store and approval
 
