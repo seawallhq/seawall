@@ -25,7 +25,7 @@ A closed finding means: a check that failed on this target now passes, at this t
 *   No login attempts with guessed or default passwords against a target.
 *   No fix applied without approval.
 *   No package upgrade applied by the tool.
-*   No copies of real servers.
+*   No copy of a server today. [docs/designs/copies.md](docs/designs/copies.md) designs one for trying a fix first, and it is not built yet.
 *   No managed service, console or hosting by the author.
 *   No action on a target that is not in the scope file with a matching host key.
 
@@ -55,7 +55,7 @@ One program, the range test [crates/range-test](crates/range-test/README.md), ru
 *   Its fix cases run each fix and its reverse. The record of one CI run is in [docs/runs/fixes/](docs/runs/fixes/README.md), and the record of a CI run with signed approvals is in [docs/runs/signed-plans/](docs/runs/signed-plans/README.md).
 *   Its other cases send refused inputs through the forced commands. They also check that a machine applies a plan only when the range's approver key signed it. [docs/runs/signed-plans/](docs/runs/signed-plans/README.md) lists the reason that each refused plan of a CI run returned.
 
-The specs in `docs/designs/` also describe parts that are not built yet. They cover more checks in the check library ([docs/designs/check_library.md](docs/designs/check_library.md), with [docs/designs/check_library_catalogue.md](docs/designs/check_library_catalogue.md), [docs/designs/check_library_advisories.md](docs/designs/check_library_advisories.md) and [docs/designs/check_library_profiles.md](docs/designs/check_library_profiles.md)), domain assessment ([docs/designs/domain_assessment.md](docs/designs/domain_assessment.md)), and models and local operation ([docs/designs/models_local_operation.md](docs/designs/models_local_operation.md)). Each spec marks what is not built yet.
+The specs in `docs/designs/` also describe parts that are not built yet. They cover more checks in the check library ([docs/designs/check_library.md](docs/designs/check_library.md), with [docs/designs/check_library_catalogue.md](docs/designs/check_library_catalogue.md), [docs/designs/check_library_advisories.md](docs/designs/check_library_advisories.md) and [docs/designs/check_library_profiles.md](docs/designs/check_library_profiles.md)), domain assessment ([docs/designs/domain_assessment.md](docs/designs/domain_assessment.md)), models and local operation ([docs/designs/models_local_operation.md](docs/designs/models_local_operation.md)), and copies of servers ([docs/designs/copies.md](docs/designs/copies.md)). Each spec marks what is not built yet.
 
 [docs/install.md](docs/install.md) installs the command line and the services on the tool's machine. [helper/install.md](helper/install.md) installs the helper on each target.
 
@@ -68,6 +68,7 @@ The specs in `docs/designs/` also describe parts that are not built yet. They co
 *   The profiles, benchmark mappings and exceptions of the check library: [docs/designs/check_library_profiles.md](docs/designs/check_library_profiles.md)
 *   The spec of domain assessment: [docs/designs/domain_assessment.md](docs/designs/domain_assessment.md)
 *   The spec of models and local operation: [docs/designs/models_local_operation.md](docs/designs/models_local_operation.md)
+*   The spec of copies of servers: [docs/designs/copies.md](docs/designs/copies.md)
 *   The threat model, for the operator: [docs/threat-model.md](docs/threat-model.md)
 *   What Seawall can send, and the model settings, for the operator: [docs/model.md](docs/model.md)
 *   The libraries and tools, with their versions: [docs/dependencies.md](docs/dependencies.md)
