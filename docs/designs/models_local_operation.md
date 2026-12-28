@@ -465,8 +465,8 @@ The prompt is a chat completions request built by `crates/model` from these fiel
     *   PEM, OpenSSH and SSH2: a `BEGIN` line whose label holds `PRIVATE KEY`. This line refuses alone, also when the rest of the key is cut off. A certificate and a public key block pass.
     *   PuTTY: `PuTTY-User-Key-File-` with a version number and a colon. This line refuses alone too.
     *   DNSSEC: `Private-key-format:`, then `v` and a digit, the first line of a private key file. The case counts, and white space can stand before the `v`. This line refuses alone too.
-    *   age: `AGE-SECRET-KEY-1`, `AGE-SECRET-KEY-PQ-1`, or `AGE-PLUGIN-` with the name of a plugin and `-1`, followed by at least 20 upper-case Bech32 characters. A whole identity has more, but a key that is cut off must not pass. `age` refuses an identity in lower case, so lower case is no form of one.
-    *   WireGuard: the option `PrivateKey` in any case, a `=` and a whole key, which is exactly 43 base64 characters. White space, also a line break, can stand on both sides of the `=`. The `=` at the end of a key is padding and holds nothing of it, so a key without it refuses too.
+    *   age: `AGE-SECRET-KEY-1`, `AGE-SECRET-KEY-PQ-1`, or `AGE-PLUGIN-` with the name of a plugin and `-1`, followed by at least 20 Bech32 characters. A whole identity has more, but a key that is cut off must not pass. The case does not count: `age` refuses an identity in lower case, but upper case gives the key back.
+    *   WireGuard and DNSSEC: the option name `PrivateKey`, `private-key` or `private_key` in any case, and a whole key. NetworkManager and OpenWrt write the names with `-` and `_`. A `=`, a `:` or a quotation mark (`'` or `"`) stands between the name and the key, also more than one of them, and white space or a line break can stand around each. So `option private_key '<key>'` of OpenWrt and `"privateKey": "<key>"` refuse. White space alone is not enough, because a path can stand after the name, as in `wg set`. A whole key is exactly 43 base64 characters (WireGuard, ED25519, ECDSA P-256), 64 (ECDSA P-384) or 76 (ED448). The `=` at the end of a key is padding and holds nothing of it, so a key without it refuses too.
 
     A text that only names a form passes, such as a sentence about the option `PrivateKey` with no value.
 *   A value of the scope file as a whole token (`scope_value`): a target name, a host name or an address of a target, a public key, a domain or an address range of a domain.
@@ -492,9 +492,10 @@ The refusal writes a `refusal` line with `outbound_refused`, the filter's reason
 *   An IPv6 address in a form that is neither the one of the scope file nor the canonical one.
 *   An IPv6 range in another form than the one of the scope file. With the range `2a01:04f8:0:0::/48` in the scope file, the text `2a01:4f8::/48` passes.
 *   A value or a bare `sk-` key right after an escape that the filter does not know, such as the octal `\012`.
-*   A WireGuard key without its option name, because it is 44 characters of base64 like many other values.
-*   A WireGuard key in quotes, after a colon in place of the `=`, or with its `=` written as an escape.
-*   A WireGuard key that is cut to fewer than 43 characters.
+*   A WireGuard or DNSSEC key without its option name, because it is base64 like many other values.
+*   Such a key after its name with white space only between the two, or with the `=`, the `:` or the quotation mark written as an escape.
+*   Such a key that is cut off or broken over two lines, so that no run of 43, 64 or 76 characters is left after the name.
+*   An RSA or HMAC key of a DNSSEC file without the first line of the file, because its lines have other names, such as `PrivateExponent:` and `Key:`.
 *   A WireGuard `PresharedKey`.
 *   An age identity that is cut to fewer than 20 characters after its last `1`.
 

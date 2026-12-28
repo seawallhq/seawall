@@ -109,7 +109,7 @@ fn a_private_key_of_another_form_is_refused() {
             .collect::<String>()
     };
     let dnssec = |rest: &str| ["Private-key", "-format:", rest].concat();
-    let wireguard = |option: &str, length: usize| {
+    let named = |option: &str, length: usize| {
         let data = "aZ7+/".chars().cycle().take(length);
         option.chars().chain(data).chain(['=']).collect::<String>()
     };
@@ -122,15 +122,24 @@ fn a_private_key_of_another_form_is_refused() {
         age("SECRET-KEY-1", 20),
         // The other characters of a key.
         age("SECRET-KEY-1", 0) + "54KHCE6MUA7L54KHCE6M",
+        // Upper case gives the key back.
+        age("SECRET-KEY-1", 20).to_ascii_lowercase(),
         age("SECRET-KEY-PQ-1", 20),
         // The name of the plugin holds a `-1` itself, and each sign that a name can have.
         age("PLUGIN-X+._-1A-1", 20),
         dnssec(" v1.3"),
-        wireguard("PrivateKey = ", 43),
-        wireguard("privatekey=", 43),
-        wireguard("PrivateKey\t=\n", 43),
+        named("PrivateKey = ", 43),
+        named("privatekey=", 43),
+        named("PrivateKey\t=\n", 43),
         // The last `=` holds nothing of the key, so a copy without it is a whole key too.
-        wireguard("PrivateKey = ", 43).trim_end_matches('=').into(),
+        named("PrivateKey = ", 43).trim_end_matches('=').into(),
+        // The other two lengths of a DNSSEC key.
+        named("PrivateKey: ", 64),
+        named("PrivateKey: ", 76),
+        // NetworkManager, OpenWrt, then JSON.
+        named("private-key=", 43),
+        named("option private_key '", 43),
+        named("\"privateKey\": \"", 43),
     ] {
         for text in [
             first.clone(),
@@ -158,9 +167,11 @@ fn a_private_key_of_another_form_is_refused() {
         dnssec(" version 1 is affected"),
         "The option PrivateKey of WireGuard is shown in a log.".to_string(),
         // A character that is not base64, then a value that is longer than a key.
-        wireguard("PrivateKey = <", 42),
-        wireguard("PrivateKey = ", 44),
-        wireguard("PublicKey = ", 43),
+        named("PrivateKey = <", 42),
+        named("PrivateKey = ", 44),
+        // A path after the name, with white space only between the two.
+        named("wg set wg0 private-key /", 42),
+        named("PublicKey = ", 43),
     ] {
         assert_eq!(form(&text), None, "{text}");
     }

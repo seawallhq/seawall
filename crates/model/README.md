@@ -45,7 +45,7 @@ A prompt asks a model for the packages, the distributions and the fixed versions
 
 | Reason | The text holds |
 | --- | --- |
-| `private_key` | An age identity, the WireGuard option `PrivateKey` with a key, or the first line of a private key in the PEM, OpenSSH, SSH2, PuTTY or DNSSEC form |
+| `private_key` | An age identity, the option `PrivateKey` of WireGuard or DNSSEC with a key, or the first line of a private key in the PEM, OpenSSH, SSH2, PuTTY or DNSSEC form |
 | `scope_value` | A target name, a host, a host key, a domain or an address range of the scope file, as a whole word |
 | `installation_id` | The installation identifier |
 | `key_like` | A string that starts like a provider key (`sk-`, `sk-ant-`, `sk-or-` or `AKIA`) and is long enough to be one |

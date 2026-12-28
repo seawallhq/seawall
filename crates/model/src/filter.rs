@@ -15,8 +15,9 @@ const MIN_AKIA_KEY: usize = 16;
 /// The fewest characters after the `1` of an age identity. A whole one has more, but a key that is
 /// cut off must not pass.
 const MIN_AGE_KEY: usize = 20;
-/// The base64 characters of a WireGuard key. The `=` after them holds nothing of the key.
-const WIREGUARD_KEY: usize = 43;
+/// The base64 characters of a key after its option name: a key of WireGuard, ED25519 or ECDSA P-256,
+/// then one of ECDSA P-384, then one of ED448. A `=` after them holds nothing of the key.
+const NAMED_KEYS: [usize; 3] = [43, 64, 76];
 
 /// The values of the scope file that no prompt can hold.
 ///
@@ -119,8 +120,8 @@ pub fn check<'a>(
 /// Whether the text holds a private key of a known form.
 ///
 /// The first line of the PEM, OpenSSH, SSH2, PuTTY or DNSSEC form refuses alone, also when the rest
-/// is cut off. An age identity and the WireGuard option refuse only with a value of the form of a
-/// key, because a harmless text can name them. Nothing is decoded.
+/// is cut off. An age identity and an option name such as `PrivateKey` refuse only with a value of
+/// the form of a key, because a harmless text can name them. Nothing is decoded.
 fn has_private_key(text: &str) -> bool {
     // PEM and OpenSSH, then SSH2.
     let block = ["-----BEGIN ", "---- BEGIN "].iter().any(|begin| {
@@ -140,12 +141,14 @@ fn has_private_key(text: &str) -> bool {
         })
         || has_age_identity(text)
         || has_dnssec_key(text)
-        || has_wireguard_key(text)
+        || has_named_key(text)
 }
 
-/// Whether the text holds an age identity: a native one, a post-quantum one or one of a plugin.
+/// Whether the text holds an age identity: a native one, a post-quantum one or one of a plugin. age
+/// writes it in upper case. The case does not count here, because upper case gives the key back.
 fn has_age_identity(text: &str) -> bool {
-    // The upper-case Bech32 characters. age refuses an identity in lower case.
+    let text = &text.to_ascii_uppercase();
+    // The Bech32 characters.
     let key_character = |byte: u8| b"QPZRY9X8GF2TVDW0S3JN54KHCE6MUA7L".contains(&byte);
     let has = |text, prefix| has_key(text, prefix, MIN_AGE_KEY, key_character, |_| true);
     let name_character = |c: char| {
@@ -172,24 +175,27 @@ fn has_dnssec_key(text: &str) -> bool {
     })
 }
 
-/// Whether the text holds the option `PrivateKey` of WireGuard with a key. `wg` ignores the case of
-/// the option and the white space around the `=`. A mail can break the line there. A longer run of
-/// base64 characters is no key.
-fn has_wireguard_key(text: &str) -> bool {
-    const OPTION: &str = "privatekey";
+/// Whether the text holds a private key after its option name, as WireGuard, NetworkManager, OpenWrt
+/// and a DNSSEC private key file write it.
+///
+/// `wg` ignores the case of the name and the white space around the `=`, and a mail can break the
+/// line there. White space alone does not join a name and a key, because a path can stand after the
+/// name. A run of base64 characters of another length is no key.
+fn has_named_key(text: &str) -> bool {
     // Lower case changes ASCII letters only, so an offset is the same in both texts.
-    text.to_ascii_lowercase()
-        .match_indices(OPTION)
-        .any(|(at, _)| {
-            let value = text[at + OPTION.len()..].trim_start().strip_prefix('=');
-            value.is_some_and(|value| {
-                let key = value
-                    .trim_start()
-                    .bytes()
-                    .take(WIREGUARD_KEY + 1)
-                    .take_while(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'+' | b'/'));
-                key.count() == WIREGUARD_KEY
-            })
+    let lower = text.to_ascii_lowercase();
+    ["privatekey", "private-key", "private_key"]
+        .iter()
+        .flat_map(|name| lower.match_indices(name))
+        .any(|(at, name)| {
+            let rest = &text[at + name.len()..];
+            let value = rest.trim_start_matches(|c: char| {
+                c.is_whitespace() || matches!(c, '=' | ':' | '\'' | '"')
+            });
+            let between = &rest[..rest.len() - value.len()];
+            let base64 = |byte: &u8| byte.is_ascii_alphanumeric() || matches!(byte, b'+' | b'/');
+            !between.trim().is_empty()
+                && NAMED_KEYS.contains(&value.bytes().take_while(base64).count())
         })
 }
 
