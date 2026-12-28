@@ -66,7 +66,8 @@ fn a_password_counts_with_a_superuser() {
 }
 
 /// The faults: a superuser in the block that GRUB does not run counts for a password outside it, the
-/// reader takes the lines after the block for a part of it, or an empty password counts.
+/// reader takes the lines after the block for a part of it, an `if` inside the block ends it, or an
+/// empty password counts, also after a full one.
 #[test]
 fn the_block_of_user_cfg_counts_only_with_its_password() {
     let stock = fixture("grub", "almalinux-9.grub.cfg");
@@ -77,7 +78,15 @@ fn the_block_of_user_cfg_counts_only_with_its_password() {
     ] {
         assert_eq!(password(&format!("{stock}{added}"), false), want, "{added}");
     }
-    assert!(!user_password("GRUB2_PASSWORD=\n"));
+    let users = "set superusers=";
+    assert!(stock.contains(users));
+    let inner = stock.replace(users, &format!("if true; then\ntrue\nfi\n{users}"));
+    assert_eq!(
+        password(&inner, false),
+        "unset",
+        "a block with an if inside"
+    );
+    assert!(!user_password("GRUB2_PASSWORD=x\nGRUB2_PASSWORD=\n"));
 }
 
 #[test]

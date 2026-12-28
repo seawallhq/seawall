@@ -54,5 +54,11 @@ mod tests {
         assert_eq!(read(with_password), Ok("set".into()));
         let closed = read(stock().denied(USER_CFG));
         assert_eq!(closed.unwrap_err(), "/boot/grub2/user.cfg cannot be read");
+        // A `grub.cfg` with its own password does not need that file.
+        let own = Fake::new()
+            .file(OS_RELEASE, "ID=\"almalinux\"\n")
+            .file("/boot/grub2/grub.cfg", text)
+            .denied(USER_CFG);
+        assert_eq!(read(own), Ok("set".into()));
     }
 }

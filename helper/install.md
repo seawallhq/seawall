@@ -1219,8 +1219,8 @@ In the Red Hat family, `grub.cfg` always has a block for the password that `grub
 
 The fact can be wrong in two cases:
 
-*   A password in another file that `grub.cfg` reads with `source` does not count. The fact prints `unset`, although GRUB asks for the password.
-*   A password in a block that GRUB does not run counts, such as in an `if` that is false. The fact prints `set`, although GRUB asks for no password. Check this at the console of the target.
+*   A password in a file other than `user.cfg` that `grub.cfg` reads with `source` does not count. The fact prints `unset`, although GRUB asks for the password.
+*   Outside the block for `user.cfg`, a password in a block that GRUB does not run counts, such as in an `if` that is false. The fact prints `set`, although GRUB asks for no password. Check this at the console of the target.
 
 `banner` prints `os-info` in these two cases:
 
