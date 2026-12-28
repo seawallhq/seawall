@@ -40,12 +40,37 @@ a {
   color: inherit;
   text-decoration: none;
 }
-button {
+button,
+input {
   font: inherit;
   color: inherit;
   background: none;
   border: 0;
   padding: 0;
+}
+input {
+  min-width: 0;
+  caret-color: var(--ink);
+}
+::placeholder {
+  color: var(--q);
+  opacity: 1;
+}
+kbd {
+  display: inline-grid;
+  place-items: center;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 4px;
+  border: 1px solid var(--line2);
+  border-radius: 4px;
+  color: var(--q);
+  font: 500 11px/16px Geist, sans-serif;
+}
+.keys {
+  display: inline-flex;
+  flex: none;
+  gap: 3px;
 }
 :focus-visible {
   outline: 2px solid var(--ink);
@@ -64,6 +89,8 @@ button {
 /* The frame: the side bar and the main area. */
 #app {
   height: 100%;
+  position: relative;
+  overflow: hidden;
   display: grid;
   grid-template-columns: var(--side-width) minmax(0, 1fr);
 }
@@ -144,6 +171,75 @@ h1 {
   color: var(--q);
   white-space: nowrap;
 }
+/* The search and the filter in the header. */
+.tb .icon {
+  margin-right: 7px;
+}
+.tb .keys {
+  margin-left: 7px;
+}
+.tb.filter {
+  padding-right: 5px;
+}
+.chips {
+  flex: none;
+  display: flex;
+  gap: 6px;
+}
+.chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  height: 26px;
+  padding: 0 5px 0 8px;
+  border-radius: var(--radius);
+  background: var(--sel);
+  white-space: nowrap;
+  transition: background 100ms;
+}
+.chip:hover {
+  background: var(--press);
+}
+.chip .icon {
+  width: 13px;
+}
+.search {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  width: 104px;
+  height: 28px;
+  padding: 0 5px 0 8px;
+  border-radius: var(--radius);
+  color: var(--q);
+  transition: background 100ms;
+}
+.search input {
+  width: 100%;
+  color: var(--ink);
+}
+.search:hover,
+.search:focus-within,
+.search.has {
+  background: var(--field);
+}
+.search:focus-within,
+.search.has {
+  width: 190px;
+  box-shadow: inset 0 0 0 1px var(--line2);
+}
+.search:focus-within {
+  box-shadow: inset 0 0 0 1.5px var(--ink);
+}
+.search:focus-within .keys {
+  visibility: hidden;
+}
+/* The field around it shows the focus. */
+.search input:focus-visible,
+.menu-field input:focus-visible {
+  outline: none;
+}
 .empty {
   border-top: 1px solid var(--line);
   padding: 48px 20px;
@@ -171,6 +267,21 @@ h1 {
   gap: 5px;
   height: 28px;
   padding: 0 8px;
+}
+button.count {
+  border-radius: var(--radius);
+  color: var(--q);
+  vertical-align: top;
+  transition:
+    background 100ms,
+    color 100ms;
+}
+button.count:hover {
+  background: var(--sel);
+  color: var(--ink);
+}
+button.count:focus-visible {
+  outline-offset: -2px;
 }
 .count .sign + .sign {
   margin-left: -2px;
@@ -363,9 +474,6 @@ h1 {
   overscroll-behavior: contain;
   scrollbar-color: var(--scroll) transparent;
 }
-.scroll:focus-visible {
-  outline-offset: -2px;
-}
 /* The heads stick to the whole list, not to their own group. */
 .scroll section {
   display: contents;
@@ -521,6 +629,37 @@ h1 {
 .row:hover::after {
   background: var(--lane-hover);
 }
+/* The selected row. Its link has the focus, and the whole row shows it. */
+.row.on::before,
+.row.on::after {
+  background: var(--sel);
+}
+.row.on :is(.what, .turn, .old, .fix-text),
+.row.on > time {
+  color: var(--ink);
+}
+.row.on .lz text {
+  fill: var(--selq);
+}
+.row.on .dot,
+.row.on .halo {
+  stroke: var(--sel);
+}
+.row a:focus-visible {
+  outline: none;
+}
+.row:has(a:focus-visible)::before {
+  box-shadow:
+    inset 1px 0 0 var(--ink),
+    inset 0 1px 0 var(--ink),
+    inset 0 -1px 0 var(--ink);
+}
+.row:has(a:focus-visible)::after {
+  box-shadow:
+    inset -1px 0 0 var(--ink),
+    inset 0 1px 0 var(--ink),
+    inset 0 -1px 0 var(--ink);
+}
 .turn {
   flex: none;
   width: 18px;
@@ -623,6 +762,16 @@ button.turn:hover {
   font:
     400 12px/18px "Geist Mono",
     monospace;
+}
+
+.none {
+  display: grid;
+  gap: 4px;
+  padding: 48px 20px;
+  color: var(--q);
+}
+.none b {
+  color: var(--ink);
 }
 
 /* The lanes. */
@@ -1140,6 +1289,372 @@ h4 {
   background: var(--btnh);
 }
 
+/* Peek lies over the page, at the right. */
+.peek {
+  position: absolute;
+  z-index: 10;
+  inset: 0 0 0 auto;
+  width: var(--peek-width);
+  display: flex;
+  flex-direction: column;
+  background: var(--bg);
+  border-left: 1px solid var(--line2);
+  animation: enter 180ms var(--curve);
+}
+@keyframes enter {
+  from {
+    transform: translateX(32px);
+    opacity: 0;
+  }
+  35% {
+    opacity: 1;
+  }
+}
+.peek header,
+.all-keys header {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  height: var(--header-height);
+  padding: 0 12px 0 20px;
+}
+.peek h2,
+.all-keys h2 {
+  font-size: 15px;
+}
+.peek h2 {
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+/* As the title of a screen: a script puts the focus here. */
+.peek h2:focus-visible {
+  outline: none;
+}
+.peek-state {
+  flex: none;
+  color: var(--q);
+}
+.ib {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  margin-left: auto;
+  border-radius: var(--radius);
+  color: var(--q);
+  transition:
+    background 100ms,
+    color 100ms;
+}
+.ib:hover {
+  background: var(--sel);
+  color: var(--ink);
+}
+.peek-lane {
+  flex: none;
+  height: 98px;
+  margin-bottom: 14px;
+  border-block: 1px solid var(--line);
+  background: var(--lane);
+  overflow: hidden;
+}
+.lz .peek-time {
+  font: 400 12px "Geist Mono", monospace;
+}
+.lz .at-end {
+  text-anchor: end;
+}
+.peek-text {
+  flex: 1;
+  min-height: 0;
+  padding: 4px 20px 20px;
+  overflow: auto;
+  overscroll-behavior: contain;
+  overflow-wrap: anywhere;
+  scrollbar-color: var(--scroll) transparent;
+}
+.peek-text p {
+  color: var(--q);
+}
+.peek-text p + p {
+  margin-top: 6px;
+}
+.peek-text h3 {
+  margin-bottom: 8px;
+  font-size: 20px;
+  line-height: 26px;
+  letter-spacing: -0.01em;
+}
+.peek-text h4 {
+  margin: var(--section-above) 0 var(--section-below);
+}
+.peek-parts {
+  margin: 8px -8px;
+}
+.peek-parts a {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 32px;
+  padding: 4px 8px;
+  border-radius: var(--radius);
+}
+.peek-parts a:hover {
+  background: var(--sel);
+}
+.peek-parts a > span {
+  flex: 1;
+  min-width: 0;
+}
+.peek-parts .fix-text {
+  display: block;
+  margin: 0;
+}
+.peek-parts time {
+  color: var(--q);
+}
+.peek-parts a:hover :is(time, .fix-text) {
+  color: var(--ink);
+}
+.peek dl {
+  display: grid;
+  gap: 2px;
+  margin-top: 14px;
+}
+.peek dl > div {
+  display: grid;
+  grid-template-columns: 84px minmax(0, 1fr);
+  min-height: 26px;
+  padding: 4px 0;
+}
+.peek dt {
+  color: var(--q);
+}
+.peek dd,
+.all-keys dd {
+  margin: 0;
+}
+.peek footer {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 12px 20px;
+  border-top: 1px solid var(--line);
+}
+.peek footer .button {
+  gap: 8px;
+  margin: 0;
+  padding: 0 12px;
+}
+.button kbd {
+  border-color: currentColor;
+  color: inherit;
+}
+.peek-keys {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-left: auto;
+  color: var(--q);
+}
+
+/* The layers: the command menu, the filter and the list of keys. */
+.layer {
+  position: fixed;
+  max-width: calc(100vw - 24px);
+  padding: 0;
+  border: 1px solid var(--line2);
+  background: var(--float);
+  color: var(--ink);
+  overflow: hidden;
+  animation: pop 120ms var(--curve);
+}
+.layer:focus-visible {
+  outline: none;
+}
+@keyframes pop {
+  from {
+    opacity: 0;
+    transform: translateY(-6px);
+  }
+}
+.layer::backdrop {
+  background: rgb(17 19 20 / 0.5);
+}
+[data-theme="light"] .layer::backdrop {
+  background: rgb(21 24 15 / 0.28);
+}
+.menu {
+  inset: 14vh 0 auto;
+  width: 640px;
+  margin: 0 auto;
+  border-radius: 10px;
+  box-shadow: 0 18px 50px rgb(0 0 0 / 0.35);
+}
+.menu-field {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  height: 50px;
+  padding: 0 14px;
+  border-bottom: 1px solid var(--line);
+  color: var(--q);
+}
+.menu-field input {
+  flex: 1;
+  color: var(--ink);
+  font-size: 15px;
+}
+.menu-list {
+  max-height: min(430px, 56vh);
+  padding: 6px;
+  overflow: auto;
+  scrollbar-color: var(--scroll) transparent;
+}
+.menu-list:empty {
+  display: none;
+}
+.menu-group {
+  padding: 10px 10px 4px;
+  color: var(--q);
+  font-size: 12px;
+}
+.option {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  height: 34px;
+  padding: 0 8px 0 10px;
+  border-radius: var(--radius);
+}
+.option.on {
+  background: var(--sel);
+}
+.option-sign {
+  flex: none;
+  width: 22px;
+  display: grid;
+  place-items: center;
+}
+.option-title,
+.option-more {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.option-title {
+  flex: 0 1 auto;
+}
+.option-more {
+  color: var(--q);
+}
+/* The server of a problem, which a long title does not push away. */
+.option-more.whole {
+  flex: none;
+  max-width: 45%;
+}
+.option .keys {
+  margin-left: auto;
+}
+.option.on :is(.option-more, kbd) {
+  color: var(--ink);
+}
+.pop {
+  inset: 60px 12px auto auto;
+  width: 240px;
+  margin: 0;
+  padding: 5px;
+  border-radius: 8px;
+  box-shadow: 0 12px 32px rgb(0 0 0 / 0.3);
+}
+.layer.pop::backdrop {
+  background: none;
+}
+/* The line that a key would choose shows where the focus is. */
+.pop-list:focus-visible {
+  outline: none;
+}
+.pop .option-more {
+  margin-left: auto;
+}
+.box {
+  width: 16px;
+  height: 16px;
+  display: grid;
+  place-items: center;
+  border-radius: 4px;
+  box-shadow: inset 0 0 0 1.5px var(--q);
+}
+.box.in {
+  background: var(--ink);
+  color: var(--bg);
+  box-shadow: none;
+}
+.box .icon {
+  width: 12px;
+  stroke-width: 2.2;
+}
+.pop-foot {
+  margin-top: 5px;
+  padding: 8px 8px 4px;
+  border-top: 1px solid var(--line);
+  color: var(--q);
+  font-size: 12px;
+}
+.pop-foot kbd + kbd {
+  margin-left: 8px;
+}
+.all-keys {
+  width: 720px;
+}
+.key-groups {
+  max-height: 66vh;
+  padding: 0 20px 20px;
+  columns: 2;
+  column-gap: 40px;
+  overflow: auto;
+  scrollbar-color: var(--scroll) transparent;
+}
+.key-groups section {
+  break-inside: avoid;
+  padding-bottom: 14px;
+}
+.key-groups h3 {
+  padding: 6px 0;
+  color: var(--q);
+  font-size: 12px;
+}
+.key-groups dl > div {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  height: 28px;
+}
+.hint {
+  position: fixed;
+  z-index: 30;
+  left: 50%;
+  bottom: 60px;
+  transform: translateX(-50%);
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 14px;
+  border-radius: var(--radius);
+  background: var(--ink);
+  color: var(--bg);
+  white-space: nowrap;
+}
+.hint kbd {
+  border-color: currentColor;
+  color: inherit;
+}
+
 /* The side bar. */
 .side {
   background: var(--side);
@@ -1154,7 +1669,6 @@ h4 {
   gap: 9px;
   height: 32px;
   padding: 0 8px;
-  margin-bottom: 8px;
   font-weight: 600;
   font-size: 14px;
 }
@@ -1168,6 +1682,29 @@ h4 {
 }
 .mark-high {
   stroke: var(--clean);
+}
+.find {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 30px;
+  margin: 8px 0 12px;
+  padding: 0 6px 0 8px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  color: var(--q);
+  white-space: nowrap;
+  transition: border-color 100ms;
+}
+.find:hover {
+  border-color: var(--line2);
+}
+.find .keys {
+  margin-left: auto;
+}
+.tools {
+  display: flex;
 }
 .side nav {
   display: grid;
@@ -1225,6 +1762,33 @@ h4 {
   font-weight: 500;
 }
 
+/* The words beside the counts go first, so that the person and the end of the session always have their place. */
+@media (max-width: 1340px) {
+  .tb .keys,
+  .search .keys {
+    display: none;
+  }
+  .count-words {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+}
+
+@media (max-width: 1340px) and (min-width: 720px) {
+  .chip-word {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+}
+
 /* Icons only. The words stay for a screen reader. */
 @media (max-width: 1180px) {
   .two {
@@ -1262,8 +1826,16 @@ h4 {
   .brand {
     padding: 0;
   }
-  .word,
-  .count-words {
+  .find .keys {
+    display: none;
+  }
+  .tools {
+    flex-direction: column;
+  }
+  .peek {
+    width: 420px;
+  }
+  .word {
     position: absolute;
     width: 1px;
     height: 1px;
@@ -1272,11 +1844,38 @@ h4 {
     white-space: nowrap;
   }
   .side nav a,
+  .find,
   .mode {
     width: 36px;
     height: 34px;
     padding: 0;
     justify-content: center;
+  }
+}
+
+/* The controls of the list have their own line in the header. */
+@media (max-width: 1040px) and (min-width: 720px) {
+  .top:has(.search) {
+    height: auto;
+    flex-wrap: wrap;
+    padding-block: 12px;
+  }
+  .top:has(.search)::after {
+    content: "";
+    order: 1;
+    width: 100%;
+  }
+  .top:has(.search) :is(.chips, .search, .filter, .seg) {
+    order: 2;
+  }
+  .top:has(.search) .chips:empty {
+    display: none;
+  }
+  .top:has(.search) :is(.chips:empty + .search) {
+    margin-left: -8px;
+  }
+  .top:has(.search) .seg {
+    margin-left: auto;
   }
 }
 
@@ -1301,7 +1900,8 @@ h4 {
     border-top: 1px solid var(--line);
   }
   .brand,
-  .side .grow {
+  .side .grow,
+  .mode.help {
     display: none;
   }
   .foot {
@@ -1314,10 +1914,72 @@ h4 {
     justify-content: space-around;
   }
   .side nav a,
+  .find,
   .mode {
     width: 44px;
     height: 44px;
     margin: 0;
+    border-color: transparent;
+  }
+  .find {
+    order: 1;
+  }
+  .foot,
+  .tools {
+    order: 2;
+  }
+  /* Peek has the whole page. */
+  .peek {
+    width: auto;
+    left: 0;
+    border-left: 0;
+  }
+  .peek .ib,
+  .all-keys .ib {
+    width: 44px;
+    height: 44px;
+  }
+  .peek-parts a {
+    min-height: 44px;
+  }
+  .menu {
+    top: 12px;
+  }
+  .key-groups {
+    columns: 1;
+  }
+  .option {
+    height: 44px;
+  }
+  /* The search has its own line while somebody uses it. The key / and the command menu go to it. */
+  .search {
+    order: 1;
+    height: 44px;
+  }
+  .search:focus-within,
+  .search.has {
+    width: calc(100% - 4px);
+    margin: 0 4px 8px 0;
+  }
+  .search:not(:focus-within, .has) {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    padding: 0;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+  .chips {
+    order: 1;
+    flex-wrap: wrap;
+    width: 100%;
+    padding-bottom: 8px;
+  }
+  .chips:empty {
+    display: none;
+  }
+  .chip {
+    height: 44px;
   }
   .top {
     height: auto;
@@ -1338,6 +2000,9 @@ h4 {
   }
   .top .tb {
     margin-left: auto;
+  }
+  .top .tb.filter {
+    margin-left: -8px;
   }
   .count {
     padding: 0 4px;

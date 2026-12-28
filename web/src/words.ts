@@ -103,6 +103,12 @@ function main(row: Known): string {
   }
 }
 
+/** Why peek or a screen has no answer. */
+export const NO_ANSWER = {
+  silent: "Seawall gives no answer about this address. The page asks again.",
+  unknown: "Seawall does not know this address.",
+};
+
 /** What stands beside the name of a server. */
 export function says(row: Row | undefined): string {
   if (row === undefined) return hiddenText(shared()?.trouble);

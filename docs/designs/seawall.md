@@ -1871,6 +1871,9 @@ Crate order, each depending only on those before it: `evidence`.
     It drops an answer that comes too late, and shows no state while the list has a trouble.
     After an answer with a trouble, it asks again by itself, because the list can stay the same when the record is whole again.
     It also asks again after a minute, because a check gets old by the clock alone and the list can stay the same then too.
+    `src/list.ts` keeps the selected row, the search, the filter and the place in the list in memory, so the way back ends on the same row.
+    While the list has a trouble, the filter does not apply, because the rows that stay show their state.
+    `src/keys.ts` holds the one table of keys, and no key changes a server.
     `src/server.tsx` and `src/problem.tsx` are these two screens, with the addresses `#/server/<name>` and `#/problem/<name>/<check>`.
     `src/lane.ts` turns the past of a server into shapes, as a pure function.
     The page computes no state, so a rule about a state is in Rust only.
@@ -2700,6 +2703,7 @@ When a quiet machine with 8 cores misses the limit, a saved point to start from 
     They also run the session, the list and the answer about one server against a stand-in for the server, and draw lanes from the saved answers.
     One test opens the built page in the installed Google Chrome, under the content policy of the real server.
     It fails when a text of a server becomes markup, a link or a request, when the policy refuses something, when 200 servers need more than 4,000 elements, when a change of one server draws another row, or when a broken record leaves a state on the page.
+    It also walks through the list with keys only, and fails when a key does the wrong thing, when the focus is lost, or when one step of the selection changes more than 4 elements.
     It opens the screens of one server and of one problem too.
     The step prints the SHA-256 of each file, so a person can compare a CI run on Linux with a build on macOS.
     Without Node.js or Chrome, `scripts/check.sh` fails before its first step.

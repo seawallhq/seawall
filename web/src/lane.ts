@@ -38,8 +38,8 @@ export interface Window {
 }
 
 export interface LaneOptions extends Window {
-  /** `row`: the lane of a server in the list. `sub`: a thinner one below it. `big`: the one on the screen of
-   * a server. The rules are the same for all. */
+  /** `row`: the lane of a server in the list. `sub`: a thinner one below it. `peek`: the one in peek. `big`: the
+   * one on the screen of a server. The rules are the same for all. */
   readonly size?: keyof typeof SIZES;
   /** Shows one check of each day. */
   readonly daily?: boolean;
@@ -69,6 +69,7 @@ const CSS: Record<Word, string> = {
 const SIZES = {
   row: { yH: 9, yL: 22, bar: 10, spot: 3.4, knob: 3.5, flat: 8 },
   sub: { yH: 8, yL: 19, bar: 8, spot: 3.4, knob: 3.5, flat: 8 },
+  peek: { yH: 26, yL: 60, bar: 18, spot: 3.4, knob: 3.5, flat: 14 },
   big: { yH: 62, yL: 108, bar: 22, spot: 5.5, knob: 7, flat: 26 },
 } as const;
 const DAY = 86_400;

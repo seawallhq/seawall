@@ -1,5 +1,6 @@
 import { createSignal } from "solid-js";
 import type { Mark, Piece, Word } from "./lane";
+import { ofRow, peeked } from "./list";
 import { type Asked, place } from "./places";
 import { get, session } from "./session";
 import { shared, type Trouble } from "./state";
@@ -233,9 +234,10 @@ const [last, setLast] = createSignal<{ readonly of: string; readonly seen: Seen 
 
 const pathOf = ({ server, check }: Asked) => `/api/server/${server}${check === undefined ? "" : `?check=${check}`}`;
 
-/** The question of the place, or nothing while no state can be shown. */
+/** The question of the place or of peek, or nothing while no state can be shown. */
 export function wanted(): string | undefined {
-  const { of } = place();
+  const row = peeked();
+  const of = row === undefined ? place().of : ofRow(row);
   const list = shared();
   return of && list && !list.trouble && session().is === "open" ? pathOf(of) : undefined;
 }
@@ -258,8 +260,12 @@ export function changed(): void {
   wake();
 }
 
-/** Asks about a place until the next call, and again after each change of the list and each minute. */
-export async function look(path: string | undefined): Promise<void> {
+/** How long peek stays on a row before it asks, so that a key that is held down asks once. */
+export const PEEK_MS = 150;
+
+/** Asks about a place until the next call, and again after each change of the list and each minute. The first
+ * question waits for `pause` milliseconds. */
+export async function look(path: string | undefined, pause = 0): Promise<void> {
   // The answer to the last question comes too late, so nobody waits for it.
   stop.abort();
   const own = new AbortController();
@@ -267,6 +273,10 @@ export async function look(path: string | undefined): Promise<void> {
   // An old state is never shown as a new one when the person comes back.
   setLast({ of: path ?? "", seen: WAITING });
   let lost = 0;
+  if (path !== undefined && pause > 0) {
+    await new Promise((resolve) => setTimeout(resolve, pause));
+    if (own.signal.aborted) return;
+  }
   while (path !== undefined) {
     moved = false;
     const answer = await get<ServerDetail | { readonly trouble: Trouble }>(path, own.signal);

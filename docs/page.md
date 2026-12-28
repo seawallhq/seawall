@@ -69,6 +69,42 @@ A line can also have words on it:
 
 A server that refuses the connection or the sign-in did answer, so it never gets the words "No answer". Seawall also leaves them out when it cannot tell whether the server answered.
 
+## Find a server
+
+The header of the list has a search and a filter:
+
+*   **Search.** It finds a server by its name, by the word of its state, or by the title of a problem. Press Enter to go to the first server that fits.
+*   **Filter.** Choose one or more groups. A count in the header, such as "5 with a problem", chooses its groups too. To take a group away, select it in the header.
+
+While a search or a filter is on, the header says how many servers it shows, such as "4 of 8 shown". While a check runs, it shows the progress of the check instead. To see all servers again, press Esc.
+
+While the page hides every state, there is no filter, and the search looks only at the names.
+
+## Use the keyboard
+
+One row of the list is always selected, and the keys for a row work on it. No key changes a server.
+
+| Key | What it does |
+| --- | --- |
+| J and K, or ↓ and ↑ | Select the next or the previous row. On the screen of a server, go to the next or the previous problem. If there is none, scroll the page |
+| Enter | Open the row |
+| Space | Open or close peek, a short look at the row beside the list. While peek is open, J and K change the row that it shows |
+| → and ← | Show or hide the problems of a server |
+| Esc | Close what is open. If nothing is open, clear the search and the filter. On another screen, go back to the row that you came from |
+| / | Search. On another screen, open the command menu |
+| Cmd K or Ctrl K | Open the command menu. Type a server, a problem or an action, and press Enter |
+| F | Filter the list |
+| 1, 2 and 3 | Show 24 hours, 7 days or 30 days |
+| G, then S, F, R or A | Go to Servers, Fixes, Record or Add a server |
+| T | Change between light and dark |
+| ? | Show all keys |
+
+The single letters do nothing while you type in a field.
+
+In Safari, Tab can skip links and buttons. To change that, turn on "Press Tab to highlight each item on a webpage" in the settings of Safari, under "Advanced".
+
+On a narrow page, such as a phone or a page with a large zoom, peek covers the whole list. The search has no field there until you press / or choose "Search the servers" in the command menu.
+
 ## Read one server
 
 Select the name of a server to open its own screen. From top to bottom, it shows:
