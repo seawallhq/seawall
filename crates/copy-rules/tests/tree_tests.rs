@@ -203,7 +203,7 @@ fn content_takes_away() {
     server.file("/srv/app/database.ini", database);
     server.file(
         "/srv/app/money.php",
-        "$a = $b ? $c:$d$e;\ncase A:$total$currency\nhash:{sha256:1}\nreplace(a, \"$1:$2$30$4000000\");\nlink:{base}/shop/index\nlink:{sha ? a : b}/shop/index\nlink:{md5}/shop\ntext:pay now$total$net$currency\n",
+        "$a = $b ? $c:$d$e;\ncase A:$total$currency\nhash:{sha256:1}\nreplace(a, \"$1:$2$30$4000000\");\nlink:{base}/shop/index\nlink:{sha ? a : b}/shop/index\nlink:{md5}/shop\ntext:pay now$total$net$currency\npath:{shared}/shop/index\ncase B:$total$net$currency; break;\n",
     );
     server.file("/srv/app/value.yml", format!("password: {hash}\n"));
     // One list for each other form of a hash, and one of two bytes for each letter.
@@ -231,6 +231,19 @@ fn content_takes_away() {
             "bcrypt_sha256$$2b$12$madeupmadeupmadeup".to_string(),
         ),
         ("mysql", format!("*{}", "89ab".repeat(10))),
+        ("argon2d", "{ARGON2D}madeupmadeup".to_string()),
+        ("argon2i", "{ARGON2I}madeupmadeup".to_string()),
+        ("argon2id", "{ARGON2ID}madeupmadeup".to_string()),
+        ("bcrypt", "{BCRYPT}madeupmadeup".to_string()),
+        ("scrypt", "{SCRYPT}madeupmadeup".to_string()),
+        ("smd5", "{SMD5}madeupmadeup".to_string()),
+        ("ssha512", "{SSHA512_HEX}madeupmadeup".to_string()),
+        ("issha", "{x-issha, 1024}madeupmadeup".to_string()),
+        // What can follow a hash up to the end of the line.
+        ("quote", format!("{hash}\"")),
+        ("single-quote", format!("{hash}'")),
+        ("semicolon", format!("{hash};")),
+        ("tail", format!("{hash}\" ] , }} ;")),
     ];
     for (name, hash) in &lists {
         server.file(

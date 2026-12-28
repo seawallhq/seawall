@@ -128,6 +128,10 @@ fn rules_refused() {
             "password hash",
         ),
         (
+            "not_secret = [{ file = \"/srv/a.ini\", key = \"a\", value = \"anna:{CRAM-MD5}madeupmadeup\" }]".to_string(),
+            "password hash",
+        ),
+        (
             "not_secret = [{ file = \"/srv/a.ini\", key = \"a\", value = \"AGE-SECRET-KEY-1MADEUP\" }]".to_string(),
             "private key",
         ),

@@ -78,15 +78,23 @@ The crate finds a private key or a password hash only in a form of this table. A
 | A private key in text form, anywhere in a file | The `BEGIN` line of a PEM, OpenSSH or SSH2 key, or the first line of a PuTTY key. `Private-key-format:` of BIND, `AGE-SECRET-KEY-` of `age` and `ed25519v1-secret` of a Tor service |
 | A private key in binary form | The start of a DER key, a Java key store or a KeePass database |
 | A secret file by its name | The lists in [src/places.rs](src/places.rs), such as `*.key`, `*.private`, `privatekey` and `*-privatekey` |
-| A list of password hashes | A line with a name, a colon and directly after it a hash of the list below. A `!` or a `*` of a locked account can stand before the hash |
+| A list of password hashes | A line with a name, the first colon of the line and directly after it a hash of the list below. A `!` or a `*` of a locked account can stand before the hash |
 
 These hashes are known:
 
 *   `$<name>$...`, such as `$6$...`, also with a number of rounds in the name, as in `$md5,rounds=904$...`.
-*   A scheme in braces whose name holds `ARGON2`, `CRYPT`, `MD5`, `PBKDF2`, `SCRAM` or `SHA`, such as `{SSHA}...`. A scheme with another name counts when another hash of this list follows it.
+*   A scheme in braces, such as `{SSHA512}...`, `{CRAM-MD5}...` or `{x-issha, 1024}...`. One part of the name is `ARGON2`, `ARGON2D`, `ARGON2I`, `ARGON2ID`, `BCRYPT`, `CRYPT`, `ISSHA`, `MD5`, `PBKDF2`, `SCRAM`, `SCRYPT`, `SHA`, `SMD5` or `SSHA`, with or without a number. The parts stand between `-`, `.`, `_`, commas and spaces. A scheme with another name counts when another hash of this list follows it.
 *   `pbkdf2:sha...`, `pbkdf2_sha...`, `scrypt:...` and `SCRAM-SHA-...`, each with a `$` in the rest.
 *   The name of a scheme of Django before a whole `$<name>$` hash, such as `argon2$argon2id$...`.
 *   `*` with 40 hexadecimal digits of MySQL, and `md5` with 32 of PostgreSQL.
+
+These rules hold for each form but the third one, which needs only its start and the `$`:
+
+*   The hash consists of letters, digits and the signs `./$=,+-_`. Behind braces, it has at least 8 of them. Behind `$<name>$`, it has at least 22, or at least 8 with one more `$`.
+*   A space, a colon or the end of the line follows the hash.
+*   A `"`, a `'` or a `;` can follow it too, when only spaces, `,`, `;`, `]` or `}` stand behind that sign up to the end of the line. So the line `- "anna:$6$..."` of a YAML file counts.
+*   Another end does not count, because program code holds such texts too. An example is a comment behind a closing quote.
+*   A name in braces or before a `$` has at most 32 signs.
 
 ## Use
 

@@ -110,8 +110,15 @@ const BRACE_MARKS: [&str; 8] = [
     "{sha", "{ssha", "{md5}", "{smd5}", "{crypt}", "{bcrypt}", "{pbkdf2", "{argon2",
 ];
 
-/// What the name of a scheme in braces holds, such as `{SSHA512}` or `{CRAM-MD5}`, in lower case.
-const SCHEMES: [&str; 6] = ["argon2", "crypt", "md5", "pbkdf2", "scram", "sha"];
+/// The schemes of a hash behind a name in braces, in lower case. One part of the name is a scheme with
+/// or without a number, as in `{SSHA512}` or `{CRAM-MD5}`. `{shared}` in a path is none.
+const SCHEMES: [&str; 14] = [
+    "argon2", "argon2d", "argon2i", "argon2id", "bcrypt", "crypt", "issha", "md5", "pbkdf2",
+    "scram", "scrypt", "sha", "smd5", "ssha",
+];
+
+/// The signs between the parts of a name in braces, as in `{x-issha, 1024}`.
+const NAME_SIGNS: &str = "-._, ";
 
 /// What stands before the hash of a locked account.
 const LOCKS: [char; 2] = ['!', '*'];
@@ -122,12 +129,17 @@ fn is_name(text: &str, others: &str) -> bool {
     (1..=32).contains(&text.len()) && text.chars().all(known)
 }
 
-/// The letters of a hash up to a colon, a space or the end. Another end means program code.
+/// The letters of a hash up to a colon, a space or the end. A quote or a `;` ends it too, when the
+/// line then holds only the signs that close a list or a statement. Another end means program code.
 fn hash_letters(text: &str) -> Option<&str> {
     let letter = |c: char| c.is_ascii_alphanumeric() || "./$=,+-_".contains(c);
     let end = text.find(|c| !letter(c)).unwrap_or(text.len());
+    let tail = text[end..].lines().next().unwrap_or_default();
+    let closed = tail
+        .strip_prefix(['"', '\'', ';'])
+        .is_some_and(|rest| rest.chars().all(|c| " ,;]}".contains(c)));
     let whole = text[end..].starts_with(|c: char| c == ':' || c.is_whitespace());
-    (whole || end == text.len()).then(|| &text[..end])
+    (whole || closed || end == text.len()).then(|| &text[..end])
 }
 
 /// Whether the text starts with a whole password hash in one of the forms that the README lists.
@@ -137,9 +149,15 @@ fn starts_with_hash(text: &str) -> bool {
     let scheme = text.trim_start_matches(LOCKS).strip_prefix('{');
     match scheme.and_then(|text| text.split_once('}')) {
         Some((name, rest)) => {
-            let known = SCHEMES.iter().any(|scheme| name.contains(scheme));
+            let number = |rest: &str| rest.bytes().all(|b| b.is_ascii_digit());
+            let is_scheme = |part: &str| {
+                let mut schemes = SCHEMES.iter();
+                schemes.any(|scheme| part.strip_prefix(scheme).is_some_and(number))
+            };
+            let known = name.split(|c| NAME_SIGNS.contains(c)).any(is_scheme);
             let long = |hash: &str| hash.len() >= 8;
-            is_name(name, "-._") && (is_hash(rest) || known && hash_letters(rest).is_some_and(long))
+            is_name(name, NAME_SIGNS)
+                && (is_hash(rest) || known && hash_letters(rest).is_some_and(long))
         }
         None => is_hash(&text),
     }
