@@ -29,7 +29,7 @@ MACHINES = {
 PHP = {"debian-13": "8.4", "ubuntu-24.04": "8.3", "debian-12": "8.2", "ubuntu-22.04": "8.1"}
 POSTGRESQL = {"debian-13": "17", "ubuntu-24.04": "16", "debian-12": "15", "ubuntu-22.04": "14"}
 HERE = pathlib.Path(__file__).resolve().parent
-FILES = ["machine.sh", "inventory.py", "expand-calls.py", "allowed.json"]
+FILES = ["machine.sh", "inventory.py", "expand-calls.py", "open-terminal.py", "allowed.json"]
 FOLDER = "/root/seawall-trial"
 # How long a restarted machine may take until systemd has ended its start.
 BOOT = 300
@@ -194,15 +194,19 @@ class Machine:
 
     def keep(self, line):
         """Keeps the lines of the table at the end."""
-        found = re.match(r"life ([^ :]+): (.*)", line)
+        found = re.match(r"life ([^ :]+) (free|locked): (.*)", line)
         if found:
-            self.results.setdefault(found[1], {})["life"] = found[2]
+            self.results.setdefault(found[1], {})["life-" + found[2]] = found[3]
         found = re.match(r"inventory ([^ ]+) (all|after-stop): (.*?) seconds", line)
         if found:
             self.results.setdefault(found[1], {})["inventory-" + found[2]] = found[3].replace(" ", ",")
-        found = re.match(r"boot ([^ :]+): (.*)", line)
+        found = re.match(r"boot ([^ :]+) ([^ :]+): (.*)", line)
         if found:
-            self.results.setdefault("nginx", {})["boot-" + found[1]] = found[2]
+            self.results.setdefault(found[2], {})["boot-" + found[1]] = found[3]
+        found = re.match(r"nginx (free|locked)-\d+ stop-with-open-request: exit=\d+ result=(\S+)", line)
+        if found:
+            stops = self.results.setdefault("nginx", {}).setdefault("stops-" + found[1], {})
+            stops[found[2]] = stops.get(found[2], 0) + 1
 
     def power_cut(self):
         """Resets the machine at once, as a power cut does: the system gets no message and its memory is lost."""
@@ -219,8 +223,8 @@ class Machine:
             if qemu:
                 qemu.close()
 
-    def boot(self, name, want, cut):
-        """Restarts the machine and looks at nginx. The file of the lock must be there, or gone."""
+    def boot(self, name, units, cut):
+        """Restarts the machine and looks at these units. Their locks must be in force."""
         try:
             before = self.root(BOOT_ID)
             begin = time.monotonic()
@@ -246,7 +250,7 @@ class Machine:
             self.gaps.append("restart-" + name)
             say(self.name, f"restart {name}: {error}")
             return False
-        return self.step("boot", name, want)
+        return self.step("boot", name, *units)
 
 
 def measure(machine, units, restarts):
@@ -259,26 +263,27 @@ def measure(machine, units, restarts):
     machine.step("facts", limit=60)
     if not machine.step("install", limit=900):
         return
-    machine.step("free", limit=300)
+    # The same steps in the same order, first without the locks and then with them.
+    for unit in units:
+        machine.step("life", unit, "free", limit=900)
     if not machine.step("lock", limit=60):
         return
     for unit in units:
-        machine.step("life", unit, limit=900)
+        machine.step("life", unit, "locked", limit=900)
     machine.step("inventory", limit=600)
+    machine.step("terminal", limit=60)
     machine.step("inventory_after", limit=600)
     if not restarts:
         return
     machine.step("apparmor", limit=300)
     machine.step("kernel", limit=300)
-    # The file in /run must be gone after a restart, and the file in /etc must be there.
-    if not (machine.step("put_run") and machine.boot("reboot-run", "gone", False)):
-        return
-    if not (machine.step("put_run") and machine.boot("power-cut-run", "gone", True)):
-        return
-    if not (machine.step("put_run") and machine.step("move")):
-        return
-    if machine.boot("reboot-etc", "present", False):
-        machine.boot("power-cut-etc", "present", True)
+    # Two restarts with the lock of nginx only, because in the first run the socket of a haproxy without a lock came into
+    # view of nginx. Then two with both locks.
+    for word, locked in (("nginx", ["nginx"]), ("both", ["nginx", "haproxy"])):
+        if not machine.step("put_etc", *locked):
+            return
+        if not machine.boot("reboot-" + word, locked, False) or not machine.boot("power-cut-" + word, locked, True):
+            return
 
 
 def guarded(machine, units, restarts):
@@ -294,7 +299,10 @@ def main():
         sys.exit("run.py: it runs on GitHub's machine only, with one release")
     release = sys.argv[1]
     folder = pathlib.Path(os.environ["SEAWALL_RANGE_DIR"])
-    units = ["nginx", "haproxy", f"php{PHP[release]}-fpm", f"postgresql@{POSTGRESQL[release]}-main", "mariadb"]
+    units = ["nginx", "haproxy", f"php{PHP[release]}-fpm", f"postgresql@{POSTGRESQL[release]}-main"]
+    # On Ubuntu, MariaDB does not start with its lock.
+    if release.startswith("debian"):
+        units.append("mariadb")
     machines = [Machine(name, folder) for name in MACHINES[release]]
     threads = [
         threading.Thread(target=guarded, args=(machine, units, machine is machines[0])) for machine in machines
@@ -306,6 +314,8 @@ def main():
     for machine in machines:
         for unit in units:
             for what, result in sorted(machine.results.get(unit, {"life": "not measured"}).items()):
+                if isinstance(result, dict):
+                    result = " ".join(f"{word}={count}" for word, count in sorted(result.items()))
                 say(machine.name, f"result {unit} {what} {result}")
         say(machine.name, "result gaps " + (",".join(machine.gaps) or "none"))
     sys.exit(1 if any(machine.gaps for machine in machines) else 0)

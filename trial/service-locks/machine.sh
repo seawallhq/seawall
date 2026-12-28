@@ -6,7 +6,8 @@
 # the entries of the inventory. The log stays on the machine. When a step fails, run.py also prints its last errors.
 #
 # The probes are ordinary requests to the machine itself. The inventory asks for states only. The file that the step
-# inventory adds is an empty pipe that nothing uses.
+# inventory_after adds is an empty pipe that nothing uses. The step terminal opens /dev/ptmx once for each kind of process
+# of a locked service and closes it at once.
 set -u
 export PATH=/usr/sbin:/usr/bin:/sbin:/bin HOME=/root LC_ALL=C.UTF-8 DEBIAN_FRONTEND=noninteractive NEEDRESTART_SUSPEND=1
 here=/root/seawall-trial
@@ -23,7 +24,9 @@ case "$ID$VERSION_ID" in
 esac
 release=$ID$VERSION_ID
 type=$(uname -m)-linux-gnu
-units="nginx haproxy php$php-fpm postgresql@$pg-main mariadb"
+units="nginx haproxy php$php-fpm postgresql@$pg-main"
+# On Ubuntu, MariaDB does not start with its lock. The first run showed that on real machines too.
+[ "$ID" != debian ] || units="$units mariadb"
 
 show() { systemctl show -p "$2" --value "$1"; }
 yes_no() { if "$@"; then echo yes; else echo no; fi; }
@@ -125,16 +128,15 @@ look() {
     *) code=broken ;;
   esac
   echo "inventory $1 $2: $code entries=$(grep -c '^  !' "$here/look-$1-$2.txt") seconds=$(since "$begin")"
-  # The same entry for two processes is one line.
-  grep '^  [!?]' "$here/look-$1-$2.txt" | sed 's/^  \([!?]\) \([a-z]* [^:]*\): /\1 /' | sort | uniq -c |
-    head -n 40 | sed "s/^ */  $1 $2 processes=/"
+  # Every entry, with its role. No limit of lines.
+  grep '^  [!?]' "$here/look-$1-$2.txt" | sort | sed "s/^ */  $1 $2 /"
 }
 
-# Three stops, each with a slow download open. The unit of nginx gives a stop 5 seconds twice, in its own setting and
+# Ten stops, each with a slow download open. The unit of nginx gives a stop 5 seconds twice, in its own setting and
 # in its stop command, so the result can differ from one stop to the next.
 slow_stops() { # <word>
   local n
-  for n in 1 2 3; do slow_stop "$1-$n"; done
+  for n in 1 2 3 4 5 6 7 8 9 10; do slow_stop "$1-$n"; done
 }
 slow_stop() { # <word>
   local begin client code
@@ -168,7 +170,9 @@ step_install() {
   if [ -r /var/lib/seawall-range/apt/apt.conf ]; then
     export APT_CONFIG=/var/lib/seawall-range/apt/apt.conf
   fi
-  list="nginx haproxy php$php-fpm postgresql-$pg mariadb-server logrotate curl"
+  list="nginx haproxy php$php-fpm postgresql-$pg"
+  [ "$ID" != debian ] || list="$list mariadb-server"
+  list="$list logrotate curl"
   # shellcheck disable=SC2086
   apt-get -y -q -o DPkg::Lock::Timeout=300 -o Acquire::Check-Valid-Until=false install $list >&2
   code=$?
@@ -208,23 +212,6 @@ backend trial
 EOF
 }
 
-step_free() {
-  local u code pid
-  for u in $units; do
-    restart "$u"
-    code=$?
-    pid=$(show "$u" MainPID)
-    echo "free $u: start=$code work=$(work "$u") profile=$(tr -d '\0' 2>/dev/null <"/proc/$pid/attr/current" || echo none)"
-    # The stop without the lock, to compare with the one of the step life.
-    sleep 1
-    timeout 120 systemctl stop "$u"
-    echo "free $u: stop=$(show "$u" Result)"
-    timeout 120 systemctl start "$u"
-    settle "$u"
-  done
-  slow_stops free
-}
-
 step_lock() {
   local u k
   mkdir -p $here/made
@@ -247,17 +234,20 @@ for name, calls in sorted(json.load(open(sys.argv[1]))[sys.argv[2]].items()):
   systemctl daemon-reload
 }
 
-# The life of one service with its lock. The last line has every result.
-step_life() { # <unit>
-  local u=$1 begin start work1 reload=none work2=none rotate=none work3=none reinstall work4 stop again
+# The life of one service, first without its lock (free) and later with it (locked), with the same steps in the same
+# order. The last line has every result.
+step_life() { # <unit> <free|locked>
+  local u=$1 mode=$2 begin start work1 reload=none work2=none rotate=none work3=none reinstall work4 stop again pid
   begin=$(date +%s)
   restart "$u"
   start=$?
   work1=$(work "$u")
-  echo "locked $u: start=$start work=$work1 in-force=$(yes_no in_force "$u") state=$(systemctl is-active "$u")"
+  pid=$(show "$u" MainPID)
+  echo "$mode $u: start=$start work=$work1 in-force=$(yes_no in_force "$u") state=$(systemctl is-active "$u") profile=$(tr -d '\0' 2>/dev/null <"/proc/$pid/attr/current" || echo none)"
   if [ "$start" != 0 ]; then
     complaints "$u" "$begin"
-    echo "life $u: start=$start work=$work1 in-force=no"
+    echo "life $u $mode: start=$start work=$work1 in-force=no"
+    [ "$mode" = locked ] || return 0
     drop_lock "$u"
     systemctl daemon-reload
     restart "$u"
@@ -280,9 +270,9 @@ step_life() { # <unit>
   if [ -r "/etc/logrotate.d/$name" ]; then
     { grep '^su ' /etc/logrotate.conf; echo "include /etc/logrotate.d/$name"; } >$here/logrotate.conf
     if [ "$u" = nginx ]; then
-      rotate_nginx
+      rotate_nginx "$mode"
     fi
-    logrotate -f $here/logrotate.conf >&2
+    rotate "$u" "$mode"
     rotate=$?
     sleep 1
     work3=$(work "$u")
@@ -293,11 +283,11 @@ step_life() { # <unit>
   reinstall=$?
   settle "$u"
   work4=$(work "$u")
-  echo "after the reinstall $u: in-force=$(yes_no in_force "$u")"
+  echo "after the reinstall $u $mode: in-force=$(yes_no in_force "$u")"
   if [ "$u" = nginx ]; then
     timeout 60 systemctl reload nginx
-    echo "nginx reload-after-reinstall: exit=$? work=$(work nginx)"
-    slow_stops locked
+    echo "nginx $mode reload-after-reinstall: exit=$? work=$(work nginx)"
+    slow_stops "$mode"
   fi
   sleep 1
   timeout 120 systemctl stop "$u"
@@ -306,21 +296,31 @@ step_life() { # <unit>
   again=$?
   settle "$u"
   complaints "$u" "$begin"
-  echo "life $u: start=$start work=$work1 reload=$reload,$work2 rotate=$rotate,$work3 reinstall=$reinstall,$work4 stop=$stop again=$again,$(work "$u") in-force=$(yes_no in_force "$u")"
+  echo "life $u $mode: start=$start work=$work1 reload=$reload,$work2 rotate=$rotate,$work3 reinstall=$reinstall,$work4 stop=$stop again=$again,$(work "$u") in-force=$(yes_no in_force "$u")"
+}
+
+# rotate <unit> <free|locked>: one rotation, its exit code, and its error lines when it has some.
+rotate() {
+  local code
+  logrotate -f $here/logrotate.conf >&2 2>$here/rotate.txt
+  code=$?
+  cat $here/rotate.txt >&2
+  grep '^error' $here/rotate.txt | sort | uniq -c | head -n 6 | sed "s/^ */rotation $1 $2: times=/"
+  return $code
 }
 
 # Two rotations. After each, a request must reach the new log.
-rotate_nginx() {
+rotate_nginx() { # <free|locked>
   local n code
   for n in 1 2; do
-    logrotate -f $here/logrotate.conf >&2
+    rotate nginx "$1"
     code=$?
     sleep 1
-    get "/page.txt?turn-$n" >/dev/null
+    get "/page.txt?turn-$1-$n" >/dev/null
     sleep 0.5
-    echo "nginx rotation-$n: exit=$code new-log-used=$(yes_no grep -q "turn-$n" /var/log/nginx/access.log)"
+    echo "nginx $1 rotation-$n: exit=$code new-log-used=$(yes_no grep -q "turn-$1-$n" /var/log/nginx/access.log)"
   done
-  echo "nginx older-logs=$(find /var/log/nginx -name 'access.log.*' | wc -l)"
+  echo "nginx $1 older-logs=$(find /var/log/nginx -name 'access.log.*' | wc -l)"
 }
 
 step_inventory() {
@@ -333,6 +333,15 @@ step_inventory() {
       echo "inventory $u all: not taken, the service has no lock"
     fi
   done
+}
+
+# Whether a locked service can open the device /dev/ptmx.
+step_terminal() {
+  local u code=0
+  for u in $units; do
+    if in_force "$u"; then python3 -I $here/open-terminal.py "$u" || code=1; fi
+  done
+  return $code
 }
 
 # The same without the two products that no lock can hide in the containers, then a control: an empty pipe must be named.
@@ -470,40 +479,39 @@ step_kernel() {
   restart nginx
 }
 
-# Puts the trial file of nginx in /run again.
-step_put_run() {
-  mkdir -p $here/made
-  drop_lock nginx
-  put_lock nginx
-  systemctl daemon-reload
-  restart nginx
-  echo "nginx file-in-run: start=$? work=$(work nginx) in-force=$(yes_no in_force nginx)"
-}
-
-# Moves the file of nginx from /run to /etc without a restart of the service.
-step_move() {
-  local before after
-  before=$(show nginx MainPID)
-  mkdir -p /etc/systemd/system/nginx.service.d
-  cp $here/made/nginx.conf /etc/systemd/system/nginx.service.d/zz-seawall-lock.conf
-  rm -f /run/systemd/system/nginx.service.d/$trial
+# Puts the locks of these units in /etc, where they stay after a restart of the machine. Every other lock goes.
+step_put_etc() { # <unit>...
+  local u
+  for u in $units; do drop_lock "$u"; done
+  for u in "$@"; do
+    mkdir -p "/etc/systemd/system/$u.service.d"
+    cp "$here/made/$u.conf" "/etc/systemd/system/$u.service.d/zz-seawall-lock.conf"
+  done
   sync
   systemctl daemon-reload
-  after=$(show nginx MainPID)
-  echo "nginx move-to-etc: same-process=$(yes_no [ "$before" = "$after" ]) work=$(work nginx) in-force=$(yes_no in_force nginx) reload-needed=$(show nginx NeedDaemonReload)"
-  look nginx after-move
+  for u in nginx haproxy; do
+    restart "$u"
+    echo "$u put-in-etc: start=$? work=$(work "$u") in-force=$(yes_no in_force "$u") after=$(show "$u" After | tr ' ' '\n' | grep -xE '(haproxy|dovecot|autofs)\.service' | sort | tr '\n' ',')"
+  done
 }
 
-# After a boot: <name of the boot> <present|gone>, what the file of nginx must be.
+# After a boot: <name of the boot> <unit>..., the units whose lock must be in force. nginx is always one of them.
 step_boot() {
-  local want=$2 there=gone force pid start u line where at late=0 total=0 good=no
-  systemctl show nginx -p DropInPaths --value | grep -q zz-seawall && there=present
-  force=$(yes_no in_force nginx)
-  if [ "$want" = present ] && [ "$there" = present ] && [ "$force" = yes ]; then good=yes; fi
-  if [ "$want" = gone ] && [ "$there" = gone ] && [ "$force" = no ]; then good=yes; fi
-  echo "boot $1: file=$there in-force=$force as-expected=$good nginx=$(systemctl is-active nginx) restarts=$(show nginx NRestarts) work=$(work nginx) system=$(systemctl is-system-running) failed-units=$(systemctl list-units --failed --no-legend | wc -l)"
+  local name=$1 start pid u line where at late=0 total=0 there force good
+  shift
+  for u in nginx haproxy; do settle "$u"; done
+  for u in "$@"; do
+    there=gone good=no
+    systemctl show "$u" -p DropInPaths --value | grep -q zz-seawall && there=present
+    force=$(yes_no in_force "$u")
+    if [ "$there" = present ] && [ "$force" = yes ]; then good=yes; fi
+    echo "boot $name $u: file=$there in-force=$force as-expected=$good state=$(systemctl is-active "$u") restarts=$(show "$u" NRestarts) work=$(work "$u")"
+    if [ "$force" = yes ]; then look "$u" "$name"; fi
+  done
+  echo "system $name: state=$(systemctl is-system-running) failed-units=$(systemctl list-units --failed --no-legend | wc -l) ordering-cycles=$(journalctl -q -b -o cat --no-pager | grep -ci 'ordering cycle')"
   systemctl list-units --failed --no-legend --plain | awk '{ print "failed unit " $1 }' | head -n 10
-  if [ "$force" = yes ]; then look nginx "$1"; fi
+  # The order of start, in microseconds since the start of the kernel, and what haproxy has made in /run.
+  echo "order $name: haproxy-start=$(show haproxy ExecMainStartTimestampMonotonic) haproxy-ready=$(show haproxy ActiveEnterTimestampMonotonic) haproxy-in-force=$(yes_no in_force haproxy) nginx-start=$(show nginx ExecMainStartTimestampMonotonic) socket=$(yes_no test -S /run/haproxy-master.sock) folder=$(yes_no test -d /run/haproxy)"
 
   # The mounts of systemd that became active after the main process of nginx started.
   start=$(show nginx ExecMainStartTimestampMonotonic)
@@ -517,9 +525,9 @@ step_boot() {
     where=$(show "$u" Where)
     line=no
     awk -v w="$where" '$5 == w { found = 1 } END { exit !found }' "/proc/$pid/mountinfo" && line=yes
-    echo "mount $1: late=$u seconds-after-nginx=$(((at - start) / 1000000)) seen-by-nginx=$line"
+    echo "mount $name: late=$u seconds-after-nginx=$(((at - start) / 1000000)) seen-by-nginx=$line"
   done < <(systemctl list-units --type=mount --state=mounted --no-legend --plain)
-  echo "mounts $1: all=$total late=$late waiting-automounts=$(systemctl list-units --type=automount --state=waiting --no-legend | wc -l)"
+  echo "mounts $name: all=$total late=$late waiting-automounts=$(systemctl list-units --type=automount --state=waiting --no-legend | wc -l)"
 }
 
 step=$1
@@ -531,6 +539,6 @@ case "$step" in
     echo $? >code.new
     mv code.new code
     ;;
-  facts | install | free | lock | life | inventory | inventory_after | apparmor | kernel | put_run | move | boot) "step_$step" "$@" ;;
+  facts | install | lock | life | inventory | terminal | inventory_after | apparmor | kernel | put_etc | boot) "step_$step" "$@" ;;
   *) echo "unknown step"; exit 1 ;;
 esac

@@ -1,6 +1,6 @@
 # trial-service-locks: a throwaway trial on a branch that is never merged. For each release of the range, it finds out
 # whether the locks of five services, which are settings of systemd, work on a real machine: with its own kernel, on
-# amd64, with AppArmor and through reboots.
+# amd64, with AppArmor and through reboots. MariaDB is measured on Debian only.
 #
 # It works only on the machines that range/up.sh starts on the runner. It has a read-only token and no secret, and it
 # uploads nothing. The job log holds what range/up.sh prints, fixed words, package versions, counts, seconds, error lines
