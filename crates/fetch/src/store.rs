@@ -12,7 +12,7 @@ use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 
 use advisories::form::{
-    FORM_VERSION, MAX_META_BYTES, MAX_RELEASE_FILE_BYTES, Meta, ReleaseFile, ReleaseMeta, bounded,
+    AdvisoryFile, FORM_VERSION, MAX_META_BYTES, MAX_RELEASE_FILE_BYTES, Meta, ReleaseMeta, bounded,
     valid_generation,
 };
 use protocol::plan_block::format_utc;
@@ -245,10 +245,10 @@ impl Current {
         if sha256(&bytes) != meta.file_sha256 {
             return Ok(Some(Err(format!("{name} has another checksum"))));
         }
-        Ok(Some(match ReleaseFile::parse(&bytes) {
+        Ok(Some(match AdvisoryFile::parse(&bytes) {
             Err(error) => Err(error.to_string()),
-            Ok(file) if file.release != id => Err(format!("{name} is of another release")),
-            Ok(file) if file.entries.len() != meta.entries as usize => {
+            Ok(file) if file.release() != id => Err(format!("{name} is of another release")),
+            Ok(file) if file.entries() != meta.entries as usize => {
                 Err(format!("{name} has another number of entries"))
             }
             Ok(_) => Ok(ReleaseData {

@@ -1,5 +1,8 @@
 //! Seawall's own form of a feed: one file per release, and `meta.json` for all of them.
 //!
+//! A release file has one of two form versions: 1 by source package, for Debian and Ubuntu, and 2
+//! by binary RPM package ([`crate::rpm`]). [`AdvisoryFile`] reads both.
+//!
 //! Another program writes these files, so every rule of the form is checked here, and every
 //! refusal is a [`DataError`] with the reason that the record uses.
 
@@ -13,9 +16,12 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
 use crate::releases::{self, Feed, Release};
+use crate::rpm::RpmFile;
 
-/// The version of the form that this crate reads.
+/// The version of the form of `meta.json` and of a release file by source package.
 pub const FORM_VERSION: u32 = 1;
+/// The version of the form of a release file by binary RPM package.
+pub const RPM_FORM_VERSION: u32 = 2;
 /// The most bytes of a release file.
 pub const MAX_RELEASE_FILE_BYTES: usize = 64 * 1024 * 1024;
 /// The most bytes of `meta.json`.
@@ -61,6 +67,13 @@ pub struct ReleaseFile {
     /// The id of the release.
     pub release: String,
     pub entries: Vec<Entry>,
+}
+
+/// A release file of either form version.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AdvisoryFile {
+    Source(ReleaseFile),
+    Rpm(RpmFile),
 }
 
 /// `meta.json`: where the files of one generation come from.
@@ -174,8 +187,59 @@ pub fn bounded(message: impl fmt::Display) -> String {
     line
 }
 
+impl From<ReleaseFile> for AdvisoryFile {
+    fn from(file: ReleaseFile) -> Self {
+        Self::Source(file)
+    }
+}
+
+impl From<RpmFile> for AdvisoryFile {
+    fn from(file: RpmFile) -> Self {
+        Self::Rpm(file)
+    }
+}
+
+impl AdvisoryFile {
+    /// Reads a release file of either form version and checks every rule of its form.
+    pub fn parse(bytes: &[u8]) -> Result<Self, DataError> {
+        const NAME: &str = "release file";
+        let known = [FORM_VERSION, RPM_FORM_VERSION];
+        let file = if read_version(bytes, NAME, MAX_RELEASE_FILE_BYTES, &known)? == FORM_VERSION {
+            Self::Source(read_json(bytes, NAME)?)
+        } else {
+            Self::Rpm(read_json(bytes, NAME)?)
+        };
+        file.check()?;
+        Ok(file)
+    }
+
+    /// Checks every rule of the form and gives the release of the file.
+    pub(crate) fn check(&self) -> Result<&'static Release, DataError> {
+        match self {
+            Self::Source(file) => file.check(),
+            Self::Rpm(file) => file.check(),
+        }
+    }
+
+    /// The id of the release.
+    pub fn release(&self) -> &str {
+        match self {
+            Self::Source(file) => &file.release,
+            Self::Rpm(file) => &file.release,
+        }
+    }
+
+    /// The number of entries.
+    pub fn entries(&self) -> usize {
+        match self {
+            Self::Source(file) => file.entries.len(),
+            Self::Rpm(file) => file.entries.len(),
+        }
+    }
+}
+
 impl ReleaseFile {
-    /// Reads a release file and checks every rule of the form.
+    /// Reads a release file by source package and checks every rule of the form.
     pub fn parse(bytes: &[u8]) -> Result<Self, DataError> {
         let file: Self = read(bytes, "release file", MAX_RELEASE_FILE_BYTES)?;
         file.check()?;
@@ -184,22 +248,16 @@ impl ReleaseFile {
 
     /// Checks every rule of the form and gives the release of the file.
     pub(crate) fn check(&self) -> Result<&'static Release, DataError> {
-        check_form_version(self.form_version.into())?;
-        let release = releases::by_id(&self.release)
-            .ok_or_else(|| DataError::invalid(format_args!("unknown release {}", self.release)))?;
-        if self.entries.is_empty() {
-            return Err(DataError::missing(format_args!(
-                "the file of {} has no entry",
+        check_form_version(self.form_version.into(), &[FORM_VERSION])?;
+        let release = release_of_file(&self.release)?;
+        // The versions of this form are compared in Debian order.
+        if release.feed == Feed::Rpm {
+            return Err(DataError::invalid(format_args!(
+                "the file of {} is by source package, and its data is by RPM package",
                 release.id
             )));
         }
-        if self.entries.len() > MAX_ENTRIES {
-            return Err(DataError::too_large(format_args!(
-                "the file of {} has {} entries, more than {MAX_ENTRIES}",
-                release.id,
-                self.entries.len()
-            )));
-        }
+        check_entry_count(release, self.entries.len())?;
         for entry in &self.entries {
             entry.check(release)?;
         }
@@ -247,27 +305,50 @@ impl Entry {
                 self.source, self.version, release.id
             )));
         }
-        if self.ids.is_empty() {
-            return Err(DataError::invalid(format_args!(
-                "{} {} has no advisory id",
-                self.source, self.version
-            )));
-        }
-        if self.ids.len() > MAX_IDS {
-            return Err(DataError::too_large(format_args!(
-                "{} {} has {} advisory ids, more than {MAX_IDS}",
-                self.source,
-                self.version,
-                self.ids.len()
-            )));
-        }
-        match self.ids.iter().find(|id| !valid_id(id)) {
-            Some(id) => Err(DataError::invalid(format_args!(
-                "bad advisory id of {} {}: {id}",
-                self.source, self.version
-            ))),
-            None => Ok(()),
-        }
+        check_ids(&self.source, &self.version, &self.ids)
+    }
+}
+
+/// The release that a release file names.
+pub(crate) fn release_of_file(id: &str) -> Result<&'static Release, DataError> {
+    releases::by_id(id).ok_or_else(|| DataError::invalid(format_args!("unknown release {id}")))
+}
+
+/// Checks the number of entries of a release file.
+pub(crate) fn check_entry_count(release: &Release, entries: usize) -> Result<(), DataError> {
+    if entries == 0 {
+        return Err(DataError::missing(format_args!(
+            "the file of {} has no entry",
+            release.id
+        )));
+    }
+    if entries > MAX_ENTRIES {
+        return Err(DataError::too_large(format_args!(
+            "the file of {} has {entries} entries, more than {MAX_ENTRIES}",
+            release.id
+        )));
+    }
+    Ok(())
+}
+
+/// Checks the advisory ids of the entry of a package and a version.
+pub(crate) fn check_ids(package: &str, version: &str, ids: &[String]) -> Result<(), DataError> {
+    if ids.is_empty() {
+        return Err(DataError::invalid(format_args!(
+            "{package} {version} has no advisory id"
+        )));
+    }
+    if ids.len() > MAX_IDS {
+        return Err(DataError::too_large(format_args!(
+            "{package} {version} has {} advisory ids, more than {MAX_IDS}",
+            ids.len()
+        )));
+    }
+    match ids.iter().find(|id| !valid_id(id)) {
+        Some(id) => Err(DataError::invalid(format_args!(
+            "bad advisory id of {package} {version}: {id}"
+        ))),
+        None => Ok(()),
     }
 }
 
@@ -332,9 +413,19 @@ impl ReleaseMeta {
     }
 }
 
-/// Reads one JSON file of the form. The version comes first, so a later form is
-/// [`DataError::UnknownForm`] and not an unknown key.
+/// Reads one JSON file of form version 1.
 fn read<T: DeserializeOwned>(bytes: &[u8], name: &str, max: usize) -> Result<T, DataError> {
+    read_version(bytes, name, max, &[FORM_VERSION])?;
+    read_json(bytes, name)
+}
+
+fn read_json<T: DeserializeOwned>(bytes: &[u8], name: &str) -> Result<T, DataError> {
+    serde_json::from_slice(bytes).map_err(|e| DataError::invalid(format_args!("the {name}: {e}")))
+}
+
+/// Checks the size of a JSON file and gives its form version, which is one of `known`. It comes
+/// before the other keys, so a later form is [`DataError::UnknownForm`] and not an unknown key.
+fn read_version(bytes: &[u8], name: &str, max: usize, known: &[u32]) -> Result<u32, DataError> {
     /// The one key that every version of the form has. The other keys are ignored.
     #[derive(Deserialize)]
     struct Version {
@@ -350,20 +441,20 @@ fn read<T: DeserializeOwned>(bytes: &[u8], name: &str, max: usize) -> Result<T, 
             bytes.len()
         )));
     }
-    let refused = |e: serde_json::Error| DataError::invalid(format_args!("the {name}: {e}"));
-    let version: Version = serde_json::from_slice(bytes).map_err(refused)?;
-    check_form_version(version.form_version)?;
-    serde_json::from_slice(bytes).map_err(refused)
+    let version: Version = read_json(bytes, name)?;
+    check_form_version(version.form_version, known)
 }
 
-pub(crate) fn check_form_version(version: u64) -> Result<(), DataError> {
-    if version == u64::from(FORM_VERSION) {
-        Ok(())
-    } else {
-        Err(DataError::unknown_form(format_args!(
-            "form version {version}, and this version of Seawall reads {FORM_VERSION}"
-        )))
-    }
+/// Gives the version when it is one of `known`.
+pub(crate) fn check_form_version(version: u64, known: &[u32]) -> Result<u32, DataError> {
+    let found = known.iter().find(|known| u64::from(**known) == version);
+    found.copied().ok_or_else(|| {
+        let known: Vec<String> = known.iter().map(u32::to_string).collect();
+        DataError::unknown_form(format_args!(
+            "form version {version}, and this version of Seawall reads {} here",
+            known.join(" and ")
+        ))
+    })
 }
 
 fn time(id: &str, key: &str, value: &str) -> Result<u64, DataError> {

@@ -267,6 +267,10 @@ fn feeds<'a>(sources: &'a [Source], files: &'a [FromFile]) -> Result<Vec<Feed<'a
     Ok(feeds)
 }
 
+fn no_converter() -> FeedError {
+    FeedError::Feed("no converter reads the format rpm-advisories yet".to_string())
+}
+
 type ReleaseResult = (&'static Release, Result<ReleaseData, String>);
 
 impl Feed<'_> {
@@ -277,6 +281,10 @@ impl Feed<'_> {
         store: &Store,
         now: u64,
     ) -> Result<Vec<ReleaseResult>, FeedError> {
+        // Before the download, and before the copied file is opened.
+        if self.format == Format::RpmAdvisories {
+            return Err(no_converter());
+        }
         let (file, fetch_time) = match self.origin {
             Origin::File(path) => open_copy(path, now).map_err(FeedError::Feed)?,
             Origin::Url(url) => {
@@ -306,6 +314,7 @@ impl Feed<'_> {
         let converted = match self.format {
             Format::DebianTracker => debian::convert(&mut reader, &releases),
             Format::UbuntuOsv => ubuntu::convert(&mut reader, &releases),
+            Format::RpmAdvisories => return Err(no_converter()),
         }
         .map_err(|error| error.to_string())
         .and_then(|converted| {

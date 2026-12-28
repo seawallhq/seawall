@@ -25,7 +25,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use advisories::config::AdvisoriesConfig;
 use advisories::form::{
-    FORM_VERSION, MAX_META_BYTES, MAX_RELEASE_FILE_BYTES, Meta, ReleaseFile, ReleaseMeta, bounded,
+    AdvisoryFile, FORM_VERSION, MAX_META_BYTES, MAX_RELEASE_FILE_BYTES, Meta, ReleaseMeta, bounded,
     valid_generation,
 };
 use advisories::index::AdvisoryIndex;
@@ -143,12 +143,13 @@ pub struct Line {
 }
 
 impl Line {
-    /// `older_than` is the data time of newer data that this data replaces. Without it, the line
-    /// has no such field.
+    /// `index` is the one of the data, which knows the form version of its file. `older_than` is
+    /// the data time of newer data that this data replaces. Without it, the line has no such field.
     fn data_import(
         id: &str,
         generation: &str,
         meta: &ReleaseMeta,
+        index: &AdvisoryIndex,
         older_than: Option<&str>,
     ) -> Line {
         let mut outputs = json!({
@@ -158,7 +159,7 @@ impl Line {
             "feed_time": meta.feed_time,
             "data_time": meta.data_time,
             "entries": meta.entries,
-            "form_version": FORM_VERSION,
+            "form_version": index.form_version(),
         });
         if let Some(older_than) = older_than {
             outputs["older_than"] = json!(older_than);
@@ -335,7 +336,8 @@ impl Store {
                     let named = recorded.0.get(*id).is_some_and(|r| r.all.contains(sha256));
                     if !named {
                         let generation = generation.unwrap_or_default();
-                        write(Line::data_import(id, &generation, &release.meta, None))?;
+                        let (meta, index) = (&release.meta, &release.index);
+                        write(Line::data_import(id, &generation, meta, index, None))?;
                         track.recorded = Some(sha256.clone());
                     }
                     track.kept = Some(release.meta.clone());
@@ -438,7 +440,10 @@ impl Store {
                     let track = tracks.entry((*id).to_owned()).or_default();
                     if track.recorded.as_ref() != Some(&release.file_sha256) {
                         let older_than = newer_data_time(before.0.get(*id), &index);
-                        write(Line::data_import(id, &meta.generation, release, older_than))?;
+                        let generation = &meta.generation;
+                        write(Line::data_import(
+                            id, generation, release, &index, older_than,
+                        ))?;
                         track.recorded = Some(release.file_sha256.clone());
                     }
                     if track.kept.as_ref() != Some(release) {
@@ -714,9 +719,9 @@ fn read_release(dir: &OwnedFd, name: &str, release: &ReleaseMeta) -> Result<Vec<
 /// Parses the bytes of the file of the release `id` and builds its index.
 fn parse_release(bytes: &[u8], id: &str, meta: &Meta) -> Result<AdvisoryIndex, Refusal> {
     let form = |e: advisories::form::DataError| Refusal::new(Cause::Form, e);
-    let file = ReleaseFile::parse(bytes).map_err(form)?;
-    if file.release != id {
-        let detail = format_args!("the file of {id} is of {}", file.release);
+    let file = AdvisoryFile::parse(bytes).map_err(form)?;
+    if file.release() != id {
+        let detail = format_args!("the file of {id} is of {}", file.release());
         return Err(Refusal::new(Cause::Form, detail));
     }
     AdvisoryIndex::build(file, meta).map_err(form)
@@ -747,8 +752,8 @@ mod feed;
 #[cfg(test)]
 mod tests {
     use super::feed::{
-        DEBIAN, FIRST, LATER, SECOND, TIME, UBUNTU, good_generation, link_current, release_file,
-        release_meta, sha256,
+        DEBIAN, FIRST, LATER, SECOND, TIME, UBUNTU, good_generation, link_current, meta,
+        release_file, release_meta, sha256, write_generation,
     };
     use super::*;
     use std::process;
@@ -941,6 +946,37 @@ mod tests {
         assert_eq!(answer["imported"], false);
         assert!(lines.is_empty());
         assert!(Arc::ptr_eq(&before, &store.current().0[DEBIAN].index));
+    }
+
+    /// The record names the form of the file, and the next start reads the copy of that form.
+    #[test]
+    fn data_by_rpm_package_is_imported_and_kept() {
+        let id = "rocky-9";
+        let dir = Dir::new("rpm");
+        let bytes = json!({
+            "form_version": 2,
+            "release": id,
+            "complete": false,
+            "credits": ["Made-up data"],
+            "entries": [{"package": "vim-X11", "version": "2:8.2-1", "ids": ["CVE-2026-0001"]}],
+        });
+        let files = [(id, bytes.to_string().into_bytes())];
+        write_generation(&dir.feed(), FIRST, &meta(FIRST, TIME, &files), &files);
+        let sources = format!(
+            "feed_dir = {:?}\nsources = [{{ release = {id:?}, format = \"rpm-advisories\", \
+             url = \"https://feed.invalid/data\" }}]",
+            dir.feed()
+        );
+        let config = AdvisoriesConfig::from_table(sources.parse().unwrap()).unwrap();
+        let first = start(&dir.store(), Recorded::default(), &config);
+        assert_eq!(first.len(), 1);
+        assert_eq!(first[0].kind, Kind::DataImport);
+        assert_eq!(first[0].outputs["form_version"], 2);
+
+        fs::remove_dir_all(dir.feed()).unwrap();
+        let store = dir.store();
+        assert_eq!(start(&store, Recorded::default(), &config), first);
+        assert_eq!(store.current().0[id].source, Source::KeptCopy);
     }
 
     /// A gateway that stopped between the record line and the kept copy has an older kept copy.

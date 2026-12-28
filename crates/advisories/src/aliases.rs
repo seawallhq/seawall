@@ -24,6 +24,8 @@ pub fn signed_kernel(release: &Release, source: &str) -> Option<String> {
             .iter()
             .find_map(|architecture| rest.strip_suffix(architecture))?,
         Feed::UbuntuOsv { .. } => rest,
+        // The entries are by binary package, so a kernel has its own name there.
+        Feed::Rpm => return None,
     };
     let named = line.strip_prefix('-').is_some_and(|name| !name.is_empty());
     (line.is_empty() || named).then(|| format!("linux{line}"))
