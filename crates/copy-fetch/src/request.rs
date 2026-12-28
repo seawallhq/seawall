@@ -7,6 +7,7 @@ use std::io::{self, BufRead, BufReader, Read};
 
 use protocol::args::valid_package_name;
 use protocol::debver::valid_debian_version;
+use protocol::plan_block::{format_utc, parse_utc};
 
 /// The first line of a request and of an answer. Another version of the program has another one.
 pub const FIRST_LINE: &str = "seawall-copy-fetch 1";
@@ -174,6 +175,20 @@ impl Moment {
             day: Day::parse(day)?,
             second,
         })
+    }
+
+    /// The moment of a Unix time. `None` before 1993 and after 9999.
+    pub fn from_unix(seconds: u64) -> Option<Self> {
+        let text = format_utc(seconds).ok()?;
+        Moment::parse(&text.replace(['-', ':'], ""))
+    }
+
+    /// The moment so many hours earlier.
+    pub fn hours_before(self, hours: u64) -> Option<Self> {
+        let (Day { year, month, day }, [hour, minute, second]) = (self.day, self.second);
+        let text = format!("{year:04}-{month:02}-{day:02}T{hour:02}:{minute:02}:{second:02}Z");
+        let seconds = parse_utc(&text).ok()?;
+        Moment::from_unix(seconds.checked_sub(hours * 3600)?)
     }
 }
 

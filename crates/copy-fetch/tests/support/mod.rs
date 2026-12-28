@@ -2,7 +2,7 @@
 
 #![allow(dead_code)]
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -15,7 +15,7 @@ use std::time::Duration;
 use base64ct::{Base64, Encoding};
 use copy_fetch::answer;
 use copy_fetch::keys::Key;
-use copy_fetch::request::Archive;
+use copy_fetch::request::{Archive, Moment};
 use copy_fetch::web::{Web, WebError};
 use https::Limits;
 use lzma_rust2::{XzOptions, XzWriter};
@@ -200,10 +200,22 @@ pub enum Reply {
 pub type Packages<'a> = &'a [(&'a str, &'a str)];
 
 /// The archives. A path that nobody set is a 404.
-#[derive(Clone, Default)]
+#[derive(Clone)]
 pub struct Archives {
     pub replies: Rc<RefCell<HashMap<String, Reply>>>,
     requests: Rc<RefCell<Vec<String>>>,
+    /// The clock of the next run. It starts at the time of the requests.
+    pub now: Cell<Moment>,
+}
+
+impl Default for Archives {
+    fn default() -> Self {
+        Archives {
+            replies: Rc::default(),
+            requests: Rc::default(),
+            now: Cell::new(Moment::parse(TIME).unwrap()),
+        }
+    }
 }
 
 impl Web for Archives {
@@ -352,7 +364,8 @@ impl Archives {
         let archives = [Archive::Debian, Archive::DebianSecurity, Archive::Ubuntu];
         let keys = archives.map(|archive| known().key(archive));
         let web = self.clone();
-        let result = answer(root, request.as_bytes(), &keys, Duration::ZERO, |_| {
+        let (request, now) = (request.as_bytes(), self.now.get());
+        let result = answer(root, request, &keys, Duration::ZERO, now, |_| {
             Ok(Box::new(web))
         });
         result.map(|report| String::from_utf8(report).unwrap())

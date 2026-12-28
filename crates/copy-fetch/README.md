@@ -64,7 +64,7 @@ line 9 gap malformed
 end
 ```
 
-A `suite` line names an archive, one of its dated states and a suite. `skipped not_found` means that the state lacks the suite. `skipped unknown_signer` means that no built-in key signed its list.
+A `suite` line names an archive, one of its dated states and a suite. `skipped not_found` means that the archive did not have the suite or one of its lists. `skipped unknown_signer` means that no built-in key signed its list.
 
 A `package` line ends in one of three ways:
 
@@ -84,7 +84,7 @@ A `package` line ends in one of three ways:
 
 Debian and Ubuntu keep old states of their archives, each under its date. The program loads the signed list of a state, checks it, and looks in it for every package that is still missing. The suites of the release are the release itself, its updates and its security updates.
 
-1.  It loads the suites of the release at `time`.
+1.  It loads the suites of the release at `time`. When the archive does not have one of them, it takes that suite from the state 6 hours earlier. When that state lacks it too, it takes the one 24 hours earlier.
 2.  For Ubuntu, it loads the state at the end of each install day before `time`, the newest day first. It leaves out a day whose packages it already has.
 3.  For Debian, it asks the archive for the versions of each missing name that a signed list has. When the archive knows the version, the program asks when it first had it, and loads the suites of the release at that moment. The newest moment goes first, because its state often has the older packages too. When they lack the package, the program looks in the proposed updates and in `sid` of the same moment.
 4.  It goes back over the first day of each month, for at most 24 months. For Debian, it does this while a package has a name that no list has shown. For Ubuntu, it does this while a package without an install day is missing.
@@ -105,7 +105,20 @@ Seawall's own resolver finds the address of the host, so the DNS servers on the 
 *   The program checks the signatures itself. It takes version 4 signatures with RSA and SHA-256 or SHA-512, in the cleartext form. The fingerprint in a signature, or its last 8 bytes, only selects a built-in key. One good signature of a built-in key is enough. A bad signature of a built-in key without a good one ends the run.
 *   The program ignores `Valid-Until`, because a dated list is always past that time.
 
-A download gets three tries. When the third fails, the run ends with an error and without a report. In a state other than the one of `time`, a suite that is missing or has an unknown signer is skipped.
+## When a file is missing
+
+A download gets three tries. When the third fails, the run ends with an error and without a report. When the archive answers that it does not have a file, the state of the file decides.
+
+The Debian archive names a new state before it serves all its files. The rest can take most of an hour. So the program takes a state as new for 24 hours, by the clock of the machine.
+
+*   A suite at `time`: the program takes it from an earlier state, as step 1 above says. When the earlier states do not have it either, the run ends with an error.
+*   A suite of another state: the program skips it. The run ends with an error when that state is new, first had a wanted package, and shows it in no other suite.
+*   A Debian package of a new state: the program asks the archive when it first had the package. When that was in the last 24 hours, the run ends with an error.
+*   Any other package: it is a gap, `not_in_archive`.
+
+After such an error, the same request can go on later.
+
+In a state other than the one of `time`, the program also skips a suite with an unknown signer.
 
 ## The shelf
 
@@ -118,7 +131,7 @@ A download gets three tries. When the third fails, the run ends with an error an
 <FOLDER>/c-41d0/<archive>/<time>/pool/...
 ```
 
-Each `<archive>/<time>` folder is an APT archive, and APT checks its signatures again. A shelf holds the packages of the request only, while its lists name every package of the archive. So an installer must ask APT for the version of the report, such as `libc6=2.41-12+deb13u6`. The entry in `sources.list` also needs `check-valid-until=no`.
+Each `<archive>/<time>` folder is an APT archive, and APT checks its signatures again. A shelf holds the packages of the request only, while its lists name every package of the archive. So an installer must ask APT for the version of the report, such as `libc6=2.41-12+deb13u6`. The installer needs an entry in `sources.list` for each state that holds one of its packages, with `check-valid-until=no`.
 
 A shelf is whole when it has a `report`. The same request again gives that report, and the program asks the archives nothing. After an error or a stop, the same request goes on from the files that are there. Another request for the same copy empties the shelf first. One run at a time uses the folder. The kernel frees the lock when a run ends, also after a crash.
 

@@ -5,9 +5,10 @@
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use clap::Parser;
+use copy_fetch::request::Moment;
 use copy_fetch::web::{Internet, Web, host};
 use copy_fetch::{answer, keys, request, sandbox};
 
@@ -35,7 +36,11 @@ fn run(args: &Args) -> Result<Vec<u8>, String> {
     }
     let request = request::read(io::stdin())
         .map_err(|error| format!("the request cannot be read: {error}"))?;
-    answer(&args.shelf, &request, &keys::built_in(), PAUSE, |release| {
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).ok();
+    let now = now.and_then(|now| Moment::from_unix(now.as_secs()));
+    let now = now.ok_or("the clock is wrong")?;
+    let keys = keys::built_in();
+    answer(&args.shelf, &request, &keys, PAUSE, now, |release| {
         Ok(Box::new(Internet::new(host(release))?) as Box<dyn Web>)
     })
 }

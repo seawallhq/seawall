@@ -7,6 +7,7 @@ use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 
+use copy_fetch::request::Moment;
 use copy_fetch::sandbox;
 use copy_fetch::shelf::Shelves;
 use support::{Archives, Folder, Reply, TIME, deb, known, pool, request, sha256, unknown};
@@ -150,11 +151,24 @@ fn an_old_state_without_the_release_still_gives_sid() {
             "sid",
             &[("jq", "1.6"), ("fish", "4")],
         );
-        let packages = ["jq amd64 1.6 -"];
+        // One that was in the proposed updates only.
+        archives.suite(
+            known(),
+            "debian",
+            TIME,
+            "trixie-updates",
+            &[("tar", "1.36")],
+        );
+        archives.knows("tar", &[("1.35", old)]);
+        let proposed = "trixie-proposed-updates";
+        archives.suite(known(), "debian", old, proposed, &[("tar", "1.35")]);
+        let packages = ["jq amd64 1.6 -", "tar amd64 1.35 -"];
         let report = archives.run(&root.0, &request("debian 13", &packages));
         let report = report.unwrap();
         let exact = on_shelf("debian", old, "jq", "1.6");
         assert_eq!(line(&report, "jq", "1.6"), format!("exact {exact}"));
+        let exact = on_shelf("debian", old, "tar", "1.35");
+        assert_eq!(line(&report, "tar", "1.35"), format!("exact {exact}"));
         let skipped = format!("\nsuite debian {old} trixie skipped {why}\n");
         assert!(report.contains(&skipped), "{report}");
         assert!(report.contains(&format!("\nsuite debian {old} sid used\n")));
@@ -287,11 +301,81 @@ fn a_package_that_the_archive_lost_is_a_gap_and_others_stay() {
     let (archives, root) = (Archives::default(), Folder::new());
     archives.trixie(TIME, &[("bash", "5"), ("curl", "8")]);
     archives.remove(&package("debian", TIME, "bash", "5"));
+    archives.knows("bash", &[("5", "20260301T000000Z")]);
     let packages = ["bash amd64 5 -", "curl amd64 8 -"];
     let report = archives.run(&root.0, &request("debian 13", &packages));
     let report = report.unwrap();
     assert_eq!(line(&report, "bash", "5"), "gap not_in_archive");
     assert!(line(&report, "curl", "8").starts_with("exact "));
+}
+
+#[test]
+fn a_suite_that_is_not_served_yet_comes_from_an_earlier_state() {
+    let (archives, root) = (Archives::default(), Folder::new());
+    let (hours, day) = ("20261216T060000Z", "20261215T120000Z");
+    archives.trixie(TIME, &[("bash", "6")]);
+    archives.remove(&trixie(TIME, true)[1]);
+    archives.suite(known(), "debian", hours, "trixie", &[("bash", "5")]);
+    let security = "trixie-security";
+    archives.remove(&nothing(TIME)[2]);
+    archives.suite(known(), "debian-security", day, security, &[("curl", "8")]);
+    let packages = ["bash amd64 5 -", "curl amd64 8 -"];
+    let report = archives.run(&root.0, &request("debian 13", &packages));
+    let report = report.unwrap();
+    let suites: Vec<&str> = report
+        .lines()
+        .filter_map(|line| line.strip_prefix("suite "))
+        .collect();
+    let expected = [
+        format!("debian {TIME} trixie skipped not_found"),
+        format!("debian {hours} trixie used"),
+        format!("debian {TIME} trixie-updates used"),
+        format!("debian-security {TIME} {security} skipped not_found"),
+        format!("debian-security {hours} {security} skipped not_found"),
+        format!("debian-security {day} {security} used"),
+    ];
+    assert_eq!(suites, expected);
+    let bash = on_shelf("debian", hours, "bash", "5");
+    assert_eq!(line(&report, "bash", "5"), format!("exact {bash}"));
+    let curl = on_shelf("debian-security", day, "curl", "8");
+    assert_eq!(line(&report, "curl", "8"), format!("exact {curl}"));
+}
+
+#[test]
+fn a_new_file_that_is_not_served_yet_is_no_lasting_gap() {
+    let new = "20261216T113000Z";
+    let list = format!("/archive/debian/{new}/dists/trixie/InRelease");
+    // The package itself, and the list of the state that first had it.
+    for (version, missing, later) in [
+        (
+            "5",
+            package("debian", TIME, "bash", "5"),
+            "gap not_in_archive",
+        ),
+        ("4", list, "later 5 "),
+    ] {
+        let (archives, root) = (Archives::default(), Folder::new());
+        archives.trixie(new, &[("bash", "4")]);
+        archives.trixie(TIME, &[("bash", "5")]);
+        archives.knows("bash", &[(version, new)]);
+        let reply = archives.replies.borrow_mut().remove(&missing).unwrap();
+        let request = request("debian 13", &[&format!("bash amd64 {version} -")]);
+        let error = archives.run(&root.0, &request).unwrap_err();
+        assert!(error.contains("does not serve it yet"), "{error}");
+
+        // A day later, a file that is still missing is lost.
+        let old = Folder::new();
+        archives.now.set(Moment::parse("20261217T113000Z").unwrap());
+        let report = archives.run(&old.0, &request).unwrap();
+        assert!(
+            line(&report, "bash", version).starts_with(later),
+            "{report}"
+        );
+
+        archives.replies.borrow_mut().insert(missing, reply);
+        let report = archives.run(&root.0, &request).unwrap();
+        assert!(line(&report, "bash", version).starts_with("exact "));
+    }
 }
 
 #[test]

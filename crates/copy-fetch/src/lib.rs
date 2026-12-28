@@ -18,18 +18,20 @@ use std::path::Path;
 use std::time::Duration;
 
 use keys::Key;
-use request::{Action, FIRST_LINE, Release, Request};
+use request::{Action, FIRST_LINE, Moment, Release, Request};
 use search::Tools;
 use shelf::{Begun, Shelves};
 use web::Web;
 
-/// Does what the request says in the folder of the shelves, and gives the answer. `connect` makes the
-/// way to the archives of a release. It is called only when the shelf is not whole.
+/// Does what the request says in the folder of the shelves, and gives the answer. `now` is the time of
+/// the clock. `connect` makes the way to the archives of a release. It is called only when the shelf
+/// is not whole.
 pub fn answer(
     root: &Path,
     request: &[u8],
     keys: &[Key],
     pause: Duration,
+    now: Moment,
     connect: impl FnOnce(Release) -> Result<Box<dyn Web>, String>,
 ) -> Result<Vec<u8>, String> {
     let Request { copy, action } = Request::parse(request)?;
@@ -50,6 +52,7 @@ pub fn answer(
         web: &*web,
         keys,
         pause,
+        now,
     };
     let lines = search::run(&tools, &shelf, &fetch)?;
     let report = format!("{FIRST_LINE}\ncopy {copy}\n{lines}end\n").into_bytes();

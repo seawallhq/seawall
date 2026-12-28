@@ -24,6 +24,11 @@ use crate::web::{self, FILE_TIME, SMALL, Web, WebError};
 const MAX_STATES: usize = 64;
 /// The most first days of a month that the search tries.
 const MAX_MONTHS: usize = 24;
+/// The Debian archive names a new state before it serves all its files, for most of an hour. A suite
+/// that the state of the request lacks comes from the state so many hours earlier.
+const EARLIER: [u64; 2] = [6, 24];
+/// A file that is missing for so many hours after its state is lost.
+const SERVED_AFTER: u64 = 24;
 /// The tries of each request to an archive.
 const TRIES: u32 = 3;
 /// The parts of an archive.
@@ -43,6 +48,8 @@ pub struct Tools<'a> {
     pub keys: &'a [Key],
     /// The wait before the second try of a request. The one before the third is twice as long.
     pub pause: Duration,
+    /// The time of the clock.
+    pub now: Moment,
 }
 
 /// A package in a dated state.
@@ -77,6 +84,8 @@ struct Search<'a> {
     known: BTreeSet<&'a str>,
     /// The states whose suites of the release were loaded.
     states: BTreeSet<Moment>,
+    /// The new states that lack a suite, which the archive can still get.
+    unserved: BTreeSet<Moment>,
     limited: bool,
     /// The lists that were read, by their checksum, each with its path on the shelf.
     lists: HashMap<String, (String, Rc<Vec<Entry>>)>,
@@ -108,6 +117,7 @@ pub fn run(tools: &Tools, shelf: &Shelf, request: &Fetch) -> Result<String, Stri
         by_name,
         known: BTreeSet::new(),
         states: BTreeSet::new(),
+        unserved: BTreeSet::new(),
         limited: false,
         lists: HashMap::new(),
         versions: HashMap::new(),
@@ -187,6 +197,17 @@ impl<'a> Search<'a> {
                     self.suite(Archive::Debian, suite, moment, false)?;
                 }
             }
+            let left = self
+                .missing()
+                .find(|at| self.found[*at].first_seen == Some(moment));
+            if let Some(at) = left
+                && self.unserved.contains(&moment)
+            {
+                let name = &self.wanted[at].name;
+                return Err(format!(
+                    "{name}: a suite of {moment} has it, and the archive does not serve it yet"
+                ));
+            }
             for found in &mut self.found {
                 if found.first_seen == Some(moment) {
                     found.first_seen = None;
@@ -209,9 +230,15 @@ impl<'a> Search<'a> {
         if !self.versions[name.as_str()].contains(version) {
             return Ok(None);
         }
+        self.first_seen(name, version, wanted.arch)
+    }
+
+    /// When the Debian archive first had a version that it or a signed list has named.
+    fn first_seen(&self, name: &str, version: &str, arch: Arch) -> Result<Option<Moment>, String> {
+        let about = |error: String| format!("the answer about {name}: {error}");
         let path = format!("/mr/binary/{name}/{version}/binfiles?fileinfo=1");
         let answer = self.small(&path).map_err(|error| about(reason(error)))?;
-        lists::first_seen(&answer, wanted.arch).map_err(|error| about(error.to_owned()))
+        lists::first_seen(&answer, arch).map_err(|error| about(error.to_owned()))
     }
 
     /// Loads the suites of the release in the state of a moment, once. `false` when the request had
@@ -241,8 +268,13 @@ impl<'a> Search<'a> {
         Ok(true)
     }
 
-    /// Loads the lists of one suite, and looks for every missing package in them. `own` says whether
-    /// it is a suite of the release, which can give a later version.
+    /// Whether a state is so new that the archive can still get its files.
+    fn is_new(&self, moment: Moment) -> bool {
+        let limit = self.tools.now.hours_before(SERVED_AFTER);
+        limit.is_none_or(|limit| moment > limit)
+    }
+
+    /// Loads one suite of a state. When the state of the request lacks it, an earlier state gives it.
     fn suite(
         &mut self,
         archive: Archive,
@@ -250,30 +282,56 @@ impl<'a> Search<'a> {
         moment: Moment,
         own: bool,
     ) -> Result<(), String> {
+        if self.load(archive, suite, moment, own)? {
+            return Ok(());
+        }
+        if moment != self.request.time {
+            return Ok(());
+        }
+        for hours in EARLIER {
+            if let Some(earlier) = moment.hours_before(hours)
+                && self.load(archive, suite, earlier, own)?
+            {
+                return Ok(());
+            }
+        }
+        let archive = archive.name();
+        Err(format!(
+            "{archive}/{moment}/dists/{suite}: the archive does not have it"
+        ))
+    }
+
+    /// Loads the lists of one suite, and looks for every missing package in them. `own` says whether
+    /// it is a suite of the release, which can give a later version. `false` when the search goes
+    /// on without it.
+    fn load(
+        &mut self,
+        archive: Archive,
+        suite: &str,
+        moment: Moment,
+        own: bool,
+    ) -> Result<bool, String> {
         let folder = format!("{}/{moment}/dists/{suite}", archive.name());
         let address = format!("{}/{moment}/dists/{suite}", web::root(archive));
         let failed = |why: &str| format!("{folder}: {why}");
-        let release = match self.small(&format!("{address}/InRelease")) {
-            Ok(list) => openpgp::verify(&list, archive, self.tools.keys)
-                .map(|text| (list, text))
-                .map_err(|refused| match refused {
-                    Refused::UnknownSigner => ("unknown_signer", "no built-in key signed it"),
-                    Refused::Bad(why) => ("", why),
-                }),
-            Err(WebError::NotFound) => Err(("not_found", "the archive does not have it")),
+        let line = format!("suite {} {moment} {suite}", archive.name());
+        let list = match self.small(&format!("{address}/InRelease")) {
+            Ok(list) => list,
+            Err(WebError::NotFound) => {
+                self.not_found(&line, moment);
+                return Ok(false);
+            }
             Err(WebError::Failed(why)) => return Err(failed(&why)),
         };
-        let line = format!("suite {} {moment} {suite}", archive.name());
-        let (list, text) = match release {
-            Ok(release) => release,
-            Err((skip, why)) => {
-                // An old state can lack the release, or have the keys of an older one.
-                if skip.is_empty() || moment == self.request.time {
-                    return Err(failed(why));
-                }
-                let _ = writeln!(self.report, "{line} skipped {skip}");
-                return Ok(());
+        let text = match openpgp::verify(&list, archive, self.tools.keys) {
+            Ok(text) => text,
+            // An old state can have the keys of an older release.
+            Err(Refused::UnknownSigner) if moment != self.request.time => {
+                let _ = writeln!(self.report, "{line} skipped unknown_signer");
+                return Ok(false);
             }
+            Err(Refused::UnknownSigner) => return Err(failed("no built-in key signed it")),
+            Err(Refused::Bad(why)) => return Err(failed(why)),
         };
         let release = Release::parse(&text).map_err(failed)?;
         let named = match archive {
@@ -283,8 +341,8 @@ impl<'a> Search<'a> {
         if named.as_deref() != Some(suite) {
             return Err(failed("the signed list is of another suite"));
         }
-        self.shelf.write(&format!("{folder}/InRelease"), &list)?;
 
+        let mut lists = Vec::new();
         let i386 = self.wanted.iter().any(|wanted| wanted.arch == Arch::I386);
         for arch in [Some(self.request.arch), i386.then_some(Arch::I386)] {
             let Some(arch) = arch else { continue };
@@ -300,40 +358,56 @@ impl<'a> Search<'a> {
                 };
                 let path = format!("{folder}/{part}/by-hash/SHA256/{}", packed.sha256);
                 let from = format!("{address}/{part}/Packages.xz");
-                let entries = self.list(&path, &from, packed, unpacked.size)?;
-                self.look(archive, moment, own, &entries);
+                let Some(entries) = self.list(&path, &from, packed, unpacked.size)? else {
+                    self.not_found(&line, moment);
+                    return Ok(false);
+                };
+                lists.push(entries);
             }
         }
+        self.shelf.write(&format!("{folder}/InRelease"), &list)?;
+        for entries in lists {
+            self.look(archive, moment, own, &entries);
+        }
         let _ = writeln!(self.report, "{line} used");
-        Ok(())
+        Ok(true)
+    }
+
+    /// Skips a suite when the archive does not have it, or one of its lists.
+    fn not_found(&mut self, line: &str, moment: Moment) {
+        let _ = writeln!(self.report, "{line} skipped not_found");
+        if self.is_new(moment) {
+            self.unserved.insert(moment);
+        }
     }
 
     /// The wanted names in a list, which is on the shelf at `path` then. A list that another suite or
-    /// state had is not loaded again.
+    /// state had is not loaded again. `None` when the archive does not have the list.
     fn list(
         &mut self,
         path: &str,
         from: &str,
         packed: &File,
         size: u64,
-    ) -> Result<Rc<Vec<Entry>>, String> {
+    ) -> Result<Option<Rc<Vec<Entry>>>, String> {
         if let Some((first, entries)) = self.lists.get(&packed.sha256) {
             if first != path {
                 self.shelf.link(first, path)?;
             }
-            return Ok(entries.clone());
+            return Ok(Some(entries.clone()));
         }
-        self.file(path, from, packed).map_err(|error| {
-            let error = reason(error);
-            format!("{path}: {error}")
-        })?;
+        match self.file(path, from, packed) {
+            Ok(()) => {}
+            Err(WebError::NotFound) => return Ok(None),
+            Err(WebError::Failed(why)) => return Err(format!("{path}: {why}")),
+        }
         let names = self.by_name.keys().copied().collect();
         let entries = lists::packed_packages(self.shelf.open(path)?, size, &names)
             .map_err(|error| format!("{path}: {error}"))?;
         let entries = Rc::new(entries);
         let first = (path.to_owned(), entries.clone());
         self.lists.insert(packed.sha256.clone(), first);
-        Ok(entries)
+        Ok(Some(entries))
     }
 
     /// Looks for the missing packages among the entries of a list.
@@ -426,10 +500,23 @@ impl<'a> Search<'a> {
                 let File { sha256, size } = &entry.file;
                 Ok(format!("{kind} {path} {sha256} {size}"))
             }
+            Err(WebError::NotFound) if self.can_still_come(place, self.wanted[at].arch)? => {
+                Err(format!("{path}: the archive does not serve it yet"))
+            }
             // Lost files stay lost, and one of them must not block the copy for good.
             Err(WebError::NotFound) => Ok("gap not_in_archive".to_owned()),
             Err(WebError::Failed(why)) => Err(format!("{path}: {why}")),
         }
+    }
+
+    /// Whether the archive can still get a package that it does not serve. A new state also names
+    /// packages that the archive has had for long, so the first time of the package decides.
+    fn can_still_come(&self, place: &Place, arch: Arch) -> Result<bool, String> {
+        if place.archive == Archive::Ubuntu || !self.is_new(place.moment) {
+            return Ok(false);
+        }
+        let first = self.first_seen(&place.entry.name, &place.entry.version, arch)?;
+        Ok(first.is_none_or(|first| self.is_new(first)))
     }
 
     /// Loads a file with a signed checksum, unless the shelf has it.
