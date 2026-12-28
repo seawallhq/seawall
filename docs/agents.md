@@ -531,8 +531,8 @@ The text output has these lines for each target, in this order:
     `<time>` is the end of the run.
     A target that the gate stopped, or that has a target line, has `<target> <profile> <state> <reason> time=<time>` instead.
     With a target line, the lines of `boot-os-supported` can follow.
-*   `<target> <n> checks of the library have no rule for this release`, only when there are such checks.
     When no complete run counts for the target, the profile and the time are `-`.
+*   `<target> <n> checks of the library have no rule for this release`, only when there are such checks.
 *   One line for each finding, by rank and then check id: `<target> <check> rank=<n> items=<n>`.
     "The report operation" gives the ranks.
 *   One line for each exposure, by rank: `<target> exposure <exposure> clean=<n> finding=<n> check_failed=<n> not_checked=<n>`.

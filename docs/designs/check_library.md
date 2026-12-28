@@ -2206,14 +2206,17 @@ The keys:
 *   `distributions` lists values of `os_release`, such as `debian 13`, or patterns: `debian *` matches every release of `debian`.
     The loader refuses a pattern unless every read of the check is `os_release`, because an expected value of any other fact holds only for the releases it was tested on.
     It also refuses `*` alone, a part of a version such as `debian 1*`, and a pattern beside an exact release of the same id.
+    A release of RHEL, Rocky Linux or AlmaLinux has the major number only, such as `rocky 9`.
+    The loader refuses `rocky 9.9`, in a draft too, because no target matches it.
     `profiles` lists `baseline`, `strict` or both, and always holds `strict` ("Profiles").
 *   `read` lists 1 to 8 reads.
     Each has `fact`, `argument` when the fact takes one (two words for `config_value`, written `"journald Storage"`), `finding_when` with one comparison, and `unset_is` (`finding` or `clean`), required when the fact can print one of its unset words.
     These are `unset` for `config_value` and `limits`, `absent` and `none` for `pam_stack`, and `unset`, `absent`, `none` and `not-found` for every other fact.
     So `none` is a plain value of `config_value`, such as `Storage=none` of `coredump`.
     A read can also have `finding_when_by_distribution`, a table from distribution to comparison.
-    Its keys are exact releases, never patterns.
+    Its keys are exact releases that the check lists, never patterns, and the rule on the major number holds for them too.
     `unset_is_by_distribution` is such a table too, from distribution to `finding` or `clean`, and beats `unset_is` on the releases that it names.
+    Its keys follow the same rules.
     It serves `logging-forward-to-syslog`, because the built-in default of journald differs between releases.
     A read of `config_value` for `faillock` or `pwquality` can have `module_line`, a service of `pam_stack` such as `"common-auth"`.
     An argument on the line of a PAM module beats the file of the module, so the check then reads the stack too and gives each line of `pam_faillock.so` or `pam_pwquality.so` its own value.
@@ -2429,6 +2432,9 @@ The catalogue holds the row of each check.
     The range does not run every release of the Red Hat family.
     `rocky 9` stands in for `rhel 9` and `almalinux 9`, and `almalinux 10` for `rhel 10` and `rocky 10`.
     The plant and the expected state of the check are then those of the stand-in, and [checks-library/README.md](../../checks-library/README.md) shows the table to a person.
+    So a built-in check that lists a release also lists its stand-in, because a check runs only on the machines of the releases that it lists.
+    A test in `src/tables.rs` holds the library to that.
+    A draft has no plant, so the rule does not hold for it.
     The machines of the two stand-ins are not built yet, and a list in `crates/checks/tests/plant_tests.rs` names each check that waits for them.
 4.  **A weekly drift job.** `.github/workflows/drift.yml` runs once a week and on demand, with `permissions: contents: read, issues: write`.
     It runs `range/up.sh --drift`, which boots the newest release build of each cloud image with the current distribution archive as the `default` machines only, and `seawall-range-test --case default-expected`.

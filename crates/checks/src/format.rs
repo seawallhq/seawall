@@ -9,6 +9,7 @@ use std::fmt;
 
 use protocol::args::{valid_addresses, valid_check_id, valid_distribution};
 use protocol::facts::Fact;
+use protocol::release::release_of;
 use protocol::steps::StepType;
 use protocol::tables::{ACCOUNTS, NEVER_LOCKED, PAM_ARGUMENTS, PamArgument};
 use serde::Deserialize;
@@ -80,8 +81,9 @@ pub enum FormatError {
     /// `exposure` is missing or not one of the four exposures.
     BadExposure(String),
     /// `distributions` is missing, empty, repeats a value, or holds a value that is neither one
-    /// that `os_release` can print nor a pattern `<id> *`. Or it holds a pattern beside a release
-    /// of the same id, or in a check that reads another fact than `os_release`.
+    /// that `os_release` can print nor a pattern `<id> *`. Or it holds a minor release, such as
+    /// `rocky 9.9`, or a pattern beside a release of the same id, or a pattern in a check that reads
+    /// another fact than `os_release`.
     BadDistributions(String),
     /// `profiles` is missing, empty, repeats a value, holds a value other than `baseline` and
     /// `strict`, or lacks `strict`.
@@ -90,7 +92,7 @@ pub enum FormatError {
     BadReads(String),
     /// `finding_when` or an entry of `finding_when_by_distribution` is not one comparison, or
     /// does not fit the value form of the fact, or names a distribution that the check does not
-    /// list, or a pattern.
+    /// list, a pattern, or a minor release such as `rocky 9.9`.
     BadComparison(String),
     /// `unset_is` is missing for a fact that can print an unset word, present for one that
     /// cannot, or not `finding` or `clean`. Or it is `finding` on an account that the fix of the check
@@ -374,6 +376,11 @@ fn check_distributions(at: &At<'_>, values: &[String]) -> Result<(), FormatError
         valid_distribution(d) || pattern_id(d).is_some()
     })
     .map_err(FormatError::BadDistributions)?;
+    if let Some(detail) = values.iter().find_map(|d| minor_release(d)) {
+        return Err(FormatError::BadDistributions(
+            at.key("distributions", detail),
+        ));
+    }
     for pattern in values.iter().filter(|d| pattern_id(d).is_some()) {
         let beside = |d: &&String| *d != pattern && covers(std::slice::from_ref(pattern), d);
         if let Some(release) = values.iter().find(beside) {
@@ -382,6 +389,25 @@ fn check_distributions(at: &At<'_>, values: &[String]) -> Result<(), FormatError
                 format_args!("{pattern:?} already covers {release:?}"),
             )));
         }
+    }
+    Ok(())
+}
+
+/// Why the value is no release, when `release_of` gives another one for it. A target never has such
+/// a release, so a check or a key for it would never be used.
+fn minor_release(distribution: &str) -> Option<String> {
+    let release = release_of(distribution);
+    (release != distribution)
+        .then(|| format!("{distribution:?} is not a release: write {release:?}"))
+}
+
+/// Refuses a key of a table by distribution that is not one release that the check lists.
+fn check_distribution_key(distributions: &[String], key: &str) -> Result<(), String> {
+    if let Some(detail) = minor_release(key) {
+        return Err(detail);
+    }
+    if pattern_id(key).is_some() || !covers(distributions, key) {
+        return Err("the check does not list this distribution".to_string());
     }
     Ok(())
 }
@@ -661,11 +687,8 @@ fn parse_read(
     let mut by_distribution = BTreeMap::new();
     for (distribution, value) in raw.finding_when_by_distribution.unwrap_or_default() {
         let name = format!("{key}.finding_when_by_distribution.{distribution}");
-        if pattern_id(&distribution).is_some() || !covers(distributions, &distribution) {
-            return Err(FormatError::BadComparison(
-                at.key(&name, "the check does not list this distribution"),
-            ));
-        }
+        check_distribution_key(distributions, &distribution)
+            .map_err(|detail| FormatError::BadComparison(at.key(&name, detail)))?;
         let parsed = comparison(&name, &value)?;
         by_distribution.insert(distribution, parsed);
     }
@@ -700,11 +723,8 @@ fn parse_read(
                 at.key(&name, format_args!("{} prints no unset value", fact.name())),
             ));
         }
-        if pattern_id(&distribution).is_some() || !covers(distributions, &distribution) {
-            return Err(FormatError::BadUnsetIs(
-                at.key(&name, "the check does not list this distribution"),
-            ));
-        }
+        check_distribution_key(distributions, &distribution)
+            .map_err(|detail| FormatError::BadUnsetIs(at.key(&name, detail)))?;
         let finding = parse_unset_is(at, &name, &word)?;
         unset_by_distribution.insert(distribution, finding);
     }

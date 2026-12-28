@@ -25,7 +25,7 @@ distributions = [
 ]
 retest = "always"
 read = [{ fact = "os_release", finding_when = { support_ended = true } }]
-advice = "This release gets no free security updates from the date in this line on, so new weaknesses stay open. The line also names each extended support programme and its end, or says that none exists. Debian ELTS is paid and comes from a third party. Ubuntu Pro alone ends five years before Ubuntu Pro with the Legacy add-on. RHEL needs a subscription for its updates. Seawall does not find an old minor release of RHEL, Rocky Linux or AlmaLinux, and cannot see which support this server has. Plan the upgrade to a supported release: a person does it, with a backup and a test."
+advice = "The security support that comes with this release ended on the date in this line, so new weaknesses stay open. The line also names each extended support programme and its end, or says that none exists. Debian ELTS is paid and comes from a third party. Ubuntu Pro alone ends five years before Ubuntu Pro with the Legacy add-on. RHEL needs a subscription for its updates. Seawall does not find an old minor release of RHEL, Rocky Linux or AlmaLinux, and cannot see which support this server has. Plan the upgrade to a supported release: a person does it, with a backup and a test."
 
 [[check]]
 id = "boot-apt-authenticated"
