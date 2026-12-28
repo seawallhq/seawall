@@ -191,12 +191,13 @@ It does not mean the target is secure.
 | Account `seawall-read` | System account | Runs the helper in read-only mode | `seawall uninstall` prints the commands. The operator runs them |
 | Account `seawall-write` | System account | Runs the helper to apply and reverse steps | Same |
 | Accounts `seawall-check`, `seawall-files`, `seawall-read-ssh` and `seawall-read-firewall` | System accounts with no login shell, no password and no other group | Run the check service, the file reader, the SSH reader and the firewall reader ("The services of the reads" below) | Same |
+| Account `seawall-fix-firewall` | The same kind of account | Runs the firewall fix and its undo ("The service of the firewall fix" below), and owns their table files, saved states and plan names | Same |
 | Login folders | `/etc/seawall-target/login/seawall-read` and `/etc/seawall-target/login/seawall-write`, each with `.ssh`, owner root, group the account, mode 0750 | The home folders of the accounts. They hold the SSH key files, and the accounts cannot change them | Same |
 | Key files | `.ssh/authorized_keys` in each login folder, owner root, group the account, mode 0640 | Hold the tool's read key and write key, with the options `restrict,command="set -f; exec /usr/local/sbin/seawall-helper ask $SSH_ORIGINAL_COMMAND"`, so that a key runs only the helper, with the rights of its account | Same |
-| Helper | `/usr/local/sbin/seawall-helper`, owned by root | The only program of Seawall on a target. The accounts run it with their own rights. The services of the fixes run it as root, the one of the firewall fix with one capability, and the service of the checks as `seawall-check` | Same |
-| Sockets | `seawall-check.socket`, `seawall-files.socket`, `seawall-read-ssh.socket`, `seawall-read-firewall.socket`, `seawall-check-root.socket`, `seawall-fix-ssh.socket`, `seawall-fix-account.socket`, `seawall-fix-firewall.socket` and `seawall-guard-firewall.socket` in `/etc/systemd/system/`, each with the template of its service. The socket files are in `/run/seawall-target/`, owner root, mode 0660, and 0600 for the last one | Pass a call to the helper ("The way in" below). The group of a socket decides who can connect: `seawall-read` for the first one, `seawall-check` for the next four and `seawall-write` for the three of the fixes. Only root connects to the last one | Same |
+| Helper | `/usr/local/sbin/seawall-helper`, owned by root | The only program of Seawall on a target. The accounts run it with their own rights. The services of the SSH and account fixes run it as root, the one of the firewall fix as `seawall-fix-firewall` with one capability, and the service of the checks as `seawall-check` | Same |
+| Sockets | `seawall-check.socket`, `seawall-files.socket`, `seawall-read-ssh.socket`, `seawall-read-firewall.socket`, `seawall-check-root.socket`, `seawall-fix-ssh.socket`, `seawall-fix-account.socket`, `seawall-fix-firewall.socket` and `seawall-guard-firewall.socket` in `/etc/systemd/system/`, each with the template of its service. The socket files are in `/run/seawall-target/`, owner root, mode 0660. The last one has the owner `seawall-fix-firewall` and mode 0600 | Pass a call to the helper ("The way in" below). The group of a socket decides who can connect: `seawall-read` for the first one, `seawall-check` for the next four and `seawall-write` for the three of the fixes. Only the firewall fix, its undo and root connect to the last one | Same |
 | Firewall boot unit | `/etc/systemd/system/seawall-firewall.service` and the drop-ins `seawall.conf` and `00-seawall.conf` in `/etc/systemd/system/nftables.service.d/` | Load the tables of the confirmed firewall steps at boot, and keep them through each start, reload and stop of `nftables.service` ([check_library.md](check_library.md), "The firewall boot unit"). A table that does not load leaves `seawall-firewall.service` `failed`, and the journal names the table and the port. The helper refuses a firewall step on a target that lacks the unit or `seawall.conf` | Same. The operator writes `seawall-path.conf` in the same folder when the service loads another file, and uninstall removes it too |
-| Table files | `/etc/seawall-target/nftables/seawall-<plan id>.nft` with the mark `seawall-<plan id>.mark`, owned by root, mode 0644, written by the helper, and the lock file `/etc/seawall-target/.lock` | The table of each confirmed firewall step | `seawall-helper reverse` removes each. Uninstall removes the rest |
+| Table files | `/etc/seawall-target/nftables/seawall-<plan id>.nft` with the mark `seawall-<plan id>.mark`, owned by `seawall-fix-firewall`, mode 0644, written by the helper, and the lock file `/etc/seawall-target/.lock`, owner root, group `seawall-fix-firewall`, mode 0640 | The table of each confirmed firewall step | `seawall-helper reverse` removes each. Uninstall removes the rest |
 | Root folder of the firewall fix | `/etc/seawall-target/root`, owned by root, mode 0755, empty but for the mount points of systemd | The services of the firewall fix and of its undo see only what their units bind there | The operator makes it with the table folder, the two lock files and the folders of the kind `firewall`. Uninstall removes it |
 | Saved states | `/var/lib/seawall-target/`, with the lock file `.lock` of the write modes and the folders `ssh/`, `account/` and `firewall/`, each with the folder `signed/` of the nonces of its signed plans | Prior state for each applied step, in the folder of its kind | `seawall-helper reverse` removes each after it restores the state. Uninstall removes the rest |
 | Names of the waiting plans | `/var/lib/seawall-pending/`, with the folders `ssh/`, `account/` and `firewall/`, mode 0755, and an empty file for each saved state | What the fact `pending` reads | `seawall-helper reverse` removes each after the saved state. Uninstall removes the rest |
@@ -302,7 +303,7 @@ These two fixes stay as strong as root.
 **The service of the firewall fix.** The firewall fix can touch only what its recipe names.
 
 ```text
-seawall-write -> fix-firewall.sock -> seawall-fix-firewall@    root, CAP_NET_ADMIN only, an almost empty root folder
+seawall-write -> fix-firewall.sock -> seawall-fix-firewall@    user seawall-fix-firewall, CAP_NET_ADMIN only, an almost empty root folder
                                         |-> guard-firewall.sock -> seawall-guard-firewall@   root, a short list of calls of systemd
 seawall-undo-firewall@<plan id>.timer -> seawall-undo-firewall@<plan id>.service   the limits of the fix
 ```
@@ -313,12 +314,24 @@ seawall-undo-firewall@<plan id>.timer -> seawall-undo-firewall@<plan id>.service
     So a key or a socket at a path that nobody thought of is absent, whatever its name.
     Hiding the known paths in place of this leaves every new top folder open.
 *   `/proc` holds only the process itself and the mounts of process 1.
-    With all of `/proc`, a process with the user id of root can open the root folder of another process of root that has no more capabilities, such as `systemd-localed`.
-    That folder leads to `/etc/shadow` and to systemd, so the limits are then worth nothing.
     The filter refuses the calls that reach another process by its number, such as `process_vm_readv`.
-    It also refuses the calls for kernel keys, because the keys of root need no file.
-*   The service cannot reach systemd, because who starts a unit is root.
-    The guard is a service of its own, whose socket only root opens.
+    It also refuses the calls for kernel keys, because these keys need no file.
+*   The fix and its undo have an account of their own, `seawall-fix-firewall`, and the capability is ambient.
+    With the user id of root, a forged message on the netlink channel of udev makes systemd start any installed unit, and no directive of the unit closes that channel alone.
+    systemd and udev take the message only from the user id of root.
+*   Three folders belong to this account: the table folder and the two folders of the kind `firewall`.
+    Every folder above them belongs to root.
+    What root makes in them, in an `apply` or a `confirm` by hand, gets the owner of the folder, so that the undo can read it.
+*   The account can put anything into these folders, and root reads them.
+    So nothing there changes the result of an SSH or account fix, or makes a process of root wait:
+    *   Root gives `nft` only the text that the recipe writes.
+        `TableText` in `crates/protocol` takes the port and the addresses out of the file, writes the table again and compares every byte.
+        When a later version changes the text, it also accepts the earlier one.
+    *   A saved state of the kind `firewall` never counts beside one of another kind.
+    *   Root opens each file without waiting, takes regular files only, and follows no link.
+    *   A file, a listing, a removal and the number of the table files each have a limit.
+*   The service cannot reach systemd.
+    The guard is a service of its own, whose socket only this account and root open.
     It takes a plan id and a delay and never the name of a unit: it starts and stops the timer, stops the undo service, and reads whether one of the two is loaded.
     It also reads whether the boot unit is enabled and which drop-ins `nftables.service` has, because the step needs both.
 *   The runner waits at most 30 seconds for the guard.
@@ -330,7 +343,9 @@ seawall-undo-firewall@<plan id>.timer -> seawall-undo-firewall@<plan id>.service
 *   The fix and the undo compare their rights with those of the unit first, with the names in `/`, `/proc` and `/run`, and a difference gives `sandbox_missing: <what>`.
 *   `CAP_NET_ADMIN` also covers the addresses, the routes and the keys of WireGuard.
     The service shares the network, so an abstract socket of root stays in reach.
-    It can send a signal to other processes of root, and it can read the saved states of the other kinds.
+    The account can hold the locks, so while it does, no fix is confirmed or undone.
+    `confirm`, `reverse` and the fact `nonce` do not name the kind of the plan.
+    So a taken-over firewall fix can answer a late `confirm` of an SSH or account fix that the timer has undone.
     [docs/threat-model.md](../threat-model.md) lists what stays.
 
 **The services of the reads.** The part that parses the files of a target has no right of root.
@@ -451,10 +466,13 @@ Each kind also has its own folder `signed/` of nonces, and no step touches the f
 So a fault in the code of one kind cannot change what another kind puts back.
 The split alone does not limit a helper that somebody took over.
 The unit of the firewall fix does ("The service of the firewall fix"), and the SSH fix and the account fix stay as strong as root.
-`confirm` and `reverse` find a plan by its id alone, so `apply` exits 3 for a plan id that has a saved state in any kind.
+`confirm` and `reverse` find a plan by its id alone, so `apply` exits 3 for a plan id that has a saved state in another kind.
+The service of the firewall fix does not see the saved states of the other kinds, so it looks at their names.
+`apply` of an SSH or account fix does not look at the kind `firewall`, whose folders belong to another account.
 `confirm` and `reverse` get no kind and look in each folder.
 They refuse a saved state whose step has another kind than its folder, with exit 2.
-Only a fault or a person can put one plan id in two kinds.
+Beside a saved state of the kind `ssh` or `account`, one of the kind `firewall` with the same plan id does not count, and it stays.
+Only a fault or a person can put one plan id in the other two kinds.
 `confirm` then exits 2 and leaves the timer armed, and `reverse` handles each kind on its own and gives every reason.
 Its exit code is then the highest one, and 2 when it reversed one kind and failed in another, because the target is no longer as before.
 
@@ -488,7 +506,8 @@ The saved state of `account_lock` holds the `passwd -S` letter and the prior exp
 For `firewall_restrict_port`, they then take a second lock, `/etc/seawall-target/.lock`, before they look at a table file.
 `load-tables` and `load-ruleset` take only the second one, because `/var` can be missing at boot, so neither runs at the same time as a change of a table file.
 No run takes the first lock while it holds the second.
-The second lock is a file with mode 0600 and not the folder, because every user can lock a folder that they can open.
+The second lock is a file and not the folder, because every user can lock a folder that they can open.
+Both lock files belong to root and have mode 0640 with the group `seawall-fix-firewall`, so only root and the firewall fix can open them.
 The helper opens both lock files for reading, which is enough for an exclusive `flock` except on NFS, where each write mode exits 1 with `cannot take the lock <path>`.
 An open for reading also works on a read-only file system, so the helper asks `fstatvfs` about the folder that it must change.
 When the folder of the kind is read-only, `apply`, `confirm` and `reverse` exit 1 before they touch the timer, the marker or the target, the run of the timer included.
@@ -552,7 +571,7 @@ What makes it last over a reboot is its table file, `/etc/seawall-target/nftable
 Its mark, `seawall-<plan id>.mark` in the same folder, says that the plan is confirmed, and only then the table loads.
 With a guard delay, `confirm` writes both, and without one, `apply` writes them after its checks.
 
-*   `apply` refuses the step with exit 1, before any change but with the nonce used, when `systemctl is-enabled seawall-firewall.service` does not print `enabled`, when `systemctl show -p DropInPaths --value nftables.service` does not list `/etc/systemd/system/nftables.service.d/seawall.conf`, when the table folder is a link, not a folder, not owned by root or writable by its group or others, when the table file or its mark exists already, or when the helper or the table folder is on a mount of its own, which the boot unit does not wait for.
+*   `apply` refuses the step with exit 1, before any change but with the nonce used, when `systemctl is-enabled seawall-firewall.service` does not print `enabled`, when `systemctl show -p DropInPaths --value nftables.service` does not list `/etc/systemd/system/nftables.service.d/seawall.conf`, when the table folder is a link, not a folder, not owned by `seawall-fix-firewall` or writable by its group or others, when the table file or its mark exists already, or when the helper or the table folder is on a mount of its own, which the boot unit does not wait for.
 *   After these checks, `apply` makes the table folder when it is missing, before the saved state and the timer.
     The service of the fix cannot make it, so there the folder comes from the install.
     When the folder is missing there, `apply` exits 1 with nothing saved or changed.
@@ -2376,6 +2395,7 @@ Crate order, each depending only on those before it: `evidence`.
     userdel seawall-files
     userdel seawall-read-ssh
     userdel seawall-read-firewall
+    userdel seawall-fix-firewall
     rm -f /usr/local/sbin/seawall-helper /etc/sudoers.d/seawall /etc/systemd/system/seawall-check.socket /etc/systemd/system/seawall-check@.service /etc/systemd/system/seawall-files.socket /etc/systemd/system/seawall-files@.service /etc/systemd/system/seawall-check-root.socket /etc/systemd/system/seawall-check-root@.service /etc/systemd/system/seawall-read-ssh.socket /etc/systemd/system/seawall-read-ssh@.service /etc/systemd/system/seawall-read-firewall.socket /etc/systemd/system/seawall-read-firewall@.service /etc/systemd/system/seawall-fix-ssh.socket /etc/systemd/system/seawall-fix-ssh@.service /etc/systemd/system/seawall-fix-account.socket /etc/systemd/system/seawall-fix-account@.service /etc/systemd/system/seawall-fix-firewall.socket /etc/systemd/system/seawall-fix-firewall@.service /etc/systemd/system/seawall-guard-firewall.socket /etc/systemd/system/seawall-guard-firewall@.service /etc/systemd/system/seawall-undo-firewall@.service /etc/systemd/system/seawall-firewall.service /etc/systemd/system/nftables.service.d/00-seawall.conf /etc/systemd/system/nftables.service.d/seawall.conf /etc/systemd/system/nftables.service.d/seawall-path.conf /etc/seawall-target/.lock
     systemctl daemon-reload
     rm -rf /run/seawall-target /etc/seawall-target/login /var/lib/seawall-read /var/lib/seawall-write

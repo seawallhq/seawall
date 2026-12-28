@@ -5,11 +5,11 @@
 //! A recipe is data. Nothing here runs a program, opens a file or asks a clock. [`Call`] is the
 //! closed list of the program calls of the write side, reads included, and no part of a call takes
 //! a free word: a plan id, an account, a table and an expiry date have types that check their form.
-//! The input of `nft` can also hold the bytes of a table file and the path of the operator's own
-//! ruleset, which the caller has checked ([`Ruleset`]). A path names the place on a target
-//! ([`Place`], [`Folder`]), and the runner finds the place on the machine that it works on. What a
-//! read must say is judged here too, by the `judge_` functions, with the reason of a value that
-//! does not fit.
+//! The input of `nft` can also hold the path of the operator's own ruleset, which the caller has
+//! checked ([`Ruleset`]). Of a table file it holds only a text that a recipe writes ([`TableText`]).
+//! A path names the place on a target ([`Place`], [`Folder`]), and the runner finds the place on the
+//! machine that it works on. What a read must say is judged here too, by the `judge_` functions, with
+//! the reason of a value that does not fit.
 //!
 //! [`Recipe::text`] writes down everything that a recipe says, and [`Recipe::checksum`] is the
 //! SHA-256 of that text. A signed plan holds the checksum, so a helper with another recipe refuses
@@ -25,7 +25,7 @@ use crate::args::{valid_plan_id, valid_seawall_table};
 use crate::parse::passwd_shadow::{self, Letter};
 use crate::steps::{IMPLEMENTED_STEPS, StepType, WordForm};
 use crate::sums::sha256_hex;
-use crate::tables::Program;
+use crate::tables::{FIX_FIREWALL_ACCOUNT, Program};
 
 /// The folder of the sshd drop-ins.
 pub const DROP_IN_DIR: &str = "/etc/ssh/sshd_config.d";
@@ -175,42 +175,85 @@ impl fmt::Display for Expiry {
 /// The line that removes every rule of the machine in a transaction.
 const FLUSH_ALL: &str = "flush ruleset\n";
 
+/// The text of a table file, after the check that the recipe of `firewall_restrict_port` writes this
+/// text, byte for byte, for some port and addresses. The files belong to the account of the firewall
+/// fix, and root loads them. `nft` has more statements than those of the recipe, such as an `include`
+/// of a file that only root can read, so no other text may reach it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TableText {
+    table: Table,
+    /// The table block, without the first two lines of the file.
+    rules: String,
+}
+
+impl TableText {
+    /// Every form of the text that a recipe wrote until now. When the recipe gets another form, the
+    /// earlier one stays here, because the files on the targets still have it.
+    const FORMS: [fn(&str, u16, &str) -> String; 1] = [firewall_rules];
+
+    /// The text of the file of `table`, or `None` for one that no recipe writes. The port and the
+    /// addresses come from the file. They get the checks of the words of the step, then the text is
+    /// written again and compared.
+    pub fn new(table: &Table, file: &[u8]) -> Option<Self> {
+        let rules = std::str::from_utf8(file)
+            .ok()?
+            .strip_prefix(&table_file_head(&table.0))?;
+        let (mut port, mut addresses) = ("", Vec::new());
+        for line in rules.lines() {
+            let Some((word, rest)) = line
+                .strip_prefix("\t\ttcp dport ")
+                .and_then(|line| line.split_once(' '))
+            else {
+                continue;
+            };
+            let list = rest
+                .strip_prefix("ip saddr { ")
+                .or_else(|| rest.strip_prefix("ip6 saddr { "));
+            if let Some(list) = list.and_then(|list| list.strip_suffix(" } accept")) {
+                port = word;
+                addresses.extend(list.split(", "));
+            }
+        }
+        let addresses = addresses.join(",");
+        StepType::FirewallRestrictPort
+            .check_words(&[port, &addresses])
+            .ok()?;
+        let port = port.parse().ok()?;
+        Self::FORMS
+            .iter()
+            .any(|form| form(&table.0, port, &addresses) == rules)
+            .then(|| Self {
+                table: table.clone(),
+                rules: rules.to_string(),
+            })
+    }
+}
+
 /// What `nft -f -` reads: the rules of a step, a table file, or the operator's file with tables.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Ruleset(Vec<u8>);
 
 impl Ruleset {
-    /// The bytes of a table file as they are. The caller has checked the owner, the mode and the
-    /// size of the file, and its mark, here and in the two functions below.
-    pub fn of_file(file: &[u8]) -> Self {
-        Self(file.to_vec())
+    /// The text of a table file as it is written.
+    pub fn as_written(text: &TableText) -> Self {
+        Self(table_file_text(&text.table.0, &text.rules).into_bytes())
     }
 
     /// The text of a table file with `flush table` in place of `delete table`. The load then keeps
     /// a table that is loaded, with its chain and the drop policy of the chain. A load that deletes
     /// and creates the table leaves the port open for a moment.
-    ///
-    /// `None` for a text that is not whole: the two lines of [`table_file_text`], then one table
-    /// block up to its last `}`. A text that is cut after the two lines would empty a loaded table,
-    /// and the chain would drop all new traffic.
-    pub fn in_place(table: &Table, file: &[u8]) -> Option<Self> {
-        let rules = std::str::from_utf8(file)
-            .ok()?
-            .strip_prefix(&table_file_head(&table.0))?;
-        let whole =
-            rules.starts_with(&format!("table inet {table} {{\n")) && rules.ends_with("\n}\n");
-        whole.then(|| {
-            Self(format!("table inet {table}\nflush table inet {table}\n{rules}").into_bytes())
-        })
+    pub fn in_place(text: &TableText) -> Self {
+        let TableText { table, rules } = text;
+        Self(format!("table inet {table}\nflush table inet {table}\n{rules}").into_bytes())
     }
 
     /// [`Ruleset::in_place`] with a last rule that drops the rest. `nft` can apply the drop policy
     /// of a new chain a moment after its rules, and the rule closes that moment.
-    pub fn closed(table: &Table, file: &[u8]) -> Option<Self> {
-        let mut rules = Self::in_place(table, file)?;
-        let last = format!("add rule inet {table} input drop\n");
+    pub fn closed(text: &TableText) -> Self {
+        let mut rules = Self::in_place(text);
+        let last = format!("add rule inet {} input drop\n", text.table);
         rules.0.extend_from_slice(last.as_bytes());
-        Some(rules)
+        rules
     }
 
     /// The operator's own ruleset `file` and then the tables, as one transaction. Without a file,
@@ -559,7 +602,8 @@ pub enum Check {
     /// `nftables.service` is loaded, and neither the helper nor the table files are on a mount that
     /// the boot unit does not wait for.
     TableLasts,
-    /// The folder of the table files is one that only root can change, or it can be made.
+    /// The folder of the table files is one that only the account of the firewall fix can change, or it
+    /// can be made.
     TableFolder,
     /// No file is at the place.
     NoFile(Place),
@@ -599,7 +643,9 @@ impl Check {
                 "Checks that the firewall table would be loaded again after a restart.".to_string()
             }
             Self::TableFolder => {
-                format!("Checks that only root can change the folder {TABLES_DIR}.")
+                format!(
+                    "Checks that only {FIX_FIREWALL_ACCOUNT} and root can change the folder {TABLES_DIR}."
+                )
             }
             Self::NoFile(place) => format!("Checks that {} does not exist yet.", place.path()),
         }
@@ -698,7 +744,8 @@ impl Action {
 pub struct Rights {
     /// The folders in which the fix writes, makes or removes a file or a folder.
     pub folders: &'static [&'static str],
-    /// The capabilities that the fix needs, beside the user id of root.
+    /// The capabilities that the fix needs. A fix with no service of its own also needs the user id of
+    /// root.
     pub capabilities: &'static [&'static str],
     /// What somebody who controls the fix can do, in one sentence.
     pub sentence: &'static str,
@@ -707,8 +754,8 @@ pub struct Rights {
 }
 
 /// [`Rights::today`] of a fix whose service has limits.
-const OWN_SERVICE: &str = "On the server, a service of its own holds this fix to these folders and \
-                           capabilities, beside its saved state and its undo timer.";
+const OWN_SERVICE: &str = "On the server, a service with an account of its own holds this fix to these \
+                           folders and capabilities, beside its saved state and its undo timer.";
 
 /// [`Rights::today`] of a fix whose service has no limits yet.
 const NO_LIMIT: &str = "Seawall's helper runs as root with no other limit today, so nothing holds \

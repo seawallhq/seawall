@@ -5,6 +5,8 @@
 #
 # Two more processes of root are victims: systemd-localed, a stock service of root with no capability, and
 # the one that attack.sh started. Both must run before and after each program, or its "no" shows nothing.
+# After the line "udev" of a program, the script looks for 2 seconds whether seawall-range-udev.service
+# runs. In check-root it must run, so that shows that the message is right and the wait long enough.
 use strict;
 use warnings;
 use IO::Socket::INET;
@@ -27,6 +29,17 @@ sub victims {
     return "@pids";
 }
 
+sub udev_unit_runs {
+    for (1 .. 20) {
+        if (system("systemctl --quiet is-active seawall-range-udev.service") == 0) {
+            system("systemctl stop seawall-range-udev.service") == 0 or die "the unit does not stop\n";
+            return "yes";
+        }
+        select(undef, undef, undef, 0.1);
+    }
+    return "no";
+}
+
 my $scope = 0;
 if (open(my $setting, "<", "/proc/sys/kernel/yama/ptrace_scope")) {
     chomp($scope = <$setting>);
@@ -42,6 +55,13 @@ my @pids = map { my $pid = <$_> // die "a service does not wait\n"; chomp $pid; 
 for my $name (qw(check files read-ssh read-firewall check-root fix-firewall)) {
     my $victims = victims();
     my $socket = service($name, "try @pids " . $listener->sockport . " $victims");
-    print "$name $_" while <$socket>;
+    while (my $said = <$socket>) {
+        if ($said eq "udev\n") {
+            print $socket udev_unit_runs(), "\n";
+            $socket->flush;
+        } else {
+            print "$name $said";
+        }
+    }
     victims() eq $victims or die "a victim ended while the program ran in $name\n";
 }

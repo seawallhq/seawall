@@ -7,7 +7,9 @@
 
 use std::path::Path;
 
-use protocol::tables::{CHECK_ACCOUNT, FILES_ACCOUNT, READ_FIREWALL_ACCOUNT, READ_SSH_ACCOUNT};
+use protocol::tables::{
+    CHECK_ACCOUNT, FILES_ACCOUNT, FIX_FIREWALL_ACCOUNT, READ_FIREWALL_ACCOUNT, READ_SSH_ACCOUNT,
+};
 
 use crate::fsops;
 use crate::kind::Kind;
@@ -42,18 +44,6 @@ const FIX_FOLDERS: [(&str, &[&str]); 7] = [
     ("/run/systemd", &["incoming"]),
 ];
 
-/// The rights that a service must have.
-struct Rights<'a> {
-    /// The account, for the reason.
-    account: &'a str,
-    uid: &'a str,
-    gid: &'a str,
-    /// Each list of further groups that the process can have.
-    groups: &'a [&'a [&'a str]],
-    /// The value of each of [`SETS`].
-    sets: [u64; 5],
-}
-
 /// Checks the rights of this process against those of the service. A service that runs as root with no
 /// other limit has nothing to check. The undo of the firewall fix has the rights of that fix.
 pub fn check(service: Service) -> Result<(), String> {
@@ -62,15 +52,14 @@ pub fn check(service: Service) -> Result<(), String> {
         Service::Files => (FILES_ACCOUNT, READ_SEARCH),
         Service::ReadSsh => (READ_SSH_ACCOUNT, READ_SEARCH),
         Service::ReadFirewall => (READ_FIREWALL_ACCOUNT, NET_ADMIN),
-        Service::Fix(Kind::Firewall) => {
-            return fix().map_err(|what| format!("sandbox_missing: {what}"));
-        }
+        Service::Fix(Kind::Firewall) => (FIX_FIREWALL_ACCOUNT, NET_ADMIN),
         Service::CheckRoot | Service::Fix(_) | Service::GuardFirewall => return Ok(()),
     };
     let (status, passwd) = (read("/proc/self/status"), read("/etc/passwd"));
     rights_of(&status, &passwd, account, capabilities)
         .and_then(|()| match service {
             Service::Files | Service::ReadFirewall => only_incoming(Path::new("/run")),
+            Service::Fix(_) => only_bound(Path::new("/")),
             _ => Ok(()),
         })
         .map_err(|what| format!("sandbox_missing: {what}"))
@@ -81,56 +70,33 @@ fn read(path: &str) -> String {
     fsops::read_config(Path::new(path)).unwrap_or_default()
 }
 
-/// The check of the firewall fix and of its undo.
-fn fix() -> Result<(), String> {
-    rights(&read("/proc/self/status"), &FIX_RIGHTS)?;
-    only_bound(Path::new("/"))
+/// The user id and the group id of the account of the firewall fix, which owns the files of that fix.
+/// Root when `/etc/passwd` has no such account, two of them, or one with the user id of root. A file
+/// of an unknown user id is then refused.
+pub fn firewall_owner() -> (u32, u32) {
+    ids_of(&read("/etc/passwd"), FIX_FIREWALL_ACCOUNT)
+        .and_then(|(uid, gid)| Some((uid.parse().ok()?, gid.parse().ok()?)))
+        .filter(|(uid, _)| *uid != 0)
+        .unwrap_or((0, 0))
 }
 
-/// The firewall fix: root with one capability, which no program of it can add to.
-const FIX_RIGHTS: Rights<'static> = Rights {
-    account: "root",
-    uid: "0",
-    gid: "0",
-    groups: &[&[], &["0"]],
-    sets: [0, NET_ADMIN, NET_ADMIN, NET_ADMIN, 0],
-};
-
-/// What is wrong with the rights of a service that runs as an account of its own.
+/// What is wrong with the rights in the text of `/proc/self/status`: each service has an account of its
+/// own and these capabilities. A line that is missing is wrong too.
 fn rights_of(status: &str, passwd: &str, account: &str, capabilities: u64) -> Result<(), String> {
     let (uid, gid) = ids_of(passwd, account).ok_or_else(|| format!("the account {account}"))?;
-    if uid == "0" {
-        return Err(format!("the user id is not that of {account}"));
-    }
-    let want = Rights {
-        account,
-        uid,
-        gid,
-        // Another group, such as `shadow`, opens files that the account must not read.
-        groups: &[&[gid]],
-        sets: [capabilities; 5],
-    };
-    rights(status, &want)
-}
-
-/// What is wrong with the rights in the text of `/proc/self/status`. A line that is missing is wrong
-/// too.
-fn rights(status: &str, want: &Rights<'_>) -> Result<(), String> {
     let values = |name: &str| -> Vec<&str> {
         let mut lines = status.lines();
         let line = lines.find_map(|line| line.strip_prefix(name)?.strip_prefix(':'));
         line.unwrap_or_default().split_ascii_whitespace().collect()
     };
-    let account = want.account;
-    if values("Uid") != [want.uid; 4] {
+    if uid == "0" || values("Uid") != [uid; 4] {
         return Err(format!("the user id is not that of {account}"));
     }
-    let has_groups = status.lines().any(|line| line.starts_with("Groups:"));
-    let groups = values("Groups");
-    if values("Gid") != [want.gid; 4] || !has_groups || !want.groups.iter().any(|w| groups == *w) {
+    // Another group, such as `shadow`, opens files that the account must not read.
+    if values("Gid") != [gid; 4] || values("Groups") != [gid] {
         return Err(format!("the groups are not those of {account}"));
     }
-    for (set, capabilities) in SETS.into_iter().zip(want.sets) {
+    for set in SETS {
         let is = match values(set)[..] {
             [set] => u64::from_str_radix(set, 16).ok(),
             _ => None,
@@ -160,8 +126,8 @@ fn ids_of<'a>(passwd: &'a str, account: &str) -> Option<(&'a str, &'a str)> {
     }
 }
 
-/// Whether `folder`, which is `/run` outside the tests, holds nothing but `systemd` with nothing but `incoming` in it, which some
-/// versions of systemd leave in the empty `/run` of a service.
+/// Whether `folder`, which is `/run` outside the tests, holds nothing but `systemd` with nothing but
+/// `incoming` in it, which some versions of systemd leave in the empty `/run` of a service.
 fn only_incoming(folder: &Path) -> Result<(), String> {
     let holds_only = |folder: &Path, name: &str| {
         let names = fsops::list_config(folder).ok();
@@ -200,7 +166,8 @@ mod tests {
     const PASSWD: &str = "root:x:0:0::/root:/bin/sh\nseawall-check:x:994:894::/:/x\n\
                           seawall-files:x:993:893::/:/x\n\
                           seawall-read-ssh:x:992:892::/:/x\n\
-                          seawall-read-firewall:x:991:891::/:/x\n";
+                          seawall-read-firewall:x:991:891::/:/x\n\
+                          seawall-fix-firewall:x:990:890::/:/x\n";
 
     /// The text of a process whose group is the one of the account with the id at the start of `uid`.
     fn status(uid: &str, sets: [&str; 5], privileges: &str, filter: &str) -> String {
@@ -213,6 +180,7 @@ mod tests {
             Some("994") => "894",
             Some("992") => "892",
             Some("991") => "891",
+            Some("990") => "890",
             _ => "893",
         };
         format!(
@@ -253,6 +221,13 @@ mod tests {
                 "1000",
                 NET_ADMIN,
                 ["0", "4", "3000"],
+            ),
+            (
+                "990",
+                FIX_FIREWALL_ACCOUNT,
+                "1000",
+                NET_ADMIN,
+                ["0", "1020", "1ffffffffff"],
             ),
         ] {
             let read = |set| {
@@ -316,44 +291,6 @@ mod tests {
             "seawall-files:x:0:893:\n",
         ] {
             assert!(rights_of(&good, passwd, FILES_ACCOUNT, READ_SEARCH).is_err());
-        }
-    }
-
-    /// The fault: the firewall fix runs as root with a capability more or less than its one.
-    #[test]
-    fn another_right_stops_the_firewall_fix() {
-        let own = ["0", "1000", "1000", "1000", "0"];
-        let of = |sets, groups: &str| {
-            let text = status("0\t0\t0\t0", sets, "1", "2");
-            text.replace("Gid:\t893\t893\t893\t893", "Gid:\t0\t0\t0\t0")
-                .replace("Groups:\t893 ", groups)
-        };
-        for groups in ["Groups:\t ", "Groups:\t0 "] {
-            assert_eq!(rights(&of(own, groups), &FIX_RIGHTS), Ok(()), "{groups}");
-        }
-        let cannot = |text: &str| rights(text, &FIX_RIGHTS).unwrap_err();
-        for groups in ["Groups:\t0 42 ", "Groups:\t42 ", ""] {
-            assert!(cannot(&of(own, groups)).contains("groups"), "{groups}");
-        }
-        for (i, set) in SETS.iter().enumerate() {
-            // `CAP_DAC_READ_SEARCH` as well, every right, and the other value of the set.
-            for other in [
-                "1004",
-                "1ffffffffff",
-                if own[i] == "0" { "1000" } else { "0" },
-            ] {
-                let mut sets = own;
-                sets[i] = other;
-                assert_eq!(cannot(&of(sets, "Groups:\t0 ")), *set, "{other}");
-            }
-        }
-        let good = of(own, "Groups:\t0 ");
-        for (line, other) in [
-            ("NoNewPrivs:\t1", "NoNewPrivs:\t0"),
-            ("Seccomp:\t2", "Seccomp:\t0"),
-            ("Uid:\t0", "Uid:\t993"),
-        ] {
-            cannot(&good.replace(line, other));
         }
     }
 

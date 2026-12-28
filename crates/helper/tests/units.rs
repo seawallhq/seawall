@@ -38,7 +38,7 @@ const READ: [&str; 23] = [
     "-/etc/ssh/ssh_host_ecdsa_key.pub",
     "-/etc/ssh/ssh_host_ed25519_key.pub",
     "-/run/seawall-target/guard-firewall.sock",
-    "-/var/lib/seawall-target",
+    "-/var/lib/seawall-target/.lock",
     "-/var/lib/seawall-pending",
     // This process and the mounts of the machine.
     "/proc/self",
@@ -46,8 +46,10 @@ const READ: [&str; 23] = [
 ];
 
 /// The other limits, each on a line of its own.
-const LIMITS: [&str; 21] = [
-    "AmbientCapabilities=",
+const LIMITS: [&str; 23] = [
+    "User=seawall-fix-firewall",
+    "Group=seawall-fix-firewall",
+    "AmbientCapabilities=CAP_NET_ADMIN",
     "NoNewPrivileges=yes",
     "ProtectSystem=strict",
     "RootDirectory=/etc/seawall-target/root",
@@ -149,7 +151,8 @@ fn the_firewall_fix_has_the_rights_of_its_recipe() {
     let refused = |text: &str| assert_ne!(settings(text), wanted(&FIX), "{text}");
     for line in [
         "CapabilityBoundingSet=CAP_DAC_READ_SEARCH",
-        "AmbientCapabilities=CAP_NET_ADMIN",
+        "AmbientCapabilities=",
+        "User=root",
         "ReadWritePaths=/etc",
         "BindPaths=/etc/seawall-target",
         "BindReadOnlyPaths=/etc/shadow",
@@ -162,6 +165,7 @@ fn the_firewall_fix_has_the_rights_of_its_recipe() {
     for (from, to) in [
         ("=CAP_NET_ADMIN", "=CAP_NET_ADMIN CAP_SYS_ADMIN"),
         ("RootDirectory=/etc/seawall-target/root\n", ""),
+        ("User=seawall-fix-firewall\n", ""),
         ("ExecStart=", "ExecStart=+"),
         ("NoNewPrivileges=yes\n", ""),
         ("MountAPIVFS=no", "MountAPIVFS=yes"),

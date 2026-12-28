@@ -9,7 +9,8 @@ use std::path::Path;
 use checks::{Class, Fact, NoPlan, PlanInputs, ReadKey, State};
 use protocol::parse::{FileMeta, config, login_shell, passwd_shadow, shell_settings};
 use protocol::tables::{
-    CHECK_ACCOUNT, FILES_ACCOUNT, NEVER_NOLOGIN, READ_FIREWALL_ACCOUNT, READ_SSH_ACCOUNT,
+    CHECK_ACCOUNT, FILES_ACCOUNT, FIX_FIREWALL_ACCOUNT, NEVER_NOLOGIN, READ_FIREWALL_ACCOUNT,
+    READ_SSH_ACCOUNT,
 };
 
 use common::{
@@ -237,6 +238,7 @@ fn the_exceptions_of_the_system_accounts() {
         FILES_ACCOUNT,
         READ_SSH_ACCOUNT,
         READ_FIREWALL_ACCOUNT,
+        FIX_FIREWALL_ACCOUNT,
     ];
     never.retain(|name| !services.contains(name));
     assert_eq!(names, never);

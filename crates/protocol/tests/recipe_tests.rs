@@ -4,8 +4,8 @@
 use protocol::parse::passwd_shadow::Letter;
 use protocol::recipe::{
     Account, Action, Call, Check, Expiry, Folder, Guard, Place, PlanId, Prior, Recipe, Ruleset,
-    Table, UndoTimer, checksum_of, firewall_rules, judge_boot_unit, judge_drop_ins, judge_expiry,
-    judge_letter, judge_mounts, judge_password_login, judge_port, table_undo_reason,
+    Table, TableText, UndoTimer, checksum_of, firewall_rules, judge_boot_unit, judge_drop_ins,
+    judge_expiry, judge_letter, judge_mounts, judge_password_login, judge_port, table_undo_reason,
 };
 use protocol::steps::StepType;
 
@@ -315,9 +315,12 @@ fn the_words_of_the_other_calls() {
         assert_eq!(call.input(), None);
         assert_sentence(&call.sentence());
     }
-    let test = Call::TestRules(Ruleset::of_file(b"x"));
+    let test = Call::TestRules(Ruleset::with_operator_file(None, &[]));
     assert_sentence(&test.sentence());
-    assert_eq!(lines(&[Action::Run(test, "a")]), ["nft -c -f - < x || a"]);
+    assert_eq!(
+        lines(&[Action::Run(test, "a")]),
+        ["nft -c -f - < flush ruleset\n || a"]
+    );
 }
 
 #[test]
@@ -333,6 +336,69 @@ fn the_places() {
         assert_eq!(place.mode(), mode);
     }
     assert_eq!(Folder::Accounts.path(), "/etc");
+}
+
+/// Root loads the files of the account of the firewall fix, so a text that no recipe writes must never
+/// get through.
+#[test]
+fn only_a_text_of_a_recipe_is_the_text_of_a_table_file() {
+    // The bytes that are on the targets. When the recipe gets another text, this one must still pass.
+    const TEXT: &str = "table inet seawall-p1\ndelete table inet seawall-p1\n\
+        table inet seawall-p1 {\n\tchain input {\n\
+        \t\ttype filter hook input priority -10; policy drop;\n\
+        \t\tiif \"lo\" accept\n\
+        \t\tct state established,related accept\n\
+        \t\tmeta l4proto { 0-5, 7-255 } accept\n\
+        \t\ttcp dport { 0-21, 23-65535 } accept\n\
+        \t\ttcp dport 22 ip saddr { 10.0.0.0/8, 192.0.2.1 } accept\n\
+        \t\ttcp dport 22 ip6 saddr { fd00::1 } accept\n\
+        \t}\n}\n";
+    let table = Table::named("seawall-p1").expect("a table");
+    let read = |text: &str| TableText::new(&table, text.as_bytes());
+    let text = read(TEXT).expect("a text of the recipe");
+    assert_eq!(
+        Call::LoadRules(Ruleset::as_written(&text)).input(),
+        Some(TEXT.as_bytes())
+    );
+    for (port, addresses) in [("1", "10.0.0.1"), ("65535", "fd00::/8")] {
+        let keep = firewall(port, addresses).keep;
+        let written = keep.iter().find_map(|action| match action {
+            Action::Write(_, text) => Some(text),
+            _ => None,
+        });
+        assert!(written.is_some_and(|text| read(text).is_some()), "{port}");
+    }
+
+    let end = TEXT.rfind("\t}\n").expect("the end of the chain");
+    for (old, new) in [
+        (
+            "table inet seawall-p1 {\n",
+            "include \"/etc/x\"\ntable inet seawall-p1 {\n",
+        ),
+        ("\n}\n", "\n}\ninclude \"/etc/x\"\n"),
+        ("\n}\n", "\n}\nflush ruleset\n"),
+        ("\n}\n", "\n}"),
+        ("\t\tiif", "\t\taccept\n\t\tiif"),
+        ("0-21, 23-65535", "0-65535"),
+        ("tcp dport 22 ip saddr", "tcp dport 23 ip saddr"),
+        ("dport 22", "dport 022"),
+        ("10.0.0.0/8, 192.0.2.1", "0.0.0.0/0"),
+        ("10.0.0.0/8", "10.0.0.0/8, @set"),
+        ("10.0.0.0/8, 192.0.2.1", "192.0.2.1,10.0.0.0/8"),
+        ("seawall-p1", "seawall-p2"),
+        ("delete table", "flush table"),
+        ("fd00::1", "fd00::1 } accept # {"),
+    ] {
+        assert!(TEXT.contains(old), "{old:?}");
+        assert_eq!(read(&TEXT.replace(old, new)), None, "{new:?}");
+    }
+    for cut in [0, 1, end, TEXT.len() - 1] {
+        assert_eq!(read(&TEXT[..cut]), None, "{cut}");
+    }
+    assert_eq!(
+        TableText::new(&table, &[TEXT.as_bytes(), b"\xff"].concat()),
+        None
+    );
 }
 
 #[test]
@@ -434,7 +500,10 @@ fn each_part_of_a_recipe_is_in_its_checksum() {
     let table = Table::of_plan(&plan);
     let file = Place::TableFile(table.clone());
     let write = |place: &Place, text: &str| Action::Write(place.clone(), text.to_string());
-    let load = |rules: &[u8]| Action::Run(Call::LoadRules(Ruleset::of_file(rules)), "a");
+    let load = |file| {
+        let rules = Ruleset::with_operator_file(Some(file), &[]);
+        Action::Run(Call::LoadRules(rules), "a")
+    };
     let expire = |text, reason| Action::Run(Call::SetExpiry(guest(), date(text)), reason);
     let saved = |letter, date| Action::Check(Check::AccountAsSaved(guest(), letter, date));
 
@@ -459,8 +528,8 @@ fn each_part_of_a_recipe_is_in_its_checksum() {
         write(&Place::SshDropIn, "a"),
         write(&Place::SshDropIn, "b"),
         write(&file, "a"),
-        load(b"a"),
-        load(b"b"),
+        load("a"),
+        load("b"),
         expire("1", "a"),
         expire("1", "b"),
         expire("2", "a"),

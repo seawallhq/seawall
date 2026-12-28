@@ -1909,7 +1909,9 @@ The first libseccomp of Ubuntu 20.04 does not know `openat2`, so the filter refu
     `reverse` needs the saved state in `/var/lib/seawall-target/firewall/<plan id>`, and `helper/install.md` gives the removal by hand for a plan that lost it.
 *   **The loader is a mode of the helper.** The unit runs `seawall-helper load-tables`, not `nft -f` in a shell line.
     So the load uses the helper's file access with no link on the path, its owner and mode checks, its table names and its lock.
-    Each file goes to `nft -f -`, and the table must then be loaded, because `nft` accepts an empty file.
+    Each file belongs to the account of the firewall fix, so root compares its text with the one of the recipe first and gives `nft` no other text ("The service of the firewall fix" in [seawall.md](seawall.md)).
+    The text goes to `nft -f -`, and the table must then be loaded.
+    The mode looks at 256 table files at most, because that account can make any number of them and the network waits for the load.
     A file that fails does not stop the others.
     The mode then exits 1 with one line that names each table that is not loaded, with its port and the reason.
     The port comes from the table file, also from one that fails its checks, and is used in the line only.
@@ -1965,8 +1967,8 @@ The first libseccomp of Ubuntu 20.04 does not know `openat2`, so the filter refu
 *   **Loads in place.** Both modes give `nft` the line `flush table inet <table>` where the file has `delete table inet <table>`, so a loaded chain and its policy stay during the load.
     They do so only for a text that is whole: it has the two first lines and ends with the last `}` of the table.
     The flush form of a cut text empties a loaded chain, and the chain then drops all new traffic.
-    `load-tables` gives `nft` any other text as it is written, and also a whole text whose flush form `nft` refuses, such as for a loaded chain with another priority.
-    `load-ruleset` leaves out a text that is not whole.
+    `load-tables` gives `nft` the text with `delete table` when `nft` refuses the flush form, such as for a loaded chain with another priority.
+    Neither mode uses a text that is not whole, because it is not the one of the recipe.
 *   **The stock command is the fallback.** After any exit code but 0, the shell line of the drop-in runs the stock command, and the exit code of that command counts.
     This covers a helper that is missing, older, killed or hung, a lock that is held, and an error in the operator's file or an `include` in one outside `/etc`.
     So the service never loses the operator's rules because of Seawall, and the `load-tables` lines then bring the tables back.

@@ -419,7 +419,7 @@ refused_calls="SystemCallFilter=~open_by_handle_at name_to_handle_at $refused_gr
 # service or of a reader gives a flaw there more rights than docs/threat-model.md says.
 # name_to_handle_at in the filter of the check service hides the unit of each port.
 bad_way_in() {
-  local kind="$1" name="$2" file="$3" group=seawall-write most=8 mode=0660 longest=300 limits=() about want got line
+  local kind="$1" name="$2" file="$3" user=root group=seawall-write most=8 mode=0660 longest=300 limits=() about want got line
   case "$name" in
     check)
       group=seawall-read most=16 about="the reads of seawall-read"
@@ -463,16 +463,16 @@ bad_way_in() {
       about="the fixes of the firewall for seawall-write"
       # units.rs compares both files with the recipe, so this holds only that no line is lost.
       while read -r line; do limits+=("$line"); done \
-        < <(sed -n '/^CapabilityBoundingSet=/,$p' "$root/helper/seawall-undo-firewall@.service")
+        < <(sed -n '/^User=/,$p' "$root/helper/seawall-undo-firewall@.service")
       ;;
     guard-firewall)
-      group=root most=64 mode=0600 longest=60 about="the undo timers of the firewall fixes"
+      user=seawall-fix-firewall group=root most=64 mode=0600 longest=60 about="the undo timers of the firewall fixes"
       ;;
     *) fail "bad_way_in has no name $name" ;;
   esac
   if [ "$kind" = socket ]; then
     want="$(printf '%s\n' '[Unit]' "Description=Seawall: the way in for $about" '[Socket]' \
-      "ListenStream=/run/seawall-target/$name.sock" SocketUser=root "SocketGroup=$group" \
+      "ListenStream=/run/seawall-target/$name.sock" "SocketUser=$user" "SocketGroup=$group" \
       "SocketMode=$mode" DirectoryMode=0755 Accept=yes "MaxConnections=$most" \
       TriggerLimitIntervalSec=0 '[Install]' WantedBy=sockets.target)"
   else
@@ -504,6 +504,7 @@ for name in $names guard-firewall; do
 done
 for change in fix-ssh:SocketGroup=seawall-write:SocketGroup=seawall-read \
   guard-firewall:SocketMode=0600:SocketMode=0660 guard-firewall:SocketGroup=root:SocketGroup=seawall-write \
+  guard-firewall:SocketUser=seawall-fix-firewall:SocketUser=seawall-write \
   check:SocketMode=0660:SocketMode=0666 check:SocketUser=root:SocketUser=seawall-read \
   check:DirectoryMode=0755:DirectoryMode=0777; do
   name="${change%%:*}"
@@ -529,6 +530,9 @@ for name in files read-ssh read-firewall; do
   got="$(grep -l "^User=seawall-$name\$" "$root"/helper/*.service "$root"/packaging/*.service)"
   [ "$got" = "$root/helper/seawall-$name@.service" ] || fail "seawall-$name is the account of: $got"
 done
+got="$(cd "$root" && grep -l "^User=seawall-fix-firewall\$" helper/*.service packaging/*.service | tr '\n' ' ')"
+[ "$got" = "helper/seawall-fix-firewall@.service helper/seawall-undo-firewall@.service " ] ||
+  fail "seawall-fix-firewall is the account of: $got"
 
 # The front waits longer than systemd lets a service run, so an answer is never given up too early.
 wait="$(sed -n 's/^.*const ANSWER_WAIT: Duration = Duration::from_secs(\([0-9]*\));$/\1/p' "$way_in")"
@@ -540,7 +544,7 @@ wait="$(sed -n 's/^.*const ANSWER_WAIT: Duration = Duration::from_secs(\([0-9]*\
 for f in range/provision.sh helper/install.md; do
   # shellcheck disable=SC2016 # The text of the files.
   for text in "for unit in seawall-check seawall-files seawall-check-root seawall-read-ssh seawall-fix-ssh seawall-fix-account seawall-fix-firewall seawall-guard-firewall; do" \
-    "for account in seawall-check seawall-files seawall-read-ssh; do" \
+    "for account in seawall-check seawall-files seawall-read-ssh seawall-fix-firewall; do" \
     'useradd --system --user-group --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin "$account"' \
     "systemctl enable --now $sockets" /etc/seawall-target/login \
     "useradd --system --user-group --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin seawall-read-firewall" \
@@ -554,9 +558,9 @@ for f in range/provision.sh helper/install.md; do
 done
 # folders_of <file>: the lines that make the folders and the lock files of the firewall fix.
 folders_of() {
-  sed -n '/^# The folders and lock files of the firewall fix/,/^(umask 077/p' "$1"
+  sed -n '/^# The folders and lock files of the firewall fix/,/^chown -hR /p' "$1"
 }
-[ "$(folders_of "$root/helper/install.md" | wc -l)" -eq 7 ] ||
+[ "$(folders_of "$root/helper/install.md" | wc -l)" -eq 19 ] ||
   fail "helper/install.md does not make the folders of the firewall fix"
 diff <(folders_of "$root/helper/install.md") <(folders_of "$root/range/provision.sh") ||
   fail "helper/install.md and range/provision.sh make different folders for the firewall fix"
@@ -618,6 +622,7 @@ userdel seawall-check
 userdel seawall-files
 userdel seawall-read-ssh
 userdel seawall-read-firewall
+userdel seawall-fix-firewall
 rm -f /usr/local/sbin/seawall-helper
 systemctl daemon-reload
 rm -rf /var/lib/seawall-target

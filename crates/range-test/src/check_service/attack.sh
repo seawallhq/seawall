@@ -11,7 +11,8 @@ empty=""
 open=""
 finish() {
   systemctl stop seawall-range-victim.service || true
-  rm -f /run/systemd/system/seawall-range-victim.service
+  systemctl stop seawall-range-udev.service || true
+  rm -f /run/systemd/system/seawall-range-victim.service /run/systemd/system/seawall-range-udev.service
   for entry in $open; do chmod "${entry%%:*}" "${entry#*:}"; done
   for path in $empty; do : >"$path"; done
   # shellcheck disable=SC2086 # One word for each path.
@@ -71,6 +72,9 @@ printf '%s\n' "$1" >$programs/probe.pl
     grep -vE '^(\[|#|Exec|Type=|RemainAfterExit=|TimeoutStartSec=)'
   echo "ExecStart=/usr/bin/sleep infinity"
 } >/run/systemd/system/seawall-range-victim.service
+# The unit that a planted device wants. Nothing else starts it.
+printf '%s\n' "[Service]" "Type=oneshot" "RemainAfterExit=yes" "ExecStart=/usr/bin/true" \
+  >/run/systemd/system/seawall-range-udev.service
 for service in $services; do
   folder="/run/systemd/system/seawall-$service@.service.d"
   mkdir -p "$folder"

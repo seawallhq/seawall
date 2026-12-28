@@ -115,7 +115,7 @@ const PROBE_KEY: [&str; 2] = [
 ///     fix, so that folder goes with all that is in it. `userdel` has no `-r`, because it refuses a home folder that root
 ///     owns. `/etc/sudoers.d/seawall` and the two folders in `/var/lib` are from an earlier
 ///     version.
-pub(crate) const TARGET_COMMANDS: [&str; 23] = [
+pub(crate) const TARGET_COMMANDS: [&str; 24] = [
     "for name in fix-ssh fix-account fix-firewall check files check-root read-ssh read-firewall; do systemctl disable --now seawall-$name.socket; done",
     "while systemctl list-units --plain --no-legend --state=activating,active,deactivating 'seawall-fix-*@*.service' | grep -q .; do sleep 1; done",
     "/usr/local/sbin/seawall-helper inspect pending",
@@ -133,6 +133,7 @@ pub(crate) const TARGET_COMMANDS: [&str; 23] = [
     "userdel seawall-files",
     "userdel seawall-read-ssh",
     "userdel seawall-read-firewall",
+    "userdel seawall-fix-firewall",
     "rm -f /usr/local/sbin/seawall-helper /etc/sudoers.d/seawall /etc/systemd/system/seawall-check.socket /etc/systemd/system/seawall-check@.service /etc/systemd/system/seawall-files.socket /etc/systemd/system/seawall-files@.service /etc/systemd/system/seawall-check-root.socket /etc/systemd/system/seawall-check-root@.service /etc/systemd/system/seawall-read-ssh.socket /etc/systemd/system/seawall-read-ssh@.service /etc/systemd/system/seawall-read-firewall.socket /etc/systemd/system/seawall-read-firewall@.service /etc/systemd/system/seawall-fix-ssh.socket /etc/systemd/system/seawall-fix-ssh@.service /etc/systemd/system/seawall-fix-account.socket /etc/systemd/system/seawall-fix-account@.service /etc/systemd/system/seawall-fix-firewall.socket /etc/systemd/system/seawall-fix-firewall@.service /etc/systemd/system/seawall-guard-firewall.socket /etc/systemd/system/seawall-guard-firewall@.service /etc/systemd/system/seawall-undo-firewall@.service /etc/systemd/system/seawall-firewall.service /etc/systemd/system/nftables.service.d/00-seawall.conf /etc/systemd/system/nftables.service.d/seawall.conf /etc/systemd/system/nftables.service.d/seawall-path.conf /etc/seawall-target/.lock",
     "systemctl daemon-reload",
     "rm -rf /run/seawall-target /etc/seawall-target/login /var/lib/seawall-read /var/lib/seawall-write",

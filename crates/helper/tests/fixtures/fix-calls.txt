@@ -3,6 +3,7 @@
 # So have the runs of apply of the firewall step: the table folder comes before the saved state.
 # The undo of the firewall step tries the delete of its table again, and has reasons of its own.
 # Its timer has units of its own, and starts the installed service of the undo.
+# A load gives nft no text that no recipe writes, so the empty table file has a reason of its own.
 # The test calls_and_files_are_those_of_the_old_list of src/write.rs compares the helper with it.
 # A sync shows as "sync <path>", the temporary folder as <root>. A fault shows what comes after it.
 
@@ -5770,90 +5771,10 @@ run: load-tables with an unconfirmed file
     0644 nftables/seawall-p1.nft "table inet seawall-p1\ndelete table inet seawall-p1\ntable inet seawall-p1 {\n\tchain input {\n\t\ttype filter hook input priority -10; policy drop;\n\t\tiif \"lo\" accept\n\t\tct state established,related accept\n\t\tmeta l4proto { 0-5, 7-255 } accept\n\t\ttcp dport { 0-21, 23-65535 } accept\n\t\ttcp dport 22 ip saddr { 10.0.0.1 } accept\n\t}\n}\n"
 
 run: load-tables with an empty file
-  nft -f - < ""
-  nft list table inet seawall-p1
-  nft -f - < ""
-  nft list table inet seawall-p1
-  nft -f - < ""
-  nft list table inet seawall-p1
-  nft -f - < ""
-  nft list table inet seawall-p1
-  nft -f - < ""
-  nft list table inet seawall-p1
-  exit 1: cannot load the tables seawall-p1 (port unknown, nft did not load it)
+  exit 1: cannot load the tables seawall-p1 (port unknown, the file is not one that the fix writes)
   files 59:
     0755 accounts/
     0755 nftables/
     0755 sshd_config.d/
     0644 nftables/seawall-p1.mark "confirmed"
     0644 nftables/seawall-p1.nft ""
-fault: call 1, nft -f -, exits 1 or has no program
-  nft -f - < ""
-  nft list table inet seawall-p1
-  nft -f - < ""
-  nft list table inet seawall-p1
-  nft -f - < ""
-  nft list table inet seawall-p1
-  nft -f - < ""
-  nft list table inet seawall-p1
-  exit 1: cannot load the tables seawall-p1 (port unknown, nft did not load it)
-  files 59
-fault: call 2, nft list table inet seawall-p1, exits 1 or has no program
-  nft -f - < ""
-  nft list table inet seawall-p1
-  nft -f - < ""
-  nft list table inet seawall-p1
-  nft -f - < ""
-  nft list table inet seawall-p1
-  nft -f - < ""
-  nft list table inet seawall-p1
-  exit 1: cannot load the tables seawall-p1 (port unknown, nft did not load it)
-  files 59
-fault: call 3, nft -f -, exits 1 or has no program
-  nft -f - < ""
-  nft list table inet seawall-p1
-  nft -f - < ""
-  nft list table inet seawall-p1
-  nft -f - < ""
-  nft list table inet seawall-p1
-  exit 1: cannot load the tables seawall-p1 (port unknown, nft did not load it)
-  files 59
-fault: call 4, nft list table inet seawall-p1, exits 1 or has no program
-  nft -f - < ""
-  nft list table inet seawall-p1
-  nft -f - < ""
-  nft list table inet seawall-p1
-  nft -f - < ""
-  nft list table inet seawall-p1
-  exit 1: cannot load the tables seawall-p1 (port unknown, nft did not load it)
-  files 59
-fault: call 5, nft -f -, exits 1 or has no program
-  nft -f - < ""
-  nft list table inet seawall-p1
-  nft -f - < ""
-  nft list table inet seawall-p1
-  exit 1: cannot load the tables seawall-p1 (port unknown, nft did not load it)
-  files 59
-fault: call 6, nft list table inet seawall-p1, exits 1 or has no program
-  nft -f - < ""
-  nft list table inet seawall-p1
-  nft -f - < ""
-  nft list table inet seawall-p1
-  exit 1: cannot load the tables seawall-p1 (port unknown, nft did not load it)
-  files 59
-fault: call 7, nft -f -, exits 1 or has no program
-  nft -f - < ""
-  nft list table inet seawall-p1
-  exit 1: cannot load the tables seawall-p1 (port unknown, nft did not load it)
-  files 59
-fault: call 8, nft list table inet seawall-p1, exits 1 or has no program
-  nft -f - < ""
-  nft list table inet seawall-p1
-  exit 1: cannot load the tables seawall-p1 (port unknown, nft did not load it)
-  files 59
-fault: call 9, nft -f -, exits 1 or has no program
-  exit 1: cannot load the tables seawall-p1 (port unknown, nft did not load it)
-  files 59
-fault: call 10, nft list table inet seawall-p1, exits 1 or has no program
-  exit 1: cannot load the tables seawall-p1 (port unknown, nft did not load it)
-  files 59

@@ -48,7 +48,7 @@ The helper refuses such a call from one of the two accounts with exit 64, before
 
 ## How the firewall fix reaches systemd
 
-The service of the firewall fix has one capability and sees no socket of systemd.
+The service of the firewall fix has an account of its own with one capability, and sees no socket of systemd.
 [helper/install.md](../../helper/install.md), "The service of the firewall fix", lists its rights.
 
 *   `serve fix-firewall` compares its rights with those of its unit in `src/sandbox.rs`, before it reads a request.
@@ -400,11 +400,13 @@ The helper does not read, move or report the state that an earlier version left 
     `apply cancel` writes no name, so it does this only when it has to make the folders of its own kind.
     The nonce of the block is unused each time.
 *   The write modes have the mask 0077, so `apply` sets the mode 0755 of the folders of the names on their descriptors.
-    It repairs the mode of a folder that root owns.
+    A folder or a file that root makes in a folder of the account `seawall-fix-firewall` gets this owner.
+    It repairs the mode of a folder with the right owner: this account for the kind `firewall`, root for the others.
     It refuses a folder of another owner, a link and a path that is not a folder.
 *   `confirm` and `reverse` look for the plan id in each kind.
     A saved state whose step has another kind than its folder gives exit 2.
-    With a plan id in two kinds, `confirm` exits 2 and leaves the timer armed.
+    A saved state of the kind `firewall` does not count beside one of another kind with the same plan id.
+    With a plan id in the other two kinds, `confirm` exits 2 and leaves the timer armed.
     `reverse` then handles each kind on its own, and gives the highest exit code and every reason.
     When it reversed one kind and failed in another, it exits 2, because the target is no longer as before.
     For each kind, it restores the state first, then stops the timer and the service, and removes the saved state last.
@@ -524,11 +526,12 @@ So `nft -f` on the file itself replaces the table in one transaction.
     The table still goes, and the saved state stays for a later `reverse`.
     When the delete of the table fails, the helper tries it again, as "How it reads a fact" says.
 *   `load-tables` loads each file with a valid table name whose mark is `confirmed` or `stopping-timer`, sorted, with `nft -f -`.
-    The mark must be a regular file of root that nobody else can write.
+    The mark and the file must be regular files of `seawall-fix-firewall` that nobody else but root can write.
+    The text must be the one that the recipe writes (`TableText` in [crates/protocol](../protocol/README.md)), and only the first 256 files are looked at.
     With `stopping-timer`, every check of a `confirm` had passed, and the timer can be gone.
     It gives `nft` the line `flush table` in place of `delete table`, so a loaded table stays in place during the load.
-    It gives the text as it is written when `nft` refuses that form, or when the text is not whole.
-    It then requires the table in `nft list table`, because `nft` accepts an empty file.
+    It gives the text with `delete table` when `nft` refuses that form.
+    It then requires the table in `nft list table`.
     When `nft` did not load a table, it loads all of them again, at most 5 times in all.
     Before each new try, it waits 200 ms.
     The first try always goes through all tables.

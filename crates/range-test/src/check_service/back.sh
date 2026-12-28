@@ -8,8 +8,9 @@ kept=/var/lib/seawall-range-kept
 for service in check files read-ssh read-firewall check-root fix-firewall; do
   rm -f "/run/systemd/system/seawall-$service@.service.d/range.conf"
 done
-systemctl stop seawall-range-cgroup.service seawall-range-victim.service 2>/dev/null || true
-rm -f /run/systemd/system/seawall-range-cgroup.service /run/systemd/system/seawall-range-victim.service
+systemctl stop seawall-range-cgroup.service seawall-range-victim.service seawall-range-udev.service 2>/dev/null || true
+rm -f /run/systemd/system/seawall-range-cgroup.service /run/systemd/system/seawall-range-victim.service \
+  /run/systemd/system/seawall-range-udev.service
 systemctl daemon-reload
 nft delete table inet seawall_range_probe 2>/dev/null || true
 ip address delete 203.0.113.77/32 dev lo 2>/dev/null || true

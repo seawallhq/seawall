@@ -52,7 +52,9 @@ fix() {
     apply firewall_restrict_port 8080 10.0.0.0/8 sandbox 30 </dev/null 2>&1) && code=0 || code=$?
   echo "fix-firewall: $code $said"
 }
-with fix-firewall CapabilityBoundingSet=CAP_KILL
+with fix-firewall CapabilityBoundingSet=CAP_KILL AmbientCapabilities=CAP_KILL
+fix
+with fix-firewall User=root
 fix
 with fix-firewall BindReadOnlyPaths=/proc
 fix

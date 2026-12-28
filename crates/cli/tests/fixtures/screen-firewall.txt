@@ -66,9 +66,9 @@ Changes       1. Makes the folder /etc/seawall-target/nftables when it is
               13. Stops the undo service of plan p0123456789abcdef.
 Rights        This fix can change every firewall rule, network address and
               route of the machine.
-              On the server, a service of its own holds this fix to these
-              folders and capabilities, beside its saved state and its undo
-              timer.
+              On the server, a service with an account of its own holds this
+              fix to these folders and capabilities, beside its saved state
+              and its undo timer.
 Folders       /etc/seawall-target/nftables
 Capabilities  CAP_NET_ADMIN
 Can go wrong  A client outside the allowed addresses can no longer open a
@@ -95,7 +95,7 @@ Undo          With "seawall fix reverse p0123456789abcdef", an approver
               After an undo, the folder /etc/seawall-target/nftables stays,
               also when this fix made it.
 Valid until   2026-12-23T04:26:40Z
-Plan SHA-256  3c8512067283846bed88a4eb5e200da254c9f2e793392bbe9eafec2a73a18c70
+Plan SHA-256  ccb6fa45d32cf61e7a1f57811cf04c717cd4b8833d7f207c9cf1c65ddb86e87f
 Lost key      When a key is lost, remove it from the approvers file of every
               target first. Until the end of the plan, an attacker who holds
               the executor can still use this signed plan after the key is

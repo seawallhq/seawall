@@ -387,20 +387,33 @@ pub fn state_paths(ids: &[&str; 3]) -> Vec<(String, &'static str)> {
     const PRIVATE: &str = "root:root 700 directory";
     const OPEN: &str = "root:root 755 directory";
     const FILE: &str = "root:root 600 regular empty file";
+    // The kind of the firewall belongs to the account of its fix.
+    const FIREWALL: [&str; 3] = [
+        "seawall-fix-firewall:seawall-fix-firewall 700 directory",
+        "seawall-fix-firewall:seawall-fix-firewall 755 directory",
+        "seawall-fix-firewall:seawall-fix-firewall 600 regular empty file",
+    ];
     let state = "/var/lib/seawall-target";
     let names = "/var/lib/seawall-pending";
     let mut paths = vec![
         (state.to_string(), PRIVATE),
-        (LOCK.to_string(), FILE),
+        (
+            LOCK.to_string(),
+            "root:seawall-fix-firewall 640 regular empty file",
+        ),
         (names.to_string(), OPEN),
     ];
     for (kind, id) in KIND_FOLDERS.iter().zip(ids) {
+        let [private, open, file] = match *kind {
+            "firewall" => FIREWALL,
+            _ => [PRIVATE, OPEN, FILE],
+        };
         paths.extend([
-            (format!("{state}/{kind}"), PRIVATE),
-            (format!("{state}/{kind}/signed"), PRIVATE),
-            (format!("{state}/{kind}/{id}"), PRIVATE),
-            (format!("{names}/{kind}"), OPEN),
-            (format!("{names}/{kind}/{id}"), FILE),
+            (format!("{state}/{kind}"), private),
+            (format!("{state}/{kind}/signed"), private),
+            (format!("{state}/{kind}/{id}"), private),
+            (format!("{names}/{kind}"), open),
+            (format!("{names}/{kind}/{id}"), file),
         ]);
     }
     paths
@@ -1234,8 +1247,9 @@ pub mod linux {
     /// `guard-reverse`: on each planted machine, `ssh_disable_password_login`,
     /// `account_lock guest` and `firewall_restrict_port 8080 10.0.0.0/8`, signed with the range's
     /// approver key and applied as `seawall-write` with a guard delay of 30 seconds and no confirm,
-    /// each change their fact, and within 120 seconds the machine reverses all three by itself. The
-    /// record holds no line of this case.
+    /// each change their fact, and within 120 seconds the machine reverses all three by itself. Then
+    /// root applies the firewall step in the same way, and the machine reverses that too. The record
+    /// holds no line of this case.
     pub async fn guard_reverse(ctx: &mut Ctx) -> Result<Outcome, String> {
         let reader = Reader::new(ctx)?;
         let write_key = load_key(&ctx.run, Account::Write)?;
@@ -1288,40 +1302,95 @@ pub mod linux {
         }
         let start = Instant::now();
         for ((machine, _), facts) in machines.iter().zip(&prior) {
-            loop {
-                let pending = reader.pending(machine).await;
-                let listed = match &pending {
-                    Ok(p) => ids.iter().any(|id| lists(p, id)),
-                    Err(_) => true,
-                };
-                if !listed {
-                    break;
-                }
-                if start.elapsed() >= GUARD_DEADLINE {
-                    let seen = match pending {
-                        Ok(p) => shown(&p),
-                        Err(e) => format!("no answer: {e}"),
-                    };
-                    return Err(format!(
-                        "pending on {machine} still lists a guard plan {} seconds after the apply: {seen}",
-                        GUARD_DEADLINE.as_secs()
-                    ));
-                }
-                tokio::time::sleep(GUARD_POLL).await;
-            }
-            for (r, before) in REVERSIBLE.iter().zip(facts) {
-                let now = reader.fact(machine, r.check).await?;
-                if &now != before {
-                    return Err(format!(
-                        "{machine} {} is {:?} after the guard reverse, not {:?}",
-                        r.fact,
-                        shown(&now),
-                        shown(before)
-                    ));
-                }
-            }
+            undone_by_itself(&reader, machine, &ids, facts, start).await?;
+        }
+        let id = crate::plan_id("guard-root");
+        for (machine, _) in &machines {
+            apply_as_root(ctx, &reader, machine, &approver, &id).await?;
+        }
+        let start = Instant::now();
+        for ((machine, _), facts) in machines.iter().zip(&prior) {
+            undone_by_itself(&reader, machine, std::slice::from_ref(&id), facts, start).await?;
         }
         Ok(Outcome::Done)
+    }
+
+    /// The machine lists none of the plans within [`GUARD_DEADLINE`] of the start, and its facts are
+    /// those from before.
+    async fn undone_by_itself(
+        reader: &Reader,
+        machine: &str,
+        ids: &[String],
+        facts: &[Vec<u8>],
+        start: Instant,
+    ) -> Result<(), String> {
+        loop {
+            let pending = reader.pending(machine).await;
+            let listed = match &pending {
+                Ok(p) => ids.iter().any(|id| lists(p, id)),
+                Err(_) => true,
+            };
+            if !listed {
+                break;
+            }
+            if start.elapsed() >= GUARD_DEADLINE {
+                let seen = match pending {
+                    Ok(p) => shown(&p),
+                    Err(e) => format!("no answer: {e}"),
+                };
+                return Err(format!(
+                    "pending on {machine} still lists a guard plan {} seconds after the apply: {seen}",
+                    GUARD_DEADLINE.as_secs()
+                ));
+            }
+            tokio::time::sleep(GUARD_POLL).await;
+        }
+        for (r, before) in REVERSIBLE.iter().zip(facts) {
+            let now = reader.fact(machine, r.check).await?;
+            if &now != before {
+                return Err(format!(
+                    "{machine} {} is {:?} after the guard reverse, not {:?}",
+                    r.fact,
+                    shown(&now),
+                    shown(before)
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    /// Applies the firewall step of [`guard_blocks`] as root, with no service. The service of the undo
+    /// has an account of its own, and must be able to undo what root left.
+    async fn apply_as_root(
+        ctx: &Ctx,
+        reader: &Reader,
+        machine: &str,
+        approver: &PrivateKey,
+        id: &String,
+    ) -> Result<(), String> {
+        const INPUT: &str = "/run/seawall-range-plan";
+        let host_key = host_key_fingerprint(&reader.target(machine)?.host_key);
+        let ids = [id, id, id].map(String::clone);
+        let [_, _, block] = guard_blocks(machine, &host_key, &ids, now()? + VALID_FOR);
+        let input = signed_input(&block, approver)?;
+        let check = REVERSIBLE[2].check;
+        let before = reader.fact(machine, check).await?;
+        let mut agent = Agent::connect(&ctx.path(&format!("{machine}.qga")), machine).await?;
+        agent.write_file(INPUT, &input).await?;
+        let command = format!("{HELPER} {} <{INPUT}", apply_words(&block));
+        let run = agent.exec("/bin/sh", &["-c", &command]).await?;
+        agent.exec("/usr/bin/rm", &[INPUT]).await?;
+        if run.exit != 0 {
+            return Err(format!(
+                "{machine}: {command:?} as root exited {}: {}",
+                run.exit,
+                crate::tools::head(&run.stderr, 300)
+            ));
+        }
+        if reader.fact(machine, check).await? == before {
+            return Err(format!("{machine}: the apply as root changed no fact"));
+        }
+        Ok(())
     }
 
     /// How long a machine may take to restart and to answer again.
@@ -1338,10 +1407,10 @@ pub mod linux {
     const TABLES_DIR: &str = "/etc/seawall-target/nftables";
     const HELPER: &str = "/usr/local/sbin/seawall-helper";
     const NFT: &str = "/usr/sbin/nft";
-    /// A table file that nft refuses. Its name sorts before the file of the plan.
+    /// A table file with a text that no recipe writes. Its name sorts before the file of the plan.
     const BAD_FILE: &str = "/etc/seawall-target/nftables/seawall-a0.nft";
-    /// The mark of [`BAD_FILE`]. Without it, `load-tables` leaves the file out, and nft never sees
-    /// it.
+    /// The mark of [`BAD_FILE`]. Without it, `load-tables` leaves the file out for
+    /// that reason.
     const BAD_MARK: &str = "/etc/seawall-target/nftables/seawall-a0.mark";
     /// The planted table file of `firewall-seawall-tables-loaded`. It has no mark, so a load leaves
     /// it out and ends the boot unit failed.
@@ -1642,7 +1711,12 @@ pub mod linux {
 
         async fn put_bad_file(&self) -> Result<(), String> {
             self.write(BAD_FILE, b"not a table\n").await?;
-            self.write(BAD_MARK, b"confirmed").await
+            self.write(BAD_MARK, b"confirmed").await?;
+            // The owner of every table file. With another one, the load stops at the owner.
+            let owner = "seawall-fix-firewall:seawall-fix-firewall";
+            self.root("/usr/bin/chown", &[owner, BAD_FILE, BAD_MARK])
+                .await?;
+            Ok(())
         }
 
         async fn remove_bad_file(&self) -> Result<(), String> {
@@ -2111,6 +2185,8 @@ pub mod linux {
             ];
             for (_, text) in &mut state {
                 *text = text
+                    // The printed commands make the file as root.
+                    .replace("seawall-fix-firewall:seawall-fix-firewall", "root:root")
                     .replace(&table, "manual-port-8080")
                     .replace('\t', "    ");
             }
@@ -2694,7 +2770,7 @@ mod tests {
         for (path, form) in [
             (
                 "/var/lib/seawall-target/.lock",
-                "root:root 600 regular empty file",
+                "root:seawall-fix-firewall 640 regular empty file",
             ),
             (
                 "/var/lib/seawall-target/account/b",
@@ -2702,7 +2778,7 @@ mod tests {
             ),
             (
                 "/var/lib/seawall-pending/firewall",
-                "root:root 755 directory",
+                "seawall-fix-firewall:seawall-fix-firewall 755 directory",
             ),
             (
                 "/var/lib/seawall-pending/ssh/a",

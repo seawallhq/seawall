@@ -3,20 +3,24 @@
 # /etc/systemd/system/seawall-fix-firewall@.service, root:root, mode 0644. Nobody enables or starts it by
 # hand. helper/install.md has the steps.
 #
-# It is root with one capability, CAP_NET_ADMIN, in an almost empty root folder. It can write the table
-# files and the state of the firewall fixes, and nothing else that stays. The capability changes every
+# It has an account of its own with one capability, CAP_NET_ADMIN, in an almost empty root folder. Only
+# this service and the one of the undo use the account. It can write the table files and the state of the
+# firewall fixes, which belong to the account, and nothing else that stays. The capability changes every
 # firewall rule, address and route, and reads the keys of WireGuard. The helper checks its own rights
 # first. With one right too many or too few, or with another name in /, /proc or /run, it answers
 # "sandbox_missing" and changes nothing.
+#
+# The user id of root would lead to systemd. udev and systemd take a message over netlink from a process
+# with that user id, and systemd can then start a unit.
 #
 # RootDirectory= is an empty folder that the install makes. The service sees only the paths of the Bind
 # lines, so a key or a socket at any other path is not there, whatever its name. /usr is there without
 # /usr/local, except for the helper. A folder of Seawall that is missing stays missing, and the helper
 # then gives a reason and changes nothing.
 #
-# /proc has only this process and the mounts of the machine. With all of /proc, the folder root of
-# another root process would lead out of the sandbox. The end of SystemCallFilter= closes the calls that
-# reach another process by its number. @keyring closes the kernel keys of root, which need no file.
+# /proc has only this process and the mounts of the machine. The end of SystemCallFilter= closes the
+# calls that reach another process by its number, and @keyring those of the kernel keys, which need no
+# file.
 #
 # ReadOnlyPaths= and InaccessiblePaths= need the "+", because their paths are below the new root.
 # BindLogSockets=no keeps the sockets of the journal of systemd 257 out. Older versions log that they do
@@ -43,8 +47,10 @@ StandardInput=socket
 StandardOutput=journal
 StandardError=journal
 RuntimeMaxSec=300
+User=seawall-fix-firewall
+Group=seawall-fix-firewall
 CapabilityBoundingSet=CAP_NET_ADMIN
-AmbientCapabilities=
+AmbientCapabilities=CAP_NET_ADMIN
 NoNewPrivileges=yes
 ProtectSystem=strict
 RootDirectory=/etc/seawall-target/root
@@ -54,7 +60,7 @@ BindReadOnlyPaths=-/etc/ld.so.cache -/etc/passwd -/etc/group -/etc/nsswitch.conf
 BindReadOnlyPaths=-/etc/seawall-target/approvers -/etc/seawall-target/.lock
 BindReadOnlyPaths=-/etc/ssh/ssh_host_rsa_key.pub -/etc/ssh/ssh_host_ecdsa_key.pub -/etc/ssh/ssh_host_ed25519_key.pub
 BindReadOnlyPaths=-/run/seawall-target/guard-firewall.sock
-BindReadOnlyPaths=-/var/lib/seawall-target -/var/lib/seawall-pending
+BindReadOnlyPaths=-/var/lib/seawall-target/.lock -/var/lib/seawall-pending
 BindPaths=-/var/lib/seawall-target/firewall -/var/lib/seawall-pending/firewall
 BindPaths=-/etc/seawall-target/nftables
 PrivateTmp=yes

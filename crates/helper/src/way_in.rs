@@ -15,7 +15,7 @@
 //!
 //! The firewall fix and the service of its undo timer cannot reach systemd. They ask one more inner
 //! service with [`ask_guard`]: the guard, which runs as root and makes one fixed call of systemd for
-//! each verb. Only root can open its socket.
+//! each verb. Only the account of the firewall fix can open its socket.
 //!
 //! The frames between them are those of [`protocol::frames`]. The front tells two failures apart.
 //! Without a hello it sent nothing, so nothing ran: [`EXIT_CANNOT`]. After it sent the request, an

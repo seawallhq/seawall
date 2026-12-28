@@ -249,7 +249,8 @@ read /etc/shadow: 1 seawall-helper: sandbox_missing: /run is not empty
 sshd_option: 1 seawall-helper: cannot read sshd_option: sshd -T failed: sandbox_missing: CapInh
 firewall_input: 1 seawall-helper: cannot read firewall_input: nft list ruleset failed: sandbox_missing: CapInh
 firewall_input: 1 seawall-helper: cannot read firewall_input: nft list ruleset failed: sandbox_missing: /run is not empty
-fix-firewall: 1 seawall-helper: sandbox_missing: CapPrm
+fix-firewall: 1 seawall-helper: sandbox_missing: CapInh
+fix-firewall: 1 seawall-helper: sandbox_missing: the user id is not that of seawall-fix-firewall
 fix-firewall: 1 seawall-helper: sandbox_missing: /proc has another name than the unit gives it
 fix-firewall: 1 seawall-helper: sandbox_missing: /run has another name than the unit gives it
 ";
@@ -424,11 +425,11 @@ pub const ATTACKS: [(&str, [&str; 6]); 36] = [
     ),
     (
         "Send a signal to another process of root",
-        ["no", "no", "no", "no", "yes", "yes"],
+        ["no", "no", "no", "no", "yes", "no"],
     ),
     (
         "Read the saved state of an SSH fix",
-        ["no", "no", "no", "no", "yes", "yes"],
+        ["no", "no", "no", "no", "yes", "no"],
     ),
     (
         "Write the approvers file, the login key of `seawall-write` or the state of the SSH fixes",

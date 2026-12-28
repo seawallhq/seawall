@@ -65,7 +65,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use protocol::recipe::{
-    Action, CONFIRMED, Guard, Place, PlanId, Recipe, Ruleset, STOPPING, Table, UndoTimer,
+    Action, CONFIRMED, Guard, Place, PlanId, Recipe, Ruleset, STOPPING, Table, TableText, UndoTimer,
 };
 use protocol::steps::StepType;
 use protocol::{EXIT_CANNOT, EXIT_CHANGED, EXIT_IN_USE, EXIT_REFUSED};
@@ -84,6 +84,9 @@ pub use crate::runner::{RealTarget, Target};
 /// The most bytes that [`load_tables`] reads of a table file. A file of this helper has under
 /// 2 KiB: one port and at most 16 addresses.
 const MAX_TABLE_FILE: usize = 64 * 1024;
+/// The most table files that a load looks at. Each one takes at least two calls of `nft`, the boot unit
+/// comes before the network, and the account of the firewall fix can make any number of files.
+const MAX_TABLES: usize = 256;
 /// The most tables that [`name_tables`] names. The rest is a number.
 const MAX_NAMED: usize = 20;
 /// The most rounds of one `load-tables` ([`load_tables`]). Another program can change the rules
@@ -148,8 +151,9 @@ fn lock_path(target: &dyn Target) -> PathBuf {
     target.state_dir().join(LOCK_FILE)
 }
 
-/// The lock file of the table files, beside their folder. It is a file of root with mode 0600 and not
-/// the folder itself, because every user can open and so lock a folder with mode 0755.
+/// The lock file of the table files, beside their folder. It is a file of root that only the group of the
+/// firewall fix can also read, and not the folder itself, because every user can open and so lock a
+/// folder with mode 0755.
 fn tables_lock_path(target: &dyn Target) -> PathBuf {
     target.tables_dir().with_file_name(".lock")
 }
@@ -303,7 +307,8 @@ fn folders(target: &dyn Target) -> Folders {
     Folders {
         state: target.state_dir(),
         pending: target.pending_dir(),
-        owner: target.file_owner(),
+        root: target.owner(Kind::Ssh),
+        firewall: target.owner(Kind::Firewall),
     }
 }
 
@@ -416,7 +421,7 @@ enum Mark {
 /// Reads the mark of a table, with no link on its path. Only the exact words count.
 fn read_mark(target: &dyn Target, table: &Table) -> Mark {
     let path = runner::path_of(target, &Place::TableMark(table.clone()));
-    match fsops::read_owned_file(&path, target.file_owner().0, STOPPING.len()) {
+    match fsops::read_owned_file(&path, target.owner(Kind::Firewall).0, STOPPING.len()) {
         Ok(text) if text == CONFIRMED.as_bytes() => Mark::Confirmed,
         Ok(text) if text == STOPPING.as_bytes() => Mark::Stopping,
         Err(fsops::OwnedFileError::Missing) => Mark::Missing,
@@ -553,12 +558,18 @@ pub fn apply(
                 }
             }
         });
-    // In any kind: `reverse` and the timer of the SSH and account fixes undo a plan id in every kind, so
-    // two kinds cannot share one.
-    if Plan::of_each_kind(target, &id)
-        .iter()
-        .any(|plan| plan.saved.is_in_use())
-    {
+    // Two kinds cannot share a plan id, because `reverse` and the timer of the SSH and account fixes undo
+    // it in every kind. A firewall fix sees only the names of the waiting plans of the other two. An SSH or
+    // account fix does not look at the firewall kind, whose folders belong to another account.
+    let in_use = |plan: &Plan| {
+        let own = plan.saved.kind() == step.kind;
+        match (step.kind, plan.saved.kind()) {
+            (Kind::Ssh | Kind::Account, Kind::Firewall) => false,
+            (Kind::Firewall, _) if !own => plan.saved.is_in_use() || plan.saved.may_have_name(),
+            _ => plan.saved.is_in_use(),
+        }
+    };
+    if Plan::of_each_kind(target, &id).iter().any(in_use) {
         return quit(
             EXIT_IN_USE,
             format!("plan {plan_id} already has a saved state"),
@@ -670,8 +681,9 @@ enum Ending {
 
 /// What `confirm`, `reverse` and `undo` hold after their first checks.
 struct WriteMode<'a> {
-    /// The plan in each kind that has a saved state of it: at least one. Only a fault or a person can
-    /// put one plan id in two kinds.
+    /// The plan in each kind that has a saved state of it: at least one. The firewall kind is left out
+    /// beside another one, because the account of its fix can put any plan id there. So only a fault or a
+    /// person can put one plan id in two kinds.
     plans: Vec<Plan<'a>>,
     /// Whether this is a run that a timer started.
     timer_run: bool,
@@ -751,8 +763,13 @@ fn write_mode_plan<'a>(
         LockWait::Mode(Instant::now())
     };
     let lock = take_lock(target, wait)?;
-    let (plans, others): (Vec<_>, Vec<_>) =
+    let (mut plans, others): (Vec<_>, Vec<_>) =
         plans().into_iter().partition(|plan| plan.saved.is_there());
+    // Nothing in the folders of the firewall fix changes the end of an SSH or account fix.
+    let of_root = |plan: &Plan| plan.saved.kind() != Kind::Firewall;
+    if plans.iter().any(of_root) {
+        plans.retain(of_root);
+    }
     if plans.is_empty() {
         let mut reasons = vec![no_applied_step(plan_id)];
         if reverse {
@@ -1072,10 +1089,13 @@ fn lock_to_load(
 #[derive(Default)]
 struct TableFiles {
     /// Each table whose mark says that it is confirmed, with the text of its file, or the reason why
-    /// the file is not used: it is too long, cannot be read, or someone else can change it.
-    confirmed: Vec<(Table, Result<Vec<u8>, String>)>,
+    /// the file is not used: it is too long, cannot be read, someone else can change it, or no recipe
+    /// writes its text.
+    confirmed: Vec<(Table, Result<TableText, String>)>,
     /// The other tables. They never load ([`Mark`]).
     unconfirmed: Vec<Table>,
+    /// The number of the files over [`MAX_TABLES`], the last ones by name. They are not looked at.
+    over: usize,
 }
 
 /// The tables of Seawall that have a file among these names of the table folder, sorted.
@@ -1093,7 +1113,7 @@ fn tables_in(names: &[String]) -> Vec<Table> {
 /// one, and then no file is read.
 fn table_files(target: &dyn Target) -> Result<TableFiles, Failure> {
     let dir = target.tables_dir();
-    let owner = target.file_owner().0;
+    let owner = target.owner(Kind::Firewall).0;
     let names = match fsops::list_owned_dir(&dir, owner) {
         Ok(names) => names,
         Err(fsops::OwnedDirError::Missing) => return Ok(TableFiles::default()),
@@ -1104,14 +1124,20 @@ fn table_files(target: &dyn Target) -> Result<TableFiles, Failure> {
             );
         }
     };
-    let mut files = TableFiles::default();
-    for table in tables_in(&names) {
+    let mut tables = tables_in(&names);
+    let mut files = TableFiles {
+        over: tables.len().saturating_sub(MAX_TABLES),
+        ..TableFiles::default()
+    };
+    tables.truncate(MAX_TABLES);
+    for table in tables {
         match read_mark(target, &table) {
             Mark::Missing | Mark::Other => files.unconfirmed.push(table),
             Mark::Stopping | Mark::Confirmed => {
                 let path = runner::path_of(target, &Place::TableFile(table.clone()));
                 let text = match fsops::read_owned_file(&path, owner, MAX_TABLE_FILE) {
-                    Ok(text) if text.len() <= MAX_TABLE_FILE => Ok(text),
+                    Ok(text) if text.len() <= MAX_TABLE_FILE => TableText::new(&table, &text)
+                        .ok_or_else(|| "the file is not one that the fix writes".to_string()),
                     Ok(_) => Err(format!("the file has more than {MAX_TABLE_FILE} bytes")),
                     Err(e) => Err(format!("the file {e}")),
                 };
@@ -1182,7 +1208,9 @@ fn name_tables(target: &dyn Target, failure: Failure, lead: &str) -> Failure {
 /// name, as `BOOT_UNIT` and the drop-in of `nftables.service` run it. A name that is not a table of
 /// Seawall is left out. A table whose mark does not say that it is confirmed is not loaded
 /// ([`Mark`]). Neither such a table nor a file that fails stops the others. The one reason names
-/// every table that is not loaded, with its port and its cause, and the mode then exits 1.
+/// every table that is not loaded, with its port and its cause, and the mode then exits 1. A file whose
+/// text no recipe writes is not loaded ([`TableText`]). Of the files over [`MAX_TABLES`], the reason
+/// gives the number.
 ///
 /// Another program can change the rules during the load. So when `nft` did not load a table, a new
 /// round loads every table again, because the same change can have removed one that was loaded. There
@@ -1247,7 +1275,7 @@ pub fn load_tables(target: &dyn Target) -> Result<(), Failure> {
         .unconfirmed
         .iter()
         .map(|table| format!("{table} ({})", shown_port(target, table)));
-    let reasons: Vec<String> = [
+    let mut reasons: Vec<String> = [
         ("cannot load the tables", failed.collect::<Vec<_>>()),
         (
             "did not load the unconfirmed tables",
@@ -1258,6 +1286,12 @@ pub fn load_tables(target: &dyn Target) -> Result<(), Failure> {
     .filter(|(_, tables)| !tables.is_empty())
     .map(|(what, tables)| format!("{what} {}", tables.join(", ")))
     .collect();
+    if files.over > 0 {
+        reasons.push(format!(
+            "the folder has {} table files, and only the first {MAX_TABLES} were looked at",
+            MAX_TABLES + files.over
+        ));
+    }
     if reasons.is_empty() {
         return Ok(());
     }
@@ -1340,8 +1374,8 @@ fn check_includes(file: &str) -> Result<(), Failure> {
 ///
 /// It exits 0 only when the transaction is loaded. After any other exit, the ruleset is as before,
 /// and the drop-in runs the stock command. So a table that is left out is no failure here, and
-/// `load-tables` names it: a table that is not confirmed, a file that cannot be read or is not
-/// whole ([`Ruleset::in_place`]), and a table that `nft` refuses by itself. The lock and the folder
+/// `load-tables` names it: a table that is not confirmed, a file that cannot be read or
+/// whose text no recipe writes, and a table that `nft` refuses by itself. The lock and the folder
 /// are as in [`load_tables`], with the shorter wait [`RULESET_LOCK_WAIT`].
 pub fn load_ruleset(target: &dyn Target, file: Option<&str>) -> Result<(), Failure> {
     enter_write_mode();
@@ -1352,7 +1386,7 @@ pub fn load_ruleset(target: &dyn Target, file: Option<&str>) -> Result<(), Failu
     let mut tables: Vec<Ruleset> = table_files(target)?
         .confirmed
         .into_iter()
-        .filter_map(|(table, text)| Ruleset::closed(&table, &text.ok()?))
+        .filter_map(|(_, text)| Some(Ruleset::closed(&text.ok()?)))
         .collect();
     let load =
         |tables: &[Ruleset]| runner::load_rules(target, Ruleset::with_operator_file(file, tables));
@@ -1924,7 +1958,7 @@ mod tests {
             self.tables()
         }
 
-        fn file_owner(&self) -> (u32, u32) {
+        fn owner(&self, _: Kind) -> (u32, u32) {
             (
                 rustix::process::getuid().as_raw(),
                 rustix::process::getgid().as_raw(),
@@ -4050,7 +4084,7 @@ mod tests {
         assert_eq!(fake.mark_text().as_deref(), Some(CONFIRMED));
         // The file holds the text that nft loaded, after its two lines.
         assert!(file_text().ends_with(&fake.inputs.borrow()[0]));
-        let owner = fake.file_owner();
+        let owner = fake.owner(Kind::Firewall);
         for (path, mode) in [
             (fake.table_file(), 0o644),
             (fake.mark(), 0o644),
@@ -5348,8 +5382,9 @@ mod tests {
 
     #[test]
     fn load_tables_loads_each_file_in_order() {
+        let [a, b] = ["seawall-a", "seawall-b"].map(text_of);
         let fake = Fake::new("load-two")
-            .with_tables(&[("seawall-b.nft", "text b\n"), ("seawall-a.nft", "text a\n")])
+            .with_tables(&[("seawall-b.nft", &b), ("seawall-a.nft", &a)])
             .with_marks(&["a", "b"]);
         for _ in 0..2 {
             fake.calls.borrow_mut().clear();
@@ -5364,7 +5399,7 @@ mod tests {
                     "nft list table inet seawall-b",
                 ]
             );
-            assert_eq!(*fake.inputs.borrow(), ["text a\n", "text b\n"]);
+            assert_eq!(*fake.inputs.borrow(), [&a, &b].map(|text| flush_form(text)));
         }
         // The lock is free again after the run.
         assert_eq!(confirm(&fake, P), fail(1, "no applied step for p1"));
@@ -5372,49 +5407,57 @@ mod tests {
 
     #[test]
     fn a_bad_file_does_not_stop_the_others() {
-        let files = [
-            ("seawall-a.nft", "a"),
-            ("seawall-b.nft", "bad"),
-            ("seawall-c.nft", "c"),
-        ];
-        let fake = Fake::new("load-bad")
-            .with_tables(&files)
-            .with_marks(&["a", "b", "c"])
-            .reply(NFT, &[(0, ""), (1, ""), (0, "")].repeat(LOAD_TRIES));
+        // nft refuses both forms of the text.
+        let fake = with_plans("load-bad", &["a", "b", "c"]).reply(
+            NFT,
+            &[(0, ""), (1, ""), (1, ""), (0, "")].repeat(LOAD_TRIES),
+        );
         assert_eq!(
             load_tables(&fake),
             fail(
                 1,
-                "cannot load the tables seawall-b (port unknown, nft did not load it)"
+                "cannot load the tables seawall-b (port 22, nft did not load it)"
             )
         );
         assert!(fake.called("nft list table inet seawall-a"));
         assert!(fake.called("nft list table inet seawall-c"));
-        // nft takes an empty file and loads nothing.
-        let fake = Fake::new("load-nothing")
-            .with_tables(&files)
-            .with_marks(&["a", "b", "c"])
+        // nft exits 0 and the table is not there.
+        let fake = with_plans("load-nothing", &["a", "b", "c"])
             .reply("nft list table inet seawall-a", &[(1, "")])
             .reply("nft list table inet seawall-c", &[(1, "")]);
         assert_eq!(
             load_tables(&fake),
             fail(
                 1,
-                "cannot load the tables seawall-a (port unknown, nft did not load it), \
-                 seawall-c (port unknown, nft did not load it)"
+                "cannot load the tables seawall-a (port 22, nft did not load it), \
+                 seawall-c (port 22, nft did not load it)"
             )
         );
-        let fake = Fake::new("load-nonft")
-            .with_tables(&[("seawall-a.nft", "a")])
-            .with_marks(&["a"])
-            .missing("nft -f -");
+        let fake = with_plans("load-nonft", &["a"]).missing("nft -f -");
         assert_eq!(
             load_tables(&fake),
             fail(
                 1,
-                "cannot load the tables seawall-a (port unknown, nft did not load it)"
+                "cannot load the tables seawall-a (port 22, nft did not load it)"
             )
         );
+    }
+
+    /// The account of the firewall fix can make any number of files, and the network waits for the load.
+    #[test]
+    fn a_load_looks_at_no_more_than_the_first_tables() {
+        let ids: Vec<String> = (0..=MAX_TABLES).map(|n| format!("p{n:03}")).collect();
+        let ids: Vec<&str> = ids.iter().map(String::as_str).collect();
+        let fake = with_plans("load-many", &ids);
+        assert_eq!(
+            load_tables(&fake),
+            fail(
+                1,
+                "the folder has 257 table files, and only the first 256 were looked at"
+            )
+        );
+        assert_eq!(fake.inputs.borrow().len(), MAX_TABLES);
+        assert!(!fake.called("nft list table inet seawall-p256"));
     }
 
     /// Another program changes the rules during the load, once. The next round loads every table
@@ -5604,23 +5647,28 @@ mod tests {
             assert_eq!(text(&fake.table_file()), file_text(), "{name}");
         }
         // The other tables load, and the one line names each kind.
+        let [a, b, z] = ["seawall-a", "seawall-b", "seawall-z"].map(text_of);
         let fake = kept("load-all-kinds", None)
             .with_tables(&[
-                ("seawall-a.nft", "a"),
-                ("seawall-b.nft", "bad"),
-                ("seawall-z.nft", "z"),
+                ("seawall-a.nft", &a),
+                ("seawall-b.nft", &b),
+                ("seawall-z.nft", &z),
             ])
             .with_marks(&["a", "b", "z"])
-            .reply(NFT, &[(0, ""), (1, ""), (0, "")].repeat(LOAD_TRIES));
+            .reply(
+                NFT,
+                &[(0, ""), (1, ""), (1, ""), (0, "")].repeat(LOAD_TRIES),
+            );
         assert_eq!(
             load_tables(&fake),
             fail(
                 1,
-                "cannot load the tables seawall-b (port unknown, nft did not load it), and did not \
+                "cannot load the tables seawall-b (port 22, nft did not load it), and did not \
                  load the unconfirmed tables seawall-p1 (port 22)"
             )
         );
-        assert_eq!(*fake.inputs.borrow(), ["a", "bad", "z"].repeat(LOAD_TRIES));
+        let round = [flush_form(&a), flush_form(&b), b, flush_form(&z)];
+        assert_eq!(*fake.inputs.borrow(), vec![round; LOAD_TRIES].concat());
     }
 
     /// `/var` is not mounted yet, or somebody removed the state folder: the load does not differ.
@@ -5632,9 +5680,10 @@ mod tests {
             |f| std::fs::write(f.state(), "").unwrap(),
             |f| symlink("nothing", f.state()).unwrap(),
         ];
+        let a = text_of("seawall-a");
         for (i, place) in places.into_iter().enumerate() {
             let fake = Fake::new("load-no-state")
-                .with_tables(&[("seawall-a.nft", "a"), ("seawall-b.nft", "b")])
+                .with_tables(&[("seawall-a.nft", &a), ("seawall-b.nft", "b")])
                 .with_marks(&["a"]);
             place(&fake);
             let before = std::fs::symlink_metadata(fake.state())
@@ -5648,7 +5697,7 @@ mod tests {
                 ),
                 "{i}"
             );
-            assert_eq!(*fake.inputs.borrow(), ["a"], "{i}");
+            assert_eq!(*fake.inputs.borrow(), [flush_form(&a)], "{i}");
             let after = std::fs::symlink_metadata(fake.state())
                 .ok()
                 .map(|m| m.ino());
@@ -5827,9 +5876,10 @@ mod tests {
         assert_eq!(text(&fake.table_file()), file_text());
     }
 
-    /// Texts of a table file that are not whole. With `flush table`, the first ones would leave a
-    /// loaded chain with its drop policy and no rule.
-    fn cut_texts() -> Vec<String> {
+    /// Texts of a table file that no recipe writes. With `flush table`, the first ones would leave a
+    /// loaded chain with its drop policy and no rule. The last one reads a file that the account of the
+    /// firewall fix cannot read.
+    fn other_texts() -> Vec<String> {
         let whole = file_text();
         let head = table_file_text("seawall-p1", "");
         vec![
@@ -5841,35 +5891,27 @@ mod tests {
             firewall_rules("seawall-p1", 22, "10.0.0.1"),
             "junk\n".to_string(),
             String::new(),
+            format!("{whole}include \"/etc/shadow\"\n"),
         ]
     }
 
-    /// `nft` gets such a text as written. It refuses the text, or it removes the table, and then the
-    /// check after the load names it.
     #[test]
-    fn load_tables_never_flushes_for_a_text_that_is_not_whole() {
-        for cut in cut_texts() {
-            for (nft, list) in [(1, 0), (0, 1)] {
-                let fake = Fake::new("load-cut")
-                    .with_tables(&[("seawall-p1.nft", &cut)])
-                    .with_marks(&[P])
-                    .reply(NFT, &[(nft, "")])
-                    .reply("nft list table inet seawall-p1", &[(list, "")]);
-                let port = if cut.contains("tcp dport 22 ip saddr") {
-                    "port 22"
-                } else {
-                    "port unknown"
-                };
-                let reason =
-                    format!("cannot load the tables seawall-p1 ({port}, nft did not load it)");
-                assert_eq!(load_tables(&fake), fail(1, &reason), "{cut:?}");
-                assert_eq!(
-                    *fake.inputs.borrow(),
-                    vec![cut.as_str(); LOAD_TRIES],
-                    "{cut:?}"
-                );
-                assert_eq!(text(&fake.table_file()), cut);
-            }
+    fn load_tables_gives_nft_no_text_that_no_recipe_writes() {
+        for other in other_texts() {
+            let fake =
+                with_plans("load-other", &["a", P]).with_tables(&[("seawall-p1.nft", &other)]);
+            let port = if other.contains("tcp dport 22 ip saddr") {
+                "port 22"
+            } else {
+                "port unknown"
+            };
+            let reason = format!(
+                "cannot load the tables seawall-p1 ({port}, the file is not one that the fix writes)"
+            );
+            assert_eq!(load_tables(&fake), fail(1, &reason), "{other:?}");
+            let a = flush_form(&text_of("seawall-a"));
+            assert_eq!(*fake.inputs.borrow(), [a], "{other:?}");
+            assert_eq!(text(&fake.table_file()), other);
         }
     }
 
@@ -5951,14 +5993,14 @@ mod tests {
             *fake.inputs.borrow(),
             [format!("{INCLUDE}{}", part("seawall-a"))]
         );
-        for cut in cut_texts() {
+        for other in other_texts() {
             let fake =
-                with_plans("ruleset-cut", &["a", P]).with_tables(&[("seawall-p1.nft", &cut)]);
-            assert_eq!(load_ruleset(&fake, Some(RULESET)), Ok(()), "{cut:?}");
+                with_plans("ruleset-other", &["a", P]).with_tables(&[("seawall-p1.nft", &other)]);
+            assert_eq!(load_ruleset(&fake, Some(RULESET)), Ok(()), "{other:?}");
             assert_eq!(
                 *fake.inputs.borrow(),
                 [format!("{INCLUDE}{}", part("seawall-a"))],
-                "{cut:?}"
+                "{other:?}"
             );
         }
     }
@@ -7271,18 +7313,29 @@ mod tests {
         }
     }
 
+    /// The kind of the firewall fix does not count for the other two, because its folders belong to
+    /// another account. The service of that fix sees only the names of the other two.
     #[test]
     fn a_plan_id_with_a_saved_state_in_another_kind_is_in_use() {
+        let in_use = || fail(3, "plan p1 already has a saved state");
         for saved in Kind::ALL {
             for kind in Kind::ALL {
                 let fake = step_machine(kind).with_saved_in(saved, &[("step", "x\n")]);
-                assert_eq!(
-                    apply_kind(&fake, kind),
-                    fail(3, "plan p1 already has a saved state"),
-                    "{saved:?} {kind:?}"
-                );
+                let result = apply_kind(&fake, kind);
+                if saved == Kind::Firewall && kind != Kind::Firewall {
+                    assert_eq!(result, Ok(()), "{kind:?}");
+                    assert_eq!(fake.listed(), [kind, saved]);
+                    continue;
+                }
+                assert_eq!(result, in_use(), "{saved:?} {kind:?}");
                 assert!(fake.calls().is_empty());
             }
+        }
+        for name in [Kind::Ssh, Kind::Account] {
+            let fake = step_machine(Kind::Firewall).with_name(name);
+            std::fs::create_dir_all(fake.kind(name)).unwrap();
+            assert_eq!(apply_kind(&fake, Kind::Firewall), in_use(), "{name:?}");
+            assert!(fake.calls().is_empty());
         }
     }
 
@@ -7364,19 +7417,19 @@ mod tests {
         assert_eq!(fake.listed(), [Kind::Ssh]);
 
         // One is reversed and the other one changes nothing: the target is not as before.
-        let table = [
-            ("step", "firewall_restrict_port 22 10.0.0.1\n"),
-            ("table", "seawall-p1\n"),
-        ];
-        let fake = undo_machine("ssh-copy", true).with_saved_in(Kind::Firewall, &table);
-        let held = hold(&fake.tables_lock());
-        let reason = lock_reason(&fake.tables_lock());
-        assert_eq!(reverse(&fake, P), fail(2, &reason));
-        assert_undone(&fake, "ssh-copy", "lock");
-        assert_eq!(fake.listed(), [Kind::Firewall]);
+        let fake = both(&account);
+        let folder = fake.kind(Kind::Account);
+        fsops::read_only::set(&[&folder]);
+        let results = [reverse(&fake, P), reverse(&fake, P)];
+        fsops::read_only::set(&[]);
+        let reason = format!(
+            "{} is on a read-only file system or cannot be opened",
+            folder.display()
+        );
         // Alone, the same failure exits 1.
-        assert_eq!(reverse(&fake, P), fail(1, &reason));
-        drop(held);
+        assert_eq!(results, [fail(2, &reason), fail(1, &reason)]);
+        assert_undone(&fake, "ssh-copy", "read-only");
+        assert_eq!(fake.listed(), [Kind::Account]);
 
         // Both fail: the highest exit code and every reason.
         let fake = both(&[("step", "x\n")]);
@@ -7390,6 +7443,36 @@ mod tests {
         );
         assert_eq!(result, fail(2, &reasons));
         assert_eq!(fake.listed(), [Kind::Ssh, Kind::Account]);
+    }
+
+    /// The account of the firewall fix can put any entry into the folders of its kind. An SSH or account
+    /// fix with the same plan id ends as without it, and a run on the entry itself does not wait.
+    #[test]
+    fn nothing_in_the_folders_of_the_firewall_kind_changes_another_fix() {
+        let planted = |fake: &Fake| {
+            let folder = fake.kind(Kind::Firewall).join(P);
+            std::fs::create_dir_all(&folder).unwrap();
+            let pipe = folder.join("reverse-failed");
+            rustix::fs::mkfifoat(
+                rustix::fs::CWD,
+                &pipe,
+                rustix::fs::Mode::from_raw_mode(0o600),
+            )
+            .unwrap();
+        };
+        for kind in [Kind::Ssh, Kind::Account] {
+            let name = undo_name(kind);
+            let fake = undo_machine(name, true).with_name(Kind::Firewall);
+            planted(&fake);
+            assert_eq!(confirm(&fake, P), Ok(()), "{kind:?}");
+            assert_eq!(reverse(&fake, P), Ok(()), "{kind:?}");
+            assert_undone(&fake, name, "planted");
+            assert_eq!(fake.listed(), [Kind::Firewall]);
+            assert_eq!(
+                reverse(&fake, P),
+                fail(2, "the saved state of p1 has no step file")
+            );
+        }
     }
 
     // --- the names of the waiting plans ---------------------------------------------------------
@@ -7944,6 +8027,7 @@ mod tests {
 # So have the runs of apply of the firewall step: the table folder comes before the saved state.\n\
 # The undo of the firewall step tries the delete of its table again, and has reasons of its own.\n\
 # Its timer has units of its own, and starts the installed service of the undo.\n\
+# A load gives nft no text that no recipe writes, so the empty table file has a reason of its own.\n\
 # The test calls_and_files_are_those_of_the_old_list of src/write.rs compares the helper with it.\n\
 # A sync shows as \"sync <path>\", the temporary folder as <root>. A fault shows what comes after it.\n";
 
