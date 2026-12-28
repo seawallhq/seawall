@@ -521,26 +521,23 @@ impl ServerRules {
 pub(crate) struct Named<'a> {
     pub path: &'a CleanPath,
     pub folder: bool,
-    pub key: Option<&'a str>,
 }
 
 impl Rule {
     /// The places in the tree that the rule names.
     pub(crate) fn named(&self) -> Vec<Named<'_>> {
-        let place = |path, folder, key| Named { path, folder, key };
+        let place = |path, folder| Named { path, folder };
         match self {
-            Rule::Folder(path) | Rule::HomeFolder(path) => vec![place(path, true, None)],
-            Rule::Kind { folder, kind: _ } => vec![place(folder, true, None)],
-            Rule::File(path) | Rule::HomeFile(path) => vec![place(path, false, None)],
-            Rule::Keep(at) | Rule::SecretAt(at) => vec![place(&at.file, false, Some(&at.key))],
+            Rule::Folder(path) | Rule::HomeFolder(path) => vec![place(path, true)],
+            Rule::Kind { folder, kind: _ } => vec![place(folder, true)],
+            Rule::File(path) | Rule::HomeFile(path) => vec![place(path, false)],
+            Rule::Keep(at) | Rule::SecretAt(at) => vec![place(&at.file, false)],
             Rule::NotSecret {
                 file,
-                key,
+                key: _,
                 value: _,
-            } => vec![place(file, false, key.as_deref())],
-            Rule::Pair(one, other) => [one, other]
-                .map(|at| place(&at.file, false, Some(at.key.as_str())))
-                .into(),
+            } => vec![place(file, false)],
+            Rule::Pair(one, other) => [one, other].map(|at| place(&at.file, false)).into(),
             Rule::Own(_) | Rule::KeepName(_) | Rule::Archive(_) => Vec::new(),
         }
     }

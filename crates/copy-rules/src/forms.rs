@@ -21,9 +21,60 @@ pub fn has_private_key(text: &str) -> bool {
         })
 }
 
-/// Whether the bytes of a file hold a private key. A text of two bytes for each letter, as Windows
+/// The first bytes of a Java key store in its two forms, and of a KeePass database.
+const KEY_STORES: [&[u8]; 3] = [
+    b"\xfe\xed\xfe\xed",
+    b"\xce\xce\xce\xce",
+    b"\x03\xd9\xa2\x9a",
+];
+
+/// The tag, the content and the rest behind the first DER value of the bytes.
+fn der(bytes: &[u8]) -> Option<(u8, &[u8], &[u8])> {
+    let (&tag, bytes) = bytes.split_first()?;
+    let (&first, bytes) = bytes.split_first()?;
+    let (length, bytes) = match first {
+        0..=0x7f => (usize::from(first), bytes),
+        0x81..=0x84 => {
+            let (length, bytes) = bytes.split_at_checked(usize::from(first & 0x7f))?;
+            let length = length.iter().fold(0, |sum, &b| sum << 8 | usize::from(b));
+            (length, bytes)
+        }
+        _ => return None,
+    };
+    let (content, rest) = bytes.split_at_checked(length)?;
+    Some((tag, content, rest))
+}
+
+/// Whether the bytes start with a private key in DER: PKCS#1, PKCS#8, SEC1 or PKCS#12. All but an
+/// encrypted PKCS#8 key start with a version of one byte. A certificate and a public key do not.
+fn is_der_key(bytes: &[u8]) -> bool {
+    const INTEGER: u8 = 0x02;
+    const OCTETS: u8 = 0x04;
+    const NAME: u8 = 0x06;
+    const SEQUENCE: u8 = 0x30;
+    let Some((SEQUENCE, content, _)) = der(bytes) else {
+        return false;
+    };
+    let Some((tag, first, rest)) = der(content) else {
+        return false;
+    };
+    let second = der(rest).map(|(tag, _, _)| tag);
+    match tag {
+        INTEGER => {
+            matches!(first, [0 | 1 | 3]) && matches!(second, Some(INTEGER | OCTETS | SEQUENCE))
+        }
+        SEQUENCE => first.first() == Some(&NAME) && second == Some(OCTETS),
+        _ => false,
+    }
+}
+
+/// Whether the bytes of a file hold a private key: one in text form anywhere, or a file that is a
+/// key or a key store in binary form. A text of two bytes for each letter, as Windows
 /// programs write it, has a zero byte beside each ASCII letter, so the zero bytes are also left out.
 pub(crate) fn file_has_private_key(bytes: &[u8]) -> bool {
+    if is_der_key(bytes) || KEY_STORES.iter().any(|store| bytes.starts_with(store)) {
+        return true;
+    }
     if has_private_key(&String::from_utf8_lossy(bytes)) {
         return true;
     }

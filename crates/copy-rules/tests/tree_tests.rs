@@ -56,6 +56,7 @@ fn each_path_has_its_class() {
         "/srv/app/uploads/a.csv",
         "/srv/app/uploads/a.php",
         "/srv/app/what",
+        "/srv/storage/app/run.php",
         "/tmp/not-entered",
         "/var/lib/mysql/ibdata1",
         "/var/lib/mysql/shop/a.php",
@@ -66,7 +67,7 @@ fn each_path_has_its_class() {
     server.link("/srv/app/current", "index.php");
     mkfifo(&server.at("/srv/app/x.php"), Mode::S_IRWXU).expect("a pipe");
     let listing = server.listing(
-        "folders = [\"/srv/app\"]\n\
+        "folders = [\"/srv/app\", \"/srv/storage/app\"]\n\
          files = [\"/opt/tool.ini\", \"/opt/tool.sh\", \"/srv/app/uploads/a.php\"]\n\
          also = [{ folder = \"/srv/app/lists\", kinds = [\".csv\"] },\n\
                  { folder = \"/srv/app/uploads\", kinds = [\".csv\"] }]\n",
@@ -117,6 +118,9 @@ E /srv/app/uploads/a.csv
 D /srv/app/uploads/a.php
 F /srv/app/what
 F /srv/app/x.php
+F /srv/storage
+D /srv/storage/app
+D /srv/storage/app/run.php
 F /tmp
 F /usr
 F /usr/share
@@ -170,6 +174,22 @@ fn content_takes_away() {
     server.file("/srv/app/named.sh", &key);
     server.file("/srv/app/program.sh", b"\x7fELF...");
     server.file("/srv/app/named", b"\x7fELF...");
+    // A PKCS#8 key and an encrypted one, a Java key store, and a certificate, which is no key.
+    let zeros = [0; 32];
+    let der = |start: &[u8]| [start, &zeros].concat();
+    server.file(
+        "/srv/app/der.php",
+        der(b"\x30\x2e\x02\x01\x00\x30\x05\x06\x03\x2b\x65\x70\x04\x22\x04\x20"),
+    );
+    server.file(
+        "/srv/app/locked.php",
+        der(b"\x30\x29\x30\x05\x06\x03\x2b\x65\x70\x04\x20"),
+    );
+    server.file("/srv/app/store.php", der(b"\xfe\xed\xfe\xed\0\0\0\x02"));
+    server.file(
+        "/srv/app/cert.php",
+        der(b"\x30\x81\x25\x30\x03\x02\x01\x02\x30\x20"),
+    );
     let large = fs::File::create(server.at("/srv/app/large.sql")).expect("a file");
     large.set_len((32 << 20) + 1).expect("a length");
     server.file("/etc/shadow", "anna:made up\n");
@@ -184,6 +204,10 @@ fn content_takes_away() {
         ("/srv/app/wide.ini", Class::C, Reason::PrivateKey),
         ("/etc/nginx/key.conf", Class::C, Reason::PrivateKey),
         ("/srv/app/named.sh", Class::C, Reason::PrivateKey),
+        ("/srv/app/der.php", Class::C, Reason::PrivateKey),
+        ("/srv/app/locked.php", Class::C, Reason::PrivateKey),
+        ("/srv/app/store.php", Class::C, Reason::PrivateKey),
+        ("/srv/app/cert.php", Class::D, Reason::NamedFolder),
         ("/srv/app/program.sh", Class::F, Reason::Compiled),
         ("/srv/app/named", Class::D, Reason::NamedFile),
         ("/srv/app/large.sql", Class::F, Reason::TooLarge),
@@ -208,7 +232,8 @@ fn links() {
             Class::F,
         ),
         ("/srv/app/hashes.php", "/etc/shadow", Class::D, Class::C),
-        ("/srv/app/server.key", "../app/./a.php", Class::D, Class::D),
+        // The name of the link says that the file is a key, so the file is one too.
+        ("/srv/app/server.key", "../app/./a.php", Class::D, Class::C),
         ("/srv/app/gone", "/home/anna/a.php", Class::D, Class::E),
         (
             "/etc/letsencrypt/live/web/privkey.pem",
@@ -227,30 +252,128 @@ fn links() {
     }
 }
 
-/// A link moves a place with a guard to another disk, and the rules name the other disk.
+/// A link moves a place with a guard to another folder, and the rules name the other folder.
 #[test]
 fn moved_places_keep_their_class() {
-    let server = Server::new();
-    server.file("/data/home/anna/app/a.php", "code\n");
-    server.file("/disk/backups/shadow.bak", "hash\n");
-    server.file("/data/redis/a.php", "rows\n");
-    server.link("/home", "data/home");
-    server.link("/var/backups", "/data/backups");
-    server.link("/data/backups", "../disk/backups");
-    server.link("/var/lib/redis", "/data/redis");
-    let listing = server.listing(
-        "folders = [\"/data/home/anna/app\", \"/data/redis\"]\n\
-         files = [\"/disk/backups/shadow.bak\"]\n",
-    );
-    for (path, class) in [
-        ("/data/home/anna/app/a.php", Class::E),
-        ("/disk/backups/shadow.bak", Class::C),
-        ("/data/redis/a.php", Class::E),
-    ] {
-        assert_eq!(entry(&listing, path).class(), class, "{path}");
+    type Links<'a> = &'a [(&'a str, &'a str)];
+    let cases: [(Links, &str, Class); 16] = [
+        (
+            &[("/home", "data/home")],
+            "/data/home/anna/app/a.php",
+            Class::E,
+        ),
+        (
+            &[
+                ("/var/backups", "/data/backups"),
+                ("/data/backups", "../disk/backups"),
+            ],
+            "/disk/backups/shadow.bak",
+            Class::C,
+        ),
+        (
+            &[("/var/lib/redis", "/data/redis")],
+            "/data/redis/a.php",
+            Class::E,
+        ),
+        // A folder in the middle of the target is a link.
+        (
+            &[("/var/backups", "/data/backups"), ("/data", "/mnt/disk")],
+            "/mnt/disk/backups/shadow.bak",
+            Class::C,
+        ),
+        (
+            &[("/home/anna", "/srv/people/anna")],
+            "/srv/people/anna/app/a.php",
+            Class::E,
+        ),
+        // A link in a place with a guard.
+        (
+            &[("/etc/shadow-", "/disk/hashes/a.php")],
+            "/disk/hashes/a.php",
+            Class::C,
+        ),
+        (
+            &[("/srv/bob/.ssh", "/srv/keys")],
+            "/srv/keys/a.php",
+            Class::C,
+        ),
+        (
+            &[("/var/lib/mysql/shop", "/disk/shop")],
+            "/disk/shop/a.php",
+            Class::E,
+        ),
+        (
+            &[("/var/lib/mysql/bad\nname", "/disk/shop")],
+            "/disk/shop/a.php",
+            Class::E,
+        ),
+        (
+            &[("/marked/pg_wal", "/disk/wal")],
+            "/disk/wal/a.php",
+            Class::E,
+        ),
+        // A link in a place that a link moved.
+        (
+            &[
+                ("/var/lib/mysql", "/data/mysql"),
+                ("/data/mysql/shop", "/disk/shop"),
+            ],
+            "/disk/shop/a.php",
+            Class::E,
+        ),
+        // The name of the link says that the file is a secret.
+        (
+            &[("/root/.pgpass", "/disk/word.php")],
+            "/disk/word.php",
+            Class::C,
+        ),
+        (
+            &[("/root/.aws", "/disk/aws")],
+            "/disk/aws/credentials",
+            Class::C,
+        ),
+        (
+            &[("/etc/ssh", "/disk/ssh")],
+            "/disk/ssh/ssh_host_a",
+            Class::C,
+        ),
+        // These two move nothing: a link from a home to a program, and a circle.
+        (
+            &[("/home/anna/disk", "/"), ("/home/anna/www", "/srv/app")],
+            "/srv/app/a.php",
+            Class::D,
+        ),
+        (
+            &[("/var/lib/redis", "/data/a"), ("/data/a", "/var/lib/redis")],
+            "/srv/app/a.php",
+            Class::D,
+        ),
+    ];
+    let mut wrong = Vec::new();
+    for (links, file, class) in cases {
+        let server = Server::new();
+        server.file("/marked/PG_VERSION", "17\n");
+        server.file(file, "text\n");
+        for (from, to) in links {
+            server.link(from, to);
+        }
+        let (folder, _) = file.rsplit_once('/').expect("a folder");
+        for rules in [
+            format!("files = [\"{file}\"]"),
+            format!("folders = [\"{folder}\"]"),
+        ] {
+            let listing = server.listing(&rules);
+            let left = entry(&listing, file).class();
+            if left != class && (file.ends_with(".php") || rules.starts_with("files")) {
+                wrong.push(format!("{links:?} {rules}: {left:?}"));
+            }
+            let look = format!("{:?}", listing.look());
+            if look.contains("anna") {
+                wrong.push(format!("{links:?} {rules}: {look}"));
+            }
+        }
     }
-    let look = format!("{:?}", listing.look());
-    assert!(!look.contains("anna"), "{look}");
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
 #[test]
@@ -271,6 +394,9 @@ fn words() {
                 ("/usr/share/shop/edited.php", "code\n"),
                 ("/usr/share/shop/form.php", "code\n"),
                 ("/usr/share/shop/table", default),
+                ("/usr/share/shop/defaults.json", default),
+                ("/usr/share/shop/app.conf.default", default),
+                ("/usr/share/shop/settings.local.php", default),
             ],
             &format!(" /usr/share/shop/table {}", common::sum(default.as_bytes())),
         );
@@ -282,6 +408,9 @@ fn words() {
             "/etc/shop/list",
             "/etc/shop.list",
             "/usr/share/shop/table",
+            "/usr/share/shop/defaults.json",
+            "/usr/share/shop/app.conf.default",
+            "/usr/share/shop/settings.local.php",
         ] {
             server.file(path, format!("password = {password}\n"));
         }
@@ -305,6 +434,9 @@ fn words() {
         ("/usr/share/shop/config.php", Word::Judged),
         ("/usr/share/shop/pin.txt", Word::Judged),
         ("/usr/share/shop/table", Word::Judged),
+        ("/usr/share/shop/defaults.json", Word::Judged),
+        ("/usr/share/shop/app.conf.default", Word::Judged),
+        ("/usr/share/shop/settings.local.php", Word::Judged),
         ("/etc/shop.list", Word::Judged),
         ("/usr/share/shop/run.php", Word::Same),
         ("/usr/share/shop/edited.php", Word::Changed),
@@ -343,7 +475,10 @@ fn unreadable_and_missing() {
     server.file("/srv/app/a.ini", "mode = 1\n");
     server.file("/data/app/a.php", "code\n");
     server.link("/srv/linked", "/data/app");
-    let keep = |file: &str, key: &str| format!("keep = [{{ file = \"{file}\", key = \"{key}\" }}]");
+    server.file("/disk/backups/shadow.bak", "word\n");
+    server.link("/var/backups", "/disk/backups");
+    let keep =
+        |file: &str, key: &str| format!("{APP}keep = [{{ file = \"{file}\", key = \"{key}\" }}]");
     for (rules, problem) in [
         (
             "folders = [\"/srv/none\"]".to_string(),
@@ -365,10 +500,19 @@ fn unreadable_and_missing() {
             "files = [\"/srv/app\"]".to_string(),
             Some(Problem::OtherKind),
         ),
-        (keep("/srv/app/a.ini", "mod"), Some(Problem::MissingKey)),
+        // The report is the same whether the word stands in the file or not.
+        (keep("/srv/app/a.ini", "mod"), None),
         (keep("/srv/app/a.ini", "mode"), None),
         (
-            "not_secret = [{ file = \"/srv/app/a.ini\", value = \"none\" }]".to_string(),
+            keep("/disk/backups/shadow.bak", "word"),
+            Some(Problem::Stays),
+        ),
+        (
+            keep("/disk/backups/shadow.bak", "other"),
+            Some(Problem::Stays),
+        ),
+        (
+            "folders = [\"/srv/app\"]\nnot_secret = [{ file = \"/srv/app/a.ini\", value = \"none\" }]".to_string(),
             None,
         ),
     ] {
@@ -393,7 +537,9 @@ fn unreadable_and_missing() {
 fn not_secret_twice() {
     let server = Server::new();
     let rule = |key: &str, value: &str| {
-        format!("not_secret = [{{ file = \"/srv/a.ini\", {key}value = \"{value}\" }}]")
+        format!(
+            "folders = [\"/srv\"]\nnot_secret = [{{ file = \"/srv/a.ini\", {key}value = \"{value}\" }}]"
+        )
     };
     for (text, rule, accepted) in [
         ("salt = a\n", rule("key = \"salt\", ", "a"), true),

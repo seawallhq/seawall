@@ -191,7 +191,7 @@ After the signature, the copy machine starts an empty virtual machine and tests 
 | E. Data: rows, `/home`, uploads, mail, logs, backups, caches | How many, of which type. A person can name one table or one folder that leaves | Made-up data of the same shape |
 | F. Everything else | Folder, ending and number | Nothing. The gap is listed |
 
-*   **No checksum of a file leaves the server**, because a checksum of a file with a short password lets somebody test guesses. "Same" means "as its package installed it", and not "public". A file with a place for a secret is always "judged". That is decided from the path and the rules alone. "Changed" also covers a file for which the package recorded nothing, such as a link. Seawall compares the MD5 that `dpkg` recorded, because `dpkg` records no other checksum. The crate `md-5` computes it.
+*   **No checksum of a file leaves the server**, because a checksum of a file with a short password lets somebody test guesses. "Same" means "as its package installed it", and not "public". A file with a place for a secret is always "judged". That is decided from the path and the rules alone: every file below `/etc` but a few known ones without such a place, and elsewhere a file whose kind or name is on a list of settings. A settings file outside `/etc` with another name, such as `users.txt`, is not recognized, so its word can change with a password in it. "Changed" also covers a file for which the package recorded nothing, such as a link. Seawall compares the MD5 that `dpkg` recorded, because `dpkg` records no other checksum. The crate `md-5` computes it.
 *   **Public is only what the copy machine finds in a signed list** of Debian, of Ubuntu or of an archive that the rules name. The content of a "same" file comes from there and never from the server.
 *   **A look gives names only for files that otherwise leave.** For all others it gives the folder, the ending from a closed list and the number, and never a size. For files that stay because they hold a private key, it gives only the folder and the number too. It does not say whether the server stops a copy.
 *   **Links leave as links.** The reader never opens a link and never walks through one, except from `/bin`, `/sbin`, `/lib`, `/lib32`, `/lib64` and `/libx32` to the folders below `/usr`. The target is judged as a path of its own. The build makes a link only when its target exists in the copy, or when it points to `/dev/null`, which switches a unit off. Every other link is a gap on the list.
@@ -203,14 +203,18 @@ After the signature, the copy machine starts an empty virtual machine and tests 
 2.  A secret store, by its place or by the name of the file: C. A file of a package that only its name makes a secret store, and that lies in no named folder, is A and "judged".
 3.  A raw database folder: E. It is known by its place, or by a file `PG_VERSION`, `ibdata1` or `aria_log_control` in it. No rule opens it.
 4.  A file that the rules name: B when its place or its kind is one of settings, else D.
-5.  A folder of a known framework for uploads, caches, sessions or logs, or a `.git` folder, inside a named folder: E, whatever `also` says.
+5.  A folder of a known framework for uploads, caches, sessions or logs, or a `.git` folder, inside a named folder: E, whatever `also` says. Only the part of the path below the named folder counts.
 6.  A known place of settings: B. A file of a package there is A when it is "same" and has no place for a secret.
 7.  A folder that the rules name: D for program code, settings and the kinds of `also`, E for data and texts, F for every other kind.
 8.  A file of an installed package: A.
 9.  A place for data, such as `/home`, `/var/log` or a volume: E.
 10. Everything else: F.
 
-After that, the content of a file can only take it away. A file with a private key is C. A compiled program that the rules do not name, or a file over 32 MiB, is F. A second name (hard link) of a file in a secret store or a database has the class of the first. When a link moves a secret store, a database or `/home` to another folder, that folder keeps the class of the place.
+After that, the content of a file can only take it away. A file with a private key is C. The key can be in text form anywhere in the file, or the file can be a DER key, a Java key store or a KeePass database. A compiled program that the rules do not name, or a file over 32 MiB, is F. A second name (hard link) of a file in a secret store or a database has the class of the first.
+
+**A link does not open a place.** When a link moves a secret store, a database, a home or a place that is never copied, its target keeps the class of the place. This also holds for a link inside such a place, for a link whose name says that the file is a secret, and when a folder on the way to the target is a link. A home moves only with `/home` itself or with a link directly below it. People also link from their home to a program or to `/`, and such a link must not close the program.
+
+**No report confirms a guess.** Seawall reports a rule whose place is missing or stays. It never reports that the key of a rule is missing from its file, because the word in the rule can be a guess at a secret there.
 
 **The families of systems.** The lists of the installed packages, the form of an archive and the form of its key stand behind one interface, by family. The family of Debian and Ubuntu is built. The Red Hat family is refused.
 

@@ -43,10 +43,11 @@ An unknown key, a second server and a rule that stands twice are errors. The tex
 
 No rule can open these places:
 
-*   A secret store, such as `/etc/shadow`, `/etc/ssl/private`, a `.ssh` folder or a file `*.key`.
+*   A secret store, such as `/etc/shadow`, `/etc/ssl/private`, a `.ssh` folder, a file `*.key` or a key store `*.keystore`.
 *   A raw database folder, such as `/var/lib/mysql`.
 *   A place that is never copied, such as `/proc`, `/tmp` or the state of Seawall.
 *   A folder that holds one of them, such as `/etc` or `/var`.
+*   The place to which a link moves one of them. The parse cannot see such a link. So the rules are accepted, the files stay, and a report names the rule.
 *   `/home` as a whole. A folder below `/home` also needs root on the server.
 
 ## Classes
@@ -78,7 +79,8 @@ let look = listing.look();
 ```
 
 *   `shown_homes` holds the folders below `/home` that root on the server has opened. The caller fills it. A rule for any other place below `/home` is refused.
-*   `listing.reports()` names each rule whose place is missing, is a link or is of another kind.
+*   `listing.reports()` names each rule whose place is missing, stays, is a link or is of another kind. A file that stays because of a private key gets no report, because a look does not name it.
+*   No report says that a key of `keep`, `secret_at`, `not_secret` or `pair` is missing from its file. The word in the rule can be a guess at a secret, and such a report confirms a right guess.
 *   `look` gives the names of the files that leave through `folders`, `files` and `also`. For every other file it gives the folder, the class, the ending from a closed list and the number. Files below a data place count at its top folder. So a look shows no name of a person below `/home`.
 *   An error of `read` can depend on the content of a file, such as a key that stands twice. A program that reads a server treats each error as a stop and does not pass it on.
 
@@ -86,8 +88,11 @@ let look = listing.look();
 
 *   The folder must not change during a read. A live server needs a reader of its own, which is not built yet.
 *   Class B does not say that a parser for the file exists.
-*   The crate looks for private keys in text form only. A password hash or another secret inside a program file is not found. When a token in a program file of a package changes, its word goes from "same" to "changed".
-*   Outside `/etc`, a settings file of a package is "judged" only when its kind or its name is on a list.
+*   A private key in text form is found anywhere in a file. A key in binary form is found by the ending of the file. The start of a DER key, a Java key store and a KeePass database is known too. A key of another binary form under another name, such as a renamed `secring.gpg`, is not found.
+*   A password hash or another secret inside a program file is not found. When a token in a program file of a package changes, its word goes from "same" to "changed".
+*   Outside `/etc`, a settings file of a package is "judged" only when its kind or its name is on a list. `app.conf.default` and every `.json` and `.xml` file are on it. A name such as `users.txt` is not, and its word can go from "same" to "changed" with a password in it.
+*   A link directly below `/home` moves the home of a person to its target. A link deeper in a home moves no home, because people also link from there to a program or to `/`.
+*   A file that a package installed and that is no longer there gets no entry and no word.
 *   A raw database folder outside the fixed places is known only by a file `PG_VERSION`, `ibdata1` or `aria_log_control`. A folder of another database, or a single database file that was copied elsewhere, is not recognized.
 *   Only Debian and Ubuntu are supported. The Red Hat family is refused.
 

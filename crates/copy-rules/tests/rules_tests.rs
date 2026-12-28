@@ -47,6 +47,8 @@ fn rules_refused() {
         ("files = [\"/etc/security/opasswd.old\"]", "secret store"),
         ("files = [\"/srv/app/server.key\"]", "secret store"),
         ("files = [\"/srv/app/.aws/credentials\"]", "secret store"),
+        ("files = [\"/srv/app/release.keystore\"]", "secret store"),
+        ("files = [\"/etc/dropbear/dropbear_rsa_host_key\"]", "secret store"),
         ("keep = [{ file = \"/etc/gshadow\", key = \"a\" }]", "secret store"),
         ("secret_at = [{ file = \"/root/.pgpass\", key = \"a\" }]", "secret store"),
         ("not_secret = [{ file = \"/etc/shadow\", key = \"a\", value = \"b\" }]", "secret store"),

@@ -1,12 +1,12 @@
 //! Reads a folder with the files of a server, and gives each path one class.
 
-use std::collections::HashSet;
-use std::ffi::OsString;
+use std::collections::{HashMap, HashSet};
+use std::ffi::{OsStr, OsString};
 use std::fmt;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 use md5::{Digest, Md5};
 use nix::fcntl::OFlag;
@@ -24,6 +24,8 @@ const MAX_FILE: u64 = 32 << 20;
 const MAX_LIST: u64 = 256 << 20;
 /// The most paths of a tree.
 const MAX_ENTRIES: usize = 5_000_000;
+/// The most links on the way to one path, as in the kernel.
+const MAX_LINKS: usize = 40;
 
 /// Why a tree has no classes. The place is a path of the server or a line of the rules. A program
 /// that reads a server treats every one as a stop and does not pass it on.
@@ -110,12 +112,14 @@ impl Entry {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Problem {
     Missing,
-    MissingKey,
     /// The place is a link, or lies below one, and nothing follows it. The class is the one of the
     /// link's target.
     IsLink(Class),
     /// A folder where the rule names a file, or the other way round.
     OtherKind,
+    /// The place is there, and nothing of it leaves. A file that stays because of a private key gets
+    /// no report, because a look does not name it.
+    Stays,
 }
 
 /// A place of the rules that does not do what its line says.
@@ -138,7 +142,9 @@ impl Listing {
         &self.entries
     }
 
-    /// The places of the rules that are missing, are links or are of another kind, by line.
+    /// The places of the rules that are missing, stay, are links or are of another kind, by line. No
+    /// report says whether a key or a value stands in a file, because the word of a rule can be a
+    /// guess at a secret.
     pub fn reports(&self) -> &[Report] {
         &self.reports
     }
@@ -282,8 +288,8 @@ fn walk(files: &Files) -> Result<Vec<Node>, TreeError> {
     Ok(nodes)
 }
 
-fn find<'a>(nodes: &'a [Node], path: &CleanPath) -> Option<(usize, &'a Node)> {
-    let path = Path::new(path.as_str());
+fn find(nodes: &[Node], path: impl AsRef<Path>) -> Option<(usize, &Node)> {
+    let path = path.as_ref();
     let at = nodes
         .binary_search_by(|node| node.path.as_path().cmp(path))
         .ok()?;
@@ -298,6 +304,55 @@ fn target_of(node: &Node) -> Option<CleanPath> {
         return CleanPath::parse("/")?.target(link);
     }
     node.clean.as_ref()?.target(link)
+}
+
+/// Where a path leads when each link on the way is followed, as the kernel does it: the path after
+/// each link, and the real path last. Empty when no link lies on the way.
+fn follow(nodes: &[Node], path: &Path) -> Vec<CleanPath> {
+    let mut found = Vec::new();
+    let mut links = 0;
+    let mut done = PathBuf::from("/");
+    let mut rest = path.to_path_buf();
+    loop {
+        let mut parts = rest.components();
+        let Some(part) = parts.next() else {
+            break;
+        };
+        let mut after = parts.as_path().to_path_buf();
+        match part {
+            Component::RootDir => done = PathBuf::from("/"),
+            Component::ParentDir => {
+                done.pop();
+            }
+            Component::Normal(name) if done.parent().is_none() && is_merged(name) => {
+                after = Path::new("usr").join(name).join(after);
+            }
+            Component::Normal(name) => {
+                done.push(name);
+                let link = find(nodes, &done).and_then(|(_, node)| node.link.as_ref());
+                if let Some(link) = link {
+                    links += 1;
+                    if links > MAX_LINKS {
+                        return found;
+                    }
+                    after = link.join(after);
+                    let step = CleanPath::of(&done).zip(after.to_str());
+                    found.extend(step.and_then(|(at, text)| at.target(text)));
+                    done.pop();
+                }
+            }
+            Component::CurDir | Component::Prefix(_) => {}
+        }
+        rest = after;
+    }
+    if links > 0 {
+        found.extend(CleanPath::of(&done));
+    }
+    found
+}
+
+fn is_merged(name: &OsStr) -> bool {
+    name.to_str().is_some_and(|name| MERGED.contains(&name))
 }
 
 /// Checks that each merged folder is missing or a link to its folder below `/usr`.
@@ -326,9 +381,9 @@ struct Places<'a> {
     packages: &'a Packages,
     /// The folders that hold a file that only a raw database folder holds.
     databases: HashSet<CleanPath>,
-    /// Where a link leads that is, or lies above, a place with a guard, and the name of that place
-    /// or of the folder above it. So no rule opens such a place through its second name.
-    moved: Vec<(CleanPath, CleanPath)>,
+    /// Where a link moved a place with a guard, and the names of that place. So no rule opens such a
+    /// place through its second name.
+    moved: HashMap<CleanPath, HashSet<CleanPath>>,
 }
 
 impl<'a> Places<'a> {
@@ -343,44 +398,74 @@ impl<'a> Places<'a> {
             .filter(mark)
             .filter_map(|node| node.clean.as_ref()?.parent())
             .collect();
-        let mut names: Vec<CleanPath> = places::guarded()
-            .flat_map(|place| place.upwards().collect::<Vec<_>>())
-            .collect();
-        names.sort();
-        names.dedup();
-        let mut moved = Vec::new();
-        // Each entry is a path in the tree and the name that it has without the links before it.
-        let mut open: Vec<(CleanPath, CleanPath)> = names
-            .iter()
-            .map(|name| (name.clone(), name.clone()))
-            .collect();
-        let mut seen = HashSet::new();
-        while let Some((at, name)) = open.pop() {
-            let target = find(nodes, &at).and_then(|(_, node)| target_of(node));
-            let Some(target) = target.filter(|_| seen.insert((at, name.clone()))) else {
-                continue;
-            };
-            for lower in &names {
-                open.extend(lower.moved(&name, &target).map(|at| (at, lower.clone())));
-            }
-            moved.push((target, name));
-        }
-        moved.sort();
-        moved.dedup();
-        Places {
+        let mut places = Places {
             rules,
             packages,
             databases,
-            moved,
+            moved: HashMap::new(),
+        };
+        for place in places::guarded() {
+            for at in follow(nodes, place.as_ref()) {
+                places.moved.entry(at).or_default().insert(place.clone());
+            }
         }
+        // A link in a place with a guard moves a part of it. Each new place can hold more links.
+        let links: Vec<&Node> = nodes.iter().filter(|node| node.link.is_some()).collect();
+        let mut open = links.clone();
+        while let Some(link) = open.pop() {
+            let guards = places.guards(link);
+            if guards.is_empty() {
+                continue;
+            }
+            for at in follow(nodes, &link.path) {
+                let names = places.moved.entry(at.clone()).or_default();
+                let before = names.len();
+                names.extend(guards.iter().cloned());
+                if names.len() > before {
+                    let first = links.partition_point(|l| l.path.as_path() < at.as_ref());
+                    let below = links[first..].iter();
+                    open.extend(below.take_while(|l| l.path.starts_with(&at)));
+                }
+            }
+        }
+        places
+    }
+
+    /// The names that stand for the guards of a link.
+    fn guards(&self, link: &Node) -> Vec<CleanPath> {
+        // A name that breaks the rules of a path counts as a name in the clean folder above it.
+        let clean = link.clean.clone().or_else(|| {
+            let above = link.path.ancestors().find_map(CleanPath::of)?;
+            CleanPath::parse(&format!("{}/-", above.as_str().trim_end_matches('/')))
+        });
+        let Some(path) = clean else {
+            return Vec::new();
+        };
+        let names = self.names(&path);
+        let mut guards: Vec<&str> = names.iter().flat_map(places::guards).collect();
+        if self.marked(&names) {
+            guards.push(places::ANY_DATABASE);
+        }
+        if !self.packages.contains_key(&path) {
+            guards.extend(places::name_guards(&path));
+        }
+        guards.into_iter().filter_map(CleanPath::parse).collect()
     }
 
     /// The path, and its other names through a link.
     fn names(&self, path: &CleanPath) -> Vec<CleanPath> {
-        let moved = self.moved.iter();
-        std::iter::once(path.clone())
-            .chain(moved.filter_map(|(to, from)| path.moved(to, from)))
-            .collect()
+        let mut names = vec![path.clone()];
+        for above in path.upwards() {
+            let moved = self.moved.get(&above).into_iter().flatten();
+            names.extend(moved.filter_map(|from| path.moved(&above, from)));
+        }
+        names
+    }
+
+    /// Whether one of the names lies in a folder with a mark of a database.
+    fn marked(&self, names: &[CleanPath]) -> bool {
+        let mut above = names.iter().flat_map(CleanPath::upwards);
+        above.any(|folder| self.databases.contains(&folder))
     }
 
     fn in_named_folder(&self, path: &CleanPath, kind: Kind) -> bool {
@@ -405,10 +490,12 @@ impl<'a> Places<'a> {
         if any(places::secret_place) {
             return (Class::C, Reason::SecretPlace);
         }
-        let database =
-            any(places::database) || path.upwards().any(|above| self.databases.contains(&above));
+        let database = any(places::database) || self.marked(&names);
         // The name of a folder says nothing, and neither does the one of a link in a named folder.
         let by_name = kind == Kind::File || (kind == Kind::Link && !named);
+        if kind == Kind::File && names[1..].iter().any(places::secret_name) {
+            return (Class::C, Reason::SecretName);
+        }
         if by_name && places::secret_name(path) {
             if named || !package {
                 return (Class::C, Reason::SecretName);
@@ -431,7 +518,8 @@ impl<'a> Places<'a> {
             let class = if settings { Class::B } else { Class::D };
             return (class, Reason::NamedFile);
         }
-        if named && places::framework_folder(path).is_some() {
+        let mut folders = self.rules.folders.iter();
+        if folders.any(|folder| places::framework_folder(path, folder).is_some()) {
             return (Class::E, Reason::FrameworkData);
         }
         if places::settings_place(path) {
@@ -472,12 +560,17 @@ impl<'a> Places<'a> {
             .filter(|above| self.databases.contains(above))
             .collect();
         tops.extend(places::counted_at(&folder));
-        tops.extend(places::framework_folder(&folder));
-        for (to, from) in &self.moved {
-            let top = folder
-                .moved(to, from)
-                .and_then(|name| places::counted_at(&name));
-            tops.extend(top.map(|top| top.moved(from, to).unwrap_or_else(|| to.clone())));
+        tops.extend(
+            CleanPath::parse("/").and_then(|root| places::framework_folder(&folder, &root)),
+        );
+        for above in folder.upwards() {
+            for from in self.moved.get(&above).into_iter().flatten() {
+                let top = folder
+                    .moved(&above, from)
+                    .and_then(|name| places::counted_at(&name));
+                // The home of one person counts at the folder above it, which does not name them.
+                tops.extend(top.and_then(|top| top.moved(from, &above).or_else(|| above.parent())));
+            }
         }
         tops.into_iter()
             .min_by_key(|top| top.as_str().len())
@@ -596,7 +689,7 @@ impl ServerRules {
         (class, reason): (Class, Reason),
     ) -> Result<(Class, Reason, Option<Word>), TreeError> {
         let package = packages.get(path);
-        if !matches!(class, Class::A | Class::B | Class::D) || node.kind == Kind::Folder {
+        if !leaves(class) || node.kind == Kind::Folder {
             return Ok((class, reason, None));
         }
         let same = || -> Result<bool, TreeError> {
@@ -657,10 +750,10 @@ impl ServerRules {
         let mut reports = Vec::new();
         for line in self.lines() {
             for named in line.rule.named() {
-                let problem = match problem_of(nodes, entries, &named) {
-                    Some(problem) => Some(problem),
-                    None => check_text(files, &line.rule, line.number, &named)?,
-                };
+                let problem = problem_of(nodes, entries, &named);
+                if problem.is_none() {
+                    check_text(files, &line.rule, line.number, entries, &named)?;
+                }
                 reports.extend(problem.map(|problem| Report {
                     line: line.number,
                     problem,
@@ -677,7 +770,11 @@ struct Guarded {
     databases: HashSet<(u64, u64)>,
 }
 
-/// What is wrong with the place of a rule, before its file is read.
+fn leaves(class: Class) -> bool {
+    matches!(class, Class::A | Class::B | Class::D)
+}
+
+/// What is wrong with the place of a rule.
 fn problem_of(nodes: &[Node], entries: &[Entry], named: &Named) -> Option<Problem> {
     let mut above: Vec<CleanPath> = named.path.upwards().collect();
     above.reverse();
@@ -688,7 +785,7 @@ fn problem_of(nodes: &[Node], entries: &[Entry], named: &Named) -> Option<Proble
     if let Some((at, _)) = link {
         return Some(Problem::IsLink(entries[at].target.unwrap_or(Class::F)));
     }
-    let Some((_, node)) = find(nodes, named.path) else {
+    let Some((at, node)) = find(nodes, named.path) else {
         return Some(Problem::Missing);
     };
     let wanted = if named.folder {
@@ -696,40 +793,44 @@ fn problem_of(nodes: &[Node], entries: &[Entry], named: &Named) -> Option<Proble
     } else {
         Kind::File
     };
-    (node.kind != wanted).then_some(Problem::OtherKind)
+    if node.kind != wanted {
+        return Some(Problem::OtherKind);
+    }
+    let stays = !leaves(entries[at].class) && entries[at].reason != Reason::PrivateKey;
+    stays.then_some(Problem::Stays)
 }
 
-/// Looks for the key or the value of a rule in its file.
+/// Refuses a `not_secret` whose key or value stands twice in its file. A file that stays is not read.
 fn check_text(
     files: &Files,
     rule: &Rule,
     line: usize,
+    entries: &[Entry],
     named: &Named,
-) -> Result<Option<Problem>, TreeError> {
-    let value = match rule {
-        Rule::NotSecret { key, value, .. } => key.is_none().then_some(value),
-        _ if named.key.is_none() => return Ok(None),
-        _ => None,
+) -> Result<(), TreeError> {
+    let Rule::NotSecret { key, value, .. } = rule else {
+        return Ok(());
     };
+    let path = named.path.as_ref();
+    let entry = entries.binary_search_by(|entry| entry.path.as_path().cmp(path));
+    if !entry.is_ok_and(|at| leaves(entries[at].class)) {
+        return Ok(());
+    }
     let bytes = files
-        .read_up_to(Path::new(named.path.as_str()), MAX_FILE)?
+        .read_up_to(path, MAX_FILE)?
         .ok_or_else(|| TreeError::rule(line, "the file is larger than 32 MiB"))?;
-    if let Some(value) = value {
-        return if count_value(&bytes, value) > 1 {
-            Err(TreeError::rule(
-                line,
-                "the value stands more than once in the file",
-            ))
-        } else {
-            Ok(None)
-        };
-    }
-    let found = named.key.map_or(0, |key| count_key(&bytes, key));
-    if found > 1 && matches!(rule, Rule::NotSecret { .. }) {
-        return Err(TreeError::rule(
-            line,
+    let (found, reason) = match key {
+        Some(key) => (
+            count_key(&bytes, key),
             "the key stands more than once in the file",
-        ));
+        ),
+        None => (
+            count_value(&bytes, value),
+            "the value stands more than once in the file",
+        ),
+    };
+    if found > 1 {
+        return Err(TreeError::rule(line, reason));
     }
-    Ok((found == 0).then_some(Problem::MissingKey))
+    Ok(())
 }

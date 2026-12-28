@@ -146,6 +146,17 @@ const SETTINGS_NAMES: [&str; 26] = [
     "wp-config.php",
 ];
 
+/// The start of names that say settings, such as `settings.local.php`.
+const SETTINGS_STARTS: [&str; 2] = ["config.", "settings."];
+
+/// Endings of data that can also be settings. They count only for the word of a package file.
+const SETTINGS_DATA: [&str; 2] = ["json", "xml"];
+
+/// Last endings of a file that is made to be copied, such as `app.conf.default`.
+const SAMPLES: [&str; 8] = [
+    "default", "dist", "example", "in", "local", "sample", "template", "tmpl",
+];
+
 const CODE: [&str; 71] = [
     "awk", "bash", "blade", "c", "cc", "cjs", "clj", "coffee", "cpp", "cs", "css", "dart", "eex",
     "ejs", "erb", "erl", "ex", "exs", "go", "gql", "graphql", "groovy", "h", "haml", "hbs", "hpp",
@@ -168,25 +179,17 @@ const COMPILED: [&str; 20] = [
     "pyc", "pyd", "pyo", "rlib", "so", "war", "wasm",
 ];
 
-/// The endings that make a file a secret store by its name.
-const SECRET_ENDINGS: [&str; 6] = ["jks", "key", "keytab", "p12", "pfx", "ppk"];
-
-/// More endings that no line `also` can open, because such a file can be a key as a whole.
-const SECRET_KINDS: [&str; 12] = [
-    "asc", "der", "gpg", "htpasswd", "kdbx", "keystore", "netrc", "npmrc", "p8", "pem", "pgpass",
+/// The endings that make a file a secret store by its name. `.pgpass` alone counts too.
+const SECRET_ENDINGS: [&str; 24] = [
+    "bks", "der", "gpg", "htpasswd", "jceks", "jks", "kdb", "kdbx", "key", "keystore", "keytab",
+    "netrc", "npmrc", "p12", "p8", "pfx", "pgp", "pgpass", "pk8", "pkcs12", "pkcs8", "ppk", "pvk",
     "pypirc",
 ];
 
-const SECRET_NAMES: [&str; 8] = [
-    ".git-credentials",
-    ".htpasswd",
-    ".my.cnf",
-    ".netrc",
-    ".npmrc",
-    ".pgpass",
-    ".pypirc",
-    "credential.secret",
-];
+/// More endings that no line `also` can open. The text of such a file says whether it is a key.
+const SECRET_KINDS: [&str; 2] = ["asc", "pem"];
+
+const SECRET_NAMES: [&str; 3] = [".git-credentials", ".my.cnf", "credential.secret"];
 
 /// Token files that count only in their folder.
 const SECRET_PAIRS: [(&str, &str); 3] = [
@@ -302,11 +305,15 @@ fn is_env(name: &str) -> bool {
 
 /// The kind of a file by its name.
 pub(crate) fn file_kind(path: &CleanPath) -> FileKind {
-    let name = path.name().to_ascii_lowercase();
-    if is_env(&name) {
+    kind_of(&path.name().to_ascii_lowercase())
+}
+
+/// The kind of a file name in lower case.
+fn kind_of(name: &str) -> FileKind {
+    if is_env(name) {
         return FileKind::Settings;
     }
-    let ending = ending(&name);
+    let ending = ending(name);
     let is = |kind: &&str| ending.as_deref() == Some(kind);
     for setting in &SETTINGS {
         match setting {
@@ -320,7 +327,7 @@ pub(crate) fn file_kind(path: &CleanPath) -> FileKind {
         FileKind::Code
     } else if DATA.iter().any(&is) {
         FileKind::Data
-    } else if COMPILED.iter().any(&is) || is_library(&name) {
+    } else if COMPILED.iter().any(&is) || is_library(name) {
         FileKind::Compiled
     } else {
         FileKind::Unknown
@@ -383,7 +390,11 @@ pub(crate) fn settings_place(path: &CleanPath) -> bool {
 
 /// Whether the path has a settings place or a settings kind.
 pub(crate) fn is_settings(path: &CleanPath) -> bool {
-    settings_place(path) || matches!(file_kind(path), FileKind::Settings | FileKind::Unit)
+    settings_place(path) || settings_kind(&path.name().to_ascii_lowercase())
+}
+
+fn settings_kind(name: &str) -> bool {
+    matches!(kind_of(name), FileKind::Settings | FileKind::Unit)
 }
 
 /// Whether a package file has a place for a secret, by its path alone.
@@ -392,10 +403,16 @@ pub(crate) fn may_hold_secret(path: &CleanPath, conffile: bool) -> bool {
         return false;
     }
     let name = path.name().to_ascii_lowercase();
+    let ending = ending(&name);
+    let is = |list: &[&str]| ending.as_deref().is_some_and(|e| list.contains(&e));
+    let stem = name.rsplit_once('.').map_or("", |(stem, _)| stem);
     conffile
         || path.within("/etc")
         || is_settings(path)
         || SETTINGS_NAMES.contains(&name.as_str())
+        || SETTINGS_STARTS.iter().any(|start| name.starts_with(start))
+        || is(&SETTINGS_DATA)
+        || (is(&SAMPLES) && settings_kind(stem))
         || secret_place(path)
         || secret_name(path)
 }
@@ -446,6 +463,7 @@ pub(crate) fn secret_name(path: &CleanPath) -> bool {
                 .is_some_and(|tail| !tail.starts_with(|c: char| c.is_ascii_alphabetic()))
         })
     });
+    let host_key = name.starts_with("dropbear_") && name.ends_with("_host_key");
     // `.key` alone is a name without an ending.
     let ends = SECRET_ENDINGS.iter().any(|ending| {
         name.strip_suffix(ending)
@@ -453,7 +471,8 @@ pub(crate) fn secret_name(path: &CleanPath) -> bool {
     });
     let folder = path.parent();
     let folder = folder.as_ref().map_or("", CleanPath::name);
-    key || ends
+    key || host_key
+        || ends
         || SECRET_NAMES.contains(&name.as_str())
         || SECRET_PAIRS.contains(&(folder, name.as_str()))
 }
@@ -467,12 +486,13 @@ pub(crate) fn data_place(path: &CleanPath) -> bool {
     DATA_PLACES.iter().any(|place| path.within(place))
 }
 
-/// The folder of a framework for uploads, caches, sessions or logs that holds the path.
-pub(crate) fn framework_folder(path: &CleanPath) -> Option<CleanPath> {
-    let mut above: Vec<CleanPath> = path.upwards().collect();
+/// The folder of a framework for uploads, caches, sessions or logs that holds the path. Only the
+/// parts of the path below the folder `top` count.
+pub(crate) fn framework_folder(path: &CleanPath, top: &CleanPath) -> Option<CleanPath> {
+    let mut above: Vec<CleanPath> = path.upwards().filter(|a| a.within(top.as_str())).collect();
     above.reverse();
     above.into_iter().find(|folder| {
-        let parts: Vec<&str> = folder.parts().collect();
+        let parts: Vec<&str> = folder.parts().skip(top.parts().count()).collect();
         FRAMEWORK_DATA.iter().any(|end| parts.ends_with(end))
     })
 }
@@ -520,7 +540,42 @@ pub(crate) fn file_refusal(file: &CleanPath) -> Option<&'static str> {
 
 /// The places with a guard that a link can move to another folder.
 pub(crate) fn guarded() -> impl Iterator<Item = CleanPath> {
-    let places = SECRET_PLACES.iter().chain(&HASH_FOLDERS);
-    let places = places.chain(&DATABASES).chain(&SEAWALL_IN).chain([&HOME]);
+    let places = SECRET_PLACES.iter().chain(&HASH_FOLDERS).chain(&DATABASES);
+    let places = places.chain(&NEVER).chain(&SEAWALL_IN);
+    let places = places.chain([&HOME, &"/etc/ssh"]);
     places.filter_map(|place| CleanPath::parse(place))
+}
+
+/// The name that stands for every raw database folder.
+pub(crate) const ANY_DATABASE: &str = "/var/lib/mysql";
+
+/// One name for each guard that holds at the path. What a link in a guarded place leads to has the
+/// guard as a whole, so a fixed name is enough, and links in a circle give no new names.
+///
+/// Only a link directly below `/home` moves the home of a person. People also link from their home to
+/// a program or to `/`.
+pub(crate) fn guards(path: &CleanPath) -> impl Iterator<Item = &'static str> {
+    let home = path.parent().is_some_and(|above| above.as_str() == HOME);
+    let guards = [
+        (never(path), "/proc"),
+        (secret_place(path), "/etc/ssl/private"),
+        (database(path), ANY_DATABASE),
+        (home, "/home/-"),
+    ];
+    guards
+        .into_iter()
+        .filter_map(|(holds, name)| holds.then_some(name))
+}
+
+/// The names that stand for what the name of a link says: a secret file, or a folder with a token
+/// file in it.
+pub(crate) fn name_guards(path: &CleanPath) -> impl Iterator<Item = &'static str> {
+    let folder = match path.name() {
+        ".aws" => Some("/.aws"),
+        ".docker" => Some("/.docker"),
+        ".kube" => Some("/.kube"),
+        _ => None,
+    };
+    let file = secret_name(path).then_some("/-.key");
+    file.into_iter().chain(folder)
 }
