@@ -290,7 +290,7 @@ The journeys of custom profiles, exceptions, benchmarks and packages are in the 
 | Distributions | Debian 13, Debian 12, Ubuntu 24.04 LTS and Ubuntu 22.04 LTS, then Ubuntu 26.04 LTS, Debian 11 and Ubuntu 20.04 LTS. The helper runs on Debian 11 and Ubuntu 20.04 LTS too. `boot-os-supported` runs on every Debian and Ubuntu release, and on RHEL, Rocky Linux and AlmaLinux 9 and 10. Release 8, CentOS Stream, Fedora, Oracle Linux and Amazon Linux get the answer of an unknown distribution | Base design. Q7. "Decided on 2026-12-22" |
 | Helper | One static Rust binary per architecture, same modes, arguments and exit codes as the shell helper, plus exit 3 for `apply` | Q1 |
 | Helper dependencies | `std`, `rustix`, `sha2`, `ed25519-dalek` and `crates/protocol`. `#![forbid(unsafe_code)]` in its own code. `panic = "abort"` | Owner. `ed25519-dalek` follows from signed plans |
-| Shared crate | `crates/protocol`: facts, argument rules, value forms, output limits, step types, tables, health types, parsers, Debian version order, the plan block and its signature check, exit codes. `std`, `sha2` and `ed25519-dalek` | Owner |
+| Shared crate | `crates/protocol`: facts, argument rules, value forms, output limits, step types, tables, health types, parsers, Debian and RPM version order, the plan block and its signature check, exit codes. `std`, `sha2` and `ed25519-dalek` | Owner |
 | Where configuration is parsed | In the helper, with the parsers of `crates/protocol`. Only the normalised value leaves the target | Author: the least data leaves the target, and one parser is tested on every host |
 | Changes need a signature | Every `apply` carries an approver's SSH signature over the plan block. The helper verifies it against keys enrolled on the target | Owner |
 | Guard on every step | Every `apply` takes a guard delay. A boot unit reverses every unconfirmed change before the services it can affect start | Review |
@@ -361,7 +361,7 @@ The changes against the base design:
 
 **Crates.** `crates/helper` (package `helper`, binary `seawall-helper`, following the workspace's short package names) has `src/lib.rs` with every mode as a function and a thin `src/main.rs`.
 `crates/protocol` holds everything that the helper and the tool must agree on.
-The gateway, the executor, the command line and `crates/checks` depend on `crates/protocol`, so the tool and the helper have one copy of every fact, form, table, step type and of Debian version order.
+The gateway, the executor, the command line and `crates/checks` depend on `crates/protocol`, so the tool and the helper have one copy of every fact, form, table, step type and of Debian and RPM version order.
 This replaced the earlier tests that held four copies of the lists equal.
 
 **Same interface.** The modes, argument words, exit codes (0, 1, 2, 64, 3 for `apply` only and 4 for `ask` only, which [seawall.md](seawall.md), "The helper", gives), the one stderr line, the plan id and guard delay forms, the saved-state folder `/var/lib/seawall-target/` with a folder for each kind of fix, the lock, the transient timers `seawall-reverse-<plan id>.timer` and the `reverse-failed` marker stay as the base design and [helper/install.md](../../helper/install.md) define them.
