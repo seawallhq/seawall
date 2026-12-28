@@ -1632,12 +1632,14 @@ The workflow `daily` runs every leg and every test in full once a day and before
 It also calls the workflow `copies`, `.github/workflows/copies.yml`, which prepares the tests of a copy of a server.
 The copy machine is not built yet, so a systemd unit with no work runs in its place.
 The job `kvm` gives this unit `/dev/kvm`, and the job `without-kvm` does not.
-Each job starts one range machine, `debian-default`, as the target, and it has `/dev/kvm` in both jobs, because `range/up.sh` stops without it.
-Each job also has the witness, a network namespace with the addresses of a made-up server, its database and its mail server, which records each packet that comes in.
+Each of the two starts one range machine, `debian-default`, as the target, and it has `/dev/kvm` in both jobs, because `range/up.sh` stops without it.
+Each of the two also has the witness, a network namespace with the addresses of a made-up server, its database and its mail server, which records each packet that comes in.
 The suite `seawall-range-test --suite copies` first shows that the witness sees packets that are sent on purpose, and that a recording without them fails.
 [range/README.md](../../range/README.md), "The witness", describes the network and what a pass does not prove.
-The workflow runs on `ubuntu-24.04` and not on the newest runner image, because Ubuntu 24.04 is the first system that the copy machine supports.
-It moves to `ubuntu-26.04` once the copy machine supports that release.
+These two jobs run on `ubuntu-24.04` and not on the newest runner image, because Ubuntu 24.04 is the first system that the copy machine supports.
+They move to `ubuntu-26.04` once the copy machine supports that release.
+Two more jobs, `shelf (newest)` and `shelf (older)`, start the `default` machines and run the case `copy-shelf` of the range test, which gets their packages from the public archives.
+A run of every case leaves it out, because a slow archive must not stop a change of another part.
 No check of a pull request needs this workflow, but a failed job makes the full run fail, which holds back a release and every heavy merge.
 CI never reaches the owner's first node.
 The SSH range on the first node is for local and builder runs only.
@@ -1785,7 +1787,7 @@ The versions were checked on 2026-12-18.
 | Need | Library | Checked that it exists | Version |
 | --- | --- | --- | --- |
 | SSH client | `russh` | Yes | 0.66.2 with `default-features = false` and the features `ring`, `cipher-aes-gcm` and `kex-ecdh`. It keeps curve25519 key exchange as the first choice. `kex-ecdh` adds the ECDH key exchanges on the NIST curves P-256, P-384 and P-521, because a server that passes the check `ssh-kex-fips` offers no curve25519. russh leaves them out of its default list, so the clients set their own list (`preferred` in `crates/gateway/src/ssh.rs`). Every client also turns on TCP_NODELAY (`session_config` in the same file), which russh leaves off: a call sends several small messages, and without the option the system holds each one until the target confirms the one before. The feature `kex-dh` stays off: its arithmetic is not constant-time, and its 8192-bit group takes half a second for each connection. So a server that offers only finite-field Diffie-Hellman groups is `unreachable`. The client also keeps chacha20-poly1305, AES-GCM and `ssh-ed25519` keys, with no C build of `aws-lc-rs` |
-| Async runtime | `tokio` | Yes, required by `russh` | 1.55.0, checked on 2026-12-22, with the features `rt`, `net` and `time`, and in the gateway also `sync`, `macros` and `io-util` for the client of the lookup service and the SSH client |
+| Async runtime | `tokio` | Yes, required by `russh` | 1.55.1, checked on 2026-12-28, with the features `rt`, `net` and `time`, and in the gateway also `sync`, `macros` and `io-util` for the client of the lookup service and the SSH client |
 | Fingerprint, helper checksum | `sha2` | Yes | 0.11.3 |
 | JSON | `serde`, `serde_json` | Yes | `serde_json` 1.0.157 with its `float_roundtrip` feature, and `serde` 1.0.230 with its `derive` feature for the scope file and the area files. The `float_roundtrip` feature makes a float print the same after a parse, which the chain check needs |
 | TOML | `toml` | Yes | 1.2.3 with `default-features = false` and the features `std`, `parse` and `serde` |
@@ -1857,7 +1859,7 @@ Crate order, each depending only on those before it: `evidence`.
     They are gate files of AGENTS.md.
 *   `.github/workflows/daily.yml` (Create): runs `ci.yml`, `integration.yml` and `copies.yml` once a day on `main`, with the tests that a pull request leaves out.
     `release.yml` calls it, and publishes nothing when it does not pass.
-*   `.github/workflows/copies.yml` (Create): the jobs `kvm` and `without-kvm` of "Test range", with read-only rights and no secrets.
+*   `.github/workflows/copies.yml` (Create): the jobs `kvm`, `without-kvm`, `shelf (newest)` and `shelf (older)` of "Test range", with read-only rights and no secrets.
     `daily.yml` calls it, and a person can start it by hand.
 *   `specs/` (Create): TLA+ models of the fix flow, the approver-signed plans and the order of the record lines, with their TLC `.cfg` files, a seeded config for each invariant, `suite.json` and a README.
     `scripts/check.sh` checks them with everystate ([docs/dependencies.md](../dependencies.md)), a build-time tool that never ships.

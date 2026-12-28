@@ -45,6 +45,8 @@
 //! *   `hardware-keys-only`: on the same machine, with the line `hardware-keys-only` in its
 //!     approvers file, a plan signed by the range's file key is refused, and a plan signed by an
 //!     emulated hardware key applies and reverses. The case puts the first file back.
+//! *   `copy-shelf`: `seawall-copy-fetch` puts the packages of the default machines on a shelf, from the
+//!     real archives ([`shelf`]). Only `--case copy-shelf` runs it.
 //! *   `verify-chain`: the export of both records of the run and `scripts/verify_chain.py` on
 //!     each.
 //!
@@ -90,6 +92,7 @@ mod fixes;
 mod inspect;
 #[cfg(unix)]
 mod qmp;
+mod shelf;
 mod tools;
 mod way_in;
 
@@ -102,7 +105,7 @@ use tools::{Distribution, Role};
 mod cases;
 
 /// The cases of the program, in the order that a run without `--case` runs them.
-const CASES: [&str; 28] = [
+const CASES: [&str; 29] = [
     "build",
     "full-check",
     "clean-target",
@@ -130,6 +133,7 @@ const CASES: [&str; 28] = [
     "refused-forced",
     "signed-plans",
     "hardware-keys-only",
+    "copy-shelf",
     "verify-chain",
 ];
 
@@ -155,6 +159,7 @@ const GATEWAY_CASES: [&str; 14] = [
 fn needs(case: &str) -> &'static [&'static str] {
     match case {
         "reverse" => &["build", "check", "fix-closes"],
+        "copy-shelf" => &["build"],
         c if GATEWAY_CASES.contains(&c) => &["build"],
         _ => &[],
     }
@@ -168,6 +173,13 @@ fn follows(case: &str) -> &'static [&'static str] {
         "fix-closes" => &["reverse"],
         _ => &[],
     }
+}
+
+/// Why the run leaves the case out, or `None` when it runs it. `copy-shelf` depends on the speed of
+/// public archives, so only `--case copy-shelf` runs it, and `.github/workflows/copies.yml` has a job for it.
+fn left_out(case: &str, named: Option<&str>) -> Option<String> {
+    (case == "copy-shelf" && named != Some(case))
+        .then(|| "a run of every case leaves it out. To run it, add --case copy-shelf".to_string())
 }
 
 /// The usage line of a usage error.
@@ -192,6 +204,8 @@ struct Args {
     run: PathBuf,
     /// The cases to run, in order.
     cases: Vec<&'static str>,
+    /// The case of `--case`, when given.
+    named: Option<&'static str>,
     /// The folder of the call lines of `signed-plans`, when given.
     out: Option<PathBuf>,
     /// The folder that `verify-chain` copies the checked export of the fix record to, when given.
@@ -249,6 +263,7 @@ fn parse_args(args: &[String]) -> Result<Args, String> {
             "--export takes no --case: only a run of every case runs verify-chain".to_string(),
         );
     }
+    let mut named = None;
     let cases = if bless {
         vec!["build"]
     } else {
@@ -262,6 +277,7 @@ fn parse_args(args: &[String]) -> Result<Args, String> {
             }
             Some(name) => match CASES.iter().find(|c| **c == name) {
                 Some(c) => {
+                    named = Some(*c);
                     let mut cases = needs(c).to_vec();
                     cases.push(*c);
                     cases.extend(follows(c));
@@ -274,6 +290,7 @@ fn parse_args(args: &[String]) -> Result<Args, String> {
     Ok(Args {
         run: PathBuf::from(run),
         cases,
+        named,
         out: out.map(PathBuf::from),
         export: export.map(PathBuf::from),
         distributions,
@@ -1081,6 +1098,10 @@ fn machines(args: &[String]) {
         std::process::exit(1);
     };
     for case in &args.cases {
+        if let Some(why) = left_out(case, args.named) {
+            println!("skip {case}: {why}");
+            continue;
+        }
         match runtime.block_on(linux::run_case(&mut ctx, case, &args)) {
             Ok(tools::Outcome::Done) => println!("ok {case}"),
             Ok(tools::Outcome::Skip(why)) => println!("skip {case}: {why}"),
@@ -1801,7 +1822,7 @@ mod linux {
 
     /// Runs one case of the run.
     pub async fn run_case(ctx: &mut Ctx, case: &str, args: &Args) -> Result<Outcome, String> {
-        use super::{check_service, expected as exp, fixes, inspect, way_in};
+        use super::{check_service, expected as exp, fixes, inspect, shelf, way_in};
         match case {
             "build" => {
                 let bins = super::tools::build(&ctx.places, &ctx.scratch.path)?;
@@ -1834,6 +1855,7 @@ mod linux {
             "refused-forced" => refused_forced(ctx).await,
             "signed-plans" => signed_plans(ctx, args.out.as_deref()).await,
             "hardware-keys-only" => hardware_keys_only(ctx).await,
+            "copy-shelf" => shelf::linux::copy_shelf(ctx).await,
             "verify-chain" => verify_chain(ctx, args.export.as_deref()),
             other => Err(format!("no code for the case {other}")),
         }
@@ -2234,6 +2256,7 @@ mod tests {
                 "refused-forced",
                 "signed-plans",
                 "hardware-keys-only",
+                "copy-shelf",
                 "verify-chain",
             ]
         );
@@ -2243,6 +2266,16 @@ mod tests {
                 .cases
         };
         assert_eq!(cases_of("build"), ["build"]);
+        assert_eq!(cases_of("copy-shelf"), ["build", "copy-shelf"]);
+        // A run of every case leaves only `copy-shelf` out.
+        let out = |words: &[&str]| {
+            let args = parse_args(&strings(words)).unwrap();
+            let mut cases = args.cases;
+            cases.retain(|c| left_out(c, args.named).is_some());
+            cases
+        };
+        assert_eq!(out(&["--run", "/r"]), ["copy-shelf"]);
+        assert!(out(&["--run", "/r", "--case", "copy-shelf"]).is_empty());
         for case in GATEWAY_CASES {
             if !["fix-closes", "reverse"].contains(&case) {
                 assert_eq!(cases_of(case), ["build", case], "{case}");

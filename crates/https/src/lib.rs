@@ -4,12 +4,16 @@
 //! allows: a [`Checked`] holds them, and [`Client::get`] needs one. It follows no redirect and
 //! takes no proxy from the environment. crates/https/README.md says why it is built on `ureq`.
 //!
+//! A [`Session`] is for many large bodies of one host. It keeps its connection, writes each body to
+//! a writer, and follows one redirect, to the same host only.
+//!
 //! [`Client::get`] blocks, so an async caller runs it on a blocking thread. A caller that can lose
 //! interest makes a [`Request`] with [`Client::request`] in its place, and keeps its [`Aborter`].
 
 #![forbid(unsafe_code)]
 
 use std::fmt;
+use std::io::{ErrorKind, Read, Write};
 use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 use std::time::Duration;
@@ -162,7 +166,7 @@ pub struct Limits {
     pub time: Duration,
 }
 
-/// The client. It keeps no connection between two requests.
+/// The client. Only a [`Session`] keeps a connection between two requests.
 #[derive(Debug)]
 pub struct Client {
     config: Config,
@@ -175,6 +179,12 @@ pub struct Request {
     agent: Agent,
     url: String,
     limits: Limits,
+}
+
+/// Requests to one host, over one connection as long as the server keeps it open.
+#[derive(Debug)]
+pub struct Session {
+    agent: Agent,
 }
 
 /// Ends its [`Request`] when it is dropped, from any thread. A request that was not sent yet then
@@ -254,6 +264,67 @@ impl Client {
             limits,
         }
     }
+
+    /// Many requests to the host of `checked`.
+    pub fn session(&self, checked: &Checked) -> Session {
+        let connector = DefaultConnector::default();
+        Session {
+            agent: Agent::with_parts(self.config.clone(), connector, checked.clone()),
+        }
+    }
+}
+
+/// The body of an answer by the rules of [`Client::get`], which has at most `bytes`.
+fn checked_body(response: Response<Body>, bytes: u64) -> Result<Body, HttpsError> {
+    if response.status() != 200 {
+        return Err(HttpsError::Status(response.status().as_u16()));
+    }
+    if !shows_its_end(&response) {
+        return Err(HttpsError::Failed(
+            "the answer has neither a content length nor chunks, so a cut would not show"
+                .to_owned(),
+        ));
+    }
+    let body = response.into_body();
+    if body.content_length().is_some_and(|length| length > bytes) {
+        return Err(HttpsError::TooLarge);
+    }
+    Ok(body)
+}
+
+impl Session {
+    /// Writes the body of `url` to `out`, by the rules of [`Client::get`], and gives its length.
+    /// It follows one redirect. The agent finds an address only for the host of the session, so a
+    /// redirect to another host is [`HttpsError::NoAddress`] and sends nothing. After an error,
+    /// `out` can hold a part of the body.
+    pub fn get(&self, url: &str, limits: Limits, out: &mut dyn Write) -> Result<u64, HttpsError> {
+        let response = self
+            .agent
+            .get(url)
+            .config()
+            .max_redirects(1)
+            // A second redirect is then an answer like any other.
+            .max_redirects_will_error(false)
+            .timeout_global(Some(limits.time))
+            .build()
+            .call()?;
+        let body = checked_body(response, limits.bytes)?;
+        let mut body = body.into_with_config().limit(limits.bytes).reader();
+        let mut buffer = vec![0; 64 * 1024];
+        let mut length = 0;
+        loop {
+            let n = match body.read(&mut buffer) {
+                Ok(0) => return Ok(length),
+                Ok(n) => n,
+                Err(error) if error.kind() == ErrorKind::Interrupted => continue,
+                Err(error) => return Err(ureq::Error::from(error).into()),
+            };
+            out.write_all(&buffer[..n]).map_err(|error| {
+                HttpsError::Failed(format!("the body was not written: {error}"))
+            })?;
+            length += n as u64;
+        }
+    }
 }
 
 impl Request {
@@ -272,22 +343,7 @@ impl Request {
             .timeout_global(Some(self.limits.time))
             .build()
             .call()?;
-        if response.status() != 200 {
-            return Err(HttpsError::Status(response.status().as_u16()));
-        }
-        if !shows_its_end(&response) {
-            return Err(HttpsError::Failed(
-                "the answer has neither a content length nor chunks, so a cut would not show"
-                    .to_owned(),
-            ));
-        }
-        let body = response.into_body();
-        if body
-            .content_length()
-            .is_some_and(|length| length > self.limits.bytes)
-        {
-            return Err(HttpsError::TooLarge);
-        }
+        let body = checked_body(response, self.limits.bytes)?;
         Ok(body
             .into_with_config()
             .limit(self.limits.bytes)

@@ -8,7 +8,7 @@
 
 ## Overview
 
-This document designs copies of servers. It is not built yet. Only the form and the check of the signed plan are in the code ("The signed plan"), and nothing uses them yet. The present tense below describes the plan.
+This document designs copies of servers. Only two parts are in the code: the form and the check of the signed plan ("The signed plan"), and the package shelf, the program `seawall-copy-fetch` ([crates/copy-fetch/README.md](../../crates/copy-fetch/README.md)). Nothing uses them yet. The rest is not built yet, and the present tense below describes the plan.
 
 Before a fix goes to a real server, Seawall tries it on a copy of that server:
 

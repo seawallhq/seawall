@@ -1,7 +1,9 @@
-# copies: the machine for the tests of a copy of a server, with and without /dev/kvm. AGENTS.md, "Build and test",
-# describes it, and CONTRIBUTING.md, "Scheduled jobs", says how to start it by hand.
+# copies: the machine for the tests of a copy of a server, with and without /dev/kvm, and the package shelf that a
+# copy needs. AGENTS.md, "Build and test", describes it, and CONTRIBUTING.md, "Scheduled jobs", says how to start it
+# by hand.
 #
-# The copy machine is not built yet, so a systemd unit with no work runs in its place. Each job has:
+# The copy machine is not built yet, so a systemd unit with no work runs in its place. The jobs kvm and
+# without-kvm each have:
 #
 # *   the witness, a network namespace on the runner that plays a server, its database and its mail server, and
 #     records each packet that comes in (range/README.md, "The witness"). seawall-range-test --suite copies sets it
@@ -11,6 +13,8 @@
 # The two jobs differ in the unit only: the job kvm gives it /dev/kvm, and the job without-kvm does not. The machine
 # of the range has /dev/kvm in both, because range/up.sh stops without it.
 #
+# The two jobs shelf fill the shelf for the default machines of the range. Their comment is below.
+#
 # daily.yml calls this workflow every day and for a release, so it has no schedule of its own. It starts on no pull
 # request and in no merge queue. A failed job here makes the daily run fail, which holds back a release and every
 # heavy merge.
@@ -18,7 +22,8 @@
 # The suite needs root on the runner, for the namespace and the unit. Only the built program runs as root, and
 # cargo and the machine run as the user of the job. The token is read-only, and there are no secrets.
 #
-# Ubuntu 24.04 is the first system that the copy machine is for (docs/designs/seawall.md, "Test range").
+# Ubuntu 24.04 is the first system that the copy machine is for (docs/designs/seawall.md, "Test range"). The jobs
+# shelf need no copy machine, so they have the runner of integration.yml.
 #
 # Time limits: each step has one, and the limit of each job is above their sum. A step at its limit fails, so the
 # steps that stop the range and print the logs still run. A job at its limit is cancelled, and then they may not.
@@ -140,6 +145,122 @@ jobs:
         run: range/down.sh
 
       - name: Print the console of the target
+        if: failure()
+        timeout-minutes: 1
+        env:
+          SEAWALL_RANGE_DIR: ${{ runner.temp }}/seawall-range
+        run: |
+          for log in "$SEAWALL_RANGE_DIR"/logs/*; do
+            [ -f "$log" ] || continue
+            echo "--- ${log##*/}, the last 50 lines"
+            tail -n 50 "$log"
+          done
+
+  # The case copy-shelf of the range test (crates/range-test/README.md): seawall-copy-fetch gets every package of a
+  # default machine from the public archives, which takes minutes and depends on their speed. So it has a job of its
+  # own, and the legs of integration.yml leave the case out. It needs the internet, no root and no copy machine.
+  shelf:
+    name: shelf (${{ matrix.leg }})
+    runs-on: ubuntu-26.04
+    strategy:
+      fail-fast: false
+      matrix:
+        # The legs of integration.yml, with the default machines only.
+        include:
+          - leg: newest
+            distributions: debian-13,ubuntu-24.04
+            machines: debian-default ubuntu-default
+          - leg: older
+            distributions: debian-12,ubuntu-22.04
+            machines: debian12-default ubuntu2204-default
+    timeout-minutes: 150
+    env:
+      # The rustup pin of integration.yml, as above.
+      RUSTUP_VERSION: 1.29.4
+      RUSTUP_SHA256: dd881cd289f588cae10e098b675fe77e2dc66cba7246a2ef2381f33a0f363c13
+      SEAWALL_RANGE_OVMF_CODE: /usr/share/OVMF/OVMF_CODE_4M.fd
+      SEAWALL_RANGE_OVMF_VARS: /usr/share/OVMF/OVMF_VARS_4M.fd
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        timeout-minutes: 3
+        with:
+          persist-credentials: false
+
+      - name: Install system packages
+        timeout-minutes: 8
+        run: |
+          sudo apt-get update
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+            qemu-system-x86 qemu-utils ovmf dosfstools mtools
+          dpkg-query -W qemu-system-x86 qemu-utils ovmf dosfstools mtools
+
+      - name: Enable KVM
+        timeout-minutes: 1
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' |
+            sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          ls -l /dev/kvm
+
+      - name: Install Rust
+        timeout-minutes: 4
+        run: |
+          dir="${RUNNER_TEMP}/rustup"
+          mkdir -p "$dir"
+          curl -fsSL --proto '=https' --tlsv1.2 --retry 5 --retry-all-errors --connect-timeout 20 \
+            -o "$dir/rustup-init" \
+            "https://static.rust-lang.org/rustup/archive/${RUSTUP_VERSION}/x86_64-unknown-linux-gnu/rustup-init"
+          echo "${RUSTUP_SHA256}  $dir/rustup-init" | sha256sum -c -
+          chmod +x "$dir/rustup-init"
+          "$dir/rustup-init" -y --no-modify-path --default-toolchain none
+          echo "${HOME}/.cargo/bin" >> "$GITHUB_PATH"
+          # Installs the channel, components and targets of rust-toolchain.toml.
+          "${HOME}/.cargo/bin/rustup" toolchain install
+          "${HOME}/.cargo/bin/rustc" --version
+
+      # Only the default machines stay in range/machines.toml and in range/scope.toml of this checkout, because
+      # range/up.sh wants the same names in both. scripts/tests/test_range_distributions.sh runs the loop.
+      - name: Start the default machines
+        timeout-minutes: 35
+        env:
+          DISTRIBUTIONS: ${{ matrix.distributions }}
+          MACHINES: ${{ matrix.machines }}
+        run: |
+          export SEAWALL_RANGE_DIR="${RUNNER_TEMP}/seawall-range"
+          for file in range/machines.toml range/scope.toml; do
+            awk 'BEGIN { RS = ""; ORS = "\n\n" }
+              !/^\[\[(machine|target)\]\]/ || /\nname = "[a-z0-9]+-default"\n/' "$file" > "$file.new"
+            mv "$file.new" "$file"
+          done
+          range/up.sh --distribution "$DISTRIBUTIONS"
+          machines="$(paste -sd ' ' "$SEAWALL_RANGE_DIR/run/machines")"
+          if [ "$machines" != "$MACHINES" ]; then
+            echo "::error::range/up.sh started other machines than $MACHINES: $machines"
+            exit 1
+          fi
+
+      - name: Build seawall-range-test
+        timeout-minutes: 12
+        run: cargo build --locked --release -p range-test
+
+      # The case first runs the case build, about 3 minutes, and then has 60 minutes of its own.
+      - name: Run the case copy-shelf
+        timeout-minutes: 75
+        env:
+          DISTRIBUTIONS: ${{ matrix.distributions }}
+        run: |
+          target/release/seawall-range-test --run "${RUNNER_TEMP}/seawall-range/run" \
+            --distribution "$DISTRIBUTIONS" --case copy-shelf
+
+      - name: Stop the default machines
+        if: always()
+        timeout-minutes: 2
+        env:
+          SEAWALL_RANGE_DIR: ${{ runner.temp }}/seawall-range
+        run: range/down.sh
+
+      - name: Print the consoles of the machines
         if: failure()
         timeout-minutes: 1
         env:

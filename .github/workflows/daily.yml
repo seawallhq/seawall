@@ -5,8 +5,8 @@
 # domain range when it cannot read a changed file, and most cases of the range case refused-forced on the machines
 # without plants. This run has them all, so a fault that only they find shows within a day.
 #
-# It also calls copies.yml, which runs the machine for the tests of a copy of a server and starts nowhere else but by
-# hand.
+# It also calls copies.yml, which runs the machine for the tests of a copy of a server and the range case copy-shelf,
+# and starts nowhere else but by hand.
 #
 # release.yml calls this workflow for a version tag, and publishes nothing when it does not pass.
 #

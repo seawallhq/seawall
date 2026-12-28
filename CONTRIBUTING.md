@@ -245,7 +245,7 @@ SEAWALL_CHECK_FRESH=true scripts/check.sh
 | Workflow | When | What it does | On a failure |
 | --- | --- | --- | --- |
 | [advisory-feeds.yml](.github/workflows/advisory-feeds.yml) | Monday, 05:23 UTC | Downloads the live security feeds of Debian and Ubuntu, converts them with `seawall-fetch`, and prints the number of entries and the file size of each release | Opens the issue "Advisory feed changed", or adds a comment to the open one |
-| [daily.yml](.github/workflows/daily.yml) | Every day, 03:41 UTC | Runs `scripts/check.sh` and the range tests in full, with the tests that a pull request leaves out. It also runs the two jobs of [copies.yml](.github/workflows/copies.yml). It builds nothing on macOS | GitHub sends a mail to the person who last changed the time of the schedule |
+| [daily.yml](.github/workflows/daily.yml) | Every day, 03:41 UTC | Runs `scripts/check.sh` and the range tests in full, with the tests that a pull request leaves out. It also runs the four jobs of [copies.yml](.github/workflows/copies.yml). It builds nothing on macOS | GitHub sends a mail to the person who last changed the time of the schedule |
 
 No pull request waits for a scheduled job. `advisory-feeds.yml` never closes its issue. Close it by hand after the fix, so that the next failure opens a new one.
 
@@ -257,7 +257,7 @@ To start a job by hand, run this command:
 gh workflow run advisory-feeds.yml
 ```
 
-For the daily run, use `daily.yml` as the name. For the two jobs of `copies.yml` alone, use that name. They run the witness of [range/README.md](range/README.md), "The witness", with and without `/dev/kvm`. To test a branch in full, add `--ref <branch>`.
+For the daily run, use `daily.yml` as the name. For the four jobs of `copies.yml` alone, use that name. Two run the witness of [range/README.md](range/README.md), "The witness", with and without `/dev/kvm`. The other two run the range case `copy-shelf`. To test a branch in full, add `--ref <branch>`.
 
 You can also select "Run workflow" on the page of the workflow in the Actions tab. A run of `advisory-feeds.yml` on a branch other than `main` writes no issue, and neither does a run that you cancel.
 
@@ -281,7 +281,7 @@ The owner makes a release. A release is a version tag `vX.Y.Z` and the GitHub re
     *   At the first release, no earlier tag exists. `helper/SHA256SUMS.previous` stays empty.
 2.  Create a lightweight tag `vX.Y.Z` on a commit of `main` whose helper inputs are those of the release task. The merge commit of the task is one. After a later change to an input, the workflow refuses the tag. Push it from a clean checkout of that commit. The pre-push hook refuses any ref other than the checked-out `HEAD`, and it runs `scripts/check.sh`.
 3.  The workflow checks that the tagged commit is on `main`. It rebuilds both helpers on Linux and on macOS, and compares each build with `helper/SHA256SUMS.release`. The two build jobs have no write token. The job `publish`, which runs no build, compares both results again and holds the write token. It publishes the release only when they match, with both helpers of the Linux build, `helper/SHA256SUMS.release` under the name `SHA256SUMS`, and `helper/SHA256SUMS.previous`. GitHub refuses an empty file. While `helper/SHA256SUMS.previous` is empty, the release leaves it out, and its notes say so. A failed check publishes nothing.
-4.  The job `daily` runs `scripts/check.sh`, the range tests in full and the two jobs of `copies.yml` on the tagged commit.
+4.  The job `daily` runs `scripts/check.sh`, the range tests in full and the four jobs of `copies.yml` on the tagged commit.
 5.  When the job `build-macos` or `daily` does not pass, nothing is published. The job `not-published` then fails and gives each reason in the summary of the run. When `daily` did not pass, read the logs of the jobs whose names start with `daily`. The result of `build-macos` is one of these:
     *   `abandoned` means that no macOS machine took the job. The run shows the job as cancelled.
     *   `cancelled` means that no macOS machine took the job, that the job reached its time limit, or that a person cancelled the run. When `build-macos` has a log, read it first.

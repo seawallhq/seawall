@@ -1,0 +1,19 @@
+# The way in of the package shelf. Install as /etc/systemd/system/seawall-copy-fetch.socket.
+# Only root connects here: the program that asks for the packages of a copy is not built yet.
+# One request runs at a time. The program refuses a second one too, with "busy".
+# TriggerLimitIntervalSec=0 is here because a refused connection must not stop the socket for good.
+[Unit]
+Description=Seawall: the way in of the package shelf
+Documentation=https://github.com/seawallhq/seawall/blob/main/crates/copy-fetch/README.md
+
+[Socket]
+ListenStream=/run/seawall-copy-fetch.sock
+SocketUser=root
+SocketGroup=root
+SocketMode=0600
+Accept=yes
+MaxConnections=1
+TriggerLimitIntervalSec=0
+
+[Install]
+WantedBy=sockets.target

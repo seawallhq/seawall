@@ -11,6 +11,8 @@ ex="$pkg/seawall-executord.service"
 rt="$pkg/seawall-retest.service"
 tm="$pkg/seawall-retest.timer"
 lk="$pkg/seawall-lookupd.service"
+cs="$pkg/seawall-copy-fetch.socket"
+cf="$pkg/seawall-copy-fetch@.service"
 
 fail() { echo "test_packaging: FAIL $*"; exit 1; }
 
@@ -226,6 +228,58 @@ reserved="$(grep '^\*\*Reserved blocks\.\*\* ' "$root/docs/designs/domain_assess
 [ "$denied" = "$reserved" ] ||
   fail "IPAddressDeny= of the lookup unit is not the reserved blocks of domain_assessment.md:" \
     "$(diff <(echo "$denied") <(echo "$reserved"))"
+
+# The package shelf holds no key and no way to a copy. Each key of its two units stands once, with
+# this value, because no range machine runs them yet.
+has_lines() {
+  local unit="$1" line key
+  while IFS= read -r line; do
+    key="${line%%=*}"
+    [ "$(grep -c "^$key=" "$unit")" = 1 ] || fail "$(basename "$unit") does not have $key= exactly once"
+    grep -qxF -- "$line" "$unit" ||
+      fail "$(basename "$unit") has $key=$(unit_value "$unit" "$key") and not $line"
+  done
+}
+has_lines "$cs" <<'EOF'
+SocketUser=root
+SocketGroup=root
+SocketMode=0600
+Accept=yes
+MaxConnections=1
+TriggerLimitIntervalSec=0
+EOF
+has_lines "$cf" <<'EOF'
+ExecStart=/usr/local/bin/seawall-copy-fetch --service --shelf /var/lib/seawall-copy-fetch
+StandardInput=socket
+StandardOutput=socket
+StandardError=journal
+RuntimeMaxSec=3600
+User=seawall-copy-fetch
+Group=seawall-copy-fetch
+UMask=0027
+StateDirectory=seawall-copy-fetch
+StateDirectoryMode=0750
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+InaccessiblePaths=-/etc/seawall -/var/lib/seawall -/var/lib/seawall-copyd
+TemporaryFileSystem=/run:ro
+ProtectProc=invisible
+RestrictAddressFamilies=AF_INET AF_INET6
+RestrictNamespaces=yes
+MemoryDenyWriteExecute=yes
+SystemCallFilter=@system-service
+CapabilityBoundingSet=
+EOF
+if grep -qE '^(AmbientCapabilities|BindPaths|BindReadOnlyPaths|ReadWritePaths|SupplementaryGroups|LoadCredential|IPAddressAllow)=|^[^#].*/keys/' "$cf"; then
+  fail "the unit of the package shelf has a right or a view that it must not have"
+fi
+[ "$(sed -n 's/^IPAddressDeny=//p' "$cf" | tr ' ' '\n' | LC_ALL=C sort)" = "$reserved" ] ||
+  fail "IPAddressDeny= of the package shelf is not the reserved blocks of domain_assessment.md"
+grep -q '^u seawall-copy-fetch ' "$pkg/sysusers-copy.conf" ||
+  fail "sysusers-copy.conf has no user seawall-copy-fetch"
 
 # The build of the install guide leaves out the test hooks, which sit behind a Cargo feature.
 build="$(grep '^cargo build ' "$root/docs/install.md")"
