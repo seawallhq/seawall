@@ -203,7 +203,7 @@ fn content_takes_away() {
     server.file("/srv/app/database.ini", database);
     server.file(
         "/srv/app/money.php",
-        "$a = $b ? $c:$d$e;\ncase A:$total$currency\nhash:{sha256:1}\nreplace(a, \"$1:$2$30$4000000\");\nlink:{base}/shop/index\nlink:{sha ? a : b}/shop/index\nlink:{md5}/shop\ntext:pay now$total$net$currency\npath:{shared}/shop/index\ncase B:$total$net$currency; break;\n",
+        "$a = $b ? $c:$d$e;\ncase A:$total$currency\nhash:{sha256:1}\nreplace(a, \"$1:$2$30$4000000\");\nlink:{base}/shop/index\nlink:{sha ? a : b}/shop/index\nlink:{md5}/shop\ntext:pay now$total$net$currency\npath:{shared}/shop/index\ncase B:$total$net$currency; break;\nfastcgi_cache_key \"$scheme:$host$uri$args\";\nnote:{a longer text of more than 32 signs}$total$net$currency\n",
     );
     server.file("/srv/app/value.yml", format!("password: {hash}\n"));
     // One list for each other form of a hash, and one of two bytes for each letter.
@@ -239,6 +239,9 @@ fn content_takes_away() {
         ("smd5", "{SMD5}madeupmadeup".to_string()),
         ("ssha512", "{SSHA512_HEX}madeupmadeup".to_string()),
         ("issha", "{x-issha, 1024}madeupmadeup".to_string()),
+        ("at", "{pbkdf2@SpringSecurity_v5_8}madeupmadeup".to_string()),
+        ("rounds-quote", "$md5,rounds=904$salt$$madeup\"".to_string()),
+        ("other-signs", format!("{{my+scheme}}{hash}")),
         // What can follow a hash up to the end of the line.
         ("quote", format!("{hash}\"")),
         ("single-quote", format!("{hash}'")),
@@ -250,6 +253,39 @@ fn content_takes_away() {
             &format!("/srv/app/lists/{name}.ini"),
             format!("anna:{hash}\n"),
         );
+    }
+    // The names between two `$` that count before a quote.
+    let ids = [
+        "1",
+        "2",
+        "2a",
+        "2b",
+        "2x",
+        "2y",
+        "3",
+        "5",
+        "6",
+        "7",
+        "apr1",
+        "argon2d",
+        "argon2i",
+        "argon2id",
+        "bcrypt-sha256",
+        "gy",
+        "H",
+        "md5",
+        "P",
+        "pbkdf2",
+        "pbkdf2-sha256",
+        "pbkdf2-sha512",
+        "S",
+        "scrypt",
+        "sha1",
+        "y",
+    ];
+    for id in ids {
+        let line = format!("- \"anna:${id}$salt$madeupmadeup\"\n");
+        server.file(&format!("/srv/app/ids/{id}.ini"), line);
     }
     let wide: Vec<u8> = format!("anna:{hash}\n")
         .bytes()
@@ -311,7 +347,9 @@ fn content_takes_away() {
         assert_eq!((entry.class(), entry.reason()), (class, reason), "{path}");
     }
     let lists = lists.iter().map(|(name, _)| *name).chain(["wide"]);
-    let lists = lists.map(|name| (format!("lists/{name}"), Reason::PasswordHash));
+    let lists = lists.map(|name| format!("lists/{name}"));
+    let lists = lists.chain(ids.map(|id| format!("ids/{id}")));
+    let lists = lists.map(|name| (name, Reason::PasswordHash));
     let keys = keys
         .iter()
         .map(|(name, _)| (format!("keys/{name}"), Reason::PrivateKey));

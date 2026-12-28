@@ -118,15 +118,52 @@ const SCHEMES: [&str; 14] = [
 ];
 
 /// The signs between the parts of a name in braces, as in `{x-issha, 1024}`.
-const NAME_SIGNS: &str = "-._, ";
+const NAME_SIGNS: &str = "-._, @";
+
+/// The names between two `$` that count before a quote or a `;`, in lower case. There, settings and
+/// scripts often hold three variables in a row, such as `"$scheme:$host$uri$args";`.
+const HASH_IDS: [&str; 26] = [
+    "1",
+    "2",
+    "2a",
+    "2b",
+    "2x",
+    "2y",
+    "3",
+    "5",
+    "6",
+    "7",
+    "apr1",
+    "argon2d",
+    "argon2i",
+    "argon2id",
+    "bcrypt-sha256",
+    "gy",
+    "h",
+    "md5",
+    "p",
+    "pbkdf2",
+    "pbkdf2-sha256",
+    "pbkdf2-sha512",
+    "s",
+    "scrypt",
+    "sha1",
+    "y",
+];
+
+/// The signs of which one ends a hash in a list or a statement.
+const CLOSERS: [char; 3] = ['"', '\'', ';'];
+
+/// The most signs of a name in braces or between two `$`.
+const MAX_NAME: usize = 32;
 
 /// What stands before the hash of a locked account.
 const LOCKS: [char; 2] = ['!', '*'];
 
-/// Whether the text is a name of at most 32 letters, digits and the other given signs.
+/// Whether the text is a short name of letters, digits and the other given signs.
 fn is_name(text: &str, others: &str) -> bool {
     let known = |c: char| c.is_ascii_alphanumeric() || others.contains(c);
-    (1..=32).contains(&text.len()) && text.chars().all(known)
+    (1..=MAX_NAME).contains(&text.len()) && text.chars().all(known)
 }
 
 /// The letters of a hash up to a colon, a space or the end. A quote or a `;` ends it too, when the
@@ -136,7 +173,7 @@ fn hash_letters(text: &str) -> Option<&str> {
     let end = text.find(|c| !letter(c)).unwrap_or(text.len());
     let tail = text[end..].lines().next().unwrap_or_default();
     let closed = tail
-        .strip_prefix(['"', '\'', ';'])
+        .strip_prefix(CLOSERS)
         .is_some_and(|rest| rest.chars().all(|c| " ,;]}".contains(c)));
     let whole = text[end..].starts_with(|c: char| c == ':' || c.is_whitespace());
     (whole || closed || end == text.len()).then(|| &text[..end])
@@ -156,8 +193,9 @@ fn starts_with_hash(text: &str) -> bool {
             };
             let known = name.split(|c| NAME_SIGNS.contains(c)).any(is_scheme);
             let long = |hash: &str| hash.len() >= 8;
-            is_name(name, NAME_SIGNS)
-                && (is_hash(rest) || known && hash_letters(rest).is_some_and(long))
+            let short = name.chars().count() <= MAX_NAME;
+            short && is_hash(rest)
+                || known && is_name(name, NAME_SIGNS) && hash_letters(rest).is_some_and(long)
         }
         None => is_hash(&text),
     }
@@ -189,7 +227,13 @@ fn is_dollar_hash(text: &str) -> bool {
     let long = |hash: &str| hash.len() >= 22 || (hash.len() >= 8 && hash.contains('$'));
     text.strip_prefix('$')
         .and_then(|text| text.split_once('$'))
-        .is_some_and(|(name, rest)| is_name(name, "-,=") && hash_letters(rest).is_some_and(long))
+        .is_some_and(|(name, rest)| {
+            // The number of rounds stands behind a comma.
+            let id = name.split(',').next().unwrap_or_default();
+            let known =
+                |hash: &str| HASH_IDS.contains(&id) || !rest[hash.len()..].starts_with(CLOSERS);
+            is_name(name, "-,=") && hash_letters(rest).is_some_and(|hash| long(hash) && known(hash))
+        })
 }
 
 /// Whether the text holds a password hash in a known form: `$<name>$` as in `/etc/shadow`, a mark

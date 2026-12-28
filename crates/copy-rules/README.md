@@ -71,7 +71,7 @@ The word "judged" means that the file has a place for a secret. The path and the
 
 ## Known forms
 
-The crate finds a private key or a password hash only in a form of this table. A secret in another form can leave when a signed rule names its file or its folder.
+The crate finds a private key or a password hash only in a form of this table. A secret in another form can leave when a signed rule names its file or its folder. So a copy can hold a list of passwords in an unknown form when a signed rule names the folder of the list.
 
 | What | Known by |
 | --- | --- |
@@ -83,7 +83,7 @@ The crate finds a private key or a password hash only in a form of this table. A
 These hashes are known:
 
 *   `$<name>$...`, such as `$6$...`, also with a number of rounds in the name, as in `$md5,rounds=904$...`.
-*   A scheme in braces, such as `{SSHA512}...`, `{CRAM-MD5}...` or `{x-issha, 1024}...`. One part of the name is `ARGON2`, `ARGON2D`, `ARGON2I`, `ARGON2ID`, `BCRYPT`, `CRYPT`, `ISSHA`, `MD5`, `PBKDF2`, `SCRAM`, `SCRYPT`, `SHA`, `SMD5` or `SSHA`, with or without a number. The parts stand between `-`, `.`, `_`, commas and spaces. A scheme with another name counts when another hash of this list follows it.
+*   A scheme in braces, such as `{SSHA512}...`, `{CRAM-MD5}...` or `{x-issha, 1024}...`. One part of the name is `ARGON2`, `ARGON2D`, `ARGON2I`, `ARGON2ID`, `BCRYPT`, `CRYPT`, `ISSHA`, `MD5`, `PBKDF2`, `SCRAM`, `SCRYPT`, `SHA`, `SMD5` or `SSHA`, with or without a number. The parts stand between `-`, `.`, `_`, `@`, commas and spaces, and the name holds only letters, digits and these signs. A name with other parts or other signs counts when another hash of this list follows it.
 *   `pbkdf2:sha...`, `pbkdf2_sha...`, `scrypt:...` and `SCRAM-SHA-...`, each with a `$` in the rest.
 *   The name of a scheme of Django before a whole `$<name>$` hash, such as `argon2$argon2id$...`.
 *   `*` with 40 hexadecimal digits of MySQL, and `md5` with 32 of PostgreSQL.
@@ -93,8 +93,11 @@ These rules hold for each form but the third one, which needs only its start and
 *   The hash consists of letters, digits and the signs `./$=,+-_`. Behind braces, it has at least 8 of them. Behind `$<name>$`, it has at least 22, or at least 8 with one more `$`.
 *   A space, a colon or the end of the line follows the hash.
 *   A `"`, a `'` or a `;` can follow it too, when only spaces, `,`, `;`, `]` or `}` stand behind that sign up to the end of the line. So the line `- "anna:$6$..."` of a YAML file counts.
-*   Another end does not count, because program code holds such texts too. An example is a comment behind a closing quote.
-*   A name in braces or before a `$` has at most 32 signs.
+*   Before one of these three signs, `$<name>$` counts only with a name of this list: `1`, `2`, `2a`, `2b`, `2x`, `2y`, `3`, `5`, `6`, `7`, `apr1`, `argon2d`, `argon2i`, `argon2id`, `bcrypt-sha256`, `gy`, `H`, `md5`, `P`, `pbkdf2`, `pbkdf2-sha256`, `pbkdf2-sha512`, `S`, `scrypt`, `sha1` and `y`. A number of rounds can follow the name after a comma. Settings such as `"$scheme:$host$uri$args";` hold three variables in the same form.
+*   Another end does not count, because program code holds such texts too. Examples are a comment behind a closing quote, and several users on one line, as in `["anna:$6$...", "bob:$6$..."]`.
+*   A name in braces, a name between two `$` and a name of Django have at most 32 signs. Between two `$`, a name holds letters, digits, `-`, `,` and `=`. A name of Django holds letters, digits, `-` and `_`.
+*   A `$` that is written twice does not count, as in `anna:$$apr1$$...` of a Docker Compose file.
+*   Upper case and lower case count the same.
 
 ## Use
 
@@ -117,6 +120,7 @@ let look = listing.look();
 *   Class B does not say that a parser for the file exists.
 *   A private key in another form is known only by the name of its file. So a renamed `secring.gpg` is not found. A key that is only base64 text, such as one of WireGuard, is not found under another name either.
 *   A password hash at another place of a line is not found. A hash without a mark, such as an old DES hash or a bare MD5, is not found either.
+*   Three variables in a row at the end of a line, such as `key:$host$uri$name`, can look like a hash. The file then stays, and no report says so.
 *   A bind mount gives a folder a second name, and the crate does not see that. So a rule can open a home, a secret store or a database under its second name, without a change by root. The files then have the class of the second name, but the check of the content still counts. The reader of a live server has to close this, and it is not built yet.
 *   Another secret inside a program file is not found. When a token in a program file of a package changes, its word goes from "same" to "changed".
 *   Outside `/etc`, a settings file of a package is "judged" only when its kind or its name is on a list. `app.conf.default` and every `.json` and `.xml` file are on it. A name such as `users.txt` is not, and its word can go from "same" to "changed" with a password in it.
