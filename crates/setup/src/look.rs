@@ -239,7 +239,8 @@ impl<S: System> Looking<'_, S> {
                 let mut done = true;
                 for unit in *units {
                     let socket = unit.socket_file();
-                    let link = self.meta(&format!("{WANTS_DIR}/{socket}"))?;
+                    // Without its link, the socket can still run with an older unit.
+                    let link = self.meta(&unit.start_link())?;
                     // The link and the socket file stay when the socket stops. One call for each
                     // socket, because `is-active` takes one active unit of several as enough.
                     done &= link.is_some()

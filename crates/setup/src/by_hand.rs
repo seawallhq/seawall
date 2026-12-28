@@ -5,7 +5,7 @@
 use protocol::by_hand::wrapped;
 use protocol::recipe::HELPER_PATH;
 use protocol::setup_file::{READ_ACCOUNT, SetupFile};
-use protocol::tables::{UNITS_DIR, WANTS_DIR};
+use protocol::tables::UNITS_DIR;
 
 use crate::install::{TEMPORARY, call_words, enable_calls};
 use crate::parts::{
@@ -87,10 +87,14 @@ fn commands(step: &Step, setup: &SetupFile) -> Vec<String> {
                 .flat_map(Unit::files)
                 .map(|(name, _)| name)
                 .collect();
-            vec![format!(
-                "install -o root -g root -m {UNIT_MODE:04o} {} {UNITS_DIR}/",
-                names.join(" ")
-            )]
+            let links: Vec<String> = units.iter().map(Unit::start_link).collect();
+            vec![
+                format!("rm -f {}", links.join(" ")),
+                format!(
+                    "install -o root -g root -m {UNIT_MODE:04o} {} {UNITS_DIR}/",
+                    names.join(" ")
+                ),
+            ]
         }
         Step::Enable(units) => enable_calls(units)
             .iter()
@@ -177,9 +181,7 @@ fn undo_own(part: &Part) -> Vec<String> {
     let units = part.units.iter();
     let sockets = join(units.clone().map(Unit::socket_file).collect());
     let instances = join(units.clone().map(|u| quoted(&u.instances())).collect());
-    let links = units
-        .clone()
-        .map(|u| format!("{WANTS_DIR}/{}", u.socket_file()));
+    let links = units.clone().map(Unit::start_link);
     let files = units
         .clone()
         .flat_map(Unit::files)

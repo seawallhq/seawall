@@ -121,8 +121,9 @@ pub fn call_words(fact: &[&'static str]) -> Vec<&'static str> {
 }
 
 /// The words of each call of `systemctl` that starts the sockets, now and with each start of the server.
-/// A start does nothing for a socket that runs, also when its file is gone or its unit is new, so the
-/// last call is a restart.
+/// A start does nothing for a socket that runs, also when its file is gone or its unit is new, so this
+/// is a restart. `enable` makes the start links and comes last, so a run that ends before it leaves no
+/// link after new units, and the look sees that the step is still to do.
 pub fn enable_calls(units: &[Unit]) -> [Vec<String>; 3] {
     let with_sockets = |verb: &str| {
         let sockets = units.iter().map(Unit::socket_file);
@@ -130,8 +131,8 @@ pub fn enable_calls(units: &[Unit]) -> [Vec<String>; 3] {
     };
     [
         vec!["daemon-reload".to_string()],
-        with_sockets("enable"),
         with_sockets("restart"),
+        with_sockets("enable"),
     ]
 }
 
@@ -162,17 +163,25 @@ fn carry_out<S: System>(system: &S, sources: &Sources, step: &Step) -> Result<()
         }),
         Step::Account(account) => system.run("useradd", &account.words()).map(drop),
         Step::Helper => write(HELPER_PATH, &sources.helper, "root", HELPER_MODE),
-        Step::Units(units) => units
-            .iter()
-            .flat_map(Unit::files)
-            .try_for_each(|(name, text)| {
-                write(
-                    &format!("{UNITS_DIR}/{name}"),
-                    text.as_bytes(),
-                    "root",
-                    UNIT_MODE,
-                )
-            }),
+        Step::Units(units) => {
+            for link in units.iter().map(Unit::start_link) {
+                match fs::remove_file(system.path(&link)) {
+                    Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+                    removed => removed.map_err(|e| format!("{link}: {e}"))?,
+                }
+            }
+            units
+                .iter()
+                .flat_map(Unit::files)
+                .try_for_each(|(name, text)| {
+                    write(
+                        &format!("{UNITS_DIR}/{name}"),
+                        text.as_bytes(),
+                        "root",
+                        UNIT_MODE,
+                    )
+                })
+        }
         Step::Enable(units) => enable_calls(units).iter().try_for_each(|words| {
             let words: Vec<&str> = words.iter().map(String::as_str).collect();
             system.run("systemctl", &words).map(drop)

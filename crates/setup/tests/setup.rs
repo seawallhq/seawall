@@ -338,6 +338,13 @@ fn the_upgrade_keeps_the_choice() {
             fake.write(&format!("/etc/systemd/system/{name}"), "another version");
         }
     }
+    // A restart that fails leaves no start link, so the program does not call the part installed.
+    let group = fs::read_to_string(fake.path("/etc/group")).unwrap();
+    fake.write("/etc/group", &group.replace("seawall-read:", "gone:"));
+    fake.shell(&commands);
+    let link = "/etc/systemd/system/sockets.target.wants/seawall-check.socket";
+    assert!(!fake.exists(link));
+    fake.write("/etc/group", &group);
     let out = fake.shell(&commands);
     assert!(out.status.success() && out.stderr.is_empty(), "{out:?}");
     assert_same(&fake.state(), &whole, "the parts of before");
@@ -422,9 +429,63 @@ fn a_second_run_goes_on() {
         fake.install(&[0, 1]).unwrap();
         assert_same(&fake.state(), &whole, "a change");
         let calls = fake.calls();
-        let start = "systemctl daemon-reload\nsystemctl enable seawall-check.socket\n\
-                     systemctl restart seawall-check.socket\n";
+        let start = "systemctl daemon-reload\nsystemctl restart seawall-check.socket\n\
+                     systemctl enable seawall-check.socket\n";
         assert_eq!(calls.matches(start).count(), starts, "{calls}");
+    }
+
+    // The unit of a socket that runs went away, and the run that writes it again ends at any place. Its
+    // link and its socket file are still there and it runs, so none of them shows that the restart is
+    // still to do.
+    let part = Fake::new();
+    part.install(&[0]).unwrap();
+    let part = part.state();
+    let goes_on = |what: &str, first: &dyn Fn(&Fake) -> bool| {
+        let fake = Fake::new();
+        fake.by_hand(0);
+        remove(&fake);
+        fake.write("/log/calls", "");
+        let ended = first(&fake);
+        new_lock_file(&fake);
+        // The service is the last file of the step. Without it, each call was before the last write.
+        if !fake.exists(service) {
+            fake.write("/log/calls", "");
+        }
+        fake.install(&[0]).unwrap();
+        assert_same(&fake.state(), &part, what);
+        let calls = fake.calls();
+        let after = calls.split_once("systemctl daemon-reload\n");
+        let restart = "systemctl restart seawall-check.socket\n";
+        assert!(
+            after.is_some_and(|(_, after)| after.contains(restart)),
+            "{what}: {calls}"
+        );
+        ended
+    };
+    for stop in 0.. {
+        let killed = |fake: &Fake| {
+            fake.stop_at.set(Some(stop));
+            let first = catch_unwind(AssertUnwindSafe(|| fake.install(&[0])));
+            fake.stop_at.set(None);
+            first.is_ok()
+        };
+        if goes_on(&format!("a new unit, stop {stop}"), &killed) {
+            break;
+        }
+    }
+    for count in 0.. {
+        // A person who stops after some of the commands.
+        let some = |fake: &Fake| {
+            let sources = fake.sources().unwrap();
+            let look = Look::new(fake, &sources).unwrap();
+            let commands = by_hand::install(look.to_do(0), &sources.setup);
+            let out = fake.shell(&commands[..count]);
+            assert!(out.status.success(), "{out:?}");
+            count == commands.len()
+        };
+        if goes_on(&format!("a new unit, {count} commands"), &some) {
+            break;
+        }
     }
 }
 

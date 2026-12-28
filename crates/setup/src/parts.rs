@@ -5,7 +5,7 @@
 use protocol::recipe::HELPER_PATH;
 use protocol::setup_file::READ_ACCOUNT;
 use protocol::tables::{
-    CHECK_ACCOUNT, FILES_ACCOUNT, READ_FIREWALL_ACCOUNT, READ_SSH_ACCOUNT, UNITS_DIR,
+    CHECK_ACCOUNT, FILES_ACCOUNT, READ_FIREWALL_ACCOUNT, READ_SSH_ACCOUNT, UNITS_DIR, WANTS_DIR,
 };
 
 /// The folder of Seawall on a server.
@@ -103,6 +103,11 @@ impl Unit {
             (self.socket_file(), self.socket),
             (self.service_file(), self.service),
         ]
+    }
+
+    /// The link with which the socket starts with the server.
+    pub fn start_link(&self) -> String {
+        format!("{WANTS_DIR}/{}", self.socket_file())
     }
 
     /// The socket file in [`SOCKET_DIR`].
@@ -232,9 +237,10 @@ pub enum Step {
     Account(Account),
     /// The helper, after a comparison with its line of `SHA256SUMS`.
     Helper,
-    /// The unit files.
+    /// The unit files. First, the start links of their sockets go away, because the link is the mark
+    /// that the step after this one has ended.
     Units(&'static [Unit]),
-    /// A reload of systemd. Then the sockets start again, and from now on with each start of the server.
+    /// A reload of systemd. Then the sockets start again, and last they get their start links.
     Enable(&'static [Unit]),
     /// The key file.
     KeyFile,

@@ -99,12 +99,16 @@ Use this section for a server that has only parts of the setup program. It repla
     ```sh
     for name in check files read-ssh read-firewall check-root; do
       if [ -e /etc/systemd/system/seawall-$name.socket ]; then
-        install -o root -g root -m 0644 seawall-$name.socket seawall-$name@.service /etc/systemd/system/
-        systemctl daemon-reload
-        systemctl restart seawall-$name.socket
+        rm -f /etc/systemd/system/sockets.target.wants/seawall-$name.socket
+        install -o root -g root -m 0644 seawall-$name.socket seawall-$name@.service /etc/systemd/system/ &&
+          systemctl daemon-reload &&
+          systemctl restart seawall-$name.socket &&
+          systemctl enable seawall-$name.socket
       fi
     done
     ```
+
+    The loop first removes the start link of each socket, and `systemctl enable` makes it again at the end. If a command fails, the link is missing. The setup program then asks about the part again.
 
 4.  Start the setup program again with `./seawall-setup <name>.setup`. For each part that is whole, it prints `Installed already` and the commands that test it. Run them. If a part needs something new, the program asks about that part again. Answer `no` to each part that you do not want.
 
