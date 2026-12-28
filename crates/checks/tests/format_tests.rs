@@ -917,7 +917,7 @@ fn a_pattern_stands_for_every_release_of_an_id() {
     let library = load(&release_area("[\"debian 13\"]", ""));
     assert!(library.check("release").unwrap().names_exact_releases());
 
-    // Another form, and a pattern beside a release that it covers.
+    // Another form, a minor release, and a pattern beside a release that it covers.
     let names = ["boot", "release", "distributions"];
     for distributions in [
         "[\"*\"]",
@@ -927,6 +927,7 @@ fn a_pattern_stands_for_every_release_of_an_id() {
         "[\"debian  *\"]",
         "[\"debian 13 *\"]",
         "[\" *\"]",
+        "[\"rocky 9.9\"]",
         "[\"debian *\", \"debian *\"]",
         "[\"debian *\", \"debian 13\"]",
         "[\"debian 13\", \"debian *\"]",
@@ -969,6 +970,10 @@ fn a_comparison_by_distribution_names_one_release() {
         let error = area_refused("boot", &by(key), &["release", key]);
         assert!(matches!(error, FormatError::BadComparison(_)), "{key}");
     }
+    // The pattern covers this key, but a target of it has the release `rocky 9`.
+    let minor = by("rocky 9.9").replacen("debian *", "rocky *", 1);
+    let error = area_refused("boot", &minor, &["release", "write \"rocky 9\""]);
+    assert!(matches!(error, FormatError::BadComparison(_)));
 }
 
 #[test]

@@ -225,7 +225,7 @@ mod tests {
 
     use super::*;
     use crate::compare::Comparison;
-    use crate::library::Library;
+    use crate::library::{Library, pattern_id};
 
     #[test]
     fn the_firewall_area_holds_the_tables() {
@@ -299,10 +299,28 @@ mod tests {
         for release in RELEASES {
             assert!(supported(release), "{release}");
         }
+        let strict = library.profile("strict").unwrap();
+        for check in &strict {
+            let id = check.id();
+            for release in check
+                .distributions()
+                .iter()
+                .filter(|d| pattern_id(d).is_none())
+            {
+                assert!(
+                    supported(release),
+                    "{id}: {release} has no row in SUPPORTED_RELEASES"
+                );
+                // Without the stand-in, the check can have no plant that the range runs.
+                let stand_in = range_release(release);
+                assert!(
+                    check.runs_on(stand_in),
+                    "{id}: lists {release} and not {stand_in}, which stands in for it on the range"
+                );
+            }
+        }
         // A pattern, such as "debian *", needs no list.
-        let checks: Vec<(&str, Vec<&str>)> = library
-            .profile("strict")
-            .unwrap()
+        let checks: Vec<(&str, Vec<&str>)> = strict
             .into_iter()
             .filter(|check| check.names_exact_releases())
             .map(|check| {

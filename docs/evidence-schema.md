@@ -384,7 +384,7 @@ A `check` line of a target can have `checks_without_rule` in its `outputs`. It i
 A line has no such field in three cases:
 
 *   The number is 0.
-*   The distribution of the target is not known, so `os_release` is `null`, or the line is a gate line.
+*   The distribution of the target is not known, or the line is a gate line. When the distribution is not known, `os_release` is `null`, or a value of another form that names no distribution.
 *   An earlier gateway wrote the line. The line alone does not show whether the number was 0.
 
 `os_release` holds the full version that the target gives, such as `rocky 9.9`. On RHEL, Rocky Linux and AlmaLinux, the checks use the major release, here `rocky 9`.
