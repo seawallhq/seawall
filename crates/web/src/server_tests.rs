@@ -605,6 +605,7 @@ fn a_slow_client_is_cut_off() {
             stream
         })
         .collect();
+    wait_for_full_places(&running);
     let answer = read_answer(&mut running.connect()).expect("a refusal");
     assert_eq!(
         answer.status, 503,
@@ -665,27 +666,25 @@ fn waiting_requests_leave_places_and_end_with_the_session() {
     assert_eq!(running.server.waiting(), 0);
 }
 
-/// Waits until a silent connection is not refused at once.
+/// Waits until every place is taken. Several threads accept, so a later connection can be faster than
+/// one that is to take a place.
+fn wait_for_full_places(running: &Running) {
+    let from = Instant::now();
+    while running.server.places_taken() < PLACES {
+        assert!(from.elapsed() < Duration::from_secs(30), "a place is free");
+        thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// Waits until a place is free. It takes none itself, so the next connection gets it.
 fn wait_for_a_place(running: &Running) {
     let from = Instant::now();
-    loop {
-        let mut probe = running.connect();
-        probe
-            .set_read_timeout(Some(Duration::from_millis(200)))
-            .unwrap();
-        if probe.read(&mut [0]).is_err_and(|e| {
-            matches!(
-                e.kind(),
-                std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
-            )
-        }) {
-            return;
-        }
+    while running.server.places_taken() == PLACES {
         assert!(
             from.elapsed() < Duration::from_secs(30),
             "no place came back"
         );
-        thread::sleep(Duration::from_millis(50));
+        thread::sleep(Duration::from_millis(5));
     }
 }
 
@@ -695,6 +694,7 @@ fn a_connection_without_a_place_is_refused_at_once() {
     let limit = Duration::from_secs(8);
     let running = start(&test_page(), limit, limit);
     let silent: Vec<TcpStream> = (0..PLACES).map(|_| running.connect()).collect();
+    wait_for_full_places(&running);
     let from = Instant::now();
     let more: Vec<TcpStream> = (0..50).map(|_| running.connect()).collect();
     for mut stream in more {
@@ -829,8 +829,29 @@ while not stop:
         assert!(child.wait().unwrap().success());
     }
 
-    /// The check of one connection costs so much that connections without a pause fill the loop. The
-    /// known limit before Linux 6.9 (`caller.rs`) is another one, and this test does not look for it.
+    /// The connections that the system dropped at a full queue, and those that it put into one, since
+    /// the start of the machine or the container.
+    fn dropped_and_queued() -> (u64, u64) {
+        let count = |file: &str, group: &str, name: &str| -> u64 {
+            let text = fs::read_to_string(file).unwrap();
+            // Two lines of each group: the names, then the numbers.
+            let mut lines = text.lines().filter_map(|l| l.strip_prefix(group));
+            let (names, numbers) = (lines.next().unwrap(), lines.next().unwrap());
+            let at = names.split_whitespace().position(|n| n == name).unwrap();
+            let number = numbers.split_whitespace().nth(at).unwrap();
+            number.parse().unwrap()
+        };
+        (
+            count("/proc/net/netstat", "TcpExt:", "ListenOverflows"),
+            count("/proc/net/snmp", "Tcp:", "PassiveOpens"),
+        )
+    }
+
+    /// The server takes connections more slowly than one program of another user opens them. The
+    /// queue then fills, and the system drops connections of the person too. The drops are counted,
+    /// because a page that loads in time can be luck. A slow check of the user alone does not fill
+    /// the queue any more, because closed connections are refused before it. The known limit before
+    /// Linux 6.9 (`caller.rs`) is another one, and this test does not look for it.
     #[test]
     fn cannot_stop_the_page_with_connections_without_a_pause() {
         let running = patient(&test_page());
@@ -843,11 +864,18 @@ while not stop:
             .read_line(&mut line)
             .unwrap();
         assert_eq!(line, "ready\n");
+        let before = dropped_and_queued();
         let from = Instant::now();
         while from.elapsed() < Duration::from_secs(4) {
             running.assert_works("connections of another user without a pause");
             thread::sleep(Duration::from_millis(50));
         }
+        let after = dropped_and_queued();
+        let (dropped, queued) = (after.0 - before.0, after.1 - before.1);
+        assert!(
+            dropped * 10 < dropped + queued,
+            "the queue was full: {dropped} connections dropped, {queued} queued"
+        );
         drop(child.stdin.take());
         assert!(child.wait().unwrap().success());
     }

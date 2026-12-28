@@ -28,6 +28,9 @@ use crate::text::safe;
 
 /// The connections that are served at once.
 const PLACES: usize = 16;
+/// The threads that accept connections. With one, a program of another user that connects without a
+/// pause fills the queue of waiting connections, and the system then drops those of the person too.
+const ACCEPTING: usize = 4;
 /// The requests that can wait for news at once. They hold places too, so there are fewer of them.
 const WAITING: usize = 4;
 /// How many numbers the program tries for its port.
@@ -159,12 +162,14 @@ struct Place(Arc<Shared>);
 
 impl Place {
     fn take(shared: &Arc<Shared>) -> Option<Place> {
-        // Only the accept loop takes places, so nobody takes one between these two steps.
-        if shared.places_taken.load(Ordering::SeqCst) >= PLACES {
-            return None;
-        }
-        shared.places_taken.fetch_add(1, Ordering::SeqCst);
-        Some(Place(Arc::clone(shared)))
+        // One step, because several threads take places.
+        shared
+            .places_taken
+            .try_update(Ordering::SeqCst, Ordering::SeqCst, |taken| {
+                (taken < PLACES).then_some(taken + 1)
+            })
+            .ok()
+            .map(|_| Place(Arc::clone(shared)))
     }
 }
 
@@ -246,6 +251,11 @@ impl PageServer {
     }
 
     #[cfg(test)]
+    pub(crate) fn places_taken(&self) -> usize {
+        self.shared.places_taken.load(Ordering::SeqCst)
+    }
+
+    #[cfg(test)]
     pub(crate) fn waiting(&self) -> usize {
         self.shared.waiting.load(Ordering::SeqCst)
     }
@@ -266,6 +276,17 @@ impl PageServer {
     /// time: somebody else can have been first, and the session is over.
     pub fn run(&self, used_twice: impl Fn() + Send + Sync + 'static) -> ! {
         let used_twice = Arc::new(used_twice);
+        thread::scope(|scope| {
+            for _ in 1..ACCEPTING {
+                // When a thread cannot start, the others go on.
+                let _ = thread::Builder::new().spawn_scoped(scope, || self.accept_all(&used_twice));
+            }
+            self.accept_all(&used_twice)
+        })
+    }
+
+    /// Takes one connection after the other. Several threads run it on the one listener.
+    fn accept_all(&self, used_twice: &Arc<impl Fn() + Send + Sync + 'static>) -> ! {
         loop {
             let stream = match self.listener.accept() {
                 Ok((stream, _)) => stream,
@@ -286,7 +307,7 @@ impl PageServer {
                 continue;
             };
             let shared = Arc::clone(&self.shared);
-            let used_twice = Arc::clone(&used_twice);
+            let used_twice = Arc::clone(used_twice);
             // When no thread can start, the connection and its place are dropped here.
             let _ = thread::Builder::new().spawn(move || {
                 let twice = serve(&shared, &stream);
@@ -310,8 +331,9 @@ fn bind(mut next: impl FnMut() -> u16) -> io::Result<TcpListener> {
             Err(e) => return Err(e),
             Ok(listener) => {
                 // The standard library lets 128 connections wait. When another user fills that, the
-                // system drops the connection of the person, and the browser tries again only a
-                // second later. This takes the most that the system's headers name: 4096 on Linux.
+                // system drops the connection of the person. The system of the client tries again
+                // after a second and then after longer and longer pauses, and each try can be
+                // dropped too. This takes the most that the system's headers name: 4096 on Linux.
                 listen(&listener, Backlog::MAXCONN)?;
                 return Ok(listener);
             }
@@ -319,8 +341,8 @@ fn bind(mut next: impl FnMut() -> u16) -> io::Result<TcpListener> {
     }
 }
 
-/// Answers a connection that gets no place. It runs in the accept loop, so it never waits: one write,
-/// which can be lost, and no reading.
+/// Answers a connection that gets no place. It runs in a thread that accepts, so it never waits: one
+/// write, which can be lost, and no reading.
 fn turn_away(mut stream: &TcpStream, status: u16) {
     if stream.set_nonblocking(true).is_ok() {
         let _ = stream.write(&Answer::bare(status).bytes());
