@@ -1393,6 +1393,15 @@ read = [{ fact = "ssh_password_login", finding_when = { equals = "enabled" } }]
             expected.push(format!("sysctl {key}"));
             expected.push(format!("sysctl_persisted {key}"));
         }
+        expected.extend(
+            [
+                "config_value chrony user",
+                "unit chrony.service",
+                "unit systemd-timesyncd.service",
+                "time_sync",
+            ]
+            .map(String::from),
+        );
         expected
     }
 

@@ -3063,6 +3063,92 @@ values = [
   { fact = "unit", argument = "logrotate.timer", planted_value = "disabled inactive", clean_value = "enabled active" },
 ]
 
+# The checks of the time area. A planted machine runs no time daemon, and its kernel can still say
+# that the clock is synchronised, because it keeps that state for hours. The value is a finding
+# either way. No range machine has chrony: its package and systemd-timesyncd exclude each other. The
+# planted chrony.conf has a confdir line, because the case check-service of the range test writes a
+# file in that folder and expects chrony to read it. The variant two-time-daemons plants the two
+# checks that need a running chrony.
+
+[[plant]]
+check = "time-daemon-active"
+planted = [{ action = "systemctl", verb = "mask-now", unit = "systemd-timesyncd.service" }]
+values = [
+  { fact = "unit", argument = "chrony.service", planted_value = "not-found", clean_value = "not-found" },
+  { fact = "unit", argument = "systemd-timesyncd.service", planted_value = "masked inactive", clean_value = "enabled active" },
+]
+
+[[plant]]
+check = "time-chrony-user"
+planted = [
+  { action = "write_file", path = "/etc/chrony/chrony.conf", content = "confdir /etc/chrony/conf.d\nuser root\n", mode = "0644", owner = "root", group = "root" },
+]
+values = [{ fact = "config_value", argument = "chrony user", planted_value = "root", clean_value = "unset" }]
+
+# No server is set by default, so the planted file holds only a comment. The clean servers are those
+# of FallbackNTP in the image, so a clean machine asks the same servers as before.
+[[plant]]
+check = "time-servers-set"
+distributions = ["debian 13", "debian 12"]
+planted = [
+  { action = "write_file", path = "/etc/systemd/timesyncd.conf.d/zz-seawall-range.conf", content = "# Seawall range: no time server.\n", mode = "0644", owner = "root", group = "root" },
+]
+clean = [
+  { action = "write_file", path = "/etc/systemd/timesyncd.conf.d/zz-seawall-range.conf", content = "[Time]\nNTP=0.debian.pool.ntp.org 1.debian.pool.ntp.org 2.debian.pool.ntp.org 3.debian.pool.ntp.org\n", mode = "0644", owner = "root", group = "root" },
+  { action = "systemctl", verb = "try-reload-or-restart", unit = "systemd-timesyncd.service" },
+]
+values = [
+  { fact = "config_value", argument = "timesyncd NTP", planted_value = "unset", clean_value = "0.debian.pool.ntp.org 1.debian.pool.ntp.org 2.debian.pool.ntp.org 3.debian.pool.ntp.org" },
+  { fact = "unit", argument = "chrony.service", planted_value = "not-found", clean_value = "not-found" },
+  { fact = "config_value", argument = "chrony server", planted_value = "unset", clean_value = "unset" },
+]
+
+[[plant]]
+check = "time-servers-set"
+distributions = ["ubuntu 24.04", "ubuntu 22.04"]
+planted = [
+  { action = "write_file", path = "/etc/systemd/timesyncd.conf.d/zz-seawall-range.conf", content = "# Seawall range: no time server.\n", mode = "0644", owner = "root", group = "root" },
+]
+clean = [
+  { action = "write_file", path = "/etc/systemd/timesyncd.conf.d/zz-seawall-range.conf", content = "[Time]\nNTP=ntp.ubuntu.com\n", mode = "0644", owner = "root", group = "root" },
+  { action = "systemctl", verb = "try-reload-or-restart", unit = "systemd-timesyncd.service" },
+]
+values = [
+  { fact = "config_value", argument = "timesyncd NTP", planted_value = "unset", clean_value = "ntp.ubuntu.com" },
+  { fact = "unit", argument = "chrony.service", planted_value = "not-found", clean_value = "not-found" },
+  { fact = "config_value", argument = "chrony server", planted_value = "unset", clean_value = "unset" },
+]
+
+[[plant]]
+check = "time-synchronised"
+# The action is the one of time-daemon-active, which already stopped the daemon.
+planted = [{ action = "systemctl", verb = "mask-now", unit = "systemd-timesyncd.service" }]
+values = [{ fact = "time_sync", planted_value = "ntp=no synced=yes local_rtc=yes", clean_value = "ntp=yes synced=yes local_rtc=no" }]
+
+[[plant]]
+check = "time-chrony-maxpoll"
+not_on_range = "No server line may be set on the machine of time-servers-set. The variant two-time-daemons plants it."
+values = [
+  { fact = "config_value", argument = "chrony maxpoll", planted_value = "12", clean_value = "unset" },
+  { fact = "unit", argument = "chrony.service", planted_value = "enabled active", clean_value = "not-found" },
+]
+
+[[plant]]
+check = "time-one-daemon"
+not_on_range = "No time daemon may run on the machine of time-daemon-active. The variant two-time-daemons plants it."
+values = [
+  { fact = "unit", argument = "chrony.service", planted_value = "enabled active", clean_value = "not-found" },
+  { fact = "unit", argument = "systemd-timesyncd.service", planted_value = "enabled active", clean_value = "enabled active" },
+]
+
+[[plant]]
+check = "time-rtc-utc"
+# systemd reads the third line. The machines have the time zone UTC, so the clock does not change.
+planted = [
+  { action = "write_file", path = "/etc/adjtime", content = "0.0 0 0.0\n0\nLOCAL\n", mode = "0644", owner = "root", group = "root" },
+]
+values = [{ fact = "time_sync", planted_value = "ntp=no synced=yes local_rtc=yes", clean_value = "ntp=yes synced=yes local_rtc=no" }]
+
 # The checks of cron and at. The Debian images have no cron: the planted machine installs it, and the
 # clean one stays without it. With its dependency cron-daemon-common, the package brings /etc/crontab,
 # /etc/cron.hourly and /etc/cron.monthly, so cron-active comes before the plants that change them. In
@@ -3724,6 +3810,46 @@ check = "cron-allow-exists"
 variant = "no-cron-allow"
 planted = [{ action = "remove", path = "/etc/cron.allow" }]
 values = [{ fact = "file_meta", argument = "cron_allow", planted_value = "absent" }]
+
+# The variant two-time-daemons: a stand-in for chrony runs beside systemd-timesyncd, because the
+# packages exclude each other. The stand-in reads no file and sets no clock. The address of the
+# server line is one for documentation (192.0.2.0/24), and only the fact reads the line. On this
+# variant, time-daemon-active and time-servers-set are clean. time-synchronised is clean too, because
+# provision.sh waits for the clock.
+[[plant]]
+check = "time-one-daemon"
+variant = "two-time-daemons"
+planted = [
+  { action = "write_file", path = "/etc/systemd/system/chrony.service", mode = "0644", owner = "root", group = "root", content = '''
+[Unit]
+Description=Seawall range: a stand-in for chrony
+
+[Service]
+DynamicUser=yes
+ExecStart=/usr/bin/sleep infinity
+
+[Install]
+WantedBy=multi-user.target
+''' },
+  { action = "systemctl", verb = "enable-now", unit = "chrony.service" },
+  { action = "systemctl", verb = "unmask", unit = "systemd-timesyncd.service" },
+  { action = "systemctl", verb = "enable-now", unit = "systemd-timesyncd.service" },
+]
+values = [
+  { fact = "unit", argument = "chrony.service", planted_value = "enabled active" },
+  { fact = "unit", argument = "systemd-timesyncd.service", planted_value = "enabled active" },
+]
+
+[[plant]]
+check = "time-chrony-maxpoll"
+variant = "two-time-daemons"
+planted = [
+  { action = "write_file", path = "/etc/chrony/chrony.conf", content = "confdir /etc/chrony/conf.d\nuser root\nserver 192.0.2.10 maxpoll 12\n", mode = "0644", owner = "root", group = "root" },
+]
+values = [
+  { fact = "config_value", argument = "chrony maxpoll", planted_value = "12" },
+  { fact = "unit", argument = "chrony.service", planted_value = "enabled active" },
+]
 
 # The variant ufw-allow-ssh: ufw is on, denies incoming traffic by default and allows port 22 with
 # no limit. The rules files are those that `ufw allow 22/tcp` writes. The Ubuntu images have ufw.

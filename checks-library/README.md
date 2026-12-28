@@ -27,11 +27,12 @@ A check file that a person approves is separate from the files of this folder. I
     *   The range plants each of them except `service-ssh-active`, because the tool signs in through that service.
 *   [sudo.toml](sudo.toml): the ten checks of "The sudo checks" below.
 *   [logging.toml](logging.toml): the ten checks of "The logging checks" below.
+*   [time.toml](time.toml): the seven checks of "The time checks" below.
 *   [boot.toml](boot.toml): the checks of "The release check" and "The boot checks" below.
 *   [sysctl.toml](sysctl.toml): the checks of "The kernel settings checks" below.
 *   [kmod.toml](kmod.toml): the checks of "The kernel module checks" below.
 
-Each check runs on Debian 13, Debian 12, Ubuntu 24.04 and Ubuntu 22.04. `boot-os-supported` also runs on the other releases that "The release check" names. All 257 checks are in the profile `strict`, and 191 are also in `baseline`. The other 66 are in `strict` only. Thirteen of them are checks of accounts, which "The accounts checks" marks. Another 11 are checks of the login stack, which "The login stack checks" marks. The kernel settings have eight, the kernel modules five and the boot checks seven, and their sections name them. The other 22 are `at-allow-exists`, `cron-allow-exists`, `firewall-open-ports-ruled`, `firewall-ufw-rate-limit`, `logging-remote-host`, `package-ldap-client-absent`, `service-autofs-off`, `service-kdump-off`, `service-restart-loop`, `service-web-server-off`, `ssh-ciphers-fips`, `ssh-client-alive-count`, `ssh-client-ciphers-fips`, `ssh-client-macs-fips`, `ssh-gssapi-off`, `ssh-kex-fips`, `ssh-macs-fips`, `ssh-match-overrides`, `ssh-tcp-forwarding-off`, `ssh-x11-localhost`, `su-restricted` and `sudo-all-rules-listed`. On a target of another distribution, a check writes no line. The other lines of the target then hold the number of checks with no rule for its release. `seawall check`, `status` and `report` print it.
+Each check runs on Debian 13, Debian 12, Ubuntu 24.04 and Ubuntu 22.04. `boot-os-supported` also runs on the other releases that "The release check" names. All 264 checks are in the profile `strict`, and 196 are also in `baseline`. The other 68 are in `strict` only. Thirteen of them are checks of accounts, which "The accounts checks" marks. Another 11 are checks of the login stack, which "The login stack checks" marks. The kernel settings have eight, the kernel modules five and the boot checks seven, and their sections name them. The other 24 are `at-allow-exists`, `cron-allow-exists`, `firewall-open-ports-ruled`, `firewall-ufw-rate-limit`, `logging-remote-host`, `package-ldap-client-absent`, `service-autofs-off`, `service-kdump-off`, `service-restart-loop`, `service-web-server-off`, `ssh-ciphers-fips`, `ssh-client-alive-count`, `ssh-client-ciphers-fips`, `ssh-client-macs-fips`, `ssh-gssapi-off`, `ssh-kex-fips`, `ssh-macs-fips`, `ssh-match-overrides`, `ssh-tcp-forwarding-off`, `ssh-x11-localhost`, `su-restricted`, `sudo-all-rules-listed`, `time-chrony-maxpoll` and `time-servers-set`. On a target of another distribution, a check writes no line. The other lines of the target then hold the number of checks with no rule for its release. `seawall check`, `status` and `report` print it.
 
 The `[defaults]` table of each area file but `boot.toml` lists the four releases. A check that cannot hold on one of them leaves it out with a `distributions` list of its own. No check does so today. The reason for such a gap goes into this section, and the check and the release go into the list `LEFT_OUT` of [crates/checks/src/tables.rs](../crates/checks/src/tables.rs). A test there fails on a gap that the list does not have.
 
@@ -235,6 +236,29 @@ Four causes are common:
 *   After `apt remove rsyslog`, the configuration files stay, and the checks still read them. After `apt purge rsyslog`, `/etc/rsyslog.conf` is gone, and the checks find nothing in rsyslog.
 *   `logging-remote-host` is a finding on a stock cloud image of each of the four releases. `logging-logrotate-present` is a finding on the two Debian images, which have no logrotate.
 *   The range plants each of them except `logging-journald-active`, because a stopped journal hides the logs of the range.
+
+### The time checks
+
+| Check | A finding when | Class | Profiles |
+| --- | --- | --- | --- |
+| `time-chrony-user` | A line of the chrony configuration sets the user `root` | Human-only | Both |
+| `time-daemon-active` | Neither `chrony.service` nor `systemd-timesyncd.service` is active | Reversible, the fix is not built yet | Both |
+| `time-servers-set` | `NTP=` of systemd-timesyncd names no time server, and chrony does not run or has no `server`, `pool` or `peer` line | Human-only | `strict` |
+| `time-synchronised` | systemd knows no active time service, or the kernel does not count the clock as synchronised | Human-only | Both |
+| `time-chrony-maxpoll` | chrony runs, and a line of a time server has a `maxpoll` or `minpoll` above 10, which is 1024 seconds | Human-only | `strict` |
+| `time-one-daemon` | `chrony.service` and `systemd-timesyncd.service` are both active | Reversible, the fix is not built yet | Both |
+| `time-rtc-utc` | The hardware clock keeps local time | Human-only | Both |
+
+*   The steps of the two reversible checks are `service_enable` and `service_disable`, which the helper does not perform yet. `seawall fix plan` gives the advice of the check and makes no plan.
+*   The checks read chrony and systemd-timesyncd only. On a server with `ntpsec` or `openntpd`, `time-daemon-active` and `time-servers-set` are findings that you can accept.
+*   `time-one-daemon` reads only the active state. A daemon that is enabled and stopped is no finding, although it starts at the next boot.
+*   After `apt remove chrony`, its configuration stays, and `time-chrony-user` still reads it. Run `apt purge chrony` to remove it.
+*   `time-servers-set` counts the servers of chrony only while chrony runs. It always counts `NTP=` of systemd-timesyncd. So it misses a chrony that runs with no server while `NTP=` is set.
+*   `time-chrony-user` does not read the options of the `chronyd` command. An option `-u` there beats the file.
+*   `time-servers-set` does not read `FallbackNTP`, servers from DHCP or the `NTP=` of a network file. So it is a finding on a stock cloud image of each of the four releases.
+*   `time-synchronised` reads the kernel's own estimate, which can stay good for hours after the daemon stops. The read of the time service finds that case. After a boot, the check is a finding until the first answer of a time server.
+*   When a line sets no `maxpoll`, chrony uses 10. It raises a `maxpoll` below `minpoll` to `minpoll`, so `minpoll 12` alone is a finding of `time-chrony-maxpoll`.
+*   The range plants `time-chrony-maxpoll` and `time-one-daemon` with the variant `two-time-daemons`, and the others on each planted machine.
 
 ### The release check
 

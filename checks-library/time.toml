@@ -1,0 +1,110 @@
+# The time area. The format is in "Check format" of docs/designs/check_library.md, and the rows
+# are in "time" of docs/designs/check_library_catalogue.md. The steps service_enable and
+# service_disable are not performed yet, so the advice of their checks says what a person does. The
+# value of the fact unit is the unit file state, then the active state, or "not-found". The checks
+# read chrony and systemd-timesyncd only, and no other time daemon. The values that the range plants
+# are in range/plants.toml.
+
+[defaults]
+area = "time"
+class = "human-only"
+distributions = ["debian 13", "ubuntu 24.04", "debian 12", "ubuntu 22.04"]
+profiles = ["baseline", "strict"]
+exposure = "detection"
+
+[[check]]
+id = "time-chrony-user"
+title = "chrony runs as its own user"
+problem = "The time program chrony keeps full rights"
+means = "chrony is a program that keeps the clock right. Its settings let it run as root, the account that can do everything. This check reads the settings only, also when chrony does not run."
+why = "An attacker who takes over chrony then controls the whole server. With an account of its own, chrony can do much less."
+exposure = "privilege-escalation"
+read = [{ fact = "config_value", argument = "chrony user", finding_when = { equals = "root" }, unset_is = "clean" }]
+advice = "The configuration of chrony has the line user root, so chronyd keeps the rights of root after its start. Remove the line from /etc/chrony/chrony.conf or the file in /etc/chrony/conf.d that has it, then run systemctl restart chrony.service. Without the line, the packages of Debian and Ubuntu use the account _chrony. If chronyd then cannot read a key or write a log file, give that file to _chrony. When chrony was removed, run apt purge chrony: apt remove leaves the file, which this check still reads."
+refs = "cis-pending"
+
+[[check]]
+id = "time-daemon-active"
+title = "chrony or systemd-timesyncd runs"
+problem = "Neither of two known programs keeps the clock right"
+means = "Neither chrony nor systemd-timesyncd runs. Each of these programs sets the clock of the server by the clocks of other machines. This check does not look for another program that does the same."
+why = "Without such a program, the clock slowly goes wrong. It is then hard to tell what happened when after an attack, and logins that depend on the time can fail."
+class = "reversible"
+combine = "all"
+read = [
+  { fact = "unit", argument = "chrony.service", finding_when = { any_line = { 2 = { not_equals = "active" } } }, unset_is = "finding" },
+  { fact = "unit", argument = "systemd-timesyncd.service", finding_when = { any_line = { 2 = { not_equals = "active" } } }, unset_is = "finding" },
+]
+fix = { step = "service_enable", unit = "systemd-timesyncd" }
+advice = "Neither chrony nor systemd-timesyncd runs. The check does not read ntpsec or openntpd, so accept the finding on a server that uses one of them. Otherwise run systemctl enable --now systemd-timesyncd.service. When the unit is missing, run apt install systemd-timesyncd first, and when it is masked, systemctl unmask systemd-timesyncd.service. To use chrony, run systemctl enable --now chrony.service instead, and never run both. The clock can jump when it is first corrected. In a container, the host keeps the clock, so check it there."
+refs = "cis-pending"
+
+[[check]]
+id = "time-servers-set"
+title = "The settings name the time servers"
+problem = "The settings name no server that gives the time"
+means = "The settings of systemd-timesyncd name no server that gives the time, and chrony does not run or names none either. The system can still use servers that its maker or the network gives it. This check does not see those."
+why = "The clock can then depend on servers that nobody here chose. Somebody who controls such a server can give a wrong time. The danger is small."
+profiles = ["strict"]
+combine = "first-and-any"
+read = [
+  { fact = "config_value", argument = "timesyncd NTP", finding_when = { equals = "unset" }, unset_is = "finding" },
+  { fact = "unit", argument = "chrony.service", finding_when = { any_line = { 2 = { not_equals = "active" } } }, unset_is = "finding" },
+  { fact = "config_value", argument = "chrony server", finding_when = { equals = "unset" }, unset_is = "finding" },
+]
+advice = "No setting names the time servers, and the choice is yours. With systemd-timesyncd, write [Time] and NTP= with the servers, on lines of their own, in /etc/systemd/timesyncd.conf.d/zz-local.conf, then run systemctl restart systemd-timesyncd.service. With chrony, write a server or pool line in a .sources file of /etc/chrony/sources.d, then run chronyc reload sources. The check does not read FallbackNTP, servers from DHCP or those of a network file. The servers of chrony count only while it runs."
+refs = "cis-pending"
+
+[[check]]
+id = "time-synchronised"
+title = "The clock is synchronised"
+problem = "The clock of the server may be wrong"
+means = "The system runs no time service that it knows, or it says that no time server has confirmed its clock yet. After a start, the second case is normal for a short time."
+why = "With a wrong clock, it is hard to tell what happened when after an attack. Logins and connections that depend on the time can fail."
+read = [
+  { fact = "time_sync", finding_when = { word_missing = "ntp=yes" } },
+  { fact = "time_sync", finding_when = { word_missing = "synced=yes" } },
+]
+advice = "ntp=no means that no time service runs, and synced=no that the kernel does not count the clock as synchronised. Run timedatectl, then systemctl status systemd-timesyncd.service or chrony.service. For ntp=no, start one of the two. For synced=no, wait some minutes after a start, then look at timedatectl timesync-status or chronyc sources: the server needs a name that resolves and a way out to UDP port 123. The kernel can say synced=yes for hours after the last answer. In a container, the host keeps the clock, so check it there."
+
+[[check]]
+id = "time-chrony-maxpoll"
+title = "chrony polls its servers at least every 17 minutes"
+problem = "chrony can wait too long before it asks for the time"
+means = "chrony keeps the clock of this server right and asks other machines for the time. For at least one of them, the settings allow more than 17 minutes between two questions."
+why = "A clock that goes wrong can stay wrong for longer. The danger is small, because chrony also corrects the clock between two questions."
+profiles = ["strict"]
+exposure = "hardening"
+combine = "all"
+read = [
+  { fact = "config_value", argument = "chrony maxpoll", finding_when = { int_above = 10 }, unset_is = "clean" },
+  { fact = "unit", argument = "chrony.service", finding_when = { any_line = { 2 = { equals = "active" } } }, unset_is = "clean" },
+]
+advice = "A server, pool or peer line of chrony has a maxpoll or a minpoll above 10. chrony never waits less than minpoll allows, so a higher minpoll also raises maxpoll. The number is a power of two in seconds: 10 is 1024 seconds, and 11 is twice as long. Set both to 10 or less on each such line of /etc/chrony/chrony.conf, /etc/chrony/conf.d and /etc/chrony/sources.d, or remove the options, because the defaults are 6 for minpoll and 10 for maxpoll. Then run systemctl restart chrony.service. The time servers get more questions then, so ask their owner before you go far below 10."
+
+[[check]]
+id = "time-one-daemon"
+title = "chrony and systemd-timesyncd do not both run"
+problem = "Two programs set the clock at the same time"
+means = "chrony and systemd-timesyncd both run. Each of them sets the clock of the server by the clocks of other machines. This check does not look for other such programs, or for one that is off now and starts with the server."
+why = "The two can work against each other, and the clock can then be wrong. That makes it hard to tell what happened when after an attack. This alone is no sign of an attack."
+class = "reversible"
+exposure = "hardening"
+combine = "all"
+read = [
+  { fact = "unit", argument = "chrony.service", finding_when = { any_line = { 2 = { equals = "active" } } }, unset_is = "clean" },
+  { fact = "unit", argument = "systemd-timesyncd.service", finding_when = { any_line = { 2 = { equals = "active" } } }, unset_is = "clean" },
+]
+fix = { step = "service_disable", unit = "systemd-timesyncd" }
+advice = "chrony and systemd-timesyncd both run, and both correct the clock. The packages exclude each other, so one of the two was probably installed by hand. To keep chrony, run systemctl disable --now systemd-timesyncd.service. To keep systemd-timesyncd, run systemctl disable --now chrony.service instead. Look at timedatectl afterwards: the clock must stay synchronised. The check reads only what runs now. A daemon that is enabled and stopped is no finding, although it starts at the next boot, so disable it too."
+refs = "cis-pending"
+
+[[check]]
+id = "time-rtc-utc"
+title = "The hardware clock keeps UTC"
+problem = "The built-in clock keeps local time"
+means = "A small clock keeps the time while the server is off. The system is set to keep local time in it, and not UTC, the world time that has no summer time."
+why = "After a change to or from summer time, the server can start with a wrong time. That makes it hard to tell what happened when. The danger is small where the clock is set again soon after the start."
+exposure = "hardening"
+read = [{ fact = "time_sync", finding_when = { word_present = "local_rtc=yes" } }]
+advice = "The third line of /etc/adjtime is LOCAL, so the hardware clock keeps local time. Run timedatectl first and check that the time is right, then run timedatectl set-local-rtc 0, which writes the hardware clock again in UTC. Another system on the same machine that expects local time, such as Windows, then shows a wrong time. Keep local time only on such a machine."

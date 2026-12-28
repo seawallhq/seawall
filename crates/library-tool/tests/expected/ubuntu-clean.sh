@@ -512,6 +512,15 @@ install -o 'root' -g 'root' -m '0644' /dev/null '/etc/rsyslog.d/zz-seawall-range
 printf '%s' 'action(type="omfwd" target="192.0.2.10" port="514" protocol="tcp")
 ' >'/etc/rsyslog.d/zz-seawall-range-omfwd.conf'
 
+# time-servers-set
+mkdir -p '/etc/systemd/timesyncd.conf.d'
+install -o 'root' -g 'root' -m '0644' /dev/null '/etc/systemd/timesyncd.conf.d/zz-seawall-range.conf'
+printf '%s' '[Time]
+NTP=ntp.ubuntu.com
+' >'/etc/systemd/timesyncd.conf.d/zz-seawall-range.conf'
+systemctl daemon-reload
+systemctl try-reload-or-restart -- 'systemd-timesyncd.service'
+
 # at-allow-exists
 mkdir -p '/etc'
 install -o 'root' -g 'daemon' -m '0640' /dev/null '/etc/at.allow'

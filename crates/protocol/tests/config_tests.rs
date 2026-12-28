@@ -780,6 +780,11 @@ fn chrony_lines() {
             ("server a maxpoll 9 maxpoll 8", Some("8")),
             ("server a maxpoll", None),
             ("server a maxpoll x", None),
+            // chrony raises a maxpoll below minpoll, also its default of 10.
+            ("server a minpoll 12", Some("12")),
+            ("server a MinPoll 12 maxpoll 10", Some("12")),
+            ("server a minpoll 6", Some("unset")),
+            ("server a minpoll x", None),
             ("maxpoll 9", Some("unset")),
         ],
     );

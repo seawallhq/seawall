@@ -507,6 +507,11 @@ fn machine_selection() {
         "logging-rsyslog-file-mode",
         "logging-journald-compress",
         "logging-logrotate-present",
+        "time-daemon-active",
+        "time-chrony-user",
+        "time-servers-set",
+        "time-synchronised",
+        "time-rtc-utc",
         "cron-active",
         "at-allow-exists",
         "at-files-perms",
@@ -671,6 +676,10 @@ fn machine_selection() {
         ("ufw-allow-ssh", &["firewall-ufw-rate-limit"][..]),
         ("two-managers", &["firewall-one-manager"]),
         ("no-cron-allow", &["cron-allow-exists"]),
+        (
+            "two-time-daemons",
+            &["time-one-daemon", "time-chrony-maxpoll"],
+        ),
         ("os-release-old", &["boot-os-supported"]),
         (
             "pam-modules-off",
@@ -729,7 +738,7 @@ fn no_package_or_service_action_follows_an_odd_account_entry() {
     let library = built_in();
     let plants = range_plants(&library);
     let variants: BTreeSet<&str> = plants.plants().iter().filter_map(Plant::variant).collect();
-    assert_eq!(variants.len(), 6);
+    assert_eq!(variants.len(), 7);
     let machines = [(Role::Clean, None), (Role::Planted, None)]
         .into_iter()
         .chain(variants.iter().map(|v| (Role::Planted, Some(*v))));
