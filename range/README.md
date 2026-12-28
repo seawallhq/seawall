@@ -304,7 +304,7 @@ The cases, in order:
 | `refused-forced` | Every refused case of the helper's tests, sent through the forced commands of both accounts to each planted machine, is refused. Each other machine gets one case for each account. With `SEAWALL_CHECK_ALL=true`, every machine gets every case. `pending` is unchanged, and `none` on each clean machine |
 | `signed-plans` | On `debian-planted`, a plan signed with the range's approver key applies and reverses, and each bad plan is refused with its reason. A plan that `apply cancel` used up is refused too |
 | `hardware-keys-only` | On the same machine, with the line `hardware-keys-only` in its approvers file, a plan signed by the range's key file is refused. A plan signed by an emulated hardware key applies and reverses |
-| `copy-shelf` | `seawall-copy-fetch` puts the packages of each `default` machine on a shelf, from the real archives of Debian and Ubuntu. Each one is there with its SHA-256, or the report names its gap. The name of a made-up in-house package is in no request. Only `--case copy-shelf` runs it. The jobs `shelf` of [copies.yml](../.github/workflows/copies.yml) do that every day and before a release. It has 20 minutes for all machines together, and it needs the internet |
+| `copy-shelf` | `seawall-copy-fetch` puts the packages of each `default` machine on a shelf, from the real archives of Debian and Ubuntu. Each one is there with its SHA-256, or the report names its gap. The name of a made-up in-house package is in no request. Only `--case copy-shelf` runs it. The jobs `shelf` of [copies.yml](../.github/workflows/copies.yml) do that every day and before a release. It has 60 minutes for all machines together, and it needs the internet |
 | `verify-chain` | The export of each record of the run passes `scripts/verify_chain.py` |
 
 The fixture of `helper-fails` is on `debian-planted`: `provision.sh` adds a `dpkg` status entry for the package `seawall-range-broken` in the state `half-installed`, after the plant script. `inspect package_version` exits 1 for that state, as [helper/install.md](../helper/install.md) says. No shipped check names the package, so the full check of `debian-planted` still gives a finding of every planted check. A clean machine has no such entry, so it stays clean for every check that reads packages.
@@ -315,7 +315,7 @@ Each case writes a scope file of its own in the scratch folder, with only the ta
 
 The options:
 
-*   `--case <name>` runs one case, and first the cases it needs: `build` for a case that uses a gateway, and `check` and `fix-closes` for `reverse`. After `fix-closes`, it also runs `reverse`, so that a run that passes leaves no fix applied.
+*   `--case <name>` runs one case, and first the cases it needs: `build` for `copy-shelf` and for a case that uses a gateway, and `check` and `fix-closes` for `reverse`. After `fix-closes`, it also runs `reverse`, so that a run that passes leaves no fix applied.
 *   `--distribution <d>[,<d>...]` runs every case on the machines of the listed distributions. It goes with `up.sh --distribution`.
 *   `--export <folder>` copies the checked export of the fix cases' record to a folder that must not exist yet. The parent of the folder must exist.
 *   `--out <folder>` writes the helper calls of `signed-plans` to `<folder>/signed-plans.jsonl`.

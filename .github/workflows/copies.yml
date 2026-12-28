@@ -173,7 +173,7 @@ jobs:
           - leg: older
             distributions: debian-12,ubuntu-22.04
             machines: debian12-default ubuntu2204-default
-    timeout-minutes: 110
+    timeout-minutes: 150
     env:
       # The rustup pin of integration.yml, as above.
       RUSTUP_VERSION: 1.29.4
@@ -244,9 +244,9 @@ jobs:
         timeout-minutes: 12
         run: cargo build --locked --release -p range-test
 
-      # The case first runs the case build, about 3 minutes, and then has 20 minutes of its own.
+      # The case first runs the case build, about 3 minutes, and then has 60 minutes of its own.
       - name: Run the case copy-shelf
-        timeout-minutes: 35
+        timeout-minutes: 75
         env:
           DISTRIBUTIONS: ${{ matrix.distributions }}
         run: |

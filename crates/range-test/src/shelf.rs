@@ -12,8 +12,9 @@ use russh::keys::ssh_key::sha2::{Digest, Sha256};
 
 use crate::tools::Distribution;
 
-/// The time of the whole case, with all its machines.
-pub const LIMIT: Duration = Duration::from_secs(20 * 60);
+/// The time of the whole case, with all its machines, as `RuntimeMaxSec=` of the service. The archive of
+/// Ubuntu gave a GitHub runner about 0.5 MB each second.
+pub const LIMIT: Duration = Duration::from_secs(60 * 60);
 /// The copy whose shelf the program fills.
 const COPY: &str = "c-range";
 /// A package that no archive has. Its name must never leave the machine.

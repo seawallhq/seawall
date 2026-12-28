@@ -870,7 +870,8 @@ The case passes when all of this holds:
 *   At least half of the packages are there in their exact version.
 *   The made-up package is a gap, and its name is in no address that the program asked for.
 
-The machines run at the same time, and the whole case has 20 minutes.
+The machines run at the same time, and the whole case has 60 minutes, as one run of the service has.
+The archive of Ubuntu is the slow one: it gave a GitHub runner about 0.5 MB each second.
 After that, it fails with `the archives were too slow`, the number of states, the bytes and the seconds.
 A wrong result has another message.
 For each machine, the case prints the exact packages, the later ones and the gaps.
