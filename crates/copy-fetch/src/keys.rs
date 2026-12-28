@@ -15,7 +15,7 @@ use crate::request::Archive;
 pub struct Key {
     /// The archive whose lists it can sign.
     pub archive: Archive,
-    /// The SHA-1 of the packet, by which a signature names its key.
+    /// The SHA-1 of the packet, by which a signature names its key. Some have its last 8 bytes only.
     pub fingerprint: [u8; 20],
     pub modulus: Vec<u8>,
     pub exponent: Vec<u8>,

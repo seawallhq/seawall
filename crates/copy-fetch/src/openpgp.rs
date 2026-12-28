@@ -18,6 +18,8 @@ const END: &str = "\n-----END PGP SIGNATURE-----\n";
 const SIGNATURE_PACKET: u8 = 2;
 /// The part of a signature that holds the fingerprint of its key.
 const ISSUER_FINGERPRINT: u8 = 33;
+/// The part that holds the id of its key: the last 8 bytes of the fingerprint.
+const ISSUER_KEY_ID: u8 = 16;
 
 /// Why a list does not count.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -44,11 +46,11 @@ pub fn verify(list: &[u8], archive: Archive, keys: &[Key]) -> Result<String, Ref
         if tag != SIGNATURE_PACKET {
             return Err(form);
         }
-        let Some(fingerprint) = issuer(packet) else {
+        let Some(issuer) = issuer(packet) else {
             continue;
         };
         let mut keys = keys.iter().filter(|key| key.archive == archive);
-        let Some(key) = keys.find(|key| key.fingerprint == fingerprint) else {
+        let Some(key) = keys.find(|key| key.fingerprint.ends_with(issuer)) else {
             continue;
         };
         if is_good(packet, signed.as_bytes(), key).is_some() {
@@ -159,28 +161,46 @@ fn next_packet(bytes: &[u8]) -> Option<(u8, &[u8], &[u8])> {
     Some((tag, body, rest))
 }
 
-/// The start of a version 4 signature, up to the end of its signed parts, those parts, and the rest.
-fn hashed(packet: &[u8]) -> Option<(&[u8], &[u8], &[u8])> {
-    let (&[4, _, _, _, high, low], rest) = packet.split_first_chunk()? else {
-        return None;
-    };
-    let length = usize::from(u16::from_be_bytes([high, low]));
-    let (parts, rest) = rest.split_at_checked(length)?;
-    Some((&packet[..6 + length], parts, rest))
+/// Splits off the parts of a signature that follow their length in two bytes.
+fn parts(bytes: &[u8]) -> Option<(&[u8], &[u8])> {
+    let (length, rest) = bytes.split_first_chunk()?;
+    rest.split_at_checked(usize::from(u16::from_be_bytes(*length)))
 }
 
-/// The fingerprint of the key that made the signature, from its signed parts. A signature of another
+/// The start of a version 4 signature, up to the end of its signed parts, those parts, and the rest.
+fn hashed(packet: &[u8]) -> Option<(&[u8], &[u8], &[u8])> {
+    let (&[4, _, _, _], rest) = packet.split_first_chunk()? else {
+        return None;
+    };
+    let (signed, rest) = parts(rest)?;
+    Some((&packet[..6 + signed.len()], signed, rest))
+}
+
+/// The fingerprint of the key that made the signature, or its last 8 bytes. A signature of another
 /// version has none here.
+///
+/// The first list of Ubuntu 22.04 names its key only by the id, in the parts that are not signed. That
+/// is enough, because the name only selects the key, and the key decides.
 fn issuer(packet: &[u8]) -> Option<&[u8]> {
-    let (_, mut parts, _) = hashed(packet)?;
+    let (_, signed, rest) = hashed(packet)?;
+    if let Some(value) = part(signed, ISSUER_FINGERPRINT) {
+        return value.strip_prefix(&[4]).filter(|value| value.len() == 20);
+    }
+    let (unsigned, _) = parts(rest)?;
+    let id = part(signed, ISSUER_KEY_ID).or_else(|| part(unsigned, ISSUER_KEY_ID));
+    id.filter(|id| id.len() == 8)
+}
+
+/// The value of the first part of a kind.
+fn part(mut parts: &[u8], wanted: u8) -> Option<&[u8]> {
     while !parts.is_empty() {
         let (length, rest) = length(parts)?;
         let (part, rest) = rest.split_at_checked(length)?;
         parts = rest;
         let (kind, value) = part.split_first()?;
         // The highest bit marks a part that a reader must know.
-        if kind & 0x7f == ISSUER_FINGERPRINT {
-            return value.strip_prefix(&[4]);
+        if kind & 0x7f == wanted {
+            return Some(value);
         }
     }
     None
@@ -196,9 +216,8 @@ fn is_good(packet: &[u8], text: &[u8], key: &Key) -> Option<()> {
         _ => return None,
     };
     // The parts that are not signed, then the first two bytes of the digest.
-    let (length, rest) = rest.split_first_chunk()?;
-    let rest = rest.get(usize::from(u16::from_be_bytes(*length)) + 2..)?;
-    let (value, rest) = number(rest)?;
+    let (_, rest) = parts(rest)?;
+    let (value, rest) = number(rest.get(2..)?)?;
     if !rest.is_empty() {
         return None;
     }

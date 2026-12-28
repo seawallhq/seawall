@@ -41,10 +41,17 @@ fn only_the_text_of_a_known_key_counts() {
     let both = signed(text, &[stranger.clone(), wrong.clone(), good]);
     assert_eq!(of(&both).as_deref(), Ok(text));
 
+    // The first list of Ubuntu 22.04 names its key by the key id only.
+    let by_id = signed(text, &[known().sign_by_id(text)]);
+    assert_eq!(of(&by_id).as_deref(), Ok(text));
+    let stranger_by_id = signed(text, &[unknown().sign_by_id(text)]);
+    assert_eq!(of(&stranger_by_id), Err(Refused::UnknownSigner));
+
     let stranger_only = signed(text, std::slice::from_ref(&stranger));
     assert_eq!(of(&stranger_only), Err(Refused::UnknownSigner));
     for bad in [
         list.replace("trixie", "forky"),
+        by_id.replace("trixie", "forky"),
         format!("Codename: forky\n{list}"),
         format!("{list}Codename: forky\n"),
         list.replace("Hash: SHA512\n", "Hash: SHA512\nCodename: forky\n"),

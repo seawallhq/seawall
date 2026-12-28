@@ -2,15 +2,14 @@
 
 #![forbid(unsafe_code)]
 
-use std::io::{self, Read, Write};
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::Duration;
 
 use clap::Parser;
-use copy_fetch::request::MAX_REQUEST;
 use copy_fetch::web::{Internet, Web, host};
-use copy_fetch::{answer, keys, sandbox};
+use copy_fetch::{answer, keys, request, sandbox};
 
 /// Reads one request on standard input, puts the packages of a server on a shelf, and writes the
 /// report to standard output.
@@ -34,10 +33,7 @@ fn run(args: &Args) -> Result<Vec<u8>, String> {
     if args.service {
         sandbox::check(Path::new("/run"))?;
     }
-    let mut request = Vec::new();
-    io::stdin()
-        .take(MAX_REQUEST as u64 + 1)
-        .read_to_end(&mut request)
+    let request = request::read(io::stdin())
         .map_err(|error| format!("the request cannot be read: {error}"))?;
     answer(&args.shelf, &request, &keys::built_in(), PAUSE, |release| {
         Ok(Box::new(Internet::new(host(release))?) as Box<dyn Web>)

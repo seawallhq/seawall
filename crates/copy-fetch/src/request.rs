@@ -3,6 +3,7 @@
 //! crates/copy-fetch/README.md gives the form.
 
 use std::collections::BTreeSet;
+use std::io::{self, BufRead, BufReader, Read};
 
 use protocol::args::valid_package_name;
 use protocol::debver::valid_debian_version;
@@ -225,6 +226,20 @@ pub struct Request {
     /// The id of the copy, `c-` and 1 to 38 of `[a-z0-9-]`: the name of its folder.
     pub copy: String,
     pub action: Action,
+}
+
+/// The bytes of one request, up to the line `end`. So a caller that keeps its connection open after
+/// that line holds nobody up.
+pub fn read(input: impl Read) -> io::Result<Vec<u8>> {
+    let mut input = BufReader::new(input.take(MAX_REQUEST as u64 + 1));
+    let mut request = Vec::new();
+    loop {
+        let start = request.len();
+        let read = input.read_until(b'\n', &mut request)?;
+        if read == 0 || request[start..] == *b"end\n" {
+            return Ok(request);
+        }
+    }
 }
 
 fn valid_copy(word: &str) -> bool {

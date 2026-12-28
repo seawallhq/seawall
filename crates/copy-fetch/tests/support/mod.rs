@@ -71,6 +71,18 @@ impl Signer {
     pub fn sign(&self, text: &str) -> (Vec<u8>, Vec<u8>) {
         let mut parts = vec![22, 33, 4];
         parts.extend(self.key(Archive::Debian).fingerprint);
+        self.sign_with(text, &parts, &[])
+    }
+
+    /// A signature packet as the first list of Ubuntu 22.04 has it: only the parts that are not signed
+    /// name the key, by the end of its fingerprint.
+    pub fn sign_by_id(&self, text: &str) -> Vec<u8> {
+        let mut parts = vec![9, 16];
+        parts.extend(&self.key(Archive::Debian).fingerprint[12..]);
+        self.sign_with(text, &[5, 2, 0, 0, 0, 0], &parts).0
+    }
+
+    fn sign_with(&self, text: &str, parts: &[u8], unsigned: &[u8]) -> (Vec<u8>, Vec<u8>) {
         let mut start = vec![4, 1, 1, 10, 0, parts.len() as u8];
         start.extend(parts);
         let mut message = text.replace('\n', "\r\n").into_bytes();
@@ -87,7 +99,10 @@ impl Signer {
             )
             .unwrap();
         let mut body = start;
-        body.extend_from_slice(&[0, 0, 0, 0]);
+        body.extend_from_slice(&[0, unsigned.len() as u8]);
+        body.extend(unsigned);
+        // The start of the digest, which nobody reads.
+        body.extend_from_slice(&[0, 0]);
         body.extend(number(&signature));
         let mut packet = vec![0xc2, 0xff];
         packet.extend_from_slice(&(body.len() as u32).to_be_bytes());
@@ -147,7 +162,7 @@ pub fn deb(name: &str, version: &str) -> Vec<u8> {
 }
 
 pub fn pool(name: &str, version: &str) -> String {
-    format!("pool/main/{name}_{version}_amd64.deb")
+    format!("pool/main/{name}_{version}.deb")
 }
 
 /// A new empty folder of one test, removed at its end.
@@ -177,7 +192,12 @@ pub enum Reply {
     Body(Vec<u8>),
     /// Sends the first half, then the connection breaks.
     Cut(Vec<u8>),
+    /// Breaks so many times, then sends everything.
+    Later(u32, Vec<u8>),
 }
+
+/// Packages, each with its name and version.
+pub type Packages<'a> = &'a [(&'a str, &'a str)];
 
 /// The archives. A path that nobody set is a 404.
 #[derive(Clone, Default)]
@@ -190,12 +210,20 @@ impl Web for Archives {
     fn get(&self, path: &str, limits: Limits, out: &mut dyn Write) -> Result<(), WebError> {
         self.requests.borrow_mut().push(path.to_owned());
         let failed = |why: &str| Err(WebError::Failed(why.to_owned()));
-        match self.replies.borrow().get(path) {
+        match self.replies.borrow_mut().get_mut(path) {
             None => Err(WebError::NotFound),
             Some(Reply::Body(body)) if body.len() as u64 > limits.bytes => failed("too large"),
             Some(Reply::Body(body)) => {
                 out.write_all(body).unwrap();
                 Ok(())
+            }
+            Some(Reply::Later(0, body)) => {
+                out.write_all(body).unwrap();
+                Ok(())
+            }
+            Some(Reply::Later(left, _)) => {
+                *left -= 1;
+                failed("cut")
             }
             Some(Reply::Cut(body)) => {
                 out.write_all(&body[..body.len() / 2]).unwrap();
@@ -232,34 +260,51 @@ impl Archives {
         suite: &str,
         packages: &[(&str, &str)],
     ) {
+        let parts = [("main", "amd64", packages)];
+        self.suite_of_parts(signer, archive, moment, suite, &parts);
+    }
+
+    /// Puts a suite into a state. Each part has a component, an architecture and its packages.
+    pub fn suite_of_parts(
+        &self,
+        signer: &Signer,
+        archive: &str,
+        moment: &str,
+        suite: &str,
+        parts: &[(&str, &str, Packages)],
+    ) {
         let base = format!("{}/{moment}", base(archive));
-        let mut list = String::new();
-        for (name, version) in packages {
-            let (path, deb) = (pool(name, version), deb(name, version));
-            list.push_str(&format!(
-                "Package: {name}\nVersion: {version}\nArchitecture: amd64\nDescription: one\n two\nFilename: {path}\nSize: {}\nSHA256: {}\n\n",
-                deb.len(),
-                sha256(&deb)
-            ));
-            self.set(&format!("{base}/{path}"), deb);
-        }
-        let packed = xz(list.as_bytes());
+        let folder = format!("{base}/dists/{suite}");
         let name = if archive == "ubuntu" {
             "Suite"
         } else {
             "Codename"
         };
-        let text = format!(
-            "Origin: Test\n{name}: {suite}\nSHA256:\n {} {} main/binary-amd64/Packages\n {} {} main/binary-amd64/Packages.xz",
-            sha256(list.as_bytes()),
-            list.len(),
-            sha256(&packed),
-            packed.len()
-        );
-        let folder = format!("{base}/dists/{suite}");
+        let mut text = format!("Origin: Test\n{name}: {suite}\nSHA256:");
+        for (component, arch, packages) in parts {
+            let mut list = String::new();
+            for (name, version) in *packages {
+                let (path, deb) = (pool(name, version), deb(name, version));
+                list.push_str(&format!(
+                    "Package: {name}\nVersion: {version}\nArchitecture: {arch}\nDescription: one\n two\nFilename: {path}\nSize: {}\nSHA256: {}\n\n",
+                    deb.len(),
+                    sha256(&deb)
+                ));
+                self.set(&format!("{base}/{path}"), deb);
+            }
+            let packed = xz(list.as_bytes());
+            let part = format!("{component}/binary-{arch}/Packages");
+            text.push_str(&format!(
+                "\n {} {} {part}\n {} {} {part}.xz",
+                sha256(list.as_bytes()),
+                list.len(),
+                sha256(&packed),
+                packed.len()
+            ));
+            self.set(&format!("{folder}/{part}.xz"), packed);
+        }
         let release = signed(&text, &[signer.sign(&text).0]);
         self.set(&format!("{folder}/InRelease"), release);
-        self.set(&format!("{folder}/main/binary-amd64/Packages.xz"), packed);
     }
 
     /// Puts the suites of trixie into a state. The first one has the packages.

@@ -38,7 +38,9 @@ end
 *   `time` is the moment of the package list, in UTC.
 *   A `package` line has the name, the architecture, the version and the day of the installation. The day is `-` when nobody knows it.
 
-A request has at most 1 MiB and 10,000 packages. A wrong header, a missing `end` or a package that stands there twice refuses the whole request. A `package` line with a value in a wrong form becomes a gap. The report names that line by its number.
+A request has at most 1 MiB and 10,000 packages. The program stops reading at the line `end`, so the caller can keep its side of the connection open.
+
+A wrong header, a missing `end` or a package that stands there twice refuses the whole request. A `package` line with a value in a wrong form becomes a gap. The report names that line by its number.
 
 This request removes a shelf. The answer is `removed`, also when there is no such shelf:
 
@@ -100,7 +102,7 @@ Seawall's own resolver finds the address of the host, so the DNS servers on the 
 
 *   The keys are built in. Each key counts for one archive. [src/keys.rs](src/keys.rs) lists them with their fingerprints. They cover the lists of Debian from September 2019 on, and the security suites of Debian 12 and 13. For Ubuntu, there is one key, of 2018.
 *   A signed list names every file. The program compares the size and the SHA-256 of each list and each package. Only then does the file get its name on the shelf. A request cannot give content, a checksum, a key or an address.
-*   The program checks the signatures itself. It takes version 4 signatures with RSA and SHA-256 or SHA-512, in the cleartext form. One good signature of a built-in key is enough. A bad signature of a built-in key without a good one ends the run.
+*   The program checks the signatures itself. It takes version 4 signatures with RSA and SHA-256 or SHA-512, in the cleartext form. The fingerprint in a signature, or its last 8 bytes, only selects a built-in key. One good signature of a built-in key is enough. A bad signature of a built-in key without a good one ends the run.
 *   The program ignores `Valid-Until`, because a dated list is always past that time.
 
 A download gets three tries. When the third fails, the run ends with an error and without a report. In a state other than the one of `time`, a suite that is missing or has an unknown signer is skipped.
@@ -147,7 +149,7 @@ To read what the archives were asked, run `journalctl -u 'seawall-copy-fetch@*'`
 *   [src/sandbox.rs](src/sandbox.rs): the check of `/run` for `--service`.
 *   [tests/openpgp_tests.rs](tests/openpgp_tests.rs): signed lists, a published one and those of a test key.
 *   [tests/reader_tests.rs](tests/reader_tests.rs): the readers, also on generated input.
-*   [tests/search_tests.rs](tests/search_tests.rs): the search and the shelf against a stand-in for the archives. Each test compares the whole list of requests.
+*   [tests/search_tests.rs](tests/search_tests.rs): the search and the shelf against a stand-in for the archives.
 *   [tests/support/mod.rs](tests/support/mod.rs): the stand-in and the test key.
 *   `tests/fixtures/`: the published list.
 

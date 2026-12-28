@@ -294,6 +294,45 @@ fn a_package_that_the_archive_lost_is_a_gap_and_others_stay() {
     assert!(line(&report, "curl", "8").starts_with("exact "));
 }
 
+#[test]
+fn every_part_and_architecture_of_a_suite_is_searched() {
+    let (archives, root) = (Archives::default(), Folder::new());
+    let of = |suite: &str, i386: &[(&str, &str)], universe: &[(&str, &str)]| {
+        let parts = [
+            ("main", "amd64", &[][..]),
+            ("main", "i386", i386),
+            ("universe", "amd64", universe),
+        ];
+        archives.suite_of_parts(known(), "ubuntu", TIME, suite, &parts);
+    };
+    of("noble", &[("libc6", "2")], &[("redis", "7")]);
+    of("noble-updates", &[], &[]);
+    of("noble-security", &[], &[]);
+    let packages = ["libc6 i386 2 -", "redis amd64 7 -"];
+    let report = archives.run(&root.0, &request("ubuntu 24.04", &packages));
+    let report = report.unwrap();
+    assert!(report.contains("package libc6 i386 2 exact "), "{report}");
+    assert!(line(&report, "redis", "7").starts_with("exact "));
+}
+
+#[test]
+fn a_request_that_breaks_twice_is_sent_again() {
+    let (archives, root) = (Archives::default(), Folder::new());
+    archives.trixie(TIME, &[("bash", "5")]);
+    for path in [
+        format!("/archive/debian/{TIME}/dists/trixie/InRelease"),
+        package("debian", TIME, "bash", "5"),
+    ] {
+        let mut replies = archives.replies.borrow_mut();
+        let Some(Reply::Body(body)) = replies.remove(&path) else {
+            panic!("{path}");
+        };
+        replies.insert(path, Reply::Later(2, body));
+    }
+    let report = archives.run(&root.0, &request("debian 13", &["bash amd64 5 -"]));
+    assert!(line(&report.unwrap(), "bash", "5").starts_with("exact "));
+}
+
 /// The files of a shelf below `folder`, by their path.
 fn files(folder: &Path) -> Vec<String> {
     let mut paths = Vec::new();
@@ -319,7 +358,7 @@ fn a_wrong_answer_ends_the_run_without_a_report() {
     let inrelease = |suite: &str| format!("/archive/debian/{TIME}/dists/{suite}/InRelease");
     let text = |archives: &Archives, path: &str| match &archives.replies.borrow()[path] {
         Reply::Body(body) => String::from_utf8(body.clone()).unwrap(),
-        Reply::Cut(_) => unreachable!(),
+        Reply::Cut(_) | Reply::Later(..) => unreachable!(),
     };
     let bash = package("debian", TIME, "bash", "5");
     let changes: [(&str, Change); 6] = [
@@ -384,6 +423,13 @@ fn a_second_run_goes_on_from_the_files_of_the_first() {
         shelf.join(format!("debian/{TIME}/{path}"))
     };
     fs::write(format!("{}.part", file("curl", "8").display()), "x").unwrap();
+    // The security suite has the list of another suite, as a second name of the file.
+    let all = files(&shelf);
+    let linked = all
+        .iter()
+        .find(|path| path.starts_with("debian-security/") && path.contains("/by-hash/"));
+    let linked = shelf.join(format!("{}.part", linked.unwrap()));
+    fs::write(linked, "x").unwrap();
     let damaged = vec![b'x'; deb("bash", "5").len()];
     fs::write(file("bash", "5"), damaged).unwrap();
     archives.set(&curl, whole.clone());

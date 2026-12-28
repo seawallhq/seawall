@@ -3,11 +3,12 @@
 mod support;
 
 use std::collections::BTreeSet;
+use std::io::{self, Read};
 
 use copy_fetch::lists::{
     Release, first_seen, packages, packed_packages, valid_pool_path, versions,
 };
-use copy_fetch::request::{Action, Arch, Item, MAX_PACKAGES, Request};
+use copy_fetch::request::{self, Action, Arch, Item, MAX_PACKAGES, MAX_REQUEST, Request};
 use generated_input::proptest::prelude::*;
 use generated_input::{check, edited, read};
 use support::{request, xz};
@@ -57,6 +58,24 @@ fn a_request_in_another_form_is_refused() {
         let short: String = bad.chars().take(200).collect();
         assert!(items(&bad).is_err(), "{short}");
     }
+}
+
+/// A caller that sent its request and keeps the connection open.
+struct Open;
+
+impl Read for Open {
+    fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
+        Err(io::Error::other("the program waits for more"))
+    }
+}
+
+#[test]
+fn a_request_ends_at_its_last_line_and_at_the_limit() {
+    let whole = request("debian 13", &["bash amd64 1 -"]);
+    let of = |text: &str| request::read(text.as_bytes().chain(Open)).unwrap();
+    assert_eq!(of(&whole), whole.as_bytes());
+    let long = "x".repeat(2 * MAX_REQUEST);
+    assert_eq!(of(&long).len(), MAX_REQUEST + 1);
 }
 
 #[test]
