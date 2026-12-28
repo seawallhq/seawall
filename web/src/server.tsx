@@ -1,8 +1,9 @@
 import { For, Show } from "@solidjs/web";
+import { createEffect } from "solid-js";
 import type { Area, Entry, KnownServer, ServerDetail } from "./detail";
 import { AdviceText, Fact, FixText, From, History, Term, TimeTerm } from "./facts";
 import { Icon, Sign, type SignName } from "./icon";
-import { problemHash } from "./places";
+import { placeBefore, problemHash } from "./places";
 import { Title } from "./servers";
 import { type Began, Stage, type ThinLane } from "./stage";
 import { areaName, count, head, LEFT, moment, momentOr, OLD_TIME, reasonOf, sinceSource, title, when, whyNot, WORD } from "./words";
@@ -169,6 +170,46 @@ function FirstLook(props: { of: Extract<ServerDetail, { never: true }> }) {
   );
 }
 
+/** On the way back from a problem, its link gets the focus, unless the person has gone on already. */
+function focusProblem(server: string, list: HTMLElement): void {
+  const of = placeBefore()?.of;
+  if (of?.check === undefined || of.server !== server || !document.activeElement?.matches("main h1")) return;
+  const hash = problemHash(server, of.check);
+  [...list.querySelectorAll("a")].find((link) => link.hash === hash)?.focus();
+}
+
+/** The problems, each with a link to its screen. */
+function Problems(props: { of: KnownServer }) {
+  let list!: HTMLUListElement;
+  createEffect(
+    () => props.of.name,
+    (name) => focusProblem(name, list),
+  );
+  return (
+    <ul class="problems" ref={list}>
+      <For each={props.of.problems} keyed={(problem) => problem.check}>
+        {(problem) => (
+          <li>
+            <a href={problemHash(props.of.name, problem().check)}>
+              <Sign name="problem" />
+              <span class="problem-title">
+                <span class="sr">Problem: </span>
+                <Title of={problem()} />
+                <Show when={problem().fix}>{(fix) => <FixText of={fix()} />}</Show>
+              </span>
+              <span class="n">
+                <time>{problem().since?.time ? `since ${when(problem().since!.time!)}` : "since: not known"}</time>
+                <span class="from">{sinceSource(problem().since, problem())}</span>
+              </span>
+              <Icon name="go" />
+            </a>
+          </li>
+        )}
+      </For>
+    </ul>
+  );
+}
+
 function Known(props: { of: KnownServer }) {
   const words = () => head(props.of);
   const one = () => (props.of.problems.length === 1 ? props.of.problems[0] : undefined);
@@ -186,27 +227,7 @@ function Known(props: { of: KnownServer }) {
         )}
       </Show>
       <Show when={props.of.problems.length > 0}>
-        <ul class="problems">
-          <For each={props.of.problems} keyed={(problem) => problem.check}>
-            {(problem) => (
-              <li>
-                <a href={problemHash(props.of.name, problem().check)}>
-                  <Sign name="problem" />
-                  <span class="problem-title">
-                    <span class="sr">Problem: </span>
-                    <Title of={problem()} />
-                    <Show when={problem().fix}>{(fix) => <FixText of={fix()} />}</Show>
-                  </span>
-                  <span class="n">
-                    <time>{problem().since?.time ? `since ${when(problem().since!.time!)}` : "since: not known"}</time>
-                    <span class="from">{sinceSource(problem().since, problem())}</span>
-                  </span>
-                  <Icon name="go" />
-                </a>
-              </li>
-            )}
-          </For>
-        </ul>
+        <Problems of={props.of} />
       </Show>
       <Show when={one() && props.of.only}>
         {(text) => (
@@ -230,15 +251,16 @@ function Known(props: { of: KnownServer }) {
 
 export const NO_EXPLANATION = "Seawall has no plain explanation for this check yet.";
 
+export function systemText(of: KnownServer): string {
+  const { text, reason, unread } = of.system;
+  if (unread) return "cannot be read now";
+  if (text) return text;
+  return reason ? `could not be read: ${reason}` : "not known";
+}
+
 /** What the server has, and when Seawall looked. */
 function Side(props: { of: ServerDetail }) {
   const address = () => props.of.address;
-  const system = (of: KnownServer) => {
-    const { text, reason, unread } = of.system;
-    if (unread) return "cannot be read now";
-    if (text) return text;
-    return reason ? `could not be read: ${reason}` : "not known";
-  };
   return (
     <aside class="props" aria-label="About this server">
       <dl>
@@ -257,7 +279,7 @@ function Side(props: { of: ServerDetail }) {
           {(of) => (
             <>
               <Term name="System" of={of().system}>
-                <bdi>{system(of())}</bdi>
+                <bdi>{systemText(of())}</bdi>
               </Term>
               <Show when={of().looked} fallback={<Term name="Last check" of={{ from: "none" }}>not known</Term>}>
                 {(looked) => <TimeTerm name="Last check" of={looked()} />}

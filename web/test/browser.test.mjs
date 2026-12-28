@@ -50,6 +50,164 @@ async function open(t, answer, servers) {
   return { page, server, faults, asked };
 }
 
+/** What has the focus: the text of its link or button, or the name of its element. */
+const focused = (page) =>
+  page.evaluate(() => {
+    const { activeElement: element } = document;
+    if (element.closest(".peek")) return "peek";
+    return element.closest(".row, .chip, .problems li")?.querySelector("b, .chip-word, a, .problem-title")?.textContent ?? element.localName;
+  });
+
+/** Waits until `name` has the focus. A detail comes from a question, so its link comes later than the screen. */
+async function focusOn(page, name, step) {
+  let last;
+  for (const end = Date.now() + LIMIT_MS / 6; Date.now() < end; ) {
+    last = await focused(page);
+    if (last.includes(name)) return;
+    await page.evaluate(() => new Promise(requestAnimationFrame));
+  }
+  assert.fail(`the focus is on "${last}" and not on "${name}": ${step}`);
+}
+
+test("the list works with keys only", { skip }, async (t) => {
+  const answer = saved("cases");
+  const { page, server, faults } = await open(t, answer, details("cases"));
+  const press = async (...keys) => {
+    for (const key of keys) await page.keyboard.press(key);
+  };
+  const gone = (selector) => page.locator(selector).waitFor({ state: "detached" });
+  const problems = answer.names.filter((name) => answer.servers.find((server) => server.name === name).word === "problem");
+  const [first, second] = problems;
+
+  // The way back ends on the same row and at the same place, also on a check below a server.
+  await press("j");
+  await focusOn(page, second, "J");
+  await press("k", "k");
+  await focusOn(page, first, "K at the first row");
+  await page.setViewportSize({ width: 1440, height: 420 });
+  for (let i = 0; i < 20 && (await focused(page)) !== "web-01"; i++) await press("j");
+  await press("ArrowRight", "j", "j");
+  const top = () => page.locator(".scroll").evaluate((scroll) => scroll.scrollTop);
+  await focusOn(page, "primary group", "the second problem below web-01");
+  const place = await top();
+  assert.ok(place > 0, "the list is scrolled");
+  await press("Enter");
+  await page.locator(".answer, .two").first().waitFor();
+  await press("Escape");
+  await focusOn(page, "primary group", "back from a problem");
+  assert.equal(await top(), place);
+  await press("ArrowLeft");
+  await focusOn(page, "web-01", "fold");
+  await gone(".row.sub");
+  await press("Enter");
+  // On a server with three problems, the way back ends on the second one.
+  await page.locator(".problems").waitFor();
+  await press("j", "j");
+  await focusOn(page, "primary group", "J on a server");
+  await press("Enter");
+  await page.locator(".problems").waitFor({ state: "detached" });
+  await press("Escape");
+  await focusOn(page, "primary group", "back to the server");
+  await press("Escape");
+  await focusOn(page, "web-01", "back from a server");
+  await page.setViewportSize({ width: 1440, height: 900 });
+
+  // Each layer gives the focus back to the row.
+  for (const [key, layer] of [["Control+k", ".menu"], ["f", ".pop"], ["?", ".all-keys"]]) {
+    await press(key);
+    await page.locator(layer).waitFor();
+    await press("Escape");
+    await gone("dialog");
+    await focusOn(page, "web-01", `Esc in ${layer}`);
+  }
+  await press("Control+k");
+  await page.keyboard.type("db-01 seawall");
+  await press("Enter");
+  await page.locator("h1", { hasText: "db-01" }).waitFor();
+  await press("Escape");
+  await focusOn(page, "web-01", "back from a server of the menu");
+
+  // A letter in the search is a letter. Esc goes back in its order: peek, then the search, then nothing.
+  await press("/");
+  await page.keyboard.type("jtf");
+  assert.equal(await page.locator(".search input").inputValue(), "jtf");
+  assert.equal(await page.locator("dialog").count(), 0);
+  await page.getByText("No server fits this filter.").waitFor();
+  await press("Escape");
+  await focusOn(page, "web-01", "Esc in the search");
+  await press("/");
+  await page.keyboard.type("web-");
+  await press("Enter");
+  await focusOn(page, "web-01", "Enter in the search");
+  assert.deepEqual(await page.locator(".row .name").allTextContents(), ["web-01", "web-02"]);
+  await press("Space");
+  await page.locator(".peek").waitFor();
+  await press("Escape");
+  await gone(".peek");
+  assert.equal(await page.locator(".row").count(), 2);
+  await press("Escape");
+  await page.waitForFunction((n) => document.querySelectorAll(".row").length === n, answer.names.length);
+  await press("Escape");
+  await focusOn(page, "web-01", "Esc on the plain list");
+
+  // The filter chooses with a key.
+  await press("f", "j", "Enter", "f");
+  await gone("dialog");
+  assert.deepEqual(await page.locator(".row .name").allTextContents(), ["db-01"]);
+  await focusOn(page, "db-01", "a filter that takes the row away");
+  await press("Escape");
+
+  // Other keys, and what the page shows after them.
+  await press("2");
+  await page.locator('.seg [aria-pressed="true"]', { hasText: "7 d" }).waitFor();
+  const theme = () => page.evaluate(() => document.documentElement.dataset.theme);
+  const before = await theme();
+  await press("t");
+  assert.notEqual(await theme(), before);
+  await press("g", "f");
+  await page.waitForFunction(() => location.hash === "#/fixes");
+  assert.equal(await page.locator("dialog").count(), 0);
+  await press("g", "s");
+  await focusOn(page, "db-01", "back from the fixes");
+
+  // A server changes its group while its row has the focus.
+  for (let i = 0; i < 20 && (await focused(page)) !== "log-01"; i++) await press("k");
+  const log = answer.servers.find(({ name }) => name === "log-01");
+  server.send({ ...answer, all: false, servers: [{ ...log, word: "clean", parts: [] }] });
+  const clean = page.locator("section", { has: page.locator("h2", { hasText: "Clean" }) });
+  await clean.locator(".name", { hasText: "log-01" }).waitFor();
+  await focusOn(page, "log-01", "another group");
+
+  // A control of the header that goes gives the focus on.
+  await page.locator("button.count", { hasText: "not known" }).focus();
+  await press("Enter");
+  await focusOn(page, "db-01", "a count");
+  await page.locator(".chip").first().focus();
+  await press("Enter");
+  await focusOn(page, "Not checked", "the first chip");
+  await press("Enter");
+  await focusOn(page, "db-01", "the last chip");
+
+  // With peek beside the list, Tab goes in and out, past the pinned heads. Over the whole page, peek has the focus.
+  await page.setViewportSize({ width: 1440, height: 300 });
+  await press("k");
+  await page.locator(".head.below").first().waitFor();
+  await press("Space", "Tab");
+  await focusOn(page, "peek", "Tab");
+  await press("Shift+Tab");
+  await focusOn(page, problems.at(-1), "Shift+Tab");
+  await press("Space", "j");
+  await gone(".peek");
+  await page.setViewportSize({ width: 360, height: 800 });
+  await press("Space");
+  await focusOn(page, "peek", "a narrow page");
+  assert.equal(await page.locator("main").evaluate((main) => main.inert), true);
+  await press("j", "Escape");
+  const [, next] = await page.locator(".row .name").allTextContents().then((all) => all.slice(all.indexOf("db-01")));
+  await focusOn(page, next, "Esc in peek of a narrow page");
+  assert.deepEqual(faults, []);
+});
+
 test("a text of a server stays text", { skip }, async (t) => {
   const answer = saved("hostile");
   const [server] = answer.servers;
@@ -72,6 +230,18 @@ test("a text of a server stays text", { skip }, async (t) => {
     assert.equal(await page.evaluate(wide), false, title);
   };
   await check("Servers, Seawall");
+  // Peek and the command menu show the same server.
+  await page.locator(".row .name").focus();
+  await page.keyboard.press("Space");
+  await page.locator(".peek dl bdi").nth(1).waitFor();
+  assert.equal(await page.locator(".peek dl bdi").nth(1).textContent(), details("hostile")["kiosk-01"].system.text);
+  await check("Servers, Seawall");
+  await page.keyboard.press("Control+k");
+  await page.keyboard.type("cron.d");
+  await page.locator(".menu .option").nth(1).waitFor();
+  await check("Servers, Seawall");
+  await page.keyboard.press("Escape");
+  await page.keyboard.press("Escape");
   await page.locator(".row .name").click();
   await page.getByText("1 problem on kiosk-01").waitFor();
   await check("kiosk-01, Seawall");
@@ -121,10 +291,40 @@ test("200 servers stay in the limit, and a change draws one row", { skip }, asyn
       }
     }).observe(document.body, { subtree: true, childList: true, characterData: true, attributes: true });
   });
+  // One step in view touches two rows and two links.
+  await page.locator(".row .name").first().focus();
+  await page.evaluate(() => {
+    window.touched = new Set();
+    new MutationObserver((changes) => changes.forEach(({ target }) => window.touched.add(target))).observe(document.body, {
+      subtree: true,
+      childList: true,
+      characterData: true,
+      attributes: true,
+    });
+  });
+  await page.keyboard.press("j");
+  assert.equal(await page.evaluate(() => window.touched.size), 4);
+  await page.evaluate(() => window.changed.clear());
   const parts = [...first.parts, { ...first.parts[0], check: "another" }];
   server.send({ ...answer, all: false, servers: [{ ...first, fix: null, parts, count: { ...first.count, problem: 2 } }] });
   await row.getByText("and 1 more").waitFor();
   assert.deepEqual(await page.evaluate(() => [...window.changed]), [first.name]);
+
+  // No head at the edges hides the row that has the focus.
+  const free = () =>
+    page.evaluate(() => {
+      const row = document.activeElement.closest(".row").getBoundingClientRect();
+      const { top, bottom } = document.querySelector(".scroll").getBoundingClientRect();
+      const heads = [...document.querySelectorAll(".head")].map((head) => head.getBoundingClientRect());
+      return row.top >= top && row.bottom <= bottom && heads.every((head) => head.bottom <= row.top + 1 || head.top >= row.bottom - 1);
+    });
+  for (const key of ["j", "k"]) {
+    for (let i = 0; i < 60; i++) {
+      await page.keyboard.press(key);
+      await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
+      assert.ok(await free(), `a head hides the row after ${i + 1} times ${key}`);
+    }
+  }
   assert.deepEqual(faults, []);
 });
 
@@ -162,8 +362,23 @@ test("a broken record takes every state off the page", { skip }, async (t) => {
   }
   await page.evaluate(() => void (location.hash = "#/servers"));
   await page.locator(".lane-place path").first().waitFor({ state: "attached" });
+  // The filter, its menu and peek are open when the record breaks.
+  await page.keyboard.press("Space");
+  for (const key of ["f", "Enter"]) await page.keyboard.press(key);
+  await page.locator(".chip").waitFor();
   server.send(broken);
   await page.locator(".strip.bad").waitFor();
+  await page.locator(".peek", { hasText: "State hidden" }).waitFor();
+  assert.equal(await page.locator("dialog, .chip, .tb.filter, .peek svg.lz").count(), 0);
+  const row = page.locator(".row.on .name");
+  assert.equal(await row.evaluate((link) => link === document.activeElement), true, "the row has the focus");
+  assert.doesNotMatch(await page.locator(".peek").innerText(), states);
+  await page.keyboard.press("Control+k");
+  await page.keyboard.type("-01");
+  const menu = await page.locator(".menu").innerText();
+  assert.match(menu, /web-01/);
+  assert.doesNotMatch(menu, states);
+  await page.keyboard.press("Escape");
 
   const text = await page.locator("main").innerText();
   assert.match(text, /The record is broken at line 4,182 of evidence-\d+\.jsonl\./);

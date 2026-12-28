@@ -78,7 +78,12 @@ A source is every file in `web/` except these:
 *   [src/session.ts](src/session.ts): the session. It keeps the contract that [crates/web](../crates/web/README.md) gives.
 *   [src/state.ts](src/state.ts): what the program said last about each server. It waits for news and computes no state.
 *   [src/detail.ts](src/detail.ts): what the program said last about the one server or problem on the screen. It asks again when the list changes, when an answer has no state, and after a minute. It drops an answer that comes too late.
-*   [src/places.ts](src/places.ts): the addresses of the screens.
+*   [src/places.ts](src/places.ts): the addresses of the screens, and the way back.
+*   [src/list.ts](src/list.ts): what the person chose in the list, which stays while another screen is open.
+*   [src/keys.ts](src/keys.ts): the keys of the page. The list of all keys on the page shows the same table.
+*   [src/commands.ts](src/commands.ts): what the command menu offers and finds.
+*   [src/layers.tsx](src/layers.tsx): the command menu, the filter and the list of all keys, as dialogs of the browser.
+*   [src/peek.tsx](src/peek.tsx): the short look at the selected row.
 *   [src/app.tsx](src/app.tsx): the frame: the side bar, the header, and the screen of the address.
 *   [src/servers.tsx](src/servers.tsx): the list of servers, with its header, its groups, its rows and its legend.
 *   [src/server.tsx](src/server.tsx) and [src/problem.tsx](src/problem.tsx): the screens of one server and of one problem. [src/facts.tsx](src/facts.tsx) has what both use, such as the line of a fact.
@@ -112,6 +117,8 @@ The test in the browser needs a build in `dist.new/`:
 node build.mjs dist.new
 node --test test/browser.test.mjs
 ```
+
+It walks through the list with keys only. It also fails when one step of the selection changes more than two rows and their two links. So only the class of a row and the `tabindex` of its link depend on the selection.
 
 To look at the page without a gateway and a record, serve a build with one of the saved answers. Open the address that the command prints:
 

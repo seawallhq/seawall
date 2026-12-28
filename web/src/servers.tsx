@@ -1,9 +1,26 @@
 import { For, Show } from "@solidjs/web";
-import { createEffect, createMemo, createSignal } from "solid-js";
+import { createEffect, createMemo, createSignal, flush } from "solid-js";
 import { Lane } from "./drawing";
-import { Icon, Sign, type SignName } from "./icon";
-import { lane, type LaneData, type LaneOptions, RANGES } from "./lane";
-import { problemHash, serverHash } from "./places";
+import { Icon, Keys, Sign, type SignName } from "./icon";
+import { lane, type LaneData, type LaneOptions, RANGES, type Word } from "./lane";
+import {
+  filter,
+  known as knownOf,
+  namesOf,
+  narrowed,
+  open,
+  rowKey,
+  scrolled,
+  search,
+  select,
+  selected,
+  setFilter,
+  setSearch,
+  shownGroups as narrowGroups,
+  toggleFilter,
+  unfold,
+} from "./list";
+import { placeOf, problemHash, serverHash } from "./places";
 import { axis, changeRange, laneView, moveTo, nowAt, range } from "./range";
 import { type Group, groups, now, type Part, row, shared } from "./state";
 import { checkedText, clockTime, day, laneWords, midnight, says, type TitleOf, titleParts, troubleText, when, WORD } from "./words";
@@ -12,11 +29,47 @@ import { checkedText, clockTime, day, laneWords, midnight, says, type TitleOf, t
 const NEAR = "200px 0px";
 const PHONE = 720;
 
-const [open, setOpen] = createSignal<ReadonlySet<string>>(new Set<string>());
 /** The width of the lanes in pixels, and whether they stand below the words. */
 const [size, setSize] = createSignal({ width: 0, phone: false }, { equals: (a, b) => a.width === b.width && a.phone === b.phone });
 
 const view = () => laneView(size().width);
+
+/** Peek has the whole width, and the list lies behind it. */
+export const peekCovers = () => document.querySelector("main")?.inert === true;
+
+/** Gives the focus to the selected row, or to the title when there is none. The list scrolls until the row is
+ * free, except after a change that the person did not make. */
+export function focusRow(scroll = true): void {
+  flush();
+  const link = document.querySelector<HTMLElement>(".row.on a");
+  if (link && scroll) reveal(link.closest<HTMLElement>(".row")!);
+  const target = peekCovers() ? ".peek h2" : "main h1";
+  const next = peekCovers() || !link ? document.querySelector<HTMLElement>(target) : link;
+  next?.focus({ preventScroll: true });
+}
+
+/** Gives the focus to the row when a change took away what had it. */
+export function keepFocus(): void {
+  if (document.activeElement === null || document.activeElement === document.body) focusRow(false);
+}
+
+/** Scrolls until no head at the edges hides the row. */
+function reveal(row: HTMLElement): void {
+  const scroll = row.closest<HTMLElement>(".scroll")!;
+  pin(scroll);
+  let above = 0;
+  let below = 0;
+  for (const head of scroll.querySelectorAll<HTMLElement>(".head")) {
+    const before = head.compareDocumentPosition(row) & Node.DOCUMENT_POSITION_FOLLOWING;
+    if (before) above = Math.max(above, parseFloat(head.style.top) + HEAD);
+    else if (head.classList.contains("pin")) below = Math.max(below, parseFloat(head.style.bottom) + HEAD);
+  }
+  const top = row.offsetTop - above;
+  const bottom = row.offsetTop + row.offsetHeight + below - scroll.clientHeight;
+  if (scroll.scrollTop > top) scroll.scrollTop = top;
+  else if (scroll.scrollTop < bottom) scroll.scrollTop = bottom;
+  scrolled.top = scroll.scrollTop;
+}
 
 export function RangeButtons() {
   return (
@@ -37,6 +90,13 @@ export function RangeButtons() {
 
 const sizeOf = (group: Group) => groups().find((item) => item.group === group)?.names.length ?? 0;
 
+/** The states that a count stands for, as buttons. "Not read yet" is no state, so nothing filters by it. */
+const COUNTS: readonly { readonly words: string; readonly of: readonly Word[] }[] = [
+  { words: "with a problem", of: ["problem"] },
+  { words: "not known", of: ["check_failed", "not_checked"] },
+  { words: "clean", of: ["clean"] },
+];
+
 /** The counts of the header. A server that is not read yet is in no count of a state. */
 export function Lead() {
   const text = createMemo((): string | undefined => {
@@ -45,32 +105,104 @@ export function Lead() {
     if (all.trouble) return all.trouble.kind === "reading" ? `Reading the record: ${all.trouble.percent}%` : "No state can be shown";
     if (all.names.length === 0) return "No server yet";
     if (all.run) return `Checking ${all.run.begun} of ${all.run.total}`;
+    if (narrowed()) {
+      const shown = narrowGroups().reduce((sum, { names }) => sum + names.length, 0);
+      return `${shown.toLocaleString("en")} of ${all.names.length.toLocaleString("en")} shown`;
+    }
     if (sizeOf("clean") < all.names.length) return undefined;
     const today = midnight(now());
     const all_today = all.names.every((name) => (row(name) as { checked?: number | null } | undefined)?.checked! >= today);
     return `No problem found in the ${all_today ? "checks of today" : "last checks"}`;
   });
   const counts = createMemo(() =>
-    [
-      { signs: ["problem"], n: sizeOf("problem"), words: "with a problem" },
-      { signs: ["check_failed", "not_checked"], n: sizeOf("check_failed") + sizeOf("not_checked"), words: "not known" },
-      { signs: ["clean"], n: sizeOf("clean"), words: "clean" },
-      { signs: ["hidden"], n: sizeOf("waiting"), words: "not read yet" },
-    ].filter(({ n }) => n > 0) as { signs: SignName[]; n: number; words: string }[],
+    COUNTS.map(({ words, of }) => ({ words, of, n: of.reduce((sum, word) => sum + sizeOf(word), 0) })).filter(({ n }) => n > 0),
   );
+  const only = (of: readonly Word[]) => {
+    setFilter(new Set(of));
+    focusRow();
+  };
   return (
     <p class="lead" role="status">
       <Show when={text() === undefined} fallback={text()}>
         <For each={counts()} keyed={(item) => item.words}>
           {(item) => (
-            <span class="count">
-              <For each={item().signs}>{(sign) => <Sign name={sign} />}</For>
+            <button class="count" type="button" title="Show only these" onClick={() => only(item().of)}>
+              <For each={item().of}>{(sign) => <Sign name={sign} />}</For>
               {item().n} <span class="count-words">{item().words}</span>
-            </span>
+            </button>
           )}
         </For>
+        <Show when={sizeOf("waiting") > 0}>
+          <span class="count">
+            <Sign name="hidden" />
+            {sizeOf("waiting")} <span class="count-words">not read yet</span>
+          </span>
+        </Show>
       </Show>
     </p>
+  );
+}
+
+/** The search and the filter in the header. */
+export function Narrow(props: { onFilter: () => void }) {
+  const states = () => shared() && !shared()!.trouble;
+  let chips!: HTMLDivElement;
+  const remove = (word: Word, event: MouseEvent) => {
+    const at = [...chips.children].indexOf(event.currentTarget as Element);
+    toggleFilter(word);
+    flush();
+    const next = chips.children[Math.min(at, chips.children.length - 1)] as HTMLElement | undefined;
+    if (next) next.focus();
+    else focusRow();
+  };
+  const onKeyDown = (event: KeyboardEvent & { currentTarget: HTMLInputElement }) => {
+    if (event.isComposing) return;
+    const { key } = event;
+    if (key === "Escape") setSearch("");
+    else if (key !== "Enter" && key !== "ArrowDown") return;
+    event.preventDefault();
+    flush();
+    const first = narrowGroups()[0]?.names[0];
+    // The field stays when nothing fits, so that the person can write another word.
+    if (key !== "Escape" && first === undefined) return;
+    if (key !== "Escape") select(first);
+    focusRow();
+  };
+  return (
+    <>
+      <div class="chips" ref={chips}>
+        <For each={[...filter()]}>
+          {(word) => (
+            <button class="chip" type="button" aria-label={`Remove the filter ${WORD[word]}`} onClick={(event) => remove(word, event)}>
+              <Sign name={word} />
+              <span class="chip-word">{WORD[word]}</span>
+              <Icon name="close" />
+            </button>
+          )}
+        </For>
+      </div>
+      <label class={["search", { has: search() !== "" }]}>
+        <Icon name="search" />
+        <input
+          type="text"
+          placeholder="Search"
+          aria-label="Search the servers"
+          autocomplete="off"
+          spellcheck="false"
+          value={search()}
+          onInput={(event) => setSearch(event.currentTarget.value)}
+          onKeyDown={onKeyDown}
+        />
+        <Keys of={["/"]} />
+      </label>
+      <Show when={states()}>
+        <button class="tb filter" type="button" aria-haspopup="menu" onClick={() => props.onFilter()}>
+          <Icon name="filter" />
+          <span class="tb-word">Filter</span>
+          <Keys of={["F"]} />
+        </button>
+      </Show>
+    </>
   );
 }
 
@@ -191,13 +323,14 @@ export function Title(props: { of: TitleOf }) {
 
 function PartRow(props: { server: string; part: Part }) {
   const items = () => props.part.items;
+  const on = () => selected() === rowKey(props.server, props.part.check);
   return (
     <>
-      <div class="row sub">
+      <div class={["row sub", { on: on() }]}>
         <span class="turn" />
         <Sign name={props.part.word} />
         <span class="what">
-          <a href={problemHash(props.server, props.part.check)}>
+          <a href={problemHash(props.server, props.part.check)} tabindex={on() ? "0" : "-1"}>
             <Title of={props.part} />
           </a>
           <Show when={props.part.fix}>
@@ -232,17 +365,14 @@ function PartRow(props: { server: string; part: Part }) {
 
 function ServerRow(props: { name: string }) {
   const server = createMemo(() => row(props.name));
-  const known = () => {
-    const now = server();
-    return now && !now.never && !now.not_read_yet ? now : undefined;
-  };
+  const known = () => knownOf(server());
+  const on = () => selected() === props.name;
   const parts = () => known()?.parts ?? [];
   const isOpen = () => parts().length > 0 && open().has(props.name);
   const sign = (): SignName => server()?.word ?? "hidden";
   const turn = () => {
-    const next = new Set(open());
-    if (!next.delete(props.name)) next.add(props.name);
-    setOpen(next);
+    select(props.name);
+    unfold(props.name, !open().has(props.name));
   };
   const data = createMemo((): LaneData | undefined => {
     const now = server();
@@ -257,11 +387,12 @@ function ServerRow(props: { name: string }) {
   const checking = () => shared()?.run?.checking.includes(props.name);
   return (
     <li>
-      <div class="row">
+      <div class={["row", { on: on() }]}>
         <Show when={parts().length > 0} fallback={<span class="turn" />}>
           <button
             class="turn"
             type="button"
+            tabindex="-1"
             aria-expanded={isOpen() ? "true" : "false"}
             aria-label={`Details of ${props.name}`}
             onClick={turn}
@@ -270,7 +401,7 @@ function ServerRow(props: { name: string }) {
           </button>
         </Show>
         <Sign name={sign()} />
-        <a class="name" href={serverHash(props.name)}>
+        <a class="name" href={serverHash(props.name)} tabindex={on() ? "0" : "-1"}>
           <Name name={props.name} />
         </a>
         <span class="what">
@@ -314,7 +445,8 @@ function Head(props: { group: Group; names: readonly string[] }) {
     const list = head.nextElementSibling as HTMLElement;
     const first = list.querySelector<HTMLElement>("li")!;
     scroll.scrollTop = first.offsetTop - 3 * HEAD;
-    first.querySelector<HTMLElement>("button")?.focus({ preventScroll: true });
+    select(props.names[0]);
+    focusRow();
   };
   return (
     <div class={["head", { pin: pinned() }]}>
@@ -395,6 +527,7 @@ function Table() {
       const sizes = new ResizeObserver(measure);
       sizes.observe(scroll);
       measure();
+      scroll.scrollTop = scrolled.top;
       return () => {
         sizes.disconnect();
         observer?.disconnect();
@@ -404,13 +537,22 @@ function Table() {
     },
   );
   // A row that comes, goes or unfolds moves the groups.
-  createEffect(() => [groups(), open()], later);
+  createEffect(() => [narrowGroups(), open()], later);
   const hidden = () => shared()?.trouble !== undefined;
   // The heads and the rows stay when only a count changes.
-  const shownGroups = createMemo(() => groups().map(({ group }) => group), {
+  const shownGroups = createMemo(() => narrowGroups().map(({ group }) => group), {
     equals: (a, b) => a.length === b.length && a.every((group, i) => group === b[i]),
   });
-  const namesOf = (group: Group) => groups().find((item) => item.group === group)?.names ?? [];
+  const onScroll = () => {
+    scrolled.top = scroll.scrollTop;
+    later();
+  };
+  // The row that has the focus is the selected one, also after a click or Tab.
+  const onFocusIn = (event: FocusEvent) => {
+    const link = (event.target as Element).closest<HTMLAnchorElement>(".row a");
+    const of = link && placeOf(link.hash).of;
+    if (of) select(rowKey(of.server, of.check));
+  };
   return (
     <div class={["table", { hidden: hidden() }]} ref={table}>
       <div class="axis" aria-hidden="true">
@@ -434,7 +576,7 @@ function Table() {
           </Show>
         </div>
       </div>
-      <div class="scroll" ref={scroll} onScroll={later} tabindex="0" role="region" aria-label="Servers">
+      <div class="scroll" ref={scroll} onScroll={onScroll} onFocusIn={onFocusIn} role="region" aria-label="Servers">
         <For each={shownGroups()}>
           {(group) => (
             <section>
@@ -445,6 +587,16 @@ function Table() {
             </section>
           )}
         </For>
+        <Show when={shownGroups().length === 0}>
+          <div class="none">
+            <p>
+              <b>No server fits this filter.</b>
+            </p>
+            <p>
+              Press <kbd>Esc</kbd> to see all servers again.
+            </p>
+          </div>
+        </Show>
       </div>
       <Show when={!hidden()}>
         <div class="overlay" aria-hidden="true">

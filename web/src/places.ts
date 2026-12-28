@@ -43,7 +43,16 @@ export function placeOf(hash: string): Place {
 }
 
 const [place, setPlace] = createSignal<Place>(placeOf(location.hash));
-addEventListener("hashchange", () => setPlace(placeOf(location.hash)));
+const [placeBefore, setBefore] = createSignal<Place | undefined>(undefined);
+addEventListener("hashchange", () => {
+  const next = placeOf(location.hash);
+  if (next.hash !== place().hash) setBefore(place());
+  setPlace(next);
+});
 
-/** The place that the address names. */
-export { place };
+/** The place that the address names, and the one that the person came from. */
+export { place, placeBefore };
+
+export function go(hash: string): void {
+  location.hash = hash;
+}

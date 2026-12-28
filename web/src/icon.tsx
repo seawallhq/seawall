@@ -1,3 +1,5 @@
+import { For } from "@solidjs/web";
+
 const PATHS = {
   servers: "M2.5 3h11v4h-11zM2.5 9h11v4h-11zM5 5h.01M5 11h.01",
   fixes: "M1.5 12H5l6-7.5h3.5M12 2l2.5 2.5L12 7",
@@ -8,6 +10,11 @@ const PATHS = {
   go: "M3 8h10M8.5 3.5 13 8l-4.5 4.5",
   unfold: "m6 4 4 4-4 4",
   back: "M13 8H3M7.5 3.5 3 8l4.5 4.5",
+  search: "M7 2.5a4.5 4.5 0 1 1 0 9 4.5 4.5 0 0 1 0-9zM10.4 10.4l3.6 3.6",
+  filter: "M2 4h12M4.5 8h7M7 12h2",
+  close: "m4 4 8 8m0-8-8 8",
+  tick: "m3.5 8.3 3 3 6-6.6",
+  keys: "M1.5 4h13v8h-13zM4 6.7h.01M6.7 6.7h.01M9.3 6.7h.01M12 6.7h.01M5 9.5h6",
 };
 
 export type IconName = keyof typeof PATHS;
@@ -18,6 +25,15 @@ export function Icon(props: { name: IconName }) {
     <svg class="icon" width="16" height="16" viewBox="0 0 16 16" aria-hidden="true">
       <path d={PATHS[props.name]} />
     </svg>
+  );
+}
+
+/** The pictures of keys. The list of all keys says them in words, so a screen reader skips them here. */
+export function Keys(props: { of: readonly string[] }) {
+  return (
+    <span class="keys" aria-hidden="true">
+      <For each={props.of}>{(key) => <kbd>{key}</kbd>}</For>
+    </span>
   );
 }
 

@@ -1,19 +1,23 @@
 import { For, Show } from "@solidjs/web";
 import { createEffect, createMemo } from "solid-js";
-import { changed, look, seen, wanted } from "./detail";
-import { Icon, Sign } from "./icon";
+import { changed, look, PEEK_MS, seen, wanted } from "./detail";
+import { Icon, Keys, Sign } from "./icon";
+import { forgetLayer, layerLeft, MENU_KEY, onKey, onList, openLayer, waiting } from "./keys";
+import { Layers } from "./layers";
+import { peekLeft, setPeek } from "./list";
 import { changeMode, mode, otherMode } from "./mode";
 import { type Asked, PLACES, place, SERVERS, serverHash } from "./places";
+import { Peek, peekHides } from "./peek";
 import { CheckTitle, Problem } from "./problem";
 import { Server, serverState } from "./server";
-import { Lead, Patterns, RangeButtons, Servers, Strips } from "./servers";
+import { focusRow, keepFocus, Lead, Narrow, Patterns, RangeButtons, Servers, Strips } from "./servers";
 import { end, session } from "./session";
 import { shared, version } from "./state";
-import { footText, troubleText } from "./words";
+import { footText, NO_ANSWER, troubleText } from "./words";
 
 function SideBar() {
   return (
-    <aside class="side">
+    <aside class="side" inert={peekHides()}>
       <a class="brand" href="#/servers">
         <svg width="20" height="20" viewBox="0 0 20 20" aria-hidden="true">
           <path class="mark-low" d="M1 15.5h18" />
@@ -21,6 +25,13 @@ function SideBar() {
         </svg>
         <span class="word">Seawall</span>
       </a>
+      <Show when={session().is === "open"}>
+        <button class="find" type="button" onClick={() => openLayer("menu")}>
+          <Icon name="search" />
+          <span class="word">Search or do</span>
+          <Keys of={[MENU_KEY]} />
+        </button>
+      </Show>
       <nav aria-label="Main">
         <For each={PLACES}>
           {(item) => (
@@ -38,15 +49,22 @@ function SideBar() {
           <span class="word">{footText().text}</span>
         </p>
       </Show>
-      <button
-        class="mode"
-        type="button"
-        aria-label={`Change to ${otherMode()}`}
-        title="Light or dark"
-        onClick={changeMode}
-      >
-        <Icon name={mode() === "dark" ? "sun" : "moon"} />
-      </button>
+      <div class="tools">
+        <button
+          class="mode"
+          type="button"
+          aria-label={`Change to ${otherMode()}`}
+          title="Light or dark  T"
+          onClick={changeMode}
+        >
+          <Icon name={mode() === "dark" ? "sun" : "moon"} />
+        </button>
+        <Show when={session().is === "open"}>
+          <button class="mode help" type="button" aria-label="All keys" title="All keys  ?" onClick={() => openLayer("keys")}>
+            <Icon name="keys" />
+          </button>
+        </Show>
+      </div>
     </aside>
   );
 }
@@ -126,7 +144,7 @@ function Nothing() {
   const text = (): string => {
     const now = seen();
     if (now.is === "trouble") return troubleText(now.trouble)?.join(" ") ?? `Reading the record.`;
-    if (now.is === "silent") return "Seawall gives no answer about this address. The page asks again.";
+    if (now.is === "silent") return NO_ANSWER.silent;
     if (now.is === "hidden") return shared()?.trouble?.kind === "reading" ? "The record is being read." : "No state can be shown.";
     return "";
   };
@@ -134,7 +152,7 @@ function Nothing() {
     <div class="empty" role="status">
       <Show when={seen().is === "unknown"} fallback={<p>{text()}</p>}>
         <p>
-          <b>Seawall does not know this address.</b>
+          <b>{NO_ANSWER.unknown}</b>
         </p>
         <p>
           The scope file has no such server, or there is no such check. <a class="link" href={SERVERS.hash}>See all servers</a>
@@ -163,6 +181,31 @@ function Detail() {
   );
 }
 
+/** The places that wait for a second key. */
+const Hint = () => (
+  <Show when={waiting()}>
+    <div class="hint" aria-hidden="true">
+      <Keys of={["G"]} /> then <Keys of={["S"]} /> Servers <Keys of={["F"]} /> Fixes <Keys of={["R"]} /> Record
+    </div>
+  </Show>
+);
+
+/** Gives the focus back when a change of the page takes away what has it. A click beside a control takes it away
+ * too, and then it stays away. */
+function keepFocusOnPage(): () => void {
+  const own = new AbortController();
+  let held = false;
+  const on = (name: string, now: boolean) => addEventListener(name, () => void (held = now), { capture: true, signal: own.signal });
+  on("focusin", true);
+  on("pointerdown", false);
+  const changes = new MutationObserver(() => held && keepFocus());
+  changes.observe(document.body, { childList: true, subtree: true });
+  return () => {
+    own.abort();
+    changes.disconnect();
+  };
+}
+
 const TEXTS = {
   starting: "",
   open: "This place is still empty. The states of your servers stand under Servers.",
@@ -175,7 +218,20 @@ export function App() {
   const open = () => session().is === "open";
   const list = () => open() && place() === SERVERS;
   const detail = () => (open() ? place().of : undefined);
-  createEffect(createMemo(wanted), (path) => void look(path));
+  createEffect(createMemo(wanted), (path) => void look(path, place().of ? 0 : PEEK_MS));
+  createEffect(layerLeft, (left) => void (left && forgetLayer()));
+  createEffect(peekLeft, (left) => void (left && setPeek(false)));
+  createEffect(
+    () => {},
+    () => {
+      addEventListener("keydown", onKey);
+      const stop = keepFocusOnPage();
+      return () => {
+        removeEventListener("keydown", onKey);
+        stop();
+      };
+    },
+  );
   createEffect(version, changed);
   createEffect(mode, (now) => {
     document.documentElement.dataset.theme = now;
@@ -188,18 +244,20 @@ export function App() {
   );
   let header!: HTMLElement;
   let before = place().hash;
-  // A new screen begins at its title, for the keyboard and for a screen reader.
+  // A new screen begins at its title, for the keyboard and for a screen reader. The list goes on at the row that the
+  // person left.
   createEffect(
     () => place().hash,
     (hash) => {
-      if (hash !== before) header.querySelector<HTMLElement>("h1")?.focus({ preventScroll: true });
+      if (hash !== before && onList()) focusRow(false);
+      else if (hash !== before) header.querySelector<HTMLElement>("h1")?.focus({ preventScroll: true });
       before = hash;
     },
   );
   return (
     <>
       <SideBar />
-      <main>
+      <main inert={peekHides()}>
         <header class="top" ref={header}>
           <Show when={detail()} fallback={<h1 tabindex="-1">{place().title}</h1>}>
             {(of) => <Crumb of={of()} />}
@@ -208,7 +266,10 @@ export function App() {
             <Lead />
           </Show>
           <div class="grow" />
-          <Show when={list() || shown()}>
+          <Show when={onList()}>
+            <Narrow onFilter={() => openLayer("filter")} />
+          </Show>
+          <Show when={place().of ? shown() : list()}>
             <RangeButtons />
           </Show>
           <Person />
@@ -224,6 +285,9 @@ export function App() {
           <span>{list() || detail() ? "" : TEXTS[session().is]}</span>
         </p>
       </main>
+      <Peek />
+      <Layers />
+      <Hint />
     </>
   );
 }
