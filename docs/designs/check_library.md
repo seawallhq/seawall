@@ -2747,7 +2747,7 @@ The Rust test `seawall-range-test --run <run folder> [--distribution <d>] [--cas
 [crates/range-test/README.md](../../crates/range-test/README.md) gives each case.
 It talks to the gateway and the command line that it builds from the tree.
 The fix cases and `refused-forced` read each fact and `pending` through the helper's `inspect` as `seawall-read` over SSH, as the tool sees it, and `guard-reverse`, `firewall-persist`, `firewall-reload`, `state-kinds` and `by-hand` apply their steps as `seawall-write` over SSH.
-Only `helper-checksum`, `signed-plans`, `hardware-keys-only`, `one-call`, `time`, `firewall-persist`, `firewall-reload`, `state-kinds`, `by-hand`, `decline`, `way-in`, `way-in-cut`, `way-in-old`, `check-service` and `validation` use the admin channel of "Range formats", which exists only on range machines.
+Only `helper-checksum`, `signed-plans`, `hardware-keys-only`, `one-call`, `time`, `firewall-persist`, `firewall-reload`, `state-kinds`, `by-hand`, `decline`, `way-in`, `way-in-cut`, `way-in-old`, `check-service`, `validation` and `setup` use the admin channel of "Range formats", which exists only on range machines.
 `helper-checksum` changes the helper of its machine through it and puts the first file back.
 The next four and `state-kinds` read machine state through it, `hardware-keys-only` also changes the approvers file through it, `firewall-persist` reboots its machines, runs `systemctl` and replaces its table through it, and `firewall-reload`, the three cases of the way in and `check-service` run their scripts through it.
 `by-hand` runs the printed commands through it, and reads and reboots its machines through it.
@@ -2839,6 +2839,7 @@ Ubuntu 26.04 LTS adds three machines.
     `by-hand` runs the commands of `seawall fix manual` through it, and reads and reboots its machines through it.
     `decline` runs those commands through it too.
     `validation` asks about its port, reads the SSH log, reboots its planted machines and puts them back through it.
+    `setup` sends its files and runs its scripts through it.
     The other cases read state over SSH.
     After a failed case, `seawall-range-test` also reads the state of `apt-daily-upgrade.service` and `unattended-upgrades.service` on the `default` machines through the agent, and prints it.
     After a failure of `firewall-persist` or `by-hand`, it reads and prints the state of the machine of that case too.

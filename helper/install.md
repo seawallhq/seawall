@@ -108,7 +108,7 @@ Use this section for a server that has only parts of the setup program. It repla
     done
     ```
 
-    The loop first removes the start link of each socket, and `systemctl enable` makes it again at the end. If a command fails, the link is missing. The setup program then asks about the part again.
+    The loop first removes the start link of each socket, and `systemctl enable` makes it again at the end. If a command fails, the link is missing. Repair the cause and do this step again. Until then, the setup program asks about the part again, or names a unit file of the earlier version.
 
 4.  Start the setup program again with `./seawall-setup <name>.setup`. For each part that is whole, it prints `Installed already` and the commands that test it. Run them. If a part needs something new, the program asks about that part again. Answer `no` to each part that you do not want.
 

@@ -1697,6 +1697,7 @@ The cases `firewall-reload`, `way-in`, `way-in-cut`, `way-in-old` and `check-ser
 `by-hand` runs the commands of `seawall fix manual` through it, and reads and reboots its machines through it.
 `decline` runs those commands through it too.
 `validation` asks about its port, reads the SSH log, reboots its planted machines and puts them back through it.
+`setup` sends its files and runs its scripts through it.
 After a failure, `firewall-persist` and `by-hand` also read the state of their machine through it.
 After a failed case, the range test also reads the state of the apt jobs of the `default` machines through it.
 The other cases read state over SSH, as the tool does.
