@@ -62,7 +62,11 @@ The program is then `target/<x86_64|aarch64>-unknown-linux-musl/release/seawall-
 
 Parts 2 to 4 need part 1. Without one of them, each check that needs its facts fails and never shows as clean.
 
-After the install, the program reads one fact through each service. If a step fails, repair the cause and start the program again. The new run does only the steps that are missing. When the program finds a file or an account that it does not know, such as the helper of another version, it names it and changes nothing.
+You can accept part 1 and run the commands of part 2, 3 or 4 yourself. Save the text of the commands, and run them after the program has ended. They do not work before part 1 is installed.
+
+After the install, the program reads one fact through each service. If a step fails, repair the cause and start the program again. The new run does only the steps that are missing, and starts a socket that does not run. When the program finds a file or an account that it does not know, such as the helper of another version, it names it and changes nothing.
+
+The program also stops when one of its accounts is in a group besides its own. On a server with `AllowGroups` in the SSH settings, do not add `seawall-read` to an allowed group. Add the group `seawall-read` to `AllowGroups` instead, and reload the SSH server.
 
 A person must answer the questions, so the program needs a terminal. This does not stop software that already has root on the server, because such software can open a terminal of its own.
 

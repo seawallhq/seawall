@@ -83,11 +83,29 @@ fn only_install_changes_something() {
         let there: Vec<usize> = (0..PARTS.len()).filter(|&at| look.installed(at)).collect();
         assert_eq!(there, parts, "{answers:?}");
     }
+    // Yes to part 1, commands of part 2. Before the install they cannot work, and the text says so.
+    // After it, they do.
+    let later = Fake::new();
+    let shown = ask(&later, "yes\ncommands\nno\nno\nno\ninstall\n", || {});
+    assert_eq!(shown.matches(LATER).count(), 1, "{shown}");
+    assert!(!shown.contains("If you ran these commands"), "{shown}");
+    later.by_hand(1);
+    let both = Fake::new();
+    both.install(&[0, 1]).unwrap();
+    assert_same(
+        &later.state(),
+        &both.state(),
+        "the commands of part 2 later",
+    );
     // A person makes part 1 by hand, before the start or while the program waits for the answer.
     let before = Fake::new();
     before.by_hand(0);
-    let shown = ask(&before, "no\nno\nno\n", || {});
-    assert_eq!(shown.matches("Install this part?").count(), 3);
+    let shown = ask(&before, "commands\nno\nno\nno\n", || {});
+    assert_eq!(shown.matches("Install this part?").count(), 4);
+    assert!(!shown.contains(LATER), "{shown}");
+    // An earlier run can have ended before its calls, so the screen names them.
+    let call = "runuser -u seawall-read -- /usr/local/sbin/seawall-helper ask inspect os_release";
+    assert!(shown.contains(call), "{shown}");
     let during = Fake::new();
     let shown = ask(&during, "no\nyes\nno\nno\ninstall\n", || {
         if !during.exists(KEY_FILE) {
@@ -97,6 +115,9 @@ fn only_install_changes_something() {
     assert_eq!(shown.matches("Install this part?").count(), 4);
     assert!(during.exists("/run/seawall-target/files.sock"));
 }
+
+/// What the commands of a part say while the part that they need is not installed.
+const LATER: &str = "Do not run these commands yet";
 
 fn ask(fake: &Fake, answers: &str, act: impl FnMut()) -> String {
     let mut output = Vec::new();
@@ -129,7 +150,19 @@ type Row = (&'static str, fn(&Fake), &'static str, &'static str);
 /// reason of the refusal and a part of its text.
 #[test]
 fn the_look_refuses() {
-    let rows: [Row; 13] = [
+    let rows: [Row; 15] = [
+        (
+            "a user that is not root",
+            |f| f.is_root.set(false),
+            "not_root",
+            "as root",
+        ),
+        (
+            "a server without nft",
+            |f| fs::remove_file(f.path("/usr/sbin/nft")).unwrap(),
+            "program_missing",
+            "nftables",
+        ),
         (
             "an account in another group",
             |f| {
@@ -140,7 +173,7 @@ fn the_look_refuses() {
                 );
             },
             "account_differs",
-            "another group",
+            "gpasswd -d seawall-read adm",
         ),
         (
             "an account with another shell",
@@ -252,6 +285,19 @@ fn the_look_refuses() {
     }
 }
 
+/// "Installed" must not stand above a part that gives no answer.
+#[test]
+fn a_failed_read_is_an_error() {
+    let fake = Fake::new();
+    fake.write("/no-answer", "");
+    let stop = fake.install(&[0]).unwrap_err();
+    assert_eq!(stop.reason, "call_failed", "{stop}");
+    fs::remove_file(fake.path("/no-answer")).unwrap();
+    let whole = Fake::new();
+    whole.install(&[0]).unwrap();
+    assert_same(&fake.state(), &whole.state(), "the part stays");
+}
+
 /// A change of a server, and how often its first socket then starts.
 type Change<'a> = (&'a dyn Fn(&Fake), usize);
 
@@ -292,10 +338,16 @@ fn a_second_run_goes_on() {
     // unit went away: systemd must read the new one, although its link and its socket are still there.
     let service = "/etc/systemd/system/seawall-check@.service";
     let remove = |f: &Fake| fs::remove_file(f.path(service)).unwrap();
-    let changes: [Change; 3] = [
+    let stopped = |f: &Fake| {
+        f.by_hand(1);
+        fs::remove_file(f.path("/run/active/seawall-read-ssh.socket")).unwrap();
+    };
+    let changes: [Change; 4] = [
         (&|f| f.write(KEY_FILE, ""), 1),
         (&|f| f.mode(READ_HOME, 0o700), 1),
         (&remove, 2),
+        // One socket of two does not run. Its link and its socket file are still there.
+        (&stopped, 1),
     ];
     for (change, starts) in changes {
         let fake = Fake::new();

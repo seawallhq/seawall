@@ -25,7 +25,8 @@ const FOLDERS: [&str; 9] = [
     "/etc/systemd/system/sockets.target.wants",
     "/usr/local/sbin",
     "/usr/sbin",
-    "/run",
+    // A file for each socket that runs.
+    "/run/active",
     "/var/lib",
     "/shim",
     "/source",
@@ -64,6 +65,11 @@ done"#,
     (
         "/usr/sbin/systemctl",
         r#"units=@R@/etc/systemd/system
+if [ "$1" = is-active ]; then
+  shift 2
+  for unit; do if [ -e @R@/run/active/$unit ]; then exit 0; fi; done
+  exit 3
+fi
 echo "systemctl $*" >>@R@/log/calls
 case $1 in
   enable)
@@ -72,16 +78,22 @@ case $1 in
     for unit; do
       [ -e $units/$unit ] || { echo "no $unit" >&2; exit 1; }
       ln -sf /etc/systemd/system/$unit $units/sockets.target.wants/$unit
+    done
+    for unit; do
       name=${unit#seawall-}
       : >@R@/run/seawall-target/${name%.socket}.sock
+      group=$(sed -n 's/^SocketGroup=//p' $units/$unit)
+      grep -q "^$group:" @R@/etc/group || { echo "no group $group" >&2; exit 1; }
+      : >@R@/run/active/$unit
     done ;;
-  disable) rm -f $units/sockets.target.wants/$3 ;;
+  disable) rm -f $units/sockets.target.wants/$3 @R@/run/active/$3 ;;
   list-timers) if [ -e @R@/timers ]; then . @R@/timers; fi ;;
 esac"#,
     ),
     (
         "/usr/sbin/runuser",
-        r#"[ "$1 $2 $3 $5 $6" = "-u seawall-read -- ask inspect" ] && [ -x "@R@$4" ]"#,
+        r#"[ "$1 $2 $3 $5 $6" = "-u seawall-read -- ask inspect" ] && [ -x "@R@$4" ] &&
+[ ! -e @R@/no-answer ]"#,
     ),
     ("/usr/sbin/sshd", ""),
     ("/usr/sbin/ss", ""),
@@ -143,6 +155,7 @@ pub struct Fake {
     owners: RefCell<HashMap<PathBuf, (u32, u32)>>,
     /// The number of the action before which the run ends as if somebody killed it.
     pub stop_at: Cell<Option<usize>>,
+    pub is_root: Cell<bool>,
 }
 
 impl Drop for Fake {
@@ -160,6 +173,7 @@ impl Fake {
             root,
             owners: RefCell::default(),
             stop_at: Cell::new(None),
+            is_root: Cell::new(true),
         };
         for folder in FOLDERS {
             fs::create_dir_all(fake.path(folder)).unwrap();
@@ -294,7 +308,7 @@ impl System for Fake {
     }
 
     fn is_root(&self) -> bool {
-        true
+        self.is_root.get()
     }
 
     fn own(&self, path: &Path, uid: u32, gid: u32) -> io::Result<()> {

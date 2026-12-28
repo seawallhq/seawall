@@ -97,15 +97,22 @@ pub fn run<S: System>(
     for (at, part) in PARTS.iter().enumerate() {
         terminal.say(&format!("\n{} of {}. {}", at + 1, PARTS.len(), part.title))?;
         if look.installed(at) {
-            terminal.say("Installed already.")?;
+            // An earlier run can have ended before its test calls.
+            terminal.say("Installed already. To test it, run as root:")?;
+            terminal.say(&by_hand::check(part).join("\n"))?;
             continue;
         }
         show(&mut terminal, part)?;
+        let now = part.is_first() || look.installed(0);
         let answer = loop {
             match terminal.answer()? {
                 Answer::Commands => {
-                    terminal.say(&by_hand::text(part, setup))?;
-                    terminal.say("If you ran these commands, answer no.")?;
+                    terminal.say(&by_hand::text(part, setup, now))?;
+                    terminal.say(if now {
+                        "If you ran these commands, answer no."
+                    } else {
+                        "To run these commands yourself later, answer no."
+                    })?;
                 }
                 answer => break answer == Answer::Yes,
             }

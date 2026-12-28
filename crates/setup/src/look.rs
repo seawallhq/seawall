@@ -229,8 +229,16 @@ impl<S: System> Looking<'_, S> {
             Step::Enable(units) => {
                 let mut done = true;
                 for unit in *units {
-                    let link = self.meta(&format!("{WANTS_DIR}/{}", unit.socket_file()))?;
-                    done &= link.is_some() && self.meta(&unit.socket_path())?.is_some();
+                    let socket = unit.socket_file();
+                    let link = self.meta(&format!("{WANTS_DIR}/{socket}"))?;
+                    // The link and the socket file stay when the socket stops. One call for each
+                    // socket, because `is-active` takes one active unit of several as enough.
+                    done &= link.is_some()
+                        && self.meta(&unit.socket_path())?.is_some()
+                        && self
+                            .system
+                            .run("systemctl", &["is-active", "--quiet", &socket])
+                            .is_ok();
                 }
                 Ok(done)
             }
@@ -380,15 +388,31 @@ impl Accounts {
         let others = self.passwd.iter().any(|line| {
             line.first().is_some_and(|other| other != name) && line.get(3) == entry.get(3)
         });
-        let member = self.group.iter().any(|line| {
-            let mut members = line.get(3).map_or("", String::as_str).split(',');
-            let own = line.first().is_some_and(|group| group == name);
-            members.any(|member| !member.is_empty() && (own || member == name))
-        });
-        if !in_own || others || member {
+        // The first group for which this holds for one of its members.
+        let group_with = |holds: &dyn Fn(&str, &str) -> bool| {
+            self.group.iter().find_map(|line| {
+                let group = line.first()?;
+                let mut members = line.get(3)?.split(',');
+                members
+                    .any(|member| !member.is_empty() && holds(group, member))
+                    .then_some(group)
+            })
+        };
+        if !in_own || others || group_with(&|group, _| group == name).is_some() {
             return differs(
-                &format!("the account {name} is in another group, or its group has another member"),
+                &format!("the account {name} is not alone in a group of its name"),
                 look,
+            );
+        }
+        if let Some(group) = group_with(&|_, member| member == name) {
+            return differs(
+                &format!("the account {name} is also in the group {group}"),
+                &format!(
+                    "If you do not know why, find out who added it. If it is there for AllowGroups \
+                     of the SSH server, add the group {name} to AllowGroups instead and reload the \
+                     SSH server. Then take the account out with \"gpasswd -d {name} {group}\" and \
+                     start again."
+                ),
             );
         }
         Ok(true)

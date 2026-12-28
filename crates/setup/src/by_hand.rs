@@ -25,15 +25,21 @@ pub const END: &str = "# END";
 /// The folder of the drop-ins with which `nftables.service` starts the helper.
 const NFTABLES_DROP_INS: &str = "/etc/systemd/system/nftables.service.d";
 
-/// The whole text for a part, as a person reads and pastes it.
-pub fn text(part: &Part, setup: &SetupFile) -> String {
+/// The whole text for a part, as a person reads and pastes it. `now` is false while the first part, which
+/// this one needs, is not installed.
+pub fn text(part: &Part, setup: &SetupFile, now: bool) -> String {
     let say = |text: &str| wrapped(text, "# ", "# ");
     let mut out = format!("# BY HAND: {}\n", part.title);
-    out += &say(
+    out += &say(if now {
         "Run these commands as root in another terminal, in the folder in which you started this \
          program. Stop when one of them prints an error. Do not run them while this program \
-         installs. Save the whole text, because UNDO is in it.",
-    );
+         installs. Save the whole text, because UNDO is in it."
+    } else {
+        "Do not run these commands yet. They need part 1, which is not installed. Save the whole \
+         text, because UNDO is in it. After this program has installed part 1 and ended, run the \
+         commands as root, in the folder in which you started the program. Stop when one of them \
+         prints an error."
+    });
     out += &format!("{INSTALL}\n{}\n", install(part, setup).join("\n"));
     out += &format!("{CHECK}\n");
     out += &say("It must print \"enabled\" and \"active\" for each socket, then the facts.");
