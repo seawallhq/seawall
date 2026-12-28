@@ -544,6 +544,9 @@ fn words() {
                 ("/usr/lib/systemd/system/shop.service", default),
                 ("/usr/share/shop/config.php", default),
                 ("/usr/share/shop/pin.txt", default),
+                ("/usr/share/shop/plain.txt", default),
+                ("/usr/share/shop/one.txt", default),
+                ("/usr/share/shop/other.txt", default),
                 ("/etc/shop/list", default),
                 ("/etc/shop.list", default),
                 ("/usr/share/shop/run.php", "code\n"),
@@ -561,6 +564,9 @@ fn words() {
             "/usr/lib/systemd/system/shop.service",
             "/usr/share/shop/config.php",
             "/usr/share/shop/pin.txt",
+            "/usr/share/shop/plain.txt",
+            "/usr/share/shop/one.txt",
+            "/usr/share/shop/other.txt",
             "/etc/shop/list",
             "/etc/shop.list",
             "/usr/share/shop/table",
@@ -579,7 +585,13 @@ fn words() {
         fs::remove_file(server.at("/var/lib/dpkg/info/bare.md5sums")).expect("the sums");
         server.link("/usr/share/bare/link", "run.php");
         server.add("/var/lib/dpkg/info/bare.list", "/usr/share/bare/link\n");
-        server.listing("secret_at = [{ file = \"/usr/share/shop/pin.txt\", key = \"password\" }]")
+        server.listing(
+            r#"
+secret_at = [{ file = "/usr/share/shop/pin.txt", key = "password" }]
+not_secret = [{ file = "/usr/share/shop/plain.txt", key = "password", value = "changeme" }]
+pair = [[{ file = "/usr/share/shop/one.txt", key = "password" }, { file = "/usr/share/shop/other.txt", key = "password" }]]
+"#,
+        )
     };
     // The default of the package, then another value.
     let listing = read("changeme");
@@ -589,6 +601,9 @@ fn words() {
         ("/usr/lib/systemd/system/shop.service", Word::Judged),
         ("/usr/share/shop/config.php", Word::Judged),
         ("/usr/share/shop/pin.txt", Word::Judged),
+        ("/usr/share/shop/plain.txt", Word::Judged),
+        ("/usr/share/shop/one.txt", Word::Judged),
+        ("/usr/share/shop/other.txt", Word::Judged),
         ("/usr/share/shop/table", Word::Judged),
         ("/usr/share/shop/defaults.json", Word::Judged),
         ("/usr/share/shop/app.conf.default", Word::Judged),
@@ -647,6 +662,10 @@ fn unreadable_and_missing() {
         ),
         (
             "files = [\"/srv/none.php\"]".to_string(),
+            Some(Problem::Missing),
+        ),
+        (
+            format!("{APP}also = [{{ folder = \"/srv/app/none\", kinds = [\".csv\"] }}]"),
             Some(Problem::Missing),
         ),
         (

@@ -155,7 +155,9 @@ fn rules_refused() {
 fn home_needs_root() {
     let folder = "folders = [\"/home/anna/app\"]";
     let file = "files = [\"/home/anna/app/a.php\"]";
-    let cases: [(&str, &[&str], bool); 10] = [
+    let secret = "secret_at = [{ file = \"/home/anna/app/a.txt\", key = \"a\" }]";
+    let pair = "pair = [[{ file = \"/srv/a.txt\", key = \"a\" }, { file = \"/home/anna/app/a.txt\", key = \"a\" }]]";
+    let cases: [(&str, &[&str], bool); 14] = [
         (folder, &[], false),
         (folder, &["/home/anna/app2"], false),
         (folder, &["/home/anna/app/lib"], false),
@@ -165,6 +167,10 @@ fn home_needs_root() {
         (file, &[], false),
         (folder, &["/home/anna/app"], true),
         (file, &["/home/anna"], true),
+        (secret, &[], false),
+        (secret, &["/home/anna/app"], true),
+        (pair, &[], false),
+        (pair, &["/home/anna/app"], true),
         ("folders = [\"/srv/app\"]", &[], true),
     ];
     for (lines, shown, accepted) in cases {
