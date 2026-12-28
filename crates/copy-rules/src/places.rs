@@ -180,16 +180,22 @@ const COMPILED: [&str; 20] = [
 ];
 
 /// The endings that make a file a secret store by its name. `.pgpass` alone counts too.
-const SECRET_ENDINGS: [&str; 24] = [
+const SECRET_ENDINGS: [&str; 25] = [
     "bks", "der", "gpg", "htpasswd", "jceks", "jks", "kdb", "kdbx", "key", "keystore", "keytab",
-    "netrc", "npmrc", "p12", "p8", "pfx", "pgp", "pgpass", "pk8", "pkcs12", "pkcs8", "ppk", "pvk",
-    "pypirc",
+    "netrc", "npmrc", "p12", "p8", "pfx", "pgp", "pgpass", "pk8", "pkcs12", "pkcs8", "ppk",
+    "private", "pvk", "pypirc",
 ];
 
 /// More endings that no line `also` can open. The text of such a file says whether it is a key.
 const SECRET_KINDS: [&str; 2] = ["asc", "pem"];
 
-const SECRET_NAMES: [&str; 3] = [".git-credentials", ".my.cnf", "credential.secret"];
+/// Whole names. A key of WireGuard has no mark in its text, so only its name tells.
+const SECRET_NAMES: [&str; 4] = [
+    ".git-credentials",
+    ".my.cnf",
+    "credential.secret",
+    "privatekey",
+];
 
 /// Token files that count only in their folder.
 const SECRET_PAIRS: [(&str, &str); 3] = [
@@ -481,6 +487,7 @@ pub(crate) fn secret_name(path: &CleanPath) -> bool {
         })
     });
     let host_key = name.starts_with("dropbear_") && name.ends_with("_host_key");
+    let wireguard = name.ends_with("-privatekey");
     // `.key` alone is a name without an ending.
     let ends = SECRET_ENDINGS.iter().any(|ending| {
         name.strip_suffix(ending)
@@ -489,6 +496,7 @@ pub(crate) fn secret_name(path: &CleanPath) -> bool {
     let folder = path.parent();
     let folder = folder.as_ref().map_or("", CleanPath::name);
     key || host_key
+        || wireguard
         || ends
         || hash_name(path, &name)
         || SECRET_NAMES.contains(&name.as_str())

@@ -68,12 +68,18 @@ fn is_der_key(bytes: &[u8]) -> bool {
     }
 }
 
+/// The marks of a private key in the text forms of `age`, of BIND and of a Tor service. Only a file
+/// of a server is searched for them: [`has_private_key`] also filters the text for a model.
+const KEY_MARKS: [&str; 3] = ["AGE-SECRET-KEY-", "Private-key-format:", "ed25519v1-secret"];
+
 /// Whether the bytes of a file hold a private key: one in text form anywhere, or a file that is a
 /// key or a key store in binary form.
 pub(crate) fn file_has_private_key(bytes: &[u8]) -> bool {
     is_der_key(bytes)
         || KEY_STORES.iter().any(|store| bytes.starts_with(store))
-        || in_text(bytes, has_private_key)
+        || in_text(bytes, |text| {
+            has_private_key(text) || KEY_MARKS.iter().any(|mark| text.contains(mark))
+        })
 }
 
 /// Whether a line of the file is a name, a colon and then a password hash, as in `/etc/shadow` and in
@@ -99,58 +105,78 @@ fn in_text(bytes: &[u8], test: fn(&str) -> bool) -> bool {
 }
 
 /// The marks of a password hash that has no `$<name>$`, in lower case.
-const HASH_MARKS: [&str; 12] = [
-    "{sha",
-    "{ssha",
-    "{md5}",
-    "{smd5}",
-    "{crypt}",
-    "{bcrypt}",
-    "{pbkdf2",
-    "{argon2",
-    "pbkdf2_sha",
-    "pbkdf2:sha",
-    "scrypt:",
-    "scram-sha-",
+const WORD_MARKS: [&str; 4] = ["pbkdf2_sha", "pbkdf2:sha", "scrypt:", "scram-sha-"];
+const BRACE_MARKS: [&str; 8] = [
+    "{sha", "{ssha", "{md5}", "{smd5}", "{crypt}", "{bcrypt}", "{pbkdf2", "{argon2",
 ];
 
-/// Whether the text starts with a whole password hash in one of the forms of [`has_password_hash`].
-/// A `!` before it, which locks an account, does not count.
+/// What the name of a scheme in braces holds, such as `{SSHA512}` or `{CRAM-MD5}`, in lower case.
+const SCHEMES: [&str; 6] = ["argon2", "crypt", "md5", "pbkdf2", "scram", "sha"];
+
+/// What stands before the hash of a locked account.
+const LOCKS: [char; 2] = ['!', '*'];
+
+/// Whether the text is a name of at most 32 letters, digits and the other given signs.
+fn is_name(text: &str, others: &str) -> bool {
+    let known = |c: char| c.is_ascii_alphanumeric() || others.contains(c);
+    (1..=32).contains(&text.len()) && text.chars().all(known)
+}
+
+/// The letters of a hash up to a colon, a space or the end. Another end means program code.
+fn hash_letters(text: &str) -> Option<&str> {
+    let letter = |c: char| c.is_ascii_alphanumeric() || "./$=,+-_".contains(c);
+    let end = text.find(|c| !letter(c)).unwrap_or(text.len());
+    let whole = text[end..].starts_with(|c: char| c == ':' || c.is_whitespace());
+    (whole || end == text.len()).then(|| &text[..end])
+}
+
+/// Whether the text starts with a whole password hash in one of the forms that the README lists.
+/// The name of a scheme in braces can stand before a hash of any form.
 fn starts_with_hash(text: &str) -> bool {
-    let text = text.trim_start_matches('!').to_ascii_lowercase();
-    // The letters of a hash up to a colon, a space or the end. Another end means program code.
-    let hash = |text: &str| {
-        let letter = |c: char| c.is_ascii_alphanumeric() || "./$=,+-_".contains(c);
-        let end = text.find(|c| !letter(c)).unwrap_or(text.len());
-        let whole = text[end..].starts_with(|c: char| c == ':' || c.is_whitespace());
-        (whole || end == text.len()).then(|| text[..end].to_string())
-    };
-    let is_name = |name: &str| {
-        let known = |c: u8| c.is_ascii_alphanumeric() || c == b'-';
-        (1..=16).contains(&name.len()) && name.bytes().all(known)
-    };
-    if let Some((name, rest)) = text.strip_prefix('$').and_then(|t| t.split_once('$')) {
-        // A salt and a hash, or both in one long part. `$home$path` in a script is neither.
-        let long = |hash: String| hash.len() >= 22 || (hash.len() >= 8 && hash.contains('$'));
-        return is_name(name) && hash(rest).is_some_and(long);
+    let text = text.to_ascii_lowercase();
+    let scheme = text.trim_start_matches(LOCKS).strip_prefix('{');
+    match scheme.and_then(|text| text.split_once('}')) {
+        Some((name, rest)) => {
+            let known = SCHEMES.iter().any(|scheme| name.contains(scheme));
+            let long = |hash: &str| hash.len() >= 8;
+            is_name(name, "-._") && (is_hash(rest) || known && hash_letters(rest).is_some_and(long))
+        }
+        None => is_hash(&text),
     }
+}
+
+/// Whether the text in lower case starts with a whole password hash without a scheme in braces.
+fn is_hash(text: &str) -> bool {
+    let hash = text.trim_start_matches(LOCKS);
     let hex = |text: &str, length| {
-        hash(text).is_some_and(|h| h.len() == length && h.bytes().all(|b| b.is_ascii_hexdigit()))
+        hash_letters(text)
+            .is_some_and(|h| h.len() == length && h.bytes().all(|b| b.is_ascii_hexdigit()))
     };
-    if text.strip_prefix('*').is_some_and(|rest| hex(rest, 40))
-        || text.strip_prefix("md5").is_some_and(|rest| hex(rest, 32))
-    {
+    // The `*` of MySQL is part of its form and no lock.
+    let star = text[..text.len() - hash.len()].ends_with('*');
+    if star && hex(hash, 40) || hash.strip_prefix("md5").is_some_and(|rest| hex(rest, 32)) {
         return true;
     }
-    HASH_MARKS.iter().any(|mark| text.starts_with(mark))
-        && match text.strip_prefix('{').and_then(|t| t.split_once('}')) {
-            Some((name, rest)) => is_name(name) && hash(rest).is_some_and(|hash| hash.len() >= 8),
-            None => !text.starts_with('{') && text.contains('$'),
-        }
+    // Django writes the name of its own scheme before a whole hash, with one `$` or two.
+    let (word, rest) = hash.split_at(hash.find('$').unwrap_or(hash.len()));
+    is_dollar_hash(hash)
+        || is_name(word, "-_")
+            && (is_dollar_hash(rest) || rest.strip_prefix('$').is_some_and(is_dollar_hash))
+        || WORD_MARKS.iter().any(|mark| hash.starts_with(mark)) && hash.contains('$')
+}
+
+/// Whether the text starts with `$<name>$` and then a salt and a hash, or both in one long part.
+/// `$home$path` in a script is neither. The name can hold a number of rounds.
+fn is_dollar_hash(text: &str) -> bool {
+    let long = |hash: &str| hash.len() >= 22 || (hash.len() >= 8 && hash.contains('$'));
+    text.strip_prefix('$')
+        .and_then(|text| text.split_once('$'))
+        .is_some_and(|(name, rest)| is_name(name, "-,=") && hash_letters(rest).is_some_and(long))
 }
 
 /// Whether the text holds a password hash in a known form: `$<name>$` as in `/etc/shadow`, a mark
-/// of LDAP or of a web framework, SCRAM, or the forms of MySQL and PostgreSQL.
+/// of LDAP or of a web framework, SCRAM, the forms of MySQL and PostgreSQL, or a form with which a
+/// line of a password file goes on after the name.
 pub(crate) fn has_password_hash(text: &str) -> bool {
     let lower = text.to_ascii_lowercase();
     let hex = |text: &str, length: usize| {
@@ -162,8 +188,10 @@ pub(crate) fn has_password_hash(text: &str) -> bool {
             (1..=16).contains(&name.len()) && name.bytes().all(known) && !rest.is_empty()
         })
     });
+    let marks = || WORD_MARKS.iter().chain(&BRACE_MARKS);
     named
-        || HASH_MARKS.iter().any(|mark| lower.contains(mark))
+        || starts_with_hash(text)
+        || marks().any(|mark| lower.contains(mark))
         || lower
             .match_indices('*')
             .any(|(at, _)| hex(&lower[at + 1..], 40))

@@ -64,10 +64,29 @@ No rule can open these places:
 "What is copied" of the design gives the order in which the classes are tried. Three rules hold at every step:
 
 *   A path that no list and no rule names is F.
-*   The content of a file only takes away. A file with a private key or a list of password hashes is C, whatever the rules say.
+*   The content of a file only takes away. A file with a private key or a list of password hashes in a [known form](#known-forms) is C, whatever the rules say.
 *   Nothing follows a link. A link has the class of its own place, and its target shows only as a class.
 
 The word "judged" means that the file has a place for a secret. The path and the rules decide it before the file is opened, so the word never depends on a secret there.
+
+## Known forms
+
+The crate finds a private key or a password hash only in a form of this table. A secret in another form can leave when a signed rule names its file or its folder.
+
+| What | Known by |
+| --- | --- |
+| A private key in text form, anywhere in a file | The `BEGIN` line of a PEM, OpenSSH or SSH2 key, or the first line of a PuTTY key. `Private-key-format:` of BIND, `AGE-SECRET-KEY-` of `age` and `ed25519v1-secret` of a Tor service |
+| A private key in binary form | The start of a DER key, a Java key store or a KeePass database |
+| A secret file by its name | The lists in [src/places.rs](src/places.rs), such as `*.key`, `*.private`, `privatekey` and `*-privatekey` |
+| A list of password hashes | A line with a name, a colon and directly after it a hash of the list below. A `!` or a `*` of a locked account can stand before the hash |
+
+These hashes are known:
+
+*   `$<name>$...`, such as `$6$...`, also with a number of rounds in the name, as in `$md5,rounds=904$...`.
+*   A scheme in braces whose name holds `ARGON2`, `CRYPT`, `MD5`, `PBKDF2`, `SCRAM` or `SHA`, such as `{SSHA}...`. A scheme with another name counts when another hash of this list follows it.
+*   `pbkdf2:sha...`, `pbkdf2_sha...`, `scrypt:...` and `SCRAM-SHA-...`, each with a `$` in the rest.
+*   The name of a scheme of Django before a whole `$<name>$` hash, such as `argon2$argon2id$...`.
+*   `*` with 40 hexadecimal digits of MySQL, and `md5` with 32 of PostgreSQL.
 
 ## Use
 
@@ -88,8 +107,9 @@ let look = listing.look();
 
 *   The folder must not change during a read. A live server needs a reader of its own, which is not built yet.
 *   Class B does not say that a parser for the file exists.
-*   A private key in text form is found anywhere in a file. A key in binary form is found by the ending of the file. The start of a DER key, a Java key store and a KeePass database is known too. A key of another binary form under another name, such as a renamed `secring.gpg`, is not found.
-*   A list of password hashes is known by a line with a name, a colon and then the hash. The hash has a known form, such as `$6$...`, `{SHA}...` or `pbkdf2:sha256:...`. A hash at another place of a line is not found. A hash without a mark, such as an old DES hash or a bare MD5, is not found either.
+*   A private key in another form is known only by the name of its file. So a renamed `secring.gpg` is not found. A key that is only base64 text, such as one of WireGuard, is not found under another name either.
+*   A password hash at another place of a line is not found. A hash without a mark, such as an old DES hash or a bare MD5, is not found either.
+*   A bind mount gives a folder a second name, and the crate does not see that. So a rule can open a home, a secret store or a database under its second name, without a change by root. The files then have the class of the second name, but the check of the content still counts. The reader of a live server has to close this, and it is not built yet.
 *   Another secret inside a program file is not found. When a token in a program file of a package changes, its word goes from "same" to "changed".
 *   Outside `/etc`, a settings file of a package is "judged" only when its kind or its name is on a list. `app.conf.default` and every `.json` and `.xml` file are on it. A name such as `users.txt` is not, and its word can go from "same" to "changed" with a password in it.
 *   A link directly below `/home` moves the home of a person to its target. A link deeper in a home moves no home, because people also link from there to a program or to `/`.

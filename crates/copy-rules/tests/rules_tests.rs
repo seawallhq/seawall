@@ -52,6 +52,9 @@ fn rules_refused() {
         ("files = [\"/srv/app/htpasswd\"]", "secret store"),
         ("files = [\"/srv/app/.htpasswd.bak\"]", "secret store"),
         ("files = [\"/srv/chroot/etc/shadow\"]", "secret store"),
+        ("files = [\"/etc/bind/keys/Kexample.+013+1.private\"]", "secret store"),
+        ("files = [\"/etc/wireguard/privatekey\"]", "secret store"),
+        ("files = [\"/srv/app/wireguard-privatekey\"]", "secret store"),
         ("keep = [{ file = \"/etc/gshadow\", key = \"a\" }]", "secret store"),
         ("secret_at = [{ file = \"/root/.pgpass\", key = \"a\" }]", "secret store"),
         ("not_secret = [{ file = \"/etc/shadow\", key = \"a\", value = \"b\" }]", "secret store"),
@@ -118,6 +121,14 @@ fn rules_refused() {
                 "not_secret = [{{ file = \"/srv/a.ini\", key = \"a\", value = '''{}''' }}]",
                 common::private_key()
             ),
+            "private key",
+        ),
+        (
+            "not_secret = [{ file = \"/srv/a.ini\", key = \"a\", value = \"{CRAM-MD5}madeupmadeup\" }]".to_string(),
+            "password hash",
+        ),
+        (
+            "not_secret = [{ file = \"/srv/a.ini\", key = \"a\", value = \"AGE-SECRET-KEY-1MADEUP\" }]".to_string(),
             "private key",
         ),
         (archive("http://deb.example.net", key), "https"),

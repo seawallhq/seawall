@@ -203,9 +203,65 @@ fn content_takes_away() {
     server.file("/srv/app/database.ini", database);
     server.file(
         "/srv/app/money.php",
-        "$a = $b ? $c:$d$e;\ncase A:$total$currency\nhash:{sha256:1}\nreplace(a, \"$1:$2$30$4000000\");\n",
+        "$a = $b ? $c:$d$e;\ncase A:$total$currency\nhash:{sha256:1}\nreplace(a, \"$1:$2$30$4000000\");\nlink:{base}/shop/index\nlink:{sha ? a : b}/shop/index\nlink:{md5}/shop\ntext:pay now$total$net$currency\n",
     );
     server.file("/srv/app/value.yml", format!("password: {hash}\n"));
+    // One list for each other form of a hash, and one of two bytes for each letter.
+    let digits = "89ab".repeat(8);
+    let lists = [
+        (
+            "blowfish",
+            "{BLF-CRYPT}$2y$05$madeupmadeupmadeup".to_string(),
+        ),
+        ("des", "{CRYPT}madeupmadeup1".to_string()),
+        ("cram", format!("{{CRAM-MD5}}{digits}")),
+        ("scram", "{SCRAM}4096,bWFkZQ==,dXA=".to_string()),
+        ("argon", "{ARGON2.b64}bWFkZSB1cA==".to_string()),
+        ("pbkdf", "{PBKDF2}10000$madeup$madeup".to_string()),
+        ("in-mark", format!("{{CRYPT}}!{hash}")),
+        ("before-mark", "!{SSHA}bWFkZSB1cA==".to_string()),
+        ("star", format!("*{hash}")),
+        ("solaris", "$md5,rounds=904$salt$$madeup".to_string()),
+        (
+            "argon-word",
+            "argon2$argon2id$v=19$m=8,t=1,p=1$salt$madeup".to_string(),
+        ),
+        (
+            "bcrypt-word",
+            "bcrypt_sha256$$2b$12$madeupmadeupmadeup".to_string(),
+        ),
+        ("mysql", format!("*{}", "89ab".repeat(10))),
+    ];
+    for (name, hash) in &lists {
+        server.file(
+            &format!("/srv/app/lists/{name}.ini"),
+            format!("anna:{hash}\n"),
+        );
+    }
+    let wide: Vec<u8> = format!("anna:{hash}\n")
+        .bytes()
+        .flat_map(|byte| [byte, 0])
+        .collect();
+    server.file("/srv/app/lists/wide.ini", wide);
+    // One file for each other form of a key.
+    let keys = [
+        (
+            "bind",
+            b"Private-key-format: v1.3\nAlgorithm: 13\n".to_vec(),
+        ),
+        ("age", b"# made up\nAGE-SECRET-KEY-1MADEUP\n".to_vec()),
+        (
+            "tor",
+            b"== ed25519v1-secret: type0 ==\0\0\0made up".to_vec(),
+        ),
+        ("keepass", b"\x03\xd9\xa2\x9a\x67\xfb\x4b\xb5".to_vec()),
+        ("jceks", b"\xce\xce\xce\xce\0\0\0\x02".to_vec()),
+        ("sec1", der(b"\x30\x25\x02\x01\x01\x04\x20")),
+        ("pkcs12", der(b"\x30\x25\x02\x01\x03\x30\x20")),
+    ];
+    for (name, content) in &keys {
+        server.file(&format!("/srv/app/keys/{name}.ini"), content);
+    }
     let large = fs::File::create(server.at("/srv/app/large.sql")).expect("a file");
     large.set_len((32 << 20) + 1).expect("a length");
     server.file("/etc/shadow", "anna:made up\n");
@@ -241,6 +297,19 @@ fn content_takes_away() {
         let entry = entry(&listing, path);
         assert_eq!((entry.class(), entry.reason()), (class, reason), "{path}");
     }
+    let lists = lists.iter().map(|(name, _)| *name).chain(["wide"]);
+    let lists = lists.map(|name| (format!("lists/{name}"), Reason::PasswordHash));
+    let keys = keys
+        .iter()
+        .map(|(name, _)| (format!("keys/{name}"), Reason::PrivateKey));
+    let mut wrong = Vec::new();
+    for (name, reason) in lists.chain(keys) {
+        let entry = entry(&listing, &format!("/srv/app/{name}.ini"));
+        if (entry.class(), entry.reason()) != (Class::C, reason) {
+            wrong.push(format!("{name}: {:?}, {:?}", entry.class(), entry.reason()));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
 #[test]

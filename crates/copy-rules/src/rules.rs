@@ -395,8 +395,8 @@ impl Rules {
             if empty && key.is_none() {
                 return Err(reader.error(value, "not_secret needs a key or a value"));
             }
-            if forms::has_private_key(value.get_ref()) || forms::has_password_hash(value.get_ref())
-            {
+            let text = value.get_ref();
+            if forms::file_has_private_key(text.as_bytes()) || forms::has_password_hash(text) {
                 return Err(reader.error(value, "a private key or a password hash is a secret"));
             }
             let value = if empty {
