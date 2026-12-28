@@ -353,6 +353,8 @@ Four kinds of packets always pass, because the kernel of the host sends them wit
 
 The suite prints how many of them each recording had. A pass does not prove that the thing under test sent none of them.
 
+The witness sees only packets that the host sends to its two networks, `192.0.2.0/24` and `2001:db8:77::/64`. A packet to any other address takes another route of the host, and no recording shows it. A pass says nothing about those packets.
+
 The suite needs `ip`, `tcpdump` and `systemd-run`. It needs root, because it makes a namespace and starts a unit. Build it as your own user, and run only the program as root:
 
 ```sh
@@ -360,11 +362,14 @@ cargo build --locked -p range-test
 sudo target/debug/seawall-range-test --suite copies --kvm <yes|no>
 ```
 
-With `--kvm yes`, the unit gets `/dev/kvm`. The host needs the device in both forms, because the case `empty-unit` checks that the unit without it cannot open it. [crates/range-test/README.md](../crates/range-test/README.md), "The copies suite", lists the cases.
+With `--kvm yes`, the unit gets `/dev/kvm`. The host needs the device in both forms, because the case `empty-unit` checks that the unit without it cannot open it. The unit is in the group `kvm` in both forms. So the device can have the mode 0660 and that group, as on Debian and Ubuntu.
 
-A run that gets KILL leaves the namespace, and the next run then refuses to start. When no other run uses it, remove it:
+[crates/range-test/README.md](../crates/range-test/README.md), "The copies suite", lists the cases.
+
+A run that gets KILL leaves the namespace, its link `sw-runner` and sometimes `tcpdump`. The next run then refuses to start. When no other run uses the namespace, remove the link first. This also ends `tcpdump`, which otherwise keeps the link on the host:
 
 ```sh
+sudo ip link del sw-runner
 sudo ip netns del seawall-witness
 ```
 

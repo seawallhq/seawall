@@ -121,11 +121,15 @@ jobs:
         timeout-minutes: 12
         run: cargo build --locked -p range-test
 
+      # The target runs, so /dev/kvm goes back to the mode of the distribution, 0660. The suite must work with that
+      # mode, and with 0666 a unit without the group kvm would pass too.
       - name: Run the copies suite
         timeout-minutes: ${{ matrix.suite-minutes }}
         env:
           KVM: ${{ matrix.kvm }}
-        run: sudo target/debug/seawall-range-test --suite copies --kvm "$KVM"
+        run: |
+          sudo chmod 0660 /dev/kvm
+          sudo target/debug/seawall-range-test --suite copies --kvm "$KVM"
 
       # It also moves the console logs to the folder logs, for the step below.
       - name: Stop the target

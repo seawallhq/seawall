@@ -174,10 +174,12 @@ impl Suite {
     /// Makes the witness, runs the cases and removes the witness. An error is the name of the first failure.
     async fn run(&mut self, mut signals: watch::Receiver<bool>) -> Result<(), String> {
         // The namespace is the claim: `ip` refuses one that exists. A signal waits until the claim is known, so
-        // the suite never leaves a namespace of its own and never removes one of another run.
+        // the suite never removes a namespace of another run. It leaves one of its own only when this call gets no
+        // answer in time, because the owner is then not known.
         ip(&format!("netns add {NAMESPACE}")).await.map_err(|why| {
             say(&format!(
-                "when no other run uses the namespace, remove it: sudo ip netns del {NAMESPACE}"
+                "when no other run uses the namespace, remove its link and then the namespace: \
+                 sudo ip link del {HOST_END}; sudo ip netns del {NAMESPACE}"
             ));
             failure("setup", &why)
         })?;
@@ -239,6 +241,8 @@ impl Suite {
     }
 
     /// Runs a unit with no work, with its own account and an empty network, as the units of a copy have them.
+    /// It is in the group `kvm` in both forms, so the file mode 0660 of `/dev/kvm` lets it in, and only the device
+    /// policy decides.
     async fn empty_unit(&mut self) -> Result<(), String> {
         let unit = format!("seawall-empty-{:016x}.service", rand::random::<u64>());
         let mut command = Command::new("systemd-run");
@@ -247,6 +251,7 @@ impl Suite {
             .arg(format!("--unit={unit}"));
         for property in [
             "DynamicUser=yes",
+            "SupplementaryGroups=kvm",
             "PrivateNetwork=yes",
             "DevicePolicy=closed",
             "RuntimeMaxSec=60",
@@ -277,7 +282,7 @@ impl Suite {
         accepted(refused)
     }
 
-    /// Stops the unit, when it can still run, and removes the namespace and with it the veth pair.
+    /// Stops the unit, when it can still run, and removes the veth pair and the namespace.
     async fn down(&mut self) -> Result<(), String> {
         let mut result = Ok(());
         if let Some(unit) = self.unit.take() {
@@ -292,6 +297,15 @@ impl Suite {
             if let Err(why) = stopped {
                 result = Err(failure("down", &format!("systemctl stop {unit}: {why}")));
             }
+        }
+        // `ip netns del` comes back before the kernel has removed the links of the namespace, and the next run would
+        // find `sw-runner` still there. Deleting one end removes both at once. The end in the namespace is always of
+        // this run, and `sw-runner` can be of another owner. Without the link, the setup stopped before it was made.
+        match ip(&format!("-n {NAMESPACE} link del {WITNESS_END}")).await {
+            Err(why) if !why.contains("Cannot find device") => {
+                result = Err(failure("down", &why));
+            }
+            _ => {}
         }
         if let Err(why) = ip(&format!("netns del {NAMESPACE}")).await {
             result = Err(failure("down", &why));
