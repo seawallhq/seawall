@@ -1799,6 +1799,8 @@ The versions were checked on 2026-12-18.
 | Passphrase prompt without echo | `rpassword` | Yes | 7.5.5, in the command line |
 | Random keys, the installation identifier, and the port, the code and the key of the page | `rand` | Yes | 0.10.5. `rand::rng()` is a cryptographic generator seeded from the operating system |
 | Caller's user and groups, record lock, record files in the open folder, stop signals of the gateway, owners and modes of `init`, the clock and the user check of the page, the processor time of a reader in the tests | `nix` | Yes | 0.32.0 with the feature `fs` in `evidence`, `fs`, `net`, `signal`, `socket`, `uio` and `user` in the gateway, `socket` and `user` in the executor, `fs` and `user` in the command line, `socket`, `time` and `user` in `web`, and `time` in `generated-input`, only in tests |
+| Patterns of the reviewed list of the lock lab | `regex` | Yes | 1.13.2 with `default-features = false` and the features `std` and `unicode-perl`, in `lock-lab` only, which never ships. Without `unicode-perl`, it refuses the `\d` of the list |
+| System calls of the lock lab | `libc` | Yes, already used through other libraries | 0.2.192, on Linux only, in `lock-lab` only. `nix` has neither `capset` nor `kcmp`. The unsafe code around the calls is in one file, `crates/lock-lab/src/inventory/sys.rs` |
 | Head of an HTTP request to the page | `httparse` | Yes, already used through `ureq` | 1.10.1, checked on 2026-12-24. The server around it is own code in `crates/web`, because a framework brings more code than one page needs |
 
 The page of `web/` uses npm packages, which its lock file pins: `solid-js`, `@solidjs/web` and `@solidjs/signals` 2.0.6 in the browser, `@solidjs/compiler` 2.0.5, `esbuild` 0.28.2 and `typescript` 7.1.2 for the build only, and `playwright-core` 1.66.1 for the tests only.
@@ -1829,7 +1831,8 @@ Crate order, each depending only on those before it: `evidence`.
 `library-tool` (uses `advisories`, `checks` and `protocol`).
 `fetch` (uses `advisories` and `protocol`).
 `record-trace` and `xtask` (use none).
-`generated-input` (uses none), which the tests of `protocol`, `advisories`, `checks` and `domain` use.
+`generated-input` (uses none), which the tests of `protocol`, `advisories`, `checks`, `domain` and `lock-lab` use.
+`lock-lab` (uses none).
 
 ### Target Files to Create/Modify
 
@@ -1883,6 +1886,12 @@ Crate order, each depending only on those before it: `evidence`.
     `test/serve.mjs` serves a build with saved answers and the content policy of the real server, for the tests and for a person.
 *   `crates/record-trace/` (Create): `seawall-record-trace`, a build-time program that converts the record of a run, and the helper calls of the `signed-plans` range case, into traces for `everystate conform`.
     It does not ship.
+*   `crates/lock-lab/` (Create): `seawall-lock-lab`, the lab for the locks of services.
+    A lock is a set of systemd settings, in a file beside the unit, that takes away what a service never needs.
+    The program lists from inside a locked service what it can write, start, connect to and signal, and compares that with a reviewed list.
+    It also runs a service free and with a lock in a container, and compares the two.
+    It runs on a test machine only and does not ship.
+    [crates/lock-lab/README.md](../../crates/lock-lab/README.md) describes the commands and the limits.
 *   `.github/workflows/release.yml` (Create): on a pushed version tag `vX.Y.Z`, rebuilds both helpers on Linux and on macOS, checks both builds against `helper/SHA256SUMS.release` and publishes a GitHub release with the helpers of Linux.
     Without a macOS build that passed, it publishes nothing, and its job `not-published` says why.
     Its job `publish`, which runs no build, has `contents: write`, and its build jobs have `contents: read`.

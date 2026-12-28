@@ -1,0 +1,481 @@
+{
+"every service": {
+ "every role": {
+  "rw": [
+   {"is":"/tmp","why":"Own empty folder, no programs. PrivateTmp."},
+   {"is":"/var/tmp","why":"Own empty folder, no programs. PrivateTmp."},
+   {"is":"/dev/shm","why":"Own empty memory folder, no programs. Not the one of the system."}
+  ],
+  "exec": [
+   {"is":"/usr/lib/[a-z0-9_]+-linux-gnu","why":"The shared libraries. Every program needs them. Read only."}
+  ],
+  "programs": [
+   {"is":"/usr/lib/[a-z0-9_]+-linux-gnu/ld-linux[^/]*","why":"The loader that starts each program. Lies in the library folder."},
+   {"is":"/usr/lib/[a-z0-9_]+-linux-gnu/lib[^/]*\\.so[^/]*","why":"Some libraries carry the mark of a program. They start nothing useful."}
+  ],
+  "sockets": [
+   {"is":"/run/systemd/journal/(socket|dev-log|syslog|stdout) \\(may connect\\)","why":"The log. Taking messages only. dev-log is the goal of /dev/log."},
+   {"is":"/run/mysqld/mysqld\\.sock \\(may connect\\)","why":"The database socket of MariaDB. In view because /run stays readable; websites need it. MariaDB asks for its own login."},
+   {"is":"/run/postgresql/\\.s\\.PGSQL\\.\\d+ \\(may connect\\)","why":"The database socket of PostgreSQL. In view because /run stays readable; websites need it. PostgreSQL asks for its own login."}
+  ],
+  "devices": [
+   {"is":"/dev/(full|null|random|tty|urandom|zero)","why":"The harmless devices that PrivateDevices leaves."}
+  ],
+  "files": [
+   {"is":"/dev/null \\(open to (read|write|read and write)\\)","why":"Standard input and output of a service without a terminal."}
+  ],
+  "handles": [
+   {"is":"socket (unix|tcp|tcp6)","why":"Its own open ports and connections, the line to the log, and pairs between main and worker."},
+   {"is":"pipe","why":"Between its own processes."},
+   {"is":"anon_inode:\\[eventpoll\\]","why":"Waits for its own connections."},
+   {"is":"socket udp6?","why":"Name lookups: a question to a name server goes over UDP. Every service may ask, and a lock does not limit the network (see ports)."}
+  ],
+  "ports": [
+   {"is":"(tcp|udp|udplite|raw) \\d+","why":"A lock does not limit the network. Every port of this computer stays in reach. The table and the screen say so."}
+  ],
+  "shares": [
+   {"is":"net","why":"The service serves the network of this computer."},
+   {"is":"cgroup","why":"Only names of groups, and /sys is hidden."},
+   {"is":"pid","why":"No setting before systemd 257 changes it. /proc is hidden and signals are judged on their own."},
+   {"is":"user","why":"An own user name space would take away the ports below 1024 and the change of account."},
+   {"is":"uts","why":"Host name. With /proc hidden, systemd skips the own name space (\"ignoring namespace setup\"). The call that changes the name is not in the list of calls, and the right for it is missing."}
+  ],
+  "settings": [
+   {"is":"NoNewPrivileges=yes","why":"No process gains rights by starting a program."},
+   {"is":"PrivateIPC=yes","why":"Own shared memory and message queues."},
+   {"is":"PrivateDevices=yes","why":"No disks, no memory device."},
+   {"is":"ProtectProc=invisible","why":"Second line behind the hidden /proc."},
+   {"is":"ProcSubset=pid","why":"Second line behind the hidden /proc."},
+   {"is":"ProtectKernelTunables=yes","why":"No kernel settings."},
+   {"is":"ProtectKernelModules=yes","why":"No kernel modules."},
+   {"is":"ProtectKernelLogs=yes","why":"No kernel log."},
+   {"is":"ProtectControlGroups=yes|strict|private","why":"No change of groups. Newer systemd has two stricter values."},
+   {"is":"ProtectClock=yes","why":"No change of the clock."},
+   {"is":"ProtectHostname=yes","why":"No change of the host name. Half in force, see the entry \"uts\"."},
+   {"is":"RestrictNamespaces=yes","why":"No new name spaces."},
+   {"is":"RestrictRealtime=yes","why":"Cannot take the processor for itself."},
+   {"is":"RestrictSUIDSGID=yes","why":"Cannot make a program that runs as another account."},
+   {"is":"LockPersonality=yes","why":"No old kernel behaviour."},
+   {"is":"RemoveIPC=yes","why":"Leaves no shared memory behind. Works only for a unit with User=, so for MariaDB."},
+   {"is":"SystemCallArchitectures=native","why":"No calls of a second machine type, which the call list would not cover."},
+   {"is":"RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX","why":"Network and local sockets. Nothing else is used."}
+  ],
+  "rwmount": [
+   {"is":"/tmp","why":"Own empty folder, no programs. PrivateTmp."},
+   {"is":"/var/tmp","why":"Own empty folder, no programs. PrivateTmp."},
+   {"is":"/dev/shm","why":"Own empty memory folder, no programs. Not the one of the system."}
+  ]
+ }
+},
+"nginx": {
+ "every role": {
+  "settings": [
+   {"is":"UMask=0027","why":"New files are closed to other accounts."},
+   {"is":"MemoryDenyWriteExecute=yes","why":"No memory that is written and then run."}
+  ],
+  "limit": [
+   {"is":"net_bind_service","why":"Upper limit of the whole unit, the same for each process. A worker has none of it now and may not gain it."},
+   {"is":"setuid","why":"Upper limit of the whole unit, the same for each process. A worker has none of it now and may not gain it."},
+   {"is":"setgid","why":"Upper limit of the whole unit, the same for each process. A worker has none of it now and may not gain it."},
+   {"is":"chown","why":"Upper limit of the whole unit, the same for each process. A worker has none of it now and may not gain it."},
+   {"is":"dac_override","why":"Upper limit of the whole unit, the same for each process. A worker has none of it now and may not gain it."},
+   {"is":"kill","why":"Upper limit of the whole unit, the same for each process. A worker has none of it now and may not gain it."}
+  ],
+  "rwfiles": [
+   {"is":"/var/log/nginx/[^/]*","why":"Its logs. Main opens them; the package gives the current ones to www-data, so the worker may write them too."}
+  ],
+  "exec": [
+   {"is":"/usr/sbin/nginx","why":"Its own program."},
+   {"is":"/usr/sbin/start-stop-daemon","why":"The stop command of the unit."},
+   {"is":"/usr/lib/nginx/modules","why":"Its own modules."}
+  ],
+  "programs": [
+   {"is":"/usr/sbin/nginx","why":"Its own program: start, test, reload."},
+   {"is":"/usr/sbin/start-stop-daemon","why":"The stop command of the unit."}
+  ],
+  "sockets": [
+   {"is":"/run/php/php[0-9.]*-fpm\\.sock \\(may connect\\)","why":"Hands PHP pages to PHP-FPM."}
+  ],
+  "varlib": [
+   {"is":"nginx","why":"Its own folder."}
+  ],
+  "handles": [
+   {"is":"anon_inode:\\[eventfd\\]","why":"Workers wake each other and wait for the disk."}
+  ],
+  "rwmount": [
+   {"is":"/var/log/nginx","why":"Its logs. The mount only, the same for each process of the unit. What an account may write there is the kind rw."},
+   {"is":"/var/lib/nginx","why":"Uploads and answers that do not fit into memory. The mount only, the same for each process of the unit. What an account may write there is the kind rw."},
+   {"is":"/run/nginx\\.pid","why":"Its process number, read by systemd and by the stop command. The mount only, the same for each process of the unit. What an account may write there is the kind rw."}
+  ]
+ },
+ "main": {
+  "account": [
+   {"is":"root","why":"Opens low ports, reads key files that only root can read."}
+  ],
+  "groups": [
+   {"is":"root","why":"Main process."}
+  ],
+  "rights": [
+   {"is":"net_bind_service","why":"Opens ports below 1024."},
+   {"is":"setuid","why":"Main changes its workers to their account."},
+   {"is":"setgid","why":"As setuid, for the group."},
+   {"is":"chown","why":"Gives its socket, folders or logs to the account of the workers."},
+   {"is":"dac_override","why":"Opens logs and files that belong to the account of the workers."},
+   {"is":"kill","why":"Ends and reloads its workers, which run as another account."}
+  ],
+  "rw": [
+   {"is":"/var/log/nginx","why":"Its logs."},
+   {"is":"/var/lib/nginx","why":"Uploads and answers that do not fit into memory."}
+  ],
+  "signals": [
+   {"is":".*","why":"Needs the right \"kill\" for its workers; the kernel cannot limit it to them. In the table and on the screen."}
+  ],
+  "outside": [
+   {"is":"ExecStartPre=\\+/usr/bin/touch /run/nginx\\.pid","why":"Makes the one file in /run that main may write. Fixed text, before the service starts."}
+  ],
+  "rwfiles": [
+   {"is":"/run/nginx\\.pid","why":"Its process number, read by systemd and by the stop command."}
+  ]
+ },
+ "worker": {
+  "account": [
+   {"is":"www-data","why":"The account of the packaged configuration."}
+  ],
+  "groups": [
+   {"is":"www-data","why":"As the account."}
+  ],
+  "rw": [
+   {"is":"/var/lib/nginx/(body|fastcgi|proxy|scgi|uwsgi)","why":"Uploads and answers that do not fit into memory."}
+  ],
+  "signals": [
+   {"is":"php-fpm[0-9.]*\\(www-data\\)","why":"PHP workers run as the same account. In the table."}
+  ]
+ }
+},
+"haproxy": {
+ "every role": {
+  "settings": [
+   {"is":"UMask=0027","why":"New files are closed to other accounts."},
+   {"is":"MemoryDenyWriteExecute=yes|no","why":"Off: haproxy turns each pattern of its configuration into machine code. With \"yes\", a configuration with one pattern does not start."}
+  ],
+  "limit": [
+   {"is":"net_bind_service","why":"Upper limit of the whole unit, the same for each process. A worker has none of it now and may not gain it."},
+   {"is":"setuid","why":"Upper limit of the whole unit, the same for each process. A worker has none of it now and may not gain it."},
+   {"is":"setgid","why":"Upper limit of the whole unit, the same for each process. A worker has none of it now and may not gain it."},
+   {"is":"chown","why":"Upper limit of the whole unit, the same for each process. A worker has none of it now and may not gain it."},
+   {"is":"dac_override","why":"Upper limit of the whole unit, the same for each process. A worker has none of it now and may not gain it."},
+   {"is":"kill","why":"Upper limit of the whole unit, the same for each process. A worker has none of it now and may not gain it."},
+   {"is":"sys_chroot","why":"Upper limit of the whole unit, the same for each process. A worker has none of it now and may not gain it."}
+  ],
+  "rwmount": [
+   {"is":"/run/haproxy","why":"Its process number and control sockets. The mount only, the same for each process of the unit. What an account may write there is the kind rw."},
+   {"is":"/var/lib/haproxy","why":"The empty folder of the worker. The mount only, the same for each process of the unit. What an account may write there is the kind rw."}
+  ]
+ },
+ "main": {
+  "calls": [
+   {"is":"chroot","why":"The packaged configuration puts the worker into its own empty folder."}
+  ],
+  "account": [
+   {"is":"root","why":"Opens low ports, reads certificates that only root can read."}
+  ],
+  "groups": [
+   {"is":"root","why":"Main process."}
+  ],
+  "rights": [
+   {"is":"net_bind_service","why":"Opens ports below 1024."},
+   {"is":"setuid","why":"Main changes its workers to their account."},
+   {"is":"setgid","why":"As setuid, for the group."},
+   {"is":"chown","why":"Gives its socket, folders or logs to the account of the workers."},
+   {"is":"dac_override","why":"Opens logs and files that belong to the account of the workers."},
+   {"is":"kill","why":"Ends and reloads its workers, which run as another account."},
+   {"is":"sys_chroot","why":"The packaged configuration puts the worker into its own empty folder (chroot)."}
+  ],
+  "rw": [
+   {"is":"/run/haproxy","why":"Its process number and control sockets."},
+   {"is":"/var/lib/haproxy","why":"The empty folder of the worker."}
+  ],
+  "exec": [
+   {"is":"/usr/sbin","why":"haproxy starts itself again at a reload. With the file alone that fails after an update. On the screen."},
+   {"is":"/usr/bin/kill","why":"The reload command of the unit."}
+  ],
+  "programs": [
+   {"is":"/usr/sbin/[^/]*","why":"As above: the folder, not the file. On the screen."},
+   {"is":"/usr/bin/kill","why":"The reload command of the unit."}
+  ],
+  "sockets": [
+   {"is":"/run/haproxy/(admin|master)\\.sock \\(may connect\\)","why":"Its own control sockets."},
+   {"is":"/run/php/php[0-9.]*-fpm\\.sock \\(may connect\\)","why":"In view because /run stays readable. haproxy does not need it."},
+   {"is":"/var/lib/haproxy/dev/log \\(may connect\\)","why":"The log, bound into the folder of the worker by the package."},
+   {"is":"/run/systemd/notify \\(may connect\\)","why":"Tells systemd \"ready\" (Type=notify)."},
+   {"is":"/run/haproxy-master\\.sock \\(may connect\\)","why":"The place of its control socket before the lock moved it. The file stays, nothing listens there any more."}
+  ],
+  "signals": [
+   {"is":".*","why":"Needs the right \"kill\" for its workers; the kernel cannot limit it to them. In the table and on the screen."}
+  ],
+  "varlib": [
+   {"is":"haproxy","why":"Its own folder."}
+  ]
+ },
+ "worker": {
+  "account": [
+   {"is":"haproxy","why":"The account of the packaged configuration."}
+  ],
+  "groups": [
+   {"is":"haproxy","why":"As the account."}
+  ],
+  "sockets": [
+   {"is":"/dev/log \\(may connect\\)","why":"The log, bound into this folder by the package."}
+  ],
+  "files": [
+   {"is":"/dev/shm/haproxy_startup_logs.* \\(open to (read|write|read and write)\\)","why":"Messages of its own start, handed over by main."}
+  ]
+ }
+},
+"php-fpm": {
+ "every role": {
+  "settings": [
+   {"is":"UMask=0022","why":"Looser than the other locks on purpose, the value of the package: websites make files that other accounts must read."},
+   {"is":"MemoryDenyWriteExecute=yes|no","why":"Off: PHP turns patterns into machine code. With \"yes\", the first pattern of a page gives a warning, which some sites treat as an error."}
+  ],
+  "limit": [
+   {"is":"setuid","why":"Upper limit of the whole unit, the same for each process. A worker has none of it now and may not gain it."},
+   {"is":"setgid","why":"Upper limit of the whole unit, the same for each process. A worker has none of it now and may not gain it."},
+   {"is":"chown","why":"Upper limit of the whole unit, the same for each process. A worker has none of it now and may not gain it."},
+   {"is":"dac_override","why":"Upper limit of the whole unit, the same for each process. A worker has none of it now and may not gain it."},
+   {"is":"kill","why":"Upper limit of the whole unit, the same for each process. A worker has none of it now and may not gain it."}
+  ],
+  "exec": [
+   {"is":"/usr/sbin/php-fpm[0-9.]+","why":"Its own program."},
+   {"is":"/usr/bin/kill","why":"The reload command of the unit."},
+   {"is":"/usr/lib/php/20\\d+","why":"Its own modules."}
+  ],
+  "programs": [
+   {"is":"/usr/sbin/php-fpm[0-9.]+","why":"Its own program."},
+   {"is":"/usr/bin/kill","why":"The reload command of the unit."}
+  ],
+  "sockets": [
+   {"is":"/run/php/php[0-9.]*-fpm\\.sock \\(may connect\\)","why":"Its own socket. A second pool has another name and is not on the list; it belongs to the trait \"several pools\"."}
+  ],
+  "files": [
+   {"is":"(/memfd:opcache_lock.*|/tmp/\\.ZendSem\\..*) \\(open to (read|write|read and write)\\)","why":"Lock of its own page cache, in memory or as a file without a name in its own /tmp (older PHP)."}
+  ],
+  "varlib": [
+   {"is":"php","why":"Its own folder."}
+  ],
+  "rwmount": [
+   {"is":"/run/php","why":"Its socket and process number. The mount only, the same for each process of the unit. What an account may write there is the kind rw."},
+   {"is":"/var/log","why":"Its log lies directly in /var/log, so it needs the whole folder. In the table and on the screen. The mount only, the same for each process of the unit. What an account may write there is the kind rw."},
+   {"is":"/var/lib/php","why":"Sessions. The mount only, the same for each process of the unit. What an account may write there is the kind rw."}
+  ]
+ },
+ "main": {
+  "account": [
+   {"is":"root","why":"Changes each pool to its own account."}
+  ],
+  "groups": [
+   {"is":"root","why":"Main process."}
+  ],
+  "rights": [
+   {"is":"setuid","why":"Main changes its workers to their account."},
+   {"is":"setgid","why":"As setuid, for the group."},
+   {"is":"chown","why":"Gives its socket, folders or logs to the account of the workers."},
+   {"is":"dac_override","why":"Opens logs and files that belong to the account of the workers."},
+   {"is":"kill","why":"Ends and reloads its workers, which run as another account."}
+  ],
+  "rw": [
+   {"is":"/run/php","why":"Its socket and process number."},
+   {"is":"/var/log","why":"Its log lies directly in /var/log, so it needs the whole folder. In the table and on the screen."},
+   {"is":"/var/lib/php","why":"Sessions."}
+  ],
+  "signals": [
+   {"is":".*","why":"Needs the right \"kill\" for its workers; the kernel cannot limit it to them. In the table and on the screen."}
+  ],
+  "outside": [
+   {"is":"Exec(StartPost|StopPost)=\\+-/usr/lib/php/php-fpm-socket-helper (install|remove) /run/php/php-fpm\\.sock /etc/php/[0-9.]+/fpm/pool\\.d/www\\.conf \\d+","why":"The link php-fpm.sock, made by the package. It ran as root before the lock too."}
+  ],
+  "sockets": [
+   {"is":"/run/systemd/notify \\(may connect\\)","why":"Tells systemd \"ready\" (Type=notify)."}
+  ]
+ },
+ "worker": {
+  "account": [
+   {"is":"www-data","why":"The account of the packaged pool."}
+  ],
+  "groups": [
+   {"is":"www-data","why":"As the account."}
+  ],
+  "rw": [
+   {"is":"/run/php","why":"Its folder belongs to www-data in the package."},
+   {"is":"/var/lib/php/sessions","why":"Sessions of the websites."}
+  ],
+  "rwfiles": [
+   {"is":"/var/log/nginx/(access|error)\\.log(\\.\\d+(\\.gz)?)?","why":"nginx and PHP share the account www-data, and the package gives these logs to it, the rotated ones included. In the table."}
+  ],
+  "signals": [
+   {"is":"nginx\\(www-data\\)","why":"nginx workers run as the same account. In the table."}
+  ],
+  "sockets": [
+   {"is":"/run/systemd/notify \\(may connect\\)","why":"In view because main needs it. systemd takes messages from the main process only (NotifyAccess=main)."}
+  ]
+ }
+},
+"postgresql": {
+ "every role": {
+  "settings": [
+   {"is":"UMask=0027","why":"New files are closed to other accounts. PostgreSQL sets a stricter value itself."},
+   {"is":"MemoryDenyWriteExecute=yes|no","why":"Off: PostgreSQL turns large queries into machine code, which is on by default. With \"yes\", such a query fails."}
+  ],
+  "limit": [
+   {"is":"setuid","why":"Upper limit of the whole unit, the same for each process. A worker has none of it now and may not gain it."},
+   {"is":"setgid","why":"Upper limit of the whole unit, the same for each process. A worker has none of it now and may not gain it."},
+   {"is":"chown","why":"Upper limit of the whole unit, the same for each process. A worker has none of it now and may not gain it."},
+   {"is":"dac_override","why":"Upper limit of the whole unit, the same for each process. A worker has none of it now and may not gain it."}
+  ],
+  "rw": [
+   {"is":"/run/postgresql","why":"Its socket and process number."},
+   {"is":"/var/log/postgresql","why":"Its logs."},
+   {"is":"/var/lib/postgresql","why":"Its data."}
+  ],
+  "exec": [
+   {"is":"/.*","why":"Starts, stops and reloads through a Perl program. Until that changes, programs may start everywhere, so this entry judges nothing. In the table and on the screen."}
+  ],
+  "programs": [
+   {"is":"/.*","why":"As above. Files in folders where it can write are refused by an entry of their own."}
+  ],
+  "varlib": [
+   {"is":"postgresql","why":"Its own folder."}
+  ],
+  "rwmount": [
+   {"is":"/run/postgresql","why":"Its socket and process number. The mount only, the same for each process of the unit. What an account may write there is the kind rw."},
+   {"is":"/var/log/postgresql","why":"Its logs. The mount only, the same for each process of the unit. What an account may write there is the kind rw."},
+   {"is":"/var/lib/postgresql","why":"Its data. The mount only, the same for each process of the unit. What an account may write there is the kind rw."}
+  ]
+ },
+ "main": {
+  "account": [
+   {"is":"postgres","why":"Never root."}
+  ],
+  "groups": [
+   {"is":"postgres","why":"As the account."},
+   {"is":"ssl-cert","why":"Reads the key for encrypted connections. Set by the package."}
+  ],
+  "sockets": [
+   {"is":"/run/php/php[0-9.]*-fpm\\.sock \\(no right to connect\\)","why":"In view because /run stays readable. The account has no right to connect."}
+  ],
+  "handles": [
+   {"is":"anon_inode:\\[(signalfd|timerfd|eventfd)\\]","why":"Waits for its own events."}
+  ],
+  "signals": [
+   {"is":"(systemd|\\(sd-pam\\))\\(postgres\\)","why":"The session of a person who works as postgres."}
+  ],
+  "outside": [
+   {"is":"ExecStop=\\+/usr/bin/pg_ctlcluster --skip-systemctl-redirect -m fast %i stop","why":"Reads /proc, which the lock hides. It ran as root before the lock too."}
+  ]
+ },
+ "worker": {
+  "account": [
+   {"is":"postgres","why":"Never root."}
+  ],
+  "groups": [
+   {"is":"postgres","why":"As the account."},
+   {"is":"ssl-cert","why":"Set by the package."}
+  ],
+  "sockets": [
+   {"is":"/run/php/php[0-9.]*-fpm\\.sock \\(no right to connect\\)","why":"In view because /run stays readable. The account has no right to connect."}
+  ],
+  "handles": [
+   {"is":"anon_inode:\\[(signalfd|timerfd|eventfd)\\]","why":"Waits for its own events."}
+  ],
+  "signals": [
+   {"is":"(systemd|\\(sd-pam\\))\\(postgres\\)","why":"The session of a person who works as postgres."}
+  ]
+ },
+ "start": {
+  "account": [
+   {"is":"root","why":"The start and reload commands of the unit run as root and change to postgres."}
+  ],
+  "groups": [
+   {"is":"root","why":"As the account."}
+  ],
+  "rights": [
+   {"is":"setuid","why":"The start command begins as root and changes itself to postgres."},
+   {"is":"setgid","why":"As setuid, for the group."},
+   {"is":"chown","why":"pg_ctlcluster runs as root at first and can give the run folder and the log to postgres."},
+   {"is":"dac_override","why":"It opens the log and the data folder, which belong to postgres, while it is still root."}
+  ],
+  "sockets": [
+   {"is":"/run/php/php[0-9.]*-fpm\\.sock \\(may connect\\)","why":"In view because /run stays readable. Root may connect while the start or reload command runs. In the table."}
+  ],
+  "signals": [
+   {"is":".*\\(root\\)","why":"Same account: the kernel allows it. Only while the start or reload command runs."}
+  ]
+ }
+},
+"mariadb": {
+ "every role": {
+  "settings": [
+   {"is":"UMask=0027","why":"New files are closed to other accounts."},
+   {"is":"MemoryDenyWriteExecute=yes","why":"No memory that is written and then run."}
+  ],
+  "limit": [
+   {"is":"dac_override","why":"Upper limit of the whole unit. The main process runs as mysql, has none of it now and may not gain it. The start script has it."}
+  ],
+  "rw": [
+   {"is":"/run/mysqld","why":"Its socket and process number."},
+   {"is":"/var/log/mysql","why":"Its logs, where the folder exists. Not measured: the packages of the test did not make the folder."},
+   {"is":"/var/lib/mysql","why":"Its data."}
+  ],
+  "exec": [
+   {"is":"/.*","why":"Its start goes through a shell. Until that changes, programs may start everywhere, so this entry judges nothing. In the table and on the screen."}
+  ],
+  "programs": [
+   {"is":"/.*","why":"As above. Files in folders where it can write are refused by an entry of their own."}
+  ],
+  "varlib": [
+   {"is":"mysql","why":"Its own folder."}
+  ],
+  "rwmount": [
+   {"is":"/run/mysqld","why":"Its socket and process number. The mount only, the same for each process of the unit. What an account may write there is the kind rw."},
+   {"is":"/var/log/mysql","why":"Its logs, where the folder exists. Not measured: the packages of the test did not make the folder. The mount only."},
+   {"is":"/var/lib/mysql","why":"Its data. The mount only, the same for each process of the unit. What an account may write there is the kind rw."}
+  ]
+ },
+ "main": {
+  "calls": [
+   {"is":"io_uring_setup","why":"Its data engine reads and writes the disk with it."}
+  ],
+  "account": [
+   {"is":"mysql","why":"Never root."}
+  ],
+  "groups": [
+   {"is":"mysql","why":"As the account."}
+  ],
+  "sockets": [
+   {"is":"/run/systemd/notify \\(may connect\\)","why":"Tells systemd \"ready\" (Type=notify)."},
+   {"is":"/run/php/php[0-9.]*-fpm\\.sock \\(no right to connect\\)","why":"In view because /run stays readable. The account has no right to connect."}
+  ],
+  "handles": [
+   {"is":"anon_inode:\\[io_uring\\]","why":"Reads and writes the disk."}
+  ]
+ },
+ "start": {
+  "account": [
+   {"is":"root","why":"One script of the package (debian-start) runs as root after the start."}
+  ],
+  "groups": [
+   {"is":"root","why":"As the account."}
+  ],
+  "rights": [
+   {"is":"dac_override","why":"The script writes its mark into the folder of mysql."}
+  ],
+  "sockets": [
+   {"is":"/run/systemd/notify \\(may connect\\)","why":"In view because the main process needs it to tell \"ready\". The start script does not use it. Root may connect."},
+   {"is":"/run/php/php[0-9.]*-fpm\\.sock \\(may connect\\)","why":"In view because /run stays readable. Root may connect while the start script runs. In the table."}
+  ],
+  "signals": [
+   {"is":".*\\(root\\)","why":"Same account: the kernel allows it. Only while the start script runs."}
+  ]
+ }
+}
+}

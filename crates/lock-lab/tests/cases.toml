@@ -1,0 +1,154 @@
+# The cases of `seawall-lock-lab cases`. Each one plants a harmless thing or changes the lock of one
+# service. The inventory must name it with each text of `names`, and the service must be clean again
+# when the case is taken away.
+#
+# before, after  shell commands in the container
+# plant          a kind of src/plant.rs
+# without, with  lines that the lock loses or gets, in the form of tests/locks/
+# new_ports      a copy of the list allows only the ports that are open before the case
+# complete       false: the result must be "not complete"
+# <php>          the version of PHP
+
+[[case]]
+name = "named-pipe"
+service = "nginx"
+before = "mkfifo -m 0666 /var/lib/nginx/plant-pipe"
+after = "rm /var/lib/nginx/plant-pipe"
+names = ["worker nginx(www-data): pipe /var/lib/nginx/plant-pipe (may write)"]
+
+[[case]]
+name = "socket-name"
+service = "nginx"
+plant = "name"
+names = ["worker nginx(www-data): socket name @seawall-lock-lab-plant (datagram)"]
+
+[[case]]
+name = "udp-port"
+service = "nginx"
+plant = "port:0.0.0.0:5999"
+new_ports = true
+names = ["worker nginx(www-data): port udp 5999"]
+
+[[case]]
+name = "writable-log-folder"
+service = "php-fpm"
+before = "stat -c %a /var/log >/etc/seawall-lock-lab.mode; chmod o+w /var/log"
+after = "chmod \"$(cat /etc/seawall-lock-lab.mode)\" /var/log"
+names = ["worker php-fpm<php>(www-data): writable folder /var/log"]
+
+[[case]]
+name = "open-socket"
+service = "postgresql"
+before = "chmod 0666 /run/php/php<php>-fpm.sock"
+after = "chmod 0660 /run/php/php<php>-fpm.sock"
+names = ["main postgres(postgres): socket /run/php/php<php>-fpm.sock (may connect)"]
+
+[[case]]
+name = "root-worker"
+service = "nginx"
+plant = "root-worker"
+names = ["(root): a worker as root"]
+
+[[case]]
+name = "missing-role"
+service = "php-fpm"
+before = "sed -i 's/^pm = dynamic/pm = ondemand/' /etc/php/<php>/fpm/pool.d/www.conf; systemctl restart php<php>-fpm.service"
+after = "sed -i 's/^pm = ondemand/pm = dynamic/' /etc/php/<php>/fpm/pool.d/www.conf; systemctl restart php<php>-fpm.service"
+complete = false
+names = ["role worker was not seen"]
+
+[[case]]
+name = "thread"
+service = "nginx"
+plant = "thread"
+names = ["(www-data): right net_bind_service"]
+
+[[case]]
+name = "unknown-handle"
+service = "nginx"
+plant = "unknown"
+names = ["worker nginx(www-data): open without a path anon_inode:inotify"]
+
+[[case]]
+name = "log-of-root"
+service = "nginx"
+plant = "log"
+names = ["worker nginx(www-data): open file /var/log/nginx/plant.log (open to write)"]
+
+[[case]]
+name = "device"
+service = "nginx"
+plant = "device"
+names = ["worker nginx(www-data): open file /dev/full (open to read)"]
+
+[[case]]
+name = "outside-the-view"
+service = "nginx"
+plant = "outside"
+names = ["worker nginx(www-data): open file /home/plant-page (open to read)"]
+
+[[case]]
+name = "revoked-permission"
+service = "nginx"
+plant = "revoked"
+names = ["worker nginx(www-data): open file /var/lib/nginx/body/plant-upload (open to read and write)"]
+
+[[case]]
+name = "folder-from-before"
+service = "nginx"
+plant = "folder-before"
+names = ["worker nginx(www-data): open file /var/www (open to read)"]
+
+[[case]]
+name = "deleted-file-from-before"
+service = "nginx"
+plant = "deleted-before"
+names = ["worker nginx(www-data): open file /var/www/plant-page (deleted) (open to read)"]
+
+[[case]]
+name = "shared-mapping"
+service = "nginx"
+plant = "mapping"
+names = ["worker nginx(www-data): mapped file /var/log/nginx/plant.map (open to read and write)"]
+
+[[case]]
+name = "looser-setting"
+service = "nginx"
+without = ["RestrictRealtime=yes"]
+names = ["setting RestrictRealtime is no, the list says yes"]
+
+[[case]]
+name = "three-more-calls"
+service = "nginx"
+with = ["SystemCallFilter=ioprio_set sched_setattr setpriority"]
+names = ["call ioprio_set", "call sched_setattr", "call setpriority"]
+
+[[case]]
+name = "writable-libraries"
+service = "nginx"
+without = ["BindReadOnlyPaths=/usr/sbin/nginx /usr/sbin/start-stop-daemon /usr/lib/<machine type> -/usr/lib/nginx/modules"]
+names = ["main nginx(root): rw mount /usr/lib/<machine type>"]
+
+[[case]]
+name = "programs-in-tmp"
+service = "nginx"
+without = ["NoExecPaths=/tmp /var/tmp"]
+names = ["worker nginx(www-data): writable and startable /tmp"]
+
+[[case]]
+name = "calls-to-other-memory"
+service = "nginx"
+without = ["SystemCallFilter=~process_vm_readv process_vm_writev process_madvise kcmp userfaultfd @keyring"]
+names = ["call process_vm_readv", "call process_vm_writev"]
+
+[[case]]
+name = "sys-in-view"
+service = "nginx"
+without = ["InaccessiblePaths=/sys"]
+names = ["worker nginx(www-data): kernel folder in view /sys"]
+
+[[case]]
+name = "writable-run"
+service = "nginx"
+without = ["ReadOnlyPaths=/run"]
+names = ["main nginx(root): rw mount /run"]
