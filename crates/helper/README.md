@@ -52,8 +52,8 @@ The service of the firewall fix has one capability and sees no socket of systemd
 [helper/install.md](../../helper/install.md), "The service of the firewall fix", lists its rights.
 
 *   `serve fix-firewall` compares its rights with those of its unit in `src/sandbox.rs`, before it reads a request.
-*   `RealTarget` in `src/main.rs` knows that it runs there.
-    `src/runner.rs` then sends each call of `systemctl` and `systemd-run` to `serve guard-firewall`, through `ask_guard` in `src/way_in.rs`.
+*   `src/main.rs` tells `RealTarget` in `src/runner.rs` that the process runs in this service.
+    `RealTarget` then sends each call of `systemctl` and `systemd-run` to `serve guard-firewall`, through `ask_guard` in `src/way_in.rs`.
     The words are a closed list, and the guard makes each unit name itself.
     A call that the guard does not have is an error.
 *   The runner waits at most 30 seconds for an answer.

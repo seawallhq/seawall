@@ -16,7 +16,7 @@
 #
 # /proc has only this process and the mounts of the machine. With all of /proc, the folder root of
 # another root process would lead out of the sandbox. The end of SystemCallFilter= closes the calls that
-# reach another process by its number.
+# reach another process by its number. @keyring closes the kernel keys of root, which need no file.
 #
 # ReadOnlyPaths= and InaccessiblePaths= need the "+", because their paths are below the new root.
 # BindLogSockets=no keeps the sockets of the journal of systemd 257 out. Older versions log that they do
@@ -66,7 +66,7 @@ LockPersonality=yes
 MemoryDenyWriteExecute=yes
 ProtectClock=yes
 SystemCallArchitectures=native
-SystemCallFilter=~open_by_handle_at name_to_handle_at @mount @debug @module @reboot @swap @raw-io @clock @cpu-emulation @obsolete process_vm_readv process_vm_writev pidfd_getfd kcmp sethostname setdomainname syslog
+SystemCallFilter=~open_by_handle_at name_to_handle_at @mount @debug @module @reboot @swap @raw-io @clock @cpu-emulation @obsolete @keyring process_vm_readv process_vm_writev pidfd_getfd kcmp sethostname setdomainname syslog
 SystemCallErrorNumber=EPERM
 UMask=0077
 BindLogSockets=no

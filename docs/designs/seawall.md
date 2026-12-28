@@ -316,6 +316,7 @@ seawall-undo-firewall@<plan id>.timer -> seawall-undo-firewall@<plan id>.service
     With all of `/proc`, a process with the user id of root can open the root folder of another process of root that has no more capabilities, such as `systemd-localed`.
     That folder leads to `/etc/shadow` and to systemd, so the limits are then worth nothing.
     The filter refuses the calls that reach another process by its number, such as `process_vm_readv`.
+    It also refuses the calls for kernel keys, because the keys of root need no file.
 *   The service cannot reach systemd, because who starts a unit is root.
     The guard is a service of its own, whose socket only root opens.
     It takes a plan id and a delay and never the name of a unit: it starts and stops the timer, stops the undo service, and reads whether one of the two is loaded.

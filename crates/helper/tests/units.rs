@@ -61,8 +61,8 @@ const LIMITS: [&str; 21] = [
     "ProtectClock=yes",
     "SystemCallArchitectures=native",
     "SystemCallFilter=~open_by_handle_at name_to_handle_at @mount @debug @module @reboot @swap \
-     @raw-io @clock @cpu-emulation @obsolete process_vm_readv process_vm_writev pidfd_getfd kcmp \
-     sethostname setdomainname syslog",
+     @raw-io @clock @cpu-emulation @obsolete @keyring process_vm_readv process_vm_writev \
+     pidfd_getfd kcmp sethostname setdomainname syslog",
     "SystemCallErrorNumber=EPERM",
     "UMask=0077",
     "BindLogSockets=no",
