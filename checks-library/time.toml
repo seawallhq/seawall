@@ -41,17 +41,18 @@ refs = "cis-pending"
 
 [[check]]
 id = "time-servers-set"
-title = "The time daemon names its servers"
+title = "The settings name the time servers"
 problem = "The settings name no server that gives the time"
-means = "The settings of systemd-timesyncd and of chrony name no server that gives the time. The system can still use servers that its maker or the network gives it. This check does not see those."
+means = "The settings of systemd-timesyncd name no server that gives the time, and chrony does not run or names none either. The system can still use servers that its maker or the network gives it. This check does not see those."
 why = "The clock can then depend on servers that nobody here chose. Somebody who controls such a server can give a wrong time. The danger is small."
 profiles = ["strict"]
-combine = "all"
+combine = "first-and-any"
 read = [
   { fact = "config_value", argument = "timesyncd NTP", finding_when = { equals = "unset" }, unset_is = "finding" },
+  { fact = "unit", argument = "chrony.service", finding_when = { any_line = { 2 = { not_equals = "active" } } }, unset_is = "finding" },
   { fact = "config_value", argument = "chrony server", finding_when = { equals = "unset" }, unset_is = "finding" },
 ]
-advice = "No setting names the time servers, and the choice is yours. With systemd-timesyncd, write [Time] and NTP= with the servers, on lines of their own, in /etc/systemd/timesyncd.conf.d/zz-local.conf, then run systemctl restart systemd-timesyncd.service. With chrony, write a server or pool line in a .sources file of /etc/chrony/sources.d, then run chronyc reload sources. The check does not read FallbackNTP, servers from DHCP or those of a network file. A chrony.conf that apt remove left behind still counts: run apt purge chrony when chrony is gone."
+advice = "No setting names the time servers, and the choice is yours. With systemd-timesyncd, write [Time] and NTP= with the servers, on lines of their own, in /etc/systemd/timesyncd.conf.d/zz-local.conf, then run systemctl restart systemd-timesyncd.service. With chrony, write a server or pool line in a .sources file of /etc/chrony/sources.d, then run chronyc reload sources. The check does not read FallbackNTP, servers from DHCP or those of a network file. The servers of chrony count only while it runs."
 refs = "cis-pending"
 
 [[check]]
@@ -79,7 +80,7 @@ read = [
   { fact = "config_value", argument = "chrony maxpoll", finding_when = { int_above = 10 }, unset_is = "clean" },
   { fact = "unit", argument = "chrony.service", finding_when = { any_line = { 2 = { equals = "active" } } }, unset_is = "clean" },
 ]
-advice = "A server, pool or peer line of chrony has a maxpoll above 10. The number is a power of two in seconds: 10 is 1024 seconds, and 11 is twice as long. Set maxpoll 10 or less on each such line of /etc/chrony/chrony.conf, /etc/chrony/conf.d and /etc/chrony/sources.d, or remove the option, because the default is 10. Then run systemctl restart chrony.service. The time servers get more questions then, so ask their owner before you go far below 10."
+advice = "A server, pool or peer line of chrony has a maxpoll or a minpoll above 10. chrony never waits less than minpoll allows, so a higher minpoll also raises maxpoll. The number is a power of two in seconds: 10 is 1024 seconds, and 11 is twice as long. Set both to 10 or less on each such line of /etc/chrony/chrony.conf, /etc/chrony/conf.d and /etc/chrony/sources.d, or remove the options, because the defaults are 6 for minpoll and 10 for maxpoll. Then run systemctl restart chrony.service. The time servers get more questions then, so ask their owner before you go far below 10."
 
 [[check]]
 id = "time-one-daemon"

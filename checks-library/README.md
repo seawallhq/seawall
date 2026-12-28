@@ -243,20 +243,21 @@ Four causes are common:
 | --- | --- | --- | --- |
 | `time-chrony-user` | A line of the chrony configuration sets the user `root` | Human-only | Both |
 | `time-daemon-active` | Neither `chrony.service` nor `systemd-timesyncd.service` is active | Reversible, the fix is not built yet | Both |
-| `time-servers-set` | Neither `NTP=` of systemd-timesyncd nor a `server`, `pool` or `peer` line of chrony names a time server | Human-only | `strict` |
+| `time-servers-set` | `NTP=` of systemd-timesyncd names no time server, and chrony does not run or has no `server`, `pool` or `peer` line | Human-only | `strict` |
 | `time-synchronised` | systemd knows no active time service, or the kernel does not count the clock as synchronised | Human-only | Both |
-| `time-chrony-maxpoll` | chrony runs, and a line of a time server has a `maxpoll` above 10, which is 1024 seconds | Human-only | `strict` |
+| `time-chrony-maxpoll` | chrony runs, and a line of a time server has a `maxpoll` or `minpoll` above 10, which is 1024 seconds | Human-only | `strict` |
 | `time-one-daemon` | `chrony.service` and `systemd-timesyncd.service` are both active | Reversible, the fix is not built yet | Both |
 | `time-rtc-utc` | The hardware clock keeps local time | Human-only | Both |
 
 *   The steps of the two reversible checks are `service_enable` and `service_disable`, which the helper does not perform yet. `seawall fix plan` gives the advice of the check and makes no plan.
 *   The checks read chrony and systemd-timesyncd only. On a server with `ntpsec` or `openntpd`, `time-daemon-active` and `time-servers-set` are findings that you can accept.
 *   `time-one-daemon` reads only the active state. A daemon that is enabled and stopped is no finding, although it starts at the next boot.
-*   After `apt remove chrony`, its configuration stays, and `time-chrony-user` and `time-servers-set` still read it. Run `apt purge chrony` to remove it.
+*   After `apt remove chrony`, its configuration stays, and `time-chrony-user` still reads it. Run `apt purge chrony` to remove it.
+*   `time-servers-set` counts the servers of chrony only while chrony runs. It always counts `NTP=` of systemd-timesyncd. So it misses a chrony that runs with no server while `NTP=` is set.
 *   `time-chrony-user` does not read the options of the `chronyd` command. An option `-u` there beats the file.
 *   `time-servers-set` does not read `FallbackNTP`, servers from DHCP or the `NTP=` of a network file. So it is a finding on a stock cloud image of each of the four releases.
 *   `time-synchronised` reads the kernel's own estimate, which can stay good for hours after the daemon stops. The read of the time service finds that case. After a boot, the check is a finding until the first answer of a time server.
-*   When no line sets `maxpoll`, chrony uses 10, so `time-chrony-maxpoll` is clean.
+*   When a line sets no `maxpoll`, chrony uses 10. It raises a `maxpoll` below `minpoll` to `minpoll`, so `minpoll 12` alone is a finding of `time-chrony-maxpoll`.
 *   The range plants `time-chrony-maxpoll` and `time-one-daemon` with the variant `two-time-daemons`, and the others on each planted machine.
 
 ### The release check

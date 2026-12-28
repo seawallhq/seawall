@@ -125,16 +125,21 @@ fn read_sources(text: &str, state: &mut State) {
     }
 }
 
-/// The name of a source line and its `maxpoll`, the last one when it has two. `None` for a line
-/// with no name, or with a `maxpoll` that is no number.
+/// The name of a source line and its `maxpoll`, the last one when it has two. chrony raises a
+/// `maxpoll` below `minpoll` to `minpoll`, also the default. `None` for a line with no name, or with
+/// a `maxpoll` or `minpoll` that is no number.
 fn source(arguments: &[&str]) -> Option<(String, Option<i64>)> {
     let (name, options) = arguments.split_first()?;
     let mut poll = None;
+    let mut least = None;
     let mut options = options.iter();
     while let Some(option) = options.next() {
         if option.eq_ignore_ascii_case("maxpoll") {
             poll = Some(super::whole_number(options.next()?)?);
+        } else if option.eq_ignore_ascii_case("minpoll") {
+            least = Some(super::whole_number(options.next()?)?);
         }
     }
-    Some((name.to_string(), poll))
+    let raised = least.filter(|least| *least > poll.unwrap_or(DEFAULT_MAXPOLL));
+    Some((name.to_string(), raised.or(poll)))
 }

@@ -18,6 +18,6 @@ pub const TIME_CHECKS: [TimeRow; 7] = [
     ("time-daemon-active", "detection", true, Some("systemd-timesyncd"), &["unit chrony.service", "unit systemd-timesyncd.service"]),
     ("time-one-daemon", "hardening", true, Some("systemd-timesyncd"), &["unit chrony.service", "unit systemd-timesyncd.service"]),
     ("time-rtc-utc", "hardening", true, None, &["time_sync"]),
-    ("time-servers-set", "detection", false, None, &["config_value timesyncd NTP", "config_value chrony server"]),
+    ("time-servers-set", "detection", false, None, &["config_value timesyncd NTP", "unit chrony.service", "config_value chrony server"]),
     ("time-synchronised", "detection", true, None, &["time_sync"]),
 ];

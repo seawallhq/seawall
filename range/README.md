@@ -131,7 +131,7 @@ up.sh: <name> ready
 up.sh: <name> took <n> seconds: boot <n> s, package-lists <n> s, packages <n> s, accounts <n> s, plant-packages <n> s, plants <n> s, clock <n> s, helper <n> s
 ```
 
-In the step `clock`, a clean or default machine waits until a time server has set its clock, at most 120 seconds. If no time server answers in that time, the start goes on, and `time-synchronised` is a finding on the machine. A planted machine runs no time daemon and has no such step.
+In the step `clock`, a machine on which systemd-timesyncd runs waits until a time server has set its clock, at most 120 seconds. If no time server answers in that time, the start fails, and the output names UDP port 123. The step runs on each clean and default machine, and on a planted machine with the variant `two-time-daemons`. Any other planted machine runs no time daemon and has no such step.
 
 When the time limit `SEAWALL_RANGE_TIMEOUT` ends the start, each machine that is not ready gets a line that names its slowest step:
 
@@ -392,7 +392,7 @@ Each machine boots the official cloud image of its distribution with cloud-init 
 *   The script gets all packages of the plants in one download, before it runs `plants.sh`. When that download fails or lasts longer than 300 seconds, `plants.sh` downloads each package.
 *   On Ubuntu, the source list names one mirror list for all suites. With a second mirror list, `apt` 2.4 of Ubuntu 22.04 sometimes mixes up the downloads and repeats them without an end.
 *   The script then follows `helper/install.md`: the packages `openssh-server`, `iproute2`, `nftables`, `sudo` and `dbus`, the accounts, the login folders, the sockets of the way in and the two public keys. It also installs `qemu-guest-agent` with the packages and starts it, for the admin channel. A `clean` or `planted` machine also gets `python3`, for the planted listeners.
-*   It mounts the seed read-only from `/dev/disk/by-label/CIDATA` before the first apt call. After the accounts, it runs `plants.sh`, the output of `seawall-library plants` for the machine. The script runs the planted or the clean actions of "What is planted where", or none on a `default` machine. On `debian-planted` it then adds the fixture of the case `helper-fails`, which "The range test" describes. It then installs the approvers file `/etc/seawall-target/approvers` with the range's test approver key, owner root and mode 0644. It installs the firewall boot unit with the drop-ins of `nftables.service`, and enables the unit. Then it writes a line to `/dev/log` and fails when the socket is missing or the line does not reach the journal. As its last step, it installs the helper binary from the seed. So a `helper_checksum` answer means that every step before it is done. It stops at the first error.
+*   It mounts the seed read-only from `/dev/disk/by-label/CIDATA` before the first apt call. After the accounts, it runs `plants.sh`, the output of `seawall-library plants` for the machine. The script runs the planted or the clean actions of "What is planted where", or none on a `default` machine. On `debian-planted` it then adds the fixture of the case `helper-fails`, which "The range test" describes. If systemd-timesyncd runs, the script then waits until a time server has set the clock, and fails after 120 seconds without an answer. It then installs the approvers file `/etc/seawall-target/approvers` with the range's test approver key, owner root and mode 0644. It installs the firewall boot unit with the drop-ins of `nftables.service`, and enables the unit. Then it writes a line to `/dev/log` and fails when the socket is missing or the line does not reach the journal. As its last step, it installs the helper binary from the seed. So a `helper_checksum` answer means that every step before it is done. It stops at the first error.
 
 To install a package by hand on a `clean` or `planted` machine, run `apt-get update` first. The lists that the script used do not fit the sources in `/etc/apt`.
 
@@ -663,7 +663,7 @@ The checks of `time` have these plants. No machine has chrony, because its packa
 | --- | --- | --- | --- |
 | `time-daemon-active` | `systemd-timesyncd.service` stopped and masked | `unit chrony.service`: `not-found`, and `unit systemd-timesyncd.service`: `masked inactive` | `not-found` and `enabled active` |
 | `time-chrony-user` | `/etc/chrony/chrony.conf` with `user root` | `config_value chrony user`: `root` | `unset` |
-| `time-servers-set` | A drop-in of systemd-timesyncd that holds only a comment, so no server is set | `config_value timesyncd NTP` and `config_value chrony server`: `unset` | `NTP` has the servers that the image has in `FallbackNTP` |
+| `time-servers-set` | A drop-in of systemd-timesyncd that holds only a comment, so no server is set | `config_value timesyncd NTP` and `config_value chrony server`: `unset`, and `unit chrony.service`: `not-found` | `NTP` has the servers that the image has in `FallbackNTP` |
 | `time-synchronised` | The masked daemon of `time-daemon-active` | `time_sync`: `ntp=no`. `synced` can still be `yes` | `ntp=yes synced=yes local_rtc=no` |
 | `time-chrony-maxpoll` | Only with the variant `two-time-daemons` | `config_value chrony maxpoll`: `12`, and `unit chrony.service`: `enabled active` | `unset` and `not-found` |
 | `time-one-daemon` | Only with the variant `two-time-daemons` | `unit chrony.service` and `unit systemd-timesyncd.service`: `enabled active` | `not-found` and `enabled active` |
@@ -774,7 +774,7 @@ The variant `os-release-old` plants `boot-os-supported` on each planted machine.
 
 The variant `pam-modules-off` plants `pam-faillock-present` and `pam-pwquality-present` on each planted machine. It writes the stock `common-auth` and `common-password`, which have neither module. The checks of the module settings are then `not_checked` with `requirement_not_met`.
 
-The variant `two-time-daemons` plants `time-one-daemon` and `time-chrony-maxpoll` on each planted machine. A stand-in unit `chrony.service`, which sets no clock, runs beside systemd-timesyncd, and `chrony.conf` has a server line with `maxpoll 12`. The address of that line is one for documentation, and nothing connects to it. On this variant, `time-daemon-active` and `time-servers-set` are clean. `time-synchronised` is clean too once the clock is synchronised, and a finding until then.
+The variant `two-time-daemons` plants `time-one-daemon` and `time-chrony-maxpoll` on each planted machine. A stand-in unit `chrony.service`, which sets no clock, runs beside systemd-timesyncd, and `chrony.conf` has a server line with `maxpoll 12`. The address of that line is one for documentation, and nothing connects to it. On this variant, `time-daemon-active` and `time-servers-set` are clean. `time-synchronised` is clean too, because the start waits for the clock.
 
 ## The default role
 

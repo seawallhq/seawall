@@ -1068,7 +1068,9 @@ How `config_value` reads a file:
 *   **Empty values.** The result is what the program does with the line.
     It ignores the line and an earlier value stays (`Storage`, `ForwardToSyslog` and the numbers of `faillock`), it goes back to its default (`yes` for `Compress`, `unset` for `NTP`, `URL`, `INACTIVE` and a `login_defs` value of `""`), or it refuses the file (exit 1 for the numbers of `pwquality` and for each key of `auditd`, `chrony`, `ssh_client` and `$FileCreateMode`).
 *   **`chrony`.** `server` is the names of the `server`, `pool` and `peer` lines, sorted, with one space between.
-    `maxpoll` is the greatest of the source lines, where a line that sets none counts as 10, or `unset` when no line sets one.
+    `maxpoll` is the greatest of the source lines, where a line that sets none counts as 10.
+    A `minpoll` above the `maxpoll` of its line, or above that 10, takes its place, as in chrony.
+    The value is `unset` when no line sets `maxpoll` or such a `minpoll`.
     `include`, `confdir` and `sourcedir` are followed.
 *   **`timesyncd`.** `NTP` is the words of all its lines, and an empty line starts again.
 *   **`ssh_client`.** Only a value outside every block, in `Host *` or in `Match all` counts.
@@ -2820,7 +2822,7 @@ Ubuntu 26.04 LTS adds three machines.
     Both checks are `not_on_range` on the base planted machines, because the checks of the settings of a module need the module there.
     The variant `two-time-daemons` plants `time-one-daemon` and `time-chrony-maxpoll`: a stand-in `chrony.service` runs beside systemd-timesyncd, and `chrony.conf` has a server line with `maxpoll 12`.
     Both checks are `not_on_range` on the base planted machines, because no time daemon runs there and no server is set.
-    On this variant, `time-daemon-active` and `time-servers-set` are clean, and so is `time-synchronised` once the clock is synchronised.
+    On this variant, `time-daemon-active` and `time-servers-set` are clean, and so is `time-synchronised`, because the setup waits for the clock.
     The plant of a check with a pattern lists its `distributions`, each an exact release, and the loader refuses it without them.
 *   **`checks-library/expected/<distribution>.toml`.** One `[expected]` table of `"<check id>" = "<state>"`.
     `seawall-range-test --bless-expected` writes it from a range run, for review in the pull request.
@@ -2829,7 +2831,8 @@ Ubuntu 26.04 LTS adds three machines.
     The disk is 64 MiB.
     `range/provision.sh` runs the script before the helper install.
     Between the two, it checks on every machine that `/dev/log` is a socket and that a line written to it reaches the journal, and stops the setup when it does not.
-    On a clean and a default machine, it also waits up to 120 seconds for the first answer of a time server, because `time-synchronised` is a finding until then.
+    Where systemd-timesyncd runs, so on each clean and default machine, it also waits up to 120 seconds for the first answer of a time server, because `time-synchronised` is a finding until then.
+    Without an answer, it stops the setup.
     `second_disk = true` makes `up.sh` attach an empty 1 GiB raw disk image from the run folder.
     `boot_kernel` makes `provision.sh` install that kernel from the snapshot, make it the boot default and reboot once, and run again from a systemd unit after the reboot.
     `up.sh` waits for the second boot.

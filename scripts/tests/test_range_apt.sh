@@ -296,10 +296,10 @@ same "a line that does not arrive: waits" "$(grep -c '^1$' "$STAGE/sleeps")" 9
 printf '#!/bin/sh\necho no\n' >"$work/bin/timedatectl"
 chmod +x "$work/bin/timedatectl"
 machine debian bookworm clean
-run 'wait_clock 3; echo reached'
-same "a clock that no server sets: exit code" "$rc" 0
-has "a clock that no server sets" "$work/out" "provision.sh: no time server set the clock in 3 seconds"
-has "a clock that no server sets: the script goes on" "$work/out" "reached"
+run 'wait_clock 3; echo unreached'
+same "a clock that no server sets: exit code" "$rc" 1
+has "a clock that no server sets" "$work/out" "provision.sh: no time server set the clock in 3 seconds. Does the network let UDP port 123 out?"
+lacks "a clock that no server sets: the script stops" "$work/out" "unreached"
 same "a clock that no server sets: waits" "$(grep -c '^1$' "$STAGE/sleeps")" 3
 
 [ "$failures" -eq 0 ] || exit 1

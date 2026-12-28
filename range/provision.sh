@@ -39,7 +39,7 @@
 # At the start of each step, it writes "seawall-range: step <name> <epoch seconds> <uptime seconds>"
 # to the serial console, from which up.sh says how long each step took. The steps are package-lists,
 # packages, kernel (only with SEAWALL_BOOT_KERNEL), accounts, plant-packages,
-# plants, clock (not on a planted machine), helper and done.
+# plants, clock (only where systemd-timesyncd runs), helper and done.
 set -eu
 
 stage=/var/lib/seawall-range
@@ -249,13 +249,14 @@ check_log() {
 
 # wait_clock <seconds>: waits until the kernel counts the clock as synchronised, which the check
 # time-synchronised reads. Each boot starts without that state, and it comes with the first answer of a time
-# server. When the seconds are over, the script goes on, and only that check is then a finding.
+# server. When the seconds are over, the script stops, because the machine reaches no time server and the
+# range cannot test its clock.
 wait_clock() {
   waited=0
   until [ "$(timedatectl show --property=NTPSynchronized --value)" = yes ]; do
     if [ "$waited" -ge "$1" ]; then
-      echo "provision.sh: no time server set the clock in $1 seconds" >&2
-      return 0
+      echo "provision.sh: no time server set the clock in $1 seconds. Does the network let UDP port 123 out?" >&2
+      exit 1
     fi
     waited=$((waited + 1))
     sleep 1
@@ -416,8 +417,8 @@ Version: 1.0
 Description: Seawall range fixture: a package that dpkg left half-installed' >>/var/lib/dpkg/status
 fi
 
-# A planted machine runs no time daemon.
-if [ "$SEAWALL_ROLE" != planted ]; then
+# Only a planted machine without the variant two-time-daemons runs no time daemon.
+if systemctl is-active --quiet systemd-timesyncd.service; then
   step clock
   wait_clock 120
 fi

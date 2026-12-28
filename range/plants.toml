@@ -3099,6 +3099,7 @@ clean = [
 ]
 values = [
   { fact = "config_value", argument = "timesyncd NTP", planted_value = "unset", clean_value = "0.debian.pool.ntp.org 1.debian.pool.ntp.org 2.debian.pool.ntp.org 3.debian.pool.ntp.org" },
+  { fact = "unit", argument = "chrony.service", planted_value = "not-found", clean_value = "not-found" },
   { fact = "config_value", argument = "chrony server", planted_value = "unset", clean_value = "unset" },
 ]
 
@@ -3114,6 +3115,7 @@ clean = [
 ]
 values = [
   { fact = "config_value", argument = "timesyncd NTP", planted_value = "unset", clean_value = "ntp.ubuntu.com" },
+  { fact = "unit", argument = "chrony.service", planted_value = "not-found", clean_value = "not-found" },
   { fact = "config_value", argument = "chrony server", planted_value = "unset", clean_value = "unset" },
 ]
 
@@ -3812,8 +3814,8 @@ values = [{ fact = "file_meta", argument = "cron_allow", planted_value = "absent
 # The variant two-time-daemons: a stand-in for chrony runs beside systemd-timesyncd, because the
 # packages exclude each other. The stand-in reads no file and sets no clock. The address of the
 # server line is one for documentation (192.0.2.0/24), and only the fact reads the line. On this
-# variant, time-daemon-active and time-servers-set are clean. time-synchronised is clean too once the
-# clock is synchronised, and a finding until then.
+# variant, time-daemon-active and time-servers-set are clean. time-synchronised is clean too, because
+# provision.sh waits for the clock.
 [[plant]]
 check = "time-one-daemon"
 variant = "two-time-daemons"

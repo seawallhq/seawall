@@ -71,7 +71,15 @@ fn the_edge_values_of_the_time_checks() {
             ],
             &[],
         ),
-        ("time-servers-set", &[&["unset", "ntp.example"]], &[]),
+        // The chrony.conf of a removed chrony sets no server of the daemon that runs.
+        (
+            "time-servers-set",
+            &[&["unset", "enabled active", "ntp.example"]],
+            &[
+                &["unset", "not-found", "ntp.example"],
+                &["unset", "enabled active", "unset"],
+            ],
+        ),
         (
             "time-synchronised",
             &[],
