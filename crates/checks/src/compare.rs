@@ -85,7 +85,7 @@ pub enum Comparison {
     /// `version_below`: the installed version is below this Debian version. `not-installed`
     /// is never below it.
     VersionBelow(String),
-    /// `support_ended`: the free security support of the release has ended, by the table
+    /// `support_ended`: the security support of the release has ended, by the table
     /// `supported_releases` and the day of the evaluation.
     SupportEnded,
     /// `word_int_above`: in the value split on blanks and commas, the last word `<name>=<number>` of
@@ -467,7 +467,7 @@ impl Comparison {
     ///     that shares it.
     /// *   `lacks_line` and `no_line`: one item keyed by `key`, with the given text or the
     ///     field numbers of the table.
-    /// *   `support_ended`: one item keyed by `key`, with the release, the end of its free security
+    /// *   `support_ended`: one item keyed by `key`, with the release, the end of its security
     ///     support and each extended programme with its end.
     /// *   Every other comparison: one item keyed by `key`, with the value.
     ///

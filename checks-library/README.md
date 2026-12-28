@@ -31,7 +31,7 @@ A check file that a person approves is separate from the files of this folder. I
 *   [sysctl.toml](sysctl.toml): the checks of "The kernel settings checks" below.
 *   [kmod.toml](kmod.toml): the checks of "The kernel module checks" below.
 
-Each check runs on Debian 13, Debian 12, Ubuntu 24.04 and Ubuntu 22.04, and `boot-os-supported` on every Debian and Ubuntu release. All 257 checks are in the profile `strict`, and 191 are also in `baseline`. The other 66 are in `strict` only. Thirteen of them are checks of accounts, which "The accounts checks" marks. Another 11 are checks of the login stack, which "The login stack checks" marks. The kernel settings have eight, the kernel modules five and the boot checks seven, and their sections name them. The other 22 are `at-allow-exists`, `cron-allow-exists`, `firewall-open-ports-ruled`, `firewall-ufw-rate-limit`, `logging-remote-host`, `package-ldap-client-absent`, `service-autofs-off`, `service-kdump-off`, `service-restart-loop`, `service-web-server-off`, `ssh-ciphers-fips`, `ssh-client-alive-count`, `ssh-client-ciphers-fips`, `ssh-client-macs-fips`, `ssh-gssapi-off`, `ssh-kex-fips`, `ssh-macs-fips`, `ssh-match-overrides`, `ssh-tcp-forwarding-off`, `ssh-x11-localhost`, `su-restricted` and `sudo-all-rules-listed`. On a target of another distribution, a check writes no line.
+Each check runs on Debian 13, Debian 12, Ubuntu 24.04 and Ubuntu 22.04. `boot-os-supported` also runs on the other releases that "The release check" names. All 257 checks are in the profile `strict`, and 191 are also in `baseline`. The other 66 are in `strict` only. Thirteen of them are checks of accounts, which "The accounts checks" marks. Another 11 are checks of the login stack, which "The login stack checks" marks. The kernel settings have eight, the kernel modules five and the boot checks seven, and their sections name them. The other 22 are `at-allow-exists`, `cron-allow-exists`, `firewall-open-ports-ruled`, `firewall-ufw-rate-limit`, `logging-remote-host`, `package-ldap-client-absent`, `service-autofs-off`, `service-kdump-off`, `service-restart-loop`, `service-web-server-off`, `ssh-ciphers-fips`, `ssh-client-alive-count`, `ssh-client-ciphers-fips`, `ssh-client-macs-fips`, `ssh-gssapi-off`, `ssh-kex-fips`, `ssh-macs-fips`, `ssh-match-overrides`, `ssh-tcp-forwarding-off`, `ssh-x11-localhost`, `su-restricted` and `sudo-all-rules-listed`. On a target of another distribution, a check writes no line. The other lines of the target then hold the number of checks with no rule for its release. `seawall check`, `status` and `report` print it.
 
 The `[defaults]` table of each area file but `boot.toml` lists the four releases. A check that cannot hold on one of them leaves it out with a `distributions` list of its own. No check does so today. The reason for such a gap goes into this section, and the check and the release go into the list `LEFT_OUT` of [crates/checks/src/tables.rs](../crates/checks/src/tables.rs). A test there fails on a gap that the list does not have.
 
@@ -238,13 +238,28 @@ Four causes are common:
 
 ### The release check
 
-`boot-os-supported` finds a Debian or Ubuntu release that no longer gets free security updates. It is human-only, and it has `retest = "always"`.
+`boot-os-supported` finds a release whose security support has ended. It runs on every Debian and Ubuntu release, and on RHEL, Rocky Linux and AlmaLinux 9 and 10. It is human-only, and it has `retest = "always"`.
 
-*   The finding names the date on which the free support ended, and each extended support programme with its end. Debian ELTS is paid and comes from a third party. Ubuntu has Ubuntu Pro and its Legacy add-on. The check cannot see whether the server has any of them.
-*   The dates are in `SUPPORTED_RELEASES` of [crates/checks/src/tables.rs](../crates/checks/src/tables.rs), from the pages of Debian and Ubuntu. A release that is not in the table is `check_failed` with `release_unknown`.
+*   The finding names the date on which the support ended, and each extended support programme with its end. Debian ELTS is paid and comes from a third party. Ubuntu has Ubuntu Pro and its Legacy add-on. RHEL has an extended life cycle support, and Rocky Linux and AlmaLinux have none. The check cannot see whether the server has any of them.
+*   The dates are in `SUPPORTED_RELEASES` of [crates/checks/src/tables.rs](../crates/checks/src/tables.rs), from the pages or packages of each publisher. A Debian or Ubuntu release that is not in the table is `check_failed` with `release_unknown`. Another release of RHEL, Rocky Linux or AlmaLinux, such as Rocky Linux 8, gets no line of this check.
 *   The day comes from the clock of the tool's machine. A day earlier than the one on which the dates were read is `check_failed` with `clock_too_early`. A wrong clock that shows a later day gives a wrong state, and the check cannot detect it.
 *   For Debian, the free support includes LTS, which covers fewer architectures and packages than the full support.
-*   The range plants the check with the variant `os-release-old`.
+*   For RHEL, the date is the end of the maintenance support. Its updates need a subscription, and the check cannot see whether the server has one.
+*   On RHEL, Rocky Linux and AlmaLinux, the check looks only at the major release. A server on Rocky Linux 9.2 is `clean` until the support of release 9 ends. That holds also when only a later minor release still gets updates. The record keeps the full version.
+*   The range plants the check with the variant `os-release-old` on Debian and Ubuntu.
+
+The test range does not run every release of RHEL, Rocky Linux and AlmaLinux. This table names the release whose tests count for each one:
+
+| Release | Tested on |
+| --- | --- |
+| `rhel 10` | `almalinux 10` |
+| `rhel 9` | `rocky 9` |
+| `rocky 10` | `almalinux 10` |
+| `rocky 9` | `rocky 9` |
+| `almalinux 10` | `almalinux 10` |
+| `almalinux 9` | `rocky 9` |
+
+The range has no machine for `rocky 9` and `almalinux 10` yet, so `boot-os-supported` has not run on RHEL, Rocky Linux or AlmaLinux. Its unit tests cover all six releases.
 
 ### The kernel settings checks
 

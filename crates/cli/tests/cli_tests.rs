@@ -1170,13 +1170,20 @@ fn check_follows_a_running_run_until_it_ends() {
 
 #[test]
 fn check_and_status_print_why_the_other_checks_did_not_run() {
-    let with_field = old_release_target();
+    let mut with_field = old_release_target();
     // An older gateway sends no `no_checks`: the count and the exit still show it.
     let mut without_field = with_field.clone();
+    with_field["checks_without_rule"] = json!(256);
     without_field.as_object_mut().unwrap().remove("no_checks");
     let counts = "old-1 baseline clean=0 finding=1 check_failed=0 not_checked=1";
     for (target, text) in [
-        (with_field, format!("{counts} no_checks_for_distribution")),
+        (
+            with_field,
+            format!(
+                "{counts} no_checks_for_distribution\n\
+                 old-1 256 checks of the library have no rule for this release"
+            ),
+        ),
         (without_field, counts.to_string()),
     ] {
         let status = run_status("complete", 1, vec![target]);

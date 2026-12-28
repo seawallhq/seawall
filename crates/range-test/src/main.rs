@@ -49,7 +49,8 @@
 //!     each.
 //!
 //! With `--suite domain` it runs the domain suite instead, on the containers of `range/domain/`
-//! ([`domain`]), and with `--lookup-request` it sends one request to the lookup service.
+//! ([`domain`]), and with `--lookup-request` it sends one request to the lookup service. With
+//! `--suite copies` it runs the copies suite, on a network of its own ([`copies`]).
 //!
 //! The README gives the usage, the exit codes and the last lines.
 //!
@@ -82,6 +83,7 @@ mod check_service;
 #[cfg(any(target_os = "linux", test))]
 mod connect;
 mod console;
+mod copies;
 mod domain;
 mod expected;
 mod fixes;
@@ -974,12 +976,13 @@ fn apt_jobs_line(machine: &str, read: &Result<[Vec<u8>; 2], String>) -> String {
     }
 }
 
-/// The form of a call: the machine suite, which is the default, the domain suite, or one request to the
-/// lookup service.
+/// The form of a call: the machine suite, which is the default, the domain suite, the copies suite, or one
+/// request to the lookup service.
 #[derive(Debug, PartialEq, Eq)]
 enum Form {
     Machines,
     Domain,
+    Copies,
     LookupRequest,
 }
 
@@ -988,6 +991,8 @@ fn form(args: &[String]) -> Form {
     let mut rest = args.iter();
     while let Some(flag) = rest.next() {
         match flag.as_str() {
+            "--suite" if rest.next().is_some_and(|name| name == "copies") => return Form::Copies,
+            // An unknown suite too: the domain suite refuses it.
             "--suite" => return Form::Domain,
             "--lookup-request" => return Form::LookupRequest,
             "--bless-expected" => {}
@@ -1007,17 +1012,19 @@ fn lookup_socket(args: &[String]) -> Result<PathBuf, String> {
     }
 }
 
-/// The domain suite and `--lookup-request` run on every host, the machine suite on Linux only.
+/// The domain suite and `--lookup-request` run on every host, the two other suites on Linux only.
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let result = match form(&args) {
         Form::Machines => return machines(&args),
         Form::Domain => domain::parse_args(&args).map(|args| domain::main(&args)),
+        Form::Copies => copies::parse_args(&args).and_then(copies::main),
         Form::LookupRequest => lookup_socket(&args).map(|socket| domain::request::main(&socket)),
     };
     std::process::exit(result.unwrap_or_else(|e| {
         eprintln!("seawall-range-test: {e}");
         eprintln!("{}", domain::USAGE);
+        eprintln!("{}", copies::USAGE);
         2
     }));
 }
@@ -1036,6 +1043,7 @@ fn machines(args: &[String]) {
             eprintln!("seawall-range-test: {e}");
             eprintln!("{USAGE}");
             eprintln!("{}", domain::USAGE);
+            eprintln!("{}", copies::USAGE);
             std::process::exit(2);
         }
     };

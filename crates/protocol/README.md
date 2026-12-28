@@ -2,7 +2,8 @@
 
 This crate holds what the helper and the tool must agree on.
 It holds the closed lists of facts, step types and health types, and the forms of their argument words.
-It also holds the closed tables of the step types, the account and `listening` tables, the exit codes, Debian version order and the form of `helper/SHA256SUMS`.
+It also holds the closed tables of the step types and the account and `listening` tables.
+The exit codes, Debian and RPM version order and the form of `helper/SHA256SUMS` are here too.
 The tables of the facts name the configuration files, their keys, the PAM services, the PAM arguments, the boot parameters, the login banners and the keys of APT that the helper reads.
 Every list has the values of "Closed lists" in [docs/designs/seawall.md](../../docs/designs/seawall.md), in the same order.
 The step types that the helper does not perform yet follow in `STEP_TYPES`.
@@ -12,6 +13,8 @@ The parsers of the first 7 facts read each output rule for rule as the earlier s
 The crate also writes and parses the plan block that an approver signs.
 It checks the approver's OpenSSH signature over that block against the keys of a target's approvers file.
 For [crates/domain](../domain/README.md), it checks a signature over a domain state.
+It also writes, parses and checks the signed plan of a copy of a server.
+The programs that will use that check are not built yet.
 It also holds the input rules and the output framing of the helper's `inspect batch`.
 
 [docs/designs/check_library.md](../../docs/designs/check_library.md) gives its interfaces, in "The Rust helper" and "Approver-signed plans".
@@ -37,8 +40,12 @@ The helper runs the programs of the program table, reads the files and passes th
 *   [src/plan_block.rs](src/plan_block.rs): `PlanBlock`, which writes and parses the eleven lines of the plan block, its `Finding`, and `format_utc` and `parse_utc` for its `not-after` time.
     `valid_nonce` checks the form of a nonce, also for the argument of the fact `nonce`.
     Like the parsers, it asks no clock.
+*   [src/copy_block.rs](src/copy_block.rs): `CopyBlock`, which writes and parses the block of a copy plan with its limits.
+    `check` compares a signed block with the run that is asked for, and gives the one reason of a refusal.
+    "The signed plan" of [docs/designs/copies.md](../../docs/designs/copies.md) gives the form and the reasons.
 *   [src/sshsig.rs](src/sshsig.rs): `verify`, which checks an `SSHSIG` signature over a plan block against the enrolled keys and returns the key id.
-    `verify_in` does the same for the bytes of any namespace, such as `seawall-domain` for a domain state.
+    `verify_in` does the same for the bytes of any namespace.
+    A domain state has the namespace `seawall-domain`, and a copy plan has `seawall-copy`.
     The module also gives the fingerprint of a public key of any type, which the helper compares with a block's `host-key`.
 *   [src/steps.rs](src/steps.rs): `STEP_TYPES`, `IMPLEMENTED_STEPS` and `StepType`, with the form of each step's words, its health types and its worst effect.
     `StepType::implemented` finds only a step type that the helper performs, so every part that takes a step type by its name refuses the others.
@@ -60,9 +67,13 @@ The helper runs the programs of the program table, reads the files and passes th
     Each entry of a step type's table is a name, and its doc comment says the worst that the entry can do.
     It also holds the closed lists of the file reader (`reader_gives` and `META_FOLDERS`) and of the SSH reader (`ssh_reader_gives` and `SSH_META_FOLDERS`).
     `needs_root` with `ROOT_FACTS` holds the facts that the check service gets from the root service.
+*   [src/release.rs](src/release.rs): `Family`, which is the Debian family or the Red Hat family.
+    `release_of` gives the release that the rules use for a value of `os_release`.
 *   [src/args.rs](src/args.rs): the `valid_*` functions for each word form, and `ArgError`.
 *   [src/sums.rs](src/sums.rs): `HelperSums`, which parses `helper/SHA256SUMS` and `helper/SHA256SUMS.previous` and matches a checksum against them, and `sha256_hex`.
 *   [src/debver.rs](src/debver.rs): Debian version form and order.
+*   [src/rpmver.rs](src/rpmver.rs): RPM version form and order.
+    No check compares RPM versions yet.
 *   [src/parse/mod.rs](src/parse/mod.rs): `ParseError` and the input model of a command's output.
     Each parser is a pure function over text or bytes: it runs no program, reads no file and asks no clock.
 *   [src/parse/os_release.rs](src/parse/os_release.rs): `os_release` from `/etc/os-release`.
@@ -135,6 +146,8 @@ The helper runs the programs of the program table, reads the files and passes th
     `include` reads an include line of a sudoers file.
     The parser refuses the whole output when a line has a form that it does not know.
 *   [tests/args_tests.rs](tests/args_tests.rs), [tests/sums_tests.rs](tests/sums_tests.rs) and [tests/debver_tests.rs](tests/debver_tests.rs): each form at its edges, each refused sums file and the Debian version order of `deb-version(7)`.
+*   [tests/rpmver_tests.rs](tests/rpmver_tests.rs): RPM version form, and the order on fixed pairs and on generated versions.
+    RPM itself gives the same answer for each fixed pair.
 *   [tests/tables_tests.rs](tests/tables_tests.rs): the tables against the Fix column of [docs/designs/check_library_catalogue.md](../../docs/designs/check_library_catalogue.md), both ways.
     The keys of `config_value`, the entries of the tables of `pam_stack`, `kernel_cmdline`, `banner` and `apt_setting`, the mount ids and the audit rulesets must be those that the catalogue reads.
     [helper/install.md](../../helper/install.md) must list the same keys of `config_value`.
@@ -147,7 +160,9 @@ The helper runs the programs of the program table, reads the files and passes th
     Also the step types and words that have no recipe.
 *   [tests/batch_tests.rs](tests/batch_tests.rs): each input refusal at its edge, the round trip of the framing for each status, and each refused output.
 *   [tests/plan_block_tests.rs](tests/plan_block_tests.rs): the exact bytes of a block, the round trip both ways, each refused form and the UTC times at their edges.
+*   [tests/copy_block_tests.rs](tests/copy_block_tests.rs): the exact bytes of the block of a copy plan, its limits at their edges, each refused form, and each reason of `check`.
 *   [tests/sshsig_tests.rs](tests/sshsig_tests.rs): the `ssh-keygen` signatures, each refused signature with its reason, a signature in another namespace, hardware-key signatures built from a fixed seed, and the fingerprints of an RSA and an Ed25519 public key file.
+    [tests/common/signing.rs](tests/common/signing.rs) builds the signatures from the seed, also for the tests of the copy plan.
 *   [tests/fixtures/](tests/fixtures/): the recorded outputs, one folder per parser, and a made file (`made.*`, and the `rsyslog.conf` of Debian) for a program that an image does not have.
     The outputs come from Debian 13 and Ubuntu 24.04, the firewall rulesets from containers, and two ufw rulesets from a container of Ubuntu 22.04.
     The files of the package facts and the `findmnt` listings come from containers of Debian 12 and 13 and Ubuntu 22.04 and 24.04.

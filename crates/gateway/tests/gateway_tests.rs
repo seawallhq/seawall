@@ -58,6 +58,10 @@ const TIMEOUT: Duration = Duration::from_secs(10);
 /// The longest time without a change in the `status` of a run. A target writes the line of every
 /// read, each synced to the disk, before its first change shows.
 const PROGRESS_TIMEOUT: Duration = Duration::from_secs(60);
+/// The longest wait for a gateway that starts or answers. It only stops a test whose gateway hangs.
+/// A gateway reads its whole record at its start and for each page of results, which takes long on a
+/// busy machine.
+const HANG_TIMEOUT: Duration = Duration::from_secs(60);
 /// A group that no test machine has.
 const NO_GROUP: &str = "seawall-test-no-such-group";
 
@@ -190,7 +194,7 @@ impl Gateway {
             .spawn()
             .unwrap();
         Gateway {
-            child: wait_listening(child, &socket, TIMEOUT),
+            child: wait_listening(child, &socket, HANG_TIMEOUT),
             socket,
             record,
             dir,
@@ -272,7 +276,7 @@ fn prepare(scope: Option<&str>, key: Option<&PrivateKey>) -> TempDir {
 /// Starts a gateway and waits until its socket answers.
 fn launch(socket: &Path, record: &Path, operators: &str, approvers: &str) -> Child {
     let child = spawn(socket, record, operators, approvers);
-    wait_listening(child, socket, TIMEOUT)
+    wait_listening(child, socket, HANG_TIMEOUT)
 }
 
 /// Waits until the socket of the started gateway answers, at most `limit`.
@@ -308,8 +312,9 @@ impl Client {
         let stream = UnixStream::connect(socket).unwrap();
         // macOS refuses the option with `InvalidInput` when the gateway has already closed the
         // connection. A read then returns what was sent before and the end, without a wait, so
-        // it needs no timeout. A zero timeout gives the same error, and `TIMEOUT` is not zero.
-        if let Err(e) = stream.set_read_timeout(Some(TIMEOUT)) {
+        // it needs no timeout. A zero timeout gives the same error, and `HANG_TIMEOUT` is not
+        // zero.
+        if let Err(e) = stream.set_read_timeout(Some(HANG_TIMEOUT)) {
             assert_eq!(e.kind(), ErrorKind::InvalidInput, "{e}");
         }
         let reader = BufReader::new(stream.try_clone().unwrap());
@@ -437,7 +442,7 @@ fn stoppable_gateway(stderr: Stdio) -> Gateway {
         .spawn()
         .unwrap();
     Gateway {
-        child: wait_listening(child, &socket, TIMEOUT),
+        child: wait_listening(child, &socket, HANG_TIMEOUT),
         socket,
         record,
         dir,
@@ -1217,12 +1222,12 @@ const RELEASE_CHECK: &str = "boot-os-supported";
 const TEST_TIME: u64 = 600;
 
 /// How long a test that starts at this time waits: until midnight UTC, when that comes within
-/// [`TEST_TIME`] and the free support of a release of the table ends on the new day.
+/// [`TEST_TIME`] and the support of a release of the table ends on the new day.
 fn wait_for_release_day(now: u64) -> Duration {
     let day = |seconds: u64| format_utc(seconds).unwrap()[..10].to_string();
     let later = day(now + TEST_TIME);
     let mut releases = checks::tables::SUPPORTED_RELEASES.iter();
-    if later != day(now) && releases.any(|r| later == *r.free_end) {
+    if later != day(now) && releases.any(|r| later == *r.support_end) {
         Duration::from_secs(86_400 - now % 86_400)
     } else {
         Duration::ZERO
@@ -1231,7 +1236,7 @@ fn wait_for_release_day(now: u64) -> Duration {
 
 #[test]
 fn a_start_waits_only_right_before_the_support_of_a_release_ends() {
-    // Midnight UTC of 2027-05-31, the `free_end` of Ubuntu 22.04.
+    // Midnight UTC of 2027-05-31, the `support_end` of Ubuntu 22.04.
     let end: u64 = 1_811_721_600;
     let wait = |now| wait_for_release_day(now).as_secs();
     assert_eq!([601, 600, 1].map(|n| wait(end - n)), [0, 600, 1]);
@@ -1244,7 +1249,7 @@ fn release_state(release: &str) -> &'static str {
     let mut releases = checks::tables::SUPPORTED_RELEASES.iter();
     let row = releases.find(|r| r.release == release).unwrap();
     let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
-    if format_utc(now.as_secs()).unwrap()[..10] < *row.free_end {
+    if format_utc(now.as_secs()).unwrap()[..10] < *row.support_end {
         "clean"
     } else {
         "finding"
@@ -1916,6 +1921,20 @@ fn assert_fingerprint(value: &Value) {
     );
 }
 
+/// The number of checks of the library that do not list this release, counted from their lists.
+fn without_rule(release: &str) -> usize {
+    let every = format!("{} *", release.split_once(' ').unwrap().0);
+    let library = checks::Library::built_in().unwrap();
+    let checks = library.profile("strict").unwrap().into_iter();
+    checks
+        .filter(|c| {
+            !c.distributions()
+                .iter()
+                .any(|d| *d == release || *d == every)
+        })
+        .count()
+}
+
 /// The target line of a target on a release that no check with exact releases lists, and its
 /// response entry, the first of `count`.
 fn assert_target_line(response: &Value, line: &Value, release: &str, count: usize) {
@@ -1927,6 +1946,7 @@ fn assert_target_line(response: &Value, line: &Value, release: &str, count: usiz
         "checks": 0,
         "reason": "no_checks_for_distribution",
         "os_release": release,
+        "checks_without_rule": without_rule(release),
     });
     // The target line of a `check` also has its profile and the read line of os_release.
     if line["action"] == "check" {
@@ -2019,6 +2039,7 @@ fn a_target_on_an_old_release_gets_the_finding_and_the_target_line() {
     assert_eq!(target["progress"], "done");
     assert_eq!(target["gate"], Value::Null);
     assert_eq!(target["no_checks"], no_checks);
+    assert_eq!(target["checks_without_rule"], without_rule("debian 10"));
     assert_eq!(
         target["counts"],
         json!({"clean": 0, "finding": 1, "check_failed": 0, "not_checked": 1, "refused": 0})
@@ -2028,6 +2049,7 @@ fn a_target_on_an_old_release_gets_the_finding_and_the_target_line() {
     assert_eq!(report["exit"], 1);
     let target = &report["targets"][0];
     assert_eq!(target["no_checks"], no_checks);
+    assert_eq!(target["checks_without_rule"], without_rule("debian 10"));
     assert_eq!(target["by_area"], json!({"boot": counts(0, 1)}));
     assert_eq!(
         target["findings"],
@@ -3103,6 +3125,8 @@ fn an_interrupted_run_shows_a_target_with_missing_lines_as_partial() {
             .collect();
         assert_eq!(found, ["done", progress, "not_run"], "{status}");
         assert_eq!(status["targets"][1]["profile"], "strict");
+        // The lines of an earlier gateway have no number.
+        assert_eq!(status["targets"][1].get("checks_without_rule"), None);
         // The lines that were written are the results of the target, each as its record line.
         let results = client.send(&results_of("r1", "web-2"));
         let shown = results["lines"].as_array().unwrap();
@@ -6181,11 +6205,16 @@ fn retest_lines(gw: &Gateway, response: &Value, from: usize) -> Vec<Value> {
         }
         if entry["check"].is_string() {
             let keys: Vec<&String> = line["outputs"].as_object().unwrap().keys().collect();
-            assert_eq!(
-                keys,
-                ["check", "class", "items", "os_release", "reason", "results"],
-                "{line}"
-            );
+            let mut expected = vec!["check", "class", "items", "os_release", "reason", "results"];
+            // Only a line of a release that some check does not list has the number.
+            let number = line["outputs"]["os_release"]
+                .as_str()
+                .map_or(0, without_rule);
+            if number > 0 {
+                expected.insert(1, "checks_without_rule");
+                assert_eq!(line["outputs"]["checks_without_rule"], number, "{line}");
+            }
+            assert_eq!(keys, expected, "{line}");
         }
         assert_eq!(entry["reason"], line["outputs"]["reason"]);
         assert_eq!(
@@ -9837,7 +9866,7 @@ mod set_time {
             .env("SEAWALL_TEST_NOW", time)
             .spawn()
             .unwrap();
-        gw.child = wait_listening(child, &gw.socket, TIMEOUT);
+        gw.child = wait_listening(child, &gw.socket, HANG_TIMEOUT);
         gw
     }
 

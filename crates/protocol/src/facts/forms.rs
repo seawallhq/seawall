@@ -51,6 +51,8 @@ impl ArgForm {
 pub enum Compares {
     /// The value is a Debian version: `version_below`.
     DebianVersion,
+    /// The value is an RPM version. No comparison of a check uses it yet.
+    RpmVersion,
     /// The value is a distribution and its release: `support_ended`.
     Distribution,
     /// The value can be a whole number: `int_below` and `int_above`.

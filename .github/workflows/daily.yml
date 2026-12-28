@@ -5,6 +5,9 @@
 # domain range when it cannot read a changed file, and most cases of the range case refused-forced on the machines
 # without plants. This run has them all, so a fault that only they find shows within a day.
 #
+# It also calls copies.yml, which runs the machine for the tests of a copy of a server and starts nowhere else but by
+# hand.
+#
 # release.yml calls this workflow for a version tag, and publishes nothing when it does not pass.
 #
 # It is no gate of a pull request and holds no write token. GitHub mails a failed schedule to the person who last
@@ -32,3 +35,6 @@ jobs:
       # The job plan of integration.yml asks for it, and a called job never has more rights than its caller.
       actions: read
     uses: ./.github/workflows/integration.yml
+
+  copies:
+    uses: ./.github/workflows/copies.yml

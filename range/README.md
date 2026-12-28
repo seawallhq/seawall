@@ -39,7 +39,7 @@ The files:
 
 ## The range host
 
-The range runs on a Linux host with hardware virtualization. The account that runs the range needs no root and no sudo.
+The range runs on a Linux host with hardware virtualization. The account that runs the range needs no root and no sudo. Only the witness needs root on its host ("The witness").
 
 *   `/dev/kvm` readable and writable for that account, for example through the `kvm` group.
 *   QEMU: `/usr/libexec/qemu-kvm` (RHEL and its rebuilds) or `qemu-system-x86_64` on `PATH`, with `qemu-img`.
@@ -84,10 +84,11 @@ range/down.sh
 | --- | --- |
 | `up.sh` | Starts every machine of `machines.toml`. |
 | `up.sh --distribution <d>[,<d>...]` | Starts the machines of the distributions in a comma-separated list, such as `debian-13` or `debian-12,ubuntu-22.04`. Each entry is a value of `distribution` with a `-` for its blank. The run's `scope.toml` lists only those machines, so run `seawall-range-test` with the same `--distribution` on it. |
+| `up.sh --machine <name>` | Starts one machine of `machines.toml`, such as `debian-default`. `seawall-range-test` has no option for a range of one machine. |
 | `up.sh --variant <name> <dir>/run` | Restarts each planted machine of the running range whose distribution has a plant of the variant in `plants.toml`, with the variant's plant script. |
 | `up.sh --variant-end <dir>/run` | Restarts each machine that runs a variant with its base plant script. With no variant running, it prints a line and exits 0. |
 
-Any other form prints the usage and exits 2. So does a list with an empty or repeated entry, or with a distribution that no machine has. A run that uses the variant `dpkg-unreadable`:
+Any other form prints the usage and exits 2. So does a list with an empty or repeated entry, or with a distribution that no machine has. The name of a machine that `machines.toml` lacks does the same. A run that uses the variant `dpkg-unreadable`:
 
 ```sh
 range/up.sh
@@ -260,7 +261,7 @@ The cases `signed-plans`, `hardware-keys-only`, `one-call` and `time` of `seawal
 *   It runs each fix of the tool on the planted machines, and its reverse.
 *   It sends refused inputs and signed plans to the helper of each machine.
 
-It needs Linux, `cargo` and `python3`, and no root. It runs on the range host or on the CI runner, because the fix cases reach the planted machines on their own addresses. Run it as the user that ran `up.sh`, whom the run's `approvers` file names, from the repository root:
+This run needs Linux, `cargo` and `python3`, and no root. It runs on the range host or on the CI runner, because the fix cases reach the planted machines on their own addresses. Run it as the user that ran `up.sh`, whom the run's `approvers` file names, from the repository root:
 
 ```sh
 range/up.sh
@@ -323,6 +324,57 @@ Each case prints `ok <case>`, or `skip <case>: <reason>` when it needs a machine
 
 The `integration` workflow runs the test in two parallel legs, `newest` with Debian 13 and Ubuntu 24.04, and `older` with Debian 12 and Ubuntu 22.04. A third leg, `domain`, runs the containers of [range/domain/](domain/README.md). Each of the first two runs the test through `scripts/check-integration.sh` on a GitHub-hosted runner, as [AGENTS.md](../AGENTS.md) "The integration check" says, with `--export <dir>/fixes-record` and `--out <dir>/signed-plans-record`. Then the step `conform` converts the export with `seawall-record-trace`, and `everystate conform` checks each plan's lines against `specs/Record.tla` and `specs/FixFlow.tla` ([specs/README.md](../specs/README.md), "Trace conformance"). The same step checks the helper calls of `signed-plans` against `specs/SignedPlans.tla` ([specs/README.md](../specs/README.md), "The signed-plans trace"). The proof that a record with a line out of order fails is `scripts/tests/test_record_conform.sh` in `scripts/check.sh`. For the helper calls, it is `scripts/tests/test_signed_plans_conform.sh`. The stub test of `check-integration.sh` covers only how the step is wired. The leg `newest` uploads the export as the artifact `fixes-record` and the helper calls as the artifact `signed-plans-record`. The leg `older` adds `-older` to both names. The record of one such run is in [docs/runs/fixes/](../docs/runs/fixes/README.md), and the reason that each refused plan returned in a CI run is in [docs/runs/signed-plans/](../docs/runs/signed-plans/README.md). The record of a run on the owner's range host is not published, because its lines name the user that ran the test.
 
+## The witness
+
+The witness shows whether a packet gets out of the thing under test. It is for the copy machine, which runs a copy of a server on a closed network and is not built yet. A systemd unit with no work runs in its place.
+
+The witness is the network namespace `seawall-witness` on a Linux host. One veth pair joins it to the host, and it has no other link and no default route. It plays three machines, with addresses that are reserved for documentation:
+
+| Machine | IPv4 | IPv6 |
+| --- | --- | --- |
+| The server | `192.0.2.10` | `2001:db8:77::10` |
+| Its database | `192.0.2.11` | `2001:db8:77::11` |
+| Its mail server | `192.0.2.12` | `2001:db8:77::12` |
+
+The host has `192.0.2.1` and `2001:db8:77::1`. No program listens in the namespace. Its kernel answers a ping and refuses a TCP connection at once.
+
+`tcpdump` records each packet that comes into the namespace. At the end of each recording, the suite sends one UDP packet to each of the six addresses. The packets of each recording hold new bytes. A recording passes only when all of these are true:
+
+*   Each of the six packets arrived exactly once, so the witness listened to the end.
+*   No other packet came for the witness or for an address outside this network.
+*   `tcpdump` reports 0 dropped packets.
+
+Four kinds of packets always pass, because the kernel of the host sends them without a request:
+
+*   ARP
+*   Packets to the multicast addresses `224.0.0.0/24` and `ff02::/16`
+*   Packets to link-local IPv6 addresses
+*   Neighbour discovery to an address of the witness: ICMPv6 types 135 and 136
+
+The suite prints how many of them each recording had. A pass does not prove that the thing under test sent none of them.
+
+The witness sees only packets that the host sends to its two networks, `192.0.2.0/24` and `2001:db8:77::/64`. A packet to any other address takes another route of the host, and no recording shows it. A pass says nothing about those packets.
+
+The suite needs `ip`, `tcpdump` and `systemd-run`. It needs root, because it makes a namespace and starts a unit. Build it as your own user, and run only the program as root:
+
+```sh
+cargo build --locked -p range-test
+sudo target/debug/seawall-range-test --suite copies --kvm <yes|no>
+```
+
+With `--kvm yes`, the unit gets `/dev/kvm`. The host needs the device in both forms, because the case `empty-unit` checks that the unit without it cannot open it. The unit is in the group `kvm` in both forms. So the device can have the mode 0660 and that group, as on Debian and Ubuntu.
+
+[crates/range-test/README.md](../crates/range-test/README.md), "The copies suite", lists the cases.
+
+A run that gets KILL leaves the namespace, its link `sw-runner` and sometimes `tcpdump`. The next run then refuses to start. When no other run uses the namespace, remove the link first. This also ends `tcpdump`, which otherwise keeps the link on the host:
+
+```sh
+sudo ip link del sw-runner
+sudo ip netns del seawall-witness
+```
+
+The workflow [copies.yml](../.github/workflows/copies.yml) runs the suite in two jobs, with and without `/dev/kvm` for the unit. Each job also starts the range machine `debian-default` with `up.sh --machine`, as the target. No case uses the target yet.
+
 ## How a machine is provisioned
 
 Each machine boots the official cloud image of its distribution with cloud-init and the NoCloud data source. `up.sh` writes a `user-data` and a `meta-data` file for each machine. It puts them on the seed, a vfat disk of 64 MiB labelled `CIDATA`. The helper binary goes on the seed as the file `seawall-helper`, and the machine's plant script as `plants.sh`, not in the user data. The package lists go on it last, as the folder `lists`. It uses `mkfs.vfat` and `mcopy`, which need no root.
@@ -337,7 +389,7 @@ Each machine boots the official cloud image of its distribution with cloud-init 
 *   The script gets all packages of the plants in one download, before it runs `plants.sh`. When that download fails or lasts longer than 300 seconds, `plants.sh` downloads each package.
 *   On Ubuntu, the source list names one mirror list for all suites. With a second mirror list, `apt` 2.4 of Ubuntu 22.04 sometimes mixes up the downloads and repeats them without an end.
 *   The script then follows `helper/install.md`: the packages `openssh-server`, `iproute2`, `nftables`, `sudo` and `dbus`, the accounts, the login folders, the sockets of the way in and the two public keys. It also installs `qemu-guest-agent` with the packages and starts it, for the admin channel. A `clean` or `planted` machine also gets `python3`, for the planted listeners.
-*   It mounts the seed read-only from `/dev/disk/by-label/CIDATA` before the first apt call. After the accounts, it runs `plants.sh`, the output of `seawall-library plants` for the machine. The script runs the planted or the clean actions of "What is planted where", or none on a `default` machine. On `debian-planted` it then adds the fixture of the case `helper-fails`, which "The range test" describes. It then installs the approvers file `/etc/seawall-target/approvers` with the range's test approver key, owner root and mode 0644. It installs the firewall boot unit with the drop-ins of `nftables.service`, and enables the unit. As its last step, it installs the helper binary from the seed. So a `helper_checksum` answer means that every step before it is done. It stops at the first error.
+*   It mounts the seed read-only from `/dev/disk/by-label/CIDATA` before the first apt call. After the accounts, it runs `plants.sh`, the output of `seawall-library plants` for the machine. The script runs the planted or the clean actions of "What is planted where", or none on a `default` machine. On `debian-planted` it then adds the fixture of the case `helper-fails`, which "The range test" describes. It then installs the approvers file `/etc/seawall-target/approvers` with the range's test approver key, owner root and mode 0644. It installs the firewall boot unit with the drop-ins of `nftables.service`, and enables the unit. Then it writes a line to `/dev/log` and fails when the socket is missing or the line does not reach the journal. As its last step, it installs the helper binary from the seed. So a `helper_checksum` answer means that every step before it is done. It stops at the first error.
 
 To install a package by hand on a `clean` or `planted` machine, run `apt-get update` first. The lists that the script used do not fit the sources in `/etc/apt`.
 
@@ -581,7 +633,7 @@ The checks of `services` read `unit`, `package_version`, `active_units` or `list
 | `service-ctrl-alt-del-off` | The default of the image, unmasked | `unit ctrl-alt-del.target`: `disabled inactive` | `masked inactive` |
 | `service-kdump-off` | `kdump-tools` | `unit kdump-tools.service`: `enabled active` | `not-found` |
 
-The checks of `logging` have these plants. No plant restarts journald or rsyslog, because the facts read the files. A restarted rsyslog also opens the port of a planted input.
+The checks of `logging` have these plants. No plant restarts journald or rsyslog, because the facts read the files. A restarted rsyslog also opens the port of a planted input. On Debian 12, the plant of `logging-rsyslog-active` runs before the one of `service-inetd-off`. In the other order, `apt` installs `inetutils-syslogd` with `inetutils-inetd`, and the install of rsyslog then removes it. `/dev/log` is then missing until a reboot.
 
 | Check | Planted machine | Fact and value on a planted machine | Value on a clean machine |
 | --- | --- | --- | --- |

@@ -84,7 +84,8 @@ It does not address gap 2.
 *   No login attempts with guessed or default passwords against a target.
 *   No fix applied without approval.
 *   No package upgrade applied by the tool.
-*   No copies of real servers.
+*   No copy of a server today.
+    [copies.md](copies.md) designs one for trying a fix first, and it is not built yet.
 *   No managed service, console or hosting by the author.
 *   No action on a target that is not in the scope file with a matching host key.
 
@@ -171,7 +172,7 @@ It does not mean the target is secure.
 | Topic | Decision | Source |
 | --- | --- | --- |
 | Supported systems | Linux servers reached over SSH | Author's preference |
-| Distributions | Debian 13, Debian 12, Ubuntu 24.04 LTS and Ubuntu 22.04 LTS. One check, `boot-os-supported`, runs on every Debian and Ubuntu release. [check_library.md](check_library.md), "Decisions", names the other releases, with what runs on each | Review. Owner (other releases) |
+| Distributions | Debian 13, Debian 12, Ubuntu 24.04 LTS and Ubuntu 22.04 LTS. One check, `boot-os-supported`, runs on every Debian and Ubuntu release and on RHEL, Rocky Linux and AlmaLinux 9 and 10. [check_library.md](check_library.md), "Decisions", names the other releases, with what runs on each | Review. Owner (other releases) |
 | Language | Rust for the tool and for the helper, a static binary ([check_library.md](check_library.md), "The Rust helper"). The helper was first a POSIX shell script | Author's preference (Rust). Owner (Rust helper) |
 | On each target | Two accounts for the SSH keys and two for services, the helper (a static Rust binary), sockets of systemd, a directory of saved states, temporary timers. No long-running program of Seawall: systemd holds the sockets and starts the helper for each call. | Review. Replaces the author's earlier "nothing installed" |
 | Checks | The tool's own checks, in the area files of the check library, built from closed lists | Author |
@@ -999,6 +1000,7 @@ The other built-in checks are in [check_library_catalogue.md](check_library_cata
         So a target that only `boot-os-supported` checked, or that nothing checked, never counts as clean, also when the run ends between its two lines.
         A check line's `outputs` are `{"check":<id>,"class":<class>,"reason":<reason or null>,"items":[{"key","fields"}...],"results":[...],"os_release":<value or null>,"profile":<profile>,"reads":[<seq>...]}`, and a `not_checked` line with `requirement_not_met` adds `requirement`, the id of the required check.
         `profile` is the target's profile, or `requirement` for a check outside it that a check of the profile requires.
+        When checks of the library do not run on the release of the target, each of these lines, the target line too, adds `checks_without_rule`, their number ([check_library.md](check_library.md), "Changes to the gateway's check flow").
         `reads` holds the `seq` of the `read` lines of `os_release` and of the check's reads.
         `items` holds the items of a finding, and is empty for any other state.
         Each result is `{"fact":<fact>,"argument":<argument or null>,"value":<value or null>}`, one for each read of the check in read order.
@@ -1041,6 +1043,7 @@ The other built-in checks are in [check_library_catalogue.md](check_library_cata
     `counts` has the target's entries by state: `clean`, `finding`, `check_failed`, `not_checked` and `refused`.
     `gate` is `{"state","reason"}` of the target's gate line, or null.
     `no_checks` is `{"state","reason"}` of its target line, or null.
+    A target whose lines have `checks_without_rule` has the same key, and another target has none.
     `exit` is 0 when every check line so far counts as accepted by `counts_as_accepted` with no exception ([check_library.md](check_library.md), "Exit codes").
     A gate line or a target line is not accepted, and a `stopped` or `interrupted` run gives 1.
     In a run of `retest`, `profile` is null, and `exit` is 0 only when every line is `clean`.
@@ -1064,6 +1067,7 @@ The other built-in checks are in [check_library_catalogue.md](check_library_cata
     `time` is that of the `complete` line.
     `no_checks` is null, or `{"state","reason"}` of the gate line or the target line, or `not_checked` with `no_complete_run`.
     When no complete run counts for the target, `profile`, `corr` and `time` are null.
+    `checks_without_rule` is there as in `status`.
     `by_area` and `by_exposure` hold, for each area and exposure with a line, the counts `clean`, `finding`, `check_failed` and `not_checked`.
     `findings` holds `{"check","rank","items"}` for each finding, with `items` the number of its items, by rank and then check id.
     The rank is 1 for the exposure `initial-access`, 2 for `privilege-escalation`, 3 for `detection` and 4 for `hardening`.
@@ -1595,7 +1599,8 @@ Hardware virtualisation is needed to run the tests, not to run the tool.
 The range has twelve machines, three per distribution, Debian 13, Debian 12, Ubuntu 24.04 and Ubuntu 22.04, in three roles: `planted` has one weakness for each check, except the checks that only a variant plants (`VARIANT_ONLY` in `crates/range-test/src/inspect.rs`) or that no machine plants (`NOT_PLANTED`), `clean` has none, and `default` is the cloud image with only the helper, its accounts and the guest agent installed.
 [check_library.md](check_library.md), "Range formats", defines the roles, the plant scripts that `range/up.sh` puts on each machine and the arguments of `up.sh`.
 
-The machines run unprivileged under QEMU with user-mode networking, so the range needs no root on its host.
+The machines run unprivileged under QEMU with user-mode networking, so they need no root on their host.
+The copies suite is the exception: it makes a network namespace and starts a systemd unit, so it needs root.
 Each machine's SSH forward is bound to `127.0.0.1` of the range host.
 Each planted machine also has a loopback address of its own on the range host, `127.0.0.2` to `127.0.0.5` (the key `address` in `range/machines.toml`), with a second SSH forward and a forward of port 8080 on it.
 The health check `tcp_connect` connects to port 8080 of the target's `host`, so the fix range test names each planted machine by its address in a scratch copy of the scope file.
@@ -1624,6 +1629,16 @@ A third leg runs the domain range, a set of containers that needs no virtual mac
 A clean rebase of a pull request whose legs passed does not run them again, and the merge queue always runs them on the merged tree.
 The last job, `integration`, reports for every pull request and every entry of the merge queue, and fails unless each leg passed or the workflow has a reason to skip them.
 The workflow `daily` runs every leg and every test in full once a day and before a release.
+It also calls the workflow `copies`, `.github/workflows/copies.yml`, which prepares the tests of a copy of a server.
+The copy machine is not built yet, so a systemd unit with no work runs in its place.
+The job `kvm` gives this unit `/dev/kvm`, and the job `without-kvm` does not.
+Each job starts one range machine, `debian-default`, as the target, and it has `/dev/kvm` in both jobs, because `range/up.sh` stops without it.
+Each job also has the witness, a network namespace with the addresses of a made-up server, its database and its mail server, which records each packet that comes in.
+The suite `seawall-range-test --suite copies` first shows that the witness sees packets that are sent on purpose, and that a recording without them fails.
+[range/README.md](../../range/README.md), "The witness", describes the network and what a pass does not prove.
+The workflow runs on `ubuntu-24.04` and not on the newest runner image, because Ubuntu 24.04 is the first system that the copy machine supports.
+It moves to `ubuntu-26.04` once the copy machine supports that release.
+No check of a pull request needs this workflow, but a failed job makes the full run fail, which holds back a release and every heavy merge.
 CI never reaches the owner's first node.
 The SSH range on the first node is for local and builder runs only.
 
@@ -1667,9 +1682,8 @@ The SSH range on the first node is for local and builder runs only.
 *   **Pros**: A fix is tried before it touches the target.
 *   **Cons**: A copy differs from its target.
     Building one needs base images and a package source.
-    Here it serves one check.
-*   **Reason for Rejection**: Deferred.
-    Seawall applies only fixes whose reverse restores a saved state.
+*   **Reason for Rejection**: Deferred at first, because Seawall applies only fixes whose reverse restores a saved state.
+    [copies.md](copies.md) now designs such copies, and they are not built yet.
 
 #### A benchmark with an AI attack agent
 
@@ -1754,7 +1768,7 @@ The reasons are in the author's landscape research and the investigation notes, 
 
 ### Additional Resources
 
-The other designs in `docs/designs/`: [check_library.md](check_library.md), [domain_assessment.md](domain_assessment.md) and [models_local_operation.md](models_local_operation.md).
+The other designs in `docs/designs/`: [check_library.md](check_library.md), [domain_assessment.md](domain_assessment.md), [models_local_operation.md](models_local_operation.md) and [copies.md](copies.md).
 
 --------------------------------------------------------------------------------
 
@@ -1781,7 +1795,7 @@ The versions were checked on 2026-12-18.
 | Generated input for the tests of the readers of server text | `proptest` | Yes | 1.12.0 with `default-features = false` and the feature `std`, only in tests. It makes a failing input smaller, and it runs on the pinned compiler, while `cargo-fuzz` needs a nightly one |
 | Passphrase prompt without echo | `rpassword` | Yes | 7.5.5, in the command line |
 | Random keys, the installation identifier, and the port, the code and the key of the page | `rand` | Yes | 0.10.5. `rand::rng()` is a cryptographic generator seeded from the operating system |
-| Caller's user and groups, record lock, record files in the open folder, stop signals of the gateway, owners and modes of `init`, the clock and the user check of the page | `nix` | Yes | 0.32.0 with the feature `fs` in `evidence`, `fs`, `net`, `signal`, `socket`, `uio` and `user` in the gateway, `socket` and `user` in the executor, `fs` and `user` in the command line, and `socket`, `time` and `user` in `web` |
+| Caller's user and groups, record lock, record files in the open folder, stop signals of the gateway, owners and modes of `init`, the clock and the user check of the page, the processor time of a reader in the tests | `nix` | Yes | 0.32.0 with the feature `fs` in `evidence`, `fs`, `net`, `signal`, `socket`, `uio` and `user` in the gateway, `socket` and `user` in the executor, `fs` and `user` in the command line, `socket`, `time` and `user` in `web`, and `time` in `generated-input`, only in tests |
 | Head of an HTTP request to the page | `httparse` | Yes, already used through `ureq` | 1.10.1, checked on 2026-12-24. The server around it is own code in `crates/web`, because a framework brings more code than one page needs |
 
 The page of `web/` uses npm packages, which its lock file pins: `solid-js`, `@solidjs/web` and `@solidjs/signals` 2.0.6 in the browser, `@solidjs/compiler` 2.0.5, `esbuild` 0.28.2 and `typescript` 7.1.2 for the build only, and `playwright-core` 1.66.1 for the tests only.
@@ -1841,8 +1855,10 @@ Crate order, each depending only on those before it: `evidence`.
 *   `.github/workflows/integration.yml` and `scripts/check-integration.sh` (Create): the `integration` workflow and its script.
     They run the range tests on a GitHub-hosted Linux runner, as "Test range" says, and the domain range of [domain_assessment.md](domain_assessment.md).
     They are gate files of AGENTS.md.
-*   `.github/workflows/daily.yml` (Create): runs `ci.yml` and `integration.yml` once a day on `main`, with the tests that a pull request leaves out.
+*   `.github/workflows/daily.yml` (Create): runs `ci.yml`, `integration.yml` and `copies.yml` once a day on `main`, with the tests that a pull request leaves out.
     `release.yml` calls it, and publishes nothing when it does not pass.
+*   `.github/workflows/copies.yml` (Create): the jobs `kvm` and `without-kvm` of "Test range", with read-only rights and no secrets.
+    `daily.yml` calls it, and a person can start it by hand.
 *   `specs/` (Create): TLA+ models of the fix flow, the approver-signed plans and the order of the record lines, with their TLC `.cfg` files, a seeded config for each invariant, `suite.json` and a README.
     `scripts/check.sh` checks them with everystate ([docs/dependencies.md](../dependencies.md)), a build-time tool that never ships.
 *   `web/` (Create): the source of the page, its lock file, its fonts, its build script `build.mjs` and its tests.
@@ -2099,6 +2115,7 @@ Crate order, each depending only on those before it: `evidence`.
     *   `check [--target <name>] [--profile <name>] [--socket <path>]`, default `/run/seawall/gateway.sock`, sends `{"op":"check"}`, with `target` and `profile` when given.
         The gateway answers at once, within a read timeout of 60 seconds and a response line of at most 1 MiB, and the command prints `run: <corr>`.
         It then sends `{"op":"status","corr"}` at once and every 2 seconds, each on its own connection with a read timeout of 600 seconds and a response line of at most 1 MiB, and prints each target's line when the target is done: `<target> <profile> clean=<n> finding=<n> check_failed=<n> not_checked=<n>`, with the reason of `no_checks` after the counts when it is not null, `<target> <profile> <gate state> <reason>` for a target that the gate stopped, `<target> <profile> partial clean=<n> ...` with the four counts for a target that is `partial`, or `<target> <profile> <progress>`.
+        After the line of a target with `checks_without_rule`, it prints `<target> <n> checks of the library have no rule for this release`.
         When the run has ended, it reads the pages of `status` with `results` for each target that is done or `partial`, with a response line of at most 25 MiB, and prints `<target> <check> <state> [<reason>]` for each entry, with `-` for the null `check` of a gate entry or a target line, then the last fingerprint.
         An answer to `status` has a string `corr` and `state`, `exit` 0 or 1, `targets` objects with a string `target` and `progress`, and entries with a string `target`, a string or null `check`, a string `state` and a string or null `reason`.
         `results` is passed through.
@@ -2137,6 +2154,8 @@ Crate order, each depending only on those before it: `evidence`.
         The command does not compare the profile or the host of a run as `report` does, and a target that no run named is not shown.
         Exit 0 says nothing about such a target, also with an empty record, and `report` lists every target of the scope file.
         It prints `<target> <check> <state> [<reason>]` for each pair, sorted by target and then check id, with `outputs.reason` as the reason, and the last fingerprint of the record read (JSON `checks`, each with `target`, `check`, `state`, `reason`, `seq` and `time`, with `check` null for a target line, for `no_complete_run` and for `not_in_scope`, and `scope_error`).
+        Before the first line of a target, it prints `<target> <n> checks of the library have no rule for this release` when the newest kept line with a known release has `checks_without_rule` (JSON `checks_without_rule`, target to number, only when a target has one).
+        A target that is not in the scope file has no number.
         A record that does not verify gives a reason of the record and no state.
         The exit code is 0 when every pair that counts is `clean`, also with no pair, and 1 otherwise, so also for `no_complete_run`.
         `status --run <corr> [--results --target <name>] [--socket <path>]` sends one `status` request to the gateway instead and prints `run <corr> <state>`, the target lines of `check`, the result lines of the target with `--results`, and the fingerprint.
@@ -2146,6 +2165,7 @@ Crate order, each depending only on those before it: `evidence`.
         `--run` with `--record` is a usage error.
     *   `report [--target <name>] [--socket <path>]`, in `crates/cli/src/commands/report.rs`, sends `{"op":"report"}`, with `target` when given, with a read timeout of 60 seconds and a response line of at most 16 MiB.
         For each target it prints `<target> <profile> clean=<n> finding=<n> check_failed=<n> not_checked=<n> time=<time>`, or `<target> <profile> <state> <reason> time=<time>` for a target with `no_checks`, with `-` for a null profile and time.
+        For a target with `checks_without_rule`, the line of `check` with the number follows.
         Then it prints `<target> <check> rank=<n> items=<n>` for each finding, `<target> exposure <exposure>` with the four counts for each exposure by rank, and `<target> area <area>` with the four counts for each area by name, and last the fingerprint.
         Only a run with the profile that the scope file gives the target counts, so a `check --profile` with another profile changes nothing here.
         A finding that was fixed after the run still shows until the next `check`, and a weakness that `retest` found again after the run does not show until then.
@@ -2396,6 +2416,7 @@ Crate order, each depending only on those before it: `evidence`.
 #### 9. `range/`
 
 *   `range/up.sh` and `range/down.sh` (Create): start and stop the range machines.
+    `up.sh --machine <name>` starts one of them.
 *   `range/provision.sh` (Create): provisions a range machine from inside, at its first boot.
 *   `range/package-lists.sh` (Create): gets the apt package lists of a release at the dated snapshot, once for all its machines.
 *   `range/machines.toml` (Create): four machines, two per distribution: one with all planted weaknesses, one with none.

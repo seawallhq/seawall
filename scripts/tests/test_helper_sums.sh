@@ -4,8 +4,8 @@
 # and macOS. It also reads ci.yml and release.yml: when the jobs run, what each one waits for, which checksums
 # it uploads and downloads, their rights, and that a release compares both builds with
 # helper/SHA256SUMS.release. It reads daily.yml too: a release needs that full run, which waits for no macOS
-# machine and holds no write token, and ci.yml and integration.yml leave nothing out there. Last, it reads when the
-# job integration of integration.yml runs.
+# machine and holds no write token, and ci.yml and integration.yml leave nothing out there. It also calls
+# copies.yml, which may only read. Last, it reads when the job integration of integration.yml runs.
 set -uo pipefail
 
 root="$(cd "$(dirname "$0")/../.." && pwd)" || exit 1
@@ -195,6 +195,10 @@ want="$(printf 'permissions: %s\n' "{}" "contents: read" "contents: read" "conte
 want="$(printf 'permissions: %s\n' "contents: read" "contents: read actions: read")"
 [ "$(permissions "$daily")" = "$want" ] || fail "daily.yml has other permissions: $(permissions "$daily")"
 has "daily.yml, ci" "$(job "$daily" ci)" "      without-macos: true"
+has "daily.yml, copies" "$(job "$daily" copies)" "    uses: ./.github/workflows/copies.yml"
+copies="$(grep -vE '^ *#' "$root/.github/workflows/copies.yml")"
+[ "$(permissions "$copies")" = "permissions: contents: read" ] ||
+  fail "copies.yml has other permissions: $(permissions "$copies")"
 # The full run, of the daily run and of a release. Without it, both would leave out what a pull request does.
 has "ci.yml, check" "$(job "$ci" check)" "          SEAWALL_CHECK_ALL: \${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/') }}"
 integration="$(grep -vE '^ *#' "$root/.github/workflows/integration.yml")"

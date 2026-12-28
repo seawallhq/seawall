@@ -1,6 +1,6 @@
 //! Tests of the plants of the test range: range/plants.toml loads against the built-in library,
-//! every check has a plant for each release it lists, or for each release of the range that its
-//! pattern covers, and every check is a finding on its
+//! every check has a plant for each release it lists, on the release of the range that stands in for
+//! it, and for each release of the range that its pattern covers, and every check is a finding on its
 //! planted values and clean on its clean values. A new check needs a plant, and no new test code.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -8,6 +8,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use checks::plants::{Action, Plant, Plants, Role, Verb};
+use checks::tables::range_release;
 use checks::{Check, Context, Fact, Library, ReadKey, ReadOutcome, RequirementState, State};
 use protocol::parse::config::{self, Texts};
 use protocol::parse::pam::{self, Lookup};
@@ -85,6 +86,23 @@ fn clean_values(plant: &Plant) -> Vec<(ReadKey, Option<String>)> {
         .collect()
 }
 
+/// The checks that wait for a machine of the range, each with the release of that machine.
+const WAITS_FOR_A_MACHINE: [(&str, &str); 2] = [
+    ("boot-os-supported", "almalinux 10"),
+    ("boot-os-supported", "rocky 9"),
+];
+
+/// Whether checks-library/expected/ has a state for the check on this release.
+fn has_expected_state(check: &str, release: &str) -> bool {
+    let name = format!("{}.toml", release.replace(' ', "-"));
+    let path = repo().join("checks-library/expected").join(name);
+    if !path.exists() {
+        return false;
+    }
+    let file: toml::Table = toml::from_str(&fs::read_to_string(path).unwrap()).unwrap();
+    file["expected"].get(check).is_some()
+}
+
 #[test]
 fn every_check_has_a_plant_for_each_distribution() {
     let library = built_in();
@@ -96,17 +114,40 @@ fn every_check_has_a_plant_for_each_distribution() {
         .flat_map(|c| c.distributions())
         .collect();
     assert_eq!(releases.len(), RELEASES.len());
+    let mut waits = BTreeSet::new();
     for check in every_check(&library) {
-        for distribution in releases.iter().copied().filter(|r| check.runs_on(r)) {
+        let covered = releases.iter().map(|r| r.as_str());
+        let listed = check.distributions().iter().map(String::as_str);
+        // A release beside a pattern, each on the machine that stands in for it.
+        let wanted: BTreeSet<&str> = covered
+            .filter(|r| check.runs_on(r))
+            .chain(listed.filter(|d| !d.ends_with(" *")).map(range_release))
+            .collect();
+        for distribution in wanted {
             let base = plants
                 .plants()
                 .iter()
                 .filter(|p| {
                     p.check() == check.id()
                         && p.variant().is_none()
-                        && p.distributions().contains(distribution)
+                        && p.distributions().iter().any(|d| d == distribution)
                 })
                 .count();
+            let expected = has_expected_state(check.id(), distribution);
+            if WAITS_FOR_A_MACHINE.contains(&(check.id(), distribution)) {
+                assert!(
+                    base == 0 && !expected,
+                    "{}: {distribution} has a plant or an expected state, so it no longer waits",
+                    check.id()
+                );
+                waits.insert((check.id(), distribution));
+                continue;
+            }
+            assert!(
+                expected,
+                "{}: needs a state in checks-library/expected/ for {distribution}",
+                check.id()
+            );
             assert_eq!(
                 base,
                 1,
@@ -115,6 +156,7 @@ fn every_check_has_a_plant_for_each_distribution() {
             );
         }
     }
+    assert_eq!(waits, BTreeSet::from(WAITS_FOR_A_MACHINE));
 }
 
 #[test]
@@ -600,9 +642,23 @@ fn machine_selection() {
         "boot-banner-motd",
         "boot-max-logins",
     ];
+    // On Debian 12, rsyslog comes before inetutils-inetd, or that package takes /dev/log away.
+    let order = |distribution: &str| -> Vec<&str> {
+        let mut ids = base.to_vec();
+        if distribution == "debian 12" {
+            ids.retain(|id| *id != "logging-rsyslog-active");
+            let inetd = ids.iter().position(|id| *id == "service-inetd-off");
+            ids.insert(inetd.unwrap(), "logging-rsyslog-active");
+        }
+        ids
+    };
     for distribution in RELEASES {
         for role in [Role::Planted, Role::Clean] {
-            assert_eq!(checks_of(role, distribution, None), base, "{distribution}");
+            assert_eq!(
+                checks_of(role, distribution, None),
+                order(distribution),
+                "{distribution}"
+            );
         }
     }
     // The checks that only a variant plants have no base plant on a machine.
@@ -624,6 +680,7 @@ fn machine_selection() {
         for distribution in RELEASES {
             let checks = checks_of(Role::Planted, distribution, Some(variant));
             let end = at + planted.len();
+            let base = order(distribution);
             assert_eq!(checks[..at], base[..at], "{variant} {distribution}");
             assert_eq!(checks[at..end], *planted, "{variant} {distribution}");
             assert_eq!(checks[end..], base[at..], "{variant} {distribution}");

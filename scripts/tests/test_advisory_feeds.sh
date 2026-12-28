@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Tests scripts/advisory-feeds.sh, which .github/workflows/advisory-feeds.yml runs once a week, with a stub
 # seawall-fetch and a stub gh on PATH, and checks the workflow file itself: its triggers, its tokens, its pins
-# and its time limits. Uses no network.
+# and its time limits. It also checks the time limits of copies.yml, which has no test of its own. Uses no network.
 #
 # check.sh runs this test when one of these changes: scripts/advisory-feeds.sh
 set -uo pipefail
@@ -13,6 +13,7 @@ script="$root/scripts/advisory-feeds.sh"
 workflow="$root/.github/workflows/advisory-feeds.yml"
 integration="$root/.github/workflows/integration.yml"
 release="$root/.github/workflows/release.yml"
+copies="$root/.github/workflows/copies.yml"
 tmp="$(mktemp -d "${TMPDIR:-/tmp}/advisory-feeds-test.XXXXXX")" || exit 1
 trap 'rm -rf "$tmp"' EXIT
 
@@ -500,9 +501,33 @@ for name in feeds issue; do
     problem "workflow time limits" "the steps of the job $name take $sum minutes, the job ${job_limit:-none}"
 done
 
+# The same for copies.yml: its one job runs once for each entry of the matrix, and one step and the job take their
+# limits from there.
+# shellcheck disable=SC2016 # the literal text of a GitHub expression
+{
+  suite_limit='${{ matrix.suite-minutes }}'
+  job_limit='    timeout-minutes: ${{ matrix.job-minutes }}'
+}
+grep -Fxq -- "$job_limit" "$copies" || problem "copies time limits" "the job does not take its limit from the matrix"
+steps="$(grep -c '^      - ' "$copies")"
+limits="$(sed -n 's/^        timeout-minutes: //p' "$copies")"
+[ "$(grep -c . <<<"$limits")" = "$steps" ] || problem "copies time limits" "not one limit for each of the $steps steps"
+[ "$(grep -Fxc -- "$suite_limit" <<<"$limits")" = 1 ] ||
+  problem "copies time limits" "not one step takes its limit from the matrix"
+sum="$(awk '/^[0-9]+$/ { sum += $1 } END { print sum + 0 }' <<<"$limits")"
+legs=0
+while read -r leg suite_minutes job_minutes; do
+  legs=$((legs + 1))
+  [ "$((sum + suite_minutes))" -lt "$job_minutes" ] ||
+    problem "copies time limits" "the steps of $leg take $((sum + suite_minutes)) minutes, the job $job_minutes"
+done < <(awk '$1 == "-" && $2 == "leg:" { leg = $3 }
+  $1 == "suite-minutes:" { suite = $2 }
+  $1 == "job-minutes:" { print leg, suite, $2 }' "$copies")
+[ "$legs" = 2 ] || problem "copies time limits" "$legs entries of the matrix have limits, not 2"
+
 for pin in RUSTUP_VERSION RUSTUP_SHA256; do
   value="$(sed -n "s/^      $pin: //p" "$workflow")"
-  for other in "$integration" "$release"; do
+  for other in "$integration" "$release" "$copies"; do
     [ -n "$value" ] && [ "$value" = "$(sed -n "s/^      $pin: //p" "$other")" ] ||
       problem "workflow rustup" "$pin differs from ${other##*/}"
   done

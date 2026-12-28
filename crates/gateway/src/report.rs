@@ -89,6 +89,8 @@ pub enum StepBody {
         target: String,
         /// What it says.
         line: TargetLine,
+        /// The number of checks of the library that had no rule for the release of the target.
+        checks_without_rule: Option<u64>,
     },
 }
 
@@ -162,6 +164,7 @@ impl Step {
             Some("check" | "refusal") => StepBody::Result {
                 target: line["target"].as_str()?.to_string(),
                 line: TargetLine::of(line),
+                checks_without_rule: line["outputs"]["checks_without_rule"].as_u64(),
             },
             _ => return None,
         };
@@ -219,6 +222,9 @@ pub struct Lines {
     pub no_checks: Option<Whole>,
     /// The `seq` of that line. The answer of `report` does not show it.
     pub no_checks_seq: Option<u64>,
+    /// The number of checks of the library that had no rule for the release of the target, when a
+    /// line has it.
+    pub checks_without_rule: Option<u64>,
 }
 
 /// The state of one target after its latest complete run with one profile.
@@ -274,11 +280,16 @@ impl Scanner {
                         .collect(),
                 });
             }
-            StepBody::Result { target, line } => {
+            StepBody::Result {
+                target,
+                line,
+                checks_without_rule,
+            } => {
                 if let Some(open) = self.open.as_mut().filter(|o| o.corr == step.corr)
                     && let Some((_, lines)) = open.targets.get_mut(target)
                 {
                     lines.add(line, step.seq);
+                    lines.checks_without_rule = lines.checks_without_rule.or(*checks_without_rule);
                 }
             }
             StepBody::Ended { complete } => {
@@ -406,7 +417,7 @@ pub fn entry(
         .into_iter()
         .map(|(rank, id, items)| json!({ "check": id, "rank": rank, "items": items }))
         .collect();
-    let entry = json!({
+    let mut entry = json!({
         "target": name,
         "profile": current.map(|_| profile),
         "corr": current.map(|c| &c.corr),
@@ -416,6 +427,9 @@ pub fn entry(
         "by_exposure": by_exposure,
         "findings": findings,
     });
+    if let Some(number) = lines.checks_without_rule {
+        entry["checks_without_rule"] = json!(number);
+    }
     (entry, accepted)
 }
 
@@ -771,6 +785,7 @@ mod tests {
                 json!({ "state": state, "reason": reason })
             );
             assert_eq!(targets[0]["by_area"], json!({}));
+            assert_eq!(targets[0].get("checks_without_rule"), None);
         }
         // No run, and a complete run that wrote no line of the target.
         assert_eq!(report(&[], &["web-1"]), (vec![never("web-1")], 1));
@@ -779,6 +794,17 @@ mod tests {
         assert_eq!(exit, 1);
         // No target at all.
         assert_eq!(report(&[], &[]), (vec![], 0));
+    }
+
+    /// The number comes from any line of the target, also when none is the target line, and it changes
+    /// no exit.
+    #[test]
+    fn a_target_shows_the_number_of_checks_with_no_rule() {
+        let mut lines = complete("r1", "web-1", &[(LOGIN, "clean")]);
+        lines[1]["outputs"]["checks_without_rule"] = json!(3);
+        let (targets, exit) = report(&lines, &["web-1"]);
+        assert_eq!(targets[0]["checks_without_rule"], 3);
+        assert_eq!(exit, 0);
     }
 
     #[test]

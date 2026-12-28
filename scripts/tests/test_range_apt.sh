@@ -2,7 +2,8 @@
 # Tests where the apt calls of range/provision.sh read from. It takes the functions out of the script and runs
 # them with sh and a stub apt-get, so it installs nothing. The cases are the settings and the source lists of
 # each role and phase, the one fallback to the snapshot archive, the second boot of a machine with a kernel of its
-# own, and the packages read from the plant scripts.
+# own, and the packages read from the plant scripts. It also tests the check of the system log, with a stub logger
+# and journalctl.
 #
 # check.sh runs this test when one of these changes: range/provision.sh crates/library-tool/tests/expected/
 # shellcheck disable=SC2016
@@ -36,7 +37,7 @@ take() {
     cat "$work/one.sh" >>"$work/functions.sh"
   done
 }
-take write_apt_conf source_lines write_sources apt_get use_snapshot fetch_or_snapshot prefetch plant_packages
+take write_apt_conf source_lines write_sources apt_get use_snapshot fetch_or_snapshot prefetch plant_packages check_log
 
 # The stub logs its arguments, and the URI scheme of the source list that it reads. It fails the calls whose
 # numbers are in STUB_FAIL. The stub sleep logs its time. The stub timeout logs its arguments up to the command,
@@ -267,6 +268,29 @@ for script in "$root"/crates/library-tool/tests/expected/*.sh; do
   esac
 done
 [ "$scripts" -ge 12 ] || fail "$scripts plant scripts, not 12 or more"
+
+# The check of the system log. The stub logger keeps its line, and the stub journalctl prints that line, or the
+# text of STUB_JOURNAL. A machine where the check passes needs no row, because each machine of the range is one.
+printf '#!/bin/sh\nfor line in "$@"; do :; done\nprintf "%%s\\n" "$line" >"$STAGE/logged"\n' >"$work/bin/logger"
+cat >"$work/bin/journalctl" <<'EOF'
+#!/bin/sh
+[ "$1" != --sync ] || exit 0
+if [ -n "${STUB_JOURNAL:-}" ]; then echo "$STUB_JOURNAL"; else cat "$STAGE/logged"; fi
+EOF
+chmod +x "$work/bin/logger" "$work/bin/journalctl"
+machine debian bookworm planted
+run 'check_log "$STAGE/log"; echo unreached'
+same "no socket: exit code" "$rc" 1
+has "no socket" "$work/out" "provision.sh: the system log has no socket $STAGE/log"
+machine debian bookworm planted
+# A short relative name, because macOS limits the length of a socket path.
+(cd "$STAGE" && python3 -c 'import socket; socket.socket(socket.AF_UNIX).bind("log")') || fail "no test socket"
+export STUB_JOURNAL="another line"
+run 'check_log "$STAGE/log"; echo unreached'
+unset STUB_JOURNAL
+same "a line that does not arrive: exit code" "$rc" 1
+has "a line that does not arrive" "$work/out" "provision.sh: a line written to $STAGE/log is not in the journal"
+same "a line that does not arrive: waits" "$(grep -c '^1$' "$STAGE/sleeps")" 9
 
 [ "$failures" -eq 0 ] || exit 1
 echo "test_range_apt: PASS"

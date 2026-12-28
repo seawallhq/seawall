@@ -578,6 +578,12 @@ apt-mark hold 'dnsmasq'
 DEBIAN_FRONTEND=noninteractive apt-get -y -q --no-install-recommends -o DPkg::Lock::Timeout=300 -o Acquire::Check-Valid-Until=false install 'vsftpd=3.0.3-13+b2'
 apt-mark hold 'vsftpd'
 
+# logging-rsyslog-active
+DEBIAN_FRONTEND=noninteractive apt-get -y -q --no-install-recommends -o DPkg::Lock::Timeout=300 -o Acquire::Check-Valid-Until=false install 'rsyslog=8.2302.0-1+deb12u2'
+apt-mark hold 'rsyslog'
+systemctl daemon-reload
+systemctl disable -- 'rsyslog.service'
+
 # service-inetd-off
 DEBIAN_FRONTEND=noninteractive apt-get -y -q --no-install-recommends -o DPkg::Lock::Timeout=300 -o Acquire::Check-Valid-Until=false install 'inetutils-inetd=2:2.4-2+deb12u3'
 apt-mark hold 'inetutils-inetd'
@@ -768,12 +774,6 @@ systemctl unmask -- 'ctrl-alt-del.target'
 # service-kdump-off
 DEBIAN_FRONTEND=noninteractive apt-get -y -q --no-install-recommends -o DPkg::Lock::Timeout=300 -o Acquire::Check-Valid-Until=false install 'kdump-tools=1:1.8.1'
 apt-mark hold 'kdump-tools'
-
-# logging-rsyslog-active
-DEBIAN_FRONTEND=noninteractive apt-get -y -q --no-install-recommends -o DPkg::Lock::Timeout=300 -o Acquire::Check-Valid-Until=false install 'rsyslog=8.2302.0-1+deb12u2'
-apt-mark hold 'rsyslog'
-systemctl daemon-reload
-systemctl disable -- 'rsyslog.service'
 
 # logging-journal-remote-off
 mkdir -p '/etc/systemd/system'

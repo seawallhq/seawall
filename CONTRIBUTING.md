@@ -30,7 +30,7 @@ A new fact, step type or entry in a closed list of the helper needs a task of it
     *   In both cases, update the sentence of the catalogue's "Overview" that names the built rows.
 2.  Add a `[[check]]` entry to `checks-library/<area>.toml`. "Check format" in `docs/designs/check_library.md` gives the keys.
     *   An id never changes and is never reused.
-    *   `distributions` lists exact releases, such as `debian 13`. Each release needs a row in `SUPPORTED_RELEASES` of `crates/checks/src/tables.rs`. A pattern such as `debian *` is only for a check that reads nothing but `os_release`.
+    *   `distributions` lists exact releases, such as `debian 13`. Each release needs a row in `SUPPORTED_RELEASES` of `crates/checks/src/tables.rs`. A pattern such as `debian *` is only for a check that reads nothing but `os_release`. On RHEL, Rocky Linux and AlmaLinux, a release has the major number only, such as `rocky 9`.
     *   `profiles` always holds `strict`. "Profiles" gives the rule for `baseline`.
     *   A fix with the step `sshd_set` also has the key `setting`, such as `fix = { step = "sshd_set", setting = "maxauthtries-4" }`. The check must read the `sshd_option` of that keyword. Add the keyword to the list of `ssh-match-overrides` too. The advice names the line to write, because a person makes the change today.
     *   A fix with the step `service_disable` also has the key `unit`, such as `fix = { step = "service_disable", unit = "avahi" }`. The check must read the fact `unit`. Give each unit two reads, one for the active state and one for the unit file state. A service is then a finding when it is active or its unit file state is `enabled`. A unit in the state `generated` or `indirect` can also start at boot. It is a finding only while it is active. The advice gives the `systemctl` command to run, says what stops without the service, and names the package to remove.
@@ -45,7 +45,7 @@ A new fact, step type or entry in a closed list of the helper needs a task of it
     *   When the check cannot hold on a release, give it a `distributions` list without that release. Write the reason in [checks-library/README.md](checks-library/README.md), and add the check and the release to `LEFT_OUT` in [crates/checks/src/tables.rs](crates/checks/src/tables.rs). A test there fails on a gap that the list does not have.
     *   A new area file takes one of the 17 names of [crates/checks/src/areas.txt](crates/checks/src/areas.txt).
 3.  Write the explanation of the check in the same entry, as "Explain a check" says. A new check never gets a line in [checks-library/explanation-missing.txt](checks-library/explanation-missing.txt). The tests refuse such a line.
-4.  Add a `[[plant]]` entry to [range/plants.toml](range/plants.toml) for each distribution that the check lists. One entry without `distributions` covers them all. The plants of a check with a pattern must list `distributions`, each an exact release. "Range formats" in `docs/designs/check_library.md` gives the format, and `crates/checks/src/plants.rs` lists the actions that are not built yet.
+4.  Add a `[[plant]]` entry to [range/plants.toml](range/plants.toml) for each distribution that the check lists. One entry without `distributions` covers them all. The plants of a check with a pattern must list `distributions`, each an exact release. The range does not run every release of RHEL, Rocky Linux and AlmaLinux. For these, plant the check on the release that stands in. The table in "The release check" of [checks-library/README.md](checks-library/README.md) names it. The function `range_release` of `crates/checks/src/tables.rs` has the same table. "Range formats" in `docs/designs/check_library.md` gives the format, and `crates/checks/src/plants.rs` lists the actions that are not built yet.
     *   `planted` holds the actions that cause the finding. `clean` holds the actions that a clean machine needs, if any.
     *   `values` holds the planted value and the clean value of each read.
     *   When the range cannot plant the check, write `not_on_range` with the reason, and `values` only.
@@ -245,7 +245,7 @@ SEAWALL_CHECK_FRESH=true scripts/check.sh
 | Workflow | When | What it does | On a failure |
 | --- | --- | --- | --- |
 | [advisory-feeds.yml](.github/workflows/advisory-feeds.yml) | Monday, 05:23 UTC | Downloads the live security feeds of Debian and Ubuntu, converts them with `seawall-fetch`, and prints the number of entries and the file size of each release | Opens the issue "Advisory feed changed", or adds a comment to the open one |
-| [daily.yml](.github/workflows/daily.yml) | Every day, 03:41 UTC | Runs `scripts/check.sh` and the range tests in full, with the tests that a pull request leaves out. It builds nothing on macOS | GitHub sends a mail to the person who last changed the time of the schedule |
+| [daily.yml](.github/workflows/daily.yml) | Every day, 03:41 UTC | Runs `scripts/check.sh` and the range tests in full, with the tests that a pull request leaves out. It also runs the two jobs of [copies.yml](.github/workflows/copies.yml). It builds nothing on macOS | GitHub sends a mail to the person who last changed the time of the schedule |
 
 No pull request waits for a scheduled job. `advisory-feeds.yml` never closes its issue. Close it by hand after the fix, so that the next failure opens a new one.
 
@@ -257,7 +257,7 @@ To start a job by hand, run this command:
 gh workflow run advisory-feeds.yml
 ```
 
-For the daily run, use `daily.yml` as the name. To test a branch in full, add `--ref <branch>`.
+For the daily run, use `daily.yml` as the name. For the two jobs of `copies.yml` alone, use that name. They run the witness of [range/README.md](range/README.md), "The witness", with and without `/dev/kvm`. To test a branch in full, add `--ref <branch>`.
 
 You can also select "Run workflow" on the page of the workflow in the Actions tab. A run of `advisory-feeds.yml` on a branch other than `main` writes no issue, and neither does a run that you cancel.
 
@@ -281,7 +281,7 @@ The owner makes a release. A release is a version tag `vX.Y.Z` and the GitHub re
     *   At the first release, no earlier tag exists. `helper/SHA256SUMS.previous` stays empty.
 2.  Create a lightweight tag `vX.Y.Z` on a commit of `main` whose helper inputs are those of the release task. The merge commit of the task is one. After a later change to an input, the workflow refuses the tag. Push it from a clean checkout of that commit. The pre-push hook refuses any ref other than the checked-out `HEAD`, and it runs `scripts/check.sh`.
 3.  The workflow checks that the tagged commit is on `main`. It rebuilds both helpers on Linux and on macOS, and compares each build with `helper/SHA256SUMS.release`. The two build jobs have no write token. The job `publish`, which runs no build, compares both results again and holds the write token. It publishes the release only when they match, with both helpers of the Linux build, `helper/SHA256SUMS.release` under the name `SHA256SUMS`, and `helper/SHA256SUMS.previous`. GitHub refuses an empty file. While `helper/SHA256SUMS.previous` is empty, the release leaves it out, and its notes say so. A failed check publishes nothing.
-4.  The job `daily` runs `scripts/check.sh` and the range tests in full on the tagged commit.
+4.  The job `daily` runs `scripts/check.sh`, the range tests in full and the two jobs of `copies.yml` on the tagged commit.
 5.  When the job `build-macos` or `daily` does not pass, nothing is published. The job `not-published` then fails and gives each reason in the summary of the run. When `daily` did not pass, read the logs of the jobs whose names start with `daily`. The result of `build-macos` is one of these:
     *   `abandoned` means that no macOS machine took the job. The run shows the job as cancelled.
     *   `cancelled` means that no macOS machine took the job, that the job reached its time limit, or that a person cancelled the run. When `build-macos` has a log, read it first.

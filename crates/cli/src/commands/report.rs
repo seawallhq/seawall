@@ -6,6 +6,7 @@ use std::time::Duration;
 
 use serde_json::{Map, Value};
 
+use crate::commands::status::{WITHOUT_RULE, without_rule_text};
 use crate::gateway::{
     Limits, ask_map, check_list, refusal, request, response_fingerprint, str_of, string_or_null,
     with_reason,
@@ -67,7 +68,8 @@ fn check_form(map: &Map<String, Value>) -> Result<(), String> {
 
 /// Checks one target: a string `target`, a string or null `profile`, `corr` and `time`,
 /// `no_checks` null or an object with a string `state`, the counts of `by_area` and
-/// `by_exposure`, and `findings` with a string `check` and the numbers `rank` and `items`.
+/// `by_exposure`, `findings` with a string `check` and the numbers `rank` and `items`, and, when
+/// there, the number `checks_without_rule`.
 fn check_target(item: &Value) -> Result<(), String> {
     let bad = |what: &str| Err(format!("a target of the report has no valid {what}"));
     let Some(map) = item.as_object() else {
@@ -107,6 +109,9 @@ fn check_target(item: &Value) -> Result<(), String> {
     if !valid {
         return bad("findings");
     }
+    if map.get(WITHOUT_RULE).is_some_and(|n| !n.is_u64()) {
+        return bad(WITHOUT_RULE);
+    }
     Ok(())
 }
 
@@ -121,8 +126,8 @@ fn counts_text<'a>(groups: impl Iterator<Item = &'a Value> + Clone) -> String {
         .join(" ")
 }
 
-/// The text lines of one target: the target line, its findings, its exposures by rank and its
-/// areas by name.
+/// The text lines of one target: the target line, the number of checks with no rule for its release
+/// when it has one, its findings, its exposures by rank and its areas by name.
 fn lines_of(item: &Value) -> Vec<String> {
     let name = str_of(item.get("target"));
     let or_dash = |key: &str| item[key].as_str().unwrap_or("-");
@@ -139,6 +144,8 @@ fn lines_of(item: &Value) -> Vec<String> {
         none => with_reason(str_of(none.get("state")).to_string(), none),
     };
     let mut lines = vec![format!("{name} {profile} {state} time={time}")];
+    let without_rule = item[WITHOUT_RULE].as_u64();
+    lines.extend(without_rule.map(|number| without_rule_text(name, number)));
     for finding in item["findings"].as_array().into_iter().flatten() {
         lines.push(format!(
             "{name} {} rank={} items={}",
@@ -214,6 +221,19 @@ mod tests {
     }
 
     #[test]
+    fn the_number_of_checks_with_no_rule_follows_the_target_line() {
+        let mut item = answer()["targets"][0].clone();
+        let without = lines_of(&item);
+        item[WITHOUT_RULE] = json!(256);
+        let mut lines = lines_of(&item);
+        assert_eq!(
+            lines.remove(1),
+            "web-1 256 checks of the library have no rule for this release"
+        );
+        assert_eq!(lines, without);
+    }
+
+    #[test]
     fn the_form_of_an_answer() {
         let form = |answer: &Value| check_form(answer.as_object().unwrap());
         assert_eq!(form(&answer()), Ok(()));
@@ -236,6 +256,7 @@ mod tests {
             ("by_exposure", json!({"detection": 1})),
             ("findings", json!({})),
             ("findings", json!([{"check": "a", "rank": 1}])),
+            (WITHOUT_RULE, json!("256")),
         ] {
             let mut bad = answer();
             bad["targets"][0][key] = value;
