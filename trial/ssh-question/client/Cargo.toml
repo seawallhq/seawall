@@ -1,0 +1,17 @@
+# The throwaway client of the trial. It is no member of the workspace of the repository.
+[package]
+name = "trial-client"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+ring = "0.17.14"
+russh = { version = "0.66.2", default-features = false, features = ["ring", "cipher-aes-gcm", "kex-ecdh"] }
+tokio = { version = "1.55.0", features = ["rt", "net", "time"] }
+
+# The copy that patch_russh.py writes.
+[patch.crates-io]
+russh = { path = "../russh-patched" }
+
+[workspace]
