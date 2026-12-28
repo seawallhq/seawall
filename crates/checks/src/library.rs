@@ -111,6 +111,12 @@ impl Library {
         self.checks.get(id)
     }
 
+    /// The number of checks of the whole library, in any profile, that do not run on this release, as
+    /// `protocol::release::release_of` gives it.
+    pub fn without_rule(&self, release: &str) -> usize {
+        self.checks.values().filter(|c| !c.runs_on(release)).count()
+    }
+
     /// The ids of the checks, in order.
     pub fn ids(&self) -> impl Iterator<Item = &str> {
         self.checks.keys().map(String::as_str)
@@ -337,7 +343,8 @@ pub struct Check {
 /// What the gateway knows of a target when it evaluates a check.
 #[derive(Debug, Clone, Copy)]
 pub struct Context<'a> {
-    /// The value of `os_release` on the target, or `None` when it is not known.
+    /// The release of the target, as `protocol::release::release_of` gives it, or `None` when it is
+    /// not known.
     pub distribution: Option<&'a str>,
     /// The outcome of each read on the target.
     pub reads: &'a BTreeMap<ReadKey, ReadOutcome>,
@@ -593,7 +600,8 @@ impl Check {
         &self.distributions
     }
 
-    /// Whether the check runs on a target with this value of `os_release`.
+    /// Whether the check runs on a target of this release, as `protocol::release::release_of` gives
+    /// it.
     pub fn runs_on(&self, distribution: &str) -> bool {
         covers(&self.distributions, distribution)
     }

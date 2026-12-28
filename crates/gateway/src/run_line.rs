@@ -4,6 +4,7 @@
 //! See docs/designs/check_library.md, "Changes to the gateway's check flow".
 
 use checks::{CheckLine, Fact};
+use protocol::release::release_of;
 use serde_json::Value;
 
 /// What `status` needs of one record line of a run. It never holds the line's `results` or the
@@ -42,8 +43,11 @@ pub enum RunLineBody {
         items: Vec<String>,
         /// The id of the required check, for the reason `requirement_not_met`.
         requirement: Option<String>,
-        /// The target's distribution, or `None` when the line gives none.
+        /// The target's distribution, as the checks name it ([`release_of`]), or `None` when the
+        /// line gives none.
         distribution: Option<String>,
+        /// The number of checks of the library that had no rule for the release of the target.
+        checks_without_rule: Option<u64>,
     },
 }
 
@@ -109,7 +113,9 @@ impl RunLine {
                 items: list("items").filter_map(|i| text(&i["key"])).collect(),
                 requirement: text(&outputs["requirement"]),
                 distribution: text(&outputs["os_release"])
-                    .filter(|value| Fact::OsRelease.can_print(value)),
+                    .filter(|value| Fact::OsRelease.can_print(value))
+                    .map(|value| release_of(&value).to_owned()),
+                checks_without_rule: outputs["checks_without_rule"].as_u64(),
             },
             _ => return None,
         };
@@ -167,5 +173,23 @@ impl RunLine {
             items: items.clone(),
             requirement: requirement.clone(),
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    /// `status` compares the lines of a target with the checks of its release.
+    #[test]
+    fn the_distribution_of_a_line_is_the_release_of_the_rules() {
+        let outputs = json!({ "check": null, "checks": 0, "os_release": "rocky 9.9" });
+        let line = RunLine::new("check", Some("web-1"), &outputs, None, String::new()).unwrap();
+        let RunLineBody::Result { distribution, .. } = line.body else {
+            panic!("{line:?}");
+        };
+        assert_eq!(distribution.as_deref(), Some("rocky 9"));
     }
 }

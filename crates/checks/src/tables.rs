@@ -4,6 +4,8 @@
 //! An area file writes its lists inline, so a person reads a check in one place. The tests here
 //! hold the lists of checks-library/firewall.toml equal to these tables.
 
+use protocol::release::release_of;
+
 use crate::compare::Unexpected;
 
 /// The TCP ports of management interfaces, which `management-port-public` reads.
@@ -23,15 +25,17 @@ pub const EXPECTED_LISTENERS: [&str; 6] = [
     "networking.service",
 ];
 
-/// A release of Debian or Ubuntu, and the ends of its security support. Each end is a day,
-/// `YYYY-MM-DD`, and the support has ended on that day.
+/// A release and the ends of its security support. Each end is a day, `YYYY-MM-DD`, and the support
+/// has ended on that day.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SupportedRelease {
-    /// The release, as `os_release` prints it.
+    /// The release, as [`release_of`] gives it.
     pub release: &'static str,
-    /// The end of the free security support: LTS for Debian, standard security maintenance for
-    /// Ubuntu.
-    pub free_end: &'static str,
+    /// The name of the support that ends on `support_end`, as a finding says it.
+    pub support: &'static str,
+    /// The end of the security support that comes with the release: LTS for Debian, standard
+    /// security maintenance for Ubuntu, maintenance support for RHEL.
+    pub support_end: &'static str,
     /// The extended support programmes and the end of each, in time order. Empty when none exists.
     pub extended: &'static [(&'static str, &'static str)],
 }
@@ -41,23 +45,44 @@ const ELTS: &str = "Debian ELTS";
 const PRO: &str = "Ubuntu Pro";
 const LEGACY: &str = "Ubuntu Pro with the Legacy add-on";
 
+/// The page calls it an add-on of RHEL, under more than one name.
+const RHEL_EXTENDED: &str = "Red Hat extended life cycle support";
+
+/// A release whose support is free.
 const fn release(
     release: &'static str,
-    free_end: &'static str,
+    support_end: &'static str,
     extended: &'static [(&'static str, &'static str)],
 ) -> SupportedRelease {
     SupportedRelease {
         release,
-        free_end,
+        support: "free security support",
+        support_end,
         extended,
     }
 }
 
-/// The day on which the pages of [`SUPPORTED_RELEASES`] were read. A clock before it is wrong.
+/// A release of RHEL, whose updates need a subscription.
+const fn rhel(
+    release: &'static str,
+    support_end: &'static str,
+    extended: &'static [(&'static str, &'static str)],
+) -> SupportedRelease {
+    SupportedRelease {
+        release,
+        support: "maintenance support",
+        support_end,
+        extended,
+    }
+}
+
+/// The day on which the pages of Debian and Ubuntu in [`SUPPORTED_RELEASES`] were read. A clock
+/// before it is wrong, on every release.
 pub const RELEASES_READ_ON: &str = "2026-12-22";
 
 /// The table `supported_releases`, which `support_ended` reads. The dates come from the pages of
-/// the publishers, all read on [`RELEASES_READ_ON`]:
+/// the publishers. Those of Debian and Ubuntu were read on [`RELEASES_READ_ON`], and those of the Red
+/// Hat family on 2026-12-28:
 ///
 /// *   <https://www.debian.org/releases/> for Debian: "End of LTS" and "End of ELTS". The page
 ///     marks the end of ELTS of Debian 7 as approximate.
@@ -66,13 +91,19 @@ pub const RELEASES_READ_ON: &str = "2026-12-22";
 /// *   <https://ubuntu.com/project/docs/release-team/list-of-releases/> for Ubuntu 12.04 LTS and
 ///     the ended interim releases. It names only a month for 25.10 and for the end of the extended
 ///     support of 12.04.
+/// *   <https://access.redhat.com/product-life-cycles/api/v1/products?name=Red%20Hat%20Enterprise%20Linux>
+///     for RHEL: "Maintenance support" and the add-on for the extended life cycle.
+/// *   `SUPPORT_END` of `/etc/os-release` for Rocky Linux, in the packages
+///     `rocky-release-9.9-1.1.el9` and `rocky-release-10.3-1.1.el10` of
+///     <https://download.rockylinux.org/pub/rocky/>.
+/// *   <https://wiki.almalinux.org/release-notes/> for AlmaLinux. Its `SUPPORT_END` is one day later.
 ///
 /// An end that names only a month is the last day of that month.
 ///
 /// The table starts at Debian 7 and Ubuntu 12.04, because older releases have no
 /// `/etc/os-release`, so `os_release` prints no value for them.
 #[rustfmt::skip]
-pub const SUPPORTED_RELEASES: [SupportedRelease; 37] = [
+pub const SUPPORTED_RELEASES: [SupportedRelease; 43] = [
     release("debian 13", "2030-06-30", &[(ELTS, "2035-06-30")]),
     release("debian 12", "2028-06-30", &[(ELTS, "2033-06-30")]),
     release("debian 11", "2026-08-31", &[(ELTS, "2031-06-30")]),
@@ -110,7 +141,24 @@ pub const SUPPORTED_RELEASES: [SupportedRelease; 37] = [
     release("ubuntu 13.10", "2014-07-17", &[]),
     release("ubuntu 13.04", "2014-01-27", &[]),
     release("ubuntu 12.10", "2014-05-16", &[]),
+    rhel("rhel 10", "2035-05-31", &[(RHEL_EXTENDED, "2039-05-31")]),
+    rhel("rhel 9", "2032-05-31", &[(RHEL_EXTENDED, "2036-05-31")]),
+    release("rocky 10", "2035-05-31", &[]),
+    release("rocky 9", "2032-05-31", &[]),
+    release("almalinux 10", "2035-05-31", &[]),
+    release("almalinux 9", "2032-05-31", &[]),
 ];
+
+/// The release of the test range whose tests count for this release. The range does not run every
+/// release of the Red Hat family: another one with the same major number stands in for it. Every
+/// other release stands for itself. The table for people is in checks-library/README.md.
+pub fn range_release(release: &str) -> &str {
+    match release {
+        "rhel 9" | "almalinux 9" => "rocky 9",
+        "rhel 10" | "rocky 10" => "almalinux 10",
+        _ => release,
+    }
+}
 
 /// Whether the text is a real day in the form `YYYY-MM-DD`. Texts of this form sort in date order.
 fn is_day(text: &str) -> bool {
@@ -136,27 +184,29 @@ fn is_day(text: &str) -> bool {
     (1..=days).contains(&day)
 }
 
-/// The fields of the finding for a release whose free security support has ended on the day
-/// `today`, or `None` while it still runs: the release, the end of the free support, and each
-/// extended programme with its end. The day of an end counts as ended.
+/// The fields of the finding for a value of `os_release` whose security support has ended on the day
+/// `today`, or `None` while it still runs: the release, the end of the support, and each extended
+/// programme with its end. The day of an end counts as ended. The table has whole releases, so a
+/// minor release that gets no more updates is not found.
 ///
 /// A `today` that is no real day, or is before [`RELEASES_READ_ON`], is
 /// [`Unexpected::Clock`] for every release. A release that the table does not hold is
 /// [`Unexpected::Release`].
-pub(crate) fn support_ended(release: &str, today: &str) -> Result<Option<Vec<String>>, Unexpected> {
+pub(crate) fn support_ended(value: &str, today: &str) -> Result<Option<Vec<String>>, Unexpected> {
     if !is_day(today) || today < RELEASES_READ_ON {
         return Err(Unexpected::Clock);
     }
+    let release = release_of(value);
     let row = SUPPORTED_RELEASES
         .iter()
         .find(|row| row.release == release)
         .ok_or(Unexpected::Release)?;
-    if today < row.free_end {
+    if today < row.support_end {
         return Ok(None);
     }
     let mut fields = vec![
         release.to_string(),
-        format!("free security support ended {}", row.free_end),
+        format!("{} ended {}", row.support, row.support_end),
     ];
     if row.extended.is_empty() {
         fields.push("no extended support".to_string());
@@ -171,6 +221,7 @@ pub(crate) fn support_ended(release: &str, today: &str) -> Result<Option<Vec<Str
 #[cfg(test)]
 mod tests {
     use protocol::args::valid_distribution;
+    use protocol::release::Family;
 
     use super::*;
     use crate::compare::Comparison;
@@ -302,11 +353,12 @@ mod tests {
         for (i, row) in SUPPORTED_RELEASES.iter().enumerate() {
             let name = row.release;
             assert!(valid_distribution(name), "{name}");
+            assert!(Family::of(name).is_some(), "{name} has no family");
             assert!(
                 SUPPORTED_RELEASES[..i].iter().all(|r| r.release != name),
                 "{name} is repeated"
             );
-            let mut before = row.free_end;
+            let mut before = row.support_end;
             assert!(is_day(before), "{name} {before}");
             for (programme, end) in row.extended {
                 assert!(is_day(end), "{name} {end}");

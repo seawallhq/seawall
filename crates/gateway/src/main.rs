@@ -2697,7 +2697,8 @@ impl Gateway {
     /// interrupted run, the last target with a line is `partial` when a line of it is missing: it
     /// has no gate line, and not every check line and target line of its profile, or in a re-test of
     /// the checks of its `started` line, on its distribution (`check_flow::has_every_line`).
-    /// `no_checks` of a target is the state and the reason of its target line, or null. A target
+    /// `no_checks` of a target is the state and the reason of its target line, or null, and
+    /// `checks_without_rule` the number of its lines, absent when they have none. A target
     /// gets its first line after its whole batch, so one that was cut off during the batch is
     /// `not_run`.
     fn status(&self, corr: &str, target: Option<&str>, mut page: Option<&mut Page>) -> Value {
@@ -2786,12 +2787,14 @@ impl Gateway {
             let mut gate = Value::Null;
             let mut no_checks = Value::Null;
             let mut target_distribution = None;
+            let mut without_rule = None;
             for line in &own {
                 let RunLineBody::Result {
                     subject,
                     state,
                     reason,
                     distribution,
+                    checks_without_rule,
                     ..
                 } = &line.body
                 else {
@@ -2812,6 +2815,7 @@ impl Gateway {
                     Subject::Check(_) => {}
                 }
                 target_distribution = distribution.as_deref();
+                without_rule = without_rule.or(*checks_without_rule);
             }
             let cut_off = || {
                 let written = checked.keys().map(String::as_str).collect();
@@ -2844,14 +2848,18 @@ impl Gateway {
             } else {
                 "not_run"
             };
-            targets.push(json!({
+            let mut entry = json!({
                 "target": name,
                 "profile": profile,
                 "progress": progress,
                 "counts": counts,
                 "gate": gate,
                 "no_checks": no_checks,
-            }));
+            });
+            if let Some(number) = without_rule {
+                entry["checks_without_rule"] = json!(number);
+            }
+            targets.push(entry);
         }
         let mut answer = json!({
             "ok": true,

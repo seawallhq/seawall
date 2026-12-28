@@ -172,7 +172,7 @@ It does not mean the target is secure.
 | Topic | Decision | Source |
 | --- | --- | --- |
 | Supported systems | Linux servers reached over SSH | Author's preference |
-| Distributions | Debian 13, Debian 12, Ubuntu 24.04 LTS and Ubuntu 22.04 LTS. One check, `boot-os-supported`, runs on every Debian and Ubuntu release. [check_library.md](check_library.md), "Decisions", names the other releases, with what runs on each | Review. Owner (other releases) |
+| Distributions | Debian 13, Debian 12, Ubuntu 24.04 LTS and Ubuntu 22.04 LTS. One check, `boot-os-supported`, runs on every Debian and Ubuntu release and on RHEL, Rocky Linux and AlmaLinux 9 and 10. [check_library.md](check_library.md), "Decisions", names the other releases, with what runs on each | Review. Owner (other releases) |
 | Language | Rust for the tool and for the helper, a static binary ([check_library.md](check_library.md), "The Rust helper"). The helper was first a POSIX shell script | Author's preference (Rust). Owner (Rust helper) |
 | On each target | Two accounts for the SSH keys and two for services, the helper (a static Rust binary), sockets of systemd, a directory of saved states, temporary timers. No long-running program of Seawall: systemd holds the sockets and starts the helper for each call. | Review. Replaces the author's earlier "nothing installed" |
 | Checks | The tool's own checks, in the area files of the check library, built from closed lists | Author |
@@ -1000,6 +1000,7 @@ The other built-in checks are in [check_library_catalogue.md](check_library_cata
         So a target that only `boot-os-supported` checked, or that nothing checked, never counts as clean, also when the run ends between its two lines.
         A check line's `outputs` are `{"check":<id>,"class":<class>,"reason":<reason or null>,"items":[{"key","fields"}...],"results":[...],"os_release":<value or null>,"profile":<profile>,"reads":[<seq>...]}`, and a `not_checked` line with `requirement_not_met` adds `requirement`, the id of the required check.
         `profile` is the target's profile, or `requirement` for a check outside it that a check of the profile requires.
+        When checks of the library do not run on the release of the target, each of these lines, the target line too, adds `checks_without_rule`, their number ([check_library.md](check_library.md), "Changes to the gateway's check flow").
         `reads` holds the `seq` of the `read` lines of `os_release` and of the check's reads.
         `items` holds the items of a finding, and is empty for any other state.
         Each result is `{"fact":<fact>,"argument":<argument or null>,"value":<value or null>}`, one for each read of the check in read order.
@@ -1042,6 +1043,7 @@ The other built-in checks are in [check_library_catalogue.md](check_library_cata
     `counts` has the target's entries by state: `clean`, `finding`, `check_failed`, `not_checked` and `refused`.
     `gate` is `{"state","reason"}` of the target's gate line, or null.
     `no_checks` is `{"state","reason"}` of its target line, or null.
+    A target whose lines have `checks_without_rule` has the same key, and another target has none.
     `exit` is 0 when every check line so far counts as accepted by `counts_as_accepted` with no exception ([check_library.md](check_library.md), "Exit codes").
     A gate line or a target line is not accepted, and a `stopped` or `interrupted` run gives 1.
     In a run of `retest`, `profile` is null, and `exit` is 0 only when every line is `clean`.
@@ -1065,6 +1067,7 @@ The other built-in checks are in [check_library_catalogue.md](check_library_cata
     `time` is that of the `complete` line.
     `no_checks` is null, or `{"state","reason"}` of the gate line or the target line, or `not_checked` with `no_complete_run`.
     When no complete run counts for the target, `profile`, `corr` and `time` are null.
+    `checks_without_rule` is there as in `status`.
     `by_area` and `by_exposure` hold, for each area and exposure with a line, the counts `clean`, `finding`, `check_failed` and `not_checked`.
     `findings` holds `{"check","rank","items"}` for each finding, with `items` the number of its items, by rank and then check id.
     The rank is 1 for the exposure `initial-access`, 2 for `privilege-escalation`, 3 for `detection` and 4 for `hardening`.
@@ -2112,6 +2115,7 @@ Crate order, each depending only on those before it: `evidence`.
     *   `check [--target <name>] [--profile <name>] [--socket <path>]`, default `/run/seawall/gateway.sock`, sends `{"op":"check"}`, with `target` and `profile` when given.
         The gateway answers at once, within a read timeout of 60 seconds and a response line of at most 1 MiB, and the command prints `run: <corr>`.
         It then sends `{"op":"status","corr"}` at once and every 2 seconds, each on its own connection with a read timeout of 600 seconds and a response line of at most 1 MiB, and prints each target's line when the target is done: `<target> <profile> clean=<n> finding=<n> check_failed=<n> not_checked=<n>`, with the reason of `no_checks` after the counts when it is not null, `<target> <profile> <gate state> <reason>` for a target that the gate stopped, `<target> <profile> partial clean=<n> ...` with the four counts for a target that is `partial`, or `<target> <profile> <progress>`.
+        After the line of a target with `checks_without_rule`, it prints `<target> <n> checks of the library have no rule for this release`.
         When the run has ended, it reads the pages of `status` with `results` for each target that is done or `partial`, with a response line of at most 25 MiB, and prints `<target> <check> <state> [<reason>]` for each entry, with `-` for the null `check` of a gate entry or a target line, then the last fingerprint.
         An answer to `status` has a string `corr` and `state`, `exit` 0 or 1, `targets` objects with a string `target` and `progress`, and entries with a string `target`, a string or null `check`, a string `state` and a string or null `reason`.
         `results` is passed through.
@@ -2150,6 +2154,8 @@ Crate order, each depending only on those before it: `evidence`.
         The command does not compare the profile or the host of a run as `report` does, and a target that no run named is not shown.
         Exit 0 says nothing about such a target, also with an empty record, and `report` lists every target of the scope file.
         It prints `<target> <check> <state> [<reason>]` for each pair, sorted by target and then check id, with `outputs.reason` as the reason, and the last fingerprint of the record read (JSON `checks`, each with `target`, `check`, `state`, `reason`, `seq` and `time`, with `check` null for a target line, for `no_complete_run` and for `not_in_scope`, and `scope_error`).
+        Before the first line of a target, it prints `<target> <n> checks of the library have no rule for this release` when the newest kept line with a known release has `checks_without_rule` (JSON `checks_without_rule`, target to number, only when a target has one).
+        A target that is not in the scope file has no number.
         A record that does not verify gives a reason of the record and no state.
         The exit code is 0 when every pair that counts is `clean`, also with no pair, and 1 otherwise, so also for `no_complete_run`.
         `status --run <corr> [--results --target <name>] [--socket <path>]` sends one `status` request to the gateway instead and prints `run <corr> <state>`, the target lines of `check`, the result lines of the target with `--results`, and the fingerprint.
@@ -2159,6 +2165,7 @@ Crate order, each depending only on those before it: `evidence`.
         `--run` with `--record` is a usage error.
     *   `report [--target <name>] [--socket <path>]`, in `crates/cli/src/commands/report.rs`, sends `{"op":"report"}`, with `target` when given, with a read timeout of 60 seconds and a response line of at most 16 MiB.
         For each target it prints `<target> <profile> clean=<n> finding=<n> check_failed=<n> not_checked=<n> time=<time>`, or `<target> <profile> <state> <reason> time=<time>` for a target with `no_checks`, with `-` for a null profile and time.
+        For a target with `checks_without_rule`, the line of `check` with the number follows.
         Then it prints `<target> <check> rank=<n> items=<n>` for each finding, `<target> exposure <exposure>` with the four counts for each exposure by rank, and `<target> area <area>` with the four counts for each area by name, and last the fingerprint.
         Only a run with the profile that the scope file gives the target counts, so a `check --profile` with another profile changes nothing here.
         A finding that was fixed after the run still shows until the next `check`, and a weakness that `retest` found again after the run does not show until then.

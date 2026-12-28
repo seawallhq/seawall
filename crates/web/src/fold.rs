@@ -586,7 +586,7 @@ impl Fold {
                     lines: targets.iter().map(|t| (t.name.clone(), 0)).collect(),
                 });
             }
-            StepBody::Result { target, line } => {
+            StepBody::Result { target, line, .. } => {
                 let Some(open) = open.as_mut().filter(|open| open.corr == step.corr) else {
                     return;
                 };

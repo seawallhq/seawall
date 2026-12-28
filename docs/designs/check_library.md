@@ -119,7 +119,7 @@ A full run of one target on the `strict` profile reads about 250 distinct facts 
 *   No change that needs a reboot to take effect: kernel command line, bootloader password, audit immutable mode, partitioning.
     They stay human-only.
 *   No CIS text in the repository or in the tool's output, and no claim of compliance or certification ([check_library_profiles.md](check_library_profiles.md)).
-*   No other distribution than Debian 13, 12 and 11 and Ubuntu 26.04, 24.04, 22.04 and 20.04 LTS, except that `boot-os-supported` runs on every Debian and Ubuntu release.
+*   No other distribution than Debian 13, 12 and 11 and Ubuntu 26.04, 24.04, 22.04 and 20.04 LTS, except that `boot-os-supported` runs on every Debian and Ubuntu release and on RHEL, Rocky Linux and AlmaLinux 9 and 10.
     "Decisions" says what runs on each, and "What the check library changes" gives the Status.
 *   No desktop, GUI or smart-card rules.
     Seawall's targets are servers.
@@ -287,7 +287,7 @@ The journeys of custom profiles, exceptions, benchmarks and packages are in the 
 | Topic | Decision | Source |
 | --- | --- | --- |
 | Builds on | The base design: its gateway, executor, record and fix flow | Owner |
-| Distributions | Debian 13, Debian 12, Ubuntu 24.04 LTS and Ubuntu 22.04 LTS, then Ubuntu 26.04 LTS, Debian 11 and Ubuntu 20.04 LTS. The helper runs on Debian 11 and Ubuntu 20.04 LTS too. `boot-os-supported` runs on every Debian and Ubuntu release | Base design. Q7. "Decided on 2026-12-22" |
+| Distributions | Debian 13, Debian 12, Ubuntu 24.04 LTS and Ubuntu 22.04 LTS, then Ubuntu 26.04 LTS, Debian 11 and Ubuntu 20.04 LTS. The helper runs on Debian 11 and Ubuntu 20.04 LTS too. `boot-os-supported` runs on every Debian and Ubuntu release, and on RHEL, Rocky Linux and AlmaLinux 9 and 10. Release 8, CentOS Stream, Fedora, Oracle Linux and Amazon Linux get the answer of an unknown distribution | Base design. Q7. "Decided on 2026-12-22" |
 | Helper | One static Rust binary per architecture, same modes, arguments and exit codes as the shell helper, plus exit 3 for `apply` | Q1 |
 | Helper dependencies | `std`, `rustix`, `sha2`, `ed25519-dalek` and `crates/protocol`. `#![forbid(unsafe_code)]` in its own code. `panic = "abort"` | Owner. `ed25519-dalek` follows from signed plans |
 | Shared crate | `crates/protocol`: facts, argument rules, value forms, output limits, step types, tables, health types, parsers, Debian version order, the plan block and its signature check, exit codes. `std`, `sha2` and `ed25519-dalek` | Owner |
@@ -2147,6 +2147,7 @@ The loader takes the keys `refs` and `refs_reason` of a check.
 It refuses the key `evaluator` as unknown, and the step types and table keys that "Staging" names as refused.
 `src/tables.rs` holds the lists that a check repeats in its area file, `MANAGEMENT_PORTS` and `EXPECTED_LISTENERS`, and its tests hold the area files equal to them.
 It also holds `SUPPORTED_RELEASES`, the ends of support that the comparison `support_ended` reads, and a test holds each release that a check lists to a row of it.
+Its function `range_release` names the release of the range that stands in for another one.
 The example below shows the form only.
 
 A check is a `[[check]]` entry of an area file.
@@ -2285,21 +2286,25 @@ Facts arrive normalised, so no comparison parses a file:
 | `any_line`, `no_line` | Any line, or no line, matches every field comparison of the table, by field number. A field comparison is one of the comparisons above, or a list of one or more of them that must all match. The item of `any_line` is field 1 of the line. For `pam_stack` it is the service, with all matching rules as its fields. For `file_meta` it is the path id of the read. For `package_versions` it is `<name>:<architecture>`, because a package can be installed for several architectures. For `sudo_rules`, `apt_sources` and `apt_sources_unsigned` it is the whole line, because many rules share the file in field 1, and many sources the type. A false one settles the line, also when another cannot read its field, such as `int_above` on `unset`. A line without a field of the table is `unexpected_value`. A value of exactly `none` has no line |
 | `not_empty` | The fact printed a line other than `none` |
 | `duplicate_field` | Two lines share the value of the given field. A value of exactly `none` has no line |
-| `support_ended` | `os_release` only, written `support_ended = true`: the free security support of the release has ended on the day of the check, by the table `supported_releases` |
+| `support_ended` | `os_release` only, written `support_ended = true`: the security support of the release has ended on the day of the check, by the table `supported_releases` |
 | `version_below` | Packages only: the installed version is below the given Debian version. The base design's `package-below-fixed` keeps it with its written fixed versions until [check_library_advisories.md](check_library_advisories.md) replaces that check's `read` with `evaluator = "advisories_below_fixed"`, so no comparison reads advisory data |
 
 That makes 22 comparisons.
 
 `support_ended` compares the day of the check with the table `supported_releases` of [check_library_catalogue.md](check_library_catalogue.md):
 
-*   The table gives the end date of the free support of each release, from the publisher's own page, and each extended support programme with its end.
+*   The table gives the end date of the support of each release, from the publisher's own page or package, and each extended support programme with its end.
     The state is `clean` before that date, and `finding` from that date on.
 *   For Debian, the free support ends with LTS.
     A separate group does that work, and it covers fewer architectures and packages.
     For Ubuntu, it ends with standard security maintenance.
     Ubuntu Pro is not free support here, because a server gets it only after a person attaches the server to a subscription, and the tool cannot see that.
+    For Rocky Linux and AlmaLinux, it ends with the security support of the major release.
+*   For RHEL, the date is the end of the maintenance support.
+    Its updates need a subscription, so the finding does not call the support free.
+*   For these three, the comparison takes the major release of the value, so it does not find a minor release that gets no more updates.
 *   The item of a finding has the key `os_release`.
-    Its fields are the release, `free security support ended <date>`, then `<programme> until <date>` or `<programme> ended <date>` for each programme, or `no extended support`.
+    Its fields are the release, `free security support ended <date>`, or `maintenance support ended <date>` for RHEL, then `<programme> until <date>` or `<programme> ended <date>` for each programme, or `no extended support`.
 *   A Debian or Ubuntu release that is not in the table is `check_failed` with `release_unknown`.
 *   The day is the UTC day of the tool's machine.
     The gateway passes it to the evaluation as text, so a test sets any day.
@@ -2391,12 +2396,20 @@ The catalogue holds the row of each check.
 1.  **Each check names its distributions.** A check runs only on the `os_release` values it lists, and writes no line elsewhere.
     Only a check that reads nothing but `os_release` can name every release of a distribution, with a pattern.
     Today that is `boot-os-supported`.
+    It lists the releases of RHEL, Rocky Linux and AlmaLinux by name, because a pattern also covers release 8, which then gets a `check_failed` line.
+    The helper prints the whole `VERSION_ID`, such as `rocky 9.9`, and the record keeps it.
+    `release_of` of `crates/protocol/src/release.rs` gives the release that a check lists, `rocky 9`.
+    Each reader of the value calls it, and a version of an unexpected form matches no release.
     An expected value that differs between distributions is written in `finding_when_by_distribution`.
 2.  **Default-machine expectations.** The range's `default` machine of each distribution is the pinned cloud image with only the helper and its accounts installed.
     The range test runs every check on it and compares the states with `checks-library/expected/<distribution>.toml`.
     A new image, a new snapshot or a changed check that changes a state fails the `integration` job until the file changes in the same pull request.
 3.  **Planted and clean machines.** Each check is planted on the `planted` machine and made clean on the `clean` machine of every distribution it lists.
     A check with a pattern has its plants on the releases of the range: `debian 13`, `debian 12`, `ubuntu 24.04` and `ubuntu 22.04`.
+    The range does not run every release of the Red Hat family.
+    `rocky 9` stands in for `rhel 9` and `almalinux 9`, and `almalinux 10` for `rhel 10` and `rocky 10`.
+    The plant and the expected state of the check are then those of the stand-in, and [checks-library/README.md](../../checks-library/README.md) shows the table to a person.
+    The machines of the two stand-ins are not built yet, and a list in `crates/checks/tests/plant_tests.rs` names each check that waits for them.
 4.  **A weekly drift job.** `.github/workflows/drift.yml` runs once a week and on demand, with `permissions: contents: read, issues: write`.
     It runs `range/up.sh --drift`, which boots the newest release build of each cloud image with the current distribution archive as the `default` machines only, and `seawall-range-test --case default-expected`.
     A difference fails the run, and the job then opens or updates one GitHub issue titled "Distribution drift" that names the checks, so a maintainer is notified.
@@ -2421,6 +2434,11 @@ A target gets the target line when no check of it has a line, or when a check of
 The target line is one `check` line with state `not_checked`, reason `no_checks_for_distribution` and `{"check":null,"checks":0,"reason":"no_checks_for_distribution","os_release":<value>}`.
 It comes before the check lines of the target, so a run that ends between them leaves `not_checked` and never `clean` alone.
 So every answer has a fingerprint, and a target on which only `boot-os-supported` ran does not count as clean.
+Each `check` line of a target, the target line too, has `checks_without_rule` when checks of the whole library do not run on its release: their number, whatever the profile of the run is.
+At 0, and without a known distribution, the key is absent.
+The gateway records the number, because a later library can have more rules.
+A number computed later then makes an old run look better than it was.
+`status` of a run, `report` and the command line show it for each target, and it changes no state and no `exit`.
 A target whose `os_release` is not known gets `check_failed` with `no_distribution` on every check.
 `fix_plan` then makes no further call to that target, and each read of its checks has the detail "not tried without a distribution".
 The batch of a run is sent whole before the distribution is known, so its reads are made.

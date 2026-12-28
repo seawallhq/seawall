@@ -13,7 +13,7 @@ use std::path::Path;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use checks::Library;
+use checks::{Fact, Library};
 use serde_json::{Map, Value};
 
 use crate::commands::check::{cannot_tell_place, check_check_item, check_line};
@@ -42,6 +42,10 @@ const PAGE_LIMITS: Limits = Limits {
 /// The most lines of one target that the command line takes from a gateway. A library has some
 /// hundred checks.
 const MAX_TARGET_LINES: u64 = 10_000;
+
+/// The key of the number of checks that have no rule for the release of a target, in the lines of the
+/// record and in the answers of the gateway.
+pub(crate) const WITHOUT_RULE: &str = "checks_without_rule";
 
 /// How long the command line reads the pages of `targets` targets before it gives up: one hour,
 /// plus one request at its read timeout for each target.
@@ -333,8 +337,9 @@ pub(crate) fn parse_run_status(line: &[u8]) -> Result<RunStatus, String> {
 }
 
 /// Checks the form of an accepted answer to `status` of a run: a string `corr` and `state`,
-/// `exit` 0 or 1, a `targets` array of objects with a string `target` and `progress`, and,
-/// when there, a `lines` array of entries in the form of a `check` answer.
+/// `exit` 0 or 1, a `targets` array of objects with a string `target` and `progress` and, when
+/// there, a number `checks_without_rule`, and, when there, a `lines` array of entries in the form of
+/// a `check` answer.
 fn check_run_status(map: Map<String, Value>) -> Result<RunStatus, String> {
     if !map.get("corr").is_some_and(Value::is_string)
         || !map.get("state").is_some_and(Value::is_string)
@@ -352,6 +357,9 @@ fn check_run_status(map: Map<String, Value>) -> Result<RunStatus, String> {
             || !item.get("progress").is_some_and(Value::is_string)
         {
             return Err("a target of the run has no string target or progress".into());
+        }
+        if item.get(WITHOUT_RULE).is_some_and(|n| !n.is_u64()) {
+            return Err(format!("a target of the run has no valid {WITHOUT_RULE}"));
         }
     }
     if let Some(lines) = map.get("lines") {
@@ -401,6 +409,26 @@ pub(crate) fn target_text(item: &Value) -> String {
     }
 }
 
+/// The text line of a target on whose release checks of the library have no rule.
+pub(crate) fn without_rule_text(target: &str, number: u64) -> String {
+    let checks = match number {
+        1 => "1 check of the library has",
+        _ => &format!("{number} checks of the library have"),
+    };
+    format!("{target} {checks} no rule for this release")
+}
+
+/// The text lines of a target of a run: [`target_text`], then [`without_rule_text`] when the target
+/// has a number.
+pub(crate) fn target_lines(item: &Value) -> Vec<String> {
+    let number = item.get(WITHOUT_RULE).and_then(Value::as_u64);
+    let without_rule = number.map(|n| without_rule_text(str_of(item.get("target")), n));
+    [Some(target_text(item)), without_rule]
+        .into_iter()
+        .flatten()
+        .collect()
+}
+
 /// `status --run <corr>`: one `status` request to the gateway, or one for each page of the
 /// results of a target. It prints `run <corr> <state>`, each target's line and, with a target,
 /// that target's lines, and exits with the run's `exit`.
@@ -436,7 +464,7 @@ pub(crate) fn run(socket: &Path, corr: &str, target: Option<&str>, as_json: bool
 fn head(status: &RunStatus) -> Vec<String> {
     let corr = str_of(status.0.get("corr"));
     let mut lines = vec![format!("run {corr} {}", status.state())];
-    lines.extend(status.targets().iter().map(target_text));
+    lines.extend(status.targets().iter().flat_map(target_lines));
     lines
 }
 
@@ -509,6 +537,9 @@ struct Latest {
     /// The targets with a full check: a complete run of `check` gave them check lines and no target
     /// line. A later complete run that gives the target line takes a target out again.
     fully_checked: BTreeSet<String>,
+    /// The number of checks with no rule for the release of each target, from its newest check line
+    /// with a known distribution. A target whose line has no number is not here.
+    without_rule: BTreeMap<String, u64>,
     /// The built-in library, or `None` when it does not load.
     library: Option<Library>,
 }
@@ -520,6 +551,7 @@ impl Latest {
             named: BTreeSet::new(),
             open: None,
             fully_checked: BTreeSet::new(),
+            without_rule: BTreeMap::new(),
             library,
         }
     }
@@ -611,6 +643,14 @@ impl Latest {
             self.states
                 .remove(&(target.to_string(), TARGET_LINE.to_string()));
         }
+        let outputs = &line["outputs"];
+        let release = outputs["os_release"].as_str();
+        if release.is_some_and(|value| Fact::OsRelease.can_print(value)) {
+            match outputs[WITHOUT_RULE].as_u64() {
+                Some(number) => self.without_rule.insert(target.to_string(), number),
+                None => self.without_rule.remove(target),
+            };
+        }
         let reason = line.pointer("/outputs/reason").and_then(Value::as_str);
         let place = cannot_tell_place(reason, line.pointer("/outputs/results"));
         self.states.insert(
@@ -650,11 +690,14 @@ impl Latest {
                 (target.clone(), TARGET_LINE.to_string()),
                 CheckState::of_target("not_in_scope"),
             );
+            self.without_rule.remove(target);
         }
     }
 
     /// The outcome: one line per pair and per target with no full check, exit 0 when every one is
-    /// `clean`. The JSON of a target line has `check` null, as in `check --json`. With the target
+    /// `clean`. Before the first line of a target stands its number of checks with no rule for its
+    /// release, when it has one, and the JSON has these numbers by target. The JSON of a target line
+    /// has `check` null, as in `check --json`. With the target
     /// names of the scope file, the lines of any other target do not count for the exit code. With
     /// the reason why the file cannot be read, every line counts, and the outcome gives the reason.
     fn outcome(
@@ -674,7 +717,12 @@ impl Latest {
         let mut lines = Vec::new();
         let mut checks = Vec::new();
         let mut all_clean = true;
+        // The number of a target comes before its first line.
+        let mut numbers = self.without_rule.clone();
         for ((target, check), entry) in self.states {
+            if let Some(number) = numbers.remove(&target) {
+                lines.push(without_rule_text(&target, number));
+            }
             let counts = scope.as_ref().is_none_or(|scope| scope.contains(&target));
             all_clean &= !counts || entry.state == "clean";
             let text = format!("{target} {check} {}", entry.state);
@@ -696,14 +744,16 @@ impl Latest {
         if let Some(detail) = &scope_error {
             lines.push(format!("scope file unreadable: {detail}"));
         }
-        let mut outcome = Outcome::success(
-            vec![
-                ("checks", Value::from(checks)),
-                ("scope_error", Value::from(scope_error)),
-            ],
-            lines,
-            Some(fingerprint),
-        );
+        let mut fields = vec![
+            ("checks", Value::from(checks)),
+            ("scope_error", Value::from(scope_error)),
+        ];
+        if !self.without_rule.is_empty() {
+            let numbers = self.without_rule.into_iter();
+            let numbers: Map<String, Value> = numbers.map(|(t, n)| (t, n.into())).collect();
+            fields.push((WITHOUT_RULE, Value::from(numbers)));
+        }
+        let mut outcome = Outcome::success(fields, lines, Some(fingerprint));
         outcome.code = if all_clean { 0 } else { 1 };
         outcome
     }
@@ -1272,6 +1322,51 @@ mod tests {
         }
     }
 
+    /// The newest line of a known release sets the number of a target or takes it away.
+    #[test]
+    fn status_shows_the_number_of_checks_with_no_rule() {
+        const LINE: &str = "web-1 256 checks of the library have no rule for this release";
+        const ONE: &str = "web-1 1 check of the library has no rule for this release";
+        let line = |release: Value, number: Value| {
+            let mut line = clean("web-1");
+            line["outputs"]["os_release"] = release;
+            line["outputs"][WITHOUT_RULE] = number;
+            line
+        };
+        let rocky = || line("rocky 9.9".into(), 256.into());
+        let cases = [
+            (vec![rocky()], Some((LINE, 256))),
+            (
+                vec![rocky(), line("rocky 9.9".into(), 1.into())],
+                Some((ONE, 1)),
+            ),
+            (vec![rocky(), line("debian 13".into(), Value::Null)], None),
+            // A target whose release was not read keeps its number.
+            (
+                vec![rocky(), line(Value::Null, Value::Null)],
+                Some((LINE, 256)),
+            ),
+        ];
+        for (lines, want) in cases {
+            let o = outcome_of(&complete("r1", &["web-1"], &lines));
+            let text = want.map(|(text, _)| text);
+            assert_eq!(
+                o.lines,
+                text.into_iter().chain([CLEAN_1]).collect::<Vec<_>>()
+            );
+            let numbers = want.map(|(_, n)| serde_json::json!({ "web-1": n }));
+            assert_eq!(o.json.get(WITHOUT_RULE), numbers.as_ref());
+            assert_eq!(o.code, 0);
+        }
+        // A target outside the scope file.
+        let mut latest = built_in();
+        let lines = complete("r1", &["web-1"], &[rocky()]);
+        lines.iter().for_each(|line| latest.add(line));
+        let o = latest.outcome(Some(Ok(BTreeSet::new())), FP.to_string());
+        assert_eq!(o.lines, ["web-1 - not_checked not_in_scope", CLEAN_1]);
+        assert_eq!(o.json.get(WITHOUT_RULE), None);
+    }
+
     #[test]
     fn the_form_of_the_status_of_a_run() {
         let ok = format!(
@@ -1292,6 +1387,10 @@ mod tests {
                 r#""targets":{}"#,
             ),
             ok.replace(r#""progress":"checking""#, r#""progress":1"#),
+            ok.replace(
+                r#""progress":"checking""#,
+                r#""progress":"checking","checks_without_rule":"256""#,
+            ),
             ok.replace(
                 r#""fingerprint""#,
                 r#""lines":[{"target":"web-1"}],"fingerprint""#,

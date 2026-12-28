@@ -6,7 +6,8 @@
 //! [`sshsig`] checks the approver's `SSHSIG` signature over it or over a domain state. [`SIGNED_PLANS_REQUIRED`] says
 //! that the helper's `apply` refuses a plan that comes with no signature. [`recipe`] describes each
 //! fix as a list of actions, which the helper carries out, and [`by_hand`] writes the same actions as
-//! commands for a person. [`batch`] holds the input
+//! commands for a person. [`release`] gives the family of a distribution and the release that the
+//! rules use. [`batch`] holds the input
 //! rules and the output framing of the helper's `inspect batch`. [`frames`] holds the frames between
 //! the front part that an SSH key starts and the services behind the sockets.
 //!
@@ -27,6 +28,7 @@ pub mod frames;
 pub mod parse;
 pub mod plan_block;
 pub mod recipe;
+pub mod release;
 pub mod sshsig;
 pub mod steps;
 pub mod sums;

@@ -28,6 +28,7 @@ use checks::{
 use serde_json::{Value, json};
 
 use gateway::read::ReadError;
+use protocol::release::release_of;
 
 use crate::fix_flow::sha256_hex;
 
@@ -274,7 +275,7 @@ where
             reader.read(&key);
         }
     }
-    evaluate(order, &reader.values, None, today)
+    evaluate(library, order, &reader.values, None, today)
 }
 
 /// Runs the checks on one target from the results of one batch: `reads` as [`batch_reads`] gives
@@ -302,7 +303,13 @@ pub fn run_batch(
         }))
         .collect();
     let given: BTreeSet<&str> = checks.iter().map(|c| c.id()).collect();
-    evaluate(order, &values, profile.map(|name| (name, &given)), today)
+    evaluate(
+        library,
+        order,
+        &values,
+        profile.map(|name| (name, &given)),
+        today,
+    )
 }
 
 /// Whether a run of these checks gives the target line on this distribution: no check of the run
@@ -341,14 +348,14 @@ pub fn has_every_line(
     expected == *written && target_line == gets_target_line(&order, distribution)
 }
 
-/// The distribution of a target from its `os_release` read: `None` for a failed read and for
-/// a value that `os_release` cannot print.
+/// The distribution of a target from its `os_release` read, as the checks name it
+/// ([`release_of`]): `None` for a failed read and for a value that `os_release` cannot print.
 fn distribution(os_release: &Result<String, Failure>) -> Option<String> {
     os_release
         .as_ref()
         .ok()
         .filter(|v| Fact::OsRelease.can_print(v))
-        .cloned()
+        .map(|v| release_of(v).to_string())
 }
 
 /// The largest value that a record line holds whole.
@@ -369,8 +376,10 @@ pub fn add_value(entry: &mut Value, value: &str) {
 /// Evaluates the checks in this order from the read values. `profile` is the profile of the run
 /// and the ids of its checks, or `None` for lines with no `profile`. The target line comes first, so
 /// a run that ends between two lines never leaves a `clean` line alone on a target that was not
-/// checked.
+/// checked. When checks of the whole library do not run on the distribution, each line has their
+/// number as `checks_without_rule`, whatever the profile is.
 fn evaluate(
+    library: &Library,
     order: Vec<&Check>,
     values: &BTreeMap<ReadKey, Result<String, Failure>>,
     profile: Option<(&str, &BTreeSet<&str>)>,
@@ -385,6 +394,9 @@ fn evaluate(
     });
     // A value that os_release cannot print is no distribution: every check is check_failed.
     let distribution = distribution(&os_release);
+    let without_rule = distribution
+        .as_deref()
+        .map_or(0, |d| library.without_rule(d));
     let outcomes: BTreeMap<ReadKey, ReadOutcome> = values
         .iter()
         .map(|(key, value)| {
@@ -409,6 +421,7 @@ fn evaluate(
         if let Some((name, _)) = profile {
             outputs["profile"] = json!(name);
         }
+        add_without_rule(&mut outputs, without_rule);
         lines.push(Line {
             check: None,
             state: State::NotChecked.as_str(),
@@ -479,6 +492,7 @@ fn evaluate(
             outputs["profile"] = json!(mark);
         }
         add_os_release(&mut outputs, &os_release);
+        add_without_rule(&mut outputs, without_rule);
         let mut reads = vec![os_release_key.clone()];
         reads.extend(needed.into_iter().filter(|key| *key != os_release_key));
         lines.push(Line {
@@ -521,6 +535,14 @@ fn add_os_release(outputs: &mut Value, os_release: &Result<String, Failure>) {
             outputs["os_release_reason"] = json!(failure.reason);
             outputs["os_release_detail"] = json!(failure.detail);
         }
+    }
+}
+
+/// Adds the number of checks of the library that have no rule for the release of the target, when
+/// there is one. The record keeps the number, because a later library would give another one.
+fn add_without_rule(outputs: &mut Value, number: usize) {
+    if number > 0 {
+        outputs["checks_without_rule"] = json!(number);
     }
 }
 
@@ -876,6 +898,19 @@ mod tests {
         }
     }
 
+    /// The checks of the library that do not list this release, counted from their lists.
+    fn not_listed(library: &Library, release: &str) -> usize {
+        let every = format!("{} *", release.split_once(' ').unwrap().0);
+        let checks = library.profile("strict").unwrap().into_iter();
+        checks
+            .filter(|c| {
+                !c.distributions()
+                    .iter()
+                    .any(|d| *d == release || *d == every)
+            })
+            .count()
+    }
+
     #[test]
     fn another_distribution_gives_the_target_line() {
         let library = library();
@@ -894,6 +929,7 @@ mod tests {
                     "checks": 0,
                     "reason": "no_checks_for_distribution",
                     "os_release": "debian 10",
+                    "checks_without_rule": not_listed(&library, "debian 10"),
                 }),
                 reads: vec![os_release_key()],
             }]
@@ -1608,7 +1644,7 @@ read = [{ fact = "ssh_password_login", finding_when = { equals = "enabled" } }]
             let written = written.iter().copied().collect();
             has_every_line(&library, &checks, distribution, &written, target_line)
         };
-        for release in ["ubuntu 26.04", "debian 10", "debian 99"] {
+        for release in ["ubuntu 26.04", "debian 10", "debian 99", "rocky 9"] {
             assert!(every(Some(release), &[RELEASE], true), "{release}");
             assert!(!every(Some(release), &[RELEASE], false), "{release}");
             assert!(!every(Some(release), &[], true), "{release}");
@@ -1699,6 +1735,42 @@ read = [{ fact = "ssh_password_login", finding_when = { equals = "enabled" } }]
             .unwrap_err();
         assert_eq!(error.detail(), "form");
         assert!(error.to_string().contains("is reserved"), "{error}");
+    }
+
+    /// The number counts the whole library, and the record keeps the whole version of the release.
+    #[test]
+    fn each_line_has_the_number_of_checks_with_no_rule_for_the_release() {
+        // `base` is outside the profile of the run, and `other` has no rule for Ubuntu 24.04.
+        let text = REQUIRES.replace(
+            "distributions = [\"debian 13\"]",
+            "distributions = [\"debian 13\", \"ubuntu 24.04\"]",
+        ) + "\n[[check]]\nid = \"other\"\ntitle = \"Password login is off\"\nadvice = \"Some advice.\"\ndistributions = [\"debian 13\"]\nread = [{ fact = \"ssh_password_login\", finding_when = { equals = \"enabled\" } }]\n";
+        let made_up = Library::parse_area("ssh", &text).unwrap();
+        for (release, number) in [("ubuntu 24.04", Some(1)), ("debian 13", None)] {
+            let mut fake = Fake::new(&[("os_release", Ok(release))]);
+            let lines = run_ids(&made_up, &["needs-base"], &mut fake);
+            assert_eq!(lines.len(), 2, "{release}");
+            for line in lines {
+                let found = line.outputs.get("checks_without_rule").cloned();
+                assert_eq!(found, number.map(|n: u64| json!(n)), "{release}");
+            }
+        }
+
+        let library = library();
+        let checks = library.profile("baseline").unwrap();
+        let reads = batch_reads(&library, &checks);
+        let results = batch_results(&reads, &[("os_release", Ok("rocky 9.9"))]);
+        let lines = run_batch(&library, &checks, Some("baseline"), &reads, results, TODAY);
+        assert_eq!(
+            states(&lines),
+            [(None, "not_checked"), (Some(RELEASE), "clean")]
+        );
+        for line in &lines {
+            let number = &line.outputs["checks_without_rule"];
+            assert_eq!(*number, not_listed(&library, "rocky 9"));
+            assert_eq!(line.outputs["os_release"], "rocky 9.9");
+        }
+        assert_eq!(lines[1].outputs["results"][0]["value"], "rocky 9.9");
     }
 
     #[test]

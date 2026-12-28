@@ -5,14 +5,16 @@ mod common;
 use std::collections::BTreeMap;
 
 use checks::{Context, Evaluation, Fact, library};
+use protocol::release::release_of;
 
 use common::{built_in, complete, get, item, key};
 
-/// The evaluation of `boot-os-supported` on a target of this release, on the day `today`.
-fn support_on(release: &str, today: &str) -> Evaluation {
+/// The evaluation of `boot-os-supported` on a target with this value of `os_release`, on the day
+/// `today`.
+fn support_on(value: &str, today: &str) -> Evaluation {
     get(&built_in(), "boot-os-supported").evaluate(&Context {
-        distribution: Some(release),
-        reads: &BTreeMap::from([(key(Fact::OsRelease, &[]), complete(release))]),
+        distribution: Some(release_of(value)),
+        reads: &BTreeMap::from([(key(Fact::OsRelease, &[]), complete(value))]),
         requirements: &BTreeMap::new(),
         today,
     })
@@ -24,7 +26,7 @@ fn a_release_past_its_free_support_is_a_finding() {
         let e = support_on(release, today);
         assert_eq!(e.state, library::State::Finding, "{release} {today}");
         assert_eq!(e.reason, None, "{release} {today}");
-        let fields: Vec<&str> = std::iter::once(release)
+        let fields: Vec<&str> = std::iter::once(release_of(release))
             .chain(fields.iter().copied())
             .collect();
         assert_eq!(e.items, [item("os_release", &fields)], "{release} {today}");
@@ -96,6 +98,27 @@ fn a_release_past_its_free_support_is_a_finding() {
             "no extended support",
         ],
     );
+    // The Red Hat family, also with a minor release.
+    const NINE: (&str, &str) = ("2032-05-30", "2032-05-31");
+    const TEN: (&str, &str) = ("2035-05-30", "2035-05-31");
+    for (release, (before, end), support, extended) in [
+        ("rhel 9", NINE, "maintenance", Some("2036-05-31")),
+        ("rhel 9.9", NINE, "maintenance", Some("2036-05-31")),
+        ("rhel 10", TEN, "maintenance", Some("2039-05-31")),
+        ("rocky 9", NINE, "free security", None),
+        ("rocky 9.9", NINE, "free security", None),
+        ("rocky 10", TEN, "free security", None),
+        ("almalinux 9", NINE, "free security", None),
+        ("almalinux 10", TEN, "free security", None),
+        ("almalinux 10.3", TEN, "free security", None),
+    ] {
+        clean(release, before);
+        let extended = extended.map_or("no extended support".to_string(), |end| {
+            format!("Red Hat extended life cycle support until {end}")
+        });
+        let ended = format!("{support} support ended {end}");
+        finding(release, end, &[&ended, &extended]);
+    }
     // The day before an end, the day of the end and the day after.
     clean("ubuntu 22.04", "2027-05-30");
     for today in ["2027-05-31", "2027-06-01"] {
@@ -135,11 +158,11 @@ fn a_release_that_the_table_does_not_hold_is_never_clean() {
             assert!(e.items.is_empty());
         }
     }
-    // Another distribution has no line.
-    assert_eq!(
-        support_on("fedora 40", "2026-12-22").state,
-        library::State::Skipped
-    );
+    // Another distribution has no line, and neither has another release of the Red Hat family.
+    for release in ["fedora 40", "centos 9", "rocky 8.10", "rocky 9.9.1"] {
+        let state = support_on(release, "2026-12-22").state;
+        assert_eq!(state, library::State::Skipped, "{release}");
+    }
 }
 
 #[test]

@@ -45,7 +45,8 @@ Only the maintainer tool `seawall-data` of [crates/data-tool](../data-tool/READM
     The module also gives the state of one result and of a check line.
     The active observations and the port list are not built yet.
 *   [src/tables.rs](src/tables.rs): the lists that `firewall.toml` repeats in its checks, the management ports and the expected listeners.
-    Its table `SUPPORTED_RELEASES` has the end of the security support of each Debian and Ubuntu release.
+    Its table `SUPPORTED_RELEASES` has the end of the security support of each release that Seawall knows.
+    `range_release` names the release of the test range that stands in for another one.
     The tests fail when an area file differs from a list, or when a release of the library has no row.
 *   [src/compare.rs](src/compare.rs): the comparisons of "Check format", and which of them fit the values of each fact and field.
     The loader refuses a comparison that can never match or never miss, so that a misspelled value cannot make a check always clean.
@@ -102,8 +103,11 @@ Only the maintainer tool `seawall-data` of [crates/data-tool](../data-tool/READM
 ## Distributions
 
 Each check lists the values of `os_release` that it runs on, such as `debian 12` and `ubuntu 24.04`.
+A release of RHEL, Rocky Linux or AlmaLinux has the major number only, such as `rocky 9` for the value `rocky 9.9`.
 `boot-os-supported` lists the patterns `debian *` and `ubuntu *`, which match every release.
+It also lists release 9 and 10 of RHEL, Rocky Linux and AlmaLinux.
 On a target of another distribution, `Check::evaluate` gives `skipped`, and the gateway writes no line for the check.
+`Library::without_rule` gives the number of such checks for a release.
 When the distribution is not known, every check is `check_failed` with the reason `no_distribution`.
 A read can give another comparison for one distribution in `finding_when_by_distribution`, and another meaning of an unset value in `unset_is_by_distribution`.
 `package-below-fixed` uses it for the fixed versions of Debian 13, Ubuntu 22.04 and Ubuntu 24.04.
