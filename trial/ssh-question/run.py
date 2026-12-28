@@ -35,8 +35,18 @@ HEAD = """set -eu
 export PATH=/usr/sbin:/usr/bin:/sbin:/bin
 log=/etc/ssh/sshd_config.d/00-seawall-trial-log.conf
 login=/etc/ssh/sshd_config.d/00-seawall-trial-login.conf
+linked=/run/seawall-trial-dev-log
 """
-LOG_ON = """umask 077
+# On the planted machine of Debian 12, the package inetutils-inetd brings a syslog server that puts its own socket at
+# /dev/log. The plant of rsyslog then removes that server, and /dev/log is gone until the next restart, so sshd logs
+# nothing. The link of systemd comes back for the time of the questions, only when nothing is there.
+LOG_ON = """devlog=present
+if [ ! -e /dev/log ] && [ ! -L /dev/log ]; then
+  devlog=missing
+  : >"$linked"
+  ln -s /run/systemd/journal/dev-log /dev/log
+fi
+umask 077
 printf 'LogLevel DEBUG2\\n' >"$log"
 sshd -t
 systemctl try-reload-or-restart ssh.service
@@ -44,6 +54,7 @@ sshd -T | awk '
   tolower($0) == "loglevel debug2" { level = 1 }
   tolower($0) == "permitemptypasswords yes" { empty = 1 }
   END { print level + 0, empty + 0 }'
+echo "$devlog"
 """
 FILES_OFF = """umask 077
 printf 'PasswordAuthentication no\\nKbdInteractiveAuthentication no\\n' >"$login"
@@ -51,7 +62,11 @@ sshd -t
 """
 RELOAD = "systemctl try-reload-or-restart ssh.service\n"
 FILES_ON = 'rm -f "$login"\n'
-CLEAN_UP = 'rm -f "$login" "$log"\n' + RELOAD
+CLEAN_UP = """rm -f "$login" "$log"
+if [ -e "$linked" ]; then
+  rm -f /dev/log "$linked"
+fi
+""" + RELOAD
 MARK = "sleep 2\ndate +%s\n"
 # The filter leaves out the journal lines of the guest agent, which hold this script. The three numbers are the
 # requests of the question, the login functions of any method, and those of a key login.
@@ -202,8 +217,8 @@ class Trial:
         return fact, key
 
     def questions(self, points):
-        level, empty = self.machine.root(LOG_ON).split()
-        say(f"settings loglevel-debug2={level} permitemptypasswords-yes={empty}")
+        level, empty, devlog = self.machine.root(LOG_ON).split()
+        say(f"settings loglevel-debug2={level} permitemptypasswords-yes={empty} dev-log-before={devlog}")
 
         on, tried = self.question("password-on")
         if on is None and tried == 0:
