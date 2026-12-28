@@ -359,6 +359,9 @@ The text output has these lines, in this order:
 *   `run: <corr>`.
 *   One line for each target, in the form of `seawall status --run`: `<target> <profile> clean=<n> finding=<n> check_failed=<n> not_checked=<n>`.
     When most checks do not cover the release of the target, `no_checks_for_distribution` follows the counts.
+    When checks of the library have no rule for the release of the target, one more line follows: `<target> <n> checks of the library have no rule for this release`.
+    For one check, it is `<target> 1 check of the library has no rule for this release`.
+    The number counts the whole library, whatever the profile is, and changes no exit code.
     A target that the gate stopped has `<target> <profile> <state> <reason>` instead.
     A target that has no line when the run ends has `<target> <profile> not_run`.
     When an interrupted run left out some lines of a target, `partial` comes before its counts: `<target> <profile> partial clean=<n> ...`.
@@ -415,7 +418,7 @@ When the first read fails, it reads once more after 100 ms.
 It keeps the record lines of the `check` and `retest` operations that hold the result of one check on one target.
 Such a line has kind `check`, component `gateway`, action `check` or `retest`, a string `target` and a string `outputs.check`.
 The target line counts too, as the pair of the target and `-`.
-A later check line of that target replaces it, except the line of a check that runs on every release, such as `boot-os-supported`.
+A later check line of that target replaces it, except the line of a check that reads nothing but the release, such as `boot-os-supported`.
 So the command never exits 0 for a server on which only that check ran.
 The command takes the checks from its own built-in library.
 So update `seawall` and the gateway together.
@@ -439,6 +442,9 @@ A later complete run that gives the target line ends the full check.
 The text output has one line for each pair, sorted by target name and then check id.
 Each line is `<target> <check> <state>` or `<target> <check> <state> <reason>`, with `outputs.reason` as the reason.
 After `cannot_tell`, the line ends with the file and the line on the target.
+When checks of the library have no rule for the release of a target, `<target> <n> checks of the library have no rule for this release` stands before the lines of the target.
+The number comes from the newest `check` or `retest` line that gives the release.
+A target that the scope file does not hold gets no such line.
 The last line is the last fingerprint of the record, or 64 zeros for an empty record.
 
 The command reads the names of the targets in the scope file, by default `/etc/seawall/scope.toml`.
@@ -465,6 +471,7 @@ With `--json`:
 Both are null for `no_complete_run` and `not_in_scope`, because no record line stands behind them.
 `check` is null for the target line, for `no_complete_run` and for `not_in_scope`, which the text output shows with `-`.
 `scope_error` is the reason why the command cannot read the scope file, or null.
+When a target has a number of checks with no rule for its release, the object also has `checks_without_rule`, such as `{"web-1":256}`.
 A record that does not verify gives this form, with no `checks`:
 
 ```json
@@ -524,6 +531,7 @@ The text output has these lines for each target, in this order:
     `<time>` is the end of the run.
     A target that the gate stopped, or that has a target line, has `<target> <profile> <state> <reason> time=<time>` instead.
     With a target line, the lines of `boot-os-supported` can follow.
+*   `<target> <n> checks of the library have no rule for this release`, only when there are such checks.
     When no complete run counts for the target, the profile and the time are `-`.
 *   One line for each finding, by rank and then check id: `<target> <check> rank=<n> items=<n>`.
     "The report operation" gives the ranks.
@@ -2241,9 +2249,11 @@ They name the declined findings that the line shows gone while Seawall did not c
 | `clean` | The check id | Every read of the check arrived whole, and the reads are not a finding. |
 
 A check that does not run on the release of the target writes no line.
-`boot-os-supported` runs on every Debian and Ubuntu release, and the other checks only on Debian 13 and 12 and on Ubuntu 24.04 and 22.04.
+`boot-os-supported` runs on every Debian and Ubuntu release and on RHEL, Rocky Linux and AlmaLinux 9 and 10.
+The other checks run only on Debian 13 and 12 and on Ubuntu 24.04 and 22.04.
+On RHEL, Rocky Linux and AlmaLinux, the checks use the major release, so `rocky 9.9` counts as `rocky 9`.
 So a server on Debian 10 gets two entries, first the target line and then the finding of `boot-os-supported`.
-The test range runs the helper only on those four releases, so an older server can also fail the gate.
+The test range runs the helper only on those four releases, so a server on another release can also fail the gate.
 [helper/install.md](../helper/install.md), "Older releases", gives the limits of the helper on Debian 11 and Ubuntu 20.04 LTS.
 The state of a check line is the state of "Check format" in [designs/check_library.md](designs/check_library.md).
 Its `reason` is null for `finding` and `clean`.
@@ -2265,7 +2275,10 @@ The reasons of `check_failed` are:
     Correct the clock.
     Then run the check again.
 
-`boot-os-supported` compares the UTC day of the tool's machine with the end of the free security support of the release.
+`boot-os-supported` compares the UTC day of the tool's machine with the end of the security support of the release.
+For RHEL, that is the end of the maintenance support, whose updates need a subscription.
+For RHEL, Rocky Linux and AlmaLinux, it looks only at the major release.
+So a minor release that gets no more updates is still `clean`.
 A wrong clock that shows a later day gives a wrong state, and Seawall cannot detect it.
 The `time` of the record line comes from the same clock.
 For Debian, the free support includes LTS, which covers fewer architectures and packages.
@@ -2276,7 +2289,7 @@ The `key` is the argument of the read, such as `guest`, `8080`, `libde265-0` or 
 For a read that takes no argument, it is the name of the fact, such as `ssh_password_login`.
 The fields are the value that made the finding.
 For `boot-os-supported`, the key is `os_release`.
-The fields are the release, the date on which its free support ended, and each extended support programme with its end, or `no extended support`.
+The fields are the release, the date on which its support ended, and each extended support programme with its end, or `no extended support`.
 A check that looks for lines in a value has other items.
 With `any_line`, the key is the first field of the matching line, such as a keyword of `sshd_match_keywords`, a service of `active_units`, the firewall manager of `firewall_input` or a table of `seawall_tables`.
 For `unit`, the key is the unit, the argument of the read.
@@ -2345,6 +2358,8 @@ A check line has kind `check`, the target, the state, and `outputs` `{"check":"<
 `profile` is the target's profile, or `requirement` for a check outside it that a check of the profile requires.
 The check lines of `retest` and `fix_plan` have no `profile` and no `reads`.
 A `not_checked` line with the reason `requirement_not_met` adds `requirement`, the id of the required check.
+Checks of the library can have no rule for the release of the target.
+Each check line and the target line then add `checks_without_rule`, the number of these checks.
 The target line has kind `check`, state `not_checked`, and `outputs` `{"check":null,"checks":0,"reason":"no_checks_for_distribution","os_release":"<value>"}`.
 It comes before the check lines of the target.
 Its response entry has `"items":[]` and `"results":[]`.
@@ -2376,6 +2391,7 @@ It reads an ended run, and the results of a target, from the record.
 | `counts` | The target's entries by state. A gate entry counts as `refused` or `check_failed`. |
 | `gate` | The state and reason of the target's gate line, or null |
 | `no_checks` | The state and reason of the target line, `not_checked` with `no_checks_for_distribution`, or null. A gateway of an earlier version does not send the field. |
+| `checks_without_rule` | The number of checks of the library that have no rule for the release of the target. The field is missing when no line of the target has it: the number is 0, the release is not known, or an earlier gateway wrote the lines. |
 | `fingerprint` | The last fingerprint of the record. For a run that goes, it is the fingerprint of the run's last line. |
 
 With `results`, the answer also has `target`, `lines`, `from` and `next`.
@@ -2430,6 +2446,7 @@ When one differs, or the line has no `hosts`, no complete run counts for the tar
 | `profile`, `corr` | The target's profile, and the run's id. Null when no complete run counts for the target. |
 | `time` | The time of the run's `complete` line. Null when no complete run counts for the target. |
 | `no_checks` | Null for a target that the checks cover. Otherwise `{"state":"<state>","reason":"<reason>"}`: `refused` or `check_failed` with the reason of the gate line, `not_checked` with `no_checks_for_distribution`, or `not_checked` with `no_complete_run`. With `no_checks_for_distribution`, the counts and `findings` can still hold `boot-os-supported`. |
+| `checks_without_rule` | As in the answer to `status`, for the lines of the run |
 | `by_area`, `by_exposure` | The check lines by state, for each area and each exposure that has a line |
 | `findings` | The checks whose state is `finding`, by rank and then check id. `items` is the number of items of the finding. |
 | `exit` | 0 when every check line of the listed targets counts as accepted, by "Exit codes" in [designs/check_library.md](designs/check_library.md). A target with `no_checks` gives 1. |

@@ -60,6 +60,8 @@ The helper runs the programs of the program table, reads the files and passes th
     Each entry of a step type's table is a name, and its doc comment says the worst that the entry can do.
     It also holds the closed lists of the file reader (`reader_gives` and `META_FOLDERS`) and of the SSH reader (`ssh_reader_gives` and `SSH_META_FOLDERS`).
     `needs_root` with `ROOT_FACTS` holds the facts that the check service gets from the root service.
+*   [src/release.rs](src/release.rs): `Family`, which is the Debian family or the Red Hat family.
+    `release_of` gives the release that the rules use for a value of `os_release`.
 *   [src/args.rs](src/args.rs): the `valid_*` functions for each word form, and `ArgError`.
 *   [src/sums.rs](src/sums.rs): `HelperSums`, which parses `helper/SHA256SUMS` and `helper/SHA256SUMS.previous` and matches a checksum against them, and `sha256_hex`.
 *   [src/debver.rs](src/debver.rs): Debian version form and order.

@@ -12,6 +12,8 @@ use checks::{
     StepType, Unexpected, counts_as_accepted, library,
 };
 
+use checks::tables::range_release;
+
 use common::{
     RELEASES, TODAY,
     accounts::ACCOUNT_CHECKS,
@@ -405,7 +407,16 @@ fn the_checks_of_each_profile() {
         assert_eq!(check.class(), class, "{id}");
         assert_eq!(check.profiles(), profiles, "{id}");
         let distributions = match id {
-            "boot-os-supported" => &["debian *", "ubuntu *"][..],
+            "boot-os-supported" => &[
+                "debian *",
+                "ubuntu *",
+                "rhel 10",
+                "rhel 9",
+                "rocky 10",
+                "rocky 9",
+                "almalinux 10",
+                "almalinux 9",
+            ][..],
             // The order that draft::render writes.
             "package-below-fixed" => &["debian 12", "debian 13", "ubuntu 22.04", "ubuntu 24.04"],
             _ => &RELEASES,
@@ -417,6 +428,23 @@ fn the_checks_of_each_profile() {
         assert_eq!(check.retest(), retest, "{id}");
         let setting = SUDO_SETTINGS.iter().find(|(c, _)| *c == id).map(|e| e.1);
         assert_eq!(check.setting(), setting, "{id}");
+    }
+}
+
+/// checks-library/README.md tells a person on which system a check was tested.
+#[test]
+fn the_readme_names_the_release_that_stands_in_for_another() {
+    let text = fs::read_to_string(repo().join("checks-library/README.md")).unwrap();
+    for release in [
+        "rhel 9",
+        "rocky 9",
+        "almalinux 9",
+        "rhel 10",
+        "rocky 10",
+        "almalinux 10",
+    ] {
+        let row = format!("| `{release}` | `{}` |", range_release(release));
+        assert_eq!(text.lines().filter(|l| *l == row).count(), 1, "{row}");
     }
 }
 

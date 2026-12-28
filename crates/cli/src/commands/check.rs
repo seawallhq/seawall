@@ -21,7 +21,7 @@ use protocol::plan_block::parse_utc;
 use serde_json::{Map, Value};
 
 use crate::commands::status::{
-    Pages, PagesEnd, Results, RunStatus, line_count, pages_bound, run_status, target_text,
+    Pages, PagesEnd, Results, RunStatus, line_count, pages_bound, run_status, target_lines,
 };
 use crate::gateway::{Limits, ask_map, refusal, str_of, string_or_null, with_reason};
 use crate::output::{Outcome, print_line};
@@ -102,7 +102,7 @@ fn check_within(
             let progress = str_of(item.get("progress"));
             let done = progress == "done" || !running;
             if done && printed.insert(name) && !as_json {
-                print_line(&target_text(item));
+                target_lines(item).iter().for_each(|line| print_line(line));
             }
         }
     });

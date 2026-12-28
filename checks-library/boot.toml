@@ -1,7 +1,7 @@
 # The boot area. The format is in "Check format" of docs/designs/check_library.md, and the rows
 # are in "boot" of docs/designs/check_library_catalogue.md. The dates of boot-os-supported are in
-# the table SUPPORTED_RELEASES of crates/checks/src/tables.rs. boot-os-supported runs on every
-# release, so the other checks name their releases themselves. The steps config_set and
+# the table SUPPORTED_RELEASES of crates/checks/src/tables.rs. boot-os-supported runs on more
+# releases than the other checks, so those name their releases themselves. The steps config_set and
 # file_restrict are not performed yet, so the advice of their checks says what a person does. The
 # value of the fact apparmor is the state, then the number of profiles in enforce mode, of those in
 # complain mode, and of processes without their profile. It is "disabled" alone when AppArmor is
@@ -17,11 +17,15 @@ exposure = "initial-access"
 [[check]]
 id = "boot-os-supported"
 title = "The distribution release still gets security updates"
-# Every release of the two distributions: the check reads nothing but the release.
-distributions = ["debian *", "ubuntu *"]
+# Every release of Debian and Ubuntu: the check reads nothing but the release. Of the Red Hat
+# family, only the releases that Seawall knows: on another one, no check has a line.
+distributions = [
+  "debian *", "ubuntu *",
+  "rhel 10", "rhel 9", "rocky 10", "rocky 9", "almalinux 10", "almalinux 9",
+]
 retest = "always"
 read = [{ fact = "os_release", finding_when = { support_ended = true } }]
-advice = "This release gets no free security updates from the date in this line on, so new weaknesses stay open. The line also names each extended support programme and its end, or says that none exists. Debian ELTS is paid and comes from a third party. Ubuntu Pro alone ends five years before Ubuntu Pro with the Legacy add-on. Seawall cannot see whether this server has any of them. Plan the upgrade to a supported release: a person does it, with a backup and a test."
+advice = "This release gets no free security updates from the date in this line on, so new weaknesses stay open. The line also names each extended support programme and its end, or says that none exists. Debian ELTS is paid and comes from a third party. Ubuntu Pro alone ends five years before Ubuntu Pro with the Legacy add-on. RHEL needs a subscription for its updates. Seawall does not find an old minor release of RHEL, Rocky Linux or AlmaLinux, and cannot see which support this server has. Plan the upgrade to a supported release: a person does it, with a backup and a test."
 
 [[check]]
 id = "boot-apt-authenticated"

@@ -336,7 +336,7 @@ The chain covers the digests and not the files. To check a file, compare its SHA
 
 ## Fields of the version 5 lines
 
-Version 5 adds no key to a line. It brings the kind `decline` and two fields in the `outputs` of `check` lines.
+Version 5 adds no key to a line. It brings the kind `decline` and two fields in the `outputs` of `check` lines, which "Declined findings in check lines" describes. A later gateway adds a third field, `checks_without_rule`, and still writes version 5, because the readers do not check `outputs`.
 
 ### Lines of a declined plan
 
@@ -377,6 +377,18 @@ The host key of the target must be the one in the block of the declined plan. An
 
 A line has at most 20 entries. `not_changed_by_seawall_more` then holds the number of the others. Both fields are missing when there is nothing to say. They change no state.
 
+### Checks with no rule for the release
+
+A `check` line of a target can have `checks_without_rule` in its `outputs`. It is the number of checks of the library that do not run on the release of the target. It counts the whole library of the gateway that wrote the line, whatever the profile is. The number changes no state.
+
+A line has no such field in three cases:
+
+*   The number is 0.
+*   The distribution of the target is not known, so `os_release` is `null`, or the line is a gate line.
+*   An earlier gateway wrote the line. The line alone does not show whether the number was 0.
+
+`os_release` holds the full version that the target gives, such as `rocky 9.9`. On RHEL, Rocky Linux and AlmaLinux, the checks use the major release, here `rocky 9`.
+
 ## Reasons, version 2
 
 A line that gives a reason has it in `outputs.reason`. Version 2 brings the reasons in this table, beside the reasons of version 1, such as `helper_checksum_mismatch`. Lines of versions 3 to 5 use the same reasons. A reason can appear on more than one kind.
@@ -384,7 +396,7 @@ A line that gives a reason has it in `outputs.reason`. Version 2 brings the reas
 | Reason | Kinds | When |
 | --- | --- | --- |
 | `requirement_not_met` | `check` | `not_checked`: a check that this check requires is not `clean` on the target |
-| `no_checks_for_distribution` | `check` | `not_checked`: the target line. No check of the request ran on the target, or only checks that run on every release of its distribution did, such as `boot-os-supported` |
+| `no_checks_for_distribution` | `check` | `not_checked`: the target line. No check of the request ran on the target, or only checks that read nothing but the release did, such as `boot-os-supported` |
 | `scan_incomplete` | `check` | `not_checked`: the class is empty, but the scan did not complete |
 | `owner_lookup_failed` | `check` | `check_failed`: `getent` gave no answer for the owner of a file |
 | `deadline` | `check` | `check_failed`: the time for the target ran out before every read arrived |
