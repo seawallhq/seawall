@@ -1,0 +1,101 @@
+# trial-service-locks: a throwaway trial on a branch that is never merged. For each release of the range, it finds out
+# whether the locks of five services, which are settings of systemd, work on a real machine: with its own kernel, on
+# amd64, with AppArmor and through reboots.
+#
+# It works only on the machines that range/up.sh starts on the runner. It has a read-only token and no secret, and it
+# uploads nothing. The job log holds what range/up.sh prints, fixed words, package versions, counts, seconds, error lines
+# of the services, and the names of files, sockets and programs of these machines.
+name: trial-service-locks
+
+on:
+  push:
+    branches:
+      - trial/service-locks
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  trial:
+    name: trial (${{ matrix.release }})
+    runs-on: ubuntu-26.04
+    strategy:
+      # Each release gets its own answer.
+      fail-fast: false
+      matrix:
+        release: [debian-13, ubuntu-24.04, debian-12, ubuntu-22.04]
+    timeout-minutes: 90
+    env:
+      RUSTUP_VERSION: 1.29.4
+      RUSTUP_SHA256: dd881cd289f588cae10e098b675fe77e2dc66cba7246a2ef2381f33a0f363c13
+      RELEASE: ${{ matrix.release }}
+      SEAWALL_RANGE_OVMF_CODE: /usr/share/OVMF/OVMF_CODE_4M.fd
+      SEAWALL_RANGE_OVMF_VARS: /usr/share/OVMF/OVMF_VARS_4M.fd
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        timeout-minutes: 5
+        with:
+          persist-credentials: false
+
+      # As in integration.yml, without the packages of the aarch64 tests.
+      - name: Install system packages
+        timeout-minutes: 10
+        run: |
+          sudo apt-get update
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+            qemu-system-x86 qemu-utils ovmf dosfstools mtools
+          test -r "$SEAWALL_RANGE_OVMF_CODE"
+          test -r "$SEAWALL_RANGE_OVMF_VARS"
+
+      - name: Enable KVM
+        timeout-minutes: 2
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' |
+            sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          ls -l /dev/kvm
+
+      - name: Install Rust
+        timeout-minutes: 10
+        run: |
+          dir="${RUNNER_TEMP}/rustup"
+          mkdir -p "$dir"
+          curl -fsSL --proto '=https' --tlsv1.2 -o "$dir/rustup-init" \
+            "https://static.rust-lang.org/rustup/archive/${RUSTUP_VERSION}/x86_64-unknown-linux-gnu/rustup-init"
+          echo "${RUSTUP_SHA256}  $dir/rustup-init" | sha256sum -c -
+          chmod +x "$dir/rustup-init"
+          "$dir/rustup-init" -y --no-modify-path --default-toolchain none
+          echo "${HOME}/.cargo/bin" >> "$GITHUB_PATH"
+          "${HOME}/.cargo/bin/rustup" toolchain install
+          "${HOME}/.cargo/bin/rustc" --version
+
+      # The machines get 2 GiB of memory in place of 1, because five services more run on them. The file of the range
+      # stays as it is.
+      - name: Start the range
+        timeout-minutes: 25
+        run: |
+          export SEAWALL_RANGE_DIR="${RUNNER_TEMP}/seawall-range"
+          export SEAWALL_RANGE_MACHINES="${RUNNER_TEMP}/machines.toml"
+          sed 's/^memory_mib = .*/memory_mib = 2048/' range/machines.toml > "$SEAWALL_RANGE_MACHINES"
+          grep -qx 'memory_mib = 2048' "$SEAWALL_RANGE_MACHINES"
+          SECONDS=0
+          range/up.sh --distribution "$RELEASE"
+          echo "trial: time start-of-the-range seconds=$SECONDS (3 machines, with the download and the helper build)"
+
+      - name: Measure the locks
+        timeout-minutes: 45
+        run: |
+          export SEAWALL_RANGE_DIR="${RUNNER_TEMP}/seawall-range"
+          python3 trial/service-locks/run.py "$RELEASE"
+
+      - name: Stop the range
+        if: always()
+        timeout-minutes: 5
+        run: |
+          export SEAWALL_RANGE_DIR="${RUNNER_TEMP}/seawall-range"
+          range/down.sh
