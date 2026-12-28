@@ -241,6 +241,9 @@ fn content_takes_away() {
         ("issha", "{x-issha, 1024}madeupmadeup".to_string()),
         ("at", "{pbkdf2@SpringSecurity_v5_8}madeupmadeup".to_string()),
         ("two-names", "{ldap}{SSHA}bWFkZSB1cA==".to_string()),
+        ("two-other-names", format!("{{ldap}}{{my+scheme}}{hash}")),
+        ("names-and-marks", format!("!{{ldap}}!{{CRYPT}}!{hash}")),
+        ("scheme-mark", "{SSHA}!bWFkZSB1cA==".to_string()),
         ("rounds-quote", "$md5,rounds=904$salt$$madeup\"".to_string()),
         ("other-signs", format!("{{my+scheme}}{hash}")),
         // What can follow a hash up to the end of the line.

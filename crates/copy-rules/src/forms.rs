@@ -154,6 +154,9 @@ const CLOSERS: [char; 3] = ['"', '\'', ';'];
 /// The most signs of a name in braces or between two `$`.
 const MAX_NAME: usize = 32;
 
+/// The most names in braces before a hash.
+const MAX_NAMES: usize = 2;
+
 /// What stands before the hash of a locked account.
 const LOCKS: [char; 2] = ['!', '*'];
 
@@ -187,26 +190,29 @@ fn hash_letters(text: &str) -> Option<&str> {
 }
 
 /// Whether the text starts with a whole password hash in one of the forms that the README lists.
-/// One name in braces can stand before a hash of any form, as in `{ldap}{SSHA}...`.
+/// Two names in braces can stand before a hash of any form, as in `{ldap}{SSHA}...`.
 fn starts_with_hash(text: &str) -> bool {
     let text = text.to_ascii_lowercase();
-    let start = text.trim_start_matches(LOCKS);
-    let behind_name = in_braces(start).is_some_and(|(name, rest)| {
-        name.chars().count() <= MAX_NAME && (is_hash(rest) || is_scheme_hash(rest))
-    });
-    behind_name || is_scheme_hash(start) || is_hash(&text)
+    let mut rest = text.as_str();
+    for _ in 0..MAX_NAMES {
+        let Some((name, behind)) = in_braces(rest.trim_start_matches(LOCKS)) else {
+            break;
+        };
+        let letters = hash_letters(behind.trim_start_matches(LOCKS));
+        if is_scheme(name) && letters.is_some_and(|hash| hash.len() >= 8) {
+            return true;
+        }
+        if name.chars().count() > MAX_NAME {
+            return false;
+        }
+        rest = behind;
+    }
+    is_hash(rest)
 }
 
 /// The name in braces at the start of the text, and the rest.
 fn in_braces(text: &str) -> Option<(&str, &str)> {
     text.strip_prefix('{')?.split_once('}')
-}
-
-/// Whether the text in lower case starts with the name of a scheme in braces and then a hash.
-fn is_scheme_hash(text: &str) -> bool {
-    let long = |hash: &str| hash.len() >= 8;
-    in_braces(text)
-        .is_some_and(|(name, rest)| is_scheme(name) && hash_letters(rest).is_some_and(long))
 }
 
 /// Whether the text in lower case starts with a whole password hash without a scheme in braces.
