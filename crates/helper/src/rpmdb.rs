@@ -18,9 +18,9 @@
 use std::io::{self, ErrorKind, Read};
 use std::path::Path;
 
+use protocol::names::rpm_database;
 use protocol::parse::ParseError;
 use protocol::parse::rpmdb::{MAX_LOG, MAX_MAIN, packages};
-use protocol::release::{Family, release_of};
 
 /// How often the files are read when they change during the read.
 const TRIES: usize = 3;
@@ -86,14 +86,9 @@ pub trait Files {
 
 /// The folder of the database on a release of the Red Hat family, such as `rocky 9.9`.
 pub fn folder(release: &str) -> Result<&'static Path, String> {
-    let release = release_of(release);
-    let major = release.split_once(' ').map(|(_, major)| major);
-    match (Family::of(release), major) {
-        (Some(Family::RedHat), Some("9")) => Ok(Path::new("/var/lib/rpm")),
-        // `/var/lib/rpm` is a link there, and the helper refuses links.
-        (Some(Family::RedHat), Some("10")) => Ok(Path::new("/usr/lib/sysimage/rpm")),
-        _ => Err("the place of the RPM database is not known for this release".to_string()),
-    }
+    rpm_database(release)
+        .map(Path::new)
+        .ok_or_else(|| "the place of the RPM database is not known for this release".to_string())
 }
 
 /// Gives the header block of each package to `header` and returns what it made of them.

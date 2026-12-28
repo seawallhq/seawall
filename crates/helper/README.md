@@ -653,7 +653,7 @@ So `nft -f` on the file itself replaces the table in one transaction.
     The helper's code reaches it through `protocol`.
 *   [tests/linux_only.rs](tests/linux_only.rs): on macOS, says how many tests of this crate run on Linux only.
 
-`inspect/`, `reader.rs`, `sandbox.rs`, `files.rs`, `write.rs`, `runner.rs`, `saved.rs`, `run.rs`, `tries.rs` and `fsops.rs` are Linux only (`#[cfg(target_os = "linux")]`), and so are their unit tests, `tests/binary.rs` and `tests/dependencies.rs`.
+`inspect/`, `reader.rs`, `sandbox.rs`, `family.rs`, `files.rs`, `write.rs`, `runner.rs`, `saved.rs`, `run.rs`, `tries.rs` and `fsops.rs` are Linux only (`#[cfg(target_os = "linux")]`), and so are their unit tests, `tests/binary.rs` and `tests/dependencies.rs`.
 `tests/refused_input.rs`, `tests/runner_only.rs`, `tests/units.rs` and the tests of `lib.rs`, of `rpmdb.rs` and of the checks in `signature.rs` run on every host.
 
 ## Test

@@ -8,7 +8,7 @@
 //! [`family_of`] is the one place that chooses the names of a system.
 
 use crate::parse::os_release;
-use crate::release::Family;
+use crate::release::{Family, release_of};
 
 /// A value for each family. A row does not compile before somebody decides about both.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -226,6 +226,20 @@ pub const DPKG_STATUS: ByFamily<&str> = debian_only("/var/lib/dpkg/status");
 /// The folder of dpkg's journal: the changes that are not in the status file yet, in files whose
 /// names are numbers.
 pub const DPKG_JOURNAL: ByFamily<&str> = debian_only("/var/lib/dpkg/updates");
+
+/// The folder of the RPM database on a release of the Red Hat family, such as `rocky 9.9`. It differs
+/// between the releases of the family, so it has no row. `None` for every other release.
+pub fn rpm_database(release: &str) -> Option<&'static str> {
+    let release = release_of(release);
+    let major = release.split_once(' ').map(|(_, major)| major);
+    match (Family::of(release)?, major?) {
+        (Family::RedHat, "9") => Some("/var/lib/rpm"),
+        // `/var/lib/rpm` is a link there, and the helper refuses links.
+        (Family::RedHat, "10") => Some("/usr/lib/sysimage/rpm"),
+        _ => None,
+    }
+}
+
 /// The folder of the added settings of chrony.
 pub const CHRONY_CONF_D: ByFamily<&str> = debian_only("/etc/chrony/conf.d");
 /// The folder of the added time servers of chrony.
