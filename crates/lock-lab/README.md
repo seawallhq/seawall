@@ -53,6 +53,7 @@ Only exit 0 is clean. An inventory is not complete in these cases:
 *   A source gives an error, or root cannot list a folder.
 *   A role of the list did not run.
 *   A new kind of process came up during the look.
+*   The first thread of a process has ended, and another thread still runs. The inventory then cannot see the open files of that process.
 *   60 seconds are over.
 
 It then tries again while there is time, at most seven times.

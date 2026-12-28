@@ -11,6 +11,11 @@ use serde::{Deserialize, Serialize};
 /// `ESRCH`: the process of an open file below `/proc` has ended.
 const NO_SUCH_PROCESS: i32 = 3;
 
+/// Whether an error of a source means that its process or thread is gone.
+fn gone(error: &io::Error) -> bool {
+    error.kind() == io::ErrorKind::NotFound || error.raw_os_error() == Some(NO_SUCH_PROCESS)
+}
+
 /// Why a read gave no answer.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Fail {
@@ -62,17 +67,29 @@ impl Proc {
     }
 
     /// Whether a thread has ended. One that has ended can keep its number until its parent collects
-    /// it, and then its files give other errors than those of a missing one.
+    /// it, and then its files give other errors than those of a missing one. The first thread stands
+    /// for its process, which has ended only when no other thread runs.
     pub fn ended(&self, task: Task) -> bool {
         match fs::read(self.path(task).join("status")) {
             Ok(text) => {
                 let text = String::from_utf8_lossy(&text);
                 let state = field(&text, "State").unwrap_or_default();
-                state.starts_with('Z') || state.starts_with('X')
+                state.starts_with(['Z', 'X']) && !(task.is_first() && self.runs_on(task))
             }
-            Err(e) => {
-                e.kind() == io::ErrorKind::NotFound || e.raw_os_error() == Some(NO_SUCH_PROCESS)
-            }
+            Err(e) => gone(&e),
+        }
+    }
+
+    /// Whether a process has a thread besides its first one. The kernel takes each other thread off
+    /// this list when it ends. A list that cannot be read counts as one with such a thread.
+    fn runs_on(&self, first: Task) -> bool {
+        let own = first.tid.to_string();
+        match fs::read_dir(self.path(first).join("task")) {
+            Ok(mut threads) => threads.any(|thread| match thread {
+                Ok(thread) => thread.file_name() != own.as_str(),
+                Err(e) => !gone(&e),
+            }),
+            Err(e) => !gone(&e),
         }
     }
 
@@ -126,8 +143,15 @@ impl Proc {
         })
     }
 
+    /// The status of a thread that runs. When only the first thread of a process has ended, its
+    /// files no longer show what the other threads have, so the look is not complete.
     pub fn status(&self, task: Task) -> Result<Status, Fail> {
-        self.parsed(task, "status", status)
+        let status = self.parsed(task, "status", status)?;
+        if status.ended {
+            let error = "the first thread has ended, and another one still runs";
+            return Err(self.fail(task, "status", &io::Error::other(error)));
+        }
+        Ok(status)
     }
 
     /// The control group of a process, as one path for each hierarchy.

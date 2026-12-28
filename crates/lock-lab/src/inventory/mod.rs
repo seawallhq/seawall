@@ -423,9 +423,6 @@ impl Inventory<'_> {
     fn key(&self, task: Task) -> Result<(Key, Status), Fail> {
         let proc = &self.sources.proc;
         let status = proc.status(task)?;
-        if status.ended {
-            return Err(Fail::Ended);
-        }
         let mut spaces = Vec::new();
         for space in SPACES {
             spaces.push(proc.link(task, &format!("ns/{space}"))?);
@@ -571,8 +568,8 @@ impl Inventory<'_> {
                     continue;
                 }
             };
-            // A thread of the kernel, or a process that has ended.
-            if status.ended || !status.memory {
+            // A thread of the kernel.
+            if !status.memory {
                 continue;
             }
             match proc.groups(task) {
@@ -1331,6 +1328,33 @@ mod tests {
         );
         assert_eq!(missing.len(), 1, "{missing:?}");
         assert!(missing[0].contains("5000010/cgroup"));
+    }
+
+    #[test]
+    fn a_process_that_outlives_its_first_thread_is_not_complete() {
+        let tree = Tree::new("first-thread");
+        let list = List::tracked().unwrap();
+        // Linux gives no process such a high number, so this is not the test itself.
+        let pid = 5_000_012;
+        let ended = status_text("p", 0, 0).replace("S (sleeping)", "Z (zombie)");
+        tree.write(&format!("{pid}/status"), &ended);
+        tree.write(&format!("{pid}/task/{pid}/status"), &ended);
+        let inventory = inventory(&tree, &list, "");
+        let missing = || {
+            let (mut own, mut other) = (Vec::new(), Vec::new());
+            assert!(inventory.kinds(7, &[pid], &mut own).is_empty());
+            let others = inventory.others(&Unit::default(), &[], &mut other);
+            assert!(others.is_empty(), "{others:?}");
+            [own, other]
+        };
+        assert_eq!(missing(), [[""; 0]; 2]);
+        // Now another thread of the process still runs.
+        let live = format!("{pid}/task/5000013/status");
+        tree.write(&live, &status_text("p", 0, 0));
+        for part in missing() {
+            assert_eq!(part.len(), 1, "{part:?}");
+            assert!(part[0].contains("5000012/status"), "{part:?}");
+        }
     }
 
     #[test]
