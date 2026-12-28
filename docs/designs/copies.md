@@ -8,7 +8,7 @@
 
 ## Overview
 
-This document designs copies of servers. It is not built yet: no part of it is in the code, and the present tense below describes the plan.
+This document designs copies of servers. It is not built yet. Only the form and the check of the signed plan are in the code ("The signed plan"), and nothing uses them yet. The present tense below describes the plan.
 
 Before a fix goes to a real server, Seawall tries it on a copy of that server:
 
@@ -282,6 +282,13 @@ not-after 2026-12-29T12:00:00Z
 nonce ...
 ```
 
+`crates/protocol/src/copy_block.rs` holds the block and its check. The framing, the target name, the fingerprints, the time and the nonce have the forms of the plan block of a fix ([check_library.md](check_library.md), "Approver-signed plans"). The other fields have these forms:
+
+*   `copy`: `c-` and 4 to 32 lower-case hexadecimal digits.
+*   `source`: `live`, `backup` or `look`.
+*   `rules`: 64 lower-case hexadecimal digits.
+*   `max-bytes`, `lifetime` and `times`: a decimal with no sign and no leading zero. `max-bytes` is at least 1. `lifetime` is at least 1, also for a look, where nothing uses it.
+
 | Limit | Value |
 | --- | --- |
 | Life of a copy | 24 hours by default, at most 7 days |
@@ -290,6 +297,21 @@ nonce ...
 | Looks for one signature | 20 |
 | `not-after` | At most 7 days and 5 minutes ahead, as for a fix |
 | Streams of a backup | 3 for each copy, 20 for a look |
+
+The check makes these comparisons in this order, and the first one that fails gives the reason of the refusal:
+
+| Reason | When |
+| --- | --- |
+| `plan_malformed` | The bytes are not a block of this form, or `lifetime` or `times` is outside its limit. `times` is 0 for a look and only there |
+| `plan_mismatch` | `source` is not the run that is asked for. So a plan for a look gives no copy, and a plan for a backup opens nothing on the server |
+| `host_key_mismatch` | `host-key` is none of the server's host keys, or for a backup none of those in the stream |
+| `taker_mismatch` | `taker` is not the enrolled key of the copy machine |
+| `rules_mismatch` | `rules` is not the checksum of the rules of this run |
+| `key_unknown` | The key of the signature is not in the approvers file |
+| `signature_invalid` | The signature is not valid for these bytes in the namespace `seawall-copy` |
+| `plan_expired` | The clock is past `not-after`, or `not-after` is too far ahead |
+
+The check does not compare `target` and `copy`. `host-key` binds the server. The caller takes both names from the signed block, or compares them with its request itself. The caller also keeps the used nonces and the counts of readings, looks, streams and bytes.
 
 The server and `copyd` both refuse a block over a limit. The server and `copy-pull` both count the bytes, and each ends a copy above `max-bytes`. The server compares `taker` with the key that root enrolled there. A look needs a signed plan too, bound to its rules like every other plan. New rules need a new signature, and a server with other rules refuses with `rules_mismatch`.
 
