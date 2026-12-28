@@ -12,7 +12,7 @@ use std::path::Path;
 use std::time::SystemTime;
 
 use advisories::form::{Channel, Entry, FORM_VERSION, Meta, ReleaseFile, ReleaseMeta, bounded};
-use advisories::releases::{self, Release};
+use advisories::releases::{self, Feed, Release};
 use protocol::plan_block::{format_utc, parse_utc};
 use sha2::{Digest, Sha256};
 
@@ -131,8 +131,15 @@ fn release_of(table: &toml::Table, image: &str) -> Result<&'static Release, Stri
         .ok_or("a machine of the image has no distribution")?;
     let mut distributions = distributions.into_iter();
     match (distributions.next(), distributions.next()) {
-        (Some(one), None) => releases::by_os_release(one)
-            .ok_or_else(|| format!("the advisory data does not know the distribution {one}")),
+        (Some(one), None) => match releases::by_os_release(one) {
+            Some(release) if release.feed == Feed::Rpm => Err(format!(
+                "the fixture does not support {one}, whose data is by RPM package"
+            )),
+            Some(release) => Ok(release),
+            None => Err(format!(
+                "the advisory data does not know the distribution {one}"
+            )),
+        },
         (None, _) => Err("no machine has the image".to_string()),
         (Some(one), Some(other)) => Err(format!(
             "the machines have the distributions {one} and {other}"

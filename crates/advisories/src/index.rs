@@ -7,7 +7,7 @@ use crate::form::{
     AdvisoryFile, Channel, DataError, Entry, FORM_VERSION, Meta, check_form_version,
 };
 use crate::releases::{Feed, Release};
-use crate::rpm::{Module, RpmEntry, check_version, compare_versions};
+use crate::rpm::{Module, RpmEntry, check_names, check_version, compare_versions};
 
 /// How far the data time can be ahead of the caller's clock, in seconds. Two clocks can differ a
 /// little. Data dated further ahead can stay "fresh" for years, so it is refused.
@@ -259,6 +259,8 @@ impl<'a> FreshIndex<'a> {
     /// Data by source package is [`DataError::Invalid`]. Each of these is an error of this one
     /// package:
     ///
+    /// * A package, a module or a stream with a name that no entry can have is
+    ///   [`DataError::Invalid`].
     /// * An installed version of another form, and the build of a module without a `module`, is
     ///   [`DataError::Invalid`].
     /// * A package whose entries are all of other streams is [`DataError::Missing`], because the
@@ -277,6 +279,7 @@ impl<'a> FreshIndex<'a> {
                 "the data of {id} is by source package, not by RPM package"
             )));
         };
+        check_names(package, module)?;
         check_version(package, installed, module)?;
         let entries = of_package(&file.entries, |e| &e.package, package);
         let same_stream = || entries.iter().filter(|e| e.module.as_ref() == module);

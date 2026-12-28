@@ -133,6 +133,11 @@ fn a_value_made_by_hand_is_checked_again() {
     assert!(matches!(error, DataError::Invalid(_)), "{error:?}");
     let error = build(&|f| f.form_version = 2);
     assert!(matches!(error, DataError::UnknownForm(_)), "{error:?}");
+    // The parser picks the form by the version, so only a file made by hand reaches this check.
+    let mut rpm = rpm_file(true, &[("alpha", None, "0:1.0-1")]);
+    rpm.form_version = FORM_VERSION;
+    let error = AdvisoryIndex::build(rpm, &meta(&[("rocky-9", 1)])).unwrap_err();
+    assert!(matches!(error, DataError::UnknownForm(_)), "{error:?}");
 
     for bad in ["", "2026-02-30T00:00:00Z", "1969-12-31T23:59:59Z"] {
         let mut meta = one.clone();
@@ -618,10 +623,10 @@ fn data_past_its_age_or_from_the_future_is_stale() {
 
 // --- RPM packages ----------------------------------------------------------------------------
 
-/// An index of Rocky Linux 9. Each entry has a package, a stream of the module `nodejs` or none,
+/// A file of Rocky Linux 9. Each entry has a package, a stream of the module `nodejs` or none,
 /// and a version.
-fn rpm_index(complete: bool, entries: &[(&str, Option<&str>, &str)]) -> AdvisoryIndex {
-    let file = RpmFile {
+fn rpm_file(complete: bool, entries: &[(&str, Option<&str>, &str)]) -> RpmFile {
+    RpmFile {
         form_version: RPM_FORM_VERSION,
         release: "rocky-9".to_string(),
         complete,
@@ -635,8 +640,12 @@ fn rpm_index(complete: bool, entries: &[(&str, Option<&str>, &str)]) -> Advisory
                 ids: vec!["CVE-2026-0001".to_string()],
             })
             .collect(),
-    };
-    AdvisoryIndex::build(file, &meta(&[("rocky-9", entries.len())])).unwrap()
+    }
+}
+
+fn rpm_index(complete: bool, entries: &[(&str, Option<&str>, &str)]) -> AdvisoryIndex {
+    let meta = meta(&[("rocky-9", entries.len())]);
+    AdvisoryIndex::build(rpm_file(complete, entries), &meta).unwrap()
 }
 
 fn nodejs(stream: &str) -> Module {
@@ -752,6 +761,15 @@ fn an_installed_rpm_version_outside_the_form_is_invalid() {
             assert_eq!(fixes, Err("invalid"), "{package} {bad}");
         }
     }
+}
+
+/// Complete data has no entry of such a name, and an empty list would read as "no fix is missing".
+#[test]
+fn a_name_that_no_entry_can_have_is_invalid() {
+    let index = rpm_index(true, &[("alpha", None, "0:2.0-1")]);
+    let answers = [("alpha ", None), ("absent", Some("1 8"))]
+        .map(|(package, stream)| rpm_fixes(&index, package, stream, "0:1.0-1"));
+    assert_eq!(answers, [Err("invalid"), Err("invalid")]);
 }
 
 #[test]

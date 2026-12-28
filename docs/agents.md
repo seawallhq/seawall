@@ -3109,6 +3109,9 @@ The table `[advisories]` of the configuration file names the folder and the rele
 | `sources` | Debian 12 and 13, Ubuntu 20.04, 22.04, 24.04 and 26.04 LTS | The releases, each with the form and the address of its feed. |
 
 "The `[advisories]` table" in [designs/check_library_advisories.md](designs/check_library_advisories.md) gives the form of each key.
+`sources` also accepts RHEL, Rocky Linux and AlmaLinux 9 and 10, with the format `rpm-advisories`.
+`seawall-fetch` cannot make data for these releases yet.
+Each run gives a failure line for each of them and exits with 1.
 
 The answer has one entry for each release of `sources`, in the order of the file:
 
@@ -3136,6 +3139,7 @@ The new data is for the runs that start after the import.
 
 **The record lines** have component `gateway`, action `import` and one `corr` for the whole import.
 A release with new data gets a line with kind `data_import`, the release as `target`, and `outputs` `{"url","sha256","fetch_time","feed_time","data_time","entries","form_version"}`.
+`form_version` is 1 for data by source package, and 2 for data by RPM package.
 When the data replaced newer data, `outputs` also has `older_than`, as in the answer.
 Its `inputs` have `generation`, the name of the folder that held the data.
 A refused release gets a line with kind `refusal` and `outputs` `{"reason":"advisory_parse_failed","cause":"<cause>","detail":"<text>","source":"<source>","generation":"<name>"}`.

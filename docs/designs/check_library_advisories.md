@@ -223,7 +223,7 @@ pub struct Module { pub name: String, pub stream: String }
 *   **One fix, one entry.** A package, module, stream and version come together only once. Versions are compared in RPM order, where `0:1.05-1` and `0:1.5-1` are equal.
 *   **`complete`** is required and is `true` or `false`. Data with `false` can prove a finding and never a clean package. A converter with one doubtful package sets `false` for the whole release. It never leaves the package out of data that it marks complete. The form cannot detect a wrong `true`, so the measurement of each source decides the value.
 *   **`credits`** has 1 to 8 lines, one for each source of the data. A line has 1 to 200 printable ASCII characters that are not only blanks. No answer shows the lines yet.
-*   **Limits.** Those of version 1: 64 MiB, 200000 entries, and 1 to 10000 ids for each entry. `serde_json` refuses a depth above 128.
+*   **Limits.** Those of version 1: 64 MiB, 200000 entries, and 1 to 10000 ids for each entry. `serde_json` refuses a depth of 128 or more.
 
 #### What the converters keep
 
@@ -279,7 +279,7 @@ pub struct Fixes<'a> { pub free: Vec<&'a Entry>, pub subscription: Vec<&'a Entry
 **RPM packages.** `rpm_fixes_above` takes a binary package, its module stream or none, and the installed version. It answers in this order:
 
 1.  Data by source package is `Invalid`. In the same way, `fixes_above` on data by RPM package is `Invalid`.
-2.  An installed version that breaks the version or the module rule of "The form by RPM package" is `Invalid`. The caller writes `0:` for a package without an epoch.
+2.  A package, a module or a stream whose name breaks the name rule of "The form by RPM package" is `Invalid`, because an empty list for it reads as clean. An installed version that breaks the version or the module rule of that section is `Invalid` too. The caller writes `0:` for a package without an epoch.
 3.  A package with entries, but none of the installed stream, is `Missing`, because the order between two streams means nothing. A normal build counts as a stream of its own. So a normal build of a package that has only module entries is `Missing`, with complete data too.
 4.  The fixes of the stream above the installed version, the highest first, also when the data is not complete.
 5.  With no such fix, data that is not complete is `Missing`.

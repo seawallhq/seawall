@@ -94,20 +94,7 @@ impl RpmFile {
 
 impl RpmEntry {
     fn check(&self) -> Result<(), DataError> {
-        if !valid_name(&self.package) {
-            return Err(DataError::invalid(format_args!(
-                "bad package name {}",
-                self.package
-            )));
-        }
-        if let Some(Module { name, stream }) = &self.module
-            && !(valid_name(name) && valid_name(stream))
-        {
-            return Err(DataError::invalid(format_args!(
-                "bad module of {}: {name}:{stream}",
-                self.package
-            )));
-        }
+        check_names(&self.package, self.module.as_ref())?;
         check_version(&self.package, &self.version, self.module.as_ref())?;
         check_ids(&self.package, &self.version, &self.ids)
     }
@@ -119,6 +106,24 @@ impl RpmEntry {
             .then_with(|| self.module.cmp(&other.module))
             .then_with(|| compare_versions(&other.version, &self.version))
     }
+}
+
+/// Checks the names of the data or of a question. With complete data, a name that no entry can have
+/// would read as a package with no missing fix.
+pub(crate) fn check_names(package: &str, module: Option<&Module>) -> Result<(), DataError> {
+    if !valid_name(package) {
+        return Err(DataError::invalid(format_args!(
+            "bad package name {package}"
+        )));
+    }
+    if let Some(Module { name, stream }) = module
+        && !(valid_name(name) && valid_name(stream))
+    {
+        return Err(DataError::invalid(format_args!(
+            "bad module of {package}: {name}:{stream}"
+        )));
+    }
+    Ok(())
 }
 
 /// Checks a version of the data or of a server. It needs its epoch and its release: a lost epoch
