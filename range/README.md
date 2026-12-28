@@ -30,7 +30,7 @@ Each forward on `127.0.0.1` goes to port 22 of its machine. Each planted machine
 The files:
 
 *   `machines.toml`: the cloud images, the planted package and the machines. Each machine has a distribution and a role, and each planted machine has an address. The header comment lists the keys of a machine. "How a machine is provisioned" describes the optional keys `second_disk` and `boot_kernel`, and "Move a pin" describes the keys of an image. The advisory pins of an image are for `seawall-library advisories-fixture` ([crates/library-tool](../crates/library-tool/README.md)), which writes a fixed set of advisory data. No case of the range test reads that data (not built yet).
-*   `plants.toml`: the plants of "What is planted where" in the check library's format, for each check and distribution, and the variants `dpkg-unreadable`, `ufw-allow-ssh`, `two-managers`, `no-cron-allow`, `os-release-old` and `pam-modules-off`. `seawall-library plants` ([crates/library-tool](../crates/library-tool/README.md)) writes them as the plant script of a machine, and `provision.sh` runs that script.
+*   `plants.toml`: the plants of "What is planted where" in the check library's format, for each check and distribution, and the variants `dpkg-unreadable`, `ufw-allow-ssh`, `two-managers`, `no-cron-allow`, `os-release-old`, `pam-modules-off` and `two-time-daemons`. `seawall-library plants` ([crates/library-tool](../crates/library-tool/README.md)) writes them as the plant script of a machine, and `provision.sh` runs that script.
 *   `up.sh` and `down.sh`: start and stop the range, a part of it, or one machine.
 *   The range test `seawall-range-test` is not in this folder. It is the crate [crates/range-test](../crates/range-test/README.md), and "The range test" describes it.
 *   `package-lists.sh`: gets the apt package lists of a release at the dated snapshot, once for all machines of the release. `up.sh` runs it.
@@ -128,8 +128,10 @@ For each ready machine, `up.sh` prints how long its start took and the seconds o
 
 ```text
 up.sh: <name> ready
-up.sh: <name> took <n> seconds: boot <n> s, package-lists <n> s, packages <n> s, accounts <n> s, plant-packages <n> s, plants <n> s, helper <n> s
+up.sh: <name> took <n> seconds: boot <n> s, package-lists <n> s, packages <n> s, accounts <n> s, plant-packages <n> s, plants <n> s, clock <n> s, helper <n> s
 ```
+
+In the step `clock`, a clean or default machine waits until a time server has set its clock, at most 120 seconds. If no time server answers in that time, the start goes on, and `time-synchronised` is a finding on the machine. A planted machine runs no time daemon and has no such step.
 
 When the time limit `SEAWALL_RANGE_TIMEOUT` ends the start, each machine that is not ready gets a line that names its slowest step:
 
@@ -403,7 +405,7 @@ Each machine is one `qemu-kvm` process of the account that runs the range, with 
 
 ## What is planted where
 
-Each planted machine has one weakness for each check of `checks-library/`, except 16 checks. Only a variant plants six of them. The range cannot plant the other ten. Each of the 16 but `boot-fips-mode` is `clean` there:
+Each planted machine has one weakness for each check of `checks-library/`, except 18 checks. Only a variant plants eight of them. The range cannot plant the other ten. Each of the 18 but `boot-fips-mode` is `clean` there:
 
 *   `ssh-pubkey-auth` and `service-ssh-active`: the tool signs in with a key through `ssh.service`, so a machine without either refuses every read.
 *   `accounts-root-locked-or-set`: an empty root password opens the machine to the whole range network.
@@ -655,6 +657,18 @@ rsyslog writes `/var/log/auth.log` and `/var/log/syslog` on a planted Debian mac
 
 A reboot stops the disabled rsyslog, and then `logging-forward-to-syslog` is `clean` on the machine. After `firewall-persist`, start a new range with `down.sh` and `up.sh` before you run `full-check` or `detect` again.
 
+The checks of `time` have these plants. No machine has chrony, because its package and systemd-timesyncd exclude each other:
+
+| Check | Planted machine | Fact and value on a planted machine | Value on a clean machine |
+| --- | --- | --- | --- |
+| `time-daemon-active` | `systemd-timesyncd.service` stopped and masked | `unit chrony.service`: `not-found`, and `unit systemd-timesyncd.service`: `masked inactive` | `not-found` and `enabled active` |
+| `time-chrony-user` | `/etc/chrony/chrony.conf` with `user root` | `config_value chrony user`: `root` | `unset` |
+| `time-servers-set` | A drop-in of systemd-timesyncd that holds only a comment, so no server is set | `config_value timesyncd NTP` and `config_value chrony server`: `unset` | `NTP` has the servers that the image has in `FallbackNTP` |
+| `time-synchronised` | The masked daemon of `time-daemon-active` | `time_sync`: `ntp=no`. `synced` can still be `yes` | `ntp=yes synced=yes local_rtc=no` |
+| `time-chrony-maxpoll` | Only with the variant `two-time-daemons` | `config_value chrony maxpoll`: `12`, and `unit chrony.service`: `enabled active` | `unset` and `not-found` |
+| `time-one-daemon` | Only with the variant `two-time-daemons` | `unit chrony.service` and `unit systemd-timesyncd.service`: `enabled active` | `not-found` and `enabled active` |
+| `time-rtc-utc` | `/etc/adjtime` with `LOCAL`. The machines have the time zone UTC, so the time stays the same | `time_sync`: `local_rtc=yes` | `local_rtc=no` |
+
 The checks of `cron` read the files, the folders and the unit of scheduled jobs:
 
 | Check | Planted machine | Fact and value on a planted machine | Value on a clean machine |
@@ -759,6 +773,8 @@ The variant `no-cron-allow` plants `cron-allow-exists` on each planted machine. 
 The variant `os-release-old` plants `boot-os-supported` on each planted machine. It writes `/etc/os-release` with a release past its free support, Debian 10 or Ubuntu 18.04. The checks that name exact releases then write no line, so the target line comes before the finding.
 
 The variant `pam-modules-off` plants `pam-faillock-present` and `pam-pwquality-present` on each planted machine. It writes the stock `common-auth` and `common-password`, which have neither module. The checks of the module settings are then `not_checked` with `requirement_not_met`.
+
+The variant `two-time-daemons` plants `time-one-daemon` and `time-chrony-maxpoll` on each planted machine. A stand-in unit `chrony.service`, which sets no clock, runs beside systemd-timesyncd, and `chrony.conf` has a server line with `maxpoll 12`. The address of that line is one for documentation, and nothing connects to it. On this variant, `time-daemon-active` and `time-servers-set` are clean. `time-synchronised` is clean too once the clock is synchronised, and a finding until then.
 
 ## The default role
 

@@ -13,6 +13,7 @@ pub mod logging;
 pub mod pam;
 pub mod services;
 pub mod sshd;
+pub mod time;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;

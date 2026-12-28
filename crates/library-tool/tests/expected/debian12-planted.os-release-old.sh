@@ -845,6 +845,35 @@ apt-mark hold 'logrotate'
 systemctl daemon-reload
 systemctl disable --now -- 'logrotate.timer'
 
+# time-daemon-active
+systemctl daemon-reload
+systemctl mask --now -- 'systemd-timesyncd.service'
+
+# time-chrony-user
+mkdir -p '/etc/chrony'
+install -o 'root' -g 'root' -m '0644' /dev/null '/etc/chrony/chrony.conf'
+printf '%s' 'confdir /etc/chrony/conf.d
+user root
+' >'/etc/chrony/chrony.conf'
+
+# time-servers-set
+mkdir -p '/etc/systemd/timesyncd.conf.d'
+install -o 'root' -g 'root' -m '0644' /dev/null '/etc/systemd/timesyncd.conf.d/zz-seawall-range.conf'
+printf '%s' '# Seawall range: no time server.
+' >'/etc/systemd/timesyncd.conf.d/zz-seawall-range.conf'
+
+# time-synchronised
+systemctl daemon-reload
+systemctl mask --now -- 'systemd-timesyncd.service'
+
+# time-rtc-utc
+mkdir -p '/etc'
+install -o 'root' -g 'root' -m '0644' /dev/null '/etc/adjtime'
+printf '%s' '0.0 0 0.0
+0
+LOCAL
+' >'/etc/adjtime'
+
 # cron-active
 DEBIAN_FRONTEND=noninteractive apt-get -y -q --no-install-recommends -o DPkg::Lock::Timeout=300 -o Acquire::Check-Valid-Until=false install 'cron=3.0pl1-162'
 apt-mark hold 'cron'

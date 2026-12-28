@@ -945,6 +945,7 @@ In [checks-library/firewall.toml](../checks-library/firewall.toml), they are `fi
 In [checks-library/accounts.toml](../checks-library/accounts.toml), they are the eight reversible checks other than `default-account-unlocked`, such as `accounts-empty-password`.
 In [checks-library/files.toml](../checks-library/files.toml), they are all checks except `files-hosts-equiv`, which is human-only.
 In [checks-library/logging.toml](../checks-library/logging.toml), they are the checks with a `fix` key.
+In [checks-library/time.toml](../checks-library/time.toml), they are `time-daemon-active` and `time-one-daemon`.
 In [checks-library/cron.toml](../checks-library/cron.toml), they are all checks except `at-allow-exists` and `cron-allow-exists`, which are human-only.
 In [checks-library/sudo.toml](../checks-library/sudo.toml), they are `sudo-logfile`, `sudo-timestamp-timeout`, `sudo-use-pty`, `sudoers-dropin-perms` and `sudoers-perms`.
 In [checks-library/sysctl.toml](../checks-library/sysctl.toml), they are all checks except `sysctl-kexec-off`, which is human-only.
@@ -2184,8 +2185,8 @@ The checks are the `[[check]]` entries of the area files of `checks-library/`, b
 Each target runs the checks of its profile, in id order.
 The profile is the target's `profile` key in the scope file, by default `baseline`, or the request's `profile` string for every target.
 The library has the profiles `baseline` and `strict`.
-`strict` has all 257 checks, and `baseline` has 191 of them.
-[checks-library/README.md](../checks-library/README.md) names the other 66.
+`strict` has all 264 checks, and `baseline` has 196 of them.
+[checks-library/README.md](../checks-library/README.md) names the other 68.
 
 These refusals come before the run starts, in this order, each with the refusal form and a `fingerprint`:
 
@@ -2538,6 +2539,7 @@ The accounts area has eight more.
 Six have `config_set`, `accounts-empty-password` has `account_lock_empty`, and `accounts-system-no-shell` has `account_nologin`.
 The files area and the `ssh` area add each check with `file_restrict` or `glob_restrict`.
 The logging area adds each check with `config_set`, `service_disable` or `service_enable`.
+The time area adds `time-daemon-active` with `service_enable` and `time-one-daemon` with `service_disable`.
 The cron area adds each check with `file_restrict`, `glob_restrict` or `service_enable`.
 The sudo area has five.
 They have the step types `sudo_default_set`, `file_restrict` and `glob_restrict`.

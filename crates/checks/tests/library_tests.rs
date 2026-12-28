@@ -30,13 +30,14 @@ use common::{
     ssh_check,
     sshd::SSHD_CHECKS,
     state_of,
+    time::TIME_CHECKS,
 };
 
 #[test]
 fn the_checks_of_each_profile() {
     let library = built_in();
     // The checks that are not in `SSHD_CHECKS`, `SERVICE_CHECKS`, `ACCOUNT_CHECKS`, `PAM_CHECKS`,
-    // `LOGGING_CHECKS`, `SYSCTL_CHECKS`, `KMOD_CHECKS` or `BOOT_CHECKS`.
+    // `LOGGING_CHECKS`, `SYSCTL_CHECKS`, `KMOD_CHECKS`, `BOOT_CHECKS` or `TIME_CHECKS`.
     const BOTH: &[&str] = &["baseline", "strict"];
     const STRICT: &[&str] = &["strict"];
     let (reversible, human_only) = (Class::Reversible, Class::HumanOnly);
@@ -384,9 +385,10 @@ fn the_checks_of_each_profile() {
     expected.extend(SYSCTL_CHECKS.iter().map(|row| row.0));
     expected.extend(KMOD_CHECKS.iter().map(|row| row.0));
     expected.extend(BOOT_CHECKS.iter().map(|row| row.0));
+    expected.extend(TIME_CHECKS.iter().map(|row| row.0));
     expected.sort_unstable();
     assert_eq!(ids("strict"), expected);
-    assert_eq!(expected.len(), 257);
+    assert_eq!(expected.len(), 264);
     let strict_only = |id: &str| {
         rows.iter().any(|r| r.0 == id && r.3 == STRICT)
             || SSHD_CHECKS.iter().any(|row| row.0 == id && !row.2)
@@ -397,10 +399,11 @@ fn the_checks_of_each_profile() {
             || SYSCTL_CHECKS.iter().any(|row| row.0 == id && !row.2)
             || KMOD_CHECKS.iter().any(|row| row.0 == id && !row.2)
             || BOOT_CHECKS.iter().any(|row| row.0 == id && !row.2)
+            || TIME_CHECKS.iter().any(|row| row.0 == id && !row.2)
     };
     expected.retain(|id| !strict_only(id));
     assert_eq!(ids("baseline"), expected);
-    assert_eq!(expected.len(), 191);
+    assert_eq!(expected.len(), 196);
     for (id, area, class, profiles, exposure, retest) in rows {
         let check = get(&library, id);
         assert_eq!(check.area(), area, "{id}");

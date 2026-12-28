@@ -337,7 +337,7 @@ The change that builds a part of this table deletes its row.
 | `xtask release-check` | "Testing" | not built yet |
 | The tests of the area files | "Testing" | not built yet |
 | The switches `SEAWALL_TEST_FAULT` and `SEAWALL_TEST_WATCH_INTERVAL_SECONDS` of the Cargo feature `test-faults`, and the second gateway of `seawall-range-test` | "Testing" | not built yet |
-| The plant actions that `crates/checks/src/plants.rs` refuses, the password `locked`, and variants other than `dpkg-unreadable`, `ufw-allow-ssh`, `two-managers`, `no-cron-allow`, `os-release-old` and `pam-modules-off` | "Range formats" | not built yet |
+| The plant actions that `crates/checks/src/plants.rs` refuses, the password `locked`, and variants other than `dpkg-unreadable`, `ufw-allow-ssh`, `two-managers`, `no-cron-allow`, `os-release-old`, `pam-modules-off` and `two-time-daemons` | "Range formats" | not built yet |
 | The drift image, `up.sh --drift` and the weekly drift job | "Keeping checks true to the distribution", "Range formats", "Verification Plan" | not built yet |
 
 The changes against the base design:
@@ -2212,7 +2212,7 @@ The keys:
     `first-and-any` is a finding when the first read and at least one other read are findings, and needs two or more reads.
     It serves `pam-pwquality-classes`: `minclass` is below 4, and one of the four credits does not ask for its class.
     It also serves `ssh-x11-forwarding-off`: `X11Forwarding` is not `no`, and one of these holds: `DisableForwarding` is not `yes`, the `openssh-server` package is not known to apply it to X11, or a `Match` block sets `DisableForwarding` again.
-    `all` serves checks such as "no time daemon runs", which reads `unit chrony.service` and `unit systemd-timesyncd.service`.
+    `all` serves checks such as `time-daemon-active`, which reads `unit chrony.service` and `unit systemd-timesyncd.service`.
 *   `retest` is `findings` (the default: the re-test timer re-runs the check when it has a closed finding, or an open one that only a person can fix, as "Re-test" in [seawall.md](seawall.md) says) or `always` (the re-test timer runs it on every target each time).
     `always` serves checks whose state can change without a fix: `boot-os-supported`, `firewall-seawall-tables-loaded`, `kernel-reboot-pending`, `package-below-fixed` and the advisory data checks.
 *   `requires` lists check ids.
@@ -2818,6 +2818,9 @@ Ubuntu 26.04 LTS adds three machines.
     That check is `not_on_range` on the base planted machines, because every other check stops on another release.
     The variant `pam-modules-off` plants `pam-faillock-present` and `pam-pwquality-present`: it writes the stock `common-auth` and `common-password`, which have neither module.
     Both checks are `not_on_range` on the base planted machines, because the checks of the settings of a module need the module there.
+    The variant `two-time-daemons` plants `time-one-daemon` and `time-chrony-maxpoll`: a stand-in `chrony.service` runs beside systemd-timesyncd, and `chrony.conf` has a server line with `maxpoll 12`.
+    Both checks are `not_on_range` on the base planted machines, because no time daemon runs there and no server is set.
+    On this variant, `time-daemon-active` and `time-servers-set` are clean, and so is `time-synchronised` once the clock is synchronised.
     The plant of a check with a pattern lists its `distributions`, each an exact release, and the loader refuses it without them.
 *   **`checks-library/expected/<distribution>.toml`.** One `[expected]` table of `"<check id>" = "<state>"`.
     `seawall-range-test --bless-expected` writes it from a range run, for review in the pull request.
@@ -2826,6 +2829,7 @@ Ubuntu 26.04 LTS adds three machines.
     The disk is 64 MiB.
     `range/provision.sh` runs the script before the helper install.
     Between the two, it checks on every machine that `/dev/log` is a socket and that a line written to it reaches the journal, and stops the setup when it does not.
+    On a clean and a default machine, it also waits up to 120 seconds for the first answer of a time server, because `time-synchronised` is a finding until then.
     `second_disk = true` makes `up.sh` attach an empty 1 GiB raw disk image from the run folder.
     `boot_kernel` makes `provision.sh` install that kernel from the snapshot, make it the boot default and reboot once, and run again from a systemd unit after the reboot.
     `up.sh` waits for the second boot.
@@ -2858,7 +2862,7 @@ Ubuntu 26.04 LTS adds three machines.
 *   **Area files and defaults.** An area's shared distributions, profiles and exposure are written once.
 *   **Shared reads.** The cost on a target grows with distinct facts, not with checks.
 *   **A cap on untested checks.** At most 5% of the catalogue's 342 checks carry `not_on_range` and have no variant that plants them.
-    Today the catalogue marks 18 checks, and a variant plants 6 of them.
+    Today the catalogue marks 20 checks, and a variant plants 8 of them.
     The other 12 are 3.51%.
     A test of `plant_tests.rs` fails when more than 5% of the checks of the library have `not_on_range` and no variant that plants them.
 

@@ -14,7 +14,7 @@ use serde_json::Value;
 use crate::tools::{Distribution, Machine};
 
 /// The checks of the library. A full check must give a line for each of them, no more.
-pub const CHECKS: [&str; 257] = [
+pub const CHECKS: [&str; 264] = [
     "accounts-duplicate-name",
     "accounts-duplicate-uid",
     "accounts-empty-password",
@@ -272,6 +272,13 @@ pub const CHECKS: [&str; 257] = [
     "sysctl-sysrq-off",
     "sysctl-tcp-syncookies",
     "sysctl-unprivileged-bpf-off",
+    "time-chrony-maxpoll",
+    "time-chrony-user",
+    "time-daemon-active",
+    "time-one-daemon",
+    "time-rtc-utc",
+    "time-servers-set",
+    "time-synchronised",
 ];
 
 /// The checks that the range cannot plant (`not_on_range` in `range/plants.toml`), but those of
@@ -290,13 +297,15 @@ pub const NOT_PLANTED: [&str; 9] = [
 
 /// The checks that only a variant of `range/plants.toml` plants. They are `clean` on a planted
 /// machine that runs no variant.
-pub const VARIANT_ONLY: [&str; 6] = [
+pub const VARIANT_ONLY: [&str; 8] = [
     "boot-os-supported",
     "cron-allow-exists",
     "firewall-one-manager",
     "firewall-ufw-rate-limit",
     "pam-faillock-present",
     "pam-pwquality-present",
+    "time-chrony-maxpoll",
+    "time-one-daemon",
 ];
 
 /// The checks with `not_on_range` that no range machine can pass. They are a `finding` on a clean
@@ -1132,7 +1141,7 @@ mod tests {
         assert!(
             full_check(&response(lines), &p, &c)
                 .unwrap_err()
-                .contains("1027 lines, not 1028")
+                .contains("1055 lines, not 1056")
         );
         let mut lines = full(&p, &c);
         lines[0]["state"] = json!("clean");
@@ -1574,10 +1583,7 @@ mod tests {
         assert!(error(lines).contains("read_failed"));
         let mut lines = good();
         lines.pop();
-        assert_eq!(
-            error(lines),
-            "no line for ubuntu-clean sysctl-unprivileged-bpf-off"
-        );
+        assert_eq!(error(lines), "no line for ubuntu-clean time-synchronised");
         let mut lines = good();
         lines.push(lines[0].clone());
         assert!(error(lines).contains("a second line"));

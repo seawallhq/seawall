@@ -1850,7 +1850,7 @@ fn a_helper_that_does_not_know_a_fact_leaves_the_checks_of_the_fact_open() {
     let gw = scope_gateway(Some(&strict_target(&server, "web-1")), Some(&key));
     let response = run_check(&mut gw.connect(), r#"{"op":"check"}"#);
     let lines = check_lines(&gw, &response);
-    assert_eq!(lines.len(), 257);
+    assert_eq!(lines.len(), 264);
     for line in &lines {
         let id = line["outputs"]["check"].as_str().unwrap();
         if has_own_state(id) {
@@ -2488,7 +2488,7 @@ fn status_of_a_run_writes_no_line() {
                 "profile": "baseline",
                 "progress": "done",
                 "counts": {
-                    "clean": 190 - clean_exit(),
+                    "clean": 195 - clean_exit(),
                     "finding": 1 + clean_exit(),
                     "check_failed": 0,
                     "not_checked": 0,
@@ -2611,12 +2611,13 @@ fn report_gives_the_current_state_by_area_and_exposure() {
                 "ssh": counts(33, 1),
                 "sudo": counts(10, 0),
                 "sysctl": counts(36, 0),
+                "time": counts(7, 0),
             },
             "by_exposure": {
                 "initial-access": counts_and_release(76, 1),
-                "privilege-escalation": counts(71, 0),
-                "detection": counts(23, 0),
-                "hardening": counts(85, 0),
+                "privilege-escalation": counts(72, 0),
+                "detection": counts(26, 0),
+                "hardening": counts(88, 0),
             },
             "findings": findings_and_release("ssh-password-login"),
         }],
@@ -2680,9 +2681,9 @@ fn report_of_a_clean_target_exits_0() {
         report["targets"][0]["by_exposure"],
         json!({
             "initial-access": counts_and_release(65, 0),
-            "privilege-escalation": counts(57, 0),
-            "detection": counts(19, 0),
-            "hardening": counts(49, 0),
+            "privilege-escalation": counts(58, 0),
+            "detection": counts(21, 0),
+            "hardening": counts(51, 0),
         })
     );
     let findings = report["targets"][0]["findings"].as_array().unwrap();

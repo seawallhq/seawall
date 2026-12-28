@@ -1285,7 +1285,7 @@ mod tests {
     }
 
     /// `fact_value` after `service_enable` accepts exactly the values for which the check that the
-    /// step fixes is clean.
+    /// step fixes is clean. Another unit that the check reads is not on the server.
     #[test]
     fn the_accepted_values_are_the_clean_values_of_the_check() {
         let library = Library::built_in().unwrap();
@@ -1315,8 +1315,10 @@ mod tests {
                         .needed_reads()
                         .into_iter()
                         .map(|key| {
-                            assert_eq!(key.words, [value.unit], "{unit}");
-                            (key, ReadOutcome::Complete(shown.clone()))
+                            assert_eq!(key.fact, Fact::Unit, "{unit}");
+                            let own = key.words == [value.unit];
+                            let shown = if own { shown.as_str() } else { "not-found" };
+                            (key, ReadOutcome::Complete(shown.to_string()))
                         })
                         .collect();
                     let state = check
@@ -1333,7 +1335,10 @@ mod tests {
             }
         }
         entries.sort_unstable();
-        assert_eq!(entries, ["cron", "logrotate-timer", "rsyslog"]);
+        assert_eq!(
+            entries,
+            ["cron", "logrotate-timer", "rsyslog", "systemd-timesyncd"]
+        );
     }
 
     #[test]

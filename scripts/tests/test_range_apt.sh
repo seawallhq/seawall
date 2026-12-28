@@ -3,7 +3,7 @@
 # them with sh and a stub apt-get, so it installs nothing. The cases are the settings and the source lists of
 # each role and phase, the one fallback to the snapshot archive, the second boot of a machine with a kernel of its
 # own, and the packages read from the plant scripts. It also tests the check of the system log, with a stub logger
-# and journalctl.
+# and journalctl, and the wait for the clock, with a stub timedatectl.
 #
 # check.sh runs this test when one of these changes: range/provision.sh crates/library-tool/tests/expected/
 # shellcheck disable=SC2016
@@ -37,7 +37,7 @@ take() {
     cat "$work/one.sh" >>"$work/functions.sh"
   done
 }
-take write_apt_conf source_lines write_sources apt_get use_snapshot fetch_or_snapshot prefetch plant_packages check_log
+take write_apt_conf source_lines write_sources apt_get use_snapshot fetch_or_snapshot prefetch plant_packages check_log wait_clock
 
 # The stub logs its arguments, and the URI scheme of the source list that it reads. It fails the calls whose
 # numbers are in STUB_FAIL. The stub sleep logs its time. The stub timeout logs its arguments up to the command,
@@ -291,6 +291,16 @@ unset STUB_JOURNAL
 same "a line that does not arrive: exit code" "$rc" 1
 has "a line that does not arrive" "$work/out" "provision.sh: a line written to $STAGE/log is not in the journal"
 same "a line that does not arrive: waits" "$(grep -c '^1$' "$STAGE/sleeps")" 9
+
+# The wait for the clock. A machine whose clock is set needs no row, for the same reason.
+printf '#!/bin/sh\necho no\n' >"$work/bin/timedatectl"
+chmod +x "$work/bin/timedatectl"
+machine debian bookworm clean
+run 'wait_clock 3; echo reached'
+same "a clock that no server sets: exit code" "$rc" 0
+has "a clock that no server sets" "$work/out" "provision.sh: no time server set the clock in 3 seconds"
+has "a clock that no server sets: the script goes on" "$work/out" "reached"
+same "a clock that no server sets: waits" "$(grep -c '^1$' "$STAGE/sleeps")" 3
 
 [ "$failures" -eq 0 ] || exit 1
 echo "test_range_apt: PASS"
