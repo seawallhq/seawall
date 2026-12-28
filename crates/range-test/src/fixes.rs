@@ -766,16 +766,20 @@ where
     }
 }
 
-/// The end of the error of a look that meets the moment in which a timer removes the drop-in of
-/// sshd. The helper lists the folder first and reads each file after that, so a listed file can be
-/// gone at its read.
-const SSHD_FILE_GONE: &str = "inspect ssh_password_login exited Some(1): seawall-helper: cannot \
-    read ssh_password_login: an sshd configuration file cannot be read";
+/// The two ends of the error of a look that meets the moment in which a timer removes the drop-in
+/// of sshd. The helper and `sshd -T` each list the folder first and read each file after that, so a
+/// listed file can be gone at its read.
+const SSHD_FILE_GONE: [&str; 2] = [
+    "inspect ssh_password_login exited Some(1): seawall-helper: cannot read ssh_password_login: \
+    an sshd configuration file cannot be read",
+    "inspect ssh_password_login exited Some(1): seawall-helper: cannot read ssh_password_login: \
+    sshd -T failed",
+];
 
 /// Looks at the state of the machine until the timers of the printed commands undid the change, so
 /// that it is `before` again. The first entry, the files, does not count: the rules file stays until
-/// the printed undo. A look that ends with [`SSHD_FILE_GONE`] counts as not undone yet, and every
-/// other error ends the wait at once. The limit is checked after each look.
+/// the printed undo. An error with an end of [`SSHD_FILE_GONE`] counts as not undone yet, and
+/// every other error ends the wait at once. The limit is checked after each look.
 pub async fn wait_for_timers(
     machine: &str,
     look: impl AsyncFn() -> Result<Vec<(String, String)>, String>,
@@ -788,7 +792,7 @@ pub async fn wait_for_timers(
         let last = match look().await {
             Ok(state) if state[1..] == before[1..] => return Ok(()),
             Ok(state) => format!("{:?}", &state[1..]),
-            Err(e) if e.trim_end().ends_with(SSHD_FILE_GONE) => e,
+            Err(e) if SSHD_FILE_GONE.iter().any(|end| e.trim_end().ends_with(end)) => e,
             Err(e) => return Err(e),
         };
         if start.elapsed() >= limit {
@@ -2989,11 +2993,17 @@ mod tests {
         let undone = Ok(state("the rules file", "enabled"));
         let changed = Ok(state("the rules file", "disabled"));
         let gone = Err(GONE.to_string());
+        let failed = Err(
+            "debian-planted as seawall-read: inspect ssh_password_login exited Some(1): \
+            seawall-helper: cannot read ssh_password_login: sshd -T failed\n"
+                .to_string(),
+        );
         let other = Err(format!("{}: connection refused\n", GONE.trim_end()));
         let limit = "the timers did not undo the change in 120 seconds: ";
         // The first answer, the answer of every later look, the parts of the error, and the looks.
         for (first, later, want, looks) in [
             (&gone, &undone, None, 2),
+            (&failed, &undone, None, 2),
             (&other, &undone, Some(["read: connection refused", ""]), 1),
             (&gone, &gone, Some([limit, GONE.trim_end()]), 25),
             (&changed, &changed, Some([limit, "\"disabled\""]), 25),
