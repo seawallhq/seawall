@@ -370,14 +370,17 @@ impl Rules {
             }
             lines.add(raw, Rule::KeepName(name))?;
         }
+        // The places whose value the card shows as readable.
+        let mut readable = HashSet::new();
         for raw in &keep {
             let place = reader.place(raw)?;
-            lines.add_place(&raw.file, &place.file, Some(&place.key))?;
+            lines.add_place(&raw.file, &place)?;
+            readable.insert(place.clone());
             lines.add(&raw.file, Rule::Keep(place))?;
         }
         for raw in &secret_at {
             let place = reader.place(raw)?;
-            lines.add_place(&raw.file, &place.file, Some(&place.key))?;
+            lines.add_place(&raw.file, &place)?;
             lines.add(&raw.file, Rule::SecretAt(place))?;
         }
         for raw in &not_secret {
@@ -396,10 +399,7 @@ impl Rules {
                 return Err(reader.error(value, "not_secret needs a key or a value"));
             }
             let text = value.get_ref();
-            if forms::file_has_private_key(text.as_bytes())
-                || forms::file_has_hash_line(text.as_bytes())
-                || forms::has_password_hash(text)
-            {
+            if forms::file_has_private_key(text.as_bytes()) || forms::has_password_hash(text) {
                 return Err(reader.error(value, "a private key or a password hash is a secret"));
             }
             let value = if empty {
@@ -407,7 +407,13 @@ impl Rules {
             } else {
                 reader.text(value)?
             };
-            lines.add_place(at, &file, key.as_deref())?;
+            // A text without keys can hold more than one value.
+            if let Some(key) = key.clone() {
+                let file = file.clone();
+                let place = Place { file, key };
+                lines.add_place(at, &place)?;
+                readable.insert(place);
+            }
             lines.add(at, Rule::NotSecret { file, key, value })?;
         }
         for [first, second] in &pair {
@@ -416,6 +422,10 @@ impl Rules {
             let [one, other] = places;
             if one == other {
                 return Err(reader.error(&second.file, "a pair needs two places"));
+            }
+            if readable.contains(&one) || readable.contains(&other) {
+                let reason = "a pair names a place that stays readable by keep or not_secret";
+                return Err(reader.error(&first.file, reason));
             }
             lines.add(&first.file, Rule::Pair(one, other))?;
         }
@@ -552,7 +562,7 @@ struct Lines<'a> {
     lines: Vec<Line>,
     seen: HashSet<Rule>,
     /// The places of `keep`, `secret_at` and `not_secret`.
-    places: HashSet<(CleanPath, Option<String>)>,
+    places: HashSet<Place>,
 }
 
 impl<'a> Lines<'a> {
@@ -574,14 +584,8 @@ impl<'a> Lines<'a> {
         Ok(())
     }
 
-    fn add_place(
-        &mut self,
-        at: &Spanned<String>,
-        file: &CleanPath,
-        key: Option<&str>,
-    ) -> Result<(), RuleError> {
-        let place = (file.clone(), key.map(str::to_string));
-        if !self.places.insert(place) {
+    fn add_place(&mut self, at: &Spanned<String>, place: &Place) -> Result<(), RuleError> {
+        if !self.places.insert(place.clone()) {
             let reason = "one place stands twice in keep, secret_at and not_secret";
             return Err(self.reader.error(at, reason));
         }

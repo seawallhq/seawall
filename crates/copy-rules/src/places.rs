@@ -180,10 +180,10 @@ const COMPILED: [&str; 20] = [
 ];
 
 /// The endings that make a file a secret store by its name. `.pgpass` alone counts too.
-const SECRET_ENDINGS: [&str; 25] = [
-    "bks", "der", "gpg", "htpasswd", "jceks", "jks", "kdb", "kdbx", "key", "keystore", "keytab",
-    "netrc", "npmrc", "p12", "p8", "pfx", "pgp", "pgpass", "pk8", "pkcs12", "pkcs8", "ppk",
-    "private", "pvk", "pypirc",
+const SECRET_ENDINGS: [&str; 26] = [
+    "bks", "der", "gpg", "htdigest", "htpasswd", "jceks", "jks", "kdb", "kdbx", "key", "keystore",
+    "keytab", "netrc", "npmrc", "p12", "p8", "pfx", "pgp", "pgpass", "pk8", "pkcs12", "pkcs8",
+    "ppk", "private", "pvk", "pypirc",
 ];
 
 /// More endings that no line `also` can open. The text of such a file says whether it is a key.
@@ -460,13 +460,13 @@ pub(crate) fn secret_place(path: &CleanPath) -> bool {
         || path.parts().any(|part| part == ".ssh")
 }
 
-/// Whether the name says that the file holds password hashes: `htpasswd` between dots, also in a
-/// backup such as `.htpasswd.bak`, or a hash file of a system below another folder, such as
-/// `/srv/chroot/etc/shadow`.
+/// Whether the name says that the file holds password hashes: `htpasswd` or `htdigest` between
+/// dots, also in a backup such as `.htpasswd.bak`, or a hash file of a system below another folder,
+/// such as `/srv/chroot/etc/shadow`.
 fn hash_name(path: &CleanPath, name: &str) -> bool {
     let web = name
         .split('.')
-        .any(|part| part.trim_end_matches(['-', '~']) == "htpasswd");
+        .any(|part| matches!(part.trim_end_matches(['-', '~']), "htdigest" | "htpasswd"));
     let folder = path.parent();
     let folder = folder.as_ref().map_or("", CleanPath::as_str);
     let system = HASH_FOLDERS.iter().any(|end| folder.ends_with(end))

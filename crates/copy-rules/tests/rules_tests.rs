@@ -51,6 +51,7 @@ fn rules_refused() {
         ("files = [\"/etc/dropbear/dropbear_rsa_host_key\"]", "secret store"),
         ("files = [\"/srv/app/htpasswd\"]", "secret store"),
         ("files = [\"/srv/app/.htpasswd.bak\"]", "secret store"),
+        ("files = [\"/srv/app/htdigest\"]", "secret store"),
         ("files = [\"/srv/chroot/etc/shadow\"]", "secret store"),
         ("files = [\"/etc/bind/keys/Kexample.+013+1.private\"]", "secret store"),
         ("files = [\"/etc/wireguard/privatekey\"]", "secret store"),
@@ -86,6 +87,10 @@ fn rules_refused() {
             "kind is a secret",
         ),
         (
+            "folders = [\"/srv/app\"]\nalso = [{ folder = \"/srv/app\", kinds = [\".htdigest\"] }]",
+            "kind is a secret",
+        ),
+        (
             "folders = [\"/srv/app\"]\nalso = [{ folder = \"/srv/app\", kinds = [\".so\"] }]",
             "compiled",
         ),
@@ -103,6 +108,24 @@ fn rules_refused() {
             "keep = [{ file = \"/srv/a.ini\", key = \"a\" }]\nsecret_at = [{ file = \"/srv/a.ini\", key = \"a\" }]",
             "one place stands twice",
         ),
+        (
+            "not_secret = [{ file = \"/srv/a\", value = \"blue\" }, { file = \"/srv/a\", value = \"blue\" }]",
+            "a rule stands twice",
+        ),
+        (
+            "not_secret = [{ file = \"/srv/a.ini\", key = \"a\", value = \"b\" }]\npair = [[{ file = \"/srv/a.ini\", key = \"a\" }, { file = \"/srv/b.ini\", key = \"a\" }]]",
+            "stays readable",
+        ),
+        (
+            "keep = [{ file = \"/srv/b.ini\", key = \"a\" }]\npair = [[{ file = \"/srv/a.ini\", key = \"a\" }, { file = \"/srv/b.ini\", key = \"a\" }]]",
+            "stays readable",
+        ),
+        // One value for each form of a password hash. The first name is on the list, the second is not.
+        ("not_secret = [{ file = \"/srv/a.ini\", key = \"a\", value = \"$y$madeupmadeup\" }]", "password hash"),
+        ("not_secret = [{ file = \"/srv/a.ini\", key = \"a\", value = \"$other$salt$Madeupmadeup\" }]", "password hash"),
+        ("not_secret = [{ file = \"/srv/a.ini\", key = \"a\", value = \"scrypt:32768:8:1$salt$madeup\" }]", "password hash"),
+        ("not_secret = [{ file = \"/srv/a.ini\", key = \"a\", value = \"*0123456789abcdef0123456789abcdef01234567\" }]", "password hash"),
+        ("not_secret = [{ file = \"/srv/a.ini\", key = \"a\", value = \"md50123456789abcdef0123456789abcdef\" }]", "password hash"),
         (
             "pair = [[{ file = \"/srv/a.ini\", key = \"a\" }, { file = \"/srv/a.ini\", key = \"a\" }]]",
             "two places",
@@ -152,12 +175,36 @@ fn rules_refused() {
 }
 
 #[test]
+fn rules_accepted() {
+    let value = |value: &str| {
+        format!("not_secret = [{{ file = \"/srv/a.ini\", key = \"a\", value = \"{value}\" }}]")
+    };
+    let place = |file: &str| format!("{{ file = \"{file}\", key = \"a\" }}");
+    let (one, other) = (place("/srv/a.ini"), place("/srv/b.ini"));
+    for lines in [
+        // Variables and placeholders are no password hash.
+        value("$scheme$proxy_host$request_uri"),
+        value("cache:$scheme$proxy_host$request_uri"),
+        value("$1$2"),
+        value("/srv/{shared}/x"),
+        // A text without keys can hold more than one value.
+        "not_secret = [{ file = \"/srv/a\", value = \"blue\" }, { file = \"/srv/a\", value = \"green\" }]"
+            .to_string(),
+        format!("secret_at = [{one}]\npair = [[{one}, {other}]]"),
+    ] {
+        assert!(!rules(&lines).lines().is_empty(), "{lines}");
+    }
+}
+
+#[test]
 fn home_needs_root() {
     let folder = "folders = [\"/home/anna/app\"]";
     let file = "files = [\"/home/anna/app/a.php\"]";
     let secret = "secret_at = [{ file = \"/home/anna/app/a.txt\", key = \"a\" }]";
     let pair = "pair = [[{ file = \"/srv/a.txt\", key = \"a\" }, { file = \"/home/anna/app/a.txt\", key = \"a\" }]]";
-    let cases: [(&str, &[&str], bool); 14] = [
+    // The parse sorts the two places of a pair.
+    let after = "pair = [[{ file = \"/etc/app/a.txt\", key = \"a\" }, { file = \"/home/anna/app/a.txt\", key = \"a\" }]]";
+    let cases: [(&str, &[&str], bool); 15] = [
         (folder, &[], false),
         (folder, &["/home/anna/app2"], false),
         (folder, &["/home/anna/app/lib"], false),
@@ -171,6 +218,7 @@ fn home_needs_root() {
         (secret, &["/home/anna/app"], true),
         (pair, &[], false),
         (pair, &["/home/anna/app"], true),
+        (after, &[], false),
         ("folders = [\"/srv/app\"]", &[], true),
     ];
     for (lines, shown, accepted) in cases {

@@ -106,9 +106,6 @@ fn in_text(bytes: &[u8], test: fn(&str) -> bool) -> bool {
 
 /// The marks of a password hash that has no `$<name>$`, in lower case.
 const WORD_MARKS: [&str; 4] = ["pbkdf2_sha", "pbkdf2:sha", "scrypt:", "scram-sha-"];
-const BRACE_MARKS: [&str; 8] = [
-    "{sha", "{ssha", "{md5}", "{smd5}", "{crypt}", "{bcrypt}", "{pbkdf2", "{argon2",
-];
 
 /// The schemes of a hash behind a name in braces, in lower case. One part of the name is a scheme with
 /// or without a number, as in `{SSHA512}` or `{CRAM-MD5}`. `{shared}` in a path is none.
@@ -166,6 +163,16 @@ fn is_name(text: &str, others: &str) -> bool {
     (1..=MAX_NAME).contains(&text.len()) && text.chars().all(known)
 }
 
+/// Whether a name in braces, in lower case, is the name of a scheme.
+fn is_scheme(name: &str) -> bool {
+    let number = |rest: &str| rest.bytes().all(|b| b.is_ascii_digit());
+    let known = |part: &str| {
+        let mut schemes = SCHEMES.iter();
+        schemes.any(|scheme| part.strip_prefix(scheme).is_some_and(number))
+    };
+    is_name(name, NAME_SIGNS) && name.split(|c| NAME_SIGNS.contains(c)).any(known)
+}
+
 /// The letters of a hash up to a colon, a space or the end. A quote or a `;` ends it too, when the
 /// line then holds only the signs that close a list or a statement. Another end means program code.
 fn hash_letters(text: &str) -> Option<&str> {
@@ -186,16 +193,9 @@ fn starts_with_hash(text: &str) -> bool {
     let scheme = text.trim_start_matches(LOCKS).strip_prefix('{');
     match scheme.and_then(|text| text.split_once('}')) {
         Some((name, rest)) => {
-            let number = |rest: &str| rest.bytes().all(|b| b.is_ascii_digit());
-            let is_scheme = |part: &str| {
-                let mut schemes = SCHEMES.iter();
-                schemes.any(|scheme| part.strip_prefix(scheme).is_some_and(number))
-            };
-            let known = name.split(|c| NAME_SIGNS.contains(c)).any(is_scheme);
             let long = |hash: &str| hash.len() >= 8;
             let short = name.chars().count() <= MAX_NAME;
-            short && is_hash(rest)
-                || known && is_name(name, NAME_SIGNS) && hash_letters(rest).is_some_and(long)
+            short && is_hash(rest) || is_scheme(name) && hash_letters(rest).is_some_and(long)
         }
         None => is_hash(&text),
     }
@@ -236,24 +236,31 @@ fn is_dollar_hash(text: &str) -> bool {
         })
 }
 
-/// Whether the text holds a password hash in a known form: `$<name>$` as in `/etc/shadow`, a mark
-/// of LDAP or of a web framework, SCRAM, the forms of MySQL and PostgreSQL, or a form with which a
-/// line of a password file goes on after the name.
+/// Whether the text holds a password hash in a known form at any place: `$<name>$` as in
+/// `/etc/shadow`, a scheme in braces, a mark of a web framework, SCRAM, or the forms of MySQL and
+/// PostgreSQL. It is the check of a value that the card shows as no secret, so it takes more for a
+/// hash than the check of a file.
 pub(crate) fn has_password_hash(text: &str) -> bool {
     let lower = text.to_ascii_lowercase();
     let hex = |text: &str, length: usize| {
         text.len() >= length && text.bytes().take(length).all(|b| b.is_ascii_hexdigit())
     };
-    let named = lower.match_indices('$').any(|(at, _)| {
-        lower[at + 1..].split_once('$').is_some_and(|(name, rest)| {
-            let known = |c: u8| c.is_ascii_alphanumeric() || c == b'-';
-            (1..=16).contains(&name.len()) && name.bytes().all(known) && !rest.is_empty()
+    let named = text.match_indices('$').any(|(at, _)| {
+        text[at + 1..].split_once('$').is_some_and(|(name, rest)| {
+            let id = name.split(',').next().unwrap_or_default();
+            let known = HASH_IDS.contains(&id.to_ascii_lowercase().as_str());
+            // Variables in a row, as in `$scheme$proxy_host$request_uri`, are words of small letters.
+            let mixed = |c: char| c.is_ascii_uppercase() || c.is_ascii_digit();
+            is_name(name, "-,=") && rest.len() >= 8 && (known || text[at..].contains(mixed))
         })
     });
-    let marks = || WORD_MARKS.iter().chain(&BRACE_MARKS);
+    let braces = lower.match_indices('{').any(|(at, _)| {
+        let name = lower[at + 1..].split_once('}');
+        name.is_some_and(|(name, _)| is_scheme(name))
+    });
     named
-        || starts_with_hash(text)
-        || marks().any(|mark| lower.contains(mark))
+        || braces
+        || WORD_MARKS.iter().any(|mark| lower.contains(mark))
         || lower
             .match_indices('*')
             .any(|(at, _)| hex(&lower[at + 1..], 40))
