@@ -6200,11 +6200,16 @@ fn retest_lines(gw: &Gateway, response: &Value, from: usize) -> Vec<Value> {
         }
         if entry["check"].is_string() {
             let keys: Vec<&String> = line["outputs"].as_object().unwrap().keys().collect();
-            assert_eq!(
-                keys,
-                ["check", "class", "items", "os_release", "reason", "results"],
-                "{line}"
-            );
+            let mut expected = vec!["check", "class", "items", "os_release", "reason", "results"];
+            // Only a line of a release that some check does not list has the number.
+            let number = line["outputs"]["os_release"]
+                .as_str()
+                .map_or(0, without_rule);
+            if number > 0 {
+                expected.insert(1, "checks_without_rule");
+                assert_eq!(line["outputs"]["checks_without_rule"], number, "{line}");
+            }
+            assert_eq!(keys, expected, "{line}");
         }
         assert_eq!(entry["reason"], line["outputs"]["reason"]);
         assert_eq!(
