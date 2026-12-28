@@ -5,8 +5,10 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
-/// How long a test waits for something that must happen.
-pub const PATIENCE: Duration = Duration::from_secs(20);
+/// How long a test waits for something that must happen. It is long, because a busy machine makes the
+/// start of a program slow. It must be shorter than what would end the wait without the behavior under
+/// test, so a test that waits for a stalled request to end gives the service limits above it.
+pub const PATIENCE: Duration = Duration::from_secs(60);
 
 /// A folder that is removed at the end of the test. Its path is short, because the path of a Unix
 /// socket has a limit of about 100 bytes.

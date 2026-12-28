@@ -147,6 +147,15 @@ fn names(range: std::ops::Range<usize>) -> Vec<String> {
     range.map(|n| format!("n{n}.{DOMAIN}")).collect()
 }
 
+/// Limits with which a crt.sh that stalls holds its search for longer than `PATIENCE`.
+fn patient() -> Times {
+    Times {
+        budget: 4 * PATIENCE,
+        crtsh: 3 * PATIENCE,
+        ..Times::default()
+    }
+}
+
 struct World {
     folder: Folder,
     dns: Dns,
@@ -480,7 +489,7 @@ async fn one_search_runs_at_a_time_and_the_wait_counts() {
 
 #[tokio::test]
 async fn a_caller_that_closes_ends_its_search() {
-    let world = World::new().await;
+    let world = World::with_times(patient()).await;
     let stall = Reply::Stall(Vec::new());
     world.crtsh.set(&crtsh_path(DOMAIN), stall);
     for domain in ["waits.example", "last.example"] {
@@ -537,7 +546,7 @@ async fn a_run_looks_a_service_up_once() {
 async fn an_open_search_holds_its_run_and_end_run_drops_the_addresses() {
     let times = Times {
         registry_gap: Duration::ZERO,
-        ..Times::default()
+        ..patient()
     };
     let world = World::with_times(times).await;
     let of_run = rdap(RUN_A, "192.0.2.1");
