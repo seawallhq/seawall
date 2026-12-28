@@ -243,16 +243,19 @@ An approver signs a plan for copies with their own key. One signature counts for
 
 These limits stay:
 
-*   Seawall cannot promise that a copy holds no secret. It replaces the secrets that it knows.
+*   Seawall cannot promise that a copy holds no secret and no personal data. It replaces what it knows. It does not find names of people in program code, or in a table with real rows that a person named.
 *   In a settings file, a value that the server cannot classify does not leave without a signature for this value. A file of an unknown kind does not leave without a signature that names the file, or its kind in one folder. A compiled program needs the single file.
 *   Program code in a folder that a person signed for leaves after the replacement and the search. Its other text is not judged. A named text file, or one of a named kind, is treated the same way unless its name says settings or logins. A secret there that no list, form or rule recognizes leaves readable, also when its key is called `password`. The card counts the keys that sound like a secret.
-*   No rule lets out a private key or a password hash. A folder below `/home` also needs a change by root on the server.
+*   No rule lets out a private key or a password hash. A file that holds a private key stays on the server as a whole, and the card says so. The program can fail to start in the copy because of this. A folder below `/home` also needs a change by root on the server. From a backup, no home folder gets into the copy.
 *   An exported database structure leaves with the real names of its tables, columns, types and accounts. Its default values are judged like settings. The bodies of its functions, views, triggers and events are treated like program code, with the same limit.
 *   Host names, domains and the server's own addresses stay real in a copy. A reader learns whose server it is. A domain can also be the name of a person.
 *   For a copy from a backup, real data passes through the memory of the copy machine and one encrypted working file there.
 *   The test of the closed network runs once, before content goes in, and covers normal traffic. A flaw in QEMU or in the kernel can still open the network. Without hardware virtualization, QEMU itself promises no separation.
 *   The deletion does not cover a snapshot or a backup that includes the memory of the copy machine. It also leaves out the database files that a person put on the server, and content that a person took out. The copy machine must not hibernate. The lists of file and folder names stay with the record.
 *   The copy machine can be the tool's machine. An attacker who takes it over then also has everything that the row "The whole machine" above lists. We recommend that you use a machine of its own.
+*   For a copy from a backup, the copy machine keeps the list of the plans that were taken back. A copy machine that was taken over can ignore it.
+*   A file with a place for a secret stops the run when it changes while the data is sent. The copy machine throws the sent part away. The place where the data ends can show it which file changed.
+*   The archives of packages see which public packages a copied server has. A public registry sees the names of the container images that the signed rules name.
 *   One signature allows up to three readings of the server for each copy. A server cannot know whether a transfer broke.
 *   A look is a signed run that counts what a copy lets out. It sends no content, but it lists the names of the files that a copy lets out. Such a name can hold a secret.
 *   What the copy machine reports is not signed, and Seawall does not check it. A trial is no approval, and a failed or missing trial blocks none.
