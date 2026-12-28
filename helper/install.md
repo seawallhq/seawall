@@ -560,7 +560,8 @@ These rights stay:
 *   The service shares the network of the server. A program of root that listens on an abstract socket, which has no file, can still be reached.
 *   Somebody who takes over the service can leave a table of the form that the fix writes, for any port and any addresses. The next boot loads it. Root loads no table file with another text.
 *   They can hold the two lock files. No other fix can then be confirmed or undone, and no table is loaded. A fix that waits for its `confirm` is undone when the lock is free.
-*   They can put names into `/var/lib/seawall-pending/firewall`, so `pending` can list a plan that is not there, and an `apply` with that plan id is refused. They can also make the fact `nonce` fail.
+*   They can put names into `/var/lib/seawall-pending/firewall`, so `pending` can list a plan that is not there. With a false saved state, they can make a firewall `apply` with that plan id fail.
+*   They can make the facts `pending` and `nonce` fail for every kind of fix. A plan whose `apply` got no answer then stays open until you repair the folder.
 *   Today, they can make a late `confirm` look right. This needs an SSH or account fix that its timer has already undone. The `confirm` then exits 0, and Seawall shows the fix as applied. The server itself is not changed, and the next check shows the finding again.
 *   They can fill the file system that holds the three folders.
 *   It can read `/usr`, except `/usr/local`. Do not put a secret there.

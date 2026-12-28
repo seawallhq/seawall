@@ -2559,6 +2559,11 @@ mod tests {
         remove_tree(&tree).unwrap();
         assert!(remove_tree(&s.0.join("dirlink/e")).is_err());
         assert!(s.0.join("d/e/h").exists());
+        // Too many levels are an error, because each one takes a part of the stack.
+        for (levels, is_removed) in [(MAX_LEVELS, true), (MAX_LEVELS + 1, false)] {
+            std::fs::create_dir_all(tree.join(vec!["in"; levels - 1].join("/"))).unwrap();
+            assert_eq!(remove_tree(&tree).is_ok(), is_removed);
+        }
     }
 
     /// Each call syncs the folder and then its parent, whichever call created the folder, and a

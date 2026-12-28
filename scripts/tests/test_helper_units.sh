@@ -466,7 +466,7 @@ bad_way_in() {
         < <(sed -n '/^User=/,$p' "$root/helper/seawall-undo-firewall@.service")
       ;;
     guard-firewall)
-      user=seawall-fix-firewall group=root most=64 mode=0600 longest=60 about="the undo timers of the firewall fixes"
+      user=seawall-fix-firewall group=root most=64 mode=0600 longest=25 about="the undo timers of the firewall fixes"
       ;;
     *) fail "bad_way_in has no name $name" ;;
   esac
@@ -538,6 +538,10 @@ got="$(cd "$root" && grep -l "^User=seawall-fix-firewall\$" helper/*.service pac
 wait="$(sed -n 's/^.*const ANSWER_WAIT: Duration = Duration::from_secs(\([0-9]*\));$/\1/p' "$way_in")"
 [ -n "$wait" ] || fail "the helper has no ANSWER_WAIT in seconds"
 [ "$wait" -gt 300 ] || fail "ANSWER_WAIT of $wait seconds is not above RuntimeMaxSec=300"
+# Else the guard can start a timer for a plan that the firewall fix gave up.
+wait="$(sed -n 's/^.*const GUARD_WAIT: Duration = Duration::from_secs(\([0-9]*\));$/\1/p' "$way_in")"
+longest="$(sed -n 's/^RuntimeMaxSec=//p' "$root/helper/seawall-guard-firewall@.service")"
+[ "${wait:-0}" -gt "$longest" ] || fail "GUARD_WAIT of $wait seconds is not above RuntimeMaxSec=$longest"
 
 # The range and the install steps make the accounts of the services, install the units of the way in,
 # enable the sockets and give root the login folders. The key line starts the front and not sudo.

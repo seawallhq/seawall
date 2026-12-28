@@ -278,7 +278,7 @@ The way in refuses it too.
 The forced command runs `seawall-helper ask <words>` as the plain account.
 `ask` checks the words, connects to one socket in `/run/seawall-target` and sends the words and the standard input.
 systemd starts `seawall-helper serve <service>` for each connection, which checks everything again and runs the call.
-The fix services run as root, and the check service as `seawall-check`.
+The services of the SSH and account fixes run as root, the one of the firewall fix as `seawall-fix-firewall`, and the check service as `seawall-check`.
 
 *   `inspect` goes to `check.sock`, and `apply` and `apply cancel` to the socket of the kind of their step.
     `confirm` and `reverse` go to the kind that has the name of the plan, and to `fix-ssh.sock` for a plan with no name.
@@ -334,7 +334,8 @@ seawall-undo-firewall@<plan id>.timer -> seawall-undo-firewall@<plan id>.service
     The guard is a service of its own, whose socket only this account and root open.
     It takes a plan id and a delay and never the name of a unit: it starts and stops the timer, stops the undo service, and reads whether one of the two is loaded.
     It also reads whether the boot unit is enabled and which drop-ins `nftables.service` has, because the step needs both.
-*   The runner waits at most 30 seconds for the guard.
+*   The runner waits at most 30 seconds for the guard, and systemd ends the guard after 25.
+    So no timer starts for a plan that the runner gave up.
     With no answer about the timer, `apply` changes nothing.
 *   The undo service has the sandbox lines of the fix, and a test compares the two files.
     It has no limit of time, because nothing starts it again.
@@ -1386,7 +1387,7 @@ The other built-in checks are in [check_library_catalogue.md](check_library_cata
 | Software that runs as the approver, such as an agent in the approver's account | With a key file, open a terminal, catch the passphrase or sign with other tools, then sign any plan. With a hardware key, give it another plan at a touch | Sign with a hardware key that nobody touches. Sign a plan when the approver signs on another, clean machine |
 | An approver's key, with its passphrase | Sign any plan for every target where the key is enrolled, until a person removes its line there | Reach a target without the gateway's and the executor's keys. Apply a step outside the helper's step types |
 | An area file of the check library in a merged pull request | Name a step that approvers then sign. Turn a finding into a false clean through a wrong comparison | Reach a target without the helper's rules and an approver's signature |
-| The helper has a flaw | Possibly run commands as root on that target, when the flaw is in a fix or in a read that needs root. In the file reader or the SSH reader, read nearly every file. In the firewall reader, change or delete every firewall rule, change the network addresses, the interfaces and the routes, and read and change the settings of WireGuard with its private keys. In the check service, show each file that the readers give out | With a flaw in the check service or a reader only, change a file of the target or gain more rights ([docs/threat-model.md](../threat-model.md) has the table) |
+| The helper has a flaw | Possibly run commands as root on that target, when the flaw is in the SSH fix, the account fix or a read that needs root. In the firewall fix, do what the firewall reader can do, keep a firewall rule or remove its undo, and hold up the other fixes. In the file reader or the SSH reader, read nearly every file. In the firewall reader, change or delete every firewall rule, change the network addresses, the interfaces and the routes, and read and change the settings of WireGuard with its private keys. In the check service, show each file that the readers give out | With a flaw in the check service or a reader only, change a file of the target or gain more rights ([docs/threat-model.md](../threat-model.md) has the table) |
 | A website that the person visits, or a foreign name that points to 127.0.0.1 | Send a request to the page of `seawall web` | Read an answer or use the session |
 | A target that an attacker controls, through the text that a check brings to the page | Show the person any text as the name of a finding or as a value that was read | Run a script, add a link, load a file, or turn the direction of the text on the page |
 | Another user of the tool's machine, while a person has the page open | Make the page slow by connecting without a pause. Before Linux 6.9, stop it for as long as one program holds the lock of the user check. On macOS, use the code before the person does, and take every place of the page, which also holds back the warning about a second use | On Linux, get more than a refusal or take a place. Elsewhere, use the code without a warning when the person's own try reaches the page |

@@ -58,8 +58,8 @@ pub const ANSWER_WAIT: Duration = Duration::from_secs(310);
 /// How long the service waits for the whole request.
 pub const REQUEST_WAIT: Duration = Duration::from_secs(10);
 
-/// How long the runner waits for the whole answer of the guard to one call. The guard has a longer
-/// limit of its own in its unit.
+/// How long the runner waits for the whole answer of the guard to one call. It is longer than
+/// `RuntimeMaxSec=` of the guard. Else a slow guard starts a timer for a plan that the runner gave up.
 pub const GUARD_WAIT: Duration = Duration::from_secs(30);
 
 /// The most bytes of the answer of an inner service, except of the firewall reader.

@@ -8,7 +8,8 @@
 # whether one of the two is loaded, whether seawall-firewall.service is enabled and which drop-ins
 # nftables.service has. A request gives a plan id and a delay, and never the name of a unit.
 #
-# RuntimeMaxSec= ends a call that hangs. The firewall fix waits for an answer for 30 seconds.
+# RuntimeMaxSec= ends a call that hangs. The firewall fix waits for an answer for 30 seconds. The limit
+# is shorter, so that no timer starts for a plan that the fix gave up.
 # "journalctl -u 'seawall-guard-firewall@*'" shows each call.
 
 [Unit]
@@ -20,4 +21,4 @@ ExecStart=/usr/local/sbin/seawall-helper serve guard-firewall
 StandardInput=socket
 StandardOutput=journal
 StandardError=journal
-RuntimeMaxSec=60
+RuntimeMaxSec=25
