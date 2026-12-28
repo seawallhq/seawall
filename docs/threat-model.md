@@ -239,7 +239,7 @@ Who holds each new key:
 *   The key of each copy, which signs trials: the test programs of one trial. Only that copy accepts it.
 *   The disk keys: `seawall-copyd`, and QEMU for its own copy, in memory only.
 
-An approver signs each copy with their own key. The signature is never valid for a fix, and a fix signature is never valid for a copy.
+An approver signs a plan for copies with their own key. One signature counts for one copy, or for up to 7 when the approver chooses it. The signature is never valid for a fix, and a fix signature is never valid for a copy.
 
 These limits stay:
 

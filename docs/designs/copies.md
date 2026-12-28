@@ -18,7 +18,7 @@ Before a fix goes to a real server, Seawall tries it on a copy of that server:
 *   **Private keys and password hashes never leave.** Homes and rows stay too, except a single folder or table that a person names, and a folder below `/home` also needs a change by root on the server. An exported database structure leaves with its real names.
 *   **Nothing that leaves depends on the value of a secret, except the stop** and the form of a token that was found by its form in program code. When Seawall cannot keep this rule, it makes no copy and tells the reason only to root. The rule does not hold for a secret that no list recognized.
 *   **The copy has no way out.** Its network cable ends in a program of Seawall that has no network itself. Seawall tests this once, at the build, before any content goes in.
-*   **A person signs for each copy**, and the server checks the signature itself. The card names each exception to the rules first.
+*   **A person signs for each copy**, or once for up to 7 copies, and the server checks the signature itself. The card names each exception to the rules first.
 *   **No part of Seawall gets an account in a database.** A person exports the table structure with one printed command.
 *   **The approver sees what the copy shows and what it cannot show**, for the fix in front of them. There is no score.
 *   **The copy is encrypted with a key that is only in memory.** It ends after 24 hours, or after the signed time of at most 7 days, or when the copy machine restarts.
