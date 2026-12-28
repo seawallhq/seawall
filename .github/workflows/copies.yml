@@ -219,7 +219,8 @@ jobs:
           "${HOME}/.cargo/bin/rustup" toolchain install
           "${HOME}/.cargo/bin/rustc" --version
 
-      # A machines file with the default machines only. range/up.sh and seawall-range-test read the same one.
+      # Only the default machines stay in range/machines.toml and in range/scope.toml of this checkout, because
+      # range/up.sh wants the same names in both. scripts/tests/test_range_distributions.sh runs the loop.
       - name: Start the default machines
         timeout-minutes: 35
         env:
@@ -227,9 +228,11 @@ jobs:
           MACHINES: ${{ matrix.machines }}
         run: |
           export SEAWALL_RANGE_DIR="${RUNNER_TEMP}/seawall-range"
-          export SEAWALL_RANGE_MACHINES="${RUNNER_TEMP}/machines.toml"
-          awk 'BEGIN { RS = ""; ORS = "\n\n" } !/^\[\[machine\]\]/ || /\nrole = "default"\n/' \
-            range/machines.toml > "$SEAWALL_RANGE_MACHINES"
+          for file in range/machines.toml range/scope.toml; do
+            awk 'BEGIN { RS = ""; ORS = "\n\n" }
+              !/^\[\[(machine|target)\]\]/ || /\nname = "[a-z0-9]+-default"\n/' "$file" > "$file.new"
+            mv "$file.new" "$file"
+          done
           range/up.sh --distribution "$DISTRIBUTIONS"
           machines="$(paste -sd ' ' "$SEAWALL_RANGE_DIR/run/machines")"
           if [ "$machines" != "$MACHINES" ]; then
@@ -247,7 +250,6 @@ jobs:
         env:
           DISTRIBUTIONS: ${{ matrix.distributions }}
         run: |
-          export SEAWALL_RANGE_MACHINES="${RUNNER_TEMP}/machines.toml"
           target/release/seawall-range-test --run "${RUNNER_TEMP}/seawall-range/run" \
             --distribution "$DISTRIBUTIONS" --case copy-shelf
 

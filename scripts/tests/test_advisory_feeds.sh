@@ -546,9 +546,13 @@ done
 
 for pin in RUSTUP_VERSION RUSTUP_SHA256; do
   value="$(sed -n "s/^      $pin: //p" "$workflow")"
-  for other in "$integration" "$release" "$copies"; do
-    [ -n "$value" ] && [ "$value" = "$(sed -n "s/^      $pin: //p" "$other" | sort -u)" ] ||
+  for other in "$integration" "$release"; do
+    [ -n "$value" ] && [ "$value" = "$(sed -n "s/^      $pin: //p" "$other")" ] ||
       problem "workflow rustup" "$pin differs from ${other##*/}"
+  done
+  for name in copies shelf; do
+    [ "$value" = "$(copies_job "$name" | sed -n "s/^      $pin: //p")" ] ||
+      problem "workflow rustup" "$pin differs from the job $name of copies.yml"
   done
 done
 [ "$(grep -c '^ *curl ' "$workflow")" = "$(grep -c '^ *curl .*--retry [1-9]' "$workflow")" ] ||

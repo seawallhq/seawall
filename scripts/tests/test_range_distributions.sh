@@ -4,7 +4,9 @@
 # with a bad list and with an unknown name for --machine, which must end with the usage before the checks of the
 # host, and with a misspelled key of an image, which must end before the list is read.
 #
-# check.sh runs this test when one of these changes: range/up.sh range/machines.toml
+# It also runs the loop of .github/workflows/copies.yml that leaves only the default machines, on a copy of range/.
+#
+# check.sh runs this test when one of these changes: range/up.sh range/machines.toml range/scope.toml range/plants.toml
 set -uo pipefail
 
 # Inside the pre-push hook, the GIT_* variables point at the real repository.
@@ -99,6 +101,23 @@ SEAWALL_RANGE_DIR="$work" SEAWALL_RANGE_MACHINES="$work/machines.toml" \
 [ "$rc" -eq 1 ] || fail "a misspelled key of an image: exit $rc, not 1"
 [ "$(cat "$work/err")" = "up.sh: $work/machines.toml: [image.ubuntu] has the unknown key codenam" ] ||
   fail "a misspelled key of an image: the message does not name the image and the key"
+
+# The jobs shelf of copies.yml: the loop leaves the machines that the jobs name, and range/up.sh takes the two files.
+# The unknown name for --machine ends the script after its comparison of the files, before the checks of the host.
+workflow="$root/.github/workflows/copies.yml"
+mkdir -p "$work/tree/range"
+cp "$root/range/up.sh" "$root/range/machines.toml" "$root/range/scope.toml" "$root/range/plants.toml" "$work/tree/range/"
+sed -n '/^          for file in range\/machines.toml /,/^          done$/p' "$workflow" >"$work/loop.sh"
+: >"$work/err"
+[ -s "$work/loop.sh" ] || fail "copies.yml has no loop over the files of the range"
+(cd "$work/tree" && bash -euo pipefail "$work/loop.sh") 2>"$work/err" || fail "the loop of copies.yml failed"
+want="$(sed -n 's/^            machines: //p' "$workflow" | tr ' ' '\n' | sort)"
+got="$(sed -n 's/^name = "\(.*\)"$/\1/p' "$work/tree/range/machines.toml" | sort)"
+[ "$got" = "$want" ] || fail "the loop of copies.yml leaves other machines than the jobs name: $got"
+rc=0
+SEAWALL_RANGE_DIR="$work" SEAWALL_RANGE_MACHINES="$work/tree/range/machines.toml" \
+  sh "$work/tree/range/up.sh" --machine debian-planted >"$work/out" 2>"$work/err" || rc=$?
+[ "$rc" -eq 2 ] || fail "up.sh with the files of the loop: exit $rc, not 2"
 
 [ "$failures" -eq 0 ] || exit 1
 echo "test_range_distributions: PASS"
