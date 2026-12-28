@@ -34,6 +34,10 @@ pub mod kind;
 pub mod program_reader;
 #[cfg(target_os = "linux")]
 pub mod reader;
+pub mod rpmdb;
+#[cfg(test)]
+#[path = "../../protocol/tests/support/rpmdb_file.rs"]
+mod rpmdb_file;
 #[cfg(target_os = "linux")]
 pub mod run;
 #[cfg(target_os = "linux")]

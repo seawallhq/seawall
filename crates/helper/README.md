@@ -553,6 +553,10 @@ So `nft -f` on the file itself replaces the table in one transaction.
     A fact that is only declared needs a read that opens nothing and returns the error `the fact is not implemented`.
     No call reaches that read, because `parse_args` and `parse_batch` refuse the fact.
     No fact is only declared now.
+    `rpm_packages` reads the RPM database, and no fact uses it yet.
+*   [src/rpmdb.rs](src/rpmdb.rs): the folder of the RPM database on each release, and the read of its two files while rpm can write them.
+    It reads both files twice and compares the bytes and the file times, and tries again when they differ.
+    It builds on every host, and its unit tests let a simulated writer change the files between the pieces of a read.
 *   [src/files.rs](src/files.rs): the reads of `config_value`, `pam_stack` and `limits`.
     It holds which files each fact opens, in which order, and what a missing file means.
     Its unit tests use the same fake machine.
@@ -606,7 +610,7 @@ So `nft -f` on the file itself replaces the table in one transaction.
 *   [tests/linux_only.rs](tests/linux_only.rs): on macOS, says how many tests of this crate run on Linux only.
 
 `inspect/`, `reader.rs`, `sandbox.rs`, `files.rs`, `write.rs`, `runner.rs`, `saved.rs`, `run.rs`, `tries.rs` and `fsops.rs` are Linux only (`#[cfg(target_os = "linux")]`), and so are their unit tests, `tests/binary.rs` and `tests/dependencies.rs`.
-`tests/refused_input.rs`, `tests/runner_only.rs` and the tests of `lib.rs` and of the checks in `signature.rs` run on every host.
+`tests/refused_input.rs`, `tests/runner_only.rs` and the tests of `lib.rs`, of `rpmdb.rs` and of the checks in `signature.rs` run on every host.
 
 ## Test
 
