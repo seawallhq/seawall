@@ -193,7 +193,7 @@ After the signature, the copy machine starts an empty virtual machine and tests 
 
 *   **No checksum of a file leaves the server**, because a checksum of a file with a short password lets somebody test guesses. "Same" means "as its package installed it", and not "public". A file with a place for a secret is always "judged".
 *   **Public is only what the copy machine finds in a signed list** of Debian, of Ubuntu or of an archive that the rules name. The content of a "same" file comes from there and never from the server.
-*   **A look gives names only for files that otherwise leave.** For all others it gives the folder, the ending from a closed list and the number, and never a size. It does not say whether the server stops a copy.
+*   **A look gives names only for files that otherwise leave.** For all others it gives the folder, the ending from a closed list and the number, and never a size. For files that stay because they hold a private key, it gives only the folder and the number too. It does not say whether the server stops a copy.
 *   **Links leave as links.** The reader never opens a link and never walks through one, except from `/bin`, `/sbin`, `/lib` and `/lib64` to the folders below `/usr`. The target is judged as a path of its own. The build makes a link only when its target exists in the copy, or when it points to `/dev/null`, which switches a unit off. Every other link is a gap on the list.
 *   **Never copied:** `/proc`, `/sys`, `/dev`, `/run`, `/tmp`, swap, core dumps, the state of Seawall and its approvers file. The copy gets a fresh install of the same helper with new keys.
 
@@ -301,7 +301,7 @@ The server and `copyd` both refuse a block over a limit. The server and `copy-pu
 
 The command builds the card and the signed checksum from the same text of the rules. The card starts with the number of copies and readings. Then it names, never shortened, each line of the rules that lets something out or trusts something: a kept value (`keep`), a value that is no secret (`not_secret`, with the value), a kept name (`keep_name`), a folder, a kind of file in a folder, a single file, a table with real rows, a home folder, an `own` address, a place for a secret (`secret_at`), an archive with its key, an image that a registry is asked for (`image`), a `pair` and a script with its checksum. Each kind of rule in the code must give its line, or the program does not build. **A rule that the card cannot show makes the approval fail.**
 
-The card also says what stays, which files stay because they hold a private key, what is replaced, what is not clear, what can go wrong, what stays real, the load on the server, the copy machine with its key, and when the copy is deleted. Numbers come from the last look with the same rules and are marked "(not signed)".
+The card also says what stays, how many files in which folder stay because they hold a private key, what is replaced, what is not clear, what can go wrong, what stays real, the load on the server, the copy machine with its key, and when the copy is deleted. Numbers come from the last look with the same rules and are marked "(not signed)".
 
 #### The record
 
@@ -335,7 +335,7 @@ These values are choices that nobody has measured. A file that changes while it 
 
 *   **Stand-ins** are random, have the form of the place and never of the value, and stand only at places for secrets. A token that was found by its form in program code is different: there the form makes the place, and the stand-in has the length of this form.
 *   **Two places get the same stand-in because of what they are for**, never because their values are equal. Settings with the same host, port and database account are joined. For other secrets, the rules name the `pair`.
-*   **Files stay behind by their kind**, never because a secret was found in one. The one exception is a file that holds a private key: it stays behind as a whole, and the list and the card say "private key". So the copy machine learns only that the file holds a key. A program that needs this file can fail to start in the copy until a person deals with it.
+*   **Files stay behind by their kind**, never because a secret was found in one. The one exception is a file that holds a private key: it stays behind as a whole. The card gives the number of these files and their folder, and the list of the finished copy names each one with the words "private key". So the copy machine learns only that the file holds a key. A program that needs this file can fail to start in the copy until a person deals with it.
 *   **The only size** is that of everything that leaves, rounded, without files that have a place for a secret. Counts are numbers of places. Lists are in the order of the paths.
 
 **The stop.** Before anything is sent, the sorter searches all of it for each secret. When a secret still stands somewhere, it cannot be kept apart from normal text, and nothing is sent. Only a file with a place for a secret can stop a run later, when it changes during the sending, as "Finding and replacing" says. Every stop because of a secret gives the same sentence and names no cause: "A secret on web1 is easy to guess, stands in an unexpected place, or stands in a file that keeps changing. Root on web1 can see it with `sudo seawall-copy-source why`." For a backup, the sentence names the copy machine.
@@ -366,7 +366,7 @@ The range case `copy-guess` makes each copy twice, with two values of one secret
 
 The sorter reads everything that can leave three times. The first pass collects the values at places for secrets. The second makes the text and searches it, always to its end, and sends nothing. The third makes the same text again and sends it. A file that changed in between stays behind, or gives a stop when it has a place for a secret.
 
-**A stop in the third pass comes after a part was sent.** The second pass searched this part. It does not count, and the copy machine throws it away. The one sentence names no cause here either, but the place where the data ends can show the copy machine which file changed.
+**A stop in the third pass comes after a part was sent.** The second pass searched the part that was sent. This part does not count, and the copy machine throws it away. The one sentence names no cause here either, but the place where the data ends can show the copy machine which file changed.
 
 **Places for secrets** are found in five ways:
 
@@ -520,7 +520,7 @@ A group in the rules names up to 5 servers that belong together. Each member is 
 
 ### Containers on a server
 
-A server that runs its services in Docker gets a copy that does the same. The compose files, settings and environment of the containers go through the sorter. For an image, its name and digest leave. **Seawall asks a public registry only for images that the signed rules name** (`image`), and the card shows each one. Such an image comes to the copy through the shelf. A volume is class E, so its content stays and the copy gets made-up data. Every other image is a gap on the list, and nobody is asked for it. Private registries, Podman and Kubernetes are not covered.
+A server that runs its services in Docker gets a copy that does the same. The compose files, settings and environment of the containers go through the sorter. For an image, its name and digest leave. **Seawall asks a public registry only for images that the signed rules name** (`image`), and the card shows each one. Such an image comes to the copy through the shelf. The copy takes an image only when it has the digest that came from the server. A volume is class E, so its content stays and the copy gets made-up data. Every other image is a gap on the list, and nobody is asked for it. Private registries, Podman and Kubernetes are not covered.
 
 ### How equal the copy is
 
@@ -620,7 +620,7 @@ Questions for the operator's lawyer:
 | The file reader for copies | Read every file on the server, except those that its unit hides. With a flaw before or in the signature check, the attacker needs no signed plan | Change a file outside its own state folder |
 | `seawall-copyd` | Read all copies on this machine, and lie about states, trials and deletions | Reach a server. Make a server accept a plan that nobody signed. For a backup, `copyd` itself is the check |
 | `seawall-copy-pull`, or the SSH key for copies | Use a plan that a person signed, with all its readings. Lose a copy or send a false one | Get more than the signed plan allows. Change a server |
-| `seawall-copy-fetch`, or an archive | Offer false packages, and see which public packages are asked for | Pass the signature check in the copy |
+| `seawall-copy-fetch`, an archive or a registry | Offer false packages and images, and see which public packages, and which images that the signed rules name, are asked for | Pass the check of the package signature or of the image digest in the copy |
 | `seawall-copy-vm@N`, a break out of one copy | Read that copy and its key | Reach another place with another account, or a network other than the wire of its group. A flaw in the kernel removes this limit |
 | `seawall-copy-net@N`, the wire | Read and change the traffic of one group, and lie about counts and ports | Reach another network |
 | `seawall-copy-door@N` | Connect into the copies of one group, and read the traffic of the test gateway to them | Reach another network |
@@ -743,7 +743,7 @@ The real servers trust no word of the copy machine. An owner who does not want t
     The packages of the made-up Ubuntu server took 2 to 3 minutes more to download, and the slowest build took 52 minutes with its downloads. With clearly more packages, a build without `/dev/kvm` can pass 60 minutes.
 *   **Licenses.** QEMU is GPL-2.0. Seawall starts the program of the distribution and ships none of it. `smoltcp` is 0BSD, a license that `deny.toml` does not allow yet. Its version is chosen on the day that the wire is added.
 *   **Rollback.** The part on a server and the copy machine can be removed at any time. Checks and fixes work without them.
-*   **Uninstall.** On a server, the removal takes away the program, the units, the accounts, the key files, the lock and the database files. Used nonces stay until the last end time. On the copy machine, the removal deletes all copies first.
+*   **Uninstall.** On a server, the removal takes away the program, the units, the accounts, the key files, the lock and the database files. Used nonces stay until the last end time. On the copy machine, the removal deletes all copies first. The used nonces of backup plans stay there until the last end time, or the removal says how long to wait.
 
 ## Assumptions
 
@@ -849,7 +849,7 @@ Each promise has a range case that can fail.
 | Case | Passes when |
 | --- | --- |
 | `copy-secrets` | No plant is in the raw disk, the record, the journal or the content store, and the number of wrong replacements stays below a fixed limit. The second scanner accepts each stand-in, and finds a planted token that is put back at the place of its stand-in |
-| `copy-unclear` | Plants in unknown formats and in each kind of data file stay on the server and are listed, and each example of "Finding and replacing" gives its answer |
+| `copy-unclear` | Plants in unknown formats and in each kind of data file stay on the server and are listed, and each example of "Finding and replacing" gives its answer. A settings file and a program file that hold a private key stay as a whole, the card gives their number and folder, and no look gives their names |
 | `copy-guess` | The thirteen cases of "The rule of equal output" hold, those of a backup with a stream |
 | `copy-public` | No content and no checksum of an in-house or changed package leaves as "public" |
 | `copy-exceptions` | Each kind of rule, and the number of copies and readings, stands on the card |
@@ -867,4 +867,4 @@ Each promise has a range case that can fail.
 | `copy-load` | A program on the server that answers requests during a copy stays within a fixed limit of its normal time |
 | `copy-group` | Web and database servers work together as copies, with private and with public addresses, and a missing member is refused and listed |
 | `copy-containers` | A web program, a database and a proxy in containers start in the copy and answer, no content of a volume leaves the server, and an image that the rules do not name is listed and asked for nowhere |
-| `copy-backup` | A stream of Restic and of Borg gives the same copy as the live way, except for a fixed list, and a stop holds until root of the copy machine releases it |
+| `copy-backup` | A stream of Restic and of Borg gives the same copy as the live way, except for a fixed list, and a stop holds until root of the copy machine releases it. A home folder in the stream is dropped, also when the signed rules name it |
