@@ -580,7 +580,6 @@ pub fn free_beside_lock(
         runs: [one, two, with],
         comparison: &comparison,
     };
-    transcript::write(out, &transcript).map_err(|e| format!("{}: {e}", out.display()))?;
     for (name, texts) in [
         ("not compared", &comparison.not_compared),
         ("expected", &comparison.expected),
@@ -590,6 +589,8 @@ pub fn free_beside_lock(
             println!("{name}: {text}");
         }
     }
+    // Written last, so that an error here does not hide the result.
+    transcript::write(out, &transcript).map_err(|e| format!("{}: {e}", out.display()))?;
     match comparison.differences.len() {
         0 => Ok(()),
         n => Err(format!("{n} differences")),

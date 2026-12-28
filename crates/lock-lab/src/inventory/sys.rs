@@ -20,6 +20,10 @@ const KCMP_FILES: libc::c_int = 2;
 /// `_LINUX_CAPABILITY_VERSION_3` of `linux/capability.h`.
 const CAPABILITY_VERSION: u32 = 0x2008_0522;
 
+/// `PROC_SUPER_MAGIC` and `SYSFS_MAGIC` of `linux/magic.h`.
+const PROC: u64 = 0x9fa0;
+const SYSFS: u64 = 0x6265_6572;
+
 fn check(result: libc::c_long) -> io::Result<libc::c_long> {
     if result < 0 {
         Err(io::Error::last_os_error())
@@ -150,6 +154,27 @@ pub fn read_only(path: &Path) -> io::Result<bool> {
     let result = unsafe { libc::statvfs(path.as_ptr(), &raw mut facts) };
     check(result.into())?;
     Ok(facts.f_flag & libc::ST_RDONLY != 0)
+}
+
+/// Whether a path is on a `proc` or `sysfs` file system. A path that is not there is on none: its
+/// mount lies below another one.
+pub fn of_the_kernel(path: &Path) -> io::Result<bool> {
+    let path = c_path(path)?;
+    // SAFETY: a structure of numbers, for which all zero bytes are a value.
+    let mut facts: libc::statfs = unsafe { std::mem::zeroed() };
+    // SAFETY: the path ends with a zero byte, and the kernel fills the one structure.
+    let result = unsafe { libc::statfs(path.as_ptr(), &raw mut facts) };
+    match check(result.into()) {
+        Ok(_) => Ok([PROC, SYSFS].contains(&(facts.f_type as u64))),
+        Err(e)
+            if [libc::ENOENT, libc::ENOTDIR]
+                .map(Some)
+                .contains(&e.raw_os_error()) =>
+        {
+            Ok(false)
+        }
+        Err(e) => Err(e),
+    }
 }
 
 /// Enters the name space behind an open file of `/proc/<pid>/ns/`.

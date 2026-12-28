@@ -148,6 +148,16 @@ without = ["InaccessiblePaths=/sys"]
 names = ["worker nginx(www-data): kernel folder in view /sys"]
 
 [[case]]
+name = "proc-elsewhere"
+service = "nginx"
+with = ["BindReadOnlyPaths=/proc:/run/seawall-lock-lab-proc"]
+after = "rmdir /run/seawall-lock-lab-proc || true"
+names = [
+    "worker nginx(www-data): kernel folder in view /run/seawall-lock-lab-proc",
+    "worker nginx(www-data): process in view systemd",
+]
+
+[[case]]
 name = "writable-run"
 service = "nginx"
 without = ["ReadOnlyPaths=/run"]

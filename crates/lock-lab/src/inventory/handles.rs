@@ -81,7 +81,29 @@ fn without_number(goal: &str) -> &str {
     name.strip_suffix(':').unwrap_or(name)
 }
 
+/// What became of an open file whose holders of before no longer have it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Found {
+    /// Open in the same way, at another number or in another process.
+    Same,
+    /// Open in another way or under another name, so the answers of the look may not fit it.
+    Changed,
+    Closed,
+}
+
 impl Handles {
+    /// Looks for a file of an earlier read in this one.
+    pub fn find(&self, file: &OpenFile) -> Found {
+        let same = |f: &OpenFile| (f.device, f.number) == (file.device, file.number);
+        if self.files.contains_key(file) {
+            Found::Same
+        } else if self.files.keys().any(same) {
+            Found::Changed
+        } else {
+            Found::Closed
+        }
+    }
+
     fn file(&mut self, file: OpenFile, holder: Holder) {
         self.files.entry(file).or_default().push(holder);
     }

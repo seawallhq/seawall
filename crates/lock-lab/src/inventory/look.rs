@@ -260,27 +260,54 @@ fn sort(
     view
 }
 
-/// Looks for the other processes of the system: which are in view, and whose root folder can be read.
-fn processes(others: &[u32], view: &mut View) -> Result<(), String> {
-    let names = match fs::read_dir("/proc") {
-        Ok(names) => names,
-        // Hidden, or not in the root folder of this process.
-        Err(e) if refused(&e) => return Ok(()),
-        Err(e) => return Err(format!("/proc: {e}")),
-    };
-    for name in names {
-        let name = name.map_err(|e| format!("/proc: {e}"))?.file_name();
-        let number = name.to_str().and_then(|n| n.parse::<u32>().ok());
-        let Some(number) = number.filter(|n| others.contains(n)) else {
-            continue;
-        };
-        view.processes.push(number);
-        let root = format!("/proc/{number}/root");
-        match fs::read_link(&root) {
-            Ok(_) => view.readable_roots.push(number),
-            Err(e) if refused(&e) => {}
-            Err(e) => view.troubles.push(format!("{root}: {e}")),
+/// The mounts of `proc` and `sysfs` in view, whatever their place is. The table also has the mounts
+/// that lie below another one, and nobody reaches those.
+fn kernel_folders(
+    mounts: &[Mount],
+    in_view: &dyn Fn(&Path) -> io::Result<bool>,
+) -> Result<Vec<PathBuf>, String> {
+    let mut folders = Vec::new();
+    for mount in mounts {
+        let path = Path::new(&mount.point);
+        if ["proc", "sysfs"].contains(&mount.kind.as_str())
+            && in_view(path).map_err(|e| format!("{}: {e}", mount.point))?
+        {
+            folders.push(path.to_path_buf());
         }
+    }
+    Ok(folders)
+}
+
+/// Looks for the other processes of the system in each kernel folder: which are in view, and whose
+/// root folder can be read.
+fn processes(kernel: &[PathBuf], others: &[u32], view: &mut View) -> Result<(), String> {
+    for folder in kernel {
+        let shown = folder.display();
+        let names = match fs::read_dir(folder) {
+            Ok(names) => names,
+            // Hidden from this account, or one file of the kernel in place of a folder.
+            Err(e) if refused(&e) || e.kind() == ErrorKind::NotADirectory => continue,
+            Err(e) => return Err(format!("{shown}: {e}")),
+        };
+        for name in names {
+            let name = name.map_err(|e| format!("{shown}: {e}"))?.file_name();
+            let number = name.to_str().and_then(|n| n.parse::<u32>().ok());
+            let Some(number) = number.filter(|n| others.contains(n)) else {
+                continue;
+            };
+            view.processes.push(number);
+            let root = folder.join(number.to_string()).join("root");
+            match fs::read_link(&root) {
+                Ok(_) => view.readable_roots.push(number),
+                Err(e) if refused(&e) => {}
+                Err(e) => view.troubles.push(format!("{}: {e}", root.display())),
+            }
+        }
+    }
+    // Two folders can show the same process.
+    for numbers in [&mut view.processes, &mut view.readable_roots] {
+        numbers.sort_unstable();
+        numbers.dedup();
     }
     Ok(())
 }
@@ -307,14 +334,8 @@ pub fn look(question: &Question) -> Result<View, String> {
     sys::change_root(&root).map_err(|e| place(e, "the root folder"))?;
 
     // As root: every name, so that a folder that the account may enter but not list hides nothing.
-    let kernel: Vec<&Mount> = question
-        .mounts
-        .iter()
-        .filter(|m| ["/proc", "/sys"].contains(&m.point.as_str()))
-        .filter(|m| ["proc", "sysfs"].contains(&m.kind.as_str()))
-        .collect();
-    let leave: Vec<PathBuf> = kernel.iter().map(|m| PathBuf::from(&m.point)).collect();
-    let names = list(Path::new("/"), &leave);
+    let kernel = kernel_folders(&question.mounts, &sys::of_the_kernel)?;
+    let names = list(Path::new("/"), &kernel);
 
     // As the account.
     let who = &question.who;
@@ -324,7 +345,7 @@ pub fn look(question: &Question) -> Result<View, String> {
     // The change of the account has taken the signal away.
     sys::end_with_parent().map_err(|e| place(e, "the end signal"))?;
     let mut view = sort(&names, &question.mounts, &may);
-    view.kernel_folders = kernel.iter().map(|m| m.point.clone()).collect();
+    view.kernel_folders = kernel.iter().map(|folder| text(folder)).collect();
     for (i, file) in question.files.iter().enumerate() {
         match own_right(&Kernel, who, &question.root, file) {
             Ok(true) => view.own.push(i),
@@ -339,7 +360,7 @@ pub fn look(question: &Question) -> Result<View, String> {
             Err(e) => view.troubles.push(e),
         }
     }
-    processes(&question.others, &mut view)?;
+    processes(&kernel, &question.others, &mut view)?;
     Ok(view)
 }
 
@@ -370,6 +391,32 @@ mod tests {
         // A folder that has gone is no error.
         let names = list(Path::new("/proc/self/none"), &[]);
         assert_eq!((names.unlisted.len(), names.gone), (0, 1));
+    }
+
+    #[test]
+    fn a_kernel_folder_is_named_at_each_path() {
+        let mount = |point: &str, kind: &str| Mount {
+            id: 1,
+            point: point.to_string(),
+            kind: kind.to_string(),
+            writable: false,
+            programs: false,
+            suid: false,
+            devices: false,
+        };
+        let mounts = [
+            mount("/proc", "proc"),
+            mount("/run/a", "proc"),
+            mount("/run/b", "sysfs"),
+            mount("/run/c", "tmpfs"),
+            // Below a folder that the lock has replaced.
+            mount("/sys/hidden", "sysfs"),
+        ];
+        let in_view = |path: &Path| Ok(path != Path::new("/sys/hidden"));
+        let folders = kernel_folders(&mounts, &in_view).unwrap();
+        assert_eq!(folders, ["/proc", "/run/a", "/run/b"].map(PathBuf::from));
+        let error = |_: &Path| Err(io::Error::from_raw_os_error(libc::EIO));
+        assert!(kernel_folders(&mounts, &error).is_err());
     }
 
     #[test]

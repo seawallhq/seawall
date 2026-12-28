@@ -54,6 +54,7 @@ Only exit 0 is clean. An inventory is not complete in these cases:
 *   A role of the list did not run.
 *   A new kind of process came up during the look.
 *   The first thread of a process has ended, and another thread still runs. The inventory then cannot see the open files of that process.
+*   During the look, a file that gives more than the account has was opened in another way or got another name.
 *   60 seconds are over.
 
 It then tries again while there is time, at most seven times.
@@ -68,6 +69,7 @@ The reviewed list is [tests/allowed.json](tests/allowed.json). Each entry has a 
 *   **Names:** the folders and files that the account can write, the programs that it can start, and the places where it can do both. The socket files with the right to connect, named pipes, device files and unknown file types count too.
 *   **Network:** the names of sockets without a path, and the open ports.
 *   **Processes:** the other processes in view, and those that can get a signal from it.
+*   **Kernel folders:** each mount of `proc` or `sysfs` in view, at any path. No entry of the list can allow one.
 *   **Rights:** accounts, groups, rights now and at most, and whether the process can gain rights.
 *   **Open files:** each open file that gives more than the account has by itself. A shared, writable mapping of a file counts in the same way. If the main process does not have the mount of an open file, that file always counts.
 *   **Unit:** the complete list of kernel calls, 20 settings, and the commands that run outside the lock.

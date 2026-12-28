@@ -54,12 +54,12 @@ use std::process::Command;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use handles::{Handles, OpenFile, still_open};
+use handles::{Found, Handles, OpenFile, still_open};
 use judge::{MAIN, RoleFacts, SETTINGS, START, UnitFacts, View, WORKER};
 use list::List;
 use proc::{Fail, Proc, Status, Task, rights};
 
-use crate::run::{Failure, run};
+use crate::run::run;
 use crate::services::{Release, Service};
 
 /// The time limit of a whole inventory.
@@ -643,9 +643,7 @@ impl Inventory<'_> {
             Err(Fail::Trouble(e)) => return Err(e),
         };
 
-        let mut kinds = self.settled(unit, own, missing, |k| {
-            k.role != MAIN && k.key.uids.contains(&0)
-        });
+        let mut kinds = self.settled(unit, own, missing, root_beside_main);
         let root_main = kinds.iter().any(|k| k.role == MAIN && k.status.uid() == 0);
         let others = self.others(unit, own, missing);
         let seen = kinds.clone();
@@ -672,6 +670,7 @@ impl Inventory<'_> {
         describe_unit(report, &unit.facts);
 
         let context = Context {
+            unit,
             names: &names,
             memory,
             main_mounts: &main_mounts,
@@ -714,6 +713,73 @@ impl Inventory<'_> {
         Ok(())
     }
 
+    /// The open files and the mappings of every process of one kind.
+    fn open_files(&self, kind: &Kind, context: &Context) -> Result<Handles, String> {
+        let proc = &self.sources.proc;
+        let mut handles = Handles::default();
+        for task in kind.tasks.iter().chain(&kind.tables) {
+            let read = handles
+                .read_files(proc, *task, context.main_mounts)
+                .and_then(|()| {
+                    // The memory belongs to the process, and not to one of its threads.
+                    let process = Task::first(task.pid);
+                    handles.read_mappings(proc, process, context.main_mounts, context.memory)
+                });
+            if let Err(Fail::Trouble(e)) = read {
+                return Err(e);
+            }
+        }
+        Ok(handles)
+    }
+
+    /// Sorts the open files that give more than the account has. A file that was closed during the
+    /// look counts no more. One that its holders no longer have can be open at another number or in
+    /// another process, so the open files of the kind are read again before it counts as closed.
+    fn after_the_look<'h>(
+        &self,
+        kind: &Kind,
+        handles: &'h Handles,
+        own: &[usize],
+        context: &Context,
+    ) -> Result<AfterLook<'h>, String> {
+        let mut after = AfterLook::default();
+        let mut gone = Vec::new();
+        for (i, (file, holders)) in handles.files.iter().enumerate() {
+            if own.contains(&i) {
+                continue;
+            }
+            if still_open(&self.sources.proc, file, holders) {
+                after.open.push(file);
+            } else {
+                gone.push(file);
+            }
+        }
+        if gone.is_empty() {
+            return Ok(after);
+        }
+        let mut missing = Vec::new();
+        let pids = self.members(context.unit)?;
+        let kinds = self.settled(context.unit, &pids, &mut missing, root_beside_main);
+        if !missing.is_empty() {
+            return Err(missing.join(", "));
+        }
+        let now = match kinds.iter().find(|k| alike(k, kind)) {
+            Some(kind) => self.open_files(kind, context)?,
+            None => Handles::default(),
+        };
+        for file in gone {
+            match now.find(file) {
+                Found::Same => after.open.push(file),
+                Found::Changed => after.moved.push(format!(
+                    "{} is open in another way than before the look",
+                    file.text()
+                )),
+                Found::Closed => after.closed.push(file.text()),
+            }
+        }
+        Ok(after)
+    }
+
     /// Looks from inside at one kind of process.
     fn observe(
         &self,
@@ -721,25 +787,9 @@ impl Inventory<'_> {
         context: &Context,
         report: &mut String,
     ) -> Result<RoleFacts, String> {
-        let proc = &self.sources.proc;
-        let trouble = |fail: Fail| match fail {
-            Fail::Ended => None,
-            Fail::Trouble(e) => Some(e),
-        };
         let mut handles = Handles::default();
         if kind.role != START {
-            for task in kind.tasks.iter().chain(&kind.tables) {
-                let read = handles
-                    .read_files(proc, *task, context.main_mounts)
-                    .and_then(|()| {
-                        // The memory belongs to the process, and not to one of its threads.
-                        let process = Task::first(task.pid);
-                        handles.read_mappings(proc, process, context.main_mounts, context.memory)
-                    });
-                if let Some(e) = read.err().and_then(trouble) {
-                    return Err(e);
-                }
-            }
+            handles = self.open_files(kind, context)?;
         }
         let files: Vec<&OpenFile> = handles.files.keys().collect();
         let mut facts = None;
@@ -755,14 +805,11 @@ impl Inventory<'_> {
             }
         }
         let mut facts = facts.ok_or("each process of this kind ended during the look")?;
-        let mut closed = Vec::new();
-        for (i, (file, holders)) in handles.files.iter().enumerate() {
-            if facts.view.own.contains(&i) {
-                continue;
-            }
-            if !still_open(proc, file, holders) {
-                closed.push(file.text());
-            } else if file.mapped {
+        let after = self.after_the_look(kind, &handles, &facts.view.own, context)?;
+        facts.view.troubles.extend(after.moved);
+        let mut closed = after.closed;
+        for file in after.open {
+            if file.mapped {
                 facts.mapped.push(file.text());
             } else {
                 facts.files.push(file.text());
@@ -843,12 +890,8 @@ impl Inventory<'_> {
         let program = std::env::current_exe().map_err(|e| format!("this program: {e}"))?;
         let mut command = Command::new(program);
         command.arg("look");
-        let ended = run(&mut command, question.to_string().into_bytes(), self.left()).map_err(
-            |e| match e {
-                Failure::NoAnswer(_) => format!("no answer in {} seconds", LIMIT.as_secs()),
-                Failure::Io(e) => format!("the look: {e}"),
-            },
-        )?;
+        let ended = run(&mut command, question.to_string().into_bytes(), self.left())
+            .map_err(|e| format!("the look: {e}"))?;
         if ended.code != Some(0) {
             return Err(format!("the look: {}", ended.errors()));
         }
@@ -893,9 +936,16 @@ impl Inventory<'_> {
 
 /// Whether no look has seen a kind of process, because it came up afterwards.
 fn came_up(seen: &[Kind], kind: &Kind) -> bool {
-    !seen
-        .iter()
-        .any(|k| k.role == kind.role && k.key == kind.key)
+    !seen.iter().any(|k| alike(k, kind))
+}
+
+fn alike(a: &Kind, b: &Kind) -> bool {
+    a.role == b.role && a.key == b.key
+}
+
+/// A new process of the service is root until it changes its account.
+fn root_beside_main(kind: &Kind) -> bool {
+    kind.role != MAIN && kind.key.uids.contains(&0)
 }
 
 /// Whether a control group is the one of the unit or lies below it.
@@ -1011,8 +1061,18 @@ impl Accounts {
     }
 }
 
+/// The open files that give more than the account has, as they are after a look.
+#[derive(Debug, Default)]
+struct AfterLook<'h> {
+    open: Vec<&'h OpenFile>,
+    /// Files that are open in another way than before the look. The look is then not complete.
+    moved: Vec<String>,
+    closed: Vec<String>,
+}
+
 /// What every look of one try shares.
 struct Context<'a> {
+    unit: &'a Unit,
     names: &'a Accounts,
     memory: (u32, u32),
     main_mounts: &'a [u64],
@@ -1445,6 +1505,94 @@ mod tests {
         assert_eq!(new(&[7, 8, 9]), [0; 0]);
         assert_eq!(new(&[7, 8, 10]), [10]);
         assert_eq!(new(&[7, 8, 11]), [11]);
+    }
+
+    #[test]
+    fn a_file_that_moved_during_the_look_is_not_closed() {
+        let tree = Tree::new("moved");
+        let list = List::tracked().unwrap();
+        let process = |pid: u32| {
+            tree.write(&format!("{pid}/status"), &status_text("p", 5, 0));
+            tree.write(&format!("{pid}/maps"), "");
+            tree.path(&format!("{pid}/task/{pid}/status"));
+            tree.path(&format!("{pid}/fd/0"));
+            tree.link(&format!("{pid}/root"), Path::new("/"));
+            for space in SPACES {
+                tree.link(&format!("{pid}/ns/{space}"), Path::new("a"));
+            }
+        };
+        let open = |place: &str, file: &str, flags: &str| {
+            let (pid, number) = place.split_once('/').unwrap();
+            tree.link(&format!("{pid}/fd/{number}"), &tree.path(file));
+            let info = format!("flags:\t{flags}\nmnt_id:\t40\n");
+            tree.write(&format!("{pid}/fdinfo/{number}"), &info);
+        };
+        for file in ["stays", "number", "process", "changed", "closed"] {
+            tree.write(file, "text");
+        }
+        for pid in [8, 9] {
+            process(pid);
+        }
+        open("8/3", "stays", "0");
+        open("8/4", "number", "0");
+        open("8/5", "changed", "0");
+        open("8/6", "closed", "0");
+        open("9/3", "process", "0");
+        tree.write("groups/a.service/cgroup.procs", "8\n9\n");
+
+        let inventory = inventory(&tree, &list, "");
+        let kinds = inventory.kinds(7, &[8, 9], &mut Vec::new());
+        assert_eq!(kinds.len(), 1);
+        let unit = Unit {
+            control_group: "/a.service".to_string(),
+            main: 7,
+            ..Unit::default()
+        };
+        let context = Context {
+            unit: &unit,
+            names: &Accounts {
+                accounts: BTreeMap::new(),
+                groups: BTreeMap::new(),
+            },
+            memory: (0, 1),
+            main_mounts: &[40],
+            system: &BTreeMap::new(),
+            system_spaces: &[],
+            others: &BTreeMap::new(),
+        };
+        let handles = inventory.open_files(&kinds[0], &context).unwrap();
+        assert_eq!(handles.files.len(), 5);
+
+        // Two files get another number. One of them is now open to write. Process 9 ends, and a new
+        // process of the same kind has its file.
+        for number in [4, 5, 6] {
+            fs::remove_file(tree.path(&format!("8/fd/{number}"))).unwrap();
+        }
+        open("8/14", "number", "0");
+        open("8/15", "changed", "1");
+        fs::remove_dir_all(tree.path("9/fd").parent().unwrap()).unwrap();
+        process(10);
+        open("10/3", "process", "0");
+        tree.write("groups/a.service/cgroup.procs", "8\n10\n");
+
+        let after = inventory
+            .after_the_look(&kinds[0], &handles, &[], &context)
+            .unwrap();
+        let names = |texts: Vec<&str>| -> Vec<String> {
+            let name = |text: &str| {
+                let path = text.split(" (").next().unwrap_or_default();
+                path.rsplit('/').next().unwrap_or_default().to_string()
+            };
+            texts.into_iter().map(name).collect()
+        };
+        let open = after.open.iter().map(|f| f.path.as_str()).collect();
+        let mut open = names(open);
+        open.sort();
+        assert_eq!(open, ["number", "process", "stays"]);
+        let closed = after.closed.iter().map(String::as_str).collect();
+        assert_eq!(names(closed), ["closed"]);
+        assert_eq!(after.moved.len(), 1, "{:?}", after.moved);
+        assert!(after.moved[0].contains("changed"), "{:?}", after.moved);
     }
 
     #[test]

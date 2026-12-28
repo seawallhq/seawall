@@ -311,7 +311,8 @@ impl Machine {
             .map(|_| ())
     }
 
-    /// Puts a lock on a service and starts it again, or takes the lock off.
+    /// Puts a lock on a service, or takes it off. The service has the change only after its next
+    /// start, so the caller must restart it.
     pub fn lock(&self, service: Service, text: Option<&str>) -> Result<(), String> {
         let unit = service.unit(&self.release);
         let path = format!("/etc/systemd/system/{unit}.d/{DROP_IN}");

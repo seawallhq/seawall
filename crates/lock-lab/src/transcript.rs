@@ -68,16 +68,26 @@ pub fn commands(text: &str) -> Result<Vec<Ran>, String> {
 }
 
 /// The programs of a unit that run inside its lock. `outside` has the commands that do
-/// not, such as `ExecStop=+/usr/bin/a stop`.
+/// not, such as `ExecStop=+/usr/bin/a stop`. A program is left out only when each command of the
+/// setting that uses it is outside.
 pub fn programs_inside(commands: &[Ran], outside: &[String]) -> BTreeSet<String> {
-    let outside: BTreeSet<(&str, String)> = outside
+    let outside: Vec<(&str, String)> = outside
         .iter()
         .filter_map(|line| line.split_once('='))
         .map(|(setting, command)| (setting, marks_and_program(command).1))
         .collect();
+    let some_inside = |ran: &Ran| {
+        let all = commands
+            .iter()
+            .filter(|c| c.setting == ran.setting && c.program == ran.program);
+        let out = outside
+            .iter()
+            .filter(|(setting, program)| *setting == ran.setting && *program == ran.program);
+        all.count() > out.count()
+    };
     commands
         .iter()
-        .filter(|ran| !outside.contains(&(ran.setting.as_str(), ran.program.clone())))
+        .filter(|ran| some_inside(ran))
         .map(|ran| ran.program.clone())
         .collect()
 }
@@ -259,6 +269,14 @@ mod tests {
             outside("ExecStart=+/sbin/start-stop-daemon"),
             ["/bin/a", "/sbin/start-stop-daemon"]
         );
+        // So does the same program in another command of this setting.
+        let twice = commands(&format!("{STOP}\n{STOP}\n")).unwrap();
+        let line = "ExecStop=+/sbin/start-stop-daemon --quiet".to_string();
+        assert_eq!(
+            programs_inside(&twice, std::slice::from_ref(&line)).len(),
+            1
+        );
+        assert!(programs_inside(&twice, &[line.clone(), line]).is_empty());
     }
 
     #[test]
