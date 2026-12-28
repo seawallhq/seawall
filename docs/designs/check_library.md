@@ -2640,7 +2640,7 @@ It adds a dependency surface: `rustix`, `sha2` and `ed25519-dalek` run as root i
 **In `scripts/check.sh`, with no range:**
 
 *   `crates/protocol` unit tests: every argument form at its edges, every parser on its fixtures (drop-in order, `@include`, `@includedir`, globs in `sysctl.d`, line continuations), every secret in the fixtures left out, the plan block's form, `SSHSIG` parsing, and Ed25519 and hardware-key signatures checked against fixed vectors made with `ssh-keygen -Y sign`.
-*   **Generated input.** `tests/generated_tests.rs` of `crates/protocol`, `crates/advisories`, `crates/checks` and `crates/domain` runs every reader of server text on inputs that `crates/generated-input` makes with a fixed seed.
+*   **Generated input.** `tests/generated_tests.rs` of `crates/protocol`, `crates/advisories`, `crates/checks`, `crates/domain` and `crates/lock-lab` runs every reader of server text on inputs that `crates/generated-input` makes with a fixed seed.
     On an edited fixture, a reader must not panic, must stay within a limit of time and memory, and must give the same result twice.
     On a built text, whose right value is known, each built line must be in the value, or the read is an error.
     The readers of `nft list ruleset` also get texts that are made to be slow or large, such as chains that jump to each other many times, and each must give its exact value within 10 seconds of processor time and 64 MiB.
