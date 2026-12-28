@@ -635,7 +635,7 @@ Before it reads a request, the check service and the readers compare their own r
 The limits are:
 
 *   `check.sock` takes 16 calls at the same time, `files.sock`, `read-ssh.sock`, `read-firewall.sock`, `check-root.sock` and `guard-firewall.sock` 64 each, and each fix socket 8. systemd closes a connection over the limit.
-*   systemd ends a call after 5 minutes. A timer that guards a fix is not part of the call, so it still reverses the fix. A call of `seawall-guard-firewall@.service` ends after 1 minute.
+*   systemd ends a call after 5 minutes. A timer that guards a fix is not part of the call, so it still reverses the fix. A call of `seawall-guard-firewall@.service` ends after 25 seconds.
 *   The firewall fix waits at most 30 seconds for each answer of `seawall-guard-firewall@.service`. With no answer about the timer, `apply` exits 1 and does not change the firewall.
 *   `ask` waits at most 10 seconds for a service to answer the connection, and 310 seconds for the result.
 *   The check service waits at most 10 seconds for each file or folder from the file reader and the SSH reader. It waits for `sshd -T`, for `nft` and for `seawall-check-root@.service` until 280 seconds after the start of the call.
@@ -1354,7 +1354,7 @@ With a guard delay, `apply` changes only the running ruleset. `confirm` writes t
 `apply firewall_restrict_port` exits 1 before it changes anything in these cases. The signed plan is used then, so make a new plan after the repair:
 
 *   `seawall-firewall.service` is not enabled.
-*   systemd has not loaded the drop-in `/etc/systemd/system/nftables.service.d/seawall.conf`. When systemd does not answer, the call ends after 30 seconds and counts as not loaded.
+*   systemd has not loaded the drop-in `/etc/systemd/system/nftables.service.d/seawall.conf`. When systemd does not answer, the call ends after at most 30 seconds and counts as not loaded.
 *   `/etc/seawall-target/nftables/` is a link or not a folder, or another account than `seawall-fix-firewall` owns it. The same holds when its group or others can write to it.
 *   `/etc/seawall-target/nftables/` is missing. The reason says that `/etc/seawall-target` is on a read-only file system, because the service of the fix cannot make the folder. Run the commands for the folders in step 4 again.
 *   The table, the table file or the mark of the plan id exists already.

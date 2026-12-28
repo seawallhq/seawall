@@ -861,7 +861,9 @@ pub mod linux {
     };
     use crate::agent::{Agent, Exec};
     use crate::console;
-    use crate::linux::{Output, Session, approver_key, inspect, load_key, read_scope};
+    use crate::linux::{
+        Output, Session, admin_socket, approver_key, inspect, load_key, read_scope,
+    };
     use crate::qmp;
     use crate::tools::{Ctx, GatewaySpec, Outcome, Record, Role, program_output};
     use crate::{
@@ -1375,7 +1377,7 @@ pub mod linux {
         let input = signed_input(&block, approver)?;
         let check = REVERSIBLE[2].check;
         let before = reader.fact(machine, check).await?;
-        let mut agent = Agent::connect(&ctx.path(&format!("{machine}.qga")), machine).await?;
+        let mut agent = Agent::connect(&admin_socket(&ctx.run, machine)?, machine).await?;
         agent.write_file(INPUT, &input).await?;
         let command = format!("{HELPER} {} <{INPUT}", apply_words(&block));
         let run = agent.exec("/bin/sh", &["-c", &command]).await?;

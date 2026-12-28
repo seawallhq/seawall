@@ -335,7 +335,8 @@ seawall-undo-firewall@<plan id>.timer -> seawall-undo-firewall@<plan id>.service
     It takes a plan id and a delay and never the name of a unit: it starts and stops the timer, stops the undo service, and reads whether one of the two is loaded.
     It also reads whether the boot unit is enabled and which drop-ins `nftables.service` has, because the step needs both.
 *   The runner waits at most 30 seconds for the guard, and systemd ends the guard after 25.
-    So no timer starts for a plan that the runner gave up.
+    So a slow guard has normally ended before the runner gives up.
+    A timer that still starts later finds no saved state and changes nothing.
     With no answer about the timer, `apply` changes nothing.
 *   The undo service has the sandbox lines of the fix, and a test compares the two files.
     It has no limit of time, because nothing starts it again.
