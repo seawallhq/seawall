@@ -190,6 +190,17 @@ fn content_takes_away() {
         "/srv/app/cert.php",
         der(b"\x30\x81\x25\x30\x03\x02\x01\x02\x30\x20"),
     );
+    // Settings of a WireGuard network with its key, with the file of the key, and without one.
+    let netdev = |name: &str, line: &str| {
+        let text = format!("[NetDev]\nKind=wireguard\n[WireGuard]\n{line}");
+        server.file(&format!("/etc/systemd/network/{name}.netdev"), text);
+    };
+    netdev(
+        "key",
+        &format!("PrivateKey={}=\n", &"aZ7+/".repeat(9)[..43]),
+    );
+    netdev("key-file", "PrivateKeyFile=/etc/wireguard/made-up\n");
+    netdev("no-key", "ListenPort=51820\n");
     // Lists of names and password hashes, and a program and a settings file, which are none.
     let hash = "$6$salt$madeupmadeup";
     server.file("/srv/app/users", format!("# made up\nanna:{hash}:1:0:::\n"));
@@ -334,6 +345,21 @@ fn content_takes_away() {
         ("/srv/app/locked.php", Class::C, Reason::PrivateKey),
         ("/srv/app/store.php", Class::C, Reason::PrivateKey),
         ("/srv/app/cert.php", Class::D, Reason::NamedFolder),
+        (
+            "/etc/systemd/network/key.netdev",
+            Class::C,
+            Reason::PrivateKey,
+        ),
+        (
+            "/etc/systemd/network/key-file.netdev",
+            Class::B,
+            Reason::Settings,
+        ),
+        (
+            "/etc/systemd/network/no-key.netdev",
+            Class::B,
+            Reason::Settings,
+        ),
         ("/srv/app/users", Class::C, Reason::PasswordHash),
         ("/srv/app/locked.ini", Class::C, Reason::PasswordHash),
         ("/srv/app/old/logins.bak", Class::C, Reason::PasswordHash),

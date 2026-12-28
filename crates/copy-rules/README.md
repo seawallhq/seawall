@@ -76,6 +76,8 @@ The crate finds a private key or a password hash only in a form of this table. A
 | What | Known by |
 | --- | --- |
 | A private key in text form, anywhere in a file | The `BEGIN` line of a PEM, OpenSSH or SSH2 key, or the first line of a PuTTY key. `Private-key-format:` of BIND, `AGE-SECRET-KEY-` of `age` and `ed25519v1-secret` of a Tor service |
+| An identity of `age` in upper or lower case | `AGE-SECRET-KEY-1`, `AGE-SECRET-KEY-PQ-1`, or `AGE-PLUGIN-` with the name of a plugin and `-1`. At least 20 characters of a key follow |
+| A private key behind the name of its option, as in a file of WireGuard | `PrivateKey`, `private-key` or `private_key` in upper or lower case. A `=`, a `:` or a quotation mark follows, and then a key of exactly 43, 64 or 76 base64 characters. A `.netdev` file with such a key stays as a whole |
 | A private key in binary form | A whole DER key at the start of the file, or the start of a Java key store or a KeePass database |
 | A secret file by its name | The lists in [src/places.rs](src/places.rs), such as `*.key`, `*.private`, `privatekey` and `*-privatekey` |
 | A list of password hashes | A line with a name, the first colon of the line and directly after it a hash of the list below. A `!` or a `*` of a locked account can stand before the hash |
@@ -118,7 +120,7 @@ let look = listing.look();
 
 *   The folder must not change during a read. A live server needs a reader of its own, which is not built yet.
 *   Class B does not say that a parser for the file exists.
-*   A private key in another form is known only by the name of its file. So a renamed `secring.gpg` is not found. A key that is only base64 text, such as one of WireGuard or `client-key-data` of a kubeconfig file, is not found under another name either.
+*   A private key in another form is known only by the name of its file. So a renamed `secring.gpg` is not found. A key that is only base64 text is not found under another name either. Examples are `client-key-data` of a kubeconfig file, a `PresharedKey` of WireGuard and a WireGuard key without the name of its option.
 *   A password hash at another place of a line is not found. The search inside a file has to replace the hash there, and it is not built yet. Examples are:
     *   A map of users: `anna: $6$...` in YAML, with a space after the colon, or `"anna": "$6$..."` in JSON. Such a line has the form of a setting, such as `password: $6$...`.
     *   A list of users on the line of its key in YAML: `users: "anna:$apr1$..."`.

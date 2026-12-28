@@ -189,7 +189,8 @@ const SECRET_ENDINGS: [&str; 26] = [
 /// More endings that no line `also` can open. The text of such a file says whether it is a key.
 const SECRET_KINDS: [&str; 2] = ["asc", "pem"];
 
-/// Whole names. A key of WireGuard has no mark in its text, so only its name tells.
+/// Whole names. A file that holds only a key of WireGuard has no mark in its text, so only its name
+/// tells.
 const SECRET_NAMES: [&str; 4] = [
     ".git-credentials",
     ".my.cnf",
