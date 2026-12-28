@@ -240,6 +240,7 @@ fn content_takes_away() {
         ("ssha512", "{SSHA512_HEX}madeupmadeup".to_string()),
         ("issha", "{x-issha, 1024}madeupmadeup".to_string()),
         ("at", "{pbkdf2@SpringSecurity_v5_8}madeupmadeup".to_string()),
+        ("two-names", "{ldap}{SSHA}bWFkZSB1cA==".to_string()),
         ("rounds-quote", "$md5,rounds=904$salt$$madeup\"".to_string()),
         ("other-signs", format!("{{my+scheme}}{hash}")),
         // What can follow a hash up to the end of the line.

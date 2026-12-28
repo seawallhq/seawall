@@ -187,18 +187,26 @@ fn hash_letters(text: &str) -> Option<&str> {
 }
 
 /// Whether the text starts with a whole password hash in one of the forms that the README lists.
-/// The name of a scheme in braces can stand before a hash of any form.
+/// One name in braces can stand before a hash of any form, as in `{ldap}{SSHA}...`.
 fn starts_with_hash(text: &str) -> bool {
     let text = text.to_ascii_lowercase();
-    let scheme = text.trim_start_matches(LOCKS).strip_prefix('{');
-    match scheme.and_then(|text| text.split_once('}')) {
-        Some((name, rest)) => {
-            let long = |hash: &str| hash.len() >= 8;
-            let short = name.chars().count() <= MAX_NAME;
-            short && is_hash(rest) || is_scheme(name) && hash_letters(rest).is_some_and(long)
-        }
-        None => is_hash(&text),
-    }
+    let start = text.trim_start_matches(LOCKS);
+    let behind_name = in_braces(start).is_some_and(|(name, rest)| {
+        name.chars().count() <= MAX_NAME && (is_hash(rest) || is_scheme_hash(rest))
+    });
+    behind_name || is_scheme_hash(start) || is_hash(&text)
+}
+
+/// The name in braces at the start of the text, and the rest.
+fn in_braces(text: &str) -> Option<(&str, &str)> {
+    text.strip_prefix('{')?.split_once('}')
+}
+
+/// Whether the text in lower case starts with the name of a scheme in braces and then a hash.
+fn is_scheme_hash(text: &str) -> bool {
+    let long = |hash: &str| hash.len() >= 8;
+    in_braces(text)
+        .is_some_and(|(name, rest)| is_scheme(name) && hash_letters(rest).is_some_and(long))
 }
 
 /// Whether the text in lower case starts with a whole password hash without a scheme in braces.
@@ -245,13 +253,15 @@ pub(crate) fn has_password_hash(text: &str) -> bool {
     let hex = |text: &str, length: usize| {
         text.len() >= length && text.bytes().take(length).all(|b| b.is_ascii_hexdigit())
     };
+    // Variables in a row, as in `$scheme$proxy_host$request_uri`, are words of small letters.
+    let mixed = text.rfind(|c: char| c.is_ascii_uppercase() || c.is_ascii_digit());
     let named = text.match_indices('$').any(|(at, _)| {
         text[at + 1..].split_once('$').is_some_and(|(name, rest)| {
             let id = name.split(',').next().unwrap_or_default();
             let known = HASH_IDS.contains(&id.to_ascii_lowercase().as_str());
-            // Variables in a row, as in `$scheme$proxy_host$request_uri`, are words of small letters.
-            let mixed = |c: char| c.is_ascii_uppercase() || c.is_ascii_digit();
-            is_name(name, "-,=") && rest.len() >= 8 && (known || text[at..].contains(mixed))
+            is_name(name, "-,=")
+                && rest.len() >= 8
+                && (known || mixed.is_some_and(|last| last > at))
         })
     });
     let braces = lower.match_indices('{').any(|(at, _)| {

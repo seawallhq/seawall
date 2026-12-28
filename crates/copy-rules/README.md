@@ -83,7 +83,7 @@ The crate finds a private key or a password hash only in a form of this table. A
 These hashes are known:
 
 *   `$<name>$...`, such as `$6$...`, also with a number of rounds in the name, as in `$md5,rounds=904$...`.
-*   A scheme in braces, such as `{SSHA512}...`, `{CRAM-MD5}...` or `{x-issha, 1024}...`. One part of the name is `ARGON2`, `ARGON2D`, `ARGON2I`, `ARGON2ID`, `BCRYPT`, `CRYPT`, `ISSHA`, `MD5`, `PBKDF2`, `SCRAM`, `SCRYPT`, `SHA`, `SMD5` or `SSHA`, with or without a number. The parts stand between `-`, `.`, `_`, `@`, commas and spaces, and the name holds only letters, digits and these signs. A name with other parts or other signs counts when another hash of this list follows it.
+*   A scheme in braces, such as `{SSHA512}...`, `{CRAM-MD5}...` or `{x-issha, 1024}...`. One part of the name is `ARGON2`, `ARGON2D`, `ARGON2I`, `ARGON2ID`, `BCRYPT`, `CRYPT`, `ISSHA`, `MD5`, `PBKDF2`, `SCRAM`, `SCRYPT`, `SHA`, `SMD5` or `SSHA`, with or without a number. The parts stand between `-`, `.`, `_`, `@`, commas and spaces, and the name holds only letters, digits and these signs. A name with other parts or other signs counts when another hash of this list follows it, as in `{ldap}{SSHA}...`. At most two names in braces can stand before a hash.
 *   `pbkdf2:sha...`, `pbkdf2_sha...`, `scrypt:...` and `SCRAM-SHA-...`, each with a `$` in the rest.
 *   The name of a scheme of Django before a whole `$<name>$` hash, such as `argon2$argon2id$...`.
 *   `*` with 40 hexadecimal digits of MySQL, and `md5` with 32 of PostgreSQL.
