@@ -20,7 +20,7 @@ pub(super) const PACKAGE_VERSION: FactRecord = FactRecord {
         fit: None,
     },
     value: ValueForm {
-        compares: &[Compares::DebianVersion],
+        compares: &[Compares::DebianVersion, Compares::RpmVersion],
         ..ValueForm::one_line(|value| value == "not-installed" || valid_debian_version(value))
     },
     max_output: MAX_OUTPUT,

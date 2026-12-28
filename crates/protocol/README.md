@@ -2,7 +2,8 @@
 
 This crate holds what the helper and the tool must agree on.
 It holds the closed lists of facts, step types and health types, and the forms of their argument words.
-It also holds the closed tables of the step types, the account and `listening` tables, the exit codes, Debian version order and the form of `helper/SHA256SUMS`.
+It also holds the closed tables of the step types and the account and `listening` tables.
+The exit codes, Debian and RPM version order and the form of `helper/SHA256SUMS` are here too.
 The tables of the facts name the configuration files, their keys, the PAM services, the PAM arguments, the boot parameters, the login banners and the keys of APT that the helper reads.
 Every list has the values of "Closed lists" in [docs/designs/seawall.md](../../docs/designs/seawall.md), in the same order.
 The step types that the helper does not perform yet follow in `STEP_TYPES`.
@@ -71,6 +72,8 @@ The helper runs the programs of the program table, reads the files and passes th
 *   [src/args.rs](src/args.rs): the `valid_*` functions for each word form, and `ArgError`.
 *   [src/sums.rs](src/sums.rs): `HelperSums`, which parses `helper/SHA256SUMS` and `helper/SHA256SUMS.previous` and matches a checksum against them, and `sha256_hex`.
 *   [src/debver.rs](src/debver.rs): Debian version form and order.
+*   [src/rpmver.rs](src/rpmver.rs): RPM version form and order.
+    No check compares RPM versions yet.
 *   [src/parse/mod.rs](src/parse/mod.rs): `ParseError` and the input model of a command's output.
     Each parser is a pure function over text or bytes: it runs no program, reads no file and asks no clock.
 *   [src/parse/os_release.rs](src/parse/os_release.rs): `os_release` from `/etc/os-release`.
@@ -143,6 +146,8 @@ The helper runs the programs of the program table, reads the files and passes th
     `include` reads an include line of a sudoers file.
     The parser refuses the whole output when a line has a form that it does not know.
 *   [tests/args_tests.rs](tests/args_tests.rs), [tests/sums_tests.rs](tests/sums_tests.rs) and [tests/debver_tests.rs](tests/debver_tests.rs): each form at its edges, each refused sums file and the Debian version order of `deb-version(7)`.
+*   [tests/rpmver_tests.rs](tests/rpmver_tests.rs): RPM version form, and the order on fixed pairs and on generated versions.
+    RPM itself gives the same answer for each fixed pair.
 *   [tests/tables_tests.rs](tests/tables_tests.rs): the tables against the Fix column of [docs/designs/check_library_catalogue.md](../../docs/designs/check_library_catalogue.md), both ways.
     The keys of `config_value`, the entries of the tables of `pam_stack`, `kernel_cmdline`, `banner` and `apt_setting`, the mount ids and the audit rulesets must be those that the catalogue reads.
     [helper/install.md](../../helper/install.md) must list the same keys of `config_value`.
