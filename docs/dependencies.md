@@ -4,11 +4,12 @@ This page lists every library that the Rust workspace uses directly, and the old
 
 ## Libraries
 
-Checked on 2026-12-23, and `quick-xml` on 2026-12-24. The version is the one in `Cargo.lock`. The newest release is the newest stable release on crates.io on that day. The license is the one in the crate's metadata, which `cargo deny check licenses` accepts under [deny.toml](../deny.toml).
+Checked on 2026-12-23, `quick-xml` on 2026-12-24, and `ring` on 2026-12-28. The version is the one in `Cargo.lock`. The newest release is the newest stable release on crates.io on that day. The license is the one in the crate's metadata, which `cargo deny check licenses` accepts under [deny.toml](../deny.toml).
 
 | Need | Crate | Version in `Cargo.lock` | Features | Used by | License | Newest release |
 | --- | --- | --- | --- | --- | --- | --- |
 | SSH client | `russh` | 0.66.2 | `default-features = false`, `ring`, `cipher-aes-gcm`, `kex-ecdh` | `gateway`, `executor`, `range-test` | Apache-2.0 | 0.67.1 |
+| Key exchange, host key signature and cipher of the one SSH question of the range case `validation` | `ring` | 0.17.14 | Default | `range-test` | Apache-2.0 AND ISC | 0.17.14 |
 | Async runtime | `tokio` | 1.55.1, checked on 2026-12-28 | `rt`, `net`, `time`, and in `gateway` also `sync`, `macros` and `io-util` for the client of the lookup service and the SSH client. The tests of `gateway`, `range-test` and `range-stubs` add `test-util`. In `range-test` also `io-util` for the socket of the range's admin channel and the QMP socket, and `macros`, `process`, `signal` and `sync` for the domain suite and the copies suite. In `domain` `net`, `time`, `sync` and `io-util`, and `rt`, `macros` and `test-util` for its tests. In `lookup` those six, and `test-util` for its tests. In `range-stubs` those six. In `data-tool` `rt`. In `copy-fetch` `rt`, `net` and `time` | `gateway`, `executor`, `range-test`, `range-stubs`, `domain`, `lookup`, `data-tool`, `copy-fetch`, `russh` | MIT | 1.55.1 |
 | DNS message format | `hickory-proto` | 0.26.4 | `default-features = false`, `std` | `domain` | MIT OR Apache-2.0 | 0.26.4 |
 | TLS of the stub servers of the domain range, of the downloads and of the requests of the lookup service | `rustls` | 0.23.49 | `default-features = false`, `ring`, `std`, `tls12` | `range-stubs`, `fetch`, `https`, and `lookup` for its tests | Apache-2.0 OR ISC OR MIT | 0.23.49 |

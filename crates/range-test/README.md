@@ -7,7 +7,7 @@ It runs the checks and the fixes of the tool through them.
 It talks to the machines over SSH, with the keys and the pinned host keys of the run folder.
 The fix cases and `refused-forced` read each fact and `pending` as `seawall-read` over SSH.
 `guard-reverse`, `firewall-persist`, `firewall-reload`, `state-kinds` and `by-hand` apply their steps as `seawall-write`.
-Only `helper-checksum`, `signed-plans`, `hardware-keys-only`, `one-call`, `time`, `firewall-persist`, `firewall-reload`, `state-kinds`, `by-hand`, `decline`, `way-in`, `way-in-cut`, `way-in-old` and `check-service` use the admin channel, the QEMU guest agent of each machine.
+Only `helper-checksum`, `signed-plans`, `hardware-keys-only`, `one-call`, `time`, `firewall-persist`, `firewall-reload`, `state-kinds`, `by-hand`, `decline`, `way-in`, `way-in-cut`, `way-in-old`, `check-service` and `validation` use the admin channel, the QEMU guest agent of each machine.
 `helper-checksum` changes the helper of a clean machine through it and puts the first file back.
 The next four and `state-kinds` read machine state through it.
 `hardware-keys-only` also changes the approvers file through it.
@@ -17,6 +17,7 @@ After a failure, it also reads the state of its machine through it.
 `by-hand` runs the commands of `seawall fix manual` through it, and reads and reboots its machines through it.
 `decline` runs those commands through it too.
 The three cases of the way in run their scripts through it, as root or as one account.
+`validation` asks about the port, reads the SSH log, restarts its planted machines and puts them back through it.
 After a failed case, the program also reads the state of the apt jobs of the default machines through it.
 
 With `--suite domain`, the program runs the domain suite instead, on the containers of [range/domain/](../../range/domain/README.md).
@@ -39,13 +40,13 @@ cargo run --locked --release -p range-test -- --run <run folder> [--distribution
 It needs `cargo` and `python3`, and no root.
 The run folder is `<dir>/run/` of `range/up.sh`.
 It must hold `scope.toml`, `read_key`, `write_key`, `approver_ed25519` and `approvers`.
-The cases `helper-checksum`, `one-call`, `time`, `firewall-persist`, `firewall-reload`, `state-kinds`, `by-hand`, `decline`, `way-in`, `way-in-cut`, `way-in-old`, `check-service`, `signed-plans` and `hardware-keys-only` use the admin channel.
+The cases `helper-checksum`, `one-call`, `time`, `firewall-persist`, `firewall-reload`, `state-kinds`, `by-hand`, `decline`, `way-in`, `way-in-cut`, `way-in-old`, `check-service`, `validation`, `signed-plans` and `hardware-keys-only` use the admin channel.
 They also need the socket `<machine>.qga` of their machine, and check it themselves.
 After a failure, `firewall-persist` and `by-hand` also read the socket `<machine>.qmp`, `<machine>.console-file` and the console file that it names.
 When one of them is missing, the log says so.
 The test never writes to the run folder.
 
-Without `--case`, the program runs every case, in this order:
+Without `--case`, the program runs every case but `validation`, in this order:
 
 1.  `build`
 2.  The check cases: `full-check`, `clean-target`, `host-key`, `helper-checksum`, `helper-fails` and `detect`
@@ -66,6 +67,7 @@ A run of every case leaves `copy-shelf` out and prints `skip copy-shelf` with th
 The options:
 
 *   `--case <name>` runs one case.
+    Only `--case validation` runs `validation`.
     It first runs the cases that the case needs: `build` for `copy-shelf` and for each case that uses a gateway, and `build`, `check` and `fix-closes` for `reverse`.
     After `fix-closes`, it runs `reverse`, so that a run that passes leaves no fix applied.
     `verify-chain` checks the records of a run of every case, so `--case verify-chain` is a usage error.
@@ -520,6 +522,77 @@ The case then puts the new way in back and checks it as in step 1 of `way-in`, a
 The case puts everything back, also after a failure.
 A unit test compares the table of the document with the one of the case.
 
+## The case of the questions
+
+`validation` shows from the network that the fixes of `ssh-password-login` and `management-port-public` work.
+An inside check reads files and rules on the machine.
+A question asks the running machine what it does.
+The case runs on the planted and the clean machine of each chosen distribution, and only `--case validation` starts it:
+
+```sh
+cargo run --locked --release -p range-test -- --run <run folder> --case validation
+```
+
+It asks two fixed questions:
+
+*   Which login methods does the SSH server offer?
+    The program connects to the server and checks the pinned host key and its signature.
+    Then it sends one login request for the user `seawall-question`, which no machine has.
+    The request names a login method that does not exist, so the server only answers with its list.
+    The program sends no password, no key and no request for the method `none`.
+*   Does port 8080 open?
+    [src/validation.py](src/validation.py) runs as root on the machine and makes a network namespace with two addresses.
+    `outside` is 203.0.113.2, which the fix shuts out, and `allowed` is 172.31.255.2, which it lets in.
+    The script only opens a connection and closes it.
+    Before and after its tries, it connects to the SSH port from the same address, as a control.
+
+Nobody can give the case another address, user name or text.
+
+An answer is `yes`, `no` or `not known`.
+The answer is `not known` when anything is in doubt, for example:
+
+*   A control does not open, or a try ends with an error.
+*   The list of login methods is empty.
+*   The server has another host key.
+*   A `Match` block of the SSH server sets a login method, because another user can then get another list.
+
+Each phase must give exactly these answers, or the case fails:
+
+| Phase | What the case does first | Inside check | SSH offers a password | `outside` | `allowed` |
+| --- | --- | --- | --- | --- | --- |
+| `before` | Nothing | `finding` | yes | yes | yes |
+| `after` | Plans, approves and applies both fixes | `clean` | no | no | yes |
+| `after_restart` | Restarts the machine | `clean` | no | no | yes |
+| `undone` | Reverses both fixes | `finding` | yes | yes | yes |
+| `files_only` | Turns password login off in the files, without a reload | `clean`, for SSH alone | yes | not asked | not asked |
+| `clean`, on the clean machine | Nothing | not read | no | no | no |
+
+In `files_only`, the files are right and the running server still takes a password.
+The inside check cannot see that.
+In `before`, the case also asks from `outside` without a route, and the answer must be `not known`.
+
+After each SSH question, the case counts lines of the SSH log.
+There must be one `Invalid user` line for `seawall-question`, and no `Failed none` or `Failed password` line.
+The planted log level hides these lines, so the case sets `LogLevel VERBOSE` on the planted machines while it runs.
+
+A newer SSH server shuts out an address that asks for unknown users again and again.
+So the case waits 60 seconds after each question before it connects to the same machine again.
+
+At its end, also after a failure, the case puts each planted machine back.
+It reverses the fixes that are left and removes its files.
+It loads the planted kernel modules again, starts rsyslog and sets the modes below `/var/log` that a boot changed.
+Then it compares every check state and every planted fact with the ones from before, and names each difference.
+It does not compare two facts, which a restart changes by itself: `active_units` and `glob_meta journal_files`.
+
+When the program is killed, a file of the case can stay on a machine.
+The next run finds it, names it and asks for a new range.
+
+The log holds only fixed words, counts and names of machines, such as:
+
+```text
+range-test: validation: debian-planted after: ssh no (not-offered, offers publickey), outside no (silent), allowed yes (opened)
+```
+
 ## The domain suite
 
 The suite starts the containers of [range/domain/](../../range/domain/README.md), runs its cases and stops the containers.
@@ -621,6 +694,11 @@ The unit ends after 60 seconds, and the suite stops waiting for it after 90.
 A plant turns rsyslog off at boot and leaves it running, and `firewall-persist` reboots the planted machines.
 After it, rsyslog is stopped, so `logging-forward-to-syslog` is `clean` on each planted machine.
 `full-check` and `detect` then fail on the same range, so run them on a new one.
+
+Start a new range after `validation` too.
+It starts rsyslog again, but some things stay different after its restart.
+journald and rsyslog then run with planted settings that they had not read before.
+The journal also says that `seawall-firewall.service` failed once.
 
 ## A new check
 
@@ -902,6 +980,10 @@ For each machine, the case prints the exact packages, the later ones and the gap
 *   [src/check_service.rs](src/check_service.rs): `check-service`, with the attack table and the checks of what its scripts print.
     [src/check_service/](src/check_service/) holds the scripts and the attack program.
 *   [src/shelf.rs](src/shelf.rs): `copy-shelf`, with its request and the check of the report.
+*   [src/validation.rs](src/validation.rs): `validation`, with the table of the expected answers, the rules for an answer and the comparison with the state from before.
+    [src/validation.py](src/validation.py) is its script for the port.
+*   [src/question.rs](src/question.rs): the SSH client of `validation`, which can only ask for the list of login methods.
+    The library `russh` cannot name a login method that does not exist, so this client is separate.
 *   [src/agent.rs](src/agent.rs): the client of the admin channel.
     Its socket part is Linux only.
 *   [src/qmp.rs](src/qmp.rs): the client of QEMU's own socket, which gives the state of a machine and of its processors.
