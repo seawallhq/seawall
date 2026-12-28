@@ -76,7 +76,7 @@ The crate finds a private key or a password hash only in a form of this table. A
 | What | Known by |
 | --- | --- |
 | A private key in text form, anywhere in a file | The `BEGIN` line of a PEM, OpenSSH or SSH2 key, or the first line of a PuTTY key. `Private-key-format:` of BIND, `AGE-SECRET-KEY-` of `age` and `ed25519v1-secret` of a Tor service |
-| A private key in binary form | The start of a DER key, a Java key store or a KeePass database |
+| A private key in binary form | A whole DER key at the start of the file, or the start of a Java key store or a KeePass database |
 | A secret file by its name | The lists in [src/places.rs](src/places.rs), such as `*.key`, `*.private`, `privatekey` and `*-privatekey` |
 | A list of password hashes | A line with a name, the first colon of the line and directly after it a hash of the list below. A `!` or a `*` of a locked account can stand before the hash |
 
