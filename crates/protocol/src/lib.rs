@@ -10,7 +10,8 @@
 //! commands for a person. [`release`] gives the family of a distribution and the release that the
 //! rules use, and [`names`] the names that differ between the families. [`batch`] holds the input
 //! rules and the output framing of the helper's `inspect batch`. [`frames`] holds the frames between
-//! the front part that an SSH key starts and the services behind the sockets.
+//! the front part that an SSH key starts and the services behind the sockets. [`setup_file`] is the file
+//! that the tool writes for the setup program of a server.
 //!
 //! The values are the helper's, from "Closed lists" and "The helper" of docs/designs/seawall.md.
 //! docs/designs/check_library.md, "The Rust helper", says why one crate holds them: the tool and
@@ -33,6 +34,7 @@ pub mod plan_block;
 pub mod recipe;
 pub mod release;
 pub mod rpmver;
+pub mod setup_file;
 pub mod sshsig;
 pub mod steps;
 pub mod sums;

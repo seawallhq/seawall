@@ -58,6 +58,7 @@ mod mount;
 mod nonce;
 mod os_release;
 mod packages;
+mod parts;
 mod pending;
 pub mod service;
 mod sshd;
@@ -447,6 +448,7 @@ fn read(host: &dyn Host, fact: Fact, arguments: &[&str]) -> Result<String, Canno
         Fact::PackageVersion => packages::package_version(host, arg),
         Fact::PackageVersions => packages::package_versions(host),
         Fact::PamStack => files::pam_stack(host, arg),
+        Fact::Parts => parts::parts(host),
         Fact::Pending => pending::pending(host),
         Fact::RootPath => login_files::root_path(host),
         Fact::SeawallTables => firewall::seawall_tables(host),
