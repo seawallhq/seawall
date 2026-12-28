@@ -12,10 +12,10 @@ use protocol::parse::ParseError;
 use protocol::parse::config::{self, Include, MAX_INCLUDE_DEPTH, Texts};
 use protocol::parse::limits;
 use protocol::parse::pam::{self, Lookup};
-use protocol::tables::{ConfigFile, ConfigParser, config_file};
+use protocol::tables::{ConfigFile, ConfigParser, config_file, has_pam_service};
 
 use crate::fsops::{FsError, Kind, Loops};
-use crate::inspect::{Cannot, Host, package_version};
+use crate::inspect::{Cannot, Host, no_known_name, package_version};
 
 /// The folders of the PAM files, in the order in which `libpam` looks.
 const PAM_FOLDERS: [&str; 2] = ["/etc/pam.d", "/usr/lib/pam.d"];
@@ -49,6 +49,9 @@ pub(crate) fn hard_limit(host: &dyn Host, item: &str) -> Result<String, Cannot> 
 
 /// The expanded stack of a service.
 pub(crate) fn pam_stack(host: &dyn Host, service: &str) -> Result<String, Cannot> {
+    if !has_pam_service(service, host.family()) {
+        return Err(no_known_name(service));
+    }
     Ok(pam::stack(service, |name, lookup| {
         let folders = match lookup {
             Lookup::Service => &PAM_FOLDERS[..],
@@ -72,7 +75,9 @@ fn table_entry(id: &str) -> Read<&'static ConfigFile> {
 
 /// The main file, the first that exists, and the drop-ins. For systemd, a link to `/dev/null` is an
 /// empty file that still hides the files after it.
-fn texts(host: &dyn Host, file: &ConfigFile) -> Read<Texts> {
+fn texts(host: &dyn Host, file: &ConfigFile) -> Result<Texts, Cannot> {
+    let mains = file.main.get(host.family());
+    let mains = mains.ok_or_else(|| no_known_name(file.id))?;
     let masks = matches!(file.parser, ConfigParser::Systemd { .. });
     let text = |path: &Path| {
         if masks && host.kind(path).map_err(|_| FILE)? == Some(Kind::Null) {
@@ -81,7 +86,7 @@ fn texts(host: &dyn Host, file: &ConfigFile) -> Read<Texts> {
         read(host, path)
     };
     let mut found = Texts::default();
-    for path in file.main {
+    for path in mains {
         found.main = text(Path::new(path))?;
         if found.main.is_some() {
             break;
@@ -320,7 +325,7 @@ mod tests {
             let read = |fake: Fake| fake.read(Fact::ConfigValue, Some(&format!("{id} {key}")));
             assert_eq!(read(Fake::new()), unset(), "{id} {key}");
             let file = config_file(id).unwrap();
-            for main in file.main {
+            for main in file.main.debian {
                 assert_eq!(
                     read(Fake::new().denied(main)),
                     cannot(CONFIG_FILE),
@@ -950,7 +955,7 @@ mod tests {
                 let service = name.strip_prefix(&format!("{machine}.")).unwrap();
                 host = host.file(&format!("/etc/pam.d/{service}"), &fixture("pam", &name));
             }
-            for service in PAM_SERVICES {
+            for (service, _) in PAM_SERVICES {
                 let stack = host.read(Fact::PamStack, Some(service)).unwrap();
                 assert!(
                     stack.contains("pam_unix.so"),
@@ -991,7 +996,7 @@ mod tests {
                     "include /{secret}/*.conf\n$IncludeConfig {secret}\nInclude %{secret}\n@@include {secret}\n"
                 ),
             ] {
-                let host = Fake::new().file(file.main[0], &text);
+                let host = Fake::new().file(file.main.debian[0], &text);
                 if let Err(reason) = host.read(Fact::ConfigValue, Some(&format!("{id} {key}"))) {
                     assert!(!reason.contains(secret), "{id} {key}: {reason}");
                 }

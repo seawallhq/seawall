@@ -8,7 +8,9 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use protocol::facts::Fact;
+use protocol::names;
 use protocol::parse::approvers::ApproversError;
+use protocol::release::Family;
 use protocol::tables::Program;
 use rustix::fs::FileType;
 
@@ -17,6 +19,7 @@ use super::login_files::{ENVIRONMENT, PROFILE_D, SHELLS};
 use super::packages::DPKG_FORMAT;
 use super::{Cannot, HELPER_PATH, Host, LOGIN_DEFS, PENDING_DIR, TABLES_DIR, batch_on, run_on};
 use crate::BatchEntry;
+use crate::family::OS_RELEASE;
 use crate::fsops::{FsError, Kind, Loops, Meta};
 use crate::run::{Output, RunError};
 use crate::tries::RETRY_TIME;
@@ -429,7 +432,19 @@ fn output(exit: &Exit) -> Output {
 }
 
 impl Host for Fake {
+    /// The family that the file of the fake names. A fake without the file is a Debian system.
+    fn family(&self) -> Option<Family> {
+        match self.files.get(Path::new(OS_RELEASE)) {
+            Some(text) => names::family_of_file(text),
+            None => Some(Family::Debian),
+        }
+    }
+
+    /// A program with no path in the family does not start, as in [`crate::run`].
     fn run(&self, program: Program, args: &[&str]) -> Result<Output, RunError> {
+        if program.path().get(self.family()).is_none() {
+            return Err(RunError(io::Error::from(io::ErrorKind::NotFound)));
+        }
         let key = command_key(program, args);
         self.ran.borrow_mut().push(key.clone());
         match self.programs.get(&key) {

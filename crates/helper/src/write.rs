@@ -46,7 +46,8 @@
 //! file says of `reverse` also holds for it.
 //!
 //! `apply` first checks the signed plan block of its standard input, when one comes
-//! ([`crate::signature`]), and compares the checksum of its own recipe with the one in the block.
+//! ([`crate::signature`]), and compares the checksum of its own recipe with the one in the block. The
+//! recipe is that of the system's family, and a system whose family is not known is refused there.
 //! Then it claims the block's nonce as its first change under the first lock, before it waits for
 //! the second. Only two checks under that lock come before the claim and leave the block unused:
 //! the folder of the kind is not read-only ([`writable`]), and no folder of the names is lost
@@ -67,6 +68,7 @@ use std::time::{Duration, Instant};
 use protocol::recipe::{
     Action, CONFIRMED, Guard, Place, PlanId, Recipe, Ruleset, STOPPING, Table, TableText, UndoTimer,
 };
+use protocol::release::Family;
 use protocol::steps::StepType;
 use protocol::{EXIT_CANNOT, EXIT_CHANGED, EXIT_IN_USE, EXIT_REFUSED};
 
@@ -337,7 +339,7 @@ struct Step {
 }
 
 impl Step {
-    fn new(step: StepType, words: &[&str], plan: &PlanId) -> Result<Self, Refusal> {
+    fn new(step: StepType, words: &[&str], plan: &PlanId, family: Family) -> Result<Self, Refusal> {
         let line = check_step(step, words)?;
         // check_step refuses every step type and word that has no kind or no recipe.
         let not_performed = || Refusal::new(NOT_PERFORMED);
@@ -345,7 +347,7 @@ impl Step {
             step,
             kind: Kind::of(step).ok_or_else(not_performed)?,
             line,
-            recipe: Recipe::new(step, words, plan.as_str()).ok_or_else(not_performed)?,
+            recipe: Recipe::new(step, words, plan.as_str(), family).ok_or_else(not_performed)?,
         })
     }
 
@@ -511,7 +513,14 @@ pub fn apply(
     let signed = checked(target, &call, input)?;
     let id = plan_of(plan_id)?;
     let words: Vec<&str> = words.iter().map(String::as_str).collect();
-    let step = match Step::new(step, &words, &id) {
+    // The recipe names the units of the system. Nothing is changed yet, and the block stays unused.
+    let Some(family) = target.family() else {
+        return quit(
+            EXIT_CANNOT,
+            "/etc/os-release does not say which system this is",
+        );
+    };
+    let step = match Step::new(step, &words, &id, family) {
         Ok(step) => step,
         // parse_args checked the words, so this does not happen.
         Err(Refusal(reason)) => return quit(EXIT_REFUSED, reason),
@@ -798,11 +807,14 @@ fn saved_step(plan: &Plan<'_>) -> Result<Step, String> {
         .split([' ', '\t', '\n'])
         .filter(|w| !w.is_empty())
         .collect();
+    // An undo must run also when nobody can tell the family. The names of Debian are those that it
+    // always used, and an undo that fails keeps the saved state.
+    let family = plan.target.family().unwrap_or(Family::Debian);
     let step = words
         .split_first()
         .filter(|_| words.len() <= 3)
         .and_then(|(&name, parameters)| {
-            Step::new(StepType::implemented(name)?, parameters, &plan.id).ok()
+            Step::new(StepType::implemented(name)?, parameters, &plan.id, family).ok()
         })
         .filter(|s| s.line == line)
         .ok_or_else(|| format!("the step file of {} breaks the input rules", plan.id))?;
@@ -1485,6 +1497,7 @@ mod tests {
         hooks: RefCell<HashMap<String, Hook>>,
         /// The machine behind the programs, for [`calls_and_files_are_those_of_the_old_list`].
         live: RefCell<Option<Live>>,
+        family: Option<Family>,
     }
 
     /// A machine whose accounts, tables and units answer as the calls before left them, and which
@@ -1643,6 +1656,7 @@ mod tests {
                 ticks: RefCell::new(VecDeque::new()),
                 hooks: RefCell::new(HashMap::new()),
                 live: RefCell::new(None),
+                family: Some(Family::Debian),
             }
         }
 
@@ -1895,6 +1909,10 @@ mod tests {
     }
 
     impl Target for Fake {
+        fn family(&self) -> Option<Family> {
+            self.family
+        }
+
         fn capture(&self, program: Program, args: &[&str]) -> Result<Output, RunError> {
             match self.call(program, args) {
                 Reply::Exit(code, out) => Ok(Output::new(Some(code), out.into_bytes())),
@@ -6503,6 +6521,40 @@ mod tests {
             assert!(fake.calls().is_empty(), "{want}");
             assert!(!fake.drop_in().exists(), "{want}");
         }
+    }
+
+    /// The faults: a system whose family nobody knows gets the recipe of another one, or its refusal uses
+    /// the block or leaves one that `cancel` cannot use up.
+    #[test]
+    fn a_system_carries_out_only_the_recipe_of_its_family() {
+        let input = signed(Some(300));
+        for (name, family, refusal) in [
+            (
+                "family-other",
+                Some(Family::RedHat),
+                fail(64, "refused: recipe_mismatch"),
+            ),
+            (
+                "family-unknown",
+                None,
+                fail(1, "/etc/os-release does not say which system this is"),
+            ),
+        ] {
+            let mut fake = Fake::new(name);
+            fake.family = family;
+            assert_eq!(apply_signed(&fake, Some(300), &input), refusal, "{name}");
+            assert!(!fake.state().exists(), "{name}");
+            assert!(fake.calls().is_empty(), "{name}");
+            assert!(!fake.drop_in().exists(), "{name}");
+            assert_eq!(cancel_signed(&fake, Some(300), &input), Ok(()), "{name}");
+            assert!(nonce_file(&fake).exists(), "{name}");
+        }
+        // The undo runs also then, with the unit that it always used.
+        let mut fake = Fake::new("family-undo").with_saved(&[("step", &format!("{SSH}\n"))]);
+        fake.family = None;
+        assert_eq!(reverse(&fake, P), Ok(()));
+        let reload = "systemctl try-reload-or-restart ssh.service".to_string();
+        assert!(fake.calls().contains(&reload), "{:?}", fake.calls());
     }
 
     #[test]

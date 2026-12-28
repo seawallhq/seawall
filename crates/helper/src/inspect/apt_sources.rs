@@ -2,16 +2,11 @@
 
 use std::path::{Path, PathBuf};
 
+use protocol::names::{APT_SOURCES, APT_SOURCES_D};
 use protocol::parse::apt_sources::{self, Format};
 
-use super::{Budget, Cannot, Host, MAX_LISTED_FILES};
+use super::{Budget, Cannot, Host, MAX_LISTED_FILES, no_known_name};
 use crate::fsops::Kind;
-
-/// The main file of the package sources.
-const APT_SOURCES: &str = "/etc/apt/sources.list";
-
-/// The folder of the other files of package sources.
-const APT_SOURCES_D: &str = "/etc/apt/sources.list.d";
 
 /// The most bytes of all files of package sources together.
 const MAX_APT_BYTES: usize = 1024 * 1024;
@@ -27,19 +22,22 @@ pub(super) fn apt_sources_unsigned(host: &dyn Host) -> Result<String, Cannot> {
 /// The files of package sources, in the order of apt. It reads the main file first and then those of
 /// the folder, sorted by name. It ignores a path that leads to no regular file.
 fn files(host: &dyn Host) -> Result<Vec<(Format, String)>, Cannot> {
-    let mut names = match host.list_config(Path::new(APT_SOURCES_D)) {
+    let family = host.family();
+    let places = APT_SOURCES.get(family).zip(APT_SOURCES_D.get(family));
+    let (main, folder) = places.ok_or_else(|| no_known_name("apt_sources"))?;
+    let mut names = match host.list_config(Path::new(folder)) {
         Ok(names) => names,
         Err(e) if e.is_missing() => Vec::new(),
-        Err(_) => return Err(Cannot(format!("{APT_SOURCES_D} cannot be read"))),
+        Err(_) => return Err(Cannot(format!("{folder} cannot be read"))),
     };
     names.sort();
-    let mut paths = vec![(Format::OneLine, PathBuf::from(APT_SOURCES))];
+    let mut paths = vec![(Format::OneLine, PathBuf::from(main))];
     paths.extend(names.iter().filter_map(|name| {
         let format = apt_sources::source_format(name)?;
-        Some((format, Path::new(APT_SOURCES_D).join(name)))
+        Some((format, Path::new(folder).join(name)))
     }));
     if paths.len() > MAX_LISTED_FILES + 1 {
-        return Err(Cannot(format!("{APT_SOURCES_D} has too many files")));
+        return Err(Cannot(format!("{folder} has too many files")));
     }
     let unreadable = || Cannot::new("a file of package sources cannot be read");
     let mut budget = Budget {
@@ -62,6 +60,9 @@ mod tests {
 
     use super::*;
     use crate::inspect::testing::*;
+
+    const APT_SOURCES: &str = super::APT_SOURCES.debian;
+    const APT_SOURCES_D: &str = super::APT_SOURCES_D.debian;
 
     fn source_path(name: &str) -> String {
         format!("{APT_SOURCES_D}/{name}")

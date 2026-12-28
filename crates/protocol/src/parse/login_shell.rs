@@ -12,6 +12,7 @@ use std::convert::Infallible;
 use std::sync::LazyLock;
 
 use super::{all_digits, decimal, word};
+use crate::names::SYSTEM_BASHRC;
 use crate::sums::sha256_hex;
 
 /// The commands of the shipped login files, without blanks at the start of a line and without
@@ -28,10 +29,10 @@ const PROFILE_D: &str = "/etc/profile.d/";
 /// Root's files that a login bash looks for. It reads the first that exists.
 pub const ROOT_PROFILES: [&str; 3] = ["/root/.bash_profile", "/root/.bash_login", "/root/.profile"];
 
-/// The files that a source command is followed to, apart from those of `/etc/profile.d`.
-const FOLLOWED: [&str; 7] = [
+/// The files that a source command is followed to, apart from those of `/etc/profile.d` and
+/// [`LoginFiles::system_bashrc`].
+const FOLLOWED: [&str; 6] = [
     PROFILE,
-    "/etc/bash.bashrc",
     "/root/.bash_profile",
     "/root/.bash_login",
     "/root/.profile",
@@ -136,6 +137,9 @@ const VARIABLES: [&str; 46] = [
 pub trait LoginFiles {
     /// Why a file cannot be read.
     type Error;
+    /// The file of the system for each interactive shell. `None` when its name is not known. A source
+    /// command is followed to no other such file.
+    fn system_bashrc(&self) -> Option<&'static str>;
     /// The text of a file, or `None` when there is none. A folder and the null device have an empty
     /// text, because bash goes on after them. With `only_regular`, as after a test with `-f`, any path
     /// that is no regular file counts as none.
@@ -147,9 +151,13 @@ pub trait LoginFiles {
     fn completion_files(&mut self, folder: &str) -> Result<Vec<String>, Self::Error>;
 }
 
-/// Files by their paths.
+/// Files by their paths, with the names of Debian.
 impl LoginFiles for BTreeMap<String, String> {
     type Error = Infallible;
+
+    fn system_bashrc(&self) -> Option<&'static str> {
+        Some(SYSTEM_BASHRC.debian)
+    }
 
     fn read(&mut self, path: &str, _only_regular: bool) -> Result<Option<String>, Infallible> {
         Ok(self.get(path).cloned())
@@ -335,6 +343,7 @@ impl<F: LoginFiles> Login<'_, F> {
         let lines = lines(text);
         self.lines += lines.len();
         self.bytes += text.len();
+        let bashrc = self.files.system_bashrc();
         let mut rest = &lines[..];
         while let Some(first) = rest.first() {
             let place = |line: &Line| format!("{} line {}", word(path), line.number);
@@ -350,10 +359,10 @@ impl<F: LoginFiles> Login<'_, F> {
                     count
                 }
                 Err(known) => {
-                    if let Some((count, target, only_regular)) = guarded_source(rest) {
+                    if let Some((count, target, only_regular)) = guarded_source(rest, bashrc) {
                         self.follow(&target, only_regular, &place(first))?;
                         count
-                    } else if let Some(actions) = plain_line(first.text) {
+                    } else if let Some(actions) = plain_line(first.text, bashrc) {
                         for action in actions {
                             self.act(action, &place(first))?;
                         }
@@ -403,7 +412,15 @@ impl<F: LoginFiles> Login<'_, F> {
             Some(r#""${XDG_CONFIG_HOME:-$HOME/.config}/bash_completion""#) => {
                 return self.no_text(CONFIG_COMPLETION, place);
             }
-            Some(source) => followed_path(source),
+            Some(source) => {
+                let target = followed_path(source, self.files.system_bashrc());
+                // The shipped commands are those of Debian. Another system does not have this file, so
+                // nobody knows what it does there.
+                if target.is_none() && source == SYSTEM_BASHRC.debian {
+                    return Err(Stop::CannotTell(place.to_string()));
+                }
+                target
+            }
             None => None,
         };
         if let Some(target) = target {
@@ -507,7 +524,7 @@ impl<F: LoginFiles> Login<'_, F> {
         self.followed += 1;
         let known = match path.strip_prefix(PROFILE_D) {
             Some(name) => plain_name(name) && name.ends_with(".sh") && !name.starts_with('.'),
-            None => FOLLOWED.contains(&path),
+            None => FOLLOWED.contains(&path) || self.files.system_bashrc() == Some(path),
         };
         if !known || self.followed > MAX_FILES {
             return Err(Stop::CannotTell(place.to_string()));
@@ -562,7 +579,7 @@ fn form(lines: &[Line]) -> Result<usize, usize> {
 /// How many lines `[ -f <file> ] && . <file>`, or the same with `if`, has, the file, and whether the
 /// test is `-f`. Only a space and a tab separate words, as in bash. Any other blank is a part of a
 /// word there, so a line with one is not on the list.
-fn guarded_source(lines: &[Line]) -> Option<(usize, String, bool)> {
+fn guarded_source(lines: &[Line], bashrc: Option<&str>) -> Option<(usize, String, bool)> {
     let mut words: Vec<&str> = Vec::new();
     for (i, line) in lines.iter().take(5).enumerate() {
         if !line.text.bytes().all(|c| matches!(c, b'\t' | b' '..=b'~')) {
@@ -598,18 +615,19 @@ fn guarded_source(lines: &[Line]) -> Option<(usize, String, bool)> {
                 continue;
             }
         };
-        let path = followed_path(file)?;
+        let path = followed_path(file, bashrc)?;
         let same = matches!((open, close), ("[", "]") | ("[[", "]]"))
             && matches!(test, "-e" | "-f" | "-r" | "-s")
             && matches!(source, "." | "source")
-            && followed_path(again)? == path;
+            && followed_path(again, bashrc)? == path;
         return same.then_some((i + 1, path, test == "-f"));
     }
     None
 }
 
-/// The file that a word of a source command names, when it can be followed.
-fn followed_path(source: &str) -> Option<String> {
+/// The file that a word of a source command names, when it can be followed. `bashrc` is
+/// [`LoginFiles::system_bashrc`].
+fn followed_path(source: &str, bashrc: Option<&str>) -> Option<String> {
     let quoted = source
         .strip_prefix('"')
         .and_then(|rest| rest.strip_suffix('"'));
@@ -619,7 +637,10 @@ fn followed_path(source: &str) -> Option<String> {
         .find_map(|start| plain.strip_prefix(start))
         .or_else(|| source.strip_prefix("~/"));
     let path = home.map_or(plain.to_string(), |rest| format!("/root/{rest}"));
-    (FOLLOWED.contains(&path.as_str()) || path.starts_with(PROFILE_D)).then_some(path)
+    let known = FOLLOWED.contains(&path.as_str())
+        || bashrc == Some(path.as_str())
+        || path.starts_with(PROFILE_D);
+    known.then_some(path)
 }
 
 /// Whether `run-parts`, with the pattern of Debian's `/etc/profile`, lists the file:
@@ -748,7 +769,7 @@ fn commands(line: &str) -> Option<Vec<Vec<Word>>> {
 }
 
 /// What the commands of a line do. `None` when one of them is not on the list.
-fn plain_line(line: &str) -> Option<Vec<Action>> {
+fn plain_line(line: &str, bashrc: Option<&str>) -> Option<Vec<Action>> {
     let mut actions = Vec::new();
     for command in commands(line)? {
         let (name, arguments) = command.split_first()?;
@@ -761,7 +782,7 @@ fn plain_line(line: &str) -> Option<Vec<Action>> {
                 _ => return None,
             },
             "." | "source" => match arguments {
-                [file] => actions.push(Action::Source(followed_path(&file.source)?)),
+                [file] => actions.push(Action::Source(followed_path(&file.source, bashrc)?)),
                 _ => return None,
             },
             "alias" if !arguments.is_empty() => {

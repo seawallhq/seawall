@@ -22,7 +22,10 @@ use std::fmt;
 use std::path::Path;
 
 use crate::args::{valid_plan_id, valid_seawall_table};
+use crate::names::{self, SshNames};
 use crate::parse::passwd_shadow::{self, Letter};
+use crate::plan_block::PlanBlock;
+use crate::release::Family;
 use crate::steps::{IMPLEMENTED_STEPS, StepType, WordForm};
 use crate::sums::sha256_hex;
 use crate::tables::{FIX_FIREWALL_ACCOUNT, Program};
@@ -56,9 +59,6 @@ pub const NFTABLES_DROP_IN: &str = "/etc/systemd/system/nftables.service.d/seawa
 pub const STOPPING: &str = "stopping-timer";
 /// The mark of a table file whose timer is stopped, or whose `apply` had no guard. The table loads.
 pub const CONFIRMED: &str = "confirmed";
-
-/// The unit that runs the SSH server.
-const SSH_UNIT: &str = "ssh.service";
 
 /// A plan id of a valid form ([`valid_plan_id`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -334,8 +334,9 @@ impl UndoTimer {
 pub enum Call {
     /// Tests the configuration of the SSH server.
     TestSshd,
-    /// Makes a running SSH server read its configuration again.
-    ReloadSsh,
+    /// Makes a running SSH server read its configuration again: the unit that runs it
+    /// ([`SshNames::service`]).
+    ReloadSsh(&'static str),
     /// Starts the undo timer, with the delay in seconds.
     StartTimer(UndoTimer, u32),
     /// Stops a unit of the undo timer.
@@ -380,7 +381,7 @@ impl Call {
         match self {
             Self::TestSshd => Program::Sshd,
             Self::StartTimer(..) => Program::SystemdRun,
-            Self::ReloadSsh
+            Self::ReloadSsh(_)
             | Self::StopUnit(..)
             | Self::ReadLoadState(..)
             | Self::ReadMainPid(_)
@@ -403,7 +404,7 @@ impl Call {
         let words = |fixed: &[&str]| fixed.iter().map(|w| w.to_string()).collect();
         match self {
             Self::TestSshd => words(&["-t"]),
-            Self::ReloadSsh => words(&["try-reload-or-restart", SSH_UNIT]),
+            Self::ReloadSsh(unit) => words(&["try-reload-or-restart", unit]),
             Self::StartTimer(timer, delay) => {
                 // With no command, systemd-run makes the timer only, for a service that is installed.
                 let (unit, command) = match timer {
@@ -460,7 +461,7 @@ impl Call {
     pub fn sentence(&self) -> String {
         match self {
             Self::TestSshd => "Tests the configuration of the SSH server.".to_string(),
-            Self::ReloadSsh => {
+            Self::ReloadSsh(_) => {
                 "Makes the SSH server read its configuration again, and open sessions stay open."
                     .to_string()
             }
@@ -817,7 +818,7 @@ pub struct Undo {
 /// What a step changes.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Subject {
-    Ssh,
+    Ssh(SshNames),
     Account(Account),
     Table(Table),
 }
@@ -857,14 +858,15 @@ pub struct Recipe {
 
 impl Recipe {
     /// The recipe of a step of the plan. `None` for a step type that the helper does not perform,
-    /// for words that the step type refuses, and for a plan id of another form.
-    pub fn new(step: StepType, words: &[&str], plan_id: &str) -> Option<Self> {
+    /// for words that the step type refuses, and for a plan id of another form. The recipes of two
+    /// families differ only in the unit of the SSH server.
+    pub fn new(step: StepType, words: &[&str], plan_id: &str, family: Family) -> Option<Self> {
         if !IMPLEMENTED_STEPS.contains(&step) || step.check_words(words).is_err() {
             return None;
         }
         let plan = PlanId::new(plan_id)?;
         match (step, words) {
-            (StepType::SshDisablePasswordLogin, []) => Some(Self::ssh()),
+            (StepType::SshDisablePasswordLogin, []) => Some(Self::ssh(names::ssh(family))),
             (StepType::AccountLock, [name]) => Some(Self::account(Account::new(name)?)),
             (StepType::FirewallRestrictPort, [port, addresses]) => Some(Self::firewall(
                 Table::of_plan(&plan),
@@ -875,7 +877,19 @@ impl Recipe {
         }
     }
 
-    fn ssh() -> Self {
+    /// The recipe whose checksum is in the block, of whatever family the target is: the block does not
+    /// name the family. `None` when this program has no recipe with that checksum.
+    pub fn of_block(block: &PlanBlock) -> Option<Self> {
+        let words: Vec<&str> = block.args.iter().map(String::as_str).collect();
+        let plan = PlanId::new(&block.plan_id)?;
+        let guard = block.guard.map(u32::try_from).transpose().ok()?;
+        Family::ALL
+            .into_iter()
+            .filter_map(|family| Self::new(block.step, &words, &block.plan_id, family))
+            .find(|recipe| recipe.checksum(&plan, guard) == block.recipe)
+    }
+
+    fn ssh(names: SshNames) -> Self {
         Self {
             title: "turn off SSH login with a password".to_string(),
             effect: vec![
@@ -899,11 +913,11 @@ impl Recipe {
                 Action::Write(Place::SshDropIn, DROP_IN_TEXT.to_string()),
                 Action::Run(Call::TestSshd, "sshd -t refused the configuration"),
                 Action::Check(Check::PasswordLoginOff),
-                Action::Run(Call::ReloadSsh, RELOAD_FAILED),
+                Action::Run(Call::ReloadSsh(names.service), names.reload_failed),
             ],
             keep: Vec::new(),
             take_back: Vec::new(),
-            subject: Subject::Ssh,
+            subject: Subject::Ssh(names),
         }
     }
 
@@ -1036,7 +1050,7 @@ impl Recipe {
     /// What is not the same when a person makes the change by hand. No other difference is allowed.
     pub fn differences(&self) -> Vec<Difference> {
         match &self.subject {
-            Subject::Ssh => vec![Difference::PlainTimer, Difference::NoSavedState],
+            Subject::Ssh(_) => vec![Difference::PlainTimer, Difference::NoSavedState],
             Subject::Account(_) => vec![Difference::NoSavedState],
             Subject::Table(_) => vec![
                 Difference::OwnTable,
@@ -1051,10 +1065,10 @@ impl Recipe {
         let actions = match &self.subject {
             // The reload comes also after a sync that fails: the timer runs its reverse once, and a
             // person whom the step locks out needs the password login now.
-            Subject::Ssh => vec![
+            Subject::Ssh(names) => vec![
                 Action::PutBack(Place::SshDropIn),
                 Action::Run(Call::TestSshd, "sshd -t refused the restored configuration"),
-                Action::Run(Call::ReloadSsh, RELOAD_FAILED),
+                Action::Run(Call::ReloadSsh(names.service), names.reload_failed),
             ],
             Subject::Account(account) => account_undo(account, prior),
             // The mark and the file go before the table, so that a run killed half way never leaves
@@ -1084,7 +1098,7 @@ impl Recipe {
     /// [`Recipe::undo`] has the actions.
     pub fn undo_sentences(&self, plan: &PlanId) -> Vec<String> {
         let back = match &self.subject {
-            Subject::Ssh => format!(
+            Subject::Ssh(_) => format!(
                 "puts the earlier {} back, or removes the file when there was none",
                 Place::SshDropIn.path()
             ),
@@ -1210,16 +1224,18 @@ impl Recipe {
     }
 }
 
-/// [`Recipe::checksum`] of the recipe that this program has for a step of a plan block. `None` for a
+/// [`Recipe::checksum`] of the recipe that this program has for a step of a plan block on a target of
+/// this family. `None` for a
 /// step, words or a plan id that have no recipe.
 pub fn checksum_of(
     step: StepType,
     words: &[String],
     plan_id: &str,
     guard: Option<u64>,
+    family: Family,
 ) -> Option<String> {
     let words: Vec<&str> = words.iter().map(String::as_str).collect();
-    let recipe = Recipe::new(step, &words, plan_id)?;
+    let recipe = Recipe::new(step, &words, plan_id, family)?;
     let guard = guard.map(u32::try_from).transpose().ok()?;
     Some(recipe.checksum(&PlanId::new(plan_id)?, guard))
 }
@@ -1293,7 +1309,8 @@ impl Text {
     }
 
     fn call(&mut self, call: &Call) {
-        self.value("program", call.program().path());
+        // Every program of a recipe has one path in both families.
+        self.value("program", call.program().path().debian);
         for word in call.words() {
             self.value("word", word);
         }
@@ -1363,8 +1380,6 @@ impl Text {
 
 /// The reason of a failed [`Call::ListTables`]. The runner adds the error text of `nft`.
 pub const TABLES_FAILED: &str = "nft list tables failed";
-/// The reason of a failed [`Call::ReloadSsh`].
-const RELOAD_FAILED: &str = "systemctl try-reload-or-restart ssh.service failed";
 
 /// The saved letter says how to restore the password lock. `L` changes nothing. Then `chage -E`
 /// puts back the saved expiry date. The check compares both with the saved values exactly. A saved

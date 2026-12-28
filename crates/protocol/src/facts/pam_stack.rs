@@ -16,7 +16,7 @@ pub(super) const PAM_STACK: FactRecord = FactRecord {
     implemented: true,
     arguments: Arguments {
         forms: &[ArgForm::id(
-            |word| PAM_SERVICES.contains(&word),
+            |word| PAM_SERVICES.iter().any(|(id, _)| *id == word),
             valid_pam_service,
         )],
         takes: "one PAM service",
@@ -91,7 +91,7 @@ mod tests {
     #[test]
     fn an_unknown_service_has_the_form_of_a_service() {
         // The services of today have the form that a later one has.
-        for service in PAM_SERVICES {
+        for (service, _) in PAM_SERVICES {
             assert!(valid_pam_service(service), "{service}");
             assert!(!Fact::PamStack.is_unknown_id(&[service]), "{service}");
         }

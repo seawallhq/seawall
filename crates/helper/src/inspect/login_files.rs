@@ -5,6 +5,7 @@ use std::ffi::OsString;
 use std::path::{Component, Path, PathBuf};
 
 use protocol::CANNOT_TELL;
+use protocol::names::SYSTEM_BASHRC;
 use protocol::parse::login_shell::{self, COMPLETION_FOLDERS, Stop};
 use protocol::parse::{FileMeta, passwd_shadow, shell_settings};
 
@@ -105,6 +106,10 @@ struct Login<'a>(&'a dyn Host);
 
 impl login_shell::LoginFiles for Login<'_> {
     type Error = Cannot;
+
+    fn system_bashrc(&self) -> Option<&'static str> {
+        SYSTEM_BASHRC.get(self.0.family())
+    }
 
     fn read(&mut self, path: &str, only_regular: bool) -> Result<Option<String>, Cannot> {
         let file = Path::new(path);

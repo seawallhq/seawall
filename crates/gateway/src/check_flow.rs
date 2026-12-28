@@ -82,6 +82,11 @@ pub struct Line {
 }
 
 impl Line {
+    /// The value of `os_release` that the line used, `None` when the read failed.
+    pub fn os_release(&self) -> Option<&str> {
+        self.outputs.get("os_release")?.as_str()
+    }
+
     /// The entry of the response's `lines` for this line on the target, with the fingerprint
     /// of its record line. The target line has no items and no results.
     pub fn entry(&self, target: &str, fingerprint: &str) -> Value {
@@ -2374,7 +2379,7 @@ read = [
         ]
         .map(|read| format!("{{ fact = {read} }}"))
         .into();
-        reads.extend(protocol::tables::PAM_SERVICES.map(|service| {
+        reads.extend(protocol::tables::PAM_SERVICES.map(|(service, _)| {
             format!(
                 "{{ fact = \"pam_stack\", argument = \"{service}\", finding_when = {{ any_line = {{ 4 = {{ word_present = \"nullok\" }} }} }}, unset_is = \"clean\" }}"
             )

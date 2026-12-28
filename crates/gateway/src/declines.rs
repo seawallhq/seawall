@@ -293,6 +293,7 @@ mod tests {
     use evidence::{Kind, VERSION};
     use protocol::plan_block::Finding as Item;
     use protocol::recipe::checksum_of;
+    use protocol::release::Family;
     use protocol::steps::StepType;
 
     const LOGIN: &str = "ssh-password-login";
@@ -322,7 +323,7 @@ mod tests {
                 item: account.map(str::to_owned),
             },
             step,
-            recipe: checksum_of(step, &args, id, guard).unwrap(),
+            recipe: checksum_of(step, &args, id, guard, Family::Debian).unwrap(),
             args,
             guard,
             not_after: 1_798_000_000,

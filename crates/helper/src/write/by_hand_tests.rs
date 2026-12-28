@@ -174,11 +174,11 @@ impl Case {
     }
 
     fn by_hand(&self) -> ByHand {
-        ByHand::new(&PlanBlock {
+        ByHand::new(&testing::with_recipe(PlanBlock {
             step: self.step,
             args: self.args.iter().map(|arg| arg.to_string()).collect(),
             ..testing::block(self.guard().map(u64::from))
-        })
+        }))
         .unwrap()
     }
 

@@ -227,16 +227,16 @@ const ALLOWED: &[(&str, &[&str], &[&str])] = &[
         &["run"],
         &[
             "crate :: run :: { self , Output , RunError }",
-            "run :: run ( program , args )",
-            "run :: run_with_stderr ( program , args )",
-            "run :: run_through ( program , args , input )",
+            "run :: run ( program , args , self . family ( ) )",
+            "run :: run_with_stderr ( program , args , self . family ( ) )",
+            "run :: run_through ( program , args , input , self . family ( ) )",
         ],
     ),
     (
         "helper/src/inspect/",
         &["run_through"],
         &[
-            "run :: run_through ( program , args , input )",
+            "run :: run_through ( program , args , input , self . family ( ) )",
             "own . run_through ( program , args , input )",
             ". run_through ( Program :: Cvtsudoers",
         ],
@@ -254,7 +254,7 @@ const ALLOWED: &[(&str, &[&str], &[&str])] = &[
         "helper/src/inspect/mod.rs",
         &["run_with_stderr"],
         &[
-            "run :: run_with_stderr ( program , args )",
+            "run :: run_with_stderr ( program , args , self . family ( ) )",
             ". run_with_stderr ( Program :: Nft",
         ],
     ),

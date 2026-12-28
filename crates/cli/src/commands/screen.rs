@@ -486,6 +486,7 @@ mod tests {
     use super::*;
     use protocol::plan_block::Finding;
     use protocol::recipe::checksum_of;
+    use protocol::release::Family;
     use protocol::steps::StepType;
     use serde_json::json;
 
@@ -528,7 +529,7 @@ mod tests {
                     item: args.first().cloned(),
                 },
                 step,
-                recipe: checksum_of(step, &args, ID, guard).unwrap(),
+                recipe: checksum_of(step, &args, ID, guard, Family::Debian).unwrap(),
                 args,
                 guard,
                 not_after: 1_798_000_000,
@@ -611,8 +612,7 @@ mod tests {
 
     /// Every value of the text of the recipe. Its checksum in the block covers them all.
     fn recipe_values(block: &PlanBlock) -> Vec<String> {
-        let words: Vec<&str> = block.args.iter().map(String::as_str).collect();
-        let recipe = Recipe::new(block.step, &words, ID).unwrap();
+        let recipe = Recipe::of_block(block).unwrap();
         let guard = block.guard.map(|delay| delay.try_into().unwrap());
         let text = recipe.text(&PlanId::new(ID).unwrap(), guard);
         assert_eq!(sha256_hex(text.as_bytes()), block.recipe);

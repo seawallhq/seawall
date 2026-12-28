@@ -45,8 +45,10 @@ use gateway::approvers::Signer;
 use gateway::config::Settings;
 use gateway::limits::EXECUTOR_SECONDS;
 use protocol::args::valid_table_id;
+use protocol::names;
 use protocol::plan_block::{Finding, PlanBlock, PlanError, format_utc};
 use protocol::recipe::checksum_of;
+use protocol::release::Family;
 use protocol::steps::HealthType;
 use serde_json::{Value, json};
 
@@ -174,6 +176,9 @@ pub struct Plan {
     /// Seconds since the epoch at which a pending plan expires.
     pub expires: u64,
     pub state: PlanState,
+    /// The family of the target, from the `os_release` that `fix_plan` read. It decides the recipe and
+    /// the units of the SSH server. Neither the block nor the record holds it.
+    pub family: Family,
     /// The plan block that an approver signs, built at `fix_plan`. Empty for a plan that
     /// recovery restored from an intent line without one: such a plan is never pending, and no
     /// signature can verify over it.
@@ -182,15 +187,17 @@ pub struct Plan {
 
 impl Plan {
     /// A pending plan of the check `check` from the plan of its finding item (`Check::plan`),
-    /// made at `now` seconds since the epoch, with its plan block: the target, the fingerprint
-    /// of the target's pinned host key, the plan id, the finding, the step, its words, the guard
-    /// delay, the checksum of the recipe, the expiry as `not-after` and the nonce. An error when the
-    /// step has no recipe or a field does not have the block's form, which the forms of the scope
+    /// for a target with this value of `os_release`, made at `now` seconds since the epoch, with its
+    /// plan block: the target, the fingerprint of the target's pinned host key, the plan id, the
+    /// finding, the step, its words, the guard delay, the checksum of the recipe for the target's
+    /// family, the expiry as `not-after` and the nonce. An error when the step has no recipe or a
+    /// field does not have the block's form, which the forms of the scope
     /// file, the plan id, the area files and the configuration rule out.
     #[allow(clippy::too_many_arguments)]
     pub fn new(
         id: String,
         target: &str,
+        os_release: &str,
         check: &str,
         plan: PlanSpec,
         argument: Option<&str>,
@@ -214,6 +221,7 @@ impl Plan {
             found: Some(now),
             expires: now.saturating_add(settings.plan_expiry),
             state: PlanState::Pending,
+            family: names::family_of(os_release),
             block: Vec::new(),
         };
         plan.block = PlanBlock {
@@ -227,8 +235,14 @@ impl Plan {
             step: plan.step,
             args: plan.params.clone(),
             guard: plan.guard_delay,
-            recipe: checksum_of(plan.step, &plan.params, &plan.id, plan.guard_delay)
-                .ok_or(PlanError)?,
+            recipe: checksum_of(
+                plan.step,
+                &plan.params,
+                &plan.id,
+                plan.guard_delay,
+                plan.family,
+            )
+            .ok_or(PlanError)?,
             not_after: plan.expires,
             nonce: seal.nonce.clone(),
         }
@@ -277,7 +291,8 @@ impl Plan {
     /// target from the line's `target` field. `expires` is 0 and the state `unknown`: a
     /// restored plan is `unknown` or `reverse_failed`, and neither expires. The block is read back
     /// when the line has one, and is empty otherwise: a restored plan is only reversed, which
-    /// needs no block and no state from before the step. `None` when the outputs do not hold a plan.
+    /// needs no block, no state from before the step and no family. `None` when the outputs do not
+    /// hold a plan.
     pub fn from_json(target: &str, outputs: &Value) -> Option<Plan> {
         let text = |key: &str| outputs.get(key).and_then(Value::as_str).map(str::to_owned);
         let step_name = text("step")?;
@@ -321,6 +336,7 @@ impl Plan {
             found: None,
             expires: 0,
             state: PlanState::Unknown,
+            family: Family::Debian,
             block,
         })
     }
@@ -1587,6 +1603,7 @@ mod tests {
         Plan::new(
             plan_id.into(),
             target,
+            "debian 13",
             id,
             planned,
             argument,
@@ -2121,6 +2138,7 @@ mod tests {
         let plan = Plan::new(
             "p1".into(),
             "web-1",
+            "debian 13",
             "management-port-public",
             planned,
             Some("8080"),
@@ -2164,8 +2182,24 @@ mod tests {
         assert_eq!(block.step, StepType::FirewallRestrictPort);
         assert_eq!(block.args, plan.params);
         assert_eq!(block.guard, Some(45));
-        let recipe = checksum_of(block.step, &plan.params, "p1", Some(45));
+        let recipe = checksum_of(block.step, &plan.params, "p1", Some(45), Family::Debian);
         assert_eq!(Some(block.recipe), recipe);
+        // A plan for a target of the other family has the recipe that its helper carries out.
+        let red_hat = Plan::new(
+            "p2".into(),
+            "web-2",
+            "rocky 9.9",
+            "ssh-password-login",
+            plan_spec("ssh-password-login", "ssh_password_login"),
+            None,
+            settings,
+            NOW,
+            &seal(),
+        )
+        .unwrap();
+        let sum = |family| checksum_of(red_hat.step, &[], "p2", Some(45), family);
+        let made = protocol::plan_block::PlanBlock::parse(&red_hat.block).unwrap();
+        assert_eq!(Some(made.recipe), sum(Family::RedHat));
         assert_eq!(block.not_after, NOW + 60);
         assert_eq!(block.host_key, seal().host_key);
         assert_eq!(block.nonce, seal().nonce);

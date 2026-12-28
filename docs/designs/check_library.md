@@ -394,7 +394,13 @@ The `authorized_keys` lines run its mode `ask`, and the services behind the sock
     Each runs in the folder `/`, as the SSH service does, so `sshd -T` gives the path that the server uses for a relative `HostKey`.
     No shell runs.
     The programs are `sshd`, `systemctl`, `systemd-run`, `nft`, `ss`, `usermod`, `chage`, `passwd`, `sysctl`, `modprobe`, `auditctl`, `augenrules`, `visudo`, `cvtsudoers`, `findmnt`, `mount`, `timedatectl`, `apt-config`, `aa-status`, `dpkg`, `dpkg-query` and `getent`.
-    Each is a table entry of `crates/protocol` with its path.
+    Each is a table entry of `crates/protocol` with its path in each family of distributions.
+    A program that the family of the system does not have never starts.
+*   Each name of a unit, a program, a file, a folder or a PAM service that differs between the families stands once, in `crates/protocol/src/names.rs`.
+    A row has a value for the Debian family, and for the Red Hat family a value or none.
+    The helper takes the family from the `ID` line of `/etc/os-release` alone, so Debian testing, which has no `VERSION_ID`, has one too.
+    A valid `ID` of another distribution gives the names of the Debian family.
+    When the line is missing, repeated or malformed, only the names that both families share are known.
 *   `cargo deny` checks the helper's dependencies with the rest of the workspace, with the two musl targets in `deny.toml`'s `[graph] targets`.
     `crates/helper/tests/dependencies.rs` fails when `cargo metadata` shows a direct dependency of `helper` other than `protocol`, `rustix`, `sha2` and `ed25519-dalek`.
 *   The library builds on every host, so `cargo test --workspace` runs the argument checks, the parsers and the signature checks on macOS.
@@ -465,7 +471,7 @@ Only `config_value`, `pam_stack` and `limits` share one file for their reads, `c
 The executor and `crates/checks` use the same functions and tables and keep no copy.
 
 **One recipe for each fix.** `crates/protocol/src/recipe.rs` describes each step type that the helper performs as a `Recipe`: typed actions, with no program run and no file opened.
-`Recipe::new(step, words, plan_id)` gives a title, the effect in plain words, what to make sure of first, the reason for the fix, its worst effect, the rights that it needs, and these lists:
+`Recipe::new(step, words, plan_id, family)` gives a title, the effect in plain words, what to make sure of first, the reason for the fix, its worst effect, the rights that it needs, and these lists:
 
 *   `before`: what must hold before anything changes.
 *   `first`: what the helper makes before it saves anything, also with a guard delay.
@@ -490,6 +496,8 @@ The card leaves out `before`, because its checks change nothing.
 `Recipe::text` writes down everything that the recipe says, one quoted value for each line: the title, the effect, the preparation, the reason, the worst effect, the rights, the sentences of the undo, each action of each list, the marks of the table file, the undo for each case of the saved state, and the undo timer of a step with a guard delay.
 An action gives its sentence and each value that it holds, also the ones that the sentence leaves out, such as the words of a program, its input and the text of a file.
 `Recipe::checksum` is the SHA-256 of that text, and the plan block holds it ("Approver-signed plans").
+The recipe for SSH names the unit that the helper reloads, so it has one text and one checksum for each family.
+The block does not name the family: `Recipe::of_block` gives the recipe of the family whose checksum is in the block.
 The checksum covers the description of the fix, and not the code that carries it out: the runner and the `judge_` functions.
 The gate covers that code, because it reads the checksum of the helper binary.
 `Rights` describes the folders and the capabilities that a fix needs.
@@ -752,6 +760,11 @@ It refuses with exit 64, the target unchanged, and one stderr line `seawall-help
 
 `apply` computes the checksum from the recipe that it then carries out, so what the approver signed is what the helper does.
 The gate of the gateway already refuses a plan for a target with another helper, so `recipe_mismatch` is the check that the target makes itself.
+The gateway makes the block with the recipe of the target's family, from the `os_release` that `fix_plan` read.
+The helper uses the family of its own system, so a block for the other family ends in `recipe_mismatch`.
+Before this last check, `apply` exits 1 when the family of the system is not known, and the block stays unused.
+`apply cancel` does not read the family.
+`confirm`, `reverse` and the undo timer then use the recipe of the Debian family, so an undo still runs.
 
 The helper verifies with `ed25519-dalek` (BSD-3-Clause, `verify_strict`) and `sha2`, and parses `SSHSIG` and the OpenSSH public key form in `crates/protocol`.
 For a hardware key, the signed message is the SHA-256 of the key's application string, the flags byte, the counter and the SHA-256 of the `SSHSIG` data, as OpenSSH defines it.
@@ -989,6 +1002,10 @@ The table under "Sources and parsers" gives the Status of each new fact.
 The facts `package_versions` and `apt_sources` are in [check_library_advisories.md](check_library_advisories.md).
 "Free" names the form of a free argument.
 "Table" names a table of `crates/protocol`.
+When the family of the target has no name for what a fact reads, the helper exits 1 with `cannot read <fact>: this system has no known name for <id>`, before it opens the file or starts the program.
+So a name that the target does not have never reads as `absent` or `not-found`.
+On the Red Hat family, `unit` answers only a name of that family in `names.rs`, because systemd says `not-found` for every other one.
+When the family is not known, `unit` answers only the names that both families share.
 
 | Fact | Argument | Prints |
 | --- | --- | --- |
@@ -1839,7 +1856,7 @@ A step type joins the list in the same change that implements it, with its recip
 
 **Tables.** `crates/protocol/src/tables.rs` holds the name of each table entry, with its worst effect as a doc comment.
 An entry of `config_settings` and of `mounts` is a pair of words, so a pair that is not in the table, such as `var noexec`, is refused.
-`PATH_FILES` holds the paths of `paths` and `GLOB_PATTERNS` the patterns of `globs`, which `file_meta` and `glob_meta` read.
+`PATH_FILES` holds the paths of `paths` and `GLOB_PATTERNS` the patterns of `globs`, for each family, which `file_meta` and `glob_meta` read.
 `PATH_FILES` also holds `at_allow`, `hosts_equiv` and `shosts_equiv`, which a check reads and no step type changes.
 The other values (maximum modes, owners, groups, unit names, configuration lines) come with the code that performs their step type.
 The fix card shows the worst effect of the entry that the plan names.
@@ -2062,7 +2079,7 @@ Three types compare the target after the step with the target before it:
         Each closes at once, with nothing sent.
         A connection that opens counts as accepted.
         The record gives the number of ports over the 64, which are still compared by `listening_ports`.
-    *   The port of the scope file and the TCP ports of `ssh.service` and `ssh.socket` get no connection.
+    *   The port of the scope file and the TCP ports of the SSH units of the plan's family, `ssh.service` and `ssh.socket` on Debian and Ubuntu, get no connection.
         `ssh_reconnect` tests the login there, and `ufw limit` counts the connections to that port.
         Behind a port forward, the two can differ.
         When no TCP port has one of the two units, one of the ports with the unit `-` or `init.scope` can be the SSH port, so none of them gets a connection.
@@ -2172,7 +2189,8 @@ The gateway loads `Library::built_in()` at start, evaluates each check with `Che
 A run of `check` marks a required check outside the target's profile with the profile `requirement`.
 The loader takes the keys `refs` and `refs_reason` of a check.
 It refuses the key `evaluator` as unknown, and the step types and table keys that "Staging" names as refused.
-`src/tables.rs` holds the lists that a check repeats in its area file, `MANAGEMENT_PORTS` and `EXPECTED_LISTENERS`, and its tests hold the area files equal to them.
+`src/tables.rs` holds the lists that a check repeats in its area file, `MANAGEMENT_PORTS` and `expected_listeners`, which gives the units of a family, and its tests hold the area files equal to them.
+A test there also fails when a check reads a unit that has no row in `crates/protocol/src/names.rs`.
 It also holds `SUPPORTED_RELEASES`, the ends of support that the comparison `support_ended` reads, and a test holds each release that a check lists to a row of it.
 Its function `range_release` names the release of the range that stands in for another one.
 The example below shows the form only.
@@ -2431,6 +2449,8 @@ The catalogue holds the row of each check.
     `release_of` of `crates/protocol/src/release.rs` gives the release that a check lists, `rocky 9`.
     Each reader of the value calls it, and a version of an unexpected form matches no release.
     An expected value that differs between distributions is written in `finding_when_by_distribution`.
+    A name that differs between the families of distributions is a row of `crates/protocol/src/names.rs` ("The Rust helper").
+    An area file has the names of the Debian family, because every check that reads a unit lists only Debian and Ubuntu releases.
 2.  **Default-machine expectations.** The range's `default` machine of each distribution is the pinned cloud image with only the helper and its accounts installed.
     The range test runs every check on it and compares the states with `checks-library/expected/<distribution>.toml`.
     A new image, a new snapshot or a changed check that changes a state fails the `integration` job until the file changes in the same pull request.

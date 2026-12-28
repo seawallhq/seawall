@@ -1,13 +1,17 @@
 //! The reads of `unit` and `active_units`: the output of `systemctl show`.
 
+use protocol::names::answers_unit;
 use protocol::parse::systemd_show;
 use protocol::tables::Program;
 
-use super::{Cannot, Host, run_ok};
+use super::{Cannot, Host, no_known_name, run_ok};
 
 const SYSTEMCTL_SHOW: &str = "systemctl show failed";
 
 pub(super) fn unit(host: &dyn Host, name: &str) -> Result<String, Cannot> {
+    if !answers_unit(name, host.family()) {
+        return Err(no_known_name(name));
+    }
     let out = run_ok(
         host,
         Program::Systemctl,

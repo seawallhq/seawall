@@ -4,9 +4,10 @@
 # hand. helper/install.md has the steps.
 #
 # It can read every file that it sees, so it does nothing else: it takes one path or one folder of a
-# closed list in the helper and copies the bytes. It starts no program and parses only /etc/shadow, to
-# take the hashes out. The helper checks its own rights first. With one right too many or too few, or
-# with another name in /run, it answers "sandbox_missing" and reads nothing.
+# closed list in the helper and copies the bytes. It starts no program and parses only two files:
+# /etc/shadow, to take the hashes out, and /etc/os-release, whose ID line decides the closed list. The
+# helper checks its own rights first. With one right too many or too few, or with another name in /run,
+# it answers "sandbox_missing" and reads nothing.
 #
 # It has an account of its own. With the account of the check service, it could open the files that
 # InaccessiblePaths= hides through /proc/<pid>/root of a check service that runs. No other unit may use

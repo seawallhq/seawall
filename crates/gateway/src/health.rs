@@ -23,6 +23,8 @@ use std::time::Duration;
 
 use checks::{Fact, HealthSpec, ReadKey};
 use gateway::limits;
+use protocol::names;
+use protocol::release::Family;
 use protocol::steps::accepts;
 use protocol::sums::{HelperSums, SumMatch};
 use russh::keys::PrivateKey;
@@ -368,9 +370,11 @@ async fn open_target_ports(target: &Target, ports: &[u16], limit: Duration) -> V
 /// Reads the state of the target that the comparing checks of a plan need, immediately before its
 /// step: one batch of their facts, then for `ports_unchanged` one TCP connection to each port of
 /// `unchanged::reachable`. A port that does not open is a result. A fact that cannot be read is an
-/// error, whose text names the fact, the reason and the cause.
+/// error, whose text names the fact, the reason and the cause. `family` is the one of the plan, and it
+/// says which units the SSH server has.
 pub async fn read_before(
     target: &Target,
+    family: Family,
     key: Arc<PrivateKey>,
     checks: &[HealthSpec],
     times: &Times,
@@ -393,7 +397,8 @@ pub async fn read_before(
             && let Some(value) = compared_read(check).and_then(|key| before.value(&key))
         {
             let limit = limits::MAX_PORT_CONNECTS;
-            let reachable = unchanged::reachable(value, target.port, expected_closed, limit);
+            let ssh = names::ssh(family);
+            let reachable = unchanged::reachable(value, &ssh, target.port, expected_closed, limit);
             before.ports = Some(OpenPorts {
                 accepted: open_target_ports(target, &reachable.ports, times.connect).await,
                 unconnected: reachable.over,
@@ -998,6 +1003,7 @@ mod tests {
         fn before(&self, checks: &[HealthSpec], times: &Times) -> Result<Before, String> {
             block_on(read_before(
                 &self.target,
+                Family::Debian,
                 Arc::clone(&self.key),
                 checks,
                 times,
@@ -1289,7 +1295,7 @@ mod tests {
         let checks = [UNITS_CHECK, enable_check("cron")];
         machine.server.stall_batch_after(1);
         let key = Arc::clone(&machine.key);
-        let read = read_before(&machine.target, key, &checks, &STALLED);
+        let read = read_before(&machine.target, Family::Debian, key, &checks, &STALLED);
         let error = block_on(machine.past_the_deadline(read)).unwrap_err();
         assert!(
             error.starts_with("unit cron.service: deadline: "),

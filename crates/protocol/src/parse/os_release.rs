@@ -37,6 +37,15 @@ fn valid_value(v: &str) -> bool {
             .all(|c| matches!(c, b'a'..=b'z' | b'0'..=b'9' | b'.' | b'_' | b'-'))
 }
 
+/// The `ID` of the text of `/etc/os-release` alone, for a system with no `VERSION_ID`, such as Debian
+/// testing. It takes the lines that [`parse`] takes. `None` when there is no such line, more than one,
+/// or a value of another form.
+pub fn id(text: &str) -> Option<&str> {
+    let mut ids = lines(text).filter_map(|line| line.strip_prefix("ID="));
+    let id = unquote(ids.next()?);
+    (ids.next().is_none() && valid_value(id)).then_some(id)
+}
+
 /// Reads the text of `/etc/os-release`. A line that is blank or starts with `#` after blanks and
 /// tabs is skipped. A key counts only when it starts the line: `ID=` and `VERSION_ID=`, so
 /// `ID_LIKE=`, `VERSION=` and a key after a blank are skipped. One pair of matching quotes is

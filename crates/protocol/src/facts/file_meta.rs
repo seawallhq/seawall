@@ -5,7 +5,7 @@ use super::{
     ArgForm, Arguments, FactRecord, FieldForm, ItemKey, MAX_LONG_OUTPUT, MAX_OUTPUT, ValueForm,
 };
 use crate::args::valid_table_id;
-use crate::tables::{path_of, patterns_of};
+use crate::tables::{GLOB_PATTERNS, PATH_FILES};
 
 /// `file_meta <path id>`: `absent`, or `<type> <mode> <owner> <group>`: a type of [`FILE_TYPES`], the
 /// mode in four octal digits, and the owner and group as words with escapes. Field 1 is the type of
@@ -14,7 +14,10 @@ pub(super) const FILE_META: FactRecord = FactRecord {
     name: "file_meta",
     implemented: true,
     arguments: Arguments {
-        forms: &[ArgForm::id(|word| path_of(word).is_some(), valid_table_id)],
+        forms: &[ArgForm::id(
+            |word| PATH_FILES.iter().any(|(id, _)| *id == word),
+            valid_table_id,
+        )],
         takes: "one path id",
         refusal: "the path id is not valid",
         fit: None,
@@ -39,7 +42,7 @@ pub(super) const GLOB_META: FactRecord = FactRecord {
     implemented: true,
     arguments: Arguments {
         forms: &[ArgForm::id(
-            |word| patterns_of(word).is_some(),
+            |word| GLOB_PATTERNS.iter().any(|(id, _)| *id == word),
             valid_table_id,
         )],
         takes: "one glob id",

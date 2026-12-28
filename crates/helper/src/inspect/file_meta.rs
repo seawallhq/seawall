@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use protocol::facts::escape;
 use protocol::tables::{Program, path_of, patterns_of};
 
-use super::{Cannot, Host, exit_code, type_word};
+use super::{Cannot, Host, exit_code, no_known_name, type_word};
 use crate::fsops::{Loops, Meta};
 
 /// The names of the owners and groups of one fact read. Each id is looked up once.
@@ -72,8 +72,8 @@ fn name_of(
 const LSTAT_FAILED: &str = "lstat failed";
 
 pub(super) fn file_meta(host: &dyn Host, id: &str) -> Result<String, Cannot> {
-    // parse_args checked the id, so this does not fail.
-    let path = path_of(id).ok_or_else(|| Cannot::new("the path id is not valid"))?;
+    // parse_args checked the id.
+    let path = path_of(id, host.family()).ok_or_else(|| no_known_name(id))?;
     match host.lstat(Path::new(path)) {
         Ok(Some(meta)) => Names::new(host).fields(meta),
         Ok(None) => Ok("absent".to_string()),
@@ -82,8 +82,8 @@ pub(super) fn file_meta(host: &dyn Host, id: &str) -> Result<String, Cannot> {
 }
 
 pub(super) fn glob_meta(host: &dyn Host, id: &str) -> Result<String, Cannot> {
-    // parse_args checked the id, so this does not fail.
-    let patterns = patterns_of(id).ok_or_else(|| Cannot::new("the glob id is not valid"))?;
+    // parse_args checked the id.
+    let patterns = patterns_of(id, host.family()).ok_or_else(|| no_known_name(id))?;
     let mut paths = Vec::new();
     for pattern in patterns {
         let matches = host
@@ -137,7 +137,9 @@ mod tests {
     fn file_meta_reads_the_path_of_each_id() {
         for (i, (id, path)) in PATH_FILES.iter().enumerate() {
             let mode = 0o600 + u32::try_from(i).unwrap();
-            let fake = Fake::new().meta(path, FILE, mode, 0).named(0, "root");
+            let fake = Fake::new()
+                .meta(path.debian, FILE, mode, 0)
+                .named(0, "root");
             assert_eq!(
                 fake.read(Fact::FileMeta, Some(id)).unwrap(),
                 format!("file {mode:04o} root root"),
@@ -155,7 +157,7 @@ mod tests {
         for (id, patterns) in GLOB_PATTERNS {
             let mut fake = Fake::new().named(0, "root");
             let mut want = Vec::new();
-            for (i, pattern) in patterns.iter().enumerate() {
+            for (i, pattern) in patterns.debian.iter().enumerate() {
                 let path = format!("/match-{i}");
                 fake = fake.matching(pattern, &[&path]).meta(&path, FILE, 0o640, 0);
                 want.push(format!("{path} file 0640 root root"));

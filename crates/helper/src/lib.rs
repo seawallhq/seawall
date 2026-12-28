@@ -25,6 +25,8 @@ use protocol::steps::StepType;
 use protocol::tables::{ACCOUNTS, NEVER_LOCKED};
 
 #[cfg(target_os = "linux")]
+mod family;
+#[cfg(target_os = "linux")]
 mod files;
 #[cfg(target_os = "linux")]
 pub mod fsops;

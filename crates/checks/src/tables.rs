@@ -4,7 +4,8 @@
 //! An area file writes its lists inline, so a person reads a check in one place. The tests here
 //! hold the lists of checks-library/firewall.toml equal to these tables.
 
-use protocol::release::release_of;
+use protocol::names;
+use protocol::release::{Family, release_of};
 
 use crate::compare::Unexpected;
 
@@ -15,15 +16,20 @@ pub const MANAGEMENT_PORTS: [u16; 1] = [8080];
 /// `firewall-unexpected-listener`. The SSH port has the unit that opened it, `ssh.socket` on Ubuntu 24.04.
 /// `networking.service` holds the DHCP client of an interface
 /// that ifupdown starts at boot. A hotplug interface has it in `ifup@<interface>.service`, which
-/// no exact name can hold, so the check leaves out the UDP ports of DHCP clients instead.
-pub const EXPECTED_LISTENERS: [&str; 6] = [
-    "ssh.service",
-    "ssh.socket",
-    "systemd-resolved.service",
-    "chrony.service",
-    "systemd-networkd.service",
-    "networking.service",
-];
+/// no exact name can hold, so the check leaves out the UDP ports of DHCP clients instead. The names are
+/// those of the family.
+pub fn expected_listeners(family: Family) -> Vec<&'static str> {
+    let server = names::ssh(family);
+    let units = [
+        Some(server.service),
+        Some(server.socket),
+        Some("systemd-resolved.service"),
+        names::CHRONY.get(Some(family)),
+        Some("systemd-networkd.service"),
+        names::NETWORK.get(Some(family)),
+    ];
+    units.into_iter().flatten().collect()
+}
 
 /// A release and the ends of its security support. Each end is a day, `YYYY-MM-DD`, and the support
 /// has ended on that day.
@@ -221,7 +227,7 @@ pub(crate) fn support_ended(value: &str, today: &str) -> Result<Option<Vec<Strin
 #[cfg(test)]
 mod tests {
     use protocol::args::valid_distribution;
-    use protocol::release::Family;
+    use protocol::facts::Fact;
 
     use super::*;
     use crate::compare::Comparison;
@@ -239,14 +245,22 @@ mod tests {
             .collect();
         assert_eq!(ports, MANAGEMENT_PORTS.map(|p| p.to_string()));
 
-        let units = Comparison::NotIn(EXPECTED_LISTENERS.map(str::to_string).to_vec());
-        let reads = &library.check("firewall-unexpected-listener").unwrap().reads;
+        let check = library.check("firewall-unexpected-listener").unwrap();
+        let reads = &check.reads;
         assert_eq!(reads.len(), 2);
+        let units = |release: &String| {
+            let units = expected_listeners(names::family_of(release));
+            Comparison::NotIn(units.into_iter().map(str::to_string).collect())
+        };
+        let lists: Vec<Comparison> = check.distributions().iter().map(units).collect();
+        assert!(!lists.is_empty());
         for read in reads {
             let Comparison::AnyLine(table) = &read.finding_when else {
                 panic!("not any_line: {:?}", read.finding_when);
             };
-            assert_eq!(table.get(&4), Some(&vec![units.clone()]));
+            for units in &lists {
+                assert_eq!(table.get(&4), Some(&vec![units.clone()]));
+            }
             assert!(read.by_distribution.is_empty());
         }
     }
@@ -317,6 +331,14 @@ mod tests {
                     check.runs_on(stand_in),
                     "{id}: lists {release} and not {stand_in}, which stands in for it on the range"
                 );
+            }
+        }
+        // The fault: a check reads a unit whose name in the Red Hat family nobody decided about.
+        for read in strict.iter().flat_map(|check| &check.reads) {
+            if read.key.fact == Fact::Unit {
+                let unit = read.key.words[0].as_str();
+                let known = names::UNITS.iter().any(|row| row.debian == unit);
+                assert!(known, "{unit} has no row in names.rs");
             }
         }
         // A pattern, such as "debian *", needs no list.

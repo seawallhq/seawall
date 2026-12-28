@@ -22,7 +22,7 @@ pub fn cases() -> Vec<FactCases> {
         cases.refuse(&[service], SERVICE);
     }
     cases.refuse_metas(&["su"], 0, SERVICE);
-    for service in protocol::tables::PAM_SERVICES {
+    for (service, _) in protocol::tables::PAM_SERVICES {
         cases.accept(&[service]);
     }
     vec![cases]

@@ -122,13 +122,13 @@ pub struct ByHand {
 }
 
 impl ByHand {
-    /// The shell form of the plan. An error for a step or words with no recipe, and for a guard delay
+    /// The shell form of the plan. An error for a block whose recipe is not one of this program, and for a guard delay
     /// that does not fit the step: the commands never have an invented delay, and never leave the
     /// timer out without a word.
     pub fn new(block: &PlanBlock) -> Result<Self, String> {
         let words: Vec<&str> = block.args.iter().map(String::as_str).collect();
-        let no_recipe = || "the step of the plan has no recipe".to_string();
-        let recipe = Recipe::new(block.step, &words, &block.plan_id).ok_or_else(no_recipe)?;
+        let no_recipe = || "this program does not have the recipe of the plan".to_string();
+        let recipe = Recipe::of_block(block).ok_or_else(no_recipe)?;
         let plan = PlanId::new(&block.plan_id).ok_or_else(no_recipe)?;
         let delay = block.guard.and_then(|delay| u32::try_from(delay).ok());
         let form = |port| Form { plan: &plan, port };
@@ -408,7 +408,7 @@ impl Form<'_> {
             return vec!["/bin/sh".to_string(), self.script()];
         }
         let delete = Call::DeleteTable(Table::of_plan(self.plan));
-        let mut words = vec![delete.program().path().to_string()];
+        let mut words = vec![delete.program().path().debian.to_string()];
         words.extend(self.words(&delete).unwrap_or_default());
         let delete = words.join(" ");
         let tries = format!("for i in 1 2 3 4 5; do sleep 1; {delete} && break; done");
@@ -431,7 +431,7 @@ impl Form<'_> {
         let mut words = call.words();
         match call {
             Call::TestSshd
-            | Call::ReloadSsh
+            | Call::ReloadSsh(_)
             | Call::FindAccount(_)
             | Call::ReadExpiry(_)
             | Call::ReadPasswordStatus(_)
@@ -824,7 +824,7 @@ impl Form<'_> {
                      The last command writes the file to the disk, so that a power loss cannot lose it."
                 }
                 Action::Run(Call::TestSshd, _) => "No output is right. After an error, go to UNDO.",
-                Action::Run(Call::ReloadSsh, _) => {
+                Action::Run(Call::ReloadSsh(_), _) => {
                     "After an error, go to UNDO. Then log in from a SECOND window with your key."
                 }
                 _ => "",
@@ -930,7 +930,7 @@ impl Form<'_> {
 
     fn firewall(&self, recipe: &Recipe, addresses: &str, delay: u32) -> Vec<Part> {
         let (rules, unit, drop_in) = (self.rules(), self.unit(), self.drop_in());
-        let nft = Program::Nft.path();
+        let nft = Program::Nft.path().debian;
         let load = |start: &str| format!("{start}{nft} -f {rules}\n");
         let unit_text = format!(
             "[Unit]\nDescription=Port {} only for {addresses}\nDefaultDependencies=no\n\
@@ -1061,6 +1061,7 @@ mod tests {
     use super::*;
     use crate::plan_block::Finding;
     use crate::recipe::checksum_of;
+    use crate::release::Family;
 
     /// A declined plan is neither applied nor unknown and does not wait, so no such sentence stays.
     #[test]
@@ -1077,7 +1078,14 @@ mod tests {
             step: StepType::SshDisablePasswordLogin,
             args: vec![],
             guard: Some(300),
-            recipe: checksum_of(StepType::SshDisablePasswordLogin, &[], id, Some(300)).unwrap(),
+            recipe: checksum_of(
+                StepType::SshDisablePasswordLogin,
+                &[],
+                id,
+                Some(300),
+                Family::Debian,
+            )
+            .unwrap(),
             not_after: 1_798_000_000,
             nonce: "0".repeat(32),
         };

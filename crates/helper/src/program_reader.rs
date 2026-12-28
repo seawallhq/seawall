@@ -36,11 +36,12 @@ impl Call {
 /// error> <length of standard output>`, then the bytes of both. The standard error of `sshd` is left
 /// out, because no fact reads it.
 pub fn answer(call: Call) -> Result<Vec<u8>, String> {
+    // Both families have the two programs by the same path, so the reader needs no look at the system.
     let ran = match call {
         Call::Effective => {
-            run::run(Program::Sshd, call.arguments()).map(|output| (output, Vec::new()))
+            run::run(Program::Sshd, call.arguments(), None).map(|output| (output, Vec::new()))
         }
-        Call::Text | Call::Json => run::run_with_stderr(Program::Nft, call.arguments()),
+        Call::Text | Call::Json => run::run_with_stderr(Program::Nft, call.arguments(), None),
     };
     let (output, stderr) = ran.map_err(|e| e.to_string())?;
     Ok(pack(&output, &stderr))

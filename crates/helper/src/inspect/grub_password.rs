@@ -1,13 +1,14 @@
 //! The read of `grub_password`.
 
+use protocol::names;
 use protocol::parse::grub;
 
-use super::{Cannot, Host, optional};
-
-const GRUB_CFG: &str = "/boot/grub/grub.cfg";
+use super::{Cannot, Host, no_known_name, optional};
 
 pub(super) fn grub_password(host: &dyn Host) -> Result<String, Cannot> {
-    Ok(grub::password(&optional(host, GRUB_CFG)?).to_string())
+    let path = names::GRUB_CFG.get(host.family());
+    let text = optional(host, path.ok_or_else(|| no_known_name("grub_cfg"))?)?;
+    Ok(grub::password(&text).to_string())
 }
 
 #[cfg(test)]
@@ -16,6 +17,8 @@ mod tests {
 
     use super::*;
     use crate::inspect::testing::*;
+
+    const GRUB_CFG: &str = names::GRUB_CFG.debian;
 
     #[test]
     fn grub_password_reads_the_menu() {

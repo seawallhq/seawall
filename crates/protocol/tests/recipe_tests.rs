@@ -2,11 +2,13 @@
 //! helper's own tests compare what it does on a machine with the list of the code before the recipes.
 
 use protocol::parse::passwd_shadow::Letter;
+use protocol::plan_block::{Finding, PlanBlock};
 use protocol::recipe::{
     Account, Action, Call, Check, Expiry, Folder, Guard, Place, PlanId, Prior, Recipe, Ruleset,
     Table, TableText, UndoTimer, checksum_of, firewall_rules, judge_boot_unit, judge_drop_ins,
     judge_expiry, judge_letter, judge_mounts, judge_password_login, judge_port, table_undo_reason,
 };
+use protocol::release::Family;
 use protocol::steps::StepType;
 
 const PLAN: &str = "p1";
@@ -15,16 +17,16 @@ const MARK: &str = "/etc/seawall-target/nftables/seawall-p1.mark";
 const DROP_IN: &str = "/etc/ssh/sshd_config.d/00-seawall.conf";
 
 fn ssh() -> Recipe {
-    Recipe::new(StepType::SshDisablePasswordLogin, &[], PLAN).expect("a recipe")
+    Recipe::new(StepType::SshDisablePasswordLogin, &[], PLAN, Family::Debian).expect("a recipe")
 }
 
 fn account() -> Recipe {
-    Recipe::new(StepType::AccountLock, &["guest"], PLAN).expect("a recipe")
+    Recipe::new(StepType::AccountLock, &["guest"], PLAN, Family::Debian).expect("a recipe")
 }
 
 fn firewall(port: &str, addresses: &str) -> Recipe {
     let words = [port, addresses];
-    Recipe::new(StepType::FirewallRestrictPort, &words, PLAN).expect("a recipe")
+    Recipe::new(StepType::FirewallRestrictPort, &words, PLAN, Family::Debian).expect("a recipe")
 }
 
 /// One line for each action: what the runner does, in words that this test spells out.
@@ -411,7 +413,11 @@ fn other_step_types_and_refused_words_have_no_recipe() {
     for step in StepType::ALL {
         if !own.contains(&step) {
             for words in [&[][..], &["guest"], &["22", "10.0.0.1"]] {
-                assert_eq!(Recipe::new(step, words, PLAN), None, "{step:?}");
+                assert_eq!(
+                    Recipe::new(step, words, PLAN, Family::Debian),
+                    None,
+                    "{step:?}"
+                );
             }
         }
     }
@@ -429,10 +435,18 @@ fn other_step_types_and_refused_words_have_no_recipe() {
         (own[2], &["22", ""]),
         (own[2], &["22", "10.0.0.1; drop"]),
     ] {
-        assert_eq!(Recipe::new(step, words, PLAN), None, "{step:?} {words:?}");
+        assert_eq!(
+            Recipe::new(step, words, PLAN, Family::Debian),
+            None,
+            "{step:?} {words:?}"
+        );
     }
     for plan in ["", "a b", "../x", "a/b", "p1\n"] {
-        assert_eq!(Recipe::new(own[0], &[], plan), None, "{plan:?}");
+        assert_eq!(
+            Recipe::new(own[0], &[], plan, Family::Debian),
+            None,
+            "{plan:?}"
+        );
     }
     assert_eq!(Account::new("root"), None);
     assert_eq!(Table::named("other"), None);
@@ -705,10 +719,61 @@ fn the_text_of_a_recipe_holds_the_undo_the_marks_and_the_timer() {
         );
     }
     // The checksum of a plan block is the one of the recipe with the delay of the block.
-    let lock = |guard| checksum_of(StepType::AccountLock, &["guest".to_string()], PLAN, guard);
+    let lock = |guard| {
+        checksum_of(
+            StepType::AccountLock,
+            &["guest".to_string()],
+            PLAN,
+            guard,
+            Family::Debian,
+        )
+    };
     assert_eq!(lock(None), Some(account().checksum(&plan, None)));
     assert_eq!(lock(Some(300)), Some(account().checksum(&plan, Some(300))));
     assert_ne!(lock(Some(300)), lock(Some(301)));
+}
+
+/// The faults: the change or the undo in the Red Hat family reloads a unit that is not there, or the
+/// approver reads the recipe of the other family than the one that the helper carries out.
+#[test]
+fn a_recipe_reloads_the_ssh_unit_of_its_family() {
+    let step = StepType::SshDisablePasswordLogin;
+    for (family, unit) in [
+        (Family::Debian, "ssh.service"),
+        (Family::RedHat, "sshd.service"),
+    ] {
+        let block = PlanBlock {
+            target: "web-1".into(),
+            host_key: format!("SHA256:{}", "A".repeat(43)),
+            plan_id: PLAN.into(),
+            finding: Finding {
+                check: "ssh-password-login".into(),
+                item: None,
+            },
+            step,
+            args: vec![],
+            guard: Some(300),
+            recipe: checksum_of(step, &[], PLAN, Some(300), family).unwrap(),
+            not_after: 1_798_000_000,
+            nonce: "0".repeat(32),
+        };
+        let recipe = Recipe::of_block(&block).expect("a recipe");
+        assert_eq!(Some(&recipe), Recipe::new(step, &[], PLAN, family).as_ref());
+        let undo = recipe.undo(&Prior::default()).actions;
+        for actions in [&recipe.change, &undo] {
+            let Some(Action::Run(call, reason)) = actions.last() else {
+                panic!("the reload is not the last action: {actions:?}");
+            };
+            assert_eq!(call.words(), ["try-reload-or-restart", unit]);
+            let failed = format!("systemctl try-reload-or-restart {unit} failed");
+            assert_eq!(*reason, failed);
+        }
+        let other = PlanBlock {
+            recipe: "0".repeat(64),
+            ..block
+        };
+        assert_eq!(Recipe::of_block(&other), None);
+    }
 }
 
 #[test]

@@ -14,6 +14,7 @@ use std::io::{self, Write};
 use std::process::{Command, Stdio};
 use std::thread;
 
+use protocol::release::Family;
 use protocol::tables::Program;
 
 /// The `PATH` of every program, the shell helper's.
@@ -63,8 +64,8 @@ impl std::error::Error for RunError {}
 /// Runs `program` with `args`. Standard input is `/dev/null`, standard error goes to
 /// `/dev/null`, as the shell's `2>/dev/null` of `run_fact`, and standard output is captured.
 /// There is no timeout, as in the shell helper.
-pub fn run(program: Program, args: &[&str]) -> Result<Output, RunError> {
-    let output = command(program, args)
+pub fn run(program: Program, args: &[&str], family: Option<Family>) -> Result<Output, RunError> {
+    let output = command(program, args, family)?
         .stdin(Stdio::null())
         .stderr(Stdio::null())
         .stdout(Stdio::piped())
@@ -75,8 +76,12 @@ pub fn run(program: Program, args: &[&str]) -> Result<Output, RunError> {
 
 /// [`run`], with the bytes of standard error beside the output. Both are read at once, so a
 /// program that fills one of them does not block.
-pub fn run_with_stderr(program: Program, args: &[&str]) -> Result<(Output, Vec<u8>), RunError> {
-    let output = command(program, args)
+pub fn run_with_stderr(
+    program: Program,
+    args: &[&str],
+    family: Option<Family>,
+) -> Result<(Output, Vec<u8>), RunError> {
+    let output = command(program, args, family)?
         .stdin(Stdio::null())
         .stderr(Stdio::piped())
         .stdout(Stdio::piped())
@@ -90,8 +95,12 @@ pub fn run_with_stderr(program: Program, args: &[&str]) -> Result<(Output, Vec<u
 
 /// Runs `program` with `args`, standard input from `/dev/null` and standard output and error to
 /// `/dev/null`. Gives the exit code, or `None` when a signal ended the program.
-pub fn status(program: Program, args: &[&str]) -> Result<Option<i32>, RunError> {
-    let status = command(program, args)
+pub fn status(
+    program: Program,
+    args: &[&str],
+    family: Option<Family>,
+) -> Result<Option<i32>, RunError> {
+    let status = command(program, args, family)?
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -108,8 +117,9 @@ pub fn run_with_input(
     program: Program,
     args: &[&str],
     input: &[u8],
+    family: Option<Family>,
 ) -> Result<Option<i32>, RunError> {
-    let mut child = command(program, args)
+    let mut child = command(program, args, family)?
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -129,8 +139,13 @@ pub fn run_with_input(
 /// Standard error goes to `/dev/null`. The write is in a thread, so a program that prints before it
 /// has read everything does not block. A failed write is an error, whatever the exit code, because the
 /// program did not see the whole input then.
-pub fn run_through(program: Program, args: &[&str], input: &[u8]) -> Result<Output, RunError> {
-    through(command(program, args), input)
+pub fn run_through(
+    program: Program,
+    args: &[&str],
+    input: &[u8],
+    family: Option<Family>,
+) -> Result<Output, RunError> {
+    through(command(program, args, family)?, input)
 }
 
 fn through(mut command: Command, input: &[u8]) -> Result<Output, RunError> {
@@ -156,16 +171,21 @@ fn through(mut command: Command, input: &[u8]) -> Result<Output, RunError> {
 
 /// The command of `program`: its absolute path, `args`, the cleared environment and the working
 /// directory `/`. systemd starts the services there, so `sshd -T` resolves a relative path as the SSH
-/// service does, and not in the folder of the account that called the helper.
-fn command(program: Program, args: &[&str]) -> Command {
-    let mut command = Command::new(program.path());
+/// service does, and not in the folder of the account that called the helper. A program that has no
+/// path in the family of the system is an error, so it never starts.
+fn command(program: Program, args: &[&str], family: Option<Family>) -> Result<Command, RunError> {
+    let missing = || {
+        let why = format!("this system has no known path for {}", program.name());
+        RunError(io::Error::new(io::ErrorKind::NotFound, why))
+    };
+    let mut command = Command::new(program.path().get(family).ok_or_else(missing)?);
     command
         .args(args)
         .current_dir("/")
         .env_clear()
         .env("PATH", PATH)
         .env("LC_ALL", "C");
-    command
+    Ok(command)
 }
 
 #[cfg(test)]
@@ -188,8 +208,29 @@ mod tests {
 
     #[test]
     fn a_program_runs_in_the_root_folder() {
-        let command = command(Program::Getent, &["passwd"]);
+        let command = command(Program::Getent, &["passwd"], None).unwrap();
         assert_eq!(command.get_current_dir(), Some(Path::new("/")));
+    }
+
+    /// The fault: the helper starts a program on a system that does not have it, or `ss` by the path of
+    /// the other family.
+    #[test]
+    fn a_program_starts_only_by_the_path_of_the_system() {
+        let path = |program, family| {
+            let command = command(program, &[], family).map_err(|e| e.0.kind())?;
+            Ok(command.get_program().to_str().unwrap().to_string())
+        };
+        let (debian, red_hat) = (Some(Family::Debian), Some(Family::RedHat));
+        let missing = Err(io::ErrorKind::NotFound);
+        for program in [Program::DpkgQuery, Program::AptConfig, Program::AaStatus] {
+            assert!(path(program, debian).is_ok(), "{program:?}");
+            assert_eq!(path(program, red_hat), missing, "{program:?}");
+            assert_eq!(path(program, None), missing, "{program:?}");
+        }
+        assert_eq!(path(Program::Ss, debian), Ok("/bin/ss".to_string()));
+        assert_eq!(path(Program::Ss, red_hat), Ok("/usr/sbin/ss".to_string()));
+        assert_eq!(path(Program::Ss, None), missing);
+        assert!(path(Program::Systemctl, None).is_ok());
     }
 
     /// The fault: a full pipe stops the program and the helper for ever, or a program that read only a
@@ -207,11 +248,16 @@ mod tests {
     /// `getent` is in `libc-bin`, on every Debian and Ubuntu system.
     #[test]
     fn run_gives_the_exit_code_and_the_output() {
-        let root = run(Program::Getent, &["passwd", "root"]).unwrap();
+        let root = run(Program::Getent, &["passwd", "root"], None).unwrap();
         assert!(root.success());
         assert!(root.stdout.starts_with(b"root:"), "{root:?}");
         assert!(!root.stdout.ends_with(b"\n"));
-        let absent = run(Program::Getent, &["passwd", "seawall-no-such-account"]).unwrap();
+        let absent = run(
+            Program::Getent,
+            &["passwd", "seawall-no-such-account"],
+            None,
+        )
+        .unwrap();
         assert_eq!(absent.code, Some(2));
         assert_eq!(absent.stdout, b"");
     }
@@ -223,7 +269,8 @@ mod tests {
         let names: Vec<String> = (0..4000).map(|i| format!("seawall-no-such-{i}")).collect();
         let mut args = vec!["-W", "libc-bin"];
         args.extend(names.iter().map(String::as_str));
-        let (out, stderr) = run_with_stderr(Program::DpkgQuery, &args).unwrap();
+        let (out, stderr) =
+            run_with_stderr(Program::DpkgQuery, &args, Some(Family::Debian)).unwrap();
         assert_eq!(out.code, Some(1));
         assert!(out.stdout.starts_with(b"libc-bin"), "{out:?}");
         assert!(stderr.len() > 1 << 16, "{} bytes", stderr.len());
@@ -232,7 +279,7 @@ mod tests {
         assert!(first.ends_with("seawall-no-such-0"), "{first:?}");
         assert_eq!(lines.lines().count(), names.len());
 
-        let (out, stderr) = run_with_stderr(Program::Getent, &["passwd", "root"]).unwrap();
+        let (out, stderr) = run_with_stderr(Program::Getent, &["passwd", "root"], None).unwrap();
         assert!(out.success() && out.stdout.starts_with(b"root:"), "{out:?}");
         assert_eq!(stderr, b"");
     }
@@ -240,23 +287,28 @@ mod tests {
     #[test]
     fn status_and_run_with_input_give_the_exit_code() {
         assert_eq!(
-            status(Program::Getent, &["passwd", "root"]).unwrap(),
+            status(Program::Getent, &["passwd", "root"], None).unwrap(),
             Some(0)
         );
         assert_eq!(
-            status(Program::Getent, &["passwd", "seawall-no-such-account"]).unwrap(),
+            status(
+                Program::Getent,
+                &["passwd", "seawall-no-such-account"],
+                None
+            )
+            .unwrap(),
             Some(2)
         );
         // `getent` never reads its input. With an empty input nothing is written, so the result
         // is the exit code whenever `getent` exits. A short input would race the exit of
         // `getent`: a write after it gives a broken pipe.
         assert_eq!(
-            run_with_input(Program::Getent, &["passwd", "root"], b"").unwrap(),
+            run_with_input(Program::Getent, &["passwd", "root"], b"", None).unwrap(),
             Some(0)
         );
         // An input larger than the pipe holds blocks the write until `getent` exits, so the
         // write always fails. That failure is the error, even though `getent` exited 0.
-        let unread = run_with_input(Program::Getent, &["passwd", "root"], &[b'x'; 1 << 20]);
+        let unread = run_with_input(Program::Getent, &["passwd", "root"], &[b'x'; 1 << 20], None);
         assert_eq!(unread.unwrap_err().0.kind(), io::ErrorKind::BrokenPipe);
     }
 }

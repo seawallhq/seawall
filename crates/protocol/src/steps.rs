@@ -4,6 +4,7 @@ use crate::args::{
     ArgError, valid_account_name, valid_addresses, valid_log_path, valid_port, valid_port_list,
 };
 use crate::facts::check_words;
+use crate::names::{AIDE_TIMER, CRON};
 use crate::tables::{
     ACCOUNTS, AUDIT_RULESETS, CONFIG_SETTINGS, GLOBS, MODULES, MOUNTS, NEVER_LOCKED, NEVER_NOLOGIN,
     PATHS, SSHD_SETTINGS, SUDO_SETTINGS, SYSCTL_SETTINGS, UNITS_DISABLE, UNITS_ENABLE,
@@ -184,15 +185,16 @@ pub fn accepts(accepted: &str, value: &str) -> bool {
 
 /// The unit that an entry of `units_enable` stands for, and the values of `service_enable` for it.
 /// They are the clean values of the check that the step fixes: a check that reads only the active
-/// state takes each unit file state.
+/// state takes each unit file state. The helper does not perform the step yet, so the names are those
+/// of Debian.
 fn enabled_unit(entry: &str) -> Option<UnitValue> {
     const ENABLED: &[&str] = &["enabled active"];
     const ENABLED_OR_STATIC: &[&str] = &["enabled active", "static active"];
     const ACTIVE: &[&str] = &["* active"];
     let (unit, accepted) = match entry {
-        "aide-timer" => ("dailyaidecheck.timer", ACTIVE),
+        "aide-timer" => (AIDE_TIMER.debian, ACTIVE),
         "auditd" => ("auditd.service", ENABLED),
-        "cron" => ("cron.service", ENABLED),
+        "cron" => (CRON.debian, ENABLED),
         "logrotate-timer" => ("logrotate.timer", ACTIVE),
         "rsyslog" => ("rsyslog.service", ENABLED_OR_STATIC),
         "systemd-timesyncd" => ("systemd-timesyncd.service", ACTIVE),
