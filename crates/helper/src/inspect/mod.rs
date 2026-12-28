@@ -15,6 +15,7 @@
 use std::cell::Cell;
 use std::io::{self, Read, Write};
 use std::ops::ControlFlow;
+use std::os::fd::OwnedFd;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime};
 
@@ -28,6 +29,7 @@ use rustix::fs::FileType;
 
 use crate::files;
 use crate::fsops::{self, FsError, Kind, Loops, Meta};
+use crate::rpmdb::{self, Part, Stamp};
 use crate::run::{self, Output, RunError};
 use crate::signature::{self, APPROVERS_FILE};
 use crate::tries::{self, PAUSE, RETRY_TIME, TRIES};
@@ -243,7 +245,7 @@ impl Host for RealHost {
     }
 
     fn read_no_follow(&self, path: &Path, sink: &mut dyn FnMut(&[u8])) -> Result<(), FsError> {
-        let mut file = std::fs::File::from(fsops::open_no_follow(path)?);
+        let mut file = reader(fsops::open_no_follow(path)?);
         let mut buf = vec![0u8; 64 * 1024];
         loop {
             match file.read(&mut buf) {
@@ -302,6 +304,58 @@ impl Host for RealHost {
     fn kernel_release(&self) -> String {
         fsops::kernel_release()
     }
+}
+
+/// An open file as the source of its bytes.
+fn reader(fd: OwnedFd) -> impl Read {
+    std::fs::File::from(fd)
+}
+
+/// The RPM database in a folder of this machine.
+struct RpmFiles<'a>(&'a Path);
+
+impl RpmFiles<'_> {
+    /// Opens a file with no link on its path. `None` when it is missing.
+    fn fd(&self, part: Part) -> Result<Option<OwnedFd>, String> {
+        match fsops::open_no_follow(&self.0.join(part.name())) {
+            Ok(fd) => Ok(Some(fd)),
+            Err(e) if e.is_missing() => Ok(None),
+            Err(e) => Err(format!("{} cannot be opened: {e}", part.name())),
+        }
+    }
+}
+
+impl rpmdb::Files for RpmFiles<'_> {
+    fn open(&self, part: Part) -> Result<Option<impl Read>, String> {
+        Ok(self.fd(part)?.map(reader))
+    }
+
+    fn stamp(&self, part: Part) -> Result<Option<Stamp>, String> {
+        let stamp = self.fd(part)?.map(|fd| fsops::stamp(&fd)).transpose();
+        stamp.map_err(|e| format!("{} cannot be read: {e}", part.name()))
+    }
+
+    fn pause(&self) {
+        std::thread::sleep(PAUSE);
+    }
+}
+
+/// Gives the header block of each installed package to `header` and returns what it made of them, on a
+/// release of the Red Hat family. No fact uses it yet.
+pub fn rpm_packages<T>(
+    release: &str,
+    header: impl FnMut(&[u8]) -> Result<T, ParseError>,
+) -> Result<Vec<T>, Cannot> {
+    let folder = rpmdb::folder(release).map_err(Cannot)?;
+    rpm_packages_in(folder, header)
+}
+
+/// [`rpm_packages`] from the database in this folder.
+fn rpm_packages_in<T>(
+    folder: &Path,
+    header: impl FnMut(&[u8]) -> Result<T, ParseError>,
+) -> Result<Vec<T>, Cannot> {
+    rpmdb::read(&RpmFiles(folder), header).map_err(Cannot)
 }
 
 /// Reads the fact on this machine. The argument words are those that [`crate::parse_args`] checked.
@@ -1011,6 +1065,57 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// The files of the RPM database on a real disk. The fixture has data in its log.
+    #[test]
+    fn real_files() {
+        use std::os::unix::fs::{MetadataExt, symlink};
+
+        // The write modes set this mask for the whole process, so every test has it.
+        crate::fsops::private_umask();
+        let base = std::env::temp_dir().join(format!("seawall-rpmdb-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir(&base).unwrap();
+        let base = base.canonicalize().unwrap();
+        let fixtures =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../protocol/tests/fixtures/rpmdb");
+        let [main, log] = [Part::Main, Part::Log].map(|part| base.join(part.name()));
+        std::fs::copy(fixtures.join("made.sqlite"), &main).unwrap();
+        // The length of the third block, which only the log has as 4200.
+        let third = || rpm_packages_in(&base, |block| Ok(block.len())).map(|lens| lens[2]);
+
+        assert_eq!(third(), Ok(4056), "a missing log");
+        std::fs::copy(fixtures.join("made.sqlite-wal"), &log).unwrap();
+        assert_eq!(third(), Ok(4200), "both files");
+        for (path, name) in [(&log, "the log"), (&main, "the main file")] {
+            let moved = base.join("moved");
+            std::fs::rename(path, &moved).unwrap();
+            symlink(&moved, path).unwrap();
+            assert!(third().is_err(), "{name} is a link");
+            std::fs::remove_file(path).unwrap();
+            std::fs::rename(&moved, path).unwrap();
+        }
+
+        let file = std::fs::File::options().write(true).open(&main).unwrap();
+        for nanoseconds in [1, 2] {
+            let time = std::time::UNIX_EPOCH + Duration::new(1_000_000_000, nanoseconds);
+            file.set_modified(time).unwrap();
+            let stamp = fsops::stamp(&fsops::open_no_follow(&main).unwrap()).unwrap();
+            let meta = file.metadata().unwrap();
+            let want = Stamp {
+                device: meta.dev(),
+                inode: meta.ino(),
+                size: meta.size(),
+                modified: (1_000_000_000, nanoseconds.into()),
+                changed: (meta.ctime(), meta.ctime_nsec()),
+            };
+            assert_eq!(stamp, want);
+        }
+
+        std::fs::remove_file(&main).unwrap();
+        assert!(third().is_err(), "a missing main file");
+        std::fs::remove_dir_all(&base).unwrap();
     }
 
     /// The real folder reads: a link in the place of the tables folder is not followed.

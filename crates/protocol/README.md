@@ -99,6 +99,9 @@ The helper runs the programs of the program table, reads the files and passes th
 *   [src/parse/dpkg_status.rs](src/parse/dpkg_status.rs): `package_version` from `dpkg-query`.
     Also `package_versions` from the texts of `/var/lib/dpkg/status` and of dpkg's journal, whose files it applies in the order that the caller gives.
     Its module comment lists the rules of dpkg that it does not check, and the entries that it refuses and dpkg accepts.
+*   [src/parse/rpmdb.rs](src/parse/rpmdb.rs): the header block of each installed package, from the bytes of the RPM database and its write-ahead log.
+    No fact uses it yet.
+    Its module comment gives its limits and their reasons.
 *   [src/parse/apt_sources.rs](src/parse/apt_sources.rs): `apt_sources` from the files of package sources, in both forms, `.list` and `.sources`.
     Also `apt_sources_unsigned`, the sources with an option that turns the check of signatures off.
     It hides each part of a source that can hold a password or a token.
@@ -156,6 +159,9 @@ The helper runs the programs of the program table, reads the files and passes th
     [tests/common/mod.rs](tests/common/mod.rs) reads the fixtures for them.
 *   [tests/config_tests.rs](tests/config_tests.rs) and [tests/pam_tests.rs](tests/pam_tests.rs): the rules of each configuration syntax, of the PAM files and of the limits files, on the files of the default machines and on made ones.
 *   [tests/generated_tests.rs](tests/generated_tests.rs): every parser on generated input, from edited fixtures and from built texts whose right value is known.
+*   [tests/rpmdb_tests.rs](tests/rpmdb_tests.rs): the reader of the RPM database, on files that SQLite wrote and on generated files.
+    It also checks each form that the reader refuses, and each limit.
+    [tests/support/rpmdb_file.rs](tests/support/rpmdb_file.rs) builds the generated files, also for the tests of [crates/helper](../helper/README.md).
 *   [tests/recipe_tests.rs](tests/recipe_tests.rs): the programs, words, texts, files and modes of each recipe and its undo, compared with literal values.
     Also the step types and words that have no recipe.
 *   [tests/batch_tests.rs](tests/batch_tests.rs): each input refusal at its edge, the round trip of the framing for each status, and each refused output.
@@ -168,6 +174,7 @@ The helper runs the programs of the program table, reads the files and passes th
     The files of the package facts and the `findmnt` listings come from containers of Debian 12 and 13 and Ubuntu 22.04 and 24.04.
     In each listing, one mount hides another.
     The line of `/home` with the fake secret is added by hand.
+    The files of `rpmdb/` come from SQLite, with made-up packages, and `rpmdb_tests.rs` gives the commands that made them.
     Each fake secret `seawall-fixture-secret-<n>` stands in for a secret of a real file, and the tests check that no value and no error holds one.
 *   [tests/fixtures/approvers/](tests/fixtures/approvers/): approvers files made from the committed public keys.
 *   [tests/fixtures/sshsig/](tests/fixtures/sshsig/): the signature vectors, which serve no parser.

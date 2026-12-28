@@ -1290,6 +1290,26 @@ Each new fact has a parser module in `crates/protocol/src/parse/` with fixtures 
 | `apt_setting` | `apt-config dump <key>` | `apt_config` | built |
 | `scan` | The walk, `/var/lib/dpkg/info/*.list`, `dpkg --verify`, `getent` | `dpkg_info` | not built yet |
 
+**The RPM database.** The module `rpmdb` reads the packages of releases 9 and 10 of the Red Hat family, and no fact uses it yet.
+The database is a SQLite file with a write-ahead log, and the reader takes both as bytes, with no SQLite library and no program.
+The files are `rpmdb.sqlite` and `rpmdb.sqlite-wal`, in `/var/lib/rpm` on release 9 and in `/usr/lib/sysimage/rpm` on release 10.
+The helper takes no lock, so rpm can write during the read.
+It reads both files whole, then again piece by piece against the first copy, and compares the device, the inode, the size and the times of each file from before and after.
+When something differs, it waits 200 ms and tries again, 3 times in all, and then the read fails.
+A missing main file counts as a failed try too, because a rebuild of the database moves the old folder away before the new one takes its place.
+The bytes alone are not enough, because rpm empties the log, and a page can change and change back between two reads.
+A write in the same clock tick as the last write before the read can still stay unseen.
+A mix of two lists then needs the whole first read and several transactions inside that tick.
+The reader refuses every form that it does not know, and a database with no package.
+Its limits are 256 MiB for the main file, 64 MiB for the log, 8 MiB for a row and 10,000 packages, and it reads each page once.
+During a large update of release 9, the log can be longer than its limit, so the packages cannot be read until the update ends.
+The main file keeps its free pages.
+On release 10, a server with 1,347 packages, all installed again in one update, had a file of 148 MiB, which is below the limit.
+With both files near their limits, the read took 328 MiB of memory at its peak.
+The units of the reads set no limit for the memory.
+A log with an incomplete last frame or an invalid header is an error.
+SQLite reads on without that part, but a commit can be lost there.
+
 The base design's 7 facts keep their logic, in the modules `os_release`, `sshd`, `passwd_shadow`, `dpkg_status`, `ss` and `nft`.
 
 **Kernel and boot values.**
@@ -2619,6 +2639,7 @@ It adds a dependency surface: `rustix`, `sha2` and `ed25519-dalek` run as root i
     On a built text, whose right value is known, each built line must be in the value, or the read is an error.
     The readers of `nft list ruleset` also get texts that are made to be slow or large, such as chains that jump to each other many times, and each must give its exact value within 10 seconds of processor time and 64 MiB.
     A ruleset with quotes, commas, blanks, braces and line ends in its names and texts must be unclear, or close nothing that plain names leave open.
+    The reader of the RPM database has its generated tests in `crates/protocol/tests/rpmdb_tests.rs`: built files with known rows, and built files with changed bytes.
     [CONTRIBUTING.md](../../CONTRIBUTING.md), "Add a reader", says how to run more inputs.
 *   `crates/helper/tests/refused_input.rs`: every refused case of the base design and of every new fact, step and signature reason, run on the library's argument and plan checks, on every host.
     The cases are in `crates/helper/tests/common/`, with one file for each fact or group of facts and the number of cases of each fact, so a fact with no cases fails.

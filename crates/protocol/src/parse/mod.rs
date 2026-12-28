@@ -1,13 +1,13 @@
-//! The parsers of the helper's facts: each turns the raw output of a program, or the text of a
-//! file, into the value of a fact. The parsers of the first 7 facts port one awk program or shell
+//! The parsers of the helper's facts: each turns the raw output of a program, or the text or bytes of
+//! a file, into the value of a fact. The parsers of the first 7 facts port one awk program or shell
 //! function of `helper/seawall-helper` each, rule for rule, so the values stay the same.
 //! The other parsers read facts that the shell helper did not have. [`config`], [`limits`],
 //! [`pam`], [`apt_sources`] and `package_versions` of [`dpkg_status`] read a file as the program that
-//! owns it does.
+//! owns it does. No fact uses [`rpmdb`] yet.
 //!
-//! Every parser is a pure function over text. It runs no program, reads no file and asks no clock,
-//! so `cargo test --workspace` runs it on every host. The Rust helper runs the programs, reads the
-//! files and passes their text in (docs/designs/check_library.md, "The Rust helper").
+//! Every parser is a pure function over text or bytes. It runs no program, reads no file and asks no
+//! clock, so `cargo test --workspace` runs it on every host. The Rust helper runs the programs, reads
+//! the files and passes what they hold in (docs/designs/check_library.md, "The Rust helper").
 //!
 //! The input model of a command's output is the one that the shell's `$(...)` and
 //! `printf '%s\n'` give the awk programs: trailing newlines are cut, then the text is split on
@@ -44,6 +44,7 @@ mod nft_rules;
 pub mod os_release;
 pub mod pam;
 pub mod passwd_shadow;
+pub mod rpmdb;
 pub mod shell_settings;
 pub mod ss;
 pub mod sshd;

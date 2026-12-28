@@ -79,7 +79,7 @@ const SHARED_WRITERS: [&str; 2] = ["remove_file", "sync_dir"];
 const MODE_WRITERS: [&str; 2] = ["open_lock", "private_umask"];
 
 /// The functions of `fsops` that change nothing. They are free.
-const READS: [&str; 36] = [
+const READS: [&str; 37] = [
     "check_owned_dir",
     "exists",
     "exists_or_link",
@@ -114,6 +114,7 @@ const READS: [&str; 36] = [
     "read_text",
     "read_with_meta",
     "resolve",
+    "stamp",
     "stat_meta",
     "temporary_name",
 ];

@@ -182,7 +182,7 @@ These rules hold for each mapping, of a STIG and of CIS:
 
 ## Add a reader
 
-A reader turns text of a server, such as the output of `nft`, into a value. A server can send any text, and a reader that skips a line hides a finding. So each reader has fixtures with recorded text, and tests on generated input.
+A reader turns text or bytes of a server, such as the output of `nft`, into a value. A server can send anything, and a reader that skips a line hides a finding. So each reader has fixtures with recorded text or bytes, and tests on generated input.
 
 1.  Add the module and its fixtures. A reader of a fact goes into `crates/protocol/src/parse/`, and its fixtures into a folder of `crates/protocol/tests/fixtures/`. "Fixture secrets" of [docs/designs/check_library.md](docs/designs/check_library.md) gives the form of a secret in a fixture.
 2.  Add a test to `generated_tests.rs` of the crate that edits the fixtures. `edited_ss` in [crates/protocol/tests/generated_tests.rs](crates/protocol/tests/generated_tests.rs) is a short example. When the reader has no fixture folder, write the texts into the test. Call the reader through `read` of [crates/generated-input](crates/generated-input/README.md), which checks its time, its memory and that it gives one result.
@@ -192,6 +192,8 @@ A reader turns text of a server, such as the output of `nft`, into a value. A se
     ```sh
     PROPTEST_CASES=100000 PROPTEST_RNG_SEED=2 cargo test --release --locked -p protocol --test generated_tests
     ```
+
+    The generated tests of the RPM database reader are in `rpmdb_tests.rs`, so run them with `--test rpmdb_tests`.
 
 5.  When a run fails, it prints the smallest input that it found. When that input makes Seawall report a weak server as safe, it is a security flaw. Report it as [SECURITY.md](SECURITY.md) says, before you publish anything. For any other fault, make a small fixture from the input and a normal test beside the other tests of the reader. Then fix the reader.
 

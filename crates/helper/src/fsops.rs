@@ -27,6 +27,8 @@ use rustix::fs::{
     Timestamps, Uid,
 };
 
+use crate::rpmdb::Stamp;
+
 /// Why a file cannot be read.
 #[derive(Debug)]
 pub enum FsError {
@@ -288,6 +290,20 @@ pub fn open_no_follow(path: &Path) -> Result<OwnedFd, FsError> {
     )?;
     regular(&fd)?;
     Ok(fd)
+}
+
+/// What changes when the open file is written.
+pub fn stamp(fd: &OwnedFd) -> Result<Stamp, FsError> {
+    let stat = rustix::fs::fstat(fd)?;
+    // The field types differ between targets, so each is converted.
+    #[allow(clippy::unnecessary_cast)]
+    Ok(Stamp {
+        device: stat.st_dev as u64,
+        inode: stat.st_ino as u64,
+        size: stat.st_size as u64,
+        modified: (stat.st_mtime as i64, stat.st_mtime_nsec as i64),
+        changed: (stat.st_ctime as i64, stat.st_ctime_nsec as i64),
+    })
 }
 
 /// The metadata of a path.
