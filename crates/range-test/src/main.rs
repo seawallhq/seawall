@@ -8,7 +8,7 @@
 //! `seawall-read` over SSH, and `guard-reverse`, `firewall-persist`, `firewall-reload`,
 //! `state-kinds` and `by-hand` apply their steps as `seawall-write`. Only `helper-checksum`, `signed-plans`,
 //! `hardware-keys-only`, `one-call`, `time`, `firewall-persist`, `firewall-reload`, `state-kinds`,
-//! `by-hand`, `decline`, `check-service` and the three cases of [`way_in`] use the admin channel, the QEMU guest
+//! `by-hand`, `decline`, `check-service`, `validation` and the three cases of [`way_in`] use the admin channel, the QEMU guest
 //! agent of [`agent`].
 //! `helper-checksum` changes the helper of a clean machine through it and puts the first file back. The next
 //! four and `state-kinds` read machine state through it,
@@ -49,6 +49,10 @@
 //!     real archives ([`shelf`]). Only `--case copy-shelf` runs it.
 //! *   `verify-chain`: the export of both records of the run and `scripts/verify_chain.py` on
 //!     each.
+//!
+//! Only `--case validation` starts the case `validation`: two questions from the network before and
+//! after two fixes ([`validation`], [`question`]). It writes files, restarts its planted machines and
+//! puts them back through the admin channel.
 //!
 //! With `--suite domain` it runs the domain suite instead, on the containers of `range/domain/`
 //! ([`domain`]), and with `--lookup-request` it sends one request to the lookup service. With
@@ -92,8 +96,10 @@ mod fixes;
 mod inspect;
 #[cfg(unix)]
 mod qmp;
+mod question;
 mod shelf;
 mod tools;
+mod validation;
 mod way_in;
 
 use tools::{Distribution, Role};
@@ -137,8 +143,12 @@ const CASES: [&str; 29] = [
     "verify-chain",
 ];
 
+/// The cases that are not in [`CASES`], so that only `--case` starts them. `validation` takes long, and
+/// a planted machine is a little different after its restart.
+const BY_NAME_ONLY: [&str; 1] = ["validation"];
+
 /// The cases that use a gateway of the build, so that `--case` runs `build` first.
-const GATEWAY_CASES: [&str; 14] = [
+const GATEWAY_CASES: [&str; 15] = [
     "full-check",
     "clean-target",
     "host-key",
@@ -153,6 +163,7 @@ const GATEWAY_CASES: [&str; 14] = [
     "reverse",
     "decline",
     "health-fails",
+    "validation",
 ];
 
 /// The cases that `--case <case>` runs before the case itself, in order.
@@ -275,7 +286,7 @@ fn parse_args(args: &[String]) -> Result<Args, String> {
                         .to_string(),
                 );
             }
-            Some(name) => match CASES.iter().find(|c| **c == name) {
+            Some(name) => match CASES.iter().chain(&BY_NAME_ONLY).find(|c| **c == name) {
                 Some(c) => {
                     named = Some(*c);
                     let mut cases = needs(c).to_vec();
@@ -1822,7 +1833,7 @@ mod linux {
 
     /// Runs one case of the run.
     pub async fn run_case(ctx: &mut Ctx, case: &str, args: &Args) -> Result<Outcome, String> {
-        use super::{check_service, expected as exp, fixes, inspect, shelf, way_in};
+        use super::{check_service, expected as exp, fixes, inspect, shelf, validation, way_in};
         match case {
             "build" => {
                 let bins = super::tools::build(&ctx.places, &ctx.scratch.path)?;
@@ -1853,6 +1864,7 @@ mod linux {
             "way-in-old" => way_in::linux::way_in_old(ctx).await,
             "check-service" => check_service::linux::check_service(ctx).await,
             "refused-forced" => refused_forced(ctx).await,
+            "validation" => validation::linux::validation(ctx).await,
             "signed-plans" => signed_plans(ctx, args.out.as_deref()).await,
             "hardware-keys-only" => hardware_keys_only(ctx).await,
             "copy-shelf" => shelf::linux::copy_shelf(ctx).await,
@@ -2281,6 +2293,7 @@ mod tests {
                 assert_eq!(cases_of(case), ["build", case], "{case}");
             }
         }
+        assert_eq!(cases_of("validation"), ["build", "validation"]);
         // A passing run of `--case fix-closes` leaves no fix applied.
         assert_eq!(cases_of("fix-closes"), ["build", "fix-closes", "reverse"]);
         assert_eq!(

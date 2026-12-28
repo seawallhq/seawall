@@ -1798,6 +1798,7 @@ dependencies = [
  "domain",
  "protocol",
  "rand",
+ "ring",
  "russh",
  "serde",
  "serde_json",

@@ -874,7 +874,7 @@ pub mod linux {
 
     /// The gateway of the fix cases. Its scope file holds the planted machines, each with its own
     /// address as its host, so that the health check `tcp_connect` reaches its port 8080.
-    fn fix_spec(ctx: &Ctx, gateway: &'static str) -> Result<GatewaySpec, String> {
+    pub(crate) fn fix_spec(ctx: &Ctx, gateway: &'static str) -> Result<GatewaySpec, String> {
         let machines = planted(ctx);
         let picks: Vec<(&str, &str)> = machines
             .iter()
@@ -933,7 +933,7 @@ pub mod linux {
     }
 
     /// `fix plan` of the finding of the check on the machine: its plan id.
-    fn plan(ctx: &Ctx, machine: &str, check: &str) -> Result<String, String> {
+    pub(crate) fn plan(ctx: &Ctx, machine: &str, check: &str) -> Result<String, String> {
         let argument = REVERSIBLE
             .iter()
             .find(|r| r.check == check)
@@ -948,7 +948,11 @@ pub mod linux {
     /// `fix export` of the plan into a new folder, the signature of the range's approver key, and
     /// `fix approve --signatures`. The key has no passphrase and the program has no terminal, so
     /// `fix approve` does not sign here.
-    fn approve(ctx: &Ctx, plan_id: &str, exit: i32) -> Result<serde_json::Value, String> {
+    pub(crate) fn approve(
+        ctx: &Ctx,
+        plan_id: &str,
+        exit: i32,
+    ) -> Result<serde_json::Value, String> {
         let folder = ctx.path(&format!("approve-{plan_id}"));
         let folder_text = folder.to_string_lossy();
         let out = ctx.seawall(&["fix", "export", plan_id, "--out", &folder_text])?;
@@ -1372,8 +1376,9 @@ pub mod linux {
     const RELOAD_FILE: &str = "/var/lib/seawall-range/reload.py";
     const RELOAD_RESULT: &str = "/var/lib/seawall-range/reload.result";
 
-    /// One planted machine of `decline`, `firewall-persist`, `firewall-reload`, `state-kinds` or `by-hand`.
-    struct Persist<'a> {
+    /// One planted machine of `decline`, `firewall-persist`, `firewall-reload`, `state-kinds` or
+    /// `by-hand`, or one machine of `validation`.
+    pub(crate) struct Persist<'a> {
         /// The name of the case, for its lines in the log.
         case: &'static str,
         reader: &'a Reader,
@@ -1389,7 +1394,7 @@ pub mod linux {
 
     impl<'a> Persist<'a> {
         /// The machine, before the first step.
-        fn new(
+        pub(crate) fn new(
             case: &'static str,
             run: &Path,
             reader: &'a Reader,
@@ -1421,17 +1426,17 @@ pub mod linux {
         }
 
         /// Notes the step that starts now.
-        fn at(&self, step: &str) {
+        pub(crate) fn at(&self, step: &str) {
             self.step.replace(step.to_string());
         }
 
         /// The message of a failure, with the machine and the step.
-        fn named(&self, error: &str) -> String {
+        pub(crate) fn named(&self, error: &str) -> String {
             format!("{error} ({}, step: {})", self.machine, self.step.borrow())
         }
 
         /// Runs a program as root through the admin channel, on a connection of its own.
-        async fn exec(&self, path: &str, args: &[&str]) -> Result<Exec, String> {
+        pub(crate) async fn exec(&self, path: &str, args: &[&str]) -> Result<Exec, String> {
             Agent::connect(&self.socket, self.machine)
                 .await?
                 .exec(path, args)
@@ -1439,7 +1444,7 @@ pub mod linux {
         }
 
         /// [`Persist::exec`] of a program that must exit 0: its standard output.
-        async fn root(&self, path: &str, args: &[&str]) -> Result<Vec<u8>, String> {
+        pub(crate) async fn root(&self, path: &str, args: &[&str]) -> Result<Vec<u8>, String> {
             let run = self.exec(path, args).await?;
             if run.exit != 0 {
                 return Err(format!(
@@ -1471,7 +1476,7 @@ pub mod linux {
         }
 
         /// Writes a file as root with mode 0644. The agent makes a file that everyone can write.
-        async fn write(&self, path: &str, text: &[u8]) -> Result<(), String> {
+        pub(crate) async fn write(&self, path: &str, text: &[u8]) -> Result<(), String> {
             Agent::connect(&self.socket, self.machine)
                 .await?
                 .write_file(path, text)
@@ -1660,7 +1665,7 @@ pub mod linux {
 
         /// Restarts the machine through the admin channel, and waits until its boot id differs
         /// and the planted listener is back, as `seawall-read` sees it over SSH.
-        async fn restart(&self) -> Result<(), String> {
+        pub(crate) async fn restart(&self) -> Result<(), String> {
             let before = self.boot_id().await?;
             let start = Instant::now();
             // The agent can stop before it answers. The new boot id tells whether this worked.
