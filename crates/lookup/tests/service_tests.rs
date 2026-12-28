@@ -27,6 +27,14 @@ fn command(socket: &Path, more: &[&str]) -> Command {
     command
 }
 
+/// The standard error of a program that was waited for. While the program runs, this would hang.
+fn stderr_of(ended: &mut Child) -> String {
+    let mut text = String::new();
+    let mut pipe = ended.stderr.take().expect("standard error");
+    pipe.read_to_string(&mut text).expect("text");
+    text
+}
+
 /// A running `seawall-lookupd`, killed at the end of the test.
 struct Daemon(Child);
 
@@ -41,9 +49,14 @@ impl Daemon {
         let start = Instant::now();
         while UnixStream::connect(socket).is_err() {
             if let Some(status) = daemon.0.try_wait().expect("the program") {
-                panic!("the program ended with {status}");
+                let stderr = stderr_of(&mut daemon.0);
+                panic!("the program ended with {status}: {stderr}");
             }
-            assert!(start.elapsed() < PATIENCE, "no socket");
+            if start.elapsed() > PATIENCE {
+                daemon.kill();
+                let stderr = stderr_of(&mut daemon.0);
+                panic!("no socket after {PATIENCE:?}: {stderr}");
+            }
             thread::sleep(Duration::from_millis(10));
         }
         daemon
@@ -72,15 +85,14 @@ fn run_to_end(socket: &Path, more: &[&str]) -> (Option<i32>, String) {
             break status;
         }
         if start.elapsed() > PATIENCE {
-            let _ = child.kill();
-            panic!("the program did not end");
+            child.kill().expect("kill");
+            child.wait().expect("the program");
+            let stderr = stderr_of(&mut child);
+            panic!("the program did not end after {PATIENCE:?}: {stderr}");
         }
         thread::sleep(Duration::from_millis(10));
     };
-    let mut text = String::new();
-    let mut stderr = child.stderr.take().expect("standard error");
-    stderr.read_to_string(&mut text).expect("text");
-    (status.code(), text)
+    (status.code(), stderr_of(&mut child))
 }
 
 /// Sends bytes and returns all that comes back until the service closes the connection.
@@ -183,9 +195,7 @@ fn a_refused_certificate_store_leaves_the_other_operations() {
         assert_eq!(found.sources.crtsh, failed);
         assert_eq!(found.sources.certspotter, certspotter, "{more:?}");
         daemon.kill();
-        let mut stderr = String::new();
-        let mut pipe = daemon.0.stderr.take().expect("standard error");
-        pipe.read_to_string(&mut stderr).expect("text");
+        let stderr = stderr_of(&mut daemon.0);
         assert!(stderr.contains("SSL_CERT_FILE is set"), "{stderr}");
         assert_eq!(stderr.lines().count(), 1, "{stderr}");
     }
