@@ -12,6 +12,12 @@ use std::net::IpAddr;
 const MIN_SK_KEY: usize = 20;
 /// The fewest key characters after `AKIA`.
 const MIN_AKIA_KEY: usize = 16;
+/// The fewest characters after the `1` of an age identity. A whole one has more, but a key that is
+/// cut off must not pass.
+const MIN_AGE_KEY: usize = 20;
+/// The base64 characters of a key after its option name: a key of WireGuard, ED25519 or ECDSA P-256,
+/// then one of ECDSA P-384, then one of ED448. A `=` after them holds nothing of the key.
+const NAMED_KEYS: [usize; 3] = [43, 64, 76];
 
 /// The values of the scope file that no prompt can hold.
 ///
@@ -54,7 +60,7 @@ impl<'a> Filtered<'a> {
 /// Why a text is refused. It holds nothing of the text.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Refusal {
-    /// The first line of a private key.
+    /// A private key of a known form, or its first line.
     PrivateKey,
     /// A value of the scope file.
     ScopeValue,
@@ -111,8 +117,11 @@ pub fn check<'a>(
     Ok(Filtered(text))
 }
 
-/// Whether the text holds the first line of a private key in the PEM, OpenSSH, SSH2 or PuTTY form.
-/// The line refuses alone, also when the rest is cut off.
+/// Whether the text holds a private key of a known form.
+///
+/// The first line of the PEM, OpenSSH, SSH2, PuTTY or DNSSEC form refuses alone, also when the rest
+/// is cut off. An age identity and an option name such as `PrivateKey` refuse only with a value of
+/// the form of a key, because a harmless text can name them. Nothing is decoded.
 fn has_private_key(text: &str) -> bool {
     // PEM and OpenSSH, then SSH2.
     let block = ["-----BEGIN ", "---- BEGIN "].iter().any(|begin| {
@@ -129,6 +138,64 @@ fn has_private_key(text: &str) -> bool {
             let version = &text[at + PUTTY.len()..];
             let rest = version.trim_start_matches(|c: char| c.is_ascii_digit());
             rest.len() < version.len() && rest.starts_with(':')
+        })
+        || has_age_identity(text)
+        || has_dnssec_key(text)
+        || has_named_key(text)
+}
+
+/// Whether the text holds an age identity: a native one, a post-quantum one or one of a plugin. age
+/// writes it in upper case. The case does not count here, because upper case gives the key back.
+fn has_age_identity(text: &str) -> bool {
+    let text = &text.to_ascii_uppercase();
+    // The Bech32 characters.
+    let key_character = |byte: u8| b"QPZRY9X8GF2TVDW0S3JN54KHCE6MUA7L".contains(&byte);
+    let has = |text, prefix| has_key(text, prefix, MIN_AGE_KEY, key_character, |_| true);
+    let name_character = |c: char| {
+        c.is_ascii_uppercase() || c.is_ascii_digit() || matches!(c, '+' | '-' | '.' | '_')
+    };
+    has(text, "AGE-SECRET-KEY-1")
+        || has(text, "AGE-SECRET-KEY-PQ-1")
+        // The name of a plugin can hold a `-1` too, so each `-1` after the prefix is tried. Each run
+        // of name characters is read once, so repeated prefixes cost no extra time.
+        || text.split(|c| !name_character(c)).any(|run| {
+            run.split_once("AGE-PLUGIN-")
+                .is_some_and(|(_, rest)| has(rest, "-1"))
+        })
+}
+
+/// Whether the text holds the first line of a DNSSEC private key file, up to its version number.
+fn has_dnssec_key(text: &str) -> bool {
+    const FORMAT: &str = "Private-key-format:";
+    text.match_indices(FORMAT).any(|(at, _)| {
+        text[at + FORMAT.len()..]
+            .trim_start()
+            .strip_prefix('v')
+            .is_some_and(|version| version.starts_with(|c: char| c.is_ascii_digit()))
+    })
+}
+
+/// Whether the text holds a private key after its option name, as WireGuard, NetworkManager, OpenWrt
+/// and a DNSSEC private key file write it.
+///
+/// `wg` ignores the case of the name and the white space around the `=`, and a mail can break the
+/// line there. White space alone does not join a name and a key, because a path can stand after the
+/// name. A run of base64 characters of another length is no key.
+fn has_named_key(text: &str) -> bool {
+    // Lower case changes ASCII letters only, so an offset is the same in both texts.
+    let lower = text.to_ascii_lowercase();
+    ["privatekey", "private-key", "private_key"]
+        .iter()
+        .flat_map(|name| lower.match_indices(name))
+        .any(|(at, name)| {
+            let rest = &text[at + name.len()..];
+            let value = rest.trim_start_matches(|c: char| {
+                c.is_whitespace() || matches!(c, '=' | ':' | '\'' | '"')
+            });
+            let between = &rest[..rest.len() - value.len()];
+            let base64 = |byte: &u8| byte.is_ascii_alphanumeric() || matches!(byte, b'+' | b'/');
+            !between.trim().is_empty()
+                && NAMED_KEYS.contains(&value.bytes().take_while(base64).count())
         })
 }
 

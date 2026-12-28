@@ -97,29 +97,81 @@ fn a_private_key_is_refused_from_its_first_line() {
 }
 
 #[test]
-fn a_private_key_of_another_form_is_refused_from_its_first_line() {
+fn a_private_key_of_another_form_is_refused() {
     let ssh2 = |label: &str| ["---- BEGIN SSH2 ", label, " KEY ----"].concat();
     let putty = |rest: &str| ["PuTTY-User", "-Key-File-", rest].concat();
+    let age = |rest: &str, length: usize| {
+        let data = "QPZRY9X8GF2TVDW0S3JN54KHCE6MUA7L".chars().take(length);
+        ["AGE", "-", rest]
+            .concat()
+            .chars()
+            .chain(data)
+            .collect::<String>()
+    };
+    let dnssec = |rest: &str| ["Private-key", "-format:", rest].concat();
+    let named = |option: &str, length: usize| {
+        let data = "aZ7+/".chars().cycle().take(length);
+        option.chars().chain(data).chain(['=']).collect::<String>()
+    };
+    let mut missed = Vec::new();
     for first in [
         ssh2("ENCRYPTED PRIVATE"),
         ssh2("PRIVATE"),
         putty("2: ssh-rsa"),
         putty("3: ssh-ed25519"),
+        age("SECRET-KEY-1", 20),
+        // The other characters of a key.
+        age("SECRET-KEY-1", 0) + "54KHCE6MUA7L54KHCE6M",
+        // Upper case gives the key back.
+        age("SECRET-KEY-1", 20).to_ascii_lowercase(),
+        age("SECRET-KEY-PQ-1", 20),
+        // The name of the plugin holds a `-1` itself, and each sign that a name can have.
+        age("PLUGIN-X+._-1A-1", 20),
+        dnssec(" v1.3"),
+        named("PrivateKey = ", 43),
+        named("privatekey=", 43),
+        named("PrivateKey\t=\n", 43),
+        // The last `=` holds nothing of the key, so a copy without it is a whole key too.
+        named("PrivateKey = ", 43).trim_end_matches('=').into(),
+        // The other two lengths of a DNSSEC key.
+        named("PrivateKey: ", 64),
+        named("PrivateKey: ", 76),
+        // NetworkManager, OpenWrt, then JSON.
+        named("private-key=", 43),
+        named("option private_key '", 43),
+        named("\"privateKey\": \"", 43),
     ] {
         for text in [
             first.clone(),
             format!("log: {first}\nComment: x\n"),
             format!("{ADVISORY}{first}"),
         ] {
-            assert_eq!(form(&text), Some(Refusal::PrivateKey), "{text}");
+            if form(&text) != Some(Refusal::PrivateKey) {
+                missed.push(text);
+            }
         }
     }
-    // A public key, and an advisory that only names the form.
+    assert!(missed.is_empty(), "not refused: {missed:#?}");
+    // A public key, a value that is no key, and an advisory that only names the form.
     for text in [
         ssh2("PUBLIC"),
         putty("3 files are affected"),
         putty(": x"),
         putty(""),
+        // One character too few, then a letter that no key holds.
+        format!("{}B", age("SECRET-KEY-1", 19)),
+        format!(
+            "The identity starts with {} here.",
+            age("PLUGIN-YUBIKEY-1", 0)
+        ),
+        dnssec(" version 1 is affected"),
+        "The option PrivateKey of WireGuard is shown in a log.".to_string(),
+        // A character that is not base64, then a value that is longer than a key.
+        named("PrivateKey = <", 42),
+        named("PrivateKey = ", 44),
+        // A path after the name, with white space only between the two.
+        named("wg set wg0 private-key /", 42),
+        named("PublicKey = ", 43),
     ] {
         assert_eq!(form(&text), None, "{text}");
     }
