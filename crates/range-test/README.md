@@ -2,12 +2,12 @@
 
 This crate is `seawall-range-test`, the range test.
 It runs every range case against the machines of one run of `range/up.sh`.
-It builds the gateway, the executor, the command line and the package shelf of the tree.
+It builds the gateway, the executor, the command line, the package shelf and the setup program of the tree.
 It runs the checks and the fixes of the tool through them.
 It talks to the machines over SSH, with the keys and the pinned host keys of the run folder.
 The fix cases and `refused-forced` read each fact and `pending` as `seawall-read` over SSH.
 `guard-reverse`, `firewall-persist`, `firewall-reload`, `state-kinds` and `by-hand` apply their steps as `seawall-write`.
-Only `helper-checksum`, `signed-plans`, `hardware-keys-only`, `one-call`, `time`, `firewall-persist`, `firewall-reload`, `state-kinds`, `by-hand`, `decline`, `way-in`, `way-in-cut`, `way-in-old`, `check-service` and `validation` use the admin channel, the QEMU guest agent of each machine.
+Only `helper-checksum`, `signed-plans`, `hardware-keys-only`, `one-call`, `time`, `firewall-persist`, `firewall-reload`, `state-kinds`, `by-hand`, `decline`, `way-in`, `way-in-cut`, `way-in-old`, `check-service`, `validation` and `setup` use the admin channel, the QEMU guest agent of each machine.
 `helper-checksum` changes the helper of a clean machine through it and puts the first file back.
 The next four and `state-kinds` read machine state through it.
 `hardware-keys-only` also changes the approvers file through it.
@@ -18,6 +18,7 @@ After a failure, it also reads the state of its machine through it.
 `decline` runs those commands through it too.
 The three cases of the way in run their scripts through it, as root or as one account.
 `validation` asks about the port, reads the SSH log, restarts its planted machines and puts them back through it.
+`setup` sends its files and runs its scripts through it.
 After a failed case, the program also reads the state of the apt jobs of the default machines through it.
 
 With `--suite domain`, the program runs the domain suite instead, on the containers of [range/domain/](../../range/domain/README.md).
@@ -40,7 +41,7 @@ cargo run --locked --release -p range-test -- --run <run folder> [--distribution
 It needs `cargo` and `python3`, and no root.
 The run folder is `<dir>/run/` of `range/up.sh`.
 It must hold `scope.toml`, `read_key`, `write_key`, `approver_ed25519` and `approvers`.
-The cases `helper-checksum`, `one-call`, `time`, `firewall-persist`, `firewall-reload`, `state-kinds`, `by-hand`, `decline`, `way-in`, `way-in-cut`, `way-in-old`, `check-service`, `validation`, `signed-plans` and `hardware-keys-only` use the admin channel.
+The cases `helper-checksum`, `one-call`, `time`, `firewall-persist`, `firewall-reload`, `state-kinds`, `by-hand`, `decline`, `way-in`, `way-in-cut`, `way-in-old`, `check-service`, `validation`, `signed-plans`, `hardware-keys-only` and `setup` use the admin channel.
 They also need the socket `<machine>.qga` of their machine, and check it themselves.
 After a failure, `firewall-persist` and `by-hand` also read the socket `<machine>.qmp`, `<machine>.console-file` and the console file that it names.
 When one of them is missing, the log says so.
@@ -57,7 +58,8 @@ Without `--case`, the program runs every case but `validation`, in this order:
 7.  `check-service`
 8.  `refused-forced`, `signed-plans` and `hardware-keys-only`
 9.  `copy-shelf`
-10. `verify-chain`
+10. `setup`
+11. `verify-chain`
 
 With `SEAWALL_CHECK_ALL=true` in the environment, `refused-forced` sends its whole list to every machine ("The case refused-forced" below).
 A run of every case leaves `copy-shelf` out and prints `skip copy-shelf` with the way to run it ("The case copy-shelf" below).
@@ -67,7 +69,7 @@ A run of every case leaves `copy-shelf` out and prints `skip copy-shelf` with th
 The options:
 
 *   `--case <name>` runs one case.
-    It first runs the cases that the case needs: `build` for `copy-shelf` and for each case that uses a gateway, and `build`, `check` and `fix-closes` for `reverse`.
+    It first runs the cases that the case needs: `build` for `copy-shelf`, for `setup` and for each case that uses a gateway, and `build`, `check` and `fix-closes` for `reverse`.
     After `fix-closes`, it runs `reverse`, so that a run that passes leaves no fix applied.
     `verify-chain` checks the records of a run of every case, so `--case verify-chain` is a usage error.
     Only `--case validation` runs `validation`.
@@ -977,6 +979,30 @@ After that, it fails with `the archives were too slow`, the number of states, th
 A wrong result has another message.
 For each machine, the case prints the exact packages, the later ones and the gaps.
 
+## The case setup
+
+The case compares `seawall-setup` ([crates/setup](../setup/README.md)) with the commands that it prints.
+It runs on the planted machines, all at the same time.
+
+First it saves the install of the machine and removes it with the commands of `seawall uninstall`.
+Then it goes through the nine end states: nothing, and part 1 with each choice of the other three.
+It reaches each one in two ways:
+
+*   As a person at a pseudo-terminal who answers `yes` or `no` and types `install`.
+*   As a person who runs the printed commands of the same parts and answers `no`.
+
+The case passes when all of this holds:
+
+*   Both ways leave the same paths, types, owners, groups, modes and contents in `/etc`, `/usr/local` and `/run/seawall-target`, the same account lines and the same states of the sockets.
+    The backups and the lock of the account files do not count, and neither does the day of the last password change.
+*   After "no" to part 1, the machine is as before.
+*   The fact `parts` names the parts that are there.
+    A read through a missing part fails and prints nothing.
+*   After the printed UNDO, the machine is as before.
+
+At its end, also after a failure, the case puts the saved install back and makes one call as `seawall-read`.
+The log has the seconds that each machine took.
+
 ## Files
 
 *   [src/main.rs](src/main.rs): the program: the arguments, the case order, `refused-forced`, `signed-plans`, `hardware-keys-only` and `verify-chain`, and the SSH sessions and their calls.
@@ -998,6 +1024,8 @@ For each machine, the case prints the exact packages, the later ones and the gap
     The states that `detect` expects come from `range/plants.toml`, through the loader of `crates/checks`.
 *   [src/expected.rs](src/expected.rs): the expected files, `default-expected`, `one-call`, `time` and `--bless-expected`.
 *   [src/fixes.rs](src/fixes.rs): the fix cases, with the checks of their JSON, the plan blocks of the direct steps and the check of a boot id.
+*   [src/setup.rs](src/setup.rs): the case `setup`.
+    [src/setup/](src/setup/) holds the scripts that run on a machine.
 *   [src/way_in.rs](src/way_in.rs): `way-in`, `way-in-cut` and `way-in-old`, with the checks of what their scripts print.
     [src/way_in/](src/way_in/) holds the scripts that run on a machine.
 *   [src/check_service.rs](src/check_service.rs): `check-service`, with the attack table and the checks of what its scripts print.

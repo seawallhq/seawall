@@ -66,9 +66,12 @@ The helper runs the programs of the program table, reads the files and passes th
 *   [src/by_hand.rs](src/by_hand.rs): `ByHand`, the commands for a person that `seawall fix manual` prints.
     It takes their words, files and modes from the recipe of the plan.
     Its unit tests check the quotes of a word and the start order of the unit that loads a hand-made firewall table.
+*   [src/setup_file.rs](src/setup_file.rs): `SetupFile`, which writes and parses the three lines of a setup file, and builds the line of the key file from its key.
+    It refuses every other text, so the file cannot add an option or a second key.
 *   [src/tables.rs](src/tables.rs): the closed tables of the step types and of the facts, the account and `listening` tables, and `Program`, the programs that the helper runs, each with its absolute path in each family.
     Each entry of a step type's table is a name, and its doc comment says the worst that the entry can do.
     It also holds the closed lists of the file reader (`reader_gives` and `META_FOLDERS`) and of the SSH reader (`ssh_reader_gives` and `SSH_META_FOLDERS`).
+    `PARTS` names the parts of Seawall on a target with their sockets, for the fact `parts` and for [crates/setup](../setup/README.md).
     `needs_root` with `ROOT_FACTS` holds the facts that the check service gets from the root service.
 *   [src/names.rs](src/names.rs): the names of units, programs, files, folders and PAM services that differ between the families of distributions.
     `ByFamily` holds a value for each family, and `None` for a family that has no such name.

@@ -205,6 +205,16 @@ It does not mean the target is secure.
 | Timers | Transient systemd timers, started with `systemd-run`: `seawall-reverse-<plan id>.timer` for an SSH or account fix, and `seawall-undo-firewall@<plan id>.timer` for a firewall fix. The latter starts the installed template `seawall-undo-firewall@.service` | Lock-out guard | Unloaded when `confirm` stops them or when they fire |
 
 The operator installs these with their own administrator access.
+For the reads, `seawall-setup` (`crates/setup`) does it on the server, as root and at a terminal, in four parts.
+Part 1 has `seawall-read`, `seawall-check`, the helper, the key file and the check service.
+Part 2 has the file reader and the SSH reader, part 3 the firewall reader, and part 4 the root service of the reads.
+Parts 2 to 4 need part 1, because only `seawall-check` can connect to their sockets.
+The program names the rights of each part and asks for each one, and it changes nothing before the word `install`.
+It can also print the commands of a part with their undo, and both forms leave the same server.
+It reads a setup file with the name of the target and the public read key, which `seawall target setup` writes.
+Its text has exactly three lines, `seawall-setup 1`, `target <name>` and `read_key ssh-ed25519 <base64>`, and every other text is refused.
+The fact `parts` says which parts a target has.
+Fixes in the program, its command to remove a part and its place in a release are not built yet.
 The tool never installs or updates the helper.
 `seawall scope check` compares the installed helper's checksum with the one shipped with the tool and refuses the target if they differ.
 
@@ -218,7 +228,7 @@ It keeps the modes, arguments and exit codes of the shell script it replaced, ad
 It has six modes:
 
 *   `inspect <fact> [<argument>...]`: prints one fact from a fixed list on one line, except the facts with several lines.
-    `pending`, `approver_keys`, `sshd_match_keywords`, `listening_ports` and `seawall_tables` print one plan id, key, keyword, socket or table per line, or `none`.
+    `parts`, `pending`, `approver_keys`, `sshd_match_keywords`, `listening_ports` and `seawall_tables` print one part, plan id, key, keyword, socket or table per line, or `none`.
     `sshd_option` prints one line for each value of the keyword, `active_units` one service per line, and `glob_meta` and `sshd_host_keys` one file per line, or `absent`.
     `pam_stack` prints one rule per line, `absent` or `none`.
     `accounts`, `groups`, `shells`, `root_path` and `shell_settings` print one account, group, shell, folder or setting per line, and only `shells` can be `none`.
@@ -644,6 +654,8 @@ They live in `crates/protocol`, and [check_library.md](check_library.md) extends
     `not-installed` and `config-files` do not.
     Any other state, such as `half-installed`, exits 1).
     `helper_checksum` (64 hex digits of SHA-256).
+    `parts` (one line `<part> <installed, partly or absent>` for each of `checks`, `read-files`, `read-firewall`, `read-as-root`, `fix-ssh`, `fix-account` and `fix-firewall`.
+    A part is `installed` when the two unit files and the start link of each of its sockets are there, and `absent` when none of them is).
     `pending` (the plan ids with a scheduled reverse or a name in `/var/lib/seawall-pending/<kind>/`, one per line and sorted, or `none`).
     Each saved state has such a name, and a run that was cut off can leave the name of a plan with neither a saved state nor a timer.
     When a folder of the names cannot be read or is not a folder, `pending` exits 1 and never prints `none`, because the gateway takes a plan that is not listed as one with no saved state.
@@ -1897,7 +1909,8 @@ Crate order, each depending only on those before it: `evidence`.
 `web` (uses `checks`, `evidence`, `gateway` and `protocol`).
 `cli` (uses `checks`, `domain`, `evidence`, `gateway`, `model`, `protocol` and `web`).
 `helper` (uses `protocol`).
-`range-test` (uses `checks`, `domain` and `protocol`).
+`setup` (uses `protocol`).
+`range-test` (uses `checks`, `domain`, `protocol` and `setup`).
 `library-tool` (uses `advisories`, `checks` and `protocol`).
 `fetch` (uses `advisories` and `protocol`).
 `record-trace` and `xtask` (use none).
@@ -1962,6 +1975,7 @@ Crate order, each depending only on those before it: `evidence`.
     It also runs a service free and with a lock in a container, and compares the two.
     It runs on a test machine only and does not ship.
     [crates/lock-lab/README.md](../../crates/lock-lab/README.md) describes the commands and the limits.
+*   `crates/setup/` (Create): `seawall-setup`, the setup program for the reads of a target ("What the tool places on a target").
 *   `.github/workflows/release.yml` (Create): on a pushed version tag `vX.Y.Z`, rebuilds both helpers on Linux and on macOS, checks both builds against `helper/SHA256SUMS.release` and publishes a GitHub release with the helpers of Linux.
     Without a macOS build that passed, it publishes nothing, and its job `not-published` says why.
     Its job `publish`, which runs no build, has `contents: write`, and its build jobs have `contents: read`.
@@ -2374,6 +2388,8 @@ Crate order, each depending only on those before it: `evidence`.
     It runs until a signal ends it, so a run that started prints no fingerprint line.
     That is the one exception to the output rule.
     With `--json`, it prints its one object at the start, does not read the input, and writes a later message to standard error.
+*   `crates/cli/src/commands/target.rs` (Create): `target setup <name> [--scope <file>] [--keys <dir>] [--out <dir>]`.
+    It writes `<name>.setup` for a target of the scope file, never over an existing file, and prints the fingerprint of the read key.
 *   `crates/cli/src/commands/uninstall.rs` (Create): `uninstall [--root <dir>]`.
     It runs as root on the tool's machine.
     `--root`, default `/`, goes before every path and to `userdel --root` and `groupdel --root`, for tests only, since `systemctl` and `chown` still act on the live host.

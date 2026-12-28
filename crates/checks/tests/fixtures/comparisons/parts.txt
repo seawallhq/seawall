@@ -1,0 +1,4 @@
+common 0
+own 2
+own fits { any_line = { 1 = { equals = "read-files" }, 2 = { equals = "partly" } } }
+own refuses { any_line = { 2 = { equals = "missing" } } }

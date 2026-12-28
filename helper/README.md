@@ -23,6 +23,7 @@ The helper is a static Rust binary, one for each architecture: `seawall-helper-x
 *   [seawall-firewall.service](seawall-firewall.service): the firewall boot unit. It runs `seawall-helper load-tables` before the network services start and waits for no mount. So a confirmed firewall fix is in force again after a reboot.
 *   [nftables-seawall.conf](nftables-seawall.conf): a drop-in of `nftables.service`. It runs `load-tables` after each start, reload and stop of that service. If the load fails, it restarts `seawall-firewall.service`, which is then `failed` when its own load fails too.
 *   [nftables-seawall-ruleset.conf](nftables-seawall-ruleset.conf): a second drop-in of `nftables.service`. It runs `load-ruleset` in place of the stock commands, which flush every table. A restricted port then stays closed during a start, a reload and a stop. If the helper fails, the stock command runs.
+*   The program `seawall-setup` of [crates/setup](../crates/setup/README.md) installs the units of the reads from this folder. It holds the same files and refuses to start when one in the folder differs.
 *   [install.md](install.md): the install steps on a target, the facts and the step types.
 
 ## Build

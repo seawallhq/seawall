@@ -41,6 +41,9 @@ Give the agent's user the operators group only:
     It is only worth something off the machine, out of the agent's reach.
 *   Never run `seawall uninstall`.
     It removes the tool from the machine, and it is for the person who installed it.
+*   Never run `seawall-setup` on a server, and never type its answers.
+    It gives accounts and services of Seawall their rights, and the person who administers the server accepts each one.
+    An agent can make its file with `seawall target setup <name>`.
 *   Never run `seawall probe key`.
     It makes a key as root, and it is for the person who installed the tool.
 
@@ -68,7 +71,7 @@ An agent can stop the gateway, and only a person in the approvers group can resu
 An agent can also send `draft_add` on the gateway socket, to store a draft check file for a person to approve.
 An approved file does not run yet.
 The gateway answers the operation `status` for one run of `check` or `retest` only, and refuses `evidence_export` with `not_available` for now.
-The commands `init`, `probe key`, `status`, `domain hosts`, `evidence verify`, `evidence export` and `evidence anchor` read and write files, not the socket.
+The commands `init`, `probe key`, `target setup`, `status`, `domain hosts`, `evidence verify`, `evidence export` and `evidence anchor` read and write files, not the socket.
 The files decide who can run them.
 `seawall status --run <corr>` is the one exception: it asks the gateway about a run.
 Any user can run `seawall model statement`, also one in neither group.
@@ -78,7 +81,7 @@ It uses no socket of Seawall and no record.
 
 The program is `seawall`.
 Its code is in [crates/cli/](../crates/cli/README.md), with one file for each command group in [crates/cli/src/commands/](../crates/cli/src/commands/mod.rs).
-It has twenty-eight commands:
+It has twenty-nine commands:
 
 | Command | What it does |
 | --- | --- |
@@ -86,6 +89,7 @@ It has twenty-eight commands:
 | `seawall key create --id <key id>` | Creates an approver's signing key. For a person in the approvers group only |
 | `seawall key show` | Prints the approver line of a signing key |
 | `seawall probe key` | Creates the SSH key pair of the gateway for the probe. For the person who installed the tool only |
+| `seawall target setup <name>` | Writes the file that the setup program reads on a target |
 | `seawall scope check` | Asks the gateway to check each target, or one |
 | `seawall check` | Asks the gateway to run its checks against each target, or one, and follows the run until it ends |
 | `seawall status` | Prints the latest state of each check and target from the record, or the state of one run |
@@ -287,6 +291,42 @@ The JSON fields are `probe_key` and `public_key`, the two paths.
 | `unknown_user` | 1 | The gateway user does not exist. Nothing is written. |
 | `wrong_user` | 1 | The user of `--gateway-user` does not own `<keys>/gw`, so the gateway cannot read a key of that user. Nothing is written. |
 | `io_error` | 1 | A look at a file, the user lookup or a write failed, for example because the command does not run as root. The run removes what it created. |
+
+### seawall target setup
+
+```text
+seawall target setup <name> [--scope <file>] [--keys <dir>] [--out <dir>]
+```
+
+| Option | Default | Meaning |
+| --- | --- | --- |
+| `--scope` | `/etc/seawall/scope.toml` | The scope file, which must name the target |
+| `--keys` | `/var/lib/seawall/keys` | The key folder, for `read.pub` |
+| `--out` | The current folder | The folder of the new file |
+
+The command writes `<name>.setup` with mode 0644.
+The file holds the name of the target and the public read key, and no secret.
+A person takes it to the server and runs `seawall-setup` there, as "The setup program" in [helper/install.md](../helper/install.md) says.
+The command asks no gateway and writes no record line.
+Any user can run it.
+
+The text output:
+
+```text example
+setup_file: <path>
+read_key: SHA256:<base64>
+```
+
+The JSON fields are `target`, `file` and `read_key_fingerprint`.
+The person compares the fingerprint with the one that `seawall-setup` shows.
+
+| Reason | Exit | When |
+| --- | --- | --- |
+| `scope_invalid` | 1 | The scope file cannot be read or breaks a rule. |
+| `unknown_target` | 1 | The scope file does not name the target. |
+| `key_invalid` | 1 | `read.pub` is not one Ed25519 key line. |
+| `already_exists` | 1 | The file is there. The command never replaces it. After an interrupted run, remove it first. |
+| `io_error` | 1 | A file cannot be read or written. |
 
 ### seawall scope check
 

@@ -23,6 +23,59 @@ The steps hold for Debian 13, Debian 12, Ubuntu 24.04 LTS and Ubuntu 22.04 LTS, 
 
 A Debian 13 install with a root password has no `sudo` until you install it. Run step 1 as root, with `su -`.
 
+## The setup program
+
+`seawall-setup` installs the read side of Seawall. It explains each part and its rights, asks you for each one, and installs only the parts that you accept. It can also print the commands of a part, so that you run them yourself. Both ways leave the same server. The fixes are not in it yet, so steps 2 to 6 below still install those.
+
+No release holds the program yet. Build it in the source tree of the tool's version, for the architecture that `uname -m` prints on the server:
+
+```sh
+RUSTFLAGS="-C linker=rust-lld" cargo build --release --locked -p setup --target <x86_64|aarch64>-unknown-linux-musl
+```
+
+The program is then `target/<x86_64|aarch64>-unknown-linux-musl/release/seawall-setup`.
+
+1.  On the tool's machine, make the setup file. It holds the name of the server and the public read key, and no secret:
+
+    ```sh
+    seawall target setup <name>
+    ```
+
+    The name must be in the scope file. The command writes `<name>.setup` into the current folder and prints the fingerprint of the key. Any account can run it.
+2.  Copy the `helper/` folder of the version to the server. Put the helper binary, `SHA256SUMS`, `seawall-setup` and the setup file in it.
+3.  On the server, do step 1 below, which installs the packages. The program installs none.
+4.  In that folder on the server, start the program as root:
+
+    ```sh
+    ./seawall-setup <name>.setup
+    ```
+
+    Compare the fingerprint on the screen with the one from the tool's machine. If they differ, press Ctrl-C.
+5.  Answer each question with `yes`, `no` or `commands`. Enter means no. At the end, the program lists every file, account and service. Nothing changes until you type `install`.
+
+| Part | What it adds | Its rights |
+| --- | --- | --- |
+| 1. Checks | The login account of the read key, the helper and the check service | None beyond those of a plain account |
+| 2. Read protected files | The file reader and the SSH reader | Read every file on the server |
+| 3. Read the firewall | The firewall reader | Read and change the firewall and the network settings, and read WireGuard keys |
+| 4. Read as root | The service for the facts that only root can read | Every right of root |
+
+Parts 2 to 4 need part 1. Without one of them, each check that needs its facts fails and never shows as clean.
+
+After the install, the program reads one fact through each service. If a step fails, repair the cause and start the program again. The new run does only the steps that are missing. When the program finds a file or an account that it does not know, such as the helper of another version, it names it and changes nothing.
+
+A person must answer the questions, so the program needs a terminal. This does not stop software that already has root on the server, because such software can open a terminal of its own.
+
+To take a part back, answer `commands` before you install it and save the text. Its last block is `UNDO`. Undo part 1 last. The UNDO of part 1 keeps the helper while a fix or the firewall boot unit still needs it. The program cannot remove a part yet.
+
+To see which parts a server has, run as root:
+
+```sh
+/usr/local/sbin/seawall-helper inspect parts
+```
+
+The test range runs the program on Debian 13, Debian 12, Ubuntu 24.04 and Ubuntu 22.04, on `x86_64` only.
+
 ## 1. Install the packages
 
 Update the package lists first. On a fresh install, the lists can be empty or out of date. Then `apt-get install` fails.
@@ -690,7 +743,7 @@ A shell of each account cannot write to the key file, rename `.ssh` or make a fi
 
 ## The facts
 
-`seawall-helper inspect <fact> [<argument>...]` prints one fact and changes nothing on the target. Each fact is one line, except `pending`, `approver_keys`, `sshd_option`, `sshd_host_keys`, `sshd_match_keywords`, `listening_ports`, `seawall_tables`, `active_units`, `glob_meta`, `pam_stack`, `accounts`, `groups`, `shells`, `root_path`, `shell_settings`, `sudo_defaults`, `sudo_rules`, `package_versions`, `apt_sources` and `apt_sources_unsigned`. These print one plan id, key, value, keyword, socket, table, service, file, rule, account, group, shell, folder, setting, command of a rule, package or package source per line. `config_value` takes two arguments. Every other fact takes at most one.
+`seawall-helper inspect <fact> [<argument>...]` prints one fact and changes nothing on the target. Each fact is one line, except `parts`, `pending`, `approver_keys`, `sshd_option`, `sshd_host_keys`, `sshd_match_keywords`, `listening_ports`, `seawall_tables`, `active_units`, `glob_meta`, `pam_stack`, `accounts`, `groups`, `shells`, `root_path`, `shell_settings`, `sudo_defaults`, `sudo_rules`, `package_versions`, `apt_sources` and `apt_sources_unsigned`. These print one part, plan id, key, value, keyword, socket, table, service, file, rule, account, group, shell, folder, setting, command of a rule, package or package source per line. `config_value` takes two arguments. Every other fact takes at most one.
 
 | Fact | Argument | Values |
 | --- | --- | --- |
@@ -699,6 +752,7 @@ A shell of each account cannot write to the key file, rename `.ssh` or make a fi
 | `listening` | A TCP port from 1 to 65535, with no leading zero | `not-listening`, `local-only`, `non-local firewall=allowed`, `non-local firewall=restricted` or `non-local firewall=blocked` |
 | `package_version` | A package name that matches `^[a-z0-9][a-z0-9+.-]+$` | The installed version, such as `1:10.0p1-7+deb13u4`, or `not-installed`. The `dpkg` states `installed`, `triggers-pending`, `triggers-awaited`, `half-configured` and `unpacked` count as installed. `not-installed` and `config-files` give `not-installed`. Any other state, such as `half-installed`, exits 1 |
 | `helper_checksum` | None | The 64 hex digits of the SHA-256 checksum of `/usr/local/sbin/seawall-helper` |
+| `parts` | None | One line for each part of Seawall, as `<part> <installed or partly or absent>`: `checks`, `read-files`, `read-firewall`, `read-as-root`, `fix-ssh`, `fix-account` and `fix-firewall`. A part is `partly` there when a unit file or a start link of its sockets is missing |
 | `pending` | None | The plan ids with a saved state or a scheduled reverse, one per line and sorted, or `none`. A run that was cut off can leave the name of a plan with no saved state, and `reverse` clears it. When a folder of the names cannot be read, the helper exits 1 and never prints `none`. The same holds when that folder is missing and the state folder of its kind is there |
 | `approver_keys` | None | `<key id> <SHA256 fingerprint>` for each key of `/etc/seawall-target/approvers`, one per line in file order. The line `hardware-keys-only` comes first when the file has it and at least one key. The value is `none` when the file has no key line, and `invalid <reason>` when the file is invalid. The reasons are `missing`, `not_regular`, `bad_owner`, `bad_mode`, `bad_line`, `too_many`, `duplicate_id`, `duplicate_key`, `too_big` (more than 64 KiB) and `file_key` (an `ssh-ed25519` key next to the line `hardware-keys-only`). Each value exits 0 |
 | `nonce` | The nonce of a signed plan: 32 lower-case hex digits | `unused` when no `apply` and no `apply cancel` claimed the nonce. `held` when it is claimed and a run of the helper holds the lock `/var/lib/seawall-target/.lock`, also a run of another plan. `used` when it is claimed and that lock is free, so the plan can change nothing any more |
@@ -851,6 +905,7 @@ The helper reads each fact with these commands. The names of units, programs and
 | `listening <port>` | `ss -Hltn`, field 4, then `nft list ruleset`. For `blocked` and `restricted`, also `nft -j list ruleset`. When the firewall part is `allowed` or the ruleset is unclear, the same a second time |
 | `package_version <name>` | `dpkg-query -W -f='${db:Status-Status} ${Version}\n' <name>` |
 | `helper_checksum` | The SHA-256 of `/usr/local/sbin/seawall-helper` |
+| `parts` | For each socket of a part, whether `seawall-<name>.socket` and `seawall-<name>@.service` in `/etc/systemd/system/` are files, and whether the link in `/etc/systemd/system/sockets.target.wants/` is there |
 | `pending` | The names in the folders `ssh`, `account` and `firewall` of `/var/lib/seawall-pending/`. For a folder that is missing, whether the folder of the same name in `/var/lib/seawall-target/` exists. Then `systemctl list-units --all --plain --no-legend --no-pager --type=timer 'seawall-reverse-*.timer' 'seawall-undo-firewall@*.timer'` |
 | `os_release` | `/etc/os-release` |
 | `approver_keys` | `/etc/seawall-target/approvers`, opened with no link on its path |
