@@ -271,7 +271,7 @@ range/down.sh
 
 The run folder must hold `scope.toml`, `read_key`, `write_key`, `approver_ed25519` and `approvers`. The test never writes to it. It reads the role, the distribution and the address of each machine from `machines.toml`. With `SEAWALL_RANGE_MACHINES`, it reads the file that the variable names, the one that `up.sh` read. A planted machine without an address stops the run with `FAIL setup`.
 
-The test runs from a scratch folder and never changes the shipped code. It builds the gateway, the executor and the command line of the tree. It also builds one gateway from a changed scratch copy of the tree, for two failure cases. Each gateway gives both roles to the primary group of the user that runs the test.
+The test runs from a scratch folder and never changes the shipped code. It builds the gateway, the executor, the command line and the package shelf of the tree. It also builds one gateway from a changed scratch copy of the tree, for two failure cases. Each gateway gives both roles to the primary group of the user that runs the test.
 
 The cases, in order:
 
@@ -304,6 +304,7 @@ The cases, in order:
 | `refused-forced` | Every refused case of the helper's tests, sent through the forced commands of both accounts to each planted machine, is refused. Each other machine gets one case for each account. With `SEAWALL_CHECK_ALL=true`, every machine gets every case. `pending` is unchanged, and `none` on each clean machine |
 | `signed-plans` | On `debian-planted`, a plan signed with the range's approver key applies and reverses, and each bad plan is refused with its reason. A plan that `apply cancel` used up is refused too |
 | `hardware-keys-only` | On the same machine, with the line `hardware-keys-only` in its approvers file, a plan signed by the range's key file is refused. A plan signed by an emulated hardware key applies and reverses |
+| `copy-shelf` | `seawall-copy-fetch` puts the packages of each `default` machine on a shelf, from the real archives of Debian and Ubuntu. Each one is there with its SHA-256, or the report names its gap. The name of a made-up in-house package is in no request. The case takes every tenth package, and with `SEAWALL_CHECK_ALL=true` every package. It has 8 minutes for all machines together, and it needs the internet |
 | `verify-chain` | The export of each record of the run passes `scripts/verify_chain.py` |
 
 The fixture of `helper-fails` is on `debian-planted`: `provision.sh` adds a `dpkg` status entry for the package `seawall-range-broken` in the state `half-installed`, after the plant script. `inspect package_version` exits 1 for that state, as [helper/install.md](../helper/install.md) says. No shipped check names the package, so the full check of `debian-planted` still gives a finding of every planted check. A clean machine has no such entry, so it stays clean for every check that reads packages.

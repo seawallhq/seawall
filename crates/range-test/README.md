@@ -2,7 +2,7 @@
 
 This crate is `seawall-range-test`, the range test.
 It runs every range case against the machines of one run of `range/up.sh`.
-It builds the gateway, the executor and the command line of the tree.
+It builds the gateway, the executor, the command line and the package shelf of the tree.
 It runs the checks and the fixes of the tool through them.
 It talks to the machines over SSH, with the keys and the pinned host keys of the run folder.
 The fix cases and `refused-forced` read each fact and `pending` as `seawall-read` over SSH.
@@ -55,16 +55,18 @@ Without `--case`, the program runs every case, in this order:
 6.  The cases of the way in: `way-in`, `way-in-cut` and `way-in-old`
 7.  `check-service`
 8.  `refused-forced`, `signed-plans` and `hardware-keys-only`
-9.  `verify-chain`
+9.  `copy-shelf`
+10. `verify-chain`
 
 With `SEAWALL_CHECK_ALL=true` in the environment, `refused-forced` sends its whole list to every machine ("The case refused-forced" below).
+`copy-shelf` then takes every package ("The case copy-shelf" below).
 
 `scripts/check-integration.sh` runs every case with `--export <dir>/fixes-record --out <dir>/signed-plans-record`, as [AGENTS.md](../../AGENTS.md) "The integration check" says.
 
 The options:
 
 *   `--case <name>` runs one case.
-    It first runs the cases that the case needs: `build` for each case that uses a gateway, and `build`, `check` and `fix-closes` for `reverse`.
+    It first runs the cases that the case needs: `build` for `copy-shelf` and for each case that uses a gateway, and `build`, `check` and `fix-closes` for `reverse`.
     After `fix-closes`, it runs `reverse`, so that a run that passes leaves no fix applied.
     `verify-chain` checks the records of a run of every case, so `--case verify-chain` is a usage error.
 *   `--distribution <list>` limits every case to the machines of the listed distributions.
@@ -116,7 +118,7 @@ It copies the run's keys there with mode 0600, with the run's `approvers`.
 It writes an approvers file with no key for the check cases, and an empty revoked file.
 It also writes the configuration of the fix gateway: a guard delay of 120 seconds and a plan expiry of 3600 seconds.
 
-The case `build` runs `cargo build --release --locked -p gateway -p executor -p cli` on the tree, with `CARGO_TARGET_DIR` or else `target/` of the tree.
+The case `build` runs `cargo build --release --locked -p gateway -p executor -p cli -p copy-fetch` on the tree, with `CARGO_TARGET_DIR` or else `target/` of the tree.
 Then it builds the gateway `gateway-changed` from a changed copy of the tree in the scratch folder.
 The copy leaves out `target/`, `.git` and a `CARGO_TARGET_DIR` that lies inside the tree under another name.
 It has two changes, each for one case:
@@ -835,6 +837,30 @@ At its end, also after a failure, it puts the first file back and requires the f
 When that fails too, the message has both errors.
 The case writes no line to `signed-plans.jsonl`.
 
+## The case copy-shelf
+
+The case runs `seawall-copy-fetch` ([crates/copy-fetch](../copy-fetch/README.md)) on the range host, against the real archives of Debian and Ubuntu.
+It shows that the tests of that crate use the real form of the archives and of a machine's package list.
+It needs the internet, also for DNS queries to any server.
+
+It reads `package_versions` of each `default` machine of the chosen distributions and writes a request from it.
+On a pull request, the request has every tenth package.
+With `SEAWALL_CHECK_ALL=true`, it has every package.
+It also has the made-up package `seawall-range-in-house`, which no archive knows.
+For Debian, that package costs the lists of 24 months, so it is there only with `SEAWALL_CHECK_ALL=true`.
+
+The case passes when all of this holds:
+
+*   The report has one line for each package of the request.
+*   Each package that the report puts on the shelf is there, with its size and its SHA-256.
+*   At least half of the packages are there in their exact version.
+*   The made-up package is a gap, and its name is in no address that the program asked for.
+
+The machines run at the same time, and the whole case has 8 minutes.
+After that, it fails with `the archives were too slow`, the number of states, the bytes and the seconds.
+A wrong result has another message.
+For each machine, the case prints the exact packages, the later ones and the gaps.
+
 ## Files
 
 *   [src/main.rs](src/main.rs): the program: the arguments, the case order, `refused-forced`, `signed-plans`, `hardware-keys-only` and `verify-chain`, and the SSH sessions and their calls.
@@ -860,6 +886,7 @@ The case writes no line to `signed-plans.jsonl`.
     [src/way_in/](src/way_in/) holds the scripts that run on a machine.
 *   [src/check_service.rs](src/check_service.rs): `check-service`, with the attack table and the checks of what its scripts print.
     [src/check_service/](src/check_service/) holds the scripts and the attack program.
+*   [src/shelf.rs](src/shelf.rs): `copy-shelf`, with its request and the check of the report.
 *   [src/agent.rs](src/agent.rs): the client of the admin channel.
     Its socket part is Linux only.
 *   [src/qmp.rs](src/qmp.rs): the client of QEMU's own socket, which gives the state of a machine and of its processors.

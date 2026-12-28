@@ -1,0 +1,54 @@
+# The package shelf of a copy. Install as /etc/systemd/system/seawall-copy-fetch@.service.
+# systemd starts one instance for each connection of seawall-copy-fetch.socket. Nobody enables it or
+# starts it by hand. crates/copy-fetch/README.md describes the program.
+# It parses the answers of two archives on the internet, so it holds nothing: no key, no secret and
+# no way to a copy. It writes only to /var/lib/seawall-copy-fetch.
+# The folders of InaccessiblePaths= have a "-", because a copy machine can lack them. Without it, a
+# missing folder ends the start with status=226/NAMESPACE.
+# TemporaryFileSystem=/run:ro gives it an empty /run, so it reaches no daemon of this machine. With
+# --service, the program looks at /run itself and stops with "sandbox_missing" when it is not empty.
+# IPAddressDeny= holds every reserved block of docs/designs/domain_assessment.md, "Scope file".
+# RuntimeMaxSec= ends a run that takes too long. The next run goes on from the files on the shelf.
+# "journalctl -u 'seawall-copy-fetch@*'" shows each request to an archive.
+[Unit]
+Description=Seawall: the package shelf of a copy
+Documentation=https://github.com/seawallhq/seawall/blob/main/crates/copy-fetch/README.md
+CollectMode=inactive-or-failed
+
+[Service]
+ExecStart=/usr/local/bin/seawall-copy-fetch --service --shelf /var/lib/seawall-copy-fetch
+StandardInput=socket
+StandardOutput=socket
+StandardError=journal
+RuntimeMaxSec=3600
+User=seawall-copy-fetch
+Group=seawall-copy-fetch
+UMask=0027
+StateDirectory=seawall-copy-fetch
+StateDirectoryMode=0750
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+InaccessiblePaths=-/etc/seawall -/var/lib/seawall -/var/lib/seawall-copyd
+TemporaryFileSystem=/run:ro
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectProc=invisible
+RestrictAddressFamilies=AF_INET AF_INET6
+IPAddressDeny=0.0.0.0/8 10.0.0.0/8 100.64.0.0/10 127.0.0.0/8 169.254.0.0/16 172.16.0.0/12 192.0.0.0/24 192.0.2.0/24 192.168.0.0/16 198.18.0.0/15 198.51.100.0/24 203.0.113.0/24 224.0.0.0/4 240.0.0.0/4
+IPAddressDeny=::/128 ::1/128 ::ffff:0:0/96 64:ff9b::/96 64:ff9b:1::/48 100::/64 2001:db8::/32 2002::/16 fc00::/7 fe80::/10 fec0::/10 ff00::/8
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+CapabilityBoundingSet=
+MemoryMax=512M

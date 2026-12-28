@@ -45,6 +45,8 @@
 //! *   `hardware-keys-only`: on the same machine, with the line `hardware-keys-only` in its
 //!     approvers file, a plan signed by the range's file key is refused, and a plan signed by an
 //!     emulated hardware key applies and reverses. The case puts the first file back.
+//! *   `copy-shelf`: `seawall-copy-fetch` puts the packages of the default machines on a shelf, from the
+//!     real archives ([`shelf`]). With `SEAWALL_CHECK_ALL=true`, it takes every package, else one of ten.
 //! *   `verify-chain`: the export of both records of the run and `scripts/verify_chain.py` on
 //!     each.
 //!
@@ -90,6 +92,7 @@ mod fixes;
 mod inspect;
 #[cfg(unix)]
 mod qmp;
+mod shelf;
 mod tools;
 mod way_in;
 
@@ -102,7 +105,7 @@ use tools::{Distribution, Role};
 mod cases;
 
 /// The cases of the program, in the order that a run without `--case` runs them.
-const CASES: [&str; 28] = [
+const CASES: [&str; 29] = [
     "build",
     "full-check",
     "clean-target",
@@ -130,6 +133,7 @@ const CASES: [&str; 28] = [
     "refused-forced",
     "signed-plans",
     "hardware-keys-only",
+    "copy-shelf",
     "verify-chain",
 ];
 
@@ -155,6 +159,7 @@ const GATEWAY_CASES: [&str; 14] = [
 fn needs(case: &str) -> &'static [&'static str] {
     match case {
         "reverse" => &["build", "check", "fix-closes"],
+        "copy-shelf" => &["build"],
         c if GATEWAY_CASES.contains(&c) => &["build"],
         _ => &[],
     }
@@ -1801,7 +1806,7 @@ mod linux {
 
     /// Runs one case of the run.
     pub async fn run_case(ctx: &mut Ctx, case: &str, args: &Args) -> Result<Outcome, String> {
-        use super::{check_service, expected as exp, fixes, inspect, way_in};
+        use super::{check_service, expected as exp, fixes, inspect, shelf, way_in};
         match case {
             "build" => {
                 let bins = super::tools::build(&ctx.places, &ctx.scratch.path)?;
@@ -1834,6 +1839,7 @@ mod linux {
             "refused-forced" => refused_forced(ctx).await,
             "signed-plans" => signed_plans(ctx, args.out.as_deref()).await,
             "hardware-keys-only" => hardware_keys_only(ctx).await,
+            "copy-shelf" => shelf::linux::copy_shelf(ctx).await,
             "verify-chain" => verify_chain(ctx, args.export.as_deref()),
             other => Err(format!("no code for the case {other}")),
         }
@@ -2234,6 +2240,7 @@ mod tests {
                 "refused-forced",
                 "signed-plans",
                 "hardware-keys-only",
+                "copy-shelf",
                 "verify-chain",
             ]
         );
@@ -2243,6 +2250,7 @@ mod tests {
                 .cases
         };
         assert_eq!(cases_of("build"), ["build"]);
+        assert_eq!(cases_of("copy-shelf"), ["build", "copy-shelf"]);
         for case in GATEWAY_CASES {
             if !["fix-closes", "reverse"].contains(&case) {
                 assert_eq!(cases_of(case), ["build", case], "{case}");

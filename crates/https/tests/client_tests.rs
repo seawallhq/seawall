@@ -137,6 +137,8 @@ fn a_body_over_the_limit_is_too_large() {
             Err(HttpsError::TooLarge),
             "{path}"
         );
+        let (result, _) = session(&server, LIMITS, path);
+        assert_eq!(result, Err(HttpsError::TooLarge), "{path}");
     }
 }
 
@@ -184,6 +186,9 @@ fn a_server_that_stalls_is_a_timeout() {
             Err(HttpsError::Timeout),
             "{path}"
         );
+        // The session is made with other limits, so the time is the one of the request.
+        let (result, _) = session(&server, limits, path);
+        assert_eq!(result, Err(HttpsError::Timeout), "{path}");
         assert!(start.elapsed() < Duration::from_secs(10), "{path}");
     }
 }
@@ -227,6 +232,10 @@ fn a_cut_body_plain_http_and_an_unknown_authority_fail() {
     );
     assert!(is_failed(get(&server, LIMITS, "/length")));
     assert!(is_failed(get(&server, LIMITS, "/chunks")));
+    for path in ["/length", "/chunks"] {
+        let (result, _) = session(&server, LIMITS, path);
+        assert!(matches!(result, Err(HttpsError::Failed(_))), "{result:?}");
+    }
 
     let requests = server.requests().len();
     let plain = url(&server, HOST, "/").replace("https:", "http:");
@@ -243,4 +252,43 @@ fn a_cut_body_plain_http_and_an_unknown_authority_fail() {
     let wrong = url(&server, "other.example", "/");
     assert!(is_failed(client.get(&wrong, &local("other.example"))));
     assert_eq!(server.requests().len(), requests);
+}
+
+/// Downloads `path` in a session of its own.
+fn session(server: &Server, limits: Limits, path: &str) -> (Result<u64, HttpsError>, Vec<u8>) {
+    let session = Client::new(&server.roots(), LIMITS).session(&local(HOST));
+    let mut out = Vec::new();
+    let result = session.get(&url(server, HOST, path), limits, &mut out);
+    (result, out)
+}
+
+#[test]
+fn a_session_follows_one_redirect_on_its_host_only() {
+    let server = Server::with_name(HOST, [("/target", ok(b"body"))]);
+    // It has the same address, so only the name keeps the request away.
+    let other = url(&server, "other.example", "/target");
+    for (path, to) in [
+        ("/same", "/target".to_string()),
+        ("/two", "/same".to_string()),
+        ("/other", other),
+        (
+            "/plain",
+            url(&server, HOST, "/target").replace("https:", "http:"),
+        ),
+    ] {
+        server.set(path, redirect(&to));
+    }
+    let (same, body) = session(&server, LIMITS, "/same");
+    assert_eq!((same, &body[..]), (Ok(4), &b"body"[..]));
+    let before = server.requests().len();
+    let (two, _) = session(&server, LIMITS, "/two");
+    assert_eq!(two, Err(HttpsError::Status(302)));
+    let (other, _) = session(&server, LIMITS, "/other");
+    assert_eq!(other, Err(HttpsError::NoAddress));
+    let (plain, _) = session(&server, LIMITS, "/plain");
+    assert!(matches!(plain, Err(HttpsError::Failed(_))), "{plain:?}");
+    let requests = server.requests().split_off(before);
+    let paths: Vec<_> = requests.iter().map(|head| head.split(' ').nth(1)).collect();
+    let expected = ["/two", "/same", "/other", "/plain"];
+    assert_eq!(paths, expected.map(Some));
 }

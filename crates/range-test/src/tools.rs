@@ -822,6 +822,10 @@ impl Bins {
         self.dir.join("seawall-executord")
     }
 
+    pub fn copy_fetch(&self) -> PathBuf {
+        self.dir.join("seawall-copy-fetch")
+    }
+
     pub fn gateway(&self, name: &str) -> PathBuf {
         self.dir.join(name)
     }
@@ -885,7 +889,7 @@ fn copy_skips(tree: &Path, target_dir: &Path) -> Result<Vec<PathBuf>, String> {
     Ok(skip)
 }
 
-/// The case `build`: the gateway, the executor and the command line of the tree, then the
+/// The case `build`: the gateway, the executor, the command line and the package shelf of the tree, then the
 /// gateway of a copy with [`EDITS`], built in [`BuildPlaces::copies_dir`]. The two gateways must
 /// differ.
 pub fn build(places: &BuildPlaces, scratch: &Path) -> Result<Bins, String> {
@@ -898,7 +902,7 @@ pub fn build(places: &BuildPlaces, scratch: &Path) -> Result<Bins, String> {
         places,
         &places.tree,
         &places.target_dir,
-        &["gateway", "executor", "cli"],
+        &["gateway", "executor", "cli", "copy-fetch"],
     )?;
     copy_out(
         &places.target_dir,
@@ -907,6 +911,7 @@ pub fn build(places: &BuildPlaces, scratch: &Path) -> Result<Bins, String> {
     )?;
     copy_out(&places.target_dir, "seawall-executord", &bins.executor())?;
     copy_out(&places.target_dir, "seawall", &bins.seawall())?;
+    copy_out(&places.target_dir, "seawall-copy-fetch", &bins.copy_fetch())?;
     let copies = places.copies_dir();
     let skip = copy_skips(&places.tree, &places.target_dir)?;
     let [main, changed] = GATEWAYS;
