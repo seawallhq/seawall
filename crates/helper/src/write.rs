@@ -6273,11 +6273,20 @@ mod tests {
     }
 
     /// While an `apply` waits for the second lock, its nonce is used and the first lock is held. The
-    /// first lock stays held during the change too, and is free after the run.
+    /// first lock stays held during the change too, and the run has closed it when it returns.
     #[test]
     fn an_apply_that_waits_for_the_lock_of_the_tables_holds_its_nonce() {
+        fn descriptors(path: &Path) -> usize {
+            std::fs::read_dir("/proc/self/fd")
+                .unwrap()
+                .flatten()
+                .filter_map(|entry| std::fs::read_link(entry.path()).ok())
+                .filter(|open| open == path)
+                .count()
+        }
         let mut fake = fw("tables-lock-held").on("nft -f -", |f| {
             assert!(!fsops::lock_is_free(&lock_path(f)).unwrap());
+            assert_eq!(descriptors(&lock_path(f)), 1);
         });
         fake.wait = Duration::from_secs(60);
         let held = hold(&fake.tables_lock());
@@ -6295,7 +6304,9 @@ mod tests {
         assert_eq!(apply_fw_block(&fake), Ok(()));
         assert_eq!(watcher.join().unwrap(), (true, false));
         assert!(fake.called("nft -f -"));
-        assert!(fsops::lock_is_free(&lock_path(&fake)).unwrap());
+        // Not `lock_is_free`: a program that another test starts holds a copy of the descriptor, and
+        // so the lock, until its `exec`.
+        assert_eq!(descriptors(&lock_path(&fake)), 0);
     }
 
     /// The clock is read again after the second wait. The nonce is used by then.
