@@ -2,7 +2,7 @@
 
 This crate is `seawall-fetch`. The program downloads the security feeds of Debian and Ubuntu, converts them with [crates/advisories](../advisories/README.md), and writes one checked generation of the data. It is the only part of Seawall that talks to the feeds. It implements the fetcher of "Fetch and conversion" in [docs/designs/check_library_advisories.md](../../docs/designs/check_library_advisories.md).
 
-No service runs the program yet. [crates/gateway](../gateway/README.md) reads the data at its start, at each run of checks and on request. A weekly workflow on GitHub runs the program on the live feeds. It opens an issue when a release fails ([CONTRIBUTING.md](../../CONTRIBUTING.md#scheduled-jobs), "Scheduled jobs").
+`packaging/seawall-fetch.timer` starts the program once a day, through `packaging/seawall-fetch.service`. [docs/install.md](../../docs/install.md#10-start-the-daily-download-of-security-data) installs both. [crates/gateway](../gateway/README.md) reads the data at its start, at each run of checks and on request. A weekly workflow on GitHub runs the program on the live feeds. It opens an issue when a release fails ([CONTRIBUTING.md](../../CONTRIBUTING.md#scheduled-jobs), "Scheduled jobs").
 
 ## Run
 
@@ -16,9 +16,9 @@ The program reads the table `[advisories]` of the configuration, by default `/et
 
 The gateway reads the same table from its own configuration file. When `--config` names another file here, give both files the same table, so that the gateway finds the folder and the releases.
 
-The folder `feed_dir` must exist, and it must be a real folder and not a link. This program follows a link there, but the gateway refuses to read the data. Always run the program as the owner of `feed_dir`. A run as another user, such as root, leaves files that the owner cannot write. The program needs no root.
+The folder `feed_dir` must exist, and it must be a real folder and not a link. This program follows a link there, but the gateway refuses to read the data. Always run the program as the owner of `feed_dir`. In the packaged installation, that is the user `seawall-feed`. A run as another user, such as root, leaves files that the owner cannot write. The program needs no root.
 
-**Without internet access.** Download the feeds on another machine and copy them with their modification times. Then pass one `--from-file` for each release, such as `--from-file debian-13=<file>`. The modification time of a file becomes the fetch time of its data. The program then opens no connection, and every release that you do not name keeps its data.
+**Without internet access.** [docs/install.md](../../docs/install.md#on-a-machine-without-internet-access) gives the commands for an installed Seawall. Download the feeds on another machine and copy them with their modification times. Then pass one `--from-file` for each release, such as `--from-file debian-13=<file>`. The modification time of a file becomes the fetch time of its data. The program then opens no connection, and every release that you do not name keeps its data.
 
 **RHEL, Rocky Linux and AlmaLinux.** The table accepts a source with the format `rpm-advisories` for these releases, but the program has no converter for it yet. Each such release gives a failure line, so the run exits with 1. The program sends no request for it and does not open its file of `--from-file`. The other releases get new data, and a release that already has data keeps it.
 

@@ -848,8 +848,7 @@ The other built-in checks are in [check_library_catalogue.md](check_library_cata
     `--lookup-socket <path>` (default `/run/seawall-lookup/lookup.sock`) names the socket of the lookup service, which `domain_prove`, `discover` and `domain_daily` ask.
     `--advisories-dir <dir>` (default `/var/lib/seawall/advisories`) is the folder of the gateway's own copy of the security data ([check_library_advisories.md](check_library_advisories.md), "Import").
     `--content <dir>` (default `/var/lib/seawall/content`) names the content folder: the draft check files, each under the digest of its bytes ([models_local_operation.md](models_local_operation.md), "The content store").
-    The packaged unit passes only `--content` of the five, because the defaults are the packaged paths.
-    The unit does not let the gateway create the folder of `--advisories-dir` yet (not built yet).
+    The packaged unit passes only `--content` and `--advisories-dir` of the five, because the defaults are the packaged paths.
     At start, after it settles unfinished actions and before it answers, the gateway imports the security data.
     At start it takes an exclusive lock on the file `gateway.lock` in the record folder and holds it until it exits, so a second gateway on the same record exits with code 1.
     It opens the record folder once, and takes the lock and opens the writer through that handle, so both belong to the same folder ("Record", "One record").
@@ -1698,7 +1697,7 @@ The cases `firewall-reload`, `way-in`, `way-in-cut`, `way-in-old` and `check-ser
 `by-hand` runs the commands of `seawall fix manual` through it, and reads and reboots its machines through it.
 `decline` runs those commands through it too.
 `validation` asks about its port, reads the SSH log, reboots its planted machines and puts them back through it.
-`setup` sends its files and runs its scripts through it.
+`setup` and `feed-service` send their files and run their scripts through it.
 After a failure, `firewall-persist` and `by-hand` also read the state of their machine through it.
 After a failed case, the range test also reads the state of the apt jobs of the `default` machines through it.
 The other cases read state over SSH, as the tool does.
@@ -1818,7 +1817,7 @@ The reasons are in the author's landscape research and the investigation notes, 
 ## Non-Functional Requirements
 
 *   **Privacy.** The tool sends nothing off its machine except SSH to the targets.
-    The program `seawall-fetch` sends HTTPS requests for the public security feeds when an operator starts it, and no service starts it yet ([check_library_advisories.md](check_library_advisories.md), "Fetch and conversion").
+    The program `seawall-fetch` sends HTTPS requests for the public security feeds, once a day from a timer or when an operator starts it ([check_library_advisories.md](check_library_advisories.md), "Fetch and conversion").
     The lookup service `seawall-lookupd` sends DNS queries to the internet when the gateway asks it, for `domain_prove`, `discover` and `domain_daily`.
     For `discover`, it also sends HTTPS requests with the domain name to crt.sh, and with the addresses of its hosts to the address registries ([domain_assessment.md](domain_assessment.md), "The lookup service" and "Outbound traffic").
     Cert Spotter gets the domain name too, but only when the operator turned it on with `--certspotter`.
@@ -2411,8 +2410,9 @@ Crate order, each depending only on those before it: `evidence`.
     It first reads the scope file and the record when they exist: the target names, each `placed` line with no later `removed` line of the same `target` and `corr`, and each open plan.
     A plan is open when its last state in the fold of `crates/web` is applying, reverse due, reversing, reverse failed or unknown, as for the gateway's recovery.
     A record or a scope file that cannot be read is named in the output and does not stop the run.
+    Then `systemctl disable --now seawall-fetch.timer` and `systemctl stop seawall-fetch.service`, when their unit files exist, so no download writes to a folder that goes.
     Then `systemctl disable --now` each of `seawall-retest.timer`, `seawall-gatewayd.service`, `seawall-lookupd.service` and `seawall-executord.service` whose unit file exists, and `systemctl stop seawall-retest.service` when its unit file exists, so no process of `seawall-retest` stays for `userdel`.
-    Then it removes, when they exist: the five unit files and `systemctl daemon-reload`, `/etc/seawall/`, the files `/var/lib/seawall/keys/gw/probe` and `/var/lib/seawall/keys/probe.pub` of `probe key`, `/var/lib/seawall/keys/`, `/etc/sysusers.d/seawall.conf`, the users `seawall-retest`, `seawall-exec`, `seawall-gw` and `seawall-lookup` (`userdel`), the groups of those names that `/etc/group` still lists and the groups `seawall-operators` and `seawall-approvers` (`groupdel`), then `/usr/local/bin/seawall-gatewayd`, `seawall-lookupd`, `seawall-executord` and `seawall` last.
+    Then it removes, when they exist: the seven unit files and `systemctl daemon-reload`, `/etc/seawall/`, the files `/var/lib/seawall/keys/gw/probe` and `/var/lib/seawall/keys/probe.pub` of `probe key`, `/var/lib/seawall/keys/`, the security data in `/var/lib/seawall-feed/` and `/var/lib/seawall/advisories/`, `/etc/sysusers.d/seawall.conf`, the users `seawall-retest`, `seawall-exec`, `seawall-gw`, `seawall-lookup` and `seawall-feed` (`userdel`), the groups of those names that `/etc/group` still lists and the groups `seawall-operators` and `seawall-approvers` (`groupdel`), then `/usr/local/bin/seawall-gatewayd`, `seawall-lookupd`, `seawall-executord` and `seawall` last.
     Something other than a file or a link at the name of a probe key file goes with the key folder.
     A user or group exists when `/etc/passwd` or `/etc/group` under the root names it.
     It keeps `/var/lib/seawall/record/` (CUJ 6), and `/var/lib/seawall/content/` when it exists.
@@ -2492,12 +2492,13 @@ Crate order, each depending only on those before it: `evidence`.
 #### 8. `packaging/`
 
 *   Programs: `seawall` and `seawall-gatewayd`, built with `cargo build --release --locked`, go to `/usr/local/bin/` (root, 0755).
-    `seawall-executord` and `seawall-lookupd` go there too.
+    `seawall-executord`, `seawall-lookupd` and `seawall-fetch` go there too.
     `seawall-helper` goes on the targets only.
 *   `packaging/seawall-gatewayd.service` (Create): installed in `/etc/systemd/system/`.
     It runs the gateway as user `seawall-gw` and group `seawall-operators`, with `UMask=0027`.
     `StateDirectory=seawall/record` with mode 0750 makes the record folder `/var/lib/seawall/record`, owner `seawall-gw` and group `seawall-operators`, so the record files are 0640 and members of `seawall-operators` can run the evidence commands.
     A second line `StateDirectory=seawall/content` makes the content folder in the same way.
+    A third line `StateDirectory=seawall/advisories` makes the folder of the gateway's own copy of the security data.
     `RuntimeDirectory=seawall` (0755) holds `/run/seawall/gateway.sock`.
     The gateway takes the installation identifier as a value, so `ExecStart=` reads `/etc/seawall/installation` in `/bin/sh` and fails on a missing or empty file, and `AssertPathExists=` names the missing file.
     The unit starts after `network-online.target`.
@@ -2513,20 +2514,25 @@ Crate order, each depending only on those before it: `evidence`.
 *   `packaging/seawall-retest.service` and `packaging/seawall-retest.timer` (Create): the service is `Type=oneshot`, `User=seawall-retest`, `ExecStart=/usr/local/bin/seawall retest`, `TimeoutStartSec=infinity` (`seawall retest` bounds its own time by the number of targets), `After=seawall-gatewayd.service`, with the hardening of the gateway unit that applies to a client of a Unix socket.
     The timer is `OnCalendar=daily`, `RandomizedDelaySec=1h` and `Persistent=true`.
     "Re-test" gives what the run does.
+*   `packaging/seawall-fetch.service` and `packaging/seawall-fetch.timer` (Create): the daily download of the security data as the user `seawall-feed`.
+    [check_library_advisories.md](check_library_advisories.md), "Fetch and conversion", gives their keys.
 *   `packaging/sysusers.conf` (Create): installed as `/etc/sysusers.d/seawall.conf` for `systemd-sysusers`.
     The three service users `seawall-gw`, `seawall-exec` and `seawall-retest`, each with a group of its own name, home `/var/lib/seawall`, shell `/usr/sbin/nologin` and no password, the two role groups `seawall-operators` and `seawall-approvers`, and `m seawall-retest seawall-operators`, so the gateway gives the re-test the operator role.
     A fourth service user, `seawall-lookup`, has the home `/`, and `m seawall-gw seawall-lookup` lets the gateway connect to the lookup socket.
+    A fifth one, `seawall-feed`, has the home `/var/lib/seawall-feed`, and `m seawall-gw seawall-feed` lets the gateway read the security data.
     The gateway reads roles from the user database, not from the groups of the process.
 *   `packaging/approvers` and `packaging/approvers-revoked` (Create): installed as `/etc/seawall/approvers` and `/etc/seawall/approvers-revoked` (root, 0644), with comments only.
     The approver keys of the tool's machine and the revoked keys, which the gateway reads at each `fix_approve` and before each `cancel` (`--approvers`, `--approvers-revoked`).
 *   `packaging/config.toml` (Create): installed as `/etc/seawall/config.toml` (root, 0644): `guard_delay_seconds = 300`, `plan_expiry_seconds = 86400` (24 hours), `record_dir = "/var/lib/seawall/record"` and `record_file_bytes = 16777216` (16 MiB, the gateway's `RECORD_FILE_BYTES`).
     The gateway reads the check deadline and the table `[advisories]` at each `check` and `retest`, and the guard delay and the plan expiry at each `fix_plan` (`--config`), and allows and ignores the two record keys: it takes its record folder from `--record` and its file size from its constant.
     It also allows and checks the optional `check_deadline_seconds` (60 to 3600, default 900), the time of one target in a run of `check` or `retest` ([check_library.md](check_library.md), "Configuration file").
-    The packaged file leaves it out, and the table `[advisories]` too.
+    The packaged file leaves it out.
+    Its last table is `[advisories]`, with the default values.
 *   `scripts/tests/test_packaging.sh` (Create): checks that the values of `config.toml`, the units, `sysusers.conf`, the gateway's `RECORD_FILE_BYTES` and the command line's default socket agree.
     It also checks that the retest service runs `/usr/local/bin/seawall retest` as `seawall-retest`, that `sysusers.conf` has the user and its `m` line for `seawall-operators`, that `TimeoutStartSec` is `infinity` and that `retest` follows its run within the bounds of `check`, and that the timer names the service.
     For the lookup unit, it checks each key of its sandbox, that `IPAddressDeny=` holds exactly the reserved blocks of [domain_assessment.md](domain_assessment.md), and that `sysusers.conf` has its user and the `m` line for `seawall-gw`.
     The gateway unit must want the lookup unit and start after it, and the gateway's default lookup socket must be the lookup unit's socket.
+    For the unit of the download, it checks each key, that the timer names it, its user with the `m` line for `seawall-gw`, and that the units, `config.toml` and the uninstall name the same folders.
     The unit's second `StateDirectory=`, its `--content`, the gateway's default and the constant of the uninstall must name one content folder.
 *   `scripts/tests/test_helper_units.sh` (Create): checks the directives of `helper/seawall-firewall.service` and of both drop-ins of `nftables.service`, runs the shell lines of both drop-ins with stubs, refuses a start order that can make a cycle, and checks that `range/provision.sh`, `helper/install.md`, `docs/install.md` and the uninstall commands of the command line name the same install paths.
 *   `docs/install.md` (Create): the install steps on the tool's machine and the layout: programs, `/etc/seawall/` for configuration, the installation identifier and the scope file `scope.toml` (root, 0644), `/var/lib/seawall/record/`, `/var/lib/seawall/content/`, `/var/lib/seawall/keys/gw/` and `/var/lib/seawall/keys/exec/`, and the runtime folders `/run/seawall/`, `/run/seawall-executor/` and `/run/seawall-lookup/`.

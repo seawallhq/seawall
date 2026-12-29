@@ -341,6 +341,7 @@ The cases, in order:
 | `signed-plans` | On `debian-planted`, a plan signed with the range's approver key applies and reverses, and each bad plan is refused with its reason. A plan that `apply cancel` used up is refused too |
 | `hardware-keys-only` | On the same machine, with the line `hardware-keys-only` in its approvers file, a plan signed by the range's key file is refused. A plan signed by an emulated hardware key applies and reverses |
 | `copy-shelf` | `seawall-copy-fetch` puts the packages of each `default` machine on a shelf, from the real archives of Debian and Ubuntu. Each one is there with its SHA-256, or the report names its gap. The name of a made-up in-house package is in no request. Only `--case copy-shelf` runs it. The jobs `shelf` of [copies.yml](../.github/workflows/copies.yml) do that every day and before a release. It has 60 minutes for all machines together, and it needs the internet |
+| `feed-service` | On each clean machine, the packaged daily download of the security data runs with every limit of its unit, and the gateway reads what it writes. The case also runs the offline commands of [docs/install.md](../docs/install.md). It runs the download once with the real feeds and prints the result, which cannot fail the case. Then it removes everything that it installed |
 | `verify-chain` | The export of each record of the run passes `scripts/verify_chain.py` |
 | `validation`, only with `--case validation` | On each planted machine, two questions from the network show that the fixes of `ssh-password-login` and `management-port-public` work. The case asks which login methods the SSH server offers, and whether port 8080 opens. The answers change with the fixes, stay after a reboot and change back with the undo. When only the SSH files change, the server still offers a password. A clean machine offers no password, and its port is closed |
 
@@ -352,7 +353,7 @@ Each case writes a scope file of its own in the scratch folder, with only the ta
 
 The options:
 
-*   `--case <name>` runs one case, and first the cases it needs: `build` for `copy-shelf` and for a case that uses a gateway, and `check` and `fix-closes` for `reverse`. After `fix-closes`, it also runs `reverse`, so that a run that passes leaves no fix applied. Only this option runs `validation`.
+*   `--case <name>` runs one case, and first the cases it needs: `build` for `copy-shelf`, `setup` and `feed-service` and for a case that uses a gateway, and `check` and `fix-closes` for `reverse`. After `fix-closes`, it also runs `reverse`, so that a run that passes leaves no fix applied. Only this option runs `validation`.
 *   `--distribution <d>[,<d>...]` runs every case on the machines of the listed distributions. It goes with `up.sh --distribution`.
 *   `--export <folder>` copies the checked export of the fix cases' record to a folder that must not exist yet. The parent of the folder must exist.
 *   `--out <folder>` writes the helper calls of `signed-plans` to `<folder>/signed-plans.jsonl`.

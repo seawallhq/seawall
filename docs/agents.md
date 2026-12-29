@@ -1818,9 +1818,9 @@ What to do about the output of both commands:
 
 | Output | What to do |
 | --- | --- |
-| `missing` | Ask the person to run `seawall-fetch`, then run `seawall advisories import`. When the release is still `missing`, read the failure lines of `seawall-fetch`. Also compare `sources` with the releases of the targets |
-| `stale` | Do the same as for `missing`. When `data_time` stays the same, `seawall-fetch` does not run or fails for this release. A time in the future comes from a wrong clock or a wrong file time |
-| `advisory_parse_failed` | Read `cause` and `detail` in the `refusal` line of the record with action `import`, and report both to the person. The person runs `seawall-fetch` again. When `feed_dir` is a link, the person must name the real folder in the configuration file |
+| `missing` | Ask the person to run `sudo systemctl start seawall-fetch.service`, then run `seawall advisories import`. When the release is still `missing`, ask the person for the failure lines from `sudo journalctl -u seawall-fetch.service`. On a machine without internet access, the person brings copied files, as [install.md](install.md#on-a-machine-without-internet-access) says. Also compare `sources` with the releases of the targets |
+| `stale` | Do the same as for `missing`. When `data_time` stays the same, `seawall-fetch` fails for this release, or the timer `seawall-fetch.timer` is not enabled. A time in the future comes from a wrong clock or a wrong file time |
+| `advisory_parse_failed` | Read `cause` and `detail` in the `refusal` line of the record with action `import`, and report both to the person. The person starts `seawall-fetch.service` again. When `feed_dir` is a link, the person must name the real folder in the configuration file |
 | `no_advisory_data` with data in use | The import found no data of the release. Do the same as for `missing`. When the result stays, make sure that `feed_dir` is the folder that `seawall-fetch` writes, and that `sources` names the release |
 | `older_than` | Older data replaced newer data. Tell the person, and give both times |
 
@@ -3139,6 +3139,7 @@ When the write fails, the response is `record_failed` and the stop state does no
 
 The security data says what each distribution fixed, and in which version.
 The program `seawall-fetch` ([crates/fetch](../crates/fetch/README.md)) downloads it and writes it to a folder on the tool's machine.
+The timer `seawall-fetch.timer` starts it once a day.
 `{"op":"advisories_import"}` makes the gateway read that folder.
 The command `seawall advisories import` sends it.
 The gateway also reads it at its start and before the first target of each run of `check` and `retest`.
@@ -3645,8 +3646,7 @@ Leave the recovery to the person:
 After the recovery, and before it answers on its socket, the gateway imports the security data.
 First it takes its own copy in `/var/lib/seawall/advisories` into use, then it reads the folder of `seawall-fetch`.
 When that folder has older data than the copy, the older data replaces it, and the `data_import` line has `older_than`.
-The packaged unit does not let the gateway create the folder of its copy yet (not built yet).
-So a packaged gateway has no copy.
+The packaged unit creates the folder of the copy.
 The lines have `inputs` `{"op":"import"}`, because no caller asked for them, and a `data_import` line also has `generation`.
 A copy that the record does not name gets its `data_import` line here, such as after a move to a new record folder.
 Missing or refused data does not stop the start, and neither does an invalid configuration file.
