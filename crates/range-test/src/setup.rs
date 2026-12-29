@@ -8,10 +8,17 @@ use protocol::tables::{PART_STATES, PARTS as ALL_PARTS};
 use setup::parts::PARTS;
 
 pub const SAVE_SCRIPT: &str = include_str!("setup/save.sh");
+/// Runs one of the next three scripts, and ends it before the agent stops waiting.
+pub const LIMIT_SCRIPT: &str = include_str!("setup/limit.sh");
+pub const SETTLE_SCRIPT: &str = include_str!("setup/settle.sh");
+pub const FWUPD_SCRIPT: &str = include_str!("setup/fwupd.sh");
+pub const SNAPD_SCRIPT: &str = include_str!("setup/snapd.sh");
 pub const CLEAN_SCRIPT: &str = include_str!("setup/clean.sh");
 pub const RESTORE_SCRIPT: &str = include_str!("setup/restore.sh");
 /// The state of a machine, one line for each thing.
 pub const STATE_SCRIPT: &str = include_str!("setup/state.py");
+/// The state with one changed file mode below `/etc`.
+pub const CONTROL_SCRIPT: &str = include_str!("setup/control.sh");
 /// The person at the terminal.
 pub const DRIVE_SCRIPT: &str = include_str!("setup/drive.py");
 
@@ -111,8 +118,9 @@ pub mod linux {
     use tokio::task::JoinSet;
 
     use super::{
-        CLEAN_SCRIPT, DRIVE_SCRIPT, RESTORE_SCRIPT, SAVE_SCRIPT, STATE_SCRIPT, end_states,
-        parts_fact, same, uninstall_commands, word,
+        CLEAN_SCRIPT, CONTROL_SCRIPT, DRIVE_SCRIPT, FWUPD_SCRIPT, LIMIT_SCRIPT, RESTORE_SCRIPT,
+        SAVE_SCRIPT, SETTLE_SCRIPT, SNAPD_SCRIPT, STATE_SCRIPT, end_states, parts_fact, same,
+        uninstall_commands, word,
     };
     use crate::agent::Agent;
     use crate::fixes::linux::{Reader, planted};
@@ -185,12 +193,18 @@ pub mod linux {
             let result = async {
                 self.send(files).await?;
                 self.machine.script(SAVE_SCRIPT, &[FOLDER]).await?;
+                self.limited("the stop of snapd", SETTLE_SCRIPT).await?;
+                self.start_fwupd().await?;
                 self.compare().await
             }
             .await
             .map_err(|e| format!("{}: {e}", self.name));
+            let restored = self.machine.script(RESTORE_SCRIPT, &[FOLDER]).await;
+            // Before the folder with the names goes away. Its error comes last, so a fault of snapd skips
+            // no other step.
+            let snapd = self.limited("the start of snapd", SNAPD_SCRIPT).await;
             let put_back = async {
-                self.machine.script(RESTORE_SCRIPT, &[FOLDER]).await?;
+                restored?;
                 self.machine.install_is_whole().await?;
                 self.machine
                     .script("rm -rf \"$1\"", &[FOLDER])
@@ -198,7 +212,7 @@ pub mod linux {
                     .map(drop)
             }
             .await;
-            with_put_back(result, put_back)?;
+            with_put_back(with_put_back(result, put_back), snapd.map(drop))?;
             println!(
                 "range-test: setup: {} took {} seconds",
                 self.name,
@@ -244,6 +258,14 @@ pub mod linux {
             }
             self.machine.script(CLEAN_SCRIPT, &[]).await?;
             let empty = self.state().await?;
+            // A start of fwupd in the middle of the case. Every later comparison with the first state then
+            // fails when that start changes something.
+            if self.start_fwupd().await? {
+                println!(
+                    "range-test: setup: {}: fwupd started after the first state",
+                    self.name
+                );
+            }
             for parts in end_states() {
                 let mut states = Vec::new();
                 for way in ["program", "hand"] {
@@ -273,7 +295,40 @@ pub mod linux {
                 let what = format!("parts {}, the program against by hand", word(&parts));
                 same(&states[0], &states[1], &what)?;
             }
-            Ok(())
+            self.control(&empty).await
+        }
+
+        /// Restarts fwupd. False on a machine without it.
+        async fn start_fwupd(&self) -> Result<bool, String> {
+            let printed = self.limited("the restart of fwupd", FWUPD_SCRIPT).await?;
+            Ok(!printed.is_empty())
+        }
+
+        /// A script with the folder of the case, which never works on after the agent stopped waiting.
+        async fn limited(&self, what: &str, script: &str) -> Result<String, String> {
+            self.machine
+                .script(LIMIT_SCRIPT, &[script, "sh", FOLDER])
+                .await
+                .map_err(|e| format!("{what} failed or took longer than 50 seconds: {e}"))
+        }
+
+        /// The comparison must see one changed file mode, and nothing else.
+        async fn control(&self, empty: &str) -> Result<(), String> {
+            let changed = self.machine.script(CONTROL_SCRIPT, &[FOLDER]).await?;
+            let error = same(&changed, empty, "the control")
+                .err()
+                .unwrap_or_default();
+            let lines: Vec<&str> = error.lines().skip(1).collect();
+            match lines[..] {
+                [now, before]
+                    if now.starts_with("+ /etc/hosts ") && before.starts_with("- /etc/hosts ") =>
+                {
+                    Ok(())
+                }
+                _ => Err(format!(
+                    "the comparison does not see the changed mode of /etc/hosts alone: {error:?}"
+                )),
+            }
         }
 
         /// The fact `parts` names the parts, and only the reads of these parts give an answer.
