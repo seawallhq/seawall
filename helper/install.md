@@ -678,6 +678,8 @@ The service sees `/run`, `/tmp` and `/var/tmp` without the files of the server. 
 
 When `/etc/ssh/sshd_config.d/00-seawall.conf` exists and does not belong to `root:root`, `apply` exits 1 and changes nothing. The undo cannot give the file back to its owner.
 
+While a fix waits for its `confirm`, somebody can add a closed drop-in that belongs to another account. `sshd -t` in the undo cannot read that file. The undo then puts the earlier file back, but it exits 2 and does not reload the SSH server. Run `/usr/local/sbin/seawall-helper reverse <plan id>` as root.
+
 Before it reads a request, the service compares its rights with those of its unit. It also compares the names in `/proc`, `/run` and `/var/lib/seawall-target`, and checks that `/etc`, `/etc/ssh`, `/usr` and `/var/lib` are read-only. The undo does the same before it changes anything. Both then try three of the calls that the filter of the helper must refuse. If a right differs or a call works, the reason is `sandbox_missing: <what>`. Then do step 4 again and look for a drop-in with `systemctl cat seawall-fix-ssh@.service seawall-undo-ssh@.service`. An undo that stopped this way does not run again, so run `/usr/local/sbin/seawall-helper reverse <plan id>` as root.
 
 ### The service of the firewall fix
