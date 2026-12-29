@@ -1762,6 +1762,317 @@ h4 {
   font-weight: 500;
 }
 
+/* The record: the scale, the lines and what they mean. */
+.record {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: 26px minmax(0, 1fr) 320px;
+  border-top: 1px solid var(--line);
+}
+.record.bad {
+  grid-template-columns: 26px minmax(0, 1fr) 420px;
+}
+.scale {
+  position: relative;
+  overflow: hidden;
+  background: repeating-linear-gradient(180deg, var(--line2) 0 1px, transparent 1px 8px) 0 0 / 8px 100% no-repeat;
+}
+.scale::after {
+  content: "";
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: 14px;
+  background: repeating-linear-gradient(180deg, var(--q) 0 1px, transparent 1px 40px);
+}
+.scale i {
+  position: absolute;
+  z-index: 1;
+  left: 0;
+  top: -2px;
+  width: 26px;
+  height: 3px;
+  background: var(--ink);
+}
+.record .props {
+  min-height: 0;
+  padding: 20px;
+  overflow: auto;
+  overscroll-behavior: contain;
+  scrollbar-color: var(--scroll) transparent;
+}
+.rec {
+  --lane-px: 0px;
+  padding-left: 8px;
+  scroll-margin: 34px 0 8px;
+}
+.rec::before {
+  inset: 0 8px 0 0;
+  border-radius: var(--radius);
+}
+.rec::after {
+  display: none;
+}
+.row.rec:focus-visible {
+  outline: none;
+}
+.row.rec:focus-visible::before {
+  box-shadow: inset 0 0 0 2px var(--ink);
+}
+.rec > time {
+  width: 52px;
+  padding: 0 0 0 8px;
+}
+.rec > .same {
+  opacity: 0;
+}
+.rec.on > .same {
+  opacity: 1;
+}
+.drawn {
+  flex: none;
+}
+.rec > .no {
+  flex: none;
+  min-width: 48px;
+  margin-right: 8px;
+  color: var(--q);
+}
+.rec > .what {
+  padding-right: 12px;
+  color: var(--q);
+}
+.rec > .what b {
+  color: var(--ink);
+}
+.on-server {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 120px;
+}
+.rec > code {
+  flex: none;
+  width: 162px;
+  color: var(--q);
+  font:
+    400 12px/18px "Geist Mono",
+    monospace;
+}
+.rec.on > :is(.no, code) {
+  color: var(--ink);
+}
+.rail,
+.branch,
+.proof-tick {
+  fill: none;
+}
+.rail {
+  stroke: var(--clean);
+  stroke-width: 6;
+}
+.rail.old {
+  stroke-dasharray: 3 5;
+}
+.branch {
+  stroke: var(--ink);
+  stroke-width: 2.5;
+  stroke-linecap: round;
+}
+.node,
+.drawn .switch {
+  fill: var(--bg);
+  stroke: var(--ink);
+  stroke-width: 2;
+}
+.drawn .b-unchecked {
+  fill: var(--bg);
+}
+[data-theme="light"] .drawn .b-unchecked {
+  fill: var(--unchecked);
+}
+.proof {
+  fill: var(--clean);
+  stroke: var(--edge);
+}
+.proof-tick {
+  stroke: var(--on);
+  stroke-width: 1.6;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.tip {
+  fill: var(--ink);
+}
+.cut {
+  fill: var(--problem);
+  stroke: var(--edge);
+}
+.day {
+  position: sticky;
+  top: 0;
+  z-index: 3;
+  height: 30px;
+  display: flex;
+  align-items: center;
+  padding-left: 124px;
+  background: var(--bg);
+}
+.day::after {
+  content: "";
+  position: absolute;
+  left: 77px;
+  width: 6px;
+  height: 100%;
+  background: var(--clean);
+}
+.day i {
+  color: var(--q);
+  font-weight: 400;
+}
+.next-line,
+.cut-row,
+.more-lines {
+  display: flex;
+  align-items: center;
+  min-height: 34px;
+  padding-left: 60px;
+  color: var(--q);
+}
+.next-line > span {
+  width: 52px;
+  margin-left: -52px;
+  padding-left: 8px;
+  font: 500 12px "Geist Mono", monospace;
+  color: var(--ink);
+}
+.cut-row {
+  min-height: 26px;
+}
+.cut-row svg {
+  flex: none;
+  overflow: visible;
+}
+.more-lines {
+  min-height: 40px;
+}
+.more-lines > a:first-child {
+  margin-left: 64px;
+}
+.gap {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  height: 168px;
+  max-width: 684px;
+  padding: 0 12px 0 124px;
+}
+.gap b {
+  font-size: 15px;
+  line-height: 22px;
+}
+.gap p,
+.no-lines,
+.record .props > p,
+.by-hand p {
+  color: var(--q);
+}
+.no-lines {
+  max-width: 68ch;
+  padding: 48px 20px;
+}
+.record .props h3 {
+  margin: var(--section-above) 0 var(--section-below);
+}
+.record .props > p + p {
+  margin-top: 6px;
+}
+.big {
+  margin-bottom: 8px;
+  font-size: 20px;
+  line-height: 26px;
+  letter-spacing: -0.01em;
+}
+.record .props > .say {
+  margin-bottom: 14px;
+  font-size: 14px;
+  line-height: 21px;
+}
+.again {
+  height: 32px;
+  margin-top: 14px;
+  padding: 0 12px;
+  border: 1px solid var(--line2);
+  border-radius: var(--radius);
+  font-weight: 500;
+  transition: background 100ms;
+}
+.again:hover {
+  background: var(--sel);
+}
+.record .props > .said {
+  margin-top: 6px;
+}
+.record .props > .reads {
+  margin-top: 14px;
+  color: var(--ink);
+}
+.by-hand {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 14px;
+  padding: 0;
+  list-style: none;
+  counter-reset: step;
+}
+.by-hand li {
+  position: relative;
+  padding-left: 28px;
+  counter-increment: step;
+}
+.by-hand li::before {
+  content: counter(step);
+  position: absolute;
+  left: 0;
+  font: 500 12px/18px "Geist Mono", monospace;
+  color: var(--q);
+}
+.cmd {
+  position: relative;
+  display: flex;
+  align-items: flex-start;
+  margin: 8px 0;
+  border-radius: var(--radius);
+  background: var(--code);
+}
+.cmd pre {
+  flex: 1;
+  min-width: 0;
+  padding: 10px 12px;
+  line-height: 18px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.copy {
+  margin: 4px;
+}
+.copied:empty {
+  display: none;
+}
+.copied {
+  position: absolute;
+  right: 40px;
+  top: 5px;
+  padding: 4px 8px;
+  border-radius: var(--radius);
+  background: var(--ink);
+  color: var(--bg);
+}
+.strip .link {
+  flex: none;
+}
+
 /* The words beside the counts go first, so that the person and the end of the session always have their place. */
 @media (max-width: 1340px) {
   .tb .keys,
@@ -1806,6 +2117,15 @@ h4 {
   }
   .row > .name {
     min-width: 70px;
+  }
+  .rec > code {
+    display: none;
+  }
+  .record {
+    grid-template-columns: 26px minmax(0, 1fr) 290px;
+  }
+  .record.bad {
+    grid-template-columns: 26px minmax(0, 1fr) 380px;
   }
   .columns span:first-child {
     width: 70px;
@@ -1993,6 +2313,9 @@ h4 {
   .top .grow {
     display: none;
   }
+  .top > h1:not(.small) {
+    line-height: 44px;
+  }
   /* The counts fill the first line, and the person stands on the second one. */
   .top .lead {
     flex: 1 0 60%;
@@ -2174,6 +2497,78 @@ h4 {
   }
   .button {
     height: 44px;
+  }
+  /* The lines come first, but the steps after a break come before them. */
+  .record,
+  .record.bad {
+    display: block;
+    overflow: auto;
+  }
+  .record.bad {
+    display: flex;
+    flex-direction: column;
+  }
+  .record.bad .props {
+    order: -1;
+    border-top: 0;
+  }
+  .record .props {
+    flex: none;
+    padding: 16px;
+    overflow: visible;
+  }
+  .record .scroll {
+    flex: none;
+    overflow: visible;
+  }
+  .scale,
+  .rec > .no {
+    display: none;
+  }
+  .row.rec {
+    height: auto;
+    min-height: 32px;
+    flex-wrap: nowrap;
+    align-items: flex-start;
+    padding: 0 0 0 8px;
+  }
+  .rec::before {
+    inset: 0 6px;
+  }
+  .rec > .what {
+    white-space: normal;
+  }
+  .rec > :is(time, .what, .on-server) {
+    padding-block: 6px;
+    line-height: 20px;
+  }
+  .drawn {
+    height: auto;
+    align-self: stretch;
+    min-height: 32px;
+  }
+  .on-server {
+    width: auto;
+    max-width: 40%;
+    padding-right: 14px;
+  }
+  .day {
+    position: relative;
+  }
+  .again,
+  .more-lines .link {
+    min-height: 44px;
+  }
+  .more-lines .link {
+    display: inline-flex;
+    align-items: center;
+  }
+  .copy {
+    width: 44px;
+    height: 44px;
+  }
+  .no-lines {
+    padding-inline: 16px;
   }
 }
 

@@ -2,7 +2,7 @@ import { createSignal, flush } from "solid-js";
 import { clear, narrowed, ofRow, partsOf, peeked, rows, select, selected, setPeek, unfold } from "./list";
 import { RANGES } from "./lane";
 import { changeMode } from "./mode";
-import { go, type Place, PLACES, place, placeBefore, problemHash, SERVERS, serverHash } from "./places";
+import { go, type Place, PLACES, place, placeBefore, problemHash, RECORD, SERVERS, serverHash } from "./places";
 import { changeRange } from "./range";
 import { focusRow, keepFocus, peekCovers } from "./servers";
 import { session } from "./session";
@@ -77,7 +77,7 @@ export const hashOf = (key: string) => {
 /** Without another row or problem, a step scrolls the screen by this many pixels. */
 const SCROLL = 60;
 
-/** Goes to the next or the previous row, or problem of a server. */
+/** Goes to the next or the previous row, problem of a server or line of the record. */
 function step(by: 1 | -1): void {
   if (onList()) {
     const all = rows();
@@ -87,9 +87,9 @@ function step(by: 1 | -1): void {
     focusRow();
     return;
   }
-  const links = [...document.querySelectorAll<HTMLElement>(".problems a")];
+  const links = [...document.querySelectorAll<HTMLElement>(".problems a, .rec, .more-lines a")];
   const at = links.indexOf(document.activeElement as HTMLElement);
-  const next = links[at < 0 ? 0 : at + by];
+  const next = links[at < 0 ? Math.max(links.findIndex((link) => link.matches(".rec.on")), 0) : at + by];
   if (next) next.focus();
   else document.querySelector(".screen")?.scrollBy(0, by * SCROLL);
 }
@@ -116,9 +116,9 @@ function back(): void {
     focusRow();
   } else {
     // The parent, or the list when the problem was opened there. So the way back never leads in a circle.
-    const { of } = place();
+    const { of, before } = place();
     const parent = of?.check !== undefined && placeBefore() !== SERVERS ? serverHash(of.server) : SERVERS.hash;
-    go(parent);
+    go(before === undefined ? parent : RECORD.hash);
   }
 }
 

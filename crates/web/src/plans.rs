@@ -164,6 +164,19 @@ impl PlanStep {
             made,
         })
     }
+
+    /// The branch that the record draws at this line: `open` where a fix leaves, `on` while it runs,
+    /// and `kept` or `undone` where it ends well. Any other line has none, also a failed or an
+    /// unknown end, so the branch stops there without a sign.
+    pub(crate) fn mark(&self) -> Option<&'static str> {
+        match self.effect {
+            Effect::Set(PlanState::Approved) => Some("open"),
+            Effect::Set(PlanState::Applying | PlanState::Reversing) => Some("on"),
+            Effect::Set(PlanState::Applied) => Some("kept"),
+            Effect::Set(PlanState::Reversed) => Some("undone"),
+            Effect::Set(_) | Effect::Expire | Effect::Keep => None,
+        }
+    }
 }
 
 impl Made {

@@ -397,6 +397,14 @@ pub(crate) fn is_digest(text: &str) -> bool {
 /// Other names in the directory are ignored. A gap in the numbering is an error, and a missing
 /// directory is an I/O error.
 pub fn record_files(dir: &Path) -> Result<Vec<PathBuf>, Error> {
+    match record_files_to_gap(dir)? {
+        (files, None) => Ok(files),
+        (_, Some(gap)) => Err(gap),
+    }
+}
+
+/// The files before the first missing number, and the error that names the missing file.
+fn record_files_to_gap(dir: &Path) -> Result<(Vec<PathBuf>, Option<Error>), Error> {
     let mut numbers = Vec::new();
     for entry in fs::read_dir(dir)? {
         let name = entry?.file_name();
@@ -407,15 +415,16 @@ pub fn record_files(dir: &Path) -> Result<Vec<PathBuf>, Error> {
     for (i, n) in numbers.into_iter().enumerate() {
         let expected = i as u64 + 1;
         if n != expected {
-            return Err(Error::Malformed {
+            let gap = Error::Malformed {
                 file: dir.join(file_name(expected)),
                 line: 0,
                 reason: format!("missing file before {}", file_name(n)),
-            });
+            };
+            return Ok((files, Some(gap)));
         }
         files.push(dir.join(file_name(n)));
     }
-    Ok(files)
+    Ok((files, None))
 }
 
 /// Calls `f` with each line of the record, without its line feed. A file before the last that

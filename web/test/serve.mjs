@@ -4,8 +4,8 @@
 //   node test/serve.mjs dist fleet
 //
 // The first word is the folder of the built page, the second one is a name in test/answers/, or `many` for
-// 200 servers. It has no user
-// check and no real key, so it serves only the made-up servers of those files.
+// 200 servers. A third word names a state in test/answers/record.json. It has no user check and no real key, so
+// it serves only the made-up servers of those files.
 
 import { readFileSync } from "node:fs";
 import { createServer } from "node:http";
@@ -32,6 +32,9 @@ export function policy() {
 /** One of the answers that the test `the_saved_answers_are_what_the_program_answers` of crates/web writes. */
 export const saved = (name) => JSON.parse(readFileSync(join(HERE, "answers", `${name}.json`), "utf8"));
 
+/** A saved answer about the record for each of these states. */
+export const records = () => saved("record");
+
 /** The saved details of the servers of an answer, by what stands after `/api/server/`, or none. */
 export function details(name) {
   try {
@@ -55,9 +58,9 @@ export function many() {
   return { ...fleet, servers, names: servers.map((server) => server.name) };
 }
 
-/** Serves the page in `dist` with `answer` and the details of its servers. `send` gives the next answer to the
- * page that waits for news. */
-export async function serve(dist, answer, servers = {}) {
+/** Serves the page in `dist` with `answer`, the details of its servers, and `lines`: answers about a record by what
+ * stands after `/api/record`. `send` gives the next answer to the page that waits for news. */
+export async function serve(dist, answer, servers = {}, lines = records().complete) {
   const headers = {
     "Content-Security-Policy": policy(),
     "X-Content-Type-Options": "nosniff",
@@ -68,6 +71,8 @@ export async function serve(dist, answer, servers = {}) {
   };
   let turn = 1;
   let now = answer;
+  let record = lines;
+  let checks = 0;
   const waiting = new Set();
   const give = (response) => {
     response.writeHead(200, { ...headers, "Content-Type": "application/json" });
@@ -84,6 +89,18 @@ export async function serve(dist, answer, servers = {}) {
     if (pathname === "/api/session") {
       response.writeHead(200, { ...headers, "Content-Type": "application/json" });
       response.end('{"key":"made-up"}');
+      return;
+    }
+    if (pathname === "/api/record/check") {
+      checks += 1;
+      response.writeHead(204, headers);
+      response.end();
+      return;
+    }
+    if (pathname === "/api/record") {
+      const part = record?.[request.url.slice("/api/record".length)];
+      response.writeHead(part ? 200 : 503, { ...headers, "Content-Type": "application/json" });
+      response.end(part && JSON.stringify(part));
       return;
     }
     if (pathname.startsWith("/api/server/")) {
@@ -115,6 +132,12 @@ export async function serve(dist, answer, servers = {}) {
       for (const response of waiting) give(response);
       waiting.clear();
     },
+    /** The next answers about the record. Without one, the program is silent about it. */
+    lines(next) {
+      record = next;
+    },
+    /** How often the page asked for a new check of the record. */
+    checks: () => checks,
     close() {
       server.closeAllConnections();
       return new Promise((resolve) => server.close(resolve));
@@ -123,7 +146,8 @@ export async function serve(dist, answer, servers = {}) {
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
-  const [dist, name] = process.argv.slice(2);
-  if (!dist || !name) throw new Error("usage: node test/serve.mjs <folder of the page> <name in test/answers>");
-  console.log((await serve(dist, ...(name === "many" ? [many()] : [saved(name), details(name)]))).url);
+  const [dist, name, state] = process.argv.slice(2);
+  if (!dist || !name) throw new Error("usage: node test/serve.mjs <folder of the page> <name in test/answers> [state of the record]");
+  const lines = records()[state ?? "complete"];
+  console.log((await serve(dist, ...(name === "many" ? [many(), {}, lines] : [saved(name), details(name), lines]))).url);
 }

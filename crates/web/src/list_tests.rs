@@ -8,16 +8,18 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use checks::Library;
-use evidence::{Event, Kind, State, Writer, ZERO_FINGERPRINT};
+use evidence::{Event, Kind, State, Writer, ZERO_FINGERPRINT, record_files};
 use gateway::scope::{Scope, parse};
 use protocol::plan_block::{format_utc, parse_utc};
 use serde_json::{Value, json};
 
 use crate::detail::{Needs, Question, detail};
 use crate::fold::Fold;
-use crate::follow::{Follow, Paths, unix_now};
+use crate::follow::{Ask, Follow, Paths, unix_now};
 use crate::list::{Hidden, List, Live, Progress, Silence, hidden, shown};
-use crate::source::{Trouble, View};
+use crate::record::record;
+use crate::sentence::Titles;
+use crate::source::{Source, Trouble, View};
 use crate::support::{LOGIN, TempDir, append, complete, event, planned, result, run, whole};
 
 pub(crate) const ROOT: &str = "ssh-root-login-off";
@@ -1159,9 +1161,11 @@ fn the_list_follows_the_files() {
     until("clean");
     // Questions without a pause do not stop the thread from following the record.
     let over = AtomicBool::new(false);
-    let question = |check: Option<&str>| Question {
-        server: "a".to_string(),
-        check: check.map(str::to_string),
+    let question = |check: Option<&str>| {
+        Ask::Detail(Question {
+            server: "a".to_string(),
+            check: check.map(str::to_string),
+        })
     };
     thread::scope(|scope| {
         for _ in 0..4 {
@@ -1569,6 +1573,243 @@ const CASES: [&str; 29] = [
     "web-02?check=ssh-password-login",
 ];
 
+/// The answers about the record, by the state of the record and then by what stands after `/api/record`.
+fn records() -> Value {
+    let library = Library::built_in().unwrap();
+    let titles = Titles::new(&library);
+    // The parts from the newest one down, at most this many.
+    let parts = |source: &mut Source, most: usize| {
+        let mut parts = serde_json::Map::new();
+        let mut before = None;
+        for _ in 0..most {
+            let part = record(source, &titles, before);
+            let low = part["lines"].as_array().and_then(|lines| lines.last());
+            let low = low.and_then(|line| line["seq"].as_u64());
+            let name = before.map_or(String::new(), |before| format!("?before={before}"));
+            parts.insert(name, part);
+            if low.is_none_or(|low| low == 1) {
+                break;
+            }
+            before = low;
+        }
+        Value::Object(parts)
+    };
+    let to_end = |source: &mut Source| while source.advance(NOW) {};
+    let by = |user: &str, mut event: Event| {
+        event.inputs["caller"] = json!({"uid": 1000, "user": user});
+        event
+    };
+    let names = ["app-01", "db-01", "log-01", "mail-01", "web-01", "web-02"];
+    let checked = |at: &str, user: &str, id: &str, web: &[(&str, &str)]| {
+        let ids = library.profile("strict").unwrap();
+        let mut events = vec![by(user, run(at, "check", id, "started", "strict", &names))];
+        for name in names {
+            for check in ids.iter().take(12) {
+                let known = web
+                    .iter()
+                    .find(|(id, _)| name == "web-01" && *id == check.id());
+                let state = known.map_or("clean", |(_, state)| state);
+                events.push(result(at, "check", id, name, check.id(), state));
+            }
+        }
+        events.push(run(at, "check", id, "complete", "strict", &names));
+        events
+    };
+    let step = |at: &str, kind, action: &str, id: &str, server: &str, state: &str| {
+        let state = State::from_name(state);
+        event(at, kind, action, id, Some(server), json!({}), state)
+    };
+    let minutes = |minutes: u64| time(NOW - minutes * 60);
+
+    let folder = TempDir::new();
+    let dir = folder.record();
+    let mut writer = Writer::open(&dir, 12_000).unwrap();
+    append(&mut writer, &checked(&ago(60 * 24), "anna", "r-1", &[]));
+    append(&mut writer, &checked(&ago(27), "anna", "r-2", BAD));
+    let accepted = Event {
+        inputs: json!({"by": "ben", "check": ROOT, "expires": "2027-03-31"}),
+        ..step(&ago(26), Kind::Exception, "add", "x-1", "gone-01", "")
+    };
+    let mut stop = step(&minutes(75), Kind::Control, "stop", "s", "", "");
+    stop.target = None;
+    let mut resume = step(&minutes(74), Kind::Control, "resume", "s", "", "");
+    resume.target = None;
+    append(
+        &mut writer,
+        &[
+            accepted,
+            by("anna", planned(&minutes(100), "p-1", "web-01")),
+            by(
+                "ben",
+                step(
+                    &minutes(98),
+                    Kind::Approval,
+                    "fix_approve",
+                    "p-1",
+                    "web-01",
+                    "",
+                ),
+            ),
+            step(&minutes(98), Kind::Intent, "apply", "p-1", "web-01", ""),
+            step(
+                &minutes(97),
+                Kind::Outcome,
+                "apply",
+                "p-1",
+                "web-01",
+                "applied",
+            ),
+            by("ben", stop),
+            by("ben", resume),
+            by("anna", planned(&minutes(50), "p-2", "log-01")),
+            by(
+                "ben",
+                step(
+                    &minutes(48),
+                    Kind::Approval,
+                    "fix_approve",
+                    "p-2",
+                    "log-01",
+                    "",
+                ),
+            ),
+            step(&minutes(48), Kind::Intent, "apply", "p-2", "log-01", ""),
+            step(
+                &minutes(47),
+                Kind::Outcome,
+                "apply",
+                "p-2",
+                "log-01",
+                "failed",
+            ),
+            step(&minutes(47), Kind::Intent, "reverse", "p-2", "log-01", ""),
+            step(
+                &minutes(47),
+                Kind::Outcome,
+                "reverse",
+                "p-2",
+                "log-01",
+                "reversed",
+            ),
+            result(&minutes(20), "retest", "t-1", "web-01", LOGIN, "clean"),
+            result(&minutes(20), "retest", "t-1", "log-01", LOGIN, "finding"),
+            result(
+                &minutes(19),
+                "retest",
+                "t-1",
+                "app-01",
+                ROOT,
+                "check_failed",
+            ),
+            whole(
+                &minutes(19),
+                "retest",
+                "t-1",
+                "db-01",
+                "check_failed",
+                "unreachable",
+            ),
+        ],
+    );
+    let mut answers = serde_json::Map::new();
+    let mut add = |name: &str, parts: Value| answers.insert(name.to_string(), parts);
+
+    let mut source = Source::with_workers(&dir, 2);
+    source.advance(NOW);
+    add("reading", parts(&mut source, 1));
+    while source.view().is_err() {
+        source.advance(NOW);
+    }
+    let older = parts(&mut source, 3);
+    add("older", older);
+    to_end(&mut source);
+    add("complete", parts(&mut source, 9));
+
+    // One more line, and then the disk refused it.
+    let path = |n: usize| record_files(&dir).unwrap()[n].clone();
+    let end = record_files(&dir).unwrap().len() - 1;
+    let before = fs::read(path(end)).unwrap();
+    let last = result(&time(NOW), "retest", "t-2", "web-02", LOGIN, "clean");
+    append(&mut writer, &[last]);
+    drop(writer);
+    to_end(&mut source);
+    add("newer", parts(&mut source, 1));
+    for file in &record_files(&dir).unwrap()[end + 1..] {
+        fs::remove_file(file).unwrap();
+    }
+    fs::write(path(end), before).unwrap();
+    to_end(&mut source);
+    add("note", parts(&mut source, 1));
+
+    // Somebody edits a line, so the line after it does not fit.
+    let text = fs::read_to_string(path(end - 1)).unwrap();
+    let mut lines: Vec<String> = text.lines().map(str::to_string).collect();
+    lines[5] = lines[5].replace("\"inst-1\"", "\"inst-2\"");
+    fs::write(path(end - 1), lines.join("\n") + "\n").unwrap();
+    source.check_again();
+    while !matches!(source.view(), Err(Trouble::Broken { .. })) {
+        source.advance(NOW);
+    }
+    for _ in 0..3 {
+        source.advance(NOW);
+    }
+    add("broken_reading", parts(&mut source, 1));
+    to_end(&mut source);
+    add("broken", parts(&mut source, 9));
+    let aside = folder.0.join("aside");
+    fs::rename(&dir, &aside).unwrap();
+    add("broken_not_now", parts(&mut source, 1));
+    let mut gone = Source::with_workers(&dir, 2);
+    gone.advance(NOW);
+    add("unreadable", parts(&mut gone, 1));
+
+    let small = |name: &str| {
+        let dir = folder.0.join(name);
+        (Writer::open(&dir, 1_000_000).unwrap(), dir)
+    };
+    let (_, dir) = small("empty");
+    let mut source = Source::with_workers(&dir, 2);
+    to_end(&mut source);
+    add("empty", parts(&mut source, 1));
+
+    let (mut writer, dir) = small("lost");
+    append(&mut writer, &checked(&ago(1), "anna", "r", &[]));
+    let mut source = Source::with_workers(&dir, 2);
+    to_end(&mut source);
+    let file = record_files(&dir).unwrap().remove(0);
+    let text = fs::read_to_string(&file).unwrap();
+    let short: String = text.split_inclusive('\n').take(60).collect();
+    fs::write(&file, short).unwrap();
+    to_end(&mut source);
+    add("lost", parts(&mut source, 1));
+    fs::write(&file, "{}\n").unwrap();
+    let mut source = Source::with_workers(&dir, 2);
+    to_end(&mut source);
+    add("broken_none", parts(&mut source, 1));
+
+    // Each text that a line can carry to the page.
+    let (mut writer, dir) = small("hostile");
+    let long = "A".repeat(4000);
+    for bad in HOSTILE.iter().copied().chain([long.as_str()]) {
+        let mut found = result(&ago(1), "check", "h", "kiosk-01", "cron-d-perms", "finding");
+        found.outputs["items"] = json!([{ "key": bad }]);
+        let mut read = step(&ago(1), Kind::Read, "check", "h", bad, "");
+        read.outputs = json!({"fact": bad, "argument": bad, "status": bad});
+        let mut refused = step(&ago(1), Kind::Refusal, bad, "h", bad, "");
+        refused.outputs = json!({"reason": bad});
+        let mut draft = step(&ago(1), Kind::Draft, "draft_add", "h", bad, "");
+        draft.inputs = json!({"id": bad});
+        append(
+            &mut writer,
+            &[found, read, by(bad, refused), by(bad, draft)],
+        );
+    }
+    let mut source = Source::with_workers(&dir, 2);
+    to_end(&mut source);
+    add("hostile", parts(&mut source, 1));
+    Value::Object(answers)
+}
+
 /// The saved answers, by file name.
 fn answers() -> BTreeMap<&'static str, Value> {
     let answer = |list: List| {
@@ -1672,6 +1913,11 @@ fn answers() -> BTreeMap<&'static str, Value> {
         ("hostile", hostile),
         ("broken", hidden(&broken())),
         ("reading", hidden(&Trouble::Reading)),
+        ("record", records()),
+        ("scope", {
+            let reason = "line 3: the profile \"strikt\" is not known";
+            answer(crate::list::hidden(None, Hidden::Scope(reason)))
+        }),
     ])
 }
 

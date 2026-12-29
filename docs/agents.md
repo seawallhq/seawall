@@ -1832,11 +1832,13 @@ seawall web
 
 The command serves the page of Seawall on 127.0.0.1 to the user who runs it.
 The page shows the user, the role (`operator`, `approver` or none), and each server of the scope file with its state.
-The states come from the record, which the command reads itself.
+It also shows the lines of the record, and whether the record is whole.
+The states and the lines come from the record, which the command reads itself.
 Every user who can read the record and the scope file gets them, also without a role.
 The command connects to the gateway socket every 5 seconds, to see whether the gateway answers.
 If the record has a run without an end line, it also sends `status`, but only for a user with a role.
-It sends no other operation, so the page starts no check and changes nothing.
+It sends no other operation, so the page starts no check of a server and changes nothing.
+When a person asks for it, the command reads the whole record again.
 [page.md](page.md) is the guide for a person.
 
 An agent can run this command as its own user, and gets a page with the role of that user.

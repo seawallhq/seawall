@@ -17,7 +17,7 @@ use serde_json::json;
 use support::{
     LOGIN, ROOT, TempDir, append, complete, event, identity, one_pass, plan, planned, result, run,
 };
-use web::{Answer, Fold, PlanState, Source, Trouble, Word};
+use web::{Answer, Before, Fold, PlanState, Source, Trouble, Word};
 
 const TIME: &str = "2026-12-20T12:00:00Z";
 /// Each file of these records has a few lines.
@@ -233,7 +233,7 @@ fn lines_that_were_chained_again_are_lost() {
 #[test]
 fn lines_cut_at_a_line_end_are_lost() {
     // Two lines at once, and then the last line twice with no new line between. A check between the
-    // two clears the note and not what is settled.
+    // two keeps the note and what is settled.
     for (at_once, check) in [(true, false), (false, false), (false, true)] {
         let tmp = TempDir::new();
         let dir = tmp.record();
@@ -255,7 +255,7 @@ fn lines_cut_at_a_line_end_are_lost() {
             if check {
                 source.check_again();
                 settle(&mut source);
-                assert_eq!(source.view().unwrap().taken_back, None);
+                assert_eq!(source.view().unwrap().taken_back, Some(seq));
             }
             cut(&last_file(&dir), 1);
             seq - 1
@@ -348,7 +348,7 @@ fn a_newest_line_that_was_taken_back_gives_a_note() {
             assert_eq!(source.view().unwrap().taken_back, Some(seq), "{case}");
             assert_eq!(source.view().unwrap().fold, &one_pass(&dir), "{case}");
 
-            // New lines keep the note, and a check ends it.
+            // New lines keep the note, and so does a check: nothing else shows the loss.
             let mut writer = Writer::open(&dir, file_bytes).unwrap();
             append(
                 &mut writer,
@@ -359,7 +359,7 @@ fn a_newest_line_that_was_taken_back_gives_a_note() {
             assert_eq!(source.view().unwrap().taken_back, Some(seq), "{case}");
             source.check_again();
             settle(&mut source);
-            assert_eq!(source.view().unwrap().taken_back, None, "{case}");
+            assert_eq!(source.view().unwrap().taken_back, Some(seq), "{case}");
             assert_eq!(source.view().unwrap().fold, &one_pass(&dir), "{case}");
         }
     }
@@ -885,4 +885,177 @@ fn a_run_and_a_plan_across_the_cut_are_whole_at_the_end() {
     let view = source.view().unwrap();
     assert_eq!(view.fold.plans()[0].state, PlanState::Applied);
     assert_eq!(view.fold, &one_pass(&dir));
+}
+
+/// The later of two breaks is named, a line after the break is shown, or the lines before it are not.
+/// The trouble goes away while a person follows the steps of the recovery, which move the folder.
+#[test]
+fn the_lines_before_the_first_break_stay_readable() {
+    let tmp = TempDir::new();
+    let dir = tmp.record();
+    old_and_recent(&dir);
+    let all = files(&dir);
+    // Each line has a file of its own, so an edited line fails in the next file.
+    edit(&all[9], 0);
+    edit(&all[54], 0);
+    let place = |source: &Source| match trouble(source) {
+        Trouble::Broken { file, line, .. } => (file, line),
+        other => panic!("{other:?}"),
+    };
+    let until_break = || {
+        let mut source = Source::open(&dir);
+        while !matches!(source.view(), Err(Trouble::Broken { .. })) {
+            source.advance(now());
+        }
+        assert_eq!(source.before(), Before::Reading);
+        assert_eq!(place(&source), (all[55].clone(), 1));
+        source
+    };
+    let aside = tmp.0.join("aside");
+
+    let mut source = until_break();
+    assert!(source.record_lines(1, 60).is_err());
+    fs::rename(&dir, &aside).unwrap();
+    settle(&mut source);
+    let still = (source.before(), place(&source));
+    assert_eq!(still, (Before::Reading, (all[55].clone(), 1)));
+    fs::rename(&aside, &dir).unwrap();
+    settle(&mut source);
+    assert_eq!(place(&source), (all[10].clone(), 1));
+    assert_eq!(source.before(), Before::Read);
+    let extent = source.extent();
+    assert_eq!((extent.first, extent.last.unwrap().seq), (Some(1), 10));
+    assert_eq!(source.record_lines(1, 60).unwrap().len(), 10);
+    assert!(source.lines(1, 1).is_err(), "a state beside a break");
+
+    // The person moves the damaged record away, and the gateway begins a new one.
+    let broken = trouble(&source);
+    fs::rename(&dir, &aside).unwrap();
+    for new in [false, true] {
+        if new {
+            old_and_recent(&dir);
+        }
+        let lines = source.record_lines(1, 60);
+        assert!(matches!(lines, Err(Trouble::Unreadable(_))), "{lines:?}");
+        settle(&mut source);
+        assert_eq!(
+            (trouble(&source), source.before()),
+            (broken.clone(), Before::Read)
+        );
+    }
+
+    // The new record comes during the search for the first break.
+    fs::rename(&dir, tmp.0.join("new")).unwrap();
+    fs::rename(&aside, &dir).unwrap();
+    let mut source = until_break();
+    let first = trouble(&source);
+    fs::rename(&dir, &aside).unwrap();
+    fs::rename(tmp.0.join("new"), &dir).unwrap();
+    settle(&mut source);
+    assert_eq!(
+        (trouble(&source), source.before()),
+        (first, Before::NotRead)
+    );
+    assert_eq!(source.extent().last, None);
+    assert!(source.record_lines(1, 60).is_err());
+}
+
+/// A record that is broken in its list of files, or at its first line, shows a line too many or none, or
+/// the search for the break never ends.
+#[test]
+fn a_break_of_a_file_keeps_the_lines_before_it() {
+    type Break = fn(&Path);
+    let cases: [(&str, Break, usize, usize, u64); 4] = [
+        (
+            "a missing file",
+            |path| fs::remove_file(path).unwrap(),
+            1,
+            0,
+            1,
+        ),
+        (
+            "a folder in its place",
+            |path| {
+                fs::remove_file(path).unwrap();
+                fs::create_dir(path).unwrap();
+            },
+            2,
+            0,
+            2,
+        ),
+        // Without the file after it, half a line would be a write that goes on.
+        (
+            "half a line before a missing file",
+            |path| {
+                let len = fs::metadata(path).unwrap().len();
+                let file = OpenOptions::new().write(true).open(path).unwrap();
+                file.set_len(len - 1).unwrap();
+                fs::remove_file(path.with_file_name("evidence-000005.jsonl")).unwrap();
+            },
+            3,
+            1,
+            3,
+        ),
+        (
+            "a first line that is none",
+            |path| fs::write(path, "{}\n").unwrap(),
+            0,
+            1,
+            0,
+        ),
+    ];
+    for (case, damage, at, wanted, last) in cases {
+        let tmp = TempDir::new();
+        let dir = tmp.record();
+        old_and_recent(&dir);
+        let all = files(&dir);
+        damage(&all[at]);
+        let mut source = Source::open(&dir);
+        settle(&mut source);
+        assert!(
+            matches!(trouble(&source), Trouble::Broken { file, line, .. } if file == all[at] && line == wanted),
+            "{case}: {:?}",
+            trouble(&source)
+        );
+        let before = if last == 0 {
+            Before::NoneFits
+        } else {
+            Before::Read
+        };
+        assert_eq!(source.before(), before, "{case}");
+        assert_eq!(
+            source.extent().last.map_or(0, |tip| tip.seq),
+            last,
+            "{case}"
+        );
+        if last > 0 {
+            assert_eq!(
+                source.record_lines(1, 60).unwrap().len() as u64,
+                last,
+                "{case}"
+            );
+        }
+    }
+}
+
+/// Each press on "check again" starts the read from its beginning, so it never ends.
+#[test]
+fn a_check_again_during_a_read_changes_nothing() {
+    let tmp = TempDir::new();
+    let dir = tmp.record();
+    old_and_recent(&dir);
+    let mut source = Source::open(&dir);
+    assert_eq!(source.read_at(), None);
+    // The first load, and then a read that a person asked for.
+    for time in [now(), now() + 9] {
+        let steps = (0..200).find(|_| {
+            source.advance(time);
+            let ends = source.view().is_ok_and(|view| view.whole);
+            source.check_again();
+            ends
+        });
+        assert!(steps.is_some());
+        assert_eq!(source.read_at(), Some(time));
+        assert_eq!(trouble(&source), Trouble::Reading);
+    }
 }

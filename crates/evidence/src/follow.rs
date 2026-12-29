@@ -9,6 +9,9 @@
 //! length and ctime) that nobody changed what it checked. ctime and not mtime, because an edit can
 //! put mtime back.
 //!
+//! [`Follower::open_to_break`] and [`Follower::check_to_break`] read a broken record up to its first
+//! break and keep the lines before it, so that a person can still read them.
+//!
 //! The follower writes nothing and takes no lock. See docs/designs/seawall.md, "Record".
 
 use std::fs::{self, File, Metadata};
@@ -22,7 +25,7 @@ use std::time::Duration;
 
 use serde_json::Value;
 
-use crate::{Chain, Error, Link, ZERO_FINGERPRINT, malformed, record_files};
+use crate::{Chain, Error, Link, ZERO_FINGERPRINT, malformed, record_files, record_files_to_gap};
 
 /// A mark is kept for the first line of a file and for each line this many lines after a mark.
 const MARK_LINES: usize = 256;
@@ -153,8 +156,10 @@ struct FirstRead<T> {
     /// What was checked before the end or before the first failure.
     checked: Checked,
     items: Vec<T>,
-    /// The stamp of the file, or its first failure.
-    end: Result<Stamp, Error>,
+    /// The stamp of the file, or `None` when it could not be opened.
+    stamp: Option<Stamp>,
+    /// The first failure of the file.
+    end: Result<(), Error>,
 }
 
 impl<T> FirstRead<T> {
@@ -163,14 +168,27 @@ impl<T> FirstRead<T> {
     /// inside the file.
     fn join(self, before: Option<&Link>) -> Result<(RecordFile, Vec<T>), Error> {
         join(before, &self.path, &self.checked)?;
-        let stamp = self.end?;
-        let file = RecordFile {
-            path: self.path,
-            len: stamp.len,
-            read: Some((stamp, self.checked)),
-        };
+        self.end?;
+        let file = as_file(self.path, self.stamp, self.checked);
         Ok((file, self.items))
     }
+}
+
+fn as_file(path: PathBuf, stamp: Option<Stamp>, checked: Checked) -> RecordFile {
+    RecordFile {
+        path,
+        len: stamp.map_or(0, |stamp| stamp.len),
+        read: stamp.map(|stamp| (stamp, checked)),
+    }
+}
+
+/// What a read of several files side by side gave.
+struct Side<T> {
+    /// The files before the first failure.
+    files: Vec<RecordFile>,
+    items: Vec<T>,
+    /// The first failure, and what fits of its file before it.
+    fails: Option<(Error, Option<RecordFile>)>,
 }
 
 /// What a look at the record found: the files that changed or are new, by index, and the items.
@@ -184,6 +202,8 @@ struct Found<T> {
 pub struct Follower {
     dir: PathBuf,
     files: Vec<RecordFile>,
+    /// Whether the list ends at a break, so that its last file had another one after it.
+    cut: bool,
 }
 
 impl Follower {
@@ -204,7 +224,46 @@ impl Follower {
                 })
                 .collect()
         })?;
-        Ok(Follower { dir, files })
+        Ok(Follower {
+            dir,
+            files,
+            cut: false,
+        })
+    }
+
+    /// Lists the files as [`Follower::open`] does, but only those before the first break of the
+    /// list: a missing file, or an entry that is not a regular file. It gives that break beside
+    /// them. The follower is for [`Follower::check_to_break`] and never for [`Follower::poll`].
+    pub fn open_to_break(dir: impl AsRef<Path>) -> Result<(Follower, Option<Error>), Error> {
+        let dir = dir.as_ref().to_path_buf();
+        let list = || {
+            let (paths, mut gap) = record_files_to_gap(&dir)?;
+            let mut files = Vec::with_capacity(paths.len());
+            for path in paths {
+                match look_at(&path) {
+                    Ok(stamp) => files.push(RecordFile {
+                        path,
+                        len: stamp.len,
+                        read: None,
+                    }),
+                    Err(error) if is_break(&error) => {
+                        gap = Some(error);
+                        break;
+                    }
+                    Err(error) => return Err(error),
+                }
+            }
+            Ok((files, gap))
+        };
+        let (files, gap) = match list() {
+            Ok((files, None)) => (files, None),
+            _ => {
+                thread::sleep(PAUSE);
+                list()?
+            }
+        };
+        let cut = gap.is_some();
+        Ok((Follower { dir, files, cut }, gap))
     }
 
     /// The number of files.
@@ -228,6 +287,13 @@ impl Follower {
         Some(&checked.chain.first.as_ref()?.time)
     }
 
+    /// The `seq` of the first line of the file with this index, or `None` when the file was not read
+    /// or has no line.
+    pub fn first_seq(&self, index: usize) -> Option<u64> {
+        let (_, checked) = self.files.get(index)?.read.as_ref()?;
+        Some(checked.chain.first.as_ref()?.seq)
+    }
+
     /// Reads and checks the files with these indexes, one thread for each file, so the caller gives
     /// few files at once. Calls `f` with each line and returns what it keeps, in the order of the
     /// record.
@@ -242,18 +308,52 @@ impl Follower {
         f: impl Fn(&Value) -> Option<T> + Sync,
     ) -> Result<Vec<T>, Error> {
         let start = range.start;
-        let (files, items) = twice(|| self.side_by_side(range.clone(), &|value| f(&value)))?;
-        for (slot, file) in self.files[start..].iter_mut().zip(files) {
+        let read = twice(|| {
+            let mut side = self.side_by_side(range.clone(), &|value| f(&value));
+            match side.fails.take() {
+                Some((error, _)) => Err(error),
+                None => Ok(side),
+            }
+        })?;
+        for (slot, file) in self.files[start..].iter_mut().zip(read.files) {
             *slot = file;
         }
-        Ok(items)
+        Ok(read.items)
+    }
+
+    /// Reads and checks files as [`Follower::check`] does, the first ones first. When a line does not
+    /// fit, it gives that error, and keeps only what is before it: the files, and the lines in the
+    /// file of the error. [`Follower::tip`] and [`Follower::part`] then work on these lines.
+    ///
+    /// After any other error, such as an I/O error, nothing changed and the call can be made again.
+    pub fn check_to_break(&mut self, range: Range<usize>) -> Result<Option<Error>, Error> {
+        let start = range.start;
+        let read = || self.side_by_side(range.clone(), &|_| None::<()>);
+        let mut side = read();
+        if side.fails.is_some() {
+            thread::sleep(PAUSE);
+            side = read();
+        }
+        let Some((error, rest)) = side.fails else {
+            for (slot, file) in self.files[start..].iter_mut().zip(side.files) {
+                *slot = file;
+            }
+            return Ok(None);
+        };
+        if !is_break(&error) {
+            return Err(error);
+        }
+        self.files.truncate(start);
+        self.files.extend(side.files);
+        self.files.extend(rest);
+        Ok(Some(error))
     }
 
     fn side_by_side<T: Send>(
         &self,
         range: Range<usize>,
         f: &(impl Fn(Value) -> Option<T> + Sync),
-    ) -> Result<(Vec<RecordFile>, Vec<T>), Error> {
+    ) -> Side<T> {
         let after = range.end;
         let mut before = match range.start.checked_sub(1) {
             None => Some(Link::start()),
@@ -264,7 +364,7 @@ impl Follower {
                 .iter()
                 .zip(range)
                 .map(|(file, i)| {
-                    let read = move || first_read(&file.path, i + 1 == self.files.len(), f);
+                    let read = move || first_read(&file.path, self.is_last(i), f);
                     // Without a thread, the file is read here.
                     thread::Builder::new()
                         .spawn_scoped(scope, read)
@@ -279,21 +379,40 @@ impl Follower {
                 })
                 .collect()
         });
-        let mut files = Vec::with_capacity(reads.len());
-        let mut items = Vec::new();
+        let mut side = Side {
+            files: Vec::with_capacity(reads.len()),
+            items: Vec::new(),
+            fails: None,
+        };
         for read in reads {
+            let first = join(before.as_ref(), &read.path, &read.checked);
+            if let Err(error) = first {
+                side.fails = Some((error, None));
+                return side;
+            }
             let last = read.checked.chain.last.clone();
-            let (file, kept) = read.join(before.as_ref())?;
+            let has_lines = last.is_some();
+            let file = as_file(read.path, read.stamp, read.checked);
+            if let Err(error) = read.end {
+                side.fails = Some((error, has_lines.then_some(file)));
+                return side;
+            }
             before = last.or(before);
-            files.push(file);
-            items.extend(kept);
+            side.files.push(file);
+            side.items.extend(read.items);
         }
         if let Some(next) = self.files.get(after)
             && let Some((_, checked)) = &next.read
+            && let Err(error) = join(before.as_ref(), &next.path, checked)
         {
-            join(before.as_ref(), &next.path, checked)?;
+            side.fails = Some((error, None));
         }
-        Ok((files, items))
+        side
+    }
+
+    /// Whether no file comes after the one with this index.
+    fn is_last(&self, index: usize) -> bool {
+        !self.cut && index + 1 == self.files.len()
     }
 
     /// Whether each file that was read still has the stamp of its last read. A file can change between
@@ -519,6 +638,11 @@ fn twice<T>(mut read: impl FnMut() -> Result<T, Error>) -> Result<T, Error> {
     })
 }
 
+/// Whether this error says that the record itself does not fit, and not that a read failed.
+fn is_break(error: &Error) -> bool {
+    matches!(error, Error::Malformed { .. } | Error::BrokenChain { .. })
+}
+
 /// The stamp of a record file. It looks before anything opens the file, because the open of a named
 /// pipe waits for a writer.
 fn look_at(path: &Path) -> Result<Stamp, Error> {
@@ -550,20 +674,22 @@ fn read_part(file: &mut File, start: u64, end: u64) -> Result<Vec<u8>, Error> {
 fn first_read<T>(path: &Path, is_last: bool, f: &impl Fn(Value) -> Option<T>) -> FirstRead<T> {
     let mut checked = Checked::default();
     let mut items = Vec::new();
+    let mut stamp = None;
     let mut read = || {
-        let (mut file, stamp) = open(path)?;
-        let bytes = read_part(&mut file, 0, stamp.len)?;
+        let (mut file, found) = open(path)?;
+        stamp = Some(found);
+        let bytes = read_part(&mut file, 0, found.len)?;
         if bytes.is_empty() && !is_last {
             return Err(empty(path));
         }
-        checked.take(path, &bytes, is_last, f, &mut items)?;
-        Ok(stamp)
+        checked.take(path, &bytes, is_last, f, &mut items)
     };
     let end = read();
     FirstRead {
         path: path.to_path_buf(),
         checked,
         items,
+        stamp,
         end,
     }
 }

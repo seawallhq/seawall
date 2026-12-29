@@ -2,7 +2,7 @@
 
 This crate is the page of `seawall web`. It holds the server, which shows the page to the person who started it, and the library for its data. The library reads the record itself, checks every line, and follows the record while the gateway writes. It folds the lines into the states of servers, runs and plans. The crate implements "11. `crates/web/`" and "Following the record" of [docs/designs/seawall.md](../../docs/designs/seawall.md).
 
-The page shows the servers of the scope file with their states, and one server or one problem on its own screen. [docs/page.md](../../docs/page.md) is the guide for the person, and [docs/threat-model.md](../../docs/threat-model.md) says what protects the page.
+The page shows the servers of the scope file with their states. One server, one problem and the lines of the record each have a screen. [docs/page.md](../../docs/page.md) is the guide for the person, and [docs/threat-model.md](../../docs/threat-model.md) says what protects the page.
 
 ## The files of the page
 
@@ -25,7 +25,11 @@ The build script takes the page from `web/dist/` into the program. `web/dist/SHA
 
 To show one server, ask `GET /api/server/<name>`. To show one check on it too, ask `GET /api/server/<name>?check=<id>`. "The answer about one server" describes the answer. Ask again when `version` of the list moves, with one question at a time and 2 seconds between two. After an answer with `trouble`, ask again after 2 seconds. Also ask again 1 minute after the last answer, because a check gets old without a new line. The list can stay the same in both cases. A 404 means that the scope file has no such server, or that neither the library nor the record has the check. A 503 means that the thread that reads the record did not answer in 5 seconds, or that 8 questions wait already.
 
-A request with `since` or for one server is no action of the person. So an open tab does not keep the session alive.
+To show the lines of the record, ask `GET /api/record` for the newest 100, or `GET /api/record?before=<seq>` for the 100 before that line. "The answer about the record" describes the answer. The same rules hold as for one server: one question at a time, 2 seconds between two, and a 503 means no answer now. New lines come also without a new `version`, so ask for the newest ones every 5 seconds. Remove the lines after two questions without an answer.
+
+To read the whole record again, send `POST /api/record/check`. It answers 204 before the read is over, and the next answers say how far it is. A short read can end before the next question, so tell the person that it took place.
+
+A request with `since`, for one server or for lines of the record is no action of the person. So an open tab does not keep the session alive. A new check of the record is an action.
 
 The content policy lets the page load only its own files. It refuses inline scripts, inline styles and `innerHTML` without a trusted type. The one trusted type policy that it allows has the name `seawall`.
 
@@ -63,6 +67,18 @@ The thread that owns the record makes this answer. It reads the lines of the val
 *   `history` has the newest 20 parts, and the number of the older ones. A clean part ends where the reverse of a kept fix begins, as in the lane.
 *   `trouble` stands in place of everything when a state cannot be shown, as in the list.
 
+### The answer about the record
+
+The thread that owns the record makes this answer too, and it needs no scope file. [web/src/record.ts](../../web/src/record.ts) has the type of each field.
+
+*   `lines` has the newest line first. Each one has its `seq`, its `time`, a `text` and the first 16 characters of its `fingerprint`. `server`, `state` and the person `who` are null when the line does not have them. `mark` is the place of the line on the branch of a fix. `lines` is null when no line can be shown now.
+*   `last` is the last line that fits, with its whole fingerprint.
+*   `first` is the first line that can be shown. While `whole` is false, older lines are still unread, and no line before `first` is in an answer.
+*   `checked` is the time of the last read of everything. `taken_back` and `percent` are the ones of the list.
+*   `trouble` is the one of the list. For a broken record it has three more fields. `last_fit` is the last line that fits, and `percent` is how much is read. `before` says what is known of the lines before the break: `reading`, `read`, `none_fits` or `not_read`. With `read`, the answer still has `lines`, but none of them has a `state` or a `mark`.
+
+The page must not call the line `last_fit` proven. An edited line fits the line before it, and only the line after it shows the edit.
+
 Every text from a server, a reason or an error goes through [src/text.rs](src/text.rs) first. It replaces control characters and characters that change the direction of text, and cuts a long text. The page must still show it as text only.
 
 ## Use the record
@@ -87,7 +103,11 @@ A new `Source` accepts the record that is in the folder, for example after a dam
 
 The gateway takes back its newest line when the disk refuses it. The view then has a note in `taken_back`, and there is no trouble.
 
-A person who removes the newest line causes the same note, so new lines do not end it. `Source::check_again` clears the note, even if nobody has seen it. To hide the note without a new read, remember the `seq` that you have shown.
+A person who removes the newest line causes the same note, and nothing else shows that loss. So the note stays as long as the `Source`, also after new lines and after `Source::check_again`. To hide it, remember the `seq` that you have shown.
+
+After `Broken`, go on with `Source::advance`: it reads the record from its first line to the first break, and the trouble then names that break. `Source::before` says how that read ended. With `Read`, `Source::record_lines` gives the lines before the break, while `Source::view` still gives no state.
+
+`Source::check_again` does nothing while a read of everything goes on. So requests that come again and again cannot keep the read from its end.
 
 While `whole` is false, the view has only the newest files. A server with no complete run in them has the answer `NotReadYet`.
 
@@ -102,15 +122,17 @@ The record cannot say whether a started run still goes, whether a plan still wai
 *   [src/request.rs](src/request.rs): the reading of one request, with its limits and its deadline.
 *   [src/session.rs](src/session.rs): the code and the session.
 *   [src/caller.rs](src/caller.rs): the check of the user at the other end of a connection, on Linux.
-*   [src/follow.rs](src/follow.rs): the two threads that follow the record and ask the gateway, the current list, and the requests that wait for news. It also takes the questions about one server.
+*   [src/follow.rs](src/follow.rs): the two threads that follow the record and ask the gateway, the current list, and the requests that wait for news. It also takes the questions about one server and about the record.
 *   [src/list.rs](src/list.rs): the answer about the servers, as a pure function of the states, the scope file and the time.
 *   [src/detail.rs](src/detail.rs): the answer about one server and one check, also as a pure function. It says which lines must be read again for the values.
+*   [src/record.rs](src/record.rs): the answer with a part of the lines of the record, and whether the record is whole.
+*   [src/sentence.rs](src/sentence.rs): one sentence for each line. A new kind of the record needs its sentence here.
 *   [src/advice.rs](src/advice.rs): splits an advice of the library into lines. Only an order without a choice gets numbers.
 *   [src/lane.rs](src/lane.rs): the lane of a server or of one check. Its function `joins` says when the time between two checks counts as known.
 *   [src/gateway.rs](src/gateway.rs): whether the gateway answers, and whether a check still runs.
 *   [src/text.rs](src/text.rs): makes a text of a server safe to show.
 *   [src/page.rs](src/page.rs), [src/page_list.rs](src/page_list.rs) and [build.rs](build.rs): the files of the page in the program.
-*   [src/source.rs](src/source.rs): the first load, the look for new lines, and the troubles.
+*   [src/source.rs](src/source.rs): the first load, the look for new lines, the troubles, and the lines before a break.
 *   [src/fold.rs](src/fold.rs): the states of servers, their lanes and the runs. The rule for the current state is the one of `report` in [crates/gateway](../gateway/README.md).
 *   [src/plans.rs](src/plans.rs): the plans of fixes and their states.
 *   [src/server_tests.rs](src/server_tests.rs): the server on a real socket.
@@ -132,7 +154,7 @@ Run the tests of this crate from the repository root:
 cargo test -p web --locked
 ```
 
-When you change the answer about the servers, write the saved answers again and look at the difference:
+When you change an answer, write the saved answers again and look at the difference:
 
 ```sh
 WRITE_ANSWERS=1 cargo test --locked -p web --lib the_saved_answers

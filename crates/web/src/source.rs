@@ -8,6 +8,9 @@
 //! early. The older files follow. When something that was checked changes, the source hides every
 //! state, reads the whole record again and looks for the last line that it knew.
 //!
+//! After a break, the source reads the record from its first line to the first break. The states stay
+//! hidden, and [`Source::record_lines`] gives the lines before the break to a person.
+//!
 //! An I/O error loses no work: the next call does the same step again. The source begins again only
 //! when a file is gone or something that was checked changed during the error.
 //!
@@ -87,11 +90,34 @@ pub struct View<'a> {
     /// The `seq` of a line that was the newest one and is gone. The gateway takes back its newest
     /// line when the disk refuses it, so this is a note and no alarm.
     ///
-    /// It stays until [`Source::check_again`], also when new lines come, because a person who can
-    /// write to the folder can remove a newest line too, and nothing else shows that. A later line
-    /// that is taken back replaces it. To hide the note without a new read, the caller remembers
-    /// the `seq` that it has shown.
+    /// It stays as long as the source, also when new lines come and after
+    /// [`Source::check_again`], because a person who can write to the folder can remove a newest
+    /// line too, and nothing else shows that. A later line that is taken back replaces it.
     pub taken_back: Option<u64>,
+}
+
+/// What the source knows of the lines before a break.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Before {
+    /// The read from the first line to the first break goes on.
+    Reading,
+    /// The lines before the break fit, and [`Source::record_lines`] gives them.
+    Read,
+    /// The first line does not fit.
+    NoneFits,
+    /// The read found no break, or a file changed meanwhile, so another record can be there. The
+    /// trouble is still the first one, and nobody read the lines before it.
+    NotRead,
+}
+
+/// The lines that [`Source::record_lines`] can give.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Extent {
+    /// The `seq` of the first one. While older lines are still unread, it is the first line of the
+    /// newest part, and the checked lines before it are left out because of the hole between them.
+    pub first: Option<u64>,
+    /// The last one.
+    pub last: Option<Tip>,
 }
 
 /// What the next call of [`Source::advance`] does.
@@ -108,6 +134,8 @@ enum Stage {
     All { next: usize },
     /// Looks for new lines.
     Follow,
+    /// Reads all files from `next` on up to the first break, beside the trouble.
+    Locate { next: usize },
     /// Does nothing until [`Source::check_again`].
     Halt,
 }
@@ -133,6 +161,11 @@ pub struct Source {
     /// Lines up to this `seq` had a line after them, so the gateway cannot take them back.
     settled: u64,
     taken_back: Option<u64>,
+    /// The clock at the end of the last read of everything.
+    read_at: Option<u64>,
+    /// The break that the stage `Locate` found and did not report yet.
+    found: Option<Error>,
+    before: Before,
 }
 
 impl Source {
@@ -150,6 +183,18 @@ impl Source {
             known: None,
             settled: 0,
             taken_back: None,
+            read_at: None,
+            found: None,
+            before: Before::NotRead,
+        }
+    }
+
+    /// The same with a fixed number of files side by side, so that each machine gives the same steps.
+    #[cfg(test)]
+    pub(crate) fn with_workers(dir: impl Into<PathBuf>, workers: usize) -> Source {
+        Source {
+            workers,
+            ..Source::open(dir)
         }
     }
 
@@ -178,14 +223,23 @@ impl Source {
     }
 
     /// Does the next piece of work. `now` is the clock in Unix seconds. It picks where the first
-    /// view opens, and never what is checked. Returns whether there is more to do at once. When not,
-    /// the caller waits for [`POLL`].
+    /// view opens and gives the time of [`Source::read_at`], and never decides what is checked. Returns
+    /// whether there is more to do at once. When not, the caller waits for [`POLL`].
     ///
     /// After an I/O error, the view gives [`Trouble::Unreadable`] and all work is kept, so the next
     /// call does the same step again. During the first load it looks for changes before that, so a
     /// record that was replaced during the error is read from its start. When a file that the source
     /// knows is gone, no new try can read it, so the source begins again.
+    ///
+    /// After a break, the calls read the lines before it. Then only [`Source::check_again`] ends the
+    /// trouble: an I/O error, a repair or another record in the folder does not.
     pub fn advance(&mut self, now: u64) -> bool {
+        match self.stage {
+            Stage::Halt => return false,
+            // An I/O error changed nothing, so the next call can do the step again.
+            Stage::Locate { next } => return self.locate(next).unwrap_or(false),
+            _ => {}
+        }
         match self.work(now) {
             Ok(more) => {
                 self.trouble = None;
@@ -196,13 +250,19 @@ impl Source {
                     // The step changed nothing, so the next call can do it again.
                     Trouble::Unreadable(_) if !self.file_is_gone() => {}
                     Trouble::Unreadable(_) | Trouble::Reading => self.start_again(),
-                    Trouble::Broken { .. } | Trouble::Lost { .. } => {
+                    Trouble::Broken { .. } => {
+                        self.start_again();
+                        self.stage = Stage::Locate { next: 0 };
+                        self.before = Before::Reading;
+                    }
+                    Trouble::Lost { .. } => {
                         self.start_again();
                         self.stage = Stage::Halt;
                     }
                 }
                 self.trouble = Some(trouble);
-                false
+                // The read up to the break begins at once.
+                matches!(self.stage, Stage::Locate { .. })
             }
         }
     }
@@ -216,15 +276,61 @@ impl Source {
     }
 
     /// Hides every state and reads the whole record again, starting with the next
-    /// [`Source::advance`]. The last known line must still be there, also after a trouble.
+    /// [`Source::advance`]. The last known line must still be there, also after a trouble. It is the
+    /// way out of [`Trouble::Broken`] and [`Trouble::Lost`].
     ///
-    /// It clears the note [`View::taken_back`]. It is also the way out of [`Trouble::Broken`] and
-    /// [`Trouble::Lost`], so it can clear an earlier note that nobody has seen yet. The loss of the
+    /// While a read of everything goes on, it changes nothing. So calls that come again and again
+    /// cannot keep that read from its end.
+    ///
+    /// It keeps the note [`View::taken_back`], because nothing else shows that loss. The loss of the
     /// line before the one that was taken back stays an alarm.
     pub fn check_again(&mut self) {
-        self.trouble = None;
-        self.taken_back = None;
-        self.start_again();
+        match self.stage {
+            Stage::Start | Stage::Newest { .. } | Stage::Older { .. } | Stage::All { .. } => {}
+            Stage::Follow | Stage::Locate { .. } | Stage::Halt => {
+                self.trouble = None;
+                self.start_again();
+            }
+        }
+    }
+
+    /// The clock at the end of the last read of everything, or `None` before the first one.
+    pub fn read_at(&self) -> Option<u64> {
+        self.read_at
+    }
+
+    /// What is known of the lines before a break. It says nothing without [`Trouble::Broken`].
+    pub fn before(&self) -> Before {
+        self.before
+    }
+
+    /// The lines that [`Source::record_lines`] can give. It is empty while the record is being read
+    /// for the first view, and after a trouble that leaves no line.
+    pub fn extent(&self) -> Extent {
+        let start = match (&self.trouble, self.stage) {
+            (Some(Trouble::Broken { .. }), Stage::Halt) | (None, Stage::Follow) => Some(0),
+            (None, Stage::Older { end, .. }) => Some(end),
+            _ => None,
+        };
+        let known = self.follower.as_ref().zip(start);
+        Extent {
+            first: known.and_then(|(follower, start)| follower.first_seq(start)),
+            last: known.and_then(|(follower, _)| follower.tip()),
+        }
+    }
+
+    /// Reads lines again for a person who looks at the record itself. It does what
+    /// [`Source::lines`] does, and after a break it also gives the lines before it.
+    ///
+    /// After a break, a line that cannot be read or is another one gives [`Trouble::Unreadable`] and
+    /// changes nothing: the break stays, with its place.
+    pub fn record_lines(&mut self, from: u64, to: u64) -> Result<Vec<Value>, Trouble> {
+        match (&self.trouble, self.before, &self.follower) {
+            (Some(Trouble::Broken { .. }), Before::Read, Some(follower)) => follower
+                .part(from, to)
+                .map_err(|error| Trouble::Unreadable(error.to_string())),
+            _ => self.lines(from, to),
+        }
     }
 
     /// Reads the lines with a `seq` from `from` to `to` again, both included, and checks that they
@@ -262,16 +368,56 @@ impl Source {
         self.shown = None;
         self.older = Fold::default();
         self.kept.clear();
+        self.found = None;
+        self.before = Before::NotRead;
+    }
+
+    /// Reads the next files of a broken record up to its first break. The first load reads the newest
+    /// files first, so the break that it met can have an earlier one before it. An error changes
+    /// nothing.
+    fn locate(&mut self, next: usize) -> Result<bool, Error> {
+        let Some(follower) = &mut self.follower else {
+            let (follower, gap) = Follower::open_to_break(&self.dir)?;
+            self.follower = Some(follower);
+            self.found = gap;
+            return Ok(true);
+        };
+        if next < follower.files() {
+            let stop = (next + self.workers).min(follower.files());
+            let error = follower.check_to_break(next..stop)?;
+            let next = match error {
+                Some(error) => {
+                    self.found = Some(error);
+                    // The follower dropped the files after the break.
+                    follower.files()
+                }
+                None => stop,
+            };
+            self.stage = Stage::Locate { next };
+            return Ok(true);
+        }
+        // A file that changed since its read can belong to another record.
+        let same = follower.unchanged()?;
+        let some_fit = follower.tip().is_some();
+        self.stage = Stage::Halt;
+        match self.found.take() {
+            Some(error) if same => {
+                self.trouble = Some(error.into());
+                self.before = if some_fit {
+                    Before::Read
+                } else {
+                    Before::NoneFits
+                };
+            }
+            _ => {
+                self.follower = None;
+                self.before = Before::NotRead;
+            }
+        }
+        Ok(false)
     }
 
     fn work(&mut self, now: u64) -> Result<bool, Trouble> {
-        if self.stage == Stage::Halt {
-            // The trouble stays.
-            return match self.trouble.take() {
-                Some(trouble) => Err(trouble),
-                None => Ok(false),
-            };
-        }
         let mut follower = match self.follower.take() {
             Some(follower) => follower,
             None => {
@@ -309,7 +455,7 @@ impl Source {
             return Ok(true);
         }
         match self.stage {
-            Stage::Start | Stage::Halt => {}
+            Stage::Start | Stage::Locate { .. } | Stage::Halt => {}
             Stage::Newest { end } => {
                 let start = end.saturating_sub(self.workers);
                 self.kept.push(follower.check(start..end, Step::of)?);
@@ -332,6 +478,7 @@ impl Source {
                 if start == 0 {
                     self.kept.clear();
                     self.stage = Stage::Follow;
+                    self.read_at = Some(now);
                 } else {
                     self.stage = Stage::Older {
                         next: 0,
@@ -373,6 +520,7 @@ impl Source {
                 self.kept.clear();
                 self.shown = Some(mem::take(&mut self.older));
                 self.stage = Stage::Follow;
+                self.read_at = Some(now);
             }
             Stage::All { next } if next < follower.files() => {
                 let stop = (next + self.workers).min(follower.files());
@@ -395,6 +543,7 @@ impl Source {
                 self.find_known(follower)?;
                 self.shown = Some(mem::take(&mut self.older));
                 self.stage = Stage::Follow;
+                self.read_at = Some(now);
             }
             Stage::Follow => return self.look(follower),
         }

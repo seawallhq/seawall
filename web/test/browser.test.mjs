@@ -10,7 +10,7 @@ import { join } from "node:path";
 import { after, before, test } from "node:test";
 import { chromium } from "playwright-core";
 import { chrome } from "./chrome.mjs";
-import { details, many, saved, serve } from "./serve.mjs";
+import { details, many, records, saved, serve } from "./serve.mjs";
 
 const DIST = join(import.meta.dirname, "..", "dist.new");
 /** For each start and each wait. */
@@ -31,8 +31,8 @@ before(async () => {
 after(() => browser?.close());
 
 /** Opens the page with an answer. Everything that the policy refuses and every fault of a script is in `faults`. */
-async function open(t, answer, servers) {
-  const server = await serve(DIST, answer, servers);
+async function open(t, answer, servers, lines) {
+  const server = await serve(DIST, answer, servers, lines);
   t.after(() => server.close());
   // The page shows each time in the zone of the browser.
   const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, reducedMotion: "reduce", timezoneId: "UTC" });
@@ -236,7 +236,8 @@ test("a text of a server stays text", { skip }, async (t) => {
   const [server] = answer.servers;
   const { items } = server.parts[0];
   assert.equal(items.length, 5);
-  const { page, faults, asked } = await open(t, answer, details("hostile"));
+  const { hostile } = records();
+  const { page, faults, asked } = await open(t, answer, details("hostile"), hostile);
   await page.locator("button.turn").click();
   await page.locator(".item").nth(4).waitFor();
 
@@ -274,6 +275,15 @@ test("a text of a server stays text", { skip }, async (t) => {
   const { values } = details("hostile")["kiosk-01?check=cron-d-perms"].problem;
   assert.deepEqual(await page.locator(".text").allTextContents(), [...values.all[0].text, ...items]);
   await check("cron-d-perms on kiosk-01, Seawall");
+  // The lines of the record carry the texts too.
+  await page.keyboard.press("g");
+  await page.keyboard.press("r");
+  await page.locator(".rec").first().waitFor();
+  const { lines } = hostile[""];
+  assert.deepEqual(await page.locator(".rec .what > bdi").allTextContents(), lines.map(({ text }) => text));
+  assert.deepEqual(await page.locator(".rec b bdi").allTextContents(), lines.flatMap(({ who }) => (who === null ? [] : [who])));
+  assert.equal(await page.locator(".rec bdi *").count(), 0);
+  await check("Record, Seawall");
   const own = new URL(page.url()).origin;
   assert.deepEqual(asked.filter((url) => new URL(url).origin !== own), []);
   assert.deepEqual(faults, []);
@@ -356,7 +366,8 @@ test("a broken record takes every state off the page", { skip }, async (t) => {
   const servers = details("cases");
   // After a kept fix, a problem can begin at the end line of a run.
   servers["web-01"].problems[0].since.run_end = true;
-  const { page, server, faults } = await open(t, answer, servers);
+  const { complete, broken: lines, broken_not_now, lost } = records();
+  const { page, server, faults } = await open(t, answer, servers, complete);
   // Not the whole list, because the program knows the version of the page.
   const broken = { ...saved("broken"), names: answer.names, all: false };
   await page.locator(".lane-place path").first().waitFor({ state: "attached" });
@@ -383,6 +394,30 @@ test("a broken record takes every state off the page", { skip }, async (t) => {
     server.send(answer);
     await page.locator(".two").waitFor();
   }
+  // The record itself shows the lines before the break, and none of them says how a server is.
+  await page.evaluate(() => void (location.hash = "#/record"));
+  await page.locator(".state-word", { hasText: "Complete" }).waitFor();
+  assert.ok((await page.locator(".rec .on-server .sign").count()) > 0);
+  server.lines(lines);
+  server.send(broken);
+  await page.locator(".state-word", { hasText: "Broken" }).waitFor();
+  await page.locator(".cut-row").waitFor();
+  const { last_fit } = lines[""].trouble;
+  assert.equal(await page.locator(".rec .no").first().textContent(), String(last_fit));
+  assert.match(await page.locator(".cut-row").innerText(), /it can still be the changed one/);
+  assert.equal(await page.locator(".rec .on-server .sign, .drawn .proof, .drawn [class^=b-]").count(), 0);
+  assert.doesNotMatch(await page.locator("main").innerText(), /complete\b|all \d+ lines fit/i);
+  // The steps stay when the person moves the folder away, as they say, and also for a record that lost a line.
+  for (const [next, step] of [[broken_not_now, "record-damaged"], [lost, "evidence verify"]]) {
+    server.lines(next);
+    server.send(broken);
+    await page.locator(".rec").first().waitFor({ state: "detached" });
+    await page.locator(".cmd", { hasText: step }).waitFor();
+    assert.equal(await page.locator(".rec").count(), 0);
+  }
+  server.lines(complete);
+  server.send(answer);
+  await page.locator(".state-word", { hasText: "Complete" }).waitFor();
   await page.evaluate(() => void (location.hash = "#/servers"));
   await page.locator(".lane-place path").first().waitFor({ state: "attached" });
   // The filter, its menu and peek are open when the record breaks.
@@ -438,5 +473,87 @@ test("each server that Seawall cannot judge says why, and is not counted as clea
     "",
     "No change since the last check, 2 days ago",
   ]);
+  assert.deepEqual(faults, []);
+});
+
+test("the record", { skip }, async (t) => {
+  const answer = saved("cases");
+  const { complete, newer, note } = records();
+  const { page, server, faults } = await open(t, answer, details("cases"), complete);
+  await page.context().grantPermissions(["clipboard-read", "clipboard-write"]);
+  const press = async (...keys) => {
+    for (const key of keys) await page.keyboard.press(key);
+  };
+  const numbers = () => page.locator(".rec .no").allTextContents().then((all) => all.map(Number));
+  const inFocus = () => page.evaluate(() => document.activeElement.querySelector(".no")?.textContent ?? document.activeElement.textContent);
+  const top = page.locator(".rec .no").first();
+  const { last, lines } = complete[""];
+  await press("g", "r");
+  await top.waitFor();
+  assert.deepEqual(await numbers(), lines.map(({ seq }) => seq));
+  assert.match(await page.locator(".state-word").textContent(), /Complete/);
+
+  // K at the first line stays there, and Enter opens the server of a line. The way back ends at the lines.
+  await press("k");
+  assert.equal(await inFocus(), String(last.seq));
+  await press("j");
+  assert.equal(await inFocus(), String(last.seq - 1));
+  await press("Enter");
+  await page.locator("h1", { hasText: lines[1].server }).waitFor();
+  await page.goBack();
+  await top.waitFor();
+
+  // A new line comes on top, and the line in focus keeps the focus.
+  await press("j", "j");
+  const held = await inFocus();
+  server.lines(newer);
+  server.send(answer);
+  await page.locator(".rec .no", { hasText: String(newer[""].last.seq) }).waitFor();
+  assert.equal(await inFocus(), held);
+  server.lines(complete);
+  server.send(answer);
+  await page.locator(".rec .no", { hasText: String(newer[""].last.seq) }).waitFor({ state: "detached" });
+
+  // The keys go past the last line to the older ones, and Esc goes back.
+  for (let i = 0; i < lines.length && (await inFocus()) !== "Older lines"; i++) await press("j");
+  await press("Enter");
+  const oldest = lines.at(-1).seq;
+  await page.locator(".lead", { hasText: `Lines 1 to ${oldest - 1} of ${last.seq}` }).waitFor();
+  const old = complete[`?before=${oldest}`].lines.map(({ seq }) => seq);
+  assert.deepEqual(await numbers(), old);
+  // A new line does not move an older part.
+  const asked = page.waitForResponse((response) => response.url().includes("/api/record?"));
+  server.send(answer);
+  await asked;
+  assert.deepEqual(await numbers(), old);
+  assert.equal(await page.locator(".side [aria-current]").textContent(), "Record");
+  await press("Escape");
+  await page.locator(".rec .no", { hasText: String(last.seq) }).waitFor();
+
+  // "Copied" comes only with the text in the clipboard.
+  const copy = page.getByRole("button", { name: "Copy: Last fingerprint" });
+  await copy.click();
+  await page.getByText("Copied").waitFor();
+  assert.equal(await page.evaluate(() => navigator.clipboard.readText()), last.fingerprint);
+  await page.evaluate(() => {
+    navigator.clipboard.writeText = () => Promise.reject(new Error("refused"));
+  });
+  await copy.click();
+  await page.getByText("Select the text and copy it").waitFor();
+
+  // A short record is read again before the page asks, so only a text can say that the press did something.
+  await page.getByRole("button", { name: "Check the whole record again" }).click();
+  await page.getByText("Seawall read the record again.").waitFor();
+  // The note about a line that is gone stands beside "Complete".
+  server.lines(note);
+  server.send(answer);
+  await page.locator(".strip.note", { hasText: `Line ${note[""].taken_back} was the newest one` }).waitFor();
+  assert.equal(server.checks(), 1);
+  assert.match(await page.locator(".state-word").textContent(), /Complete/);
+
+  // The scope file says nothing about the record.
+  server.send(saved("scope"));
+  await page.locator(".foot", { hasText: "Scope file not read" }).waitFor();
+  assert.match(await page.locator(".state-word").textContent(), /Complete/);
   assert.deepEqual(faults, []);
 });

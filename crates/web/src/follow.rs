@@ -4,8 +4,9 @@
 //! requests that wait for news. A second thread looks at the gateway, so a gateway that hangs does
 //! not hold the first one. A request reads only the list in memory.
 //!
-//! A request for the detail of a server needs lines of the record, and only the thread of the
-//! [`Source`] can read them. So the request puts a [`Question`] into a channel and waits. The thread
+//! A request for the detail of a server or for a part of the record needs lines of the record, and
+//! only the thread of the [`Source`] can read them. A new check of the record is its work too. So the
+//! request puts an [`Ask`] into a channel and waits. The thread
 //! takes at most one question between two looks at the record.
 //!
 //! Each change has a number, and each server keeps the number of its last change. So a page that
@@ -26,6 +27,8 @@ use crate::detail::{Question, detail};
 use crate::fold::Phase;
 use crate::gateway::{Gateway, PAUSE};
 use crate::list::{Hidden, List, Live, hidden, shown, trouble};
+use crate::record::record;
+use crate::sentence::Titles;
 use crate::source::{POLL, Source, Trouble};
 
 /// The least time between two lists.
@@ -70,10 +73,21 @@ struct Snapshot {
     looked: Instant,
 }
 
+/// What a request wants from the thread.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Ask {
+    /// The detail of a server.
+    Detail(Question),
+    /// The newest lines of the record, or those before the line with this `seq`.
+    Record(Option<u64>),
+    /// A new read of the whole record. While one goes on, it changes nothing.
+    CheckAgain,
+}
+
 /// A question that waits for the thread.
 #[derive(Debug)]
 struct Asked {
-    question: Question,
+    question: Ask,
     /// After this time, nobody waits for the answer.
     until: Instant,
     /// It takes `None` for a server or a check that nobody knows.
@@ -175,10 +189,10 @@ impl Follow {
         self.news.notify_all();
     }
 
-    /// The detail of a server from the thread of the record. The inner `None` is the answer for a
+    /// An answer from the thread of the record. The inner `None` is the answer for a
     /// server or a check that nobody knows. The outer one says that no answer came within `limit`, that
     /// too many questions wait, or that the thread is gone.
-    pub(crate) fn ask(&self, question: Question, limit: Duration) -> Option<Option<Value>> {
+    pub(crate) fn ask(&self, question: Ask, limit: Duration) -> Option<Option<Value>> {
         let (answer, answers) = sync_channel(1);
         let asked = Asked {
             question,
@@ -283,6 +297,7 @@ fn ask(follow: &Weak<Follow>, mut gateway: Gateway, may_ask: impl Fn() -> bool) 
 /// The thread that follows the record.
 fn read(follow: &Weak<Follow>, paths: &Paths, asked: &Receiver<Asked>) {
     let library = Library::built_in().expect("the tests check the library of this program");
+    let titles = Titles::new(&library);
     let mut reader = Reader {
         source: Source::open(&paths.record),
         scope: scope::load(&paths.scope),
@@ -307,7 +322,7 @@ fn read(follow: &Weak<Follow>, paths: &Paths, asked: &Receiver<Asked>) {
             // The request can give up at this moment. Then nobody takes the answer.
             let _ = asked
                 .answer
-                .try_send(reader.detail(&asked.question, &library));
+                .try_send(reader.answer(&asked.question, &library, &titles));
         }
     }
 }
@@ -372,7 +387,19 @@ impl Reader {
         }
     }
 
-    /// The answer to a question. It holds the reason and no state when no state can be shown.
+    fn answer(&mut self, ask: &Ask, library: &Library, titles: &Titles) -> Option<Value> {
+        match ask {
+            Ask::Detail(question) => self.detail(question, library),
+            // The scope file says nothing about the lines, so a broken one hides none.
+            Ask::Record(before) => Some(record(&mut self.source, titles, *before)),
+            Ask::CheckAgain => {
+                self.source.check_again();
+                Some(Value::Null)
+            }
+        }
+    }
+
+    /// The detail of a server. It holds the reason and no state when no state can be shown.
     fn detail(&mut self, question: &Question, library: &Library) -> Option<Value> {
         fn hidden(why: Hidden) -> Option<Value> {
             Some(json!({"trouble": trouble(why)}))
@@ -551,10 +578,7 @@ mod tests {
     #[test]
     fn a_question_without_an_answer_ends() {
         let (follow, asked) = Follow::new();
-        let question = Question {
-            server: "x".to_string(),
-            check: None,
-        };
+        let question = Ask::Record(None);
         for _ in 0..QUESTIONS {
             assert_eq!(follow.ask(question.clone(), Duration::from_millis(5)), None);
         }

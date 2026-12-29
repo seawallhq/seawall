@@ -1,6 +1,6 @@
 # Open the page
 
-You open the page in your browser, for yourself, with `seawall web`. It shows your servers, what is wrong with them, since when, and what you can do. It changes nothing. Check servers, and approve and undo fixes, in the terminal with the commands of [agents.md](agents.md).
+You open the page in your browser, for yourself, with `seawall web`. It shows your servers, what is wrong with them, since when, and what you can do. It also shows the lines of the record, and whether the record is whole. It changes nothing. Check servers, and approve and undo fixes, in the terminal with the commands of [agents.md](agents.md).
 
 ## Start the page
 
@@ -18,7 +18,7 @@ If the command says `page_missing`, your `seawall` was built without the page. B
 
 *   **Reload.** The page stays open in the same tab after a reload.
 *   **A new address.** Press Enter in the terminal. The old address and the open page stop working. After Ctrl-D, Enter does nothing, and the program says so. Then press Ctrl-C and run `seawall web` again.
-*   **An end by itself.** The page stops working 8 hours after you last loaded it. It stops after 12 hours in any case.
+*   **An end by itself.** The page stops working 8 hours after you last loaded it. A new check of the record starts the 8 hours again. It stops after 12 hours in any case.
 *   **The end.** Select "End this session" on the page, or press Ctrl-C in the terminal. Then close the tab.
 *   **No answer.** If Seawall does not answer for 30 seconds, the page says so. The session can still be open. Press Ctrl-C in the terminal, then close the tab. If `seawall web` runs in the background, run `fg` first.
 
@@ -86,11 +86,11 @@ One row of the list is always selected, and the keys for a row work on it. No ke
 
 | Key | What it does |
 | --- | --- |
-| J and K, or ↓ and ↑ | Select the next or the previous row. On the screen of a server, go to the next or the previous problem. If there is none, scroll the page |
-| Enter | Open the row |
+| J and K, or ↓ and ↑ | Select the next or the previous row. On the screen of a server, go to the next or the previous problem. On the screen of the record, go to the next or the previous line. If there is none, scroll the page |
+| Enter | Open the row. On a line of the record, open its server |
 | Space | Open or close peek, a short look at the row beside the list. While peek is open, J and K change the row that it shows |
 | → and ← | Show or hide the problems of a server |
-| Esc | Close what is open. If nothing is open, clear the search and the filter. On another screen, go back to the row that you came from |
+| Esc | Close what is open. If nothing is open, clear the search and the filter. On older lines of the record, go to the newest ones. On another screen, go back to the row that you came from |
 | / | Search. On another screen, open the command menu |
 | Cmd K or Ctrl K | Open the command menu. Type a server, a problem or an action, and press Enter |
 | F | Filter the list |
@@ -143,24 +143,48 @@ A title that starts with one of these words names the good state: `Not known:`, 
 
 ## Find the line of a fact
 
-Small text such as "line 4,211" follows each fact. The fact comes from the line of the record with this number. In the record files, the number is `seq`. To check the record itself, run `seawall evidence verify`, as [agents.md](agents.md) describes.
+Small text such as "line 4,211" follows each fact. The fact comes from the line of the record with this number. In the record files, the number is `seq`.
 
 *   "lines 663 to 2,533" names the first and the last line behind a count or a time.
 *   "run that ended at line 486" names the end of a complete check of the server.
 *   "from the scope file" and "from the check library" name another source than the record.
 *   "no line in the record" means that the record says nothing about it.
 
+## Read the record
+
+The record holds a line for each thing that Seawall did or found. Select "Record" at the side to read it. The newest line is at the top, and "Older lines" at the end goes 100 lines back.
+
+Each line has its time, its number, one sentence, its server and the start of its fingerprint. A name in front of the sentence means that this person did it. A line about a result names nobody. The thin branch beside the line shows a fix, from its approval to its end. The tick stands only where the record says that the fix was kept.
+
+The word at the top says how the record is:
+
+| Word | Meaning |
+| --- | --- |
+| Complete | Seawall read every line, and each one fits the line before it |
+| Broken | A line does not fit, or a line that the page knew is gone |
+| Not known | Seawall still reads the record, cannot read it, or gives no answer |
+
+"Complete" cannot show that somebody cut the end of the record or wrote a whole new one. Only a fingerprint that you keep on another machine shows that. Copy the last fingerprint from the page. The commands under "Check without this page" make a copy of the record and a file with its fingerprint. The page runs no command.
+
+To read every line again, select "Check the whole record again". The page shows no state until that is done. The check changes nothing on your servers.
+
+### If the record is broken
+
+The page shows the lines before the break and nothing after it. Be careful with the last line that it shows. An edited line still fits the line before it, and only the next line shows the edit. So the last line can be the changed one.
+
+The page also lists what to do, in order. Keep the damaged record, because it can be evidence. When you have a new record, start `seawall web` again, because the open page takes only the old one.
+
 ## When the page shows no state
 
 | What the page says | Meaning | What to do |
 | --- | --- | --- |
 | Seawall does not answer | The gateway does not run or does not take a connection. The rows show the last states that the record has. Each line ends where the gateway last answered | Run the command that the page shows |
-| The record is broken | A line of the record does not fit the one before it, or cannot be read. The page hides every state, because it cannot trust one | Run `seawall evidence verify`, as [agents.md](agents.md) describes. When the record is whole again, start `seawall web` again |
-| Line N of the record is gone | The record is whole, but it ends before a line that the page has seen | Find out who changed the record. Then start `seawall web` again |
+| The record is broken | A line of the record does not fit the one before it, or cannot be read. The page hides every state, because it cannot trust one | Select "See what to do". It opens the record with the steps |
+| Line N of the record is gone | The record is whole, but it ends before a line that the page has seen | Find out who changed the record. Then start `seawall web` again. The new start does not know the lost line and shows the record as complete |
 | Seawall cannot read the record, or the scope file | The text after it gives the reason. The page tries again by itself | Correct the reason, for example the permissions of the file |
 | Older lines are still being read | The page has read the last 30 days and goes on with the older lines. A server that has no check in those days has no state yet | Wait |
 
-A note says when the newest line of the record is gone. The gateway takes back a line that the disk refuses. A person who can write to the record can cause the same note.
+A note says when the newest line of the record is gone. The gateway takes back a line that the disk refuses. A person who can write to the record can cause the same note. It stays until you stop `seawall web`, also after a new check of the record.
 
 If a server is not in the scope file, its screen says "Seawall does not know this address."
 

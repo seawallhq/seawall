@@ -1,0 +1,9 @@
+{
+  "all": true,
+  "names": [],
+  "role": "approver",
+  "servers": [],
+  "trouble": {"kind":"scope","reason":"line 3: the profile \"strikt\" is not known"},
+  "user": "anna",
+  "version": "saved-1"
+}

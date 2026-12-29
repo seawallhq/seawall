@@ -4,16 +4,21 @@ import { changed, look, PEEK_MS, seen, wanted } from "./detail";
 import { Icon, Keys, Sign } from "./icon";
 import { forgetLayer, layerLeft, MENU_KEY, onKey, onList, openLayer, waiting } from "./keys";
 import { Layers } from "./layers";
+import { RecordLead, RecordScreen, RecordState } from "./lines";
 import { peekLeft, setPeek } from "./list";
 import { changeMode, mode, otherMode } from "./mode";
-import { type Asked, PLACES, place, SERVERS, serverHash } from "./places";
+import { type Asked, onRecord, type Place, PLACES, place, RECORD, SERVERS, serverHash } from "./places";
 import { Peek, peekHides } from "./peek";
 import { CheckTitle, Problem } from "./problem";
+import { lookAtRecord, recordChanged, wantedRecord } from "./record";
 import { Server, serverState } from "./server";
 import { focusRow, keepFocus, Lead, Narrow, Patterns, RangeButtons, Servers, Strips } from "./servers";
 import { end, session } from "./session";
 import { shared, version } from "./state";
 import { footText, NO_ANSWER, troubleText } from "./words";
+
+/** The person is on a screen that belongs to this place. */
+const below = (item: Place) => (item === SERVERS && place().of !== undefined) || (item === RECORD && place().before !== undefined);
 
 function SideBar() {
   return (
@@ -35,7 +40,7 @@ function SideBar() {
       <nav aria-label="Main">
         <For each={PLACES}>
           {(item) => (
-            <a href={item.hash} aria-current={place() === item ? "page" : item === SERVERS && place().of ? "true" : undefined}>
+            <a href={item.hash} aria-current={place() === item ? "page" : below(item) ? "true" : undefined}>
               <Icon name={item.icon} />
               <span class="word">{item.title}</span>
             </a>
@@ -217,8 +222,10 @@ const TEXTS = {
 export function App() {
   const open = () => session().is === "open";
   const list = () => open() && place() === SERVERS;
+  const record = () => open() && onRecord();
   const detail = () => (open() ? place().of : undefined);
   createEffect(createMemo(wanted), (path) => void look(path, place().of ? 0 : PEEK_MS));
+  createEffect(createMemo(wantedRecord), (path) => void lookAtRecord(path));
   createEffect(layerLeft, (left) => void (left && forgetLayer()));
   createEffect(peekLeft, (left) => void (left && setPeek(false)));
   createEffect(
@@ -232,7 +239,10 @@ export function App() {
       };
     },
   );
-  createEffect(version, changed);
+  createEffect(version, () => {
+    changed();
+    recordChanged();
+  });
   createEffect(mode, (now) => {
     document.documentElement.dataset.theme = now;
   });
@@ -265,7 +275,13 @@ export function App() {
           <Show when={list()}>
             <Lead />
           </Show>
+          <Show when={record()}>
+            <RecordLead />
+          </Show>
           <div class="grow" />
+          <Show when={record()}>
+            <RecordState />
+          </Show>
           <Show when={onList()}>
             <Narrow onFilter={() => openLayer("filter")} />
           </Show>
@@ -281,8 +297,12 @@ export function App() {
         <Show when={detail() && place().hash} keyed>
           <Detail />
         </Show>
-        <p class={["empty", { none: list() || detail() !== undefined }]} role="status">
-          <span>{list() || detail() ? "" : TEXTS[session().is]}</span>
+        {/* A new part of the record begins at its top too. */}
+        <Show when={record() && place().hash} keyed>
+          <RecordScreen />
+        </Show>
+        <p class={["empty", { none: list() || record() || detail() !== undefined }]} role="status">
+          <span>{list() || record() || detail() ? "" : TEXTS[session().is]}</span>
         </p>
       </main>
       <Peek />

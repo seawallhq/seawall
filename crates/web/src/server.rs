@@ -20,7 +20,7 @@ use serde_json::{Value, json};
 
 use crate::caller;
 use crate::detail::Question;
-use crate::follow::{Follow, Paths};
+use crate::follow::{Ask, Follow, Paths};
 use crate::page::{File, Page};
 use crate::request::{Fault, Field, Head, Method, Timed, read_head};
 use crate::session::{CodeAnswer, Sessions, now};
@@ -79,7 +79,7 @@ pub(crate) struct Settings {
     pub(crate) close: Duration,
     /// The time that a request waits for news. The page gives up after 30 seconds.
     pub(crate) wait: Duration,
-    /// The time that a request waits for the detail of a server.
+    /// The time that a request waits for an answer from the thread of the record.
     pub(crate) detail: Duration,
 }
 
@@ -94,6 +94,10 @@ pub(crate) enum Action {
     /// The detail of one server. Its path in the list of routes ends with `/`, and the name of the
     /// server follows. With `check`, it has the detail of that check too.
     Server,
+    /// The newest lines of the record. With `before`, the lines before that one.
+    Record,
+    /// Reads the whole record again.
+    CheckRecord,
     /// Ends the session.
     End,
 }
@@ -110,7 +114,8 @@ pub(crate) struct Route {
 /// may come: those need the terminal.
 ///
 /// Every request with a valid key counts as an action of the person and keeps the session alive, but
-/// not one with `since` and not one for a server: the page sends those by itself.
+/// not one with `since`, not one for a server and not one for lines of the record: the page sends
+/// those by itself.
 pub(crate) fn routes(page: &Page) -> Vec<Route> {
     let route = |method, path: &str, action| Route {
         method,
@@ -121,6 +126,8 @@ pub(crate) fn routes(page: &Page) -> Vec<Route> {
         route(Method::Post, SESSION_PATH, Action::Session),
         route(Method::Get, STATE_PATH, Action::State),
         route(Method::Get, SERVER_PATH, Action::Server),
+        route(Method::Get, RECORD_PATH, Action::Record),
+        route(Method::Post, "/api/record/check", Action::CheckRecord),
         route(Method::Post, "/api/end", Action::End),
     ];
     for file in &page.files {
@@ -136,6 +143,7 @@ pub(crate) fn routes(page: &Page) -> Vec<Route> {
 const SESSION_PATH: &str = "/api/session";
 const STATE_PATH: &str = "/api/state";
 const SERVER_PATH: &str = "/api/server/";
+const RECORD_PATH: &str = "/api/record";
 
 #[derive(Debug)]
 struct Shared {
@@ -398,7 +406,7 @@ fn answer(shared: &Shared, input: &mut Timed, twice: &mut bool) -> Result<Answer
         };
         let mut sessions = shared.sessions();
         let good = match asks {
-            Asks::Since(_) | Asks::Server(_) => sessions.alive(own_key, now()),
+            Asks::Since(_) | Asks::Server(_) | Asks::Record(_) => sessions.alive(own_key, now()),
             Asks::Nothing => sessions.action(own_key, now()),
         };
         if !good {
@@ -420,7 +428,7 @@ fn answer(shared: &Shared, input: &mut Timed, twice: &mut bool) -> Result<Answer
         Action::Session => Answer::json(&json!({"key": new_key.ok_or(NO)?})),
         Action::State => {
             let list = match asks {
-                Asks::Nothing | Asks::Server(_) => shared.follow.all(),
+                Asks::Nothing | Asks::Server(_) | Asks::Record(_) => shared.follow.all(),
                 Asks::Since(since) => {
                     // A request with news waiting for it needs no place. So a page that is loaded
                     // again and again gets its news while the old connections still hold the places.
@@ -443,16 +451,17 @@ fn answer(shared: &Shared, input: &mut Timed, twice: &mut bool) -> Result<Answer
             let Asks::Server(question) = asks else {
                 return Err(Fault::Status(404));
             };
-            let answer = shared.follow.ask(question, shared.settings.detail);
-            // The session can end during the wait.
-            if !shared.sessions().alive(own_key, now()) {
-                return Err(NO);
-            }
-            match answer {
-                Some(Some(detail)) => Answer::json(&detail),
-                Some(None) => return Err(Fault::Status(404)),
-                None => return Err(Fault::Status(503)),
-            }
+            Answer::json(&ask(shared, own_key, Ask::Detail(question))?)
+        }
+        Action::Record => {
+            let Asks::Record(before) = asks else {
+                return Err(Fault::Status(404));
+            };
+            Answer::json(&ask(shared, own_key, Ask::Record(before))?)
+        }
+        Action::CheckRecord => {
+            ask(shared, own_key, Ask::CheckAgain)?;
+            Answer::bare(204)
         }
         Action::End => {
             shared.sessions().end(own_key);
@@ -462,15 +471,30 @@ fn answer(shared: &Shared, input: &mut Timed, twice: &mut bool) -> Result<Answer
     })
 }
 
+/// The answer of the thread of the record.
+fn ask(shared: &Shared, own_key: &str, question: Ask) -> Result<Value, Fault> {
+    let answer = shared.follow.ask(question, shared.settings.detail);
+    // The session can end during the wait.
+    if !shared.sessions().alive(own_key, now()) {
+        return Err(NO);
+    }
+    match answer {
+        Some(answer) => answer.ok_or(Fault::Status(404)),
+        None => Err(Fault::Status(503)),
+    }
+}
+
 /// What the address of a request asks for beside its route.
 enum Asks<'a> {
     Nothing,
     /// The news since this version.
     Since(&'a str),
     Server(Question),
+    /// The lines of the record before this one, or the newest.
+    Record(Option<u64>),
 }
 
-/// The path of the route of a request, and what the address asks for. Only two routes have a query, and
+/// The path of the route of a request, and what the address asks for. Only three routes have a query, and
 /// each one in one form, so every other `?` stays a part of the path and finds no route. A name in the
 /// address is only compared with the names that the program knows.
 fn split(target: &str) -> (&str, Asks<'_>) {
@@ -482,6 +506,17 @@ fn split(target: &str) -> (&str, Asks<'_>) {
         && form(since, 64, b"-")
     {
         return (STATE_PATH, Asks::Since(since));
+    }
+    if target == RECORD_PATH {
+        return (RECORD_PATH, Asks::Record(None));
+    }
+    // 16 digits always fit into the number.
+    if let Some((RECORD_PATH, before)) = target.split_once("?before=")
+        && (1..=16).contains(&before.len())
+        && before.bytes().all(|b| b.is_ascii_digit())
+        && let Ok(before) = before.parse()
+    {
+        return (RECORD_PATH, Asks::Record(Some(before)));
     }
     if let Some(rest) = target.strip_prefix(SERVER_PATH) {
         let (server, check) = match rest.split_once("?check=") {
