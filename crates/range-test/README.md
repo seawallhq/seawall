@@ -985,6 +985,8 @@ The case compares `seawall-setup` ([crates/setup](../setup/README.md)) with the 
 It runs on the planted machines, all at the same time.
 
 First it saves the install of the machine and removes it with the commands of `seawall uninstall`.
+Until its end, it also closes `/etc/shadow` to other accounts.
+A planted machine has that file open, and an open file needs no part 2 to be read.
 Then it goes through the nine end states: nothing, and part 1 with each choice of the other three.
 It reaches each one in two ways:
 

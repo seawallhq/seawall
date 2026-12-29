@@ -9,3 +9,6 @@ mkdir -p "$1/accounts"
 for file in passwd group shadow gshadow; do cp -p "/etc/$file" "$1/accounts/$file"; done
 systemctl is-enabled seawall-firewall.service >"$1/boot-unit" || true
 : >"$1/saved"
+# A planted machine has this file open to every account. The check service could then read it without the
+# part for it, and the case is about a closed one. restore.sh puts the saved mode back.
+chmod o= /etc/shadow
