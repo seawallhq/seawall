@@ -348,6 +348,11 @@ impl Scanner {
 }
 
 impl Lines {
+    /// The check lines without those of the checks outside the profile, which are in no count.
+    pub fn of_profile(&self) -> impl Iterator<Item = (&String, &CheckLine)> {
+        self.checks.iter().filter(|(_, line)| !line.outside_profile)
+    }
+
     /// Takes the next line of the target.
     fn add(&mut self, line: &TargetLine, seq: u64) {
         match line {
@@ -400,6 +405,9 @@ pub fn entry(
     let mut findings = Vec::new();
     for (id, line) in &lines.checks {
         accepted &= counts_as_accepted(line, &lines.checks, &Covers::default());
+        if line.outside_profile {
+            continue;
+        }
         let check = library.check(id);
         let exposure = check.map_or(UNKNOWN, |c| c.exposure());
         count(
@@ -816,6 +824,24 @@ mod tests {
             let (targets, exit) = report(&lines, &["web-1"]);
             assert_eq!(exit, want, "{state}");
             assert_eq!(targets[0]["by_area"]["packages"], counts(0, 0, 0, 1));
+        }
+    }
+
+    #[test]
+    fn a_required_check_outside_the_profile_is_in_no_count() {
+        for (state, want) in [("clean", 0), ("finding", 0), ("check_failed", 1)] {
+            let mut lines = complete("r1", "web-1", &[(LOGIN, state), (PACKAGE, "not_checked")]);
+            lines[1]["outputs"]["profile"] = json!("requirement");
+            lines[2]["outputs"]["reason"] = json!("requirement_not_met");
+            lines[2]["outputs"]["requirement"] = json!(LOGIN);
+            let (targets, exit) = report(&lines, &["web-1"]);
+            assert_eq!(exit, want, "{state}");
+            assert_eq!(targets[0]["findings"], json!([]), "{state}");
+            assert_eq!(
+                targets[0]["by_area"],
+                json!({ "packages": counts(0, 0, 0, 1) }),
+                "{state}"
+            );
         }
     }
 

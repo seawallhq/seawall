@@ -337,7 +337,7 @@ The change that builds a part of this table deletes its row.
 | `xtask release-check` | "Testing" | not built yet |
 | The tests of the area files | "Testing" | not built yet |
 | The switches `SEAWALL_TEST_FAULT` and `SEAWALL_TEST_WATCH_INTERVAL_SECONDS` of the Cargo feature `test-faults`, and the second gateway of `seawall-range-test` | "Testing" | not built yet |
-| The plant actions that `crates/checks/src/plants.rs` refuses, the password `locked`, and variants other than `dpkg-unreadable`, `ufw-allow-ssh`, `two-managers`, `no-cron-allow`, `os-release-old`, `pam-modules-off` and `two-time-daemons` | "Range formats" | not built yet |
+| The plant actions that `crates/checks/src/plants.rs` refuses, the password `locked`, and variants other than `dpkg-unreadable`, `ufw-allow-ssh`, `two-managers`, `no-cron-allow`, `os-release-old`, `pam-modules-off`, `two-time-daemons` and `one-file-system` | "Range formats" | not built yet |
 | The drift image, `up.sh --drift` and the weekly drift job | "Keeping checks true to the distribution", "Range formats", "Verification Plan" | not built yet |
 
 The changes against the base design:
@@ -1449,6 +1449,10 @@ These facts have limits:
     `mount_persisted` prints only the options that are written, so a check for an implied one gives a false finding.
 *   A line with `x-systemd.automount` gives `none` for `mount_persisted`, and `mount` shows the type `autofs` until the first use.
     Both are false findings.
+*   A ZFS dataset that ZFS mounts itself, such as through `zfs-mount.service`, has no unit file and no line of `/etc/fstab`.
+    `mount_persisted` then gives `none`, although the dataset comes back with its options at each boot, so a check of an option gives a false finding.
+    The advice of these checks names `zfs set`, because a line of `/etc/fstab` for such a dataset fails at the boot.
+*   `mount` gives `not-separate` for a folder that does not exist, such as `/var/log/audit` without auditd.
 *   Another unit can want the mount and still not start at boot, or want it through a link in `/run`.
     `mount_persisted` then gives options although the boot does not mount, except for a disabled mount unit.
 *   In a system container, the container manager mounts `/dev/shm`, and `mount_persisted dev_shm` does not see its options.
@@ -2439,7 +2443,7 @@ For each area: the number of checks, the facts, the reversible steps, the human-
 | `logging` | 10 | `config_value`, `unit` | `config_set` of `journald` (`Storage`, `Compress`, `ForwardToSyslog`), `service_enable` of `rsyslog` and `logrotate-timer`, `service_disable` of `journal-remote` | The remote log host: the site's |
 | `audit` | 36 | `audit_status`, `audit_ruleset`, `audit_ruleset_persisted`, `config_value`, `kernel_cmdline`, `unit` | `audit_rules_add`, `config_set` of `auditd` (`max_log_file`, `max_log_file_action`), `service_enable` | Installing `auditd`: a package change. Immutable rules: only a reboot reverses them. Rules for privileged commands: per target, from its setuid files. Actions that halt the system or mail an administrator: an availability decision and the site's mail. `audit=1` and `audit_backlog_limit` at boot: they need a reboot |
 | `cron` | 11 | `file_meta`, `glob_meta`, `unit`, `package_version` | `file_restrict`, `glob_restrict`, `service_enable` of `cron` | `cron.allow` and `at.allow`: the people are the site's. A user who is not listed can no longer change their cron jobs or schedule an `at` job |
-| `mounts` | 26 | `mount`, `mount_persisted` | `mount_option_add`, if A2 holds | A separate partition for `/tmp`, `/var`, `/var/tmp`, `/var/log`, `/var/log/audit` or `/home`: no reverse. Until A2 is checked, the option checks are human-only too |
+| `mounts` | 26 | `mount`, `mount_persisted` | `mount_option_add`, if A2 holds | A separate partition for `/tmp`, `/var`, `/var/tmp`, `/var/log`, `/var/log/audit` or `/home`: no reverse. The helper does not perform `mount_option_add` yet, so the option checks are human-only too |
 | `firewall` | 8 | `firewall_input`, `listening_ports`, `listening`, `seawall_tables` | `firewall_default_drop`, `firewall_restrict_port` | A target with ufw or firewalld active: advice in that tool's terms |
 | `boot` | 18 | `os_release`, `file_meta`, `grub_password`, `kernel_cmdline`, `banner`, `apparmor`, `limits`, `config_value`, `package_version`, `sysctl`, `apt_setting`, `apt_sources_unsigned` | `file_restrict` of `grub.cfg`, `config_set` of `coredump` and a `limits.d` drop-in | The upgrade of a release without security updates: a person's project. The bootloader password: a secret. AppArmor at boot and enforce mode: a reboot, and enforce mode can stop a program. Banner text: the site's legal text. Automatic security updates: they upgrade packages |
 | `packages` | 5 | [check_library_advisories.md](check_library_advisories.md) | None | Upgrades are a non-goal |
@@ -2538,7 +2542,7 @@ A read is complete or failed, and partial only when the helper cuts the entry of
     A run counts only when the target's host, port and host key in it are those of the scope file, so a new machine under an old name has no complete run.
     `status` without `corr`, `report`, `fix_plan` and the re-test timer read the current state.
     So a profile change takes effect at once: the state is that of the latest complete run of the new profile, and there is none until such a run completes.
-    The lines of checks that are not in the profile do not count.
+    The lines of checks that are not in the profile, those with the profile `requirement`, are in no count and no finding of `report` and of the page.
     `report` gives the lines by area and by exposure, and the findings in the order of their exposure: `initial-access`, `privilege-escalation`, `detection`, `hardening`.
     A gate line, a target line or no complete run stands as `no_checks` with its state and reason.
 *   **Re-test.** The base design's re-test timer re-runs the checks behind closed findings and open findings that only a person can fix.
@@ -2554,9 +2558,11 @@ A line counts as accepted when it is:
 
 *   `clean`;
 *   `finding` with an exception that covers every one of its items ([check_library_profiles.md](check_library_profiles.md));
+*   `finding` of a required check outside the profile, whose line has the profile `requirement`, because the profile leaves that check out on purpose;
 *   `not_checked` with `requirement_not_met`, when the required check itself counts as accepted.
 
-Every other line gives 1: `finding` without a full exception, `check_failed` (with any reason, `deadline` included), and `not_checked` with `scan_incomplete` or `helper_too_old`.
+So a check whose requirement is a finding outside the profile counts as accepted, and stays `not_checked`.
+Every other line gives 1: any other `finding`, `check_failed` (with any reason, `deadline` included), and `not_checked` with `scan_incomplete` or `helper_too_old`.
 A check of another distribution writes no line and does not count.
 The rule is one function, `counts_as_accepted(line, target_state, covers)` in `crates/checks`, which the gateway calls at answer time for every answer, with the exceptions active at that moment.
 So an exception that expires or is removed makes its finding count again from the next answer, and an exception added after the last run counts at once.
@@ -2860,7 +2866,7 @@ Ubuntu 26.04 LTS adds three machines.
     QEMU of RHEL and its rebuilds has no device `loader`, so `up.sh` asks QEMU first, and starts the machines without the devices and with a line on standard error when there is none.
     The devices can go when no range host has a firmware of that release without the upstream fix, edk2 commit `e4f99a85`, which edk2-stable202602 has.
 *   **`range/plants.toml`.** One `[[plant]]` per check id, with optional `distributions` and `variant`, `planted` and `clean` (lists of actions) and `values` (per read, `planted_value` and `clean_value`, which `plant_tests.rs` evaluates), or `not_on_range` with its reason and `values` only.
-    The actions are a closed list: `write_file` (path, content, mode, owner, group), `append_line` (path, line), `chmod` (path, mode), `set_field` (path, name, field, value), `chown`, `remove` (path), `sysctl` (key, value), `systemctl` (verb `enable-now`, `disable`, `disable-now`, `try-reload-or-restart`, `mask-now` or `unmask`, unit), `useradd` (name, uid, shell, password `empty` or `locked`), `groupadd` (name), `install_package` (name, snapshot version), `remove_package` (name), which purges a package that the image has, `modprobe` (module), `second_disk` (mount point, file system, options), `boot_kernel` (version), `create_files` (folder, count), `move_aside` (path), `crash_unit` (name, seconds).
+    The actions are a closed list: `write_file` (path, content, mode, owner, group), `append_line` (path, line), `chmod` (path, mode), `set_field` (path, name, field, value), `chown`, `remove` (path), `sysctl` (key, value), `systemctl` (verb `enable-now`, `disable`, `disable-now`, `try-reload-or-restart`, `mask-now` or `unmask`, unit), `useradd` (name, uid, shell, password `empty` or `locked`), `groupadd` (name), `install_package` (name, snapshot version), `remove_package` (name), which purges a package that the image has, `modprobe` (module), `second_disk` (folder, options), `boot_kernel` (version), `create_files` (folder, count), `move_aside` (path), `crash_unit` (name, seconds).
     Its loader is `crates/checks/src/plants.rs`.
     The loader refuses by name the actions of its list `NOT_BUILT` and the password `locked`.
     It also refuses an unknown key at any level and a value that the fact cannot print.
@@ -2870,7 +2876,7 @@ Ubuntu 26.04 LTS adds three machines.
     `set_field` changes one field of each entry of a name in `/etc/passwd`, `/etc/shadow` or `/etc/group`, such as the password of `root`, and the file keeps its owner and mode.
     The loader refuses another file, field 1, which is the name, a field that the file does not have, and a value with a colon, a backslash or a control character.
     The plant script fails when no entry has the name.
-    A variant's plant has `planted` actions only, and a read of it without `planted_value` fails on the variant.
+    A variant's plant has `planted` actions only or no action, and a read of it without `planted_value` fails on the variant.
     The plants of a variant run before the first plant that writes an entry of `/etc/passwd`, `/etc/shadow` or `/etc/group`, because an odd entry can stop the scripts of a package.
     The variant `dpkg-unreadable` of `package-below-fixed` installs the planted version, then appends a line without a colon to `/var/lib/dpkg/status` with `append_line`.
     That line is not a dpkg field, so `dpkg-query` exits 2 and the check is `check_failed` with `read_failed`, as is every other check that reads `package_version`, except `ssh-x11-forwarding-off` and `boot-auto-security-updates`.
@@ -2890,6 +2896,14 @@ Ubuntu 26.04 LTS adds three machines.
     The variant `two-time-daemons` plants `time-one-daemon` and `time-chrony-maxpoll`: a stand-in `chrony.service` runs beside systemd-timesyncd, and `chrony.conf` has a server line with `maxpoll 12`.
     Both checks are `not_on_range` on the base planted machines, because no time daemon runs there and no server is set.
     On this variant, `time-daemon-active` and `time-servers-set` are clean, and so is `time-synchronised`, because the setup waits for the clock.
+    The variant `one-file-system` plants the `-separate` checks of the mounts but `mount-dev-shm-separate`: its plants have no action, so nothing is mounted from the second disk.
+    These checks are `not_on_range` on the base planted machines, because the checks of the options need the mounts there.
+    On Debian 13, the image mounts `/tmp`, so the checks of `/tmp` keep their base plants and `mount-tmp-separate` has no plant.
+    `second_disk` puts a folder on the second disk of the machine and mounts it from there with the options, which can be `nodev`, `nosuid` and `noexec`.
+    The folder is `/var`, `/var/log`, `/var/log/audit`, `/var/tmp`, `/home` or `/tmp`.
+    The disk has one ext4 file system, and each mount is a bind line in `/etc/fstab`, so the images need no partition tool and the mounts come back after a reboot.
+    A plant that repeats the action of another with the same options changes nothing, and any other line for the folder in `/etc/fstab` stops the script.
+    The plants of the mounts come first in the file, each folder before the folders below it, because a mount hides the files that another plant wrote before.
     The plant of a check with a pattern lists its `distributions`, each an exact release, and the loader refuses it without them.
 *   **`checks-library/expected/<distribution>.toml`.** One `[expected]` table of `"<check id>" = "<state>"`.
     `seawall-range-test --bless-expected` writes it from a range run, for review in the pull request.
@@ -2900,10 +2914,11 @@ Ubuntu 26.04 LTS adds three machines.
     Between the two, it checks on every machine that `/dev/log` is a socket and that a line written to it reaches the journal, and stops the setup when it does not.
     Where systemd-timesyncd runs, so on each clean and default machine, it also waits up to 120 seconds for the first answer of a time server, because `time-synchronised` is a finding until then.
     Without an answer, it stops the setup.
-    `second_disk = true` makes `up.sh` attach an empty 1 GiB raw disk image from the run folder.
+    `second_disk = true` makes `up.sh` attach an empty raw disk image of 4 GiB from the run folder, a sparse file, with the serial `seawall-disk2`.
+    Each clean and planted machine sets it, and the default machines do not.
     `boot_kernel` makes `provision.sh` install that kernel from the snapshot, make it the boot default and reboot once, and run again from a systemd unit after the reboot.
     `up.sh` waits for the second boot.
-    No machine sets `second_disk` or `boot_kernel` yet.
+    No machine sets `boot_kernel` yet.
 *   **Package sources.** The signed package lists of the image's `apt_snapshot` decide the version and the hash of every package.
     For each image with a `codename`, `range/package-lists.sh` gets the lists once for all machines and keeps them in the range folder, where a later start uses whole files without a download: `InRelease` from the snapshot archive, and each list by the SHA-256 that `InRelease` gives, from the distribution's normal archive first and the snapshot archive second.
     `range/up.sh` copies them to the seed as the folder `lists`.
@@ -2932,7 +2947,7 @@ Ubuntu 26.04 LTS adds three machines.
 *   **Area files and defaults.** An area's shared distributions, profiles and exposure are written once.
 *   **Shared reads.** The cost on a target grows with distinct facts, not with checks.
 *   **A cap on untested checks.** At most 5% of the catalogue's 342 checks carry `not_on_range` and have no variant that plants them.
-    Today the catalogue marks 20 checks, and a variant plants 8 of them.
+    Today the catalogue marks 26 checks, and a variant plants 14 of them.
     The other 12 are 3.51%.
     A test of `plant_tests.rs` fails when more than 5% of the checks of the library have `not_on_range` and no variant that plants them.
 

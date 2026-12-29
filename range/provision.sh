@@ -263,9 +263,9 @@ wait_clock() {
   done
 }
 
-# The seed, read-only, from up.sh. After a reboot its device can come up after this script starts. apt reads
-# the lists on it as the user _apt.
-seed=$stage/seed
+# The seed, read-only, from up.sh. It is not below /var, because a plant can mount another /var. After a
+# reboot its device can come up after this script starts. apt reads the lists on it as the user _apt.
+seed=/run/seawall-range-seed
 mount_seed() {
   i=0
   until [ -e /dev/disk/by-label/CIDATA ]; do

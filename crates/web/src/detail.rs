@@ -89,11 +89,14 @@ fn system_line(server: &Server) -> Option<u64> {
     lines.seqs.values().max().copied().or(target)
 }
 
+/// The line of a check of the profile. A required check outside the profile has none here.
 fn line_of<'a>(own: &'a Own, check: &str) -> Option<&'a CheckLine> {
-    own.server.as_ref()?.lines.checks.get(check)
+    let line = own.server.as_ref()?.lines.checks.get(check)?;
+    (!line.outside_profile).then_some(line)
 }
 
 fn seq_of(own: &Own, check: &str) -> Option<u64> {
+    line_of(own, check)?;
     own.server.as_ref()?.lines.seqs.get(check).copied()
 }
 
@@ -274,7 +277,10 @@ fn own_server(own: &Own) -> Value {
         [line] => Some(explained(own.library, &line.check)),
         _ => None,
     };
-    let lines = server.lines.seqs.values();
+    let lines = server.lines.of_profile();
+    let lines: Vec<&u64> = lines
+        .filter_map(|(check, _)| server.lines.seqs.get(check))
+        .collect();
     let more = json!({
         "word": lane::name(server.word),
         "old": server.old,
@@ -287,7 +293,7 @@ fn own_server(own: &Own) -> Value {
         "looked": last_look(own),
         "tried": last_try(own, server),
         "system": {"from": "none"},
-        "count": with(own.count(server), ends(lines)),
+        "count": with(own.count(server), ends(lines.into_iter())),
         "problems": problems.iter().map(|line| part(own, line)).collect::<Vec<_>>(),
         "not_known": not_known(own, server, &parts),
         "only": only,
@@ -336,7 +342,7 @@ fn not_known(own: &Own, server: &Server, parts: &[&CheckLine]) -> Value {
     let failed = parts.iter().filter(|l| l.state == State::CheckFailed);
     let mut not_checked = Vec::new();
     let mut not_needed = Vec::new();
-    for (check, line) in &server.lines.checks {
+    for (check, line) in server.lines.of_profile() {
         match line.state {
             State::NotChecked | State::Skipped if own.wrong.contains(line) => {
                 not_checked.push(entry(line));
@@ -387,7 +393,7 @@ fn area_of<'a>(library: &'a Library, check: &str) -> &'a str {
 /// The areas of the checks that the state of the server has, the worst one first.
 fn areas(own: &Own, server: &Server) -> Vec<Value> {
     let mut areas: BTreeMap<&str, Vec<(Word, u64)>> = BTreeMap::new();
-    for (check, line) in &server.lines.checks {
+    for (check, line) in server.lines.of_profile() {
         let word = match line.state {
             State::Finding => Word::Problem,
             State::CheckFailed => Word::CheckFailed,
@@ -552,6 +558,7 @@ fn problem(own: &Own, check: &str, fold: &Fold, scope: &Scope) -> Value {
         reason: None,
         items: Vec::new(),
         requirement: None,
+        outside_profile: false,
     };
     let line = line_of(own, check);
     let since = line.map_or(lane.since, |line| own.part_since(line, &lane));

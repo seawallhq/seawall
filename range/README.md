@@ -30,7 +30,7 @@ Each forward on `127.0.0.1` goes to port 22 of its machine. Each planted machine
 The files:
 
 *   `machines.toml`: the cloud images, the planted package and the machines. Each machine has a distribution and a role, and each planted machine has an address. The header comment lists the keys of a machine. "How a machine is provisioned" describes the optional keys `second_disk` and `boot_kernel`, and "Move a pin" describes the keys of an image. The advisory pins of an image are for `seawall-library advisories-fixture` ([crates/library-tool](../crates/library-tool/README.md)), which writes a fixed set of advisory data. No case of the range test reads that data (not built yet).
-*   `plants.toml`: the plants of "What is planted where" in the check library's format, for each check and distribution, and the variants `dpkg-unreadable`, `ufw-allow-ssh`, `two-managers`, `no-cron-allow`, `os-release-old`, `pam-modules-off` and `two-time-daemons`. `seawall-library plants` ([crates/library-tool](../crates/library-tool/README.md)) writes them as the plant script of a machine, and `provision.sh` runs that script.
+*   `plants.toml`: the plants of "What is planted where" in the check library's format, for each check and distribution, and the variants `dpkg-unreadable`, `ufw-allow-ssh`, `two-managers`, `no-cron-allow`, `os-release-old`, `pam-modules-off`, `two-time-daemons` and `one-file-system`. `seawall-library plants` ([crates/library-tool](../crates/library-tool/README.md)) writes them as the plant script of a machine, and `provision.sh` runs that script.
 *   `up.sh` and `down.sh`: start and stop the range, a part of it, or one machine.
 *   The range test `seawall-range-test` is not in this folder. It is the crate [crates/range-test](../crates/range-test/README.md), and "The range test" describes it.
 *   `package-lists.sh`: gets the apt package lists of a release at the dated snapshot, once for all machines of the release. `up.sh` runs it.
@@ -47,7 +47,7 @@ The range runs on a Linux host with hardware virtualization. The account that ru
 *   `mkfs.vfat` and `mcopy` (dosfstools and mtools), `ssh`, `ssh-keygen`, `curl`, `sha256sum`, `ss`, `setsid`, `timeout` and `base64`.
 *   `cargo` from rustup, which installs the toolchain and the musl targets of `rust-toolchain.toml`, so that `up.sh` can build the helper and write the plant scripts. With both `SEAWALL_RANGE_HELPER` and `SEAWALL_RANGE_PLANTS`, `up.sh` builds nothing and needs no `cargo`. A variant start installs the run's copy of the helper, so it needs `cargo` only without `SEAWALL_RANGE_PLANTS`. `--variant-end` reuses the run's plant scripts and never needs `cargo`.
 *   12 vCPUs and about 13 GiB of free memory for the whole range: each machine has 1 vCPU and 1 GiB. A start of two distributions needs half of that. Right after the start, the QEMU processes of six machines used about 5.6 GiB.
-*   About 10 GB of disk in the range folder: 2 GB for the four images and about 7.3 GB for the twelve machines of a run. A planted machine used 1.1 to 1.3 GB right after its start, and another machine 0.2 to 0.5 GB. Each machine's disk is a qcow2 overlay of at most 8 GiB on its image, so it can grow.
+*   About 10 GB of disk in the range folder: 2 GB for the four images and about 7.3 GB for the twelve machines of a run. A planted machine used 1.1 to 1.3 GB right after its start, and another machine 0.2 to 0.5 GB. Each machine's disk is a qcow2 overlay of at most 8 GiB on its image, so it can grow. Each clean and planted machine also has a second disk, a sparse file of at most 4 GiB. The measured sizes are from before that disk.
 
 The firmware `ovmf` 2025.11 of Ubuntu has a fault that can stop a machine at a restart. At its start, the firmware reads the page count of a memory map at `0x812008` and the number of processors at `0x8120c0`. RAM keeps its content over a reset, so the firmware can find old data of Linux there. It then hangs before it writes anything to the console ([Ubuntu bug 2175541](https://bugs.launchpad.net/ubuntu/+source/edk2/+bug/2175541)). So `up.sh` gives each machine two QEMU devices of the type `loader`, which write zero to both values at each reset.
 
@@ -393,20 +393,20 @@ Each machine boots the official cloud image of its distribution with cloud-init 
 *   The script gets all packages of the plants in one download, before it runs `plants.sh`. When that download fails or lasts longer than 300 seconds, `plants.sh` downloads each package.
 *   On Ubuntu, the source list names one mirror list for all suites. With a second mirror list, `apt` 2.4 of Ubuntu 22.04 sometimes mixes up the downloads and repeats them without an end.
 *   The script then follows `helper/install.md`: the packages `openssh-server`, `iproute2`, `nftables`, `sudo` and `dbus`, the accounts, the login folders, the sockets of the way in and the two public keys. It also installs `qemu-guest-agent` with the packages and starts it, for the admin channel. A `clean` or `planted` machine also gets `python3`, for the planted listeners.
-*   It mounts the seed read-only from `/dev/disk/by-label/CIDATA` before the first apt call. After the accounts, it runs `plants.sh`, the output of `seawall-library plants` for the machine. The script runs the planted or the clean actions of "What is planted where", or none on a `default` machine. On `debian-planted` it then adds the fixture of the case `helper-fails`, which "The range test" describes. If systemd-timesyncd runs, the script then waits until a time server has set the clock, and fails after 120 seconds without an answer. It then installs the approvers file `/etc/seawall-target/approvers` with the range's test approver key, owner root and mode 0644. It installs the firewall boot unit with the drop-ins of `nftables.service`, and enables the unit. Then it writes a line to `/dev/log` and fails when the socket is missing or the line does not reach the journal. As its last step, it installs the helper binary from the seed. So a `helper_checksum` answer means that every step before it is done. It stops at the first error.
+*   It mounts the seed read-only from `/dev/disk/by-label/CIDATA` at `/run/seawall-range-seed` before the first apt call. The folder is not below `/var`, because a plant mounts another `/var`. After the accounts, it runs `plants.sh`, the output of `seawall-library plants` for the machine. The script runs the planted or the clean actions of "What is planted where", or none on a `default` machine. On `debian-planted` it then adds the fixture of the case `helper-fails`, which "The range test" describes. If systemd-timesyncd runs, the script then waits until a time server has set the clock, and fails after 120 seconds without an answer. It then installs the approvers file `/etc/seawall-target/approvers` with the range's test approver key, owner root and mode 0644. It installs the firewall boot unit with the drop-ins of `nftables.service`, and enables the unit. Then it writes a line to `/dev/log` and fails when the socket is missing or the line does not reach the journal. As its last step, it installs the helper binary from the seed. So a `helper_checksum` answer means that every step before it is done. It stops at the first error.
 
 To install a package by hand on a `clean` or `planted` machine, run `apt-get update` first. The lists that the script used do not fit the sources in `/etc/apt`.
 
-Two keys of a machine in `machines.toml` are optional, and no machine sets them today:
+Two keys of a machine in `machines.toml` are optional. Each clean and planted machine sets `second_disk`, and no machine sets `boot_kernel` today:
 
-*   `second_disk = true` gives the machine an empty raw disk of 1 GiB, `<dir>/run/<name>.disk2.img`, after the seed.
+*   `second_disk = true` gives the machine an empty raw disk of 4 GiB, `<dir>/run/<name>.disk2.img`, after the seed. The plants of the mounts find it by its serial, `seawall-disk2`.
 *   `boot_kernel = "<release>"` makes the machine run that kernel. After the packages, `provision.sh` installs `linux-image-<release>` from the snapshot. It makes that kernel GRUB's default entry in `/etc/default/grub.d/99-seawall-range.cfg`, with the ids that `/boot/grub/grub.cfg` gives its submenu and entry. It enables the unit `seawall-range-provision.service`, which runs the script again after `network-online.target`, and reboots. cloud-init does not run `runcmd` a second time. On the second boot, the script fails unless `uname -r` is the release. It then disables the unit and goes on with the accounts. `up.sh` waits for `helper_checksum` as for any machine.
 
 Each machine is one `qemu-kvm` process of the account that runs the range, with user-mode networking, so the range needs no bridge, no tap device and no root.
 
 ## What is planted where
 
-Each planted machine has one weakness for each check of `checks-library/`, except 18 checks. Only a variant plants eight of them. The range cannot plant the other ten. Each of the 18 but `boot-fips-mode` is `clean` there:
+Each planted machine has one weakness for each check of `checks-library/`, except 25 checks. Only a variant plants 14 of them. The range cannot plant the other 11. Each of the 25 but `boot-fips-mode` is `clean` there:
 
 *   `ssh-pubkey-auth` and `service-ssh-active`: the tool signs in with a key through `ssh.service`, so a machine without either refuses every read.
 *   `accounts-root-locked-or-set`: an empty root password opens the machine to the whole range network.
@@ -415,6 +415,7 @@ Each planted machine has one weakness for each check of `checks-library/`, excep
 *   `pam-unix-present`: a login stack without `pam_unix.so` refuses every password.
 *   `logging-journald-active`: a stopped journal hides the logs of the range.
 *   `boot-apparmor-at-boot` and `boot-apparmor-installed`: they need a boot with other kernel parameters.
+*   `mount-dev-shm-separate`: systemd mounts `/dev/shm` at each boot, and the services of the machine need it.
 *   `boot-fips-mode`: the kernels of the images have no FIPS mode that a machine can turn on. So it is a finding on every machine, a clean one too.
 
 A clean machine has none of the other weaknesses. `plants.toml` holds these actions, and `seawall-library plants` writes them into the plant script of each machine.
@@ -670,6 +671,18 @@ The checks of `time` have these plants. No machine has chrony, because its packa
 | `time-one-daemon` | Only with the variant `two-time-daemons` | `unit chrony.service` and `unit systemd-timesyncd.service`: `enabled active` | `not-found` and `enabled active` |
 | `time-rtc-utc` | `/etc/adjtime` with `LOCAL`. The machines have the time zone UTC, so the time stays the same | `time_sync`: `local_rtc=yes` | `local_rtc=no` |
 
+The checks of `mounts` need folders that are mounts of their own, and the images have few. So the plants make them on each clean and planted machine:
+
+| Folder | Planted machine | Clean machine |
+| --- | --- | --- |
+| `/var`, `/home` | A mount from the second disk without `nodev` and `nosuid` | The same mount with both options |
+| `/var/log`, `/var/log/audit`, `/var/tmp`, `/tmp` | A mount from the second disk without `nodev`, `nosuid` and `noexec` | The same mount with the three options |
+| `/dev/shm` | The mount of systemd, with the line `tmpfs /dev/shm tmpfs defaults 0 0` in `/etc/fstab`, which takes `nosuid` and `nodev` away | The same mount, with `defaults,nodev,nosuid,noexec` in the line |
+
+The second disk has one ext4 file system, mounted at `/mnt/seawall-disk2`, with a folder for each mount. The plant script copies the files of a folder there. It then adds a bind line to `/etc/fstab` and mounts the copy over the folder. So the mounts come back after a reboot.
+
+During the copy of `/var` and `/var/log`, the script stops rsyslog and snapd, and journald writes to memory. These plants run first, because a later mount hides the files that another plant wrote. The script stops when the disk is missing, when a copy fails three times, or when `/etc/fstab` has another line for the folder.
+
 The checks of `cron` read the files, the folders and the unit of scheduled jobs:
 
 | Check | Planted machine | Fact and value on a planted machine | Value on a clean machine |
@@ -776,6 +789,8 @@ The variant `os-release-old` plants `boot-os-supported` on each planted machine.
 The variant `pam-modules-off` plants `pam-faillock-present` and `pam-pwquality-present` on each planted machine. It writes the stock `common-auth` and `common-password`, which have neither module. The checks of the module settings are then `not_checked` with `requirement_not_met`.
 
 The variant `two-time-daemons` plants `time-one-daemon` and `time-chrony-maxpoll` on each planted machine. A stand-in unit `chrony.service`, which sets no clock, runs beside systemd-timesyncd, and `chrony.conf` has a server line with `maxpoll 12`. The address of that line is one for documentation, and nothing connects to it. On this variant, `time-daemon-active` and `time-servers-set` are clean. `time-synchronised` is clean too, because the start waits for the clock.
+
+The variant `one-file-system` plants the `-separate` checks of `/var`, `/var/log`, `/var/log/audit`, `/var/tmp`, `/home` and `/tmp` on each planted machine. It leaves out the mounts from the second disk, so each of these folders is part of the root file system, as on the image. The checks of their options are then `not_checked` with `requirement_not_met`. On Debian 13, the image mounts `/tmp` in memory. So `/tmp` keeps its base plant there, and `mount-tmp-separate` is clean.
 
 ## The default role
 

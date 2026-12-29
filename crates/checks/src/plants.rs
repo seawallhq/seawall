@@ -24,14 +24,24 @@ use crate::library::{Check, Library, ReadKey};
 
 /// The actions of the closed list of "Range formats" that the loader does not build yet. Each
 /// is refused with "not built yet".
-const NOT_BUILT: [&str; 6] = [
+const NOT_BUILT: [&str; 5] = [
     "chown",
-    "second_disk",
     "boot_kernel",
     "create_files",
     "move_aside",
     "crash_unit",
 ];
+
+/// The folders that `second_disk` mounts, and the options that it can add.
+const DISK_FOLDERS: [&str; 6] = [
+    "/home",
+    "/tmp",
+    "/var",
+    "/var/log",
+    "/var/log/audit",
+    "/var/tmp",
+];
+const DISK_OPTIONS: [&str; 3] = ["nodev", "noexec", "nosuid"];
 
 /// The files that `set_field` changes, each with the number of its fields. Field 1 of each is the
 /// name of the entry.
@@ -207,6 +217,14 @@ pub enum Action {
         verb: Verb,
         /// The unit.
         unit: String,
+    },
+    /// Copies a folder to the second disk of the machine and mounts the copy at its place, now and at
+    /// each boot, with a line of `/etc/fstab`. A second action with the same options changes nothing.
+    SecondDisk {
+        /// The folder.
+        folder: String,
+        /// `nodev`, `noexec` and `nosuid`, or a part of them.
+        options: Vec<String>,
     },
     /// Adds an account with a home folder.
     Useradd {
@@ -400,6 +418,13 @@ struct RawModprobe {
 struct RawSystemctl {
     verb: String,
     unit: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawSecondDisk {
+    folder: String,
+    options: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -904,6 +929,24 @@ fn parse_action(at: &At<'_>, key: &str, mut table: toml::Table) -> Result<Action
                 return refused("unit", "is not a unit name");
             }
             Ok(Action::Systemctl { verb, unit: f.unit })
+        }
+        "second_disk" => {
+            let f: RawSecondDisk = fields(at, key, table)?;
+            if !DISK_FOLDERS.contains(&f.folder.as_str()) {
+                return refused("folder", "is not a folder that the second disk can hold");
+            }
+            for (i, option) in f.options.iter().enumerate() {
+                if !DISK_OPTIONS.contains(&option.as_str()) {
+                    return refused("options", "has a word that is not nodev, noexec or nosuid");
+                }
+                if f.options[..i].contains(option) {
+                    return refused("options", "has a word twice");
+                }
+            }
+            Ok(Action::SecondDisk {
+                folder: f.folder,
+                options: f.options,
+            })
         }
         "useradd" => {
             let f: RawUseradd = fields(at, key, table)?;

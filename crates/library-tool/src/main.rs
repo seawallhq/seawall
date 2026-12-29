@@ -200,6 +200,10 @@ fn plants(machine: &str, variant: Option<&str>) -> Result<String, String> {
         // Missing folders get mode 0755.
         script.push_str("umask 022\n");
     }
+    let mut actions = selected.iter().flat_map(|(_, actions)| *actions);
+    if actions.any(|a| matches!(a, Action::SecondDisk { .. })) {
+        script.push_str(SECOND_DISK);
+    }
     for (plant, actions) in selected {
         script.push_str(&format!("\n# {}\n", plant.check()));
         for action in actions {
@@ -213,6 +217,78 @@ fn plants(machine: &str, variant: Option<&str>) -> Result<String, String> {
 fn q(word: &str) -> String {
     format!("'{}'", word.replace('\'', r"'\''"))
 }
+
+/// The shell functions of the action `second_disk`. They stand once in a script, because several
+/// plants have the action.
+const SECOND_DISK: &str = r#"
+fstab_line() {
+  # $1: a line for /etc/fstab.
+  if [ -n "$(tail -c 1 /etc/fstab)" ]; then echo >>/etc/fstab; fi
+  printf '%s\n' "$1" >>/etc/fstab
+}
+
+second_disk() {
+  # Copies the folder $1 to the second disk of the machine, and mounts the copy at the folder with the
+  # options $2. The disk has one ext4 file system with a folder for each mount. Only a line of /etc/fstab
+  # says whether the folder is done: a mount of the image, such as a tmpfs at /tmp, has none, so the copy
+  # goes over it.
+  disk=/dev/disk/by-id/virtio-seawall-disk2
+  store=/mnt/seawall-disk2
+  copy=$store/$(printf '%s' "${1#/}" | tr / _)
+  line="$copy $1 none $2 0 0"
+  found=$(awk -v folder="$1" '$1 !~ /^#/ && $2 == folder' /etc/fstab)
+  if [ "$found" = "$line" ]; then return 0; fi
+  if [ -n "$found" ]; then
+    echo "second_disk: /etc/fstab has another line for $1" >&2
+    exit 1
+  fi
+  if ! mountpoint -q "$store"; then
+    if [ ! -e "$disk" ]; then
+      echo "second_disk: the machine has no disk $disk" >&2
+      exit 1
+    fi
+    # blkid exits 2 when it finds nothing on the disk. A disk that holds something is never formatted.
+    empty=0
+    blkid -p "$disk" >/dev/null || empty=$?
+    if [ "$empty" = 2 ]; then mkfs.ext4 -q "$disk"; fi
+    mkdir -p "$store"
+    fstab_line "$disk $store ext4 defaults 0 0"
+    systemctl daemon-reload
+    mount "$store"
+  fi
+  # Only /var/log/audit is missing on an image.
+  if [ ! -d "$1" ]; then mkdir -m 0700 "$1"; fi
+  # A file that a program writes during the copy, or between the copy and the mount, can be lost. So the
+  # programs that write to /var all the time stop. The stop of a socket also stops its service, so the
+  # list is complete before the first stop.
+  active=
+  case $1 in
+    /var | /var/log)
+      journalctl --relinquish-var
+      for unit in syslog.socket rsyslog.service snapd.socket snapd.service; do
+        if systemctl is-active --quiet "$unit"; then active="$active $unit"; fi
+      done
+      ;;
+  esac
+  for unit in $active; do systemctl stop "$unit"; done
+  # cp fails when a file goes away during the copy.
+  tries=1
+  until rm -rf "$copy" && mkdir "$copy" && cp -ax "$1/." "$copy/"; do
+    if [ "$tries" -ge 3 ]; then
+      echo "second_disk: $1 cannot be copied" >&2
+      exit 1
+    fi
+    tries=$((tries + 1))
+  done
+  fstab_line "$line"
+  systemctl daemon-reload
+  mount "$1"
+  for unit in $active; do systemctl start "$unit"; done
+  case $1 in
+    /var | /var/log) journalctl --flush ;;
+  esac
+}
+"#;
 
 /// The commands of one action, each line ending in a line feed. Only a planted machine holds an
 /// installed package, so that a clean machine shows no held package to a later check.
@@ -297,6 +373,14 @@ fn commands(action: &Action, role: Role) -> String {
             format!(
                 "systemctl daemon-reload\nsystemctl {command} -- {}\n",
                 q(unit)
+            )
+        }
+        Action::SecondDisk { folder, options } => {
+            let options: String = options.iter().map(|o| format!(",{o}")).collect();
+            format!(
+                "second_disk {} {}\n",
+                q(folder),
+                q(&format!("bind{options}"))
             )
         }
         Action::Useradd {
@@ -599,6 +683,221 @@ mod tests {
         assert_eq!(run(&load), (true, "<--><usb-storage>".to_string()));
         stub("modprobe", "exit 1");
         assert!(!run(&load).0);
+    }
+
+    /// The stand-in programs of `second_disk`. Each writes its name and words to `calls`, and fails when
+    /// `fails` names it. `active` has the units that run, `mounted` the mounts, and `format` the exit
+    /// code of `blkid`. A copy or a mount also writes down the units that run.
+    const DISK_STUBS: [(&str, &str); 7] = [
+        ("mountpoint", "grep -qxF \"$2\" \"$DIR/mounted\""),
+        ("blkid", "exit \"$(cat \"$DIR/format\")\""),
+        ("mkfs.ext4", "echo 0 >\"$DIR/format\""),
+        ("journalctl", ":"),
+        (
+            "systemctl",
+            "case $1 in
+              is-active) grep -qxF \"$3\" \"$DIR/active\" ;;
+              stop) grep -v \"^${2%.*}\\.\" \"$DIR/active\" >\"$DIR/left\" || :; mv \"$DIR/left\" \"$DIR/active\" ;;
+              start) echo \"$2\" >>\"$DIR/active\" ;;
+            esac",
+        ),
+        (
+            "mount",
+            "echo \"running: $(tr '\\n' ' ' <\"$DIR/active\")\" >>\"$DIR/calls\"; echo \"$1\" >>\"$DIR/mounted\"",
+        ),
+        // The first `lost` copies leave a file behind and fail, as when a file goes away.
+        (
+            "cp",
+            "echo \"running: $(tr '\\n' ' ' <\"$DIR/active\")\" >>\"$DIR/calls\"
+            lost=$(cat \"$DIR/lost\")
+            if [ \"$lost\" -gt 0 ]; then echo $((lost - 1)) >\"$DIR/lost\"; echo x >\"$3/half\"; exit 1; fi
+            PATH=/usr/bin:/bin exec cp \"$@\"",
+        ),
+    ];
+
+    /// A machine with a second disk, in a folder of the test.
+    struct DiskMachine(Temp);
+
+    impl DiskMachine {
+        fn new(name: &str) -> DiskMachine {
+            let machine = DiskMachine(Temp::new(name));
+            for folder in ["bin", "etc", "mnt", "dev/disk/by-id", "var/log", "home"] {
+                std::fs::create_dir_all(machine.0.path(folder)).unwrap();
+            }
+            for (name, body) in DISK_STUBS {
+                let path = machine.0.path(&format!("bin/{name}"));
+                // A question gives no line.
+                let call = "case \"$0 $1\" in *mountpoint* | *blkid* | *is-active) ;; *) echo \"${0##*/} $*\" >>\"$DIR/calls\" ;; esac";
+                let fails = "if grep -qxF \"${0##*/}\" \"$DIR/fails\"; then exit 1; fi";
+                std::fs::write(&path, format!("#!/bin/sh\n{call}\n{fails}\n{body}\n")).unwrap();
+                std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+            }
+            for (file, text) in [
+                ("etc/fstab", "# a comment"),
+                ("dev/disk/by-id/virtio-seawall-disk2", ""),
+                ("var/log/syslog", "a line\n"),
+                ("active", "syslog.socket\nrsyslog.service\ncron.service\n"),
+                ("mounted", ""),
+                ("fails", ""),
+                ("format", "2\n"),
+                ("lost", "0\n"),
+            ] {
+                machine.write(file, text);
+            }
+            machine
+        }
+
+        fn write(&self, file: &str, text: &str) {
+            std::fs::write(self.0.path(file), text).unwrap();
+        }
+
+        /// The text of a file, with the folder of the test taken out.
+        fn read(&self, file: &str) -> String {
+            let text = std::fs::read_to_string(self.0.path(file)).unwrap_or_default();
+            text.replace(self.0.0.to_str().unwrap(), "")
+        }
+
+        /// Runs the action. Gives whether it ends well, and the calls.
+        fn run(&self, folder: &str, options: &[&str]) -> (bool, String) {
+            let action = Action::SecondDisk {
+                folder: folder.to_string(),
+                options: options.iter().map(|o| o.to_string()).collect(),
+            };
+            let mut script = format!("{SECOND_DISK}{}", commands(&action, Role::Clean));
+            for path in ["/etc/fstab", "/dev/disk", "/mnt", "/var", "/home"] {
+                script = script.replace(path, &format!("@{path}"));
+            }
+            // The name of a copy comes from the path of the folder in the test.
+            let script = script.replace('@', self.0.0.to_str().unwrap());
+            let _ = std::fs::remove_file(self.0.path("calls"));
+            let status = Command::new("sh")
+                .args(["-c", &format!("set -eu\numask 022\n{script}")])
+                .env("PATH", format!("{}:/usr/bin:/bin", self.0.path("bin")))
+                .env("DIR", &self.0.0)
+                .status()
+                .unwrap();
+            (status.success(), self.read("calls"))
+        }
+
+        /// The folder of the copy on the disk, without the folder of the test.
+        fn copy(&self, folder: &str) -> String {
+            let path = self.0.path(folder);
+            format!("/mnt/seawall-disk2/{}", path[1..].replace('/', "_"))
+        }
+
+        fn copied(&self, folder: &str, file: &str) -> PathBuf {
+            self.0.0.join(&self.copy(folder)[1..]).join(file)
+        }
+    }
+
+    const STORE_LINE: &str =
+        "# a comment\n/dev/disk/by-id/virtio-seawall-disk2 /mnt/seawall-disk2 ext4 defaults 0 0\n";
+
+    #[test]
+    fn second_disk_copies_while_no_writer_runs() {
+        let machine = DiskMachine::new("disk-copy");
+        std::fs::set_permissions(
+            machine.0.path("var"),
+            std::fs::Permissions::from_mode(0o1775),
+        )
+        .unwrap();
+        let copy = machine.copy("var");
+        let calls = format!(
+            "mkfs.ext4 -q /dev/disk/by-id/virtio-seawall-disk2\n\
+             systemctl daemon-reload\n\
+             mount /mnt/seawall-disk2\n\
+             running: syslog.socket rsyslog.service cron.service \n\
+             journalctl --relinquish-var\n\
+             systemctl stop syslog.socket\n\
+             systemctl stop rsyslog.service\n\
+             cp -ax /var/. {copy}/\n\
+             running: cron.service \n\
+             systemctl daemon-reload\n\
+             mount /var\n\
+             running: cron.service \n\
+             systemctl start syslog.socket\n\
+             systemctl start rsyslog.service\n\
+             journalctl --flush\n"
+        );
+        assert_eq!(machine.run("/var", &["nodev", "nosuid"]), (true, calls));
+        let fstab = format!("{STORE_LINE}{copy} /var none bind,nodev,nosuid 0 0\n");
+        assert_eq!(machine.read("etc/fstab"), fstab);
+        assert_eq!(
+            std::fs::read_to_string(machine.copied("var", "log/syslog")).unwrap(),
+            "a line\n"
+        );
+        assert_eq!(mode(machine.copied("var", "").to_str().unwrap()), 0o1775);
+
+        // The same action again changes nothing, and one with other options ends the script.
+        assert_eq!(
+            machine.run("/var", &["nodev", "nosuid"]),
+            (true, String::new())
+        );
+        assert_eq!(machine.run("/var", &["nodev"]), (false, String::new()));
+        assert_eq!(machine.read("etc/fstab"), fstab);
+
+        // The next folder uses the file system that is there. The image lacks this folder, and no writer
+        // of the list writes to it.
+        let audit = machine.copy("var/log/audit");
+        let calls = format!(
+            "cp -ax /var/log/audit/. {audit}/\n\
+             running: cron.service syslog.socket rsyslog.service \n\
+             systemctl daemon-reload\n\
+             mount /var/log/audit\n\
+             running: cron.service syslog.socket rsyslog.service \n"
+        );
+        assert_eq!(machine.run("/var/log/audit", &[]), (true, calls));
+        assert_eq!(
+            machine.read("etc/fstab"),
+            format!("{fstab}{audit} /var/log/audit none bind 0 0\n")
+        );
+        assert_eq!(
+            mode(machine.copied("var/log/audit", "").to_str().unwrap()),
+            0o700
+        );
+    }
+
+    #[test]
+    fn second_disk_goes_over_a_mount_of_the_image() {
+        let machine = DiskMachine::new("disk-stock");
+        let home = machine.0.path("home");
+        machine.write("mounted", &format!("{home}\n"));
+        let (ends_well, calls) = machine.run("/home", &["nodev"]);
+        assert!(ends_well && calls.contains("\nmount /home\n"), "{calls}");
+    }
+
+    #[test]
+    fn second_disk_stops_at_the_first_fault() {
+        // The disk is missing: nothing is written.
+        let machine = DiskMachine::new("disk-missing");
+        std::fs::remove_file(machine.0.path("dev/disk/by-id/virtio-seawall-disk2")).unwrap();
+        assert_eq!(machine.run("/home", &[]), (false, String::new()));
+        assert_eq!(machine.read("etc/fstab"), "# a comment");
+
+        // The disk holds something: it is not formatted.
+        let machine = DiskMachine::new("disk-full");
+        machine.write("format", "0\n");
+        let (ends_well, calls) = machine.run("/home", &[]);
+        assert!(ends_well && !calls.contains("mkfs"), "{calls}");
+
+        for program in ["mkfs.ext4", "mount"] {
+            let machine = DiskMachine::new("disk-fails");
+            machine.write("fails", &format!("{program}\n"));
+            let (ends_well, calls) = machine.run("/home", &[]);
+            assert!(!ends_well && !calls.contains("cp "), "{program}: {calls}");
+        }
+
+        // A copy that fails is made again, at most three times in all, and leaves no file behind.
+        for (lost, copies) in [(2, 3), (3, 3)] {
+            let machine = DiskMachine::new("disk-lost");
+            machine.write("lost", &format!("{lost}\n"));
+            let (ends_well, calls) = machine.run("/home", &[]);
+            assert_eq!(ends_well, lost < copies);
+            assert_eq!(calls.matches("cp -ax").count(), copies, "{calls}");
+            assert_eq!(calls.contains("\nmount /home\n"), ends_well, "{calls}");
+            assert_eq!(machine.read("etc/fstab").contains("/home"), ends_well);
+            assert!(!ends_well || !machine.copied("home", "half").exists());
+        }
     }
 
     /// Compared as text only: the command would add a group to the host of the test.

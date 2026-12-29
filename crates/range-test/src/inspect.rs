@@ -14,7 +14,7 @@ use serde_json::Value;
 use crate::tools::{Distribution, Machine};
 
 /// The checks of the library. A full check must give a line for each of them, no more.
-pub const CHECKS: [&str; 264] = [
+pub const CHECKS: [&str; 290] = [
     "accounts-duplicate-name",
     "accounts-duplicate-uid",
     "accounts-empty-password",
@@ -134,6 +134,32 @@ pub const CHECKS: [&str; 264] = [
     "logging-rsyslog-file-mode",
     "logging-rsyslog-no-listen",
     "management-port-public",
+    "mount-dev-shm-nodev",
+    "mount-dev-shm-noexec",
+    "mount-dev-shm-nosuid",
+    "mount-dev-shm-separate",
+    "mount-home-nodev",
+    "mount-home-nosuid",
+    "mount-home-separate",
+    "mount-tmp-nodev",
+    "mount-tmp-noexec",
+    "mount-tmp-nosuid",
+    "mount-tmp-separate",
+    "mount-var-log-audit-nodev",
+    "mount-var-log-audit-noexec",
+    "mount-var-log-audit-nosuid",
+    "mount-var-log-audit-separate",
+    "mount-var-log-nodev",
+    "mount-var-log-noexec",
+    "mount-var-log-nosuid",
+    "mount-var-log-separate",
+    "mount-var-nodev",
+    "mount-var-nosuid",
+    "mount-var-separate",
+    "mount-var-tmp-nodev",
+    "mount-var-tmp-noexec",
+    "mount-var-tmp-nosuid",
+    "mount-var-tmp-separate",
     "package-below-fixed",
     "package-ftp-client-absent",
     "package-ldap-client-absent",
@@ -283,12 +309,13 @@ pub const CHECKS: [&str; 264] = [
 
 /// The checks that the range cannot plant (`not_on_range` in `range/plants.toml`), but those of
 /// [`NEVER_CLEAN`]. They are `clean` on a planted machine too.
-pub const NOT_PLANTED: [&str; 9] = [
+pub const NOT_PLANTED: [&str; 10] = [
     "accounts-root-gid0",
     "accounts-root-locked-or-set",
     "boot-apparmor-at-boot",
     "boot-apparmor-installed",
     "logging-journald-active",
+    "mount-dev-shm-separate",
     "pam-unix-present",
     "service-ssh-active",
     "ssh-pubkey-auth",
@@ -297,11 +324,17 @@ pub const NOT_PLANTED: [&str; 9] = [
 
 /// The checks that only a variant of `range/plants.toml` plants. They are `clean` on a planted
 /// machine that runs no variant.
-pub const VARIANT_ONLY: [&str; 8] = [
+pub const VARIANT_ONLY: [&str; 14] = [
     "boot-os-supported",
     "cron-allow-exists",
     "firewall-one-manager",
     "firewall-ufw-rate-limit",
+    "mount-home-separate",
+    "mount-tmp-separate",
+    "mount-var-log-audit-separate",
+    "mount-var-log-separate",
+    "mount-var-separate",
+    "mount-var-tmp-separate",
     "pam-faillock-present",
     "pam-pwquality-present",
     "time-chrony-maxpoll",
@@ -594,15 +627,19 @@ pub fn check_run(out: &Value, corr: &str, exit: i32) -> Result<(), String> {
     Ok(())
 }
 
-/// `clean-target`: the lines are those of the checks of `baseline`, and each is `clean` on the
-/// clean machine.
+/// `clean-target`: the lines are those of the checks of `baseline` and of the checks that they require,
+/// which can be of `strict` only. Each is `clean` on the clean machine.
 pub fn clean_target(out: &Value, clean: &str) -> Result<(), String> {
     response_ok(out)?;
     let library = Library::built_in().map_err(|e| e.to_string())?;
     let baseline = library
         .profile("baseline")
         .ok_or("the library has no baseline")?;
-    let checks = baseline.iter().map(|c| c.id().to_string()).collect();
+    let checks = baseline
+        .iter()
+        .flat_map(|c| c.requires().iter().map(String::as_str).chain([c.id()]))
+        .map(str::to_string)
+        .collect();
     check_lines(out, &[clean], &checks, &|_, _| ("clean", None))?;
     Ok(())
 }
@@ -1141,7 +1178,7 @@ mod tests {
         assert!(
             full_check(&response(lines), &p, &c)
                 .unwrap_err()
-                .contains("1055 lines, not 1056")
+                .contains("1159 lines, not 1160")
         );
         let mut lines = full(&p, &c);
         lines[0]["state"] = json!("clean");
@@ -1442,7 +1479,13 @@ mod tests {
         let library = Library::built_in().unwrap();
         let baseline = |target: &str, state: &str| -> Vec<Value> {
             let checks = library.profile("baseline").unwrap();
-            let lines = checks.iter().map(|c| line(target, c.id(), state, None));
+            let required = checks.iter().flat_map(|c| c.requires());
+            let ids: BTreeSet<&str> = checks
+                .iter()
+                .map(|c| c.id())
+                .chain(required.map(String::as_str))
+                .collect();
+            let lines = ids.iter().map(|id| line(target, id, state, None));
             lines.collect()
         };
         let run = |lines: Vec<Value>| clean_target(&response(lines), "debian-clean");
@@ -1455,6 +1498,20 @@ mod tests {
         assert!(run(lacks.clone()).is_err());
         lacks.push(line("debian-clean", "ssh-kex-fips", "clean", None));
         assert!(run(lacks).is_err());
+        // A check of `strict` that a check of `baseline` requires.
+        let at = |lines: &[Value]| {
+            let mut lines = lines.iter();
+            lines
+                .position(|l| l["check"] == "mount-var-separate")
+                .unwrap()
+        };
+        let mut lacks = baseline("debian-clean", "clean");
+        lacks.remove(at(&lacks));
+        assert!(run(lacks).is_err());
+        let mut unclean = baseline("debian-clean", "clean");
+        let required = at(&unclean);
+        unclean[required]["state"] = json!("finding");
+        assert!(run(unclean).is_err());
     }
 
     #[test]

@@ -826,8 +826,10 @@ start_machine() {
     set -- -device "loader,addr=0x812008,data=0,data-len=8" -device "loader,addr=0x8120c0,data=0,data-len=8"
   fi
   if [ "$(get_optional "$m" second_disk)" = true ]; then
-    qemu-img create -q -f raw "$run/$name.disk2.img" 1G
-    set -- "$@" -drive "if=virtio,format=raw,file=$run/$name.disk2.img"
+    # A sparse file. The action second_disk of the plant script finds the disk by its serial.
+    qemu-img create -q -f raw "$run/$name.disk2.img" 4G
+    set -- "$@" -drive "if=none,id=disk2,format=raw,file=$run/$name.disk2.img" \
+      -device "virtio-blk-pci,drive=disk2,serial=seawall-disk2"
   fi
   printf '%s\n' "$console" >"$run/$name.console-file"
   date +%s >"$run/$name.started"

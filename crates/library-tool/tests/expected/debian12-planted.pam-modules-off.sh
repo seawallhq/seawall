@@ -6,6 +6,136 @@
 set -eu
 umask 022
 
+fstab_line() {
+  # $1: a line for /etc/fstab.
+  if [ -n "$(tail -c 1 /etc/fstab)" ]; then echo >>/etc/fstab; fi
+  printf '%s\n' "$1" >>/etc/fstab
+}
+
+second_disk() {
+  # Copies the folder $1 to the second disk of the machine, and mounts the copy at the folder with the
+  # options $2. The disk has one ext4 file system with a folder for each mount. Only a line of /etc/fstab
+  # says whether the folder is done: a mount of the image, such as a tmpfs at /tmp, has none, so the copy
+  # goes over it.
+  disk=/dev/disk/by-id/virtio-seawall-disk2
+  store=/mnt/seawall-disk2
+  copy=$store/$(printf '%s' "${1#/}" | tr / _)
+  line="$copy $1 none $2 0 0"
+  found=$(awk -v folder="$1" '$1 !~ /^#/ && $2 == folder' /etc/fstab)
+  if [ "$found" = "$line" ]; then return 0; fi
+  if [ -n "$found" ]; then
+    echo "second_disk: /etc/fstab has another line for $1" >&2
+    exit 1
+  fi
+  if ! mountpoint -q "$store"; then
+    if [ ! -e "$disk" ]; then
+      echo "second_disk: the machine has no disk $disk" >&2
+      exit 1
+    fi
+    # blkid exits 2 when it finds nothing on the disk. A disk that holds something is never formatted.
+    empty=0
+    blkid -p "$disk" >/dev/null || empty=$?
+    if [ "$empty" = 2 ]; then mkfs.ext4 -q "$disk"; fi
+    mkdir -p "$store"
+    fstab_line "$disk $store ext4 defaults 0 0"
+    systemctl daemon-reload
+    mount "$store"
+  fi
+  # Only /var/log/audit is missing on an image.
+  if [ ! -d "$1" ]; then mkdir -m 0700 "$1"; fi
+  # A file that a program writes during the copy, or between the copy and the mount, can be lost. So the
+  # programs that write to /var all the time stop. The stop of a socket also stops its service, so the
+  # list is complete before the first stop.
+  active=
+  case $1 in
+    /var | /var/log)
+      journalctl --relinquish-var
+      for unit in syslog.socket rsyslog.service snapd.socket snapd.service; do
+        if systemctl is-active --quiet "$unit"; then active="$active $unit"; fi
+      done
+      ;;
+  esac
+  for unit in $active; do systemctl stop "$unit"; done
+  # cp fails when a file goes away during the copy.
+  tries=1
+  until rm -rf "$copy" && mkdir "$copy" && cp -ax "$1/." "$copy/"; do
+    if [ "$tries" -ge 3 ]; then
+      echo "second_disk: $1 cannot be copied" >&2
+      exit 1
+    fi
+    tries=$((tries + 1))
+  done
+  fstab_line "$line"
+  systemctl daemon-reload
+  mount "$1"
+  for unit in $active; do systemctl start "$unit"; done
+  case $1 in
+    /var | /var/log) journalctl --flush ;;
+  esac
+}
+
+# mount-var-nodev
+second_disk '/var' 'bind'
+
+# mount-var-nosuid
+second_disk '/var' 'bind'
+
+# mount-var-log-nodev
+second_disk '/var/log' 'bind'
+
+# mount-var-log-nosuid
+second_disk '/var/log' 'bind'
+
+# mount-var-log-noexec
+second_disk '/var/log' 'bind'
+
+# mount-var-log-audit-nodev
+second_disk '/var/log/audit' 'bind'
+
+# mount-var-log-audit-nosuid
+second_disk '/var/log/audit' 'bind'
+
+# mount-var-log-audit-noexec
+second_disk '/var/log/audit' 'bind'
+
+# mount-var-tmp-nodev
+second_disk '/var/tmp' 'bind'
+
+# mount-var-tmp-nosuid
+second_disk '/var/tmp' 'bind'
+
+# mount-var-tmp-noexec
+second_disk '/var/tmp' 'bind'
+
+# mount-home-nodev
+second_disk '/home' 'bind'
+
+# mount-home-nosuid
+second_disk '/home' 'bind'
+
+# mount-tmp-nodev
+second_disk '/tmp' 'bind'
+
+# mount-tmp-nosuid
+second_disk '/tmp' 'bind'
+
+# mount-tmp-noexec
+second_disk '/tmp' 'bind'
+
+# mount-dev-shm-nodev
+if [ -s '/etc/fstab' ] && [ -n "$(tail -c 1 '/etc/fstab')" ]; then printf '\n' >>'/etc/fstab'; fi
+printf '%s\n' 'tmpfs /dev/shm tmpfs defaults 0 0' >>'/etc/fstab'
+systemctl daemon-reload
+systemctl try-reload-or-restart -- 'systemd-remount-fs.service'
+
+# mount-dev-shm-nosuid
+systemctl daemon-reload
+systemctl try-reload-or-restart -- 'systemd-remount-fs.service'
+
+# mount-dev-shm-noexec
+systemctl daemon-reload
+systemctl try-reload-or-restart -- 'systemd-remount-fs.service'
+
 # ssh-password-login
 mkdir -p '/etc/ssh/sshd_config.d'
 install -o 'root' -g 'root' -m '0644' /dev/null '/etc/ssh/sshd_config.d/10-seawall-range.conf'

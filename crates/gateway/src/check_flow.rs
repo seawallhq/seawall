@@ -28,6 +28,7 @@ use checks::{
 use serde_json::{Value, json};
 
 use gateway::read::ReadError;
+use gateway::run_line::REQUIREMENT_PROFILE;
 use protocol::release::release_of;
 
 use crate::fix_flow::sha256_hex;
@@ -512,10 +513,6 @@ fn evaluate(
     }
     lines
 }
-
-/// The `profile` of a check line whose check is outside the run's profile and runs because a
-/// check of the profile requires it.
-pub const REQUIREMENT_PROFILE: &str = "requirement";
 
 /// A new run id: `r` and 16 lower-case hex digits from 8 bytes of `/dev/urandom`.
 pub fn new_run_id() -> std::io::Result<String> {
@@ -1264,6 +1261,18 @@ read = [{ fact = "ssh_password_login", finding_when = { equals = "enabled" } }]
             .map(String::from),
         );
         expected.push("listening 8080".into());
+        for id in [
+            "dev_shm",
+            "home",
+            "tmp",
+            "var_log_audit",
+            "var_log",
+            "var",
+            "var_tmp",
+        ] {
+            expected.push(format!("mount {id}"));
+            expected.push(format!("mount_persisted {id}"));
+        }
         expected.push("package_version libde265-0".into());
         expected.extend(
             [

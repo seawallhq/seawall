@@ -10,6 +10,7 @@ pub mod boot;
 pub mod files;
 pub mod kernel;
 pub mod logging;
+pub mod mounts;
 pub mod pam;
 pub mod services;
 pub mod sshd;
@@ -211,6 +212,7 @@ pub fn line(
         reason: reason.map(str::to_string),
         items: items.iter().map(|i| i.to_string()).collect(),
         requirement: requirement.map(str::to_string),
+        outside_profile: false,
     }
 }
 
