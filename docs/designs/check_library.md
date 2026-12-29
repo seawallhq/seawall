@@ -337,7 +337,7 @@ The change that builds a part of this table deletes its row.
 | `xtask release-check` | "Testing" | not built yet |
 | The tests of the area files | "Testing" | not built yet |
 | The switches `SEAWALL_TEST_FAULT` and `SEAWALL_TEST_WATCH_INTERVAL_SECONDS` of the Cargo feature `test-faults`, and the second gateway of `seawall-range-test` | "Testing" | not built yet |
-| The plant actions that `crates/checks/src/plants.rs` refuses, the password `locked`, and variants other than `dpkg-unreadable`, `ufw-allow-ssh`, `two-managers`, `no-cron-allow`, `os-release-old`, `pam-modules-off`, `two-time-daemons` and `one-file-system` | "Range formats" | not built yet |
+| The plant actions that `crates/checks/src/plants.rs` refuses, the password `locked`, and variants other than `dpkg-unreadable`, `ufw-allow-ssh`, `two-managers`, `no-cron-allow`, `os-release-old`, `pam-modules-off`, `two-time-daemons`, `one-file-system` and `no-audit` | "Range formats" | not built yet |
 
 The changes against the base design:
 
@@ -1859,7 +1859,7 @@ Every step type is guarded ("The lock-out guard on every step").
 
 **Staging.** `crates/protocol` declares each step type and its tables, with `IMPLEMENTED_STEPS` listing those that the helper performs.
 Until a step type is in that list, `StepType::implemented` does not give it, so every part that takes a step type by its name refuses it as an unknown one: the helper with exit 64, the executor with `malformed_request`, and the plan block with `plan_malformed`.
-The area-file loader refuses it too, except `sshd_set`, `config_set` and `sudo_default_set` with their `setting`, `service_disable` and `service_enable` with their `unit`, `file_restrict` with its `path`, `glob_restrict` with its `glob`, `sysctl_set` with its `setting`, `kmod_disable` with its `module`, `account_lock_empty`, `account_nologin` and `firewall_default_drop`.
+The area-file loader refuses it too, except `sshd_set`, `config_set` and `sudo_default_set` with their `setting`, `service_disable` and `service_enable` with their `unit`, `file_restrict` with its `path`, `glob_restrict` with its `glob`, `sysctl_set` with its `setting`, `kmod_disable` with its `module`, `audit_rules_add` with its `ruleset`, `account_lock_empty`, `account_nologin` and `firewall_default_drop`.
 `Check::plan` returns no plan for such a check: `fix_plan` writes the check line of the finding, then refuses with `fix_not_yet_available`, with the check line in `lines` and the advice of the finding in `detail`.
 `retest` selects such a finding while it is open, as a human-only one, so a fix by hand closes at the next re-test.
 A step type joins the list in the same change that implements it, with its recipe in `crates/protocol/src/recipe.rs` ("The Rust helper").
@@ -2289,6 +2289,7 @@ The keys:
     `sudo_default_set` takes `setting`, an entry of `sudo_settings`, and the check must read `sudo_defaults`.
     `sysctl_set` takes `setting`, an entry of `sysctl_settings` whose key is the argument of a `sysctl` read of the check.
     `kmod_disable` takes `module`, an entry of `modules` that is the argument of a `kmod` read of the check.
+    `audit_rules_add` takes `ruleset`, an entry of `audit_rulesets` that is the argument of an `audit_ruleset` read of the check.
     `account_lock_empty` and `account_nologin` take no key, and the check must read `accounts`.
     `service_disable` takes `unit`, an entry of `units_disable`, and the check must read the fact `unit`.
     `service_enable` takes `unit`, an entry of `units_enable`, and the check must read the unit that the entry stands for.
@@ -2908,6 +2909,9 @@ Ubuntu 26.04 LTS adds three machines.
     The disk has one ext4 file system, and each mount is a bind line in `/etc/fstab`, so the images need no partition tool and the mounts come back after a reboot.
     A plant that repeats the action of another with the same options changes nothing, and any other line for the folder in `/etc/fstab` stops the script.
     The plants of the mounts come first in the file, each folder before the folders below it, because a mount hides the files that another plant wrote before.
+    The variant `no-audit` plants `audit-installed`, `audit-active` and `audit-aide-installed`: `/sbin/auditctl` is gone, `auditd.service` is masked, and the machine never gets the package `aide`.
+    These checks are `not_on_range` on the base planted machines, because the other checks of the area need auditd and `aide` there.
+    On this variant, the checks that require one of the three are `not_checked`.
     The plant of a check with a pattern lists its `distributions`, each an exact release, and the loader refuses it without them.
 *   **`checks-library/expected/<distribution>.toml`.** One `[expected]` table of `"<check id>" = "<state>"`.
     `seawall-range-test --bless-expected` writes it from a range run, for review in the pull request.
@@ -2955,8 +2959,8 @@ Ubuntu 26.04 LTS adds three machines.
 *   **Area files and defaults.** An area's shared distributions, profiles and exposure are written once.
 *   **Shared reads.** The cost on a target grows with distinct facts, not with checks.
 *   **A cap on untested checks.** At most 5% of the catalogue's 342 checks carry `not_on_range` and have no variant that plants them.
-    Today the catalogue marks 26 checks, and a variant plants 14 of them.
-    The other 12 are 3.51%.
+    Today the catalogue marks 31 checks, and a variant plants 17 of them.
+    The other 14 are 4.09%.
     A test of `plant_tests.rs` fails when more than 5% of the checks of the library have `not_on_range` and no variant that plants them.
 
 ## Alternatives Considered

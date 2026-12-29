@@ -11,10 +11,12 @@ use checks::plants::{Plants, Role as PlantRole};
 use checks::{Check, Library};
 use serde_json::Value;
 
+use crate::expected::strict_checks;
 use crate::tools::{Distribution, Machine};
 
-/// The checks of the library. A full check must give a line for each of them, no more.
-pub const CHECKS: [&str; 290] = [
+/// The checks of the library. A full check must give a line for each of them that runs on the release
+/// of the machine ([`checks_on`]), no more.
+pub const CHECKS: [&str; 325] = [
     "accounts-duplicate-name",
     "accounts-duplicate-uid",
     "accounts-empty-password",
@@ -45,6 +47,41 @@ pub const CHECKS: [&str; 290] = [
     "accounts-umask-login-defs",
     "at-allow-exists",
     "at-files-perms",
+    "audit-active",
+    "audit-admin-space-left-action",
+    "audit-aide-audit-tools",
+    "audit-aide-installed",
+    "audit-aide-scheduled",
+    "audit-backlog-limit",
+    "audit-boot-enabled",
+    "audit-conf-perms",
+    "audit-disk-error-action",
+    "audit-disk-full-action",
+    "audit-installed",
+    "audit-log-dir-perms",
+    "audit-log-files-perms",
+    "audit-max-log-file",
+    "audit-max-log-file-action",
+    "audit-rules-access",
+    "audit-rules-cron",
+    "audit-rules-delete",
+    "audit-rules-identity",
+    "audit-rules-immutable",
+    "audit-rules-journal",
+    "audit-rules-logins",
+    "audit-rules-mac-policy",
+    "audit-rules-modules",
+    "audit-rules-mounts",
+    "audit-rules-perm-mod",
+    "audit-rules-perm-tools",
+    "audit-rules-priv-standard",
+    "audit-rules-session",
+    "audit-rules-sudo-log",
+    "audit-rules-sudoers",
+    "audit-rules-system-locale",
+    "audit-rules-time-change",
+    "audit-space-left-action",
+    "audit-tools-perms",
     "boot-apparmor-at-boot",
     "boot-apparmor-enforce",
     "boot-apparmor-installed",
@@ -324,7 +361,10 @@ pub const NOT_PLANTED: [&str; 10] = [
 
 /// The checks that only a variant of `range/plants.toml` plants. They are `clean` on a planted
 /// machine that runs no variant.
-pub const VARIANT_ONLY: [&str; 14] = [
+pub const VARIANT_ONLY: [&str; 17] = [
+    "audit-active",
+    "audit-aide-installed",
+    "audit-installed",
     "boot-os-supported",
     "cron-allow-exists",
     "firewall-one-manager",
@@ -343,7 +383,11 @@ pub const VARIANT_ONLY: [&str; 14] = [
 
 /// The checks with `not_on_range` that no range machine can pass. They are a `finding` on a clean
 /// machine too, and only `strict` has them, so a clean machine passes `baseline`.
-pub const NEVER_CLEAN: [&str; 1] = ["boot-fips-mode"];
+pub const NEVER_CLEAN: [&str; 3] = [
+    "audit-backlog-limit",
+    "audit-boot-enabled",
+    "boot-fips-mode",
+];
 
 /// The state of a check on a clean machine.
 fn clean_state(check: &str) -> Want {
@@ -420,29 +464,38 @@ pub fn check_ids(out: &Value, target: &str) -> Result<BTreeSet<String>, String> 
 /// What a line must hold: its state and its reason, or none.
 pub type Want = (&'static str, Option<&'static str>);
 
-/// One line for each check of `checks` on each target of `targets`, and no other line, each with
-/// a fingerprint and the state and reason that `want(target, check)` gives. Returns the lines by
+/// The checks of [`CHECKS`] that a machine of this distribution has a line for: all but those that
+/// the library leaves out for its release. A check that is missing from the library stays in, so its
+/// missing line is an error.
+pub fn checks_on(distribution: Distribution) -> Result<BTreeSet<String>, String> {
+    let library = Library::built_in().map_err(|e| e.to_string())?;
+    let there = strict_checks(&library, distribution);
+    Ok(CHECKS
+        .into_iter()
+        .filter(|id| there.contains(*id) || library.check(id).is_none())
+        .map(str::to_string)
+        .collect())
+}
+
+/// One line for each check of each target of `targets`, and no other line, each with a
+/// fingerprint and the state and reason that `want(target, check)` gives. Returns the lines by
 /// (target, check).
 pub fn check_lines(
     out: &Value,
-    targets: &[&str],
-    checks: &BTreeSet<String>,
+    targets: &BTreeMap<&str, BTreeSet<String>>,
     want: &dyn Fn(&str, &str) -> Want,
 ) -> Result<BTreeMap<(String, String), Value>, String> {
     let lines = lines(out)?;
-    if lines.len() != checks.len() * targets.len() {
-        return Err(format!(
-            "{} lines, not {}",
-            lines.len(),
-            checks.len() * targets.len()
-        ));
+    let wanted: usize = targets.values().map(BTreeSet::len).sum();
+    if lines.len() != wanted {
+        return Err(format!("{} lines, not {wanted}", lines.len()));
     }
     let mut seen = BTreeMap::new();
     for line in lines {
         let (Some(target), Some(check)) = (text(line, "target"), text(line, "check")) else {
             return Err(format!("an unexpected line: {line}"));
         };
-        if !targets.contains(&target) || !checks.contains(check) {
+        if !targets.get(target).is_some_and(|c| c.contains(check)) {
             return Err(format!("an unexpected line: {line}"));
         }
         let key = (target.to_string(), check.to_string());
@@ -500,26 +553,45 @@ fn evidence(line: &Value) -> String {
     )
 }
 
-/// The check ids of the library from the lines of a clean target, which must be [`CHECKS`].
-pub fn library_checks(out: &Value, clean: &str) -> Result<BTreeSet<String>, String> {
-    let ids = check_ids(out, clean)?;
-    let want: BTreeSet<String> = CHECKS.iter().map(|c| c.to_string()).collect();
+/// The check ids of the lines of a target, which must be the [`checks_on`] its distribution.
+pub fn library_checks(
+    out: &Value,
+    target: &str,
+    distribution: Distribution,
+) -> Result<BTreeSet<String>, String> {
+    let ids = check_ids(out, target)?;
+    let want = checks_on(distribution)?;
     if ids != want {
-        return Err(format!("the checks of {clean} are {ids:?}, not {want:?}"));
+        let only = |a: &BTreeSet<String>, b: &BTreeSet<String>| {
+            a.difference(b).cloned().collect::<Vec<_>>().join(", ")
+        };
+        return Err(format!(
+            "the checks of {target} are not those of its release: missing [{}], not wanted [{}]",
+            only(&want, &ids),
+            only(&ids, &want)
+        ));
     }
     Ok(ids)
 }
 
 /// `full-check`: every check is `finding` on each planted machine, but `clean` for the checks of
 /// [`NOT_PLANTED`] and [`VARIANT_ONLY`]. It is `clean` on each clean machine, but `finding` for the
-/// checks of [`NEVER_CLEAN`].
-pub fn full_check(out: &Value, planted: &[&str], clean: &[&str]) -> Result<(), String> {
+/// checks of [`NEVER_CLEAN`]. Each machine has a line for exactly the [`checks_on`] its distribution.
+pub fn full_check(
+    out: &Value,
+    planted: &[(&str, Distribution)],
+    clean: &[(&str, Distribution)],
+) -> Result<(), String> {
     response_ok(out)?;
-    let first = clean.first().ok_or("no clean machine")?;
-    let checks = library_checks(out, first)?;
-    let targets: Vec<&str> = planted.iter().chain(clean).copied().collect();
-    check_lines(out, &targets, &checks, &|t, c| {
-        if planted.contains(&t) {
+    if clean.is_empty() {
+        return Err("no clean machine".to_string());
+    }
+    let mut targets = BTreeMap::new();
+    for (target, distribution) in clean.iter().chain(planted) {
+        targets.insert(*target, library_checks(out, target, *distribution)?);
+    }
+    check_lines(out, &targets, &|t, c| {
+        if planted.iter().any(|(name, _)| *name == t) {
             planted_state(c)
         } else {
             clean_state(c)
@@ -640,7 +712,8 @@ pub fn clean_target(out: &Value, clean: &str) -> Result<(), String> {
         .flat_map(|c| c.requires().iter().map(String::as_str).chain([c.id()]))
         .map(str::to_string)
         .collect();
-    check_lines(out, &[clean], &checks, &|_, _| ("clean", None))?;
+    let targets = BTreeMap::from([(clean, checks)]);
+    check_lines(out, &targets, &|_, _| ("clean", None))?;
     Ok(())
 }
 
@@ -678,10 +751,10 @@ pub const BROKEN_PACKAGE: &str = "seawall-range-broken";
 /// `helper-fails`: on the machine, `package-below-fixed` is `check_failed` with `read_failed`, its one
 /// result for [`BROKEN_PACKAGE`] has `read_reason` `cannot_read`, and every other check has its
 /// state of `full-check`.
-pub fn helper_fails(out: &Value, machine: &str) -> Result<(), String> {
+pub fn helper_fails(out: &Value, machine: &str, distribution: Distribution) -> Result<(), String> {
     response_ok(out)?;
-    let checks: BTreeSet<String> = CHECKS.iter().map(|c| c.to_string()).collect();
-    let lines = check_lines(out, &[machine], &checks, &|_, c| {
+    let targets = BTreeMap::from([(machine, checks_on(distribution)?)]);
+    let lines = check_lines(out, &targets, &|_, c| {
         if c == "package-below-fixed" {
             ("check_failed", Some("read_failed"))
         } else {
@@ -872,8 +945,14 @@ pub mod linux {
     use super::DEBIAN_PLANTED;
     use crate::agent::Agent;
     use crate::linux::admin_socket;
-    use crate::tools::{Ctx, GatewaySpec, Outcome, Record, Role, head, machine_of, swap_host_key};
+    use crate::tools::{
+        Ctx, Distribution, GatewaySpec, Outcome, Record, Role, head, machine_of, swap_host_key,
+    };
     use crate::with_put_back;
+
+    fn borrowed(machines: &[(String, Distribution)]) -> Vec<(&str, Distribution)> {
+        machines.iter().map(|(n, d)| (n.as_str(), *d)).collect()
+    }
 
     /// `full-check`: `seawall check` of the planted and clean machines of the chosen
     /// distributions exits 1, with the states of [`full_check`](super::full_check).
@@ -881,21 +960,17 @@ pub mod linux {
     /// with the `exit` that `status --run <corr>` gives. The case prints that text and its times,
     /// and does not check the times.
     pub fn full_check(ctx: &mut Ctx) -> Result<Outcome, String> {
-        let planted: Vec<String> = ctx
-            .of(&[Role::Planted])
-            .iter()
-            .map(|m| m.name.clone())
-            .collect();
-        let clean: Vec<String> = ctx
-            .of(&[Role::Clean])
-            .iter()
-            .map(|m| m.name.clone())
-            .collect();
+        let of = |role| -> Vec<(String, Distribution)> {
+            let machines = ctx.of(&[role]);
+            let named = machines.iter().map(|m| (m.name.clone(), m.distribution));
+            named.collect()
+        };
+        let (planted, clean) = (of(Role::Planted), of(Role::Clean));
         let host = ctx.target_host.clone();
         let picks: Vec<(&str, &str)> = planted
             .iter()
             .chain(&clean)
-            .map(|n| (n.as_str(), host.as_str()))
+            .map(|(n, _)| (n.as_str(), host.as_str()))
             .collect();
         let scope = ctx.write_scope("full-check", &picks)?;
         ctx.gateway(GatewaySpec {
@@ -905,9 +980,9 @@ pub mod linux {
         })?;
         let out = ctx.seawall(&["check"])?;
         out.expect_exit(&[1])?;
-        let planted: Vec<&str> = planted.iter().map(String::as_str).collect();
-        let clean: Vec<&str> = clean.iter().map(String::as_str).collect();
-        super::full_check(&out.json, &planted, &clean)?;
+        super::full_check(&out.json, &borrowed(&planted), &borrowed(&clean))?;
+        let planted: Vec<&str> = planted.iter().map(|(n, _)| n.as_str()).collect();
+        let clean: Vec<&str> = clean.iter().map(|(n, _)| n.as_str()).collect();
 
         let call = ctx.seawall_text(&["check"])?;
         call.out.expect_exit(&[1])?;
@@ -1084,7 +1159,7 @@ if [ -e "$2" ]; then /usr/bin/mv -f "$2" "$1"; fi
         })?;
         let out = ctx.seawall(&["check", "--target", DEBIAN_PLANTED])?;
         out.expect_exit(&[1])?;
-        super::helper_fails(&out.json, DEBIAN_PLANTED)?;
+        super::helper_fails(&out.json, DEBIAN_PLANTED, Distribution::Debian13)?;
         Ok(Outcome::Done)
     }
 
@@ -1153,19 +1228,68 @@ mod tests {
         json!({"ok": true, "corr": "r1", "state": "complete", "exit": 1, "lines": lines, "fingerprint": FP})
     }
 
+    /// The distribution of a machine of the tests, by the start of its name.
+    fn release_of(name: &str) -> Distribution {
+        match name.split('-').next() {
+            Some("ubuntu2204") => Distribution::Ubuntu2204,
+            Some("ubuntu") => Distribution::Ubuntu2404,
+            _ => Distribution::Debian13,
+        }
+    }
+
+    /// The one check that a release leaves out, written here again so that a change of the library
+    /// shows.
+    fn has_check(name: &str, check: &str) -> bool {
+        release_of(name) != Distribution::Ubuntu2204 || check != "audit-aide-scheduled"
+    }
+
     fn full(planted: &[&str], clean: &[&str]) -> Vec<Value> {
         let mut out = Vec::new();
         for t in planted {
-            for c in CHECKS {
+            for c in CHECKS.into_iter().filter(|c| has_check(t, c)) {
                 out.push(line(t, c, planted_state(c).0, None));
             }
         }
         for t in clean {
-            for c in CHECKS {
+            for c in CHECKS.into_iter().filter(|c| has_check(t, c)) {
                 out.push(line(t, c, clean_state(c).0, None));
             }
         }
         out
+    }
+
+    fn full_check(out: &Value, planted: &[&str], clean: &[&str]) -> Result<(), String> {
+        let [planted, clean] = [planted, clean].map(|names| {
+            let machines = names.iter().map(|n| (*n, release_of(n)));
+            machines.collect::<Vec<_>>()
+        });
+        super::full_check(out, &planted, &clean)
+    }
+
+    fn helper_fails(out: &Value, machine: &str) -> Result<(), String> {
+        super::helper_fails(out, machine, release_of(machine))
+    }
+
+    /// A check that did not run on a release that has it, and a check that ran on the release that
+    /// leaves it out. The number of lines is right in the second half of each case.
+    #[test]
+    fn a_full_check_of_a_release_that_leaves_a_check_out() {
+        let id = "audit-aide-scheduled";
+        let p = ["ubuntu2204-planted", "debian-planted"];
+        let c = ["ubuntu2204-clean", "debian-clean"];
+        assert_eq!(full_check(&response(full(&p, &c)), &p, &c), Ok(()));
+        for target in ["debian-planted", "debian-clean"] {
+            let mut lines = full(&p, &c);
+            lines.retain(|l| l["check"] != id || l["target"] != target);
+            let error = full_check(&response(lines), &p, &c).unwrap_err();
+            assert!(error.contains(&format!("missing [{id}]")), "{error}");
+        }
+        for target in ["ubuntu2204-planted", "ubuntu2204-clean"] {
+            let mut lines = full(&p, &c);
+            lines.push(line(target, id, "clean", None));
+            let error = full_check(&response(lines), &p, &c).unwrap_err();
+            assert!(error.contains(&format!("not wanted [{id}]")), "{error}");
+        }
     }
 
     #[test]
@@ -1178,7 +1302,7 @@ mod tests {
         assert!(
             full_check(&response(lines), &p, &c)
                 .unwrap_err()
-                .contains("1159 lines, not 1160")
+                .contains("missing [time-synchronised]")
         );
         let mut lines = full(&p, &c);
         lines[0]["state"] = json!("clean");
@@ -1202,21 +1326,31 @@ mod tests {
         assert_eq!(lines[key]["state"], "clean");
         lines[key]["state"] = json!("finding");
         assert!(full_check(&response(lines), &p, &c).is_err());
-        // No range machine passes this one, so `clean` is wrong on the clean machine.
+        // No range machine passes these, so `clean` is wrong on the clean machine.
+        for id in [
+            "audit-backlog-limit",
+            "audit-boot-enabled",
+            "boot-fips-mode",
+        ] {
+            let mut lines = full(&p, &c);
+            let key = lines.iter().rposition(|l| l["check"] == id).unwrap();
+            assert_eq!(lines[key]["state"], "finding", "{id}");
+            lines[key]["state"] = json!("clean");
+            assert!(full_check(&response(lines), &p, &c).is_err(), "{id}");
+        }
         let mut lines = full(&p, &c);
-        let key = lines
-            .iter()
-            .rposition(|l| l["check"] == NEVER_CLEAN[0])
-            .unwrap();
-        assert_eq!(lines[key]["state"], "finding");
-        lines[key]["state"] = json!("clean");
-        assert!(full_check(&response(lines), &p, &c).is_err());
+        lines.push(lines[0].clone());
+        assert!(
+            full_check(&response(lines), &p, &c)
+                .unwrap_err()
+                .contains("1301 lines, not 1300")
+        );
         let mut lines = full(&p, &c);
         lines[1] = lines[0].clone();
         assert!(
             full_check(&response(lines), &p, &c)
                 .unwrap_err()
-                .contains("a second line")
+                .contains("missing [accounts-duplicate-uid]")
         );
         let mut lines = full(&p, &c);
         lines[0]["fingerprint"] = json!("x");
@@ -1466,7 +1600,7 @@ mod tests {
             }
         }
         let err = full_check(&response(lines), &["p"], &["c"]).unwrap_err();
-        assert!(err.contains("the checks of c are"), "{err}");
+        assert!(err.contains("the checks of c are not"), "{err}");
         let three: Vec<Value> = full(&["p"], &["c"])
             .into_iter()
             .filter(|l| l["check"] != "ssh-password-login")
@@ -1492,6 +1626,10 @@ mod tests {
         assert!(run(baseline("debian-clean", "clean")).is_ok());
         assert!(run(baseline("debian-clean", "finding")).is_err());
         assert!(run(baseline("ubuntu-clean", "clean")).is_err());
+        // One check twice and another one not at all, so the number of lines is right.
+        let mut twice = baseline("debian-clean", "clean");
+        twice[1] = twice[0].clone();
+        assert!(run(twice).unwrap_err().contains("a second line"));
         // A check of `baseline` that writes no line, and a check of `strict` only.
         let mut lacks = baseline("debian-clean", "clean");
         lacks.pop();
@@ -1592,8 +1730,10 @@ mod tests {
 
     #[test]
     fn the_committed_plants_give_the_expectation() {
-        for distribution in crate::tools::Distribution::ALL.map(|d| d.machines_value()) {
+        for release in Distribution::ALL {
+            let distribution = release.machines_value();
             let expected = committed(distribution);
+            let checks = checks_on(release).unwrap();
             let not_on_range: BTreeSet<&str> =
                 expected.not_on_range.iter().map(String::as_str).collect();
             let not_planted: BTreeSet<&str> = NOT_PLANTED
@@ -1607,8 +1747,9 @@ mod tests {
                 .union(&expected.not_on_range)
                 .map(String::as_str)
                 .collect();
-            assert_eq!(ids, BTreeSet::from(CHECKS), "{distribution}");
-            assert_eq!(expected.planted.len() + not_on_range.len(), CHECKS.len());
+            let wanted: BTreeSet<&str> = checks.iter().map(String::as_str).collect();
+            assert_eq!(ids, wanted, "{distribution}");
+            assert_eq!(expected.planted.len() + not_on_range.len(), checks.len());
         }
         let library = Library::built_in().unwrap();
         let plants = Plants::parse(include_str!("../../../range/plants.toml"), &library).unwrap();

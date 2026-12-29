@@ -180,7 +180,7 @@ Each check line must have a fingerprint of 64 hexadecimal digits.
 
 | Case | Gateway and target | What passes |
 | --- | --- | --- |
-| `full-check` | `gateway-main` on the planted and clean machines | Exit 1. One line for each check on each target, no more. Each check is `finding` with no reason on each planted machine, except those of `NOT_PLANTED`, which are `clean`. Each check is `clean` on each clean machine. The checks of `NEVER_CLEAN` are `finding` on every machine. The checks of `VARIANT_ONLY` are `clean` on the planted machines too, because only a variant plants them. The checks are those of the first clean machine's lines, which must be those of `CHECKS` in [src/inspect.rs](src/inspect.rs). The second call prints and exits as "The text form" says |
+| `full-check` | `gateway-main` on the planted and clean machines | Exit 1. One line for each check on each target, no more. Each check is `finding` with no reason on each planted machine, except those of `NOT_PLANTED`, which are `clean`. Each check is `clean` on each clean machine. The checks of `NEVER_CLEAN` are `finding` on every machine. The checks of `VARIANT_ONLY` are `clean` on the planted machines too, because only a variant plants them. The checks of each machine must be those of `CHECKS` in [src/inspect.rs](src/inspect.rs) that the library has for its release. The second call prints and exits as "The text form" says |
 | `clean-target` | `gateway-main`, `--target` the clean machine with `--profile baseline` | Exit 0, and each check is `clean`. The checks are those of `baseline` in the built-in library, and the ones that they require. The default profile of the range is `strict`, where the checks of `NEVER_CLEAN` are a `finding` |
 | `host-key` | `gateway-main`. The scope file pins the clean machine's host key for the planted machine, `--target` the planted machine | Exit 1, and the one line is `refused` with no check and `host_key_mismatch` |
 | `helper-checksum` | `gateway-main`, `--target` the clean machine, whose helper has one more byte | Exit 1, and the one line is `refused` with `helper_checksum_mismatch`. The first helper is back at the end, with the same SHA-256 |
@@ -732,10 +732,11 @@ The journal also says that `seawall-firewall.service` failed once.
 In this crate, a new check changes these lists:
 
 *   `CHECKS` in [src/inspect.rs](src/inspect.rs), for every check, sorted by id.
-    `full-check` fails when it differs from the checks of a clean machine's lines.
+    `full-check` compares it with the checks of each machine's lines.
+    It leaves out the checks that the library does not have for the release of the machine.
     `clean-target` takes its checks from the profile `baseline` of the built-in library instead, with the checks that they require.
-    A unit test holds the ids of each expected file to it.
-    The unit test `a_full_check` has the line count in its message, so change that number.
+    A unit test holds the ids of each expected file to it in the same way.
+    The unit test `a_full_check` has two line counts in its message, so change both numbers.
 *   `NOT_PLANTED` in the same file, for a check with `not_on_range` in `range/plants.toml` that no variant plants.
     `full-check` and `helper-fails` expect it to be `clean` on a planted machine.
     A unit test holds the list to `plants.toml`.
@@ -754,7 +755,9 @@ In this crate, a new check changes these lists:
 
 `full-check` expects a finding of every planted check outside `VARIANT_ONLY` on each planted machine.
 `helper-fails` expects the same on `debian-planted`, except for `package-below-fixed`.
-A check that leaves out a distribution needs a change to both, to `clean-target` and to the unit test of the expected files.
+Both read from the library which distributions a check leaves out, and so does the unit test of the expected files.
+A check that leaves one out needs an entry in the test helper `has_check` in [src/inspect.rs](src/inspect.rs).
+When it is in the profile `baseline`, it also needs a change to `clean-target`, which expects every check of that profile.
 
 ## The case refused-forced
 

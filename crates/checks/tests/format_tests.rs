@@ -1719,6 +1719,43 @@ fn area_fix_sudo_default_set() {
     assert!(matches!(error, FormatError::StepMismatch(_)));
 }
 
+/// `audit_rules_add` names a set of rules, and the check reads the rules of it that the kernel holds
+/// now. The step takes no `allowed`.
+#[test]
+fn area_fix_of_the_audit_rules() {
+    let area = |fact: &str, fix: &str| {
+        format!(
+            "[[check]]\nid = \"c\"\narea = \"audit\"\ntitle = \"A check\"\nclass = \"reversible\"\n\
+             exposure = \"detection\"\ndistributions = [\"debian 13\"]\nprofiles = [\"strict\"]\n\
+             advice = \"Some advice.\"\n\
+             read = [{{ fact = \"{fact}\", argument = \"cron\", finding_when = {{ not_equals = \"complete\" }} }}]\n\
+             fix = {{ step = \"audit_rules_add\"{fix} }}\n"
+        )
+    };
+    let cron = ", ruleset = \"cron\"";
+    Library::parse_area("audit", &area("audit_ruleset", cron)).unwrap();
+    let refused = |fact, fix: &str, key, text| {
+        area_refused("audit", &area(fact, fix), &["audit", "c", key, text])
+    };
+    let error = refused("audit_ruleset", "", "fix.ruleset", "needs a ruleset");
+    assert!(matches!(error, FormatError::BadParameter(_)));
+    let error = refused(
+        "audit_ruleset_persisted",
+        cron,
+        "fix.step",
+        "needs a read of audit_ruleset",
+    );
+    assert!(matches!(error, FormatError::StepMismatch(_)));
+    let allowed = format!("{cron}, allowed = \"10.0.0.0/8\"");
+    let error = refused(
+        "audit_ruleset",
+        &allowed,
+        "fix.allowed",
+        "audit_rules_add takes no allowed addresses",
+    );
+    assert!(matches!(error, FormatError::BadParameter(_)));
+}
+
 /// `sysctl_set` names a setting whose key the check reads, `kmod_disable` a module that it reads, and
 /// `config_set` for the file `limits` an item of the fact `limits`. The helper performs none of
 /// them yet.

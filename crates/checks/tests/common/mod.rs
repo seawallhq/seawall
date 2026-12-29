@@ -6,6 +6,7 @@
 //! checks, which `library_tests.rs` also reads.
 
 pub mod accounts;
+pub mod audit;
 pub mod boot;
 pub mod files;
 pub mod kernel;

@@ -1675,11 +1675,22 @@ read = [{ fact = "ssh_password_login", finding_when = { equals = "enabled" } }]
         }
         assert!(every(Some("fedora 40"), &[], true));
         assert!(!every(Some("fedora 40"), &[], false));
-        // Every check line, and no target line, without a distribution and on a listed release.
+        // Without a distribution, a line for every check. On a listed release, a line for exactly
+        // the checks that run on it. No target line in both.
         let all: Vec<&str> = checks.iter().map(|c| c.id()).collect();
-        for distribution in [None, Some("debian 13"), Some("ubuntu 22.04")] {
-            assert!(every(distribution, &all, false));
-            assert!(!every(distribution, &all, true));
+        let without_timer: Vec<&str> = all
+            .iter()
+            .copied()
+            .filter(|id| *id != "audit-aide-scheduled")
+            .collect();
+        for (distribution, expected, other) in [
+            (None, &all, &without_timer),
+            (Some("debian 13"), &all, &without_timer),
+            (Some("ubuntu 22.04"), &without_timer, &all),
+        ] {
+            assert!(every(distribution, expected, false), "{distribution:?}");
+            assert!(!every(distribution, expected, true), "{distribution:?}");
+            assert!(!every(distribution, other, false), "{distribution:?}");
         }
     }
 

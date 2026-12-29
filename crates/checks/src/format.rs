@@ -242,6 +242,7 @@ struct RawFix {
     path: Option<String>,
     glob: Option<String>,
     module: Option<String>,
+    ruleset: Option<String>,
 }
 
 /// Where a refusal is: the area, the check id and the key. In the `[defaults]` table, the id is
@@ -790,9 +791,9 @@ fn parse_module_line(key: &ReadKey, service: &str) -> Result<ModuleLine, String>
 /// area file cannot name, because no check reads its fact yet. The helper does not perform
 /// `sshd_set`, `config_set`, `account_lock_empty`, `account_nologin`, `firewall_default_drop`,
 /// `service_disable`, `service_enable`, `file_restrict`, `glob_restrict`, `sudo_default_set`,
-/// `sysctl_set` and `kmod_disable` yet, so a finding of their checks gets the advice and no plan:
-/// [`Check::no_plan`] gives `NotYetAvailable`. A setting of `limits` changes the fact of its own
-/// that [`parse_fix`] names.
+/// `sysctl_set`, `kmod_disable` and `audit_rules_add` yet, so a finding of their checks gets the
+/// advice and no plan: [`Check::no_plan`] gives `NotYetAvailable`. A setting of `limits` changes
+/// the fact of its own that [`parse_fix`] names.
 fn fact_of(step: StepType) -> Option<Fact> {
     match step {
         StepType::SshDisablePasswordLogin => Some(Fact::SshPasswordLogin),
@@ -808,6 +809,7 @@ fn fact_of(step: StepType) -> Option<Fact> {
         StepType::SudoDefaultSet => Some(Fact::SudoDefaults),
         StepType::SysctlSet => Some(Fact::Sysctl),
         StepType::KmodDisable => Some(Fact::Kmod),
+        StepType::AuditRulesAdd => Some(Fact::AuditRuleset),
         _ => None,
     }
 }
@@ -882,7 +884,8 @@ fn parse_fix(
             | StepType::GlobRestrict
             | StepType::SudoDefaultSet
             | StepType::SysctlSet
-            | StepType::KmodDisable,
+            | StepType::KmodDisable
+            | StepType::AuditRulesAdd,
             Some(_),
         ) => {
             return Err(FormatError::BadParameter(at.key(
@@ -1028,9 +1031,10 @@ fn check_unit(
     Ok(())
 }
 
-/// Checks `fix.path` of `file_restrict`, `fix.glob` of `glob_restrict` and `fix.module` of
-/// `kmod_disable`. The step needs its key, and no other step type takes it. It is an entry of the
-/// step's table and the whole argument of one of the `reads`, because a module name can hold a `-`.
+/// Checks `fix.path` of `file_restrict`, `fix.glob` of `glob_restrict`, `fix.module` of
+/// `kmod_disable` and `fix.ruleset` of `audit_rules_add`. The step needs its key, and no other step
+/// type takes it. It is an entry of the step's table and the whole argument of one of the `reads`,
+/// because a module name can hold a `-`.
 fn check_entry_keys(
     at: &At<'_>,
     step: StepType,
@@ -1041,6 +1045,7 @@ fn check_entry_keys(
         ("path", StepType::FileRestrict, &raw.path),
         ("glob", StepType::GlobRestrict, &raw.glob),
         ("module", StepType::KmodDisable, &raw.module),
+        ("ruleset", StepType::AuditRulesAdd, &raw.ruleset),
     ] {
         let refused = |detail: String| {
             Err(FormatError::BadParameter(

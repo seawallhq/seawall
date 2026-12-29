@@ -1801,8 +1801,9 @@ mod tests {
         }
     }
 
-    /// The range machines have no `auditd`, so the range does not show a fact of it that is read by
-    /// the wrong service.
+    /// The kernel answers `auditctl` only for root. The default machines of the range have no
+    /// `auditd`, so they do not show a fact of it that is read by the wrong service. The planted and
+    /// the clean machines do.
     #[test]
     fn the_kernel_gives_its_audit_state_only_to_root() {
         assert!(needs_root::<&str>(Fact::AuditStatus, &[]));

@@ -30,7 +30,7 @@ Each forward on `127.0.0.1` goes to port 22 of its machine. Each planted machine
 The files:
 
 *   `machines.toml`: the cloud images, the planted package and the machines. Each machine has a distribution and a role, and each planted machine has an address. The header comment lists the keys of a machine. "How a machine is provisioned" describes the optional keys `second_disk` and `boot_kernel`, and "Move a pin" describes the keys of an image. The advisory pins of an image are for `seawall-library advisories-fixture` ([crates/library-tool](../crates/library-tool/README.md)), which writes a fixed set of advisory data. No case of the range test reads that data (not built yet).
-*   `plants.toml`: the plants of "What is planted where" in the check library's format, for each check and distribution, and the variants `dpkg-unreadable`, `ufw-allow-ssh`, `two-managers`, `no-cron-allow`, `os-release-old`, `pam-modules-off`, `two-time-daemons` and `one-file-system`. `seawall-library plants` ([crates/library-tool](../crates/library-tool/README.md)) writes them as the plant script of a machine, and `provision.sh` runs that script.
+*   `plants.toml`: the plants of "What is planted where" in the check library's format, for each check and distribution, and the variants `dpkg-unreadable`, `ufw-allow-ssh`, `two-managers`, `no-cron-allow`, `os-release-old`, `pam-modules-off`, `two-time-daemons`, `one-file-system` and `no-audit`. `seawall-library plants` ([crates/library-tool](../crates/library-tool/README.md)) writes them as the plant script of a machine, and `provision.sh` runs that script.
 *   `up.sh` and `down.sh`: start and stop the range, a part of it, or one machine.
 *   The range test `seawall-range-test` is not in this folder. It is the crate [crates/range-test](../crates/range-test/README.md), and "The range test" describes it.
 *   `package-lists.sh`: gets the apt package lists of a release at the dated snapshot, once for all machines of the release. `up.sh` runs it.
@@ -292,7 +292,7 @@ The cases `signed-plans`, `hardware-keys-only`, `one-call` and `time` of `seawal
 
 `seawall-range-test`, the crate [crates/range-test](../crates/range-test/README.md), is the range test. One run checks a running range from end to end:
 
-*   It runs the checks of the tool on the planted and clean machines. Each check that the range plants must be `finding` on a planted machine, and every check but `boot-fips-mode` must be `clean` on a clean one.
+*   It runs the checks of the tool on the planted and clean machines. Each check that the range plants must be `finding` on a planted machine. Each check must be `clean` on a clean one. The exceptions are `boot-fips-mode`, `audit-boot-enabled` and `audit-backlog-limit`, which are `finding` on every machine.
 *   It compares every check on each `default` machine with the expected file of its distribution.
 *   It runs each fix of the tool on the planted machines, and its reverse.
 *   It sends refused inputs and signed plans to the helper of each machine.
@@ -314,7 +314,7 @@ The cases, in order:
 | Case | What passes |
 | --- | --- |
 | `build` | Each build works, and the two gateways are different binaries |
-| `full-check` | `seawall check` on the planted and clean machines exits 1. Each check is `finding` on each planted machine, except the checks that the range cannot plant and those that only a variant plants, which are `clean` there. Each check is `clean` on each clean machine. Only `boot-fips-mode` is `finding` on every machine. The text form prints the `corr` first and exits with the exit code of the run |
+| `full-check` | `seawall check` on the planted and clean machines exits 1. Each check is `finding` on each planted machine, except the checks that the range cannot plant and those that only a variant plants, which are `clean` there. Each check is `clean` on each clean machine. Three checks are `finding` on every machine: `boot-fips-mode`, `audit-boot-enabled` and `audit-backlog-limit`. The text form prints the `corr` first and exits with the exit code of the run |
 | `clean-target` | `seawall check --target debian-clean --profile baseline` exits 0, and each check is `clean` |
 | `host-key` | With the host key of `debian-clean` pinned for `debian-planted`, the check of `debian-planted` is `refused` with `host_key_mismatch` |
 | `helper-checksum` | With one more byte in the helper of `debian-clean`, the gateway of the tree refuses the machine with `helper_checksum_mismatch`. The case then puts the first helper back |
@@ -440,7 +440,7 @@ Each machine is one `qemu-kvm` process of the account that runs the range, with 
 
 ## What is planted where
 
-Each planted machine has one weakness for each check of `checks-library/`, except 25 checks. Only a variant plants 14 of them. The range cannot plant the other 11. Each of the 25 but `boot-fips-mode` is `clean` there:
+Each planted machine has one weakness for each check of `checks-library/`, except 30 checks. Only a variant plants 17 of them. Without that variant, they are `clean` there. The range cannot plant the other 13. The last three of this list are a finding on every machine, a clean one too, and the first ten are `clean` on a planted one:
 
 *   `ssh-pubkey-auth` and `service-ssh-active`: the tool signs in with a key through `ssh.service`, so a machine without either refuses every read.
 *   `accounts-root-locked-or-set`: an empty root password opens the machine to the whole range network.
@@ -450,7 +450,8 @@ Each planted machine has one weakness for each check of `checks-library/`, excep
 *   `logging-journald-active`: a stopped journal hides the logs of the range.
 *   `boot-apparmor-at-boot` and `boot-apparmor-installed`: they need a boot with other kernel parameters.
 *   `mount-dev-shm-separate`: systemd mounts `/dev/shm` at each boot, and the services of the machine need it.
-*   `boot-fips-mode`: the kernels of the images have no FIPS mode that a machine can turn on. So it is a finding on every machine, a clean one too.
+*   `boot-fips-mode`: the kernels of the images have no FIPS mode that a machine can turn on.
+*   `audit-boot-enabled` and `audit-backlog-limit`: they need a boot with other kernel parameters.
 
 A clean machine has none of the other weaknesses. `plants.toml` holds these actions, and `seawall-library plants` writes them into the plant script of each machine.
 
@@ -717,6 +718,41 @@ The second disk has one ext4 file system, mounted at `/mnt/seawall-disk2`, with 
 
 During the copy of `/var` and `/var/log`, the script stops rsyslog and snapd, and journald writes to memory. These plants run first, because a later mount hides the files that another plant wrote. The script stops when the disk is missing, when a copy fails three times, or when `/etc/fstab` has another line for the folder.
 
+The checks of `audit` have these plants. The rules file comes before the package `auditd`, because the start of the package loads it. No plant restarts auditd after a change of its settings, because the facts read the file. This also keeps a clean machine from halting when its disk fills up.
+
+| Check | Planted machine | Fact and value on a planted machine | Value on a clean machine |
+| --- | --- | --- | --- |
+| The 17 checks `audit-rules-<set>`, such as `audit-rules-cron` | auditd runs, without a rule of any set | `audit_ruleset` and `audit_ruleset_persisted` of the set: `missing <n>`, with the number of its rules | `complete`. All rules are in `/etc/audit/rules.d/zz-seawall-range.rules` |
+| `audit-rules-immutable` | The package `auditd`, with no rule that locks the others | `audit_status`: `1 1 8192` | `2 1 8192`, from `-e 2` in the last line of the rules file |
+| `audit-space-left-action` | `/etc/audit/auditd.conf` with the value of the package | `config_value auditd space_left_action`: `syslog` | `email` |
+| `audit-admin-space-left-action` | The same file, with the value of the package | `config_value auditd admin_space_left_action`: `suspend` | `single` |
+| `audit-disk-full-action`, `audit-disk-error-action` | The same file, with the values of the package | `config_value` of `auditd disk_full_action` and `auditd disk_error_action`: `suspend` | `halt` |
+| `audit-max-log-file` | The same file, with `max_log_file = 1` | `config_value auditd max_log_file`: `1` | `32` |
+| `audit-max-log-file-action` | The same file, with `max_log_file_action = ignore` | `config_value auditd max_log_file_action`: `ignore` | `keep_logs` |
+| `audit-conf-perms` | `/etc/audit/auditd.conf` with mode 0644 | `glob_meta audit_conf`: `/etc/audit/auditd.conf file 0644 root root`, and a line for `audit.rules` | Mode 0640 for each file |
+| `audit-log-dir-perms` | `/var/log/audit` with mode 0755 | `file_meta var_log_audit`: `directory 0755 root adm` | `directory 0750 root adm` |
+| `audit-log-files-perms` | `/var/log/audit/audit.log` with mode 0644 | `glob_meta audit_logs`: `/var/log/audit/audit.log file 0644 root adm` | Mode 0600 |
+| `audit-tools-perms` | `/sbin/auditctl` with mode 0757 | `glob_meta audit_tools`: `/sbin/auditctl file 0757 root root`, and a line for each other tool | Mode 0755 for each tool |
+| `audit-aide-scheduled` | The packages `aide` and `aide-common`, with `dailyaidecheck.timer` disabled and stopped. Not on Ubuntu 22.04, where the check does not run | `unit dailyaidecheck.timer`: `disabled inactive` | `enabled active` |
+| `audit-aide-audit-tools` | `/etc/aide/aide.conf.d/90_seawall_range` with only a comment | `config_value aide /usr/sbin/auditctl`: `unset` | `present`, from a line for `/usr/sbin/auditctl` in that file |
+| `audit-installed` | Only with the variant `no-audit` | `audit_status`: `not-installed` | `2 1 8192` |
+| `audit-active` | Only with the variant `no-audit` | `unit auditd.service`: `masked inactive` | `enabled active` |
+| `audit-aide-installed` | Only with the variant `no-audit` | `package_version aide`: `not-installed` | The version |
+| `audit-boot-enabled`, `audit-backlog-limit` | Not planted: they need a boot with other kernel parameters | `kernel_cmdline` of `audit` and `audit_backlog_limit`: `absent` | `absent` too, so both are a finding there |
+
+The versions of the packages:
+
+| Release | `auditd` | `aide` and `aide-common` |
+| --- | --- | --- |
+| Debian 13 | `1:4.0.2-2+deb13u1` | `0.19.1-2+deb13u6` |
+| Debian 12 | `1:3.0.9-1` | `0.18.3-1+deb12u5` |
+| Ubuntu 24.04 | `1:3.1.2-2.1ubuntu0.1` | `0.18.6-2ubuntu0.1` |
+| Ubuntu 22.04 | `1:3.0.7-1ubuntu0.1` | `0.17.4-1ubuntu0.2`, only `aide` |
+
+On Ubuntu 22.04, `aide-common` can bring a mail server. So the plant installs only `aide` there and writes `/etc/aide/aide.conf` itself. On a clean machine of the other releases, a drop-in moves the date of `dailyaidecheck.timer` to 2099, because a run without a database leaves a failed unit.
+
+auditd sets the modes of `/var/log/audit` and of its log file at each start. After a reboot, `audit-log-dir-perms` is `clean` on a planted machine, so start a new range before you run `full-check` or `detect` again. The case `validation` puts both planted modes back after its reboot.
+
 The checks of `cron` read the files, the folders and the unit of scheduled jobs:
 
 | Check | Planted machine | Fact and value on a planted machine | Value on a clean machine |
@@ -807,7 +843,7 @@ The checks of `boot` have these plants:
 
 The planted package of `package-below-fixed` is `libde265-0`, the HEVC decoder library. It is in none of the cloud images. It has a security update after the release on each distribution. It depends only on libraries that the images have. Only a planted machine holds it, as it holds each package that a plant installs. A held package is state that a later package check can read. A clean machine needs no hold, because its apt jobs are masked.
 
-The variant `dpkg-unreadable` replaces the plant of `package-below-fixed` on each planted machine. It installs the planted version and then appends a line that is not a `dpkg` field to `/var/lib/dpkg/status`. `dpkg-query` then fails, so the check is `check_failed` with `read_failed`. So is each `package-*` check of `services`, because it reads `package_version` too. `at-allow-exists` reads it for the package `at`, `boot-console-lock-tool` for `vlock`, `boot-coredump-storage-off` for `systemd-coredump` and `sudo-installed` for `sudo`. These four are `check_failed` as well. `ssh-x11-forwarding-off` reads it for `openssh-server` but stays a finding, because its two `sshd_option` reads prove the finding. `boot-auto-security-updates` reads it for `unattended-upgrades` and stays a finding too, because its `apt_setting` read proves the finding. No apt or `dpkg` command runs on the machine after it.
+The variant `dpkg-unreadable` replaces the plant of `package-below-fixed` on each planted machine. It installs the planted version and then appends a line that is not a `dpkg` field to `/var/lib/dpkg/status`. `dpkg-query` then fails, so the check is `check_failed` with `read_failed`. So is each `package-*` check of `services`, because it reads `package_version` too. `at-allow-exists` reads it for the package `at`, `boot-console-lock-tool` for `vlock`, `boot-coredump-storage-off` for `systemd-coredump`, `sudo-installed` for `sudo` and `audit-aide-installed` for `aide`. These five are `check_failed` as well. `audit-aide-scheduled` and `audit-aide-audit-tools` require `audit-aide-installed`, so they are `not_checked`. `ssh-x11-forwarding-off` reads it for `openssh-server` but stays a finding, because its two `sshd_option` reads prove the finding. `boot-auto-security-updates` reads it for `unattended-upgrades` and stays a finding too, because its `apt_setting` read proves the finding. No apt or `dpkg` command runs on the machine after it.
 
 ufw changes the state that the other firewall plants need. So two variants plant the last two firewall checks, on each planted machine:
 
@@ -825,6 +861,8 @@ The variant `pam-modules-off` plants `pam-faillock-present` and `pam-pwquality-p
 The variant `two-time-daemons` plants `time-one-daemon` and `time-chrony-maxpoll` on each planted machine. A stand-in unit `chrony.service`, which sets no clock, runs beside systemd-timesyncd, and `chrony.conf` has a server line with `maxpoll 12`. The address of that line is one for documentation, and nothing connects to it. On this variant, `time-daemon-active` and `time-servers-set` are clean. `time-synchronised` is clean too, because the start waits for the clock.
 
 The variant `one-file-system` plants the `-separate` checks of `/var`, `/var/log`, `/var/log/audit`, `/var/tmp`, `/home` and `/tmp` on each planted machine. It leaves out the mounts from the second disk, so each of these folders is part of the root file system, as on the image. The checks of their options are then `not_checked` with `requirement_not_met`. On Debian 13, the image mounts `/tmp` in memory. So `/tmp` keeps its base plant there, and `mount-tmp-separate` is clean.
+
+The variant `no-audit` plants `audit-installed`, `audit-active` and `audit-aide-installed` on each planted machine. The package `auditd` is installed, but `/sbin/auditctl` is gone and `auditd.service` is masked. The machine never gets `aide`. The checks that require one of the three are then `not_checked` with `requirement_not_met`.
 
 ## The default role
 

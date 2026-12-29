@@ -1341,7 +1341,14 @@ mod tests {
         entries.sort_unstable();
         assert_eq!(
             entries,
-            ["cron", "logrotate-timer", "rsyslog", "systemd-timesyncd"]
+            [
+                "aide-timer",
+                "auditd",
+                "cron",
+                "logrotate-timer",
+                "rsyslog",
+                "systemd-timesyncd"
+            ]
         );
     }
 
