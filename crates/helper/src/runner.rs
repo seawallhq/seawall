@@ -15,6 +15,8 @@
 use std::cell::Cell;
 use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
+use std::sync::mpsc;
+use std::thread;
 use std::time::{Duration, Instant};
 
 use protocol::facts::Fact;
@@ -51,12 +53,15 @@ const SSHD_WAIT: Duration = Duration::from_secs(120);
 /// | The first lock ([`LOCK_WAIT`]) | 60 | 1 | 60 |
 /// | The request ([`way_in::REQUEST_WAIT`]) | 10 | 1 | 10 |
 /// | The guard ([`way_in::GUARD_WAIT`]): the state of the timer, its start, and two reloads | 30 | 4 | 120 |
-/// | `sshd -t`, `sshd -T`, and `sshd -t` on the earlier file | 30 | 3 | 90 |
+/// | The look at the `Include` lines before the change ([`LOOK_WAIT`]) | 15 | 1 | 15 |
+/// | `sshd -t`, the read of the setting with `sshd -T`, and `sshd -t` on the earlier file | 25 | 3 | 75 |
 /// | Together | | | 280 |
 ///
 /// After that, only the stop of the timer is left. When the service ends there, the timer undoes the plan
 /// once more, which changes nothing.
-const SSHD_WAIT_IN_A_FIX: Duration = Duration::from_secs(30);
+const SSHD_WAIT_IN_A_FIX: Duration = Duration::from_secs(25);
+/// The longest time of the look at the `Include` lines, which reads files itself and starts no program.
+const LOOK_WAIT: Duration = Duration::from_secs(15);
 
 /// What the write modes need from the machine, the checks of a signed plan included.
 pub trait Target: SigEnv {
@@ -139,14 +144,8 @@ impl RealTarget {
     /// The machine for a process that can do everything that root can, or for one in a service that has
     /// the guard of this kind.
     pub fn new(limited: Option<Kind>) -> Self {
-        let mut host = if limited.is_some() {
-            RealHost::limited()
-        } else {
-            RealHost::new()
-        };
-        host.sshd_wait = Some(SSHD_WAIT);
         Self {
-            host,
+            host: host_with(limited, SSHD_WAIT),
             limited,
             first_lock: None,
         }
@@ -157,6 +156,16 @@ impl RealTarget {
         let mut target = Self::new(limited);
         target.host.sshd_wait = Some(SSHD_WAIT_IN_A_FIX);
         target
+    }
+
+    /// The longest time of the read of a fact, or `None` for a read with no limit. The read of the setting
+    /// runs `sshd -T` and then reads the files of the configuration itself. Both together have the time of
+    /// one run of `sshd`.
+    fn time_for(&self, fact: Fact) -> Option<Duration> {
+        match fact {
+            Fact::SshPasswordLogin => self.host.sshd_wait,
+            _ => None,
+        }
     }
 
     /// The same machine, for a process that asked for the first lock already.
@@ -186,7 +195,7 @@ impl Target for RealTarget {
     }
 
     fn capture(&self, program: Program, args: &[&str]) -> Result<Output, RunError> {
-        run::run(program, args, self.family())
+        self.host.run(program, args)
     }
 
     fn run_with_stderr(
@@ -241,7 +250,18 @@ impl Target for RealTarget {
     }
 
     fn read_fact(&self, fact: Fact, argument: Option<&str>) -> String {
-        inspect::run_on(&self.host, fact, argument.as_slice()).unwrap_or_default()
+        let value = match self.time_for(fact) {
+            None => inspect::run_on(&self.host, fact, argument.as_slice()).ok(),
+            Some(limit) => {
+                let host = host_with(self.limited, limit);
+                let argument = argument.map(str::to_string);
+                in_time(limit, move || {
+                    inspect::run_on(&host, fact, argument.as_slice()).ok()
+                })
+                .flatten()
+            }
+        };
+        value.unwrap_or_default()
     }
 
     fn self_cgroup(&self) -> Option<String> {
@@ -254,7 +274,17 @@ impl Target for RealTarget {
 
     fn ssh_config_in_sight(&self) -> Result<(), String> {
         match self.limited {
-            Some(Kind::Ssh) => inspect::ssh_config_in_sight(&self.host),
+            Some(Kind::Ssh) => {
+                let host = host_with(self.limited, SSHD_WAIT_IN_A_FIX);
+                in_time(LOOK_WAIT, move || inspect::ssh_config_in_sight(&host)).unwrap_or_else(
+                    || {
+                        Err(format!(
+                            "the Include lines of sshd cannot be followed: no answer in {} seconds",
+                            LOOK_WAIT.as_secs()
+                        ))
+                    },
+                )
+            }
             _ => Ok(()),
         }
     }
@@ -284,7 +314,7 @@ impl Target for RealTarget {
     }
 
     fn pause(&self, time: Duration) {
-        std::thread::sleep(time);
+        thread::sleep(time);
     }
 
     fn instant(&self) -> Instant {
@@ -294,6 +324,30 @@ impl Target for RealTarget {
     fn retry_time(&self) -> &Cell<Duration> {
         self.host.retry_time()
     }
+}
+
+/// The machine of the facts, with the longest time of a run of `sshd`.
+fn host_with(limited: Option<Kind>, sshd_wait: Duration) -> RealHost {
+    let mut host = if limited.is_some() {
+        RealHost::limited()
+    } else {
+        RealHost::new()
+    };
+    host.sshd_wait = Some(sshd_wait);
+    host
+}
+
+/// The result of `read`, or `None` when it takes longer than `limit`. Nothing in the process can end a read
+/// that waits for a server on the network. So it runs in a thread, and the helper goes on without it. The
+/// kernel ends the thread with the process, also in such a wait on NFS or FUSE.
+fn in_time<T: Send + 'static>(
+    limit: Duration,
+    read: impl FnOnce() -> T + Send + 'static,
+) -> Option<T> {
+    let (sender, receiver) = mpsc::channel();
+    let started = thread::Builder::new().spawn(move || sender.send(read()));
+    started.ok()?;
+    receiver.recv_timeout(limit).ok()
 }
 
 /// Does what a service asked its guard for ([`way_in::guard_call`]), as root with every right. The guard
@@ -789,9 +843,9 @@ mod tests {
         let limit = Duration::from_secs(limit.unwrap().parse().unwrap());
         let recipe =
             Recipe::new(StepType::SshDisablePasswordLogin, &[], "p1", Family::Debian).unwrap();
-        // The state of the timer and its start come first. Then every action of the step runs, and those
-        // of its undo.
-        let first = LOCK_WAIT + way_in::REQUEST_WAIT + way_in::GUARD_WAIT * 2;
+        // The look at the Include lines, the state of the timer and its start come first. Then every action
+        // of the step runs, and those of its undo.
+        let first = LOCK_WAIT + way_in::REQUEST_WAIT + LOOK_WAIT + way_in::GUARD_WAIT * 2;
         let undo = recipe.undo(&Prior::default()).actions;
         let step: Duration = recipe.change.iter().chain(&undo).map(wait_of).sum();
         assert_eq!(first + step, Duration::from_secs(280));
@@ -809,5 +863,36 @@ mod tests {
                 Some(SSHD_WAIT_IN_A_FIX)
             );
         }
+        let target = RealTarget::in_a_fix(None);
+        let time = target.time_for(Fact::SshPasswordLogin);
+        assert_eq!(time, Some(SSHD_WAIT_IN_A_FIX));
+        assert_eq!(target.time_for(Fact::Listening), None);
+    }
+
+    /// The fault: a call starts `sshd` beside its limit. With no time left, `sshd` does not start, and the
+    /// result says so. A start beside the limit gives the end of `sshd`, or that there is none.
+    #[test]
+    fn no_call_starts_sshd_beside_its_limit() {
+        let mut target = RealTarget::new(None);
+        target.host.sshd_wait = Some(Duration::ZERO);
+        let late = |why: RunError| why.0.kind() == std::io::ErrorKind::TimedOut;
+        let status = target.status(Program::Sshd, &["-t"]);
+        assert!(late(status.unwrap_err()));
+        assert!(late(target.capture(Program::Sshd, &["-T"]).unwrap_err()));
+        assert!(late(target.host.run(Program::Sshd, &["-T"]).unwrap_err()));
+        let other = target.capture(Program::Getent, &["passwd", "root"]);
+        assert!(other.unwrap().success());
+    }
+
+    /// The fault: a file on a server that gives no answer holds `apply` until systemd ends the service.
+    #[test]
+    fn a_read_with_no_answer_does_not_hold_the_helper() {
+        let never = || -> u8 {
+            loop {
+                thread::park();
+            }
+        };
+        assert_eq!(in_time(Duration::from_millis(50), never), None);
+        assert_eq!(in_time(Duration::from_secs(300), || 7), Some(7));
     }
 }

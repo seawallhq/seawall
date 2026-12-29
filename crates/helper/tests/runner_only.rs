@@ -190,8 +190,10 @@ const ALLOWED: &[(&str, &[&str], &[&str])] = &[
         &["inspect"],
         &[
             "inspect :: { self , Host , PENDING_DIR , RealHost , STATE_DIR }",
-            "{ inspect :: run_on ( & self . host , fact",
-            "inspect :: ssh_config_in_sight ( & self . host )",
+            // The facts with no limit of time, and the two reads of the SSH configuration with one.
+            "match self . time_for ( fact ) { None = > inspect :: run_on ( & self . host , fact",
+            "in_time ( limit , move | | { inspect :: run_on ( & host , fact",
+            "in_time ( LOOK_WAIT , move | | inspect :: ssh_config_in_sight ( & host )",
         ],
     ),
     // The two readers, each with one fixed program.

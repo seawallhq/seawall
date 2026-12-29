@@ -702,16 +702,18 @@ The service cannot see every file of the server. These places are out of its sig
 `sshd` skips an `Include` file that it does not find, and says nothing. So `apply` follows each `Include` line before it changes anything. It exits 1 in two cases:
 
 *   A line goes to a place that is out of sight, also when no file is there. The reason starts with `sshd reads "<path>"`. Mount the folder, or move the file to `/etc/ssh`. Then make a new plan.
-*   `apply` cannot follow a line. An example is a folder that only another account can open. The reason starts with `the Include lines of sshd cannot be followed`.
+*   `apply` cannot follow a line. Examples are a folder that only another account can open, and a network folder that gives no answer for 15 seconds. The reason starts with `the Include lines of sshd cannot be followed`.
 
 These limits stay:
 
 *   `apply` does not see a mount that somebody makes over a folder of the SSH configuration while the service runs.
 *   `confirm`, `reverse` and the undo do not follow the `Include` lines, so that they can always put the earlier file back.
 *   `sshd` in the service does not find a `HostKey` file that is out of sight. When it finds no other host key, `sshd -t` fails and `apply` puts the earlier file back.
-*   `sshd` can wait for a server on the network. The configuration can name a folder of that server or a host name. The service of the fix waits at most 30 seconds for each run of `sshd`, and the undo at most 120 seconds. After that, the run counts as failed.
+*   `sshd` can wait for a server on the network. The configuration can name a folder of that server or a host name.
 
-    A failed `apply` puts the earlier file back. When `sshd -t` waits for the same server again, `apply` exits 2 and the saved state stays. The undo timer of the plan then tries again.
+    In the service of the fix, `sshd -t` gets at most 25 seconds. The read of the setting with `sshd -T` and the files gets 25 seconds too. The undo waits at most 120 seconds for `sshd -t`. After that, the step counts as failed.
+
+    An `apply` that fails after the change puts the earlier file back. When `sshd -t` waits for the same server again, `apply` exits 2 and the saved state stays. The undo timer of the plan then tries again.
 
     The undo puts the earlier file back first. When `sshd -t` then fails, the undo exits 2 and does not reload the SSH server. The saved state stays, and the SSH server keeps the setting of the fix. `journalctl -u 'seawall-undo-ssh@*'` shows `sshd -t refused the restored configuration`.
 
@@ -737,13 +739,19 @@ Before it reads a request, the service checks its own limits. The undo does the 
 
 systemd starts a service also when it cannot make a mount of the server read-only. A network folder that gives an error is an example. `apply` stops there with `sandbox_missing: <folder> is not read-only`, and so do `confirm` and `reverse` over SSH.
 
-Such a mount can come while a fix waits for its `confirm`. The `confirm` then fails, and the timer undoes the fix. To keep the fix, unmount or repair the folder that the reason names. Then send the `confirm` again before the timer fires.
+Such a mount can come while a fix waits for its `confirm`. The `confirm` then fails, and the timer undoes the fix. To keep the fix, first find the cause as below. Then send the `confirm` again before the timer fires.
 
 You can also run `/usr/local/sbin/seawall-helper confirm <plan id>` or `reverse <plan id>` as root. A call by hand has no such check.
 
 The undo by the timer goes on, because it only puts the earlier file back. Its journal then has the line `<folder> is not read-only. The undo goes on`.
 
-After any other `sandbox_missing`, do step 4 again. Then look for a drop-in with `systemctl cat seawall-fix-ssh@.service seawall-undo-ssh@.service`. An undo that stopped this way does not run again, so run `/usr/local/sbin/seawall-helper reverse <plan id>` as root.
+A changed unit gives the same reasons. So after each `sandbox_missing`, find the cause in this order:
+
+1.  Look for a drop-in with `systemctl cat seawall-fix-ssh@.service seawall-undo-ssh@.service`. Remove a drop-in that changes a limit.
+2.  Do step 4 again, so that the units are those of this guide.
+3.  When the reason is still `<folder> is not read-only`, look for the mount with `findmnt --target <folder>`. Unmount or repair a network or FUSE folder. Do not unmount a folder of the system, such as `/etc`.
+
+An undo that stopped this way does not run again, so run `/usr/local/sbin/seawall-helper reverse <plan id>` as root.
 
 The undo can also stop this way on a server with the right units:
 

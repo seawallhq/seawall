@@ -119,12 +119,16 @@ pub fn status(
 
 /// [`run`], for at most `limit`. Then the program gets a signal to end, and the result is an error at once.
 /// The filter of the SSH fix refuses that signal. systemd ends the program there, at the end of the service.
+/// With no time left, the program does not start.
 pub fn run_or_leave(
     program: Program,
     args: &[&str],
     family: Option<Family>,
     limit: Duration,
 ) -> Result<Output, RunError> {
+    if limit.is_zero() {
+        return Err(RunError(io::ErrorKind::TimedOut.into()));
+    }
     leave_after(command(program, args, family)?, limit).map_err(RunError)
 }
 

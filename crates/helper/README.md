@@ -669,7 +669,7 @@ So `nft -f` on the file itself replaces the table in one transaction.
 *   [src/runner.rs](src/runner.rs): carries out the actions of a recipe on the machine, behind the `Target` trait.
     The recipes are in `src/recipe.rs` of [crates/protocol](../protocol/README.md).
     The unit tests of `write.rs` give it a temporary folder, fake programs and a fixed clock.
-    It also holds the time limits of `sshd`.
+    It also holds the time limits of `sshd` and of the reads of the SSH configuration.
     One of its tests fails when the waits of an SSH fix do not fit into the time of its service.
 *   [src/saved.rs](src/saved.rs): the saved state of a plan and its name for `pending`, which it writes, reads and removes.
 *   [src/run.rs](src/run.rs): runs a program and captures its standard output, or sends it to `/dev/null`, or writes to its standard input.
