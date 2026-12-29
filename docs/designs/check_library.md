@@ -2804,7 +2804,8 @@ These two switches and the second gateway are not built yet.
 The aarch64 tests of the helper run in `newest` only, and the domain range has a third leg, `domain`.
 Each leg with machines passes its distributions as `--distribution` to `range/up.sh` and `seawall-range-test`.
 Twelve machines of 1 GiB in one job come near the 16 GB of the runner.
-One job with six machines, the domain range and the builds took 37 minutes in all, and the limit of the job is 50 minutes.
+Before the split into legs, one job with six machines, the domain range and the builds took 37 minutes in all.
+A passing leg with machines has since taken up to 49 minutes, and the limit of each leg is 60 minutes.
 The legs run at the same time, so the wall time stays that of the slowest leg.
 A failed leg cancels the others.
 A final job named `integration` judges every leg, so `scripts/merge.sh` still waits for one name (AGENTS.md rule 8).

@@ -113,7 +113,7 @@ jobs:
     # builds, and the range run on six machines. The leg domain: the image build and the cases. There the value
     # is at least 45 minutes, so that a Docker that hangs still ends with a FAIL line and the logs: 30 minutes
     # for up.sh, 5 for its cleanup and 4.5 for a last down.sh.
-    timeout-minutes: 50
+    timeout-minutes: 60
     env:
       RUSTUP_VERSION: 1.29.4
       RUSTUP_SHA256: dd881cd289f588cae10e098b675fe77e2dc66cba7246a2ef2381f33a0f363c13
