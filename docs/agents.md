@@ -2397,6 +2397,7 @@ A failed read has the read's reason as `status`, `value` null and `detail`.
 A check line has kind `check`, the target, the state, and `outputs` `{"check":"<id>","class":"<class>","reason":"<reason or null>","items":[],"results":[],"os_release":"<value or null>","profile":"<profile>","reads":[<seq>]}`.
 `reads` holds the `seq` of the `read` lines of `os_release` and of the check's reads.
 `profile` is the target's profile, or `requirement` for a check outside it that a check of the profile requires.
+A `finding` with the profile `requirement` counts as accepted for `exit`, and so does a check that is `not_checked` because of it.
 The check lines of `retest` and `fix_plan` have no `profile` and no `reads`.
 A `not_checked` line with the reason `requirement_not_met` adds `requirement`, the id of the required check.
 Checks of the library can have no rule for the release of the target.
@@ -2488,8 +2489,8 @@ When one differs, or the line has no `hosts`, no complete run counts for the tar
 | `time` | The time of the run's `complete` line. Null when no complete run counts for the target. |
 | `no_checks` | Null for a target that the checks cover. Otherwise `{"state":"<state>","reason":"<reason>"}`: `refused` or `check_failed` with the reason of the gate line, `not_checked` with `no_checks_for_distribution`, or `not_checked` with `no_complete_run`. With `no_checks_for_distribution`, the counts and `findings` can still hold `boot-os-supported`. |
 | `checks_without_rule` | As in the answer to `status`, for the lines of the run |
-| `by_area`, `by_exposure` | The check lines by state, for each area and each exposure that has a line |
-| `findings` | The checks whose state is `finding`, by rank and then check id. `items` is the number of items of the finding. |
+| `by_area`, `by_exposure` | The check lines by state, for each area and each exposure that has a line. A line with the profile `requirement` is not in them. |
+| `findings` | The checks of the profile whose state is `finding`, by rank and then check id. `items` is the number of items of the finding. |
 | `exit` | 0 when every check line of the listed targets counts as accepted, by "Exit codes" in [designs/check_library.md](designs/check_library.md). A target with `no_checks` gives 1. |
 | `fingerprint` | The last fingerprint of the record |
 

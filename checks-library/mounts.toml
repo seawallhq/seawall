@@ -23,7 +23,7 @@ read = [
   { fact = "mount_persisted", argument = "dev_shm", finding_when = { word_missing = "nodev" }, unset_is = "finding" },
 ]
 requires = ["mount-dev-shm-separate"]
-advice = "/dev/shm is mounted without nodev, now or at the next boot. When /etc/fstab has a line for /dev/shm, add nodev to its options. Otherwise write the line tmpfs /dev/shm tmpfs defaults,nosuid,nodev,noexec 0 0. The options of the line replace those that systemd sets, so name all three. Never write a second line. Then run systemctl daemon-reload and mount -o remount,nodev /dev/shm. Nothing in Debian or Ubuntu needs a device file in /dev/shm. In a container, the host makes this mount, so check it there."
+advice = "/dev/shm is mounted without nodev, now or at the next boot. When /etc/fstab has a line for /dev/shm, add nodev to its options. Otherwise write the line tmpfs /dev/shm tmpfs defaults,nosuid,nodev 0 0. The options of the line replace those that systemd sets, so name both. Never write a second line. Then run systemctl daemon-reload and mount -o remount,nodev /dev/shm. Nothing in Debian or Ubuntu needs a device file in /dev/shm. In a container, the host makes this mount, so check it there."
 refs = "cis-pending"
 
 [[check]]
@@ -51,7 +51,7 @@ read = [
   { fact = "mount_persisted", argument = "dev_shm", finding_when = { word_missing = "nosuid" }, unset_is = "finding" },
 ]
 requires = ["mount-dev-shm-separate"]
-advice = "/dev/shm is mounted without nosuid, now or at the next boot. When /etc/fstab has a line for /dev/shm, add nosuid to its options. Otherwise write the line tmpfs /dev/shm tmpfs defaults,nosuid,nodev,noexec 0 0. The options of the line replace those that systemd sets, so name all three. Never write a second line. Then run systemctl daemon-reload and mount -o remount,nosuid /dev/shm. Nothing in Debian or Ubuntu needs a setuid program in /dev/shm. In a container, the host makes this mount, so check it there."
+advice = "/dev/shm is mounted without nosuid, now or at the next boot. When /etc/fstab has a line for /dev/shm, add nosuid to its options. Otherwise write the line tmpfs /dev/shm tmpfs defaults,nosuid,nodev 0 0. The options of the line replace those that systemd sets, so name both. Never write a second line. Then run systemctl daemon-reload and mount -o remount,nosuid /dev/shm. Nothing in Debian or Ubuntu needs a setuid program in /dev/shm. In a container, the host makes this mount, so check it there."
 refs = "cis-pending"
 
 [[check]]
@@ -76,7 +76,7 @@ read = [
   { fact = "mount_persisted", argument = "home", finding_when = { word_missing = "nodev" }, unset_is = "finding" },
 ]
 requires = ["mount-home-separate"]
-advice = "/home is mounted without nodev, now or at the next boot. Compare findmnt /home with systemctl cat home.mount. Add nodev to the options of the line for /home in /etc/fstab, and write a line when the mount was made by hand. For a mount from a unit file, run systemctl edit home.mount and write [Mount] and an Options= line with all its options and nodev. Then run systemctl daemon-reload and mount -o remount,nodev /home. A chroot or a container below /home with device files of its own then stops working."
+advice = "/home is mounted without nodev, now or at the next boot. Compare findmnt /home with systemctl cat home.mount. When ZFS itself mounts it, write no line in /etc/fstab: run zfs set devices=off <dataset>. The finding can then stay. Otherwise add nodev to its line in /etc/fstab, or write one for a mount made by hand. For a unit file, run systemctl edit home.mount and write [Mount] and Options= with all options and nodev. Then run systemctl daemon-reload and mount -o remount,nodev /home. A chroot or a container below /home with device files of its own then stops working."
 refs = "cis-pending"
 
 [[check]]
@@ -90,7 +90,7 @@ read = [
   { fact = "mount_persisted", argument = "home", finding_when = { word_missing = "nosuid" }, unset_is = "finding" },
 ]
 requires = ["mount-home-separate"]
-advice = "/home is mounted without nosuid, now or at the next boot. Compare findmnt /home with systemctl cat home.mount. Add nosuid to the options of the line for /home in /etc/fstab, and write a line when the mount was made by hand. For a mount from a unit file, run systemctl edit home.mount and write [Mount] and an Options= line with all its options and nosuid. Then run systemctl daemon-reload and mount -o remount,nosuid /home. A setuid program below /home then runs with the rights of the person who starts it. find /home -xdev -perm /6000 -type f lists such programs."
+advice = "/home is mounted without nosuid, now or at the next boot. Compare findmnt /home with systemctl cat home.mount. When ZFS itself mounts it, write no line in /etc/fstab: run zfs set setuid=off <dataset>. The finding can then stay. Otherwise add nosuid to its line in /etc/fstab, or write one for a mount made by hand. For a unit file, run systemctl edit home.mount and write [Mount] and Options= with all options and nosuid. Then run systemctl daemon-reload and mount -o remount,nosuid /home. Setuid programs there lose their extra rights, so look first: find /home -xdev -perm /6000 -type f."
 refs = "cis-pending"
 
 [[check]]
@@ -116,7 +116,7 @@ read = [
   { fact = "mount_persisted", argument = "tmp", finding_when = { word_missing = "nodev" }, unset_is = "finding" },
 ]
 requires = ["mount-tmp-separate"]
-advice = "/tmp is mounted without nodev, now or at the next boot. Compare findmnt /tmp with systemctl cat tmp.mount. Add nodev to the options of the line for /tmp in /etc/fstab, and write a line when the mount was made by hand. For a mount from a unit file, run systemctl edit tmp.mount and write [Mount] and an Options= line with all its options and nodev. Then run systemctl daemon-reload and mount -o remount,nodev /tmp. Nothing in Debian or Ubuntu needs a device file in /tmp."
+advice = "/tmp is mounted without nodev, now or at the next boot. Compare findmnt /tmp with systemctl cat tmp.mount. When ZFS itself mounts it, write no line in /etc/fstab: run zfs set devices=off <dataset>. The finding can then stay. Otherwise add nodev to its line in /etc/fstab, or write one for a mount made by hand. For a unit file, run systemctl edit tmp.mount and write [Mount] and Options= with all options and nodev. Then run systemctl daemon-reload and mount -o remount,nodev /tmp. Nothing in Debian or Ubuntu needs a device file there."
 refs = "cis-pending"
 
 [[check]]
@@ -130,7 +130,7 @@ read = [
   { fact = "mount_persisted", argument = "tmp", finding_when = { word_missing = "noexec" }, unset_is = "finding" },
 ]
 requires = ["mount-tmp-separate"]
-advice = "/tmp is mounted without noexec, now or at the next boot. Compare findmnt /tmp with systemctl cat tmp.mount. Add noexec to the options of the line for /tmp in /etc/fstab, and write a line when the mount was made by hand. For a mount from a unit file, run systemctl edit tmp.mount and write [Mount] and an Options= line with all its options and noexec. Then run systemctl daemon-reload and mount -o remount,noexec /tmp. Some installers unpack a program into /tmp and start it there, and then fail. Set TMPDIR to another folder for these."
+advice = "/tmp is mounted without noexec, now or at the next boot. Compare findmnt /tmp with systemctl cat tmp.mount. When ZFS itself mounts it, write no line in /etc/fstab: run zfs set exec=off <dataset>. The finding can then stay. Otherwise add noexec to its line in /etc/fstab, or write one for a mount made by hand. For a unit file, run systemctl edit tmp.mount and write [Mount] and Options= with all options and noexec. Then run systemctl daemon-reload and mount -o remount,noexec /tmp. Some installers start a program there and then fail. Set TMPDIR to another folder for these."
 refs = "cis-pending"
 
 [[check]]
@@ -144,7 +144,7 @@ read = [
   { fact = "mount_persisted", argument = "tmp", finding_when = { word_missing = "nosuid" }, unset_is = "finding" },
 ]
 requires = ["mount-tmp-separate"]
-advice = "/tmp is mounted without nosuid, now or at the next boot. Compare findmnt /tmp with systemctl cat tmp.mount. Add nosuid to the options of the line for /tmp in /etc/fstab, and write a line when the mount was made by hand. For a mount from a unit file, run systemctl edit tmp.mount and write [Mount] and an Options= line with all its options and nosuid. Then run systemctl daemon-reload and mount -o remount,nosuid /tmp. Nothing in Debian or Ubuntu needs a setuid program in /tmp."
+advice = "/tmp is mounted without nosuid, now or at the next boot. Compare findmnt /tmp with systemctl cat tmp.mount. When ZFS itself mounts it, write no line in /etc/fstab: run zfs set setuid=off <dataset>. The finding can then stay. Otherwise add nosuid to its line in /etc/fstab, or write one for a mount made by hand. For a unit file, run systemctl edit tmp.mount and write [Mount] and Options= with all options and nosuid. Then run systemctl daemon-reload and mount -o remount,nosuid /tmp. Nothing in Debian or Ubuntu needs a setuid program there."
 refs = "cis-pending"
 
 [[check]]
@@ -169,7 +169,7 @@ read = [
   { fact = "mount_persisted", argument = "var_log_audit", finding_when = { word_missing = "nodev" }, unset_is = "finding" },
 ]
 requires = ["mount-var-log-audit-separate"]
-advice = "/var/log/audit is mounted without nodev, now or at the next boot. Compare findmnt /var/log/audit with systemctl cat var-log-audit.mount. Add nodev to the options of the line for /var/log/audit in /etc/fstab, and write a line when the mount was made by hand. For a mount from a unit file, run systemctl edit var-log-audit.mount and write [Mount] and an Options= line with all its options and nodev. Then run systemctl daemon-reload and mount -o remount,nodev /var/log/audit. Nothing in Debian or Ubuntu needs a device file in /var/log/audit."
+advice = "/var/log/audit is mounted without nodev, now or at the next boot. Compare findmnt /var/log/audit with systemctl cat var-log-audit.mount. When ZFS itself mounts it, write no line in /etc/fstab: run zfs set devices=off <dataset>. The finding can then stay. Otherwise add nodev to its line in /etc/fstab, or write one for a mount made by hand. For a unit file, run systemctl edit var-log-audit.mount and write [Mount] and Options= with all options and nodev. Then run systemctl daemon-reload and mount -o remount,nodev /var/log/audit. Nothing in Debian or Ubuntu needs a device file there."
 refs = "cis-pending"
 
 [[check]]
@@ -183,7 +183,7 @@ read = [
   { fact = "mount_persisted", argument = "var_log_audit", finding_when = { word_missing = "noexec" }, unset_is = "finding" },
 ]
 requires = ["mount-var-log-audit-separate"]
-advice = "/var/log/audit is mounted without noexec, now or at the next boot. Compare findmnt /var/log/audit with systemctl cat var-log-audit.mount. Add noexec to the options of the line for /var/log/audit in /etc/fstab, and write a line when the mount was made by hand. For a mount from a unit file, run systemctl edit var-log-audit.mount and write [Mount] and an Options= line with all its options and noexec. Then run systemctl daemon-reload and mount -o remount,noexec /var/log/audit. A program or script that somebody keeps in /var/log/audit can then no longer start from there."
+advice = "/var/log/audit is mounted without noexec, now or at the next boot. Compare findmnt /var/log/audit with systemctl cat var-log-audit.mount. When ZFS itself mounts it, write no line in /etc/fstab: run zfs set exec=off <dataset>. The finding can then stay. Otherwise add noexec to its line in /etc/fstab, or write one for a mount made by hand. For a unit file, run systemctl edit var-log-audit.mount and write [Mount] and Options= with all options and noexec. Then run systemctl daemon-reload and mount -o remount,noexec /var/log/audit. Programs can then no longer start directly from there."
 refs = "cis-pending"
 
 [[check]]
@@ -197,19 +197,19 @@ read = [
   { fact = "mount_persisted", argument = "var_log_audit", finding_when = { word_missing = "nosuid" }, unset_is = "finding" },
 ]
 requires = ["mount-var-log-audit-separate"]
-advice = "/var/log/audit is mounted without nosuid, now or at the next boot. Compare findmnt /var/log/audit with systemctl cat var-log-audit.mount. Add nosuid to the options of the line for /var/log/audit in /etc/fstab, and write a line when the mount was made by hand. For a mount from a unit file, run systemctl edit var-log-audit.mount and write [Mount] and an Options= line with all its options and nosuid. Then run systemctl daemon-reload and mount -o remount,nosuid /var/log/audit. Nothing in Debian or Ubuntu needs a setuid program in /var/log/audit."
+advice = "/var/log/audit is mounted without nosuid, now or at the next boot. Compare findmnt /var/log/audit with systemctl cat var-log-audit.mount. When ZFS itself mounts it, write no line in /etc/fstab: run zfs set setuid=off <dataset>. The finding can then stay. Otherwise add nosuid to its line in /etc/fstab, or write one for a mount made by hand. For a unit file, run systemctl edit var-log-audit.mount and write [Mount] and Options= with all options and nosuid. Then run systemctl daemon-reload and mount -o remount,nosuid /var/log/audit. Nothing in Debian or Ubuntu needs a setuid program there."
 refs = "cis-pending"
 
 [[check]]
 id = "mount-var-log-audit-separate"
 title = "/var/log/audit is its own file system"
 problem = "The audit log folder has no storage area of its own"
-means = "The server has a folder for the audit log, the server's diary of events about security. It shares its storage area with other parts of the system."
+means = "The audit log, the server's diary of events about security, has no storage area of its own. Its folder shares one with other parts of the system, or it is missing because the audit service auditd is not installed."
 why = "Other files can then take the space of the audit log, and events are lost. A full audit log can also fill the disk for other programs."
 profiles = ["strict"]
 exposure = "hardening"
 read = [{ fact = "mount", argument = "var_log_audit", finding_when = { equals = "not-separate" } }]
-advice = "/var/log/audit is part of another file system. To move it, make a partition or a volume, copy the files with their owners and modes, write a line for /var/log/audit in /etc/fstab, and reboot. Stop auditd during the copy. auditd then stops at the limits of its own file system and not at those of the rest. Make a backup first, because a wrong line stops the boot. Without free space for it, accept the finding and watch the free space instead. A bind mount from the same file system also counts as separate here, although it shares the space."
+advice = "/var/log/audit is no file system of its own. When the folder is missing because auditd is not installed, there is nothing to move. Otherwise make a partition or a volume, stop auditd, copy the files with their owners and modes, write a line for /var/log/audit in /etc/fstab, and reboot. auditd then stops at the limits of its own file system and not at those of the rest. Make a backup first, because a wrong line stops the boot. Without free space for it, accept the finding and watch the free space instead. A bind mount from the same file system also counts as separate here."
 refs = "cis-pending"
 
 [[check]]
@@ -223,7 +223,7 @@ read = [
   { fact = "mount_persisted", argument = "var_log", finding_when = { word_missing = "nodev" }, unset_is = "finding" },
 ]
 requires = ["mount-var-log-separate"]
-advice = "/var/log is mounted without nodev, now or at the next boot. Compare findmnt /var/log with systemctl cat var-log.mount. Add nodev to the options of the line for /var/log in /etc/fstab, and write a line when the mount was made by hand. For a mount from a unit file, run systemctl edit var-log.mount and write [Mount] and an Options= line with all its options and nodev. Then run systemctl daemon-reload and mount -o remount,nodev /var/log. Nothing in Debian or Ubuntu needs a device file in /var/log."
+advice = "/var/log is mounted without nodev, now or at the next boot. Compare findmnt /var/log with systemctl cat var-log.mount. When ZFS itself mounts it, write no line in /etc/fstab: run zfs set devices=off <dataset>. The finding can then stay. Otherwise add nodev to its line in /etc/fstab, or write one for a mount made by hand. For a unit file, run systemctl edit var-log.mount and write [Mount] and Options= with all options and nodev. Then run systemctl daemon-reload and mount -o remount,nodev /var/log. Nothing in Debian or Ubuntu needs a device file there."
 refs = "cis-pending"
 
 [[check]]
@@ -237,7 +237,7 @@ read = [
   { fact = "mount_persisted", argument = "var_log", finding_when = { word_missing = "noexec" }, unset_is = "finding" },
 ]
 requires = ["mount-var-log-separate"]
-advice = "/var/log is mounted without noexec, now or at the next boot. Compare findmnt /var/log with systemctl cat var-log.mount. Add noexec to the options of the line for /var/log in /etc/fstab, and write a line when the mount was made by hand. For a mount from a unit file, run systemctl edit var-log.mount and write [Mount] and an Options= line with all its options and noexec. Then run systemctl daemon-reload and mount -o remount,noexec /var/log. A program or script that somebody keeps in /var/log can then no longer start from there."
+advice = "/var/log is mounted without noexec, now or at the next boot. Compare findmnt /var/log with systemctl cat var-log.mount. When ZFS itself mounts it, write no line in /etc/fstab: run zfs set exec=off <dataset>. The finding can then stay. Otherwise add noexec to its line in /etc/fstab, or write one for a mount made by hand. For a unit file, run systemctl edit var-log.mount and write [Mount] and Options= with all options and noexec. Then run systemctl daemon-reload and mount -o remount,noexec /var/log. Programs can then no longer start directly from there."
 refs = "cis-pending"
 
 [[check]]
@@ -251,7 +251,7 @@ read = [
   { fact = "mount_persisted", argument = "var_log", finding_when = { word_missing = "nosuid" }, unset_is = "finding" },
 ]
 requires = ["mount-var-log-separate"]
-advice = "/var/log is mounted without nosuid, now or at the next boot. Compare findmnt /var/log with systemctl cat var-log.mount. Add nosuid to the options of the line for /var/log in /etc/fstab, and write a line when the mount was made by hand. For a mount from a unit file, run systemctl edit var-log.mount and write [Mount] and an Options= line with all its options and nosuid. Then run systemctl daemon-reload and mount -o remount,nosuid /var/log. Nothing in Debian or Ubuntu needs a setuid program in /var/log."
+advice = "/var/log is mounted without nosuid, now or at the next boot. Compare findmnt /var/log with systemctl cat var-log.mount. When ZFS itself mounts it, write no line in /etc/fstab: run zfs set setuid=off <dataset>. The finding can then stay. Otherwise add nosuid to its line in /etc/fstab, or write one for a mount made by hand. For a unit file, run systemctl edit var-log.mount and write [Mount] and Options= with all options and nosuid. Then run systemctl daemon-reload and mount -o remount,nosuid /var/log. Nothing in Debian or Ubuntu needs a setuid program there."
 refs = "cis-pending"
 
 [[check]]
@@ -277,7 +277,7 @@ read = [
   { fact = "mount_persisted", argument = "var", finding_when = { word_missing = "nodev" }, unset_is = "finding" },
 ]
 requires = ["mount-var-separate"]
-advice = "/var is mounted without nodev, now or at the next boot. Compare findmnt /var with systemctl cat var.mount. Add nodev to the options of the line for /var in /etc/fstab, and write a line when the mount was made by hand. For a mount from a unit file, run systemctl edit var.mount and write [Mount] and an Options= line with all its options and nodev. Then run systemctl daemon-reload and mount -o remount,nodev /var. A program that runs in a folder below /var with device files of its own, such as a chroot, then stops working. find /var -xdev -type b -o -type c lists such files on this file system."
+advice = "/var is mounted without nodev, now or at the next boot. Compare findmnt /var with systemctl cat var.mount. When ZFS itself mounts it, write no line in /etc/fstab: run zfs set devices=off <dataset>. The finding can then stay. Otherwise add nodev to its line in /etc/fstab, or write one for a mount made by hand. For a unit file, run systemctl edit var.mount and write [Mount] and Options= with all options and nodev. Then run systemctl daemon-reload and mount -o remount,nodev /var. A chroot with device files of its own then stops working. find /var -xdev -type b -o -type c lists them."
 refs = "cis-pending"
 
 [[check]]
@@ -291,7 +291,7 @@ read = [
   { fact = "mount_persisted", argument = "var", finding_when = { word_missing = "nosuid" }, unset_is = "finding" },
 ]
 requires = ["mount-var-separate"]
-advice = "/var is mounted without nosuid, now or at the next boot. Compare findmnt /var with systemctl cat var.mount. Add nosuid to the options of the line for /var in /etc/fstab, and write a line when the mount was made by hand. For a mount from a unit file, run systemctl edit var.mount and write [Mount] and an Options= line with all its options and nosuid. Then run systemctl daemon-reload and mount -o remount,nosuid /var. A setuid program below /var then runs with the rights of the person who starts it. find /var -xdev -perm /6000 -type f lists such programs, so look there first."
+advice = "/var is mounted without nosuid, now or at the next boot. Compare findmnt /var with systemctl cat var.mount. When ZFS itself mounts it, write no line in /etc/fstab: run zfs set setuid=off <dataset>. The finding can then stay. Otherwise add nosuid to its line in /etc/fstab, or write one for a mount made by hand. For a unit file, run systemctl edit var.mount and write [Mount] and Options= with all options and nosuid. Then run systemctl daemon-reload and mount -o remount,nosuid /var. Setuid programs there lose their extra rights, so look first: find /var -xdev -perm /6000 -type f."
 refs = "cis-pending"
 
 [[check]]
@@ -317,7 +317,7 @@ read = [
   { fact = "mount_persisted", argument = "var_tmp", finding_when = { word_missing = "nodev" }, unset_is = "finding" },
 ]
 requires = ["mount-var-tmp-separate"]
-advice = "/var/tmp is mounted without nodev, now or at the next boot. Compare findmnt /var/tmp with systemctl cat var-tmp.mount. Add nodev to the options of the line for /var/tmp in /etc/fstab, and write a line when the mount was made by hand. For a mount from a unit file, run systemctl edit var-tmp.mount and write [Mount] and an Options= line with all its options and nodev. Then run systemctl daemon-reload and mount -o remount,nodev /var/tmp. Nothing in Debian or Ubuntu needs a device file in /var/tmp."
+advice = "/var/tmp is mounted without nodev, now or at the next boot. Compare findmnt /var/tmp with systemctl cat var-tmp.mount. When ZFS itself mounts it, write no line in /etc/fstab: run zfs set devices=off <dataset>. The finding can then stay. Otherwise add nodev to its line in /etc/fstab, or write one for a mount made by hand. For a unit file, run systemctl edit var-tmp.mount and write [Mount] and Options= with all options and nodev. Then run systemctl daemon-reload and mount -o remount,nodev /var/tmp. Nothing in Debian or Ubuntu needs a device file there."
 refs = "cis-pending"
 
 [[check]]
@@ -331,7 +331,7 @@ read = [
   { fact = "mount_persisted", argument = "var_tmp", finding_when = { word_missing = "noexec" }, unset_is = "finding" },
 ]
 requires = ["mount-var-tmp-separate"]
-advice = "/var/tmp is mounted without noexec, now or at the next boot. Compare findmnt /var/tmp with systemctl cat var-tmp.mount. Add noexec to the options of the line for /var/tmp in /etc/fstab, and write a line when the mount was made by hand. For a mount from a unit file, run systemctl edit var-tmp.mount and write [Mount] and an Options= line with all its options and noexec. Then run systemctl daemon-reload and mount -o remount,noexec /var/tmp. Some installers unpack a program into /var/tmp and start it there, and then fail. Set TMPDIR to another folder for these."
+advice = "/var/tmp is mounted without noexec, now or at the next boot. Compare findmnt /var/tmp with systemctl cat var-tmp.mount. When ZFS itself mounts it, write no line in /etc/fstab: run zfs set exec=off <dataset>. The finding can then stay. Otherwise add noexec to its line in /etc/fstab, or write one for a mount made by hand. For a unit file, run systemctl edit var-tmp.mount and write [Mount] and Options= with all options and noexec. Then run systemctl daemon-reload and mount -o remount,noexec /var/tmp. Some installers start a program there and then fail. Set TMPDIR to another folder for these."
 refs = "cis-pending"
 
 [[check]]
@@ -345,7 +345,7 @@ read = [
   { fact = "mount_persisted", argument = "var_tmp", finding_when = { word_missing = "nosuid" }, unset_is = "finding" },
 ]
 requires = ["mount-var-tmp-separate"]
-advice = "/var/tmp is mounted without nosuid, now or at the next boot. Compare findmnt /var/tmp with systemctl cat var-tmp.mount. Add nosuid to the options of the line for /var/tmp in /etc/fstab, and write a line when the mount was made by hand. For a mount from a unit file, run systemctl edit var-tmp.mount and write [Mount] and an Options= line with all its options and nosuid. Then run systemctl daemon-reload and mount -o remount,nosuid /var/tmp. Nothing in Debian or Ubuntu needs a setuid program in /var/tmp."
+advice = "/var/tmp is mounted without nosuid, now or at the next boot. Compare findmnt /var/tmp with systemctl cat var-tmp.mount. When ZFS itself mounts it, write no line in /etc/fstab: run zfs set setuid=off <dataset>. The finding can then stay. Otherwise add nosuid to its line in /etc/fstab, or write one for a mount made by hand. For a unit file, run systemctl edit var-tmp.mount and write [Mount] and Options= with all options and nosuid. Then run systemctl daemon-reload and mount -o remount,nosuid /var/tmp. Nothing in Debian or Ubuntu needs a setuid program there."
 refs = "cis-pending"
 
 [[check]]

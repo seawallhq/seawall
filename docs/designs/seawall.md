@@ -1150,6 +1150,7 @@ The other built-in checks are in [check_library_catalogue.md](check_library_cata
     When no complete run counts for the target, `profile`, `corr` and `time` are null.
     `checks_without_rule` is there as in `status`.
     `by_area` and `by_exposure` hold, for each area and exposure with a line, the counts `clean`, `finding`, `check_failed` and `not_checked`.
+    A line with the profile `requirement` is in no count and not in `findings`.
     `findings` holds `{"check","rank","items"}` for each finding, with `items` the number of its items, by rank and then check id.
     The rank is 1 for the exposure `initial-access`, 2 for `privilege-escalation`, 3 for `detection` and 4 for `hardening`.
     A check id that the built-in library lacks has area and exposure `unknown` and rank 5.

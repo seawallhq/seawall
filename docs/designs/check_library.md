@@ -1449,6 +1449,10 @@ These facts have limits:
     `mount_persisted` prints only the options that are written, so a check for an implied one gives a false finding.
 *   A line with `x-systemd.automount` gives `none` for `mount_persisted`, and `mount` shows the type `autofs` until the first use.
     Both are false findings.
+*   A ZFS dataset that ZFS mounts itself, such as through `zfs-mount.service`, has no unit file and no line of `/etc/fstab`.
+    `mount_persisted` then gives `none`, although the dataset comes back with its options at each boot, so a check of an option gives a false finding.
+    The advice of these checks names `zfs set`, because a line of `/etc/fstab` for such a dataset fails at the boot.
+*   `mount` gives `not-separate` for a folder that does not exist, such as `/var/log/audit` without auditd.
 *   Another unit can want the mount and still not start at boot, or want it through a link in `/run`.
     `mount_persisted` then gives options although the boot does not mount, except for a disabled mount unit.
 *   In a system container, the container manager mounts `/dev/shm`, and `mount_persisted dev_shm` does not see its options.
@@ -2538,7 +2542,7 @@ A read is complete or failed, and partial only when the helper cuts the entry of
     A run counts only when the target's host, port and host key in it are those of the scope file, so a new machine under an old name has no complete run.
     `status` without `corr`, `report`, `fix_plan` and the re-test timer read the current state.
     So a profile change takes effect at once: the state is that of the latest complete run of the new profile, and there is none until such a run completes.
-    The lines of checks that are not in the profile do not count.
+    The lines of checks that are not in the profile, those with the profile `requirement`, are in no count and no finding of `report` and of the page.
     `report` gives the lines by area and by exposure, and the findings in the order of their exposure: `initial-access`, `privilege-escalation`, `detection`, `hardening`.
     A gate line, a target line or no complete run stands as `no_checks` with its state and reason.
 *   **Re-test.** The base design's re-test timer re-runs the checks behind closed findings and open findings that only a person can fix.
@@ -2554,9 +2558,11 @@ A line counts as accepted when it is:
 
 *   `clean`;
 *   `finding` with an exception that covers every one of its items ([check_library_profiles.md](check_library_profiles.md));
+*   `finding` of a required check outside the profile, whose line has the profile `requirement`, because the profile leaves that check out on purpose;
 *   `not_checked` with `requirement_not_met`, when the required check itself counts as accepted.
 
-Every other line gives 1: `finding` without a full exception, `check_failed` (with any reason, `deadline` included), and `not_checked` with `scan_incomplete` or `helper_too_old`.
+So a check whose requirement is a finding outside the profile counts as accepted, and stays `not_checked`.
+Every other line gives 1: any other `finding`, `check_failed` (with any reason, `deadline` included), and `not_checked` with `scan_incomplete` or `helper_too_old`.
 A check of another distribution writes no line and does not count.
 The rule is one function, `counts_as_accepted(line, target_state, covers)` in `crates/checks`, which the gateway calls at answer time for every answer, with the exceptions active at that moment.
 So an exception that expires or is removed makes its finding count again from the next answer, and an exception added after the last run counts at once.

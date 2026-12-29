@@ -279,12 +279,14 @@ Seven more checks find a folder that is not a mount of its own: `mount-dev-shm-s
 
 *   All 26 checks are human-only. The helper has no step that changes a mount, so `seawall fix plan` gives the advice of the check and makes no plan.
 *   Each check of an option requires the `-separate` check of its folder. On a folder that is not a mount, it is `not_checked` with `requirement_not_met`.
-*   A run of `baseline` also runs the five `-separate` checks that are in `strict` only, because other checks require them. Their lines have the profile `requirement`.
+*   A run of `baseline` also runs the five `-separate` checks that are in `strict` only, because other checks require them. Their lines have the profile `requirement`. `seawall check` prints them. `seawall report` and the page leave them out of their counts and findings. A finding of such a check does not change the exit code of `seawall check` or `seawall report`.
 *   Each of the four releases ships `/dev/shm` without `noexec`, so `mount-dev-shm-noexec` is a finding on a stock cloud image.
 *   Debian 13 mounts `/tmp` in memory with `nodev` and `nosuid`, so only `mount-tmp-noexec` is a finding there. On the stock images of the other three releases, `/tmp` is no mount.
 *   `noexec` stops only a program that is started directly. A script still runs when its interpreter gets it as an argument.
 *   In `/etc/fstab`, `user` and `users` imply all three options, and `owner` and `group` imply `nodev` and `nosuid`. The checks read only the options that are written. So a line with one of these words can give a false finding.
 *   A line of `/etc/fstab` with `x-systemd.automount` gives a false finding too, because the folder is mounted at its first use and not at the boot.
+*   A ZFS dataset that ZFS mounts itself, such as through `zfs-mount.service`, has no unit file and no line in `/etc/fstab`. The checks then see no options for the next boot, so each check of an option is a false finding. Set the option with `zfs set`, as the advice says, and write no line in `/etc/fstab`.
+*   Without auditd, `/var/log/audit` can be missing. `mount-var-log-audit-separate` is then a finding too, because a missing folder is no mount.
 *   A bind mount from the same file system counts as a mount of its own, although it shares the free space.
 *   In a container, the host makes the mount of `/dev/shm`. The checks do not see which options the next start gives it.
 *   The range plants each check of an option on each planted machine, and the `-separate` checks with the variant `one-file-system`. It plants `mount-dev-shm-separate` on no machine, because systemd mounts `/dev/shm` at each boot. No machine of Debian 13 has a plant of `mount-tmp-separate`.

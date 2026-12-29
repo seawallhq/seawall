@@ -2696,7 +2696,7 @@ fn report_of_a_clean_target_exits_0() {
             "initial-access": counts_and_release(65, 0),
             "privilege-escalation": counts(77, 0),
             "detection": counts(21, 0),
-            "hardening": counts(58, 0),
+            "hardening": counts(53, 0),
         })
     );
     let findings = report["targets"][0]["findings"].as_array().unwrap();

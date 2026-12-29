@@ -312,6 +312,41 @@ fn only_a_fresh_clean_line_says_that_a_problem_is_not_there() {
     }
 }
 
+/// Fault: a check that ran only because a check of the profile requires it is a problem of the server,
+/// or is in one of its numbers, also after a re-test, whose lines name no profile.
+#[test]
+fn a_required_check_outside_the_profile_is_no_problem_of_the_server() {
+    let mut record = Record::new(&["a", "b"]);
+    record.scope.targets[0].profile = "baseline".to_string();
+    let mut required = result(&ago(3), "check", "r", "a", STRICT, "finding");
+    required.outputs["profile"] = json!("requirement");
+    let mut waits = result(&ago(3), "check", "r", "a", ROOT, "not_checked");
+    waits.outputs["reason"] = json!("requirement_not_met");
+    waits.outputs["requirement"] = json!(STRICT);
+    record.add([
+        run(&ago(3), "check", "r", "started", "baseline", &["a"]),
+        result(&ago(3), "check", "r", "a", LOGIN, "clean"),
+        required,
+        waits,
+        run(&ago(3), "check", "r", "complete", "baseline", &["a"]),
+    ]);
+    for retested in [false, true] {
+        if retested {
+            record.retest(&ago(2), "a", &[(STRICT, "finding")]);
+        }
+        let own = record.detail("a", Some(STRICT)).unwrap();
+        assert_eq!(own["word"], "clean", "{retested}");
+        assert_eq!(own["problems"], json!([]), "{retested}");
+        let count = &own["count"];
+        assert_eq!((&count["clean"], &count["all"]), (&json!(1), &json!(2)));
+        let area = &own["areas"][0];
+        let of_area = ["problem", "clean", "not_checked"].map(|word| area[word].as_u64());
+        assert_eq!(of_area, [Some(0), Some(1), Some(1)], "{retested}");
+        let standing = &own["problem"]["standing"]["case"];
+        assert_eq!(standing, "not_in_profile", "{retested}");
+    }
+}
+
 /// The parts of "What happened here", the newest first.
 fn history(own: &Value) -> Vec<String> {
     let parts = own["history"]["parts"].as_array().unwrap().iter();

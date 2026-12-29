@@ -7,6 +7,10 @@ use checks::{CheckLine, Fact};
 use protocol::release::release_of;
 use serde_json::Value;
 
+/// The `profile` of a check line whose check is outside the run's profile and runs because a
+/// check of the profile requires it.
+pub const REQUIREMENT_PROFILE: &str = "requirement";
+
 /// What `status` needs of one record line of a run. It never holds the line's `results` or the
 /// fields of its items, which can be large.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -43,6 +47,8 @@ pub enum RunLineBody {
         items: Vec<String>,
         /// The id of the required check, for the reason `requirement_not_met`.
         requirement: Option<String>,
+        /// Whether the check is outside the profile of its run (`REQUIREMENT_PROFILE`).
+        outside_profile: bool,
         /// The target's distribution, as the checks name it ([`release_of`]), or `None` when the
         /// line gives none.
         distribution: Option<String>,
@@ -112,6 +118,7 @@ impl RunLine {
                 reason: text(&outputs["reason"]),
                 items: list("items").filter_map(|i| text(&i["key"])).collect(),
                 requirement: text(&outputs["requirement"]),
+                outside_profile: outputs["profile"] == REQUIREMENT_PROFILE,
                 distribution: text(&outputs["os_release"])
                     .filter(|value| Fact::OsRelease.can_print(value))
                     .map(|value| release_of(&value).to_owned()),
@@ -154,6 +161,7 @@ impl RunLine {
             reason,
             items,
             requirement,
+            outside_profile,
             ..
         } = &self.body
         else {
@@ -172,6 +180,7 @@ impl RunLine {
             reason: reason.clone(),
             items: items.clone(),
             requirement: requirement.clone(),
+            outside_profile: *outside_profile,
         })
     }
 }

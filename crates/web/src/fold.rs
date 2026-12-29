@@ -808,7 +808,11 @@ impl Fold {
                     && *seq > *own
                 {
                     *own = *seq;
-                    *line = retest.clone();
+                    // A line of a re-test names no profile.
+                    *line = CheckLine {
+                        outside_profile: line.outside_profile,
+                        ..retest.clone()
+                    };
                 }
             }
         }
@@ -895,13 +899,14 @@ fn word(lines: &Lines, run: &Lines) -> Word {
         .fold(whole, Word::min)
 }
 
-/// The lines that do not count as accepted, by the rule of [`word`].
+/// The lines that do not count as accepted, by the rule of [`word`]. A required check outside the
+/// profile has none: the checks that require it say what it means for the server.
 fn unaccepted<'a>(
     lines: &'a Lines,
     run: &'a Lines,
 ) -> impl Iterator<Item = (&'a String, &'a CheckLine)> {
     static NONE: BTreeMap<String, CheckLine> = BTreeMap::new();
-    lines.checks.iter().filter(|(check, line)| {
+    lines.of_profile().filter(|(check, line)| {
         let of_run = lines.seqs.get(*check) == run.seqs.get(*check);
         let beside = if of_run { &run.checks } else { &NONE };
         !counts_as_accepted(line, beside, &Covers::default())

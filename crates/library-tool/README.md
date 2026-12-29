@@ -46,6 +46,7 @@ The script starts with `#!/bin/sh` and a comment that names the machine, its rol
 | `set_field` | `awk` writes the entries to a temporary file with the new field in each entry of the name. Then `cat` writes that file over the first one, which keeps its owner and mode. A name with no entry fails before the file changes |
 | `groupadd` | `groupadd -- <name>` |
 | `systemctl` | `systemctl daemon-reload`, then `systemctl enable --now -- <unit>`, `systemctl disable -- <unit>`, `systemctl disable --now -- <unit>`, `systemctl try-reload-or-restart -- <unit>`, `systemctl mask --now -- <unit>` or `systemctl unmask -- <unit>`, by the verb. With `--`, `systemctl` never reads a unit name that starts with `-` as an option |
+| `second_disk` | One call `second_disk <folder> bind[,<option>...]` of a shell function that the script holds once, before the first plant. The function finds the second disk by its serial `seawall-disk2`. It formats the disk only when the disk is empty. Then it copies the folder there, adds a bind line to `/etc/fstab`, and mounts the copy over the folder. For `/var` and `/var/log`, it stops the running units of syslog and snapd before the copy and starts them after the mount. A repeat with the same options changes nothing. A missing disk, or another line for the folder in `/etc/fstab`, ends the script with a message. So does a copy that fails three times |
 | `useradd` | `useradd --create-home` with the uid and the shell, then `passwd -d` for the password `empty` |
 | `install_package` | `apt-get install <name>=<version>` with the options of `range/provision.sh` and `--no-install-recommends`, then `apt-mark hold` on a `planted` machine only. With the recommended packages, a planted machine installs up to 3.6 times as many, and one of them changes how the machine looks up names |
 | `remove_package` | `apt-get purge <name>` with the same options. A name that no apt list has fails, and a package that is not installed does not |
@@ -125,7 +126,7 @@ So that no rule is left out, the command refuses the file in these cases:
 
 ## Files
 
-*   [src/main.rs](src/main.rs): the arguments, and the command `plants` with the shell commands of each action. Its unit tests run the commands that change files with `sh` in a temporary folder. They run those of `sysctl` and `modprobe` with stand-in programs, and only compare the text of the unit and package commands.
+*   [src/main.rs](src/main.rs): the arguments, and the command `plants` with the shell commands of each action. Its unit tests run the commands that change files with `sh` in a temporary folder. They run those of `sysctl`, `modprobe` and `second_disk` with stand-in programs, and only compare the text of the unit and package commands.
 *   [src/fixture.rs](src/fixture.rs): the command `advisories-fixture`.
 *   [src/import_stig.rs](src/import_stig.rs): the command `import-stig`.
 *   [tests/advisories_fixture_tests.rs](tests/advisories_fixture_tests.rs): reads the data of `advisories-fixture` with the checks of `crates/advisories`, and checks the refusals. Its table of kernel versions moves with the pins of the images.

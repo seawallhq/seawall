@@ -5523,6 +5523,7 @@ pub(crate) mod tests {
                 reason: None,
                 items: vec!["guest".into()],
                 requirement: None,
+                outside_profile: false,
             })
         );
         assert_eq!(

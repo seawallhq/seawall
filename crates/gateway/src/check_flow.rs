@@ -28,6 +28,7 @@ use checks::{
 use serde_json::{Value, json};
 
 use gateway::read::ReadError;
+use gateway::run_line::REQUIREMENT_PROFILE;
 use protocol::release::release_of;
 
 use crate::fix_flow::sha256_hex;
@@ -512,10 +513,6 @@ fn evaluate(
     }
     lines
 }
-
-/// The `profile` of a check line whose check is outside the run's profile and runs because a
-/// check of the profile requires it.
-pub const REQUIREMENT_PROFILE: &str = "requirement";
 
 /// A new run id: `r` and 16 lower-case hex digits from 8 bytes of `/dev/urandom`.
 pub fn new_run_id() -> std::io::Result<String> {

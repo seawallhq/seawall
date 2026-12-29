@@ -328,7 +328,7 @@ impl<'a> Own<'a> {
 
     /// The clean checks whose fix left since then, in the order of their ids.
     fn all_left(&self, server: &Server) -> Vec<Left> {
-        let clean = server.lines.checks.iter();
+        let clean = server.lines.of_profile();
         clean
             .filter(|(_, line)| line.state == State::Clean)
             .filter_map(|(check, _)| self.left(check))
@@ -366,15 +366,16 @@ impl<'a> Own<'a> {
     pub(crate) fn count(&self, server: &Server) -> Value {
         let wrong = |state| self.wrong.iter().filter(|line| line.state == state).count();
         let (problems, failed) = (wrong(State::Finding), wrong(State::CheckFailed));
-        let clean = server.lines.checks.values();
-        let clean = clean.filter(|line| line.state == State::Clean).count();
+        let clean = server.lines.of_profile();
+        let clean = clean.filter(|(_, line)| line.state == State::Clean);
+        let clean = clean.count();
         let left = self.all_left(server).len();
         json!({
             "problem": problems,
             "check_failed": failed,
             "not_checked": self.wrong.len() - problems - failed + left,
             "clean": clean - left,
-            "all": server.lines.checks.len(),
+            "all": server.lines.of_profile().count(),
         })
     }
 

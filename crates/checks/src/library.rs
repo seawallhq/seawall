@@ -1119,6 +1119,9 @@ pub struct CheckLine {
     pub items: Vec<String>,
     /// For `requirement_not_met`: the id of the required check.
     pub requirement: Option<String>,
+    /// Whether the check is outside the profile of its run and ran only because a check of the
+    /// profile requires it.
+    pub outside_profile: bool,
 }
 
 /// What an exception covers of one check's finding: every item, or the items listed.
@@ -1148,7 +1151,7 @@ impl Covers {
 }
 
 /// Whether a stored line counts as accepted, the rule of "Exit codes": `clean`; `finding`
-/// under a cover of every item; `not_checked` with `requirement_not_met` when the line of the
+/// under a cover of every item, or of a check outside the profile; `not_checked` with `requirement_not_met` when the line of the
 /// required check in `target_state` counts as accepted. Every other line does not. The chain
 /// of requirements is followed at most `target_state.len()` steps, so a cycle of stored lines
 /// ends `false`.
@@ -1162,11 +1165,12 @@ pub fn counts_as_accepted(
         match line.state {
             State::Clean => return true,
             State::Finding => {
-                return covers.get(&line.check).is_some_and(|cover| {
-                    cover.all
-                        || (!line.items.is_empty()
-                            && line.items.iter().all(|i| cover.items.contains(i)))
-                });
+                return line.outside_profile
+                    || covers.get(&line.check).is_some_and(|cover| {
+                        cover.all
+                            || (!line.items.is_empty()
+                                && line.items.iter().all(|i| cover.items.contains(i)))
+                    });
             }
             State::NotChecked if line.reason.as_deref() == Some("requirement_not_met") => {
                 let next = line

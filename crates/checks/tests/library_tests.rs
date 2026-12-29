@@ -2107,6 +2107,18 @@ fn lines_count_as_accepted() {
     let mut covers = Covers::default();
     covers.insert("e", cover(false, &["guest"]));
     assert!(accepted(&needs("a", "d"), &state, &covers));
+    // A finding of a required check outside the profile counts, and a check that failed does not.
+    for (state, wanted) in [
+        (library::State::Finding, true),
+        (library::State::CheckFailed, false),
+    ] {
+        let outside = CheckLine {
+            outside_profile: true,
+            ..line("e", state, None, &["guest"], None)
+        };
+        let state = BTreeMap::from([("e".to_string(), outside)]);
+        assert_eq!(accepted(&needs("a", "e"), &state, &none), wanted);
+    }
     // A missing required line, and a missing requirement id.
     assert!(!accepted(&needs("a", "z"), &state, &none));
     let no_id = line(
