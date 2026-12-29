@@ -2234,10 +2234,10 @@ fn setting(id: &str, key: &str, n: u32, word: &str) -> (String, String) {
         ("chrony", _) => same(format!("pool a.example maxpoll {}", n % 24), &(n % 24)),
         ("auditd", "max_log_file") => same(format!("{key} = {n}"), &n),
         ("auditd", "num_logs") => same(format!("{key} = {}", n % 1000), &(n % 1000)),
-        ("auditd", "admin_space_left") if n.is_multiple_of(2) => {
+        ("auditd", "admin_space_left" | "space_left") if n.is_multiple_of(2) => {
             same(format!("{key} = 0{}%", n % 100), &format!("{}%", n % 100))
         }
-        ("auditd", "admin_space_left") => same(format!("{key} = {n}"), &n),
+        ("auditd", "admin_space_left" | "space_left") => same(format!("{key} = {n}"), &n),
         ("auditd", "local_events" | "write_logs") => {
             let value = yes_no(n.is_multiple_of(2));
             same(format!("{key} = {}", value.to_uppercase()), &value)
@@ -2359,9 +2359,9 @@ fn config_a_line_that_the_program_refuses_is_an_error() {
         ),
         (
             "auditd",
-            "log_format",
-            "log_format = raw",
-            "log_format = raw x",
+            "space_left",
+            "space_left = 75",
+            "space_left\t= 75",
         ),
         ("chrony", "server", "server a.example", "server"),
         ("chrony", "user", "user _chrony", "user a b"),

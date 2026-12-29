@@ -56,6 +56,45 @@ pub(super) fn value(
     Ok((reading.selected && !reading.excluded).then(|| PRESENT.to_string()))
 }
 
+/// The configuration file that `dailyaidecheck` reads, from the text of `/etc/default/aide`. That file
+/// is a shell script, so a `CONFIG=` that is anything but a plain path at the start of a line is an
+/// error. `None` when no line has one.
+pub fn checked_config(text: &str) -> Result<Option<&str>, ParseError> {
+    let plain = |c: u8| c.is_ascii_alphanumeric() || b"/._-".contains(&c);
+    let mut found = None;
+    for line in text.lines() {
+        let line = line.trim_matches([' ', '\t', '\r']);
+        if line.starts_with('#') || !line.contains("CONFIG=") {
+            continue;
+        }
+        let value = line.strip_prefix("CONFIG=").map(|value| {
+            let inner = |quote| value.strip_prefix(quote)?.strip_suffix(quote);
+            inner('"').or_else(|| inner('\'')).unwrap_or(value)
+        });
+        found = Some(
+            value
+                .filter(|value| value.starts_with('/') && value.bytes().all(plain))
+                .ok_or(ParseError(
+                    "the path of the aide configuration is not plain",
+                ))?,
+        );
+    }
+    Ok(found)
+}
+
+/// The database that `dailyaidecheck` needs, from the text of its configuration file. As the script
+/// does, it takes the first line of the main file that starts with `database_in` and has a `file:/`
+/// path, up to the next `:`. `None` when there is no such line, and the script takes the packaged path.
+pub fn checked_database(text: &str) -> Option<&str> {
+    let space = |c: char| c.is_ascii_whitespace() || c == '\x0b';
+    text.split('\n').find_map(|line| {
+        let value = line.strip_prefix("database_in")?.trim_start_matches(space);
+        let value = value.strip_prefix('=')?.trim_start_matches(space);
+        let path = value.strip_prefix("file:")?;
+        path.starts_with('/').then(|| path.split(':').next())?
+    })
+}
+
 /// Whether this version is [`WATCHES_BELOW`] or later. Only the upstream part counts, because an epoch
 /// says nothing about the release.
 fn watches_below(version: &str) -> bool {

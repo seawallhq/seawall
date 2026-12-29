@@ -3933,6 +3933,7 @@ end_of_event_timeout = 2
 values = [
   { fact = "config_value", argument = "auditd admin_space_left_action", planted_value = "suspend", clean_value = "single" },
   { fact = "config_value", argument = "auditd admin_space_left", planted_value = "50", clean_value = "50" },
+  { fact = "config_value", argument = "auditd space_left", planted_value = "75", clean_value = "75" },
 ]
 
 [[plant]]
@@ -4053,7 +4054,10 @@ plugin_dir = /etc/audit/plugins.d
 end_of_event_timeout = 2
 ''' },
 ]
-values = [{ fact = "config_value", argument = "auditd max_log_file", planted_value = "1", clean_value = "32" }]
+values = [
+  { fact = "config_value", argument = "auditd max_log_file", planted_value = "1", clean_value = "32" },
+  { fact = "config_value", argument = "auditd write_logs", planted_value = "yes", clean_value = "yes" },
+]
 
 [[plant]]
 check = "audit-max-log-file-action"
@@ -4264,7 +4268,6 @@ values = [
   { fact = "unit", argument = "auditd.service", planted_value = "masked inactive", clean_value = "enabled active" },
   { fact = "audit_status", planted_value = "not-installed", clean_value = "2 1 8192" },
   { fact = "config_value", argument = "auditd write_logs", planted_value = "yes", clean_value = "yes" },
-  { fact = "config_value", argument = "auditd log_format", planted_value = "enriched", clean_value = "enriched" },
   { fact = "config_value", argument = "auditd local_events", planted_value = "yes", clean_value = "yes" },
 ]
 
@@ -4957,7 +4960,6 @@ values = [
   { fact = "unit", argument = "auditd.service", planted_value = "masked inactive" },
   { fact = "audit_status", planted_value = "not-installed" },
   { fact = "config_value", argument = "auditd write_logs", planted_value = "yes" },
-  { fact = "config_value", argument = "auditd log_format", planted_value = "enriched" },
   { fact = "config_value", argument = "auditd local_events", planted_value = "yes" },
 ]
 

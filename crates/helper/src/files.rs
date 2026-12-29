@@ -12,7 +12,7 @@ use protocol::parse::ParseError;
 use protocol::parse::config::{self, Include, MAX_INCLUDE_DEPTH, Texts};
 use protocol::parse::limits;
 use protocol::parse::pam::{self, Lookup};
-use protocol::tables::{ConfigFile, ConfigParser, config_file, has_pam_service};
+use protocol::tables::{ConfigFile, ConfigParser, config_file, has_pam_service, is_audit_plugin};
 
 use crate::fsops::{FsError, Kind, Loops};
 use crate::inspect::{Cannot, Host, no_known_name, package_version};
@@ -45,6 +45,18 @@ pub(crate) fn hard_limit(host: &dyn Host, item: &str) -> Result<String, Cannot> 
     let texts = texts(host, table_entry("limits")?)?;
     let texts: Vec<String> = texts.main.into_iter().chain(texts.drop_ins).collect();
     Ok(limits::hard_limit(item, &texts)?)
+}
+
+/// The database that `dailyaidecheck` needs, when its configuration names one.
+pub(crate) fn aide_database(host: &dyn Host) -> Read<Option<PathBuf>> {
+    let defaults = read(host, Path::new("/etc/default/aide"))?.unwrap_or_default();
+    let packaged = table_entry("aide")?.main.get(host.family());
+    let packaged = packaged.and_then(|main| main.first().copied());
+    let Some(main) = config::checked_config(&defaults)?.or(packaged) else {
+        return Ok(None);
+    };
+    let text = read(host, Path::new(main))?.unwrap_or_default();
+    Ok(config::checked_database(&text).map(PathBuf::from))
 }
 
 /// The expanded stack of a service.
@@ -184,6 +196,18 @@ fn included(host: &dyn Host, include: &Include) -> Read<Vec<String>> {
                 let kind = host.kind(&file).map_err(|_| FILE)?.ok_or(FILE)?;
                 let matches = config::name_matches(expression, &name).ok_or(PATTERN)?;
                 if kind == Kind::File && matches && !(*runs && is_program(host, &file)?) {
+                    texts.push(read_listed(host, &file)?);
+                }
+            }
+            Ok(texts)
+        }
+        Include::AuditdPlugins(folder) => {
+            absolute(folder)?;
+            let mut texts = Vec::new();
+            for name in names(host, folder)?.unwrap_or_default() {
+                let file = Path::new(folder).join(&name);
+                if is_audit_plugin(&name) && host.kind(&file).map_err(|_| FILE)? == Some(Kind::File)
+                {
                     texts.push(read_listed(host, &file)?);
                 }
             }
@@ -821,6 +845,47 @@ mod tests {
         assert_eq!(read(host("@@include /d (a|b)")), cannot(PATTERN));
         assert_eq!(read(host("@@include d .*")), cannot(PATTERN));
         assert_eq!(read(host("@@include b")), cannot(PATTERN));
+    }
+
+    /// auditd reads the plugin files only by their names, and it skips a folder. The helper opens them
+    /// only when auditd writes no file.
+    #[test]
+    fn the_plugin_files_of_auditd() {
+        const MAIN: &str = "/etc/audit/auditd.conf";
+        const PLUGINS: &str = "/etc/audit/plugins.d";
+        let active = "active = yes\npath = /sbin/audisp-remote\n";
+        let read = |host: Fake| host.read(Fact::ConfigValue, Some("auditd write_logs"));
+        let host = |main: &str, name: &str| {
+            Fake::new()
+                .file(MAIN, main)
+                .folder(PLUGINS, &["sub", name])
+                .folder(&format!("{PLUGINS}/sub"), &[])
+        };
+        let off = "write_logs = no\n";
+        for (name, want) in [
+            ("au-remote.conf", "sent"),
+            ("site", "sent"),
+            ("au-remote.conf.dpkg-dist", "no"),
+            (".au-remote.conf", "no"),
+        ] {
+            let path = format!("{PLUGINS}/{name}");
+            assert_eq!(
+                read(host(off, name).file(&path, active)),
+                value(want),
+                "{name}"
+            );
+        }
+        assert_eq!(read(Fake::new().file(MAIN, off)), value("no"));
+        assert_eq!(
+            read(Fake::new().file(MAIN, off).denied(PLUGINS)),
+            cannot(CONFIG_FOLDER)
+        );
+        let relative = Fake::new().file(MAIN, "write_logs = no\nplugin_dir = plugins.d\n");
+        assert_eq!(read(relative), cannot(PATTERN));
+        let closed = format!("{PLUGINS}/a.conf");
+        let closed = |main| host(main, "a.conf").file(&closed, active).denied(&closed);
+        assert_eq!(read(closed(off)), cannot(CONFIG_FILE));
+        assert_eq!(read(closed("write_logs = yes\n")), value("yes"));
     }
 
     /// The releases of aide differ on a `!/` line that matches a folder above the path. With no

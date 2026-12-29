@@ -28,9 +28,10 @@ type Files<'a> = HashMap<&'a str, Vec<String>>;
 
 fn named(include: &Include) -> String {
     match include {
-        Include::Rsyslog { path, .. } | Include::SshClient(path) | Include::Chrony(path) => {
-            path.clone()
-        }
+        Include::Rsyslog { path, .. }
+        | Include::SshClient(path)
+        | Include::Chrony(path)
+        | Include::AuditdPlugins(path) => path.clone(),
         Include::ChronyFolders { folders, suffix } => format!("{} {suffix}", folders.join(" ")),
         Include::Aide {
             path, expression, ..
@@ -161,10 +162,10 @@ fn the_default_machines() {
             "log_file",
             ["/var/log/audit/audit.log", "/var/log/audit/audit.log"],
         ),
-        ("auditd", "log_format", ["enriched", "enriched"]),
         ("auditd", "max_log_file", ["8", "8"]),
         ("auditd", "max_log_file_action", ["rotate", "rotate"]),
         ("auditd", "num_logs", ["5", "5"]),
+        ("auditd", "space_left", ["75", "75"]),
         ("auditd", "space_left_action", ["syslog", "syslog"]),
         ("auditd", "write_logs", ["yes", "yes"]),
         ("rsyslog", "$FileCreateMode", ["0640", "0640"]),
@@ -556,6 +557,11 @@ fn auditd() {
             ("space_left_action = email\nspace_left_action =", None),
             ("space_left_action = email\nfreq", None),
             ("space_left_action = /bin/x", None),
+            // Only blanks are between two words. A tab is part of a word.
+            ("space_left_action\t= email", None),
+            ("space_left_action =\temail", None),
+            ("\t# a comment", None),
+            ("  # a comment", Some("unset")),
         ],
     );
     check(
@@ -589,18 +595,20 @@ fn auditd() {
             ("num_logs = 5 6", None),
         ],
     );
-    check(
-        "auditd",
-        "admin_space_left",
-        &[
-            ("admin_space_left = 050", Some("50")),
-            ("admin_space_left = 00%", Some("0%")),
-            ("admin_space_left = 99%", Some("99%")),
-            ("admin_space_left = 100%", None),
-            ("admin_space_left = %", None),
-            ("admin_space_left = 5 %", None),
-        ],
-    );
+    for key in ["admin_space_left", "space_left"] {
+        check(
+            "auditd",
+            key,
+            &[
+                (&format!("{key} = 050"), Some("50")),
+                (&format!("{key} = 00%"), Some("0%")),
+                (&format!("{key} = 99%"), Some("99%")),
+                (&format!("{key} = 100%"), None),
+                (&format!("{key} = %"), None),
+                (&format!("{key} = 5 %"), None),
+            ],
+        );
+    }
     check(
         "auditd",
         "log_file",
@@ -610,12 +618,15 @@ fn auditd() {
             ("log_file = /srv/a b.log", None),
         ],
     );
+    // The last line that says something about the file counts, as in auditd.
     check(
         "auditd",
-        "log_format",
+        "write_logs",
         &[
-            ("log_format = NOLOG", Some("nolog")),
-            ("log_format = raw x", None),
+            ("log_format = NOLOG", Some("no")),
+            ("log_format = raw", Some("unset")),
+            ("write_logs = yes\nlog_format = nolog", Some("no")),
+            ("log_format = nolog\nwrite_logs = yes", Some("yes")),
         ],
     );
     for key in ["local_events", "write_logs"] {
@@ -629,6 +640,64 @@ fn auditd() {
                 (&format!("{key} = no x"), None),
             ],
         );
+    }
+}
+
+/// A server that sends its records to another host needs no file of its own. Each case is the text of
+/// one plugin file, and whether auditd starts that plugin.
+#[test]
+fn auditd_without_a_file() {
+    const REMOTE: &str = "\n# a comment\nactive = yes\ndirection = out\npath = /sbin/audisp-remote\ntype = always\nargs = a b c\nformat = string\n";
+    let texts = |main: &str| Texts {
+        main: Some(main.to_string()),
+        ..Texts::default()
+    };
+    let cases = [
+        (REMOTE.to_string(), "sent"),
+        (
+            REMOTE.replace("active", "ACTIVE").replace("yes", "Yes"),
+            "sent",
+        ),
+        (REMOTE.replace("yes", "no"), "no"),
+        (format!("{REMOTE}active = no\n"), "no"),
+        // auditd skips a file with a line that it refuses, and one that names no program.
+        (REMOTE.replace("active =", "active="), "no"),
+        (REMOTE.replace("active =", "active\t="), "no"),
+        (REMOTE.replace("= yes", "= yes x"), "no"),
+        (format!("{REMOTE}other = x\n"), "no"),
+        ("active = yes\n".to_string(), "no"),
+        (String::new(), "no"),
+    ];
+    for (plugin, want) in cases {
+        for (main, folder) in [
+            ("write_logs = no\n", "/etc/audit/plugins.d"),
+            (
+                "plugin_dir = /srv/Plugins\nlog_format = NOLOG\n",
+                "/srv/Plugins",
+            ),
+        ] {
+            let files = Files::from([(folder, vec!["active = no\n".to_string(), plugin.clone()])]);
+            let got = read_with("auditd", "write_logs", &texts(main), &files);
+            assert_eq!(got.as_deref(), Ok(want), "{main:?} {plugin:?}");
+        }
+    }
+    // Nothing fills a disk, so its limits and actions do not count, also when they are not set.
+    let main = texts("write_logs = no\nspace_left = 0\nlog_file = /srv/a.log\nnum_logs = 3\n");
+    for (key, want) in [
+        ("admin_space_left", "unused"),
+        ("admin_space_left_action", "unused"),
+        ("disk_error_action", "unused"),
+        ("disk_full_action", "unused"),
+        ("log_file", "unused"),
+        ("max_log_file_action", "unused"),
+        ("space_left", "unused"),
+        ("space_left_action", "unused"),
+        ("num_logs", "3"),
+        ("max_log_file", "unset"),
+        ("local_events", "unset"),
+    ] {
+        let got = read_with("auditd", key, &main, &Files::new());
+        assert_eq!(got.as_deref(), Ok(want), "{key}");
     }
 }
 

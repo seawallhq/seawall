@@ -93,21 +93,21 @@ fn the_edge_values_of_the_audit_checks() {
         (
             "audit-active",
             &[
-                &["enabled active", "1 1 8192", "yes", "enriched", "yes"],
-                &["enabled active", "2 1 8192", "unset", "raw", "unset"],
-                &["enabled active", "1 1 8192", "yes", "unset", "yes"],
+                &["enabled active", "1 1 8192", "yes", "yes"],
+                &["enabled active", "2 1 8192", "unset", "unset"],
+                // auditd writes no file, and a plugin gets the records.
+                &["enabled active", "1 1 8192", "sent", "yes"],
             ],
             &[
-                &["disabled active", "1 1 8192", "yes", "raw", "yes"],
-                &["enabled inactive", "1 1 8192", "yes", "raw", "yes"],
-                &["enabled failed", "1 1 8192", "yes", "raw", "yes"],
-                &["masked inactive", "1 1 8192", "yes", "raw", "yes"],
-                &["not-found", "not-installed", "unset", "unset", "unset"],
+                &["disabled active", "1 1 8192", "yes", "yes"],
+                &["enabled inactive", "1 1 8192", "yes", "yes"],
+                &["enabled failed", "1 1 8192", "yes", "yes"],
+                &["masked inactive", "1 1 8192", "yes", "yes"],
+                &["not-found", "not-installed", "unset", "unset"],
                 // The service runs, and the kernel or auditd drops each event.
-                &["enabled active", "0 1 8192", "yes", "raw", "yes"],
-                &["enabled active", "1 1 8192", "no", "raw", "yes"],
-                &["enabled active", "1 1 8192", "yes", "nolog", "yes"],
-                &["enabled active", "1 1 8192", "yes", "raw", "no"],
+                &["enabled active", "0 1 8192", "yes", "yes"],
+                &["enabled active", "1 1 8192", "no", "yes"],
+                &["enabled active", "1 1 8192", "yes", "no"],
             ],
         ),
         (
@@ -122,6 +122,7 @@ fn the_edge_values_of_the_audit_checks() {
                 &["exec", "absent"],
                 &["single", "absent"],
                 &["halt", "absent"],
+                &["unused", "absent"],
             ],
             &[
                 &["ignore", MAIL],
@@ -136,26 +137,30 @@ fn the_edge_values_of_the_audit_checks() {
         (
             "audit-admin-space-left-action",
             &[
-                &["email", "50"],
-                &["exec", "1"],
-                &["single", "1%"],
-                &["halt", "50"],
+                &["email", "50", "75"],
+                &["exec", "1", "2"],
+                &["single", "1%", "2%"],
+                &["halt", "50", "75"],
+                &["unused", "unused", "unused"],
             ],
             &[
-                &["ignore", "50"],
-                &["syslog", "50"],
-                &["rotate", "50"],
-                &["suspend", "50"],
-                &["unset", "50"],
-                // auditd never reaches the limit, so the action does nothing.
-                &["halt", "0"],
-                &["halt", "0%"],
-                &["halt", "unset"],
+                &["ignore", "50", "75"],
+                &["syslog", "50", "75"],
+                &["rotate", "50", "75"],
+                &["suspend", "50", "75"],
+                &["unset", "50", "75"],
+                // auditd never reaches the limit, so its action does nothing.
+                &["halt", "0", "75"],
+                &["halt", "0%", "75"],
+                &["halt", "unset", "75"],
+                &["halt", "5%", "0"],
+                &["halt", "5%", "0%"],
+                &["halt", "5%", "unset"],
             ],
         ),
         (
             "audit-disk-full-action",
-            &[&["exec"], &["single"], &["halt"]],
+            &[&["exec"], &["single"], &["halt"], &["unused"]],
             &[
                 &["ignore"],
                 &["syslog"],
@@ -166,13 +171,18 @@ fn the_edge_values_of_the_audit_checks() {
         ),
         (
             "audit-disk-error-action",
-            &[&["exec"], &["single"], &["halt"]],
+            &[&["exec"], &["single"], &["halt"], &["unused"]],
             &[&["ignore"], &["syslog"], &["suspend"], &["unset"]],
         ),
         (
             "audit-max-log-file",
-            &[&["8"], &["32"]],
-            &[&["7"], &["0"], &["unset"]],
+            &[
+                &["8", "yes"],
+                &["32", "unset"],
+                &["1", "sent"],
+                &["1", "no"],
+            ],
+            &[&["7", "yes"], &["0", "unset"], &["unset", "yes"]],
         ),
         (
             "audit-max-log-file-action",
@@ -180,6 +190,7 @@ fn the_edge_values_of_the_audit_checks() {
                 &["keep_logs", "unset"],
                 &["keep_logs", "0"],
                 &["rotate", "2"],
+                &["unused", "unset"],
             ],
             &[
                 &["ignore", "5"],
@@ -226,7 +237,11 @@ fn the_edge_values_of_the_audit_checks() {
         ),
         (
             "audit-log-dir-perms",
-            &[&["directory 0700 root root", LOG], &["absent", "unset"]],
+            &[
+                &["directory 0700 root root", LOG],
+                &["absent", "unset"],
+                &["absent", "unused"],
+            ],
             &[
                 &["directory 0751 root adm", LOG],
                 &["directory 0750 adm adm", LOG],
@@ -240,6 +255,7 @@ fn the_edge_values_of_the_audit_checks() {
             &[
                 &["/var/log/audit/audit.log file 0400 root root", LOG],
                 &["absent", "unset"],
+                &["absent", "unused"],
             ],
             &[
                 &["/var/log/audit/audit.log file 0640 root adm", LOG],

@@ -7,9 +7,10 @@
 //! program and a check compares one: `yes` and `no` of systemd, the action words of auditd in lower
 //! case, whole numbers in their shortest form, a `UMASK` that starts with `0` as three octal digits,
 //! and `unlock_time = never` as `0`. Of a URL, only the scheme, the host and the port are printed, and
-//! only the scheme when the host is not certain. A key that has no value of its own prints `present`. A
-//! line that the program refuses is an error, so a file that the program does not start with never
-//! gives a value.
+//! only the scheme when the host is not certain. A key that has no value of its own prints `present`.
+//! Where auditd writes no file, its keys print `sent`, `no` and `unused`, which are words of this
+//! parser. A line that the program refuses is an error, so a file that the program does not start with
+//! never gives a value.
 
 use super::{ParseError, all_digits, is_space};
 use crate::tables::{ConfigFile, ConfigParser};
@@ -19,7 +20,7 @@ mod chrony;
 mod rsyslog;
 mod ssh_client;
 
-pub use aide::name_matches;
+pub use aide::{checked_config, checked_database, name_matches};
 
 /// The deepest nesting of included files. The main file is depth 0.
 pub const MAX_INCLUDE_DEPTH: usize = 16;
@@ -72,6 +73,9 @@ pub enum Include {
         /// it is, also one that starts with `#!`.
         runs: bool,
     },
+    /// `plugin_dir` of auditd: the folder with the settings of its plugins. A missing folder is no
+    /// error.
+    AuditdPlugins(String),
 }
 
 /// Gives the texts of the files that an include line names, in reading order.
@@ -114,7 +118,7 @@ pub fn value(
             systemd(section, key, ordered)?
         }
         ConfigParser::Chrony => chrony::value(key, main, &mut includes)?,
-        ConfigParser::Auditd => auditd(key, main)?,
+        ConfigParser::Auditd => auditd(key, main, &mut includes)?,
         ConfigParser::Rsyslog => rsyslog::value(key, main, &mut includes)?,
         ConfigParser::SshClient => ssh_client::value(key, main, &mut includes)?,
         ConfigParser::Aide => aide::value(key, main, texts.aide_version.as_deref(), &mut includes)?,
@@ -577,20 +581,55 @@ pub(super) fn blank_url(url: &str) -> String {
     }
 }
 
-/// `auditd.conf`: a name, `=` and a value with blanks between. A `#` starts a comment only as the
-/// first word. auditd does not start with a line that it cannot read, so such a line is an error.
-/// The option of an action, such as the program of `exec`, is not printed.
-fn auditd(key: &str, text: &str) -> Result<Option<String>, ParseError> {
+/// The settings of `auditd.conf` that count only for the file that auditd writes. The two numbers
+/// `max_log_file` and `num_logs` are not here, because their values stay numbers.
+const FILE_SETTINGS: [&str; 8] = [
+    "admin_space_left",
+    "admin_space_left_action",
+    "disk_error_action",
+    "disk_full_action",
+    "log_file",
+    "max_log_file_action",
+    "space_left",
+    "space_left_action",
+];
+
+/// The value of a key of [`FILE_SETTINGS`] when auditd writes no file.
+const UNUSED: &str = "unused";
+
+/// `auditd.conf`: a name, `=` and a value with blanks between. A tab is part of a word. A `#` starts a
+/// comment only as the first word. auditd does not start with a line that it cannot read, so such a
+/// line is an error. The option of an action, such as the program of `exec`, is not printed.
+///
+/// `write_logs` says what becomes of the records: `yes` for the file of auditd, `sent` for no file and
+/// an active plugin that gets them, and `no` for neither. `log_format = nolog` is an older form of
+/// `write_logs = no`.
+fn auditd(
+    key: &str,
+    text: &str,
+    includes: &mut Includes<'_>,
+) -> Result<Option<String>, ParseError> {
     let mut found = None;
+    let mut writes = None;
+    let mut plugins = "/etc/audit/plugins.d";
     for line in text.split('\n') {
-        let words = super::fields(line);
+        let words = auditd_words(line);
         let Some(name) = words.first().filter(|word| !word.starts_with('#')) else {
             continue;
         };
         let (Some(&"="), Some(value)) = (words.get(1), words.get(2)) else {
             return Err(REFUSED_LINE);
         };
-        if !name.eq_ignore_ascii_case(key) {
+        let name = name.to_ascii_lowercase();
+        let word = value.to_ascii_lowercase();
+        match (name.as_str(), word.as_str()) {
+            ("write_logs", "yes") => writes = Some(true),
+            ("write_logs", "no") | ("log_format", "nolog") => writes = Some(false),
+            ("write_logs", _) => return Err(REFUSED_LINE),
+            ("plugin_dir", _) => plugins = value,
+            _ => {}
+        }
+        if name != key {
             continue;
         }
         let takes_option = key.ends_with("_action") && key != "max_log_file_action";
@@ -603,7 +642,7 @@ fn auditd(key: &str, text: &str) -> Result<Option<String>, ParseError> {
                 count @ 0..=999 => count.to_string(),
                 _ => return Err(REFUSED_LINE),
             },
-            "admin_space_left" => match value.strip_suffix('%') {
+            "admin_space_left" | "space_left" => match value.strip_suffix('%') {
                 Some(share) => match auditd_number(share)? {
                     share @ 0..=99 => format!("{share}%"),
                     _ => return Err(REFUSED_LINE),
@@ -614,9 +653,8 @@ fn auditd(key: &str, text: &str) -> Result<Option<String>, ParseError> {
             "log_file" if value.starts_with('/') => (*value).to_string(),
             "log_file" => return Err(REFUSED_LINE),
             _ => {
-                let word = value.to_ascii_lowercase();
                 let known = match key {
-                    "local_events" | "write_logs" => matches!(word.as_str(), "yes" | "no"),
+                    "local_events" => matches!(word.as_str(), "yes" | "no"),
                     _ => word.bytes().all(|c| c.is_ascii_lowercase() || c == b'_'),
                 };
                 if !known {
@@ -626,7 +664,56 @@ fn auditd(key: &str, text: &str) -> Result<Option<String>, ParseError> {
             }
         });
     }
+    if writes != Some(false) {
+        return Ok(if key == "write_logs" {
+            writes.map(|_| "yes".to_string())
+        } else {
+            found
+        });
+    }
+    if key == "write_logs" {
+        let folder = Include::AuditdPlugins(plugins.to_string());
+        let texts = includes.texts(&folder, 0)?;
+        let sent = texts.iter().any(|text| is_active_plugin(text));
+        return Ok(Some(if sent { "sent" } else { "no" }.to_string()));
+    }
+    if FILE_SETTINGS.contains(&key) {
+        return Ok(Some(UNUSED.to_string()));
+    }
     Ok(found)
+}
+
+/// The words of a line of auditd, which has only blanks between them.
+fn auditd_words(line: &str) -> Vec<&str> {
+    line.split(' ').filter(|word| !word.is_empty()).collect()
+}
+
+/// Whether auditd starts the plugin of this file: it is `active` and names a program. auditd skips a
+/// file with a line that it cannot read. Whether the program is there and what it does with the
+/// records is not known.
+fn is_active_plugin(text: &str) -> bool {
+    let (mut active, mut path) = (false, false);
+    for line in text.split('\n') {
+        let words = auditd_words(line);
+        if words.first().is_none_or(|word| word.starts_with('#')) {
+            continue;
+        }
+        let [name, "=", value, options @ ..] = words.as_slice() else {
+            return false;
+        };
+        match name.to_ascii_lowercase().as_str() {
+            "args" => continue,
+            "active" if value.eq_ignore_ascii_case("yes") => active = true,
+            "active" if value.eq_ignore_ascii_case("no") => active = false,
+            "path" => path = true,
+            "direction" | "type" | "format" => {}
+            _ => return false,
+        }
+        if !options.is_empty() {
+            return false;
+        }
+    }
+    active && path
 }
 
 /// A number of `auditd.conf`, which has only digits and is always decimal.

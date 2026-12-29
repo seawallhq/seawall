@@ -258,6 +258,7 @@ pub fn reader_gives(path: &str, family: Option<Family>) -> bool {
         _ if is(names::AIDE_CONF_D) => !name.contains('.'),
         _ if is(names::CHRONY_CONF_D) => name.ends_with(".conf"),
         _ if is(names::CHRONY_SOURCES_D) => name.ends_with(".sources"),
+        "/etc/audit/plugins.d" => is_audit_plugin(name),
         "/etc/audit/rules.d" => name.ends_with(".rules"),
         "/etc/rsyslog.d"
         | "/etc/sysctl.d"
@@ -272,6 +273,12 @@ pub fn reader_gives(path: &str, family: Option<Family>) -> bool {
                     .any(|file| file.drop_ins.contains(&folder))
         }
     }
+}
+
+/// Whether auditd reads the file with this name as the settings of a plugin. It skips a hidden file and
+/// a name with two dots, such as the `.conf.dpkg-dist` of a package.
+pub fn is_audit_plugin(name: &str) -> bool {
+    !name.starts_with('.') && name.matches('.').count() < 2
 }
 
 /// Whether the name of a file has only ASCII letters, digits, `_`, `.` and `-`, and does not start with a
@@ -1189,6 +1196,7 @@ pub const GLOB_PATTERNS: &[(&str, ByFamily<&[&str]>)] = &[
             "/sbin/audisp-filter",
             "/sbin/audisp-remote",
             "/sbin/audisp-syslog",
+            "/sbin/audispd-zos-remote",
         ]),
     ),
     (
@@ -1431,10 +1439,10 @@ pub const CONFIG_KEYS: [(&str, &str); 56] = [
     ("auditd", "disk_full_action"),
     ("auditd", "local_events"),
     ("auditd", "log_file"),
-    ("auditd", "log_format"),
     ("auditd", "max_log_file"),
     ("auditd", "max_log_file_action"),
     ("auditd", "num_logs"),
+    ("auditd", "space_left"),
     ("auditd", "space_left_action"),
     ("auditd", "write_logs"),
     ("rsyslog", "$FileCreateMode"),
@@ -1774,6 +1782,8 @@ mod tests {
             "/etc/rsyslog.d/20-x.conf",
             "/etc/chrony/sources.d/a.sources",
             "/etc/aide/aide.conf.d/31_aide_x-y",
+            "/etc/audit/plugins.d/au-remote.conf",
+            "/etc/audit/plugins.d/site",
             "/etc/audit/rules.d/10-a.rules",
             "/etc/apt/sources.list.d/a:b.list",
             "/etc/environment",
@@ -1810,6 +1820,8 @@ mod tests {
             "/etc/sudoers.d/a b.c",
             "/etc/sudoers.d/../shadow",
             "/etc/aide/aide.conf.d/a.b",
+            "/etc/audit/plugins.d/a.conf.bak",
+            "/etc/audit/plugins.d/.a",
             "/etc/audit/rules.d/a.rules.bak",
             "/etc/audit/audit.rules",
             "/run/systemd/journald.conf",

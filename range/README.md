@@ -725,9 +725,9 @@ The checks of `audit` have these plants. The rules file comes before the package
 | The 17 checks `audit-rules-<set>`, such as `audit-rules-cron` | auditd runs, without a rule of any set | `audit_ruleset` and `audit_ruleset_persisted` of the set: `missing <n>`, with the number of its rules | `complete`. All rules are in `/etc/audit/rules.d/zz-seawall-range.rules` |
 | `audit-rules-immutable` | The package `auditd`, with no rule that locks the others | `audit_status`: `1 1 8192` | `2 1 8192`, from `-e 2` in the last line of the rules file |
 | `audit-space-left-action` | `/etc/audit/auditd.conf` with the value of the package | `config_value auditd space_left_action`: `syslog`, and `file_meta sendmail`: `link 0777 root root`, from postfix | `single` and `absent` |
-| `audit-admin-space-left-action` | The same file, with the value of the package | `config_value auditd admin_space_left_action`: `suspend`, and `admin_space_left`: `50` | `single` and `50` |
+| `audit-admin-space-left-action` | The same file, with the value of the package | `config_value auditd admin_space_left_action`: `suspend`, `admin_space_left`: `50`, and `space_left`: `75` | `single`, `50` and `75` |
 | `audit-disk-full-action`, `audit-disk-error-action` | The same file, with the values of the package | `config_value` of `auditd disk_full_action` and `auditd disk_error_action`: `suspend` | `halt` |
-| `audit-max-log-file` | The same file, with `max_log_file = 1` | `config_value auditd max_log_file`: `1` | `32` |
+| `audit-max-log-file` | The same file, with `max_log_file = 1` | `config_value auditd max_log_file`: `1`, and `write_logs`: `yes` | `32` and `yes` |
 | `audit-max-log-file-action` | The same file, with `max_log_file_action = ignore` | `config_value auditd max_log_file_action`: `ignore`, and `num_logs`: `5` | `keep_logs` and `5` |
 | `audit-conf-perms` | `/etc/audit/auditd.conf` with mode 0644 | `glob_meta audit_conf`: `/etc/audit/auditd.conf file 0644 root root`, and a line for each other file and folder of the package. Debian 13 has two more files, `audisp-filter.conf` and `plugins.d/filter.conf` | Mode 0640 for each file and 0750 for each folder |
 | `audit-log-dir-perms` | `/var/log/audit` with mode 0755 | `file_meta var_log_audit`: `directory 0755 root adm`, and `config_value auditd log_file`: `/var/log/audit/audit.log` | `directory 0750 root adm`, and the same path |
@@ -736,7 +736,7 @@ The checks of `audit` have these plants. The rules file comes before the package
 | `audit-aide-scheduled` | The packages `aide` and `aide-common`, with `dailyaidecheck.timer` disabled and stopped. Not on Ubuntu 22.04, where the check does not run | `unit dailyaidecheck.timer`: `disabled inactive`, and `file_meta aide_db`: `absent` | `enabled active`, and `file 0600 root root` from a file that the plant writes |
 | `audit-aide-audit-tools` | `/etc/aide/aide.conf.d/90_seawall_range` with only a comment | `config_value aide /usr/sbin/auditctl`: `unset` | `present`, from a line for `/usr/sbin/auditctl` in that file |
 | `audit-installed` | Only with the variant `no-audit` | `audit_status`: `not-installed` | `2 1 8192` |
-| `audit-active` | Only with the variant `no-audit` | `unit auditd.service`: `masked inactive`, `audit_status`: `not-installed`, and `config_value` of `auditd write_logs` and `auditd local_events`: `yes`, and of `auditd log_format`: `enriched` | `enabled active`, `2 1 8192` and the same three values |
+| `audit-active` | Only with the variant `no-audit` | `unit auditd.service`: `masked inactive`, `audit_status`: `not-installed`, and `config_value` of `auditd write_logs` and `auditd local_events`: `yes` | `enabled active`, `2 1 8192` and the same two values |
 | `audit-aide-installed` | Only with the variant `no-audit` | `package_version aide`: `not-installed` | The version |
 | `audit-boot-enabled`, `audit-backlog-limit` | Not planted: they need a boot with other kernel parameters | `kernel_cmdline` of `audit` and `audit_backlog_limit`: `absent` | `absent` too, so both are a finding there |
 

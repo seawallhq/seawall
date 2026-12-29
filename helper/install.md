@@ -699,6 +699,7 @@ The file reader gives only these files:
 *   `/etc/sysctl.conf`, and the `.conf` files directly in the folder `sysctl.d` of `/etc`, `/usr/local/lib`, `/usr/lib` and `/lib`
 *   `/etc/issue`, `/etc/issue.net` and `/etc/motd`
 *   The `.rules` files directly in `/etc/audit/rules.d`
+*   The files directly in `/etc/audit/plugins.d` whose names have at most one dot
 *   The login files of `shell_settings` in `/etc` and `/root`
 
 It also lists the names, types, modes and owners in a fixed set of folders, such as `/etc/ssl/private` and `/var/log/audit`. It refuses every other path, a path through a link, and everything that is no regular file. So it refuses `/etc/security/opasswd`, `/etc/gshadow`, `/etc/chrony/chrony.keys`, the SSH host keys and the `.ssh` folder of root. The full list is `reader_gives` in [crates/protocol/src/tables.rs](../crates/protocol/src/tables.rs).
@@ -958,9 +959,9 @@ The helper reads each fact with these commands. The names of units, programs and
 | `seawall_tables` | The names in `/etc/seawall-target/nftables/`, opened with no link on its path, then `nft list ruleset` and `nft -j list ruleset` when the folder holds a table file |
 | `unit <unit>` | `systemctl show --no-pager -p LoadState,UnitFileState,ActiveState -- <unit>` |
 | `active_units` | `systemctl show --no-pager -p Id,Type,ActiveState,SubState,NRestarts --type=service --state=active,reloading,refreshing,activating,failed '*'` |
-| `file_meta <path id>` | The system call `lstat` on the path, then `getent passwd <uid>` and `getent group <gid>` for the names (exit 2 gives the number) |
+| `file_meta <path id>` | For `aide_db`, first `/etc/default/aide` and the configuration of AIDE, because they name the database. The system call `lstat` on the path, then `getent passwd <uid>` and `getent group <gid>` for the names (exit 2 gives the number) |
 | `glob_meta <glob id>` | The folders of the patterns, then the same for each match. The helper looks up each id once |
-| `config_value <file id> <key>` | The files of the file id, in the table in "Configuration files", with their drop-ins and the files that they include. For `aide`, when its main file exists, also `dpkg-query -W -f='${db:Status-Status} ${Version}\n' aide` |
+| `config_value <file id> <key>` | The files of the file id, in the table in "Configuration files", with their drop-ins and the files that they include. For `auditd write_logs`, also the files of `plugin_dir` when auditd writes no file. For `aide`, when its main file exists, also `dpkg-query -W -f='${db:Status-Status} ${Version}\n' aide` |
 | `pam_stack <service>` | `/etc/pam.d/<service>`, else `/usr/lib/pam.d/<service>`, and the files that it includes |
 | `limits <item>` | `/etc/security/limits.conf`, then `/etc/security/limits.d/*.conf` |
 | `accounts` | `/etc/passwd`, `/etc/shadow` and `/etc/group`, `UID_MIN` in `/etc/login.defs`, and the owner and mode of each home folder |
@@ -1049,7 +1050,7 @@ This happens in three cases:
 | `coredump` | `/etc/systemd/coredump.conf` | `Storage` |
 | `timesyncd` | `/etc/systemd/timesyncd.conf` | `NTP` |
 | `chrony` | `/etc/chrony/chrony.conf` | `server`, `user`, `maxpoll` |
-| `auditd` | `/etc/audit/auditd.conf` | `admin_space_left`, `admin_space_left_action`, `disk_error_action`, `disk_full_action`, `local_events`, `log_file`, `log_format`, `max_log_file`, `max_log_file_action`, `num_logs`, `space_left_action`, `write_logs` |
+| `auditd` | `/etc/audit/auditd.conf` | `admin_space_left`, `admin_space_left_action`, `disk_error_action`, `disk_full_action`, `local_events`, `log_file`, `max_log_file`, `max_log_file_action`, `num_logs`, `space_left`, `space_left_action`, `write_logs` |
 | `rsyslog` | `/etc/rsyslog.conf` | `$FileCreateMode`, `input_imtcp`, `input_imudp`, `input_imptcp`, `input_imrelp`, `input_imgssapi`, `input_imdtls`, `input_imczmq`, `action_forward` |
 | `ssh_client` | `/etc/ssh/ssh_config` | `Ciphers`, `MACs` |
 | `aide` | `/etc/aide/aide.conf` | `/usr/sbin/auditctl` |
@@ -1065,6 +1066,8 @@ Rules for single keys:
 *   `$FileCreateMode` is the mode of the log files that `rsyslog` creates. The fact reads the `$FileCreateMode` lines and the `fileCreateMode` of each `action(type="omfile")` and of `module(load="builtin:omfile")`. A file that no line covers has the default mode, `0644`. When the files have several modes, the fact combines them, and each permission that one of them gives is in the result. The fact prints `unset` when `rsyslog` creates no log file, also when there is a `$FileCreateMode` line.
 *   A `$FileCreateMode` line counts only when a file action of the old syntax, such as `*.* /var/log/all.log`, uses it. Each such action uses the last line before it. When an action rotates its file by size, the mode at the end of the configuration counts too.
 *   The `input_` keys say whether `rsyslog` has a network input of the module that the key names. `action_forward` says whether it forwards through the module `omfwd` or `omrelp`. These keys print `present` or `unset`, never a host name.
+*   `write_logs` of `auditd` is `yes`, `sent`, `no` or `unset`. With `sent`, auditd writes no file, and at least one plugin is active. With `no`, auditd writes no file, and no plugin is active. `log_format = nolog` counts as `write_logs = no`.
+*   When auditd writes no file, it does not use its settings for the disk. `log_file`, `max_log_file_action`, `space_left`, `space_left_action`, `admin_space_left`, `admin_space_left_action`, `disk_full_action` and `disk_error_action` then print `unused`.
 *   `Ciphers` and `MACs` can start with `+`, `^` or `-`, which changes the default list of `ssh`. The word `default` stands for that list. `+a` prints as `default,a`, `^a` as `a,default` and `-a` as `default,-a`.
 
 A configuration file can hold a password or a token, and the helper never prints one. Of `URL`, only the scheme, the host and the port print. The user, the password, the path and the query print as `<blanked>`. With a `/`, `?` or `#` between the scheme and the last `@`, the helper cannot tell where the host is. It then prints only the scheme and `<blanked>`.

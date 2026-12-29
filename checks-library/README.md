@@ -299,10 +299,10 @@ The 35 checks of `audit` read the audit system, the part of Linux that records w
 | Check | A finding when | Class |
 | --- | --- | --- |
 | `audit-installed` | The package `auditd` is not installed | Human-only |
-| `audit-active` | `auditd.service` is not both enabled and active, `auditctl -s` shows `enabled 0`, or `auditd.conf` switches the records off | Reversible, the fix is not built yet |
+| `audit-active` | `auditd.service` is not both enabled and active, `auditctl -s` shows `enabled 0`, or `auditd.conf` keeps the records nowhere | Reversible, the fix is not built yet |
 | `audit-rules-immutable` | The loaded rules can change without a reboot: `auditctl -s` does not show `enabled 2` | Human-only |
 | `audit-space-left-action` | Nobody gets a warning when the audit disk runs low: the action is `ignore`, `syslog`, `rotate` or `suspend`, or it is `email` without a mail program | Human-only |
-| `audit-admin-space-left-action` | The same four values when the disk is almost full, or `admin_space_left` is 0 | Human-only |
+| `audit-admin-space-left-action` | The same four values when the disk is almost full, or `admin_space_left` or `space_left` is 0 | Human-only |
 | `audit-disk-full-action` | The same four values when the disk is full | Human-only |
 | `audit-disk-error-action` | `ignore`, `syslog` or `suspend` on a disk error | Human-only |
 | `audit-max-log-file` | auditd starts a new log file before the old one has 8 MB | Reversible, the fix is not built yet |
@@ -346,12 +346,13 @@ What to know about them:
 *   A new auditd has no rules, so all 17 checks of rules are findings after `apt install auditd`. The advice of each check has its rules, or names "The audit rules" below.
 *   When an action, a size or a number is missing from `auditd.conf`, auditd uses a weak value of its own. So the missing key is a finding.
 *   `rotate` deletes the oldest records to make room. Somebody who fills the disk can use that to remove the records of an attack, so only `audit-max-log-file-action` accepts it.
-*   With `email`, auditd starts `/usr/lib/sendmail`. The check looks for this program only. It does not see whether the mail arrives.
+*   With `email`, auditd starts `/usr/lib/sendmail`. `audit-space-left-action` looks for this program, and does not see whether the mail arrives. `audit-admin-space-left-action` does not look for the program.
+*   With `write_logs = no`, auditd writes no file. A server that sends its records to another host can use that. `audit-active` is then clean when a plugin in `/etc/audit/plugins.d` is active, and a finding when none is. It does not see whether the plugin runs, or whether the records arrive. The checks of the disk and of `log_file` find nothing there, because auditd does not use these settings.
 *   `halt` and `single` stop the services of the server when the audit disk is full. Where the server must go on, accept the finding instead.
 *   `audit-log-files-perms` is a finding after `apt install auditd`, because the package lets the group `adm` read the log. auditd sets that mode again at each start, so write `log_group = root` in `auditd.conf` first.
 *   The four checks of permissions are clean when a file is absent. They need no auditd, because the logs stay after its removal. The two checks of the logs look only at `/var/log/audit`, so another `log_file` is a finding. A link is a finding, because Seawall does not read the file behind it.
 *   `audit-aide-installed` looks for AIDE only. On a server with another tool of this kind, accept the finding.
-*   `audit-aide-scheduled` does not run on Ubuntu 22.04. The package `aide-common` has a cron job there and no timer, so the check cannot tell whether AIDE runs.
+*   `audit-aide-scheduled` does not run on Ubuntu 22.04. The package `aide-common` has a cron job there and no timer, so the check cannot tell whether AIDE runs. On the other releases, the check looks for the database that `database_in` in the configuration of AIDE names. It does not see whether the database is complete.
 *   On a stock cloud image of each of the four releases, five checks are findings: `audit-installed`, `audit-active`, `audit-aide-installed`, `audit-boot-enabled` and `audit-backlog-limit`.
 *   The range plants `audit-installed`, `audit-active` and `audit-aide-installed` with the variant `no-audit`. It does not plant `audit-boot-enabled` and `audit-backlog-limit`, which are findings on every range machine. It plants the others on each planted machine.
 

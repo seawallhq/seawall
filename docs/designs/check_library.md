@@ -1098,6 +1098,14 @@ How `config_value` reads a file:
 *   **`ssh_client`.** Only a value outside every block, in `Host *` or in `Match all` counts.
     A `+`, `^` or `-` before a list changes the default list of `ssh`, for which the word `default` stands: `+a,b` prints `default,a,b`, `^a,b` prints `a,b,default` and `-a,b` prints `default,-a,-b`.
     So `list_has_any` finds what a line adds and not what it removes.
+*   **`auditd`.** Only blanks are between the words of a line, as auditd splits it.
+    A tab is part of a word.
+    `write_logs` is `no` or `sent` when auditd writes no file, which `log_format = nolog` also means.
+    It is `sent` when a file in `plugin_dir` is `active` and names a program, because auditd still gives each event to its plugins.
+    auditd skips a plugin file with a line that it refuses, and one whose name starts with a dot or has two dots, and so does the parser.
+    Whether the program exists, and where it sends the records, is not known.
+    Without a file, auditd does not use its settings for the disk, so `log_file`, `max_log_file_action` and the keys of `space_left`, `admin_space_left`, `disk_full` and `disk_error` are `unused`.
+    `max_log_file` and `num_logs` stay numbers.
 *   **`aide`.** A path is `present` when a selection line names exactly it, with or without a final `$`.
     A selection line inside an `@@if` block does not count.
     `@@x_include` runs a file that its owner can execute.
@@ -1868,6 +1876,8 @@ A step type joins the list in the same change that implements it, with its recip
 An entry of `config_settings` and of `mounts` is a pair of words, so a pair that is not in the table, such as `var noexec`, is refused.
 `PATH_FILES` holds the paths of `paths` and `GLOB_PATTERNS` the patterns of `globs`, for each family, which `file_meta` and `glob_meta` read.
 `PATH_FILES` also holds `aide_db`, `at_allow`, `hosts_equiv`, `sendmail` and `shosts_equiv`, which a check reads and no step type changes.
+For `aide_db`, the helper takes the path that `dailyaidecheck` uses: the first `database_in` line with a `file:/` path in the file that `CONFIG` in `/etc/default/aide` names.
+Without such a line, it is the path of the table.
 The other values (maximum modes, owners, groups, unit names, configuration lines) come with the code that performs their step type.
 The fix card shows the worst effect of the entry that the plan names.
 The Fix column of [check_library_catalogue.md](check_library_catalogue.md) names every entry, and `crates/protocol/tests/tables_tests.rs` keeps the two equal.

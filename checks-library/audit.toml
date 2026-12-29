@@ -29,18 +29,17 @@ refs = "cis-pending"
 id = "audit-active"
 title = "The audit daemon runs and is enabled"
 problem = "The audit system keeps no records, or not after a restart"
-means = "The audit system is the part of Linux that records who did what. Its service is off, does not start with the server or is not installed. Or the service runs, but a setting switches the records off."
-why = "Until that changes, no file on the server keeps these records. After an attack, it is then hard to tell what happened."
+means = "The audit system is the part of Linux that records who did what. Its service is off, does not start with the server or is not installed. Or the service runs, but its settings keep the records nowhere."
+why = "Until that changes, nothing keeps these records. After an attack, it is then hard to tell what happened."
 class = "reversible"
 read = [
   { fact = "unit", argument = "auditd.service", finding_when = { not_equals = "enabled active" }, unset_is = "finding" },
   { fact = "audit_status", finding_when = { any_line = { 1 = { not_in = ["1", "2"] } } } },
   { fact = "config_value", argument = "auditd write_logs", finding_when = { equals = "no" }, unset_is = "clean" },
-  { fact = "config_value", argument = "auditd log_format", finding_when = { equals = "nolog" }, unset_is = "clean" },
   { fact = "config_value", argument = "auditd local_events", finding_when = { equals = "no" }, unset_is = "clean" },
 ]
 fix = { step = "service_enable", unit = "auditd" }
-advice = "Read systemctl status auditd.service and auditctl -s. When the service is not found, run apt install auditd. When it is masked, run systemctl unmask auditd.service. Then run systemctl enable --now auditd.service. When it does not start, look for the kernel parameter audit=0 and for a wrong line in /etc/audit/auditd.conf. When auditctl -s shows enabled 0, run auditctl -e 1. In auditd.conf, write yes for write_logs and local_events, and ENRICHED for log_format, then run systemctl restart auditd.service. When the disk is full, auditd can stop its records or halt the machine, as its settings say."
+advice = "Read systemctl status auditd.service and auditctl -s. When the service is not found, run apt install auditd. When it is masked, run systemctl unmask auditd.service. Then run systemctl enable --now auditd.service. When it does not start, look for the kernel parameter audit=0 and for a wrong line in /etc/audit/auditd.conf. When auditctl -s shows enabled 0, run auditctl -e 1. In auditd.conf, write yes for write_logs and local_events, and ENRICHED for log_format, then run systemctl restart auditd.service. write_logs = no is enough while an active plugin in /etc/audit/plugins.d gets the records."
 refs = "cis-pending"
 
 [[check]]
@@ -335,7 +334,7 @@ why = "Nobody then makes room in time, and the records can stop. After an attack
 requires = ["audit-installed"]
 combine = "first-and-any"
 read = [
-  { fact = "config_value", argument = "auditd space_left_action", finding_when = { not_in = ["exec", "single", "halt"] }, unset_is = "finding" },
+  { fact = "config_value", argument = "auditd space_left_action", finding_when = { not_in = ["exec", "single", "halt", "unused"] }, unset_is = "finding" },
   { fact = "config_value", argument = "auditd space_left_action", finding_when = { not_equals = "email" }, unset_is = "finding" },
   { fact = "file_meta", argument = "sendmail", finding_when = { equals = "absent" }, unset_is = "finding" },
 ]
@@ -346,14 +345,15 @@ refs = "cis-pending"
 id = "audit-admin-space-left-action"
 title = "The audit daemon acts when its disk is almost full"
 problem = "The server goes on when the audit disk is almost full"
-means = "The audit system is the part of Linux that records who did what. When the disk with its records is almost full, it writes a line, deletes its oldest records, stops them or does nothing, and the server goes on."
+means = "The audit system is the part of Linux that records who did what. When the disk with its records is almost full, it writes a line, deletes its oldest records, stops them or does nothing, and the server goes on. Or one of its two limits for free space is 0."
 why = "An attacker can fill the disk on purpose and then work without a record. Where a server must not stop, that can be the better choice."
 requires = ["audit-installed"]
 read = [
   { fact = "config_value", argument = "auditd admin_space_left_action", finding_when = { in = ["ignore", "syslog", "rotate", "suspend"] }, unset_is = "finding" },
   { fact = "config_value", argument = "auditd admin_space_left", finding_when = { in = ["0", "0%"] }, unset_is = "finding" },
+  { fact = "config_value", argument = "auditd space_left", finding_when = { in = ["0", "0%"] }, unset_is = "finding" },
 ]
-advice = "In /etc/audit/auditd.conf, admin_space_left_action is ignore, syslog, rotate or suspend, or not set, which means ignore. Or admin_space_left is 0 or not set, so auditd never acts: write 50, which is in megabytes. The action is your choice. single takes the server to single-user mode, and halt turns it off, so both stop its services. email only sends a mail, and is enough where the server must go on. Write the value, then run systemctl restart auditd.service. Before you choose single or halt, make sure that /var/log/audit has room: a disk that is almost full stops the server at once."
+advice = "In /etc/audit/auditd.conf, admin_space_left_action is ignore, syslog, rotate or suspend, or not set, which means ignore. Or space_left or admin_space_left is 0 or not set, so auditd does nothing at that limit: write 75 and 50, in megabytes. The action is your choice. single takes the server to single-user mode, and halt turns it off, at once when the disk is almost full already. Where the server must go on, email is enough. It needs the mail program /usr/lib/sendmail, which only audit-space-left-action looks for. Then run systemctl restart auditd.service."
 refs = "cis-pending"
 
 [[check]]
@@ -386,7 +386,11 @@ means = "The audit system is the part of Linux that records who did what. Each f
 why = "A few minutes of work can fill all the files, and the oldest records are then deleted. An attacker can use that to hide what happened."
 class = "reversible"
 requires = ["audit-installed"]
-read = [{ fact = "config_value", argument = "auditd max_log_file", finding_when = { int_below = 8 }, unset_is = "finding" }]
+combine = "all"
+read = [
+  { fact = "config_value", argument = "auditd max_log_file", finding_when = { int_below = 8 }, unset_is = "finding" },
+  { fact = "config_value", argument = "auditd write_logs", finding_when = { not_in = ["no", "sent"] }, unset_is = "finding" },
+]
 fix = { step = "config_set", setting = "auditd max_log_file-32" }
 advice = "max_log_file in /etc/audit/auditd.conf is below 8, or it is not set. The number is the size of one file in megabytes. Write max_log_file = 32, then run systemctl restart auditd.service. num_logs says how many files auditd keeps when max_log_file_action is rotate, so the two numbers together give the disk space. With keep_logs, auditd deletes no file, so look at the free space of /var/log/audit first."
 refs = "cis-pending"
@@ -401,7 +405,7 @@ class = "reversible"
 requires = ["audit-installed"]
 combine = "first-and-any"
 read = [
-  { fact = "config_value", argument = "auditd max_log_file_action", finding_when = { not_equals = "keep_logs" }, unset_is = "finding" },
+  { fact = "config_value", argument = "auditd max_log_file_action", finding_when = { not_in = ["keep_logs", "unused"] }, unset_is = "finding" },
   { fact = "config_value", argument = "auditd max_log_file_action", finding_when = { not_in = ["keep_logs", "rotate"] }, unset_is = "finding" },
   { fact = "config_value", argument = "auditd num_logs", finding_when = { int_below = 2 }, unset_is = "finding" },
 ]
@@ -456,7 +460,7 @@ class = "reversible"
 read = [
   { fact = "file_meta", argument = "var_log_audit", finding_when = { any_line = { 2 = { mode_exceeds = "0750" } } }, unset_is = "clean" },
   { fact = "file_meta", argument = "var_log_audit", finding_when = { any_line = { 3 = { owner_not = "root" } } }, unset_is = "clean" },
-  { fact = "config_value", argument = "auditd log_file", finding_when = { not_equals = "/var/log/audit/audit.log" }, unset_is = "clean" },
+  { fact = "config_value", argument = "auditd log_file", finding_when = { not_in = ["/var/log/audit/audit.log", "unused"] }, unset_is = "clean" },
 ]
 fix = { step = "file_restrict", path = "var_log_audit" }
 advice = "The folder /var/log/audit is open to more than root and its group, or root does not own it. To fix it, run chown root /var/log/audit and chmod 00750 /var/log/audit. When the finding is a link, Seawall does not read the folder behind it: put a real folder in place of the link, or mount the other disk there. When log_file in /etc/audit/auditd.conf is not /var/log/audit/audit.log, write that path and run systemctl restart auditd.service, or accept the finding. A log tool that reads the folder without root or its group can no longer do so."
@@ -473,7 +477,7 @@ read = [
   { fact = "glob_meta", argument = "audit_logs", finding_when = { any_line = { 3 = { mode_exceeds = "0600" } } }, unset_is = "clean" },
   { fact = "glob_meta", argument = "audit_logs", finding_when = { any_line = { 4 = { owner_not = "root" } } }, unset_is = "clean" },
   { fact = "glob_meta", argument = "audit_logs", finding_when = { any_line = { 5 = { group_not_in = ["root", "adm"] } } }, unset_is = "clean" },
-  { fact = "config_value", argument = "auditd log_file", finding_when = { not_equals = "/var/log/audit/audit.log" }, unset_is = "clean" },
+  { fact = "config_value", argument = "auditd log_file", finding_when = { not_in = ["/var/log/audit/audit.log", "unused"] }, unset_is = "clean" },
 ]
 fix = { step = "glob_restrict", glob = "audit_logs" }
 advice = "A file in /var/log/audit is open to more than root, or has a wrong owner or group. The packages of Debian and Ubuntu let the group adm read it. First write log_group = root in /etc/audit/auditd.conf and run systemctl restart auditd.service, or auditd gives the group its right back at each start. Then run chown root:root and chmod 0600 on the files that the finding names. For a link, put a real file there. When log_file is not /var/log/audit/audit.log, write that path. A log tool that reads the files through the group adm stops, so give it another way first."
@@ -520,7 +524,7 @@ read = [
   { fact = "file_meta", argument = "aide_db", finding_when = { equals = "absent" }, unset_is = "finding" },
 ]
 fix = { step = "service_enable", unit = "aide-timer" }
-advice = "dailyaidecheck.timer is not both enabled and active, or the database /var/lib/aide/aide.db is missing. When it is not found, run apt install aide-common first. When it is masked, run systemctl unmask dailyaidecheck.timer. Then run systemctl enable --now dailyaidecheck.timer. Without the database, each run fails: run aideinit, then copy /var/lib/aide/aide.db.new to /var/lib/aide/aide.db. The daily run reads every watched file, so it can slow a server with slow disks. When a cron job starts AIDE instead, accept the finding."
+advice = "dailyaidecheck.timer is not both enabled and active, or the database is missing: /var/lib/aide/aide.db, or the file in the first database_in line of /etc/aide/aide.conf. When the timer is not found, run apt install aide-common first. When it is masked, run systemctl unmask dailyaidecheck.timer. Then run systemctl enable --now dailyaidecheck.timer. Without the database, run aideinit, then copy /var/lib/aide/aide.db.new to that path. The daily run reads every watched file, so it can slow a server with slow disks. When a cron job starts AIDE instead, accept the finding."
 refs = "cis-pending"
 
 [[check]]

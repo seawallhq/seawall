@@ -342,6 +342,7 @@ const CHANGED: [(&str, &[&str], &[&str]); 3] = [
             "/sbin/audisp-filter",
             "/sbin/audisp-remote",
             "/sbin/audisp-syslog",
+            "/sbin/audispd-zos-remote",
         ],
     ),
     // The captures list every file of the folder. The table takes only the names that the

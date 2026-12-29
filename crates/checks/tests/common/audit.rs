@@ -11,8 +11,8 @@ pub type AuditRow = (
 
 #[rustfmt::skip]
 pub const AUDIT_CHECKS: [AuditRow; 35] = [
-    ("audit-active", true, None, &["unit auditd.service", "audit_status", "config_value auditd write_logs", "config_value auditd log_format", "config_value auditd local_events"]),
-    ("audit-admin-space-left-action", false, Some("audit-installed"), &["config_value auditd admin_space_left_action", "config_value auditd admin_space_left"]),
+    ("audit-active", true, None, &["unit auditd.service", "audit_status", "config_value auditd write_logs", "config_value auditd local_events"]),
+    ("audit-admin-space-left-action", false, Some("audit-installed"), &["config_value auditd admin_space_left_action", "config_value auditd admin_space_left", "config_value auditd space_left"]),
     ("audit-aide-audit-tools", false, Some("audit-aide-installed"), &["config_value aide /usr/sbin/auditctl"]),
     ("audit-aide-installed", false, None, &["package_version aide"]),
     ("audit-aide-scheduled", true, Some("audit-aide-installed"), &["unit dailyaidecheck.timer", "file_meta aide_db"]),
@@ -24,7 +24,7 @@ pub const AUDIT_CHECKS: [AuditRow; 35] = [
     ("audit-installed", false, None, &["audit_status"]),
     ("audit-log-dir-perms", true, None, &["file_meta var_log_audit", "config_value auditd log_file"]),
     ("audit-log-files-perms", true, None, &["glob_meta audit_logs", "config_value auditd log_file"]),
-    ("audit-max-log-file", true, Some("audit-installed"), &["config_value auditd max_log_file"]),
+    ("audit-max-log-file", true, Some("audit-installed"), &["config_value auditd max_log_file", "config_value auditd write_logs"]),
     ("audit-max-log-file-action", true, Some("audit-installed"), &["config_value auditd max_log_file_action", "config_value auditd num_logs"]),
     ("audit-rules-access", true, Some("audit-active"), &["audit_ruleset access", "audit_ruleset_persisted access"]),
     ("audit-rules-cron", true, Some("audit-active"), &["audit_ruleset cron", "audit_ruleset_persisted cron"]),
