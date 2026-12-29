@@ -98,7 +98,11 @@ fn is_number(text: &str) -> bool {
 
 /// The start of the name of Seawall's own undo services, as `protocol::recipe::UndoTimer` writes them. A
 /// plan id and `.service` follow it.
-const UNDO_SERVICES: [&str; 2] = ["seawall-reverse-", "seawall-undo-firewall@"];
+const UNDO_SERVICES: [&str; 3] = [
+    "seawall-reverse-",
+    "seawall-undo-ssh@",
+    "seawall-undo-firewall@",
+];
 
 /// Whether this is the service that undoes a plan. It ends when that undo ends, and it can belong to
 /// another plan: one server can have a plan under a second name of the scope file, or from a second
@@ -609,9 +613,11 @@ mod tests {
     fn units_that_end_in_normal_use_are_left_out() {
         let plan = PlanId::new("p1").unwrap();
         let reverse = UndoTimer::Transient(plan.clone()).unit(Guard::Service);
+        let ssh = UndoTimer::Ssh(plan.clone()).unit(Guard::Service);
         let firewall = UndoTimer::Firewall(plan).unit(Guard::Service);
         for name in [
             reverse.as_str(),
+            ssh.as_str(),
             firewall.as_str(),
             "user@1000.service",
             "ssh@0-10.0.0.1:22-10.0.0.2:50000.service",

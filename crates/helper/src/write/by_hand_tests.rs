@@ -185,8 +185,8 @@ impl Case {
     /// The names of the helper and those of the text, for the differences that a recipe lists.
     fn renames(&self) -> Vec<(String, String)> {
         let pair = |a: &str, b: &str| (a.to_string(), b.to_string());
-        let helper = "/usr/local/sbin/seawall-helper reverse p1";
-        let timer = "seawall-reverse-p1";
+        // The undo of the helper is an installed service, so its timer has no command.
+        let collect = "RemainAfterElapse=no --collect";
         match self.step {
             StepType::AccountLock => Vec::new(),
             StepType::FirewallRestrictPort => {
@@ -196,9 +196,7 @@ impl Case {
                 let delete = format!("/usr/sbin/nft delete table inet {table}");
                 let timer_command =
                     format!("/bin/sh -c for i in 1 2 3 4 5; do sleep 1; {delete} && break; done");
-                // The undo of the helper is an installed service, so its timer has no command.
-                let (undo, collect) =
-                    ("seawall-undo-firewall@p1", "RemainAfterElapse=no --collect");
+                let undo = "seawall-undo-firewall@p1";
                 let unit = format!("undo-port-{port}");
                 vec![
                     pair(collect, &format!("{collect} {timer_command}")),
@@ -208,10 +206,14 @@ impl Case {
                     pair("nft -f -", &rules),
                 ]
             }
-            _ => vec![
-                pair(helper, "/bin/sh /root/seawall-p1.undo"),
-                pair(timer, "undo-p1"),
-            ],
+            _ => {
+                let undo = "seawall-undo-ssh@p1";
+                vec![
+                    pair(collect, &format!("{collect} /bin/sh /root/seawall-p1.undo")),
+                    pair(&format!("--unit={undo}.service"), "--unit=undo-p1"),
+                    pair(undo, "undo-p1"),
+                ]
+            }
         }
     }
 
@@ -233,11 +235,12 @@ impl Case {
     /// The calls that only the helper makes. All but the stops are reads.
     fn helper_alone(&self) -> Vec<(&'static str, String)> {
         // A `reverse` of any plan asks for the process of the undo that a timer of the first name starts.
-        let (unit, process) = match self.step {
-            StepType::FirewallRestrictPort => ("seawall-undo-firewall@p1", "seawall-reverse-p1"),
-            _ => ("seawall-reverse-p1", "seawall-reverse-p1"),
-        };
-        let (unit, process) = (self.renamed(unit), self.renamed(process));
+        let process = "seawall-reverse-p1";
+        let unit = self.renamed(match self.step {
+            StepType::FirewallRestrictPort => "seawall-undo-firewall@p1",
+            StepType::AccountLock => process,
+            _ => "seawall-undo-ssh@p1",
+        });
         let mut alone = Vec::new();
         for phase in ["apply", "confirm", "undo"] {
             for call in [

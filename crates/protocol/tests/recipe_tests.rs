@@ -271,6 +271,11 @@ fn the_words_of_the_other_calls() {
              --timer-property=AccuracySec=1s --timer-property=RemainAfterElapse=no --collect",
         ),
         (
+            Call::StartTimer(UndoTimer::Ssh(plan()), 600),
+            "systemd-run --unit=seawall-undo-ssh@p1.service --on-active=600s \
+             --timer-property=AccuracySec=1s --timer-property=RemainAfterElapse=no --collect",
+        ),
+        (
             Call::StopUnit(UndoTimer::Firewall(plan()), Guard::Timer),
             "systemctl stop seawall-undo-firewall@p1.timer",
         ),
@@ -684,10 +689,15 @@ fn the_text_of_a_recipe_holds_the_undo_the_marks_and_the_timer() {
     let loads = "input \"table inet seawall-p1 {\\n\\tchain input {\\n";
     assert!(text.contains(loads), "{text}");
 
-    // The service of the firewall undo has its command in the unit, so the timer names none.
+    // The undo services of these two fixes have their command in the unit, so the timer names none.
     let reverse = "word \"/usr/local/sbin/seawall-helper\"\nword \"reverse\"\nword \"p1\"\n";
     for (recipe, unit, service, command) in [
-        (ssh(), "seawall-reverse-p1", "seawall-reverse-p1", reverse),
+        (
+            ssh(),
+            "seawall-undo-ssh@p1",
+            "seawall-undo-ssh@p1.service",
+            "",
+        ),
         (
             account(),
             "seawall-reverse-p1",
@@ -783,7 +793,7 @@ fn the_rights_and_the_worst_effect() {
             ssh(),
             StepType::SshDisablePasswordLogin,
             &["/etc/ssh/sshd_config.d"][..],
-            &[][..],
+            &["CAP_BLOCK_SUSPEND"][..],
         ),
         (account(), StepType::AccountLock, &["/etc"], &["CAP_CHOWN"]),
         (
@@ -801,6 +811,8 @@ fn the_rights_and_the_worst_effect() {
     for recipe in [ssh(), account()] {
         assert!(recipe.rights.sentence.contains("as strong as root"));
     }
+    // The limits of its service must not read as a promise.
+    assert!(ssh().rights.today.contains("as strong as root"));
 }
 
 /// The judgements that the helper's own tests reach on Linux only.

@@ -13,9 +13,10 @@
 //! [`ask_inner`]: the file reader, the SSH reader, the firewall reader, and the root service for the
 //! facts of [`needs_root`]. Only its account can open their sockets, and [`ask`] never picks one of them.
 //!
-//! The firewall fix and the service of its undo timer cannot reach systemd. They ask one more inner
-//! service with [`ask_guard`]: the guard, which runs as root and makes one fixed call of systemd for
-//! each verb. Only the account of the firewall fix can open its socket.
+//! The SSH fix, the firewall fix and the services of their undo timers cannot reach systemd. They ask one
+//! more inner service with [`ask_guard`]: the guard of their kind, which runs as root and makes one fixed
+//! call of systemd for each verb. Only root can open the socket of the SSH guard, and only root and the
+//! account of the firewall fix the other one. No guard serves a unit of another kind.
 //!
 //! The frames between them are those of [`protocol::frames`]. The front tells two failures apart.
 //! Without a hello it sent nothing, so nothing ran: [`EXIT_CANNOT`]. After it sent the request, an
@@ -40,7 +41,9 @@ use protocol::args::valid_guard_delay;
 use protocol::batch::MAX_BYTES;
 use protocol::facts::{Fact, escape};
 use protocol::frames::{self, FrameError, Kind as Frame, read_frame, write_frame};
+use protocol::names;
 use protocol::recipe::{self, Guard, PlanId, UndoTimer};
+use protocol::release::Family;
 use protocol::tables::needs_root;
 use protocol::{EXIT_CANNOT, EXIT_OK, EXIT_REFUSED, EXIT_UNKNOWN};
 
@@ -110,13 +113,15 @@ pub enum Service {
     ReadFirewall,
     /// The fixes of one kind, for `seawall-write`.
     Fix(Kind),
-    /// The calls of systemd of the firewall fix, for its service and the service of its undo timer.
+    /// The calls of systemd of the SSH fix, for its service and the service of its undo timer.
+    GuardSsh,
+    /// The same for the firewall fix.
     GuardFirewall,
 }
 
 impl Service {
     /// Every service.
-    pub const ALL: [Self; 9] = [
+    pub const ALL: [Self; 10] = [
         Self::Check,
         Self::CheckRoot,
         Self::Files,
@@ -125,6 +130,7 @@ impl Service {
         Self::Fix(Kind::Ssh),
         Self::Fix(Kind::Account),
         Self::Fix(Kind::Firewall),
+        Self::GuardSsh,
         Self::GuardFirewall,
     ];
 
@@ -139,7 +145,26 @@ impl Service {
             Self::Fix(Kind::Ssh) => "fix-ssh",
             Self::Fix(Kind::Account) => "fix-account",
             Self::Fix(Kind::Firewall) => "fix-firewall",
+            Self::GuardSsh => "guard-ssh",
             Self::GuardFirewall => "guard-firewall",
+        }
+    }
+
+    /// The guard of a kind of fix. The account fix has none, because its service reaches systemd itself.
+    const fn guard_of(kind: Kind) -> Option<Self> {
+        match kind {
+            Kind::Ssh => Some(Self::GuardSsh),
+            Kind::Account => None,
+            Kind::Firewall => Some(Self::GuardFirewall),
+        }
+    }
+
+    /// The kind of a fix service with limits, which reaches systemd only through its guard. `None` for
+    /// every other service.
+    pub fn limited(self) -> Option<Kind> {
+        match self {
+            Self::Fix(kind) => Self::guard_of(kind).map(|_| kind),
+            _ => None,
         }
     }
 
@@ -176,7 +201,8 @@ impl Service {
                 .find(|call| call.service() == self && call.name() == *word)
                 .map(Command::RunProgram),
             (Self::Files | Self::ReadSsh | Self::ReadFirewall, _) => None,
-            (Self::GuardFirewall, _) => guard_call(words).map(Command::Guard),
+            (Self::GuardSsh, _) => guard_call(Kind::Ssh, words).map(Command::Guard),
+            (Self::GuardFirewall, _) => guard_call(Kind::Firewall, words).map(Command::Guard),
             _ => Some(parse_call(words)?).filter(|command| self.serves(command)),
         };
         command.ok_or_else(|| {
@@ -186,8 +212,8 @@ impl Service {
     }
 
     /// Whether the service runs the command. A fix service applies only its own kind. It confirms and
-    /// reverses a plan of every kind, as the helper itself does, so a front that picked another fix
-    /// socket changes no result.
+    /// reverses each plan whose saved state it sees. The service of the account fix sees every kind, and
+    /// the other two only their own.
     fn serves(self, command: &Command) -> bool {
         match (self, command) {
             (Self::Check, Command::Inspect { .. } | Command::InspectBatch) => true,
@@ -201,8 +227,8 @@ impl Service {
     }
 
     /// The service that a front asks. For `confirm` and `reverse`, the names of the waiting plans in
-    /// `pending` tell the kind. A plan with no name goes to the first fix service, which answers as the
-    /// helper does for an unknown plan.
+    /// `pending` tell the kind. A plan with no name goes to the service of the account fix, the only one
+    /// that sees the saved states of every kind, so a plan whose name is lost is still undone.
     fn of(command: &Command, pending: &Path) -> Self {
         match command {
             Command::Apply { step, .. } | Command::Cancel { step, .. } => {
@@ -213,7 +239,7 @@ impl Service {
                     let name = pending.join(kind.folder()).join(plan_id);
                     name.symlink_metadata().is_ok()
                 };
-                Self::Fix(Kind::ALL.into_iter().find(named).unwrap_or(Kind::Ssh))
+                Self::Fix(Kind::ALL.into_iter().find(named).unwrap_or(Kind::Account))
             }
             _ => Self::Check,
         }
@@ -254,10 +280,33 @@ impl Call {
     }
 }
 
-/// The words of a call for the guard, or `None` for a call that it does not make. [`guard_call`] is the
-/// other direction.
-pub(crate) fn guard_words(call: &recipe::Call) -> Option<Vec<String>> {
+/// What a guard does for one request.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Guarded {
+    /// This call.
+    Call(recipe::Call),
+    /// The reload of the SSH server. The request names no unit.
+    ReloadSsh,
+}
+
+impl Guarded {
+    /// The call on a system of this family. When nobody can tell the family, the unit has its name on
+    /// Debian, as in the undo itself: an undo that puts the file back must also reload.
+    pub fn call(&self, family: Option<Family>) -> recipe::Call {
+        match self {
+            Self::Call(call) => call.clone(),
+            Self::ReloadSsh => {
+                recipe::Call::ReloadSsh(names::ssh(family.unwrap_or(Family::Debian)).service)
+            }
+        }
+    }
+}
+
+/// The words of a call for the guard of the kind, or `None` for a call that it does not make.
+/// [`guard_call`] is the other direction.
+pub(crate) fn guard_words(kind: Kind, call: &recipe::Call) -> Option<Vec<String>> {
     use recipe::Call;
+    let own = |timer: &UndoTimer| *timer == kind.undo_timer(timer.plan());
     let unit = |verb: &str, guard: Guard, plan: &PlanId| {
         let unit = match guard {
             Guard::Timer => "timer",
@@ -265,41 +314,46 @@ pub(crate) fn guard_words(call: &recipe::Call) -> Option<Vec<String>> {
         };
         [verb, unit, plan.as_str()].map(str::to_string).to_vec()
     };
-    match call {
-        Call::StartTimer(UndoTimer::Firewall(plan), delay) => Some(vec![
+    match (kind, call) {
+        (_, Call::StartTimer(timer, delay)) if own(timer) => Some(vec![
             "start-timer".to_string(),
-            plan.to_string(),
+            timer.plan().to_string(),
             delay.to_string(),
         ]),
-        Call::StopUnit(UndoTimer::Firewall(plan), guard) => Some(unit("stop", *guard, plan)),
-        Call::ReadLoadState(UndoTimer::Firewall(plan), guard) => Some(unit("state", *guard, plan)),
-        Call::ReadBootUnit => Some(vec!["boot-unit".to_string()]),
-        Call::ReadDropIns => Some(vec!["drop-ins".to_string()]),
+        (_, Call::StopUnit(timer, guard)) if own(timer) => Some(unit("stop", *guard, timer.plan())),
+        (_, Call::ReadLoadState(timer, guard)) if own(timer) => {
+            Some(unit("state", *guard, timer.plan()))
+        }
+        (Kind::Ssh, Call::ReloadSsh(_)) => Some(vec!["reload".to_string()]),
+        (Kind::Firewall, Call::ReadBootUnit) => Some(vec!["boot-unit".to_string()]),
+        (Kind::Firewall, Call::ReadDropIns) => Some(vec!["drop-ins".to_string()]),
         _ => None,
     }
 }
 
-/// The call of the words, or `None` for any other words. The guard trusts nothing of the service that
-/// asks it: a word is a verb, a unit of the undo timer, a plan id or a delay, and the names of the units
-/// come from [`UndoTimer`].
-fn guard_call(words: &[&str]) -> Option<recipe::Call> {
+/// What the guard of the kind does for the words, or `None` for any other words. The guard trusts nothing
+/// of the service that asks it: a word is a verb, a unit of the undo timer, a plan id or a delay, and the
+/// names of the units come from [`UndoTimer`] and [`names::ssh`].
+fn guard_call(kind: Kind, words: &[&str]) -> Option<Guarded> {
     use recipe::Call;
-    let timer = |plan: &str| PlanId::new(plan).map(UndoTimer::Firewall);
+    let timer = |plan: &str| PlanId::new(plan).map(|plan| kind.undo_timer(&plan));
     let guard = |unit: &str| match unit {
         "timer" => Some(Guard::Timer),
         "service" => Some(Guard::Service),
         _ => None,
     };
-    match *words {
-        ["start-timer", plan, delay] if valid_guard_delay(delay) => {
-            Some(Call::StartTimer(timer(plan)?, delay.parse().ok()?))
+    let call = match (kind, words) {
+        (_, ["start-timer", plan, delay]) if valid_guard_delay(delay) => {
+            Call::StartTimer(timer(plan)?, delay.parse().ok()?)
         }
-        ["stop", unit, plan] => Some(Call::StopUnit(timer(plan)?, guard(unit)?)),
-        ["state", unit, plan] => Some(Call::ReadLoadState(timer(plan)?, guard(unit)?)),
-        ["boot-unit"] => Some(Call::ReadBootUnit),
-        ["drop-ins"] => Some(Call::ReadDropIns),
-        _ => None,
-    }
+        (_, ["stop", unit, plan]) => Call::StopUnit(timer(plan)?, guard(unit)?),
+        (_, ["state", unit, plan]) => Call::ReadLoadState(timer(plan)?, guard(unit)?),
+        (Kind::Ssh, ["reload"]) => return Some(Guarded::ReloadSsh),
+        (Kind::Firewall, ["boot-unit"]) => Call::ReadBootUnit,
+        (Kind::Firewall, ["drop-ins"]) => Call::ReadDropIns,
+        _ => return None,
+    };
+    Some(Guarded::Call(call))
 }
 
 /// The checks of [`parse_args`], without the modes that only the units of a target call.
@@ -497,17 +551,19 @@ fn reason_in(err: &Limited) -> String {
     reason.strip_prefix(PREFIX).unwrap_or(reason).to_string()
 }
 
-/// Asks the guard for one call of systemd, and gives the exit code and the output of the program. A
+/// Asks the guard of the kind for one call of systemd, and gives the exit code and the output of the program. A
 /// guard that refused the call or could not run the program gives a reason, which is an error.
 pub fn ask_guard(
     sockets: &Path,
+    kind: Kind,
     call: &recipe::Call,
     wait: Duration,
 ) -> Result<(i32, Vec<u8>), String> {
-    let words = guard_words(call).ok_or_else(|| "the guard has no such call".to_string())?;
+    let asked = Service::guard_of(kind).zip(guard_words(kind, call));
+    let (guard, words) = asked.ok_or_else(|| "the guard has no such call".to_string())?;
     let words: Vec<&str> = words.iter().map(String::as_str).collect();
     let mut err = Limited::new(MAX_INNER_ANSWER);
-    let answer = answer_of(sockets, Service::GuardFirewall, &words, wait, &mut err)?;
+    let answer = answer_of(sockets, guard, &words, wait, &mut err)?;
     if err.bytes.is_empty() {
         Ok(answer)
     } else {
@@ -871,7 +927,7 @@ mod tests {
             std::fs::create_dir_all(&dir).unwrap();
             std::fs::write(dir.join(plan), "").unwrap();
         }
-        let cases: [(&str, Result<&str, &str>); 21] = [
+        let cases: [(&str, Result<&str, &str>); 23] = [
             ("inspect pending", Ok("check")),
             ("inspect batch", Ok("check")),
             ("inspect approver_keys", Ok("check")),
@@ -883,7 +939,9 @@ mod tests {
             ),
             ("confirm p2", Ok("fix-account")),
             ("reverse p3", Ok("fix-firewall")),
-            ("reverse p4", Ok("fix-ssh")),
+            // No kind has this name. The other two services see their own kind only.
+            ("reverse p4", Ok("fix-account")),
+            ("confirm p4", Ok("fix-account")),
             (
                 "inspect helper_checksum extra",
                 Err("helper_checksum takes no argument"),
@@ -891,6 +949,7 @@ mod tests {
             ("load-tables", Err("unknown mode")),
             ("load-ruleset none", Err("unknown mode")),
             ("undo firewall p3", Err("unknown mode")),
+            ("undo ssh p1", Err("unknown mode")),
             ("serve check", Err("unknown mode")),
             // The calls of the inner services.
             ("read /etc/shadow", Err("unknown mode")),
@@ -1071,10 +1130,12 @@ mod tests {
             ssh,
             account,
             firewall,
+            ssh_guard,
             guard,
         ] = Service::ALL;
         let fixes = [ssh, account, firewall];
-        let cases: [(&str, &[Service]); 42] = [
+        let guards = [ssh_guard, guard];
+        let cases: [(&str, &[Service]); 45] = [
             ("inspect pending", &[check, root]),
             ("inspect listening 22", &[check]),
             ("inspect batch", &[check]),
@@ -1100,11 +1161,14 @@ mod tests {
             ("load-tables", &[]),
             ("load-ruleset none", &[]),
             ("undo firewall p1", &[]),
-            ("start-timer p1 30", &[guard]),
-            ("stop timer p1", &[guard]),
-            ("stop service p1", &[guard]),
-            ("state timer p1", &[guard]),
-            ("state service p1", &[guard]),
+            ("undo ssh p1", &[]),
+            ("start-timer p1 30", &guards),
+            ("stop timer p1", &guards),
+            ("stop service p1", &guards),
+            ("state timer p1", &guards),
+            ("state service p1", &guards),
+            ("reload", &[ssh_guard]),
+            ("reload ssh.service", &[]),
             ("boot-unit", &[guard]),
             ("drop-ins", &[guard]),
             ("start-timer p1", &[]),
@@ -1196,34 +1260,55 @@ mod tests {
         assert_eq!(ask(Duration::ZERO), Err("no time is left".to_string()));
     }
 
-    /// The fault: the guard makes another call than the runner asked for, or a guard that could not run
-    /// the program looks like a program that exited 1.
+    /// The fault: a guard makes another call than the runner asked for or serves a unit of another kind,
+    /// or one that could not run the program looks like a program that exited 1.
     #[test]
     fn the_guard_makes_the_call_that_was_asked() {
         use recipe::Call;
-        let timer = || UndoTimer::Firewall(PlanId::new("p-1_x").unwrap());
-        for call in [
-            Call::StartTimer(timer(), 3600),
-            Call::StopUnit(timer(), Guard::Timer),
-            Call::StopUnit(timer(), Guard::Service),
-            Call::ReadLoadState(timer(), Guard::Timer),
-            Call::ReadLoadState(timer(), Guard::Service),
-            Call::ReadBootUnit,
-            Call::ReadDropIns,
-        ] {
-            let words = guard_words(&call).unwrap();
-            let words: Vec<&str> = words.iter().map(String::as_str).collect();
-            assert_eq!(guard_call(&words), Some(call));
-        }
+        let plan = PlanId::new("p-1_x").unwrap();
         let place = Place::new();
-        let ssh = UndoTimer::Transient(PlanId::new("p1").unwrap());
-        for call in [
-            Call::ReloadSsh("ssh.service"),
-            Call::ReadMainPid(timer()),
-            Call::StopUnit(ssh, Guard::Timer),
+        let (ssh, firewall) = (
+            UndoTimer::Ssh(plan.clone()),
+            UndoTimer::Firewall(plan.clone()),
+        );
+        let transient = UndoTimer::Transient(plan);
+        let calls = |timer: &UndoTimer| {
+            [
+                Call::StartTimer(timer.clone(), 3600),
+                Call::StopUnit(timer.clone(), Guard::Timer),
+                Call::StopUnit(timer.clone(), Guard::Service),
+                Call::ReadLoadState(timer.clone(), Guard::Timer),
+                Call::ReadLoadState(timer.clone(), Guard::Service),
+            ]
+        };
+        let (reload, reads) = (
+            [Call::ReloadSsh("ssh.service")],
+            [Call::ReadBootUnit, Call::ReadDropIns],
+        );
+        for (kind, own, other, own_calls, other_calls) in [
+            (Kind::Ssh, &ssh, &firewall, &reload[..], &reads[..]),
+            (Kind::Firewall, &firewall, &ssh, &reads, &reload),
         ] {
-            let why = ask_guard(&place.0, &call, LONG).unwrap_err();
-            assert_eq!(why, "the guard has no such call");
+            for call in calls(own).iter().chain(own_calls) {
+                let words = guard_words(kind, call).unwrap();
+                let words: Vec<&str> = words.iter().map(String::as_str).collect();
+                let asked = guard_call(kind, &words).unwrap();
+                assert_eq!(asked.call(Some(Family::Debian)), *call, "{kind:?}");
+            }
+            let refused = [&calls(other)[..], &calls(&transient), other_calls].concat();
+            for call in refused.iter().chain([&Call::ReadMainPid(own.clone())]) {
+                let why = ask_guard(&place.0, kind, call, LONG).unwrap_err();
+                assert_eq!(why, "the guard has no such call", "{kind:?} {call:?}");
+            }
+        }
+        // The undo puts the file back also when nobody can tell the family, so the guard reloads then.
+        for (family, unit) in [
+            (Some(Family::Debian), "ssh.service"),
+            (Some(Family::RedHat), "sshd.service"),
+            (None, "ssh.service"),
+        ] {
+            let asked = guard_call(Kind::Ssh, &["reload"]).unwrap();
+            assert_eq!(asked.call(family), Call::ReloadSsh(unit));
         }
         let out = frame(Frame::Out, b"disabled\n");
         let line = frame(Frame::Err, b"seawall-helper: no program\n");
@@ -1234,7 +1319,8 @@ mod tests {
         ] {
             let place = Place::new();
             let served = place.listen(Service::GuardFirewall, answering(bytes));
-            assert_eq!(ask_guard(&place.0, &Call::ReadBootUnit, LONG), want);
+            let asked = ask_guard(&place.0, Kind::Firewall, &Call::ReadBootUnit, LONG);
+            assert_eq!(asked, want);
             served.join().unwrap();
         }
     }

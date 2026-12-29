@@ -3,8 +3,40 @@
 # /etc/systemd/system/seawall-fix-ssh@.service, root:root, mode 0644. Nobody enables or starts it by
 # hand. helper/install.md has the steps.
 #
-# It runs as root with no other limit. The helper checks every word and the input again, and it runs
-# only the calls of this service.
+# This fix stays as strong as root, because who writes the configuration of the SSH server can let anyone
+# log in as root. The limits below hold a fault in the helper to the SSH fix. They do not make a service
+# that somebody took over harmless.
+#
+# It has the user id of root, because the drop-in folder, closed drop-ins and the private host keys belong
+# to root, and "sshd -t" reads them. It needs no capability. CAP_BLOCK_SUSPEND is a mark: the kernel lets a
+# process look into another one of the same user id only with every capability of that one. So a service of
+# root without this capability cannot look into this one. The helper checks its own rights
+# first. With one right too many or too few, or with another name in /run, /proc or
+# /var/lib/seawall-target, it answers "sandbox_missing" and changes nothing.
+#
+# It sees the real tree, because an Include can name a file in any folder, and sshd skips a missing one
+# without a word. The BindPaths= are the only folders that it can write. A folder of Seawall that is missing
+# stays missing, and the helper then gives a reason and changes nothing. InaccessiblePaths= names what sshd
+# never needs. PrivateDevices= keeps the /dev/shm, /dev/pts and /dev/hugepages of the machine, and a
+# terminal of root belongs to this user id.
+#
+# /run, /proc and the state folder are empty but for the Bind lines. So the service reaches no socket of
+# root there, no other process, and no saved state of another kind of fix. ProtectKernelTunables= and
+# ProtectControlGroups= are not here, because systemd 249 then leaves the real /run in place.
+# sshd needs /run/sshd, and Ubuntu 24.04 has none before the first login.
+#
+# The filter closes the calls that send a signal, that slow another process down, and those of shared
+# memory and queues, because their checks look at the user id. It closes io_uring, whose work passes no
+# filter. Two ways to another process stay. fcntl(F_SETOWN) can send a signal to every
+# process, and prlimit can change the limits of a process of root. The filter cannot tell them from calls
+# that every program needs.
+#
+# It has the network for a ListenAddress with a host name. BindLogSockets=no keeps the sockets of the
+# journal of systemd 257 out. Older versions log that they do not know it, and have no such sockets there.
+#
+# The service cannot reach systemd. It asks seawall-guard-ssh@.service to start and stop the undo timer and
+# to reload the SSH server. The timer starts seawall-undo-ssh@.service, which has the same limits. A test
+# compares the two files.
 #
 # RuntimeMaxSec= ends a run that hangs, so that it gives the lock back. The timer of the change is not
 # in this unit, so it still reverses a change that nobody confirmed.
@@ -22,3 +54,37 @@ StandardInput=socket
 StandardOutput=journal
 StandardError=journal
 RuntimeMaxSec=300
+CapabilityBoundingSet=CAP_BLOCK_SUSPEND
+AmbientCapabilities=CAP_BLOCK_SUSPEND
+NoNewPrivileges=yes
+ProtectSystem=strict
+TemporaryFileSystem=/run:ro /run/sshd:ro,mode=0755 /proc:ro /var/lib/seawall-target:ro
+BindReadOnlyPaths=/proc/self
+BindReadOnlyPaths=-/run/seawall-target/guard-ssh.sock
+BindReadOnlyPaths=-/run/systemd/resolve/resolv.conf -/run/systemd/resolve/stub-resolv.conf
+BindReadOnlyPaths=-/var/lib/seawall-target/.lock
+BindPaths=-/var/lib/seawall-target/ssh -/var/lib/seawall-pending/ssh
+BindPaths=-/etc/ssh/sshd_config.d
+ReadOnlyPaths=-/dev/mqueue /sys
+InaccessiblePaths=-/etc/shadow -/etc/shadow- -/etc/gshadow -/etc/gshadow- -/var/backups/shadow.bak -/var/backups/gshadow.bak
+InaccessiblePaths=-/etc/security/opasswd -/etc/sudoers -/etc/sudoers.d -/etc/ssl/private -/root/.ssh -/boot/grub/grub.cfg
+InaccessiblePaths=-/etc/pki/tls/private -/boot/grub2/grub.cfg -/boot/grub2/user.cfg
+InaccessiblePaths=-/etc/seawall-target/nftables -/dev/shm -/dev/pts -/dev/hugepages
+PrivateTmp=yes
+PrivateDevices=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+RestrictNamespaces=yes
+RestrictRealtime=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+ProtectClock=yes
+SystemCallArchitectures=native
+SystemCallFilter=~open_by_handle_at name_to_handle_at @mount @debug @module @reboot @swap @raw-io @clock @cpu-emulation @obsolete @keyring process_vm_readv process_vm_writev pidfd_getfd kcmp sethostname setdomainname syslog
+SystemCallFilter=~kill tkill tgkill rt_sigqueueinfo rt_tgsigqueueinfo pidfd_send_signal
+SystemCallFilter=~setpriority sched_setaffinity sched_setscheduler sched_setparam sched_setattr ioprio_set migrate_pages move_pages
+SystemCallFilter=~io_uring_setup io_uring_enter io_uring_register
+SystemCallFilter=~shmget shmat shmctl shmdt semget semop semtimedop semctl msgget msgsnd msgrcv msgctl
+SystemCallFilter=~mq_open mq_unlink mq_timedsend mq_timedreceive mq_notify mq_getsetattr
+SystemCallErrorNumber=EPERM
+UMask=0077
+BindLogSockets=no

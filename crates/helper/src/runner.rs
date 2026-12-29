@@ -36,7 +36,7 @@ use crate::sandbox;
 use crate::saved::Saved;
 use crate::signature::{RealSigEnv, SigEnv};
 use crate::tries;
-use crate::way_in;
+use crate::way_in::{self, Guarded};
 use crate::write::{LOAD_LOCK_WAIT, LOCK_WAIT, RULESET_LOCK_WAIT};
 
 /// What the write modes need from the machine, the checks of a signed plan included.
@@ -104,17 +104,17 @@ pub trait Target: SigEnv {
 pub struct RealTarget {
     /// The machine of the facts. The reads and the listings share its time for new tries.
     host: RealHost,
-    /// Whether this process runs in the service of the firewall fix or of its undo, which cannot reach
-    /// systemd.
-    limited: bool,
+    /// The kind of the fix when this process runs in a fix service with limits or in the service of its
+    /// undo, which cannot reach systemd.
+    limited: Option<Kind>,
 }
 
 impl RealTarget {
     /// The machine for a process that can do everything that root can, or for one in a service that has
-    /// a guard.
-    pub fn new(limited: bool) -> Self {
+    /// the guard of this kind.
+    pub fn new(limited: Option<Kind>) -> Self {
         Self {
-            host: if limited {
+            host: if limited.is_some() {
                 RealHost::limited()
             } else {
                 RealHost::new()
@@ -208,9 +208,9 @@ impl Target for RealTarget {
     }
 
     fn ask_guard(&self, call: &Call) -> Option<Result<Output, String>> {
-        self.limited.then(|| {
+        self.limited.map(|kind| {
             let sockets = Path::new(way_in::SOCKET_DIR);
-            let (code, stdout) = way_in::ask_guard(sockets, call, way_in::GUARD_WAIT)?;
+            let (code, stdout) = way_in::ask_guard(sockets, kind, call, way_in::GUARD_WAIT)?;
             Ok(Output::new(Some(code), stdout))
         })
     }
@@ -240,11 +240,14 @@ impl Target for RealTarget {
     }
 }
 
-/// Runs a call of the guard ([`way_in::guard_call`]), as root with every right.
-pub fn run_for_guard(call: &Call) -> Result<Output, RunError> {
+/// Does what a service asked its guard for ([`way_in::guard_call`]), as root with every right. The guard
+/// tells the family from the same file as that service, so both take the same name of a unit.
+pub fn run_for_guard(asked: &Guarded) -> Result<Output, RunError> {
+    let family = family::of_the_limited_service();
+    let call = asked.call(family);
     let words = call.words();
     let words: Vec<&str> = words.iter().map(String::as_str).collect();
-    run::run(call.program(), &words, family::of_this_system())
+    run::run(call.program(), &words, family)
 }
 
 /// The result of a call of systemd that goes through a guard, or `None` for a call that this process
@@ -614,6 +617,16 @@ fn keep(target: &dyn Target, saved: &Saved, what: &Keep) -> Result<(), String> {
             }
             if fsops::is_link(&path) || !fsops::is_file(&path) {
                 return Err(format!("{} is not a regular file", path.display()));
+            }
+            // The undo of the timer cannot give a file to another account, so it could not put this one
+            // back.
+            let (uid, gid) = owner_of(target, Folder::DropIns);
+            let meta = fsops::lstat_meta(&path).ok().flatten();
+            if meta.is_none_or(|meta| (meta.uid, meta.gid) != (uid, gid)) {
+                return Err(format!(
+                    "{} does not belong to root:root, so the undo could not put it back",
+                    path.display()
+                ));
             }
             saved
                 .copy_drop_in(&path)

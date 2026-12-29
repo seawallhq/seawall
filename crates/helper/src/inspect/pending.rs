@@ -20,9 +20,13 @@ pub const STATE_DIR: &str = "/var/lib/seawall-target";
 /// each saved state. It is outside [`STATE_DIR`], so that `pending` needs no look at that folder.
 pub const PENDING_DIR: &str = "/var/lib/seawall-pending";
 
-/// The start of the name of an undo timer: that of the SSH and the account fix, and that of the firewall
+/// The start of the name of an undo timer: that of the account fix, of the SSH fix and of the firewall
 /// fix, as `protocol::recipe::UndoTimer` writes them.
-const TIMERS: [&str; 2] = ["seawall-reverse-", "seawall-undo-firewall@"];
+const TIMERS: [&str; 3] = [
+    "seawall-reverse-",
+    "seawall-undo-ssh@",
+    "seawall-undo-firewall@",
+];
 
 /// The names in the folder of one kind. A folder that does not exist has none, unless the folder of the
 /// saved states of the kind is there. Any other failed read is an error, because the caller takes a
@@ -79,6 +83,7 @@ pub(super) fn pending(host: &dyn Host) -> Result<String, Cannot> {
             "--no-pager",
             "--type=timer",
             "seawall-reverse-*.timer",
+            "seawall-undo-ssh@*.timer",
             "seawall-undo-firewall@*.timer",
         ],
         "systemctl list-units failed",
@@ -125,6 +130,7 @@ mod tests {
              other.timer loaded active waiting x\n\
              x y seawall-reverse-third.timer\n\
              seawall-reverse-Z9.timer\n\
+             seawall-undo-ssh@s_2.timer loaded active waiting x\n\
              seawall-undo-firewall@f-1.timer loaded active waiting x\n",
         );
         fake = fake
@@ -133,7 +139,7 @@ mod tests {
             .names("firewall", &["_c", "p1"]);
         assert_eq!(
             fake.read(Fact::Pending, None).unwrap(),
-            "Z9\n_c\na1\nb2\nf-1\np1"
+            "Z9\n_c\na1\nb2\nf-1\np1\ns_2"
         );
         let none = Fake::new().program(LIST_UNITS, 0, "");
         assert_eq!(none.read(Fact::Pending, None).unwrap(), "none");

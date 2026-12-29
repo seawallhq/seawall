@@ -1,8 +1,8 @@
 //! The self-check of a service that must run with few rights. An old systemd ignores a directive that
 //! it does not know, and a person can change a unit. So the check service and its three readers look at
 //! their own rights before they read a request, and stop with `sandbox_missing: <what>` when one is not
-//! as the unit of `helper/` gives it. So do the service of the firewall fix and the one of its undo timer,
-//! before a request or a change. The firewall reader needs this most: without its right, `nft` of
+//! as the unit of `helper/` gives it. So do the services of the SSH fix and the firewall fix and those of
+//! their undo timers, before a request or a change. The firewall reader needs this most: without its right, `nft` of
 //! Ubuntu 20.04 prints no rules and exits 0.
 
 use std::path::Path;
@@ -22,13 +22,38 @@ const READ_SEARCH: u64 = 1 << 2;
 /// The one capability of the firewall reader and of the firewall fix, `CAP_NET_ADMIN`.
 const NET_ADMIN: u64 = 1 << 12;
 
+/// The one capability of the SSH fix, `CAP_BLOCK_SUSPEND`. It is a mark and gives nothing that the fix
+/// uses: a service of root without it cannot look into the process of this fix.
+const BLOCK_SUSPEND: u64 = 1 << 36;
+
+/// The account of the SSH fix, whose files belong to root.
+const ROOT: &str = "root";
+
 /// The capability sets of `/proc/self/status`.
 const SETS: [&str; 5] = ["CapInh", "CapPrm", "CapEff", "CapBnd", "CapAmb"];
 
-/// The folders of the firewall fix that show what the unit binds, and every name that each of them can
-/// have there. `lib64` is a name of amd64, and `host` one of systemd 255 and later. Any other name is a
+/// Folders that show what a unit binds, and every name that each of them can have there.
+type Bound = [(&'static str, &'static [&'static str])];
+
+/// The folders of the SSH fix. The rest of its tree is the real one, which it cannot write.
+const SSH_FOLDERS: &Bound = &[
+    ("/proc", &["self"]),
+    ("/run", &["seawall-target", "sshd", "systemd"]),
+    ("/run/seawall-target", &["guard-ssh.sock"]),
+    ("/run/sshd", &[]),
+    ("/run/systemd", &["incoming", "resolve"]),
+    ("/run/systemd/resolve", &["resolv.conf", "stub-resolv.conf"]),
+    ("/var/lib/seawall-target", &[".lock", "ssh"]),
+];
+
+/// The folders that the SSH fix must not write. Its user id owns them, so only the mount of the unit keeps
+/// them closed.
+const SSH_READ_ONLY: [&str; 4] = ["/etc", "/etc/ssh", "/usr", "/var/lib"];
+
+/// The folders of the firewall fix, and every name that each of them can have there. `lib64` is a name of
+/// amd64, and `host` one of systemd 255 and later. Any other name is a
 /// file, a socket or a process that the unit does not give.
-const FIX_FOLDERS: [(&str, &[&str]); 7] = [
+const FIREWALL_FOLDERS: &Bound = &[
     (
         "/",
         &[
@@ -45,21 +70,27 @@ const FIX_FOLDERS: [(&str, &[&str]); 7] = [
 ];
 
 /// Checks the rights of this process against those of the service. A service that runs as root with no
-/// other limit has nothing to check. The undo of the firewall fix has the rights of that fix.
+/// other limit has nothing to check. The undo of a fix has the rights of that fix.
 pub fn check(service: Service) -> Result<(), String> {
     let (account, capabilities) = match service {
         Service::Check => (CHECK_ACCOUNT, 0),
         Service::Files => (FILES_ACCOUNT, READ_SEARCH),
         Service::ReadSsh => (READ_SSH_ACCOUNT, READ_SEARCH),
         Service::ReadFirewall => (READ_FIREWALL_ACCOUNT, NET_ADMIN),
+        Service::Fix(Kind::Ssh) => (ROOT, BLOCK_SUSPEND),
         Service::Fix(Kind::Firewall) => (FIX_FIREWALL_ACCOUNT, NET_ADMIN),
-        Service::CheckRoot | Service::Fix(_) | Service::GuardFirewall => return Ok(()),
+        Service::CheckRoot
+        | Service::Fix(Kind::Account)
+        | Service::GuardSsh
+        | Service::GuardFirewall => return Ok(()),
     };
     let (status, passwd) = (read("/proc/self/status"), read("/etc/passwd"));
     rights_of(&status, &passwd, account, capabilities)
         .and_then(|()| match service {
             Service::Files | Service::ReadFirewall => only_incoming(Path::new("/run")),
-            Service::Fix(_) => only_bound(Path::new("/")),
+            Service::Fix(Kind::Ssh) => only_bound(Path::new("/"), SSH_FOLDERS)
+                .and_then(|()| not_writable(Path::new("/"), &SSH_READ_ONLY)),
+            Service::Fix(_) => only_bound(Path::new("/"), FIREWALL_FOLDERS),
             _ => Ok(()),
         })
         .map_err(|what| format!("sandbox_missing: {what}"))
@@ -81,15 +112,20 @@ pub fn firewall_owner() -> (u32, u32) {
 }
 
 /// What is wrong with the rights in the text of `/proc/self/status`: each service has an account of its
-/// own and these capabilities. A line that is missing is wrong too.
+/// own, or [`ROOT`], and these capabilities. A line that is missing is wrong too.
 fn rights_of(status: &str, passwd: &str, account: &str, capabilities: u64) -> Result<(), String> {
-    let (uid, gid) = ids_of(passwd, account).ok_or_else(|| format!("the account {account}"))?;
+    let ids = if account == ROOT {
+        Some(("0", "0"))
+    } else {
+        ids_of(passwd, account).filter(|(uid, _)| *uid != "0")
+    };
+    let (uid, gid) = ids.ok_or_else(|| format!("the account {account}"))?;
     let values = |name: &str| -> Vec<&str> {
         let mut lines = status.lines();
         let line = lines.find_map(|line| line.strip_prefix(name)?.strip_prefix(':'));
         line.unwrap_or_default().split_ascii_whitespace().collect()
     };
-    if uid == "0" || values("Uid") != [uid; 4] {
+    if values("Uid") != [uid; 4] {
         return Err(format!("the user id is not that of {account}"));
     }
     // Another group, such as `shadow`, opens files that the account must not read.
@@ -143,10 +179,10 @@ fn only_incoming(folder: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// Whether each folder of [`FIX_FOLDERS`] below `root`, which is `/` outside the tests, holds only its
-/// names. A folder that is not there holds none.
-fn only_bound(root: &Path) -> Result<(), String> {
-    for (folder, names) in FIX_FOLDERS {
+/// Whether each of the folders below `root`, which is `/` outside the tests, holds only its names. A folder
+/// that is not there holds none.
+fn only_bound(root: &Path, folders: &Bound) -> Result<(), String> {
+    for (folder, names) in folders {
         let path = root.join(folder.trim_start_matches('/'));
         if !fsops::exists_or_link(&path) {
             continue;
@@ -157,6 +193,14 @@ fn only_bound(root: &Path) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+/// Whether each of the folders below `root`, which is `/` outside the tests, is mounted read-only.
+fn not_writable(root: &Path, folders: &[&str]) -> Result<(), String> {
+    let open = folders
+        .iter()
+        .find(|folder| !fsops::is_read_only(&root.join(folder.trim_start_matches('/'))));
+    open.map_or(Ok(()), |folder| Err(format!("{folder} is not read-only")))
 }
 
 #[cfg(test)]
@@ -181,6 +225,7 @@ mod tests {
             Some("992") => "892",
             Some("991") => "891",
             Some("990") => "890",
+            Some("0\t0") => "0",
             _ => "893",
         };
         format!(
@@ -229,6 +274,14 @@ mod tests {
                 NET_ADMIN,
                 ["0", "1020", "1ffffffffff"],
             ),
+            // The SSH fix without its mark, with one capability more, and as root with no limit.
+            (
+                "0",
+                ROOT,
+                "1000000000",
+                BLOCK_SUSPEND,
+                ["0", "1000000001", "1ffffffffff"],
+            ),
         ] {
             let read = |set| {
                 rights_of(
@@ -247,6 +300,16 @@ mod tests {
                 "{account}"
             );
         }
+        // Each other limit of the SSH fix.
+        let mark = |uid: &str, privileges, filter| {
+            let status = status(uid, ["1000000000"; 5], privileges, filter);
+            rights_of(&status, "", ROOT, BLOCK_SUSPEND)
+        };
+        let root = "0\t0\t0\t0";
+        assert_eq!(mark(root, "1", "2"), Ok(()));
+        assert_eq!(mark(root, "0", "2"), Err("NoNewPrivs".to_string()));
+        assert_eq!(mark(root, "1", "0"), Err("Seccomp".to_string()));
+        assert!(mark("990\t0\t0\t0", "1", "2").is_err());
         let uid = "the user id is not that of seawall-files";
         for other in [
             "0\t0\t0\t0",
@@ -294,37 +357,95 @@ mod tests {
         }
     }
 
-    /// The fault: the firewall fix sees a file, a socket or a process that its unit does not give it.
+    /// The fault: a folder that the unit of the SSH fix must close is open to the user id of root.
     #[test]
-    fn one_more_name_stops_the_firewall_fix() {
+    fn a_folder_that_takes_writes_stops_the_ssh_fix() {
+        let root = std::env::temp_dir().join(format!("seawall-open-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let folders = SSH_READ_ONLY.map(|folder| root.join(folder.trim_start_matches('/')));
+        for folder in &folders {
+            std::fs::create_dir_all(folder).unwrap();
+        }
+        let closed: Vec<&Path> = folders.iter().map(|folder| folder.as_path()).collect();
+        fsops::read_only::set(&closed);
+        assert_eq!(not_writable(&root, &SSH_READ_ONLY), Ok(()));
+        for (i, folder) in SSH_READ_ONLY.iter().enumerate() {
+            let mut others = closed.clone();
+            others.remove(i);
+            fsops::read_only::set(&others);
+            let why = format!("{folder} is not read-only");
+            assert_eq!(not_writable(&root, &SSH_READ_ONLY), Err(why));
+        }
+        fsops::read_only::set(&[]);
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// The fault: a fix sees a file, a socket or a process that its unit does not give it.
+    #[test]
+    fn one_more_name_stops_a_fix() {
+        for (folders, given, others) in [
+            (
+                SSH_FOLDERS,
+                &[
+                    "etc/ssh",
+                    "proc/self",
+                    "run/sshd",
+                    "run/seawall-target/guard-ssh.sock",
+                    "run/systemd/incoming",
+                    "run/systemd/resolve/resolv.conf",
+                    "run/systemd/resolve/stub-resolv.conf",
+                    "var/lib/seawall-target/.lock",
+                    "var/lib/seawall-target/ssh",
+                ][..],
+                &[
+                    "proc/1",
+                    "run/dbus",
+                    "run/seawall-target/guard-firewall.sock",
+                    "run/sshd/x",
+                    "run/systemd/private",
+                    "run/systemd/resolve/io.systemd.Resolve",
+                    "var/lib/seawall-target/account",
+                ][..],
+            ),
+            (
+                FIREWALL_FOLDERS,
+                &[
+                    "lib64",
+                    "proc/self",
+                    "proc/1/mountinfo",
+                    "run/host/os-release",
+                    "run/systemd/incoming",
+                    "run/seawall-target/guard-firewall.sock",
+                ],
+                &[
+                    "srv",
+                    "proc/2",
+                    "proc/1/root",
+                    "run/dbus",
+                    "run/host/x",
+                    "run/systemd/private",
+                    "run/seawall-target/fix-ssh.sock",
+                ],
+            ),
+        ] {
+            sees_only(folders, given, others);
+        }
+    }
+
+    fn sees_only(folders: &Bound, given: &[&str], others: &[&str]) {
         let root = std::env::temp_dir().join(format!("seawall-root-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         let make = |name: &str| std::fs::create_dir_all(root.join(name)).unwrap();
-        for name in [
-            "lib64",
-            "proc/self",
-            "proc/1/mountinfo",
-            "run/host/os-release",
-            "run/systemd/incoming",
-            "run/seawall-target/guard-firewall.sock",
-        ] {
+        for name in given {
             make(name);
         }
-        assert_eq!(only_bound(&root), Ok(()));
-        for name in [
-            "srv",
-            "proc/2",
-            "proc/1/root",
-            "run/dbus",
-            "run/host/x",
-            "run/systemd/private",
-            "run/seawall-target/fix-ssh.sock",
-        ] {
+        assert_eq!(only_bound(&root, folders), Ok(()));
+        for name in others {
             make(name);
-            assert!(only_bound(&root).is_err(), "{name}");
+            assert!(only_bound(&root, folders).is_err(), "{name}");
             std::fs::remove_dir(root.join(name)).unwrap();
         }
-        assert_eq!(only_bound(&root), Ok(()));
+        assert_eq!(only_bound(&root, folders), Ok(()));
         std::fs::remove_dir_all(&root).unwrap();
     }
 
