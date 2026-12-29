@@ -999,6 +999,10 @@ Two programs of the images can change `/etc` on their own while the case runs:
     A refresh of a snap writes unit files below `/etc/systemd/system`.
     When snapd runs, the case stops it, and starts it again at the end of the case.
 
+The stop of snapd, its start and each restart of fwupd can each take at most 50 seconds.
+When one of them fails or takes longer, the case fails and names the machine and the step.
+When snapd does not start again, the case still puts the saved install back and checks it.
+
 Directly after the first state, the case restarts fwupd once more and prints a line that says so.
 Every later comparison with the first state then covers a start of fwupd in the middle of the case.
 

@@ -13,5 +13,3 @@ tar -C / --numeric-owner -xpf "$1/installed.tar"
 systemctl daemon-reload
 for file in /etc/systemd/system/seawall-*.socket; do systemctl enable --now "${file##*/}"; done
 if grep -qx enabled "$1/boot-unit"; then systemctl enable seawall-firewall.service; fi
-# The units that settle.sh stopped. They come last, so a fault of snapd cannot keep the install away.
-if [ -s "$1/snapd" ]; then xargs systemctl start <"$1/snapd"; fi
