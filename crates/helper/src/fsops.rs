@@ -1390,6 +1390,23 @@ pub fn lock_is_free(path: &Path) -> Result<bool, FsError> {
     }
 }
 
+/// What a test sees of the open files of this process.
+#[cfg(test)]
+pub(crate) mod descriptors {
+    use std::path::Path;
+
+    /// How many descriptors have `path` open, or a file below it. The tests are threads of one
+    /// process, so each asks for a path of its own.
+    pub(crate) fn count(path: &Path) -> usize {
+        std::fs::read_dir("/proc/self/fd")
+            .unwrap()
+            .flatten()
+            .filter_map(|entry| std::fs::read_link(entry.path()).ok())
+            .filter(|open| open.starts_with(path))
+            .count()
+    }
+}
+
 /// Whether the folder of `path` holds an entry of that name, of any kind, with no link on the path
 /// of the folder. A folder that does not exist holds none. Any other error is an error, also a
 /// folder that is a file or a link.
@@ -2487,6 +2504,12 @@ mod tests {
         assert!(!s.0.join("new").exists());
     }
 
+    /// Frees the lock of `held` and closes it. The close alone is not enough: a program that another
+    /// test starts holds a copy of the descriptor, and so the lock, until its `exec`.
+    fn release(held: OwnedFd) {
+        rustix::fs::flock(&held, FlockOperation::Unlock).unwrap();
+    }
+
     #[test]
     fn files_are_created_copied_and_removed() {
         use std::os::unix::fs::MetadataExt;
@@ -2542,8 +2565,10 @@ mod tests {
         assert!(lock_within(&held, Duration::ZERO).unwrap());
         let other = open_lock(&lock_file).unwrap();
         assert!(!lock_within(&other, Duration::ZERO).unwrap());
-        drop(held);
+        release(held);
         assert!(lock_within(&other, Duration::ZERO).unwrap());
+        // Only `other` is left, so `held` was the one descriptor of its lock.
+        assert_eq!(descriptors::count(&lock_file), 1);
         assert!(open_lock(&link).is_err());
         assert!(open_lock(&s.0.join("d")).is_err());
 
@@ -2623,14 +2648,7 @@ mod tests {
     fn the_second_way_leaves_no_descriptor_open() {
         let s = tree("descriptors");
         // Other tests run at the same time, so only the paths of this one count.
-        let count = || {
-            std::fs::read_dir("/proc/self/fd")
-                .unwrap()
-                .flatten()
-                .filter_map(|entry| std::fs::read_link(entry.path()).ok())
-                .filter(|path| path.starts_with(&s.0))
-                .count()
-        };
+        let count = || descriptors::count(&s.0);
         let open = |name: &str| {
             let path = s.0.join(name);
             open_by_steps(CWD, &path, read_flags(), Mode::empty(), NO_LINKS)
@@ -2663,8 +2681,9 @@ mod tests {
                 .unwrap(),
         );
         assert!(!lock_within(&writer, Duration::ZERO).unwrap());
-        drop(held);
+        release(held);
         assert!(lock_within(&writer, Duration::ZERO).unwrap());
+        assert_eq!(descriptors::count(&path), 1);
         assert!(!lock_within(&open_lock(&path).unwrap(), Duration::ZERO).unwrap());
     }
 
@@ -2774,11 +2793,10 @@ mod tests {
         assert!(lock_is_free(&path).unwrap());
         lock(&held).unwrap();
         assert!(!lock_is_free(&path).unwrap());
-        drop(held);
+        release(held);
         assert!(lock_is_free(&path).unwrap());
         // The probe holds nothing after it.
-        let next = open_lock(&path).unwrap();
-        assert!(lock_within(&next, Duration::ZERO).unwrap());
+        assert_eq!(descriptors::count(&path), 0);
         assert_eq!(std::fs::read(&path).unwrap(), b"");
         let link = dir.0.join("link");
         symlink(&path, &link).unwrap();
