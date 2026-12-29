@@ -123,7 +123,7 @@ fn value_form() {
 #[test]
 fn the_mounts() {
     let text = b"22 1 8:2 / / rw,relatime shared:1 - ext4 /dev/sda2 rw\n\
-        30 22 0:27 /a\\040b /mnt/x\\134\\012y rw shared:2 master:1 - fuse.x  rw\n";
+        30 22 0:27 /a\\040b /mnt/x\\134\\012y rw,idmapped shared:2 master:1 - fuse.x  rw\n";
     let got = mounts(text).unwrap();
     assert_eq!(got.len(), 2);
     assert_eq!((got[0].id, got[0].parent, got[0].device), (22, 1, (8, 2)));
@@ -134,6 +134,7 @@ fn the_mounts() {
     assert_eq!(got[1].root, b"/a b");
     assert_eq!(got[1].folder, b"/mnt/x\\\ny");
     assert_eq!(got[1].kind, b"fuse.x");
+    assert_eq!([got[0].idmapped, got[1].idmapped], [false, true]);
     for bad in [
         "",
         "\n",

@@ -372,6 +372,18 @@ fn a_mount_that_nobody_read_is_unread() {
             nothing,
         ),
         (
+            "covered by itself with other owners",
+            vec![disk, "3 2 8:2 / /m rw,idmapped - ext4"],
+            None,
+            &["/m"],
+        ),
+        (
+            "other owners",
+            vec![disk],
+            Some(vec!["2 1 8:2 / /m rw,idmapped - ext4"]),
+            &["/m"],
+        ),
+        (
             "on itself",
             vec!["2 1 8:1 /m /m rw - ext4"],
             Some(vec![]),
@@ -500,100 +512,160 @@ fn nobody_looks_at_a_path_behind_the_guard() {
     });
 }
 
-/// The fault: a file on a disk that is mounted at two paths counts twice, a program of a package shows as
-/// one without a package, or a file that has only one path in the walk has no line.
-#[test]
-fn a_file_at_two_paths_has_one_line() {
+/// A disk at `/mnt/d` with bind mounts of its folders, and a package with the program `su`.
+fn with_a_disk() -> Tree {
     let mut tree = Tree::new();
     tree.mount("2 1 8:2 / /mnt/d rw - ext4");
-    for (id, folder, point) in [
-        (3, "tmp", "/tmp"),
-        (4, "log", "/var/log"),
-        (5, "home", "/home"),
-        (6, "usr", "/usr"),
-        (7, "usr", "/u"),
-        (8, "private", "/var/lib/private"),
-    ] {
-        tree.mount(&format!("{id} 1 8:2 /{folder} {point} rw - ext4"));
-    }
-    for (folder, points, name, mode) in [
-        ("tmp", &["/tmp"][..], "a", 0o666),
-        ("tmp", &["/tmp"], "sub/b", 0o666),
-        ("log", &["/var/log"], "a", 0o644),
-        ("home", &["/home"], "a/.netrc", 0o600),
-        ("usr", &["/usr", "/u"], "bin/su", 0o4755),
-        ("usr", &["/usr", "/u"], "bin/wide", 0o775),
+    for (id, folder, points, name, mode) in [
+        (10, "tmp", &["/tmp"][..], "a", 0o666),
+        (20, "log", &["/var/log"], "a", 0o644),
+        (30, "home", &["/home"], "a/.netrc", 0o600),
+        (40, "usr", &["/usr", "/u"], "bin/su", 0o4755),
+        (50, "lib", &["/usr/lib"], "wide", 0o664),
+        (60, "private", &["/var/lib/private"], "a", 0o600),
     ] {
         tree.file(format!("/mnt/d/{folder}/{name}"), mode, "");
-        for point in points {
+        for (i, point) in points.iter().enumerate() {
+            let parent = if *point == "/usr/lib" { 40 } else { 1 };
+            let id = id + i;
+            tree.mount(&format!("{id} {parent} 8:2 /{folder} {point} rw - ext4"));
             tree.file(format!("{point}/{name}"), mode, "");
         }
     }
     tree.folder("/mnt/d/tmp/open", 0o777);
     tree.folder("/tmp/open", 0o777);
-    tree.folder("/u", 0o755);
-    tree.folder("/var/lib/private", 0o700);
     tree.package("su", &["/usr/bin/su"]);
-    let me = ME;
-    let want = |a: &str, b: &[&str], open: &str| {
-        let mut want = vec![
-            format!("setuid 4755 {me} {me} su verified /usr/bin/su"),
-            format!("world_writable 0666 {me} {me} {a}"),
-        ];
-        want.extend(
-            b.iter()
-                .map(|b| format!("world_writable 0666 {me} {me} {b}")),
-        );
-        want.extend([
-            format!("sticky_missing 0777 {me} {me} {open}"),
-            format!("log_file 0644 {me} {me} /var/log/a"),
-            format!("system_program 0775 {me} {me} /usr/bin/wide"),
-            format!("home_file netrc 0600 {me} /home/a/.netrc"),
-            "complete".to_string(),
-        ]);
-        want
-    };
-    assert_eq!(
-        tree.lines(&[]),
-        want("/tmp/a", &["/tmp/sub/b"], "/tmp/open")
-    );
-    // The walk does not come to the second path.
-    let other = want("/mnt/d/tmp/a", &["/mnt/d/tmp/sub/b"], "/mnt/d/tmp/open");
-    assert_eq!(tree.lines(&["/tmp"]), other);
-    let below = want("/mnt/d/tmp/sub/b", &["/tmp/a"], "/tmp/open");
-    assert_eq!(tree.lines(&["/tmp/sub"]), below);
-    // A user of a service that does not run, and an id that nobody has.
-    let value = tree.with(&[], |walk| {
-        for (path, id) in [
-            ("/mnt/d/private/a", 61_184),
-            ("/mnt/d/tmp/a", 9),
-            ("/tmp/a", 9),
-        ] {
-            walk.classify(path.as_bytes(), &Meta::from_raw(0o100_600, id, 0));
-        }
-    });
-    assert_eq!(lines(&value), ["unowned 9 0 /tmp/a", "complete"]);
-    // The second path of a file went away during the walk.
-    let without = |line: &&str| !line.contains(" /tmp ");
-    let later: Vec<&str> = tree.own.lines().filter(without).collect();
-    tree.later = Some(later.join("\n") + "\n");
-    let changed = tree.lines(&[]);
-    assert_eq!(
-        changed[changed.len() - 2..],
-        ["unread /tmp", "incomplete unreadable"]
-    );
-    tree.later = None;
-    // Another mount has the second path, with a file of its own.
-    tree.mount("9 3 0:9 / /tmp/sub rw - tmpfs");
-    let both = want("/mnt/d/tmp/sub/b", &["/tmp/a", "/tmp/sub/b"], "/tmp/open");
-    assert_eq!(tree.lines(&[]), both);
+    tree
+}
 
-    // The kernel names a folder that is gone, and another one has the name.
-    let mut tree = Tree::new();
-    tree.file("/x/deleted/a", 0o666, "");
-    tree.file("/a-long-name/a", 0o666, "");
-    tree.mount("2 1 8:1 /x//deleted /a-long-name rw - ext4");
-    assert_eq!(tree.lines(&[]).len(), 3);
+/// The lines of a class.
+fn of_class(lines: &[String], class: &str) -> Vec<String> {
+    let of_class = lines.iter().filter(|l| l.split(' ').next() == Some(class));
+    of_class.cloned().collect()
+}
+
+/// The lines of files that the walk meets with these ids of an owner.
+fn with_owners(tree: &Tree, excluded: &[&str], files: &[(&str, u32)]) -> Vec<String> {
+    lines(&tree.with(excluded, |walk| {
+        for (path, id) in files {
+            walk.classify(path.as_bytes(), &Meta::from_raw(0o100_600, *id, 0));
+        }
+        walk.check_relied();
+    }))
+}
+
+/// The fault: a file has no line under one of its paths, or a program of a package shows under another path
+/// as one without a package.
+#[test]
+fn a_file_has_a_line_under_each_of_its_paths() {
+    let mut tree = with_a_disk();
+    let me = ME;
+    let want = [
+        format!("setuid 4755 {me} {me} su verified /mnt/d/usr/bin/su"),
+        format!("setuid 4755 {me} {me} su verified /usr/bin/su"),
+        format!("setuid 4755 {me} {me} su verified /u/bin/su"),
+        format!("world_writable 0666 {me} {me} /mnt/d/tmp/a"),
+        format!("world_writable 0666 {me} {me} /tmp/a"),
+        format!("sticky_missing 0777 {me} {me} /mnt/d/tmp/open"),
+        format!("sticky_missing 0777 {me} {me} /tmp/open"),
+        format!("log_file 0644 {me} {me} /var/log/a"),
+        format!("system_library 0664 {me} {me} /usr/lib/wide"),
+        format!("home_file netrc 0600 {me} /home/a/.netrc"),
+        "complete".to_string(),
+    ];
+    assert_eq!(tree.lines(&[]), want);
+    let users = [("/mnt/d/private/a", 61_184), ("/var/lib/private/a", 61_184)];
+    assert_eq!(with_owners(&tree, &[], &users), ["complete"]);
+    // The scan leaves out the path of the package, and the one of the dynamic users.
+    let setuid = of_class(&tree.lines(&["/usr", "/var"]), "setuid");
+    assert_eq!(setuid, [&want[0][..], &want[2]]);
+    assert_eq!(with_owners(&tree, &["/var"], &users[..1]), ["complete"]);
+    // An id that nobody has, and one of a dynamic user in another folder.
+    let others = [("/mnt/d/private/a", 9), ("/mnt/d/tmp/a", 61_184)];
+    let want = [
+        "unowned 9 0 /mnt/d/private/a",
+        "unowned 61184 0 /mnt/d/tmp/a",
+        "complete",
+    ];
+    assert_eq!(with_owners(&tree, &[], &others), want);
+    // Another mount hides the folder at the path of the package.
+    tree.mount("70 40 0:9 / /usr/bin rw - tmpfs");
+    let setuid = of_class(&tree.lines(&[]), "setuid");
+    assert_eq!(
+        setuid,
+        [
+            format!("setuid 4755 {me} {me} none unknown /mnt/d/usr/bin/su"),
+            format!("setuid 4755 {me} {me} none unknown /u/bin/su"),
+            format!("setuid 4755 {me} {me} su verified /usr/bin/su"),
+        ]
+    );
+    // The kernel names a folder that is gone.
+    tree.mount("71 1 8:1 /var/cache/private//deleted /y rw - ext4");
+    let gone = with_owners(&tree, &[], &[("/y/a", 61_184)]);
+    assert_eq!(gone, ["unowned 61184 0 /y/a", "complete"]);
+}
+
+/// The fault: an idmapped mount shows a file with another owner, and the line of one of the two is missing.
+#[test]
+fn an_idmapped_mount_shows_other_owners() {
+    let mut tree = with_a_disk();
+    tree.mount("70 1 8:2 /home /x rw,idmapped - ext4");
+    tree.mount("71 1 8:2 /private /y rw,idmapped - ext4");
+    let files = [("/mnt/d/home/f", 100_000), ("/x/f", tree.uid)];
+    let want = ["unowned 100000 0 /mnt/d/home/f", "complete"];
+    assert_eq!(with_owners(&tree, &[], &files), want);
+    // The id that a mount shows is not the one of the dynamic user.
+    let files = [("/mnt/d/private/a", 61_184), ("/y/a", 61_185)];
+    let want = ["unowned 61185 0 /y/a", "complete"];
+    assert_eq!(with_owners(&tree, &[], &files), want);
+    tree.own = tree.own.replace("private rw -", "private rw,idmapped -");
+    let want = ["unowned 61184 0 /mnt/d/private/a", "complete"];
+    assert_eq!(with_owners(&tree, &[], &files[..1]), want);
+}
+
+/// The fault: a mount that ends during the walk makes a scan incomplete that did not need it, or a line
+/// that came from its path stays in a complete one.
+#[test]
+fn only_a_mount_that_a_line_needed_must_stay() {
+    let mut tree = with_a_disk();
+    let all = tree.own.clone();
+    let without = |point: &str| {
+        let point = format!(" {point} ");
+        let lines = all.lines().filter(|line| !line.contains(&point));
+        lines.map(|line| format!("{line}\n")).collect::<String>()
+    };
+    let ends = |tree: &Tree, excluded: &[&str]| {
+        let lines = tree.lines(excluded);
+        let mut end = of_class(&lines, "unread");
+        end.extend(lines.last().cloned());
+        end
+    };
+    let both = ["unread /mnt/d", "unread /u", "incomplete unreadable"];
+    for (name, later, unread) in [
+        ("no line needed it", without("/tmp"), &["complete"][..]),
+        ("the path of the package", without("/usr"), &both),
+        ("the path that the walk met", without("/u"), &both[1..]),
+        ("another mount", all.replace("40 1 8:2", "41 1 8:2"), &both),
+        (
+            "other owners",
+            all.replace("/u rw", "/u rw,idmapped"),
+            &both[1..],
+        ),
+        ("no list", "x".to_string(), &both),
+    ] {
+        tree.later = Some(later);
+        assert_eq!(ends(&tree, &[]), unread, "{name}");
+    }
+    // An excluded path has no line, but the answer came from it.
+    tree.later = Some(without("/usr"));
+    assert_eq!(ends(&tree, &["/usr"]), both);
+    // No line came from another path.
+    tree.later = Some("x".to_string());
+    assert_eq!(ends(&tree, &["/mnt/d", "/u"]), ["complete"]);
+    // The folder of the dynamic users.
+    tree.later = Some(without("/var/lib/private"));
+    let lines = with_owners(&tree, &[], &[("/mnt/d/private/a", 61_184)]);
+    assert_eq!(lines, ["unread /mnt/d", "incomplete unreadable"]);
 }
 
 #[test]

@@ -1232,9 +1232,11 @@ A class prints at most 2,000 lines. When it has more, the last line can still be
 
 The scan reads mounts of the types `ext2`, `ext3`, `ext4`, `xfs`, `btrfs`, `f2fs`, `zfs`, `tmpfs` and `vfat`, and the root file system whatever its type is. It leaves out network file systems, such as NFS, and images, such as those of snap. They have no `unread` line. A FUSE mount outside `/proc` and `/sys`, such as a folder that `sshfs` mounts, has an `unread` line, because a user can hide local files below it.
 
-A file can have two paths, for example when `/tmp` is a bind mount of a folder on another disk. The scan prints such a file once in each class, with its shortest path. For a setuid file, it takes the path that a package lists.
+Each line is about a path. A file can have two paths, for example when `/tmp` is a bind mount of a folder on another disk. A file with two hard links has two paths too. The scan prints a line for each path, and the count of the class counts both. When you leave out one path, the scan still prints the other. A program of a package shows that package under each path that a mount gives it. A second hard link shows `none`, unless a package lists it too.
 
-Debian 13 has a `tmpfs` at `/tmp`. When you mount a disk over it, the files in the `tmpfs` have no path any more, and a restart removes them. Until then, a program that had one of them open can still use it. The scan does not name these files, also when it is `complete`.
+A mount can show other owners than the disk has. The option `idmapped` in `/proc/self/mountinfo` marks such a mount. Compare the owners in both lines before you change a file.
+
+Debian 13 has a `tmpfs` at `/tmp`. When you mount a disk over it, you cannot reach the files in the `tmpfs` by a path of the server. The scan does not name these files, also when it is `complete`. A container or a service with its own mounts can still use them. So can a program that had one of them open. The files come back when you unmount the disk. A restart removes them.
 
 The scan opens nothing in a path that you leave out. But `dpkg --verify` opens the files of each package with a setuid file, also in such a path.
 

@@ -1831,27 +1831,38 @@ So each path is one word, no name can look like another line, and two odd paths 
 It walks a mount whose type is `ext2`, `ext3`, `ext4`, `xfs`, `btrfs`, `f2fs`, `zfs`, `tmpfs` or `vfat`.
 A bind mount and a file system that is mounted twice are walked under each of their paths.
 The classes `log_file`, `system_program`, `system_library` and `home_file` depend on the path.
-But one file has one line in a class, so that no check counts it twice.
-The helper finds the other paths of a file from the device and the root folder of each mount.
-A path that the walk does not reach does not count.
-The line has the shortest path that belongs to the class, and the first by name when two are equally long.
-For `setuid`, a path that a package lists comes first.
-So a second path never shows a program of a package as one without a package.
+Each line is about a path, so a file has a line under each of its paths.
+`count` counts these lines.
+Two mounts can show the same file with other owners, or with other rules about who can use it.
+So no line stands for another path.
+Two hard links of a file are two paths too.
+
+The helper uses the other paths that mounts give a file for two questions only.
+It finds them from the device and the root folder of each mount, also in an excluded path:
+
+*   A setuid file has the package of the first of its paths that a package lists, its own path before the others.
+    So a second path never shows a program of a package as one without a package.
+*   An id of a dynamic user is not reported when another path of the file is in a folder of these users.
+    This does not hold when one of the two mounts is idmapped, because such a mount shows other ids.
+
 Network, kernel and image file systems are left out and have no line, so a `complete` scan says nothing about them.
 These mounts are `unread`:
 
 *   A mount of a listed type that cannot be opened, that another mount covers, or that lies below a mount where a look can hang.
     A covered `tmpfs` is not `unread` when the walk reads the mount that covers it.
-    Debian 13 has a `tmpfs` at `/tmp`, and a disk that is mounted there later covers it until the server restarts.
-    The files in the `tmpfs` then have no path, and the restart removes them.
-    Only a program that had one of them or its folder open still reaches them.
-    A `complete` scan says nothing about them.
-    A covered disk stays `unread`, because its files come back.
+    Debian 13 has a `tmpfs` at `/tmp`, and a disk that is mounted there later covers it.
+    The files in the `tmpfs` then have no path in the mounts of process 1, and a `complete` scan says nothing about them.
+    A container or a service with its own mounts can still have the `tmpfs` at a path.
+    A program that had one of the files open still reaches it.
+    The files come back when root unmounts the disk, and a restart removes them.
+    A covered disk stays `unread`, because its files outlive a restart.
+    A mount that the same folder covers is `unread` only when one of the two is idmapped.
 *   A mount of another type on a block device, except `squashfs` and `iso9660`, and any `bcachefs`: a local disk that nobody read.
 *   An `autofs` mount with nothing mounted on it, outside `/proc` and `/sys`.
 *   A FUSE mount, of the type `fuse` or `fuse.<name>`, outside `/proc` and `/sys`.
     An account without root can put one on a folder of its own and so hide the local files below it.
 *   A path where process 1 has another device or folder mounted than the helper sees, unless its type there is left out.
+    A mount that is idmapped for only one of the two counts as another one.
     When the mounts of process 1 cannot be read, `/proc/1/mountinfo` is `unread`.
 
 **The path guard.** A look at a path can start an automount, or wait for a server that is gone, and no time limit ends such a call.
@@ -1863,8 +1874,9 @@ It does not cover a mount that appears after the helper has read the list, or a 
 It takes the metadata of a folder from its descriptor, and that of any other entry without following a link.
 An entry that goes away during the walk is no error.
 Neither is a mount that is gone: when its folder is missing, the helper reads the list of the mounts again, and the mount is `unread` only when it is still there or at another path.
-After the walk, the helper reads the list once more when two mounts share a device.
-Each of these mounts that changed is `unread`, because a line can be missing that counted on its path.
+When an answer came from another path of a file, the helper reads the list once more after the walk.
+The mount where the walk met the file is `unread` when it changed or ended, or when the mount of the other path did.
+A list that cannot be read counts as a change.
 It lowers its CPU priority to the lowest with `setpriority` and its I/O class to idle with `ionice` [Assumption A10].
 
 **The package of a setuid file.** The package is the one whose `/var/lib/dpkg/info/*.list` has the path, such as `passwd` or `libc6:amd64`.

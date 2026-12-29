@@ -117,20 +117,21 @@ const PLANTED: [(&str, &str); 18] = [
     ),
 ];
 
-/// The lines of a file and a folder that have two paths. `plant.sh` mounts the folder of the first one at a
-/// second place, over a `tmpfs`. The second one is on the second disk, on a machine with `/tmp` there.
-const AT_TWO_PATHS: [&str; 2] = [
+/// Lines that a scan of the whole machine must have. `plant.sh` mounts the folder of the first file at a
+/// second place, over a `tmpfs`, and the file has a line under both paths. The folder in `/tmp` can be on
+/// the second disk, over the `tmpfs` of Debian 13.
+const IN_WHOLE_SCAN: [&str; 3] = [
     "world_writable 0666 root root /srv/seawall-range/one/seawall-range-open",
+    "world_writable 0666 root root /srv/seawall-range/two/seawall-range-open",
     "sticky_missing 0777 root root /tmp/seawall-range-path",
 ];
 
-/// Checks a scan of the whole machine: it is complete, and each name of [`AT_TWO_PATHS`] has its one line.
+/// Checks a scan of the whole machine: it is complete, and has each line of [`IN_WHOLE_SCAN`] once.
 pub fn whole_scan(value: &str) -> Result<(), String> {
-    for line in AT_TWO_PATHS {
-        let name = &line[line.rfind('/').unwrap_or_default()..];
-        let found: Vec<&str> = value.lines().filter(|l| l.ends_with(name)).collect();
-        if found != [line] {
-            return Err(format!("scan: {found:?} and not only {line:?}"));
+    for line in IN_WHOLE_SCAN {
+        let found = value.lines().filter(|l| *l == line).count();
+        if found != 1 {
+            return Err(format!("scan: {line:?} is there {found} times"));
         }
     }
     match value.lines().last() {
@@ -719,19 +720,18 @@ mod tests {
         }
     }
 
-    /// The fault: a file with two paths prints twice or not at all, or the scan is cut.
+    /// The fault: a file has no line under one of its paths or has two there, or the scan is cut.
     #[test]
-    fn a_scan_that_counts_a_file_twice_fails() {
-        let [one, two] = AT_TWO_PATHS;
+    fn a_scan_without_each_path_of_a_file_fails() {
+        let [one, two, open] = IN_WHOLE_SCAN;
         let scan = |lines: &[&str]| whole_scan(&lines.join("\n"));
-        assert_eq!(scan(&[one, two, "complete"]), Ok(()));
-        let other = &one.replace("/one/", "/two/");
+        assert_eq!(scan(&[one, two, open, "complete"]), Ok(()));
         for bad in [
-            &[one, "complete"][..],
-            &[one, two, two, "complete"],
-            &[one, other, two, "complete"],
-            &[other, two, "complete"],
-            &[one, two, "incomplete unreadable"],
+            &[one, open, "complete"][..],
+            &[two, open, "complete"],
+            &[one, two, "complete"],
+            &[one, two, open, open, "complete"],
+            &[one, two, open, "incomplete unreadable"],
         ] {
             assert!(scan(bad).is_err(), "{bad:?}");
         }

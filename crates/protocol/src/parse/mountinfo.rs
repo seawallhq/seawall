@@ -19,6 +19,9 @@ pub struct Mount {
     pub folder: Vec<u8>,
     /// The type of the file system.
     pub kind: Vec<u8>,
+    /// Whether the mount shows other owners than the file system has. The kernel writes the option
+    /// `idmapped` for it.
+    pub idmapped: bool,
 }
 
 /// The mounts of the file. A line of another form is an error: a mount that nobody saw could hide a
@@ -39,7 +42,7 @@ fn mount(line: &[u8]) -> Result<Mount, ParseError> {
     let colon = device.iter().position(|&c| c == b':').ok_or(FORM)?;
     let device = (number(&device[..colon])?, number(&device[colon + 1..])?);
     let (root, folder) = (unescaped(next()?)?, unescaped(next()?)?);
-    next()?;
+    let idmapped = next()?.split(|&c| c == b',').any(|o| o == b"idmapped");
     while next()? != b"-" {}
     let kind = unescaped(next()?)?;
     if !folder.starts_with(b"/") {
@@ -52,6 +55,7 @@ fn mount(line: &[u8]) -> Result<Mount, ParseError> {
         root,
         folder,
         kind,
+        idmapped,
     })
 }
 
