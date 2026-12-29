@@ -830,14 +830,23 @@ impl Bins {
         self.dir.join("seawall-setup")
     }
 
+    pub fn fetch(&self) -> PathBuf {
+        self.dir.join("seawall-fetch")
+    }
+
+    /// The gateway for the machines. The others run on the range host.
+    pub fn static_gateway(&self) -> PathBuf {
+        self.dir.join("gateway-static")
+    }
+
     pub fn gateway(&self, name: &str) -> PathBuf {
         self.dir.join(name)
     }
 }
 
-/// The target of the setup program: static, so it runs on a machine with an older C library than the
-/// one of the range host. The machines are `x86_64`.
-const SETUP_TARGET: &str = "x86_64-unknown-linux-musl";
+/// The target of the setup program and of the gateway for the machines: static, so they run on a machine
+/// with an older C library than the one of the range host. The machines are `x86_64`.
+const STATIC_TARGET: &str = "x86_64-unknown-linux-musl";
 
 /// The places of a build: the tree, its build folder, and the cargo to run.
 pub struct BuildPlaces {
@@ -874,6 +883,8 @@ fn cargo_build(
     }
     if let Some(target) = target {
         command.args(["--target", target]);
+        // The C code of a crate needs only the headers of the compiler, so no musl compiler is needed.
+        command.env(format!("CC_{}", target.replace('-', "_")), "gcc");
     }
     run_program(&mut command, &format!("cargo build of {}", tree.display()))
 }
@@ -902,8 +913,8 @@ fn copy_skips(tree: &Path, target_dir: &Path) -> Result<Vec<PathBuf>, String> {
     Ok(skip)
 }
 
-/// The case `build`: the gateway, the executor, the command line, the package shelf and the setup program of
-/// the tree, then the gateway of a copy with [`EDITS`], built in [`BuildPlaces::copies_dir`]. The two gateways must
+/// The case `build`: the gateway, the executor, the command line, the package shelf, the feed program and the setup
+/// program of the tree, a static gateway, then the gateway of a copy with [`EDITS`], built in [`BuildPlaces::copies_dir`]. The two gateways must
 /// differ.
 pub fn build(places: &BuildPlaces, scratch: &Path) -> Result<Bins, String> {
     let bins = Bins {
@@ -915,16 +926,23 @@ pub fn build(places: &BuildPlaces, scratch: &Path) -> Result<Bins, String> {
         places,
         &places.tree,
         &places.target_dir,
-        &["gateway", "executor", "cli", "copy-fetch"],
+        &["gateway", "executor", "cli", "copy-fetch", "fetch"],
         None,
     )?;
-    let target = Some(SETUP_TARGET);
+    let target = Some(STATIC_TARGET);
+    // Two builds, so that the setup program gets no feature of a crate that only the gateway asks for.
     cargo_build(places, &places.tree, &places.target_dir, &["setup"], target)?;
-    copy_out(
-        &places.target_dir.join(SETUP_TARGET),
-        "seawall-setup",
-        &bins.setup(),
+    cargo_build(
+        places,
+        &places.tree,
+        &places.target_dir,
+        &["gateway"],
+        target,
     )?;
+    let static_dir = places.target_dir.join(STATIC_TARGET);
+    copy_out(&static_dir, "seawall-setup", &bins.setup())?;
+    copy_out(&static_dir, "seawall-gatewayd", &bins.static_gateway())?;
+    copy_out(&places.target_dir, "seawall-fetch", &bins.fetch())?;
     copy_out(
         &places.target_dir,
         "seawall-gatewayd",
