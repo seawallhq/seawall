@@ -1,0 +1,361 @@
+# The mounts area. The format is in "Check format" of docs/designs/check_library.md, and the rows
+# are in "mounts" of docs/designs/check_library_catalogue.md. No step changes a mount yet, so each check
+# gives advice only. The fact mount gives the running mount and mount_persisted the options of the next
+# boot, or none when no mount comes back. A mount option must be in both. A check of an option requires
+# that its folder is a mount, so it is not checked on a folder that is none. The values that the range
+# plants are in range/plants.toml.
+
+[defaults]
+area = "mounts"
+class = "human-only"
+distributions = ["debian 13", "ubuntu 24.04", "debian 12", "ubuntu 22.04"]
+profiles = ["baseline", "strict"]
+exposure = "privilege-escalation"
+
+[[check]]
+id = "mount-dev-shm-nodev"
+title = "/dev/shm is mounted nodev"
+problem = "Device files work in the shared memory"
+means = "The server has a folder that lives in memory, where running programs share data. Files there can stand for hardware, such as a disk, and they work, now or after the next start."
+why = "An attacker who gets such a file into the folder could read or change a whole disk past the rights of its files. Making such a file needs full rights, so the danger is small."
+read = [
+  { fact = "mount", argument = "dev_shm", finding_when = { word_missing = "nodev" } },
+  { fact = "mount_persisted", argument = "dev_shm", finding_when = { word_missing = "nodev" }, unset_is = "finding" },
+]
+requires = ["mount-dev-shm-separate"]
+advice = "/dev/shm is mounted without nodev, now or at the next boot. When /etc/fstab has a line for /dev/shm, add nodev to its options. Otherwise write the line tmpfs /dev/shm tmpfs defaults,nosuid,nodev,noexec 0 0. The options of the line replace those that systemd sets, so name all three. Never write a second line. Then run mount -o remount,nodev /dev/shm. Nothing in Debian or Ubuntu needs a device file in /dev/shm. In a container, the host makes this mount, so check it there."
+refs = "cis-pending"
+
+[[check]]
+id = "mount-dev-shm-noexec"
+title = "/dev/shm is mounted noexec"
+problem = "Programs can start from the shared memory"
+means = "The server has a folder that lives in memory, where running programs share data. Programs can start directly from there, now or after the next start."
+why = "Attackers like to put a program into a folder where every user can write, and start it there. Without this they need another way. A script can still run, so the change alone does not stop them."
+read = [
+  { fact = "mount", argument = "dev_shm", finding_when = { word_missing = "noexec" } },
+  { fact = "mount_persisted", argument = "dev_shm", finding_when = { word_missing = "noexec" }, unset_is = "finding" },
+]
+requires = ["mount-dev-shm-separate"]
+advice = "/dev/shm is mounted without noexec, now or at the next boot. When /etc/fstab has a line for /dev/shm, add noexec to its options. Otherwise write the line tmpfs /dev/shm tmpfs defaults,nosuid,nodev,noexec 0 0. The options of the line replace those that systemd sets, so name all three. Never write a second line. Then run mount -o remount,noexec /dev/shm. A few programs, such as some databases and browsers, run code from there and then fail, so test them after the change. In a container, the host makes this mount, so check it there."
+refs = "cis-pending"
+
+[[check]]
+id = "mount-dev-shm-nosuid"
+title = "/dev/shm is mounted nosuid"
+problem = "Programs in the shared memory can borrow rights"
+means = "The server has a folder that lives in memory, where running programs share data. A program there can run with the rights of its owner and not of the user who starts it, now or after the next start."
+why = "An attacker who once had full rights can leave such a program there and use it later to get them back."
+read = [
+  { fact = "mount", argument = "dev_shm", finding_when = { word_missing = "nosuid" } },
+  { fact = "mount_persisted", argument = "dev_shm", finding_when = { word_missing = "nosuid" }, unset_is = "finding" },
+]
+requires = ["mount-dev-shm-separate"]
+advice = "/dev/shm is mounted without nosuid, now or at the next boot. When /etc/fstab has a line for /dev/shm, add nosuid to its options. Otherwise write the line tmpfs /dev/shm tmpfs defaults,nosuid,nodev,noexec 0 0. The options of the line replace those that systemd sets, so name all three. Never write a second line. Then run mount -o remount,nosuid /dev/shm. Nothing in Debian or Ubuntu needs a setuid program in /dev/shm. In a container, the host makes this mount, so check it there."
+refs = "cis-pending"
+
+[[check]]
+id = "mount-dev-shm-separate"
+title = "/dev/shm is its own file system"
+problem = "The shared memory has no storage area of its own"
+means = "The server has a folder that lives in memory, where running programs share data. It shares its storage area with other parts of the system."
+why = "The server then has no rules for this folder alone, such as that no program starts from it. An attacker can use the folder more freely."
+exposure = "hardening"
+read = [{ fact = "mount", argument = "dev_shm", finding_when = { equals = "not-separate" } }]
+advice = "systemd mounts /dev/shm at each boot, so somebody or something unmounted it. Look for the cause, then reboot, or run mount -t tmpfs -o nosuid,nodev tmpfs /dev/shm. Programs that share memory need it. In a container, the host makes this mount, so check it there."
+refs = "cis-pending"
+
+[[check]]
+id = "mount-home-nodev"
+title = "/home is mounted nodev"
+problem = "Device files work in the home folders"
+means = "The server keeps the personal files of its users in one folder, which has a storage area of its own. Files there can stand for hardware, such as a disk, and they work, now or after the next start."
+why = "An attacker who gets such a file into the folder could read or change a whole disk past the rights of its files. Making such a file needs full rights, so the danger is small."
+read = [
+  { fact = "mount", argument = "home", finding_when = { word_missing = "nodev" } },
+  { fact = "mount_persisted", argument = "home", finding_when = { word_missing = "nodev" }, unset_is = "finding" },
+]
+requires = ["mount-home-separate"]
+advice = "/home is mounted without nodev, now or at the next boot. Compare findmnt /home with systemctl cat home.mount. Add nodev to the options of the line for /home in /etc/fstab, and write a line when the mount was made by hand. For a mount from a unit file, run systemctl edit home.mount and write [Mount] and an Options= line with all its options and nodev. Then run systemctl daemon-reload and mount -o remount,nodev /home. A chroot or a container below /home with device files of its own then stops working."
+refs = "cis-pending"
+
+[[check]]
+id = "mount-home-nosuid"
+title = "/home is mounted nosuid"
+problem = "Programs in the home folders can borrow rights"
+means = "The server keeps the personal files of its users in one folder, which has a storage area of its own. A program there can run with the rights of its owner and not of the user who starts it, now or after the next start."
+why = "An attacker who once had full rights can leave such a program there and use it later to get them back."
+read = [
+  { fact = "mount", argument = "home", finding_when = { word_missing = "nosuid" } },
+  { fact = "mount_persisted", argument = "home", finding_when = { word_missing = "nosuid" }, unset_is = "finding" },
+]
+requires = ["mount-home-separate"]
+advice = "/home is mounted without nosuid, now or at the next boot. Compare findmnt /home with systemctl cat home.mount. Add nosuid to the options of the line for /home in /etc/fstab, and write a line when the mount was made by hand. For a mount from a unit file, run systemctl edit home.mount and write [Mount] and an Options= line with all its options and nosuid. Then run systemctl daemon-reload and mount -o remount,nosuid /home. A setuid program below /home then runs with the rights of the person who starts it. find /home -xdev -perm /6000 -type f lists such programs."
+refs = "cis-pending"
+
+[[check]]
+id = "mount-home-separate"
+title = "/home is its own file system"
+problem = "The home folders have no storage area of their own"
+means = "The server keeps the personal files of its users in one folder. It shares its storage area with other parts of the system."
+why = "A user can then fill the disk for the whole server, and other programs can stop. The server also cannot set rules for this folder alone."
+profiles = ["strict"]
+exposure = "hardening"
+read = [{ fact = "mount", argument = "home", finding_when = { equals = "not-separate" } }]
+advice = "/home is part of another file system. To move it, make a partition or a volume, copy the files with their owners and modes, write a line for /home in /etc/fstab, and reboot. Let nobody but root be logged in during the copy. Make a backup first, because a wrong line stops the boot. Without free space for it, accept the finding and watch the free space instead. A bind mount from the same file system also counts as separate here, although it shares the space."
+refs = "cis-pending"
+
+[[check]]
+id = "mount-tmp-nodev"
+title = "/tmp is mounted nodev"
+problem = "Device files work in the temporary folder"
+means = "The server has a folder for short-lived files, where every user can write. Files there can stand for hardware, such as a disk, and they work, now or after the next start."
+why = "An attacker who gets such a file into the folder could read or change a whole disk past the rights of its files. Making such a file needs full rights, so the danger is small."
+read = [
+  { fact = "mount", argument = "tmp", finding_when = { word_missing = "nodev" } },
+  { fact = "mount_persisted", argument = "tmp", finding_when = { word_missing = "nodev" }, unset_is = "finding" },
+]
+requires = ["mount-tmp-separate"]
+advice = "/tmp is mounted without nodev, now or at the next boot. Compare findmnt /tmp with systemctl cat tmp.mount. Add nodev to the options of the line for /tmp in /etc/fstab, and write a line when the mount was made by hand. For a mount from a unit file, run systemctl edit tmp.mount and write [Mount] and an Options= line with all its options and nodev. Then run systemctl daemon-reload and mount -o remount,nodev /tmp. Nothing in Debian or Ubuntu needs a device file in /tmp."
+refs = "cis-pending"
+
+[[check]]
+id = "mount-tmp-noexec"
+title = "/tmp is mounted noexec"
+problem = "Programs can start from the temporary folder"
+means = "The server has a folder for short-lived files, where every user can write. Programs can start directly from there, now or after the next start."
+why = "Attackers like to put a program into a folder where every user can write, and start it there. Without this they need another way. A script can still run, so the change alone does not stop them."
+read = [
+  { fact = "mount", argument = "tmp", finding_when = { word_missing = "noexec" } },
+  { fact = "mount_persisted", argument = "tmp", finding_when = { word_missing = "noexec" }, unset_is = "finding" },
+]
+requires = ["mount-tmp-separate"]
+advice = "/tmp is mounted without noexec, now or at the next boot. Compare findmnt /tmp with systemctl cat tmp.mount. Add noexec to the options of the line for /tmp in /etc/fstab, and write a line when the mount was made by hand. For a mount from a unit file, run systemctl edit tmp.mount and write [Mount] and an Options= line with all its options and noexec. Then run systemctl daemon-reload and mount -o remount,noexec /tmp. Some installers unpack a program into /tmp and start it there, and then fail. Set TMPDIR to another folder for these."
+refs = "cis-pending"
+
+[[check]]
+id = "mount-tmp-nosuid"
+title = "/tmp is mounted nosuid"
+problem = "Programs in the temporary folder can borrow rights"
+means = "The server has a folder for short-lived files, where every user can write. A program there can run with the rights of its owner and not of the user who starts it, now or after the next start."
+why = "An attacker who once had full rights can leave such a program there and use it later to get them back."
+read = [
+  { fact = "mount", argument = "tmp", finding_when = { word_missing = "nosuid" } },
+  { fact = "mount_persisted", argument = "tmp", finding_when = { word_missing = "nosuid" }, unset_is = "finding" },
+]
+requires = ["mount-tmp-separate"]
+advice = "/tmp is mounted without nosuid, now or at the next boot. Compare findmnt /tmp with systemctl cat tmp.mount. Add nosuid to the options of the line for /tmp in /etc/fstab, and write a line when the mount was made by hand. For a mount from a unit file, run systemctl edit tmp.mount and write [Mount] and an Options= line with all its options and nosuid. Then run systemctl daemon-reload and mount -o remount,nosuid /tmp. Nothing in Debian or Ubuntu needs a setuid program in /tmp."
+refs = "cis-pending"
+
+[[check]]
+id = "mount-tmp-separate"
+title = "/tmp is its own file system"
+problem = "The temporary folder has no storage area of its own"
+means = "The server has a folder for short-lived files, where every user can write. It shares its storage area with other parts of the system."
+why = "Any user can then fill the disk for the whole server, and other programs can stop. The server also cannot set rules for this folder alone."
+exposure = "hardening"
+read = [{ fact = "mount", argument = "tmp", finding_when = { equals = "not-separate" } }]
+advice = "/tmp is part of another file system. The easy way is a file system in memory: write the line tmpfs /tmp tmpfs defaults,nosuid,nodev,noexec,size=1G 0 0 in /etc/fstab with a size that fits the memory, then reboot. The files in /tmp are then gone after each reboot, and large ones use memory. Some installers fail with noexec, so leave it out where they are needed. Or give /tmp a partition or a volume of its own."
+refs = "cis-pending"
+
+[[check]]
+id = "mount-var-log-audit-nodev"
+title = "/var/log/audit is mounted nodev"
+problem = "Device files work in the audit log folder"
+means = "The server has a folder for the audit log, the server's diary of events about security. Files there can stand for hardware, such as a disk, and they work, now or after the next start."
+why = "An attacker who gets such a file into the folder could read or change a whole disk past the rights of its files. Making such a file needs full rights, so the danger is small."
+read = [
+  { fact = "mount", argument = "var_log_audit", finding_when = { word_missing = "nodev" } },
+  { fact = "mount_persisted", argument = "var_log_audit", finding_when = { word_missing = "nodev" }, unset_is = "finding" },
+]
+requires = ["mount-var-log-audit-separate"]
+advice = "/var/log/audit is mounted without nodev, now or at the next boot. Compare findmnt /var/log/audit with systemctl cat var-log-audit.mount. Add nodev to the options of the line for /var/log/audit in /etc/fstab, and write a line when the mount was made by hand. For a mount from a unit file, run systemctl edit var-log-audit.mount and write [Mount] and an Options= line with all its options and nodev. Then run systemctl daemon-reload and mount -o remount,nodev /var/log/audit. Nothing in Debian or Ubuntu needs a device file in /var/log/audit."
+refs = "cis-pending"
+
+[[check]]
+id = "mount-var-log-audit-noexec"
+title = "/var/log/audit is mounted noexec"
+problem = "Programs can start from the audit log folder"
+means = "The server has a folder for the audit log, the server's diary of events about security. Programs can start directly from there, now or after the next start."
+why = "The folder needs no programs. An attacker who can write there could keep a program among the logs, where few people look, and start it."
+read = [
+  { fact = "mount", argument = "var_log_audit", finding_when = { word_missing = "noexec" } },
+  { fact = "mount_persisted", argument = "var_log_audit", finding_when = { word_missing = "noexec" }, unset_is = "finding" },
+]
+requires = ["mount-var-log-audit-separate"]
+advice = "/var/log/audit is mounted without noexec, now or at the next boot. Compare findmnt /var/log/audit with systemctl cat var-log-audit.mount. Add noexec to the options of the line for /var/log/audit in /etc/fstab, and write a line when the mount was made by hand. For a mount from a unit file, run systemctl edit var-log-audit.mount and write [Mount] and an Options= line with all its options and noexec. Then run systemctl daemon-reload and mount -o remount,noexec /var/log/audit. A program or script that somebody keeps in /var/log/audit can then no longer start from there."
+refs = "cis-pending"
+
+[[check]]
+id = "mount-var-log-audit-nosuid"
+title = "/var/log/audit is mounted nosuid"
+problem = "Programs in the audit log folder can borrow rights"
+means = "The server has a folder for the audit log, the server's diary of events about security. A program there can run with the rights of its owner and not of the user who starts it, now or after the next start."
+why = "An attacker who once had full rights can leave such a program there and use it later to get them back."
+read = [
+  { fact = "mount", argument = "var_log_audit", finding_when = { word_missing = "nosuid" } },
+  { fact = "mount_persisted", argument = "var_log_audit", finding_when = { word_missing = "nosuid" }, unset_is = "finding" },
+]
+requires = ["mount-var-log-audit-separate"]
+advice = "/var/log/audit is mounted without nosuid, now or at the next boot. Compare findmnt /var/log/audit with systemctl cat var-log-audit.mount. Add nosuid to the options of the line for /var/log/audit in /etc/fstab, and write a line when the mount was made by hand. For a mount from a unit file, run systemctl edit var-log-audit.mount and write [Mount] and an Options= line with all its options and nosuid. Then run systemctl daemon-reload and mount -o remount,nosuid /var/log/audit. Nothing in Debian or Ubuntu needs a setuid program in /var/log/audit."
+refs = "cis-pending"
+
+[[check]]
+id = "mount-var-log-audit-separate"
+title = "/var/log/audit is its own file system"
+problem = "The audit log folder has no storage area of its own"
+means = "The server has a folder for the audit log, the server's diary of events about security. It shares its storage area with other parts of the system."
+why = "Other files can then take the space of the audit log, and events are lost. A full audit log can also fill the disk for other programs."
+profiles = ["strict"]
+exposure = "hardening"
+read = [{ fact = "mount", argument = "var_log_audit", finding_when = { equals = "not-separate" } }]
+advice = "/var/log/audit is part of another file system. To move it, make a partition or a volume, copy the files with their owners and modes, write a line for /var/log/audit in /etc/fstab, and reboot. Stop auditd during the copy. auditd then stops at the limits of its own file system and not at those of the rest. Make a backup first, because a wrong line stops the boot. Without free space for it, accept the finding and watch the free space instead. A bind mount from the same file system also counts as separate here, although it shares the space."
+refs = "cis-pending"
+
+[[check]]
+id = "mount-var-log-nodev"
+title = "/var/log is mounted nodev"
+problem = "Device files work in the log folder"
+means = "The server has a folder for its logs, the server's diary of events. Files there can stand for hardware, such as a disk, and they work, now or after the next start."
+why = "An attacker who gets such a file into the folder could read or change a whole disk past the rights of its files. Making such a file needs full rights, so the danger is small."
+read = [
+  { fact = "mount", argument = "var_log", finding_when = { word_missing = "nodev" } },
+  { fact = "mount_persisted", argument = "var_log", finding_when = { word_missing = "nodev" }, unset_is = "finding" },
+]
+requires = ["mount-var-log-separate"]
+advice = "/var/log is mounted without nodev, now or at the next boot. Compare findmnt /var/log with systemctl cat var-log.mount. Add nodev to the options of the line for /var/log in /etc/fstab, and write a line when the mount was made by hand. For a mount from a unit file, run systemctl edit var-log.mount and write [Mount] and an Options= line with all its options and nodev. Then run systemctl daemon-reload and mount -o remount,nodev /var/log. Nothing in Debian or Ubuntu needs a device file in /var/log."
+refs = "cis-pending"
+
+[[check]]
+id = "mount-var-log-noexec"
+title = "/var/log is mounted noexec"
+problem = "Programs can start from the log folder"
+means = "The server has a folder for its logs, the server's diary of events. Programs can start directly from there, now or after the next start."
+why = "The folder needs no programs. An attacker who can write there could keep a program among the logs, where few people look, and start it."
+read = [
+  { fact = "mount", argument = "var_log", finding_when = { word_missing = "noexec" } },
+  { fact = "mount_persisted", argument = "var_log", finding_when = { word_missing = "noexec" }, unset_is = "finding" },
+]
+requires = ["mount-var-log-separate"]
+advice = "/var/log is mounted without noexec, now or at the next boot. Compare findmnt /var/log with systemctl cat var-log.mount. Add noexec to the options of the line for /var/log in /etc/fstab, and write a line when the mount was made by hand. For a mount from a unit file, run systemctl edit var-log.mount and write [Mount] and an Options= line with all its options and noexec. Then run systemctl daemon-reload and mount -o remount,noexec /var/log. A program or script that somebody keeps in /var/log can then no longer start from there."
+refs = "cis-pending"
+
+[[check]]
+id = "mount-var-log-nosuid"
+title = "/var/log is mounted nosuid"
+problem = "Programs in the log folder can borrow rights"
+means = "The server has a folder for its logs, the server's diary of events. A program there can run with the rights of its owner and not of the user who starts it, now or after the next start."
+why = "An attacker who once had full rights can leave such a program there and use it later to get them back."
+read = [
+  { fact = "mount", argument = "var_log", finding_when = { word_missing = "nosuid" } },
+  { fact = "mount_persisted", argument = "var_log", finding_when = { word_missing = "nosuid" }, unset_is = "finding" },
+]
+requires = ["mount-var-log-separate"]
+advice = "/var/log is mounted without nosuid, now or at the next boot. Compare findmnt /var/log with systemctl cat var-log.mount. Add nosuid to the options of the line for /var/log in /etc/fstab, and write a line when the mount was made by hand. For a mount from a unit file, run systemctl edit var-log.mount and write [Mount] and an Options= line with all its options and nosuid. Then run systemctl daemon-reload and mount -o remount,nosuid /var/log. Nothing in Debian or Ubuntu needs a setuid program in /var/log."
+refs = "cis-pending"
+
+[[check]]
+id = "mount-var-log-separate"
+title = "/var/log is its own file system"
+problem = "The log folder has no storage area of its own"
+means = "The server has a folder for its logs, the server's diary of events. It shares its storage area with other parts of the system."
+why = "Logs that grow fast can then fill the disk for the whole server, and other programs can stop. An attacker can cause that on purpose."
+profiles = ["strict"]
+exposure = "hardening"
+read = [{ fact = "mount", argument = "var_log", finding_when = { equals = "not-separate" } }]
+advice = "/var/log is part of another file system. To move it, make a partition or a volume, copy the files with their owners and modes, write a line for /var/log in /etc/fstab, and reboot. Stop the log services during the copy, or do it from a rescue system. Make a backup first, because a wrong line stops the boot. Without free space for it, accept the finding and watch the free space instead. A bind mount from the same file system also counts as separate here, although it shares the space."
+refs = "cis-pending"
+
+[[check]]
+id = "mount-var-nodev"
+title = "/var is mounted nodev"
+problem = "Device files work in the data folder"
+means = "The server has a folder for the data that programs keep and change, such as databases and mail. Files there can stand for hardware, such as a disk, and they work, now or after the next start."
+why = "An attacker who gets such a file into the folder could read or change a whole disk past the rights of its files. Making such a file needs full rights, so the danger is small."
+read = [
+  { fact = "mount", argument = "var", finding_when = { word_missing = "nodev" } },
+  { fact = "mount_persisted", argument = "var", finding_when = { word_missing = "nodev" }, unset_is = "finding" },
+]
+requires = ["mount-var-separate"]
+advice = "/var is mounted without nodev, now or at the next boot. Compare findmnt /var with systemctl cat var.mount. Add nodev to the options of the line for /var in /etc/fstab, and write a line when the mount was made by hand. For a mount from a unit file, run systemctl edit var.mount and write [Mount] and an Options= line with all its options and nodev. Then run systemctl daemon-reload and mount -o remount,nodev /var. A program that runs in a folder below /var with device files of its own, such as a chroot, then stops working. find /var -xdev -type b -o -type c lists such files on this file system."
+refs = "cis-pending"
+
+[[check]]
+id = "mount-var-nosuid"
+title = "/var is mounted nosuid"
+problem = "Programs in the data folder can borrow rights"
+means = "The server has a folder for the data that programs keep and change, such as databases and mail. A program there can run with the rights of its owner and not of the user who starts it, now or after the next start."
+why = "An attacker who once had full rights can leave such a program there and use it later to get them back."
+read = [
+  { fact = "mount", argument = "var", finding_when = { word_missing = "nosuid" } },
+  { fact = "mount_persisted", argument = "var", finding_when = { word_missing = "nosuid" }, unset_is = "finding" },
+]
+requires = ["mount-var-separate"]
+advice = "/var is mounted without nosuid, now or at the next boot. Compare findmnt /var with systemctl cat var.mount. Add nosuid to the options of the line for /var in /etc/fstab, and write a line when the mount was made by hand. For a mount from a unit file, run systemctl edit var.mount and write [Mount] and an Options= line with all its options and nosuid. Then run systemctl daemon-reload and mount -o remount,nosuid /var. A setuid program below /var then runs with the rights of the person who starts it. find /var -xdev -perm /6000 -type f lists such programs, so look there first."
+refs = "cis-pending"
+
+[[check]]
+id = "mount-var-separate"
+title = "/var is its own file system"
+problem = "The data folder has no storage area of its own"
+means = "The server has a folder for the data that programs keep and change, such as databases and mail. It shares its storage area with other parts of the system."
+why = "Data that grows fast can then fill the disk for the whole server, and other programs can stop. The server also cannot set rules for this folder alone."
+profiles = ["strict"]
+exposure = "hardening"
+read = [{ fact = "mount", argument = "var", finding_when = { equals = "not-separate" } }]
+advice = "/var is part of another file system. To move it, make a partition or a volume, copy the files with their owners and modes, write a line for /var in /etc/fstab, and reboot. Stop the services that write to /var first, such as databases, or do it from a rescue system. Make a backup first, because a wrong line stops the boot. Without free space for it, accept the finding and watch the free space instead. A bind mount from the same file system also counts as separate here, although it shares the space."
+refs = "cis-pending"
+
+[[check]]
+id = "mount-var-tmp-nodev"
+title = "/var/tmp is mounted nodev"
+problem = "Device files work in the second temporary folder"
+means = "The server has a second folder for temporary files, which it keeps over a restart. Every user can write there. Files there can stand for hardware, such as a disk, and they work, now or after the next start."
+why = "An attacker who gets such a file into the folder could read or change a whole disk past the rights of its files. Making such a file needs full rights, so the danger is small."
+read = [
+  { fact = "mount", argument = "var_tmp", finding_when = { word_missing = "nodev" } },
+  { fact = "mount_persisted", argument = "var_tmp", finding_when = { word_missing = "nodev" }, unset_is = "finding" },
+]
+requires = ["mount-var-tmp-separate"]
+advice = "/var/tmp is mounted without nodev, now or at the next boot. Compare findmnt /var/tmp with systemctl cat var-tmp.mount. Add nodev to the options of the line for /var/tmp in /etc/fstab, and write a line when the mount was made by hand. For a mount from a unit file, run systemctl edit var-tmp.mount and write [Mount] and an Options= line with all its options and nodev. Then run systemctl daemon-reload and mount -o remount,nodev /var/tmp. Nothing in Debian or Ubuntu needs a device file in /var/tmp."
+refs = "cis-pending"
+
+[[check]]
+id = "mount-var-tmp-noexec"
+title = "/var/tmp is mounted noexec"
+problem = "Programs can start from the second temporary folder"
+means = "The server has a second folder for temporary files, which it keeps over a restart. Every user can write there. Programs can start directly from there, now or after the next start."
+why = "Attackers like to put a program into a folder where every user can write, and start it there. Without this they need another way. A script can still run, so the change alone does not stop them."
+read = [
+  { fact = "mount", argument = "var_tmp", finding_when = { word_missing = "noexec" } },
+  { fact = "mount_persisted", argument = "var_tmp", finding_when = { word_missing = "noexec" }, unset_is = "finding" },
+]
+requires = ["mount-var-tmp-separate"]
+advice = "/var/tmp is mounted without noexec, now or at the next boot. Compare findmnt /var/tmp with systemctl cat var-tmp.mount. Add noexec to the options of the line for /var/tmp in /etc/fstab, and write a line when the mount was made by hand. For a mount from a unit file, run systemctl edit var-tmp.mount and write [Mount] and an Options= line with all its options and noexec. Then run systemctl daemon-reload and mount -o remount,noexec /var/tmp. Some installers unpack a program into /var/tmp and start it there, and then fail. Set TMPDIR to another folder for these."
+refs = "cis-pending"
+
+[[check]]
+id = "mount-var-tmp-nosuid"
+title = "/var/tmp is mounted nosuid"
+problem = "Programs in the second temporary folder can borrow rights"
+means = "The server has a second folder for temporary files, which it keeps over a restart. Every user can write there. A program there can run with the rights of its owner and not of the user who starts it, now or after the next start."
+why = "An attacker who once had full rights can leave such a program there and use it later to get them back."
+read = [
+  { fact = "mount", argument = "var_tmp", finding_when = { word_missing = "nosuid" } },
+  { fact = "mount_persisted", argument = "var_tmp", finding_when = { word_missing = "nosuid" }, unset_is = "finding" },
+]
+requires = ["mount-var-tmp-separate"]
+advice = "/var/tmp is mounted without nosuid, now or at the next boot. Compare findmnt /var/tmp with systemctl cat var-tmp.mount. Add nosuid to the options of the line for /var/tmp in /etc/fstab, and write a line when the mount was made by hand. For a mount from a unit file, run systemctl edit var-tmp.mount and write [Mount] and an Options= line with all its options and nosuid. Then run systemctl daemon-reload and mount -o remount,nosuid /var/tmp. Nothing in Debian or Ubuntu needs a setuid program in /var/tmp."
+refs = "cis-pending"
+
+[[check]]
+id = "mount-var-tmp-separate"
+title = "/var/tmp is its own file system"
+problem = "The second temporary folder has no storage area of its own"
+means = "The server has a second folder for temporary files, which it keeps over a restart. Every user can write there. It shares its storage area with other parts of the system."
+why = "Any user can then fill the disk for the whole server, and other programs can stop. The server also cannot set rules for this folder alone."
+profiles = ["strict"]
+exposure = "hardening"
+read = [{ fact = "mount", argument = "var_tmp", finding_when = { equals = "not-separate" } }]
+advice = "/var/tmp is part of another file system. To move it, make a partition or a volume, copy the files with their owners and modes, write a line for /var/tmp in /etc/fstab, and reboot. Files in /var/tmp stay over a reboot, so do not use a file system in memory. Make a backup first, because a wrong line stops the boot. Without free space for it, accept the finding and watch the free space instead. A bind mount from the same file system also counts as separate here, although it shares the space."
+refs = "cis-pending"

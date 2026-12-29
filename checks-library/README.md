@@ -28,11 +28,12 @@ A check file that a person approves is separate from the files of this folder. I
 *   [sudo.toml](sudo.toml): the ten checks of "The sudo checks" below.
 *   [logging.toml](logging.toml): the ten checks of "The logging checks" below.
 *   [time.toml](time.toml): the seven checks of "The time checks" below.
+*   [mounts.toml](mounts.toml): the 26 checks of "The mounts checks" below.
 *   [boot.toml](boot.toml): the checks of "The release check" and "The boot checks" below.
 *   [sysctl.toml](sysctl.toml): the checks of "The kernel settings checks" below.
 *   [kmod.toml](kmod.toml): the checks of "The kernel module checks" below.
 
-Each check runs on Debian 13, Debian 12, Ubuntu 24.04 and Ubuntu 22.04. `boot-os-supported` also runs on the other releases that "The release check" names. All 264 checks are in the profile `strict`, and 196 are also in `baseline`. The other 68 are in `strict` only. Thirteen of them are checks of accounts, which "The accounts checks" marks. Another 11 are checks of the login stack, which "The login stack checks" marks. The kernel settings have eight, the kernel modules five and the boot checks seven, and their sections name them. The other 24 are `at-allow-exists`, `cron-allow-exists`, `firewall-open-ports-ruled`, `firewall-ufw-rate-limit`, `logging-remote-host`, `package-ldap-client-absent`, `service-autofs-off`, `service-kdump-off`, `service-restart-loop`, `service-web-server-off`, `ssh-ciphers-fips`, `ssh-client-alive-count`, `ssh-client-ciphers-fips`, `ssh-client-macs-fips`, `ssh-gssapi-off`, `ssh-kex-fips`, `ssh-macs-fips`, `ssh-match-overrides`, `ssh-tcp-forwarding-off`, `ssh-x11-localhost`, `su-restricted`, `sudo-all-rules-listed`, `time-chrony-maxpoll` and `time-servers-set`. On a target of another distribution, a check writes no line. The other lines of the target then hold the number of checks with no rule for its release. `seawall check`, `status` and `report` print it.
+Each check runs on Debian 13, Debian 12, Ubuntu 24.04 and Ubuntu 22.04. `boot-os-supported` also runs on the other releases that "The release check" names. All 290 checks are in the profile `strict`, and 217 are also in `baseline`. The other 73 are in `strict` only. Thirteen of them are checks of accounts, which "The accounts checks" marks. Another 11 are checks of the login stack, which "The login stack checks" marks. The kernel settings have eight, the kernel modules five, the boot checks seven and the mounts five, and their sections name them. The other 24 are `at-allow-exists`, `cron-allow-exists`, `firewall-open-ports-ruled`, `firewall-ufw-rate-limit`, `logging-remote-host`, `package-ldap-client-absent`, `service-autofs-off`, `service-kdump-off`, `service-restart-loop`, `service-web-server-off`, `ssh-ciphers-fips`, `ssh-client-alive-count`, `ssh-client-ciphers-fips`, `ssh-client-macs-fips`, `ssh-gssapi-off`, `ssh-kex-fips`, `ssh-macs-fips`, `ssh-match-overrides`, `ssh-tcp-forwarding-off`, `ssh-x11-localhost`, `su-restricted`, `sudo-all-rules-listed`, `time-chrony-maxpoll` and `time-servers-set`. On a target of another distribution, a check writes no line. The other lines of the target then hold the number of checks with no rule for its release. `seawall check`, `status` and `report` print it.
 
 The `[defaults]` table of each area file but `boot.toml` lists the four releases. A check that cannot hold on one of them leaves it out with a `distributions` list of its own. No check does so today. The reason for such a gap goes into this section, and the check and the release go into the list `LEFT_OUT` of [crates/checks/src/tables.rs](../crates/checks/src/tables.rs). A test there fails on a gap that the list does not have.
 
@@ -259,6 +260,34 @@ Four causes are common:
 *   `time-synchronised` reads the kernel's own estimate, which can stay good for hours after the daemon stops. The read of the time service finds that case. After a boot, the check is a finding until the first answer of a time server.
 *   When a line sets no `maxpoll`, chrony uses 10. It raises a `maxpoll` below `minpoll` to `minpoll`, so `minpoll 12` alone is a finding of `time-chrony-maxpoll`.
 *   The range plants `time-chrony-maxpoll` and `time-one-daemon` with the variant `two-time-daemons`, and the others on each planted machine.
+
+### The mounts checks
+
+These checks read the mounts of seven folders. Each check of an option finds a folder that is mounted without the option, now or at the next boot:
+
+| Folder | Options that must be there | Checks |
+| --- | --- | --- |
+| `/dev/shm` | `nodev`, `nosuid`, `noexec` | `mount-dev-shm-nodev`, `mount-dev-shm-nosuid`, `mount-dev-shm-noexec` |
+| `/tmp` | `nodev`, `nosuid`, `noexec` | `mount-tmp-nodev`, `mount-tmp-nosuid`, `mount-tmp-noexec` |
+| `/var/tmp` | `nodev`, `nosuid`, `noexec` | `mount-var-tmp-nodev`, `mount-var-tmp-nosuid`, `mount-var-tmp-noexec` |
+| `/var/log` | `nodev`, `nosuid`, `noexec` | `mount-var-log-nodev`, `mount-var-log-nosuid`, `mount-var-log-noexec` |
+| `/var/log/audit` | `nodev`, `nosuid`, `noexec` | `mount-var-log-audit-nodev`, `mount-var-log-audit-nosuid`, `mount-var-log-audit-noexec` |
+| `/var` | `nodev`, `nosuid` | `mount-var-nodev`, `mount-var-nosuid` |
+| `/home` | `nodev`, `nosuid` | `mount-home-nodev`, `mount-home-nosuid` |
+
+Seven more checks find a folder that is not a mount of its own: `mount-dev-shm-separate`, `mount-tmp-separate`, `mount-var-tmp-separate`, `mount-var-log-separate`, `mount-var-log-audit-separate`, `mount-var-separate` and `mount-home-separate`. The first two are in both profiles, and the other five are in `strict` only. The 19 checks of the options are in both profiles.
+
+*   All 26 checks are human-only. The helper has no step that changes a mount, so `seawall fix plan` gives the advice of the check and makes no plan.
+*   Each check of an option requires the `-separate` check of its folder. On a folder that is not a mount, it is `not_checked` with `requirement_not_met`.
+*   A run of `baseline` also runs the five `-separate` checks that are in `strict` only, because other checks require them. Their lines have the profile `requirement`.
+*   Each of the four releases ships `/dev/shm` without `noexec`, so `mount-dev-shm-noexec` is a finding on a stock cloud image.
+*   Debian 13 mounts `/tmp` in memory with `nodev` and `nosuid`, so only `mount-tmp-noexec` is a finding there. On the stock images of the other three releases, `/tmp` is no mount.
+*   `noexec` stops only a program that is started directly. A script still runs when its interpreter gets it as an argument.
+*   In `/etc/fstab`, `user` and `users` imply all three options, and `owner` and `group` imply `nodev` and `nosuid`. The checks read only the options that are written. So a line with one of these words can give a false finding.
+*   A line of `/etc/fstab` with `x-systemd.automount` gives a false finding too, because the folder is mounted at its first use and not at the boot.
+*   A bind mount from the same file system counts as a mount of its own, although it shares the free space.
+*   In a container, the host makes the mount of `/dev/shm`. The checks do not see which options the next start gives it.
+*   The range plants each check of an option on each planted machine, and the `-separate` checks with the variant `one-file-system`. It plants `mount-dev-shm-separate` on no machine, because systemd mounts `/dev/shm` at each boot. No machine of Debian 13 has a plant of `mount-tmp-separate`.
 
 ### The release check
 

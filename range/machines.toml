@@ -13,7 +13,8 @@
 #   range/plants.toml and a planted machine the planted ones. range/README.md says what each role
 #   changes.
 # - address, optional: the machine's own loopback address, below.
-# - second_disk, optional: true attaches an empty 1 GiB disk after the seed. false or no key: none.
+# - second_disk, optional: true attaches an empty 4 GiB disk after the seed, for the action
+#   second_disk of range/plants.toml. false or no key: none.
 # - boot_kernel, optional: a kernel release in uname -r form. range/provision.sh installs that
 #   kernel from the snapshot, boots it and checks it before the plants run.
 #
@@ -120,6 +121,7 @@ distribution = "debian 13"
 role = "planted"
 ssh_port = 2201
 address = "127.0.0.2"
+second_disk = true
 
 [[machine]]
 name = "debian-clean"
@@ -127,6 +129,7 @@ image = "debian"
 distribution = "debian 13"
 role = "clean"
 ssh_port = 2202
+second_disk = true
 
 [[machine]]
 name = "ubuntu-planted"
@@ -135,6 +138,7 @@ distribution = "ubuntu 24.04"
 role = "planted"
 ssh_port = 2203
 address = "127.0.0.3"
+second_disk = true
 
 [[machine]]
 name = "ubuntu-clean"
@@ -142,6 +146,7 @@ image = "ubuntu"
 distribution = "ubuntu 24.04"
 role = "clean"
 ssh_port = 2204
+second_disk = true
 
 [[machine]]
 name = "debian-default"
@@ -164,6 +169,7 @@ distribution = "debian 12"
 role = "planted"
 ssh_port = 2207
 address = "127.0.0.4"
+second_disk = true
 
 [[machine]]
 name = "debian12-clean"
@@ -171,6 +177,7 @@ image = "debian12"
 distribution = "debian 12"
 role = "clean"
 ssh_port = 2208
+second_disk = true
 
 [[machine]]
 name = "debian12-default"
@@ -186,6 +193,7 @@ distribution = "ubuntu 22.04"
 role = "planted"
 ssh_port = 2210
 address = "127.0.0.5"
+second_disk = true
 
 [[machine]]
 name = "ubuntu2204-clean"
@@ -193,6 +201,7 @@ image = "ubuntu2204"
 distribution = "ubuntu 22.04"
 role = "clean"
 ssh_port = 2211
+second_disk = true
 
 [[machine]]
 name = "ubuntu2204-default"

@@ -2225,8 +2225,8 @@ The checks are the `[[check]]` entries of the area files of `checks-library/`, b
 Each target runs the checks of its profile, in id order.
 The profile is the target's `profile` key in the scope file, by default `baseline`, or the request's `profile` string for every target.
 The library has the profiles `baseline` and `strict`.
-`strict` has all 264 checks, and `baseline` has 196 of them.
-[checks-library/README.md](../checks-library/README.md) names the other 68.
+`strict` has all 290 checks, and `baseline` has 217 of them.
+[checks-library/README.md](../checks-library/README.md) names the other 73.
 
 These refusals come before the run starts, in this order, each with the refusal form and a `fingerprint`:
 

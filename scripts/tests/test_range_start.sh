@@ -132,7 +132,9 @@ $first
 -device
 $second"
 drive='-drive
-if=virtio,format=raw,file=<case>/run/m.disk2.img'
+if=none,id=disk2,format=raw,file=<case>/run/m.disk2.img
+-device
+virtio-blk-pci,drive=disk2,serial=seawall-disk2'
 
 for disk in "" false true; do
   has="has-$disk"
@@ -151,7 +153,7 @@ for disk in "" false true; do
   [ "$(printf '%s\n' "$got" | grep -cF disk2.img)" = "$want" ] || fail "second_disk '$disk': the wrong second disk"
   [ "$disk" != true ] || case "$got" in
     *"$drive"*) ;;
-    *) fail "the second disk is no argument of -drive: $got" ;;
+    *) fail "the second disk has no drive with a device: $got" ;;
   esac
   [ "$(cat "$work/$has/asked")" = asked ] || fail "up.sh does not ask QEMU for its devices once"
   [ "$(cat "$work/$has/limits")" = 10 ] || fail "the question for the devices has no limit of 10 seconds"

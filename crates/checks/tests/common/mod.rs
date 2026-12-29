@@ -10,6 +10,7 @@ pub mod boot;
 pub mod files;
 pub mod kernel;
 pub mod logging;
+pub mod mounts;
 pub mod pam;
 pub mod services;
 pub mod sshd;

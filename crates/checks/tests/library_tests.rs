@@ -24,6 +24,7 @@ use common::{
     kernel::{KMOD_CHECKS, SYSCTL_CHECKS},
     key, line,
     logging::LOGGING_CHECKS,
+    mounts::mount_checks,
     pam::PAM_CHECKS,
     pam_stack, partial, repo,
     services::SERVICE_CHECKS,
@@ -37,7 +38,7 @@ use common::{
 fn the_checks_of_each_profile() {
     let library = built_in();
     // The checks that are not in `SSHD_CHECKS`, `SERVICE_CHECKS`, `ACCOUNT_CHECKS`, `PAM_CHECKS`,
-    // `LOGGING_CHECKS`, `SYSCTL_CHECKS`, `KMOD_CHECKS`, `BOOT_CHECKS` or `TIME_CHECKS`.
+    // `LOGGING_CHECKS`, `SYSCTL_CHECKS`, `KMOD_CHECKS`, `BOOT_CHECKS`, `TIME_CHECKS` or `mount_checks`.
     const BOTH: &[&str] = &["baseline", "strict"];
     const STRICT: &[&str] = &["strict"];
     let (reversible, human_only) = (Class::Reversible, Class::HumanOnly);
@@ -386,9 +387,11 @@ fn the_checks_of_each_profile() {
     expected.extend(KMOD_CHECKS.iter().map(|row| row.0));
     expected.extend(BOOT_CHECKS.iter().map(|row| row.0));
     expected.extend(TIME_CHECKS.iter().map(|row| row.0));
+    let mounts = mount_checks();
+    expected.extend(mounts.iter().map(|row| row.0.as_str()));
     expected.sort_unstable();
     assert_eq!(ids("strict"), expected);
-    assert_eq!(expected.len(), 264);
+    assert_eq!(expected.len(), 290);
     let strict_only = |id: &str| {
         rows.iter().any(|r| r.0 == id && r.3 == STRICT)
             || SSHD_CHECKS.iter().any(|row| row.0 == id && !row.2)
@@ -400,10 +403,11 @@ fn the_checks_of_each_profile() {
             || KMOD_CHECKS.iter().any(|row| row.0 == id && !row.2)
             || BOOT_CHECKS.iter().any(|row| row.0 == id && !row.2)
             || TIME_CHECKS.iter().any(|row| row.0 == id && !row.2)
+            || mounts.iter().any(|row| row.0 == id && !row.1)
     };
     expected.retain(|id| !strict_only(id));
     assert_eq!(ids("baseline"), expected);
-    assert_eq!(expected.len(), 196);
+    assert_eq!(expected.len(), 217);
     for (id, area, class, profiles, exposure, retest) in rows {
         let check = get(&library, id);
         assert_eq!(check.area(), area, "{id}");

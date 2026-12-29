@@ -181,7 +181,7 @@ Each check line must have a fingerprint of 64 hexadecimal digits.
 | Case | Gateway and target | What passes |
 | --- | --- | --- |
 | `full-check` | `gateway-main` on the planted and clean machines | Exit 1. One line for each check on each target, no more. Each check is `finding` with no reason on each planted machine, except those of `NOT_PLANTED`, which are `clean`. Each check is `clean` on each clean machine. The checks of `NEVER_CLEAN` are `finding` on every machine. The checks of `VARIANT_ONLY` are `clean` on the planted machines too, because only a variant plants them. The checks are those of the first clean machine's lines, which must be those of `CHECKS` in [src/inspect.rs](src/inspect.rs). The second call prints and exits as "The text form" says |
-| `clean-target` | `gateway-main`, `--target` the clean machine with `--profile baseline` | Exit 0, and each check is `clean`. The checks are those of `baseline` in the built-in library. The default profile of the range is `strict`, where the checks of `NEVER_CLEAN` are a `finding` |
+| `clean-target` | `gateway-main`, `--target` the clean machine with `--profile baseline` | Exit 0, and each check is `clean`. The checks are those of `baseline` in the built-in library, and the ones that they require. The default profile of the range is `strict`, where the checks of `NEVER_CLEAN` are a `finding` |
 | `host-key` | `gateway-main`. The scope file pins the clean machine's host key for the planted machine, `--target` the planted machine | Exit 1, and the one line is `refused` with no check and `host_key_mismatch` |
 | `helper-checksum` | `gateway-main`, `--target` the clean machine, whose helper has one more byte | Exit 1, and the one line is `refused` with `helper_checksum_mismatch`. The first helper is back at the end, with the same SHA-256 |
 | `helper-fails` | `gateway-changed`, `--target debian-planted` | Exit 1. `package-below-fixed` is `check_failed` with `read_failed`, and its one result for `seawall-range-broken` has `read_reason` `cannot_read`. Each other check has its state of `full-check` |
@@ -732,7 +732,7 @@ In this crate, a new check changes these lists:
 
 *   `CHECKS` in [src/inspect.rs](src/inspect.rs), for every check, sorted by id.
     `full-check` fails when it differs from the checks of a clean machine's lines.
-    `clean-target` takes its checks from the profile `baseline` of the built-in library instead.
+    `clean-target` takes its checks from the profile `baseline` of the built-in library instead, with the checks that they require.
     A unit test holds the ids of each expected file to it.
     The unit test `a_full_check` has the line count in its message, so change that number.
 *   `NOT_PLANTED` in the same file, for a check with `not_on_range` in `range/plants.toml` that no variant plants.

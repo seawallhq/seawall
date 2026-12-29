@@ -317,6 +317,7 @@ fn at_most_one_check_in_twenty_is_not_on_the_range() {
             "boot-apparmor-installed",
             "boot-fips-mode",
             "logging-journald-active",
+            "mount-dev-shm-separate",
             "pam-unix-present",
             "service-ssh-active",
             "ssh-pubkey-auth",
@@ -400,6 +401,25 @@ fn machine_selection() {
         );
     }
     let base = [
+        "mount-var-nodev",
+        "mount-var-nosuid",
+        "mount-var-log-nodev",
+        "mount-var-log-nosuid",
+        "mount-var-log-noexec",
+        "mount-var-log-audit-nodev",
+        "mount-var-log-audit-nosuid",
+        "mount-var-log-audit-noexec",
+        "mount-var-tmp-nodev",
+        "mount-var-tmp-nosuid",
+        "mount-var-tmp-noexec",
+        "mount-home-nodev",
+        "mount-home-nosuid",
+        "mount-tmp-nodev",
+        "mount-tmp-nosuid",
+        "mount-tmp-noexec",
+        "mount-dev-shm-nodev",
+        "mount-dev-shm-nosuid",
+        "mount-dev-shm-noexec",
         "ssh-password-login",
         "ssh-access-limited",
         "ssh-ciphers-fips",
@@ -666,12 +686,28 @@ fn machine_selection() {
             );
         }
     }
-    // The checks that only a variant plants have no base plant on a machine.
+    // The checks that only a variant plants have no base plant on a machine, but those of
+    // one-file-system, which also replaces the base plants of the options.
     // The variant comes before the first plant that writes an entry of an account file.
-    let at = base
+    let first_account = |ids: &[&str]| {
+        let mut ids = ids.iter();
+        ids.position(|id| *id == "accounts-password-shadowed")
+            .unwrap()
+    };
+    let at = first_account(&base);
+    let folders = ["var", "var-log", "var-log-audit", "var-tmp", "home", "tmp"];
+    let one_file_system: Vec<String> = folders
         .iter()
-        .position(|id| *id == "accounts-password-shadowed")
-        .unwrap();
+        .flat_map(|folder| {
+            let options = ["nodev", "nosuid", "noexec", "separate"].into_iter();
+            // No check of the catalogue asks for noexec on these two.
+            let all = !["var", "home"].contains(folder);
+            options
+                .filter(move |o| all || *o != "noexec")
+                .map(move |o| format!("mount-{folder}-{o}"))
+        })
+        .collect();
+    let one_file_system: Vec<&str> = one_file_system.iter().map(String::as_str).collect();
     for (variant, planted) in [
         ("ufw-allow-ssh", &["firewall-ufw-rate-limit"][..]),
         ("two-managers", &["firewall-one-manager"]),
@@ -685,13 +721,19 @@ fn machine_selection() {
             "pam-modules-off",
             &["pam-faillock-present", "pam-pwquality-present"],
         ),
+        ("one-file-system", &one_file_system),
     ] {
         for distribution in RELEASES {
+            // The image of Debian 13 has a tmpfs at /tmp.
+            let mut planted = planted.to_vec();
+            planted.retain(|id| distribution != "debian 13" || !id.starts_with("mount-tmp-"));
             let checks = checks_of(Role::Planted, distribution, Some(variant));
+            let mut base = order(distribution);
+            base.retain(|id| !planted.contains(id));
+            let at = first_account(&base);
             let end = at + planted.len();
-            let base = order(distribution);
             assert_eq!(checks[..at], base[..at], "{variant} {distribution}");
-            assert_eq!(checks[at..end], *planted, "{variant} {distribution}");
+            assert_eq!(checks[at..end], planted, "{variant} {distribution}");
             assert_eq!(checks[end..], base[at..], "{variant} {distribution}");
         }
     }
@@ -738,7 +780,7 @@ fn no_package_or_service_action_follows_an_odd_account_entry() {
     let library = built_in();
     let plants = range_plants(&library);
     let variants: BTreeSet<&str> = plants.plants().iter().filter_map(Plant::variant).collect();
-    assert_eq!(variants.len(), 7);
+    assert_eq!(variants.len(), 8);
     let machines = [(Role::Clean, None), (Role::Planted, None)]
         .into_iter()
         .chain(variants.iter().map(|v| (Role::Planted, Some(*v))));
@@ -888,6 +930,68 @@ fn values_of_the_kernel_settings_match_the_actions() {
                     })
                 };
                 assert_eq!(Some(got), value, "{role:?} {name}");
+            }
+        }
+    }
+}
+
+/// The values of the mounts are those of the actions, so an option and its value cannot differ. Each
+/// folder comes before the folders below it, and before a plant that writes a file below it or
+/// installs a package, because the mount would hide a file that is written while the folder is copied.
+#[test]
+fn values_and_order_of_the_mounts_match_the_actions() {
+    let library = built_in();
+    let plants = range_plants(&library);
+    for distribution in RELEASES {
+        for role in [Role::Planted, Role::Clean] {
+            let at = format!("{role:?} {distribution}");
+            let selected = plants.selected(role, distribution, None).unwrap();
+            // The options at each boot, by folder.
+            let mut mounts: BTreeMap<&str, String> = BTreeMap::new();
+            let mut others = false;
+            for action in selected.iter().flat_map(|(_, actions)| *actions) {
+                match action {
+                    Action::SecondDisk { folder, options } => {
+                        assert!(!others, "{at}: {folder} comes late");
+                        let words = ["bind"].into_iter();
+                        let words = words.chain(options.iter().map(String::as_str));
+                        let words = words.collect::<Vec<_>>().join(",");
+                        let below = |m: &&str| m.starts_with(&format!("{folder}/"));
+                        assert!(!mounts.keys().any(below), "{at}: {folder}");
+                        // The second plant of a folder changes nothing.
+                        let first = mounts.entry(folder).or_insert(words.clone());
+                        assert_eq!(*first, words, "{at}: {folder}");
+                    }
+                    Action::AppendLine { path, line } if path == "/etc/fstab" => {
+                        let fields: Vec<&str> = line.split(' ').collect();
+                        let options = fields[3].to_string();
+                        assert_eq!(mounts.insert(fields[1], options), None, "{at}: {line}");
+                    }
+                    Action::Systemctl { unit, .. } if unit == "systemd-remount-fs.service" => {}
+                    _ => others = true,
+                }
+            }
+            assert_eq!(mounts.len(), 7, "{at}");
+            for (plant, _) in &selected {
+                for value in plant.values() {
+                    if !matches!(value.key.fact, Fact::Mount | Fact::MountPersisted) {
+                        continue;
+                    }
+                    let folder = protocol::tables::mount_point_of(&value.key.words[0]).unwrap();
+                    let set = &mounts[folder];
+                    let got = match role {
+                        Role::Planted => value.planted.as_ref(),
+                        _ => value.clean.as_ref(),
+                    }
+                    .unwrap();
+                    if value.key.fact == Fact::MountPersisted {
+                        assert_eq!(got, set, "{at} {folder}");
+                    }
+                    for option in ["nodev", "nosuid", "noexec"] {
+                        let has = |text: &str| text.split([' ', ',']).any(|word| word == option);
+                        assert_eq!(has(got), has(set), "{at} {folder} {option}");
+                    }
+                }
             }
         }
     }
@@ -1300,7 +1404,6 @@ fn format_refusals() {
     };
     for name in [
         "chown",
-        "second_disk",
         "boot_kernel",
         "create_files",
         "move_aside",
@@ -1415,6 +1518,23 @@ fn format_refusals() {
         "planted[0].mode: needs four octal digits",
     );
     action("{ action = \"chmod\", path = \"/etc/x\" }", "missing field");
+    for (keys, expected) in [
+        (
+            "folder = \"/usr\", options = []",
+            "planted[0].folder: is not a folder",
+        ),
+        (
+            "folder = \"/tmp\", options = [\"ro\"]",
+            "planted[0].options: has a word that is not",
+        ),
+        (
+            "folder = \"/tmp\", options = [\"nodev\", \"nodev\"]",
+            "planted[0].options: has a word twice",
+        ),
+        ("folder = \"/tmp\"", "missing field"),
+    ] {
+        action(&format!("{{ action = \"second_disk\", {keys} }}"), expected);
+    }
     let set_field = |path: &str, name: &str, field: usize, value: &str| {
         format!(
             "{{ action = \"set_field\", path = \"{path}\", name = \"{name}\", field = {field}, value = \"{value}\" }}"
@@ -1514,15 +1634,15 @@ fn format_refusals() {
     );
     // Each built action loads.
     let all = format!(
-        "planted = [{}, {{ action = \"append_line\", path = \"/etc/x\", line = \"it's 100% $HOME\" }}, {{ action = \"systemctl\", verb = \"enable-now\", unit = \"a@b.service\" }}, {}, {{ action = \"install_package\", name = \"libde265-0\", version = \"1:1.0-1\" }}, {{ action = \"systemctl\", verb = \"mask-now\", unit = \"a.target\" }}, {{ action = \"systemctl\", verb = \"unmask\", unit = \"a.target\" }}, {{ action = \"remove_package\", name = \"ftp\" }}, {{ action = \"chmod\", path = \"/home/guest\", mode = \"1777\" }}, {}, {{ action = \"groupadd\", name = \"sugroup\" }}, {{ action = \"systemctl\", verb = \"disable-now\", unit = \"a.service\" }}, {{ action = \"remove\", path = \"/etc/x\" }}, {{ action = \"sysctl\", key = \"kernel.printk\", value = \"4 4 1 7\" }}, {{ action = \"modprobe\", module = \"usb-storage\" }}]\n{SSH_VALUES}",
+        "planted = [{{ action = \"second_disk\", folder = \"/var/log/audit\", options = [\"nosuid\"] }}, {}, {{ action = \"append_line\", path = \"/etc/x\", line = \"it's 100% $HOME\" }}, {{ action = \"systemctl\", verb = \"enable-now\", unit = \"a@b.service\" }}, {}, {{ action = \"install_package\", name = \"libde265-0\", version = \"1:1.0-1\" }}, {{ action = \"systemctl\", verb = \"mask-now\", unit = \"a.target\" }}, {{ action = \"systemctl\", verb = \"unmask\", unit = \"a.target\" }}, {{ action = \"remove_package\", name = \"ftp\" }}, {{ action = \"chmod\", path = \"/home/guest\", mode = \"1777\" }}, {}, {{ action = \"groupadd\", name = \"sugroup\" }}, {{ action = \"systemctl\", verb = \"disable-now\", unit = \"a.service\" }}, {{ action = \"remove\", path = \"/etc/x\" }}, {{ action = \"sysctl\", key = \"kernel.printk\", value = \"4 4 1 7\" }}, {{ action = \"modprobe\", module = \"usb-storage\" }}]\n{SSH_VALUES}",
         write("/etc/x", "0644", "root", "a"),
         useradd("guest", 2000, "/bin/sh", "empty"),
         set_field("/etc/shadow", "root", 2, "it's a $1 & text"),
     );
     let loaded = Plants::parse(&ssh_plant(&all), lib).unwrap();
-    assert_eq!(loaded.plants()[0].planted().len(), 15);
+    assert_eq!(loaded.plants()[0].planted().len(), 16);
     assert!(matches!(
-        &loaded.plants()[0].planted()[9],
+        &loaded.plants()[0].planted()[10],
         Action::SetField { path, name, field: 2, value }
             if path == "/etc/shadow" && name == "root" && value == "it's a $1 & text"
     ));

@@ -1273,6 +1273,17 @@ fn profile_checks(profile: &str) -> Vec<(String, Vec<ReadKey>)> {
         .collect()
 }
 
+/// The profile of the line of this check in a run of `baseline`: a check of `strict` runs only because
+/// a check of `baseline` requires it.
+fn profile_of_line(line: &Value) -> &'static str {
+    let id = line["outputs"]["check"].as_str().unwrap();
+    if profile_checks("baseline").iter().any(|(c, _)| c == id) {
+        "baseline"
+    } else {
+        "requirement"
+    }
+}
+
 /// The ids of the built-in checks of a profile in the order of their lines: id order, with a
 /// required check before the first check that requires it.
 fn line_order(profile: &str) -> Vec<String> {
@@ -1723,7 +1734,7 @@ fn check_of_a_target_with_findings() {
     );
     for line in &lines {
         assert_eq!(line["outputs"]["reason"], Value::Null);
-        assert_eq!(line["outputs"]["profile"], "baseline");
+        assert_eq!(line["outputs"]["profile"], profile_of_line(line));
         assert_eq!(line["inputs"]["request"]["target"], "web-1");
     }
     assert_batches(&server, 1);
@@ -1851,7 +1862,7 @@ fn a_helper_that_does_not_know_a_fact_leaves_the_checks_of_the_fact_open() {
     let gw = scope_gateway(Some(&strict_target(&server, "web-1")), Some(&key));
     let response = run_check(&mut gw.connect(), r#"{"op":"check"}"#);
     let lines = check_lines(&gw, &response);
-    assert_eq!(lines.len(), 264);
+    assert_eq!(lines.len(), 290);
     for line in &lines {
         let id = line["outputs"]["check"].as_str().unwrap();
         if has_own_state(id) {
@@ -2352,7 +2363,7 @@ fn the_scope_file_and_the_request_choose_the_profile() {
         json!([{"target": "web-1", "profile": "baseline"}])
     );
     for line in check_lines(&gw, &response) {
-        assert_eq!(line["outputs"]["profile"], "baseline");
+        assert_eq!(line["outputs"]["profile"], profile_of_line(&line));
         assert_eq!(line["inputs"]["request"]["profile"], "baseline");
     }
 }
@@ -2452,7 +2463,7 @@ fn check_reads_the_configuration_at_each_request() {
         &[("ssh-password-login", "finding")],
     );
 
-    let checks = profile_checks("baseline").len();
+    let checks = line_order("baseline").len();
     // The keys of fix_plan are not required.
     let deadline = format!("{}check_deadline_seconds = 60\n", feed_dir(&gw.dir));
     fs::write(&file, deadline).unwrap();
@@ -2489,7 +2500,7 @@ fn status_of_a_run_writes_no_line() {
                 "profile": "baseline",
                 "progress": "done",
                 "counts": {
-                    "clean": 195 - clean_exit(),
+                    "clean": 221 - clean_exit(),
                     "finding": 1 + clean_exit(),
                     "check_failed": 0,
                     "not_checked": 0,
@@ -2606,6 +2617,7 @@ fn report_gives_the_current_state_by_area_and_exposure() {
                 "firewall": counts(8, 0),
                 "kmod": counts(15, 0),
                 "logging": counts(10, 0),
+                "mounts": counts(26, 0),
                 "packages": counts(1, 0),
                 "pam": counts(21, 0),
                 "services": counts(36, 0),
@@ -2616,9 +2628,9 @@ fn report_gives_the_current_state_by_area_and_exposure() {
             },
             "by_exposure": {
                 "initial-access": counts_and_release(76, 1),
-                "privilege-escalation": counts(72, 0),
+                "privilege-escalation": counts(91, 0),
                 "detection": counts(26, 0),
-                "hardening": counts(88, 0),
+                "hardening": counts(95, 0),
             },
             "findings": findings_and_release("ssh-password-login"),
         }],
@@ -2682,9 +2694,9 @@ fn report_of_a_clean_target_exits_0() {
         report["targets"][0]["by_exposure"],
         json!({
             "initial-access": counts_and_release(65, 0),
-            "privilege-escalation": counts(58, 0),
+            "privilege-escalation": counts(77, 0),
             "detection": counts(21, 0),
-            "hardening": counts(51, 0),
+            "hardening": counts(58, 0),
         })
     );
     let findings = report["targets"][0]["findings"].as_array().unwrap();
@@ -2865,7 +2877,7 @@ fn a_second_check_during_a_run_is_refused_with_the_running_corr() {
     let results = client.send(&results_of(&corr, "web-1"));
     assert_eq!(
         results["lines"].as_array().unwrap().len(),
-        profile_checks("baseline").len()
+        line_order("baseline").len()
     );
     assert_eq!(server.commands(), ["inspect batch"]);
 }
@@ -2944,7 +2956,7 @@ fn a_stop_during_a_run_stops_it_between_two_targets() {
     assert_eq!(response["status"]["state"], "complete");
     assert_eq!(
         response["lines"].as_array().unwrap().len(),
-        2 * profile_checks("baseline").len()
+        2 * line_order("baseline").len()
     );
     assert_batches(&server, 3);
 }
@@ -3038,7 +3050,7 @@ fn an_interrupted_run_shows_a_target_with_missing_lines_as_partial() {
     // The lines of the checks of a profile, on a target with this `os_release`.
     let checked = |target, profile, os_release: Option<&str>| {
         let mut lines = vec![read(target)];
-        for (id, _) in profile_checks(profile) {
+        for id in line_order(profile) {
             let mut line = clean(target);
             line.2["check"] = json!(id);
             line.2["os_release"] = json!(os_release);
@@ -6687,7 +6699,7 @@ fn a_retest_goes_beside_a_check_and_stop_ends_both() {
     let key = random_key();
     let server = one_finding_server(&key);
     let gw = two_target_gateway(&key, &server);
-    let checks = profile_checks("baseline").len() as u64;
+    let checks = line_order("baseline").len() as u64;
     let clean_and_finding = |status: &Value, target: usize| {
         let counts = &status["targets"][target]["counts"];
         counts["clean"].as_u64().unwrap() + counts["finding"].as_u64().unwrap()
