@@ -4,7 +4,9 @@
 //! files of checks-library/, and [`Library::built_in`] loads them. A check lists its reads
 //! ([`Check::needed_reads`]), gives its state on a target from their outcomes
 //! ([`Check::evaluate`]) and the plan of a finding item ([`Check::plan`]). Each read compares
-//! the value of a fact with one [`Comparison`]. [`Library::profile`] gives the checks of the
+//! the value of a fact with one [`Comparison`]. A check with the key `evaluator` has no such reads: code of
+//! this crate compares the installed packages with the security data of crates/advisories, which the
+//! caller gives as an [`AdvisoryView`]. [`Library::profile`] gives the checks of the
 //! built-in profiles `baseline` and `strict`, and [`counts_as_accepted`] is the rule of "Exit
 //! codes". [`parse_profile`] checks a custom profile, and [`Library::resolve`] gives its checks.
 //! The types are in [`library`] and [`profile`] and re-exported here. [`tables`] holds the lists
@@ -34,8 +36,10 @@ pub use protocol::facts::Fact;
 pub use protocol::steps::{HEALTH_TYPES, HealthType as Health, STEP_TYPES, StepType};
 pub use protocol::tables::ACCOUNTS;
 
+mod advisory_checks;
 mod compare;
 pub mod draft;
+mod evaluators;
 mod format;
 pub mod library;
 pub mod mapping;
@@ -49,9 +53,9 @@ pub mod tables;
 pub use compare::{Comparison, Unexpected};
 pub use format::{FormatError, MAX_TOTAL_READS, valid_id};
 pub use library::{
-    Check, CheckLine, Context, Cover, Covers, Evaluation, Explanation, FindingItem, HealthSpec,
-    Library, NoPlan, PlanInputs, PlanSpec, ReadKey, ReadOutcome, Refs, RequirementState, State,
-    counts_as_accepted,
+    AdvisoryView, Check, CheckLine, Context, Cover, Covers, Evaluation, Explanation, FindingItem,
+    HealthSpec, Library, NoPlan, PlanInputs, PlanSpec, ReadKey, ReadOutcome, Refs,
+    RequirementState, State, Unanswered, counts_as_accepted,
 };
 pub use profile::{BuiltIn, CustomProfile, ProfileError, parse_profile};
 

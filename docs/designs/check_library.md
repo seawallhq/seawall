@@ -330,7 +330,6 @@ The change that builds a part of this table deletes its row.
 | The watch period | "Watch period" | not built yet |
 | The checks of the catalogue that "Overview" of [check_library_catalogue.md](check_library_catalogue.md) does not name as built, with their area files | "The areas" | not built yet |
 | A value of `shell_settings` that stays when an unknown line can change only another one, such as `TMOUT` before a line in root's `.bashrc` | "Facts" | not built yet |
-| The key `evaluator` | "Check format" | not built yet |
 | The current state in `status` without `corr` and its `exit`, in `fix_plan` and in the re-test timer | "Changes to the gateway's check flow", "Exit codes" | not built yet |
 | Exceptions, with the record kind `exception` | "Exit codes", "Record" | not built yet |
 | Lines of the states `not_started`, `watch_passed` and `watch_failed`, and with `placed.files` | "Record" | not built yet |
@@ -2200,7 +2199,9 @@ The area-file format of this section does not change with it.
 The gateway loads `Library::built_in()` at start, evaluates each check with `Check::evaluate` and builds each plan with `Check::plan`.
 A run of `check` marks a required check outside the target's profile with the profile `requirement`.
 The loader takes the keys `refs` and `refs_reason` of a check.
-It refuses the key `evaluator` as unknown, and the step types and table keys that "Staging" names as refused.
+It refuses the step types and table keys that "Staging" names as refused.
+`evaluators.rs` holds the closed list of the key `evaluator`, and `advisory_checks.rs` the three evaluators of [check_library_advisories.md](check_library_advisories.md).
+No shipped check uses an evaluator yet.
 `src/tables.rs` holds the lists that a check repeats in its area file, `MANAGEMENT_PORTS` and `expected_listeners`, which gives the units of a family, and its tests hold the area files equal to them.
 A test there also fails when a check reads a unit that has no row in `crates/protocol/src/names.rs`.
 It also holds `SUPPORTED_RELEASES`, the ends of support that the comparison `support_ended` reads, and a test holds each release that a check lists to a row of it.
@@ -2306,7 +2307,11 @@ The keys:
     `firewall_default_drop`, every non-local listening TCP port missing from the list.
     Every other step type, none.
 *   `advice` is 1 to 600 characters in Seawall's own words: what a person does about a human-only finding, or what can break for a reversible one.
-*   `evaluator` replaces `read` for the three advisory checks whose logic is code in `crates/checks`, from a closed list defined in [check_library_advisories.md](check_library_advisories.md).
+*   `evaluator` replaces `read` for a check whose logic is code in `crates/checks`.
+    Its closed list has `advisories_below_fixed`, `ubuntu_pro_only` and `kernel_reboot_pending`, which [check_library_advisories.md](check_library_advisories.md) defines.
+    The loader refuses an unknown name, and `evaluator` beside `read` or beside a `combine` of the check itself.
+    A `combine` of `[defaults]` has no effect on such a check.
+    A check with neither `read` nor `evaluator` is refused too, and so is a pattern such as `debian *` with an evaluator.
 *   `refs` and `refs_reason` say why no benchmark mapping lists the check.
     "Mapping files" of [check_library_profiles.md](check_library_profiles.md) defines them.
     `[defaults]` refuses both.
@@ -2518,7 +2523,8 @@ A read is complete or failed, and partial only when the helper cuts the entry of
 *   **A deadline per target.** `check_deadline_seconds` (default 900) bounds one target, connection included.
     When it passes, the gateway closes the channel, and every check whose reads did not all arrive is `check_failed` with `deadline`.
     The batch's own deadline (280 seconds) and the channel timeout (300 seconds with `scan`, 120 without) keep a normal batch well inside it.
-*   **Evidence rule.** A check is `clean` only when every read it needs arrived complete and, for advisory checks, the data is fresh.
+*   **Evidence rule.** A check is `clean` only when every read it needs arrived complete and, for a check that compares with advisory data, the data is fresh and has an answer for every installed package.
+    `kernel-reboot-pending` needs no advisory data.
     Partial evidence can still prove `finding`: a scan class with a line, one failing read of a multi-read check with `combine = "any"`, or with `first-and-any` the first read and one other read.
     In `crates/checks`, a partial value proves a finding only through `has_line`, `any_line`, `duplicate_field` or `not_empty`, on its lines before the last, since the cut falls in the last line.
     With `module_line`, an argument on such a line of a partial stack also proves a finding of another comparison, such as `int_above`.

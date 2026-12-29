@@ -2039,9 +2039,12 @@ Crate order, each depending only on those before it: `evidence`.
 *   `crates/checks/src/library.rs` (Create): the library API of [check_library.md](check_library.md) "Check format": `Library::built_in`, `Library::parse_area`, `Library::profile`, `Library::resolve`, `Library::check`, `Check::needed_reads`, `Check::evaluate`, `Check::plan` and `counts_as_accepted`.
 *   `crates/checks/src/format.rs` (Create): the area-file format, its refusals and `FormatError`.
 *   `crates/checks/src/compare.rs` (Create): the comparisons of "Check format" and the value forms that each fits.
+*   `crates/checks/src/evaluators.rs` (Create): the closed list of the key `evaluator`, with the reads and the item keys of each name.
+*   `crates/checks/src/advisory_checks.rs` (Create): the three evaluators of [check_library_advisories.md](check_library_advisories.md), which compare the installed packages with the security data and the installed kernels with the running one.
 *   `crates/checks/src/areas.txt` (Create): the names of the areas, one per line.
 *   `crates/checks/build.rs` (Create): embeds `checks-library/<area>.toml` for each area of `src/areas.txt` whose file exists.
 *   `crates/checks/tests/format_tests.rs` (Create): each refused form of the area format, an area file with `[defaults]` and an override, the closed lists against "Closed lists", and the "Status" cells of the tables of [check_library.md](check_library.md).
+*   `crates/checks/tests/advisory_checks_tests.rs` (Create): the evaluators on package lists, with advisory data in each state, incomplete reads, packages without an answer and the limits.
 *   `crates/checks/README.md` (Create): the files of the crate, its test command and its design sections.
 *   `checks-library/ssh.toml` (Create): the check `ssh-password-login`.
 *   `checks-library/accounts.toml` (Create): the check `default-account-unlocked`.

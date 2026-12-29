@@ -16,6 +16,7 @@ use serde::Deserialize;
 
 use crate::Class;
 use crate::compare::Comparison;
+use crate::evaluators::Evaluator;
 use crate::library::{
     Check, Combine, Explanation, Fix, ModuleLine, PAM_FAILLOCK, Read, ReadKey, Refs, covers,
     pattern_id,
@@ -88,8 +89,10 @@ pub enum FormatError {
     /// `profiles` is missing, empty, repeats a value, holds a value other than `baseline` and
     /// `strict`, or lacks `strict`.
     BadProfiles(String),
-    /// `read` holds no read or more than 8.
+    /// `read` is missing in a check without `evaluator`, or holds no read or more than 8.
     BadReads(String),
+    /// `evaluator` is not a known evaluator, or stands beside `read` or a `combine` of the check.
+    BadEvaluator(String),
     /// `finding_when` or an entry of `finding_when_by_distribution` is not one comparison, or
     /// does not fit the value form of the fact, or names a distribution that the check does not
     /// list, a pattern, or a minor release such as `rocky 9.9`.
@@ -142,6 +145,7 @@ impl fmt::Display for FormatError {
             | Self::BadDistributions(m)
             | Self::BadProfiles(m)
             | Self::BadReads(m)
+            | Self::BadEvaluator(m)
             | Self::BadComparison(m)
             | Self::BadUnsetIs(m)
             | Self::BadModuleLine(m)
@@ -210,7 +214,8 @@ struct RawCheck {
     exposure: Option<String>,
     distributions: Option<Vec<String>>,
     profiles: Option<Vec<String>>,
-    read: Vec<RawRead>,
+    read: Option<Vec<RawRead>>,
+    evaluator: Option<String>,
     combine: Option<String>,
     retest: Option<String>,
     requires: Option<Vec<String>>,
@@ -491,39 +496,44 @@ fn parse_check(area: &str, defaults: &RawDefaults, raw: RawCheck) -> Result<Chec
         .or_else(|| defaults.profiles.clone())
         .ok_or_else(|| FormatError::BadProfiles(at.key("profiles", "missing")))?;
     check_profiles(&at, &profiles)?;
-    if raw.read.is_empty() || raw.read.len() > MAX_READS {
-        return Err(FormatError::BadReads(at.key(
-            "read",
-            format_args!("needs 1 to {MAX_READS} reads, not {}", raw.read.len()),
-        )));
-    }
-    let mut reads = Vec::new();
-    for (i, read) in raw.read.into_iter().enumerate() {
-        reads.push(parse_read(
-            &at,
-            &format!("read[{i}]"),
-            &distributions,
-            read,
-        )?);
-    }
+    let combine = raw.combine.as_deref();
+    let (reads, combine, evaluator) = match raw.evaluator {
+        Some(name) => {
+            let evaluator = parse_evaluator(&at, &name, raw.read.is_some(), combine.is_some())?;
+            // The evaluator joins its reads itself, so a `combine` of `[defaults]` has no effect.
+            (Vec::new(), Combine::Any, Some(evaluator))
+        }
+        None => {
+            let reads = parse_reads(&at, &distributions, raw.read.unwrap_or_default())?;
+            let combine = parse_combine(
+                &at,
+                combine.or(defaults.combine.as_deref()).unwrap_or("any"),
+            )?;
+            if combine == Combine::FirstAndAny && reads.len() < 2 {
+                return Err(FormatError::BadCombine(
+                    at.key("combine", "first-and-any needs two or more reads"),
+                ));
+            }
+            (reads, combine, None)
+        }
+    };
     // A release that nobody tested can print another value for any other fact.
+    let other_fact = match evaluator {
+        Some(evaluator) => evaluator.needed_reads(),
+        None => reads.iter().map(|read| read.key.clone()).collect(),
+    }
+    .into_iter()
+    .find(|key| key.fact != Fact::OsRelease);
     if let Some(pattern) = distributions.iter().find(|d| pattern_id(d).is_some())
-        && let Some(read) = reads.iter().find(|r| r.key.fact != Fact::OsRelease)
+        && let Some(key) = other_fact
     {
         return Err(FormatError::BadDistributions(at.key(
             "distributions",
             format_args!(
                 "{pattern:?} needs a check that reads only os_release, not {}",
-                read.key.fact.name()
+                key.fact.name()
             ),
         )));
-    }
-    let combine = raw.combine.or_else(|| defaults.combine.clone());
-    let combine = parse_combine(&at, combine.as_deref().unwrap_or("any"))?;
-    if combine == Combine::FirstAndAny && reads.len() < 2 {
-        return Err(FormatError::BadCombine(
-            at.key("combine", "first-and-any needs two or more reads"),
-        ));
     }
     let retest = raw
         .retest
@@ -542,6 +552,7 @@ fn parse_check(area: &str, defaults: &RawDefaults, raw: RawCheck) -> Result<Chec
         distributions,
         profiles,
         reads,
+        evaluator,
         combine,
         retest,
         requires: raw.requires.unwrap_or_default(),
@@ -550,6 +561,42 @@ fn parse_check(area: &str, defaults: &RawDefaults, raw: RawCheck) -> Result<Chec
         refs,
         explanation,
     })
+}
+
+/// The evaluator of a check, which takes the place of `read` and `combine`.
+fn parse_evaluator(
+    at: &At<'_>,
+    name: &str,
+    has_read: bool,
+    has_combine: bool,
+) -> Result<Evaluator, FormatError> {
+    let refused = |detail: String| FormatError::BadEvaluator(at.key("evaluator", detail));
+    let evaluator =
+        Evaluator::from_name(name).ok_or_else(|| refused(format!("unknown evaluator {name:?}")))?;
+    for (key, is_there) in [("read", has_read), ("combine", has_combine)] {
+        if is_there {
+            return Err(refused(format!("a check with an evaluator takes no {key}")));
+        }
+    }
+    Ok(evaluator)
+}
+
+/// The reads of a check without an evaluator.
+fn parse_reads(
+    at: &At<'_>,
+    distributions: &[String],
+    raw: Vec<RawRead>,
+) -> Result<Vec<Read>, FormatError> {
+    if raw.is_empty() || raw.len() > MAX_READS {
+        return Err(FormatError::BadReads(at.key(
+            "read",
+            format_args!("needs 1 to {MAX_READS} reads, not {}", raw.len()),
+        )));
+    }
+    raw.into_iter()
+        .enumerate()
+        .map(|(i, read)| parse_read(at, &format!("read[{i}]"), distributions, read))
+        .collect()
 }
 
 /// The explanation of a check: `problem`, `means` and `why` together, or none of the four keys. Each

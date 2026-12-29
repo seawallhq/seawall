@@ -675,6 +675,47 @@ fn area_reads() {
 }
 
 #[test]
+fn area_evaluator() {
+    // `combine` of the defaults needs two reads, and an evaluator has none of its own.
+    let area = |keys: &str| {
+        format!(
+            "[defaults]\narea = \"packages\"\ncombine = \"first-and-any\"\n\n[[check]]\n\
+             id = \"a-check\"\ntitle = \"A check\"\nclass = \"human-only\"\n\
+             exposure = \"hardening\"\nprofiles = [\"strict\"]\nadvice = \"Some advice.\"\n{keys}\n"
+        )
+    };
+    let debian = "distributions = [\"debian 13\"]";
+    let pro = "evaluator = \"ubuntu_pro_only\"";
+    let reboot = "evaluator = \"kernel_reboot_pending\"";
+    let library = Library::parse_area("packages", &area(&format!("{debian}\n{reboot}"))).unwrap();
+    let reads = library.check("a-check").unwrap().needed_reads();
+    let facts: Vec<Fact> = reads.iter().map(|read| read.fact).collect();
+    assert_eq!(facts, [Fact::PackageVersions, Fact::KernelRelease]);
+    let read = "read = [{ fact = \"package_versions\", finding_when = { any_line = { 6 = { \
+                not_equals = \"installed\" } } } }]";
+    let kind = |keys: &str, key: &str| {
+        let names = ["packages: a-check: ", &format!("{key}: ")];
+        area_refused("packages", &area(keys), &names)
+    };
+    for keys in [
+        "evaluator = \"ubuntu_pro\"".to_string(),
+        format!("{pro}\n{read}"),
+        format!("{pro}\nread = []"),
+        format!("{pro}\ncombine = \"any\""),
+    ] {
+        let error = kind(&format!("{debian}\n{keys}"), "evaluator");
+        assert!(matches!(error, FormatError::BadEvaluator(_)), "{keys}");
+    }
+    let error = kind(
+        &format!("distributions = [\"debian *\"]\n{pro}"),
+        "distributions",
+    );
+    assert!(matches!(error, FormatError::BadDistributions(_)));
+    let error = kind(debian, "read");
+    assert!(matches!(error, FormatError::BadReads(_)));
+}
+
+#[test]
 fn area_fact_and_argument() {
     let text = with(
         SSH_AREA,
@@ -2156,11 +2197,6 @@ fn area_explanation() {
 #[test]
 fn area_unknown_keys() {
     for (from, to, key) in [
-        (
-            "advice = \"Confirm",
-            "evaluator = \"advisories_below_fixed\"\nadvice = \"Confirm",
-            "evaluator",
-        ),
         (
             "exposure = \"initial-access\"\n",
             "exposure = \"initial-access\"\nseverity = \"high\"\n",

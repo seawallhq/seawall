@@ -58,6 +58,7 @@ fn state(check: &Check, distribution: &str, values: &[(ReadKey, Option<String>)]
         reads: &reads,
         requirements: &requirements,
         today: TODAY,
+        advisories: None,
     });
     if evaluation.state == State::CheckFailed {
         assert_eq!(
