@@ -250,6 +250,14 @@ mod tests {
             let text = format!("Include {base}/ssh/{part}/*.conf\n");
             assert!(judged_in(&text).is_err(), "{part}");
         }
+        // systemd replaces the folder behind the link, so an `Include` by its real name is out of sight too.
+        std::os::unix::fs::symlink("ssh", dir.join("tmp")).unwrap();
+        let link = format!("{base}/tmp");
+        for name in ["ssh", "tmp"] {
+            let text = format!("Include {base}/{name}/a.conf\n");
+            let host = Fake::new().file(SSHD_CONFIG, &text);
+            assert!(in_sight(&host, &mounted, &[&link]).is_err(), "{name}");
+        }
         std::fs::remove_dir_all(&dir).unwrap();
         // A folder below the one of an automounter, which is mounted already. /usr/lib is a real folder.
         let map = format!(

@@ -1,8 +1,16 @@
 # helper
 
-This folder holds the install files of `seawall-helper` and the checksums of its binaries. The helper is the one program of Seawall on a target. The accounts of the SSH keys start it with no rights of root. The service for the account fix runs it as root. The one for the SSH fix also runs it as root, but with fewer rights. The one for the firewall fix runs it as `seawall-fix-firewall` with only `CAP_NET_ADMIN`. The service for the checks has no right of root. It implements "The helper" and "2. `helper/`" of [docs/designs/seawall.md](../docs/designs/seawall.md).
+This folder holds the install files of `seawall-helper` and the checksums of its binaries. The helper is the one program of Seawall on a target. The accounts of the SSH keys start it with no rights of root.
 
-The helper is a static Rust binary, one for each architecture: `seawall-helper-x86_64` and `seawall-helper-aarch64`. Its source is [crates/helper](../crates/helper/README.md), and "The Rust helper" in [docs/designs/check_library.md](../docs/designs/check_library.md) gives its design. It has the modes `inspect`, `apply`, `confirm`, `reverse`, `load-tables` and `load-ruleset`, and [install.md](install.md) lists their arguments and exit codes. The modes `ask` and `serve` are the two ends of the way in, which "The way in" there describes. The undo timers of the SSH fix and the firewall fix run the mode `undo`.
+The service for the account fix runs it as root. The one for the SSH fix also runs it as root, but with fewer rights.
+
+The one for the firewall fix runs it as `seawall-fix-firewall` with only `CAP_NET_ADMIN`. The service for the checks has no right of root. This folder implements "The helper" and "2. `helper/`" of [docs/designs/seawall.md](../docs/designs/seawall.md).
+
+The helper is a static Rust binary, one for each architecture: `seawall-helper-x86_64` and `seawall-helper-aarch64`. Its source is [crates/helper](../crates/helper/README.md), and "The Rust helper" in [docs/designs/check_library.md](../docs/designs/check_library.md) gives its design.
+
+It has the modes `inspect`, `apply`, `confirm`, `reverse`, `load-tables` and `load-ruleset`, and [install.md](install.md) lists their arguments and exit codes. The modes `ask` and `serve` are the two ends of the way in, which "The way in" there describes.
+
+The undo timers of the SSH fix and the firewall fix run the mode `undo`.
 
 ## Files
 
@@ -46,6 +54,8 @@ The binaries go to `target/helper/seawall-helper-x86_64` and `target/helper/seaw
 cargo test -p helper --locked
 ```
 
-`scripts/tests/test_helper_units.sh` checks the directives of the sockets, the services, the boot unit and the drop-ins. It runs the commands of both drop-ins with stubs. It refuses a start order that can make a cycle at boot, and a dependency on the state of `nftables.service`. It also checks that the install steps, the test range and the uninstall commands use the same paths. The uninstall commands must close the sockets and wait for the fixes before they stop a timer. The sockets of the two guards must stay open until the last undo has ended.
+`scripts/tests/test_helper_units.sh` checks the directives of the sockets, the services, the boot unit and the drop-ins. It runs the commands of both drop-ins with stubs. It refuses a start order that can make a cycle at boot, and a dependency on the state of `nftables.service`. It also checks that the install steps, the test range and the uninstall commands use the same paths.
+
+The uninstall commands must close the sockets and wait for the fixes before they stop a timer. The sockets of the two guards must stay open until the last undo has ended.
 
 `crates/helper/tests/units.rs` compares the units of the SSH fix, of the firewall fix and of their undos with the rights in the recipes. One right more or less in a unit fails the test.

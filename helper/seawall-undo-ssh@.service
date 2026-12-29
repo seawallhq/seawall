@@ -4,7 +4,8 @@
 # mode 0644. Nobody enables or starts it by hand. helper/install.md has the steps.
 #
 # It has the limits of seawall-fix-ssh@.service, which says why each one is here. A test compares the two
-# files.
+# files. A mount that systemd did not make read-only stops the fix, but not this undo. The undo writes it into
+# the journal.
 #
 # There is no RuntimeMaxSec=, because nothing starts an undo again. It waits for the lock of another run
 # for as long as that takes. After that, the helper ends its wait for sshd after 120 seconds.

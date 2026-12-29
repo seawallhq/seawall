@@ -154,7 +154,9 @@ for account in seawall-check seawall-files seawall-read-ssh seawall-fix-firewall
 done
 ```
 
-The service that reads the facts runs as `seawall-check`, the file reader as `seawall-files` and the SSH reader as `seawall-read-ssh`. The firewall fix and its undo run as `seawall-fix-firewall`. The SSH fix and the account fix run as root, so they need no account here. "The way in" below describes the services. Step 4 makes one more account, for the firewall reader. The accounts have no password, no login shell and no key, so nobody can log in to them.
+The service that reads the facts runs as `seawall-check`, the file reader as `seawall-files` and the SSH reader as `seawall-read-ssh`. The firewall fix and its undo run as `seawall-fix-firewall`. The SSH fix and the account fix run as root, so they need no account here. "The way in" below describes the services.
+
+Step 4 makes one more account, for the firewall reader. The accounts have no password, no login shell and no key, so nobody can log in to them.
 
 Never add one of them to a group, and never run anything else as one of them. The services check their own rights and groups at each start, but they cannot see another process.
 
@@ -221,9 +223,13 @@ If the folder does not exist, or if it holds only `.lock`, `ssh`, `account` and 
     ```
 
 6.  Install the binary as above, then do "Install the firewall boot unit" again.
-7.  If one of the accounts `seawall-check`, `seawall-files`, `seawall-read-ssh` and `seawall-fix-firewall` does not exist yet, run the last command block of step 2. It does not change an account that exists. Then do step 4 of this guide. It makes the folders of the SSH fix and of the firewall fix, gives the second ones to `seawall-fix-firewall`, and installs the sockets and the services. If `dbus` is not installed, install it with `apt-get install dbus`.
+7.  If one of the accounts `seawall-check`, `seawall-files`, `seawall-read-ssh` and `seawall-fix-firewall` does not exist yet, run the last command block of step 2. It does not change an account that exists. Then do step 4 of this guide.
 
-    Between step 6 and the end of this step, each check, each SSH fix and each firewall fix fails. The reason is `sandbox_missing` when the new helper still has the old unit. When only the sockets of the two new readers are missing, the reason is `cannot reach` with the name of the socket. A start or a reload of `nftables.service` in this time can leave the confirmed tables out, with the reason `has another owner`. After step 4, `systemctl restart seawall-firewall.service` loads them.
+    Step 4 makes the folders of the SSH fix and of the firewall fix, and gives the second ones to `seawall-fix-firewall`. It also installs the sockets and the services. If `dbus` is not installed, install it with `apt-get install dbus`.
+
+    Between step 6 and the end of this step, each check, each SSH fix and each firewall fix fails. The reason is `sandbox_missing` when the new helper still has the old unit. When only the sockets of the two new readers are missing, the reason is `cannot reach` with the name of the socket.
+
+    A start or a reload of `nftables.service` in this time can leave the confirmed tables out, with the reason `has another owner`. After step 4, `systemctl restart seawall-firewall.service` loads them.
 8.  Give the two accounts login folders that root owns:
 
     ```sh
@@ -250,7 +256,13 @@ You can run each of steps 6 to 11 again after a failure. Until `usermod -d` has 
 If you install the new helper first, each old plan stays as it is on the target. The old version decides what happens then:
 
 *   A version that kept all state in one folder: the new helper does not find the saved state. An old timer reverses nothing. `confirm` and `reverse` exit 1 with `no applied step for <plan id>`. To repair this, do "Go back to an earlier helper" below, then start again at step 2.
-*   A version with the three folders: the new helper reads the saved state there. The timer and `reverse` still work, and so does `confirm` of an account plan. An SSH plan can fail in one way and a firewall plan in two. First, `confirm` of both kinds does not know the timer that the old helper started. It exits 0 and does not stop the timer, which later undoes the confirmed fix. So reverse such a plan and make a new one. Second, a firewall plan that nobody confirmed can have no folder `/etc/seawall-target/nftables/`, because an earlier `apply` with a guard delay did not make it. A `reverse` of that plan, by the timer or by hand, deletes the table, keeps the saved state and exits 2. To finish the plan, make the empty folder and run `reverse` again, with the commands in "The saved states, the lock and the timers".
+*   A version with the three folders: the new helper reads the saved state there. The timer and `reverse` still work, and so does `confirm` of an account plan.
+
+    An SSH plan can fail in one way and a firewall plan in two. First, `confirm` of both kinds does not know the timer that the old helper started. It exits 0 and does not stop the timer, which later undoes the confirmed fix. So reverse such a plan and make a new one.
+
+    Second, a firewall plan that nobody confirmed can lack the folder `/etc/seawall-target/nftables/`. An earlier `apply` with a guard delay did not make it.
+
+    A `reverse` of that plan, by the timer or by hand, deletes the table, keeps the saved state and exits 2. To finish the plan, make the empty folder and run `reverse` again. The commands are in "The saved states, the lock and the timers".
 
 The wait before step 5 is for copies of used signed plans. The old state holds the used nonces, which refuse a copy, and step 5 removes them. After step 5, a copy can run once more until its `not-after` time. Only somebody who holds the executor or the write key can send it.
 
@@ -638,15 +650,17 @@ An SSH key of Seawall reaches the sockets of its account and nothing else. The f
 | `guard-ssh.sock` | Root | `seawall-guard-ssh@.service` | The calls of systemd for the undo timer of an SSH fix, and a reload of the SSH server |
 | `guard-firewall.sock` | `seawall-fix-firewall` and root | `seawall-guard-firewall@.service` | The calls of systemd that a firewall fix and its undo need |
 
-Each of the three fix sockets also takes `confirm` and `reverse`. `ask` picks the socket of the kind that has the name of the plan in `/var/lib/seawall-pending`, and `fix-account.sock` for a plan with no name. Only that service sees the saved states of every kind.
+Each of the three fix sockets also takes `confirm` and `reverse`. `ask` picks the socket of the kind that has the name of the plan in `/var/lib/seawall-pending`. For a plan with no name, it picks `fix-account.sock`. Only that service sees the saved states of every kind.
 
 `ask inspect helper_checksum` uses no socket, because every account can read the helper file. So `seawall-write` gets this fact too, which the executor reads before each mode.
 
-A stolen write key still needs a signed plan for each `apply`. The service of the account fix, the two guards and `seawall-check-root@.service` run as root with every right of root. The sockets do not limit a fault in the helper there. The service of the SSH fix runs as root with fewer rights. Both the SSH fix and the account fix stay as strong as root.
+A stolen write key still needs a signed plan for each `apply`. The service of the account fix, the two guards and `seawall-check-root@.service` run as root with every right of root. The sockets do not limit a fault in the helper there.
+
+The service of the SSH fix runs as root with fewer rights. Both the SSH fix and the account fix stay as strong as root.
 
 ### The service of the SSH fix
 
-This fix stays as strong as root, because who writes the configuration of the SSH server can let anyone log in as root. The limits of `seawall-fix-ssh@.service` hold a fault in the helper to the SSH fix. They do not make a service harmless that somebody took over.
+This fix stays as strong as root. A person who writes the configuration of the SSH server can let anyone log in as root. The limits of `seawall-fix-ssh@.service` hold a fault in the helper to the SSH fix. They do not make a service harmless that somebody took over.
 
 The service runs as root with one capability, `CAP_BLOCK_SUSPEND`. The fix does not use it. It is a mark that keeps other services of root from looking into this one. The service can write only in these places:
 
@@ -654,7 +668,9 @@ The service runs as root with one capability, `CAP_BLOCK_SUSPEND`. The fix does 
 *   The folder `ssh` in `/var/lib/seawall-target` and in `/var/lib/seawall-pending`
 *   A `/tmp` and a `/var/tmp` of its own, which systemd removes at the end
 
-The service sees the mounts that the server has when the service starts. A mount that comes later does not reach it. The service cannot see a folder behind an automount that is not mounted at the start. Before Linux 6.19, a lookup there can still make the server mount the folder. The lookup then waits for that mount.
+The service sees the mounts that the server has when the service starts. A mount that comes later does not reach it.
+
+The service cannot see a folder behind an automount that is not mounted at the start. Before Linux 6.19, a lookup there can still make the server mount the folder. The lookup then waits for that mount.
 
 It sees no other process, no socket of root in `/run` and no saved state of another kind. It cannot reach systemd, so it asks `seawall-guard-ssh@.service`. That service starts and stops the undo timer of one plan, reads its state, and reloads the SSH server. It makes the names of the units itself and takes no other call.
 
@@ -669,7 +685,9 @@ These rights stay:
 *   They can put names into `/var/lib/seawall-pending/ssh`. With the name of an account or firewall plan, they get the `confirm` or `reverse` of that plan and can answer it.
 *   They can stop the undo timer of each SSH fix, and reload the SSH server.
 
-The service cannot signal, slow or look into another process, and it cannot lock a file that others need. The unit refuses the system calls that do only that. It also refuses each call that the systemd of the server does not know. `fcntl`, `ioctl`, `prlimit` and `prctl` reach another process with one of their arguments, and `flock` locks files. For these calls, the helper sets a filter of its own, and the programs that it starts keep it. The filter refuses `flock`. It allows only the arguments of the other four that `sshd` and the helper need.
+The service cannot signal, slow or look into another process, and it cannot lock a file that others need. The unit refuses the system calls that do only that. It also refuses each call that the systemd of the server does not know.
+
+`fcntl`, `ioctl`, `prlimit` and `prctl` reach another process with one of their arguments, and `flock` locks files. For these calls, the helper sets a filter of its own, and the programs that it starts keep it. The filter refuses `flock`. It allows only the arguments of the other four that `sshd` and the helper need.
 
 A process with this filter can take no lock. So the service takes the lock of the helper first, then sets the filter, and only then reads the request. This has two effects:
 
@@ -691,7 +709,7 @@ These limits stay:
 *   `apply` does not see a mount that somebody makes over a folder of the SSH configuration while the service runs.
 *   `confirm`, `reverse` and the undo do not follow the `Include` lines, so that they can always put the earlier file back.
 *   `sshd` in the service does not find a `HostKey` file that is out of sight. When it finds no other host key, `sshd -t` fails and `apply` puts the earlier file back.
-*   `sshd -t` can wait for a server on the network. The configuration can name a folder of that server, or a host name. After 120 seconds, the helper stops the wait and takes it as a failure. The undo has put the earlier file back by then. It exits 2 and does not reload the SSH server.
+*   `sshd -t` can wait for a server on the network, because the configuration can name a folder of that server or a host name. After 120 seconds, the helper takes the wait as a failure. The undo has put the earlier file back by then. It exits 2 and does not reload the SSH server.
 
 A host name in `ListenAddress` needs `/etc/resolv.conf`. When that is a link to another file in `/run` than the two of `systemd-resolved`, the service resolves no name.
 
@@ -699,7 +717,9 @@ When `/etc/ssh/sshd_config.d/00-seawall.conf` exists and does not belong to `roo
 
 While a fix waits for its `confirm`, somebody can add a closed drop-in that belongs to another account. `sshd -t` in the undo cannot read that file. The undo then puts the earlier file back, but it exits 2 and does not reload the SSH server. Run `/usr/local/sbin/seawall-helper reverse <plan id>` as root.
 
-An update can bring an `sshd` that needs a system call that the filter refuses. `sshd -t` then fails in the service. `apply` puts the earlier file back and exits 2 before the reload. The undo and a `reverse` over SSH also put the file back and exit 2. They do not reload the SSH server. The server then still runs with the setting of the fix, and the saved state stays. Run `/usr/local/sbin/seawall-helper reverse <plan id>` as root, which has no such filter.
+An update can bring an `sshd` that needs a system call that the filter refuses. `sshd -t` then fails in the service. `apply` puts the earlier file back and exits 2 before the reload.
+
+The undo and a `reverse` over SSH also put the file back and exit 2. They do not reload the SSH server. The server then still runs with the setting of the fix, and the saved state stays. Run `/usr/local/sbin/seawall-helper reverse <plan id>` as root, which has no such filter.
 
 Before it reads a request, the service checks its own limits. The undo does the same before it changes anything. When a limit is missing, the reason is `sandbox_missing: <what>`. The service checks these points:
 
@@ -709,7 +729,9 @@ Before it reads a request, the service checks its own limits. The undo does the 
 *   No later mount of the server can arrive, and each line of the list of mounts can be read.
 *   Three of the calls that the filter of the helper must refuse fail.
 
-systemd starts a service also when it cannot make a mount of the server read-only, such as a network folder that gives an error. A fix stops there. The undo goes on, because it only puts the earlier file back. Its journal then has the line `<folder> is not read-only. The undo goes on`.
+systemd starts a service also when it cannot make a mount of the server read-only. A network folder that gives an error is an example. A fix stops there.
+
+The undo goes on, because it only puts the earlier file back. Its journal then has the line `<folder> is not read-only. The undo goes on`.
 
 After `sandbox_missing`, do step 4 again. Then look for a drop-in with `systemctl cat seawall-fix-ssh@.service seawall-undo-ssh@.service`. An undo that stopped this way does not run again, so run `/usr/local/sbin/seawall-helper reverse <plan id>` as root.
 
@@ -2062,7 +2084,9 @@ The test range has virtual machines of Debian 12 and Ubuntu 22.04. On Debian 11 
 The limits on Debian 11 and Ubuntu 20.04 are:
 
 *   The firewall fix does not work there, and it leaves the firewall as it was. On Debian 11, the service answers `sandbox_missing`. On Ubuntu 20.04, `nft` 0.9.3 loads no rules inside the service. `apply` sees that the table is missing and exits 1. Seawall plans no firewall fix for these releases, because no check for it runs on them.
-*   The service of the SSH fix has not run on either release. On Ubuntu 20.04 it cannot work, because systemd 245 does not know `@known`, the first group of its filter. The service then ends before it reads a request and changes nothing. The undo timer of an SSH fix cannot undo anything there either. So never apply an SSH fix by hand on Ubuntu 20.04. If one is there, run `/usr/local/sbin/seawall-helper reverse <plan id>` as root, which does not use the service. Seawall plans no SSH fix for these releases, because no check for it runs on them.
+*   The service of the SSH fix has not run on either release. On Ubuntu 20.04 it cannot work, because systemd 245 does not know `@known`, the first group of its filter. The service then ends before it reads a request and changes nothing. The undo timer of an SSH fix cannot undo anything there either.
+
+    So never apply an SSH fix by hand on Ubuntu 20.04. If one is there, run `/usr/local/sbin/seawall-helper reverse <plan id>` as root, which does not use the service. Seawall plans no SSH fix for these releases, because no check for it runs on them.
 *   The way in ran there only in containers. Those runs show the owner and mode of the sockets, and a login with the folder that root owns. They also show that 300 connections do not close the socket. In the same containers, the facts through the sockets had the values of the helper as root, and each service of the reads had only the rights in [docs/threat-model.md](../docs/threat-model.md).
 *   On Ubuntu 20.04, `cvtsudoers` refuses `@include`, `@includedir` and an included file with no line feed at its end. The helper puts the text of the files in the place of these lines, so the two sudo facts give a value there.
 *   Ubuntu 20.04 has Linux 5.4, which has no `openat2` system call. The helper then opens a path one part at a time, and still refuses a link on it. The runs of this second way used a newer kernel with `openat2` turned off. No run on Linux 5.4 is done yet.
@@ -2074,11 +2098,31 @@ The limits on Debian 11 and Ubuntu 20.04 are:
 
 ## The saved states, the lock and the timers
 
-*   Each kind of fix has folders of its own. `<kind>` is `ssh` for `ssh_disable_password_login`, `account` for `account_lock` and `firewall` for `firewall_restrict_port`. No step changes the folders of another kind. A saved state of the kind `firewall` never counts beside one of another kind with the same plan id. This limits a fault in the code of one kind. The units of the SSH fix and of the firewall fix also limit a helper that somebody took over. "The service of the SSH fix" and "The service of the firewall fix" list the limits. The service of the account fix has no such limit. The SSH fix and the account fix stay as strong as root.
+*   Each kind of fix has folders of its own. `<kind>` is `ssh` for `ssh_disable_password_login`, `account` for `account_lock` and `firewall` for `firewall_restrict_port`. No step changes the folders of another kind.
+
+    A saved state of the kind `firewall` never counts beside one of another kind with the same plan id. This limits a fault in the code of one kind. The units of the SSH fix and of the firewall fix also limit a helper that somebody took over. "The service of the SSH fix" and "The service of the firewall fix" list the limits.
+
+    The service of the account fix has no such limit. The SSH fix and the account fix stay as strong as root.
 *   `apply` saves the prior state in `/var/lib/seawall-target/<kind>/<plan id>/` before it changes anything. The directory has mode 0700. It belongs to root, and for the kind `firewall` to `seawall-fix-firewall`. The whole saved state is on the disk before the first change, so `reverse` still works after a power loss. `reverse` removes it when the restored state is on the disk, and `confirm` keeps it. When a power loss cuts `reverse` off and `pending` still lists the plan id, run `reverse` again. If the saved state is gone already, that `reverse` exits 1 and clears the name. It clears no name while the folder of the kind is missing, because a missing mount can hide the saved state. After a signed plan, it also holds the file `signature`, with the lines `nonce <nonce>`, `key <key id>` and `block-sha256 <SHA-256 of the block>`.
-*   The folder `/var/lib/seawall-pending/<kind>/` holds an empty file for each saved state, with the plan id as its name. `pending` reads these names and not the saved states. The folders have mode 0755, so every account on the target can read the plan ids. The timers show the same ids. `apply` makes this folder before the state folder of the kind. For the SSH fix and the firewall fix, step 4 makes both. It writes the name before the saved state is in place, and `reverse` removes it last. When `apply` cannot write the name, it exits 1 and changes nothing. When `reverse` cannot remove it, it keeps the saved state and exits 2. Never remove `/var/lib/seawall-pending` or `/var/lib/seawall-target` without the other one. With only one of them, `pending` fails, or lists plans that no `reverse` can undo. `apply` and `apply cancel` of every kind exit 1 while a kind has names and no state folder. Never remove a single name of a plan that has a saved state, because `pending` then hides that plan and no run finds it.
+*   The folder `/var/lib/seawall-pending/<kind>/` holds an empty file for each saved state, with the plan id as its name. `pending` reads these names and not the saved states. The folders have mode 0755, so every account on the target can read the plan ids. The timers show the same ids.
+
+    `apply` makes this folder before the state folder of the kind. For the SSH fix and the firewall fix, step 4 makes both.
+
+    `apply` writes the name before the saved state is in place, and `reverse` removes it last. When `apply` cannot write the name, it exits 1 and changes nothing. When `reverse` cannot remove it, it keeps the saved state and exits 2.
+
+    Never remove `/var/lib/seawall-pending` or `/var/lib/seawall-target` without the other one. With only one of them, `pending` fails, or lists plans that no `reverse` can undo. `apply` and `apply cancel` of every kind exit 1 while a kind has names and no state folder.
+
+    Never remove a single name of a plan that has a saved state. `pending` then hides that plan, and no run finds it.
 *   The folder `/var/lib/seawall-target/<kind>/signed/` holds one file for each nonce of a signed plan that `apply` or `apply cancel` used, with the line `not-after <time>`. `apply` removes the files of its kind whose `not-after` passed more than a day ago. The plan id `signed` is reserved for this folder: `apply`, `confirm` and `reverse` refuse it with exit 1, and `pending` does not list it.
-*   `apply`, `confirm` and `reverse` take a lock on `/var/lib/seawall-target/.lock`, which is common to every kind. For `firewall_restrict_port`, they then take a second lock on `/etc/seawall-target/.lock`. Both files belong to root, and only `seawall-fix-firewall` can also open them, to read. `load-tables` and `load-ruleset` take only the second one, so they need nothing in `/var`. A reverse that the timer starts waits for each lock with no time limit. The service of an SSH fix takes the first lock before it reads its request ("The service of the SSH fix"). `load-tables` waits at most 5 minutes, `load-ruleset` at most 10 seconds, and every other run at most 60 seconds for both locks together. An `apply` whose wait for the first lock ends, or that cannot open that lock file, claims the nonce of its plan without the lock. It exits 1 then, or 3 when another run claimed the nonce first. An `apply` that waits for the second lock claimed the nonce before that wait, so it exits 1 when the wait ends. `confirm` and `reverse` exit 1. `load-tables` and `load-ruleset` load nothing and exit 1. `load-ruleset` holds the lock while `nft` reads your ruleset file, for at most about 2 minutes. If the wait of a `confirm` or a `reverse` ends during that time, send it again.
+*   `apply`, `confirm` and `reverse` take a lock on `/var/lib/seawall-target/.lock`, which is common to every kind. For `firewall_restrict_port`, they then take a second lock on `/etc/seawall-target/.lock`. Both files belong to root, and only `seawall-fix-firewall` can also open them, to read. `load-tables` and `load-ruleset` take only the second one, so they need nothing in `/var`.
+
+    A reverse that the timer starts waits for each lock with no time limit. The service of an SSH fix takes the first lock before it reads its request ("The service of the SSH fix"). `load-tables` waits at most 5 minutes, `load-ruleset` at most 10 seconds, and every other run at most 60 seconds for both locks together.
+
+    An `apply` whose wait for the first lock ends, or that cannot open that lock file, claims the nonce of its plan without the lock. It exits 1 then, or 3 when another run claimed the nonce first.
+
+    An `apply` that waits for the second lock claimed the nonce before that wait, so it exits 1 when the wait ends. `confirm` and `reverse` exit 1. `load-tables` and `load-ruleset` load nothing and exit 1.
+
+    `load-ruleset` holds the lock while `nft` reads your ruleset file, for at most about 2 minutes. If the wait of a `confirm` or a `reverse` ends during that time, send it again.
 *   `/var/lib/seawall-target` must not be on NFS. The helper opens the lock files for reading only, and NFS gives no exclusive lock on such a file. Each write mode then exits 1 with `cannot take the lock` and the path.
 *   When `/var/lib/seawall-target` is on a read-only file system, `apply`, `confirm` and `reverse` exit 1 and change nothing. The reason names the folder. A timer that fires then reverses nothing either, and it fires only once. Make the file system writable and run `reverse`.
 *   When the second lock file cannot be opened, or its folder is on a read-only file system, `apply` exits 1 with the nonce used and `confirm` exits 2. `load-tables` and `load-ruleset` exit 1 when they cannot open the file. None of them changes anything else. `reverse` goes on without the lock. When the file is missing, `load-tables` and `load-ruleset` load the tables without the lock. The service of the firewall fix cannot make the file, so run the commands for the folders in step 4 again.

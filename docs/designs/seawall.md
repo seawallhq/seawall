@@ -318,7 +318,8 @@ The service of the account fix runs the whole helper as root, so its socket does
 The SSH fix and the account fix stay as strong as root.
 
 **The service of the SSH fix.** The SSH fix decides who can log in, so it stays as strong as root.
-Its unit holds a fault in the helper to the SSH fix, and does not make a service harmless that somebody took over.
+Its unit holds a fault in the helper to the SSH fix.
+It does not make a service harmless that somebody took over.
 
 ```text
 seawall-write -> fix-ssh.sock -> seawall-fix-ssh@    root with CAP_BLOCK_SUSPEND only
@@ -326,19 +327,22 @@ seawall-write -> fix-ssh.sock -> seawall-fix-ssh@    root with CAP_BLOCK_SUSPEND
 seawall-undo-ssh@<plan id>.timer -> seawall-undo-ssh@<plan id>.service   the limits of the fix
 ```
 
-*   Its capability and the folder that it can write are those of `Rights` in the recipe, with the two folders of the kind `ssh`.
+*   Its capability and the folder that it can write are those of `Rights` in the recipe.
+    It also writes the two folders of the kind `ssh`.
     A test compares the unit with the recipe, and fails with one right more.
 *   It keeps the user id of root, unlike the firewall fix.
     `sshd -t` reads the private host keys, and the drop-in and its folder belong to root.
 *   It keeps the root folder of the server, unlike the firewall fix.
-    An `Include` line of the SSH server can name a file at any path, and `sshd` skips a file that is not there without an error.
+    An `Include` line of the SSH server can name a file at any path.
+    `sshd` skips a file that is not there without an error.
     So the unit hides single paths, and a secret or a socket at another path outside `/run` stays open.
 *   Its mounts are private.
     systemd makes only the mounts read-only that are there when the service starts, and a later one takes writes in shared mounts.
-    The service then cannot see a folder behind an automount that is not mounted at the start, and `sshd` skips an `Include` file there without an error.
+    The service then cannot see a folder behind an automount that is not mounted at the start.
+    `sshd` skips an `Include` file there without an error.
     Before Linux 6.19, a lookup there can still make the server mount the folder, and waits for that.
-    So a run of `sshd` in a fix or an undo ends after 120 seconds.
-    So `apply` follows each `Include` line before any change, and stops at a place that the service cannot see.
+    The helper waits at most 120 seconds for `sshd`, in a fix and in an undo.
+    `apply` follows each `Include` line before any change, and stops at a place that the service cannot see.
     An undo does not, because it only puts the earlier file back.
     For the same reason, a mount that systemd did not make read-only stops a fix and not an undo.
     The undo writes that mount into its journal.
@@ -348,25 +352,32 @@ seawall-undo-ssh@<plan id>.timer -> seawall-undo-ssh@<plan id>.service   the lim
     `/proc` holds only the process itself, so the fix cannot look into another service either.
 *   The checks of the kernel for signals and for the order of processes look at the user id, which many services share.
     The filter of the unit refuses the calls that do only that, and those of shared memory and queues.
-    Its first line, `SystemCallFilter=@known`, also refuses every call that the systemd of the server does not know, such as one that only a newer kernel has.
-    A newer systemd can know more calls and then lets them through, so this line does not replace a look at the calls of a new release.
+    Its first line, `SystemCallFilter=@known`, also refuses every call that the systemd of the server does not know.
+    A call that only a newer kernel has is an example.
+    A newer systemd can know more calls and then lets them through.
+    So this line does not replace a look at the calls of a new release.
     It says nothing about the calls that systemd knows: the lines after it refuse those by name.
     `fcntl`, `ioctl`, `prlimit` and `prctl` reach another process with one of their arguments, and a filter of systemd cannot tell arguments apart.
     So the helper sets a second filter for these four and for `flock`, and the programs that it starts keep it.
-    It allows by name the commands that `sshd`, the helper and the C libraries need, and refuses every other one, also one that a later kernel adds.
+    It allows by name the commands that `sshd`, the helper and the C libraries need.
+    It refuses every other one, also one that a later kernel adds.
     When it cannot set the filter, or a call still works, the service stops with `sandbox_missing: <what>` before any change.
 *   A process with this filter can take no lock.
-    So the service takes the first lock, sets the filter and only then reads the request, and a client controls nothing before that.
+    So the service takes the first lock, sets the filter and only then reads the request.
+    A client controls nothing before that.
     A cancel and a refused request then wait for the lock too, at most 60 seconds.
-    Without the lock, the service sets the filter all the same: a cancel works, and every other call exits with the reason of the lock.
+    Without the lock, the service still sets the filter.
+    A cancel then works, and every other call exits with the reason of the lock.
 *   A client that sends nothing now holds the lock for at most 10 seconds, the time for a request.
     A run that has its whole request puts a sign on the lock file while it waits, a shared lock of `fcntl`.
     A service of the SSH fix that finds the sign gives the lock back and tries again within its 60 seconds.
     So such clients delay an undo by at most one of these waits.
-    The queue of the kernel alone does not give this, because a new client can take a free lock before the run that the kernel wakes.
+    The queue of the kernel alone does not give this.
+    A new client can take a free lock before the run that the kernel wakes.
     An undo always puts the sign and never gives the lock back, so two runs do not wait for each other.
     The account of the firewall fix can open the lock file too.
-    Somebody who takes it over can keep a sign there, and each call of the SSH fix then waits for up to 60 seconds, as for the lock itself.
+    Somebody who takes it over can keep a sign there.
+    Each call of the SSH fix then waits for up to 60 seconds, as for the lock itself.
 *   The service cannot reach systemd.
     The guard is a service of its own, whose socket only root opens.
     It starts and stops the undo timer, stops the undo service, reads their state and reloads the SSH server.
