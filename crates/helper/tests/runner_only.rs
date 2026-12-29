@@ -80,7 +80,7 @@ const SHARED_WRITERS: [&str; 2] = ["remove_file", "sync_dir"];
 const MODE_WRITERS: [&str; 2] = ["open_lock", "private_umask"];
 
 /// The functions of `fsops` that change nothing. They are free.
-const READS: [&str; 49] = [
+const READS: [&str; 50] = [
     "check_owned_dir",
     "entry_at_mount",
     "exists",
@@ -122,6 +122,7 @@ const READS: [&str; 49] = [
     "read_no_follow_max",
     "read_owned_file",
     "read_self_cgroup",
+    "read_self_mounts",
     "read_target_mounts",
     "read_text",
     "read_with_meta",
@@ -190,6 +191,7 @@ const ALLOWED: &[(&str, &[&str], &[&str])] = &[
         &[
             "inspect :: { self , Host , PENDING_DIR , RealHost , STATE_DIR }",
             "{ inspect :: run_on ( & self . host , fact",
+            "inspect :: ssh_config_in_sight ( & self . host )",
         ],
     ),
     // The two readers, each with one fixed program.

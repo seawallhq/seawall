@@ -25,6 +25,7 @@ CapabilityBoundingSet=CAP_BLOCK_SUSPEND
 AmbientCapabilities=CAP_BLOCK_SUSPEND
 NoNewPrivileges=yes
 ProtectSystem=strict
+MountFlags=private
 TemporaryFileSystem=/run:ro /run/sshd:ro,mode=0755 /proc:ro /var/lib/seawall-target:ro
 BindReadOnlyPaths=/proc/self
 BindReadOnlyPaths=-/run/seawall-target/guard-ssh.sock

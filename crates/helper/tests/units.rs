@@ -111,9 +111,11 @@ const SSH_READ: [&str; 5] = [
     "-/var/lib/seawall-target/.lock",
 ];
 
-const SSH_LIMITS: [&str; 27] = [
+const SSH_LIMITS: [&str; 28] = [
     "NoNewPrivileges=yes",
     "ProtectSystem=strict",
+    // A mount that comes while the service runs takes writes, so none may arrive.
+    "MountFlags=private",
     // The empty folders, and the one that sshd needs.
     "TemporaryFileSystem=/run:ro /run/sshd:ro,mode=0755 /proc:ro /var/lib/seawall-target:ro",
     // ProtectSystem=strict leaves the home folders open.
@@ -347,6 +349,7 @@ fn the_ssh_fix_has_the_rights_of_its_recipe() {
             (" /run/sshd:ro,mode=0755", ""),
             ("/proc/self", "/proc"),
             (" -/dev/pts", ""),
+            ("MountFlags=private\n", ""),
             (" -/home", ""),
             (" -/root ", " "),
             (" pidfd_send_signal", ""),

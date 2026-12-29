@@ -664,6 +664,12 @@ pub fn apply(
     if let Err(why) = plan.perform(&recipe.before) {
         return quit(EXIT_CANNOT, why);
     }
+    // Only `apply` accepts a configuration. An undo puts the earlier one back and must not stop here.
+    if step.kind == Kind::Ssh
+        && let Err(why) = target.ssh_config_in_sight()
+    {
+        return quit(EXIT_CANNOT, why);
+    }
     // The table folder comes before the saved state. So each saved state that this helper makes has a
     // table folder, and an undo that finds none knows that somebody moved it, with the files that it
     // can hold. A saved state of an earlier helper can have none: its undo fails in the same way, until
@@ -1540,6 +1546,8 @@ mod tests {
         /// The time that is left for new tries of the listings.
         retry_time: Cell<Duration>,
         mounts: Option<String>,
+        /// Why the service cannot see a file of the SSH configuration.
+        out_of_sight: Option<String>,
         hosts: Vec<Vec<u8>>,
         approvers: Result<Vec<u8>, ApproversError>,
         now: u64,
@@ -1704,6 +1712,7 @@ mod tests {
                 clock: Cell::new(Instant::now()),
                 retry_time: Cell::new(RETRY_TIME),
                 mounts: Some(mounts(&["/", "/proc", "/var"])),
+                out_of_sight: None,
                 hosts: vec![testing::host_key_file(testing::HOST)],
                 approvers: Ok(testing::approvers("alice", testing::APPROVER)),
                 now: testing::NOW,
@@ -2081,6 +2090,10 @@ mod tests {
             self.mounts.clone()
         }
 
+        fn ssh_config_in_sight(&self) -> Result<(), String> {
+            self.out_of_sight.clone().map_or(Ok(()), Err)
+        }
+
         fn lock_wait(&self) -> Duration {
             self.wait
         }
@@ -2261,6 +2274,23 @@ mod tests {
     const SHADOW_1: &str = "admin:!x:20000:0:99999:7::1:";
 
     // --- apply ----------------------------------------------------------------------------------
+
+    /// The faults: a fix is accepted for a configuration that the service sees only in part, or its undo
+    /// stops there.
+    #[test]
+    fn an_include_out_of_sight_stops_an_apply_and_no_undo() {
+        let why = "sshd reads a place that the service cannot see";
+        let mut fake = Fake::new("ssh-sight").fact("ssh_password_login", &["disabled"]);
+        fake.out_of_sight = Some(why.to_string());
+        assert_eq!(apply_ssh(&fake, Some(300)), fail(1, why));
+        assert_eq!(fake.calls(), [LOAD_SSH_TIMER]);
+        assert!(!fake.saved().exists() && !fake.drop_in().exists());
+        fake.out_of_sight = None;
+        assert_eq!(apply_ssh(&fake, Some(300)), Ok(()));
+        fake.out_of_sight = Some(why.to_string());
+        assert_eq!(undo(&fake, Kind::Ssh, "p1"), Ok(()));
+        assert!(!fake.drop_in().exists());
+    }
 
     #[test]
     fn apply_ssh_saves_then_schedules_then_steps() {

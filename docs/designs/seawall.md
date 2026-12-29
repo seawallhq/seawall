@@ -333,6 +333,11 @@ seawall-undo-ssh@<plan id>.timer -> seawall-undo-ssh@<plan id>.service   the lim
 *   It keeps the root folder of the server, unlike the firewall fix.
     An `Include` line of the SSH server can name a file at any path, and `sshd` skips a file that is not there without an error.
     So the unit hides single paths, and a secret or a socket at another path outside `/run` stays open.
+*   Its mounts are private.
+    systemd makes only the mounts read-only that are there when the service starts, and a later one takes writes in shared mounts.
+    An automount that is not mounted at the start then stays closed, and `sshd` skips an `Include` file behind it without an error.
+    So `apply` follows each `Include` line before any change, and stops at a place that the service cannot see.
+    An undo does not, because it only puts the earlier file back.
 *   `CAP_BLOCK_SUSPEND` is a mark that lets the fix do nothing here.
     The kernel lets a process look into another one of the same user only when that one has no more capabilities.
     So a service of root without this mark cannot look into the fix.

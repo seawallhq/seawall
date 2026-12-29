@@ -21,6 +21,13 @@
 # never needs. PrivateDevices= keeps the /dev/shm, /dev/pts and /dev/hugepages of the machine, and a
 # terminal of root belongs to this user id.
 #
+# systemd closes only the mounts that are there when the service starts. MountFlags=private keeps out each
+# mount that the machine makes later. Without it, such a mount takes writes. An automount that is not mounted
+# at the start stays closed: the service cannot open it and does not start it. sshd here would skip an
+# Include behind it without a word. So "apply" follows each Include first, and stops before any change when
+# one goes to a place that the service cannot see. The helper reads its own list of mounts at the start. When
+# a mount takes writes, or a later one can still arrive, it answers "sandbox_missing".
+#
 # /run, /proc and the state folder are empty but for the Bind lines. So the service reaches no socket of
 # root there, no other process, and no saved state of another kind of fix. ProtectKernelTunables= and
 # ProtectControlGroups= are not here, because systemd 249 then leaves the real /run in place.
@@ -66,6 +73,7 @@ CapabilityBoundingSet=CAP_BLOCK_SUSPEND
 AmbientCapabilities=CAP_BLOCK_SUSPEND
 NoNewPrivileges=yes
 ProtectSystem=strict
+MountFlags=private
 TemporaryFileSystem=/run:ro /run/sshd:ro,mode=0755 /proc:ro /var/lib/seawall-target:ro
 BindReadOnlyPaths=/proc/self
 BindReadOnlyPaths=-/run/seawall-target/guard-ssh.sock

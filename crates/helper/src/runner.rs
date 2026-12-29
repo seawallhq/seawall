@@ -85,6 +85,9 @@ pub trait Target: SigEnv {
     fn ask_guard(&self, call: &Call) -> Option<Result<Output, String>>;
     /// The text of `/proc/1/mountinfo`, or `None` when it cannot be read.
     fn mounts(&self) -> Option<String>;
+    /// Whether this process sees every file that the configuration of the SSH server names. Only the
+    /// service of the SSH fix has places that it cannot see.
+    fn ssh_config_in_sight(&self) -> Result<(), String>;
     /// The longest wait for the locks of a mode, the timer's own reverse left out, [`LOCK_WAIT`].
     fn lock_wait(&self) -> Duration;
     /// The first lock, when this process asked for it before the write mode ([`FirstLock`]).
@@ -216,6 +219,13 @@ impl Target for RealTarget {
 
     fn mounts(&self) -> Option<String> {
         fsops::read_target_mounts().ok()
+    }
+
+    fn ssh_config_in_sight(&self) -> Result<(), String> {
+        match self.limited {
+            Some(Kind::Ssh) => inspect::ssh_config_in_sight(&self.host),
+            _ => Ok(()),
+        }
     }
 
     fn ask_guard(&self, call: &Call) -> Option<Result<Output, String>> {

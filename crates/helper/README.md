@@ -655,6 +655,9 @@ So `nft -f` on the file itself replaces the table in one transaction.
     Its unit tests sign blocks with keys made from a fixed seed.
 *   [src/kind.rs](src/kind.rs): the three kinds of fix, the folder name of each and the kind of each step type.
     It builds on every host.
+*   [src/mounts.rs](src/mounts.rs): the mounts that the helper sees, from the text of `/proc/self/mountinfo`.
+    The SSH fix looks there for a folder that takes writes, and for an `Include` that goes to a place that it cannot see.
+    It opens no folder for this, because an open starts an automount.
 *   [src/write.rs](src/write.rs): `apply`, `cancel`, `confirm`, `reverse`, `load_tables` and `load_ruleset`.
     It holds what every step type shares: the order, the locks, the nonce, the marks and the exit codes.
     It starts no program, and the two lock files are the only files that it makes.
@@ -703,7 +706,7 @@ So `nft -f` on the file itself replaces the table in one transaction.
     The helper's code reaches it through `protocol`.
 *   [tests/linux_only.rs](tests/linux_only.rs): on macOS, says how many tests of this crate run on Linux only.
 
-`inspect/`, `reader.rs`, `sandbox.rs`, `family.rs`, `files.rs`, `write.rs`, `runner.rs`, `saved.rs`, `run.rs`, `tries.rs` and `fsops.rs` are Linux only (`#[cfg(target_os = "linux")]`), and so are their unit tests, `tests/binary.rs` and `tests/dependencies.rs`.
+`inspect/`, `reader.rs`, `sandbox.rs`, `mounts.rs`, `family.rs`, `files.rs`, `write.rs`, `runner.rs`, `saved.rs`, `run.rs`, `tries.rs` and `fsops.rs` are Linux only (`#[cfg(target_os = "linux")]`), and so are their unit tests, `tests/binary.rs` and `tests/dependencies.rs`.
 `tests/refused_input.rs`, `tests/runner_only.rs`, `tests/units.rs` and the tests of `lib.rs`, of `rpmdb.rs` and of the checks in `signature.rs` run on every host.
 
 ## Test

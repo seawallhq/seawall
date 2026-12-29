@@ -293,6 +293,7 @@ fix-ssh: 1 seawall-helper: sandbox_missing: the user id is not that of root
 fix-ssh: 1 seawall-helper: sandbox_missing: /proc has another name than the unit gives it
 fix-ssh: 1 seawall-helper: sandbox_missing: /etc is not read-only
 fix-ssh: 1 seawall-helper: sandbox_missing: /home is not read-only
+fix-ssh: 1 seawall-helper: sandbox_missing: a new mount of the server can arrive in /
 fix-ssh: 1 seawall-helper: sandbox_missing: Seccomp
 fix-ssh: 1 seawall-helper: sandbox_missing: /run has another name than the unit gives it
 undo-ssh: seawall-helper: sandbox_missing: /proc has another name than the unit gives it
@@ -305,11 +306,13 @@ pub const REACH: &str = "\
 fix /home is read-only
 fix /root is read-only
 fix /run/sshd is empty and read-only
+fix /srv/seawall_range is read-only
 fix refused 69 allowed 0
 outside refused 0 allowed 69
 undo /home is read-only
 undo /root is read-only
 undo /run/sshd is empty and read-only
+undo /srv/seawall_range is read-only
 undo refused 69 allowed 0
 ";
 

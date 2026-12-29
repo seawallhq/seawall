@@ -654,6 +654,8 @@ The service runs as root with one capability, `CAP_BLOCK_SUSPEND`. The fix does 
 *   The folder `ssh` in `/var/lib/seawall-target` and in `/var/lib/seawall-pending`
 *   A `/tmp` and a `/var/tmp` of its own, which systemd removes at the end
 
+The service sees the mounts that the server has when the service starts. A mount that comes later does not reach it. An automount that is not mounted at the start stays closed: the service cannot open it, and does not start it.
+
 It sees no other process, no socket of root in `/run` and no saved state of another kind. It cannot reach systemd, so it asks `seawall-guard-ssh@.service`. That service starts and stops the undo timer of one plan, reads its state, and reloads the SSH server. It makes the names of the units itself and takes no other call.
 
 The timer of an SSH fix starts `seawall-undo-ssh@<plan id>.service`. This service has the limits of the fix. It has no limit of time, because no timer starts it again.
@@ -674,7 +676,20 @@ A process with this filter can take no lock. So the service takes the lock of th
 *   While another run holds the lock, a cancel of a signed SSH plan waits too. So does a request that the service refuses. Each waits at most 60 seconds. When the wait ends without the lock, the cancel still works.
 *   A client that connects and sends nothing holds the lock for at most 10 seconds. A run that has its whole request puts a sign on the lock file while it waits. A service of the SSH fix that finds the sign gives the lock back and tries again later. So such clients delay an undo by at most one of these waits.
 
-The service sees `/run`, `/tmp` and `/var/tmp` without the files of the server. If an `Include` or a `HostKey` of the SSH server names a file there, `sshd` in the service does not find it. The SSH reader does find it, so a check and a fix can then disagree. A host name in `ListenAddress` needs `/etc/resolv.conf`. When that is a link to another file in `/run` than the two of `systemd-resolved`, the service resolves no name.
+The service cannot see every file of the server. These places are out of its sight:
+
+*   `/dev`, `/proc`, `/run`, `/tmp`, `/var/tmp` and `/var/lib/seawall-target`, where it sees none of the files of the server, or only a few
+*   Each folder behind an automount that is not mounted when the service starts
+
+`sshd` skips an `Include` file that it does not find, and says nothing. So `apply` follows each `Include` line first. When a line goes to one of these places, `apply` exits 1 and changes nothing, also when no file is there. The reason starts with `sshd reads "<path>"`. Mount the folder, or move the file to `/etc/ssh`, and make a new plan. When `apply` cannot follow a line, for example into a folder that only another account can open, it also exits 1 and changes nothing. The reason then starts with `the Include lines of sshd cannot be followed`.
+
+These limits stay:
+
+*   `apply` does not see a mount that somebody makes over a folder of the SSH configuration while the service runs.
+*   `confirm`, `reverse` and the undo do not follow the `Include` lines, so that they can always put the earlier file back.
+*   `sshd` in the service does not find a `HostKey` in one of these places. When it finds no other host key, `sshd -t` fails and `apply` puts the earlier file back.
+
+A host name in `ListenAddress` needs `/etc/resolv.conf`. When that is a link to another file in `/run` than the two of `systemd-resolved`, the service resolves no name.
 
 When `/etc/ssh/sshd_config.d/00-seawall.conf` exists and does not belong to `root:root`, `apply` exits 1 and changes nothing. The undo cannot give the file back to its owner.
 
@@ -682,7 +697,7 @@ While a fix waits for its `confirm`, somebody can add a closed drop-in that belo
 
 An update can bring an `sshd` that needs a system call that the filter refuses. `sshd -t` then fails in the service. `apply` puts the earlier file back and exits 2 before the reload. The undo and a `reverse` over SSH also put the file back and exit 2. They do not reload the SSH server. The server then still runs with the setting of the fix, and the saved state stays. Run `/usr/local/sbin/seawall-helper reverse <plan id>` as root, which has no such filter.
 
-Before it reads a request, the service compares its rights with those of its unit. It also compares the names in `/proc`, `/run` and `/var/lib/seawall-target`, and checks that `/etc`, `/etc/ssh`, `/home`, `/root`, `/usr` and `/var/lib` are read-only. The undo does the same before it changes anything. Both then try three of the calls that the filter of the helper must refuse. If a right differs or a call works, the reason is `sandbox_missing: <what>`. Then do step 4 again and look for a drop-in with `systemctl cat seawall-fix-ssh@.service seawall-undo-ssh@.service`. An undo that stopped this way does not run again, so run `/usr/local/sbin/seawall-helper reverse <plan id>` as root.
+Before it reads a request, the service compares its rights with those of its unit. It also compares the names in `/proc`, `/run` and `/var/lib/seawall-target`, and reads its list of mounts. Each mount must be read-only, except the places that the service can write, and the mounts must be private. When it cannot read a line of the list, it stops too. The undo does the same before it changes anything. Both then try three of the calls that the filter of the helper must refuse. If a right differs or a call works, the reason is `sandbox_missing: <what>`. Then do step 4 again and look for a drop-in with `systemctl cat seawall-fix-ssh@.service seawall-undo-ssh@.service`. An undo that stopped this way does not run again, so run `/usr/local/sbin/seawall-helper reverse <plan id>` as root.
 
 ### The service of the firewall fix
 

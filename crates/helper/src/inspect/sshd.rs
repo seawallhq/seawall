@@ -1,7 +1,7 @@
 //! The reads of `ssh_password_login`, `sshd_option`, `sshd_host_keys` and `sshd_match_keywords`.
 //! `sshd_option` and `sshd_host_keys` run `sshd -T`, and `sshd_match_keywords` reads `sshd_config` and its `Include` files.
 
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::os::unix::ffi::OsStringExt;
 use std::path::{Path, PathBuf};
 
@@ -10,7 +10,8 @@ use protocol::tables::Program;
 
 use super::file_meta::lines_of;
 use super::{Cannot, Host, run_ok, run_ok_bytes};
-use crate::fsops::Loops;
+use crate::fsops::{FsError, Loops, matches_name};
+use crate::mounts::{Mounts, Place};
 
 /// The main sshd configuration file.
 const SSHD_CONFIG: &str = "/etc/ssh/sshd_config";
@@ -56,6 +57,92 @@ pub(super) fn ssh_password_login(host: &dyn Host) -> Result<String, Cannot> {
     Ok(sshd::password_login(global, flags).to_string())
 }
 
+/// Refuses a configuration with an `Include` that goes to a place that this process cannot see: behind an
+/// automount that is not mounted here, or below a folder of `hidden`, which the unit replaces. `sshd` skips
+/// such a file without a word. So `sshd -t` and `sshd -T` in the service of the fix would accept another
+/// configuration than the one that the SSH server reads.
+pub(super) fn in_sight(host: &dyn Host, mounts: &Mounts, hidden: &[&str]) -> Result<(), String> {
+    let cannot = |what: &str| format!("the Include lines of sshd cannot be followed: {what}");
+    let sight = Sight {
+        host,
+        mounts,
+        hidden,
+    };
+    let mut out_of_sight = None;
+    if !matches!(sight.misses(SSHD_CONFIG), Ok(false)) {
+        return Err(cannot(SSHD_FILE));
+    }
+    let text = sshd_config(host).map_err(|_| cannot(SSHD_FILE))?;
+    let scan = sshd::match_flags(&text, |pattern| match sight.misses(pattern) {
+        Ok(false) => sshd_include(host, pattern),
+        Ok(true) => {
+            out_of_sight = Some(pattern.to_string());
+            Err(ParseError(SSHD_FOLDER))
+        }
+        Err(_) => Err(ParseError(SSHD_FOLDER)),
+    });
+    match (out_of_sight, scan) {
+        (Some(pattern), _) => Err(format!(
+            "sshd reads {pattern:?}, and the service of the fix cannot see that place. Mount it, or \
+             move the file to /etc/ssh, and make a new plan"
+        )),
+        (None, Err(ParseError(what))) => Err(cannot(what)),
+        (None, Ok(_)) => Ok(()),
+    }
+}
+
+/// What the service of the SSH fix can see.
+struct Sight<'a> {
+    host: &'a dyn Host,
+    mounts: &'a Mounts,
+    hidden: &'a [&'a str],
+}
+
+impl Sight<'_> {
+    /// Whether a path or a pattern of an `Include` can go to a place that is out of sight.
+    fn misses(&self, pattern: &str) -> Result<bool, FsError> {
+        let parts: Vec<&str> = pattern.split('/').filter(|part| !part.is_empty()).collect();
+        self.misses_below(Path::new("/"), &parts)
+    }
+
+    /// The same for the names that are left below the folder `at`, a path without links.
+    fn misses_below(&self, at: &Path, parts: &[&str]) -> Result<bool, FsError> {
+        let Some((first, rest)) = parts.split_first() else {
+            return Ok(false);
+        };
+        let names = if first.contains(['*', '?', '[', '\\']) {
+            self.names(at, first)?
+        } else {
+            vec![first.to_string()]
+        };
+        for name in names {
+            match self.mounts.place(&at.join(&name))? {
+                Place::Automount => return Ok(true),
+                Place::At(path) if self.hidden.iter().any(|dir| path.starts_with(dir)) => {
+                    return Ok(true);
+                }
+                Place::At(path) if self.misses_below(&path, rest)? => return Ok(true),
+                Place::At(_) | Place::Missing => {}
+            }
+        }
+        Ok(false)
+    }
+
+    /// The names in the folder that a part of a pattern can match. A set or a `\` counts as a match of
+    /// every name, so no other reading of it than here can hide a place.
+    fn names(&self, at: &Path, part: &str) -> Result<Vec<String>, FsError> {
+        let mut names = match self.host.list_config(at) {
+            Ok(names) => names,
+            Err(e) if e.is_missing() => return Ok(Vec::new()),
+            Err(e) => return Err(e),
+        };
+        names.extend([".", ".."].map(str::to_string));
+        let every = part.contains(['[', '\\']);
+        names.retain(|name| every || matches_name(OsStr::new(part), OsStr::new(name)));
+        Ok(names)
+    }
+}
+
 pub(super) fn sshd_option(host: &dyn Host, keyword: &str) -> Result<String, Cannot> {
     Ok(sshd::option(&sshd_t(host)?, keyword)?)
 }
@@ -95,6 +182,47 @@ mod tests {
         format!(
             "port 22\npasswordauthentication {p}\nkbdinteractiveauthentication {k}\nusepam {u}\n"
         )
+    }
+
+    /// The fault: the fix is accepted for a configuration that its service sees only in part.
+    #[test]
+    fn an_include_that_the_service_cannot_see_is_refused() {
+        // /usr stands for an automount that is not mounted.
+        let root = "1 0 0:1 / / ro - ext4 /dev/vda rw\n";
+        let auto =
+            Mounts::parse(&format!("{root}2 1 0:2 / /usr rw - autofs systemd-1 rw\n")).unwrap();
+        let mounted = Mounts::parse(root).unwrap();
+        let hidden = ["/proc"];
+        let judged = |mounts: &Mounts, text: &str| {
+            let host = Fake::new().folder("/", &["proc", "usr"]);
+            in_sight(&host.file(SSHD_CONFIG, text), mounts, &hidden)
+        };
+        for (text, pattern) in [
+            ("Include /usr/none/*.conf\n", "/usr/none/*.conf"),
+            (
+                "Port 22\nInclude /none/a.conf /usr/lib/a.conf\n",
+                "/usr/lib/a.conf",
+            ),
+            ("Include /us?/a.conf\n", "/us?/a.conf"),
+        ] {
+            let why = judged(&auto, text).unwrap_err();
+            assert!(
+                why.starts_with(&format!("sshd reads {pattern:?}, and ")),
+                "{why}"
+            );
+            assert_eq!(judged(&mounted, text), Ok(()), "{text}");
+        }
+        // A folder that the unit replaces, also behind a pattern.
+        for text in ["Include /proc/x.conf\n", "Include /pro?/self/*.conf\n"] {
+            assert!(judged(&mounted, text).is_err(), "{text}");
+        }
+        assert_eq!(
+            judged(&auto, "Include none.d/*.conf\nMatch User a\nBanner none\n"),
+            Ok(())
+        );
+        // A configuration that cannot be read is not accepted either.
+        assert!(in_sight(&Fake::new(), &mounted, &hidden).is_err());
+        assert!(judged(&mounted, "Match User a\nInclude /none\n").is_err());
     }
 
     #[test]

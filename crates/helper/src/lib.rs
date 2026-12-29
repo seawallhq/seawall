@@ -38,6 +38,8 @@ pub mod fsops;
 pub mod inspect;
 pub mod kind;
 #[cfg(target_os = "linux")]
+mod mounts;
+#[cfg(target_os = "linux")]
 pub mod program_reader;
 #[cfg(target_os = "linux")]
 pub mod reader;

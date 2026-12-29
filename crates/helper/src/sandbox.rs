@@ -13,6 +13,7 @@ use protocol::tables::{
 
 use crate::fsops;
 use crate::kind::Kind;
+use crate::mounts::Mounts;
 use crate::way_in::Service;
 
 /// The one capability of the file reader and of the SSH reader, `CAP_DAC_READ_SEARCH`, as the kernel
@@ -46,9 +47,25 @@ const SSH_FOLDERS: &Bound = &[
     ("/var/lib/seawall-target", &[".lock", "ssh"]),
 ];
 
-/// The folders that the SSH fix must not write. Its user id owns them, so only the mount of the unit keeps
-/// them closed.
-const SSH_READ_ONLY: [&str; 6] = ["/etc", "/etc/ssh", "/home", "/root", "/usr", "/var/lib"];
+/// The folders that the SSH fix can write. Its user id owns nearly every other one too, so only the mounts of
+/// the unit keep those closed.
+const SSH_WRITES: [&str; 5] = [
+    "/etc/ssh/sshd_config.d",
+    "/tmp",
+    "/var/lib/seawall-pending/ssh",
+    "/var/lib/seawall-target/ssh",
+    "/var/tmp",
+];
+
+/// The folders that the unit of the SSH fix replaces, so a file of the server there is out of sight.
+pub const SSH_HIDDEN: [&str; 6] = [
+    "/dev",
+    "/proc",
+    "/run",
+    "/tmp",
+    "/var/lib/seawall-target",
+    "/var/tmp",
+];
 
 /// The folders of the firewall fix, and every name that each of them can have there. `lib64` is a name of
 /// amd64, and `host` one of systemd 255 and later. Any other name is a
@@ -89,7 +106,7 @@ pub fn check(service: Service) -> Result<(), String> {
         .and_then(|()| match service {
             Service::Files | Service::ReadFirewall => only_incoming(Path::new("/run")),
             Service::Fix(Kind::Ssh) => only_bound(Path::new("/"), SSH_FOLDERS)
-                .and_then(|()| not_writable(Path::new("/"), &SSH_READ_ONLY)),
+                .and_then(|()| only_own_writes(&Mounts::of_this_process()?)),
             Service::Fix(_) => only_bound(Path::new("/"), FIREWALL_FOLDERS),
             _ => Ok(()),
         })
@@ -199,12 +216,19 @@ fn only_bound(root: &Path, folders: &Bound) -> Result<(), String> {
     Ok(())
 }
 
-/// Whether each of the folders below `root`, which is `/` outside the tests, is mounted read-only.
-fn not_writable(root: &Path, folders: &[&str]) -> Result<(), String> {
-    let open = folders
-        .iter()
-        .find(|folder| !fsops::is_read_only(&root.join(folder.trim_start_matches('/'))));
-    open.map_or(Ok(()), |folder| Err(format!("{folder} is not read-only")))
+/// Whether the process can write only in the folders of [`SSH_WRITES`], and no mount of the server can still
+/// arrive. The unit closes only the mounts that are there at the start of the service.
+fn only_own_writes(mounts: &Mounts) -> Result<(), String> {
+    if let Some(folder) = mounts.writable_besides(&SSH_WRITES) {
+        return Err(format!("{} is not read-only", folder.display()));
+    }
+    match mounts.joined() {
+        Some(folder) => Err(format!(
+            "a new mount of the server can arrive in {}",
+            folder.display()
+        )),
+        None => Ok(()),
+    }
 }
 
 #[cfg(test)]
@@ -371,27 +395,38 @@ mod tests {
         }
     }
 
-    /// The fault: a folder that the unit of the SSH fix must close is open to the user id of root.
+    /// The faults: a folder that the unit of the SSH fix must close takes writes, also one that `/home` is a
+    /// link to, or a mount that comes later can arrive.
     #[test]
     fn a_folder_that_takes_writes_stops_the_ssh_fix() {
-        let root = std::env::temp_dir().join(format!("seawall-open-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
-        let folders = SSH_READ_ONLY.map(|folder| root.join(folder.trim_start_matches('/')));
-        for folder in &folders {
-            std::fs::create_dir_all(folder).unwrap();
+        let line = |id: usize, folder: &str, options: &str, tag: &str| {
+            format!("{id} 1 0:{id} / {folder} {options} {tag}- ext4 /dev/vda rw\n")
+        };
+        let mut good = "1 0 0:1 / / ro - ext4 /dev/vda rw\n".to_string();
+        for (i, folder) in SSH_WRITES.iter().enumerate() {
+            good += &line(i + 2, folder, "rw", "");
         }
-        let closed: Vec<&Path> = folders.iter().map(|folder| folder.as_path()).collect();
-        fsops::read_only::set(&closed);
-        assert_eq!(not_writable(&root, &SSH_READ_ONLY), Ok(()));
-        for (i, folder) in SSH_READ_ONLY.iter().enumerate() {
-            let mut others = closed.clone();
-            others.remove(i);
-            fsops::read_only::set(&others);
-            let why = format!("{folder} is not read-only");
-            assert_eq!(not_writable(&root, &SSH_READ_ONLY), Err(why));
+        let judged = |text: &str| only_own_writes(&Mounts::parse(text).unwrap());
+        assert_eq!(judged(&good), Ok(()));
+        // The unit closes the folder that a link names, so a changed unit has a mount there.
+        for folder in [
+            "/etc",
+            "/etc/ssh",
+            "/home",
+            "/home/a",
+            "/root",
+            "/srv/home",
+            "/usr",
+        ] {
+            let with = |options, tag| judged(&format!("{good}{}", line(9, folder, options, tag)));
+            let open = format!("{folder} is not read-only");
+            assert_eq!(with("rw", ""), Err(open));
+            let joined = format!("a new mount of the server can arrive in {folder}");
+            assert_eq!(with("ro", "master:1 "), Err(joined));
+            assert_eq!(with("ro", ""), Ok(()));
         }
-        fsops::read_only::set(&[]);
-        std::fs::remove_dir_all(&root).unwrap();
+        let open_root = good.replace("/ / ro", "/ / rw");
+        assert_eq!(judged(&open_root), Err("/ is not read-only".to_string()));
     }
 
     /// The fault: a fix sees a file, a socket or a process that its unit does not give it.

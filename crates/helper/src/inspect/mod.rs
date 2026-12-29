@@ -31,8 +31,10 @@ use rustix::fs::FileType;
 use crate::family;
 use crate::files;
 use crate::fsops::{self, FsError, Kind, Loops, Meta};
+use crate::mounts::Mounts;
 use crate::rpmdb::{self, Part, Stamp};
 use crate::run::{self, Output, RunError};
+use crate::sandbox::SSH_HIDDEN;
 use crate::scan;
 use crate::signature::{self, APPROVERS_FILE};
 use crate::tries::{self, PAUSE, RETRY_TIME, TRIES};
@@ -192,6 +194,12 @@ pub trait Host {
     fn scan(&self, _excluded: &[&str]) -> Result<String, Cannot> {
         Err(Cannot::new("this service does not walk the file systems"))
     }
+}
+
+/// Whether the service of the SSH fix sees every file that the configuration of the SSH server can name in
+/// an `Include` line. The reason names the line that it cannot follow.
+pub(crate) fn ssh_config_in_sight(host: &dyn Host) -> Result<(), String> {
+    sshd::in_sight(host, &Mounts::of_this_process()?, &SSH_HIDDEN)
 }
 
 /// The machine the helper runs on, for one call of the helper.
