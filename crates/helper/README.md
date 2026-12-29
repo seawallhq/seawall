@@ -52,7 +52,10 @@ The service of the SSH fix runs as root with one capability, and sees no other p
 [helper/install.md](../../helper/install.md), "The service of the SSH fix", lists its rights.
 
 *   Its unit refuses the system calls that can only signal, slow or look into another process.
-    `src/filter.rs` refuses the arguments of `fcntl`, `ioctl`, `prlimit` and `prctl` that do the same, and every `flock`.
+    `fcntl`, `ioctl`, `prlimit` and `prctl` can do the same with one of their arguments.
+    `src/filter.rs` allows only the arguments of these four that `sshd` and the helper need, and refuses every `flock`.
+    So it also refuses a command that a later kernel adds.
+    When a new version of `sshd` needs one more command, add it to the list there.
     It builds that filter with `seccompiler`, because the crate has no unsafe code.
 *   `src/main.rs` takes the first lock, sets the filter and only then lets `serve fix-ssh` read the request.
     A client controls none of the input before that point.
@@ -628,6 +631,7 @@ So `nft -f` on the file itself replaces the table in one transaction.
     An architecture that it does not know is an error, and a call of another one ends the process.
     After it sets the filter, it tries three of the calls.
     A unit test runs the program of each architecture in a small interpreter.
+    Another one sets the filter, so `helper-test` leaves it out for aarch64, where QEMU does not know the system call `seccomp`.
 *   [src/main.rs](src/main.rs): the thin binary.
     Off Linux, it prints `seawall-helper: Linux only` and exits 64.
 *   [src/inspect/](src/inspect/): the reads behind the facts, one file for each fact or for facts that share a parser, each with its unit tests.

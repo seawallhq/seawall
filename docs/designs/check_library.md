@@ -586,6 +586,7 @@ Off Linux, `main.rs` prints `seawall-helper: Linux only` to standard error and e
 
 **The aarch64 tests.** `cargo run --locked -p xtask -- helper-test --target aarch64-unknown-linux-musl` sets the same flags in `CARGO_ENCODED_RUSTFLAGS` and the same rustc wrapper as `helper-build`, and `CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_RUNNER=qemu-aarch64`.
 So the flags live in one place, and the build needs no `.cargo/config.toml`.
+For aarch64 it leaves out the one test that sets the filter of the SSH fix, because QEMU answers `ENOSYS` to the system call `seccomp`.
 The `integration` job installs `qemu-user` and `qemu-user-binfmt`, whose binfmt entry lets `tests/binary.rs` start the aarch64 binary.
 
 **The range seed.** `range/up.sh` copies the helper binary into the cloud-init seed with `mcopy`, as it copies `user-data`, and sizes the seed at 64 MiB (`mkfs.vfat -C ... 65536`), because a static helper of a few MiB does not fit a 1024 KiB seed in base64, and the package lists of an Ubuntu release take up to 26 MB ("Range formats").

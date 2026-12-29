@@ -294,16 +294,18 @@ fix-ssh: 1 seawall-helper: sandbox_missing: /proc has another name than the unit
 fix-ssh: 1 seawall-helper: sandbox_missing: /etc is not read-only
 fix-ssh: 1 seawall-helper: sandbox_missing: Seccomp
 fix-ssh: 1 seawall-helper: sandbox_missing: /run has another name than the unit gives it
+undo-ssh: seawall-helper: sandbox_missing: /proc has another name than the unit gives it
+undo-ssh: the state is there
 ";
 
 /// What [`REACH_SCRIPT`] prints. A call that the first line refuses, or one of the others allows, has its name
 /// at the end of the line.
 pub const REACH: &str = "\
 fix /run/sshd is empty and read-only
-fix refused 63 allowed 0
-outside refused 0 allowed 63
+fix refused 69 allowed 0
+outside refused 0 allowed 69
 undo /run/sshd is empty and read-only
-undo refused 63 allowed 0
+undo refused 69 allowed 0
 ";
 
 /// The names of the services in the order of the columns of [`ATTACKS`].

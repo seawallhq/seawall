@@ -534,6 +534,8 @@ The case then puts the new way in back and checks it as in step 1 of `way-in`, a
     It does the same with the SSH fix, as `nobody` in place of root.
     It also starts the SSH fix without its capability, with an `/etc` that it can write, and without the filter of system calls.
     Each must answer `sandbox_missing`.
+    It also starts the undo of an SSH fix with all of `/proc`.
+    The journal of the undo must have the same answer, and the saved state must still be there.
 4.  A script tries the calls that reach another process or make one wait.
     It does this in the place of a program that the SSH fix starts.
     It plants the state of an applied SSH plan.

@@ -3626,7 +3626,7 @@ mod tests {
                     }
                 }
             }
-            // Holds the lock until it sees a sign, and looks whether the sign goes away after that.
+            // Holds the lock until some time after it sees a sign, and looks whether the sign goes away.
             "holder" => {
                 assert!(fsops::lock_within(&fd, long).unwrap());
                 count();
@@ -3634,6 +3634,7 @@ mod tests {
                     assert!(start.elapsed() < Duration::from_secs(20), "no sign");
                     std::thread::sleep(Duration::from_millis(5));
                 }
+                std::thread::sleep(Duration::from_millis(400));
                 rustix::fs::flock(&fd, rustix::fs::FlockOperation::Unlock).unwrap();
                 while !over() {
                     std::thread::sleep(Duration::from_millis(5));
@@ -3651,7 +3652,8 @@ mod tests {
 
     /// The fault: clients that connect to the socket of the SSH fix and send nothing keep an undo out. After
     /// an undo has put its sign, at most the one client that holds the lock already goes before it. Also a
-    /// sign that a run does not put, that stays, or that makes a service wait for ever.
+    /// sign that a run does not put, that stays, or that makes a service wait for ever, and a wrong choice of the
+    /// wait for the service or for its undo.
     #[test]
     fn silent_clients_let_one_wait_pass_at_most() {
         if let (Ok(part), Some(folder)) = (std::env::var(PART), std::env::var_os(FOLDER)) {
@@ -3695,11 +3697,19 @@ mod tests {
         }
         end(clients);
 
-        // An undo and every other run that has its request put a sign for the time of their wait.
-        for wait in [LockWait::Timer, LockWait::Mode(Instant::now())] {
+        // An undo and every other run that has its request put a sign for the time of their wait. The wait of an
+        // undo has no limit.
+        for undo in [true, false] {
             let holder = other("holder", &folder);
             until(1);
-            let held = new_lock(&fake, wait).unwrap();
+            let held = if undo {
+                fake.wait = Duration::from_millis(50);
+                FirstLock::take(&fake, true).0
+            } else {
+                fake.wait = Duration::from_secs(60);
+                new_lock(&fake, LockWait::Mode(Instant::now()))
+            };
+            let held = held.unwrap();
             end(vec![holder]);
             drop(held);
         }
@@ -3709,7 +3719,7 @@ mod tests {
         let signer = other("signer", &folder);
         until(1);
         fake.wait = Duration::from_millis(300);
-        assert!(new_lock(&fake, LockWait::NothingRead(Instant::now())).is_err());
+        assert!(FirstLock::take(&fake, false).0.is_err());
         fake.wait = Duration::from_secs(20);
         assert!(new_lock(&fake, LockWait::Mode(Instant::now())).is_ok());
         end(vec![signer]);

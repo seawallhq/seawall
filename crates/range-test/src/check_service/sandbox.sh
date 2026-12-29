@@ -1,6 +1,6 @@
 #!/bin/sh
-# Starts the check service, the file reader and the two fixes with one right too many, and each program
-# reader without its right, one after another, and prints the answer of each. $1 is the text of call.pl.
+# Starts the check service, the file reader, the two fixes and the undo of the SSH fix with one right too
+# many, and each program reader without its right, one after another, and prints the answer of each. $1 is the text of call.pl.
 # back.sh takes the drop-ins away. The agent runs it as root.
 set -eu
 # with <service> <directive>...: the service has these directives too.
@@ -80,3 +80,21 @@ ssh SystemCallFilter= RestrictNamespaces=no RestrictRealtime=no LockPersonality=
 empty=$(sed -n 's/^TemporaryFileSystem=//p' /etc/systemd/system/seawall-fix-ssh@.service)
 ssh TemporaryFileSystem= "TemporaryFileSystem=$(echo "$empty" | sed 's|/run:ro /run/sshd:ro,mode=0755 ||')" \
   BindReadOnlyPaths=/run
+# The undo of an SSH fix answers in its journal only. systemd does not wait for it. back.sh takes the
+# state away.
+state=/var/lib/seawall-target/ssh/seawall-range
+install -d -m 0700 "$state"
+printf '%s' ssh_disable_password_login >"$state/step"
+with undo-ssh BindReadOnlyPaths=/proc
+since=$(date +%s)
+systemctl start seawall-undo-ssh@seawall-range.service
+said=""
+tries=0
+while [ -z "$said" ] && [ "$tries" -lt 60 ]; do
+  sleep 0.5
+  tries=$((tries + 1))
+  said=$(journalctl -u seawall-undo-ssh@seawall-range.service --since "@$since" -o cat --no-pager |
+    grep '^seawall-helper: ' || true)
+done
+echo "undo-ssh: $said"
+[ ! -e "$state/step" ] || echo "undo-ssh: the state is there"

@@ -96,7 +96,7 @@ One `helper-build` runs at a time in a folder. It holds a lock on `target/xtask/
 cargo test --locked -p helper --profile helper --target <triple> --target-dir <workspace>/target
 ```
 
-For `aarch64-unknown-linux-musl`, `helper-test` also sets `CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_RUNNER=qemu-aarch64`, so the host needs `qemu-aarch64`. For `x86_64-unknown-linux-musl`, it sets no runner.
+For `aarch64-unknown-linux-musl`, `helper-test` also sets `CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_RUNNER=qemu-aarch64`, so the host needs `qemu-aarch64`. It leaves out one test, `filter::tests::a_program_inherits_the_filter`. That test sets a filter with the system call `seccomp`, which QEMU does not know. For `x86_64-unknown-linux-musl`, it sets no runner and leaves out no test.
 
 On an `x86_64` Linux host, the packages `qemu-user` and `qemu-user-binfmt` give `qemu-aarch64` and the binfmt entry `/proc/sys/fs/binfmt_misc/qemu-aarch64`. Cargo starts the test binaries through the runner variable. `tests/binary.rs` of the helper starts the built aarch64 binary as a child process, and only the binfmt entry runs that one through `qemu-aarch64`.
 

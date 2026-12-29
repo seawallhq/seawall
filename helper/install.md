@@ -667,7 +667,7 @@ These rights stay:
 *   They can put names into `/var/lib/seawall-pending/ssh`. With the name of an account or firewall plan, they get the `confirm` or `reverse` of that plan and can answer it.
 *   They can stop the undo timer of each SSH fix, and reload the SSH server.
 
-The service cannot signal, slow or look into another process, and it cannot lock a file that others need. The unit refuses the system calls that do only that. `fcntl`, `ioctl`, `prlimit` and `prctl` do it with one of their arguments, and `flock` locks files. For these calls, the helper sets a filter of its own, and the programs that it starts keep it.
+The service cannot signal, slow or look into another process, and it cannot lock a file that others need. The unit refuses the system calls that do only that. `fcntl`, `ioctl`, `prlimit` and `prctl` do it with one of their arguments, and `flock` locks files. For these calls, the helper sets a filter of its own, and the programs that it starts keep it. The filter refuses `flock`. It allows only the arguments of the other four that `sshd` and the helper need.
 
 A process with this filter can take no lock. So the service takes the lock of the helper first, then sets the filter, and only then reads the request. This has two effects:
 
@@ -700,6 +700,7 @@ These rights stay:
 *   The service shares the network of the server. A program of root that listens on an abstract socket, which has no file, can still be reached.
 *   Somebody who takes over the service can leave a table of the form that the fix writes, for any port and any addresses. The next boot loads it. Root loads no table file with another text.
 *   They can hold the two lock files. No other fix can then be confirmed or undone, and no table is loaded. A fix that waits for its `confirm` is undone when the lock is free.
+*   They can keep the sign of a waiting run on the first lock file. Each call of the SSH fix then waits for up to 60 seconds, as it does for the lock itself. When the wait ends, the call exits 1, but a cancel still works.
 *   They can put names into `/var/lib/seawall-pending/firewall`, so `pending` can list a plan that is not there. With a false saved state, they can make a firewall `apply` with that plan id fail.
 *   They can make the facts `pending` and `nonce` fail for every kind of fix. A plan whose `apply` got no answer then stays open until you repair the folder.
 *   Today, they can make a late `confirm` look right. This needs an SSH or account fix that its timer has already undone. The `confirm` then exits 0, and Seawall shows the fix as applied. The server itself is not changed, and the next check shows the finding again.

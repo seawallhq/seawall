@@ -3,8 +3,8 @@
 //! Both run with the user id of root. So the checks of the kernel let them send a signal to a process
 //! outside the service, change its limits, or make it wait for a lock. `SystemCallFilter=` of the units
 //! closes the calls that nothing there needs. It cannot look at an argument, and `fcntl`, `ioctl`,
-//! `prlimit64` and `prctl` have uses that every program needs. This filter refuses the other uses with
-//! `EPERM`.
+//! `prlimit64` and `prctl` have uses that every program needs. This filter allows those uses by name and
+//! refuses every other one with `EPERM`, so a command that a later kernel adds is refused too.
 //!
 //! It holds for this process and every program that it starts, and nothing takes it away. It also
 //! refuses `flock`, so the helper takes its own lock first (`write::FirstLock`). It must be
@@ -20,16 +20,27 @@ use seccompiler::{
     SeccompFilter, SeccompRule, TargetArch,
 };
 
-/// The commands of `fcntl` that set a receiver of signals (`F_SETOWN`, `F_SETOWN_EX`), take a lease
-/// (`F_SETLEASE`), or take a lock on a part of a file (`F_SETLK`, `F_SETLKW`, `F_OFD_SETLK`,
-/// `F_OFD_SETLKW`). A lease or a lock makes a process of root wait.
-const FCNTL: [u64; 7] = [8, 15, 1024, 6, 7, 37, 38];
+/// The allowed commands of `fcntl`: `F_DUPFD`, `F_GETFD`, `F_SETFD`, `F_GETFL`, `F_SETFL` and
+/// `F_DUPFD_CLOEXEC`. The others set a receiver of signals, or take a lock, a lease or a delegation,
+/// which makes a process of root wait, or nothing here needs them.
+const FCNTL: [u64; 6] = [0, 1, 2, 3, 4, 1030];
 
-/// The commands of `ioctl` that set a receiver of signals: `FIOSETOWN` and `SIOCSPGRP`.
-const IOCTL: [u64; 2] = [0x8901, 0x8902];
+/// `F_SETFL` and its flag `O_ASYNC`. On a terminal, the kernel then sends signals to the processes in the
+/// foreground there, with no other call.
+const SETFL: u64 = 4;
+const ASYNC: u64 = 0x2000;
 
-/// `PR_SCHED_CORE` of `prctl`, which can keep a processor core from another process.
-const SCHED_CORE: u64 = 62;
+/// The allowed commands of `ioctl`: `TCGETS`, `FIONREAD`, `FIONBIO`, `FIOCLEX`, `SIOCGIFNAME` and
+/// `SIOCGIFINDEX`. The C libraries ask for the first three, and the standard library of Rust can use the
+/// third and the fourth. The last two turn the name of a network card into its number and back, for a
+/// `ListenAddress` such as `fe80::1%eth0`. `FIOSETOWN`, `SIOCSPGRP` and `FIOASYNC` do what `fcntl` must
+/// not do.
+const IOCTL: [u64; 6] = [0x5401, 0x541b, 0x5421, 0x5451, 0x8910, 0x8933];
+
+/// The allowed options of `prctl`: `PR_SET_NAME`, `PR_CAPBSET_READ`, `PR_GET_SECUREBITS`,
+/// `PR_GET_NO_NEW_PRIVS` and `PR_CAP_AMBIENT`. The libraries of `sshd` use the last four. Each looks at
+/// this process only. `PR_SCHED_CORE` can keep a processor core from another process.
+const PRCTL: [u64; 5] = [15, 23, 27, 39, 47];
 
 /// The bit of a call of x32 on amd64. Such a call has the architecture of amd64, and some kernels
 /// take it.
@@ -87,20 +98,27 @@ fn program(arch: TargetArch) -> Result<BpfProgram, BackendError> {
     // The kernel reads each of these arguments as 32 bits, so the filter leaves the others out.
     let when = |argument, compare, value| {
         SeccompCondition::new(argument, SeccompCmpArgLen::Dword, compare, value)
-            .and_then(|condition| SeccompRule::new(vec![condition]))
     };
-    let one_of = |argument, values: &[u64]| -> Result<Vec<SeccompRule>, BackendError> {
-        let rules = values.iter().map(|v| when(argument, SeccompCmpOp::Eq, *v));
-        rules.collect()
+    // One rule whose conditions must all hold: the argument is none of the values.
+    let none_of = |argument, values: &[u64]| {
+        let conditions = values.iter().map(|v| when(argument, SeccompCmpOp::Ne, *v));
+        SeccompRule::new(conditions.collect::<Result<_, _>>()?)
     };
+    let asks_for_signals = SeccompRule::new(vec![
+        when(1, SeccompCmpOp::Eq, SETFL)?,
+        when(2, SeccompCmpOp::MaskedEq(ASYNC), ASYNC)?,
+    ])?;
     let mut rules = Vec::new();
     for numbers in tables {
         rules.extend([
-            (numbers.fcntl, one_of(1, &FCNTL)?),
-            (numbers.ioctl, one_of(1, &IOCTL)?),
-            (numbers.prctl, one_of(0, &[SCHED_CORE])?),
+            (
+                numbers.fcntl,
+                vec![none_of(1, &FCNTL)?, asks_for_signals.clone()],
+            ),
+            (numbers.ioctl, vec![none_of(1, &IOCTL)?]),
+            (numbers.prctl, vec![none_of(0, &PRCTL)?]),
             // 0 is the process itself, which the C library needs.
-            (numbers.prlimit64, vec![when(0, SeccompCmpOp::Ne, 0)?]),
+            (numbers.prlimit64, vec![none_of(0, &[0])?]),
             // With no rule, every call matches.
             (numbers.flock, Vec::new()),
         ]);
@@ -205,16 +223,26 @@ mod tests {
                 (fcntl, [3, 37], REFUSE),
                 (fcntl, [3, 38], REFUSE),
                 (fcntl, [3, high | 8], REFUSE),
+                // F_SETDELEG, F_SETSIG, F_NOTIFY and a command that no kernel has yet.
+                (fcntl, [3, 1040], REFUSE),
+                (fcntl, [3, 10], REFUSE),
+                (fcntl, [3, 1026], REFUSE),
+                (fcntl, [3, 1099], REFUSE),
                 (ioctl, [3, 0x8901], REFUSE),
                 (ioctl, [3, 0x8902], REFUSE),
                 (ioctl, [3, high | 0x8901], REFUSE),
+                // FIOASYNC, and a command that no kernel has yet.
+                (ioctl, [3, 0x5452], REFUSE),
+                (ioctl, [3, 0x89ff], REFUSE),
                 (flock, [3, 2], REFUSE),
                 (flock, [3, 8], REFUSE),
                 (prctl, [62, 1], REFUSE),
                 (prctl, [high | 62, 1], REFUSE),
+                (prctl, [9999, 1], REFUSE),
                 (prlimit, [1, 7], REFUSE),
                 (prlimit, [high | 1, 7], REFUSE),
-                // Descriptor flags, F_GETFL, F_SETFL, F_DUPFD_CLOEXEC, the terminal and the own limits.
+                // What the libraries need: each allowed command, and the own limits.
+                (fcntl, [3, 0], ALLOW),
                 (fcntl, [3, 1], ALLOW),
                 (fcntl, [3, 2], ALLOW),
                 (fcntl, [3, 3], ALLOW),
@@ -223,7 +251,16 @@ mod tests {
                 // The file descriptor is no command.
                 (fcntl, [8, 1], ALLOW),
                 (ioctl, [3, 0x5401], ALLOW),
-                (prctl, [38, 1], ALLOW),
+                (ioctl, [3, 0x541b], ALLOW),
+                (ioctl, [3, 0x5421], ALLOW),
+                (ioctl, [3, 0x5451], ALLOW),
+                (ioctl, [3, 0x8910], ALLOW),
+                (ioctl, [3, 0x8933], ALLOW),
+                (prctl, [15, 1], ALLOW),
+                (prctl, [23, 1], ALLOW),
+                (prctl, [27, 1], ALLOW),
+                (prctl, [39, 1], ALLOW),
+                (prctl, [47, 1], ALLOW),
                 (prlimit, [0, 7], ALLOW),
                 (read, [3, 8], ALLOW),
             ] {
@@ -233,6 +270,16 @@ mod tests {
                 assert_eq!(said, want, "{arch:?} {number} {arguments:x?}");
                 let said = run(&program, other, number, arguments);
                 assert_eq!(said, END, "{arch:?} {number} from another architecture");
+            }
+            // F_SETFL with O_NONBLOCK, and with O_ASYNC beside it. The flag means nothing to F_SETFD.
+            for (command, flags, want) in [
+                (4, 0x800, ALLOW),
+                (4, 0x2800, REFUSE),
+                (4, high | 0x2000, REFUSE),
+                (2, 0x2000, ALLOW),
+            ] {
+                let said = run(&program, audit, fcntl, [3, command, flags, 0, 0, 0]);
+                assert_eq!(said, want, "{arch:?} fcntl {command} {flags:x}");
             }
         }
         assert!(program(TargetArch::riscv64).is_err());
@@ -247,9 +294,11 @@ mod tests {
         my ($f, $p, $none) = (fileno $file, fileno $from, "\0" x 64);
         my @calls = (
             own => [$fcntl, $p, 8, $$], own_ex => [$fcntl, $p, 15, pack("i i", 1, $$)],
-            lease => [$fcntl, $f, 1024, 2],
+            lease => [$fcntl, $f, 1024, 2], deleg => [$fcntl, $f, 1040, pack("L S x2", 0, 2)],
+            async => [$fcntl, $p, 4, 0x2000], later => [$fcntl, $f, 1099, 0],
             (map {; "lock$_" => [$fcntl, $f, $_, $none] } 6, 7, 37, 38),
-            fio => [$ioctl, $p, 0x8901, pack("i", $$)], sioc => [$ioctl, $p, 0x8902, pack("i", $$)],
+            fio => [$ioctl, $p, 0x8901, pack("i", $$)], fioasync => [$ioctl, $p, 0x5452, pack("i", 0)],
+            sioc => [$ioctl, $p, 0x8902, pack("i", $$)],
             flock => [$flock, $f, 5], limit => [$prlimit, $$, 4, 0, $none], core => [$prctl, 62, 0, 0, 0, 0],
             limit0 => [$prlimit, 0, 4, 0, $none], flags => [$fcntl, $f, 3, 0],
         );
@@ -278,7 +327,7 @@ mod tests {
         });
         assert_eq!(
             said.join().unwrap(),
-            "own own_ex lease lock6 lock7 lock37 lock38 fio sioc flock limit core "
+            "own own_ex lease deleg async later lock6 lock7 lock37 lock38 fio fioasync sioc flock limit core "
         );
         assert!(holds().is_err());
     }

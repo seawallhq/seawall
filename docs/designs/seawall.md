@@ -298,7 +298,8 @@ The service of the account fix runs as root, the one of the SSH fix as root with
 
 *   `inspect` goes to `check.sock`, and `apply` and `apply cancel` to the socket of the kind of their step.
     `confirm` and `reverse` go to the kind that has the name of the plan, and to `fix-account.sock` for a plan with no name, because only that service sees the saved states of every kind.
-    Each fix service takes these two for every kind.
+    Each fix service accepts these two words, but only the service of the account fix finds the plans of every kind.
+    The other two answer `no applied step` for a plan of another kind.
 *   `ask` answers `inspect helper_checksum` itself, because the executor reads it as `seawall-write`, which cannot open `check.sock`.
 *   The service greets first.
     With no greeting, `ask` sends nothing and exits 1.
@@ -339,7 +340,8 @@ seawall-undo-ssh@<plan id>.timer -> seawall-undo-ssh@<plan id>.service   the lim
 *   The checks of the kernel for signals and for the order of processes look at the user id, which many services share.
     The filter of the unit refuses the calls that do only that, and those of shared memory and queues.
     `fcntl`, `ioctl`, `prlimit` and `prctl` do it with one of their arguments, and a filter of systemd cannot tell arguments apart.
-    So the helper sets a second filter for these arguments and for `flock`, and the programs that it starts keep it.
+    So the helper sets a second filter for these four and for `flock`, and the programs that it starts keep it.
+    It allows by name the commands that `sshd`, the helper and the C libraries need, and refuses every other one, also one that a later kernel adds.
     When it cannot set the filter, or a call still works, the service stops with `sandbox_missing: <what>` before any change.
 *   A process with this filter can take no lock.
     So the service takes the first lock, sets the filter and only then reads the request, and a client controls nothing before that.
@@ -351,6 +353,8 @@ seawall-undo-ssh@<plan id>.timer -> seawall-undo-ssh@<plan id>.service   the lim
     So such clients delay an undo by at most one of these waits.
     The queue of the kernel alone does not give this, because a new client can take a free lock before the run that the kernel wakes.
     An undo always puts the sign and never gives the lock back, so two runs do not wait for each other.
+    The account of the firewall fix can open the lock file too.
+    Somebody who takes it over can keep a sign there, and each call of the SSH fix then waits for up to 60 seconds, as for the lock itself.
 *   The service cannot reach systemd.
     The guard is a service of its own, whose socket only root opens.
     It starts and stops the undo timer, stops the undo service, reads their state and reloads the SSH server.

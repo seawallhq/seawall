@@ -4,7 +4,7 @@ This page lists every library that the Rust workspace uses directly, and the old
 
 ## Libraries
 
-Checked on 2026-12-23, `quick-xml` on 2026-12-24, and `libc`, `regex` and `ring` on 2026-12-28. The version is the one in `Cargo.lock`. The newest release is the newest stable release on crates.io on that day. The license is the one in the crate's metadata, which `cargo deny check licenses` accepts under [deny.toml](../deny.toml).
+Checked on 2026-12-23, `quick-xml` on 2026-12-24, `libc`, `regex` and `ring` on 2026-12-28, and `seccompiler` on 2026-12-29. The version is the one in `Cargo.lock`. The newest release is the newest stable release on crates.io on that day. The license is the one in the crate's metadata, which `cargo deny check licenses` accepts under [deny.toml](../deny.toml).
 
 | Need | Crate | Version in `Cargo.lock` | Features | Used by | License | Newest release |
 | --- | --- | --- | --- | --- | --- | --- |

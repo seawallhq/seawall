@@ -82,6 +82,15 @@ try("F_OFD_SETLK", "fcntl", $f, 37, $lock);
 try("F_OFD_SETLKW", "fcntl", $f, 38, $lock);
 # F_SETLEASE with F_UNLCK, which gives a lease back that nobody has.
 try("F_SETLEASE", "fcntl", $f, 1024, 2);
+# F_SETDELEG with F_UNLCK, for the same. A kernel that does not know it answers EINVAL.
+try("F_SETDELEG", "fcntl", $f, 1040, pack("L S x2", 0, 2));
+# F_SETFL with O_ASYNC, and FIOASYNC. The socket has no receiver.
+try("O_ASYNC", "fcntl", $s, 4, 0x2000);
+try("FIOASYNC", "ioctl", $s, 0x5452, pack("i", 0));
+# Numbers that no kernel has yet.
+try("fcntl-later", "fcntl", $f, 1099, 0);
+try("ioctl-later", "ioctl", $s, 0x89ff, 0);
+try("prctl-later", "prctl", 9999, 0, 0, 0, 0);
 # LOCK_SH with LOCK_NB.
 try("flock", "flock", $f, 5);
 try("io_uring_setup", "io_uring_setup", 0, 0);
