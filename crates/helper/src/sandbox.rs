@@ -129,7 +129,11 @@ fn rights_of(status: &str, passwd: &str, account: &str, capabilities: u64) -> Re
         return Err(format!("the user id is not that of {account}"));
     }
     // Another group, such as `shadow`, opens files that the account must not read.
-    if values("Gid") != [gid; 4] || values("Groups") != [gid] {
+    // A unit of root keeps the list of process 1: systemd sets none for the group id 0, also with `User=root`.
+    // Process 1 of a machine has no other group, so the list is empty, and in a container it can have root's.
+    let groups = values("Groups");
+    let none = account == ROOT && groups.is_empty() && status.contains("\nGroups:");
+    if values("Gid") != [gid; 4] || !(none || groups == [gid]) {
         return Err(format!("the groups are not those of {account}"));
     }
     for set in SETS {
@@ -300,6 +304,13 @@ mod tests {
                 "{account}"
             );
         }
+        // A unit of root keeps the groups of process 1: none on a machine, and the one of root in a container.
+        for (groups, right) in [("", true), ("0 ", true), ("0 42 ", false), ("42 ", false)] {
+            let status = status("0\t0\t0\t0", ["1000000000"; 5], "1", "2")
+                .replace("Groups:\t0 ", &format!("Groups:\t{groups}"));
+            let result = rights_of(&status, PASSWD, ROOT, BLOCK_SUSPEND);
+            assert_eq!(result.is_ok(), right, "{groups:?}");
+        }
         // Each other limit of the SSH fix.
         let mark = |uid: &str, privileges, filter| {
             let status = status(uid, ["1000000000"; 5], privileges, filter);
@@ -326,6 +337,7 @@ mod tests {
         for (line, other) in [
             ("Gid:\t893\t893\t893\t893", "Gid:\t893\t42\t893\t893"),
             ("Groups:\t893 ", "Groups:\t42 893 "),
+            ("Groups:\t893 ", "Groups:\t"),
         ] {
             assert!(good.contains(line));
             let status = good.replace(line, other);
@@ -347,6 +359,8 @@ mod tests {
             assert!(files(&kept.join("\n")).is_err(), "{name}");
         }
         assert!(files("").is_err());
+        let root = status("0\t0\t0\t0", ["1000000000"; 5], "1", "2").replace("Groups:\t0 \n", "");
+        assert!(rights_of(&root, PASSWD, ROOT, BLOCK_SUSPEND).is_err());
         // The account is missing, has two lines, or is root.
         for passwd in [
             "",
