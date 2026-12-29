@@ -292,6 +292,7 @@ fix-ssh: 1 seawall-helper: sandbox_missing: CapInh
 fix-ssh: 1 seawall-helper: sandbox_missing: the user id is not that of root
 fix-ssh: 1 seawall-helper: sandbox_missing: /proc has another name than the unit gives it
 fix-ssh: 1 seawall-helper: sandbox_missing: /etc is not read-only
+fix-ssh: 1 seawall-helper: sandbox_missing: /home is not read-only
 fix-ssh: 1 seawall-helper: sandbox_missing: Seccomp
 fix-ssh: 1 seawall-helper: sandbox_missing: /run has another name than the unit gives it
 undo-ssh: seawall-helper: sandbox_missing: /proc has another name than the unit gives it
@@ -301,9 +302,13 @@ undo-ssh: the state is there
 /// What [`REACH_SCRIPT`] prints. A call that the first line refuses, or one of the others allows, has its name
 /// at the end of the line.
 pub const REACH: &str = "\
+fix /home is read-only
+fix /root is read-only
 fix /run/sshd is empty and read-only
 fix refused 69 allowed 0
 outside refused 0 allowed 69
+undo /home is read-only
+undo /root is read-only
 undo /run/sshd is empty and read-only
 undo refused 69 allowed 0
 ";

@@ -48,7 +48,7 @@ const SSH_FOLDERS: &Bound = &[
 
 /// The folders that the SSH fix must not write. Its user id owns them, so only the mount of the unit keeps
 /// them closed.
-const SSH_READ_ONLY: [&str; 4] = ["/etc", "/etc/ssh", "/usr", "/var/lib"];
+const SSH_READ_ONLY: [&str; 6] = ["/etc", "/etc/ssh", "/home", "/root", "/usr", "/var/lib"];
 
 /// The folders of the firewall fix, and every name that each of them can have there. `lib64` is a name of
 /// amd64, and `host` one of systemd 255 and later. Any other name is a

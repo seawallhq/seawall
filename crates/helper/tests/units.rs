@@ -116,7 +116,8 @@ const SSH_LIMITS: [&str; 27] = [
     "ProtectSystem=strict",
     // The empty folders, and the one that sshd needs.
     "TemporaryFileSystem=/run:ro /run/sshd:ro,mode=0755 /proc:ro /var/lib/seawall-target:ro",
-    "ReadOnlyPaths=-/dev/mqueue /sys",
+    // ProtectSystem=strict leaves the home folders open.
+    "ReadOnlyPaths=-/dev/mqueue -/home -/root /sys",
     // What the SSH reader hides too.
     "InaccessiblePaths=-/etc/shadow -/etc/shadow- -/etc/gshadow -/etc/gshadow- \
      -/var/backups/shadow.bak -/var/backups/gshadow.bak",
@@ -346,6 +347,8 @@ fn the_ssh_fix_has_the_rights_of_its_recipe() {
             (" /run/sshd:ro,mode=0755", ""),
             ("/proc/self", "/proc"),
             (" -/dev/pts", ""),
+            (" -/home", ""),
+            (" -/root ", " "),
             (" pidfd_send_signal", ""),
         ],
     );

@@ -532,7 +532,7 @@ The case then puts the new way in back and checks it as in step 1 of `way-in`, a
     It also starts the SSH reader and the firewall reader without their right.
     Last, it starts the firewall fix with another capability, as root, with all of `/proc` and with the `/run` of the machine.
     It does the same with the SSH fix, as `nobody` in place of root.
-    It also starts the SSH fix without its capability, with an `/etc` that it can write, and without the filter of system calls.
+    It also starts the SSH fix without its capability, with an `/etc` or a `/home` that it can write, and without the filter of system calls.
     Each must answer `sandbox_missing`.
     It also starts the undo of an SSH fix with all of `/proc`.
     The journal of the undo must have the same answer, and the saved state must still be there.
@@ -541,6 +541,7 @@ The case then puts the new way in back and checks it as in step 1 of `way-in`, a
     It plants the state of an applied SSH plan.
     For the fix and for its undo, it puts a stand-in in the place of `sshd`.
     The stand-in checks that `/run/sshd` is the empty, read-only folder of the unit.
+    It also tries to write in `/home` and `/root`, which `ProtectSystem=strict` leaves open, and must fail there.
     It tries the calls on a process of root and on one of `nobody`, and then runs the real `sshd`.
     Each call must be refused, and the undo of the plan must go to its end.
     Root without limits makes the same calls first, and there each one must work.

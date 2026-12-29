@@ -74,6 +74,7 @@ ssh CapabilityBoundingSet=CAP_KILL AmbientCapabilities=CAP_KILL
 ssh User=nobody
 ssh BindReadOnlyPaths=/proc
 ssh ReadWritePaths=/etc
+ssh ReadOnlyPaths=
 ssh SystemCallFilter= RestrictNamespaces=no RestrictRealtime=no LockPersonality=no \
   MemoryDenyWriteExecute=no ProtectClock=no ProtectHostname=no SystemCallArchitectures= \
   RestrictAddressFamilies= PrivateDevices=no

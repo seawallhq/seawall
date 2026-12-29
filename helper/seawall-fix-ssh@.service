@@ -15,7 +15,8 @@
 # /var/lib/seawall-target, it answers "sandbox_missing" and changes nothing.
 #
 # It sees the real tree, because an Include can name a file in any folder, and sshd skips a missing one
-# without a word. The BindPaths= are the only folders that it can write. A folder of Seawall that is missing
+# without a word. The BindPaths= are the only folders of the server that it can write. ProtectSystem=strict
+# leaves /home and /root open, so ReadOnlyPaths= names them. A folder of Seawall that is missing
 # stays missing, and the helper then gives a reason and changes nothing. InaccessiblePaths= names what sshd
 # never needs. PrivateDevices= keeps the /dev/shm, /dev/pts and /dev/hugepages of the machine, and a
 # terminal of root belongs to this user id.
@@ -72,7 +73,7 @@ BindReadOnlyPaths=-/run/systemd/resolve/resolv.conf -/run/systemd/resolve/stub-r
 BindReadOnlyPaths=-/var/lib/seawall-target/.lock
 BindPaths=-/var/lib/seawall-target/ssh -/var/lib/seawall-pending/ssh
 BindPaths=-/etc/ssh/sshd_config.d
-ReadOnlyPaths=-/dev/mqueue /sys
+ReadOnlyPaths=-/dev/mqueue -/home -/root /sys
 InaccessiblePaths=-/etc/shadow -/etc/shadow- -/etc/gshadow -/etc/gshadow- -/var/backups/shadow.bak -/var/backups/gshadow.bak
 InaccessiblePaths=-/etc/security/opasswd -/etc/sudoers -/etc/sudoers.d -/etc/ssl/private -/root/.ssh -/boot/grub/grub.cfg
 InaccessiblePaths=-/etc/pki/tls/private -/boot/grub2/grub.cfg -/boot/grub2/user.cfg

@@ -2,7 +2,7 @@
 # Runs the calls of reach.pl in the place of a program that the SSH fix starts, after the helper has set
 # its filter, and in that of its undo. $1 is the text of reach.pl. A stand-in for sshd runs them and then
 # the real sshd, so the fix goes on to its end. The first line is the control: root with no limit makes
-# the same calls. The agent runs it as root.
+# the same calls. It also tries to write in the home folders. The agent runs it as root.
 set -eu
 programs=/usr/lib/seawall-range
 drop_ins="/run/systemd/system/seawall-fix-ssh@.service.d /run/systemd/system/seawall-undo-ssh@.service.d"
@@ -13,6 +13,7 @@ finish() {
   for folder in $drop_ins; do rm -f "$folder/range.conf"; done
   systemctl daemon-reload
   rm -rf "$programs" "/var/lib/seawall-target/ssh/$plan" "/var/lib/seawall-pending/ssh/$plan"
+  rm -f /home/seawall-range-write /root/seawall-range-write
 }
 trap finish EXIT
 install -d -m 0755 "$programs" "$programs/out"
@@ -30,6 +31,9 @@ stand_in() {
   printf '%s\n' "#!/bin/sh" "perl $programs/reach.pl $programs/out/lines $1$pids" \
     "[ -d /run/sshd ] && [ -z \"\$(ls -A /run/sshd)\" ] && ! touch /run/sshd/range 2>/dev/null &&" \
     "  echo '$1 /run/sshd is empty and read-only' >>$programs/out/lines" \
+    "for folder in /home /root; do" \
+    "  touch \$folder/seawall-range-write 2>/dev/null || echo \"$1 \$folder is read-only\" >>$programs/out/lines" \
+    "done" \
     "exec $programs/sshd \"\$@\"" >"$programs/$1"
   chmod 0755 "$programs/$1"
   mkdir -p "/run/systemd/system/seawall-$1-ssh@.service.d"
@@ -62,6 +66,7 @@ gone fix
 applied
 systemctl start "seawall-undo-ssh@$plan.service"
 gone undo
-# A fix starts sshd more than once, and each time has the same lines.
-sort -u "$programs/out/lines"
+# A fix starts sshd more than once, and each time has the same lines. The order must not follow the
+# language of the machine.
+LC_ALL=C sort -u "$programs/out/lines"
 for dummy in $dummies; do systemctl --quiet is-active "$dummy.service"; done
