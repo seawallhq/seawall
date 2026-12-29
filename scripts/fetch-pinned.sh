@@ -10,7 +10,8 @@
 # source that fails, or that serves other bytes, gives a warning, and the next one is tried. <file> exists only
 # after its checksum matched, so the caller never opens another file.
 #
-# Exit 0 with the file. Exit 1 when no source delivered it. Exit 2 on a wrong argument.
+# Exit 0 with the file. Exit 1 when no source delivered it, or when sha256sum is missing. Exit 2 on a wrong
+# argument.
 set -euo pipefail
 
 if [ "$#" -lt 3 ] || ! [[ $1 =~ ^[0-9a-f]{64}$ ]]; then
@@ -23,6 +24,10 @@ shift 2
 
 part="$file.part"
 rm -f "$file" "$part"
+if ! command -v sha256sum >/dev/null; then
+  echo "::error::fetch-pinned.sh: sha256sum is not installed, so no download can be checked"
+  exit 1
+fi
 while [ "$#" -gt 0 ]; do
   url=$1
   shift

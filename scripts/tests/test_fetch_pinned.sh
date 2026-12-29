@@ -33,6 +33,12 @@ echo part >"$out"
 exit 28
 EOF
 chmod +x "$work/bin/curl"
+# An older macOS has only shasum.
+if ! command -v sha256sum >/dev/null 2>&1; then
+  printf '#!/bin/sh\nexec shasum -a 256 "$@"\n' >"$work/bin/sha256sum"
+  chmod +x "$work/bin/sha256sum"
+fi
+export PATH="$PATH:$work/bin"
 export CALLS="$work/calls" SITES="$work/sites" ZIG_VERSION=1.2.3 ZIG_SHA256
 
 # archive <file> <output>: a small archive in the layout of the one of zig. Its zig prints the output.
@@ -106,10 +112,10 @@ step
 [ "$code" != 0 ] || fail "every source has another archive: the step passes"
 [ -z "$(find "$temp" -type f)" ] || fail "every source has another archive: a file is left"
 
-# fetch <checksum>: calls the script with two sources. Sets code.
+# fetch <checksum> [<PATH>]: calls the script with two sources. Sets code.
 fetch() {
   code=0
-  PATH="$work/bin:$PATH" "$root/scripts/fetch-pinned.sh" "$1" "$work/file" https://one.test/x https://two.test/x \
+  PATH="${2:-$work/bin:$PATH}" "$root/scripts/fetch-pinned.sh" "$1" "$work/file" https://one.test/x https://two.test/x \
     >"$work/out" 2>&1 || code=$?
 }
 sites one.test "$work/other.tar.xz" two.test "$work/good.tar.xz"
@@ -121,6 +127,17 @@ sites any "$work/good.tar.xz"
 fetch ""
 [ "$code" = 2 ] || fail "an empty checksum: exit $code"
 [ ! -s "$CALLS" ] || fail "an empty checksum: a download started"
+
+# A PATH with the programs that the script needs, but without sha256sum.
+mkdir "$work/few"
+for tool in bash cp cut mv rm; do
+  ln -s "$(command -v "$tool")" "$work/few/$tool"
+done
+ln -s "$work/bin/curl" "$work/few/curl"
+sites any "$work/good.tar.xz"
+fetch "$ZIG_SHA256" "$work/few"
+[ "$code" = 1 ] || fail "no sha256sum: exit $code"
+[ ! -s "$CALLS" ] || fail "no sha256sum: a download started: $(cat "$work/out")"
 
 [ "$failures" -eq 0 ] || exit 1
 echo "test_fetch_pinned: PASS"
