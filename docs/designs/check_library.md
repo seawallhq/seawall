@@ -1018,6 +1018,7 @@ When the family is not known, `unit` answers only the names that both families s
 | `sysctl_persisted` | Same | The value that `systemd-sysctl` sets at boot from the `*.conf` files of the `sysctl.d` folders, in the form of `sysctl`, or `unset` ("Kernel and boot values") |
 | `config_value` | Table `config_keys`: a file id and one of that file's keys, two argument words | The effective value of the key in that file, its drop-ins and the files it includes, on one line of at most 4096 bytes, or `unset` |
 | `pam_stack` | Table `pam_services`: `common-auth`, `common-password`, `login`, `su` | The effective stack after `@include` and `include` and `substack` are expanded: one rule per line, `<type> <control> <module> <arguments>`, always four fields, with `-` for a rule with no argument. `absent` when the service has no file, `none` when it has no rule |
+| `parts` | None | One line for each part of Seawall on the target, `<part> <installed, partly or absent>`, in the order of `PARTS` in `crates/protocol` ([seawall.md](seawall.md), "Closed lists") |
 | `sudo_defaults` | None | The `Defaults` settings, one `<name> <value> <scope>` per line, sorted, with `-` as the value of a flag, or `none` ("Sudo values") |
 | `sudo_rules` | None | One line per command of each rule: file, user list, run-as, tags, and the command path without its arguments, or `none` ("Sudo values") |
 | `accounts` | None | One line per account: 1 name, 2 UID, 3 GID, 4 shell, 5 `empty`, `locked`, `set` or `in-passwd`, 6 to 10 the aging fields minimum, maximum, warning, inactive, expiry (`-1` for an empty field, as `passwd -S` prints it), 11 `last_change_future`, 12 `gid_known`, 13 `home_mode` (four octal digits, `absent`, `closed` when the home folder is in a folder that the check service cannot open, or `unreadable` when the helper cannot stat it for another reason), 14 `system` (UID below `UID_MIN`), 15 `home_owned` (`yes` when the home folder's owner is the account's UID, else `root` when it is UID 0, `no` for any other owner, or `-` when field 13 has no mode). Never a hash |
@@ -1287,6 +1288,7 @@ Each new fact has a parser module in `crates/protocol/src/parse/` with fixtures 
 | --- | --- | --- | --- |
 | `approver_keys` | `/etc/seawall-target/approvers` | `approvers` | built |
 | `nonce` | The folders `/var/lib/seawall-target/<kind>/signed/` and the lock file `/var/lib/seawall-target/.lock` | None: the helper parses no text | built |
+| `parts` | `lstat` of the unit files of each socket in `/etc/systemd/system` and of its link in `sockets.target.wants` | None: the helper looks at the paths only | built |
 | `pending` | The names in `/var/lib/seawall-pending/<kind>/`, whether `/var/lib/seawall-target/<kind>` exists when that folder is missing, and `systemctl list-units` of the reverse timers | None: the helper checks each plan id | built |
 | `sshd_option`, `sshd_match_keywords` | `sshd -T`, `sshd_config` and its `Include` files | `sshd` | built |
 | `sshd_host_keys` | `sshd -T`, then as `file_meta` for each path | `sshd` | built |
@@ -2745,12 +2747,13 @@ The Rust test `seawall-range-test --run <run folder> [--distribution <d>] [--cas
 [crates/range-test/README.md](../../crates/range-test/README.md) gives each case.
 It talks to the gateway and the command line that it builds from the tree.
 The fix cases and `refused-forced` read each fact and `pending` through the helper's `inspect` as `seawall-read` over SSH, as the tool sees it, and `guard-reverse`, `firewall-persist`, `firewall-reload`, `state-kinds` and `by-hand` apply their steps as `seawall-write` over SSH.
-Only `helper-checksum`, `signed-plans`, `hardware-keys-only`, `one-call`, `time`, `firewall-persist`, `firewall-reload`, `state-kinds`, `by-hand`, `decline`, `way-in`, `way-in-cut`, `way-in-old`, `check-service` and `validation` use the admin channel of "Range formats", which exists only on range machines.
+Only `helper-checksum`, `signed-plans`, `hardware-keys-only`, `one-call`, `time`, `firewall-persist`, `firewall-reload`, `state-kinds`, `by-hand`, `decline`, `way-in`, `way-in-cut`, `way-in-old`, `check-service`, `validation` and `setup` use the admin channel of "Range formats", which exists only on range machines.
 `helper-checksum` changes the helper of its machine through it and puts the first file back.
 The next four and `state-kinds` read machine state through it, `hardware-keys-only` also changes the approvers file through it, `firewall-persist` reboots its machines, runs `systemctl` and replaces its table through it, and `firewall-reload`, the three cases of the way in and `check-service` run their scripts through it.
 `by-hand` runs the printed commands through it, and reads and reboots its machines through it.
 `decline` runs the printed commands through it too.
 `validation` asks about its port, reads the SSH log, reboots its planted machines and puts them back through it.
+`setup` sends its files and runs its scripts through it.
 After a failure, `firewall-persist` and `by-hand` also read the state of their machine through it.
 After a failed case, the program also reads the state of the apt jobs of the `default` machines through it.
 
@@ -2776,6 +2779,7 @@ After a failed case, the program also reads the state of the apt jobs of the `de
 | `way-in-cut` | On each `planted` machine: the SSH connection of a signed `apply` with a guard delay breaks while the `apply` waits for the lock. The change appears, and the timer reverses it | built |
 | `way-in-old` | On one `planted` machine, with the key lines, the `sudo` rule and the home folders of an earlier version beside the new helper: every call over SSH exits 64 with the reason. The case puts the new way in back | built |
 | `check-service` | On each machine: a batch of every built fact through `seawall-check.socket` has the statuses and values of the helper as root, with closed files, an sshd drop-in of mode 0600, a home folder in `/var/tmp` and a folder of `PATH` in `/tmp`. A service whose inner control group is named `ssh.service` keeps its own name in `listening_ports`. The three readers refuse each word and path outside their lists, and a closed path gives "cannot read". A service with one right too many or too few, another user or no filter answers `sandbox_missing`, and so does the firewall fix with one capability more, all of `/proc` or the real `/run`. An attack program in the place of the helper, in each service of the reads and in that of the firewall fix, can do exactly what the table of docs/threat-model.md says | built |
+| `setup` | On each `planted` machine, after its install is saved and removed: `seawall-setup` and the commands that it prints leave the same paths, owners, modes, contents, accounts and socket states, for each choice of the parts. After "no" to part 1 and after each printed undo, the machine is as before. A read through a missing part fails. The case puts the install back | built |
 | `two-keys` | Two `config_set` plans on two keys of `login.defs`: the second gets `busy` until the first is confirmed, and each reverse restores its own bytes | not built yet |
 | `group-run` | Three signed plans with a forced health failure in the second: the first applied, the second reversed, the third `not_started` | not built yet |
 | `allow-file` | With an allow file that lists one setting id, the helper refuses another with `not_allowed_here`. An invalid allow file refuses every `apply` | not built yet |
@@ -2835,6 +2839,7 @@ Ubuntu 26.04 LTS adds three machines.
     `by-hand` runs the commands of `seawall fix manual` through it, and reads and reboots its machines through it.
     `decline` runs those commands through it too.
     `validation` asks about its port, reads the SSH log, reboots its planted machines and puts them back through it.
+    `setup` sends its files and runs its scripts through it.
     The other cases read state over SSH.
     After a failed case, `seawall-range-test` also reads the state of `apt-daily-upgrade.service` and `unattended-upgrades.service` on the `default` machines through the agent, and prints it.
     After a failure of `firewall-persist` or `by-hand`, it reads and prints the state of the machine of that case too.

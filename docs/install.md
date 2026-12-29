@@ -339,6 +339,14 @@ Follow [helper/install.md](../helper/install.md) on each target. It installs the
 
 Each target can take hardware keys only. The line `hardware-keys-only` in its approvers file refuses every key of the file type. It cannot prove that a key lives in a device. So the person with root on the target enrolls only a key that they know was made on one. The SSH fix and the account fix are as strong as root on the target. "Take hardware keys only" in [helper/install.md](../helper/install.md) gives the steps.
 
+For a server that Seawall only checks, the setup program installs the read side. It asks you for each part and its rights. Make its file on the tool's machine:
+
+```sh
+seawall target setup <name>
+```
+
+"The setup program" in [helper/install.md](../helper/install.md) has the other steps. Such a server has no approvers file yet, so `seawall scope check` prints `target_approvers_invalid missing` or `approver_keys_unread` for it and exits 1. `seawall check` still runs.
+
 ## 12. Check the targets
 
 ```sh

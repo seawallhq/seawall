@@ -34,6 +34,7 @@ mod nonce;
 mod os_release;
 mod packages;
 mod pam_stack;
+mod parts;
 mod pending;
 mod sshd;
 mod sudo;
@@ -113,6 +114,7 @@ facts! {
     PackageVersion = packages::PACKAGE_VERSION,
     PackageVersions = packages::PACKAGE_VERSIONS,
     PamStack = pam_stack::PAM_STACK,
+    Parts = parts::PARTS_FACT,
     Pending = pending::PENDING,
     RootPath = login_files::ROOT_PATH,
     SeawallTables = firewall::SEAWALL_TABLES,

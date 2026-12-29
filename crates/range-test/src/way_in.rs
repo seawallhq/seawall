@@ -253,7 +253,7 @@ pub mod linux {
             Ok(stdout)
         }
 
-        /// A shell script of `way_in/` or `check_service/`, with its words if it takes some.
+        /// A shell script of `way_in/`, `check_service/` or `setup/`, with its words if it takes some.
         pub async fn script(&self, script: &str, words: &[&str]) -> Result<String, String> {
             let mut args = vec!["-c", script, "sh"];
             args.extend_from_slice(words);
@@ -261,7 +261,7 @@ pub mod linux {
         }
 
         /// The front as the account, with no standard input.
-        async fn ask(&self, account: &str, words: &str) -> Result<Exec, String> {
+        pub async fn ask(&self, account: &str, words: &str) -> Result<Exec, String> {
             let mut args = vec!["-u", account, "--", HELPER, "ask"];
             args.extend(words.split(' '));
             self.exec("/usr/sbin/runuser", &args).await

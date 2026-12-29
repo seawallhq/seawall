@@ -30,6 +30,7 @@ mod nonce;
 mod os_release;
 mod packages;
 mod pam_stack;
+mod parts;
 mod pending;
 mod sshd;
 mod sudo;
@@ -139,6 +140,7 @@ pub fn all() -> Vec<FactCases> {
         os_release::cases(),
         packages::cases(),
         pam_stack::cases(),
+        parts::cases(),
         pending::cases(),
         sshd::cases(),
         sudo::cases(),

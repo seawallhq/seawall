@@ -65,6 +65,28 @@ pub const READ_FIREWALL_ACCOUNT: &str = "seawall-read-firewall";
 /// The account of the firewall fix and of its undo.
 pub const FIX_FIREWALL_ACCOUNT: &str = "seawall-fix-firewall";
 
+/// The parts of Seawall on a target, in the order in which `parts` prints them, each with the names of its
+/// sockets. The socket unit of a name is `seawall-<name>.socket`, and its service
+/// `seawall-<name>@.service`. A person accepts each part on its own.
+pub const PARTS: [(&str, &[&str]); 7] = [
+    ("checks", &["check"]),
+    ("read-files", &["files", "read-ssh"]),
+    ("read-firewall", &["read-firewall"]),
+    ("read-as-root", &["check-root"]),
+    ("fix-ssh", &["fix-ssh"]),
+    ("fix-account", &["fix-account"]),
+    ("fix-firewall", &["fix-firewall", "guard-firewall"]),
+];
+
+/// The states of a part: every file of its sockets is there, some are, or none is.
+pub const PART_STATES: [&str; 3] = ["installed", "partly", "absent"];
+
+/// The folder of the units of a target that a person installs.
+pub const UNITS_DIR: &str = "/etc/systemd/system";
+
+/// The folder with a link for each socket that starts with the target. `systemctl enable` makes the link.
+pub const WANTS_DIR: &str = "/etc/systemd/system/sockets.target.wants";
+
 /// The facts that the check service does not read itself, but asks from the root service, beside the one
 /// that [`needs_root`] adds. Without rights, some of them give a wrong value and no error. One is
 /// `approver_keys`: a closed approvers file is valid, and it would read as an invalid one. `apt-config`

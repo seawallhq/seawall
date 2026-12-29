@@ -826,10 +826,18 @@ impl Bins {
         self.dir.join("seawall-copy-fetch")
     }
 
+    pub fn setup(&self) -> PathBuf {
+        self.dir.join("seawall-setup")
+    }
+
     pub fn gateway(&self, name: &str) -> PathBuf {
         self.dir.join(name)
     }
 }
+
+/// The target of the setup program: static, so it runs on a machine with an older C library than the
+/// one of the range host. The machines are `x86_64`.
+const SETUP_TARGET: &str = "x86_64-unknown-linux-musl";
 
 /// The places of a build: the tree, its build folder, and the cargo to run.
 pub struct BuildPlaces {
@@ -847,12 +855,14 @@ impl BuildPlaces {
     }
 }
 
-/// `cargo build --release --locked` of the packages of the tree at `tree`, into the build folder.
+/// `cargo build --release --locked` of the packages of the tree at `tree`, into the build folder, for
+/// the range host or for another target.
 fn cargo_build(
     places: &BuildPlaces,
     tree: &Path,
     target_dir: &Path,
     packages: &[&str],
+    target: Option<&str>,
 ) -> Result<(), String> {
     let mut command = Command::new(&places.cargo);
     command
@@ -861,6 +871,9 @@ fn cargo_build(
         .env("CARGO_TARGET_DIR", target_dir);
     for p in packages {
         command.args(["-p", p]);
+    }
+    if let Some(target) = target {
+        command.args(["--target", target]);
     }
     run_program(&mut command, &format!("cargo build of {}", tree.display()))
 }
@@ -889,8 +902,8 @@ fn copy_skips(tree: &Path, target_dir: &Path) -> Result<Vec<PathBuf>, String> {
     Ok(skip)
 }
 
-/// The case `build`: the gateway, the executor, the command line and the package shelf of the tree, then the
-/// gateway of a copy with [`EDITS`], built in [`BuildPlaces::copies_dir`]. The two gateways must
+/// The case `build`: the gateway, the executor, the command line, the package shelf and the setup program of
+/// the tree, then the gateway of a copy with [`EDITS`], built in [`BuildPlaces::copies_dir`]. The two gateways must
 /// differ.
 pub fn build(places: &BuildPlaces, scratch: &Path) -> Result<Bins, String> {
     let bins = Bins {
@@ -903,6 +916,14 @@ pub fn build(places: &BuildPlaces, scratch: &Path) -> Result<Bins, String> {
         &places.tree,
         &places.target_dir,
         &["gateway", "executor", "cli", "copy-fetch"],
+        None,
+    )?;
+    let target = Some(SETUP_TARGET);
+    cargo_build(places, &places.tree, &places.target_dir, &["setup"], target)?;
+    copy_out(
+        &places.target_dir.join(SETUP_TARGET),
+        "seawall-setup",
+        &bins.setup(),
     )?;
     copy_out(
         &places.target_dir,
@@ -924,7 +945,7 @@ pub fn build(places: &BuildPlaces, scratch: &Path) -> Result<Bins, String> {
         std::fs::write(&path, replace_once(&text, edit.old, edit.new, edit.file)?)
             .map_err(|e| format!("cannot write {}: {e}", path.display()))?;
     }
-    cargo_build(places, &tree, &copies, &["gateway"])?;
+    cargo_build(places, &tree, &copies, &["gateway"], None)?;
     copy_out(&copies, "seawall-gatewayd", &bins.gateway(changed))?;
     std::fs::remove_dir_all(&tree).map_err(|e| format!("cannot remove {}: {e}", tree.display()))?;
     if same_file(&bins.gateway(main), &bins.gateway(changed))? {

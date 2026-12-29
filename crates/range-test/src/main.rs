@@ -8,8 +8,8 @@
 //! `seawall-read` over SSH, and `guard-reverse`, `firewall-persist`, `firewall-reload`,
 //! `state-kinds` and `by-hand` apply their steps as `seawall-write`. Only `helper-checksum`, `signed-plans`,
 //! `hardware-keys-only`, `one-call`, `time`, `firewall-persist`, `firewall-reload`, `state-kinds`,
-//! `by-hand`, `decline`, `check-service`, `validation` and the three cases of [`way_in`] use the admin channel, the QEMU guest
-//! agent of [`agent`].
+//! `by-hand`, `decline`, `check-service`, `validation`, `setup` and the three cases of [`way_in`] use the admin channel,
+//! the QEMU guest agent of [`agent`].
 //! `helper-checksum` changes the helper of a clean machine through it and puts the first file back. The next
 //! four and `state-kinds` read machine state through it,
 //! and `hardware-keys-only` also changes the approvers file through it. `firewall-persist` restarts its machines through it and changes an
@@ -47,6 +47,9 @@
 //!     emulated hardware key applies and reverses. The case puts the first file back.
 //! *   `copy-shelf`: `seawall-copy-fetch` puts the packages of the default machines on a shelf, from the
 //!     real archives ([`shelf`]). Only `--case copy-shelf` runs it.
+//! *   `setup`: on the planted machines, `seawall-setup` and the commands that it prints leave the same
+//!     server for each choice of the parts, and their UNDO takes it back ([`setup`]). The case saves
+//!     the install first and puts it back.
 //! *   `verify-chain`: the export of both records of the run and `scripts/verify_chain.py` on
 //!     each.
 //!
@@ -97,6 +100,7 @@ mod inspect;
 #[cfg(unix)]
 mod qmp;
 mod question;
+mod setup;
 mod shelf;
 mod tools;
 mod validation;
@@ -111,7 +115,7 @@ use tools::{Distribution, Role};
 mod cases;
 
 /// The cases of the program, in the order that a run without `--case` runs them.
-const CASES: [&str; 29] = [
+const CASES: [&str; 30] = [
     "build",
     "full-check",
     "clean-target",
@@ -140,6 +144,7 @@ const CASES: [&str; 29] = [
     "signed-plans",
     "hardware-keys-only",
     "copy-shelf",
+    "setup",
     "verify-chain",
 ];
 
@@ -170,7 +175,7 @@ const GATEWAY_CASES: [&str; 15] = [
 fn needs(case: &str) -> &'static [&'static str] {
     match case {
         "reverse" => &["build", "check", "fix-closes"],
-        "copy-shelf" => &["build"],
+        "copy-shelf" | "setup" => &["build"],
         c if GATEWAY_CASES.contains(&c) => &["build"],
         _ => &[],
     }
@@ -1833,7 +1838,9 @@ mod linux {
 
     /// Runs one case of the run.
     pub async fn run_case(ctx: &mut Ctx, case: &str, args: &Args) -> Result<Outcome, String> {
-        use super::{check_service, expected as exp, fixes, inspect, shelf, validation, way_in};
+        use super::{
+            check_service, expected as exp, fixes, inspect, setup, shelf, validation, way_in,
+        };
         match case {
             "build" => {
                 let bins = super::tools::build(&ctx.places, &ctx.scratch.path)?;
@@ -1868,6 +1875,7 @@ mod linux {
             "signed-plans" => signed_plans(ctx, args.out.as_deref()).await,
             "hardware-keys-only" => hardware_keys_only(ctx).await,
             "copy-shelf" => shelf::linux::copy_shelf(ctx).await,
+            "setup" => setup::linux::setup(ctx).await,
             "verify-chain" => verify_chain(ctx, args.export.as_deref()),
             other => Err(format!("no code for the case {other}")),
         }
@@ -2269,6 +2277,7 @@ mod tests {
                 "signed-plans",
                 "hardware-keys-only",
                 "copy-shelf",
+                "setup",
                 "verify-chain",
             ]
         );
@@ -2279,6 +2288,7 @@ mod tests {
         };
         assert_eq!(cases_of("build"), ["build"]);
         assert_eq!(cases_of("copy-shelf"), ["build", "copy-shelf"]);
+        assert_eq!(cases_of("setup"), ["build", "setup"]);
         // A run of every case leaves only `copy-shelf` out.
         let out = |words: &[&str]| {
             let args = parse_args(&strings(words)).unwrap();

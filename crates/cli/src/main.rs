@@ -20,7 +20,8 @@
 //! `advisories import`, which makes the gateway read new data, and `advisories status`, which shows
 //! how old the data in use is. `web` serves the page to the person who started it, until a signal
 //! ends it. `model statement` prints what the programs of Seawall can send, from the settings file
-//! of the model service and from its unit. Every command accepts `--json`, and every one but a
+//! of the model service and from its unit. `target setup` writes the file that the setup program of a
+//! server reads. Every command accepts `--json`, and every one but a
 //! `web` that started ends by printing the latest fingerprint: `fingerprint: <64 hex>` as the last
 //! line of standard output, or `fingerprint: unknown` when the command did not learn it. With
 //! `--json`, standard output is one JSON object on one line with `ok`, `error`, `detail`, the
@@ -122,6 +123,11 @@ enum Command {
     Scope {
         #[command(subcommand)]
         command: ScopeCommand,
+    },
+    /// Prepare the setup of a target.
+    Target {
+        #[command(subcommand)]
+        command: TargetCommand,
     },
     /// Read the record.
     Evidence {
@@ -444,6 +450,25 @@ enum ScopeCommand {
 }
 
 #[derive(Debug, Subcommand)]
+enum TargetCommand {
+    /// Write <name>.setup, the file that seawall-setup reads on the server: the name of the target
+    /// and the public read key. It needs no root, and it never replaces a file.
+    Setup {
+        /// The name of the target in the scope file.
+        name: String,
+        /// The scope file.
+        #[arg(long, default_value = DEFAULT_SCOPE)]
+        scope: PathBuf,
+        /// The key folder of init, with read.pub.
+        #[arg(long, default_value = DEFAULT_KEYS)]
+        keys: PathBuf,
+        /// The folder that gets the file.
+        #[arg(long, value_name = "FOLDER", default_value = ".")]
+        out: PathBuf,
+    },
+}
+
+#[derive(Debug, Subcommand)]
 enum EvidenceCommand {
     /// Check the chain of the record, or a folder made for an auditor.
     Verify {
@@ -532,6 +557,15 @@ fn main() -> ExitCode {
         Command::Scope {
             command: ScopeCommand::Check { target, socket },
         } => commands::scope::scope_check(&socket, target.as_deref()),
+        Command::Target {
+            command:
+                TargetCommand::Setup {
+                    name,
+                    scope,
+                    keys,
+                    out,
+                },
+        } => commands::target::setup(&name, &scope, &keys, &out),
         Command::Evidence { command } => match command {
             EvidenceCommand::Verify {
                 record, copy: None, ..
@@ -665,7 +699,7 @@ mod tests {
 
     #[test]
     fn json_goes_before_or_after_the_command_words() {
-        let commands: [&[&str]; 47] = [
+        let commands: [&[&str]; 48] = [
             &["init"],
             &["key", "create", "--id", "alice-laptop"],
             &["key", "show"],
@@ -731,6 +765,7 @@ mod tests {
             &["fix", "approve", "p0123456789abcdef"],
             &["fix", "reverse", "p0123456789abcdef"],
             &["fix", "settle", "web-1", "--socket", "s"],
+            &["target", "setup", "web-1"],
             &["stop"],
             &["resume"],
             &["retest"],

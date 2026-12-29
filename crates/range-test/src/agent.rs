@@ -219,6 +219,8 @@ mod linux {
     const MAX_FILE: usize = 1024 * 1024;
     /// The bytes of one `guest-file-read`.
     const READ_CHUNK: usize = 48 * 1024;
+    /// The bytes of one `guest-file-write`. No run has shown one large write.
+    const WRITE_CHUNK: usize = 64 * 1024;
 
     /// A connected and synced agent of one machine.
     pub struct Agent {
@@ -406,20 +408,34 @@ mod linux {
                 .await?;
             let handle = file_handle(&handle)
                 .map_err(|e| format!("{}: guest-file-open: {e}", self.machine))?;
+            let mut written = Ok(());
+            for chunk in bytes.chunks(WRITE_CHUNK) {
+                written = self.write_chunk(handle, chunk, path).await;
+                if written.is_err() {
+                    break;
+                }
+            }
+            let closed = self
+                .call("guest-file-close", json!({ "handle": handle }))
+                .await;
+            written?;
+            closed.map(drop)
+        }
+
+        async fn write_chunk(
+            &mut self,
+            handle: i64,
+            bytes: &[u8],
+            path: &str,
+        ) -> Result<(), String> {
             let written = self
                 .call(
                     "guest-file-write",
                     json!({ "handle": handle, "buf-b64": base64_encode(bytes) }),
                 )
-                .await
-                .and_then(|v| {
-                    file_written(&v).map_err(|e| format!("{}: guest-file-write: {e}", self.machine))
-                });
-            let closed = self
-                .call("guest-file-close", json!({ "handle": handle }))
-                .await;
-            let written = written?;
-            closed?;
+                .await?;
+            let written = file_written(&written)
+                .map_err(|e| format!("{}: guest-file-write: {e}", self.machine))?;
             if written != bytes.len() as u64 {
                 return Err(format!(
                     "{}: guest-file-write wrote {written} of {} bytes to {path}",

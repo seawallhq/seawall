@@ -730,6 +730,55 @@ fn probe_key_that_cannot_look_writes_nothing() {
     }
 }
 
+// ---- target setup ----
+
+/// A wrong name would give a server the key of a target that nobody checks, and a replaced file would
+/// lose what a person made. The keys of the services are closed to the caller, as for a normal account.
+#[test]
+fn an_existing_file_stays() {
+    let t = Init::installed();
+    let scope = t.dir.path("scope.toml");
+    let host_key = fs::read_to_string(t.dir.path("keys/write.pub")).unwrap();
+    let block = format!(
+        "[[target]]\nname = \"web-1\"\nhost = \"203.0.113.10\"\nhost_key = \"{}\"\n",
+        host_key.trim_end()
+    );
+    fs::write(&scope, block).unwrap();
+    for folder in ["keys/gw", "keys/exec"] {
+        t.set_mode(folder, 0o000);
+    }
+    let setup = |name: &str| {
+        let [scope, keys, out] =
+            ["scope.toml", "keys", ""].map(|p| t.dir.path(p).display().to_string());
+        let options = ["--scope", &scope, "--keys", &keys, "--out", &out];
+        run(&[&["target", "setup", name], &options[..]].concat())
+    };
+    assert_refused(&setup("web-2"), "unknown_target");
+    assert!(missing(&t.dir.path("web-2.setup")));
+
+    let out = setup("web-1");
+    assert!(out.status.success(), "{}", stderr(&out));
+    let path = t.dir.path("web-1.setup");
+    let bytes = fs::read(&path).unwrap();
+    let file = protocol::setup_file::SetupFile::parse(&bytes).unwrap();
+    assert_eq!((file.target(), mode(&path)), ("web-1", 0o644));
+    assert!(
+        stdout(&out).contains(file.fingerprint()),
+        "{}",
+        stdout(&out)
+    );
+    let line = fs::read_to_string(t.dir.path("keys/read.pub")).unwrap();
+    // The line of step 5 of helper/install.md, whose key has the comment of init.
+    assert!(
+        file.authorized_key()
+            .ends_with(&format!("\" {}", line.trim_end()))
+    );
+
+    fs::write(&path, "mine").unwrap();
+    assert_refused(&setup("web-1"), "already_exists");
+    assert_eq!(fs::read(&path).unwrap(), b"mine");
+}
+
 // ---- scope check ----
 
 const FP: &str = "1111111111111111111111111111111111111111111111111111111111111111";

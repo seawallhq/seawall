@@ -235,6 +235,10 @@ When the last listing failed, the reason begins with `nft list tables failed` an
 `seawall_tables` lists `/etc/seawall-target/nftables/` with no link on its path.
 It runs `nft` only when the folder holds a table file.
 
+`parts` runs no program.
+It looks with `lstat` for the two unit files and the start link of each socket.
+A missing file counts as not there, and any other error makes the fact unreadable.
+
 `unit` and `active_units` run `systemctl show` once each.
 `active_units` passes the pattern `*` to systemctl as it is, because no shell runs.
 
