@@ -5,7 +5,7 @@ set -eu
 rm -rf /etc/seawall-target /etc/systemd/system/seawall-*
 find /etc/systemd/system -name 'seawall-*' -type l -delete
 systemctl daemon-reload
-for account in read write check files read-ssh read-firewall; do
+for account in read write check files read-ssh read-firewall fix-firewall; do
   if grep -q "^seawall-$account:" /etc/passwd /etc/group; then
     echo "the uninstall commands left seawall-$account" >&2
     exit 1
