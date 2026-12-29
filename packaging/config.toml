@@ -14,3 +14,21 @@ record_dir = "/var/lib/seawall/record"
 
 # Bytes after which the gateway starts a new record file: 16 MiB.
 record_file_bytes = 16777216
+
+# The security data of the distributions. The gateway and seawall-fetch both read this table. It is the
+# last one of the file: a key below this line belongs to the table, so put a key of the gateway above it.
+[advisories]
+# Days after which the data of a release is stale (1 to 60).
+max_age_days = 7
+# The folder that seawall-fetch writes and the gateway reads. seawall-fetch.service can write only to
+# this one. Another folder needs a drop-in of that unit with ReadWritePaths=<folder>.
+feed_dir = "/var/lib/seawall-feed"
+# One source for each release of your targets.
+sources = [
+  { release = "debian-12", format = "debian-tracker", url = "https://security-tracker.debian.org/tracker/data/json" },
+  { release = "debian-13", format = "debian-tracker", url = "https://security-tracker.debian.org/tracker/data/json" },
+  { release = "ubuntu-20.04", format = "ubuntu-osv", url = "https://security-metadata.canonical.com/osv/osv-all.tar.xz" },
+  { release = "ubuntu-22.04", format = "ubuntu-osv", url = "https://security-metadata.canonical.com/osv/osv-all.tar.xz" },
+  { release = "ubuntu-24.04", format = "ubuntu-osv", url = "https://security-metadata.canonical.com/osv/osv-all.tar.xz" },
+  { release = "ubuntu-26.04", format = "ubuntu-osv", url = "https://security-metadata.canonical.com/osv/osv-all.tar.xz" },
+]

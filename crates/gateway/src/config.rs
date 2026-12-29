@@ -176,6 +176,10 @@ mod tests {
                 check_deadline: 900,
             }
         );
+        // The packaged table is there, and it is the defaults.
+        assert!(text.contains("\n[advisories]\n"));
+        let advisories = parse_check_settings(text).unwrap().advisories;
+        assert_eq!(advisories, AdvisoriesConfig::default());
     }
 
     #[test]

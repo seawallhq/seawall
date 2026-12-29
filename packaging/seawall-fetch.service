@@ -1,0 +1,55 @@
+# The daily download of the security data. Install as /etc/systemd/system/seawall-fetch.service, with
+# seawall-fetch.timer, which starts it. It runs seawall-fetch as the user seawall-feed, which writes the
+# data of Debian and Ubuntu to /var/lib/seawall-feed. The gateway's user is in the group seawall-feed,
+# so it reads the data. crates/fetch/README.md describes the program.
+# A failed run means that at least one release got no new data. The data from before stays. The unit is
+# "failed" until the next good run, and "journalctl -u seawall-fetch.service" names each release.
+# It parses files from the internet, so it holds nothing: no key, no record and no way to a target.
+# InaccessiblePaths= hides the keys, the record and the gateway's own copy of the data. The empty
+# /etc/seawall holds only the configuration file, so the scope file and the approvers are hidden too.
+# Without AF_UNIX it reaches no socket of this machine, such as the one of the gateway.
+# There is no IPAddressDeny=, because the resolver of a machine often has a private or a loopback
+# address. So a taken-over program can still open TCP and UDP connections to the local network and to
+# ports of this machine.
+# TimeoutStartSec= ends a run that hangs, which would keep every later run from its start. A good run
+# takes at most 7 hours, with the limits of the program for each download and each conversion.
+[Unit]
+Description=Seawall download of security data
+Documentation=https://github.com/seawallhq/seawall/blob/main/docs/install.md
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/seawall-fetch --config /etc/seawall/config.toml
+TimeoutStartSec=12h
+User=seawall-feed
+Group=seawall-feed
+UMask=0027
+StateDirectory=seawall-feed
+StateDirectoryMode=0750
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+InaccessiblePaths=-/var/lib/seawall
+TemporaryFileSystem=/etc/seawall:ro
+BindReadOnlyPaths=-/etc/seawall/config.toml
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectProc=invisible
+RestrictAddressFamilies=AF_INET AF_INET6
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+CapabilityBoundingSet=
+MemoryMax=512M

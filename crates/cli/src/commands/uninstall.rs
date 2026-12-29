@@ -9,14 +9,15 @@
 //!     `placed` lines with no `removed` line of the same `target` and `corr`, the plans that are
 //!     not settled, and the target names. A record or a scope file that cannot be read is named in
 //!     the output and does not stop the run.
-//! 2.  `systemctl disable --now` each of the retest timer, the gateway, the lookup service and the
-//!     executor whose unit file exists, then `systemctl stop seawall-retest.service`, so a retest
+//! 2.  It stops the timer of the download and a download that is running, so none writes its folder
+//!     again. Then `systemctl disable --now` each of the retest timer, the gateway, the lookup service
+//!     and the executor whose unit file exists, and `systemctl stop seawall-retest.service`, so a retest
 //!     that is running keeps no process of `seawall-retest` for `userdel`.
-//! 3.  It removes, when they exist: the five unit files (then `systemctl daemon-reload`),
-//!     `/etc/seawall/`, the two files of the probe key, `/var/lib/seawall/keys/`,
-//!     `/etc/sysusers.d/seawall.conf`, the four users (`userdel`), the groups of their names that
-//!     `/etc/group` still lists and the two role groups (`groupdel`), and the four programs,
-//!     `seawall` last.
+//! 3.  It removes, when they exist: the seven unit files (then `systemctl daemon-reload`),
+//!     `/etc/seawall/`, the two files of the probe key, `/var/lib/seawall/keys/`, the two folders of
+//!     the security data, which is public, `/etc/sysusers.d/seawall.conf`, the five users (`userdel`),
+//!     the groups of their names that `/etc/group` still lists and the two role groups (`groupdel`),
+//!     and the five programs, `seawall` last. A `feed_dir` that the operator chose stays.
 //! 4.  It keeps the record folder, because the record must stay checkable without the tool (CUJ
 //!     6), and the content folder, when it exists, because the record names its files. Before
 //!     `userdel` and `groupdel`, while one of the tool's users or groups still exists, it gives
@@ -52,14 +53,16 @@ use crate::output::Outcome;
 use crate::record::RETRY_DELAY;
 
 /// The unit files, in the order of their removal.
-const UNITS: [&str; 5] = [
+const UNITS: [&str; 7] = [
+    "seawall-fetch.timer",
+    "seawall-fetch.service",
     "seawall-retest.timer",
     "seawall-retest.service",
     "seawall-gatewayd.service",
     "seawall-lookupd.service",
     "seawall-executord.service",
 ];
-/// The units that `systemctl disable --now` stops, in order.
+/// The units that `systemctl disable --now` stops, in order, after those of the download.
 const ENABLED_UNITS: [&str; 4] = [
     "seawall-retest.timer",
     "seawall-gatewayd.service",
@@ -67,17 +70,19 @@ const ENABLED_UNITS: [&str; 4] = [
     "seawall-executord.service",
 ];
 /// The service users, in the order of their removal. Each has a group of its name. `seawall-gw` is
-/// a member of the group `seawall-lookup`, so it goes first.
-const USERS: [&str; 4] = [
+/// a member of the groups `seawall-lookup` and `seawall-feed`, so it goes before them.
+const USERS: [&str; 5] = [
     "seawall-retest",
     "seawall-exec",
     "seawall-gw",
     "seawall-lookup",
+    "seawall-feed",
 ];
 /// The role groups.
 const ROLE_GROUPS: [&str; 2] = ["seawall-operators", "seawall-approvers"];
 /// The programs, in the order of their removal: `seawall` last.
-const PROGRAMS: [&str; 4] = [
+const PROGRAMS: [&str; 5] = [
+    "/usr/local/bin/seawall-fetch",
     "/usr/local/bin/seawall-gatewayd",
     "/usr/local/bin/seawall-lookupd",
     "/usr/local/bin/seawall-executord",
@@ -86,6 +91,8 @@ const PROGRAMS: [&str; 4] = [
 const RECORD: &str = "/var/lib/seawall/record";
 /// The files that the record names by digest, such as draft check files.
 const CONTENT: &str = "/var/lib/seawall/content";
+/// The security data that `seawall-fetch.service` wrote, and the gateway's own copy of it.
+const ADVISORIES: [&str; 2] = ["/var/lib/seawall-feed", "/var/lib/seawall/advisories"];
 const SCOPE: &str = "/etc/seawall/scope.toml";
 /// The files of `seawall probe key`, removed by name before their folder, so the output names them.
 const PROBE_KEY: [&str; 2] = [
@@ -387,20 +394,20 @@ impl Removal<'_> {
     /// Steps 2 to 4. Returns whether the run gave the record folder and the content folder to root.
     fn run(&mut self, record: &Path, content: &Path) -> Result<Given, String> {
         let units = self.path("/etc/systemd/system");
-        for unit in ENABLED_UNITS {
-            if fs::symlink_metadata(units.join(unit)).is_ok() {
-                command(
-                    "systemctl",
-                    &["disable".as_ref(), "--now".as_ref(), unit.as_ref()],
-                )?;
+        // Runs `systemctl` with the words and the unit, when its file exists.
+        let systemctl = |words: &[&str], unit: &str| {
+            if fs::symlink_metadata(units.join(unit)).is_err() {
+                return Ok(());
             }
+            let args: Vec<&OsStr> = words.iter().chain([&unit]).map(OsStr::new).collect();
+            command("systemctl", &args)
+        };
+        systemctl(&["disable", "--now"], "seawall-fetch.timer")?;
+        systemctl(&["stop"], "seawall-fetch.service")?;
+        for unit in ENABLED_UNITS {
+            systemctl(&["disable", "--now"], unit)?;
         }
-        if fs::symlink_metadata(units.join("seawall-retest.service")).is_ok() {
-            command(
-                "systemctl",
-                &["stop".as_ref(), "seawall-retest.service".as_ref()],
-            )?;
-        }
+        systemctl(&["stop"], "seawall-retest.service")?;
         let mut reload = false;
         for unit in UNITS {
             reload |= self.remove_file(&units.join(unit))?;
@@ -417,6 +424,9 @@ impl Removal<'_> {
             }
         }
         self.remove_dir(&self.path("/var/lib/seawall/keys"))?;
+        for folder in ADVISORIES {
+            self.remove_dir(&self.path(folder))?;
+        }
         self.remove_file(&self.path("/etc/sysusers.d/seawall.conf"))?;
 
         let users = self.names("/etc/passwd")?;

@@ -1,0 +1,15 @@
+# The timer of the daily download of the security data. Install as
+# /etc/systemd/system/seawall-fetch.timer and enable it. It starts seawall-fetch.service once a day.
+# Enabling it starts no first run: docs/install.md starts the service once by hand.
+[Unit]
+Description=Daily Seawall download of security data
+Documentation=https://github.com/seawallhq/seawall/blob/main/docs/install.md
+
+[Timer]
+OnCalendar=daily
+RandomizedDelaySec=1h
+Persistent=true
+Unit=seawall-fetch.service
+
+[Install]
+WantedBy=timers.target
