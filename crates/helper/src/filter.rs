@@ -30,12 +30,11 @@ const FCNTL: [u64; 6] = [0, 1, 2, 3, 4, 1030];
 const SETFL: u64 = 4;
 const ASYNC: u64 = 0x2000;
 
-/// The allowed commands of `ioctl`: `TCGETS`, `FIONREAD`, `FIONBIO`, `FIOCLEX`, `SIOCGIFNAME` and
-/// `SIOCGIFINDEX`. The C libraries ask for the first three, and the standard library of Rust can use the
-/// third and the fourth. The last two turn the name of a network card into its number and back, for a
-/// `ListenAddress` such as `fe80::1%eth0`. `FIOSETOWN`, `SIOCSPGRP` and `FIOASYNC` do what `fcntl` must
-/// not do.
-const IOCTL: [u64; 6] = [0x5401, 0x541b, 0x5421, 0x5451, 0x8910, 0x8933];
+/// The allowed commands of `ioctl`: `TCGETS`, `FIONREAD`, `FIONBIO`, `SIOCGIFNAME` and `SIOCGIFINDEX`.
+/// The C libraries ask for the first three, and the standard library of Rust can use the third. The
+/// last two turn the name of a network card into its number and back, for a `ListenAddress` such as
+/// `fe80::1%eth0`. `FIOSETOWN`, `SIOCSPGRP` and `FIOASYNC` do what `fcntl` must not do.
+const IOCTL: [u64; 5] = [0x5401, 0x541b, 0x5421, 0x8910, 0x8933];
 
 /// The allowed options of `prctl`: `PR_SET_NAME`, `PR_CAPBSET_READ`, `PR_GET_SECUREBITS`,
 /// `PR_GET_NO_NEW_PRIVS` and `PR_CAP_AMBIENT`. The libraries of `sshd` use the last four. Each looks at
@@ -237,6 +236,8 @@ mod tests {
                 (flock, [3, 2], REFUSE),
                 (flock, [3, 8], REFUSE),
                 (prctl, [62, 1], REFUSE),
+                // FIOCLEX: on Linux, the libraries use F_SETFD in its place.
+                (ioctl, [3, 0x5451], REFUSE),
                 (prctl, [high | 62, 1], REFUSE),
                 (prctl, [9999, 1], REFUSE),
                 (prlimit, [1, 7], REFUSE),
@@ -253,7 +254,6 @@ mod tests {
                 (ioctl, [3, 0x5401], ALLOW),
                 (ioctl, [3, 0x541b], ALLOW),
                 (ioctl, [3, 0x5421], ALLOW),
-                (ioctl, [3, 0x5451], ALLOW),
                 (ioctl, [3, 0x8910], ALLOW),
                 (ioctl, [3, 0x8933], ALLOW),
                 (prctl, [15, 1], ALLOW),
