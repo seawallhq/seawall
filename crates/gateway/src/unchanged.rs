@@ -3,13 +3,14 @@
 //!
 //! They are pure functions of the values, so `health.rs` keeps the reads, the connections and the
 //! time limits. Some ports and units end in normal use, and a fix must not be reversed for them. The
-//! closed list of these is [`ends_with_its_user`], [`stops_when_unused`] and [`client_socket`]. See
-//! "Health types" of docs/designs/check_library.md.
+//! closed list of these is [`ends_with_its_user`], [`undo_service`], [`stops_when_unused`] and
+//! [`client_socket`]. See "Health types" of docs/designs/check_library.md.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::IpAddr;
 use std::ops::RangeInclusive;
 
+use protocol::args::valid_plan_id;
 use protocol::names::SshNames;
 
 /// The first port or unit that the step cost the target.
@@ -93,6 +94,21 @@ fn is_connection(instance: &str) -> bool {
 
 fn is_number(text: &str) -> bool {
     !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit())
+}
+
+/// The start of the name of Seawall's own undo services, as `protocol::recipe::UndoTimer` writes them. A
+/// plan id and `.service` follow it.
+const UNDO_SERVICES: [&str; 2] = ["seawall-reverse-", "seawall-undo-firewall@"];
+
+/// Whether this is the service that undoes a plan. It ends when that undo ends, and it can belong to
+/// another plan: one server can have a plan under a second name of the scope file, or from a second
+/// gateway. Its result says nothing about this step, so it is left out in every state.
+fn undo_service(unit: &str) -> bool {
+    unit.strip_suffix(".service").is_some_and(|name| {
+        UNDO_SERVICES
+            .iter()
+            .any(|start| name.strip_prefix(start).is_some_and(valid_plan_id))
+    })
 }
 
 /// Whether the service stops by itself when nothing uses it. systemd's four services start on
@@ -262,13 +278,14 @@ fn services(value: &str) -> BTreeMap<&str, Service<'_>> {
 
 /// The first service that ran in `before` and is lost in `after`: it failed, it restarts, its start
 /// has not ended, or it is a long-running service that is gone. The units that the step stops, the
-/// jobs of type `oneshot` and the units that end in normal use are left out.
+/// jobs of type `oneshot`, the undo services and the units that end in normal use are left out.
 pub fn lost_unit(before: &str, after: &str, expected_stopped: &[String]) -> Option<Lost> {
     let now = services(after);
     services(before).into_iter().find_map(|(name, was)| {
         if !matches!(was.active, "active" | "reloading" | "refreshing")
             || was.kind == "oneshot"
             || ends_with_its_user(name)
+            || undo_service(name)
             || expected_stopped.iter().any(|unit| unit == name)
         {
             return None;
@@ -310,6 +327,7 @@ mod tests {
     use protocol::facts::Fact;
     use protocol::names;
     use protocol::parse::systemd_show::active_units;
+    use protocol::recipe::{Guard, PlanId, UndoTimer};
     use protocol::release::Family;
 
     use super::*;
@@ -589,7 +607,12 @@ mod tests {
 
     #[test]
     fn units_that_end_in_normal_use_are_left_out() {
+        let plan = PlanId::new("p1").unwrap();
+        let reverse = UndoTimer::Transient(plan.clone()).unit(Guard::Service);
+        let firewall = UndoTimer::Firewall(plan).unit(Guard::Service);
         for name in [
+            reverse.as_str(),
+            firewall.as_str(),
             "user@1000.service",
             "ssh@0-10.0.0.1:22-10.0.0.2:50000.service",
             "ssh@12-2001:db8::1:22-2001:db8::2:50000.service",
@@ -601,6 +624,10 @@ mod tests {
             let failed = format!("{name} simple failed failed 0");
             assert_eq!(unit(&before, &failed, &[]), None, "{name}");
         }
+        // The end of an undo service does not hide the loss of another service.
+        let both =
+            format!("{reverse} simple active running 0\nweb.service simple active running 0");
+        assert_eq!(unit(&both, OTHER, &[]).unwrap(), "web.service");
         for name in [
             "systemd-hostnamed.service",
             "systemd-localed.service",
@@ -636,6 +663,10 @@ mod tests {
             "a@x-10.0.0.1:22-10.0.0.2:50000.service",
             "a@1-2-3-10.0.0.1:22-10.0.0.2:50000.service",
             "a@1-10.0.0.1:22-10.0.0.2:99999.service",
+            // No plan id, a unit that is no undo service, and the name inside a longer one.
+            "seawall-reverse-1.service",
+            "seawall-undo-firewall-p1.service",
+            "a-seawall-reverse-p1.service",
         ] {
             let before = format!("{name} simple active running 0");
             assert_eq!(unit(&before, OTHER, &[]).unwrap(), name);

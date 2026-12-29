@@ -2766,6 +2766,11 @@ When a job of another type ends, such as `simple`, the check fails and the gatew
 Then make a new plan when no such job runs.
 A service whose start did not end before the read after the step fails it too, also when that start is only slow.
 
+The undo service of another plan does not fail `units_unchanged`, whether it ended, failed or restarted.
+systemd unloads an undo service when it ends, also when it failed.
+So the check `service-failed-units` does not show a failed undo.
+The journal of that service on the target says why the undo failed.
+
 `ports_unchanged` also fails when a port closes that a service opened for a short time:
 
 *   A TCP port for one transfer, such as a passive FTP data port.
