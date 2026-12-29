@@ -159,12 +159,14 @@ The helper uses these tools on a target. [helper/install.md](../helper/install.m
 
 [range/README.md](../range/README.md) lists what the range host needs. The range run of 2026-12-18 used QEMU 10.1.0, the UEFI firmware OVMF from edk2 20260221, dosfstools 4.2 and mtools 4.0.43.
 
-Each range machine installs `qemu-guest-agent` from its pinned apt snapshot, for the range's admin channel ([range/README.md](../range/README.md), "The admin channel").
+Each range machine installs `qemu-guest-agent` from its pinned apt snapshot, for the range's admin channel ([range/README.md](../range/README.md), "The admin channel"). A machine of `range/up.sh --drift` installs it from the current archive of its distribution.
 
 The `integration` workflow runs the range on the GitHub-hosted runner `ubuntu-26.04`. It installs the Ubuntu packages `qemu-system-x86`, `qemu-utils`, `ovmf`, `dosfstools` and `mtools` from the runner's distribution. Its `ovmf` 2025.11 can hang when a machine restarts. `range/up.sh` prevents that, as [range/README.md](../range/README.md), "The range host", says.
+
+The `drift` workflow runs on the same runner and installs the same five packages.
 
 The `copies` workflow runs on the GitHub-hosted runner `ubuntu-24.04`, the first system that the copy machine supports (not built yet). It installs the same five packages and `tcpdump`. The suite also uses `ip` and `systemd-run` of the runner image. On 2026-12-27 the image had QEMU 8.2.2 and systemd 255.
 
 The domain range needs Docker with Compose v2 and `openssl` ([range/domain/README.md](../range/domain/README.md)). On 2026-12-22 the runner image had Docker 29.4.2 and Compose 5.1.3. The range passed with Compose 2.40.3, 5.1.3 and 5.8.1. When Compose is missing, the workflow installs the Ubuntu packages `docker.io` and `docker-compose-v2`. The two base images and the date of the Debian packages are pins in [range/domain/pins.env](../range/domain/pins.env).
 
-The two cloud images and the apt snapshot of the range are pins in [range/machines.toml](../range/machines.toml), which says how to move them.
+The two cloud images and the apt snapshot of the range are pins in [range/machines.toml](../range/machines.toml), which says how to move them. The daily images of `range/up.sh --drift` are not pinned. The drift tables of the same file name them, and `up.sh` checks each one against the checksum that its distribution publishes.

@@ -1724,7 +1724,9 @@ These two jobs run on `ubuntu-24.04` and not on the newest runner image, because
 They move to `ubuntu-26.04` once the copy machine supports that release.
 Two more jobs, `shelf (newest)` and `shelf (older)`, start the `default` machines and run the case `copy-shelf` of the range test, which gets their packages from the public archives.
 A run of every case leaves it out, because a slow archive must not stop a change of another part.
-No check of a pull request needs this workflow, but a failed job makes the full run fail, which holds back a release and every heavy merge.
+No check of a pull request needs the workflow `copies`, but a failed job makes the full run fail, which holds back a release and every heavy merge.
+The workflow `drift`, `.github/workflows/drift.yml`, starts the `default` machines from the newest daily cloud images once a week, compares every check with its expected state, and opens an issue on a failure ([check_library.md](check_library.md), "Keeping checks true to the distribution").
+It is not a gate.
 CI never reaches the owner's first node.
 The SSH range on the first node is for local and builder runs only.
 
@@ -1988,6 +1990,11 @@ Crate order, each depending only on those before it: `evidence`.
     Its job `feeds`, which builds and runs the program, has `contents: read` only.
     After a failure, its job `issue`, which runs no build, opens or updates one GitHub issue, and has `contents: read` and `issues: write`.
     [check_library_advisories.md](check_library_advisories.md), "Testing", describes it.
+*   `.github/workflows/drift.yml` and `scripts/drift.sh` (Create): once a week and by hand, compare the newest daily cloud images with the expected states of the checks.
+    Its job `drift`, which boots the images, has `contents: read` only.
+    After a failure, its job `issue` opens or updates one GitHub issue, and has `contents: read` and `issues: write`.
+    [check_library.md](check_library.md), "Keeping checks true to the distribution", describes it.
+*   `scripts/lib/issue.sh` (Create): the function that opens or updates the issue of a scheduled job, for `scripts/advisory-feeds.sh` and `scripts/drift.sh`.
 
 #### 2. `helper/`
 

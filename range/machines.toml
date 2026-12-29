@@ -2,8 +2,8 @@
 #
 # The format is flat on purpose: one "key = value" per line, under a [table] or [[machine]]
 # header. A value is a quoted string with no quotes or backslashes in it, a whole number,
-# or true or false. up.sh refuses any other line, and an unknown key of a machine or an
-# image. range/README.md says how to move a pin.
+# or true or false. up.sh refuses any other line, and an unknown key of a machine, an
+# image or a drift table. range/README.md says how to move a pin.
 #
 # A [[machine]] table has these keys:
 #
@@ -37,6 +37,14 @@
 #   The version is above the kernel of boot_kernel_old and at most the kernel of the image.
 # - boot_kernel_old: an older kernel release of the image's flavour, in uname -r form, that the snapshot has.
 #   No machine boots it, and the data does not hold it.
+#
+# A [drift.<image>] table names the newest daily build of the distribution of [image.<image>], which up.sh --drift
+# boots in the place of the pinned image. It is no pin: the files behind its URLs change. All three keys are
+# required, and each is an https URL:
+#
+# - url: the image file.
+# - sums_url: the published checksum file, with one line for the image file.
+# - build_url: the file with the id of the build.
 #
 # distribution is the value of os_release on the machine. seawall-library plants
 # (crates/library-tool) reads it to pick the machine's plants of range/plants.toml.
@@ -113,6 +121,26 @@ kernel_fixed_version = "5.15.0-191.201"
 kernel_advisory_ids = "CVE-2026-53131 USN-8730-1"
 # The package version of this kernel is 5.15.0-190.200.
 boot_kernel_old = "5.15.0-190-generic"
+
+[drift.debian]
+url = "https://cloud.debian.org/images/cloud/trixie/daily/latest/debian-13-genericcloud-amd64-daily.qcow2"
+sums_url = "https://cloud.debian.org/images/cloud/trixie/daily/latest/SHA512SUMS"
+build_url = "https://cloud.debian.org/images/cloud/trixie/daily/latest/debian-13-genericcloud-amd64-daily.json"
+
+[drift.ubuntu]
+url = "https://cloud-images.ubuntu.com/noble/current/noble-server-cloudimg-amd64.img"
+sums_url = "https://cloud-images.ubuntu.com/noble/current/SHA256SUMS"
+build_url = "https://cloud-images.ubuntu.com/noble/current/unpacked/build-info.txt"
+
+[drift.debian12]
+url = "https://cloud.debian.org/images/cloud/bookworm/daily/latest/debian-12-genericcloud-amd64-daily.qcow2"
+sums_url = "https://cloud.debian.org/images/cloud/bookworm/daily/latest/SHA512SUMS"
+build_url = "https://cloud.debian.org/images/cloud/bookworm/daily/latest/debian-12-genericcloud-amd64-daily.json"
+
+[drift.ubuntu2204]
+url = "https://cloud-images.ubuntu.com/jammy/current/jammy-server-cloudimg-amd64.img"
+sums_url = "https://cloud-images.ubuntu.com/jammy/current/SHA256SUMS"
+build_url = "https://cloud-images.ubuntu.com/jammy/current/unpacked/build-info.txt"
 
 [[machine]]
 name = "debian-planted"

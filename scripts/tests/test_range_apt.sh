@@ -70,7 +70,7 @@ machine() {
 run() {
   rc=0
   PATH="$work/bin:$PATH" ID="$id" VERSION_CODENAME="$codename" SEAWALL_ROLE="$role" \
-    SEAWALL_APT_SNAPSHOT=20260102T030405Z stage="$STAGE" seed="$STAGE/seed" \
+    SEAWALL_APT_SNAPSHOT="${snapshot-20260102T030405Z}" stage="$STAGE" seed="$STAGE/seed" \
     sh -c '. "$1"; eval "$2"' sh "$work/functions.sh" "$1" >"$work/out" 2>&1 || rc=$?
 }
 # has <name> <file> <line>, and lacks <name> <file> <text>
@@ -151,6 +151,27 @@ for case in "debian trixie default" "debian trixie clean" "debian trixie planted
     has "$case" "$apt/sources.list" "deb $dated $codename-updates $components"
   fi
 done
+
+# Without a snapshot, as on a machine of up.sh --drift, each of the three words gives the normal archives alone. An
+# update that fails once runs again on them.
+snapshot=""
+for case in \
+  "debian trixie http://deb.debian.org/debian/ http://security.debian.org/debian-security/ main" \
+  "ubuntu noble http://archive.ubuntu.com/ubuntu/ http://archive.ubuntu.com/ubuntu/ main universe"; do
+  read -r c_id c_codename live live_security components <<<"$case"
+  for word in seed live snapshot; do
+    machine "$c_id" "$c_codename" default
+    run "write_apt_conf; write_sources $word; echo \"\$sources\""
+    same "no snapshot, $id, $word" "$rc $(cat "$work/out")" "0 snapshot"
+    same "no snapshot, $id, $word: the sources" "$(cat "$STAGE/apt/sources.list")" \
+      "deb $live $codename $components"$'\n'"deb $live_security $codename-security $components"
+  done
+  machine "$c_id" "$c_codename" default
+  STUB_FAIL=1 run 'write_apt_conf; write_sources seed; fetch_or_snapshot update'
+  same "no snapshot, $id, an update that fails once" "$rc $(sed 's/.* | //' "$STAGE/calls" | tr '\n' ' ')" "0 http http "
+  lacks "no snapshot, $id, an update that fails once" "$work/out" "snapshot archive"
+done
+unset snapshot
 
 machine fedora x clean
 run 'write_apt_conf; write_sources seed'

@@ -85,6 +85,7 @@ range/down.sh
 | `up.sh` | Starts every machine of `machines.toml`. |
 | `up.sh --distribution <d>[,<d>...]` | Starts the machines of the distributions in a comma-separated list, such as `debian-13` or `debian-12,ubuntu-22.04`. Each entry is a value of `distribution` with a `-` for its blank. The run's `scope.toml` lists only those machines, so run `seawall-range-test` with the same `--distribution` on it. |
 | `up.sh --machine <name>` | Starts one machine of `machines.toml`, such as `debian-default`. `seawall-range-test` has no option for a range of one machine. |
+| `up.sh --drift` | Starts the `default` machines from the newest daily images, with the current package archive. "The drift images" describes it. |
 | `up.sh --variant <name> <dir>/run` | Restarts each planted machine of the running range whose distribution has a plant of the variant in `plants.toml`, with the variant's plant script. |
 | `up.sh --variant-end <dir>/run` | Restarts each machine that runs a variant with its base plant script. With no variant running, it prints a line and exits 0. |
 
@@ -102,6 +103,7 @@ range/down.sh
 
 *   A machine of `machines.toml` lacks one of `name`, `image`, `distribution`, `role` and `ssh_port`. Or it has a value of the wrong form, or a key that is not one of these or `address`, `second_disk` and `boot_kernel`. `role` is `default`, `clean` or `planted`. `second_disk` is `true` or `false`. `boot_kernel` is a kernel release in the form of `uname -r`.
 *   An `[image.<name>]` table of `machines.toml` has an unknown key, such as a misspelled one. The line names the image and the key.
+*   A `[drift.<image>]` table has an unknown key, or `machines.toml` has no image of that name. With `--drift`, each image of a `default` machine needs a drift table with all three keys, and each URL must be `https`.
 *   `--variant` or `--variant-end` names a folder that is not `<dir>/run` of a running range.
 *   `--variant` while a variant runs, or with a variant that no planted machine of the run can take.
 *   `SEAWALL_RANGE_DIR` is not set.
@@ -201,7 +203,39 @@ A kept `InRelease` can be damaged while `package-lists.sh` still reports every l
 2.  In the step `package-lists`, look for the line `provision.sh: an apt call failed, now with the snapshot archive alone`. The error of `apt` stands before it. An archive that is slow but answers does not give this line.
 3.  If the line is there, run `range/down.sh`. Then delete the folder of that release, which "What a run leaves in the range folder" names. The next start gets its files again.
 
+### The drift images
+
+`up.sh --drift` starts only the `default` machines, each from the newest daily build of its image. So a changed default of a distribution shows before a pin brings it. Each table `[drift.<image>]` of `machines.toml` has these keys:
+
+| Key | Meaning |
+| --- | --- |
+| `url` | The image file |
+| `sums_url` | The checksum file that the distribution publishes for the build |
+| `build_url` | The file with the id of the build |
+
+`up.sh` downloads all three over HTTPS and boots only an image that matches its published checksum. It needs `sha512sum` for the checksums of Debian. A new build can replace the files between two downloads. If the image does not match, `up.sh` gets all three files again, at most three times in all. Without a checksum file, it stops before any machine runs. For each image, it prints this line:
+
+```text
+up.sh: the drift image <image> is build <id>, checksum <first 12 digits>
+```
+
+The id is `unknown` when `up.sh` cannot read it from the file of the build.
+
+The machines have no package snapshot and no package lists on the seed. `provision.sh` installs its packages from the normal archives of the distribution, at their newest versions.
+
+To compare the machines with the expected files, run one case of the range test:
+
+```sh
+range/up.sh --drift
+cargo run --locked --release -p range-test -- --run <dir>/run --case default-expected
+range/down.sh
+```
+
+The workflow [drift.yml](../.github/workflows/drift.yml) does this once a week. A difference opens an issue ([CONTRIBUTING.md](../CONTRIBUTING.md), "Scheduled jobs").
+
 ### What a run leaves in the range folder
+
+*   `<dir>/images/<image>-<first 12 digits of the checksum>.qcow2`: an image. Each daily build of `up.sh --drift` adds a file, and nothing deletes the old ones. You can delete a file when no range runs. The next start that needs it downloads it again.
 
 *   `<dir>/package-lists/<distribution>-<codename>-<snapshot>/`: the package lists of a release at one snapshot, up to 26 MB for Ubuntu and about 10 MB for Debian. You can delete the folder when no range runs. The next start gets the lists again.
 *   `<dir>/run/scope.toml`: the scope file of this run, with the targets of the started machines only and the host key of each filled in.
@@ -286,7 +320,7 @@ The cases, in order:
 | `helper-checksum` | With one more byte in the helper of `debian-clean`, the gateway of the tree refuses the machine with `helper_checksum_mismatch`. The case then puts the first helper back |
 | `helper-fails` | A gateway whose `packages.toml` names `seawall-range-broken` gets `check_failed` with `read_failed` for `package-below-fixed` on `debian-planted` |
 | `detect` | Each check that `plants.toml` plants for a distribution is `finding` on its planted machine and `clean` on its clean one, in the profile `strict`. The plants of variants are not part of it |
-| `default-expected` | Every check on each `default` machine has the state of `checks-library/expected/<distribution>.toml` |
+| `default-expected` | Every check on each `default` machine has the state of `checks-library/expected/<distribution>.toml`. A failure names the differences of every machine |
 | `one-call` | One check of a default machine makes exactly one connection to `seawall-check.socket`, and the journal has the two lines of that call |
 | `time` | A `strict` check of `debian-planted` takes at most 120 seconds and makes exactly one connection to `seawall-check.socket` |
 | `check` | `ssh-password-login`, `default-account-unlocked` and `management-port-public` are `finding` on each planted machine |
@@ -388,7 +422,7 @@ Each machine boots the official cloud image of its distribution with cloud-init 
 *   On a `clean` or `planted` machine, `bootcmd` stops and masks the automatic apt jobs, so that the package versions stay as planted.
 *   `write_files` puts `provision.sh`, its settings and staging copies of the installed files under `/var/lib/seawall-range/`. These are the approvers file, the sockets and services of the way in, `seawall-firewall.service`, `nftables-seawall.conf` and `nftables-seawall-ruleset.conf`. `runcmd` runs the script.
 *   On a `clean` or `planted` machine, the script replaces the apt sources with the dated snapshot of `machines.toml`. On Ubuntu, those sources also have the updates suite of the release, `noble-updates` or `jammy-updates`. On a `default` machine, it leaves `/etc/apt` as it is, and keeps its package lists and cache under `/var/lib/seawall-range/apt/`. The image's running apt jobs share only the `dpkg` lock with the script, and the script waits up to 300 seconds for it.
-*   The apt calls of the script use a source list of their own in `/var/lib/seawall-range/apt/`. `apt-get update` reads the lists on the seed first and the snapshot archive second. The packages then come from the distribution's normal archive first and from the snapshot archive second. The signed lists of the snapshot give the version and the SHA-256 of each package. So `apt` installs only packages of the snapshot. When a call fails, for example on a damaged list, the script runs it once more with the snapshot archive alone. It first updates the lists from that archive, with up to three attempts.
+*   The apt calls of the script use a source list of their own in `/var/lib/seawall-range/apt/`. `apt-get update` reads the lists on the seed first and the snapshot archive second. The packages then come from the distribution's normal archive first and from the snapshot archive second. The signed lists of the snapshot give the version and the SHA-256 of each package. So `apt` installs only packages of the snapshot. When a call fails, for example on a damaged list, the script runs it once more with the snapshot archive alone. It first updates the lists from that archive, with up to three attempts. A machine of `up.sh --drift` has no snapshot, so its source list names only the normal archives.
 *   `apt` tries a download again, at most 8 times, when the server is down or answers with an error such as 503. The pauses between the tries grow from 1 to 30 seconds and take about 2 minutes together. The apt calls of `plants.sh` do the same. Any other error, such as a package that the archive does not have, gets no new try.
 *   The script gets all packages of the plants in one download, before it runs `plants.sh`. When that download fails or lasts longer than 300 seconds, `plants.sh` downloads each package.
 *   On Ubuntu, the source list names one mirror list for all suites. With a second mirror list, `apt` 2.4 of Ubuntu 22.04 sometimes mixes up the downloads and repeats them without an end.
@@ -794,7 +828,7 @@ The variant `one-file-system` plants the `-separate` checks of `/var`, `/var/log
 
 ## The default role
 
-A `default` machine lets the checks read the state of a stock cloud image. It differs from the stock image in these ways only:
+A `default` machine lets the checks read the state of a stock cloud image. With `up.sh --drift`, its packages come from the current archive and not from the snapshot. It differs from the stock image in these ways only:
 
 *   The steps of `helper/install.md`. These are the packages `openssh-server`, `iproute2`, `nftables`, `sudo` and `dbus` from the snapshot, the accounts with the login folders of the two keys, and the sockets of the way in. The accounts are `seawall-read`, `seawall-write`, `seawall-check`, `seawall-files`, `seawall-read-ssh`, `seawall-read-firewall` and `seawall-fix-firewall`. They also add the two public keys, the approvers file, the firewall boot unit, the drop-ins of `nftables.service`, and the helper.
 *   `qemu-guest-agent` from the snapshot, for the admin channel.
@@ -807,7 +841,7 @@ It keeps the image's apt sources, its apt timers, its default account (`debian` 
 
 The images and the package versions are pins in `machines.toml`.
 
-*   An image pin is a dated release build, never a daily build. A dated build can leave the mirror. If a download in `up.sh` fails, move the pin to the newest release build. Take its SHA-256 from the build's `SHA256SUMS` (Ubuntu), or compute it after the file matches the build's `SHA512SUMS` (Debian).
+*   An image pin is a dated release build, never a daily build. Only the drift tables name daily builds, and they are no pins. A dated build can leave the mirror. If a download in `up.sh` fails, move the pin to the newest release build. Take its SHA-256 from the build's `SHA256SUMS` (Ubuntu), or compute it after the file matches the build's `SHA512SUMS` (Debian).
 *   On a clean or planted machine, the provision script replaces the apt sources with the snapshot at `apt_snapshot`. On a default machine, the apt calls of the script install from the same snapshot. The snapshot comes from `snapshot.debian.org` for Debian and `snapshot.ubuntu.com` for Ubuntu. It enables the `main` component, and on Ubuntu also `universe`, which holds `qemu-guest-agent`. On a clean or planted Ubuntu machine it also enables the updates suite of the release, `noble-updates` or `jammy-updates`. The image has libraries from that suite, and `slapd` and `ldap-utils` install only with a library of the same version. The live indexes list only the newest version of a package, so a pin to them breaks at the next update. At the snapshot's time, the release suite holds `planted_version` and the security suite holds `fixed_version`.
 *   `codename` is the release name in the sources, such as `trixie` or `noble`. It changes only with a new release. It is optional: without it, the machines of the image read all lists from the snapshot archive.
 *   An old `apt_snapshot` makes the starts slower. The normal archive drops a package when it gets a newer version, and that package then comes from the snapshot archive.

@@ -22,6 +22,8 @@
 # signed package lists of the snapshot from the seed, and the packages that they name from the
 # distribution's normal archive. What either lacks comes from the snapshot archive. When one of them gives
 # a wrong file, the script goes on with the snapshot archive alone.
+# A machine of up.sh --drift has no snapshot: SEAWALL_APT_SNAPSHOT is empty. apt then reads only the
+# distribution's normal archives, with their newest packages.
 # Then it runs plants.sh, the output of seawall-library plants for the machine. A default
 # machine's script runs no action.
 #
@@ -64,8 +66,8 @@ step() {
 }
 
 # provision.env sets SEAWALL_ROLE (default, clean or planted), SEAWALL_BOOT_KERNEL (a kernel
-# release or empty), SEAWALL_APT_SNAPSHOT, SEAWALL_READ_KEY and SEAWALL_WRITE_KEY. up.sh checks
-# every value before it writes the file.
+# release or empty), SEAWALL_APT_SNAPSHOT (empty for the current archive), SEAWALL_READ_KEY and
+# SEAWALL_WRITE_KEY. up.sh checks every value before it writes the file.
 # shellcheck source=/dev/null
 . "$stage/provision.env"
 
@@ -113,7 +115,8 @@ source_lines() {
   fi
 }
 
-# write_sources <seed|live|snapshot>: where apt reads from. All three give the packages of the snapshot.
+# write_sources <seed|live|snapshot>: where apt reads from. All three give the packages of the snapshot. Without a
+# snapshot, all three are the normal archives alone, and sources is snapshot, so that no other source follows.
 #   seed      for an update: the lists on the seed first, then the snapshot archive
 #   live      for the packages after that update: the distribution's normal archive first, which is fast,
 #             then the snapshot archive. The lists on the machine give the version and the hash of each
@@ -143,6 +146,11 @@ write_sources() {
       exit 1
       ;;
   esac
+  if [ -z "$ts" ]; then
+    sources=snapshot
+    source_lines "$live" "$live_security" >"$stage/apt/sources.list"
+    return 0
+  fi
   case "$sources" in
     seed)
       live=file:$seed/lists/main/
@@ -184,7 +192,11 @@ apt_get() {
 # use_snapshot <attempts>: the snapshot archive alone from now on, with its lists. The update gets that many
 # attempts, 10 seconds apart, because a short network error fails it.
 use_snapshot() {
-  echo "provision.sh: an apt call failed, now with the snapshot archive alone" >&2
+  if [ -n "$SEAWALL_APT_SNAPSHOT" ]; then
+    echo "provision.sh: an apt call failed, now with the snapshot archive alone" >&2
+  else
+    echo "provision.sh: an apt call failed, now again with the current archive" >&2
+  fi
   write_sources snapshot
   attempt=1
   until apt_get update; do

@@ -11,6 +11,8 @@
 #                                          a blank.
 #   up.sh --machine <name>                 start this one machine of the machines file, such as
 #                                          debian-default
+#   up.sh --drift                          start the default machines, each from the newest daily build of its
+#                                          image, with the current package archive
 #   up.sh --variant <name> <run folder>    restart each planted machine of the running range
 #                                          whose distribution has the variant in range/plants.toml,
 #                                          with the variant's plant script
@@ -62,6 +64,10 @@
 # range/package-lists.sh, into <dir>/package-lists/, which stays for the next start. Each machine gets
 # the lists of its release on its seed. A list that is missing makes the start slower and does not end it.
 #
+# With --drift, the tables [drift.<image>] of the machines file take the place of the pinned images. up.sh gets
+# the published checksum file over HTTPS and boots only an image that matches it. The packages come from the
+# current archive, and no package lists go on the seeds. It prints the build of each image.
+#
 # A full start refuses when <dir>/run/ exists. It makes <dir>/run/ under the lock <dir>/run.lock, an empty
 # file that it removes at once, and refuses when that file exists. A start that gets KILL in that moment
 # leaves the file. Remove it then, when no other start is running.
@@ -109,7 +115,7 @@ die() {
 }
 
 usage() {
-  echo "usage: up.sh [--distribution <d>[,<d>...] | --machine <name> | --variant <name> <run folder> | --variant-end <run folder>]" >&2
+  echo "usage: up.sh [--distribution <d>[,<d>...] | --machine <name> | --drift | --variant <name> <run folder> | --variant-end <run folder>]" >&2
   exit 2
 }
 
@@ -121,6 +127,7 @@ some=""
 want_list=""
 want_dists=""
 want_machine=""
+drift=""
 variant=""
 run_arg=""
 case "${1:-}" in
@@ -133,6 +140,10 @@ case "${1:-}" in
   --machine)
     [ "$#" -eq 2 ] && [ -n "$2" ] || usage
     want_machine=$2
+    ;;
+  --drift)
+    [ "$#" -eq 1 ] || usage
+    drift=yes
     ;;
   --variant)
     [ "$#" -eq 3 ] || usage
@@ -190,7 +201,7 @@ fi
 conf=$(awk '
   /^[ \t]*(#.*)?$/ { next }
   /^\[defaults\]$/ { table = "defaults"; next }
-  /^\[image\.[a-z0-9-]+\]$/ { table = substr($0, 2, length($0) - 2); next }
+  /^\[(image|drift)\.[a-z0-9-]+\]$/ { table = substr($0, 2, length($0) - 2); next }
   /^\[\[machine\]\]$/ { m++; table = "machine." m; next }
   /^[a-z0-9_]+ = ("[^"\\]*"|[0-9]+|true|false)$/ {
     if (table == "") { print "line " NR " comes before the first table" > "/dev/stderr"; exit 1 }
@@ -282,6 +293,19 @@ done <<EOF
 $image_keys
 EOF
 
+# The same for the drift tables, each of which belongs to an image.
+drift_keys=$(printf '%s\n' "$conf" | awk '$1 ~ /^drift\./ { print $1, $2 }')
+while read -r table key; do
+  case "$key" in
+    "") continue ;;
+    url | sums_url | build_url) ;;
+    *) die "$machines_file: [$table] has the unknown key $key" ;;
+  esac
+  [ -n "$(get_optional "image.${table#drift.}" url)" ] || die "$machines_file: [$table] has no [image.${table#drift.}]"
+done <<EOF
+$drift_keys
+EOF
+
 # distributions_of <list> <known>: one line per entry of the comma-separated list, with its first -
 # as a blank. The status is 1 when an entry is empty, is given twice or is no line of <known>.
 distributions_of() {
@@ -362,11 +386,12 @@ variant_distributions() {
 }
 
 # The machines of this start: every machine, the machines of the chosen distributions, the one chosen
-# machine, or the machines of the running range that a variant restarts.
+# machine, the default machines for --drift, or the machines of the running range that a variant restarts.
 machines=""
 case "$mode" in
   all)
     for m in ${only:-$all_machines}; do
+      [ -z "$drift" ] || [ "$(get "$m" role)" = default ] || continue
       if [ -z "$some" ] || printf '%s\n' "$want_dists" | grep -qxF -e "$(get "$m" distribution)"; then
         machines="$machines $m"
       fi
@@ -400,6 +425,20 @@ case "$mode" in
     ;;
 esac
 
+images=""
+for m in $machines; do
+  image=$(get "$m" image)
+  case " $images " in *" $image "*) ;; *) images="$images $image" ;; esac
+done
+if [ -n "$drift" ]; then
+  [ -n "$machines" ] || die "$machines_file has no machine with the role default"
+  for image in $images; do
+    for key in url sums_url build_url; do
+      check "$(get "drift.$image" "$key")" 'https://[A-Za-z0-9./_+-]+' "$key of drift.$image"
+    done
+  done
+fi
+
 # The checks of this host.
 [ -r /dev/kvm ] && [ -w /dev/kvm ] || die "/dev/kvm is not readable and writable for $(id -un)"
 if [ -x /usr/libexec/qemu-kvm ]; then
@@ -424,6 +463,7 @@ case $mode in
     [ -n "$plants_var" ] || tools="$tools cargo"
     ;;
 esac
+[ -z "$drift" ] || tools="$tools sha512sum"
 for tool in $tools; do
   command -v "$tool" >/dev/null 2>&1 || die "$tool is missing"
 done
@@ -484,15 +524,56 @@ else
 fi
 check_helper "$helper"
 
-images=""
-for m in $machines; do
-  image=$(get "$m" image)
-  case " $images " in *" $image "*) ;; *) images="$images $image" ;; esac
-done
+# small_file <url>: prints a small published file. A stalled call ends after 60 seconds.
+small_file() {
+  curl -fsSL --proto '=https' --proto-redir '=https' --retry 3 --connect-timeout 10 --max-time 60 "$1"
+}
+
+# published_sum <file name>: reads a checksum file and prints the checksum of the one line with that name, 64 or
+# 128 hex digits. A * can stand before the name. The status is 1 without such a line and with two of them.
+published_sum() {
+  awk -v name="$1" '
+    NF == 2 && ($2 == name || $2 == "*" name) { sum = $1; lines++ }
+    END { if (lines == 1) print sum }' | grep -Ex '[0-9a-f]{64}|[0-9a-f]{128}'
+}
+
+# build_id: reads the file of a build and prints its id: the first "version" of Debian, such as 20261229-2707, or
+# the serial of Ubuntu, such as 20261215. It prints unknown when the file has neither.
+build_id() {
+  id=$(sed -n -e 's/^ *"version": "\([0-9]\{8\}-[0-9]\{1,\}\)",\{0,1\}$/\1/p' \
+    -e 's/^serial=\([0-9]\{8\}[0-9.]*\)$/\1/p' | head -n 1)
+  printf '%s\n' "${id:-unknown}"
+}
+
+# pin_drift <image>: puts the newest daily build in the place of the pinned image in conf: its URL, its published
+# checksum and its build id, with an empty apt_snapshot and no codename. So the machines read the current archive
+# and get no package lists. Without a build id the start goes on, because the checksum names the build too.
+pin_drift() {
+  drift_url=$(get "drift.$1" url)
+  drift_sums=$(small_file "$(get "drift.$1" sums_url)") || die "the checksum file of drift.$1 cannot be fetched"
+  drift_sum=$(printf '%s\n' "$drift_sums" | published_sum "${drift_url##*/}") ||
+    die "the checksum file of drift.$1 has no single valid line for ${drift_url##*/}"
+  drift_build=$(small_file "$(get "drift.$1" build_url)") || drift_build=""
+  drift_build=$(printf '%s\n' "$drift_build" | build_id)
+  conf=$(printf '%s\n' "$conf" | awk -v t="image.$1" -v url="$drift_url" -v sum="$drift_sum" -v build="$drift_build" '
+    $1 == t && ($2 == "url" || $2 == "sha256" || $2 == "apt_snapshot" || $2 == "codename" || $2 == "build") { next }
+    { print }
+    END { print t, "url", url; print t, "sha256", sum; print t, "apt_snapshot", ""; print t, "build", build }')
+}
+
+sum_form='[0-9a-f]{64}'
+snapshot_form='[0-9]{8}T[0-9]{6}Z'
+if [ -n "$drift" ]; then
+  sum_form='[0-9a-f]{64}|[0-9a-f]{128}'
+  snapshot_form=''
+  for image in $images; do
+    pin_drift "$image"
+  done
+fi
 for image in $images; do
   check "$(get "image.$image" url)" 'https://[A-Za-z0-9./_+-]+' "url of image.$image"
-  check "$(get "image.$image" sha256)" '[0-9a-f]{64}' "sha256 of image.$image"
-  check "$(get "image.$image" apt_snapshot)" '[0-9]{8}T[0-9]{6}Z' "apt_snapshot of image.$image"
+  check "$(get "image.$image" sha256)" "$sum_form" "sha256 of image.$image"
+  check "$(get "image.$image" apt_snapshot)" "$snapshot_form" "apt_snapshot of image.$image"
   codename=$(get_optional "image.$image" codename)
   [ -z "$codename" ] || check "$codename" '[a-z]+' "codename of image.$image"
 done
@@ -578,26 +659,63 @@ fi
 # ---------------------------------------------------------------------------------------
 # 2. The images: downloaded once, checked on every start of the range.
 
+# download_image <url> <file>. For a drift image, a stalled download ends too.
+download_image() {
+  if [ -n "$drift" ]; then
+    curl -fsSL --proto '=https' --proto-redir '=https' --retry 3 --connect-timeout 10 \
+      --speed-limit 1024 --speed-time 60 -o "$2" "$1"
+  else
+    curl -fsSL --retry 3 -o "$2" "$1"
+  fi
+}
+
+# fetch_image <image>: downloads the image unless its file is there, and checks the file. When the checksum is
+# another one, it removes the file, says why in mismatch and returns 1. It runs as a condition, where set -e is
+# off, so each command that must work ends the script itself.
+fetch_image() {
+  url=$(get "image.$1" url)
+  sum=$(get "image.$1" sha256)
+  file=$(image_file "$1")
+  if [ ! -f "$file" ]; then
+    echo "up.sh: downloading $url"
+    rm -f "$file.part"
+    if ! download_image "$url" "$file.part"; then
+      rm -f "$file.part"
+      [ -z "$drift" ] || die "the download of drift.$1 failed"
+      die "the download of image.$1 failed: a dated build can leave the mirror, see range/README.md"
+    fi
+    mv "$file.part" "$file" || die "cannot make $file"
+  fi
+  if [ "${#sum}" -eq 128 ]; then
+    got=$(sha512sum "$file" | cut -d' ' -f1)
+  else
+    got=$(sha256sum "$file" | cut -d' ' -f1)
+  fi
+  [ "$got" != "$sum" ] || return 0
+  rm -f "$file"
+  mismatch="image.$1 has SHA-$((${#sum} * 4)) $got, not $sum: the file is removed"
+  return 1
+}
+
+# get_image <image>: the image file of this start, checked. The folder of a daily build can move to the next build
+# between the download of its checksum file and that of its image, so a drift image gets three tries, each with a
+# new checksum and a new build id.
+get_image() {
+  try=1
+  until fetch_image "$1"; do
+    [ -n "$drift" ] && [ "$try" -lt 3 ] || die "$mismatch"
+    echo "up.sh: $mismatch, trying again" >&2
+    try=$((try + 1))
+    pin_drift "$1"
+  done
+  [ -z "$drift" ] ||
+    echo "up.sh: the drift image $1 is build $(get "image.$1" build), checksum $(get "image.$1" sha256 | cut -c1-12)"
+}
+
 if [ "$mode" = all ]; then
   mkdir -p "$dir/images"
   for image in $images; do
-    url=$(get "image.$image" url)
-    sum=$(get "image.$image" sha256)
-    file=$(image_file "$image")
-    if [ ! -f "$file" ]; then
-      echo "up.sh: downloading $url"
-      rm -f "$file.part"
-      if ! curl -fsSL --retry 3 -o "$file.part" "$url"; then
-        rm -f "$file.part"
-        die "the download of image.$image failed: a dated build can leave the mirror, see range/README.md"
-      fi
-      mv "$file.part" "$file"
-    fi
-    got=$(sha256sum "$file" | cut -d' ' -f1)
-    if [ "$got" != "$sum" ]; then
-      rm -f "$file"
-      die "image.$image has SHA-256 $got, not $sum: the file is removed"
-    fi
+    get_image "$image"
   done
 else
   for image in $images; do
