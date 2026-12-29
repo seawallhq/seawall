@@ -355,6 +355,11 @@ It shows only the SHA-256 of the shadow line, because the line has the hash of a
 The admin channel has no login, so the case accepts any answer of `logname`.
 It moves `seawall-range.nft` out of its folder while it runs.
 It reboots a machine and prints its state after a failure as `firewall-persist` does, with `by-hand` as the name in the log lines.
+While the case waits for the timers of the printed commands, it reads the state again after each pause of 5 seconds.
+When a timer removes the SSH drop-in during a read, `inspect ssh_password_login` can fail.
+Its answer is then `an sshd configuration file cannot be read` or `sshd -T failed`.
+During this wait, each of these two answers leads to a new read within the limit of 120 seconds.
+Every other error fails the case at once, and so does each of the two answers after the wait.
 
 A planted machine has `nftables.service` enabled and the table file `seawall-range.nft`.
 That file has no mark, so a boot does not load it and `seawall-firewall.service` ends `failed`.
