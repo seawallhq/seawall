@@ -670,7 +670,7 @@ The check service, `seawall-check@.service`, reads and parses the files of the t
 *   The file reader, `seawall-files@.service`, runs as `seawall-files`. Its one right is to read every file that it sees. It copies one file or lists one folder, and starts no program. It gives `/etc/shadow` without the password hashes.
 *   The SSH reader, `seawall-read-ssh@.service`, runs as `seawall-read-ssh`. It runs `sshd -T`, or copies `/etc/ssh/sshd_config` or a `.conf` file directly in `/etc/ssh/sshd_config.d`. It can read every file that it sees, also the private host keys, and it has the network. Its unit hides only what `sshd` never needs, such as `/etc/shadow` and the sudo files.
 *   The firewall reader, `seawall-read-firewall@.service`, runs only `nft list ruleset`, as text or as JSON, with the account `seawall-read-firewall`. Its one right can also change the firewall, the network addresses, the interfaces and the routes, and read the private keys of WireGuard.
-*   `seawall-check-root@.service` runs as root. It gives `nonce`, `pending`, `approver_keys`, `sysctl`, `kmod`, `apparmor`, `apt_setting`, `grub_password`, `mount`, `audit_status` and `audit_ruleset`. It also gives `glob_meta journal_files`, because systemd closes the folder of a journal in `/run`.
+*   `seawall-check-root@.service` runs as root. It gives `nonce`, `pending`, `approver_keys`, `sysctl`, `kmod`, `apparmor`, `apt_setting`, `grub_password`, `mount`, `audit_status`, `audit_ruleset` and `scan`. It also gives `glob_meta journal_files`, because systemd closes the folder of a journal in `/run`.
 
 Five of these facts are about the kernel, the boot and apt. They need root for these reasons:
 
@@ -783,7 +783,7 @@ A shell of each account cannot write to the key file, rename `.ssh` or make a fi
 
 ## The facts
 
-`seawall-helper inspect <fact> [<argument>...]` prints one fact and changes nothing on the target. Each fact is one line, except `parts`, `pending`, `approver_keys`, `sshd_option`, `sshd_host_keys`, `sshd_match_keywords`, `listening_ports`, `seawall_tables`, `active_units`, `glob_meta`, `pam_stack`, `accounts`, `groups`, `shells`, `root_path`, `shell_settings`, `sudo_defaults`, `sudo_rules`, `package_versions`, `apt_sources` and `apt_sources_unsigned`. These print one part, plan id, key, value, keyword, socket, table, service, file, rule, account, group, shell, folder, setting, command of a rule, package or package source per line. `config_value` takes two arguments. Every other fact takes at most one.
+`seawall-helper inspect <fact> [<argument>...]` prints one fact and changes nothing on the target. Each fact is one line, except `parts`, `pending`, `approver_keys`, `sshd_option`, `sshd_host_keys`, `sshd_match_keywords`, `listening_ports`, `seawall_tables`, `active_units`, `glob_meta`, `pam_stack`, `accounts`, `groups`, `shells`, `root_path`, `shell_settings`, `sudo_defaults`, `sudo_rules`, `package_versions`, `apt_sources`, `apt_sources_unsigned` and `scan`. These print one part, plan id, key, value, keyword, socket, table, service, file, rule, account, group, shell, folder, setting, command of a rule, package, package source or file per line. `config_value` takes two arguments, and `scan` takes up to 16. Every other fact takes at most one.
 
 | Fact | Argument | Values |
 | --- | --- | --- |
@@ -820,6 +820,7 @@ A shell of each account cannot write to the key file, rename `.ssh` or make a fi
 | `package_versions` | None | `<name> <architecture> <version> <source> <source version> <state>` for each installed or partly installed package, one per line, sorted by name and then architecture. "The package facts" gives the fields |
 | `apt_sources` | None | `<type> <URI> <suite> <components>` for each enabled package source, one per line in the order in which apt reads them, or `none` |
 | `apt_sources_unsigned` | None | `<option> <type> <URI> <suite> <components>` for each enabled package source with the option `trusted` or `allow-insecure` set to yes, one per line in the same order, or `none` |
+| `scan` | 0 to 16 paths to leave out, each matching `^/[A-Za-z0-9._/-]{1,200}$`, without `..` and without a `/` at the end | One line for each file or folder that belongs to a class, such as `setuid`, then a count and a checksum for each class, then `complete` or `incomplete <reason>`. "The scan of the file systems" gives the lines |
 | `sysctl` | A kernel setting that matches `^[a-z0-9_]+(\.[a-z0-9_-]+){1,6}$`, such as `net.ipv4.ip_forward`. A key that ends in `.tcp_fastopen_key` or `.stable_secret` is refused, because its value is a secret | The running value on one line, `empty` for a value with no text, or `absent` when the kernel has no such setting |
 | `sysctl_persisted` | The same | The value that `systemd-sysctl` sets at boot, `empty` for a value with no text, or `unset` when no file sets the key |
 | `kernel_release` | None | The release of the running kernel, such as `6.8.0-155-generic` |
@@ -973,6 +974,7 @@ The helper reads each fact with these commands. The names of units, programs and
 | `package_versions` | The numbered files of `/var/lib/dpkg/updates/`, then `/var/lib/dpkg/status`. It runs no command |
 | `apt_sources` | `/etc/apt/sources.list`, then the `*.list` and `*.sources` files of `/etc/apt/sources.list.d/`. It runs no command |
 | `apt_sources_unsigned` | The same files. It runs no command |
+| `scan` | The names, types, modes and owners in the local file systems. It opens folders, and never the files that it finds. Also `/proc/self/mountinfo`, `/proc/1/mountinfo`, `/etc/passwd`, `/etc/group`, `/etc/nsswitch.conf`, and the `.list` and `.md5sums` files of `/var/lib/dpkg/info/` with `/var/lib/dpkg/diversions`. It runs `ionice -c 3 -p <its own process id>`, `getent passwd <uid>` and `getent group <gid>` for an id with no name in the two files, and `dpkg --verify <package>` for each package with a setuid file |
 | `sysctl <key>` | The file of the key in `/proc/sys/`, such as `/proc/sys/net/ipv4/ip_forward` |
 | `sysctl_persisted <key>` | The `*.conf` files of `/etc/sysctl.d/`, `/run/sysctl.d/`, `/usr/local/lib/sysctl.d/`, `/usr/lib/sysctl.d/` and `/lib/sysctl.d/`. It runs no command |
 | `kernel_release` | The system call `uname` |
@@ -1192,6 +1194,52 @@ A real login can still differ from `shell_settings` in these cases:
 *   A umask that PAM or the program of the login sets is not in these files.
 
 A file that cannot be read ends the fact only when the login reads it. A folder, or a link to `/dev/null`, counts as an empty file, because bash continues after it. A named pipe, a socket or a link that loops ends the fact, unless the source command tests the file with `-f` first. bash then skips it. `bash-completion` makes this test for each file of its two folders. So the helper skips everything there that is not a regular file, unless its name is not valid UTF-8.
+
+### The scan of the file systems
+
+`scan` walks the local file systems once and lists the files that can weaken the server. No check reads it yet. The classes print in this order:
+
+| Line | A line for |
+| --- | --- |
+| `setuid <mode> <owner> <group> <package> <state> <path>` | A regular file with the setuid or setgid bit. The package is `none` for a file that no package has |
+| `world_writable <mode> <owner> <group> <path>` | A regular file that everyone can write |
+| `sticky_missing <mode> <owner> <group> <path>` | A folder that everyone can write, without the sticky bit |
+| `unowned <uid> <gid> <path>` | A file, a folder or anything else whose owner or group has no name |
+| `unresolved <uid> <gid> <path>` | The same, when a source of names gave no answer, so nobody knows whether the name exists |
+| `log_file <mode> <owner> <group> <path>` | A regular file below `/var/log` with a wider mode than 0640, except `wtmp`, `btmp` and `lastlog` |
+| `system_program <mode> <owner> <group> <path>` | A regular file below `/bin`, `/sbin`, `/usr/bin`, `/usr/sbin`, `/usr/local/bin` or `/usr/local/sbin` that the group or others can write, or that root does not own |
+| `system_library <mode> <owner> <group> <path>` | The same below `/lib`, `/lib64`, `/usr/lib`, `/usr/lib64` and `/usr/local/lib` |
+| `home_file <kind> <mode> <owner> <path>` | A file directly in a home folder. The kinds `netrc`, `rhosts`, `shosts` and `forward` have the names of their files. `dotfile_writable` is a start file of a shell, such as `.bashrc`, that everyone can write |
+| `unread <path>` | A folder, a mount or a file that the scan did not read |
+
+After its lines, each class has `count <class> <number>` and `sha256 <class> <checksum>`. Both cover every line of the class, also the ones that do not print. A path never has a space in it. The space prints as `\040`, the backslash as `\134`, and each byte that is not printable ASCII as a backslash and three octal digits.
+
+The state of a setuid file is one of these:
+
+*   `verified`: the file has the checksum of its package.
+*   `modified`: the content of the file differs from its package.
+*   `unknown`: the scan did not compare the file. This happens when no package has the file, when its package has no checksum for it, when dpkg diverts it, and for the packages after the first 64.
+
+The checksums come from the server itself. A person who is root there can change a file and its checksum, so `verified` does not prove that nobody broke in.
+
+The last line is `complete`, or `incomplete` with a reason:
+
+*   `deadline`: the scan did not end within 240 seconds. Leave out a large folder, such as `scan /srv/data`.
+*   `unreadable`: there is an `unread` line. Examples are a local disk with a file system that the scan does not know, a mount that another one covers, and an automount with nothing mounted on it.
+*   `output_limit`: a class had too many bytes, so some of its lines did not print.
+
+A class prints at most 2,000 lines. When it has more, the last line can still be `complete`, so compare the count with the lines.
+
+The scan reads mounts of the types `ext2`, `ext3`, `ext4`, `xfs`, `btrfs`, `f2fs`, `zfs`, `tmpfs` and `vfat`, and the root file system whatever its type is. It leaves out network file systems, such as NFS, and images, such as those of snap. They have no `unread` line. It reads a folder that is mounted at two paths under both.
+
+The scan runs with the lowest priority for the processor and the disk. It does not look at a path below a network mount or an automount, because a server that is gone can hold it for ever. In two cases it can still hang: such a mount appears during the scan, or holds the programs or `/etc`. systemd then ends the call after 5 minutes, and the fact exits 1.
+
+The fact also exits 1 in these cases:
+
+*   `/etc/passwd`, `/etc/group` or the file lists of dpkg cannot be read, or one of them has an unexpected form.
+*   The file lists of dpkg have more than 256 MiB together.
+*   The system is not Debian or Ubuntu.
+*   The facts before it in a batch took more than 40 seconds, and the scan needs its full time. The reason then says that the answer is cut or that the service gave none.
 
 ### The package facts
 

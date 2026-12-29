@@ -284,6 +284,18 @@ As apt does, it ignores a path that leads to no regular file.
 The files of each of these three facts have a size limit and a count limit, and the fact exits 1 above them.
 [helper/install.md](../../helper/install.md), "The package facts", gives the values and the limits.
 
+`scan` walks the local file systems in `src/scan.rs`, and each file of `src/scan/` holds one part of it.
+`mounts.rs` says which mounts the walk opens and which ones it reports as unread.
+It also has the guard that keeps the walk away from a path where a look can hang.
+`links.rs` follows a path through its links behind that guard.
+`owners.rs` finds the name of an id, with `getent` for one that the account files do not have.
+`packages.rs` finds the package of a setuid file and compares the two with `dpkg --verify`.
+`answer.rs` holds the lines, with the room of each class.
+`time.rs` runs a program within the time of the scan, through `run_within` of `src/run.rs`.
+That function kills a program that takes too long.
+The walk takes the root folder, the mounts, the clock and the programs as arguments, so the unit tests in `src/scan/tests.rs` need no root.
+[helper/install.md](../../helper/install.md), "The scan of the file systems", gives the lines and the limits.
+
 `sysctl` reads one file of `/proc/sys`, and `sysctl_persisted` reads the files of the `sysctl.d` folders.
 Neither runs a program.
 A listed file that is a link to `/dev/null` or to nothing counts as empty and still hides the files of its name.

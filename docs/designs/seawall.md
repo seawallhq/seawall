@@ -235,6 +235,7 @@ It has six modes:
     `accounts`, `groups`, `shells`, `root_path` and `shell_settings` print one account, group, shell, folder or setting per line, and only `shells` can be `none`.
     `sudo_defaults` and `sudo_rules` print one setting or one command of a rule per line, or `none`.
     `package_versions` prints one package per line, and `apt_sources` and `apt_sources_unsigned` one package source per line, or `none`.
+    `scan` prints the lines of ten classes of files, each with a count and a checksum, and ends with `complete` or `incomplete <reason>`.
     `config_value` takes two argument words, a file id and a key.
     `approver_keys` prints `invalid <reason>` for an approvers file it refuses.
     Changes nothing: it writes no file, creates no temporary file and starts no long-running process.
@@ -704,6 +705,8 @@ They live in `crates/protocol`, and [check_library.md](check_library.md) extends
     Except for the public archives of Debian and Ubuntu, a path prints as `/***`, and a suite or a component with a path in it as `***`).
     `apt_sources_unsigned` (`<option> <type> <URI> <suite> <components>` for each enabled package source with the option `trusted` or `allow-insecure` set to yes, with the same hidden parts, or `none`).
     [check_library_advisories.md](check_library_advisories.md), "Facts", gives the fields of the first two, and [check_library.md](check_library.md), "Kernel and boot values", the rules of the third.
+    `scan` (the files of the local file systems that belong to a class, such as `setuid` or `world_writable`, with 0 to 16 paths to leave out as arguments).
+    [check_library.md](check_library.md), "The scan", gives the lines and the limits of the last one.
     `sysctl <key>` (the running value of a kernel setting, `empty` or `absent`).
     `sysctl_persisted <key>` (the value that `systemd-sysctl` sets at boot, `empty` or `unset`).
     `kernel_release` (the release of the running kernel).

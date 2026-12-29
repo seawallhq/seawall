@@ -37,13 +37,14 @@ const GUARDED_IN_HELPER: [&str; 2] = ["run", "inspect"];
 
 /// The methods of `Target` and the functions of `run` that start a program or read a fact. They are
 /// guarded in the helper after a `::`, and after a `.` when a call follows.
-const STARTERS: [&str; 7] = [
+const STARTERS: [&str; 8] = [
     "capture",
     "status",
     "status_with_input",
     "run_through",
     "run_with_input",
     "run_with_stderr",
+    "run_within",
     "read_fact",
 ];
 
@@ -79,10 +80,12 @@ const SHARED_WRITERS: [&str; 2] = ["remove_file", "sync_dir"];
 const MODE_WRITERS: [&str; 2] = ["open_lock", "private_umask"];
 
 /// The functions of `fsops` that change nothing. They are free.
-const READS: [&str; 39] = [
+const READS: [&str; 45] = [
     "check_owned_dir",
+    "entry_at_mount",
     "exists",
     "exists_or_link",
+    "folder_below",
     "glob",
     "glob_existing",
     "has_entry",
@@ -99,11 +102,15 @@ const READS: [&str; 39] = [
     "list_meta",
     "list_names",
     "list_owned_dir",
+    "list_parts",
     "lock",
     "lock_is_free",
     "lock_within",
+    "look_no_links",
     "lstat_meta",
     "matches_name",
+    "meta_in",
+    "mount_list",
     "null_stdin",
     "open_no_follow",
     "read_config",
@@ -139,7 +146,15 @@ const ALLOWED: &[(&str, &[&str], &[&str])] = &[
     (
         "helper/src/run.rs",
         &["process"],
-        &["std :: process :: { Command , Stdio }"],
+        &[
+            "std :: process :: { Child , Command , Stdio , id }",
+            "rustix :: process :: setpriority_process (",
+        ],
+    ),
+    (
+        "helper/src/run.rs",
+        &["rustix"],
+        &["rustix :: process :: setpriority_process ("],
     ),
     ("helper/src/run.rs", &["Program", "run"], &["*"]),
     ("helper/src/run.rs", &STARTERS, &["*"]),
@@ -230,7 +245,43 @@ const ALLOWED: &[(&str, &[&str], &[&str])] = &[
             "run :: run ( program , args , self . family ( ) )",
             "run :: run_with_stderr ( program , args , self . family ( ) )",
             "run :: run_through ( program , args , input , self . family ( ) )",
+            "run :: run_within ( program , args , family , time , MAX_ANSWER )",
+            "run :: lowest_priority ( )",
         ],
+    ),
+    (
+        "helper/src/inspect/mod.rs",
+        &["run_within"],
+        &["run :: run_within ( program , args , family , time , MAX_ANSWER )"],
+    ),
+    // The walk names its programs and starts them through the function that `inspect` gives it.
+    ("helper/src/scan.rs", &["Program"], &["*"]),
+    (
+        "helper/src/scan.rs",
+        &["inspect", "run"],
+        &[
+            "crate :: inspect :: Cannot ;",
+            "crate :: run :: { RunError , Within }",
+        ],
+    ),
+    (
+        "helper/src/scan/time.rs",
+        &["Program", "run"],
+        &[
+            "tables :: Program ;",
+            "program : Program ,",
+            "crate :: run :: { Output , Within }",
+        ],
+    ),
+    (
+        "helper/src/scan/owners.rs",
+        &["Program"],
+        &["tables :: Program ;", "Program :: Getent"],
+    ),
+    (
+        "helper/src/scan/packages.rs",
+        &["Program"],
+        &["tables :: Program ;", "Program :: Dpkg"],
     ),
     (
         "helper/src/inspect/",

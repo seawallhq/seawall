@@ -36,6 +36,7 @@ mod packages;
 mod pam_stack;
 mod parts;
 mod pending;
+mod scan;
 mod sshd;
 mod sudo;
 mod sysctl;
@@ -49,6 +50,9 @@ pub use config_value::MAX_CONFIG_VALUE;
 pub use file_meta::FILE_TYPES;
 pub use forms::{ArgForm, Compares, FieldForm, ItemKey, ValueForm, escape};
 pub use nonce::NONCE_VALUES;
+pub use scan::{
+    HOME_KINDS, INCOMPLETE_REASONS, MAX_CLASS_LINES, NO_PACKAGE, PACKAGE_STATES, SCAN_CLASSES,
+};
 
 pub(crate) use forms::{escape_with, valid_escaped, valid_escaped_with};
 pub(crate) use pam_stack::PAM_TYPES;
@@ -117,6 +121,7 @@ facts! {
     Parts = parts::PARTS_FACT,
     Pending = pending::PENDING,
     RootPath = login_files::ROOT_PATH,
+    Scan = scan::SCAN,
     SeawallTables = firewall::SEAWALL_TABLES,
     ShellSettings = login_files::SHELL_SETTINGS,
     Shells = login_files::SHELLS,
@@ -140,8 +145,8 @@ pub const MAX_OUTPUT: usize = 64 * 1024;
 /// The most bytes of a fact with many lines, such as `accounts` and `active_units`.
 pub const MAX_LONG_OUTPUT: usize = 256 * 1024;
 
-/// The most bytes of `package_versions`: [`Fact::max_output`] of a fact with one line per
-/// installed package.
+/// The most bytes of `package_versions` and `scan`: [`Fact::max_output`] of a fact with one line per
+/// installed package, or per file that a class takes.
 pub const MAX_PACKAGES_OUTPUT: usize = 4 * 1024 * 1024;
 
 /// What the tool and the helper know of one fact.
@@ -172,7 +177,8 @@ impl FactRecord {
 
 /// The argument words of a fact.
 struct Arguments {
-    /// The form of each word.
+    /// The form of each word. The last one can stand for more words than one
+    /// ([`ArgForm::words_at_most`]).
     forms: &'static [ArgForm],
     /// What the refusal of a wrong number of words says that the fact takes.
     takes: &'static str,
@@ -214,8 +220,8 @@ impl Fact {
         Self::ALL.iter().copied().filter(|f| f.is_implemented())
     }
 
-    /// The forms of the argument words of the fact, one for each word. Empty for a fact that
-    /// takes none.
+    /// The forms of the argument words of the fact, one for each word, or one for all the excluded
+    /// paths of `scan`. Empty for a fact that takes none.
     pub fn arguments(self) -> &'static [ArgForm] {
         self.record().arguments.forms
     }
@@ -242,11 +248,27 @@ impl Fact {
     /// of another file is refused.
     pub fn check_arguments(self, words: &[&str]) -> Result<(), ArgError> {
         let arguments = &self.record().arguments;
+        if let [form] = arguments.forms
+            && let Some(most) = form.most()
+        {
+            if words.len() > most {
+                return Err(ArgError::Count {
+                    expected: most,
+                    got: words.len(),
+                });
+            }
+            return check_words(&vec![*form; words.len()], words, ArgForm::check);
+        }
         check_words(arguments.forms, words, ArgForm::check)?;
         match arguments.fit {
             Some(fit) if !fit(words) => Err(ArgError::Form { index: words.len() }),
             _ => Ok(()),
         }
+    }
+
+    /// Whether the fact can be read with no argument word: it takes none, or each can be left out.
+    pub fn reads_alone(self) -> bool {
+        self.check_arguments(&[]).is_ok()
     }
 
     /// What the fact takes, in the words of the refusal of a wrong number of words: such as

@@ -61,6 +61,8 @@ pub fn lines() -> Vec<String> {
             // Every account can read the first one, and only root the second one.
             Fact::Sysctl => vec!["net.ipv4.ip_forward".into(), "vm.mmap_rnd_bits".into()],
             Fact::SysctlPersisted => vec!["vm.seawall_range".into()],
+            // The files of these folders change between two walks.
+            Fact::Scan => vec!["/home /root /run /tmp /var".into()],
             _ => vec![String::new()],
         };
         let line = |id: String| format!("{} {id}", fact.name()).trim_end().to_string();
@@ -70,7 +72,7 @@ pub fn lines() -> Vec<String> {
 }
 
 /// What the value of a line of the batch must hold, so that each planted file was read.
-const PLANTED: [(&str, &str); 17] = [
+const PLANTED: [(&str, &str); 18] = [
     ("apt_setting APT::Periodic::Unattended-Upgrade", "42"),
     ("kmod seawall-range", "disabled"),
     ("sysctl_persisted vm.seawall_range", "4242"),
@@ -108,7 +110,32 @@ const PLANTED: [(&str, &str); 17] = [
     ),
     ("root_path", "/tmp/seawall-range-path directory 1777 "),
     ("accounts", " 0751 "),
+    (
+        "scan /home /root /run /tmp /var",
+        "setuid 4755 root root passwd verified /usr/bin/passwd\n",
+    ),
 ];
+
+/// The two paths of one file that everyone can write: `plant.sh` mounts its folder at a second place.
+const WALKED_TWICE: [&str; 2] = [
+    "world_writable 0666 root root /srv/seawall-range/one/open",
+    "world_writable 0666 root root /srv/seawall-range/two/open",
+];
+
+/// Checks a scan of the whole machine: it is complete, and the file of [`WALKED_TWICE`] has each of its
+/// paths once.
+pub fn whole_scan(value: &str) -> Result<(), String> {
+    for line in WALKED_TWICE {
+        let count = value.lines().filter(|l| *l == line).count();
+        if count != 1 {
+            return Err(format!("scan: {count} times the line {line:?}"));
+        }
+    }
+    match value.lines().last() {
+        Some("complete") => Ok(()),
+        last => Err(format!("scan: the last line is {last:?}")),
+    }
+}
 
 /// The planted service that restarts every second. Its state and its count of restarts in
 /// `active_units` change between two batches.
@@ -522,6 +549,12 @@ pub mod linux {
         if errors.len() == TRIES {
             return Err(errors.join("; "));
         }
+        // The walk of the whole machine is in the log, for a person who wants to see what it finds.
+        let scan = on.script(AS_ROOT, &["scan"]).await?;
+        println!("range-test: check-service: the scan:\n{scan}");
+        let entries = parse_output(scan.as_bytes()).map_err(|e| format!("the scan: {e:?}"))?;
+        let value = entries.first().map(|entry| entry.bytes).unwrap_or_default();
+        whole_scan(&String::from_utf8_lossy(value))?;
         on.script(BACK_SCRIPT, &[]).await?;
         same_text(&on.script(REFUSALS_SCRIPT, &[CALL_SCRIPT]).await?, REFUSALS)?;
         same_text(&on.script(SANDBOX_SCRIPT, &[CALL_SCRIPT]).await?, SANDBOX)?;
@@ -681,6 +714,22 @@ mod tests {
             &[ACTIVE, OLD],
         ] {
             assert!(same(&root, service).is_err(), "{service:?}");
+        }
+    }
+
+    /// The fault: the walk crosses the mount from its parent, so a file prints twice under one path, or
+    /// the scan is cut.
+    #[test]
+    fn a_scan_that_crosses_a_mount_fails() {
+        let [one, two] = WALKED_TWICE;
+        let scan = |lines: &[&str]| whole_scan(&lines.join("\n"));
+        assert_eq!(scan(&[one, two, "complete"]), Ok(()));
+        for bad in [
+            &[one, "complete"][..],
+            &[one, two, two, "complete"],
+            &[one, two, "incomplete unreadable"],
+        ] {
+            assert!(scan(bad).is_err(), "{bad:?}");
         }
     }
 

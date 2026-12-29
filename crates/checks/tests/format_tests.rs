@@ -148,14 +148,11 @@ fn implemented_facts() -> Vec<&'static str> {
     Fact::implemented().map(Fact::name).collect()
 }
 
-/// The one fact of the design that the closed list does not declare. Tests use it as an unknown fact.
-const NOT_DECLARED: &str = "scan";
-
 /// Checks the rows of check_library.md against crates/protocol: a `built` row names implemented
 /// facts, a health type of `HEALTH_TYPES` or a step type of `IMPLEMENTED_STEPS`. A `not built yet`
 /// row has no such name, so a feature that lands without its document fails too. Each table needs a
 /// row, and each row a Status cell of one of the two values. The `not built yet` facts are the
-/// declared facts and [`NOT_DECLARED`].
+/// declared facts.
 fn rows_match(design: &str) -> Result<(), String> {
     let facts = implemented_facts();
     let implemented: Vec<&str> = IMPLEMENTED_STEPS.iter().map(|s| s.name()).collect();
@@ -187,7 +184,6 @@ fn rows_match(design: &str) -> Result<(), String> {
         .into_iter()
         .filter(|r| r.status.as_deref().and_then(built) == Some(false))
         .flat_map(|r| r.names)
-        .filter(|name| name != NOT_DECLARED)
         .collect();
     let declared: BTreeSet<String> = Fact::ALL
         .iter()
@@ -309,7 +305,7 @@ fn one_list_matches_the_design() {
             .and_then(|r| r.status.as_deref().and_then(built))
     };
     assert_eq!(status("approver_keys"), Some(true));
-    assert_eq!(status("scan"), Some(false));
+    assert_eq!(status("scan"), Some(true));
     // A rename of a built name in the design fails the comparison.
     let renamed = library.replace(
         "| `ssh_reconnect`, `tcp_connect`, `ports_unchanged`, `units_unchanged`, `fact_value` | built |",
@@ -324,17 +320,22 @@ fn one_list_matches_the_design() {
     assert_ne!(renamed, library);
     assert!(rows_match(&renamed).is_err());
     // A not built yet row that names a fact that the helper reads fails the comparison.
-    let row = format!("| `{NOT_DECLARED}` |");
-    let early = library.replace(&row, "| `os_release` |");
+    let mut rows = library.lines().skip_while(|l| !l.starts_with(FACT_TABLE));
+    let row = rows.find(|l| l.starts_with("| `scan` |")).unwrap();
+    let planned = row.replace("| built |", "| not built yet |");
+    let early = library.replace(row, &planned);
     assert_ne!(early, library);
-    assert!(rows_match(&early).unwrap_err().contains("os_release"));
+    assert!(rows_match(&early).unwrap_err().contains("scan"));
     // So do a not built yet row of a fact that the closed list does not hold, and a declared fact
     // with no row.
-    let more = library.replace(&row, "| `no_fact` |");
+    let more = library.replace(
+        row,
+        &format!("{row}\n{}", planned.replace("`scan`", "`no_fact`")),
+    );
     assert!(rows_match(&more).unwrap_err().contains("no_fact"));
     for fact in Fact::ALL.iter().filter(|f| !f.is_implemented()) {
         let name = format!("`{}`", fact.name());
-        let less = library.replace(&name, &format!("`{NOT_DECLARED}`"));
+        let less = library.replace(&name, "`no_fact`");
         assert!(rows_match(&less).unwrap_err().contains(fact.name()));
     }
     // A built fact marked not built yet fails too.

@@ -91,7 +91,7 @@ fn ask_checks_the_words_first() {
         (&["ask"][..], "no mode"),
         (&["ask", "load-tables"], "unknown mode"),
         (&["ask", "serve", "check"], "unknown mode"),
-        (&["ask", "inspect", "scan"], "unknown fact"),
+        (&["ask", "inspect", "walk"], "unknown fact"),
         (&["serve"], "serve takes the name of a service"),
         (&["serve", "fix"], "unknown service"),
     ] {
@@ -165,6 +165,8 @@ fn a_call_through_the_old_sudo_rule_is_refused() {
 #[test]
 fn the_binary_accepts_every_accepted_case() {
     let mut calls = common::accepted_read_only();
+    // It would walk the whole machine. `the_binary_walks_the_machine` runs it.
+    calls.retain(|words| words[1] != "scan");
     let write = write_cases_run();
     if write {
         calls.extend(common::accepted_write());
@@ -193,6 +195,36 @@ fn the_binary_accepts_every_accepted_case() {
     if !write {
         skip::skip("as root, the accepted write cases would change this machine");
     }
+}
+
+/// The fault: a part of the walk is not connected. The folders of `/` are left out, so the walk is short.
+/// An account that is not root cannot read the mounts of process 1.
+#[test]
+fn the_binary_walks_the_machine() {
+    let mut words = vec!["inspect".to_string(), "scan".to_string()];
+    let folders = std::fs::read_dir("/").unwrap().map(Result::unwrap);
+    let folders = folders.filter(|entry| entry.file_type().unwrap().is_dir());
+    let names = folders.map(|entry| entry.path().to_str().unwrap().to_string());
+    // The walk never opens these.
+    let left = ["/proc", "/sys", "/dev"];
+    words.extend(names.filter(|name| !left.contains(&name.as_str())));
+    assert!(words.len() <= 18, "{words:?}");
+    let out = run(&words);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    if !std::path::Path::new("/var/lib/dpkg/info").exists() {
+        assert_eq!(out.status.code(), Some(1), "{stderr}");
+        skip::skip("no package lists of dpkg on this machine");
+        return;
+    }
+    assert_eq!(out.status.code(), Some(0), "{stderr}");
+    let value = String::from_utf8(out.stdout).unwrap();
+    let value = value.strip_suffix('\n').unwrap();
+    assert!(Fact::Scan.can_print(value), "{value}");
+    let last = value.lines().last().unwrap();
+    assert!(
+        ["complete", "incomplete unreadable"].contains(&last),
+        "{last}"
+    );
 }
 
 /// Runs `apply` with these bytes on its standard input.
@@ -387,7 +419,7 @@ fn a_link_is_printed_as_a_link() {
 #[test]
 fn an_unknown_fact_in_a_batch_is_status_64() {
     write_cases_run();
-    let out = batch_with(b"os_release\nscan\nos_release");
+    let out = batch_with(b"os_release\nwalk\nos_release");
     assert_eq!(out.status.code(), Some(0));
     assert!(out.stderr.is_empty());
     let got = entries(&out.stdout);
@@ -403,7 +435,7 @@ fn an_unknown_fact_in_a_batch_is_status_64() {
             os,
         ]
     );
-    assert_eq!(single(&["scan"]), got[1]);
+    assert_eq!(single(&["walk"]), got[1]);
 }
 
 /// A batch of every fact that is only declared gives each its own refused entry.

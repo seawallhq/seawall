@@ -133,6 +133,18 @@ pub struct Account {
     shell: String,
 }
 
+impl Account {
+    /// The user id.
+    pub fn uid(&self) -> u32 {
+        self.uid
+    }
+
+    /// The home folder as the file has it.
+    pub fn home(&self) -> &str {
+        &self.home
+    }
+}
+
 /// A line of `/etc/shadow`, without its password field. An empty number is `None`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Shadow {
@@ -149,6 +161,13 @@ pub struct Group {
     name: String,
     gid: u32,
     members: Vec<String>,
+}
+
+impl Group {
+    /// The group id.
+    pub fn gid(&self) -> u32 {
+        self.gid
+    }
 }
 
 /// Reads each line that is not empty and no comment. The last of the `fields` fields of a line

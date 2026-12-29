@@ -8,11 +8,16 @@
 //! input too. The write modes send the standard output of every other program to `/dev/null`, as the
 //! shell's `exec >/dev/null 2>/dev/null` of `enter_write_mode` does: [`status`] and
 //! [`run_with_input`].
+//!
+//! Only [`run_within`] ends a program after a time. The walk of `scan` uses it, because a program there
+//! can hang on a mount whose server is gone.
 
 use std::fmt;
-use std::io::{self, Write};
-use std::process::{Command, Stdio};
+use std::io::{self, Read, Write};
+use std::process::{Child, Command, Stdio, id};
+use std::sync::mpsc::{RecvTimeoutError, channel};
 use std::thread;
+use std::time::{Duration, Instant};
 
 use protocol::release::Family;
 use protocol::tables::Program;
@@ -169,6 +174,107 @@ fn through(mut command: Command, input: &[u8]) -> Result<Output, RunError> {
     Ok(Output::new(output.status.code(), output.stdout))
 }
 
+/// How a run with a time limit ended.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Within {
+    /// The program ended within the time, and its output within the limit.
+    Ended(Output),
+    /// The program was killed, because of its time or its output, and it is gone.
+    Stopped,
+    /// The program was killed and did not end within [`END_WAIT`]: a call in the kernel holds it. Nobody
+    /// waits for it any more.
+    Left,
+}
+
+/// The time that a killed program gets to end.
+const END_WAIT: Duration = Duration::from_secs(2);
+/// The time between two looks at whether a program has ended.
+const END_PAUSE: Duration = Duration::from_millis(5);
+
+/// [`run`] for at most `time`, and for an output of at most `max` bytes. The program is killed at the
+/// first of the two limits. The end of the output counts as a part of the run, so a child of the program
+/// that keeps the pipe open does not hold the caller.
+pub fn run_within(
+    program: Program,
+    args: &[&str],
+    family: Option<Family>,
+    time: Duration,
+    max: usize,
+) -> Result<Within, RunError> {
+    within(command(program, args, family)?, time, max)
+}
+
+fn within(mut command: Command, time: Duration, max: usize) -> Result<Within, RunError> {
+    let start = Instant::now();
+    let left = || time.saturating_sub(start.elapsed());
+    let mut child = command
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .stdout(Stdio::piped())
+        .spawn()
+        .map_err(RunError)?;
+    let (sender, receiver) = channel();
+    if let Some(stdout) = child.stdout.take() {
+        // Nobody waits for this thread. It ends with the last program that has the pipe open.
+        thread::spawn(move || {
+            let mut bytes = Vec::new();
+            let limit = (max as u64).saturating_add(1);
+            let read = stdout.take(limit).read_to_end(&mut bytes);
+            let _ = sender.send(read.map(|_| bytes));
+        });
+    }
+    let output = match receiver.recv_timeout(left()) {
+        Ok(Ok(bytes)) if bytes.len() <= max => Some(bytes),
+        Ok(_) | Err(RecvTimeoutError::Timeout | RecvTimeoutError::Disconnected) => None,
+    };
+    if let Some(bytes) = output
+        && ends(&mut child, left())?
+    {
+        let status = child.wait().map_err(RunError)?;
+        return Ok(Within::Ended(Output::new(status.code(), bytes)));
+    }
+    // An error says that the program has ended already.
+    let _ = child.kill();
+    if ends(&mut child, END_WAIT)? {
+        Ok(Within::Stopped)
+    } else {
+        Ok(Within::Left)
+    }
+}
+
+/// A program that can be asked whether it has ended.
+trait Ending {
+    fn has_ended(&mut self) -> io::Result<bool>;
+}
+
+impl Ending for Child {
+    fn has_ended(&mut self) -> io::Result<bool> {
+        Ok(self.try_wait()?.is_some())
+    }
+}
+
+/// Whether the program ends within the time.
+fn ends(program: &mut impl Ending, time: Duration) -> Result<bool, RunError> {
+    let start = Instant::now();
+    loop {
+        if program.has_ended().map_err(RunError)? {
+            return Ok(true);
+        }
+        if start.elapsed() >= time {
+            return Ok(false);
+        }
+        thread::sleep(END_PAUSE);
+    }
+}
+
+/// Gives this process and the programs that it starts later the lowest CPU priority. Gives the id of this
+/// process, for `ionice`.
+pub fn lowest_priority() -> u32 {
+    // The walk is right with any priority, so a failure changes nothing.
+    let _ = rustix::process::setpriority_process(None, 19);
+    id()
+}
+
 /// The command of `program`: its absolute path, `args`, the cleared environment and the working
 /// directory `/`. systemd starts the services there, so `sshd -T` resolves a relative path as the SSH
 /// service does, and not in the folder of the account that called the helper. A program that has no
@@ -243,6 +349,48 @@ mod tests {
         assert!(through(Command::new("/bin/true"), &input).is_err());
         let code = through(Command::new("/bin/false"), b"").unwrap().code;
         assert_eq!(code, Some(1));
+    }
+
+    /// The fault: a program that hangs, or its child, holds the scan.
+    #[test]
+    fn a_run_within_a_time_ends_with_it() {
+        let shell = |script: &str| {
+            let mut command = Command::new("/bin/sh");
+            command.args(["-c", script]);
+            command
+        };
+        let short = Duration::from_millis(300);
+        let long = Duration::from_secs(60);
+        let ended = |code, text: &[u8]| Within::Ended(Output::new(Some(code), text.to_vec()));
+        let start = Instant::now();
+        assert_eq!(
+            within(shell("echo a; exit 3"), long, 2).unwrap(),
+            ended(3, b"a")
+        );
+        assert_eq!(
+            within(shell("exec sleep 60"), short, 9).unwrap(),
+            Within::Stopped
+        );
+        // The program closes its output and goes on.
+        let closed = shell("exec sleep 60 >/dev/null");
+        assert_eq!(within(closed, short, 9).unwrap(), Within::Stopped);
+        // The child holds the pipe after the program has ended.
+        let child = shell("sleep 5 & exit 0");
+        assert_eq!(within(child, short, 9).unwrap(), Within::Stopped);
+        // An output with no end.
+        assert_eq!(
+            within(shell("exec yes"), long, 999).unwrap(),
+            Within::Stopped
+        );
+        assert!(start.elapsed() < Duration::from_secs(30));
+
+        struct Held;
+        impl Ending for Held {
+            fn has_ended(&mut self) -> io::Result<bool> {
+                Ok(false)
+            }
+        }
+        assert!(!ends(&mut Held, short).unwrap());
     }
 
     /// `getent` is in `libc-bin`, on every Debian and Ubuntu system.

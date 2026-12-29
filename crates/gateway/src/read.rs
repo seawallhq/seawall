@@ -1028,7 +1028,8 @@ mod tests {
         assert_eq!(command("fly", None).unwrap_err().reason(), "invalid_fact");
         for fact in Fact::implemented() {
             let alone = command(fact.name(), None).is_ok();
-            assert_eq!(alone, fact.arguments().is_empty(), "{fact:?}");
+            assert_eq!(alone, fact.reads_alone(), "{fact:?}");
+            assert!(alone || !fact.arguments().is_empty(), "{fact:?}");
         }
     }
 

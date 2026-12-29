@@ -15,7 +15,7 @@ for path in etc/ssh/ssh_host_seawall_case_key etc/ssh/sshd_config.d \
   etc/sysctl.conf etc/sysctl.d/zz-seawall-range.conf \
   etc/apt/apt.conf.d/zzz-seawall-range etc/modprobe.d etc/modprobe.d/seawall-range.conf \
   run/log/journal run/log/journal/seawall-range \
-  tmp/seawall-range-path var/tmp/seawall-range-home; do
+  srv/seawall-range tmp/seawall-range-path var/tmp/seawall-range-home; do
   if [ -e "/$path" ]; then echo "$path" >>"$kept/old"; else echo "$path" >>"$kept/new"; fi
 done
 tar -C / --no-recursion -cf "$kept/old.tar" -T "$kept/old"
@@ -104,6 +104,11 @@ EOF
 mkdir -p /run/log/journal/seawall-range
 closed /run/log/journal/seawall-range/seawall-range.journal </dev/null
 chmod 2750 /run/log/journal/seawall-range
+# One folder at two paths, with a file that everyone can write.
+mkdir -p /srv/seawall-range/one /srv/seawall-range/two
+echo >/srv/seawall-range/one/open
+chmod 0666 /srv/seawall-range/one/open
+mount --bind /srv/seawall-range/one /srv/seawall-range/two
 # Two folders that a private /tmp of the check service would hide.
 mkdir -m 0777 /tmp/seawall-range-path
 chmod 0777 /tmp/seawall-range-path

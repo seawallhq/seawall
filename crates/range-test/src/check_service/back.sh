@@ -12,6 +12,7 @@ systemctl stop seawall-range-cgroup.service seawall-range-victim.service seawall
 rm -f /run/systemd/system/seawall-range-cgroup.service /run/systemd/system/seawall-range-victim.service \
   /run/systemd/system/seawall-range-udev.service
 systemctl daemon-reload
+umount /srv/seawall-range/two 2>/dev/null || true
 nft delete table inet seawall_range_probe 2>/dev/null || true
 ip address delete 203.0.113.77/32 dev lo 2>/dev/null || true
 # Only the copy that attack.sh planted has this text.

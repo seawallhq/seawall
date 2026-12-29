@@ -643,21 +643,21 @@ fn parse_read(
         ))
     })?;
     let argument_key = format!("{key}.argument");
-    let words: Vec<String> = match (fact.arguments().is_empty(), raw.argument) {
-        (true, None) => Vec::new(),
-        (true, Some(_)) => {
+    let words: Vec<String> = match raw.argument {
+        None if fact.reads_alone() => Vec::new(),
+        Some(_) if fact.arguments().is_empty() => {
             return Err(FormatError::BadArgument(at.key(
                 &argument_key,
                 format_args!("{} takes no argument", fact.name()),
             )));
         }
-        (false, None) => {
+        None => {
             return Err(FormatError::BadArgument(at.key(
                 &argument_key,
                 format_args!("{} needs an argument", fact.name()),
             )));
         }
-        (false, Some(argument)) => {
+        Some(argument) => {
             let words: Vec<&str> = argument.split(' ').collect();
             if fact.check_arguments(&words).is_err() {
                 return Err(FormatError::BadArgument(at.key(

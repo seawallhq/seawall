@@ -196,6 +196,8 @@ pub fn answers_unit(name: &str, family: Option<Family>) -> bool {
 pub const SS: ByFamily<&str> = differs("/bin/ss", "/usr/sbin/ss");
 /// `dpkg-query`.
 pub const DPKG_QUERY: ByFamily<&str> = debian_only("/usr/bin/dpkg-query");
+/// `dpkg`.
+pub const DPKG: ByFamily<&str> = debian_only("/usr/bin/dpkg");
 /// `apt-config`.
 pub const APT_CONFIG: ByFamily<&str> = debian_only("/usr/bin/apt-config");
 /// `aa-status`.
@@ -228,6 +230,10 @@ pub const DPKG_STATUS: ByFamily<&str> = debian_only("/var/lib/dpkg/status");
 /// The folder of dpkg's journal: the changes that are not in the status file yet, in files whose
 /// names are numbers.
 pub const DPKG_JOURNAL: ByFamily<&str> = debian_only("/var/lib/dpkg/updates");
+/// The folder of the file lists and the checksum lists of dpkg's packages.
+pub const DPKG_INFO: ByFamily<&str> = debian_only("/var/lib/dpkg/info");
+/// The files that dpkg puts at another place than their package says.
+pub const DPKG_DIVERSIONS: ByFamily<&str> = debian_only("/var/lib/dpkg/diversions");
 
 /// The folder of the RPM database on a release of the Red Hat family, such as `rocky 9.9`. It differs
 /// between the releases of the family, so it has no row. `None` for every other release.

@@ -32,6 +32,7 @@ mod packages;
 mod pam_stack;
 mod parts;
 mod pending;
+mod scan;
 mod sshd;
 mod sudo;
 mod sysctl;
@@ -142,6 +143,7 @@ pub fn all() -> Vec<FactCases> {
         pam_stack::cases(),
         parts::cases(),
         pending::cases(),
+        scan::cases(),
         sshd::cases(),
         sudo::cases(),
         sysctl::cases(),

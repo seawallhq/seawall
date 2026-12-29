@@ -110,6 +110,10 @@ The helper runs the programs of the program table, reads the files and passes th
 *   [src/parse/dpkg_status.rs](src/parse/dpkg_status.rs): `package_version` from `dpkg-query`.
     Also `package_versions` from the texts of `/var/lib/dpkg/status` and of dpkg's journal, whose files it applies in the order that the caller gives.
     Its module comment lists the rules of dpkg that it does not check, and the entries that it refuses and dpkg accepts.
+*   [src/parse/dpkg_info.rs](src/parse/dpkg_info.rs): the file lists, the checksum lists and the diversions of dpkg, and the output of `dpkg --verify`, for `scan`.
+    It reads bytes, because a file can have any name.
+*   [src/parse/mountinfo.rs](src/parse/mountinfo.rs): the mounts of `/proc/<pid>/mountinfo`, for `scan`.
+*   [src/parse/nsswitch.rs](src/parse/nsswitch.rs): the sources of the accounts and the groups in `/etc/nsswitch.conf`, for `scan`.
 *   [src/parse/rpmdb.rs](src/parse/rpmdb.rs): the header block of each installed package, from the bytes of the RPM database and its write-ahead log.
     No fact uses it yet.
     Its module comment gives its limits and their reasons.
