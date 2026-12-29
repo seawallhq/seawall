@@ -18,7 +18,7 @@
 # cancels the job after a while. The job "not-published" says so in the run, with the command for a rerun.
 #
 # This is the one workflow with a contents: write token: the job "publish" has it, and the workflow
-# grants nothing else. The only other write token is issues: write of advisory-feeds.yml.
+# grants nothing else. The only other write tokens are issues: write of advisory-feeds.yml and of drift.yml.
 # The jobs "build", "build-macos" and "daily" run the build scripts and proc macros of every dependency, so they
 # have contents: read only, and "daily" also has actions: read, which integration.yml asks for. The job "publish"
 # runs no cargo. The job "not-published" has no rights. Every
@@ -54,8 +54,8 @@ jobs:
     permissions:
       contents: read
     env:
-      # The rustup pin of integration.yml, advisory-feeds.yml, the two build jobs of ci.yml and the two of
-      # release.yml. Change them all together.
+      # The rustup pin of integration.yml, advisory-feeds.yml, copies.yml, drift.yml, the two build jobs of ci.yml
+      # and the two of release.yml. Change them all together.
       RUSTUP_VERSION: 1.29.4
       RUSTUP_SHA256: dd881cd289f588cae10e098b675fe77e2dc66cba7246a2ef2381f33a0f363c13
     steps:
@@ -131,8 +131,8 @@ jobs:
       - name: Install Rust
         env:
           # The rustup version of the job "build", with the checksum for macOS. Change it with the pins of
-          # integration.yml, advisory-feeds.yml and ci.yml. The job helper-build-macos of ci.yml has the same
-          # checksum, and no test compares the two. The pin is in the step, because
+          # integration.yml, advisory-feeds.yml, copies.yml, drift.yml and ci.yml. The job helper-build-macos of
+          # ci.yml has the same checksum, and no test compares the two. The pin is in the step, because
           # scripts/tests/test_advisory_feeds.sh reads the job-level pin of this file and expects one.
           RUSTUP_VERSION: 1.29.4
           RUSTUP_SHA256: 217d1f3386b158fa54c14e234bf59b060abfb955d511e2603e94ace0467796f8

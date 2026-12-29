@@ -136,6 +136,25 @@ pub fn compare(
     }
 }
 
+/// Runs `one` on every machine, also after an error. The error has one line per machine that failed,
+/// `<machine>: <error>`, so that a difference on one machine never hides those of the others.
+pub fn on_each(
+    machines: &[(Distribution, String)],
+    mut one: impl FnMut(Distribution, &str) -> Result<(), String>,
+) -> Result<(), String> {
+    let mut errors = Vec::new();
+    for (distribution, machine) in machines {
+        if let Err(e) = one(*distribution, machine) {
+            errors.push(format!("{machine}: {e}"));
+        }
+    }
+    if errors.is_empty() {
+        Ok(())
+    } else {
+        Err(errors.join("\n"))
+    }
+}
+
 /// The socket that takes the calls of a check run.
 pub const CHECK_SOCKET: &str = "seawall-check.socket";
 
@@ -243,8 +262,8 @@ pub mod linux {
     use serde_json::Value;
 
     use super::{
-        CHECK_SOCKET, JOURNAL_WAIT, accepted, batch_lines, compare, file_of, new_calls, parse,
-        states_of, strict_checks, write,
+        CHECK_SOCKET, JOURNAL_WAIT, accepted, batch_lines, compare, file_of, new_calls, on_each,
+        parse, states_of, strict_checks, write,
     };
     use crate::agent::Agent;
     use crate::inspect::{DEBIAN_PLANTED, runs_on_debian_planted};
@@ -305,18 +324,17 @@ pub mod linux {
     }
 
     /// `default-expected`: every check on each chosen default machine has the state of
-    /// `checks-library/expected/<distribution>.toml`.
+    /// `checks-library/expected/<distribution>.toml`. The error names every machine that differs.
     pub fn default_expected(ctx: &mut Ctx) -> Result<Outcome, String> {
         let machines = default_gateway(ctx, "default-expected")?;
-        for (distribution, machine) in machines {
+        on_each(&machines, |distribution, machine| {
             let file = file_of(distribution);
             let path = ctx.places.tree.join(&file);
             let text = std::fs::read_to_string(&path)
                 .map_err(|e| format!("cannot read {}: {e}", path.display()))?;
             let want = parse(&text).map_err(|e| format!("{file}: {e}"))?;
-            let got = check_states(ctx, &machine)?;
-            compare(&file, &want, &got).map_err(|e| format!("{machine}: {e}"))?;
-        }
+            compare(&file, &want, &check_states(ctx, machine)?)
+        })?;
         Ok(Outcome::Done)
     }
 
@@ -507,6 +525,23 @@ mod tests {
         assert_eq!(
             err,
             "b: finding in f.toml, clean in the run; c: clean in f.toml, not in the run; d: finding in the run, not in f.toml"
+        );
+    }
+
+    #[test]
+    fn every_machine_that_differs_is_named() {
+        let machines = [
+            (Distribution::Debian13, "debian-default".to_string()),
+            (Distribution::Debian12, "debian12-default".to_string()),
+            (Distribution::Ubuntu2404, "ubuntu-default".to_string()),
+        ];
+        let got = on_each(&machines, |distribution, _| match distribution {
+            Distribution::Debian12 => Ok(()),
+            other => Err(format!("a: clean in {}, finding in the run", other.flag())),
+        });
+        assert_eq!(
+            got.unwrap_err(),
+            "debian-default: a: clean in debian-13, finding in the run\nubuntu-default: a: clean in ubuntu-24.04, finding in the run"
         );
     }
 

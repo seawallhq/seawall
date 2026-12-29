@@ -12,21 +12,16 @@
 # program goes to <folder>/errors, for the issue, and to the log. A problem that this script finds in the converted
 # data goes there too, with the prefix "advisory-feeds: ".
 #
-# issue needs gh with a token that can write issues, and GITHUB_REPOSITORY, GITHUB_SERVER_URL and GITHUB_RUN_ID.
-# <folder>/errors comes from a job that ran the code of every dependency, so it can hold anything. Only lines with
-# one of the two prefixes count, in a code block, and only their printable ASCII: a carriage return could end the
-# block. The number and the length of the lines have a limit, so that the text fits in an issue. A link, or anything
-# else that is not a regular file, is not read. Without such a line, one sentence says why. The rest of the text is
-# a link to the run. Only an open issue that github-actions[bot] opened counts, because anyone can open an issue
-# with the same title in a public repository. When it cannot read the list of issues, it writes nothing, because a
-# second issue could open.
+# issue needs what post_issue of scripts/lib/issue.sh needs. <folder>/errors comes from a job that ran the code of
+# every dependency, so it can hold anything. Only lines with one of the two prefixes count.
 #
 # The last line is "advisory-feeds: PASS", "advisory-feeds: OPENED #<n>" or "advisory-feeds: UPDATED #<n>" (all
 # exit 0), or "advisory-feeds: FAIL <reason>" (exit 1).
 set -uo pipefail
 
-title="Advisory feed changed"
-fence='```'
+# shellcheck source=scripts/lib/issue.sh
+. "$(dirname "$0")/lib/issue.sh"
+
 # 50 lines of 500 characters stay well below the 65,536 characters of an issue.
 max_bytes=1048576
 max_lines=50
@@ -91,53 +86,11 @@ fetch() {
 }
 
 issue() {
-  local folder="$1" var errors="" note="" text list number answer
-  for var in GITHUB_REPOSITORY GITHUB_SERVER_URL GITHUB_RUN_ID; do
-    [ -n "${!var:-}" ] || fail "$var is not set"
-  done
-
-  if [ -L "$folder/errors" ] || { [ -e "$folder/errors" ] && [ ! -f "$folder/errors" ]; }; then
-    note="The file with the error lines is not a regular file, so its text is left out."
-  elif [ ! -e "$folder/errors" ]; then
-    note="The run failed before the conversion, or its error lines were lost. The log of the run says which step failed."
-  else
-    # awk reads to the end, so no command of the pipe ends early.
-    errors="$(head -c "$max_bytes" "$folder/errors" | LC_ALL=C tr -cd '\n\040-\176' |
-      LC_ALL=C awk -v lines="$max_lines" -v chars="$max_length" \
-        '/^(seawall-fetch|advisory-feeds): / && n < lines { print substr($0, 1, chars); n++ }')"
-    [ -n "$errors" ] || note="The conversion started and gave no error line. The log of the run says more."
-  fi
-  text="Run: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
-  if [ -n "$errors" ]; then
-    text="${fence}text"$'\n'"$errors"$'\n'"$fence"$'\n\n'"$text"
-  else
-    text="$note"$'\n\n'"$text"
-  fi
-  # The template makes mktemp use TMPDIR on macOS too.
-  body="$(mktemp "${TMPDIR:-/tmp}/advisory-feeds.XXXXXX")" || fail "cannot make a temporary file"
-  trap 'rm -f "$body"' EXIT
-  printf '%s\n' "$text" >"$body" || fail "cannot write the text of the issue"
-
-  list="$(gh api "repos/$GITHUB_REPOSITORY/issues?state=open&creator=github-actions%5Bbot%5D&per_page=100")" ||
-    fail "cannot list the open issues"
-  # The list of issues also holds pull requests. An empty answer gives no output, so it is no "none".
-  number="$(jq -r --arg title "$title" '
-    if type != "array" then error("no list") else . end
-    | [.[] | select(.title == $title and .user.login == "github-actions[bot]" and (has("pull_request") | not)) | .number]
-    | min // "none"' <<<"$list")" || fail "cannot parse the open issues"
-
-  if [ "$number" = none ]; then
-    answer="$(gh api "repos/$GITHUB_REPOSITORY/issues" -f title="$title" -F body=@"$body")" ||
-      fail "cannot open an issue"
-    number="$(jq -r '.number' <<<"$answer")" || fail "cannot parse the new issue"
-    [[ "$number" =~ ^[1-9][0-9]*$ ]] || fail "no number for the new issue"
-    echo "advisory-feeds: OPENED #$number"
-  else
-    [[ "$number" =~ ^[1-9][0-9]*$ ]] || fail "no number for the open issue"
-    gh api "repos/$GITHUB_REPOSITORY/issues/$number/comments" -F body=@"$body" >/dev/null ||
-      fail "cannot comment on issue #$number"
-    echo "advisory-feeds: UPDATED #$number"
-  fi
+  # shellcheck disable=SC2016 # the program is awk
+  post_issue advisory-feeds "Advisory feed changed" "$1/errors" "$max_bytes" "$max_lines" "$max_length" \
+    '/^(seawall-fetch|advisory-feeds): / && n < lines { print substr($0, 1, chars); n++ }' \
+    "The run failed before the conversion, or its error lines were lost. The log of the run says which step failed." \
+    "The conversion started and gave no error line. The log of the run says more."
 }
 
 case "$#:${1:-}" in

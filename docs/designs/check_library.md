@@ -338,7 +338,6 @@ The change that builds a part of this table deletes its row.
 | The tests of the area files | "Testing" | not built yet |
 | The switches `SEAWALL_TEST_FAULT` and `SEAWALL_TEST_WATCH_INTERVAL_SECONDS` of the Cargo feature `test-faults`, and the second gateway of `seawall-range-test` | "Testing" | not built yet |
 | The plant actions that `crates/checks/src/plants.rs` refuses, the password `locked`, and variants other than `dpkg-unreadable`, `ufw-allow-ssh`, `two-managers`, `no-cron-allow`, `os-release-old`, `pam-modules-off`, `two-time-daemons` and `one-file-system` | "Range formats" | not built yet |
-| The drift image, `up.sh --drift` and the weekly drift job | "Keeping checks true to the distribution", "Range formats", "Verification Plan" | not built yet |
 
 The changes against the base design:
 
@@ -2475,11 +2474,14 @@ The catalogue holds the row of each check.
     A test in `src/tables.rs` holds the library to that.
     A draft has no plant, so the rule does not hold for it.
     The machines of the two stand-ins are not built yet, and a list in `crates/checks/tests/plant_tests.rs` names each check that waits for them.
-4.  **A weekly drift job.** `.github/workflows/drift.yml` runs once a week and on demand, with `permissions: contents: read, issues: write`.
-    It runs `range/up.sh --drift`, which boots the newest release build of each cloud image with the current distribution archive as the `default` machines only, and `seawall-range-test --case default-expected`.
-    A difference fails the run, and the job then opens or updates one GitHub issue titled "Distribution drift" that names the checks, so a maintainer is notified.
-    The advisory feed workflow is built.
-    It opens its issue from a second job, so that its build has no write token ([check_library_advisories.md](check_library_advisories.md), "Testing").
+4.  **A weekly drift job.** `.github/workflows/drift.yml` runs once a week and on demand.
+    Its job `drift` has `contents: read`.
+    It runs `range/up.sh --drift`, which boots the newest daily build of each cloud image with the current distribution archive as the `default` machines only, and `seawall-range-test --case default-expected`.
+    A daily build shows a change before a release build has it.
+    The case compares every machine before it fails, so a difference on one release does not hide those of the others.
+    A difference or another failure fails the job, and on `main` the job `issue` then opens or updates one GitHub issue titled "Distribution drift" that names the checks, so a maintainer is notified.
+    The job `issue` has `contents: read` and `issues: write`, and runs only `scripts/drift.sh` of its own checkout, so the job that boots downloaded images has no write token.
+    The advisory feed workflow has the same two parts ([check_library_advisories.md](check_library_advisories.md), "Testing"), and both share the issue function of `scripts/lib/issue.sh`.
     GitHub disables scheduled workflows after 60 days without repository activity, so `CONTRIBUTING.md` lists the scheduled jobs that are built and how to re-enable them.
 
 A new distribution release is a new value of `os_release`: three range machines, an expectations file, a `distributions` entry on each check that holds for it, advisory data and mapping files.
@@ -2823,7 +2825,9 @@ Ubuntu 26.04 LTS adds three machines.
     Each `[[machine]]` has `name`, `image`, `distribution` (such as `debian 13` or `ubuntu 22.04`), `role` (`default`, `clean` or `planted`) and `ssh_port`, and optionally `address`, `second_disk` (`true` or `false`) and `boot_kernel` (a kernel release in the form of `uname -r`).
     `up.sh` refuses any other key, the old `planted` among them, and `seawall-library plants` refuses a machine without `role`.
     The variants are not a table of this file: each is the `variant` key of its plants in `range/plants.toml`, with the `distributions` it applies to, so `up.sh` reads them there.
-    `[drift.<image>]` has `url`, the folder of the distribution's newest daily build, and `sums_url`, its published checksum file.
+    `[drift.<image>]` has `url`, the image file of the distribution's newest daily build, `sums_url`, its published checksum file, and `build_url`, the file with the id of the build.
+    Each image of a `default` machine has such a table.
+    `up.sh` refuses an unknown key of a drift table, and a drift table without its image.
     The other headers are `[defaults]`, `[image.<name>]` and `[[machine]]`.
     An image can have the key `codename`, the release name of its apt suites, such as `trixie`.
     Each image also has the pins of the range's fixed advisory data: `planted_source`, `advisory_ids`, `kernel_fixed_version`, `kernel_advisory_ids` and `boot_kernel_old`.
@@ -2925,6 +2929,7 @@ Ubuntu 26.04 LTS adds three machines.
     In the machine, `apt-get update` reads the seed first and the snapshot archive second, and the packages come from the normal archive first and the snapshot archive second.
     No update runs while a normal archive is a source, because it has newer lists.
     `apt` tries a download again up to 8 times, with pauses of about 2 minutes together, when the server is down or answers with an error such as 503.
+    A machine of `up.sh --drift` has no snapshot and no lists on its seed, and reads the normal archives alone.
     `apt` checks the signature and every hash, and after a failed call `provision.sh` uses the snapshot archive alone.
     A failed download of the plant packages does not end the script, and neither does one that lasts longer than 300 seconds: the plant script then downloads each package.
     On Ubuntu, all suites share one mirror list, because `apt` 2.4 of Ubuntu 22.04 sometimes mixes up the downloads of two.
@@ -2933,7 +2938,10 @@ Ubuntu 26.04 LTS adds three machines.
     `--machine <name>`, such as `debian-default`, starts only that machine.
     `--variant <name> <run folder>` stops each running planted machine whose distribution has a plant of the variant in `range/plants.toml`, and starts it from a fresh overlay with the variant's plant script.
     `--variant-end <run folder>` restores the base plants the same way.
-    `--drift <run folder>` starts only the `default` machines, from the `drift` image without the snapshot pin, after the image matches `sums_url`, fetched over HTTPS, and prints the image's build id for the drift job's issue.
+    `--drift` starts only the `default` machines, from the drift images without the snapshot pin, after each image matches `sums_url`, fetched over HTTPS.
+    It is a full start, so its run folder is `<dir>/run`.
+    A new build can replace the files between two downloads, so an image that does not match gets three tries, each with a new checksum file.
+    It prints the build id of each image for the drift job's issue.
 *   **Scratch scope files.** `seawall-range-test` writes a scratch scope file per case, so a case's profile or `scan_exclude` never changes another case.
 
 ### Keeping the library's size manageable

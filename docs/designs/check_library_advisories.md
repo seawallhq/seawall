@@ -523,7 +523,7 @@ The first nine items are built. The others are not built yet.
     *   `detect` and `default-expected` cover the five package checks, with the fixture generation.
     *   The ported cases `full-check`, `clean-target` and `helper-fails` of the check range test run with the fixture generation, and expect the new results of `package-below-fixed`. `helper-fails` keeps the `dpkg-unreadable` variant.
     *   `plant_tests.rs` evaluates an evaluator check on its plant's `values` with an index of the same fixture data from `range/machines.toml`. The code of the fixture is private to the program `seawall-library`, so the change that adds this test first moves the function to a crate that both can use.
-    *   The drift job uses the fixture generation too, so its expectations do not change with the day's advisories.
+    *   The drift job uses no advisory data, as every range case today, so its expectations do not change with the day's advisories. Once the range cases read the fixture generation, the drift job reads it too (not built yet).
 
 ## Alternatives Considered
 

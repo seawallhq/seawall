@@ -1,0 +1,181 @@
+# drift: boots the newest daily build of each cloud image of the range once a week, with the current package archive,
+# and compares the state of every check with checks-library/expected/. So the maintainers learn of a default that a
+# distribution changed before a new pin brings it. CONTRIBUTING.md, "Scheduled jobs", says how to start it by hand,
+# what to do with a difference and how to turn the workflow on again. AGENTS.md, "Build and test", describes it.
+#
+# The job "drift" starts the four default machines with range/up.sh --drift, which boots only an image that matches
+# its published checksum, and runs the case default-expected of seawall-range-test. A failed job uploads its log.
+# When "drift" does not succeed on main, the job "issue" opens the issue "Distribution drift" or adds a comment to
+# the open one. Nothing closes the issue: a person does that after the fix.
+#
+# The workflow starts on no pull request, merge queue or push, so it is not a gate. Both jobs run on a
+# GitHub-hosted runner, never on a self-hosted one, and use no secret other than their own token.
+#
+# The tokens: the workflow grants nothing, and each job names its rights.
+#   drift  contents: read. Its checkout gets this token. The job runs the build scripts of every dependency and boots
+#          downloaded images, so it has no write token.
+#   issue  contents: read, for its checkout, and issues: write. Its checkout and its last step get this token. It
+#          runs no cargo and no file of the job "drift": it checks out the script again, at the commit of the run.
+#          The artifact is only data, which the script filters.
+# The workflow has a write token, so a change to this file waits for the owner's acceptance, as for a gate file
+# (AGENTS.md, "Build and test"). It is not a gate file of scripts/merge.sh: it runs only on its schedule or by
+# hand, never because of the pull request that changes it.
+#
+# Time limits and cancellation: each step has a limit, and the limit of each job is above their sum. A step at its
+# limit fails, so the log is still uploaded and the issue opens. When "drift" reaches the limit of the job all the
+# same, GitHub ends that job as cancelled. The run itself is not cancelled, so "issue" still runs, without a log.
+# When a person cancels the run, no issue opens, because that person knows.
+name: drift
+
+on:
+  schedule:
+    # Wednesday, 12:17 UTC. Debian replaces its daily builds between about 06:00 and 07:30 UTC, and for a while then
+    # an image and its checksum file can be of two builds.
+    - cron: "17 12 * * 3"
+  workflow_dispatch:
+
+permissions: {}
+
+# One run at a time on each branch, so that two failures on main never open two issues. GitHub keeps one waiting
+# run for each group and cancels an older one, so a run by hand on another branch must not share the group of main.
+concurrency:
+  group: drift-${{ github.ref }}
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  drift:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 120
+    permissions:
+      contents: read
+    env:
+      # The rustup pin of integration.yml. scripts/tests/test_drift.sh compares the two.
+      RUSTUP_VERSION: 1.29.4
+      RUSTUP_SHA256: dd881cd289f588cae10e098b675fe77e2dc66cba7246a2ef2381f33a0f363c13
+      # The UEFI firmware of Ubuntu's ovmf package. range/up.sh defaults to the paths of RHEL.
+      SEAWALL_RANGE_OVMF_CODE: /usr/share/OVMF/OVMF_CODE_4M.fd
+      SEAWALL_RANGE_OVMF_VARS: /usr/share/OVMF/OVMF_VARS_4M.fd
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        timeout-minutes: 3
+        with:
+          persist-credentials: false
+
+      - name: Install system packages
+        timeout-minutes: 8
+        run: |
+          sudo apt-get update
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+            qemu-system-x86 qemu-utils ovmf dosfstools mtools
+          dpkg-query -W qemu-system-x86 qemu-utils ovmf dosfstools mtools
+
+      - name: Enable KVM
+        timeout-minutes: 1
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' |
+            sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          ls -l /dev/kvm
+
+      - name: Install Rust
+        timeout-minutes: 4
+        run: |
+          dir="${RUNNER_TEMP}/rustup"
+          mkdir -p "$dir"
+          curl -fsSL --proto '=https' --tlsv1.2 --retry 5 --retry-all-errors --connect-timeout 20 \
+            -o "$dir/rustup-init" \
+            "https://static.rust-lang.org/rustup/archive/${RUSTUP_VERSION}/x86_64-unknown-linux-gnu/rustup-init"
+          echo "${RUSTUP_SHA256}  $dir/rustup-init" | sha256sum -c -
+          chmod +x "$dir/rustup-init"
+          "$dir/rustup-init" -y --no-modify-path --default-toolchain none
+          echo "${HOME}/.cargo/bin" >> "$GITHUB_PATH"
+          # Installs the channel, components and targets of rust-toolchain.toml.
+          "${HOME}/.cargo/bin/rustup" toolchain install
+          "${HOME}/.cargo/bin/rustc" --version
+
+      # Downloads about 2 GB of images. The log has the build and the checksum of each image, for the issue.
+      - name: Start the default machines from the newest images
+        timeout-minutes: 50
+        env:
+          SEAWALL_RANGE_DIR: ${{ runner.temp }}/seawall-range
+        run: |
+          mkdir "$RUNNER_TEMP/drift"
+          range/up.sh --drift 2>&1 | tee "$RUNNER_TEMP/drift/log"
+
+      - name: Build seawall-range-test
+        timeout-minutes: 12
+        run: cargo build --locked --release -p range-test
+
+      # The case first runs the case build, about 3 minutes.
+      - name: Compare each check with its expected state
+        timeout-minutes: 20
+        run: |
+          target/release/seawall-range-test --run "$RUNNER_TEMP/seawall-range/run" \
+            --case default-expected 2>&1 | tee -a "$RUNNER_TEMP/drift/log"
+
+      # It also moves the console logs to the folder logs, for the step below.
+      - name: Stop the default machines
+        if: always()
+        timeout-minutes: 2
+        env:
+          SEAWALL_RANGE_DIR: ${{ runner.temp }}/seawall-range
+        run: range/down.sh
+
+      - name: Print the consoles of the machines
+        if: failure()
+        timeout-minutes: 1
+        env:
+          SEAWALL_RANGE_DIR: ${{ runner.temp }}/seawall-range
+        run: |
+          for log in "$SEAWALL_RANGE_DIR"/logs/*; do
+            [ -f "$log" ] || continue
+            echo "--- ${log##*/}, the last 50 lines"
+            tail -n 50 "$log"
+          done
+
+      # A failure before the start of the machines leaves no file, and then there is no artifact.
+      - name: Upload the log
+        if: failure()
+        timeout-minutes: 5
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: drift-log
+          path: ${{ runner.temp }}/drift/log
+          if-no-files-found: ignore
+          retention-days: 1
+
+  issue:
+    needs: drift
+    # cancelled() is true only when the run was cancelled. A run by hand on another branch writes no issue.
+    if: ${{ !cancelled() && needs.drift.result != 'success' && github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-26.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        timeout-minutes: 5
+        with:
+          persist-credentials: false
+
+      # Without the artifact this step fails, and the next one still runs.
+      - name: Download the log
+        timeout-minutes: 5
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: drift-log
+          path: ${{ runner.temp }}/drift-log
+
+      # The runner image's gh and jq, with no version pin.
+      - name: Open or update the issue
+        if: ${{ !cancelled() }}
+        timeout-minutes: 5
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/drift.sh issue "$RUNNER_TEMP/drift-log"

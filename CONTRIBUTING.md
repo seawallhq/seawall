@@ -248,10 +248,13 @@ SEAWALL_CHECK_FRESH=true scripts/check.sh
 | --- | --- | --- | --- |
 | [advisory-feeds.yml](.github/workflows/advisory-feeds.yml) | Monday, 05:23 UTC | Downloads the live security feeds of Debian and Ubuntu, converts them with `seawall-fetch`, and prints the number of entries and the file size of each release | Opens the issue "Advisory feed changed", or adds a comment to the open one |
 | [daily.yml](.github/workflows/daily.yml) | Every day, 03:41 UTC | Runs `scripts/check.sh` and the range tests in full, with the tests that a pull request leaves out. It also runs the four jobs of [copies.yml](.github/workflows/copies.yml). It builds nothing on macOS | GitHub sends a mail to the person who last changed the time of the schedule |
+| [drift.yml](.github/workflows/drift.yml) | Wednesday, 12:17 UTC | Starts the default machines from the newest daily cloud images, and compares the state of every check with [checks-library/expected/](checks-library/expected/) | Opens the issue "Distribution drift", or adds a comment to the open one |
 
-No pull request waits for a scheduled job. `advisory-feeds.yml` never closes its issue. Close it by hand after the fix, so that the next failure opens a new one.
+No pull request waits for a scheduled job. `advisory-feeds.yml` and `drift.yml` never close their issues. Close an issue by hand after the fix, so that the next failure opens a new one.
 
-A failure before the conversion, such as a failed build, opens the issue too. The issue then has no error lines and says so.
+A failure before the conversion of the feeds, such as a failed build, opens the issue too. The issue then has no error lines and says so. The same holds for `drift.yml` and a failure before the start of the machines.
+
+The issue "Distribution drift" names the build of each image, and each check whose state differs. If a check reads the new image wrongly, fix the check. If the distribution changed a default, wait until a release build of the image has the change. Then move the pin ([range/README.md](range/README.md), "Move a pin") and write the expected files again with `--bless-expected`, in one pull request.
 
 To start a job by hand, run this command:
 
@@ -259,9 +262,9 @@ To start a job by hand, run this command:
 gh workflow run advisory-feeds.yml
 ```
 
-For the daily run, use `daily.yml` as the name. For the four jobs of `copies.yml` alone, use that name. Two run the witness of [range/README.md](range/README.md), "The witness", with and without `/dev/kvm`. The other two run the range case `copy-shelf`. To test a branch in full, add `--ref <branch>`.
+For the daily run, use `daily.yml` as the name. For the comparison with the newest images, use `drift.yml`. For the four jobs of `copies.yml` alone, use that name. Two run the witness of [range/README.md](range/README.md), "The witness", with and without `/dev/kvm`. The other two run the range case `copy-shelf`. To test a branch in full, add `--ref <branch>`.
 
-You can also select "Run workflow" on the page of the workflow in the Actions tab. A run of `advisory-feeds.yml` on a branch other than `main` writes no issue, and neither does a run that you cancel.
+You can also select "Run workflow" on the page of the workflow in the Actions tab. A run of `advisory-feeds.yml` or `drift.yml` on a branch other than `main` writes no issue, and neither does a run that you cancel.
 
 GitHub turns off the scheduled workflows of a public repository after 60 days without activity in the repository. To turn a workflow on again, run this command:
 

@@ -249,6 +249,7 @@ The command must exit 0 or 1, and the `exit` of its JSON must be the same.
 Each line must be for that machine, with a check and a state.
 The set of checks and states must equal the file, both ways.
 A difference names each check id with the state of the file and the state of the run.
+The case reads every machine before it fails, and the error has one line for each machine that failed.
 
 ### The case one-call
 
