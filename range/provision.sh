@@ -400,12 +400,17 @@ for lock in /etc/seawall-target/.lock /var/lib/seawall-target/.lock; do
   chmod 0640 "$lock"
 done
 chown -hR seawall-fix-firewall:seawall-fix-firewall /etc/seawall-target/nftables /var/lib/seawall-target/firewall
-for unit in seawall-check seawall-files seawall-check-root seawall-read-ssh seawall-fix-ssh seawall-fix-account seawall-fix-firewall seawall-guard-firewall; do
+# The folders of the SSH fix, which its service cannot make either. The names follow the rule above.
+if [ -d /var/lib/seawall-pending/ssh ] || [ ! -d /var/lib/seawall-target/ssh ]; then
+  install -d -o root -g root -m 0755 /var/lib/seawall-pending /var/lib/seawall-pending/ssh
+fi
+install -d -o root -g root -m 0700 /var/lib/seawall-target/ssh
+for unit in seawall-check seawall-files seawall-check-root seawall-read-ssh seawall-fix-ssh seawall-fix-account seawall-fix-firewall seawall-guard-ssh seawall-guard-firewall; do
   install -o root -g root -m 0644 "$stage/$unit.socket" "$stage/$unit@.service" /etc/systemd/system/
 done
-install -o root -g root -m 0644 "$stage/seawall-undo-firewall@.service" /etc/systemd/system/
+install -o root -g root -m 0644 "$stage/seawall-undo-ssh@.service" "$stage/seawall-undo-firewall@.service" /etc/systemd/system/
 systemctl daemon-reload
-systemctl enable --now seawall-check.socket seawall-files.socket seawall-check-root.socket seawall-read-ssh.socket seawall-fix-ssh.socket seawall-fix-account.socket seawall-fix-firewall.socket seawall-guard-firewall.socket
+systemctl enable --now seawall-check.socket seawall-files.socket seawall-check-root.socket seawall-read-ssh.socket seawall-fix-ssh.socket seawall-fix-account.socket seawall-fix-firewall.socket seawall-guard-ssh.socket seawall-guard-firewall.socket
 # The firewall reader, which the guide installs with commands of its own.
 useradd --system --user-group --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin seawall-read-firewall
 install -o root -g root -m 0644 "$stage/seawall-read-firewall.socket" "$stage/seawall-read-firewall@.service" /etc/systemd/system/

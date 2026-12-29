@@ -5,8 +5,8 @@
 # stubs in place of the helper, nft and systemctl. It refuses an order that can make a cycle at boot, in the
 # files and in altered copies in a temporary folder. It also checks that the test range, the install
 # steps and the uninstall commands name the same paths, and that the uninstall commands have the order
-# that keeps the undo of a fix. crates/helper/tests/units.rs holds the limits of the firewall fix and of
-# its undo. It reads only repository files.
+# that keeps the undo of a fix. crates/helper/tests/units.rs holds the limits of the firewall fix, of the
+# SSH fix and of their undo services. It reads only repository files.
 set -uo pipefail
 root="$(cd "$(dirname "$0")/../.." && pwd)"
 unit="$root/helper/seawall-firewall.service"
@@ -400,9 +400,9 @@ grep -qF "\"$tables_dir\"" "$recipe" ||
 # The way in: the sockets, each with a service of its name for each connection.
 way_in="$root/crates/helper/src/way_in.rs"
 names="fix-ssh fix-account fix-firewall check files check-root read-ssh read-firewall"
-# The socket of the guard is not in "names", because the uninstall closes it later than the others.
+# The sockets of the guards are not in "names", because the uninstall closes them later than the others.
 # Every socket but the one of the firewall reader, which a target can lack.
-sockets="seawall-check.socket seawall-files.socket seawall-check-root.socket seawall-read-ssh.socket seawall-fix-ssh.socket seawall-fix-account.socket seawall-fix-firewall.socket seawall-guard-firewall.socket"
+sockets="seawall-check.socket seawall-files.socket seawall-check-root.socket seawall-read-ssh.socket seawall-fix-ssh.socket seawall-fix-account.socket seawall-fix-firewall.socket seawall-guard-ssh.socket seawall-guard-firewall.socket"
 
 # The limits that the check service and its three readers all have.
 shared_limits=(NoNewPrivileges=yes ProtectSystem=strict "ReadOnlyPaths=-/dev/shm -/dev/mqueue"
@@ -458,13 +458,21 @@ bad_way_in() {
         "RestrictAddressFamilies=AF_UNIX AF_NETLINK" ProtectKernelModules=yes ProtectKernelLogs=yes
         "${late_limits[@]}" "$refused_calls" SystemCallErrorNumber=EPERM UMask=0077)
       ;;
-    fix-ssh) about="the fixes of the SSH server for seawall-write" ;;
+    fix-ssh)
+      about="the fixes of the SSH server for seawall-write"
+      # As for fix-firewall below. The service has no User=, because it runs as root.
+      while read -r line; do limits+=("$line"); done \
+        < <(sed -n '/^CapabilityBoundingSet=/,$p' "$root/helper/seawall-undo-ssh@.service")
+      ;;
     fix-account) about="the fixes of the local accounts for seawall-write" ;;
     fix-firewall)
       about="the fixes of the firewall for seawall-write"
       # units.rs compares both files with the recipe, so this holds only that no line is lost.
       while read -r line; do limits+=("$line"); done \
         < <(sed -n '/^User=/,$p' "$root/helper/seawall-undo-firewall@.service")
+      ;;
+    guard-ssh)
+      group=root most=64 mode=0600 longest=25 about="the undo timers of the SSH fixes"
       ;;
     guard-firewall)
       user=seawall-fix-firewall group=root most=64 mode=0600 longest=25 about="the undo timers of the firewall fixes"
@@ -487,7 +495,7 @@ bad_way_in() {
   return 0
 }
 
-for name in $names guard-firewall; do
+for name in $names guard-ssh guard-firewall; do
   for kind in socket service; do
     file="$root/helper/seawall-$name.socket"
     [ "$kind" = socket ] || file="$root/helper/seawall-$name@.service"
@@ -504,6 +512,8 @@ for name in $names guard-firewall; do
   grep -qF "\"$name\"" "$way_in" || fail "the helper has no service $name"
 done
 for change in fix-ssh:SocketGroup=seawall-write:SocketGroup=seawall-read \
+  guard-ssh:SocketMode=0600:SocketMode=0660 guard-ssh:SocketGroup=root:SocketGroup=seawall-write \
+  guard-ssh:SocketUser=root:SocketUser=seawall-fix-firewall \
   guard-firewall:SocketMode=0600:SocketMode=0660 guard-firewall:SocketGroup=root:SocketGroup=seawall-write \
   guard-firewall:SocketUser=seawall-fix-firewall:SocketUser=seawall-write \
   check:SocketMode=0660:SocketMode=0666 check:SocketUser=root:SocketUser=seawall-read \
@@ -539,16 +549,19 @@ got="$(cd "$root" && grep -l "^User=seawall-fix-firewall\$" helper/*.service pac
 wait="$(sed -n 's/^.*const ANSWER_WAIT: Duration = Duration::from_secs(\([0-9]*\));$/\1/p' "$way_in")"
 [ -n "$wait" ] || fail "the helper has no ANSWER_WAIT in seconds"
 [ "$wait" -gt 300 ] || fail "ANSWER_WAIT of $wait seconds is not above RuntimeMaxSec=300"
-# Else the guard can start a timer for a plan that the firewall fix gave up.
+# Else a guard can start a timer for a plan that the fix gave up.
 wait="$(sed -n 's/^.*const GUARD_WAIT: Duration = Duration::from_secs(\([0-9]*\));$/\1/p' "$way_in")"
-longest="$(sed -n 's/^RuntimeMaxSec=//p' "$root/helper/seawall-guard-firewall@.service")"
-[ "${wait:-0}" -gt "$longest" ] || fail "GUARD_WAIT of $wait seconds is not above RuntimeMaxSec=$longest"
+for name in guard-ssh guard-firewall; do
+  longest="$(sed -n 's/^RuntimeMaxSec=//p' "$root/helper/seawall-$name@.service")"
+  [ "${wait:-0}" -gt "${longest:-0}" ] ||
+    fail "GUARD_WAIT of $wait seconds is not above RuntimeMaxSec=$longest of $name"
+done
 
 # The range and the install steps make the accounts of the services, install the units of the way in,
 # enable the sockets and give root the login folders. The key line starts the front and not sudo.
 for f in range/provision.sh helper/install.md; do
   # shellcheck disable=SC2016 # The text of the files.
-  for text in "for unit in seawall-check seawall-files seawall-check-root seawall-read-ssh seawall-fix-ssh seawall-fix-account seawall-fix-firewall seawall-guard-firewall; do" \
+  for text in "for unit in seawall-check seawall-files seawall-check-root seawall-read-ssh seawall-fix-ssh seawall-fix-account seawall-fix-firewall seawall-guard-ssh seawall-guard-firewall; do" \
     "for account in seawall-check seawall-files seawall-read-ssh seawall-fix-firewall; do" \
     'useradd --system --user-group --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin "$account"' \
     "systemctl enable --now $sockets" /etc/seawall-target/login \
@@ -557,21 +570,24 @@ for f in range/provision.sh helper/install.md; do
     'command=\"set -f; exec /usr/local/sbin/seawall-helper ask \$SSH_ORIGINAL_COMMAND\"'; do
     grep -qF -- "$text" "$root/$f" || fail "$f lacks '$text'"
   done
-  grep -qE '^install .*seawall-undo-firewall@\.service"? /etc/systemd/system/$' "$root/$f" ||
-    fail "$f does not install seawall-undo-firewall@.service"
+  for name in undo-ssh undo-firewall; do
+    grep -qE "^install .*seawall-$name@\.service\"? .*/etc/systemd/system/\$" "$root/$f" ||
+      fail "$f does not install seawall-$name@.service"
+  done
   if grep -qF 'exec sudo' "$root/$f"; then fail "$f has a key line with sudo"; fi
 done
-# folders_of <file>: the lines that make the folders and the lock files of the firewall fix.
+# folders_of <file>: the lines that make the folders and the lock files of the firewall fix and of the
+# SSH fix.
 folders_of() {
-  sed -n '/^# The folders and lock files of the firewall fix/,/^chown -hR /p' "$1"
+  sed -n '/^# The folders and lock files of the firewall fix/,/^install .*seawall-target\/ssh$/p' "$1"
 }
-[ "$(folders_of "$root/helper/install.md" | wc -l)" -eq 19 ] ||
-  fail "helper/install.md does not make the folders of the firewall fix"
+[ "$(folders_of "$root/helper/install.md" | wc -l)" -eq 24 ] ||
+  fail "helper/install.md does not make the folders of the two fixes"
 diff <(folders_of "$root/helper/install.md") <(folders_of "$root/range/provision.sh") ||
-  fail "helper/install.md and range/provision.sh make different folders for the firewall fix"
-for name in $names guard-firewall undo-firewall; do
+  fail "helper/install.md and range/provision.sh make different folders for the two fixes"
+for name in $names guard-ssh undo-ssh guard-firewall undo-firewall; do
   for file in "seawall-$name.socket" "seawall-$name@.service"; do
-    [ "$file" != seawall-undo-firewall.socket ] || continue
+    case "$file" in seawall-undo-*.socket) continue ;; esac
     grep -qF "$file" "$root/range/up.sh" || fail "range/up.sh does not give the machine $file"
   done
 done
@@ -617,10 +633,10 @@ for name in $names; do systemctl disable --now seawall-\$name.socket; done
 while systemctl list-units --plain --no-legend --state=activating,active,deactivating 'seawall-fix-*@*.service' | grep -q .; do sleep 1; done
 /usr/local/sbin/seawall-helper inspect pending
 # Undo each listed plan that must not stay: /usr/local/sbin/seawall-helper reverse <plan id>
-systemctl stop 'seawall-reverse-*.timer' 'seawall-undo-firewall@*.timer'
-while systemctl list-units --plain --no-legend --state=activating,active,deactivating 'seawall-reverse-*.service' 'seawall-undo-firewall@*.service' | grep -q .; do sleep 1; done
-systemctl disable --now seawall-guard-firewall.socket
-systemctl stop 'seawall-check@*.service' 'seawall-files@*.service' 'seawall-check-root@*.service' 'seawall-read-ssh@*.service' 'seawall-read-firewall@*.service' 'seawall-guard-firewall@*.service'
+systemctl stop 'seawall-reverse-*.timer' 'seawall-undo-ssh@*.timer' 'seawall-undo-firewall@*.timer'
+while systemctl list-units --plain --no-legend --state=activating,active,deactivating 'seawall-reverse-*.service' 'seawall-undo-ssh@*.service' 'seawall-undo-firewall@*.service' | grep -q .; do sleep 1; done
+for name in guard-ssh guard-firewall; do systemctl disable --now seawall-\$name.socket; done
+systemctl stop 'seawall-check@*.service' 'seawall-files@*.service' 'seawall-check-root@*.service' 'seawall-read-ssh@*.service' 'seawall-read-firewall@*.service' 'seawall-guard-ssh@*.service' 'seawall-guard-firewall@*.service'
 userdel seawall-read
 userdel seawall-write
 userdel seawall-check
@@ -645,10 +661,10 @@ why="$(bad_uninstall "$scratch/commands")" && fail "the commands for a target: $
 { grep -F "systemctl stop 'seawall-reverse-*.timer'" "$scratch/commands"
   grep -vF "systemctl stop 'seawall-reverse-*.timer'" "$scratch/commands"; } >"$scratch/altered"
 bad_uninstall "$scratch/altered" >/dev/null || fail "bad_uninstall takes the timers first"
-# With the guard first, an undo that runs cannot stop its timer.
-guard="systemctl disable --now seawall-guard-firewall.socket"
+# With the guards first, an undo that runs cannot stop its timer.
+guard="for name in guard-ssh guard-firewall; do systemctl disable --now seawall-\$name.socket; done"
 { echo "$guard"; grep -vxF "$guard" "$scratch/commands"; } >"$scratch/altered"
-bad_uninstall "$scratch/altered" >/dev/null || fail "bad_uninstall takes the socket of the guard first"
+bad_uninstall "$scratch/altered" >/dev/null || fail "bad_uninstall takes the sockets of the guards first"
 # Without the wait, the state of a fix that runs goes away under it.
 grep -v 'seawall-fix-\*@\*.service' "$scratch/commands" >"$scratch/altered"
 bad_uninstall "$scratch/altered" >/dev/null || fail "bad_uninstall takes no wait for the fixes"
@@ -657,9 +673,9 @@ bad_uninstall "$scratch/altered" >/dev/null || fail "bad_uninstall takes no wait
 bad_uninstall "$scratch/altered" >/dev/null || fail "bad_uninstall takes the state folders first"
 
 # They remove every file that the install steps put on the target.
-for name in $names guard-firewall undo-firewall; do
+for name in $names guard-ssh undo-ssh guard-firewall undo-firewall; do
   for text in "/etc/systemd/system/seawall-$name.socket" "/etc/systemd/system/seawall-$name@.service"; do
-    [ "$text" != /etc/systemd/system/seawall-undo-firewall.socket ] || continue
+    case "$text" in */seawall-undo-*.socket) continue ;; esac
     grep -qF "$text" < <(grep -F "rm -f " "$scratch/commands") || fail "the uninstall commands leave $text"
   done
 done

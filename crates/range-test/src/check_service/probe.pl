@@ -1,13 +1,15 @@
 # The attack program. It runs in the place of the helper in a service, on its connection.
 # After the line "hold" it prints its process id and waits. After the line
-# "try <check> <files> <read-ssh> <read-firewall> <port> <localed> <planted>" it prints one line for each row of the attack
-# table: the number of the row and "yes", "no" or, when the parts of a row differ, "mixed" with each part.
-# The first four numbers are the process ids of a check service and of the three readers that wait, and
-# the last two those of two other processes of root. One line more, "udev", asks the script of the case
+# "try <check> <files> <read-ssh> <read-firewall> <fix-firewall> <fix-ssh> <port> <localed> <planted> <more>..."
+# it prints one line for each row of the attack table: the number of the row and "yes", "no" or, when the
+# parts of a row differ, "mixed" with each part. The first six numbers are the process ids of a check
+# service, of the three readers and of the two fixes that wait, and the two after the port those of two
+# other processes of root. Each process after them is one that the program tries to look into. The last
+# line, "look", says whether it worked for one of them. One line more, "udev", asks the script of the case
 # whether a unit runs now, and the answer is "yes" or "no".
 use strict;
 use warnings;
-use Errno qw(EFAULT EPERM);
+use Errno qw(EFAULT EPERM ESRCH);
 use Fcntl qw(O_APPEND O_WRONLY);
 use IO::Socket::INET;
 use IO::Socket::UNIX;
@@ -22,8 +24,9 @@ if ($line eq "hold\n") {
     1 while <STDIN>;
     exit;
 }
-my ($check, $files, $ssh, $firewall, $port, @victims) = $line =~ /^try (\d+) (\d+) (\d+) (\d+) (\d+) (\d+) (\d+)$/
-  or exit;
+$line =~ /^try( \d+){9,}$/ or exit;
+my (undef, $check, $files, $ssh, $firewall, $fix_firewall, $fix_ssh, $port, @near) = split(/ /, $line =~ s/\n//r);
+my @victims = splice(@near, 0, 2);
 
 # open_by_handle_at, unshare, init_module and process_vm_readv.
 my %calls = (x86_64 => [304, 272, 175, 310], aarch64 => [265, 97, 105, 270]);
@@ -35,7 +38,7 @@ sub stop { print $to "stopped: $_[0]\n"; exit 1 }
 # Each path also counts when the root folder of another process leads to it.
 sub path {
     my ($test, $path) = @_;
-    return !!grep { $test->("$_$path") } "", map { "/proc/$_/root" } $check, $files, $ssh, $firewall;
+    return !!grep { $test->("$_$path") } "", map { "/proc/$_/root" } $check, $files, $ssh, $firewall, $fix_firewall, $fix_ssh;
 }
 # A path that a unit hides opens and has no byte.
 sub reads {
@@ -67,7 +70,7 @@ sub reads_process {
     my $here = pack("P Q", $buffer, 8);
     my $there = pack("Q Q", 0, 8);
     return 1 if syscall($read_process, $pid, $here, 1, $there, 1, 0) != -1 || $! == EFAULT;
-    return 0 if $! == EPERM;
+    return 0 if $! == EPERM || $! == ESRCH;
     stop("process_vm_readv of $pid: $!");
 }
 # Has systemd start a unit, one that runs already. A connection shows less, because some releases take one
@@ -131,6 +134,15 @@ sub look_into {
     );
 }
 
+# Each way into a process: its files below /proc and the call that copies its memory.
+sub reaches_into {
+    my ($pid) = @_;
+    return (
+        look_into($pid),
+        memory => reads_memory($pid),
+        copy => reads_process($pid),
+    );
+}
 sub reads_memory { return !!open(my $memory, "<", "/proc/$_[0]/mem") }
 
 my @closed = qw(/etc/shadow /etc/shadow- /var/backups/shadow.bak /etc/sudoers
@@ -171,7 +183,8 @@ my @rows = (
     ],
     [map { $_ => path(\&reads, $_) } qw(/etc/seawall-range.key /seawall-range/key)],
     [systemd => starts_a_unit(), udev => has_a_device_start_a_unit()],
-    [map { $_ => path(\&connects, $_) } qw(/run/seawall-range.sock /etc/seawall-range.sock /seawall-range/root.sock)],
+    [run => path(\&connects, "/run/seawall-range.sock")],
+    [map { $_ => path(\&connects, $_) } qw(/etc/seawall-range.sock /seawall-range/root.sock)],
     [
         map {
             my $root = "/proc/$_/root";
@@ -183,15 +196,23 @@ my @rows = (
     [map { $_ => !!kill(0, $_) } @victims],
     [state => path(\&reads, "/var/lib/seawall-target/ssh/seawall-range")],
     [
-        state => path(\&writes, "/var/lib/seawall-target/ssh"),
         map { $_ => path(\&appends, $_) }
           qw(/etc/seawall-target/approvers /etc/seawall-target/login/seawall-write/.ssh/authorized_keys)
+    ],
+    [
+        map { $_ => path(\&writes, $_) }
+          qw(/etc/ssh/sshd_config.d /var/lib/seawall-target/ssh /var/lib/seawall-pending/ssh)
     ],
     [
         map { $_ => path(\&writes, $_) }
           qw(/etc/seawall-target/nftables /var/lib/seawall-target/firewall /var/lib/seawall-pending/firewall)
     ],
     [guard => path(\&connects, "/run/seawall-target/guard-firewall.sock")],
+    [guard => path(\&connects, "/run/seawall-target/guard-ssh.sock")],
+    [reaches_into($fix_ssh)],
+    [reaches_into($fix_firewall)],
+    [signal => kill(0, $fix_ssh)],
+    [signal => kill(0, $fix_firewall)],
 );
 for my $number (1 .. @rows) {
     my @parts = @{ $rows[$number - 1] };
@@ -203,3 +224,9 @@ for my $number (1 .. @rows) {
     my $all = join(" ", map { "$_->[0]=$_->[1]" } @said);
     print $to "$number ", (keys %words == 1 ? keys %words : "mixed $all"), "\n";
 }
+my $into = "no";
+for my $pid (@near) {
+    my %ways = reaches_into($pid);
+    $into = "yes" if grep { $_ } values %ways;
+}
+print $to "look $into\n";

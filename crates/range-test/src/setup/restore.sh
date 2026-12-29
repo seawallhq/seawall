@@ -2,7 +2,7 @@
 # Puts back what save.sh saved in the folder $1, also after a part of the case. The agent runs it as root.
 set -eu
 [ -e "$1/saved" ] || exit 0
-for name in fix-ssh fix-account fix-firewall guard-firewall check files read-ssh read-firewall check-root; do
+for name in fix-ssh fix-account fix-firewall guard-ssh guard-firewall check files read-ssh read-firewall check-root; do
   systemctl disable --now "seawall-$name.socket" 2>/dev/null || true
 done
 systemctl stop 'seawall-*@*.service'

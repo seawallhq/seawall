@@ -1,5 +1,5 @@
 #!/bin/sh
-# Starts the check service, the file reader and the firewall fix with one right too many, and each program
+# Starts the check service, the file reader and the two fixes with one right too many, and each program
 # reader without its right, one after another, and prints the answer of each. $1 is the text of call.pl.
 # back.sh takes the drop-ins away. The agent runs it as root.
 set -eu
@@ -46,20 +46,37 @@ with read-firewall CapabilityBoundingSet= AmbientCapabilities=
 fact firewall_input
 with read-firewall TemporaryFileSystem=
 fact firewall_input
-# fix: a call with no signed plan. The service looks at its own rights first.
+# fix <service> <step and its words>: a call with no signed plan. The service looks at its own rights first.
 fix() {
+  service=$1
+  shift
   said=$(runuser -u seawall-write -- /usr/local/sbin/seawall-helper ask \
-    apply firewall_restrict_port 8080 10.0.0.0/8 sandbox 30 </dev/null 2>&1) && code=0 || code=$?
-  echo "fix-firewall: $code $said"
+    apply "$@" sandbox 30 </dev/null 2>&1) && code=0 || code=$?
+  echo "$service: $code $said"
 }
-with fix-firewall CapabilityBoundingSet=CAP_KILL AmbientCapabilities=CAP_KILL
-fix
-with fix-firewall User=root
-fix
-with fix-firewall BindReadOnlyPaths=/proc
-fix
+firewall() {
+  with fix-firewall "$@"
+  fix fix-firewall firewall_restrict_port 8080 10.0.0.0/8
+}
+ssh() {
+  with fix-ssh "$@"
+  fix fix-ssh ssh_disable_password_login
+}
+firewall CapabilityBoundingSet=CAP_KILL AmbientCapabilities=CAP_KILL
+firewall User=root
+firewall BindReadOnlyPaths=/proc
 # The folders of the unit that are empty, without /run.
 empty=$(sed -n 's/^TemporaryFileSystem=//p' /etc/systemd/system/seawall-fix-firewall@.service)
-with fix-firewall TemporaryFileSystem= "TemporaryFileSystem=$(echo "$empty" | sed 's|/run:ro ||')" \
+firewall TemporaryFileSystem= "TemporaryFileSystem=$(echo "$empty" | sed 's|/run:ro ||')" \
   BindReadOnlyPaths=/run
-fix
+ssh CapabilityBoundingSet= AmbientCapabilities=
+ssh CapabilityBoundingSet=CAP_KILL AmbientCapabilities=CAP_KILL
+ssh User=nobody
+ssh BindReadOnlyPaths=/proc
+ssh ReadWritePaths=/etc
+ssh SystemCallFilter= RestrictNamespaces=no RestrictRealtime=no LockPersonality=no \
+  MemoryDenyWriteExecute=no ProtectClock=no ProtectHostname=no SystemCallArchitectures= \
+  RestrictAddressFamilies= PrivateDevices=no
+empty=$(sed -n 's/^TemporaryFileSystem=//p' /etc/systemd/system/seawall-fix-ssh@.service)
+ssh TemporaryFileSystem= "TemporaryFileSystem=$(echo "$empty" | sed 's|/run:ro /run/sshd:ro,mode=0755 ||')" \
+  BindReadOnlyPaths=/run

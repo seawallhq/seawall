@@ -1,9 +1,9 @@
 #!/bin/sh
-# Puts the attack program in the place of the helper in the five services of the reads and in that of the
-# firewall fix, and prints what it can do in each. $1 is the text of probe.pl and $2 the text of attack.pl.
+# Puts the attack program in the place of the helper in the five services of the reads and in those of the
+# firewall fix and the SSH fix, and prints what it can do in each. $1 is the text of probe.pl and $2 the text of attack.pl.
 # The agent runs it as root.
 set -eu
-services="check files read-ssh read-firewall check-root fix-firewall"
+services="check files read-ssh read-firewall check-root fix-firewall fix-ssh"
 # Not below /usr/local, which is empty in the service of the firewall fix.
 programs=/usr/lib/seawall-range
 made="$programs /run/seawall-range.sock /etc/seawall-range.sock"
