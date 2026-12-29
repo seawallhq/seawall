@@ -507,10 +507,11 @@ fn restore(plan: &Plan<'_>, step: &Step) -> Result<(), String> {
 /// `apply cancel <step type> <parameter>... <plan id> [<guard delay>]`: uses up the signed block of
 /// `input`, so that no `apply` of it can change the target later. It makes the checks of [`apply`]
 /// on the block, except the comparison of the recipe, and claims its nonce. A plan that `apply`
-/// refused with `recipe_mismatch` can so end before its expiry. It takes no lock and waits for none,
-/// because the claim changes nothing on the target and `O_EXCL` decides between this run and an
-/// `apply` of the same block. It runs no program and touches no saved state, no timer and no old
-/// nonce file.
+/// refused with `recipe_mismatch` can so end before its expiry. It needs no lock, because the claim
+/// changes nothing on the target and `O_EXCL` decides between this run and an `apply` of the same
+/// block. The service of the SSH fix takes the first lock before it reads any request, so there a
+/// cancel can start up to 60 seconds later ([`FirstLock`]). It runs no program and touches no saved
+/// state, no timer and no old nonce file.
 pub fn cancel(
     target: &dyn Target,
     step: StepType,

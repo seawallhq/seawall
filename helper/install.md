@@ -680,6 +680,8 @@ When `/etc/ssh/sshd_config.d/00-seawall.conf` exists and does not belong to `roo
 
 While a fix waits for its `confirm`, somebody can add a closed drop-in that belongs to another account. `sshd -t` in the undo cannot read that file. The undo then puts the earlier file back, but it exits 2 and does not reload the SSH server. Run `/usr/local/sbin/seawall-helper reverse <plan id>` as root.
 
+An update can bring an `sshd` that needs a system call that the filter refuses. `sshd -t` then fails in the service. `apply` puts the earlier file back and exits 2 before the reload. The undo and a `reverse` over SSH also put the file back and exit 2. They do not reload the SSH server. The server then still runs with the setting of the fix, and the saved state stays. Run `/usr/local/sbin/seawall-helper reverse <plan id>` as root, which has no such filter.
+
 Before it reads a request, the service compares its rights with those of its unit. It also compares the names in `/proc`, `/run` and `/var/lib/seawall-target`, and checks that `/etc`, `/etc/ssh`, `/usr` and `/var/lib` are read-only. The undo does the same before it changes anything. Both then try three of the calls that the filter of the helper must refuse. If a right differs or a call works, the reason is `sandbox_missing: <what>`. Then do step 4 again and look for a drop-in with `systemctl cat seawall-fix-ssh@.service seawall-undo-ssh@.service`. An undo that stopped this way does not run again, so run `/usr/local/sbin/seawall-helper reverse <plan id>` as root.
 
 ### The service of the firewall fix
@@ -995,7 +997,7 @@ The helper reads each fact with these commands. The names of units, programs and
 | `package_version <name>` | `dpkg-query -W -f='${db:Status-Status} ${Version}\n' <name>` |
 | `helper_checksum` | The SHA-256 of `/usr/local/sbin/seawall-helper` |
 | `parts` | For each socket of a part, whether `seawall-<name>.socket` and `seawall-<name>@.service` in `/etc/systemd/system/` are files, and whether the link in `/etc/systemd/system/sockets.target.wants/` is there |
-| `pending` | The names in the folders `ssh`, `account` and `firewall` of `/var/lib/seawall-pending/`. For a folder that is missing, whether the folder of the same name in `/var/lib/seawall-target/` exists. Then `systemctl list-units --all --plain --no-legend --no-pager --type=timer 'seawall-reverse-*.timer' 'seawall-undo-firewall@*.timer'` |
+| `pending` | The names in the folders `ssh`, `account` and `firewall` of `/var/lib/seawall-pending/`. For a folder that is missing, whether the folder of the same name in `/var/lib/seawall-target/` exists. Then `systemctl list-units --all --plain --no-legend --no-pager --type=timer 'seawall-reverse-*.timer' 'seawall-undo-ssh@*.timer' 'seawall-undo-firewall@*.timer'` |
 | `os_release` | `/etc/os-release` |
 | `approver_keys` | `/etc/seawall-target/approvers`, opened with no link on its path |
 | `nonce <nonce>` | The entry of that name in `ssh/signed/`, `account/signed/` and `firewall/signed/` of `/var/lib/seawall-target/`, then the lock on `/var/lib/seawall-target/.lock`. It tries the lock once and never waits. It runs no command |
@@ -1928,7 +1930,7 @@ When you remove saved states by hand, remove their names in the same step. For a
 rm -rf /var/lib/seawall-target /var/lib/seawall-pending
 ```
 
-Then run the commands for the folders in step 4 again. Without these folders, each firewall fix exits 1.
+Then run the commands for the folders in step 4 again. Without these folders, each SSH fix and each firewall fix exits 1.
 
 To undo a firewall rule, remove its files and its table by hand. Run as root, in this order:
 
@@ -2019,11 +2021,12 @@ At the end, delete the other rules that open the SSH port to every address, such
 
 The helper also runs on Debian 11 and Ubuntu 20.04 LTS. Only the check `boot-os-supported` runs on them today. So `seawall check` gives `not_checked` with `no_checks_for_distribution` for such a target, and then the line of that check.
 
-The test range has virtual machines of Debian 12 and Ubuntu 22.04. On Debian 11 and Ubuntu 20.04, the facts, the SSH and account fixes with their reverses and the firewall boot unit ran only in containers. A container uses the kernel of its host, so these runs do not show how the helper behaves on the kernel of the release.
+The test range has virtual machines of Debian 12 and Ubuntu 22.04. On Debian 11 and Ubuntu 20.04, the facts, the account fix with its reverse and the firewall boot unit ran only in containers. A container uses the kernel of its host, so these runs do not show how the helper behaves on the kernel of the release.
 
 The limits on Debian 11 and Ubuntu 20.04 are:
 
 *   The firewall fix does not work there, and it leaves the firewall as it was. On Debian 11, the service answers `sandbox_missing`. On Ubuntu 20.04, `nft` 0.9.3 loads no rules inside the service. `apply` sees that the table is missing and exits 1. Seawall plans no firewall fix for these releases, because no check for it runs on them.
+*   The service of the SSH fix has not run on either release. On Ubuntu 20.04 it cannot work, because systemd 245 does not know `@known`, the first group of its filter. The service then ends before it reads a request and changes nothing. The undo timer of an SSH fix cannot undo anything there either. So never apply an SSH fix by hand on Ubuntu 20.04. If one is there, run `/usr/local/sbin/seawall-helper reverse <plan id>` as root, which does not use the service. Seawall plans no SSH fix for these releases, because no check for it runs on them.
 *   The way in ran there only in containers. Those runs show the owner and mode of the sockets, and a login with the folder that root owns. They also show that 300 connections do not close the socket. In the same containers, the facts through the sockets had the values of the helper as root, and each service of the reads had only the rights in [docs/threat-model.md](../docs/threat-model.md).
 *   On Ubuntu 20.04, `cvtsudoers` refuses `@include`, `@includedir` and an included file with no line feed at its end. The helper puts the text of the files in the place of these lines, so the two sudo facts give a value there.
 *   Ubuntu 20.04 has Linux 5.4, which has no `openat2` system call. The helper then opens a path one part at a time, and still refuses a link on it. The runs of this second way used a newer kernel with `openat2` turned off. No run on Linux 5.4 is done yet.

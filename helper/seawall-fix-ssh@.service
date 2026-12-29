@@ -27,7 +27,8 @@
 #
 # The filter starts with @known, every call that the systemd of this server knows. So a call that only a
 # newer kernel has is refused, until a newer systemd knows it. This line must be the first one: after a
-# line with "~", it opens again what that line refuses.
+# line with "~", it opens again what that line refuses. The lowest version with @known is systemd 247. An
+# older one, such as 245 of Ubuntu 20.04, then allows almost no call, so the service cannot run there.
 #
 # The filter then closes the calls that send a signal, that slow another process down, and those of shared
 # memory and queues, because their checks look at the user id. It closes io_uring, whose work passes no
