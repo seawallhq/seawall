@@ -537,10 +537,17 @@ fn faillock() {
     }
 }
 
+/// Checks the value of a key of `auditd.conf` for the lines of each case. auditd passes over a last line
+/// without a line feed, so each one gets it.
+fn check_auditd(key: &str, cases: &[(&str, Option<&str>)]) {
+    for (lines, want) in cases {
+        check("auditd", key, &[(&format!("{lines}\n"), *want)]);
+    }
+}
+
 #[test]
 fn auditd() {
-    check(
-        "auditd",
+    check_auditd(
         "space_left_action",
         &[
             ("space_left_action = SYSLOG", Some("syslog")),
@@ -557,6 +564,34 @@ fn auditd() {
             ("space_left_action = email\nspace_left_action =", None),
             ("space_left_action = email\nfreq", None),
             ("space_left_action = /bin/x", None),
+            ("space_left_action = exec", None),
+            ("space_left_action = exec x", None),
+            ("space_left_action = halt\r", None),
+            ("space_left_action = halt\n\r", None),
+            // Also when the line is of another key, or of none.
+            ("space_left_action = halt\nspace_left_actoin = halt", None),
+            ("space_left_action = halt\nflush = x", None),
+            ("space_left_action = halt\nfreq = 50 # x", None),
+            ("space_left_action = halt\ndisk_error_action = rotate", None),
+            ("space_left_action = halt\ndisk_full_action = email", None),
+            ("space_left_action = halt\ntcp_max_per_addr = 1025", None),
+            ("space_left_action = halt\ntcp_client_ports = 9-1", None),
+            ("space_left_action = halt\naction_mail_acct = a@b", None),
+            ("space_left_action = halt\naction_mail_acct = r", None),
+            (
+                "space_left_action = halt\nverify_email = no\naction_mail_acct = r",
+                Some("halt"),
+            ),
+            // Two settings that auditd refuses together.
+            ("space_left_action = halt\nflush = incremental", None),
+            (
+                "space_left_action = halt\nspace_left = 50\nadmin_space_left = 50",
+                None,
+            ),
+            (
+                "space_left_action = halt\nspace_left = 5%\nadmin_space_left = 50",
+                Some("halt"),
+            ),
             // Only blanks are between two words. A tab is part of a word.
             ("space_left_action\t= email", None),
             ("space_left_action =\temail", None),
@@ -564,8 +599,7 @@ fn auditd() {
             ("  # a comment", Some("unset")),
         ],
     );
-    check(
-        "auditd",
+    check_auditd(
         "max_log_file",
         &[
             ("max_log_file = 32", Some("32")),
@@ -575,16 +609,14 @@ fn auditd() {
             ("max_log_file =", None),
         ],
     );
-    check(
-        "auditd",
+    check_auditd(
         "max_log_file_action",
         &[
             ("max_log_file_action = KEEP_LOGS", Some("keep_logs")),
             ("max_log_file_action = rotate now", None),
         ],
     );
-    check(
-        "auditd",
+    check_auditd(
         "num_logs",
         &[
             ("num_logs = 005", Some("5")),
@@ -596,8 +628,7 @@ fn auditd() {
         ],
     );
     for key in ["admin_space_left", "space_left"] {
-        check(
-            "auditd",
+        check_auditd(
             key,
             &[
                 (&format!("{key} = 050"), Some("50")),
@@ -609,8 +640,7 @@ fn auditd() {
             ],
         );
     }
-    check(
-        "auditd",
+    check_auditd(
         "log_file",
         &[
             ("log_file = /srv/Audit/a.log", Some("/srv/Audit/a.log")),
@@ -619,8 +649,7 @@ fn auditd() {
         ],
     );
     // The last line that says something about the file counts, as in auditd.
-    check(
-        "auditd",
+    check_auditd(
         "write_logs",
         &[
             ("log_format = NOLOG", Some("no")),
@@ -630,8 +659,7 @@ fn auditd() {
         ],
     );
     for key in ["local_events", "write_logs"] {
-        check(
-            "auditd",
+        check_auditd(
             key,
             &[
                 (&format!("{key} = NO"), Some("no")),
@@ -641,6 +669,48 @@ fn auditd() {
             ],
         );
     }
+}
+
+/// A line of `auditd.conf` that auditd passes over does not count, so the earlier value stays.
+#[test]
+fn auditd_passes_over_a_line() {
+    for (key, earlier, later) in [
+        ("admin_space_left", "50", "0"),
+        ("admin_space_left_action", "ignore", "halt"),
+        ("disk_error_action", "ignore", "halt"),
+        ("disk_full_action", "ignore", "halt"),
+        ("local_events", "no", "yes"),
+        ("log_file", "/srv/a.log", "/srv/b.log"),
+        ("max_log_file", "0", "8"),
+        ("max_log_file_action", "ignore", "keep_logs"),
+        ("num_logs", "0", "5"),
+        ("space_left", "0", "75"),
+        ("space_left_action", "ignore", "halt"),
+        ("write_logs", "no", "yes"),
+    ] {
+        let first = format!("{key} = {earlier}\n");
+        let line = format!("{key} = {later}");
+        let long = |length: usize| format!("{key} = {later:>0$}", length - key.len() - 3);
+        let comment = |length: usize| format!("#{}", "x".repeat(length - 1));
+        let cases = [
+            (format!("{first}{line}\n"), later),
+            (format!("{first}{line}"), earlier),
+            (line.clone(), "unset"),
+            (format!("{first}{}\n", long(158)), later),
+            (format!("{first}{}\n", long(159)), earlier),
+            // The rest of a long line is no line of its own, and the next line counts again.
+            (format!("{first}{}{line}\n", comment(159)), earlier),
+            (format!("{first}{}\n{line}\n", comment(159)), later),
+            // auditd does not see the line feed after a NUL, so it passes over the next line too.
+            (format!("{first}# \0\n{line}\n"), earlier),
+            (format!("{first}# \0\n\n{line}\n"), later),
+        ];
+        for (main, want) in cases {
+            check("auditd", key, &[(&main, Some(want))]);
+        }
+    }
+    // A last line that auditd would refuse does not count either.
+    check("auditd", "num_logs", &[("num_logs = 5\nfreq", Some("5"))]);
 }
 
 /// A server that sends its records to another host needs no file of its own. Each case is the text of

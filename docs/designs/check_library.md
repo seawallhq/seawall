@@ -1098,14 +1098,26 @@ How `config_value` reads a file:
 *   **`ssh_client`.** Only a value outside every block, in `Host *` or in `Match all` counts.
     A `+`, `^` or `-` before a list changes the default list of `ssh`, for which the word `default` stands: `+a,b` prints `default,a,b`, `^a,b` prints `a,b,default` and `-a,b` prints `default,-a,-b`.
     So `list_has_any` finds what a line adds and not what it removes.
-*   **`auditd`.** Only blanks are between the words of a line, as auditd splits it.
-    A tab is part of a word.
+*   **`auditd`.** The parser reads the lines of `auditd.conf` and of the plugin files by the same rules as auditd.
+    Only blanks are between the words of a line.
+    A tab or a carriage return is part of a word.
+    A line of more than 158 bytes does not count, and neither does a last line without a line feed.
+    After a NUL, auditd does not see the line feed, so that line and the next one do not count.
+    When a key has more than one line, the last one counts.
+    auditd does not start with an unknown key or with a value that it refuses.
+    Such a line in `auditd.conf` is an error, whichever key the check asks for.
+    auditd also does not start when `flush` is `incremental` or `incremental_async` and `freq` is 0 or not set.
+    This is an error too.
+    The same holds when `space_left` is a number above 0 and not above the number of `admin_space_left`.
+    When `space_left` is 0 or not set, the parser gives that value, because a check has a finding for it.
+    The packages of Ubuntu ignore the values of the `tcp_` keys.
+    The parser refuses the values that auditd refuses on Debian.
+    The parser does not know whether a program, a group or a folder that `auditd.conf` names is on the server.
     `write_logs` is `no` or `sent` when auditd writes no file, which `log_format = nolog` also means.
     It is `sent` when a file in `plugin_dir` is `active` and names a program, because auditd still gives each event to its plugins.
     auditd skips a plugin file with a line or a value that it refuses, and one whose name starts with a dot or has two dots, and so does the parser.
     The values are `out` for `direction`, `always` or `builtin` for `type`, `binary` or `string` for `format`, and for `path` a program whose folder has at least 4 characters.
     auditd 3.0 starts a plugin of the type `builtin` only with the path `builtin_af_unix`, and later versions start more, so the parser counts only that one.
-    auditd passes over a line of more than 158 bytes and over a last line without a line feed, and so does the parser.
     Whether the program exists, and where it sends the records, is not known.
     Without a file, auditd does not use its settings for the disk, so `log_file`, `max_log_file_action` and the keys of `space_left`, `admin_space_left`, `disk_full` and `disk_error` are `unused`.
     `max_log_file` and `num_logs` stay numbers.

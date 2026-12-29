@@ -12,6 +12,8 @@
 //! parser. A line that the program refuses is an error, so a file that the program does not start with
 //! never gives a value.
 
+use std::collections::BTreeMap;
+
 use super::{ParseError, all_digits, is_space};
 use crate::tables::{ConfigFile, ConfigParser};
 
@@ -597,9 +599,132 @@ const FILE_SETTINGS: [&str; 8] = [
 /// The value of a key of [`FILE_SETTINGS`] when auditd writes no file.
 const UNUSED: &str = "unused";
 
+/// What auditd takes as the value of a key of `auditd.conf`.
+enum Setting {
+    /// One of these words, in any case.
+    Word(&'static [&'static str]),
+    /// One of these words. After `exec` comes the path of a program.
+    Action(&'static [&'static str]),
+    /// A number from the first to the second one.
+    Number(i64, i64),
+    /// A number, or a share up to `99%`.
+    Space,
+    /// A file whose folder has at least 4 characters.
+    LogFile,
+    /// The name or the number of a group. Whether it exists is not known.
+    Group,
+    /// Two ports with `-` between, or one.
+    Ports,
+    /// Any word.
+    Text,
+}
+
+const YES_NO: Setting = Setting::Word(&["yes", "no"]);
+const PORT: i64 = u16::MAX as i64;
+const INT: i64 = i32::MAX as i64;
+
+/// The keys of auditd 3.0.7 to 4.0.2, which have the same ones. auditd does not start with another key.
+/// The packages of Ubuntu do not use the keys of `tcp_`, so auditd starts there with any value of them.
+/// This parser refuses what auditd refuses on Debian.
+fn auditd_setting(name: &str) -> Option<Setting> {
+    use Setting::{Action, Group, LogFile, Number, Ports, Space, Text, Word};
+    Some(match name {
+        "local_events" | "write_logs" | "verify_email" | "use_libwrap" | "enable_krb5"
+        | "distribute_network" => YES_NO,
+        "log_file" => LogFile,
+        "log_format" => Word(&["raw", "nolog", "enriched"]),
+        "log_group" => Group,
+        "flush" => Word(&["none", "incremental", "incremental_async", "data", "sync"]),
+        "freq" | "priority_boost" | "max_restarts" => Number(0, INT),
+        "num_logs" => Number(0, 999),
+        "name_format" => Word(&["none", "hostname", "fqd", "numeric", "user"]),
+        "dispatcher" | "name" | "disp_qos" | "krb5_principal" | "krb5_key_file" | "plugin_dir"
+        | "action_mail_acct" => Text,
+        "max_log_file" | "end_of_event_timeout" => Number(0, i64::MAX),
+        "max_log_file_action" => Word(&["ignore", "syslog", "suspend", "rotate", "keep_logs"]),
+        "space_left" | "admin_space_left" => Space,
+        "space_left_action" | "admin_space_left_action" => Action(&[
+            "ignore", "syslog", "rotate", "email", "exec", "suspend", "single", "halt",
+        ]),
+        "disk_full_action" => Action(&[
+            "ignore", "syslog", "rotate", "exec", "suspend", "single", "halt",
+        ]),
+        "disk_error_action" => Action(&["ignore", "syslog", "exec", "suspend", "single", "halt"]),
+        "tcp_listen_port" | "tcp_listen_queue" => Number(1, PORT),
+        "tcp_max_per_addr" => Number(1, 1024),
+        "tcp_client_ports" => Ports,
+        "tcp_client_max_idle" => Number(0, INT),
+        "transport" => Word(&["tcp", "krb5"]),
+        "q_depth" => Number(0, 99_999),
+        "overflow_action" => Word(&["ignore", "syslog", "suspend", "single", "halt"]),
+        _ => return None,
+    })
+}
+
+/// The value of a line, as auditd takes it. The option of an action, such as the program of `exec`, is
+/// not in it.
+fn auditd_value(name: &str, value: &str, options: &[&str]) -> Result<String, ParseError> {
+    let setting = auditd_setting(name).ok_or(REFUSED_LINE)?;
+    let word = value.to_ascii_lowercase();
+    if !options.is_empty() && !matches!(setting, Setting::Action(_)) {
+        return Err(REFUSED_LINE);
+    }
+    let taken = match setting {
+        Setting::Word(words) => words.contains(&word.as_str()).then_some(word),
+        Setting::Action(words) => {
+            let program = options.first().is_some_and(|path| path.starts_with('/'));
+            let known = words.contains(&word.as_str()) && (word != "exec" || program);
+            known.then_some(word)
+        }
+        Setting::Number(least, most) => {
+            let number = auditd_number(value)?;
+            (least..=most).contains(&number).then(|| number.to_string())
+        }
+        Setting::Space => match value.strip_suffix('%') {
+            Some(share) => {
+                let share = auditd_number(share)?;
+                (share <= 99).then(|| format!("{share}%"))
+            }
+            None => Some(auditd_number(value)?.to_string()),
+        },
+        // The case of a path counts. auditd takes one word, so the path has no blank.
+        Setting::LogFile => (!has_short_folder(value)).then(|| value.to_string()),
+        Setting::Ports => {
+            let (least, most) = value.split_once('-').unwrap_or((value, value));
+            let (least, most) = (auditd_number(least)?, auditd_number(most)?);
+            (least <= most && most <= PORT).then(|| value.to_string())
+        }
+        Setting::Group => (!value.contains(char::is_control)).then(|| value.to_string()),
+        Setting::Text => Some(value.to_string()),
+    };
+    taken.ok_or(REFUSED_LINE)
+}
+
+/// Whether auditd takes this account for its mail. It looks at the form only while `verify_email` is
+/// `yes`, which is the default.
+fn is_mail_account(account: &str) -> bool {
+    let known = |c: char| c.is_ascii_alphanumeric() || "@.-_".contains(c);
+    let dot_after_at = account
+        .split_once('@')
+        .is_none_or(|(_, host)| host.contains('.'));
+    account.len() >= 2 && account.chars().all(known) && dot_after_at
+}
+
+/// Whether auditd stops after the last line, because two of its settings do not fit together. A
+/// `space_left` of 0 or without a line also stops it. The parser gives that value, because the checks
+/// have a finding for it.
+fn is_refused_together(last: &BTreeMap<String, String>) -> bool {
+    // A share is no number here, and auditd compares no shares.
+    let number = |key| last.get(key).and_then(|value| value.parse::<i64>().ok());
+    let limits = number("space_left").zip(number("admin_space_left"));
+    let flush = last.get("flush").map_or("none", String::as_str);
+    limits.is_some_and(|(space, admin)| 0 < space && space <= admin)
+        || (flush.starts_with("incremental") && number("freq").unwrap_or(0) == 0)
+}
+
 /// `auditd.conf`: a name, `=` and a value with blanks between. A tab is part of a word. A `#` starts a
-/// comment only as the first word. auditd does not start with a line that it cannot read, so such a
-/// line is an error. The option of an action, such as the program of `exec`, is not printed.
+/// comment only as the first word. The last line of a key counts. auditd does not start with a line that
+/// it refuses, so such a line is an error, whatever its key is.
 ///
 /// `write_logs` says what becomes of the records: `yes` for the file of auditd, `sent` for no file and
 /// an active plugin that gets them, and `no` for neither. `log_format = nolog` is an older form of
@@ -609,62 +734,40 @@ fn auditd(
     text: &str,
     includes: &mut Includes<'_>,
 ) -> Result<Option<String>, ParseError> {
-    let mut found = None;
+    let mut last = BTreeMap::new();
     let mut writes = None;
-    let mut plugins = "/etc/audit/plugins.d";
-    for line in text.split('\n') {
+    for line in auditd_lines(text) {
         let words = auditd_words(line);
-        let Some(name) = words.first().filter(|word| !word.starts_with('#')) else {
+        if words.first().is_none_or(|word| word.starts_with('#')) {
             continue;
-        };
-        let (Some(&"="), Some(value)) = (words.get(1), words.get(2)) else {
+        }
+        let [name, "=", value, options @ ..] = words.as_slice() else {
             return Err(REFUSED_LINE);
         };
         let name = name.to_ascii_lowercase();
-        let word = value.to_ascii_lowercase();
-        match (name.as_str(), word.as_str()) {
-            ("write_logs", "yes") => writes = Some(true),
-            ("write_logs", "no") | ("log_format", "nolog") => writes = Some(false),
-            ("write_logs", _) => return Err(REFUSED_LINE),
-            ("plugin_dir", _) => plugins = value,
-            _ => {}
-        }
-        if name != key {
-            continue;
-        }
-        let takes_option = key.ends_with("_action") && key != "max_log_file_action";
-        if words.len() > 3 && !takes_option {
-            return Err(REFUSED_LINE);
-        }
-        found = Some(match key {
-            "max_log_file" => auditd_number(value)?.to_string(),
-            "num_logs" => match auditd_number(value)? {
-                count @ 0..=999 => count.to_string(),
-                _ => return Err(REFUSED_LINE),
-            },
-            "admin_space_left" | "space_left" => match value.strip_suffix('%') {
-                Some(share) => match auditd_number(share)? {
-                    share @ 0..=99 => format!("{share}%"),
-                    _ => return Err(REFUSED_LINE),
-                },
-                None => auditd_number(value)?.to_string(),
-            },
-            // The case of a path counts. auditd takes one word, so the path has no blank.
-            "log_file" if value.starts_with('/') => (*value).to_string(),
-            "log_file" => return Err(REFUSED_LINE),
-            _ => {
-                let known = match key {
-                    "local_events" => matches!(word.as_str(), "yes" | "no"),
-                    _ => word.bytes().all(|c| c.is_ascii_lowercase() || c == b'_'),
-                };
-                if !known {
+        let value = auditd_value(&name, value, options)?;
+        match (name.as_str(), value.as_str()) {
+            ("write_logs", _) => writes = Some(value == "yes"),
+            ("log_format", "nolog") => writes = Some(false),
+            ("action_mail_acct", account) => {
+                let verifies = last.get("verify_email").is_none_or(|word| word == "yes");
+                if verifies && !is_mail_account(account) {
                     return Err(REFUSED_LINE);
                 }
-                word
             }
-        });
+            _ => {}
+        }
+        last.insert(name, value);
     }
+    if is_refused_together(&last) {
+        return Err(REFUSED_LINE);
+    }
+    let found = last.remove(key);
     if writes != Some(false) {
+        // auditd opens a path without a `/` at the start from its own folder, which is not known.
+        if key == "log_file" && found.as_ref().is_some_and(|path| !path.starts_with('/')) {
+            return Err(REFUSED_LINE);
+        }
         return Ok(if key == "write_logs" {
             writes.map(|_| "yes".to_string())
         } else {
@@ -672,8 +775,9 @@ fn auditd(
         });
     }
     if key == "write_logs" {
-        let folder = Include::AuditdPlugins(plugins.to_string());
-        let texts = includes.texts(&folder, 0)?;
+        let plugins = last.remove("plugin_dir");
+        let plugins = plugins.unwrap_or_else(|| "/etc/audit/plugins.d".to_string());
+        let texts = includes.texts(&Include::AuditdPlugins(plugins), 0)?;
         let sent = texts.iter().any(|text| is_active_plugin(text));
         return Ok(Some(if sent { "sent" } else { "no" }.to_string()));
     }
@@ -683,26 +787,42 @@ fn auditd(
     Ok(found)
 }
 
+/// The most bytes that auditd reads at once from one of its files, with the line feed.
+const AUDITD_READ: usize = 159;
+
+/// The lines that auditd reads in `auditd.conf` and in the file of a plugin, without their line feeds.
+/// It passes over a line of more than 158 bytes, and over a last line without a line feed. After a NUL,
+/// it does not see the line feed, so it passes over that line and the next one.
+fn auditd_lines(text: &str) -> Vec<&str> {
+    let bytes = text.as_bytes();
+    let (mut lines, mut at, mut passes_over) = (Vec::new(), 0, false);
+    while at < bytes.len() {
+        let most = &bytes[at..bytes.len().min(at + AUDITD_READ)];
+        let feed = most.iter().position(|byte| *byte == b'\n');
+        let end = at + feed.map_or(most.len(), |feed| feed + 1);
+        if feed.is_none() || bytes[at..end].contains(&0) {
+            passes_over = true;
+        } else if passes_over {
+            passes_over = false;
+        } else {
+            lines.push(&text[at..end - 1]);
+        }
+        at = end;
+    }
+    lines
+}
+
 /// The words of a line of auditd, which has only blanks between them.
 fn auditd_words(line: &str) -> Vec<&str> {
     line.split(' ').filter(|word| !word.is_empty()).collect()
 }
 
-/// The longest line of a plugin file that auditd reads, without its line feed.
-const PLUGIN_LINE: usize = 158;
-
 /// Whether auditd starts the plugin of this file: it is `active` and names a program. auditd skips a
-/// file with a line or a value that it refuses. It passes over a line that is too long, and a last line
-/// without a line feed. Whether the program is there and what it does with the records is not known.
+/// file with a line or a value that it refuses. Whether the program is there and what it does with the
+/// records is not known.
 fn is_active_plugin(text: &str) -> bool {
     let (mut active, mut builtin, mut path) = (false, false, None);
-    for line in text.split_inclusive('\n') {
-        let Some(line) = line
-            .strip_suffix('\n')
-            .filter(|line| line.len() <= PLUGIN_LINE)
-        else {
-            continue;
-        };
+    for line in auditd_lines(text) {
         let words = auditd_words(line);
         if words.first().is_none_or(|word| word.starts_with('#')) {
             continue;
@@ -734,7 +854,8 @@ fn is_active_plugin(text: &str) -> bool {
         })
 }
 
-/// Whether the folder of a program has fewer than 4 characters, such as `/usr` or no folder at all.
+/// Whether the folder of a path has fewer than 4 characters, such as `/` for the program `/opt`, or no
+/// folder at all.
 /// auditd refuses such a path.
 fn has_short_folder(path: &str) -> bool {
     let folder = path.trim_end_matches('/').rsplit_once('/');

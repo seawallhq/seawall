@@ -2246,10 +2246,11 @@ fn setting(id: &str, key: &str, n: u32, word: &str) -> (String, String) {
             let path = format!("/srv/{}/{word}.log", word.to_uppercase());
             same(format!("{key} = {path}"), &path)
         }
-        ("auditd", _) => same(
-            format!("{} = {}", key.to_uppercase(), word.to_uppercase()),
-            &word,
-        ),
+        ("auditd", _) => {
+            let word = ["ignore", "syslog", "suspend"][n as usize % 3];
+            let line = format!("{} = {}", key.to_uppercase(), word.to_uppercase());
+            same(line, &word)
+        }
         ("rsyslog", "input_imtcp") => (
             format!("input(type=\"imtcp\" port=\"{n}\")"),
             "present".to_string(),
@@ -2310,7 +2311,11 @@ fn config_the_value_that_the_program_uses() {
         }
         lines.push(line);
         lines.extend(comments);
-        let text = lines.join("\n");
+        let mut text = lines.join("\n");
+        // auditd passes over a last line without a line feed.
+        if id == "auditd" {
+            text.push('\n');
+        }
         let texts = Texts {
             main: Some(text.clone()),
             drop_ins: Vec::new(),
@@ -2376,9 +2381,12 @@ fn config_a_line_that_the_program_refuses_is_an_error() {
     ][..];
     let strategy = (select(refused), 0..=NOISE, 0..=NOISE);
     check(CASES, strategy, |((id, key, good, bad), before, after)| {
-        let text = [vec![good; before], vec![bad], vec![good; after]]
+        let mut text = [vec![good; before], vec![bad], vec![good; after]]
             .concat()
             .join("\n");
+        if id == "auditd" {
+            text.push('\n');
+        }
         let texts = Texts {
             main: Some(text.clone()),
             drop_ins: Vec::new(),
