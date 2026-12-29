@@ -412,10 +412,21 @@ fn a_package_without_an_answer_is_reported_and_never_clean() {
     let openvpn = "openvpn amd64 2.6.12-0ubuntu0.24.04.3~bpo22.04.1 openvpn 2.6.12-0ubuntu0.24.04.3~bpo22.04.1 installed";
     // This one is a security update, although its version contains `~bpo`.
     let rustc = "rustc amd64 1.75.0+dfsg0ubuntu1~bpo0-0ubuntu0.22.04.1 rustc 1.75.0+dfsg0ubuntu1~bpo0-0ubuntu0.22.04.1 installed";
-    let debian = index(DEBIAN_12, &[("linux", "6.1.170-1", Free)]);
+    // Debian lists the fixes of a signed boot loader under the source that it was built from.
+    let debian_grub = "grub-efi-amd64-signed amd64 1+2.06+13+deb12u1 grub-efi-amd64-signed 1+2.06+13+deb12u1 installed";
+    // Ubuntu lists them under the signed source.
+    let ubuntu_grub = "grub-efi-amd64-signed amd64 1.2+2.06-2 grub2-signed 1.2 installed";
+    let debian = index(
+        DEBIAN_12,
+        &[
+            ("grub2", "2.06-13+deb12u2", Free),
+            ("linux", "6.1.170-1", Free),
+        ],
+    );
     let jammy = index(
         UBUNTU_22,
         &[
+            ("grub2-signed", "1.2", Free),
             ("openvpn", "2.5.11-0ubuntu0.22.04.6", Free),
             ("rustc", "1.75.0+dfsg0ubuntu1~bpo0-0ubuntu0.22.04.1", Free),
         ],
@@ -426,13 +437,15 @@ fn a_package_without_an_answer_is_reported_and_never_clean() {
             kernel_of_backports,
             "linux-image-6.12.90+deb12-amd64:amd64",
         ),
+        (&debian, debian_grub, "grub-efi-amd64-signed:amd64"),
         (&jammy, openvpn, "openvpn:amd64"),
     ] {
         let e = run(BELOW, index, &[line], "6.1.0-56-amd64");
         check_failed(&e, "no_advisory_data");
         assert_eq!(unanswered(&e), [(key, "no_advisory_data")]);
     }
-    clean(&run(BELOW, &jammy, &[rustc], "5.15.0-217-generic"));
+    let covered = [ubuntu_grub, rustc];
+    clean(&run(BELOW, &jammy, &covered, "5.15.0-217-generic"));
 }
 
 // --- The limits ------------------------------------------------------------------------------

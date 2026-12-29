@@ -213,7 +213,9 @@ fn fixes_of<'a>(
         .fixes_above(package.source, version)
         .map_err(|error: DataError| error.reason())?;
     let fixes = list(fixes);
-    if fixes.is_empty() && is_backport(release, version) {
+    if fixes.is_empty()
+        && (is_backport(release, version) || is_other_signed_source(release, package.source))
+    {
         return Err(NO_ADVISORY_DATA);
     }
     Ok(fixes)
@@ -233,6 +235,14 @@ fn is_backport(release: &Release, version: &str) -> bool {
             .is_some_and(|(_, number)| version.contains(&format!("~bpo{number}."))),
         Feed::Rpm => false,
     }
+}
+
+/// Whether a source of Debian holds signed programs and no kernel, such as `grub-efi-amd64-signed`.
+/// Debian lists the fixes under the source that they were built from, such as `grub2`, whose
+/// versions have another form: `1+2.06+13+deb12u2` is the signed `2.06-13+deb12u2`. So "no fix above
+/// it" says nothing. A signed kernel has an alias and does not end in `-signed`.
+fn is_other_signed_source(release: &Release, source: &str) -> bool {
+    matches!(release.feed, Feed::DebianTracker { .. }) && source.ends_with("-signed")
 }
 
 /// The ids of the fixes joined by commas, those of the highest version first and no id twice. After
