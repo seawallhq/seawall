@@ -46,25 +46,45 @@ An earlier version used `sudo` as its way in.
 The helper refuses such a call from one of the two accounts with exit 64, before it reads the words.
 [helper/install.md](../../helper/install.md), "The way in", gives the sockets, the limits and the journal lines.
 
-## How the firewall fix reaches systemd
+## How the SSH fix keeps off other processes
 
-The service of the firewall fix has an account of its own with one capability, and sees no socket of systemd.
+The service of the SSH fix runs as root with one capability, and sees no other process and no socket of systemd.
+[helper/install.md](../../helper/install.md), "The service of the SSH fix", lists its rights.
+
+*   Its unit refuses the system calls that can only signal, slow or look into another process.
+    `src/filter.rs` refuses the arguments of `fcntl`, `ioctl`, `prlimit` and `prctl` that do the same, and every `flock`.
+    It builds that filter with `seccompiler`, because the crate has no unsafe code.
+*   `src/main.rs` takes the first lock, sets the filter and only then lets `serve fix-ssh` read the request.
+    A client controls none of the input before that point.
+    `undo ssh` does the same before it changes anything.
+*   `FirstLock` in `src/write.rs` carries the lock, or the reason why there is none, to the mode that needs it.
+*   A run that has its whole request puts a sign on the lock file while it waits.
+    The sign is a shared lock of `fcntl`.
+    A service of the SSH fix that got the lock and finds the sign gives the lock back.
+    The queue of the kernel does not give this order.
+    A new client can take a free lock before the run that the kernel wakes.
+    An undo always puts the sign, also that of an SSH fix, and never gives the lock back.
+
+## How the two fixes reach systemd
+
+The service of the firewall fix has an account of its own with one capability, and sees no socket of systemd either.
 [helper/install.md](../../helper/install.md), "The service of the firewall fix", lists its rights.
 
-*   `serve fix-firewall` compares its rights with those of its unit in `src/sandbox.rs`, before it reads a request.
-*   `src/main.rs` tells `RealTarget` in `src/runner.rs` that the process runs in this service.
-    `RealTarget` then sends each call of `systemctl` and `systemd-run` to `serve guard-firewall`, through `ask_guard` in `src/way_in.rs`.
+*   `serve fix-ssh` and `serve fix-firewall` compare their rights with those of their unit in `src/sandbox.rs`, before they read a request.
+*   `src/main.rs` tells `RealTarget` in `src/runner.rs` that the process runs in one of these services.
+    `RealTarget` then sends each call of `systemctl` and `systemd-run` to the guard of the kind, `serve guard-ssh` or `serve guard-firewall`, through `ask_guard` in `src/way_in.rs`.
     The words are a closed list, and the guard makes each unit name itself.
     A call that the guard does not have is an error.
 *   The runner waits at most 30 seconds for an answer.
     When no answer says that the timer runs, `apply` stops before the change and exits 1.
-*   The timer of a firewall fix is `seawall-undo-firewall@<plan id>.timer`, and its service runs `undo firewall <plan id>`.
+*   The timer of an SSH fix is `seawall-undo-ssh@<plan id>.timer`, and its service runs `undo ssh <plan id>`.
+    That of a firewall fix is `seawall-undo-firewall@<plan id>.timer`, and its service runs `undo firewall <plan id>`.
     `undo` makes the same check of its rights, waits for the locks with no limit and never stops its own service.
     `ask` and `serve` refuse the word.
-*   The SSH fix and the account fix keep the timer `seawall-reverse-<plan id>.timer` and call systemd themselves.
-    So does a `reverse` that root runs by hand, also for a firewall plan.
+*   The account fix keeps the timer `seawall-reverse-<plan id>.timer` and calls systemd itself.
+    A `reverse` that root runs by hand also calls systemd itself, for each kind.
 
-`tests/units.rs` compares the units of the fix and of the undo with `Recipe` in [crates/protocol](../protocol/README.md).
+`tests/units.rs` compares the units of the two fixes and of their undos with `Recipe` in [crates/protocol](../protocol/README.md).
 
 ## How the check service reads
 
@@ -413,8 +433,8 @@ The state of each kind of fix is separate.
 
 No run of a step touches the folders of another kind.
 This limits a fault in the code of one kind.
-The unit of the firewall fix also limits a helper that somebody took over.
-The units of the other two kinds have no such limit.
+The units of the SSH fix and the firewall fix also limit a helper that somebody took over.
+The unit of the account fix has no such limit.
 The helper does not read, move or report the state that an earlier version left directly in `/var/lib/seawall-target/`.
 [helper/install.md](../../helper/install.md), "Replace an earlier helper", says how to finish the old plans first.
 
@@ -488,6 +508,7 @@ The helper does not read, move or report the state that an earlier version left 
     To see whether a mode holds the write lock, look at the first one: `apply` takes it first.
 *   `load-tables` waits at most 5 minutes for its lock, and `load-ruleset` at most 10 seconds.
     The run of an undo timer waits with no limit, and every other run at most 60 seconds for both locks together.
+    The service of the SSH fix takes the first lock before it reads the request.
     An `apply` that does not get the first lock claims the nonce of its block without it and exits 1.
     That is an `apply` whose wait ended or whose lock file cannot be opened.
     It exits 3 when another run claimed the nonce first.
@@ -603,6 +624,10 @@ So `nft -f` on the file itself replaces the table in one transaction.
 *   [src/reader.rs](src/reader.rs): the file reader, the files of the SSH reader, and the form of their answers.
 *   [src/program_reader.rs](src/program_reader.rs): the program runs of the SSH reader and the firewall reader, and the form of their answers.
 *   [src/sandbox.rs](src/sandbox.rs): the check of a service's own rights at its start.
+*   [src/filter.rs](src/filter.rs): the filter of the SSH fix on the arguments of system calls, with their numbers for each architecture.
+    An architecture that it does not know is an error, and a call of another one ends the process.
+    After it sets the filter, it tries three of the calls.
+    A unit test runs the program of each architecture in a small interpreter.
 *   [src/main.rs](src/main.rs): the thin binary.
     Off Linux, it prints `seawall-helper: Linux only` and exits 64.
 *   [src/inspect/](src/inspect/): the reads behind the facts, one file for each fact or for facts that share a parser, each with its unit tests.
@@ -642,6 +667,7 @@ So `nft -f` on the file itself replaces the table in one transaction.
 *   [src/tries.rs](src/tries.rs): the new tries of a listing of `nft`, for the facts and for the write side, and of the delete of a table.
     It starts no program.
 *   [src/fsops.rs](src/fsops.rs): all file access of both sides, with the owner and mode checks and the lock.
+    It also has the sign of a run that waits for the lock.
     `lock_is_free` tells whether a run holds the lock.
     `is_read_only` has a test hook, because a unit test cannot mount.
     `open_no_links` holds both ways to open with no link, and the unit tests compare them on the same paths.
@@ -659,7 +685,8 @@ So `nft -f` on the file itself replaces the table in one transaction.
     An accepted `apply` comes with no input, so it must be refused with exactly `signature_missing`.
     The test refuses to run as root unless `SEAWALL_HELPER_TEST_AS_ROOT=1` is set.
     With the variable, it leaves out the accepted write cases and says so, as "Test" explains.
-*   [tests/units.rs](tests/units.rs): fails when the unit of the firewall fix or of its undo gives one right more or less than the recipe.
+*   [tests/units.rs](tests/units.rs): fails when a unit of the SSH fix or the firewall fix gives one right more or less than the recipe.
+    It reads the units of their undos too.
 *   [tests/runner_only.rs](tests/runner_only.rs): fails when a file other than the runner can start a program or change a file for a step.
     It reads the source of this crate and of `protocol`, and holds each file to a table of the names that the file can use.
     When it refuses a new step, describe the step in `src/recipe.rs` of [crates/protocol](../protocol/README.md).
@@ -667,7 +694,7 @@ So `nft -f` on the file itself replaces the table in one transaction.
     The runs of `reverse` have a later order, with the restore before the stop of the timer.
     The undo of the firewall step tries its delete again, and has reasons of its own.
     A unit test of `write.rs` compares the helper with this list.
-*   [tests/dependencies.rs](tests/dependencies.rs): fails when `helper` has a direct dependency other than `protocol`, `rustix`, `sha2` and `ed25519-dalek`, or names `ed25519-dalek` as anything but a dev-dependency.
+*   [tests/dependencies.rs](tests/dependencies.rs): fails when `helper` has a direct dependency other than `protocol`, `rustix`, `seccompiler`, `sha2` and `ed25519-dalek`, or names `ed25519-dalek` as anything but a dev-dependency.
     The helper's code reaches it through `protocol`.
 *   [tests/linux_only.rs](tests/linux_only.rs): on macOS, says how many tests of this crate run on Linux only.
 

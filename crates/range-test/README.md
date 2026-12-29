@@ -482,6 +482,7 @@ Each step below runs through the admin channel, unless it names SSH.
 3.  Each account tries to overwrite, remove and rename its key file and its folders.
     Every try must fail, and the file must stay the same.
 4.  A script holds the lock of the helper and starts a `reverse` as `seawall-write`, which then waits.
+    No folder has the name of its plan, so the call goes to the service of the account fix.
     Its service must have a time limit of 5 minutes.
     The script kills the service, and the call must exit 4.
 5.  A Perl script opens and closes 300 connections to `check.sock` within 2 seconds.
@@ -490,7 +491,9 @@ Each step below runs through the admin channel, unless it names SSH.
 `way-in-cut` runs on each planted machine:
 
 1.  A transient unit holds the lock of the helper.
-2.  The case sends a signed `apply ssh_disable_password_login` with a guard delay of 30 seconds over SSH, and waits for its `call` line in the journal.
+2.  The case sends a signed `apply ssh_disable_password_login` with a guard delay of 30 seconds over SSH.
+    It waits until the whole call is in the socket.
+    The service takes the lock before it reads the call, so its journal has no line yet.
 3.  It closes the SSH connection, then frees the lock.
 4.  The fact must change within 30 seconds, and the timer must reverse it within 120 seconds.
 
@@ -528,11 +531,28 @@ The case then puts the new way in back and checks it as in step 1 of `way-in`, a
 3.  A script starts the check service and the file reader with one right too many, as another user and without the filter of system calls.
     It also starts the SSH reader and the firewall reader without their right.
     Last, it starts the firewall fix with another capability, as root, with all of `/proc` and with the `/run` of the machine.
+    It does the same with the SSH fix, as `nobody` in place of root.
+    It also starts the SSH fix without its capability, with an `/etc` that it can write, and without the filter of system calls.
     Each must answer `sandbox_missing`.
-4.  A script puts an attack program in the place of the helper.
-    It does this in the five services of the reads and in the service of the firewall fix.
+4.  A script tries the calls that reach another process or make one wait.
+    It does this in the place of a program that the SSH fix starts.
+    It plants the state of an applied SSH plan.
+    For the fix and for its undo, it puts a stand-in in the place of `sshd`.
+    The stand-in tries the calls on a process of root and on one of `nobody`, and then runs the real `sshd`.
+    Each call must be refused, and the undo of the plan must go to its end.
+    Root without limits makes the same calls first, and there each one must work.
+    So a wrong number or argument fails the case.
+5.  A script puts an attack program in the place of the helper.
+    It does this in the five services of the reads and in the services of the firewall fix and the SSH fix.
     The program must be able to do exactly what the table in [docs/threat-model.md](../../docs/threat-model.md), "What the services on a target can do", says.
-    It tries each path also through the root folder of a check service and of each reader that run.
+    A check service, each reader and each of the two fixes run at the same time.
+    The program tries each path also through their root folders.
+    For each of the two fixes, the script finds the processes with the same user and group.
+    It takes those with no capability that the fix lacks.
+    The kernel lets the fix look into them when nothing else stops it.
+    So the program tries each one and must reach none.
+    The log of the case names them.
+    For the SSH fix, `systemd-localed` must be one of them.
     The script closes `/etc/shadow` and its copies, `/etc/sudoers`, `/boot/grub/grub.cfg` and `opasswd` to other accounts while it runs, because a planted machine has them open.
     It plants keys and sockets of root in `/etc`, in `/run` and in a new folder of `/`, which no unit names.
     Two processes of root run during the attack: `systemd-localed`, and one with the rights of `seawall-firewall.service`.
@@ -1061,7 +1081,7 @@ The log has the seconds that each machine took.
 *   [src/way_in.rs](src/way_in.rs): `way-in`, `way-in-cut` and `way-in-old`, with the checks of what their scripts print.
     [src/way_in/](src/way_in/) holds the scripts that run on a machine.
 *   [src/check_service.rs](src/check_service.rs): `check-service`, with the attack table and the checks of what its scripts print.
-    [src/check_service/](src/check_service/) holds the scripts and the attack program.
+    [src/check_service/](src/check_service/) holds the scripts, the attack program and the program of the calls.
 *   [src/shelf.rs](src/shelf.rs): `copy-shelf`, with its request and the check of the report.
 *   [src/validation.rs](src/validation.rs): `validation`, with the table of the expected answers, the rules for an answer and the comparison with the state from before.
     [src/validation.py](src/validation.py) is its script for the port.

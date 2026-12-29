@@ -58,7 +58,7 @@ From the operator to the target, each boundary limits what the part behind it ca
 *   **The two SSH keys.** The gateway holds the read key for `seawall-read`, and the executor the write key for `seawall-write`. Each target's `authorized_keys` line for them has `restrict,command=`, so a key gets no shell, no forwarding and no terminal. The line runs the helper as the account itself, with no rights of root. Root owns the key files and the folders above them, so an account cannot add a key or change its line. The user of the gateway can also own a third key, the probe key that `seawall probe key` makes. No service uses it yet.
 *   **The sockets of the way in.** Seawall installs no sudo rule. The helper that the key starts passes the call to a service through a socket in `/run/seawall-target`. The kernel lets `seawall-read` connect only to the socket for the checks, and `seawall-write` only to the three sockets for the fixes: SSH, accounts and the firewall. Each service checks the words again and refuses a call that belongs to another socket. systemd ends it after 5 minutes. The services for the fixes run as root. The check service runs as `seawall-check` with no right of root, and asks four inner services for the rest. Only `seawall-check` can connect to their sockets. That helper answers `inspect helper_checksum` itself, so `seawall-write` can read this one fact. [helper/install.md](../helper/install.md), "The way in", has the limits, the journal lines and the refused calls.
 *   **The helper's argument checks.** The helper is a static Rust binary ([crates/helper](../crates/helper/README.md)). It checks every argument against fixed rules before it runs any command, and refuses anything else with exit 64. An account to lock must be in its closed list, and never root or an account of Seawall.
-*   **The helper's code.** The helper has `#![forbid(unsafe_code)]`, as has `crates/protocol`, which holds its rules. It starts no shell. It runs each program by its absolute path, with a cleared environment. Its direct dependencies are `protocol`, `sha2` and, on Linux, `rustix` for the system calls. `cargo deny` checks them with the rest of the workspace, and AGENTS.md rule 20 keeps them at their newest release. A test of the crate fails when another direct dependency appears.
+*   **The helper's code.** The helper has `#![forbid(unsafe_code)]`, as has `crates/protocol`, which holds its rules. It starts no shell. It runs each program by its absolute path, with a cleared environment. Its direct dependencies are `protocol`, `sha2` and, on Linux, `rustix` for the system calls and `seccompiler` for a filter of system calls. The helper needs `seccompiler`, because it builds such a filter with no unsafe code of its own. `cargo deny` checks them with the rest of the workspace, and AGENTS.md rule 20 keeps them at their newest release. A test of the crate fails when another direct dependency appears.
 *   **The host-key pin.** The scope file pins one `ssh-ed25519` host key for each target. The gateway, and the executor before each mode, end the connection before sign-in when the key differs, so no command runs.
 *   **The setup of a target.** `seawall-setup` runs as root on the server, at a terminal. It changes nothing until a person has answered for each part and typed `install`. It never replaces a file or an account that it does not know. No answer can come from an option or a pipe, but software with root on the server can open a terminal and answer. The setup file holds one public key and cannot add an option to the key line. Somebody who changes the file on the way can put in their own key, so the person compares the fingerprint.
 *   **The helper checksum.** `helper/SHA256SUMS` holds one line for each architecture: the SHA-256 of the helper binary that the tool expects. The file is a build output. `helper-build` writes it from the source, and the build of the tool embeds it. A release build fails when the helper's sources changed after the file was written. The gateway refuses a target whose installed helper matches no line. A target on the helper of the previous release passes the reads, and the gateway makes no plan for it. `helper/SHA256SUMS.previous` lists that helper. The executor accepts only a line of `helper/SHA256SUMS` before each mode and runs no mode on any other target. Anyone can rebuild the binaries from the source and compare the bytes ([helper/install.md](../helper/install.md), "Rebuild and compare"). The repository holds a reviewed value for a release only, in `helper/SHA256SUMS.release`. The workflow `release.yml` builds the helper on Linux and on macOS, and publishes nothing unless both builds equal that file. Between releases, `main` holds no reviewed value. Somebody who installs from `main` trusts their own build. They can compare it with the summary of the check `helper-sums`. It shows the lines that a Linux build of the commit gave. The check `helper-compare` says whether a macOS build gave the same lines, or that there was none to compare. The installed helper reports its own checksum, so the comparison finds a wrong or an old helper, and not a helper that root on the target replaced with one that lies.
@@ -99,7 +99,7 @@ Runs on the test range found these limits.
 *   The timer's reverse waits for the lock with no time limit. `load-tables` waits at most 5 minutes, and every other run of the helper at most 60 seconds. `load-ruleset` waits at most 10 seconds. It keeps the confirmed firewall tables loaded during a start, reload or stop of `nftables.service`. When it does not get the lock in that time, or fails in another way, the stock command of the service runs and flushes the tables. `load-tables` then loads them again. The restricted ports are open in between. If another run holds the lock for longer than 5 minutes then, `load-tables` does not load them. After a stop, the drop-in ends the wait after 40 seconds. After a load that failed, the drop-in restarts `seawall-firewall.service`. That unit runs a second load, which waits up to 5 minutes too. If no load gets the lock, that unit is `failed` and the ports stay open until the next load. A start of `nftables.service`, a restart of `seawall-firewall.service` and a reboot each run one.
 *   `account_lock` blocks new logins only. It runs `usermod -L -e 1`, so sshd refuses a password login and a key login to the account. An SSH session that is open when the step runs stays open.
 *   The helper does not read or report the state of a version that kept all of it in one folder. A plan that is still open when a person replaces such a helper keeps its change, and its timer reverses nothing. The helper refuses the signed plans of a version from before the form `seawall-plan 2`. When a person removes the state of the target, a used plan of the form `seawall-plan 2` can run once more until its `not-after` time. An earlier helper can also run a used plan of its own form again after that, while its way in still works or an earlier call is still open. "Replace an earlier helper" in [helper/install.md](../helper/install.md) gives the steps that finish each plan first.
-*   The helper keeps the state of each kind of fix in a folder of its own. This limits a fault in the code of one kind. The unit of the firewall fix also limits an attacker who controls the helper there. "What the services on a target can do" below lists what is left. The SSH fix and the account fix stay as strong as root.
+*   The helper keeps the state of each kind of fix in a folder of its own. This limits a fault in the code of one kind. The units of the SSH fix and the firewall fix also limit an attacker who controls the helper there. "What the services on a target can do" below lists what is left. The SSH fix and the account fix stay as strong as root.
 *   Every account on a target can read the plan ids of the waiting plans in `/var/lib/seawall-pending`. The timers of systemd show the same ids.
 *   A firewall step needs the boot unit `seawall-firewall.service` and the drop-in `seawall.conf` of `nftables.service` on the target. `apply` and `confirm` refuse a target that lacks one. The helper asks systemd for the drop-in. It does not see a deleted drop-in file before the next `systemctl daemon-reload` or reboot.
 *   `apply` and `confirm` do not ask for the second drop-in, `00-seawall.conf`. On a target without it, each start, reload and stop of `nftables.service` opens the restricted ports for a moment. The same happens when a later drop-in of the operator sets the commands of the service. A connection that somebody opens in that moment stays open, because the table accepts established connections.
@@ -135,7 +135,9 @@ Runs on the test range found these limits.
 
 The way in has these limits:
 
-*   Four services run as root with no other limit. They are the SSH fix, the account fix, the root service of the reads and the guard of the firewall fix. The sockets decide who can ask, and the helper decides what it does. A flaw in the helper there can still give root. The SSH fix and the account fix stay as strong as root. Only the firewall fix, its undo and root can connect to the guard, and it takes only a few calls about the undo timer of a firewall fix.
+*   Four services run as root with no other limit. They are the account fix, the root service of the reads, the guard of the SSH fix and the guard of the firewall fix. The sockets decide who can ask, and the helper decides what it does. A flaw in the helper there can still give root. The SSH fix and the account fix stay as strong as root. Only root can connect to the guard of the SSH fix. Only the firewall fix, its undo and root can connect to the other one. Each guard takes only a few calls about the undo timer of its kind. The guard of the SSH fix also reloads the SSH server.
+*   The service of the SSH fix takes the lock of the helper before it reads the request. While another run holds the lock, two calls to this service wait that did not wait before: a cancel of a signed SSH plan, and a request that the service refuses. Each waits at most 60 seconds.
+*   A client that connects to the service of the SSH fix and sends nothing holds the lock for at most 10 seconds. Only root and `seawall-write` can connect. An undo that waits goes before the next such client, so such clients delay it by at most one of these waits.
 *   Somebody who steals the write key can ask `confirm` and `reverse` for a plan id that they know. They cannot apply a step: `apply` still needs a plan that an approver signed. With the read key, they can read every fact that Seawall reads.
 *   `account_lock` has no guard from the tool, so no timer reverses it when a connection breaks. The saved state stays, and `reverse` undoes it.
 *   A connection can break after a service got the whole call. The service still runs it to its end. The tool then gets no result, and counts the call as unknown and never as done.
@@ -145,50 +147,57 @@ The way in has these limits:
 
 Five services read the facts. The check service holds the parsers of most files. The file reader gives it the files that only root can read. The SSH reader runs `sshd -T` for it, and the firewall reader runs `nft list ruleset`, as text or as JSON. The root service gives the state of the fixes, the keys of the approvers and the modes of the journal files. It gives the kernel settings, the state of a kernel module, the state of AppArmor and the settings of apt too. It also gives the mounts, and the state and the loaded rules of the audit system. It walks the local file systems for the scan. For GRUB, it says only whether a password is set.
 
-The firewall fix has a service of its own, with an account of its own and one capability. The service of its undo has the same account and the same limits. The table leaves out the services of the SSH fix and the account fix, because they can do everything that root can.
+The firewall fix has a service of its own, with an account of its own and one capability. The SSH fix has a service of its own too. It keeps the user id of root and has one capability that gives it nothing here. The service of the undo of each has the same account and the same limits. The table leaves out the service of the account fix and the two guards, because they can do everything that root can.
 
-The table is about these six services. It says what an attack program can do when it runs in the place of the helper in one of them. The copies of `/etc/shadow` are `/etc/shadow-` and `/var/backups/shadow.bak`. The case `check-service` of the range test puts such a program there and fails when the result differs from the table.
+The table is about these seven services. It says what an attack program can do when it runs in the place of the helper in one of them. The copies of `/etc/shadow` are `/etc/shadow-` and `/var/backups/shadow.bak`. The case `check-service` of the range test puts such a program there and fails when the result differs from the table. An SSH fix and a firewall fix are open while the program runs. The kernel lets each of the two fixes look into some processes when no other limit is there. The case names each of these processes, and the program must reach none of them.
 
 The paths in the table are those of Debian and Ubuntu, and the range test runs only there. In the Red Hat family, `/etc/pki/tls/private` takes the place of `/etc/ssl/private`. `/boot/grub2/grub.cfg` and `/boot/grub2/user.cfg` take the place of `/boot/grub/grub.cfg`.
 
-| An attack program can | Check service | File reader | SSH reader | Firewall reader | Root service | Firewall fix |
-| --- | --- | --- | --- | --- | --- | --- |
-| Read `/etc/shadow` or a copy of it, `/etc/sudoers`, `/etc/ssl/private`, `/boot/grub/grub.cfg` | no | yes | no | no | yes | no |
-| Read a private host key | no | no | yes | no | yes | no |
-| Read a file in the `.ssh` folder of root or `opasswd` | no | no | no | no | yes | no |
-| Read a closed file in `/home` | no | no | yes | no | yes | no |
-| Read a file in `/etc/ssh` or `/home` that every account can read | yes | no | yes | yes | yes | no |
-| Open a file by its handle, round the hidden folders | no | no | no | no | yes | no |
-| Write in `/etc`, `/usr`, `/var/lib` | no | no | no | no | yes | no |
-| Reach the bus and other sockets in `/run` that every account can reach | yes | no | yes | no | yes | no |
-| Reach the network | yes | no | yes | no | yes | no |
-| Reach the four inner sockets | yes | no | no | no | yes | no |
-| Write in `/tmp` or `/var/tmp`, its own private one when it has one | no | yes | no | yes | yes | yes |
-| Write in `/dev/shm` or `/dev/mqueue` | no | no | no | no | yes | no |
-| Read the environment or the root folder of a file reader that runs | no | yes, and it has the same rights | no | no | yes | no |
-| Read the memory of a file reader that runs | no | only when `kernel.yama.ptrace_scope` is 0 | no | no | yes | no |
-| Read the environment or the root folder of a check service that runs | yes, and it has the same rights | no | no | no | yes | no |
-| Read the memory of a check service that runs | only when `kernel.yama.ptrace_scope` is 0 | no | no | no | yes | no |
-| Read the environment or the root folder of an SSH reader that runs | no | no | yes, and it has the same rights | no | yes | no |
-| Read the memory of an SSH reader that runs | no | no | only when `kernel.yama.ptrace_scope` is 0 | no | yes | no |
-| Read the environment or the root folder of a firewall reader that runs | no | no | no | yes, and it has the same rights | yes | no |
-| Read the memory of a firewall reader that runs | no | no | no | only when `kernel.yama.ptrace_scope` is 0 | yes | no |
-| Send a signal to a file reader that runs | no | yes | no | no | yes | no |
-| Send a signal to a check service that runs | yes | no | no | no | yes | no |
-| Send a signal to an SSH reader that runs | no | no | yes | no | yes | no |
-| Send a signal to a firewall reader that runs | no | no | no | yes | yes | no |
-| Change the firewall | no | no | no | yes | yes | yes |
-| Change a network address | no | no | no | yes | yes | yes |
-| Gain a capability or load a kernel module | no | no | no | no | yes | no |
-| Read a key with the mode 0600 at a path in `/etc` or in a folder of `/` that no unit names | no | yes | yes | no | yes | no |
-| Have systemd start a unit | no | no | no | no | yes | no |
-| Connect to a socket that only root can reach, in `/run`, `/etc` or a new folder of `/` | no | no | no | no | yes | no |
-| Read `/etc/shadow`, a private host key or the memory through another process of root | no | no | no | no | yes | no |
-| Send a signal to another process of root | no | no | no | no | yes | no |
-| Read the saved state of an SSH fix | no | no | no | no | yes | no |
-| Write the approvers file, the login key of `seawall-write` or the state of the SSH fixes | no | no | no | no | yes | no |
-| Write in the folder of the table files, or in those of the state and the plan names of the firewall fixes | no | no | no | no | yes | yes |
-| Reach the socket that starts and stops the undo timers of the firewall fixes | no | no | no | no | yes | yes |
+| An attack program can | Check service | File reader | SSH reader | Firewall reader | Root service | Firewall fix | SSH fix |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| Read `/etc/shadow` or a copy of it, `/etc/sudoers`, `/etc/ssl/private`, `/boot/grub/grub.cfg` | no | yes | no | no | yes | no | no |
+| Read a private host key | no | no | yes | no | yes | no | yes |
+| Read a file in the `.ssh` folder of root or `opasswd` | no | no | no | no | yes | no | no |
+| Read a closed file in `/home` | no | no | yes | no | yes | no | yes |
+| Read a file in `/etc/ssh` or `/home` that every account can read | yes | no | yes | yes | yes | no | yes |
+| Open a file by its handle, round the hidden folders | no | no | no | no | yes | no | no |
+| Write in `/etc`, `/usr`, `/var/lib` | no | no | no | no | yes | no | no |
+| Reach the bus and other sockets in `/run` that every account can reach | yes | no | yes | no | yes | no | no |
+| Reach the network | yes | no | yes | no | yes | no | yes |
+| Reach the four inner sockets | yes | no | no | no | yes | no | no |
+| Write in `/tmp` or `/var/tmp`, its own private one when it has one | no | yes | no | yes | yes | yes | yes |
+| Write in `/dev/shm` or `/dev/mqueue` | no | no | no | no | yes | no | no |
+| Read the environment or the root folder of a file reader that runs | no | yes, and it has the same rights | no | no | yes | no | no |
+| Read the memory of a file reader that runs | no | only when `kernel.yama.ptrace_scope` is 0 | no | no | yes | no | no |
+| Read the environment or the root folder of a check service that runs | yes, and it has the same rights | no | no | no | yes | no | no |
+| Read the memory of a check service that runs | only when `kernel.yama.ptrace_scope` is 0 | no | no | no | yes | no | no |
+| Read the environment or the root folder of an SSH reader that runs | no | no | yes, and it has the same rights | no | yes | no | no |
+| Read the memory of an SSH reader that runs | no | no | only when `kernel.yama.ptrace_scope` is 0 | no | yes | no | no |
+| Read the environment or the root folder of a firewall reader that runs | no | no | no | yes, and it has the same rights | yes | no | no |
+| Read the memory of a firewall reader that runs | no | no | no | only when `kernel.yama.ptrace_scope` is 0 | yes | no | no |
+| Send a signal to a file reader that runs | no | yes | no | no | yes | no | no |
+| Send a signal to a check service that runs | yes | no | no | no | yes | no | no |
+| Send a signal to an SSH reader that runs | no | no | yes | no | yes | no | no |
+| Send a signal to a firewall reader that runs | no | no | no | yes | yes | no | no |
+| Change the firewall | no | no | no | yes | yes | yes | no |
+| Change a network address | no | no | no | yes | yes | yes | no |
+| Gain a capability or load a kernel module | no | no | no | no | yes | no | no |
+| Read a key with the mode 0600 at a path in `/etc` or in a folder of `/` that no unit names | no | yes | yes | no | yes | no | yes |
+| Have systemd start a unit | no | no | no | no | yes | no | no |
+| Connect to a socket that only root can reach in `/run` | no | no | no | no | yes | no | no |
+| Connect to a socket that only root can reach in `/etc` or in a new folder of `/` | no | no | no | no | yes | no | yes |
+| Read `/etc/shadow`, a private host key or the memory through another process of root | no | no | no | no | yes | no | no |
+| Send a signal to another process of root | no | no | no | no | yes | no | no |
+| Read the saved state of an SSH fix | no | no | no | no | yes | no | yes |
+| Write the approvers file or the login key of `seawall-write` | no | no | no | no | yes | no | no |
+| Write in `/etc/ssh/sshd_config.d`, or in the folders of the state and the plan names of the SSH fixes | no | no | no | no | yes | no | yes |
+| Write in the folder of the table files, or in those of the state and the plan names of the firewall fixes | no | no | no | no | yes | yes | no |
+| Reach the socket that starts and stops the undo timers of the firewall fixes | no | no | no | no | yes | yes | no |
+| Reach the socket that starts and stops the undo timers of the SSH fixes and reloads the SSH server | no | no | no | no | yes | no | yes |
+| Read the environment, the root folder or the memory of an SSH fix that runs | no | no | no | no | yes | no | no |
+| Read the environment, the root folder or the memory of a firewall fix that runs | no | no | no | no | yes | no | no |
+| Send a signal to an SSH fix that runs | no | no | no | no | yes | no | no |
+| Send a signal to a firewall fix that runs | no | no | no | no | yes | yes, and it has the same rights | no |
 
 The kernel setting `kernel.yama.ptrace_scope` decides who can read the memory of a process of the same account. Debian 13 sets it to 0 and Ubuntu 24.04 to 1. With 3, the root service cannot read the memory either.
 
@@ -196,12 +205,22 @@ The row on `/etc/shadow` through another process of root uses two processes. One
 
 Each reader has an account of its own. The kernel lets a process open the root folder of a process of the same account. With one account for two services, a taken-over reader can open its hidden files that way, through the other service. No other unit runs as `seawall-files`, `seawall-read-ssh` or `seawall-read-firewall`. Only the firewall fix and its undo run as `seawall-fix-firewall`.
 
+The SSH fix and its undo share the user id of root with many other services. The kernel lets a process look into another one of the same user that has no more capabilities. So the unit gives the SSH fix one capability that other services lack, `CAP_BLOCK_SUSPEND`, and shows it no process but its own.
+
+The kernel also lets a process signal every process of the same user, or make it slower. The unit refuses the calls that do only that. Other calls do it with one of their arguments, and `sshd` needs these calls for other work. The helper refuses those arguments with a filter of its own. It sets the filter before it reads the request or starts a program. The case `check-service` tries each of these calls in the place of a program that the fix or its undo starts. A process of root and one of another account are the targets, and each call must be refused.
+
 These limits stay:
 
 *   A flaw in the file reader can show nearly every file, also the password hashes and the private keys in `/etc/ssl/private`. The unit cannot hide them, because the file reader needs `/etc/shadow` and the modes of the keys.
 *   A flaw in the SSH reader can show nearly every file of the server. The service has the network, so the flaw can send the files too. Examples are the private host keys, closed files in `/home`, and the data and keys of other programs in `/etc` and `/var/lib`. Its unit hides only what `sshd` never needs: `/etc/shadow`, `/etc/gshadow`, their copies, `opasswd`, the sudo files, `/etc/ssl/private`, the `.ssh` folder of root, `/boot/grub/grub.cfg` and the state folder of Seawall. It also hides `/etc/pki/tls/private`, `/boot/grub2/grub.cfg` and `/boot/grub2/user.cfg`, the paths of the Red Hat family. An `Include` line can name a file in any other folder, and `sshd` skips a hidden file without an error. So with more folders hidden, a fact can have a wrong value.
 *   A flaw in the firewall reader can change or delete the whole firewall. It can also change the network addresses, the interfaces and the routes, and so cut the server off. It can read and change the settings of WireGuard, also the private keys. The kernel shows the rules only to a process with `CAP_NET_ADMIN`, and this right covers all of that. The unit cannot limit it to the rules, because `nft` and the other calls use the same family of sockets. So this service takes only two words. It runs one fixed command for each and parses nothing. The attack program tries the firewall and one address. The routes, the interfaces and a WireGuard key were tried only by hand, in a container.
 *   A flaw in the check service can show each file that the file reader and the SSH reader give out. It can also show the output of `sshd -T` and the firewall rules. Examples of a secret there are the password of a database in `/etc/rsyslog.d` and a `SetEnv` value of the SSH server. It cannot show a password hash. The file reader takes the hashes out of `/etc/shadow`, and it does not give out `/boot/grub/grub.cfg`.
+*   A flaw in the SSH fix can let anyone log in as root, because it can write the configuration of the SSH server. The limits keep a fault in the helper there small. They do not make a service harmless that somebody took over.
+*   A flaw in the SSH fix can also show most files that only root can read, such as the private host keys. It can send them over the network. Its unit hides the files that `sshd` never needs, as that of the SSH reader does.
+*   The SSH fix can connect to a socket of root outside `/run`, and to an abstract socket. The attack program tries the first of the two.
+*   The SSH fix holds the lock of the helper while its service runs, at most 5 minutes for a fix. No other fix can be confirmed or undone in that time.
+*   A flaw in the SSH fix can add names to the list of the waiting SSH plans. The fact `pending` then lists a plan that is not there. With the plan id of another fix, the `confirm` or the `reverse` of that fix goes to the SSH fix. The SSH fix can then give a false answer.
+*   A flaw in the SSH fix can stop the undo timer of each SSH fix, and reload the SSH server.
 *   A flaw in the firewall fix can change or delete the whole firewall, the network addresses and the routes. It can also read the private keys of WireGuard and change the saved states of the firewall fixes. A table that it leaves, for any port and any addresses, is loaded at the next boot. Root loads a table file only when its text is what the fix writes, so nothing else in such a file reaches `nft`. It can stop the undo timer of each firewall fix, so a rule that cuts the server off then stays.
 *   The firewall fix shares the network of the server. So a flaw there can reach a program of root that listens on an abstract socket, which has no file. The attack program does not try this.
 *   The firewall fix can open the lock files of the helper. While a flaw there holds a lock, no other fix can be confirmed or undone, and no table is loaded. A fix that waits for its `confirm` is then undone when the lock is free.
@@ -217,7 +236,7 @@ These limits stay:
 *   A user of the server can make many files. Some lines always keep their room: those of another class, of a setuid file of a package or of root, and of another kind of home file. Other lines of the same class can be left out, and the count of the class then shows that lines are missing. A user can also make a scan incomplete, for example with a very long path or with a FUSE mount. The scan does not see the files below a FUSE mount, so it reports the mount as unread. An incomplete scan never counts as clean.
 *   Root can mount a disk over a `tmpfs`, for example at `/tmp`. The files in the `tmpfs` then have no path in the mounts of process 1, and a `complete` scan does not name them. A container or a service with its own mounts can still have a path to them. A program that had one of them open can still use it. The files come back when root unmounts the disk before a restart.
 *   When the scan starts late in a call, the check service can stop waiting before the scan ends. The fact then fails, and it never counts as clean.
-*   The check service, the readers, the firewall fix and its undo compare their own rights and groups with those of their units. On a difference, they stop with `sandbox_missing`. The helper makes this check itself, so it finds a changed unit but not a changed helper.
+*   The check service, the readers, the SSH fix, the firewall fix and the undo of these two compare their own rights and groups with those of their units. On a difference, they stop with `sandbox_missing`. The helper makes this check itself, so it finds a changed unit but not a changed helper.
 
 Signed plans have these limits:
 
