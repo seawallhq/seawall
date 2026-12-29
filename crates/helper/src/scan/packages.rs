@@ -104,11 +104,13 @@ fn unreadable() -> Cannot {
 }
 
 impl<'a> Packages<'a> {
-    /// Reads the lists of every package, at most `max` bytes, and the diversions.
+    /// Reads the lists of every package, at most `max` bytes, and the diversions. When the time of the
+    /// scan is over, the rest of the lists stays unread, and the walk does not start.
     pub(super) fn new(
         files: &'a Files<'a>,
         programs: Programs<'a>,
         max: usize,
+        time: &Time,
     ) -> Result<Self, Cannot> {
         let End::At(folder) = files.follow(names::DPKG_INFO.debian.as_bytes()) else {
             return Err(unreadable());
@@ -132,12 +134,12 @@ impl<'a> Packages<'a> {
             compared: HashMap::new(),
             dpkg: Repeated::new(programs, Program::Dpkg, COMPARE_TIME),
         };
-        packages.read_lists(max)?;
+        packages.read_lists(max, time)?;
         packages.diverted = packages.read_diversions();
         Ok(packages)
     }
 
-    fn read_lists(&mut self, max: usize) -> Result<(), Cannot> {
+    fn read_lists(&mut self, max: usize, time: &Time) -> Result<(), Cannot> {
         let names = fsops::list_names(&self.files.real(&self.folder)).map_err(|_| unreadable())?;
         let names = names.iter().filter_map(|name| listed_package(name));
         self.names = names.map(str::to_string).collect();
@@ -145,6 +147,9 @@ impl<'a> Packages<'a> {
         let mut left = max;
         let mut listed = Vec::new();
         for (i, name) in self.names.iter().enumerate() {
+            if time.is_over() {
+                break;
+            }
             let text = match self.read(name, "list", left) {
                 Ok(text) => text,
                 // dpkg removed the package after the listing.
@@ -222,6 +227,11 @@ impl<'a> Packages<'a> {
         let start = self.listed.partition_point(|(h, _)| *h < hash);
         let same = self.listed[start..].iter();
         same.take_while(move |(h, _)| *h == hash).map(|(_, i)| *i)
+    }
+
+    /// Whether the file at `path` has a package.
+    pub(super) fn has(&self, path: &[u8]) -> bool {
+        self.owner(path).0.is_some()
     }
 
     /// The package of the file at `path`, and its state. No package gives `None` and an unknown state.
@@ -340,14 +350,18 @@ impl<'a> Packages<'a> {
         if text.len() > MAX_LIST {
             return false;
         }
-        let moved: HashMap<&[u8], &Diverted> = diverted.iter().map(|d| (&d.from[..], d)).collect();
+        // Two diversions can have one mapped path.
+        let mut moved: HashMap<&[u8], Vec<&Diverted>> = HashMap::new();
+        for diversion in diverted {
+            moved.entry(&diversion.from).or_default().push(diversion);
+        }
         let passes = |path: &[u8]| {
             let end = self.files.follow(path);
             matches!(end, End::At(_) | End::Missing) && !time.is_over()
         };
         paths.iter().all(|path| {
-            let new_place = moved.get(&self.mapped(path)[..]);
-            passes(path) && new_place.is_none_or(|diverted| passes(&diverted.to))
+            let mut new_places = moved.get(&self.mapped(path)[..]).into_iter().flatten();
+            passes(path) && new_places.all(|diverted| passes(&diverted.to))
         })
     }
 }

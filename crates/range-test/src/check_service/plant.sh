@@ -104,10 +104,12 @@ EOF
 mkdir -p /run/log/journal/seawall-range
 closed /run/log/journal/seawall-range/seawall-range.journal </dev/null
 chmod 2750 /run/log/journal/seawall-range
-# One folder at two paths, with a file that everyone can write.
+# One folder at two paths, with a file that everyone can write. The second path had a tmpfs before, as /tmp
+# of Debian 13 has one.
 mkdir -p /srv/seawall-range/one /srv/seawall-range/two
-echo >/srv/seawall-range/one/open
-chmod 0666 /srv/seawall-range/one/open
+echo >/srv/seawall-range/one/seawall-range-open
+chmod 0666 /srv/seawall-range/one/seawall-range-open
+mount -t tmpfs tmpfs /srv/seawall-range/two
 mount --bind /srv/seawall-range/one /srv/seawall-range/two
 # Two folders that a private /tmp of the check service would hide.
 mkdir -m 0777 /tmp/seawall-range-path

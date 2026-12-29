@@ -1225,12 +1225,16 @@ The checksums come from the server itself. A person who is root there can change
 The last line is `complete`, or `incomplete` with a reason:
 
 *   `deadline`: the scan did not end within 240 seconds. Leave out a large folder, such as `scan /srv/data`.
-*   `unreadable`: there is an `unread` line. Examples are a local disk with a file system that the scan does not know, a mount that another one covers, an automount with nothing mounted on it, and a FUSE mount.
+*   `unreadable`: there is an `unread` line. Examples are a local disk with a file system that the scan does not know, a disk that another mount covers, an automount with nothing mounted on it, and a FUSE mount.
 *   `output_limit`: a class had too many bytes, so some of its lines did not print.
 
 A class prints at most 2,000 lines. When it has more, the last line can still be `complete`, so compare the count with the lines.
 
-The scan reads mounts of the types `ext2`, `ext3`, `ext4`, `xfs`, `btrfs`, `f2fs`, `zfs`, `tmpfs` and `vfat`, and the root file system whatever its type is. It leaves out network file systems, such as NFS, and images, such as those of snap. They have no `unread` line. A FUSE mount, such as a folder that `sshfs` mounts, has an `unread` line, because a user can hide local files below it. The scan reads a folder that is mounted at two paths under both.
+The scan reads mounts of the types `ext2`, `ext3`, `ext4`, `xfs`, `btrfs`, `f2fs`, `zfs`, `tmpfs` and `vfat`, and the root file system whatever its type is. It leaves out network file systems, such as NFS, and images, such as those of snap. They have no `unread` line. A FUSE mount outside `/proc` and `/sys`, such as a folder that `sshfs` mounts, has an `unread` line, because a user can hide local files below it.
+
+A file can have two paths, for example when `/tmp` is a bind mount of a folder on another disk. The scan prints such a file once in each class, with its shortest path. For a setuid file, it takes the path that a package lists.
+
+Debian 13 has a `tmpfs` at `/tmp`. When you mount a disk over it, the files in the `tmpfs` have no path any more, and a restart removes them. Until then, a program that had one of them open can still use it. The scan does not name these files, also when it is `complete`.
 
 The scan opens nothing in a path that you leave out. But `dpkg --verify` opens the files of each package with a setuid file, also in such a path.
 

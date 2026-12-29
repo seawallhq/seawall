@@ -287,6 +287,7 @@ The files of each of these three facts have a size limit and a count limit, and 
 `scan` walks the local file systems in `src/scan.rs`, and each file of `src/scan/` holds one part of it.
 `mounts.rs` says which mounts the walk opens and which ones it reports as unread.
 It also has the guard that keeps the walk away from a path where a look can hang.
+It finds the other paths of a file too.
 `links.rs` follows a path through its links behind that guard.
 `owners.rs` finds the name of an id, with `getent` for one that the account files do not have.
 `packages.rs` finds the package of a setuid file and compares the two with `dpkg --verify`.

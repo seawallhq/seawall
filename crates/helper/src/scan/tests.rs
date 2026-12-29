@@ -131,6 +131,13 @@ impl Tree {
     }
 
     fn with(&self, excluded: &[&str], go: impl FnOnce(&mut Walk)) -> String {
+        let value = self.result(excluded, go).unwrap();
+        assert!(Fact::Scan.can_print(&value), "{value}");
+        assert!(value.len() < self.limits.answer, "{}", value.len());
+        value
+    }
+
+    fn result(&self, excluded: &[&str], go: impl FnOnce(&mut Walk)) -> Result<String, Cannot> {
         self.clock.set(Duration::ZERO);
         let clock = || {
             self.clock.set(self.clock.get() + self.tick);
@@ -159,10 +166,7 @@ impl Tree {
             root_id: self.uid,
             limits,
         };
-        let value = scan_with(&machine, excluded, go).unwrap();
-        assert!(Fact::Scan.can_print(&value), "{value}");
-        assert!(value.len() < self.limits.answer, "{}", value.len());
-        value
+        scan_with(&machine, excluded, go)
     }
 
     fn scan(&self, excluded: &[&str]) -> String {
@@ -336,6 +340,31 @@ fn a_mount_that_nobody_read_is_unread() {
             None,
             &["/m"],
         ),
+        // The `tmpfs` of Debian 13 at `/tmp` below a disk.
+        (
+            "covered tmpfs",
+            vec!["2 1 0:9 / /m rw - tmpfs", "3 2 8:2 / /m rw - ext4"],
+            None,
+            nothing,
+        ),
+        (
+            "tmpfs below a covered folder",
+            vec!["2 1 0:9 / /m/n rw - tmpfs", "3 1 8:2 / /m rw - ext4"],
+            None,
+            nothing,
+        ),
+        (
+            "disk below a covered folder",
+            vec!["2 1 8:3 / /m/n rw - ext4", "3 1 8:2 / /m rw - ext4"],
+            None,
+            &["/m/n"],
+        ),
+        (
+            "tmpfs covered by a server",
+            vec!["2 1 0:9 / /m rw - tmpfs", "3 2 0:8 / /m rw - nfs4"],
+            None,
+            &["/m"],
+        ),
         (
             "covered by itself",
             vec![disk, "3 2 8:2 / /m rw - ext4"],
@@ -370,6 +399,14 @@ fn a_mount_that_nobody_read_is_unread() {
         ("server", vec!["2 1 0:9 / /m rw - nfs4"], None, nothing),
         // An account that is not root can put one on a folder of its own.
         ("fuse", vec!["2 1 0:9 / /m rw - fuse.a"], None, &["/m"]),
+        ("no name", vec!["2 1 0:9 / /m rw - fuse"], None, &["/m"]),
+        (
+            "fuse of a container",
+            vec!["2 1 0:9 /proc/cpuinfo /proc/cpuinfo rw - fuse.lxcfs"],
+            None,
+            nothing,
+        ),
+        ("fusectl", vec!["2 1 0:9 / /m rw - fusectl"], None, nothing),
         ("autofs", vec!["2 1 0:9 / /m rw - autofs"], None, &["/m"]),
         (
             "used autofs",
@@ -422,6 +459,10 @@ fn a_mount_that_nobody_read_is_unread() {
         let want = ["unread /proc/1/mountinfo", "incomplete unreadable"];
         assert_eq!(tree.lines(&[]), want);
     }
+    // This process has another root than process 1.
+    let mut tree = Tree::new();
+    tree.target = Some(ROOT_MOUNT.replace("8:1", "8:9"));
+    assert_eq!(tree.lines(&[]), ["unread /", "incomplete unreadable"]);
 }
 
 /// The fault: a mount that ends during the walk makes the scan incomplete.
@@ -431,6 +472,9 @@ fn a_mount_that_went_away_is_no_error() {
     tree.mount("2 1 0:9 / /gone rw - tmpfs");
     tree.later = Some(ROOT_MOUNT.to_string());
     assert_eq!(tree.lines(&[]), ["complete"]);
+    // A folder above it has a new name.
+    tree.later = Some(ROOT_MOUNT.to_string() + "2 1 0:9 / /new/gone rw - tmpfs x rw\n");
+    assert_eq!(tree.lines(&[]), ["unread /gone", "incomplete unreadable"]);
     // Nobody knows whether it is still there.
     tree.later = Some("x".to_string());
     assert_eq!(tree.lines(&[]), ["unread /gone", "incomplete unreadable"]);
@@ -456,8 +500,104 @@ fn nobody_looks_at_a_path_behind_the_guard() {
     });
 }
 
+/// The fault: a file on a disk that is mounted at two paths counts twice, a program of a package shows as
+/// one without a package, or a file that has only one path in the walk has no line.
 #[test]
-fn a_file_can_be_a_mount_and_a_folder_shows_under_both_paths() {
+fn a_file_at_two_paths_has_one_line() {
+    let mut tree = Tree::new();
+    tree.mount("2 1 8:2 / /mnt/d rw - ext4");
+    for (id, folder, point) in [
+        (3, "tmp", "/tmp"),
+        (4, "log", "/var/log"),
+        (5, "home", "/home"),
+        (6, "usr", "/usr"),
+        (7, "usr", "/u"),
+        (8, "private", "/var/lib/private"),
+    ] {
+        tree.mount(&format!("{id} 1 8:2 /{folder} {point} rw - ext4"));
+    }
+    for (folder, points, name, mode) in [
+        ("tmp", &["/tmp"][..], "a", 0o666),
+        ("tmp", &["/tmp"], "sub/b", 0o666),
+        ("log", &["/var/log"], "a", 0o644),
+        ("home", &["/home"], "a/.netrc", 0o600),
+        ("usr", &["/usr", "/u"], "bin/su", 0o4755),
+        ("usr", &["/usr", "/u"], "bin/wide", 0o775),
+    ] {
+        tree.file(format!("/mnt/d/{folder}/{name}"), mode, "");
+        for point in points {
+            tree.file(format!("{point}/{name}"), mode, "");
+        }
+    }
+    tree.folder("/mnt/d/tmp/open", 0o777);
+    tree.folder("/tmp/open", 0o777);
+    tree.folder("/u", 0o755);
+    tree.folder("/var/lib/private", 0o700);
+    tree.package("su", &["/usr/bin/su"]);
+    let me = ME;
+    let want = |a: &str, b: &[&str], open: &str| {
+        let mut want = vec![
+            format!("setuid 4755 {me} {me} su verified /usr/bin/su"),
+            format!("world_writable 0666 {me} {me} {a}"),
+        ];
+        want.extend(
+            b.iter()
+                .map(|b| format!("world_writable 0666 {me} {me} {b}")),
+        );
+        want.extend([
+            format!("sticky_missing 0777 {me} {me} {open}"),
+            format!("log_file 0644 {me} {me} /var/log/a"),
+            format!("system_program 0775 {me} {me} /usr/bin/wide"),
+            format!("home_file netrc 0600 {me} /home/a/.netrc"),
+            "complete".to_string(),
+        ]);
+        want
+    };
+    assert_eq!(
+        tree.lines(&[]),
+        want("/tmp/a", &["/tmp/sub/b"], "/tmp/open")
+    );
+    // The walk does not come to the second path.
+    let other = want("/mnt/d/tmp/a", &["/mnt/d/tmp/sub/b"], "/mnt/d/tmp/open");
+    assert_eq!(tree.lines(&["/tmp"]), other);
+    let below = want("/mnt/d/tmp/sub/b", &["/tmp/a"], "/tmp/open");
+    assert_eq!(tree.lines(&["/tmp/sub"]), below);
+    // A user of a service that does not run, and an id that nobody has.
+    let value = tree.with(&[], |walk| {
+        for (path, id) in [
+            ("/mnt/d/private/a", 61_184),
+            ("/mnt/d/tmp/a", 9),
+            ("/tmp/a", 9),
+        ] {
+            walk.classify(path.as_bytes(), &Meta::from_raw(0o100_600, id, 0));
+        }
+    });
+    assert_eq!(lines(&value), ["unowned 9 0 /tmp/a", "complete"]);
+    // The second path of a file went away during the walk.
+    let without = |line: &&str| !line.contains(" /tmp ");
+    let later: Vec<&str> = tree.own.lines().filter(without).collect();
+    tree.later = Some(later.join("\n") + "\n");
+    let changed = tree.lines(&[]);
+    assert_eq!(
+        changed[changed.len() - 2..],
+        ["unread /tmp", "incomplete unreadable"]
+    );
+    tree.later = None;
+    // Another mount has the second path, with a file of its own.
+    tree.mount("9 3 0:9 / /tmp/sub rw - tmpfs");
+    let both = want("/mnt/d/tmp/sub/b", &["/tmp/a", "/tmp/sub/b"], "/tmp/open");
+    assert_eq!(tree.lines(&[]), both);
+
+    // The kernel names a folder that is gone, and another one has the name.
+    let mut tree = Tree::new();
+    tree.file("/x/deleted/a", 0o666, "");
+    tree.file("/a-long-name/a", 0o666, "");
+    tree.mount("2 1 8:1 /x//deleted /a-long-name rw - ext4");
+    assert_eq!(tree.lines(&[]).len(), 3);
+}
+
+#[test]
+fn a_file_can_be_a_mount() {
     let mut tree = Tree::new();
     tree.file("/m/a", 0o666, "");
     tree.file("/f", 0o666, "");
@@ -668,6 +808,27 @@ fn the_package_after_the_last_one_is_unknown() {
     assert_eq!(tree.ran.borrow().len(), 64);
 }
 
+/// The fault: a file list that nobody read makes the files of its package files of no package, or a slow
+/// read of the lists takes the time of the caller.
+#[test]
+fn a_file_list_that_cannot_be_read_ends_the_scan() {
+    let mut tree = Tree::new();
+    for i in 0..60 {
+        tree.package(&format!("p{i}"), &["/a"]);
+    }
+    let fails = |tree: &Tree| tree.result(&[], |walk| walk.all()).is_err();
+    assert!(!fails(&tree));
+    let lists = std::mem::replace(&mut tree.limits.lists, 100);
+    assert!(fails(&tree));
+    tree.limits.lists = lists;
+    tree.file("/var/lib/dpkg/info/p9.list", 0o644, "a\n");
+    assert!(fails(&tree));
+    // The time ends before the last list.
+    tree.limits.time = Duration::from_secs(50);
+    tree.tick = Duration::from_secs(1);
+    assert_eq!(tree.lines(&[]), ["incomplete deadline"]);
+}
+
 #[test]
 fn a_diverted_file_is_never_verified() {
     let mut tree = Tree::new();
@@ -700,6 +861,18 @@ fn a_diverted_file_is_never_verified() {
     tree.file("/var/lib/dpkg/diversions", 0o644, twice);
     let merged = states(&tree);
     assert_eq!(merged[5], "first unknown /usr/bin/w.real");
+    // One diversion names the file in `/bin`, and two diversions of one file do not agree.
+    tree.file("/usr/bin/v", 0o4755, "");
+    tree.file("/usr/bin/v.real", 0o4755, "");
+    tree.package("second", &["/bin/v", "/bin/w.real"]);
+    tree.package("third", &["/bin/v"]);
+    let odd =
+        "/bin/v\n/bin/v.real\nsecond\n/bin/q\n/bin/w.real\n:\n/usr/bin/p\n/usr/bin/w.real\n:\n";
+    tree.file("/var/lib/dpkg/diversions", 0o644, odd);
+    let odd = states(&tree);
+    assert_eq!(odd[5], "second unknown /usr/bin/v");
+    assert_eq!(odd[6], "third unknown /usr/bin/v.real");
+    assert_eq!(odd[7], "none unknown /usr/bin/w.real");
     // Nobody knows the diversions: nothing is compared.
     tree.file("/var/lib/dpkg/diversions", 0o644, "/a/x\n");
     let unknown = states(&tree);
@@ -732,6 +905,15 @@ fn dpkg_does_not_start_for_a_package_behind_the_guard() {
     assert_eq!(states(&tree), ["su verified /su"]);
     tree.mount("2 1 0:9 / /auto rw - autofs");
     assert_eq!(states(&tree), ["su unknown /su"]);
+    // Two diversions of one file on a merged `/usr`: the first one leads behind the guard.
+    tree.link("/bin", "usr/bin");
+    tree.folder("/usr/bin", 0o755);
+    tree.package("su", &["/su", "/bin/x"]);
+    let twice = "/bin/x\n/auto/x\n:\n/usr/bin/x\n/usr/bin/x.real\n:\n";
+    tree.file("/var/lib/dpkg/diversions", 0o644, twice);
+    tree.ran.borrow_mut().clear();
+    assert_eq!(states(&tree), ["su unknown /su"]);
+    assert_eq!(*tree.ran.borrow(), Vec::<String>::new());
     let tree = Tree::new();
     tree.file("/su", 0o4755, "");
     tree.package("su", &["/su", "/data"]);

@@ -39,9 +39,13 @@ fn steps(path: &[u8]) -> impl Iterator<Item = &[u8]> {
         .map(|end| &path[..end])
 }
 
-/// Whether the list has no mount at the path. A list of another form says nothing.
-pub(super) fn is_gone(text: &[u8], point: &[u8]) -> bool {
-    mounts(text).is_ok_and(|mounts| mounts.iter().all(|mount| mount.folder != point))
+/// Where a file is, whatever the mount that shows it.
+#[derive(PartialEq, Eq)]
+struct Place {
+    device: (u32, u32),
+    /// The path in the file system of the device, and nothing for its root folder. The kernel adds
+    /// `//deleted` to a folder that is gone.
+    path: Vec<u8>,
 }
 
 /// The mounts of one process.
@@ -101,17 +105,18 @@ impl List {
         &self.mounts[way[way.len() - 1]]
     }
 
-    /// The device of the path and its folder there, which say what a path shows. The ids of the mounts
-    /// say nothing: a mount of a path on itself shows the same files.
-    fn shown(&self, path: &[u8]) -> ((u32, u32), Vec<u8>) {
+    /// The place of the path, which says what the path shows. The ids of the mounts say nothing: a mount
+    /// of a path on itself shows the same files.
+    fn shown(&self, path: &[u8]) -> Place {
         let top = self.top(path);
+        let root = top.root.strip_suffix(b"/").unwrap_or(&top.root);
         let below = path.strip_prefix(&top.folder[..]).unwrap_or(path);
-        let parts = [&top.root[..], b"/", below].concat();
-        let parts: Vec<&[u8]> = parts
-            .split(|&c| c == b'/')
-            .filter(|p| !p.is_empty())
-            .collect();
-        (top.device, parts.join(&b'/'))
+        let below = below.strip_prefix(b"/").unwrap_or(below);
+        let slash: &[u8] = if below.is_empty() { b"" } else { b"/" };
+        Place {
+            device: top.device,
+            path: [root, slash, below].concat(),
+        }
     }
 }
 
@@ -121,8 +126,8 @@ enum Sort {
     /// The walk opens it.
     Walked,
     /// Nobody reads it, and the scan says so: a local disk with another file system, an automount with
-    /// nothing on it, and a FUSE mount. An account that is not root can put a FUSE mount on a folder of
-    /// its own, and so hide the files below it.
+    /// nothing on it, and a FUSE mount, both outside `/proc` and `/sys`. An account that is not root can
+    /// put a FUSE mount on a folder of its own, and so hide the files below it.
     Unread,
     /// It is left out: a network, a kernel or an image file system.
     LeftOut,
@@ -135,9 +140,8 @@ fn sort(mount: &Mount) -> Sort {
     if WALKED.contains(&kind) {
         Sort::Walked
     } else if kind == b"autofs" && !of_kernel
+        || (kind == b"fuse" || kind.starts_with(b"fuse.")) && !of_kernel
         || kind == b"bcachefs"
-        || kind == b"fuse"
-        || kind.starts_with(b"fuse.")
         || mount.device.0 != 0 && !IMAGES.contains(&kind)
     {
         Sort::Unread
@@ -151,10 +155,13 @@ pub(super) struct Mounts {
     own: List,
     /// The mount points that the walk opens, in the order of the list with `/` first.
     pub(super) walked: Vec<Vec<u8>>,
+    /// The place of each of them.
+    places: Vec<Place>,
     /// The mount points that nobody read, each once.
     pub(super) unread: Vec<Vec<u8>>,
     /// The paths that the walk of the folder above never looks up.
     pub(super) apart: HashSet<Vec<u8>>,
+    excluded: Vec<Vec<u8>>,
 }
 
 impl Mounts {
@@ -170,8 +177,10 @@ impl Mounts {
         let mut found = Self {
             own,
             walked: vec![b"/".to_vec()],
+            places: Vec::new(),
             unread: Vec::new(),
             apart: HashSet::new(),
+            excluded: excluded.iter().map(|path| path.to_vec()).collect(),
         };
         if target.is_none() {
             found.unread.push(TARGET_LIST.to_vec());
@@ -196,7 +205,90 @@ impl Mounts {
         {
             found.unread.push(b"/".to_vec());
         }
+        let places = found.walked.iter().map(|point| found.own.shown(point));
+        found.places = places.collect();
         Ok(found)
+    }
+
+    /// Every path under which the walk meets the file at `path`, this one included. A bind mount shows
+    /// a folder at two paths, and so does a file system that is mounted twice.
+    pub(super) fn paths_of(&self, path: &[u8]) -> Vec<Vec<u8>> {
+        let mut paths = vec![path.to_vec()];
+        let place = self.own.shown(path);
+        // The path of a folder that is gone names no other file.
+        if place.path.windows(2).any(|two| two == b"//") {
+            return paths;
+        }
+        for (point, root) in self.walked.iter().zip(&self.places) {
+            if root.device != place.device {
+                continue;
+            }
+            let Some(below) = place.path.strip_prefix(&root.path[..]) else {
+                continue;
+            };
+            let other = match (&point[..], below) {
+                (_, []) => point.clone(),
+                (b"/", [b'/', ..]) => below.to_vec(),
+                (_, [b'/', ..]) => [point, below].concat(),
+                _ => continue,
+            };
+            if self.is_met(point, &other) && !paths.contains(&other) {
+                paths.push(other);
+            }
+        }
+        paths
+    }
+
+    /// Whether the walk of the mount at `point` comes to the path below it. It leaves out what another
+    /// mount hides, and the excluded paths.
+    fn is_met(&self, point: &[u8], path: &[u8]) -> bool {
+        let mut below = steps(path).filter(|step| step.len() > point.len());
+        !below.any(|step| self.apart.contains(step))
+            && !self.excluded.iter().any(|e| is_within(path, e))
+    }
+
+    /// Whether a mount that the walk did not find is gone, by a new list of the mounts, such as the
+    /// folder of a user who logged out during the walk. A list of another form says nothing. A mount
+    /// that moved to another path is not gone.
+    pub(super) fn has_ended(&self, text: &[u8], point: &[u8]) -> bool {
+        let old = self.own.top(point);
+        let is_old = |new: &Mount| {
+            new.folder == point
+                || (new.id, new.device, &new.root) == (old.id, old.device, &old.root)
+        };
+        mounts(text).is_ok_and(|new| !new.iter().any(is_old))
+    }
+
+    /// The mounts that the walk opens whose files can show at a second path.
+    fn shared(&self) -> impl Iterator<Item = &Vec<u8>> {
+        let is_shared = |place: &Place| {
+            let same = self.places.iter().filter(|p| p.device == place.device);
+            same.count() > 1
+        };
+        let walked = self.walked.iter().zip(&self.places);
+        walked
+            .filter(move |(_, place)| is_shared(place))
+            .map(|(point, _)| point)
+    }
+
+    /// The mounts of [`Self::shared`] that are not the same any more, by a new list of the mounts. The
+    /// walk can have left out a line because the file has another path there. `None` stands for a list
+    /// that cannot be read.
+    pub(super) fn changed(&self, new: impl FnOnce() -> Option<Vec<u8>>) -> Vec<Vec<u8>> {
+        if self.shared().next().is_none() {
+            return Vec::new();
+        }
+        let new = new().and_then(|text| List::new(&text).ok());
+        let is_same = |point: &[u8]| {
+            let old = self.own.top(point);
+            new.as_ref().is_some_and(|new| {
+                let now = new.top(point);
+                (now.id, &now.folder) == (old.id, &old.folder)
+                    && new.shown(point) == self.own.shown(point)
+            })
+        };
+        let changed = self.shared().filter(|point| !is_same(point));
+        changed.cloned().collect()
     }
 
     fn add(&mut self, point: Vec<u8>, target: Option<&List>) {
@@ -214,12 +306,16 @@ impl Mounts {
         }
         let top = self.own.top(&point);
         let visible = top.folder == point;
-        // The files of a mount below another one, unless both show the same ones.
+        // The files of a mount below another one, unless both show the same ones. The files of a covered
+        // `tmpfs` have no path and end with the next start, so they do not count when the walk reads what
+        // the path shows. Debian 13 has a `tmpfs` at `/tmp`, which each later mount there covers.
+        let reads = sort(top) == Sort::Walked || top.folder == b"/";
         let covered = self.own.mounts.iter().any(|mount| {
             mount.folder == point
                 && mount.id != top.id
                 && sort(mount) != Sort::LeftOut
                 && mount.kind != b"autofs"
+                && !(reads && mount.kind == b"tmpfs")
                 && !(visible && (mount.device, &mount.root) == (top.device, &top.root))
         });
         let passes = self.passes(&point);

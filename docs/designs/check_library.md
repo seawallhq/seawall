@@ -1829,14 +1829,27 @@ So each path is one word, no name can look like another line, and two odd paths 
 
 **The mounts.** The helper reads `/proc/self/mountinfo` and walks `/` first, whatever its type, then the other mounts in the order of that file.
 It walks a mount whose type is `ext2`, `ext3`, `ext4`, `xfs`, `btrfs`, `f2fs`, `zfs`, `tmpfs` or `vfat`.
-A bind mount is walked under each of its paths, because the classes `log_file` and `home_file` depend on the path.
+A bind mount and a file system that is mounted twice are walked under each of their paths.
+The classes `log_file`, `system_program`, `system_library` and `home_file` depend on the path.
+But one file has one line in a class, so that no check counts it twice.
+The helper finds the other paths of a file from the device and the root folder of each mount.
+A path that the walk does not reach does not count.
+The line has the shortest path that belongs to the class, and the first by name when two are equally long.
+For `setuid`, a path that a package lists comes first.
+So a second path never shows a program of a package as one without a package.
 Network, kernel and image file systems are left out and have no line, so a `complete` scan says nothing about them.
 These mounts are `unread`:
 
 *   A mount of a listed type that cannot be opened, that another mount covers, or that lies below a mount where a look can hang.
+    A covered `tmpfs` is not `unread` when the walk reads the mount that covers it.
+    Debian 13 has a `tmpfs` at `/tmp`, and a disk that is mounted there later covers it until the server restarts.
+    The files in the `tmpfs` then have no path, and the restart removes them.
+    Only a program that had one of them or its folder open still reaches them.
+    A `complete` scan says nothing about them.
+    A covered disk stays `unread`, because its files come back.
 *   A mount of another type on a block device, except `squashfs` and `iso9660`, and any `bcachefs`: a local disk that nobody read.
 *   An `autofs` mount with nothing mounted on it, outside `/proc` and `/sys`.
-*   A FUSE mount, of the type `fuse` or `fuse.<name>`.
+*   A FUSE mount, of the type `fuse` or `fuse.<name>`, outside `/proc` and `/sys`.
     An account without root can put one on a folder of its own and so hide the local files below it.
 *   A path where process 1 has another device or folder mounted than the helper sees, unless its type there is left out.
     When the mounts of process 1 cannot be read, `/proc/1/mountinfo` is `unread`.
@@ -1849,7 +1862,9 @@ It does not cover a mount that appears after the helper has read the list, or a 
 **The walk.** The helper opens folders only, with no link on the path and no mount crossed.
 It takes the metadata of a folder from its descriptor, and that of any other entry without following a link.
 An entry that goes away during the walk is no error.
-Neither is a mount that is gone: when its folder is missing, the helper reads the list of the mounts again, and the mount is `unread` only when it is still there.
+Neither is a mount that is gone: when its folder is missing, the helper reads the list of the mounts again, and the mount is `unread` only when it is still there or at another path.
+After the walk, the helper reads the list once more when two mounts share a device.
+Each of these mounts that changed is `unread`, because a line can be missing that counted on its path.
 It lowers its CPU priority to the lowest with `setpriority` and its I/O class to idle with `ionice` [Assumption A10].
 
 **The package of a setuid file.** The package is the one whose `/var/lib/dpkg/info/*.list` has the path, such as `passwd` or `libc6:amd64`.
@@ -1883,7 +1898,7 @@ A check on a field of the lines is never `clean` when `count` is larger than the
 
 The last line is `complete`, or `incomplete` with the first of these reasons that holds:
 
-1.  `deadline`: the scan did not end within 240 seconds, the time of its programs included.
+1.  `deadline`: the scan did not end within 240 seconds, the time of its programs and of the file lists of dpkg included.
 2.  `unreadable`: the class `unread` has a line.
 3.  `output_limit`: a line did not print because of the bytes of its class.
     A line that is left out for the 2000 does not count here.

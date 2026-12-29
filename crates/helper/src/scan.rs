@@ -192,7 +192,7 @@ fn scan_with(
         text("/etc/nsswitch.conf").as_deref(),
         machine.programs,
     )?;
-    let packages = Packages::new(&files, machine.programs, machine.limits.lists)?;
+    let packages = Packages::new(&files, machine.programs, machine.limits.lists, &time)?;
     let mut walk = Walk {
         machine,
         files: &files,
@@ -223,6 +223,22 @@ fn joined(folder: &[u8], name: &[u8]) -> Vec<u8> {
     [folder, slash, name].concat()
 }
 
+/// The class of a system file at the path.
+fn system_class(path: &[u8]) -> Option<&'static str> {
+    let in_folder_of = |id| {
+        let folders = patterns_of(id, Some(protocol::release::Family::Debian));
+        let mut folders = folders.unwrap_or_default().iter();
+        folders.any(|folder| is_within(path, folder.as_bytes()))
+    };
+    if in_folder_of("bin_dirs") {
+        Some("system_program")
+    } else if in_folder_of("lib_dirs") {
+        Some("system_library")
+    } else {
+        None
+    }
+}
+
 struct Walk<'a> {
     machine: &'a Machine<'a>,
     files: &'a Files<'a>,
@@ -246,6 +262,9 @@ impl Walk<'_> {
         self.find_homes();
         for mount in &mounts.walked {
             self.mount(mount);
+        }
+        for path in &mounts.changed(self.machine.own_mounts) {
+            self.unread(path);
         }
     }
 
@@ -291,10 +310,22 @@ impl Walk<'_> {
             || folder != b"/" && self.home_folder.as_deref() == Some(split(folder).0)
     }
 
-    /// Whether a new look at the mounts of this process finds none at the path, such as the folder of a
-    /// user who logged out during the walk.
+    /// Whether a new look at the mounts of this process shows that the mount is gone.
     fn has_ended(&self, point: &[u8]) -> bool {
-        (self.machine.own_mounts)().is_some_and(|text| mounts::is_gone(&text, point))
+        let text = (self.machine.own_mounts)();
+        text.is_some_and(|text| self.files.mounts.has_ended(&text, point))
+    }
+
+    /// Whether a file has its line of a class under this path. The walk meets a file once under each path
+    /// that shows it, and one file is one line: under the first of the paths that belong to the class,
+    /// by `rank`, then by length, then by name. `None` stands for a path that does not belong to it.
+    fn is_line_of<R: Ord>(&self, path: &[u8], rank: impl Fn(&[u8]) -> Option<R>) -> bool {
+        if rank(path).is_none() {
+            return false;
+        }
+        let paths = self.files.mounts.paths_of(path);
+        let ranked = paths.iter().filter_map(|p| Some((rank(p)?, p.len(), p)));
+        ranked.min().is_some_and(|(_, _, first)| first == path)
     }
 
     /// Walks the files of one mount. The folders wait in a list, the next one last, so the walk needs one
@@ -398,7 +429,7 @@ impl Walk<'_> {
         let kind = meta.known_kind();
         let all_can_write = meta.mode & 0o002 != 0;
         if kind == Some(Kind::Folder) {
-            if all_can_write && meta.mode & 0o1000 == 0 {
+            if all_can_write && meta.mode & 0o1000 == 0 && self.is_line_of(path, |_| Some(())) {
                 self.owned_line("sticky_missing", path, meta);
             }
             return;
@@ -408,27 +439,25 @@ impl Walk<'_> {
         if !is_file {
             return;
         }
-        if meta.mode & 0o6000 != 0 {
+        // The path that a package lists comes first, so that the file has its package and its state.
+        let has_none = |path: &[u8]| Some(!self.packages.has(path));
+        if meta.mode & 0o6000 != 0 && self.is_line_of(path, has_none) {
             self.setuid_line(path, meta);
         }
-        if all_can_write {
+        if all_can_write && self.is_line_of(path, |_| Some(())) {
             self.owned_line("world_writable", path, meta);
         }
-        let is_log = path.starts_with(b"/var/log/") && !LOGIN_LOGS.contains(&path);
-        if is_log && meta.mode & 0o777 & !0o640 != 0 {
+        let is_log = |path: &[u8]| {
+            (path.starts_with(b"/var/log/") && !LOGIN_LOGS.contains(&path)).then_some(())
+        };
+        if meta.mode & 0o777 & !0o640 != 0 && self.is_line_of(path, is_log) {
             self.owned_line("log_file", path, meta);
         }
-        if meta.mode & 0o022 != 0 || meta.uid != self.machine.root_id {
-            let in_folder_of = |id| {
-                let folders = patterns_of(id, Some(protocol::release::Family::Debian));
-                let mut folders = folders.unwrap_or_default().iter();
-                folders.any(|folder| is_within(path, folder.as_bytes()))
-            };
-            if in_folder_of("bin_dirs") {
-                self.owned_line("system_program", path, meta);
-            } else if in_folder_of("lib_dirs") {
-                self.owned_line("system_library", path, meta);
-            }
+        if (meta.mode & 0o022 != 0 || meta.uid != self.machine.root_id)
+            && let Some(class) = system_class(path)
+            && self.is_line_of(path, |p| (system_class(p) == Some(class)).then_some(()))
+        {
+            self.owned_line(class, path, meta);
         }
     }
 
@@ -467,9 +496,13 @@ impl Walk<'_> {
     }
 
     fn owner_lines(&mut self, path: &[u8], meta: &Meta) {
-        let dynamic = DYNAMIC_FOLDERS.iter().any(|f| is_within(path, f));
+        let mounts = self.files.mounts;
+        let is_dynamic = |id| {
+            let in_folder = |p: &Vec<u8>| DYNAMIC_FOLDERS.iter().any(|f| is_within(p, f));
+            DYNAMIC_IDS.contains(&id) && mounts.paths_of(path).iter().any(in_folder)
+        };
         let mut look = |database, id| {
-            if dynamic && DYNAMIC_IDS.contains(&id) {
+            if is_dynamic(id) {
                 return (false, false);
             }
             let name = self.owners.name(database, id, &self.time);
@@ -484,22 +517,31 @@ impl Walk<'_> {
         } else {
             return;
         };
+        if !self.is_line_of(path, |_| Some(())) {
+            return;
+        }
         let line = format!("{} {} {}", meta.uid, meta.gid, escape(path));
         self.answer.add(class, &[], &line);
     }
 
     /// The line of a file that is directly in a home folder.
     fn home_line(&mut self, path: &[u8], meta: &Meta, is_file: bool) {
-        let (folder, name) = split(path);
-        let trusts = HOME_FILES.iter().find(|(file, _)| *file == name);
-        let kind = match trusts {
-            Some((_, kind)) => *kind,
-            None if is_file && meta.mode & 0o002 != 0 && SHELL_FILES.contains(&name) => {
-                "dotfile_writable"
-            }
-            None => return,
+        let kind_of = |path: &[u8]| {
+            let (folder, name) = split(path);
+            let trusts = HOME_FILES.iter().find(|(file, _)| *file == name);
+            let kind = match trusts {
+                Some((_, kind)) => *kind,
+                None if is_file && meta.mode & 0o002 != 0 && SHELL_FILES.contains(&name) => {
+                    "dotfile_writable"
+                }
+                None => return None,
+            };
+            self.is_home(folder).then_some(kind)
         };
-        if !self.is_home(folder) {
+        let Some(kind) = kind_of(path) else {
+            return;
+        };
+        if !self.is_line_of(path, |p| (kind_of(p) == Some(kind)).then_some(())) {
             return;
         }
         let owner = self.name(Database::Passwd, meta.uid);

@@ -61,8 +61,9 @@ pub fn lines() -> Vec<String> {
             // Every account can read the first one, and only root the second one.
             Fact::Sysctl => vec!["net.ipv4.ip_forward".into(), "vm.mmap_rnd_bits".into()],
             Fact::SysctlPersisted => vec!["vm.seawall_range".into()],
-            // The files of these folders change between two walks.
-            Fact::Scan => vec!["/home /root /run /tmp /var".into()],
+            // The files of these folders change between two walks. The second disk of a machine shows
+            // some of them below `/mnt` too.
+            Fact::Scan => vec!["/home /mnt /root /run /tmp /var".into()],
             _ => vec![String::new()],
         };
         let line = |id: String| format!("{} {id}", fact.name()).trim_end().to_string();
@@ -111,24 +112,25 @@ const PLANTED: [(&str, &str); 18] = [
     ("root_path", "/tmp/seawall-range-path directory 1777 "),
     ("accounts", " 0751 "),
     (
-        "scan /home /root /run /tmp /var",
+        "scan /home /mnt /root /run /tmp /var",
         "setuid 4755 root root passwd verified /usr/bin/passwd\n",
     ),
 ];
 
-/// The two paths of one file that everyone can write: `plant.sh` mounts its folder at a second place.
-const WALKED_TWICE: [&str; 2] = [
-    "world_writable 0666 root root /srv/seawall-range/one/open",
-    "world_writable 0666 root root /srv/seawall-range/two/open",
+/// The lines of a file and a folder that have two paths. `plant.sh` mounts the folder of the first one at a
+/// second place, over a `tmpfs`. The second one is on the second disk, on a machine with `/tmp` there.
+const AT_TWO_PATHS: [&str; 2] = [
+    "world_writable 0666 root root /srv/seawall-range/one/seawall-range-open",
+    "sticky_missing 0777 root root /tmp/seawall-range-path",
 ];
 
-/// Checks a scan of the whole machine: it is complete, and the file of [`WALKED_TWICE`] has each of its
-/// paths once.
+/// Checks a scan of the whole machine: it is complete, and each name of [`AT_TWO_PATHS`] has its one line.
 pub fn whole_scan(value: &str) -> Result<(), String> {
-    for line in WALKED_TWICE {
-        let count = value.lines().filter(|l| *l == line).count();
-        if count != 1 {
-            return Err(format!("scan: {count} times the line {line:?}"));
+    for line in AT_TWO_PATHS {
+        let name = &line[line.rfind('/').unwrap_or_default()..];
+        let found: Vec<&str> = value.lines().filter(|l| l.ends_with(name)).collect();
+        if found != [line] {
+            return Err(format!("scan: {found:?} and not only {line:?}"));
         }
     }
     match value.lines().last() {
@@ -717,16 +719,18 @@ mod tests {
         }
     }
 
-    /// The fault: the walk crosses the mount from its parent, so a file prints twice under one path, or
-    /// the scan is cut.
+    /// The fault: a file with two paths prints twice or not at all, or the scan is cut.
     #[test]
-    fn a_scan_that_crosses_a_mount_fails() {
-        let [one, two] = WALKED_TWICE;
+    fn a_scan_that_counts_a_file_twice_fails() {
+        let [one, two] = AT_TWO_PATHS;
         let scan = |lines: &[&str]| whole_scan(&lines.join("\n"));
         assert_eq!(scan(&[one, two, "complete"]), Ok(()));
+        let other = &one.replace("/one/", "/two/");
         for bad in [
             &[one, "complete"][..],
             &[one, two, two, "complete"],
+            &[one, other, two, "complete"],
+            &[other, two, "complete"],
             &[one, two, "incomplete unreadable"],
         ] {
             assert!(scan(bad).is_err(), "{bad:?}");

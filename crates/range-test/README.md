@@ -515,9 +515,12 @@ The case then puts the new way in back and checks it as in step 1 of `way-in`, a
     journald can archive a journal file between the two batches, so the case leaves out an archived file that only one answer names.
     When all 3 comparisons fail, the error gives the first difference of each.
     The batch asks for a `scan` without the folders whose files change all the time, such as `/var`.
+    It also leaves out `/mnt`, where the second disk shows some of these files again.
     Last, the case prints a `scan` of the whole machine to the log.
     It must end with `complete`.
-    A planted file is in a folder that is mounted at two paths, and it must have one line for each path.
+    A planted file is in a folder that is mounted at two paths, and it must have one line.
+    The second mount covers a `tmpfs`, as a disk at `/tmp` does on Debian 13.
+    The planted folder in `/tmp` must have one line too, also on a machine with `/tmp` on its second disk.
 2.  A script asks the file reader for paths that it must refuse, such as `/etc/security/opasswd`, a host key and a link.
     It also calls the SSH reader and the firewall reader, with paths and words that they must refuse.
     Each program run of the two must work.
