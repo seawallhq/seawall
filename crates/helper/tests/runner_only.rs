@@ -80,7 +80,7 @@ const SHARED_WRITERS: [&str; 2] = ["remove_file", "sync_dir"];
 const MODE_WRITERS: [&str; 2] = ["open_lock", "private_umask"];
 
 /// The functions of `fsops` that change nothing. They are free.
-const READS: [&str; 45] = [
+const READS: [&str; 49] = [
     "check_owned_dir",
     "entry_at_mount",
     "exists",
@@ -89,6 +89,7 @@ const READS: [&str; 45] = [
     "glob",
     "glob_existing",
     "has_entry",
+    "has_sign",
     "is_dir_no_follow",
     "is_directory",
     "is_executable",
@@ -104,6 +105,7 @@ const READS: [&str; 45] = [
     "list_owned_dir",
     "list_parts",
     "lock",
+    "lock_behind_signs",
     "lock_is_free",
     "lock_within",
     "look_no_links",
@@ -113,6 +115,7 @@ const READS: [&str; 45] = [
     "mount_list",
     "null_stdin",
     "open_no_follow",
+    "put_sign",
     "read_config",
     "read_config_max",
     "read_link",
@@ -125,6 +128,7 @@ const READS: [&str; 45] = [
     "resolve",
     "stamp",
     "stat_meta",
+    "take_sign_away",
     "temporary_name",
 ];
 
@@ -136,7 +140,26 @@ const ALLOWED: &[(&str, &[&str], &[&str])] = &[
     (
         "helper/src/fsops.rs",
         &["process"],
-        &["rustix :: process :: umask"],
+        &[
+            "rustix :: process :: umask",
+            // The sign of a run that waits for the lock.
+            "rustix :: process :: Flock :: from",
+            "rustix :: process :: FlockType",
+            "rustix :: process :: fcntl_getlk",
+        ],
+    ),
+    // The filter of the SSH fix tries three calls on its own process, which it then may not make.
+    (
+        "helper/src/filter.rs",
+        &["fs", "process", "rustix"],
+        &[
+            "use rustix :: fs :: FlockOperation",
+            "use rustix :: io :: Errno",
+            "use rustix :: process :: {",
+            "std :: fs :: File :: open",
+            "rustix :: fs :: flock",
+            "rustix :: fs :: fcntl_lock",
+        ],
     ),
     ("helper/src/fsops.rs", &TARGET_WRITERS, &["*"]),
     ("helper/src/fsops.rs", &STATE_WRITERS, &["*"]),

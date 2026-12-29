@@ -1,5 +1,5 @@
 //! The helper's direct dependencies are the ones that docs/designs/check_library.md, "The Rust
-//! helper", "Code rules", allows: `protocol`, `rustix`, `sha2` and `ed25519-dalek`. The helper's
+//! helper", "Code rules", allows: `protocol`, `rustix`, `seccompiler`, `sha2` and `ed25519-dalek`. The helper's
 //! code reaches `ed25519-dalek` through `protocol`, so `helper` names it only as a dev-dependency,
 //! which signs the blocks of its unit tests. The test reads
 //! `cargo metadata --no-deps`, so nothing is downloaded, with a small JSON reader of its own,
@@ -10,7 +10,7 @@
 use std::collections::BTreeMap;
 use std::process::Command;
 
-const ALLOWED: [&str; 4] = ["protocol", "rustix", "sha2", "ed25519-dalek"];
+const ALLOWED: [&str; 5] = ["protocol", "rustix", "seccompiler", "sha2", "ed25519-dalek"];
 
 /// A JSON value.
 #[derive(Debug)]
@@ -218,7 +218,7 @@ fn only_the_allowed_direct_dependencies() {
         names.push(name.to_string());
     }
     // The test reads the real list: the dependencies of this task are in it.
-    for name in ["protocol", "rustix", "sha2"] {
+    for name in ["protocol", "rustix", "seccompiler", "sha2"] {
         assert!(names.iter().any(|n| n == name), "{name} missing: {names:?}");
     }
 }

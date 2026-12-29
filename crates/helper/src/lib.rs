@@ -31,6 +31,8 @@ mod family;
 #[cfg(target_os = "linux")]
 mod files;
 #[cfg(target_os = "linux")]
+pub mod filter;
+#[cfg(target_os = "linux")]
 pub mod fsops;
 #[cfg(target_os = "linux")]
 pub mod inspect;

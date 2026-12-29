@@ -27,9 +27,11 @@
 #
 # The filter closes the calls that send a signal, that slow another process down, and those of shared
 # memory and queues, because their checks look at the user id. It closes io_uring, whose work passes no
-# filter. Two ways to another process stay. fcntl(F_SETOWN) can send a signal to every
-# process, and prlimit can change the limits of a process of root. The filter cannot tell them from calls
-# that every program needs.
+# filter. Some calls have other uses that every program needs, such as fcntl and prlimit. The helper closes
+# the uses that reach another process with a filter of its own. It sets that one before it reads the
+# request, and the programs that it starts keep it. The same filter refuses every new lock on a file.
+# So the helper takes its own lock first, and a call waits for it before the request is read, at most 60
+# seconds.
 #
 # It has the network for a ListenAddress with a host name. BindLogSockets=no keeps the sockets of the
 # journal of systemd 257 out. Older versions log that they do not know it, and have no such sockets there.

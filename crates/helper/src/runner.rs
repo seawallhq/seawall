@@ -37,7 +37,7 @@ use crate::saved::Saved;
 use crate::signature::{RealSigEnv, SigEnv};
 use crate::tries;
 use crate::way_in::{self, Guarded};
-use crate::write::{LOAD_LOCK_WAIT, LOCK_WAIT, RULESET_LOCK_WAIT};
+use crate::write::{FirstLock, LOAD_LOCK_WAIT, LOCK_WAIT, RULESET_LOCK_WAIT};
 
 /// What the write modes need from the machine, the checks of a signed plan included.
 pub trait Target: SigEnv {
@@ -87,6 +87,8 @@ pub trait Target: SigEnv {
     fn mounts(&self) -> Option<String>;
     /// The longest wait for the locks of a mode, the timer's own reverse left out, [`LOCK_WAIT`].
     fn lock_wait(&self) -> Duration;
+    /// The first lock, when this process asked for it before the write mode ([`FirstLock`]).
+    fn first_lock(&self) -> Option<&FirstLock>;
     /// The longest wait of `load-tables` for its lock, [`LOAD_LOCK_WAIT`].
     fn load_lock_wait(&self) -> Duration;
     /// The longest wait of `load-ruleset` for its lock, [`RULESET_LOCK_WAIT`].
@@ -107,6 +109,8 @@ pub struct RealTarget {
     /// The kind of the fix when this process runs in a fix service with limits or in the service of its
     /// undo, which cannot reach systemd.
     limited: Option<Kind>,
+    /// The first lock, when this process had to take it before it read a request.
+    first_lock: Option<FirstLock>,
 }
 
 impl RealTarget {
@@ -120,7 +124,14 @@ impl RealTarget {
                 RealHost::new()
             },
             limited,
+            first_lock: None,
         }
+    }
+
+    /// The same machine, for a process that asked for the first lock already.
+    pub fn with_first_lock(mut self, lock: FirstLock) -> Self {
+        self.first_lock = Some(lock);
+        self
     }
 }
 
@@ -217,6 +228,10 @@ impl Target for RealTarget {
 
     fn lock_wait(&self) -> Duration {
         LOCK_WAIT
+    }
+
+    fn first_lock(&self) -> Option<&FirstLock> {
+        self.first_lock.as_ref()
     }
 
     fn load_lock_wait(&self) -> Duration {

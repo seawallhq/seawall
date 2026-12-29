@@ -168,6 +168,10 @@ enum LockWait {
     /// `apply`, `confirm` and every other `reverse`: [`Target::lock_wait`] from this moment on, for
     /// both locks together.
     Mode(Instant),
+    /// The service of the SSH fix, which has read no request yet: the same time, and it goes behind every
+    /// other run. A client that connects and sends nothing holds the lock for the time of a request, so
+    /// without this such clients could keep an undo out again and again.
+    NothingRead(Instant),
 }
 
 /// Takes an exclusive lock on `fd`, the open file `path`. A run whose wait ends exits
@@ -183,6 +187,9 @@ fn wait_for_lock(
         LockWait::Timer => fsops::lock(fd).map(|()| true),
         LockWait::Mode(start) => {
             fsops::lock_within(fd, target.lock_wait().saturating_sub(start.elapsed()))
+        }
+        LockWait::NothingRead(start) => {
+            fsops::lock_behind_signs(fd, target.lock_wait().saturating_sub(start.elapsed()))
         }
     };
     match locked {
@@ -216,12 +223,51 @@ fn writable(dir: &Path, code: i32) -> Result<(), Failure> {
 /// Takes the first lock ([`lock_path`]), so that a reverse started by the timer and a confirm or a
 /// manual reverse never run at the same time: the shell's `take_lock`. The caller keeps the
 /// descriptor, and with it the lock, until it returns to `main`, which exits.
-fn take_lock(target: &dyn Target, wait: LockWait) -> Result<OwnedFd, Failure> {
+///
+/// `None` when this process holds the lock already. One that asked for it in vain does not ask again.
+fn take_lock(target: &dyn Target, wait: LockWait) -> Result<Option<OwnedFd>, Failure> {
+    match target.first_lock() {
+        None => new_lock(target, wait).map(Some),
+        Some(FirstLock(asked)) => asked.as_ref().map(|_| None).map_err(Failure::clone),
+    }
+}
+
+/// The first lock of a process that takes it before it reads a request, or why it did not get it. The
+/// SSH fix and its undo do so, because their filter then refuses every lock ([`crate::filter`]).
+///
+/// The process keeps the lock until it ends, also when it refuses the request.
+pub struct FirstLock(Result<OwnedFd, Failure>);
+
+impl FirstLock {
+    /// Asks for the lock of `target`. With `timer`, the wait has no limit, because nothing starts an undo
+    /// again.
+    pub fn take(target: &dyn Target, timer: bool) -> Self {
+        let wait = if timer {
+            LockWait::Timer
+        } else {
+            LockWait::NothingRead(Instant::now())
+        };
+        Self(new_lock(target, wait))
+    }
+}
+
+/// Opens the file of the first lock and waits for the lock. Every run that has its whole request puts a sign on
+/// the file for the time of the wait, so the service of the SSH fix goes behind it. No other place of
+/// the helper opens and closes this file during the wait, which would take the sign away.
+fn new_lock(target: &dyn Target, wait: LockWait) -> Result<OwnedFd, Failure> {
     let path = lock_path(target);
     let Ok(fd) = fsops::open_lock(&path) else {
         return quit(EXIT_CANNOT, format!("cannot open {}", path.display()));
     };
-    wait_for_lock(target, &fd, &path, wait)?;
+    let sign = !matches!(wait, LockWait::NothingRead(_));
+    if sign {
+        fsops::put_sign(&fd);
+    }
+    let held = wait_for_lock(target, &fd, &path, wait);
+    if sign {
+        fsops::take_sign_away(&fd);
+    }
+    held?;
     Ok(fd)
 }
 
@@ -699,8 +745,8 @@ struct WriteMode<'a> {
     timer_run: bool,
     /// The wait that is left for the second lock.
     wait: LockWait,
-    /// The first lock.
-    _lock: OwnedFd,
+    /// The first lock, unless the process took it before.
+    _lock: Option<OwnedFd>,
 }
 
 /// The reason of a plan with no saved state in any kind.
@@ -1481,6 +1527,7 @@ mod tests {
         /// Whether the guard makes the next call.
         asked: Cell<bool>,
         wait: Duration,
+        first_lock: Option<FirstLock>,
         load_wait: Duration,
         ruleset_wait: Duration,
         /// The pauses that the helper asked for. None of them takes time.
@@ -1648,6 +1695,7 @@ mod tests {
                 guard: None,
                 asked: Cell::new(false),
                 wait: Duration::from_millis(300),
+                first_lock: None,
                 load_wait: Duration::from_millis(300),
                 ruleset_wait: Duration::from_millis(300),
                 pauses: RefCell::new(Vec::new()),
@@ -2034,6 +2082,10 @@ mod tests {
 
         fn lock_wait(&self) -> Duration {
             self.wait
+        }
+
+        fn first_lock(&self) -> Option<&FirstLock> {
+            self.first_lock.as_ref()
         }
 
         fn load_lock_wait(&self) -> Duration {
@@ -3485,6 +3537,182 @@ mod tests {
         drop(held);
         // The lock is free again: the run goes on to the next check.
         assert_eq!(confirm(&fake, P), fail(1, "no applied step for p1"));
+    }
+
+    /// The fault: the service of the SSH fix, whose filter refuses every new lock, asks for one more. Its
+    /// own lock keeps every other run out, also one of the same process.
+    #[test]
+    fn a_mode_uses_the_lock_that_its_process_took_first() {
+        let mut fake = Fake::new("lock-first").fact("ssh_password_login", &["disabled"]);
+        std::fs::create_dir(fake.state()).unwrap();
+        let path = lock_path(&fake);
+        fake.first_lock = Some(FirstLock::take(&fake, false));
+        assert_eq!(fsops::lock_is_free(&path).ok(), Some(false));
+        assert_eq!(apply_ssh(&fake, Some(300)), Ok(()));
+        assert_eq!(undo(&fake, Kind::Ssh, P), Ok(()));
+        // The lock lasts longer than the mode.
+        assert_eq!(fsops::lock_is_free(&path).ok(), Some(false));
+        fake.first_lock = None;
+        // A program that another test starts at this moment has a copy of the descriptor for a short time.
+        let next = fsops::open_lock(&path).unwrap();
+        assert!(fsops::lock_within(&next, Duration::from_secs(20)).unwrap());
+    }
+
+    /// The fault: a service that did not get the lock changes something, asks again, or leaves the plan
+    /// usable. A `cancel` needs no lock, so it must still work.
+    #[test]
+    fn a_process_without_its_first_lock_only_uses_plans_up() {
+        let mut fake = Fake::new("lock-first-held");
+        std::fs::create_dir(fake.state()).unwrap();
+        let path = lock_path(&fake);
+        let held = hold(&path);
+        fake.first_lock = Some(FirstLock::take(&fake, false));
+        drop(held);
+        let held = fail(1, &lock_reason(&path));
+        assert_eq!(confirm(&fake, P), held);
+        assert_eq!(reverse(&fake, P), held);
+        let step = StepType::SshDisablePasswordLogin;
+        let input = signed(Some(300));
+        assert_eq!(cancel(&fake, step, &[], P, Some(300), &input), Ok(()));
+        assert!(nonce_file(&fake).exists());
+        std::fs::remove_file(nonce_file(&fake)).unwrap();
+        assert_eq!(apply(&fake, step, &[], P, Some(300), &input), held);
+        assert!(nonce_file(&fake).exists());
+        assert!(!fake.saved().exists());
+    }
+
+    /// The variable that makes [`silent_clients_let_one_wait_pass_at_most`] one of the other processes, and
+    /// the folder of the lock file. A process does not see its own sign, so the test needs others.
+    const PART: &str = "SEAWALL_TEST_LOCK_PART";
+    const FOLDER: &str = "SEAWALL_TEST_LOCK_FOLDER";
+
+    /// Starts this test again as another process with one part.
+    fn other(part: &str, folder: &Path) -> std::process::Child {
+        std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "write::tests::silent_clients_let_one_wait_pass_at_most",
+            ])
+            .env(PART, part)
+            .env(FOLDER, folder)
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::null())
+            .spawn()
+            .unwrap()
+    }
+
+    /// What another process does until its standard input ends or its part is over.
+    fn play(part: &str, folder: &Path) {
+        let path = folder.join(".lock");
+        let fd = fsops::open_lock(&path).unwrap();
+        let long = Duration::from_secs(60);
+        let count = || {
+            let mut file = std::fs::OpenOptions::new();
+            let file = file.append(true).create(true).open(folder.join("holds"));
+            let mut file = file.unwrap();
+            std::io::Write::write_all(&mut file, b"x").unwrap();
+        };
+        // A test that failed leaves no process for long.
+        let start = Instant::now();
+        let over = || folder.join("over").exists() || start.elapsed() >= long;
+        match part {
+            // Connects again and again and sends nothing.
+            "client" => {
+                while !over() {
+                    if fsops::lock_behind_signs(&fd, Duration::from_millis(200)).unwrap() {
+                        count();
+                        std::thread::sleep(Duration::from_millis(10));
+                        rustix::fs::flock(&fd, rustix::fs::FlockOperation::Unlock).unwrap();
+                    }
+                }
+            }
+            // Holds the lock until it sees a sign, and looks whether the sign goes away after that.
+            "holder" => {
+                assert!(fsops::lock_within(&fd, long).unwrap());
+                count();
+                while !fsops::has_sign(&fd) {
+                    assert!(start.elapsed() < Duration::from_secs(20), "no sign");
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                rustix::fs::flock(&fd, rustix::fs::FlockOperation::Unlock).unwrap();
+                while !over() {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                assert!(!fsops::has_sign(&fd));
+                assert!(!fsops::lock_within(&fd, Duration::ZERO).unwrap());
+            }
+            _ => {
+                fsops::put_sign(&fd);
+                count();
+                let _ = std::io::Read::read(&mut std::io::stdin(), &mut [0]);
+            }
+        }
+    }
+
+    /// The fault: clients that connect to the socket of the SSH fix and send nothing keep an undo out. After
+    /// an undo has put its sign, at most the one client that holds the lock already goes before it. Also a
+    /// sign that a run does not put, that stays, or that makes a service wait for ever.
+    #[test]
+    fn silent_clients_let_one_wait_pass_at_most() {
+        if let (Ok(part), Some(folder)) = (std::env::var(PART), std::env::var_os(FOLDER)) {
+            return play(&part, Path::new(&folder));
+        }
+        let mut fake = Fake::new("lock-signs");
+        fake.wait = Duration::from_secs(60);
+        let folder = fake.state();
+        std::fs::create_dir(&folder).unwrap();
+        let path = lock_path(&fake);
+        let holds = || std::fs::read(folder.join("holds")).map_or(0, |x| x.len());
+        let until = |many: usize| {
+            while holds() < many {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        };
+        let clean = || {
+            let _ = std::fs::remove_file(folder.join("holds"));
+            let _ = std::fs::remove_file(folder.join("over"));
+        };
+        let end = |mut others: Vec<std::process::Child>| {
+            std::fs::write(folder.join("over"), "").unwrap();
+            for other in &mut others {
+                assert!(other.wait().unwrap().success());
+            }
+            clean();
+        };
+
+        let clients: Vec<_> = (0..4).map(|_| other("client", &folder)).collect();
+        until(4);
+        for _ in 0..20 {
+            let fd = fsops::open_lock(&path).unwrap();
+            fsops::put_sign(&fd);
+            let before = holds();
+            fsops::lock(&fd).unwrap();
+            let more = holds() - before;
+            assert!(more <= 1, "{more} clients came first");
+            fsops::take_sign_away(&fd);
+            drop(fd);
+            until(before + more + 1);
+        }
+        end(clients);
+
+        // An undo and every other run that has its request put a sign for the time of their wait.
+        for wait in [LockWait::Timer, LockWait::Mode(Instant::now())] {
+            let holder = other("holder", &folder);
+            until(1);
+            let held = new_lock(&fake, wait).unwrap();
+            end(vec![holder]);
+            drop(held);
+        }
+
+        // A service that has read nothing goes behind a sign, and its wait still ends. Two signs do not wait
+        // for each other.
+        let signer = other("signer", &folder);
+        until(1);
+        fake.wait = Duration::from_millis(300);
+        assert!(new_lock(&fake, LockWait::NothingRead(Instant::now())).is_err());
+        fake.wait = Duration::from_secs(20);
+        assert!(new_lock(&fake, LockWait::Mode(Instant::now())).is_ok());
+        end(vec![signer]);
     }
 
     #[test]

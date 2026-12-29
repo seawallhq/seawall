@@ -711,6 +711,9 @@ impl Write for Output<'_> {
 /// `serve <service>`: reads one request from `stream` within `wait`, runs it and sends the answer.
 /// `uid` is the client of the journal lines ([`client_uid`]).
 ///
+/// `ready` runs after the hello and before the first byte of the request is read. It can take longer than
+/// [`HELLO_WAIT`]. A reason from it ends the call as [`refuse`] does.
+///
 /// The journal gets `call <service> uid=<uid> <word>...` before the run, so the line is there also when
 /// systemd ends the run, and `exit <service> uid=<uid> <code>` after it. A request that cannot be read
 /// gets one line `refused <service> uid=<uid> <reason>` in their place. A cut request gets no answer.
@@ -720,6 +723,7 @@ pub fn serve(
     wait: Duration,
     stream: &UnixStream,
     journal: &mut dyn Write,
+    ready: &mut dyn FnMut() -> Result<(), String>,
     perform: Run<'_>,
 ) {
     let mut note = |what: &str, text: &str| note(journal, service, uid, what, text);
@@ -728,6 +732,10 @@ pub fn serve(
         stream,
         kind: Frame::Err,
     };
+    if let Err(reason) = ready() {
+        note("refused", &reason);
+        return finish(stream, fail(&mut err, EXIT_CANNOT, &reason));
+    }
     let request = read_request(&mut Until {
         stream,
         end: Instant::now() + wait,
@@ -1021,7 +1029,15 @@ mod tests {
                 ran = Some((command.clone(), bytes.len()));
                 0
             };
-        serve(service, "995", wait, &server, &mut journal, &mut run);
+        serve(
+            service,
+            "995",
+            wait,
+            &server,
+            &mut journal,
+            &mut || Ok(()),
+            &mut run,
+        );
         drop(server);
         sender.join().unwrap();
         let mut answer = Vec::new();
@@ -1342,6 +1358,43 @@ mod tests {
         assert_eq!(journal, format!("refused files uid=994 {reason}\n"));
     }
 
+    /// The fault: the service reads a request before it holds the lock and the filter, runs one when it
+    /// cannot get them, or keeps the front waiting for the hello.
+    #[test]
+    fn a_service_reads_no_request_before_it_is_ready() {
+        let (mut client, server) = UnixStream::pair().unwrap();
+        client.write_all(&request(&PLAN, b"plan")).unwrap();
+        let (reason, mut journal) = ("sandbox_missing: flock is allowed", Vec::new());
+        let mut ready = || {
+            assert!(matches!(read_frame(&mut &client), Ok((Frame::Hello, _))));
+            Err(reason.to_string())
+        };
+        let mut run = |_: &Command, _: &mut dyn Read, _: &mut dyn Write, _: &mut dyn Write| {
+            panic!("the request ran");
+        };
+        let service = Service::Fix(Kind::Ssh);
+        serve(
+            service,
+            "995",
+            LONG,
+            &server,
+            &mut journal,
+            &mut ready,
+            &mut run,
+        );
+        let mut left = Vec::new();
+        server.set_nonblocking(true).unwrap();
+        let _ = (&server).read_to_end(&mut left);
+        assert_eq!(left, request(&PLAN, b"plan"), "a byte was read");
+        drop(server);
+        let mut err = Vec::new();
+        let code = frames::read_answer(&mut &client, &mut io::sink(), &mut err).unwrap();
+        assert_eq!(code.ok(), Some(EXIT_CANNOT));
+        assert_eq!(err, format!("{PREFIX}{reason}\n").as_bytes());
+        let journal = String::from_utf8(journal).unwrap();
+        assert_eq!(journal, format!("refused fix-ssh uid=995 {reason}\n"));
+    }
+
     /// The fault: a word of a client writes a line of its own into the journal, or drives the
     /// terminal of the person who reads it.
     #[test]
@@ -1386,7 +1439,15 @@ mod tests {
             0
         };
         let service = Service::Fix(Kind::Ssh);
-        serve(service, "-", LONG, &server, &mut Full, &mut run);
+        serve(
+            service,
+            "-",
+            LONG,
+            &server,
+            &mut Full,
+            &mut || Ok(()),
+            &mut run,
+        );
         assert!(ended);
     }
 
