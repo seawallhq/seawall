@@ -207,6 +207,8 @@ pub(crate) struct RealHost {
     retry_time: Cell<Duration>,
     /// The answer of the first [`Host::family`].
     family: OnceCell<Option<Family>>,
+    /// The longest time of a run of `sshd`, for a host with one.
+    pub(crate) sshd_wait: Option<Duration>,
 }
 
 impl RealHost {
@@ -214,6 +216,7 @@ impl RealHost {
         Self {
             retry_time: Cell::new(RETRY_TIME),
             family: OnceCell::new(),
+            sshd_wait: None,
         }
     }
 
@@ -232,7 +235,12 @@ impl Host for RealHost {
     }
 
     fn run(&self, program: Program, args: &[&str]) -> Result<Output, RunError> {
-        run::run(program, args, self.family())
+        match (program, self.sshd_wait) {
+            (Program::Sshd, Some(limit)) => {
+                run::run_or_leave(Program::Sshd, args, self.family(), limit)
+            }
+            _ => run::run(program, args, self.family()),
+        }
     }
 
     fn run_with_stderr(

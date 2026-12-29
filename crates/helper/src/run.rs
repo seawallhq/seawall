@@ -117,32 +117,42 @@ pub fn status(
     Ok(status.code())
 }
 
-/// [`status`], for at most `limit`. Then the program gets a signal to end, and the result is an error at once.
+/// [`run`], for at most `limit`. Then the program gets a signal to end, and the result is an error at once.
 /// The filter of the SSH fix refuses that signal. systemd ends the program there, at the end of the service.
-pub fn status_within(
+pub fn run_or_leave(
     program: Program,
     args: &[&str],
     family: Option<Family>,
     limit: Duration,
-) -> Result<Option<i32>, RunError> {
-    leave_after(command(program, args, family)?, limit)
+) -> Result<Output, RunError> {
+    leave_after(command(program, args, family)?, limit).map_err(RunError)
 }
 
-fn leave_after(mut command: Command, limit: Duration) -> Result<Option<i32>, RunError> {
+fn leave_after(mut command: Command, limit: Duration) -> io::Result<Output> {
     let start = Instant::now();
     let mut child = command
         .stdin(Stdio::null())
-        .stdout(Stdio::null())
+        .stdout(Stdio::piped())
         .stderr(Stdio::null())
-        .spawn()
-        .map_err(RunError)?;
+        .spawn()?;
+    let mut stdout = child.stdout.take().ok_or(io::ErrorKind::BrokenPipe)?;
+    // A thread reads, so a full pipe does not stop the program. Nothing waits for a thread that is late.
+    let (send, read) = channel();
+    thread::Builder::new().spawn(move || {
+        let mut bytes = Vec::new();
+        let _ = send.send(stdout.read_to_end(&mut bytes).map(|_| bytes));
+    })?;
     loop {
-        if let Some(status) = child.try_wait().map_err(RunError)? {
-            return Ok(status.code());
+        if let Some(status) = child.try_wait()? {
+            let left = limit.saturating_sub(start.elapsed());
+            let bytes = read
+                .recv_timeout(left)
+                .map_err(|_| io::ErrorKind::TimedOut)??;
+            return Ok(Output::new(status.code(), bytes));
         }
         if start.elapsed() >= limit {
             let _ = child.kill();
-            return Err(RunError(io::ErrorKind::TimedOut.into()));
+            return Err(io::ErrorKind::TimedOut.into());
         }
         thread::sleep(PAUSE);
     }
@@ -430,17 +440,22 @@ mod tests {
     /// The fault: a program that waits for a server holds the undo, and its lock, for ever.
     #[test]
     fn a_program_with_a_limit_does_not_hold_the_helper() {
-        let limit = Duration::from_millis(200);
-        let start = Instant::now();
-        let slow = leave_after(Command::new("/bin/cat"), limit).map(|_| ());
-        assert!(slow.is_ok(), "cat reads an empty input: {slow:?}");
-        let mut sleeps = Command::new("/bin/sleep");
-        sleeps.arg("30");
-        let why = leave_after(sleeps, limit).unwrap_err();
-        assert_eq!(why.0.kind(), io::ErrorKind::TimedOut);
-        assert!(start.elapsed() < Duration::from_secs(10));
-        let code = leave_after(Command::new("/bin/false"), Duration::from_secs(10));
-        assert_eq!(code.unwrap(), Some(1));
+        let shell = |script: &str| {
+            let mut command = Command::new("/bin/sh");
+            command.args(["-c", script]);
+            command
+        };
+        let why = leave_after(
+            shell("while :; do sleep 1; done"),
+            Duration::from_millis(50),
+        );
+        assert_eq!(why.unwrap_err().kind(), io::ErrorKind::TimedOut);
+        // The limit of a program that ends is wide, so a slow machine does not fail the test. The input is
+        // empty, and the output is more than a pipe holds.
+        let wide = Duration::from_secs(300);
+        let script = "cat; head -c 200000 /dev/zero | tr '\\0' x; exit 3";
+        let ended = leave_after(shell(script), wide).unwrap();
+        assert_eq!((ended.code, ended.stdout.len()), (Some(3), 200_000));
     }
 
     /// `getent` is in `libc-bin`, on every Debian and Ubuntu system.

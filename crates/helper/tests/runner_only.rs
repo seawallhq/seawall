@@ -268,6 +268,8 @@ const ALLOWED: &[(&str, &[&str], &[&str])] = &[
         &[
             "crate :: run :: { self , Output , RunError }",
             "run :: run ( program , args , self . family ( ) )",
+            // The same start of sshd, which ends after a time in a fix.
+            "run :: run_or_leave ( Program :: Sshd , args , self . family ( ) , limit )",
             "run :: run_with_stderr ( program , args , self . family ( ) )",
             "run :: run_through ( program , args , input , self . family ( ) )",
             "run :: run_within ( program , args , family , time , MAX_ANSWER )",

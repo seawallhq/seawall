@@ -39,9 +39,24 @@ use crate::tries;
 use crate::way_in::{self, Guarded};
 use crate::write::{FirstLock, LOAD_LOCK_WAIT, LOCK_WAIT, RULESET_LOCK_WAIT};
 
-/// The longest time of a run of `sshd`. A lookup on the way to an `Include` can wait for a server on the
-/// network, and a host name in the configuration for a DNS server. Two runs fit into the time of a fix.
+/// The longest time of a run of `sshd` in an undo by the timer or in a run by hand, which no service ends. A
+/// lookup on the way to an `Include` can wait for a server on the network, and a host name in the
+/// configuration for a DNS server.
 const SSHD_WAIT: Duration = Duration::from_secs(120);
+/// The same in a fix service, whose `RuntimeMaxSec=` is 300 seconds. An `apply` that fails must put the
+/// earlier file back and reload the SSH server in that time. Its longest waits, in seconds:
+///
+/// | Wait | Each | Runs | Sum |
+/// | --- | --- | --- | --- |
+/// | The first lock ([`LOCK_WAIT`]) | 60 | 1 | 60 |
+/// | The request ([`way_in::REQUEST_WAIT`]) | 10 | 1 | 10 |
+/// | The guard ([`way_in::GUARD_WAIT`]): the state of the timer, its start, and two reloads | 30 | 4 | 120 |
+/// | `sshd -t`, `sshd -T`, and `sshd -t` on the earlier file | 30 | 3 | 90 |
+/// | Together | | | 280 |
+///
+/// After that, only the stop of the timer is left. When the service ends there, the timer undoes the plan
+/// once more, which changes nothing.
+const SSHD_WAIT_IN_A_FIX: Duration = Duration::from_secs(30);
 
 /// What the write modes need from the machine, the checks of a signed plan included.
 pub trait Target: SigEnv {
@@ -124,15 +139,24 @@ impl RealTarget {
     /// The machine for a process that can do everything that root can, or for one in a service that has
     /// the guard of this kind.
     pub fn new(limited: Option<Kind>) -> Self {
+        let mut host = if limited.is_some() {
+            RealHost::limited()
+        } else {
+            RealHost::new()
+        };
+        host.sshd_wait = Some(SSHD_WAIT);
         Self {
-            host: if limited.is_some() {
-                RealHost::limited()
-            } else {
-                RealHost::new()
-            },
+            host,
             limited,
             first_lock: None,
         }
+    }
+
+    /// The same machine, for a fix service, which systemd ends after a time.
+    pub fn in_a_fix(limited: Option<Kind>) -> Self {
+        let mut target = Self::new(limited);
+        target.host.sshd_wait = Some(SSHD_WAIT_IN_A_FIX);
+        target
     }
 
     /// The same machine, for a process that asked for the first lock already.
@@ -175,7 +199,7 @@ impl Target for RealTarget {
 
     fn status(&self, program: Program, args: &[&str]) -> Result<Option<i32>, RunError> {
         match program {
-            Program::Sshd => run::status_within(program, args, self.family(), SSHD_WAIT),
+            Program::Sshd => self.host.run(program, args).map(|output| output.code),
             _ => run::status(program, args, self.family()),
         }
     }
@@ -735,4 +759,55 @@ fn put_back(target: &dyn Target, saved: &Saved, place: &Place) -> Result<Option<
             path.display()
         )
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use protocol::recipe::{Prior, Recipe};
+    use protocol::steps::StepType;
+
+    use super::*;
+
+    /// The longest wait of one action of an SSH fix.
+    fn wait_of(action: &Action) -> Duration {
+        match action {
+            Action::Run(call, _) if call.program() == Program::Sshd => SSHD_WAIT_IN_A_FIX,
+            Action::Run(..) | Action::StartTimer(..) => way_in::GUARD_WAIT,
+            Action::Check(Check::PasswordLoginOff) => SSHD_WAIT_IN_A_FIX,
+            Action::Write(..) | Action::PutBack(_) => Duration::ZERO,
+            other => panic!("the wait of {other:?} is not known"),
+        }
+    }
+
+    /// The fault: systemd ends a failed `apply` before it has put the earlier file back.
+    #[test]
+    fn the_waits_of_an_ssh_fix_fit_into_the_time_of_its_service() {
+        let unit = include_str!("../../../helper/seawall-fix-ssh@.service");
+        let limit = unit
+            .lines()
+            .find_map(|line| line.strip_prefix("RuntimeMaxSec="));
+        let limit = Duration::from_secs(limit.unwrap().parse().unwrap());
+        let recipe =
+            Recipe::new(StepType::SshDisablePasswordLogin, &[], "p1", Family::Debian).unwrap();
+        // The state of the timer and its start come first. Then every action of the step runs, and those
+        // of its undo.
+        let first = LOCK_WAIT + way_in::REQUEST_WAIT + way_in::GUARD_WAIT * 2;
+        let undo = recipe.undo(&Prior::default()).actions;
+        let step: Duration = recipe.change.iter().chain(&undo).map(wait_of).sum();
+        assert_eq!(first + step, Duration::from_secs(280));
+        assert!(first + step + Duration::from_secs(15) <= limit);
+    }
+
+    /// The fault: `sshd -T` waits with no limit, because it goes through the host of the facts.
+    #[test]
+    fn each_target_limits_sshd() {
+        for limited in [None, Some(Kind::Ssh)] {
+            let wait = |target: RealTarget| target.host.sshd_wait;
+            assert_eq!(wait(RealTarget::new(limited)), Some(SSHD_WAIT));
+            assert_eq!(
+                wait(RealTarget::in_a_fix(limited)),
+                Some(SSHD_WAIT_IN_A_FIX)
+            );
+        }
+    }
 }

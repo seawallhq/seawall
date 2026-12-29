@@ -158,9 +158,13 @@ mod linux {
     /// The SSH fix has the user id of root. So it takes the first lock and then sets the filter that refuses
     /// every other one, before it reads a request. Without the lock it still sets the filter and goes
     /// on: a `cancel` needs no lock, and every other mode gives the reason. `timer` is for the undo, which
-    /// waits with no limit.
+    /// waits with no limit and which no service ends.
     fn machine(limited: Option<Kind>, timer: bool) -> Result<RealTarget, String> {
-        let target = RealTarget::new(limited);
+        let target = if timer {
+            RealTarget::new(limited)
+        } else {
+            RealTarget::in_a_fix(limited)
+        };
         if limited != Some(Kind::Ssh) {
             return Ok(target);
         }

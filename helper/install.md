@@ -709,7 +709,13 @@ These limits stay:
 *   `apply` does not see a mount that somebody makes over a folder of the SSH configuration while the service runs.
 *   `confirm`, `reverse` and the undo do not follow the `Include` lines, so that they can always put the earlier file back.
 *   `sshd` in the service does not find a `HostKey` file that is out of sight. When it finds no other host key, `sshd -t` fails and `apply` puts the earlier file back.
-*   `sshd -t` can wait for a server on the network, because the configuration can name a folder of that server or a host name. After 120 seconds, the helper takes the wait as a failure. The undo has put the earlier file back by then. It exits 2 and does not reload the SSH server.
+*   `sshd` can wait for a server on the network. The configuration can name a folder of that server or a host name. The service of the fix waits at most 30 seconds for each run of `sshd`, and the undo at most 120 seconds. After that, the run counts as failed.
+
+    A failed `apply` puts the earlier file back. When `sshd -t` waits for the same server again, `apply` exits 2 and the saved state stays. The undo timer of the plan then tries again.
+
+    The undo puts the earlier file back first. When `sshd -t` then fails, the undo exits 2 and does not reload the SSH server. The saved state stays, and the SSH server keeps the setting of the fix. `journalctl -u 'seawall-undo-ssh@*'` shows `sshd -t refused the restored configuration`.
+
+    Repair the network folder or the host name first. Then run `/usr/local/sbin/seawall-helper reverse <plan id>` as root. This call also waits at most 120 seconds.
 
 A host name in `ListenAddress` needs `/etc/resolv.conf`. When that is a link to another file in `/run` than the two of `systemd-resolved`, the service resolves no name.
 
@@ -729,11 +735,15 @@ Before it reads a request, the service checks its own limits. The undo does the 
 *   No later mount of the server can arrive, and each line of the list of mounts can be read.
 *   Three of the calls that the filter of the helper must refuse fail.
 
-systemd starts a service also when it cannot make a mount of the server read-only. A network folder that gives an error is an example. A fix stops there.
+systemd starts a service also when it cannot make a mount of the server read-only. A network folder that gives an error is an example. `apply` stops there with `sandbox_missing: <folder> is not read-only`, and so do `confirm` and `reverse` over SSH.
 
-The undo goes on, because it only puts the earlier file back. Its journal then has the line `<folder> is not read-only. The undo goes on`.
+Such a mount can come while a fix waits for its `confirm`. The `confirm` then fails, and the timer undoes the fix. To keep the fix, unmount or repair the folder that the reason names. Then send the `confirm` again before the timer fires.
 
-After `sandbox_missing`, do step 4 again. Then look for a drop-in with `systemctl cat seawall-fix-ssh@.service seawall-undo-ssh@.service`. An undo that stopped this way does not run again, so run `/usr/local/sbin/seawall-helper reverse <plan id>` as root.
+You can also run `/usr/local/sbin/seawall-helper confirm <plan id>` or `reverse <plan id>` as root. A call by hand has no such check.
+
+The undo by the timer goes on, because it only puts the earlier file back. Its journal then has the line `<folder> is not read-only. The undo goes on`.
+
+After any other `sandbox_missing`, do step 4 again. Then look for a drop-in with `systemctl cat seawall-fix-ssh@.service seawall-undo-ssh@.service`. An undo that stopped this way does not run again, so run `/usr/local/sbin/seawall-helper reverse <plan id>` as root.
 
 The undo can also stop this way on a server with the right units:
 

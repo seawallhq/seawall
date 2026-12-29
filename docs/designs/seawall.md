@@ -341,7 +341,9 @@ seawall-undo-ssh@<plan id>.timer -> seawall-undo-ssh@<plan id>.service   the lim
     The service then cannot see a folder behind an automount that is not mounted at the start.
     `sshd` skips an `Include` file there without an error.
     Before Linux 6.19, a lookup there can still make the server mount the folder, and waits for that.
-    The helper waits at most 120 seconds for `sshd`, in a fix and in an undo.
+    In a fix service, the helper waits at most 30 seconds for each run of `sshd`.
+    In an undo, it waits at most 120 seconds.
+    So a failed fix puts the earlier file back and reloads the SSH server before systemd ends the service.
     `apply` follows each `Include` line before any change, and stops at a place that the service cannot see.
     An undo does not, because it only puts the earlier file back.
     For the same reason, a mount that systemd did not make read-only stops a fix and not an undo.

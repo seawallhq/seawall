@@ -55,7 +55,8 @@
 # compares the two files.
 #
 # RuntimeMaxSec= ends a run that hangs, so that it gives the lock back. The timer of the change is not
-# in this unit, so it still reverses a change that nobody confirmed.
+# in this unit, so it still reverses a change that nobody confirmed. A test compares this limit with the
+# waits of the helper.
 #
 # The connection is standard input only. Standard output and standard error go to the journal, so no
 # stray text can reach the connection. "journalctl -u 'seawall-fix-ssh@*'" shows each call.
