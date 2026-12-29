@@ -25,7 +25,7 @@ check = "mount-var-nodev"
 planted = [{ action = "second_disk", folder = "/var", options = [] }]
 clean = [{ action = "second_disk", folder = "/var", options = ["nodev", "nosuid"] }]
 values = [
-  { fact = "mount", argument = "var", planted_value = "ext4 rw,relatime", clean_value = "ext4 rw,nodev,nosuid,relatime" },
+  { fact = "mount", argument = "var", planted_value = "ext4 rw,relatime", clean_value = "ext4 rw,nosuid,nodev,relatime" },
   { fact = "mount_persisted", argument = "var", planted_value = "bind", clean_value = "bind,nodev,nosuid" },
 ]
 
@@ -34,21 +34,21 @@ check = "mount-var-nosuid"
 planted = [{ action = "second_disk", folder = "/var", options = [] }]
 clean = [{ action = "second_disk", folder = "/var", options = ["nodev", "nosuid"] }]
 values = [
-  { fact = "mount", argument = "var", planted_value = "ext4 rw,relatime", clean_value = "ext4 rw,nodev,nosuid,relatime" },
+  { fact = "mount", argument = "var", planted_value = "ext4 rw,relatime", clean_value = "ext4 rw,nosuid,nodev,relatime" },
   { fact = "mount_persisted", argument = "var", planted_value = "bind", clean_value = "bind,nodev,nosuid" },
 ]
 
 [[plant]]
 check = "mount-var-separate"
 not_on_range = "The checks of the options need the mount on the machine. The variant one-file-system plants it."
-values = [{ fact = "mount", argument = "var", planted_value = "not-separate", clean_value = "ext4 rw,nodev,nosuid,relatime" }]
+values = [{ fact = "mount", argument = "var", planted_value = "not-separate", clean_value = "ext4 rw,nosuid,nodev,relatime" }]
 
 [[plant]]
 check = "mount-var-log-nodev"
 planted = [{ action = "second_disk", folder = "/var/log", options = [] }]
 clean = [{ action = "second_disk", folder = "/var/log", options = ["nodev", "nosuid", "noexec"] }]
 values = [
-  { fact = "mount", argument = "var_log", planted_value = "ext4 rw,relatime", clean_value = "ext4 rw,nodev,nosuid,noexec,relatime" },
+  { fact = "mount", argument = "var_log", planted_value = "ext4 rw,relatime", clean_value = "ext4 rw,nosuid,nodev,noexec,relatime" },
   { fact = "mount_persisted", argument = "var_log", planted_value = "bind", clean_value = "bind,nodev,nosuid,noexec" },
 ]
 
@@ -57,7 +57,7 @@ check = "mount-var-log-nosuid"
 planted = [{ action = "second_disk", folder = "/var/log", options = [] }]
 clean = [{ action = "second_disk", folder = "/var/log", options = ["nodev", "nosuid", "noexec"] }]
 values = [
-  { fact = "mount", argument = "var_log", planted_value = "ext4 rw,relatime", clean_value = "ext4 rw,nodev,nosuid,noexec,relatime" },
+  { fact = "mount", argument = "var_log", planted_value = "ext4 rw,relatime", clean_value = "ext4 rw,nosuid,nodev,noexec,relatime" },
   { fact = "mount_persisted", argument = "var_log", planted_value = "bind", clean_value = "bind,nodev,nosuid,noexec" },
 ]
 
@@ -66,21 +66,21 @@ check = "mount-var-log-noexec"
 planted = [{ action = "second_disk", folder = "/var/log", options = [] }]
 clean = [{ action = "second_disk", folder = "/var/log", options = ["nodev", "nosuid", "noexec"] }]
 values = [
-  { fact = "mount", argument = "var_log", planted_value = "ext4 rw,relatime", clean_value = "ext4 rw,nodev,nosuid,noexec,relatime" },
+  { fact = "mount", argument = "var_log", planted_value = "ext4 rw,relatime", clean_value = "ext4 rw,nosuid,nodev,noexec,relatime" },
   { fact = "mount_persisted", argument = "var_log", planted_value = "bind", clean_value = "bind,nodev,nosuid,noexec" },
 ]
 
 [[plant]]
 check = "mount-var-log-separate"
 not_on_range = "The checks of the options need the mount on the machine. The variant one-file-system plants it."
-values = [{ fact = "mount", argument = "var_log", planted_value = "not-separate", clean_value = "ext4 rw,nodev,nosuid,noexec,relatime" }]
+values = [{ fact = "mount", argument = "var_log", planted_value = "not-separate", clean_value = "ext4 rw,nosuid,nodev,noexec,relatime" }]
 
 [[plant]]
 check = "mount-var-log-audit-nodev"
 planted = [{ action = "second_disk", folder = "/var/log/audit", options = [] }]
 clean = [{ action = "second_disk", folder = "/var/log/audit", options = ["nodev", "nosuid", "noexec"] }]
 values = [
-  { fact = "mount", argument = "var_log_audit", planted_value = "ext4 rw,relatime", clean_value = "ext4 rw,nodev,nosuid,noexec,relatime" },
+  { fact = "mount", argument = "var_log_audit", planted_value = "ext4 rw,relatime", clean_value = "ext4 rw,nosuid,nodev,noexec,relatime" },
   { fact = "mount_persisted", argument = "var_log_audit", planted_value = "bind", clean_value = "bind,nodev,nosuid,noexec" },
 ]
 
@@ -89,7 +89,7 @@ check = "mount-var-log-audit-nosuid"
 planted = [{ action = "second_disk", folder = "/var/log/audit", options = [] }]
 clean = [{ action = "second_disk", folder = "/var/log/audit", options = ["nodev", "nosuid", "noexec"] }]
 values = [
-  { fact = "mount", argument = "var_log_audit", planted_value = "ext4 rw,relatime", clean_value = "ext4 rw,nodev,nosuid,noexec,relatime" },
+  { fact = "mount", argument = "var_log_audit", planted_value = "ext4 rw,relatime", clean_value = "ext4 rw,nosuid,nodev,noexec,relatime" },
   { fact = "mount_persisted", argument = "var_log_audit", planted_value = "bind", clean_value = "bind,nodev,nosuid,noexec" },
 ]
 
@@ -98,21 +98,21 @@ check = "mount-var-log-audit-noexec"
 planted = [{ action = "second_disk", folder = "/var/log/audit", options = [] }]
 clean = [{ action = "second_disk", folder = "/var/log/audit", options = ["nodev", "nosuid", "noexec"] }]
 values = [
-  { fact = "mount", argument = "var_log_audit", planted_value = "ext4 rw,relatime", clean_value = "ext4 rw,nodev,nosuid,noexec,relatime" },
+  { fact = "mount", argument = "var_log_audit", planted_value = "ext4 rw,relatime", clean_value = "ext4 rw,nosuid,nodev,noexec,relatime" },
   { fact = "mount_persisted", argument = "var_log_audit", planted_value = "bind", clean_value = "bind,nodev,nosuid,noexec" },
 ]
 
 [[plant]]
 check = "mount-var-log-audit-separate"
 not_on_range = "The checks of the options need the mount on the machine. The variant one-file-system plants it."
-values = [{ fact = "mount", argument = "var_log_audit", planted_value = "not-separate", clean_value = "ext4 rw,nodev,nosuid,noexec,relatime" }]
+values = [{ fact = "mount", argument = "var_log_audit", planted_value = "not-separate", clean_value = "ext4 rw,nosuid,nodev,noexec,relatime" }]
 
 [[plant]]
 check = "mount-var-tmp-nodev"
 planted = [{ action = "second_disk", folder = "/var/tmp", options = [] }]
 clean = [{ action = "second_disk", folder = "/var/tmp", options = ["nodev", "nosuid", "noexec"] }]
 values = [
-  { fact = "mount", argument = "var_tmp", planted_value = "ext4 rw,relatime", clean_value = "ext4 rw,nodev,nosuid,noexec,relatime" },
+  { fact = "mount", argument = "var_tmp", planted_value = "ext4 rw,relatime", clean_value = "ext4 rw,nosuid,nodev,noexec,relatime" },
   { fact = "mount_persisted", argument = "var_tmp", planted_value = "bind", clean_value = "bind,nodev,nosuid,noexec" },
 ]
 
@@ -121,7 +121,7 @@ check = "mount-var-tmp-nosuid"
 planted = [{ action = "second_disk", folder = "/var/tmp", options = [] }]
 clean = [{ action = "second_disk", folder = "/var/tmp", options = ["nodev", "nosuid", "noexec"] }]
 values = [
-  { fact = "mount", argument = "var_tmp", planted_value = "ext4 rw,relatime", clean_value = "ext4 rw,nodev,nosuid,noexec,relatime" },
+  { fact = "mount", argument = "var_tmp", planted_value = "ext4 rw,relatime", clean_value = "ext4 rw,nosuid,nodev,noexec,relatime" },
   { fact = "mount_persisted", argument = "var_tmp", planted_value = "bind", clean_value = "bind,nodev,nosuid,noexec" },
 ]
 
@@ -130,21 +130,21 @@ check = "mount-var-tmp-noexec"
 planted = [{ action = "second_disk", folder = "/var/tmp", options = [] }]
 clean = [{ action = "second_disk", folder = "/var/tmp", options = ["nodev", "nosuid", "noexec"] }]
 values = [
-  { fact = "mount", argument = "var_tmp", planted_value = "ext4 rw,relatime", clean_value = "ext4 rw,nodev,nosuid,noexec,relatime" },
+  { fact = "mount", argument = "var_tmp", planted_value = "ext4 rw,relatime", clean_value = "ext4 rw,nosuid,nodev,noexec,relatime" },
   { fact = "mount_persisted", argument = "var_tmp", planted_value = "bind", clean_value = "bind,nodev,nosuid,noexec" },
 ]
 
 [[plant]]
 check = "mount-var-tmp-separate"
 not_on_range = "The checks of the options need the mount on the machine. The variant one-file-system plants it."
-values = [{ fact = "mount", argument = "var_tmp", planted_value = "not-separate", clean_value = "ext4 rw,nodev,nosuid,noexec,relatime" }]
+values = [{ fact = "mount", argument = "var_tmp", planted_value = "not-separate", clean_value = "ext4 rw,nosuid,nodev,noexec,relatime" }]
 
 [[plant]]
 check = "mount-home-nodev"
 planted = [{ action = "second_disk", folder = "/home", options = [] }]
 clean = [{ action = "second_disk", folder = "/home", options = ["nodev", "nosuid"] }]
 values = [
-  { fact = "mount", argument = "home", planted_value = "ext4 rw,relatime", clean_value = "ext4 rw,nodev,nosuid,relatime" },
+  { fact = "mount", argument = "home", planted_value = "ext4 rw,relatime", clean_value = "ext4 rw,nosuid,nodev,relatime" },
   { fact = "mount_persisted", argument = "home", planted_value = "bind", clean_value = "bind,nodev,nosuid" },
 ]
 
@@ -153,21 +153,21 @@ check = "mount-home-nosuid"
 planted = [{ action = "second_disk", folder = "/home", options = [] }]
 clean = [{ action = "second_disk", folder = "/home", options = ["nodev", "nosuid"] }]
 values = [
-  { fact = "mount", argument = "home", planted_value = "ext4 rw,relatime", clean_value = "ext4 rw,nodev,nosuid,relatime" },
+  { fact = "mount", argument = "home", planted_value = "ext4 rw,relatime", clean_value = "ext4 rw,nosuid,nodev,relatime" },
   { fact = "mount_persisted", argument = "home", planted_value = "bind", clean_value = "bind,nodev,nosuid" },
 ]
 
 [[plant]]
 check = "mount-home-separate"
 not_on_range = "The checks of the options need the mount on the machine. The variant one-file-system plants it."
-values = [{ fact = "mount", argument = "home", planted_value = "not-separate", clean_value = "ext4 rw,nodev,nosuid,relatime" }]
+values = [{ fact = "mount", argument = "home", planted_value = "not-separate", clean_value = "ext4 rw,nosuid,nodev,relatime" }]
 
 [[plant]]
 check = "mount-tmp-nodev"
 planted = [{ action = "second_disk", folder = "/tmp", options = [] }]
 clean = [{ action = "second_disk", folder = "/tmp", options = ["nodev", "nosuid", "noexec"] }]
 values = [
-  { fact = "mount", argument = "tmp", planted_value = "ext4 rw,relatime", clean_value = "ext4 rw,nodev,nosuid,noexec,relatime" },
+  { fact = "mount", argument = "tmp", planted_value = "ext4 rw,relatime", clean_value = "ext4 rw,nosuid,nodev,noexec,relatime" },
   { fact = "mount_persisted", argument = "tmp", planted_value = "bind", clean_value = "bind,nodev,nosuid,noexec" },
 ]
 
@@ -176,7 +176,7 @@ check = "mount-tmp-nosuid"
 planted = [{ action = "second_disk", folder = "/tmp", options = [] }]
 clean = [{ action = "second_disk", folder = "/tmp", options = ["nodev", "nosuid", "noexec"] }]
 values = [
-  { fact = "mount", argument = "tmp", planted_value = "ext4 rw,relatime", clean_value = "ext4 rw,nodev,nosuid,noexec,relatime" },
+  { fact = "mount", argument = "tmp", planted_value = "ext4 rw,relatime", clean_value = "ext4 rw,nosuid,nodev,noexec,relatime" },
   { fact = "mount_persisted", argument = "tmp", planted_value = "bind", clean_value = "bind,nodev,nosuid,noexec" },
 ]
 
@@ -185,7 +185,7 @@ check = "mount-tmp-noexec"
 planted = [{ action = "second_disk", folder = "/tmp", options = [] }]
 clean = [{ action = "second_disk", folder = "/tmp", options = ["nodev", "nosuid", "noexec"] }]
 values = [
-  { fact = "mount", argument = "tmp", planted_value = "ext4 rw,relatime", clean_value = "ext4 rw,nodev,nosuid,noexec,relatime" },
+  { fact = "mount", argument = "tmp", planted_value = "ext4 rw,relatime", clean_value = "ext4 rw,nosuid,nodev,noexec,relatime" },
   { fact = "mount_persisted", argument = "tmp", planted_value = "bind", clean_value = "bind,nodev,nosuid,noexec" },
 ]
 
@@ -193,13 +193,13 @@ values = [
 check = "mount-tmp-separate"
 distributions = ["debian 13"]
 not_on_range = "The image mounts a tmpfs at /tmp, so the folder is always a mount."
-values = [{ fact = "mount", argument = "tmp", planted_value = "not-separate", clean_value = "ext4 rw,nodev,nosuid,noexec,relatime" }]
+values = [{ fact = "mount", argument = "tmp", planted_value = "not-separate", clean_value = "ext4 rw,nosuid,nodev,noexec,relatime" }]
 
 [[plant]]
 check = "mount-tmp-separate"
 distributions = ["ubuntu 24.04", "debian 12", "ubuntu 22.04"]
 not_on_range = "The checks of the options need the mount on the machine. The variant one-file-system plants it."
-values = [{ fact = "mount", argument = "tmp", planted_value = "not-separate", clean_value = "ext4 rw,nodev,nosuid,noexec,relatime" }]
+values = [{ fact = "mount", argument = "tmp", planted_value = "not-separate", clean_value = "ext4 rw,nosuid,nodev,noexec,relatime" }]
 
 # systemd mounts /dev/shm itself with nosuid and nodev, and systemd-remount-fs.service then applies the line
 # of /etc/fstab. A second line is an error of the read, so only the first plant writes the line.

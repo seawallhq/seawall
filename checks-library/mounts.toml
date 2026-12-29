@@ -23,7 +23,7 @@ read = [
   { fact = "mount_persisted", argument = "dev_shm", finding_when = { word_missing = "nodev" }, unset_is = "finding" },
 ]
 requires = ["mount-dev-shm-separate"]
-advice = "/dev/shm is mounted without nodev, now or at the next boot. When /etc/fstab has a line for /dev/shm, add nodev to its options. Otherwise write the line tmpfs /dev/shm tmpfs defaults,nosuid,nodev,noexec 0 0. The options of the line replace those that systemd sets, so name all three. Never write a second line. Then run mount -o remount,nodev /dev/shm. Nothing in Debian or Ubuntu needs a device file in /dev/shm. In a container, the host makes this mount, so check it there."
+advice = "/dev/shm is mounted without nodev, now or at the next boot. When /etc/fstab has a line for /dev/shm, add nodev to its options. Otherwise write the line tmpfs /dev/shm tmpfs defaults,nosuid,nodev,noexec 0 0. The options of the line replace those that systemd sets, so name all three. Never write a second line. Then run systemctl daemon-reload and mount -o remount,nodev /dev/shm. Nothing in Debian or Ubuntu needs a device file in /dev/shm. In a container, the host makes this mount, so check it there."
 refs = "cis-pending"
 
 [[check]]
@@ -37,7 +37,7 @@ read = [
   { fact = "mount_persisted", argument = "dev_shm", finding_when = { word_missing = "noexec" }, unset_is = "finding" },
 ]
 requires = ["mount-dev-shm-separate"]
-advice = "/dev/shm is mounted without noexec, now or at the next boot. When /etc/fstab has a line for /dev/shm, add noexec to its options. Otherwise write the line tmpfs /dev/shm tmpfs defaults,nosuid,nodev,noexec 0 0. The options of the line replace those that systemd sets, so name all three. Never write a second line. Then run mount -o remount,noexec /dev/shm. A few programs, such as some databases and browsers, run code from there and then fail, so test them after the change. In a container, the host makes this mount, so check it there."
+advice = "/dev/shm is mounted without noexec, now or at the next boot. When /etc/fstab has a line for /dev/shm, add noexec to its options. Otherwise write the line tmpfs /dev/shm tmpfs defaults,nosuid,nodev,noexec 0 0. The options of the line replace those that systemd sets, so name all three. Never write a second line. Then run systemctl daemon-reload and mount -o remount,noexec /dev/shm. A few programs, such as some databases and browsers, run code from there and then fail, so test them after the change. In a container, the host makes this mount, so check it there."
 refs = "cis-pending"
 
 [[check]]
@@ -51,7 +51,7 @@ read = [
   { fact = "mount_persisted", argument = "dev_shm", finding_when = { word_missing = "nosuid" }, unset_is = "finding" },
 ]
 requires = ["mount-dev-shm-separate"]
-advice = "/dev/shm is mounted without nosuid, now or at the next boot. When /etc/fstab has a line for /dev/shm, add nosuid to its options. Otherwise write the line tmpfs /dev/shm tmpfs defaults,nosuid,nodev,noexec 0 0. The options of the line replace those that systemd sets, so name all three. Never write a second line. Then run mount -o remount,nosuid /dev/shm. Nothing in Debian or Ubuntu needs a setuid program in /dev/shm. In a container, the host makes this mount, so check it there."
+advice = "/dev/shm is mounted without nosuid, now or at the next boot. When /etc/fstab has a line for /dev/shm, add nosuid to its options. Otherwise write the line tmpfs /dev/shm tmpfs defaults,nosuid,nodev,noexec 0 0. The options of the line replace those that systemd sets, so name all three. Never write a second line. Then run systemctl daemon-reload and mount -o remount,nosuid /dev/shm. Nothing in Debian or Ubuntu needs a setuid program in /dev/shm. In a container, the host makes this mount, so check it there."
 refs = "cis-pending"
 
 [[check]]

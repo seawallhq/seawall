@@ -986,11 +986,16 @@ fn values_and_order_of_the_mounts_match_the_actions() {
                     .unwrap();
                     if value.key.fact == Fact::MountPersisted {
                         assert_eq!(got, set, "{at} {folder}");
+                        continue;
                     }
-                    for option in ["nodev", "nosuid", "noexec"] {
-                        let has = |text: &str| text.split([' ', ',']).any(|word| word == option);
-                        assert_eq!(has(got), has(set), "{at} {folder} {option}");
-                    }
+                    // findmnt prints the options in the order of the kernel, whatever the order of
+                    // the line in /etc/fstab is.
+                    let kernel = ["nosuid", "nodev", "noexec"];
+                    let wanted = kernel
+                        .into_iter()
+                        .filter(|o| set.split(',').any(|w| w == *o));
+                    let printed = got.split([' ', ',']).filter(|w| kernel.contains(w));
+                    assert!(printed.eq(wanted), "{at} {folder}: {got}, but {set}");
                 }
             }
         }
