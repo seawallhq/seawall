@@ -338,7 +338,7 @@ read = [
   { fact = "config_value", argument = "auditd space_left_action", finding_when = { not_equals = "email" }, unset_is = "finding" },
   { fact = "file_meta", argument = "sendmail", finding_when = { equals = "absent" }, unset_is = "finding" },
 ]
-advice = "space_left_action in /etc/audit/auditd.conf warns nobody, or it is not set, which means ignore. Or it is email, and the mail program /usr/lib/sendmail is missing, so auditd only writes a line to the log. Install a mail program, write space_left_action = email and set action_mail_acct to an address that somebody reads. Then run systemctl restart auditd.service. With exec and the path of a script, auditd starts the script instead. Accept the finding when another tool watches the free space of /var/log/audit."
+advice = "space_left_action in /etc/audit/auditd.conf warns nobody, or it is not set, which means ignore. Or it is email, and the mail program /usr/lib/sendmail is missing, so auditd only writes a line to the log. Install a mail program, write space_left_action = email and set action_mail_acct to an address that somebody reads. Then run systemctl restart auditd.service. With exec, auditd stops its log and starts a script. It writes again only after the signal SIGUSR2 or a restart, and the check does not see that. Accept the finding when another tool watches the free space of /var/log/audit."
 refs = "cis-pending"
 
 [[check]]
@@ -474,13 +474,14 @@ means = "The audit system is the part of Linux that records who did what. At lea
 why = "The records show who ran which command, and can hold a password that somebody typed by mistake. Somebody who can change them can hide what happened."
 class = "reversible"
 read = [
-  { fact = "glob_meta", argument = "audit_logs", finding_when = { any_line = { 3 = { mode_exceeds = "0600" } } }, unset_is = "clean" },
+  { fact = "glob_meta", argument = "audit_logs", finding_when = { any_line = { 2 = { not_equals = "directory" }, 3 = { mode_exceeds = "0600" } } }, unset_is = "clean" },
+  { fact = "glob_meta", argument = "audit_logs", finding_when = { any_line = { 2 = { equals = "directory" }, 3 = { mode_exceeds = "0750" } } }, unset_is = "clean" },
   { fact = "glob_meta", argument = "audit_logs", finding_when = { any_line = { 4 = { owner_not = "root" } } }, unset_is = "clean" },
   { fact = "glob_meta", argument = "audit_logs", finding_when = { any_line = { 5 = { group_not_in = ["root", "adm"] } } }, unset_is = "clean" },
   { fact = "config_value", argument = "auditd log_file", finding_when = { not_in = ["/var/log/audit/audit.log", "unused"] }, unset_is = "clean" },
 ]
 fix = { step = "glob_restrict", glob = "audit_logs" }
-advice = "A file in /var/log/audit is open to more than root, or has a wrong owner or group. The packages of Debian and Ubuntu let the group adm read it. First write log_group = root in /etc/audit/auditd.conf and run systemctl restart auditd.service, or auditd gives the group its right back at each start. Then run chown root:root and chmod 0600 on the files that the finding names. For a link, put a real file there. When log_file is not /var/log/audit/audit.log, write that path. A log tool that reads the files through the group adm stops, so give it another way first."
+advice = "Something in /var/log/audit is open to more than root, or has a wrong owner or group. The packages of Debian and Ubuntu let the group adm read it. First write log_group = root in /etc/audit/auditd.conf and run systemctl restart auditd.service, or auditd gives the group its right back at each start. Then run chown root:root on the path that the finding names, and chmod 0600 for a file or chmod 00750 for a folder. For a link, put a real file there. When log_file is not /var/log/audit/audit.log, write that path. A log tool that reads them through the group adm stops, so give it another way first."
 refs = "cis-pending"
 
 [[check]]
@@ -524,7 +525,7 @@ read = [
   { fact = "file_meta", argument = "aide_db", finding_when = { equals = "absent" }, unset_is = "finding" },
 ]
 fix = { step = "service_enable", unit = "aide-timer" }
-advice = "dailyaidecheck.timer is not both enabled and active, or the database is missing: /var/lib/aide/aide.db, or the file in the first database_in line of /etc/aide/aide.conf. When the timer is not found, run apt install aide-common first. When it is masked, run systemctl unmask dailyaidecheck.timer. Then run systemctl enable --now dailyaidecheck.timer. Without the database, run aideinit, then copy /var/lib/aide/aide.db.new to that path. The daily run reads every watched file, so it can slow a server with slow disks. When a cron job starts AIDE instead, accept the finding."
+advice = "dailyaidecheck.timer is not both enabled and active, or the database is missing: /var/lib/aide/aide.db, or the file in the first database_in line of /etc/aide/aide.conf. The check fails when it is in another closed folder. When the timer is not found, run apt install aide-common first. When it is masked, run systemctl unmask dailyaidecheck.timer. Then run systemctl enable --now dailyaidecheck.timer. Without the database, run aideinit, then copy /var/lib/aide/aide.db.new to that path. The daily run can slow a server with slow disks. When a cron job starts AIDE instead, accept the finding."
 refs = "cis-pending"
 
 [[check]]

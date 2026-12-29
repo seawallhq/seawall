@@ -694,7 +694,10 @@ fn auditd_value(name: &str, value: &str, options: &[&str]) -> Result<String, Par
             let (least, most) = (auditd_number(least)?, auditd_number(most)?);
             (least <= most && most <= PORT).then(|| value.to_string())
         }
-        Setting::Group => (!value.contains(char::is_control)).then(|| value.to_string()),
+        // auditd reads the digits at the start as the number of a group, and does not look at the rest.
+        Setting::Group => (value.starts_with(|c: char| c.is_ascii_digit())
+            || !value.contains(char::is_control))
+        .then(|| value.to_string()),
         Setting::Text => Some(value.to_string()),
     };
     taken.ok_or(REFUSED_LINE)
@@ -718,8 +721,12 @@ fn is_refused_together(last: &BTreeMap<String, String>) -> bool {
     let number = |key| last.get(key).and_then(|value| value.parse::<i64>().ok());
     let limits = number("space_left").zip(number("admin_space_left"));
     let flush = last.get("flush").map_or("none", String::as_str);
+    let names_itself = last
+        .get("name_format")
+        .is_some_and(|format| format == "user");
     limits.is_some_and(|(space, admin)| 0 < space && space <= admin)
         || (flush.starts_with("incremental") && number("freq").unwrap_or(0) == 0)
+        || (names_itself && !last.contains_key("name"))
 }
 
 /// `auditd.conf`: a name, `=` and a value with blanks between. A tab is part of a word. A `#` starts a

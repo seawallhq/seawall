@@ -198,7 +198,7 @@ fn arguments_of<'a>(text: &'a str, fact: &str) -> BTreeSet<&'a str> {
 }
 
 /// The keys of the two tables of the facts are the entries of the step tables and the ids that the
-/// catalogue reads. The three path ids with no fix are only in the table of the fact.
+/// catalogue reads. The path ids with no fix are only in the table of the fact.
 #[test]
 fn the_fact_tables_have_the_ids_of_the_catalogue() {
     let no_fix = [

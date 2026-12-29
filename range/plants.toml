@@ -3549,9 +3549,9 @@ values = [{ fact = "time_sync", planted_value = "ntp=no synced=yes local_rtc=yes
 # The checks of the audit area. The rules come before the package auditd, because its start loads
 # them. All rules of a clean machine are in one file, and the last line locks them. A second file
 # with the same rules would stop the load, and the case check-service of the range test replaces
-# this file and puts it back. auditd does not start again after its settings change: the checks read
-# the files, and a clean machine would otherwise halt when its disk fills up. The variant no-audit
-# plants the three checks that need a machine without auditd or aide.
+# this file and puts it back. A clean machine starts auditd again after its settings change, so the log
+# files that auditd makes later are closed too. A planted machine does not. The variant no-audit plants
+# the three checks that need a machine without auditd or aide.
 
 [[plant]]
 check = "audit-rules-access"
@@ -3886,6 +3886,7 @@ max_restarts = 10
 plugin_dir = /etc/audit/plugins.d
 end_of_event_timeout = 2
 ''' },
+  { action = "systemctl", verb = "try-reload-or-restart", unit = "auditd.service" },
 ]
 values = [
   { fact = "config_value", argument = "auditd space_left_action", planted_value = "syslog", clean_value = "single" },
@@ -4104,32 +4105,42 @@ values = [
 
 [[plant]]
 check = "audit-conf-perms"
+# On a clean machine, the rules file above makes both folders with mode 0755 before the package comes, and
+# the package keeps that mode.
 # auditd of this release also has the plugin filter with two settings files.
 distributions = ["debian 13"]
 planted = [{ action = "chmod", path = "/etc/audit/auditd.conf", mode = "0644" }]
+clean = [
+  { action = "chmod", path = "/etc/audit", mode = "0750" },
+  { action = "chmod", path = "/etc/audit/rules.d", mode = "0750" },
+]
 values = [{ fact = "glob_meta", argument = "audit_conf", planted_value = "/etc/audit directory 0750 root root\n/etc/audit/audisp-filter.conf file 0640 root root\n/etc/audit/audit-stop.rules file 0640 root root\n/etc/audit/audit.rules file 0640 root root\n/etc/audit/auditd.conf file 0644 root root\n/etc/audit/plugins.d directory 0750 root root\n/etc/audit/plugins.d/af_unix.conf file 0640 root root\n/etc/audit/plugins.d/filter.conf file 0640 root root\n/etc/audit/plugins.d/syslog.conf file 0640 root root\n/etc/audit/rules.d directory 0750 root root\n/etc/audit/rules.d/audit.rules file 0640 root root", clean_value = "/etc/audit directory 0750 root root\n/etc/audit/audisp-filter.conf file 0640 root root\n/etc/audit/audit-stop.rules file 0640 root root\n/etc/audit/audit.rules file 0640 root root\n/etc/audit/auditd.conf file 0640 root root\n/etc/audit/plugins.d directory 0750 root root\n/etc/audit/plugins.d/af_unix.conf file 0640 root root\n/etc/audit/plugins.d/filter.conf file 0640 root root\n/etc/audit/plugins.d/syslog.conf file 0640 root root\n/etc/audit/rules.d directory 0750 root root\n/etc/audit/rules.d/audit.rules file 0640 root root\n/etc/audit/rules.d/zz-seawall-range.rules file 0640 root root" }]
 
 [[plant]]
 check = "audit-conf-perms"
 distributions = ["ubuntu 24.04", "debian 12", "ubuntu 22.04"]
 planted = [{ action = "chmod", path = "/etc/audit/auditd.conf", mode = "0644" }]
+clean = [
+  { action = "chmod", path = "/etc/audit", mode = "0750" },
+  { action = "chmod", path = "/etc/audit/rules.d", mode = "0750" },
+]
 values = [{ fact = "glob_meta", argument = "audit_conf", planted_value = "/etc/audit directory 0750 root root\n/etc/audit/audit-stop.rules file 0640 root root\n/etc/audit/audit.rules file 0640 root root\n/etc/audit/auditd.conf file 0644 root root\n/etc/audit/plugins.d directory 0750 root root\n/etc/audit/plugins.d/af_unix.conf file 0640 root root\n/etc/audit/plugins.d/syslog.conf file 0640 root root\n/etc/audit/rules.d directory 0750 root root\n/etc/audit/rules.d/audit.rules file 0640 root root", clean_value = "/etc/audit directory 0750 root root\n/etc/audit/audit-stop.rules file 0640 root root\n/etc/audit/audit.rules file 0640 root root\n/etc/audit/auditd.conf file 0640 root root\n/etc/audit/plugins.d directory 0750 root root\n/etc/audit/plugins.d/af_unix.conf file 0640 root root\n/etc/audit/plugins.d/syslog.conf file 0640 root root\n/etc/audit/rules.d directory 0750 root root\n/etc/audit/rules.d/audit.rules file 0640 root root\n/etc/audit/rules.d/zz-seawall-range.rules file 0640 root root" }]
 
 [[plant]]
 check = "audit-log-dir-perms"
-# auditd narrows this folder and its log file at each start.
+# auditd narrows this folder and its log file at each start, so the clean machine needs no action here
+# and in the next plant.
 planted = [{ action = "chmod", path = "/var/log/audit", mode = "0755" }]
 values = [
-  { fact = "file_meta", argument = "var_log_audit", planted_value = "directory 0755 root adm", clean_value = "directory 0750 root adm" },
+  { fact = "file_meta", argument = "var_log_audit", planted_value = "directory 0755 root adm", clean_value = "directory 0700 root root" },
   { fact = "config_value", argument = "auditd log_file", planted_value = "/var/log/audit/audit.log", clean_value = "/var/log/audit/audit.log" },
 ]
 
 [[plant]]
 check = "audit-log-files-perms"
 planted = [{ action = "chmod", path = "/var/log/audit/audit.log", mode = "0644" }]
-clean = [{ action = "chmod", path = "/var/log/audit/audit.log", mode = "0600" }]
 values = [
-  { fact = "glob_meta", argument = "audit_logs", planted_value = "/var/log/audit/audit.log file 0644 root adm", clean_value = "/var/log/audit/audit.log file 0600 root adm" },
+  { fact = "glob_meta", argument = "audit_logs", planted_value = "/var/log/audit/audit.log file 0644 root adm", clean_value = "/var/log/audit/audit.log file 0600 root root" },
   { fact = "config_value", argument = "auditd log_file", planted_value = "/var/log/audit/audit.log", clean_value = "/var/log/audit/audit.log" },
 ]
 

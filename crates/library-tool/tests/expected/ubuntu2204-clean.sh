@@ -753,9 +753,12 @@ max_restarts = 10
 plugin_dir = /etc/audit/plugins.d
 end_of_event_timeout = 2
 ' >'/etc/audit/auditd.conf'
+systemctl daemon-reload
+systemctl try-reload-or-restart -- 'auditd.service'
 
-# audit-log-files-perms
-chmod '0600' '/var/log/audit/audit.log'
+# audit-conf-perms
+chmod '0750' '/etc/audit'
+chmod '0750' '/etc/audit/rules.d'
 
 # audit-aide-audit-tools
 DEBIAN_FRONTEND=noninteractive apt-get -y -q --no-install-recommends -o DPkg::Lock::Timeout=300 -o Acquire::Check-Valid-Until=false install 'aide=0.17.4-1ubuntu0.2'

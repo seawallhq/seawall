@@ -391,9 +391,9 @@ fn a_package_comes_before_the_plants_of_its_files() {
         }
     }
     // /etc/at.deny on each of the eight machines, and the three files of cron on six of them. The
-    // files of auditd: ten changes on a planted machine and two on a clean one. The file of aide
+    // files of auditd: ten changes on a planted machine and one on a clean one. The file of aide
     // counts for both of its packages.
-    assert_eq!(changes, 8 + 6 * 3 + 4 * (10 + 2) + 8 * 2);
+    assert_eq!(changes, 8 + 6 * 3 + 4 * (10 + 1) + 8 * 2);
 }
 
 #[test]

@@ -479,7 +479,7 @@ pub fn checks_on(distribution: Distribution) -> Result<BTreeSet<String>, String>
 
 /// One line for each check of each target of `targets`, and no other line, each with a
 /// fingerprint and the state and reason that `want(target, check)` gives. Returns the lines by
-/// (target, check).
+/// (target, check). An error names each line with another state or reason.
 pub fn check_lines(
     out: &Value,
     targets: &BTreeMap<&str, BTreeSet<String>>,
@@ -491,6 +491,7 @@ pub fn check_lines(
         return Err(format!("{} lines, not {wanted}", lines.len()));
     }
     let mut seen = BTreeMap::new();
+    let mut wrong = Vec::new();
     for line in lines {
         let (Some(target), Some(check)) = (text(line, "target"), text(line, "check")) else {
             return Err(format!("an unexpected line: {line}"));
@@ -507,17 +508,16 @@ pub fn check_lines(
         }
         let (state, reason) = want(target, check);
         let got_state = line.get("state").and_then(Value::as_str);
+        let got_reason = line.get("reason").and_then(Value::as_str);
         if got_state != Some(state) {
-            return Err(format!(
+            wrong.push(format!(
                 "{target} {check} is {got_state:?}, not {state}: {}",
                 evidence(line)
             ));
-        }
-        let got_reason = line.get("reason").and_then(Value::as_str);
-        if got_reason != reason
+        } else if got_reason != reason
             || (reason.is_none() && !line.get("reason").is_none_or(Value::is_null))
         {
-            return Err(format!(
+            wrong.push(format!(
                 "{target} {check} has reason {:?}, not {reason:?}: {}",
                 line.get("reason"),
                 evidence(line)
@@ -525,7 +525,11 @@ pub fn check_lines(
         }
         seen.insert(key, line.clone());
     }
-    Ok(seen)
+    if wrong.is_empty() {
+        Ok(seen)
+    } else {
+        Err(wrong.join("\n"))
+    }
 }
 
 /// The most characters of the items, and of the details, in a message.
@@ -1387,6 +1391,13 @@ mod tests {
                  items [{{\"fields\":[\"39504\",\"non-local\",\"-\",\"no\"],\"key\":\"udp\"}}], reason null, details []"
             )
         );
+        // Each wrong line is in the error.
+        let mut lines = full(&p, &c);
+        lines[0]["state"] = json!("check_failed");
+        lines[1]["state"] = json!("check_failed");
+        lines[2]["reason"] = json!("odd");
+        let error_of_three = full_check(&response(lines), &p, &c).unwrap_err();
+        assert_eq!(error_of_three.lines().count(), 3, "{error_of_three}");
         let failed = error(&|line| {
             line["state"] = json!("check_failed");
             line["reason"] = json!("cannot_read");

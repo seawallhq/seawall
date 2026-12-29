@@ -254,6 +254,12 @@ fn the_edge_values_of_the_audit_checks() {
             "audit-log-files-perms",
             &[
                 &["/var/log/audit/audit.log file 0400 root root", LOG],
+                // An ext4 file system of its own has this folder.
+                &[
+                    "/var/log/audit/audit.log file 0600 root root\n/var/log/audit/lost+found directory 0700 root root",
+                    LOG,
+                ],
+                &["/var/log/audit/old directory 0750 root adm", LOG],
                 &["absent", "unset"],
                 &["absent", "unused"],
             ],
@@ -261,6 +267,8 @@ fn the_edge_values_of_the_audit_checks() {
                 &["/var/log/audit/audit.log file 0640 root adm", LOG],
                 &["/var/log/audit/audit.log file 0600 adm adm", LOG],
                 &["/var/log/audit/audit.log file 0600 root users", LOG],
+                &["/var/log/audit/old directory 0751 root adm", LOG],
+                &["/var/log/audit/audit.log link 0777 root root", LOG],
                 &["absent", "/srv/audit/audit.log"],
             ],
         ),

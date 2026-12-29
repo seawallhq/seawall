@@ -747,9 +747,12 @@ max_restarts = 10
 plugin_dir = /etc/audit/plugins.d
 end_of_event_timeout = 2
 ' >'/etc/audit/auditd.conf'
+systemctl daemon-reload
+systemctl try-reload-or-restart -- 'auditd.service'
 
-# audit-log-files-perms
-chmod '0600' '/var/log/audit/audit.log'
+# audit-conf-perms
+chmod '0750' '/etc/audit'
+chmod '0750' '/etc/audit/rules.d'
 
 # audit-aide-scheduled
 mkdir -p '/etc/systemd/system/dailyaidecheck.timer.d'

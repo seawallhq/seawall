@@ -1109,6 +1109,7 @@ How `config_value` reads a file:
     auditd also does not start when `flush` is `incremental` or `incremental_async` and `freq` is 0 or not set.
     This is an error too.
     The same holds when `space_left` is a number above 0 and not above the number of `admin_space_left`.
+    It also holds when `name_format` is `user` and no line sets `name`.
     When `space_left` is 0 or not set, the parser gives that value, because a check has a finding for it.
     The packages of Ubuntu ignore the values of the `tcp_` keys.
     The parser refuses the values that auditd refuses on Debian.

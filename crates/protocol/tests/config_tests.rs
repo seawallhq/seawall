@@ -1,7 +1,7 @@
 //! `config_value`: each syntax on the fixtures and on inline cases, with an expand function over a
 //! map of files.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -582,8 +582,16 @@ fn auditd() {
                 "space_left_action = halt\nverify_email = no\naction_mail_acct = r",
                 Some("halt"),
             ),
+            // A group is a name or a number, and auditd reads only the digits at the start of a number.
+            ("space_left_action = halt\nlog_group = adm\r", None),
+            ("space_left_action = halt\nlog_group = 0\t", Some("halt")),
             // Two settings that auditd refuses together.
             ("space_left_action = halt\nflush = incremental", None),
+            ("space_left_action = halt\nname_format = user", None),
+            (
+                "space_left_action = halt\nname_format = USER\nname = a",
+                Some("halt"),
+            ),
             (
                 "space_left_action = halt\nspace_left = 50\nadmin_space_left = 50",
                 None,
@@ -669,6 +677,58 @@ fn auditd() {
             ],
         );
     }
+}
+
+/// Each key of auditd 3.0.7 to 4.0.2, with a value that auditd takes.
+#[test]
+fn auditd_takes_each_of_its_keys() {
+    const KEYS: &str = "\
+local_events = yes
+write_logs = yes
+log_file = /var/log/audit/audit.log
+log_format = ENRICHED
+log_group = adm
+flush = INCREMENTAL_ASYNC
+freq = 50
+num_logs = 5
+dispatcher = /sbin/audispd
+name_format = NONE
+name = a.example
+disp_qos = lossy
+max_log_file = 8
+max_log_file_action = ROTATE
+space_left = 75
+space_left_action = SYSLOG
+action_mail_acct = root
+verify_email = yes
+admin_space_left = 50
+admin_space_left_action = SUSPEND
+disk_full_action = SUSPEND
+disk_error_action = SUSPEND
+priority_boost = 4
+tcp_listen_port = 60
+tcp_listen_queue = 5
+tcp_max_per_addr = 1
+use_libwrap = yes
+tcp_client_ports = 1024-65535
+tcp_client_max_idle = 0
+transport = TCP
+enable_krb5 = no
+krb5_principal = auditd
+krb5_key_file = /etc/audit/audit.key
+distribute_network = no
+q_depth = 2000
+overflow_action = SYSLOG
+max_restarts = 10
+plugin_dir = /etc/audit/plugins.d
+end_of_event_timeout = 2
+";
+    let keys: HashSet<&str> = KEYS
+        .lines()
+        .filter_map(|line| line.split(' ').next())
+        .collect();
+    assert_eq!(keys.len(), 39);
+    check("auditd", "space_left_action", &[(KEYS, Some("syslog"))]);
 }
 
 /// A line of `auditd.conf` that auditd passes over does not count, so the earlier value stays.
