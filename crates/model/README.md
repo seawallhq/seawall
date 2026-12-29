@@ -91,7 +91,7 @@ The connections in the statement are a fixed text. A change to what a program of
 *   [src/wire.rs](src/wire.rs): the messages for `status` and `call`, their limits, the functions that read and write them, and the user of a caller.
 *   [src/chat.rs](src/chat.rs): the request body, its check against the settings, and the reading of the reply.
 *   [src/schema.rs](src/schema.rs): the form of an answer, as the JSON schema of a request and as the strict reading of an answer.
-*   [src/filter.rs](src/filter.rs): the filter of an advisory.
+*   [src/filter.rs](src/filter.rs): the filter of an advisory. Its check for a private key is the one of [crates/copy-rules](../copy-rules/README.md).
 *   [src/pseudonym.rs](src/pseudonym.rs): the stand-in names that replace target names in the target fields of a hosted prompt. No prompt has a target field yet.
 *   [src/statement.rs](src/statement.rs): the statement of what Seawall can send, the reading of the unit and the choice of the claims.
 *   [src/templates.rs](src/templates.rs): the built-in instructions with their digest, and the test advisory with its expected answer.
