@@ -216,6 +216,8 @@ pub mod linux {
                     .write_file(&format!("{FOLDER}/{name}"), &bytes)
                     .await?;
             }
+            // The socket serves one client at a time, and each script connects on its own.
+            drop(agent);
             // The helper of the machine is the one of the tree, or SHA256SUMS refuses it.
             let place = "chmod 0700 \"$1/seawall-setup\" && \
                          cp \"$2\" \"$1/seawall-helper-$(uname -m)\"";
