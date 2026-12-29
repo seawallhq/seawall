@@ -1,6 +1,7 @@
 //! The names of units, programs, files, folders and PAM services that differ between the families of
 //! distributions. Each such name stands in this file and in no other product code. The one exception
-//! is the order of the unit in `by_hand.rs`, which names the network services of every system.
+//! is the order of the unit in `by_hand.rs`, which names the network services of every system. A unit that
+//! Seawall installs has the same name everywhere, so it needs no row.
 //!
 //! A family that has no such name has `None` in its row. A read of it is then an error, and never
 //! "absent": a name that a system does not have says nothing about what it runs.
@@ -162,6 +163,7 @@ pub const UNITS: &[ByFamily<&str>] = &[
     both("logrotate.timer"),
     both("named.service"),
     both("nfs-server.service"),
+    both("nftables.service"),
     both("nginx.service"),
     both("proftpd.service"),
     both("proftpd.socket"),

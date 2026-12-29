@@ -247,6 +247,7 @@ It has six modes:
     Most checks come right after the argument checks, before the helper creates the state folder or takes the lock.
     The last of these compares the checksum of the recipe that the helper is about to carry out with the signed one, and a difference is `recipe_mismatch`.
     Before that check, the helper reads the family of the system from `/etc/os-release`, because the recipe has the unit names of that family.
+    The service of the firewall fix has no `/etc/os-release`, so there the helper reads `/usr/lib/os-release`, where the first one leads.
     When the family is not known, `apply` exits 1, the target is unchanged and the block stays unused.
     Two come later for every step type: the second `plan_expired` check, which reads the clock again, and `plan_replayed`.
     By then the helper has created the folders of the step's kind in `/var/lib/seawall-pending` and `/var/lib/seawall-target` if they were missing, and taken the lock on the `.lock` file.

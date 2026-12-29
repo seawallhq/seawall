@@ -198,6 +198,14 @@ impl RealHost {
             family: OnceCell::new(),
         }
     }
+
+    /// The machine as the service of the firewall fix or of its undo sees it.
+    pub(crate) fn limited() -> Self {
+        Self {
+            family: OnceCell::from(family::of_the_limited_service()),
+            ..Self::new()
+        }
+    }
 }
 
 impl Host for RealHost {

@@ -399,6 +399,7 @@ The `authorized_keys` lines run its mode `ask`, and the services behind the sock
 *   Each name of a unit, a program, a file, a folder or a PAM service that differs between the families stands once, in `crates/protocol/src/names.rs`.
     A row has a value for the Debian family, and for the Red Hat family a value or none.
     The helper takes the family from the `ID` line of `/etc/os-release` alone, so Debian testing, which has no `VERSION_ID`, has one too.
+    The services of the firewall fix and of its undo take it from `/usr/lib/os-release`, because they have no `/etc/os-release`.
     A valid `ID` of another distribution gives the names of the Debian family.
     When the line is missing, repeated or malformed, only the names that both families share are known.
 *   `cargo deny` checks the helper's dependencies with the rest of the workspace, with the two musl targets in `deny.toml`'s `[graph] targets`.

@@ -517,7 +517,7 @@ pub fn apply(
     let Some(family) = target.family() else {
         return quit(
             EXIT_CANNOT,
-            "/etc/os-release does not say which system this is",
+            "the os-release file does not say which system this is",
         );
     };
     let step = match Step::new(step, &words, &id, family) {
@@ -6537,7 +6537,7 @@ mod tests {
             (
                 "family-unknown",
                 None,
-                fail(1, "/etc/os-release does not say which system this is"),
+                fail(1, "the os-release file does not say which system this is"),
             ),
         ] {
             let mut fake = Fake::new(name);

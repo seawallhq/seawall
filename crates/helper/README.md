@@ -113,6 +113,7 @@ A name or a path there can hold bytes that are not UTF-8.
 
 *   The names of some units, programs, files and folders differ between the families of distributions.
     `protocol::names` holds these names, and `src/family.rs` reads the family from the `ID` line of `/etc/os-release`.
+    In the services of the firewall fix and of its undo, it reads `/usr/lib/os-release`, because their `/etc` has no such file.
     When the family has no name for what a fact reads, the fact cannot be read.
     So such a unit or file never looks like one that is absent.
     When the `ID` line is missing, repeated or malformed, only the names that both families share are known.

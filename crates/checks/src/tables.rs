@@ -228,6 +228,7 @@ pub(crate) fn support_ended(value: &str, today: &str) -> Result<Option<Vec<Strin
 mod tests {
     use protocol::args::valid_distribution;
     use protocol::facts::Fact;
+    use protocol::recipe::NFTABLES_UNIT;
     use protocol::steps::StepType;
     use protocol::tables::UNITS_ENABLE;
 
@@ -335,9 +336,10 @@ mod tests {
                 );
             }
         }
-        // The fault: a check, a step or the list of listeners names a unit whose name in the Red Hat
-        // family nobody decided about.
+        // The fault: a check, a step, the firewall fix or the list of listeners names a unit whose name in
+        // the Red Hat family nobody decided about.
         let mut units = expected_listeners(Family::Debian);
+        units.push(NFTABLES_UNIT);
         for read in strict.iter().flat_map(|check| &check.reads) {
             if read.key.fact == Fact::Unit {
                 units.push(read.key.words[0].as_str());

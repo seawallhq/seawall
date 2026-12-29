@@ -27,6 +27,7 @@ use protocol::recipe::{
 use protocol::release::Family;
 use protocol::tables::Program;
 
+use crate::family;
 use crate::fsops;
 use crate::inspect::{self, Host, PENDING_DIR, RealHost, STATE_DIR};
 use crate::kind::Kind;
@@ -113,7 +114,11 @@ impl RealTarget {
     /// a guard.
     pub fn new(limited: bool) -> Self {
         Self {
-            host: RealHost::new(),
+            host: if limited {
+                RealHost::limited()
+            } else {
+                RealHost::new()
+            },
             limited,
         }
     }
@@ -239,7 +244,7 @@ impl Target for RealTarget {
 pub fn run_for_guard(call: &Call) -> Result<Output, RunError> {
     let words = call.words();
     let words: Vec<&str> = words.iter().map(String::as_str).collect();
-    run::run(call.program(), &words)
+    run::run(call.program(), &words, family::of_this_system())
 }
 
 /// The result of a call of systemd that goes through a guard, or `None` for a call that this process

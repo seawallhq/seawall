@@ -1043,7 +1043,7 @@ impl Recipe {
     pub fn undo_timer(&self, plan: &PlanId) -> UndoTimer {
         match &self.subject {
             Subject::Table(_) => UndoTimer::Firewall(plan.clone()),
-            Subject::Ssh | Subject::Account(_) => UndoTimer::Transient(plan.clone()),
+            Subject::Ssh(_) | Subject::Account(_) => UndoTimer::Transient(plan.clone()),
         }
     }
 

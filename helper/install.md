@@ -938,7 +938,7 @@ This happens in three cases:
 
 *   The Red Hat family does not have what the fact reads. An example is the package sources of apt. `package_version` and `apt_setting` give another reason there, such as `dpkg-query failed`, because that family does not have their program.
 *   In the Red Hat family, `unit` gets a name that is not in its list, such as `cron.service`.
-*   `/etc/os-release` cannot be read, or its `ID` line is missing, repeated or malformed. The helper then knows only the names that both families share. `apply` also exits 1, and the signed plan stays unused. Repair the file, then run the command again.
+*   `/etc/os-release` cannot be read, or its `ID` line is missing, repeated or malformed. The helper then knows only the names that both families share. `apply` also exits 1, and the signed plan stays unused. The service of the firewall fix reads `/usr/lib/os-release`, the file that the link `/etc/os-release` points to. Repair the file, then run the command again.
 
 ### Configuration files
 
