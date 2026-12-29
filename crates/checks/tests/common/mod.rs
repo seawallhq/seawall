@@ -65,6 +65,7 @@ pub fn state_of(
         reads: &reads,
         requirements: &requirements,
         today: TODAY,
+        advisories: None,
     });
     (
         e.state,
@@ -185,6 +186,7 @@ pub fn evaluate(
         reads: &reads,
         requirements: &requirements,
         today: TODAY,
+        advisories: None,
     })
 }
 

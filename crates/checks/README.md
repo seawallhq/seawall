@@ -4,6 +4,7 @@ This crate holds the checks of Seawall: the check library of "Check format", "Pr
 Its checks are `[[check]]` entries of area files, one file per area.
 The area files are in [checks-library/](../../checks-library/README.md).
 A check lists its reads, gives its state on a target from their outcomes, and builds the plan of a finding item.
+A check with the key `evaluator` has code of this crate in place of its list of reads.
 
 The crate also gives the checks of the built-in profiles `baseline` and `strict`.
 A custom profile is a built-in one with some checks added and some removed.
@@ -48,6 +49,11 @@ Only the maintainer tool `seawall-data` of [crates/data-tool](../data-tool/READM
     Its table `SUPPORTED_RELEASES` has the end of the security support of each release that Seawall knows.
     `range_release` names the release of the test range that stands in for another one.
     The tests fail when an area file differs from a list, or when a release of the library has no row.
+*   [src/evaluators.rs](src/evaluators.rs): the closed list of the key `evaluator`, with the reads and the item keys of each name.
+*   [src/advisory_checks.rs](src/advisory_checks.rs): the evaluators that compare the installed packages with the security data, and the installed kernels with the running one.
+    The caller gives the data of [crates/advisories](../advisories/README.md) as an `AdvisoryView`.
+    "The index and the evaluators" and "The checks" of [docs/designs/check_library_advisories.md](../../docs/designs/check_library_advisories.md) give the rules.
+    No built-in check uses an evaluator yet.
 *   [src/compare.rs](src/compare.rs): the comparisons of "Check format", and which of them fit the values of each fact and field.
     The loader refuses a comparison that can never match or never miss, so that a misspelled value cannot make a check always clean.
 *   [src/plants.rs](src/plants.rs): the loader of [range/plants.toml](../../range/plants.toml), the plants of the test range, and the actions of each machine.
@@ -68,6 +74,7 @@ Only the maintainer tool `seawall-data` of [crates/data-tool](../data-tool/READM
 *   [tests/format_tests.rs](tests/format_tests.rs): the area format and its refusals, and the closed lists of `crates/protocol` against the design documents.
     The test reads "Closed lists" of [docs/designs/seawall.md](../../docs/designs/seawall.md), and the Status cells of the fact, health type and step type tables of [docs/designs/check_library.md](../../docs/designs/check_library.md).
     So a new fact, health type or step type changes the code and the documents together.
+*   [tests/advisory_checks_tests.rs](tests/advisory_checks_tests.rs): the evaluators on package lists, with synthetic advisory data.
 *   [tests/library_tests.rs](tests/library_tests.rs): the checks of each profile, the plans, and each function of the library.
 *   [tests/explanation_tests.rs](tests/explanation_tests.rs): the wording rules of the explanations, on every built-in text.
     It also refuses a new id in the list of the missing explanations.

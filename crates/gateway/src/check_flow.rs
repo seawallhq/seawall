@@ -444,6 +444,7 @@ fn evaluate(
             reads: &outcomes,
             requirements: &requirements,
             today,
+            advisories: None,
         });
         let requirement = match evaluation.state {
             State::Clean => RequirementState::Clean,

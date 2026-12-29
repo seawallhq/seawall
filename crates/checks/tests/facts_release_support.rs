@@ -17,6 +17,7 @@ fn support_on(value: &str, today: &str) -> Evaluation {
         reads: &BTreeMap::from([(key(Fact::OsRelease, &[]), complete(value))]),
         requirements: &BTreeMap::new(),
         today,
+        advisories: None,
     })
 }
 

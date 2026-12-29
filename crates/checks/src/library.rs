@@ -7,6 +7,7 @@
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
+use advisories::index::AdvisoryIndex;
 use protocol::args::{valid_distribution, valid_port};
 use protocol::facts::{Fact, ItemKey, ValueForm};
 use protocol::steps::{HealthType, IMPLEMENTED_STEPS, StepType};
@@ -14,6 +15,7 @@ use protocol::tables::{ACCOUNTS, NEVER_LOCKED};
 
 use crate::Class;
 use crate::compare::{Comparison, PAM_MODULE_FIELD, Unexpected, base_name, whole_number};
+use crate::evaluators::{Evaluator, Outcome};
 use crate::format::{self, FormatError};
 use crate::profile::CustomProfile;
 
@@ -330,7 +332,10 @@ pub struct Check {
     pub(crate) exposure: String,
     pub(crate) distributions: Vec<String>,
     pub(crate) profiles: Vec<String>,
+    /// Empty for a check with an evaluator.
     pub(crate) reads: Vec<Read>,
+    /// The logic in code of a check without reads of its own.
+    pub(crate) evaluator: Option<Evaluator>,
     pub(crate) combine: Combine,
     pub(crate) retest: String,
     pub(crate) requires: Vec<String>,
@@ -352,6 +357,19 @@ pub struct Context<'a> {
     pub requirements: &'a BTreeMap<String, RequirementState>,
     /// The day of the evaluation in UTC, `YYYY-MM-DD`, which `support_ended` compares.
     pub today: &'a str,
+    /// The security data for the target's release. `None` when there is none.
+    pub advisories: Option<AdvisoryView<'a>>,
+}
+
+/// The security data that an evaluation compares the installed packages with.
+#[derive(Debug, Clone, Copy)]
+pub struct AdvisoryView<'a> {
+    /// The fixes of the target's release. An index of another release counts as no data.
+    pub index: &'a AdvisoryIndex,
+    /// The time of the evaluation in Unix seconds.
+    pub now: u64,
+    /// The most days that the data can be old.
+    pub max_age_days: u32,
 }
 
 /// The outcome of one read.
@@ -435,12 +453,28 @@ pub struct Evaluation {
     pub reads: Vec<ReadKey>,
     /// The items of a finding, with no item twice. Two items can share a key when their fields
     /// differ, such as two units that listen on one port of two addresses. An accepted key covers
-    /// each of them.
+    /// each of them. An evaluator keeps at most 500.
     pub items: Vec<FindingItem>,
-    /// For a finding: whether a value that counted was missing, cut, or not one that the check can use.
-    /// The finding can then lack an item that the target has, and its `reason` does not say so. False
+    /// The number of all items of the finding, also of those that `items` lacks.
+    pub item_count: usize,
+    /// The installed packages that an evaluator has no answer for, at most 500, in the order of the
+    /// package list. A check with one of them is never `clean`. Empty for a check with reads.
+    pub unanswered: Vec<Unanswered>,
+    /// The number of all packages without an answer.
+    pub unanswered_count: usize,
+    /// For a finding: whether a value that counted was missing, cut, or not one that the check can use,
+    /// a package has no answer, or `items` lacks one of the items that `item_count` counts. The finding can then lack an item that the target has, and its `reason` does not say so. False
     /// for any other state.
     pub read_failed: bool,
+}
+
+/// An installed package that an evaluator has no answer for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Unanswered {
+    /// The package, as `<name>:<architecture>`.
+    pub key: String,
+    /// The reason in the words of the record, such as `no_advisory_data`.
+    pub reason: String,
 }
 
 /// One item of a finding: the account, path, port, package or unit, and its fields.
@@ -645,6 +679,9 @@ impl Check {
     /// The reads of the check, in read order, with no read twice. The stack of `module_line` comes
     /// after its read.
     pub fn needed_reads(&self) -> Vec<ReadKey> {
+        if let Some(evaluator) = self.evaluator {
+            return evaluator.needed_reads();
+        }
         let mut keys: Vec<ReadKey> = Vec::new();
         for read in &self.reads {
             let stack = read.module_line.as_ref().map(|line| &line.stack);
@@ -680,8 +717,11 @@ impl Check {
     /// `Some` is the key of the item: the line of `has_line`, the key that the fact's
     /// [`ItemKey`] gives a line for `any_line`, such as a name that field 1 can print, the shared
     /// value of `duplicate_field`, or the argument words of the read. `None` is the item of a read that takes no
-    /// argument, whose key is the fact's name.
+    /// argument, whose key is the fact's name. An evaluator has a key form of its own.
     pub fn can_have_item(&self, key: Option<&str>) -> bool {
+        if let Some(evaluator) = self.evaluator {
+            return key.is_some_and(|key| evaluator.can_have_item(key));
+        }
         self.reads.iter().any(|read| {
             let of_the_read = match key {
                 None => read.key.words.is_empty(),
@@ -721,7 +761,9 @@ impl Check {
     /// read gives a finding, `clean` or a failure, and `combine` joins them. `clean` needs every
     /// read complete. When the check is not a finding and every read that failed did so because the
     /// helper is from before its fact or the id in its argument, the check is `not_checked` with
-    /// `helper_too_old`. Any other failed read is `check_failed` with that read's reason.
+    /// `helper_too_old`. Any other failed read is `check_failed` with that read's reason. An evaluator
+    /// takes the place of the reads and of `combine`. Without a finding and a failed read, a package
+    /// that it has no answer for is `check_failed` with the reason of the first one.
     pub fn evaluate(&self, context: &Context<'_>) -> Evaluation {
         let ended = |state, reason: &str, reads| Evaluation {
             state,
@@ -729,6 +771,9 @@ impl Check {
             requirement: None,
             reads,
             items: Vec::new(),
+            item_count: 0,
+            unanswered: Vec::new(),
+            unanswered_count: 0,
             read_failed: false,
         };
         let Some(distribution) = context.distribution else {
@@ -736,12 +781,8 @@ impl Check {
         };
         if !self.runs_on(distribution) {
             return Evaluation {
-                state: State::Skipped,
                 reason: None,
-                requirement: None,
-                reads: Vec::new(),
-                items: Vec::new(),
-                read_failed: false,
+                ..ended(State::Skipped, "", Vec::new())
             };
         }
         let reads = self.needed_reads();
@@ -753,6 +794,46 @@ impl Check {
                 };
             }
         }
+        let Outcome {
+            items,
+            item_count,
+            failed,
+            cut,
+            unanswered,
+            unanswered_count,
+        } = match self.evaluator {
+            Some(evaluator) => evaluator.evaluate(distribution, context),
+            None => self.outcome_of_reads(distribution, context),
+        };
+        let first_failed = failed.iter().find(|reason| *reason != HELPER_TOO_OLD);
+        let (state, reason) = if !items.is_empty() {
+            (State::Finding, None)
+        } else if let Some(reason) = first_failed {
+            (State::CheckFailed, Some(reason.clone()))
+        } else if !failed.is_empty() {
+            (State::NotChecked, Some(HELPER_TOO_OLD.to_string()))
+        } else if let Some(package) = unanswered.first() {
+            (State::CheckFailed, Some(package.reason.clone()))
+        } else {
+            (State::Clean, None)
+        };
+        let lacks_an_item =
+            cut || !failed.is_empty() || unanswered_count > 0 || item_count > items.len();
+        Evaluation {
+            state,
+            reason,
+            requirement: None,
+            reads,
+            items,
+            item_count,
+            unanswered,
+            unanswered_count,
+            read_failed: state == State::Finding && lacks_an_item,
+        }
+    }
+
+    /// What the reads of the check give, joined by `combine`.
+    fn outcome_of_reads(&self, distribution: &str, context: &Context<'_>) -> Outcome {
         let results: Vec<ReadResult> = self
             .reads
             .iter()
@@ -766,53 +847,25 @@ impl Check {
                 .split_first()
                 .is_some_and(|(first, rest)| is_finding(first) && rest.iter().any(is_finding)),
         };
-        if finding {
-            let read_failed = results.iter().any(|r| {
-                matches!(
-                    r,
-                    ReadResult::Failed(_) | ReadResult::Finding { failed: true, .. }
-                )
-            });
-            let mut items: Vec<FindingItem> = Vec::new();
-            // A long value of a target can give tens of thousands of items.
-            let mut seen: HashSet<FindingItem> = HashSet::new();
-            for result in results {
-                if let ReadResult::Finding { items: found, .. } = result {
-                    for item in found {
+        let mut outcome = Outcome::default();
+        // A long value of a target can give tens of thousands of items.
+        let mut seen: HashSet<FindingItem> = HashSet::new();
+        for result in results {
+            match result {
+                ReadResult::Failed(reason) => outcome.failed.push(reason),
+                ReadResult::Finding { items, failed } if finding => {
+                    outcome.cut |= failed;
+                    for item in items {
                         if seen.insert(item.clone()) {
-                            items.push(item);
+                            outcome.items.push(item);
                         }
                     }
                 }
+                ReadResult::Finding { .. } | ReadResult::Clean => {}
             }
-            return Evaluation {
-                state: State::Finding,
-                reason: None,
-                requirement: None,
-                reads,
-                items,
-                read_failed,
-            };
         }
-        let failed: Vec<&str> = results
-            .iter()
-            .filter_map(|r| match r {
-                ReadResult::Failed(reason) => Some(reason.as_str()),
-                _ => None,
-            })
-            .collect();
-        match failed.iter().find(|reason| **reason != HELPER_TOO_OLD) {
-            Some(reason) => ended(State::CheckFailed, reason, reads),
-            None if !failed.is_empty() => ended(State::NotChecked, HELPER_TOO_OLD, reads),
-            None => Evaluation {
-                state: State::Clean,
-                reason: None,
-                requirement: None,
-                reads,
-                items: Vec::new(),
-                read_failed: false,
-            },
-        }
+        outcome.item_count = outcome.items.len();
+        outcome
     }
 
     /// Why no finding of the check gets a plan: the check is human-only, or the helper does not
@@ -1331,6 +1384,7 @@ mod tests {
                             reads: &reads,
                             requirements: &requirements,
                             today: "2026-01-01",
+                            advisories: None,
                         })
                         .state;
                     let takes = accepted.iter().any(|a| protocol::steps::accepts(a, &shown));
