@@ -339,7 +339,10 @@ seawall-undo-ssh@<plan id>.timer -> seawall-undo-ssh@<plan id>.service   the lim
     `/proc` holds only the process itself, so the fix cannot look into another service either.
 *   The checks of the kernel for signals and for the order of processes look at the user id, which many services share.
     The filter of the unit refuses the calls that do only that, and those of shared memory and queues.
-    `fcntl`, `ioctl`, `prlimit` and `prctl` do it with one of their arguments, and a filter of systemd cannot tell arguments apart.
+    Its first line, `SystemCallFilter=@known`, also refuses every call that the systemd of the server does not know, such as one that only a newer kernel has.
+    A newer systemd can know more calls and then lets them through, so this line does not replace a look at the calls of a new release.
+    It says nothing about the calls that systemd knows: the lines after it refuse those by name.
+    `fcntl`, `ioctl`, `prlimit` and `prctl` reach another process with one of their arguments, and a filter of systemd cannot tell arguments apart.
     So the helper sets a second filter for these four and for `flock`, and the programs that it starts keep it.
     It allows by name the commands that `sshd`, the helper and the C libraries need, and refuses every other one, also one that a later kernel adds.
     When it cannot set the filter, or a call still works, the service stops with `sandbox_missing: <what>` before any change.

@@ -52,7 +52,8 @@ The service of the SSH fix runs as root with one capability, and sees no other p
 [helper/install.md](../../helper/install.md), "The service of the SSH fix", lists its rights.
 
 *   Its unit refuses the system calls that can only signal, slow or look into another process.
-    `fcntl`, `ioctl`, `prlimit` and `prctl` can do the same with one of their arguments.
+    It also refuses a call that the systemd of the server does not know, with `@known` as its first line.
+    `fcntl`, `ioctl`, `prlimit` and `prctl` can reach another process with one of their arguments.
     `src/filter.rs` allows only the arguments of these four that `sshd` and the helper need, and refuses every `flock`.
     So it also refuses a command that a later kernel adds.
     When a new version of `sshd` needs one more command, add it to the list there.

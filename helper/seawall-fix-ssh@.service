@@ -25,7 +25,11 @@
 # ProtectControlGroups= are not here, because systemd 249 then leaves the real /run in place.
 # sshd needs /run/sshd, and Ubuntu 24.04 has none before the first login.
 #
-# The filter closes the calls that send a signal, that slow another process down, and those of shared
+# The filter starts with @known, every call that the systemd of this server knows. So a call that only a
+# newer kernel has is refused, until a newer systemd knows it. This line must be the first one: after a
+# line with "~", it opens again what that line refuses.
+#
+# The filter then closes the calls that send a signal, that slow another process down, and those of shared
 # memory and queues, because their checks look at the user id. It closes io_uring, whose work passes no
 # filter. Some calls have other uses that every program needs, such as fcntl and prlimit. The helper closes
 # the uses that reach another process with a filter of its own. It sets that one before it reads the
@@ -81,6 +85,7 @@ LockPersonality=yes
 MemoryDenyWriteExecute=yes
 ProtectClock=yes
 SystemCallArchitectures=native
+SystemCallFilter=@known
 SystemCallFilter=~open_by_handle_at name_to_handle_at @mount @debug @module @reboot @swap @raw-io @clock @cpu-emulation @obsolete @keyring process_vm_readv process_vm_writev pidfd_getfd kcmp sethostname setdomainname syslog
 SystemCallFilter=~kill tkill tgkill rt_sigqueueinfo rt_tgsigqueueinfo pidfd_send_signal
 SystemCallFilter=~setpriority sched_setaffinity sched_setscheduler sched_setparam sched_setattr ioprio_set migrate_pages move_pages

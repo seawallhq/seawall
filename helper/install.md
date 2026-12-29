@@ -667,7 +667,7 @@ These rights stay:
 *   They can put names into `/var/lib/seawall-pending/ssh`. With the name of an account or firewall plan, they get the `confirm` or `reverse` of that plan and can answer it.
 *   They can stop the undo timer of each SSH fix, and reload the SSH server.
 
-The service cannot signal, slow or look into another process, and it cannot lock a file that others need. The unit refuses the system calls that do only that. `fcntl`, `ioctl`, `prlimit` and `prctl` do it with one of their arguments, and `flock` locks files. For these calls, the helper sets a filter of its own, and the programs that it starts keep it. The filter refuses `flock`. It allows only the arguments of the other four that `sshd` and the helper need.
+The service cannot signal, slow or look into another process, and it cannot lock a file that others need. The unit refuses the system calls that do only that. It also refuses each call that the systemd of the server does not know. `fcntl`, `ioctl`, `prlimit` and `prctl` reach another process with one of their arguments, and `flock` locks files. For these calls, the helper sets a filter of its own, and the programs that it starts keep it. The filter refuses `flock`. It allows only the arguments of the other four that `sshd` and the helper need.
 
 A process with this filter can take no lock. So the service takes the lock of the helper first, then sets the filter, and only then reads the request. This has two effects:
 

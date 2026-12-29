@@ -46,6 +46,7 @@ LockPersonality=yes
 MemoryDenyWriteExecute=yes
 ProtectClock=yes
 SystemCallArchitectures=native
+SystemCallFilter=@known
 SystemCallFilter=~open_by_handle_at name_to_handle_at @mount @debug @module @reboot @swap @raw-io @clock @cpu-emulation @obsolete @keyring process_vm_readv process_vm_writev pidfd_getfd kcmp sethostname setdomainname syslog
 SystemCallFilter=~kill tkill tgkill rt_sigqueueinfo rt_tgsigqueueinfo pidfd_send_signal
 SystemCallFilter=~setpriority sched_setaffinity sched_setscheduler sched_setparam sched_setattr ioprio_set migrate_pages move_pages

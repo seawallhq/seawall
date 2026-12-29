@@ -111,7 +111,7 @@ const SSH_READ: [&str; 5] = [
     "-/var/lib/seawall-target/.lock",
 ];
 
-const SSH_LIMITS: [&str; 26] = [
+const SSH_LIMITS: [&str; 27] = [
     "NoNewPrivileges=yes",
     "ProtectSystem=strict",
     // The empty folders, and the one that sshd needs.
@@ -134,6 +134,7 @@ const SSH_LIMITS: [&str; 26] = [
     "MemoryDenyWriteExecute=yes",
     "ProtectClock=yes",
     "SystemCallArchitectures=native",
+    "SystemCallFilter=@known",
     "SystemCallFilter=~open_by_handle_at name_to_handle_at @mount @debug @module @reboot @swap \
      @raw-io @clock @cpu-emulation @obsolete @keyring process_vm_readv process_vm_writev \
      pidfd_getfd kcmp sethostname setdomainname syslog",
@@ -290,6 +291,34 @@ fn the_firewall_fix_has_the_rights_of_its_recipe() {
             ("/proc/1/mountinfo", "/proc"),
         ],
     );
+}
+
+/// Whether the filter of a unit lets through only calls that systemd knows, less the refused ones. The
+/// first line decides what happens to a call that no line names. After a line with `~`, `@known` opens
+/// again every call that the line refuses, and a later line without `~` opens the calls that it names.
+fn knows_every_call(unit: &str) -> bool {
+    let mut lines = unit
+        .lines()
+        .filter_map(|line| line.strip_prefix("SystemCallFilter="));
+    lines.next() == Some("@known") && lines.all(|calls| calls.starts_with('~'))
+}
+
+/// The faults: a call that only a newer kernel has passes the filter of the SSH fix or of its undo, or a
+/// line opens a call again that another one refuses.
+#[test]
+fn the_ssh_fix_refuses_a_call_that_systemd_does_not_know() {
+    const KNOWN: &str = "SystemCallFilter=@known\n";
+    for name in ["seawall-fix-ssh@.service", "seawall-undo-ssh@.service"] {
+        let text = unit(name);
+        assert!(knows_every_call(&text), "{name}");
+        let without = text.replacen(KNOWN, "", 1);
+        assert_ne!(without, text, "{name}");
+        assert!(!knows_every_call(&without), "{name}");
+        assert!(!knows_every_call(&format!("{without}{KNOWN}")), "{name}");
+        for line in [KNOWN, "SystemCallFilter=kill\n", "SystemCallFilter=\n"] {
+            assert!(!knows_every_call(&format!("{text}{line}")), "{name} {line}");
+        }
+    }
 }
 
 /// The same faults in the units of the SSH fix, whose user id opens every file of root that no line
