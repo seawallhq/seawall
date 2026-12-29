@@ -987,7 +987,22 @@ It runs on the planted machines, all at the same time.
 First it saves the install of the machine and removes it with the commands of `seawall uninstall`.
 Until its end, it also closes `/etc/shadow` to other accounts.
 A planted machine has that file open, and an open file needs no part 2 to be read.
-Then it goes through the nine end states: nothing, and part 1 with each choice of the other three.
+
+Two programs of the images can change `/etc` on their own while the case runs:
+
+*   fwupd, on Ubuntu 24.04.
+    The image ships `/etc/fwupd/fwupd.conf` with mode 0644, and each start of fwupd sets it to 0640.
+    A timer can start fwupd at any time.
+    So the case gives the file the mode of the image and restarts fwupd before it reads the first state.
+    After the case, the file has mode 0640.
+*   snapd, on Ubuntu.
+    A refresh of a snap writes unit files below `/etc/systemd/system`.
+    When snapd runs, the case stops it, and starts it again at the end of the case.
+
+Directly after the first state, the case restarts fwupd once more and prints a line that says so.
+Every later comparison with the first state then covers a start of fwupd in the middle of the case.
+
+Then the case goes through the nine end states: nothing, and part 1 with each choice of the other three.
 It reaches each one in two ways:
 
 *   As a person at a pseudo-terminal who answers `yes` or `no` and types `install`.
@@ -1001,6 +1016,9 @@ The case passes when all of this holds:
 *   The fact `parts` names the parts that are there.
     A read through a missing part fails and prints nothing.
 *   After the printed UNDO, the machine is as before.
+*   The comparison finds one changed file mode.
+    After the last UNDO, the case changes one mode bit of `/etc/hosts`, reads the state and puts the mode back.
+    The comparison must then name `/etc/hosts` and nothing else.
 
 At its end, also after a failure, the case puts the saved install back and makes one call as `seawall-read`.
 The log has the seconds that each machine took.

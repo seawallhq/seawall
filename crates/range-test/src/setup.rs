@@ -8,10 +8,13 @@ use protocol::tables::{PART_STATES, PARTS as ALL_PARTS};
 use setup::parts::PARTS;
 
 pub const SAVE_SCRIPT: &str = include_str!("setup/save.sh");
+pub const SETTLE_SCRIPT: &str = include_str!("setup/settle.sh");
 pub const CLEAN_SCRIPT: &str = include_str!("setup/clean.sh");
 pub const RESTORE_SCRIPT: &str = include_str!("setup/restore.sh");
 /// The state of a machine, one line for each thing.
 pub const STATE_SCRIPT: &str = include_str!("setup/state.py");
+/// The state with one changed file mode below `/etc`.
+pub const CONTROL_SCRIPT: &str = include_str!("setup/control.sh");
 /// The person at the terminal.
 pub const DRIVE_SCRIPT: &str = include_str!("setup/drive.py");
 
@@ -111,8 +114,8 @@ pub mod linux {
     use tokio::task::JoinSet;
 
     use super::{
-        CLEAN_SCRIPT, DRIVE_SCRIPT, RESTORE_SCRIPT, SAVE_SCRIPT, STATE_SCRIPT, end_states,
-        parts_fact, same, uninstall_commands, word,
+        CLEAN_SCRIPT, CONTROL_SCRIPT, DRIVE_SCRIPT, RESTORE_SCRIPT, SAVE_SCRIPT, SETTLE_SCRIPT,
+        STATE_SCRIPT, end_states, parts_fact, same, uninstall_commands, word,
     };
     use crate::agent::Agent;
     use crate::fixes::linux::{Reader, planted};
@@ -185,6 +188,7 @@ pub mod linux {
             let result = async {
                 self.send(files).await?;
                 self.machine.script(SAVE_SCRIPT, &[FOLDER]).await?;
+                self.machine.script(SETTLE_SCRIPT, &[FOLDER]).await?;
                 self.compare().await
             }
             .await
@@ -244,6 +248,7 @@ pub mod linux {
             }
             self.machine.script(CLEAN_SCRIPT, &[]).await?;
             let empty = self.state().await?;
+            self.start_fwupd().await?;
             for parts in end_states() {
                 let mut states = Vec::new();
                 for way in ["program", "hand"] {
@@ -273,7 +278,40 @@ pub mod linux {
                 let what = format!("parts {}, the program against by hand", word(&parts));
                 same(&states[0], &states[1], &what)?;
             }
+            self.control(&empty).await
+        }
+
+        /// A start of fwupd in the middle of the case, where the machine has it. Every later comparison
+        /// with the first state then fails when that start changes something.
+        async fn start_fwupd(&self) -> Result<(), String> {
+            let script = "set -e; if systemctl cat fwupd.service >/dev/null 2>&1; then \
+                          timeout 50 systemctl restart fwupd.service; echo started; fi";
+            if !self.machine.script(script, &[]).await?.is_empty() {
+                println!(
+                    "range-test: setup: {}: fwupd started after the first state",
+                    self.name
+                );
+            }
             Ok(())
+        }
+
+        /// The comparison must see one changed file mode, and nothing else.
+        async fn control(&self, empty: &str) -> Result<(), String> {
+            let changed = self.machine.script(CONTROL_SCRIPT, &[FOLDER]).await?;
+            let error = same(&changed, empty, "the control")
+                .err()
+                .unwrap_or_default();
+            let lines: Vec<&str> = error.lines().skip(1).collect();
+            match lines[..] {
+                [now, before]
+                    if now.starts_with("+ /etc/hosts ") && before.starts_with("- /etc/hosts ") =>
+                {
+                    Ok(())
+                }
+                _ => Err(format!(
+                    "the comparison does not see the changed mode of /etc/hosts alone: {error:?}"
+                )),
+            }
         }
 
         /// The fact `parts` names the parts, and only the reads of these parts give an answer.
