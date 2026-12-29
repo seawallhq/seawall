@@ -219,6 +219,8 @@ pub const CHRONY_CONF: ByFamily<&[&str]> =
     differs(&["/etc/chrony/chrony.conf"], &["/etc/chrony.conf"]);
 /// The main file of AIDE, as the paths of a configuration file.
 pub const AIDE_CONF: ByFamily<&[&str]> = differs(&["/etc/aide/aide.conf"], &["/etc/aide.conf"]);
+/// The database that AIDE compares the files with, as the packaged configuration names it.
+pub const AIDE_DB: ByFamily<&str> = debian_only("/var/lib/aide/aide.db");
 /// The main list of the package sources of APT.
 pub const APT_SOURCES: ByFamily<&str> = debian_only("/etc/apt/sources.list");
 /// The folder of the other lists of APT.

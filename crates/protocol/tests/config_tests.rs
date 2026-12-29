@@ -151,12 +151,22 @@ fn the_default_machines() {
         ("journald", "ForwardToSyslog", ["yes", "yes"]),
         ("coredump", "Storage", ["unset", "unset"]),
         ("timesyncd", "NTP", ["unset", "unset"]),
+        ("auditd", "admin_space_left", ["50", "50"]),
         ("auditd", "admin_space_left_action", ["suspend", "suspend"]),
         ("auditd", "disk_error_action", ["suspend", "suspend"]),
         ("auditd", "disk_full_action", ["suspend", "suspend"]),
+        ("auditd", "local_events", ["yes", "yes"]),
+        (
+            "auditd",
+            "log_file",
+            ["/var/log/audit/audit.log", "/var/log/audit/audit.log"],
+        ),
+        ("auditd", "log_format", ["enriched", "enriched"]),
         ("auditd", "max_log_file", ["8", "8"]),
         ("auditd", "max_log_file_action", ["rotate", "rotate"]),
+        ("auditd", "num_logs", ["5", "5"]),
         ("auditd", "space_left_action", ["syslog", "syslog"]),
+        ("auditd", "write_logs", ["yes", "yes"]),
         ("rsyslog", "$FileCreateMode", ["0640", "0640"]),
         ("rsyslog", "input_imtcp", ["unset", "unset"]),
         ("rsyslog", "input_imudp", ["unset", "unset"]),
@@ -567,6 +577,59 @@ fn auditd() {
             ("max_log_file_action = rotate now", None),
         ],
     );
+    check(
+        "auditd",
+        "num_logs",
+        &[
+            ("num_logs = 005", Some("5")),
+            ("num_logs = 999", Some("999")),
+            // auditd does not start with more files.
+            ("num_logs = 1000", None),
+            ("num_logs = -1", None),
+            ("num_logs = 5 6", None),
+        ],
+    );
+    check(
+        "auditd",
+        "admin_space_left",
+        &[
+            ("admin_space_left = 050", Some("50")),
+            ("admin_space_left = 00%", Some("0%")),
+            ("admin_space_left = 99%", Some("99%")),
+            ("admin_space_left = 100%", None),
+            ("admin_space_left = %", None),
+            ("admin_space_left = 5 %", None),
+        ],
+    );
+    check(
+        "auditd",
+        "log_file",
+        &[
+            ("log_file = /srv/Audit/a.log", Some("/srv/Audit/a.log")),
+            ("log_file = audit.log", None),
+            ("log_file = /srv/a b.log", None),
+        ],
+    );
+    check(
+        "auditd",
+        "log_format",
+        &[
+            ("log_format = NOLOG", Some("nolog")),
+            ("log_format = raw x", None),
+        ],
+    );
+    for key in ["local_events", "write_logs"] {
+        check(
+            "auditd",
+            key,
+            &[
+                (&format!("{key} = NO"), Some("no")),
+                (&format!("{key} = yes"), Some("yes")),
+                (&format!("{key} = 0"), None),
+                (&format!("{key} = no x"), None),
+            ],
+        );
+    }
 }
 
 // --- systemd ----------------------------------------------------------------------------------

@@ -1271,7 +1271,7 @@ mod tests {
     }
 
     /// A check that did not run on a release that has it, and a check that ran on the release that
-    /// leaves it out. The number of lines is right in the second half of each case.
+    /// leaves it out.
     #[test]
     fn a_full_check_of_a_release_that_leaves_a_check_out() {
         let id = "audit-aide-scheduled";

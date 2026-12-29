@@ -1080,7 +1080,7 @@ How `config_value` reads a file:
     The drop-ins of the four folders follow in file-name order, and the first folder with a name hides that name in the later ones.
     A link to `/dev/null` is an empty file that still hides.
 *   **Values.** A value is printed as the file has it, except where two spellings mean the same to the program.
-    A systemd switch prints `yes` or `no`, an `auditd` action prints in lower case, `unlock_time = never` prints `0`, and a number prints in its shortest form.
+    A systemd switch prints `yes` or `no`, a word of `auditd` prints in lower case, but the path of its `log_file` prints as it is, `unlock_time = never` prints `0`, and a number prints in its shortest form.
     A `UMASK` that starts with `0` prints as three octal digits, so `0027` is `027`.
     A flag, such as `audit` of `faillock`, prints `present`.
     Of a URL, the scheme, the host and the port print.
@@ -1867,7 +1867,7 @@ A step type joins the list in the same change that implements it, with its recip
 **Tables.** `crates/protocol/src/tables.rs` holds the name of each table entry, with its worst effect as a doc comment.
 An entry of `config_settings` and of `mounts` is a pair of words, so a pair that is not in the table, such as `var noexec`, is refused.
 `PATH_FILES` holds the paths of `paths` and `GLOB_PATTERNS` the patterns of `globs`, for each family, which `file_meta` and `glob_meta` read.
-`PATH_FILES` also holds `at_allow`, `hosts_equiv` and `shosts_equiv`, which a check reads and no step type changes.
+`PATH_FILES` also holds `aide_db`, `at_allow`, `hosts_equiv`, `sendmail` and `shosts_equiv`, which a check reads and no step type changes.
 The other values (maximum modes, owners, groups, unit names, configuration lines) come with the code that performs their step type.
 The fix card shows the worst effect of the entry that the plan names.
 The Fix column of [check_library_catalogue.md](check_library_catalogue.md) names every entry, and `crates/protocol/tests/tables_tests.rs` keeps the two equal.
@@ -2116,8 +2116,8 @@ Three types compare the target after the step with the target before it:
     The plan's expected stopped units are left out.
 *   **`fact_value`.** After the step, the fix flow reads one fact through the helper and compares the value with the ones that the step sets.
     It fails with `value_differs` and the value that was read.
-    For `service_enable`, the values are the clean values of the check for the entry: `enabled active` for `auditd` and `cron`, and also `static active` for `rsyslog`.
-    For `aide-timer`, `logrotate-timer` and `systemd-timesyncd`, the unit is `active` with any unit file state.
+    For `service_enable`, the values are the clean values of the check for the entry: `enabled active` for `auditd`, `aide-timer` and `cron`, and also `static active` for `rsyslog`.
+    For `logrotate-timer` and `systemd-timesyncd`, the unit is `active` with any unit file state.
     For each other step type, the value must be the one from before the step, or `active` with the same unit file state.
     So a step whose restart starts a stopped or failed unit passes.
 
@@ -2271,6 +2271,8 @@ The keys:
     `first-and-any` is a finding when the first read and at least one other read are findings, and needs two or more reads.
     It serves `pam-pwquality-classes`: `minclass` is below 4, and one of the four credits does not ask for its class.
     It also serves `ssh-x11-forwarding-off`: `X11Forwarding` is not `no`, and one of these holds: `DisableForwarding` is not `yes`, the `openssh-server` package is not known to apply it to X11, or a `Match` block sets `DisableForwarding` again.
+    It also serves `audit-max-log-file-action`: `max_log_file_action` is not `keep_logs`, and it is not `rotate` either or `num_logs` is below 2.
+    It also serves `audit-space-left-action`: the action is not `exec`, `single` or `halt`, and it is not `email` either or no mail program is there.
     `all` serves checks such as `time-daemon-active`, which reads `unit chrony.service` and `unit systemd-timesyncd.service`.
 *   `retest` is `findings` (the default: the re-test timer re-runs the check when it has a closed finding, or an open one that only a person can fix, as "Re-test" in [seawall.md](seawall.md) says) or `always` (the re-test timer runs it on every target each time).
     `always` serves checks whose state can change without a fix: `boot-os-supported`, `firewall-seawall-tables-loaded`, `kernel-reboot-pending`, `package-below-fixed` and the advisory data checks.
@@ -2441,7 +2443,7 @@ For each area: the number of checks, the facts, the reversible steps, the human-
 | `services` | 36 | `unit`, `package_version`, `active_units`, `listening_ports` | `service_disable` | Removing the package, which the benchmarks ask: a non-goal. `service_disable` stops and masks instead, and the advice names the package |
 | `time` | 7 | `time_sync`, `unit`, `config_value` | `service_enable`, `service_disable` of a second daemon | The time servers: they are the site's |
 | `logging` | 10 | `config_value`, `unit` | `config_set` of `journald` (`Storage`, `Compress`, `ForwardToSyslog`), `service_enable` of `rsyslog` and `logrotate-timer`, `service_disable` of `journal-remote` | The remote log host: the site's |
-| `audit` | 36 | `audit_status`, `audit_ruleset`, `audit_ruleset_persisted`, `config_value`, `kernel_cmdline`, `unit` | `audit_rules_add`, `config_set` of `auditd` (`max_log_file`, `max_log_file_action`), `service_enable` | Installing `auditd`: a package change. Immutable rules: only a reboot reverses them. Rules for privileged commands: per target, from its setuid files. Actions that halt the system or mail an administrator: an availability decision and the site's mail. `audit=1` and `audit_backlog_limit` at boot: they need a reboot |
+| `audit` | 36 | `audit_status`, `audit_ruleset`, `audit_ruleset_persisted`, `config_value`, `file_meta`, `glob_meta`, `kernel_cmdline`, `package_version`, `unit` | `audit_rules_add`, `config_set` of `auditd` (`max_log_file`, `max_log_file_action`), `service_enable` | Installing `auditd`: a package change. Immutable rules: only a reboot reverses them. Rules for privileged commands: per target, from its setuid files. Actions that halt the system or mail an administrator: an availability decision and the site's mail. `audit=1` and `audit_backlog_limit` at boot: they need a reboot |
 | `cron` | 11 | `file_meta`, `glob_meta`, `unit`, `package_version` | `file_restrict`, `glob_restrict`, `service_enable` of `cron` | `cron.allow` and `at.allow`: the people are the site's. A user who is not listed can no longer change their cron jobs or schedule an `at` job |
 | `mounts` | 26 | `mount`, `mount_persisted` | `mount_option_add`, if A2 holds | A separate partition for `/tmp`, `/var`, `/var/tmp`, `/var/log`, `/var/log/audit` or `/home`: no reverse. The helper does not perform `mount_option_add` yet, so the option checks are human-only too |
 | `firewall` | 8 | `firewall_input`, `listening_ports`, `listening`, `seawall_tables` | `firewall_default_drop`, `firewall_restrict_port` | A target with ufw or firewalld active: advice in that tool's terms |

@@ -756,7 +756,7 @@ priority_boost = 4
 name_format = NONE
 max_log_file_action = keep_logs
 space_left = 75
-space_left_action = email
+space_left_action = single
 verify_email = yes
 action_mail_acct = root
 admin_space_left = 50
@@ -793,6 +793,10 @@ DEBIAN_FRONTEND=noninteractive apt-get -y -q --no-install-recommends -o DPkg::Lo
 DEBIAN_FRONTEND=noninteractive apt-get -y -q --no-install-recommends -o DPkg::Lock::Timeout=300 -o Acquire::Check-Valid-Until=false install 'aide-common=0.19.1-2+deb13u6'
 systemctl daemon-reload
 systemctl enable --now -- 'dailyaidecheck.timer'
+mkdir -p '/var/lib/aide'
+install -o 'root' -g 'root' -m '0600' /dev/null '/var/lib/aide/aide.db'
+printf '%s' '# Seawall range: no database.
+' >'/var/lib/aide/aide.db'
 
 # audit-aide-audit-tools
 mkdir -p '/etc/aide/aide.conf.d'

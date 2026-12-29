@@ -593,22 +593,46 @@ fn auditd(key: &str, text: &str) -> Result<Option<String>, ParseError> {
         if !name.eq_ignore_ascii_case(key) {
             continue;
         }
-        let takes_option = !key.starts_with("max_log_file");
+        let takes_option = key.ends_with("_action") && key != "max_log_file_action";
         if words.len() > 3 && !takes_option {
             return Err(REFUSED_LINE);
         }
-        found = Some(if key == "max_log_file" {
-            if !all_digits(value) {
-                return Err(NOT_A_NUMBER);
+        found = Some(match key {
+            "max_log_file" => auditd_number(value)?.to_string(),
+            "num_logs" => match auditd_number(value)? {
+                count @ 0..=999 => count.to_string(),
+                _ => return Err(REFUSED_LINE),
+            },
+            "admin_space_left" => match value.strip_suffix('%') {
+                Some(share) => match auditd_number(share)? {
+                    share @ 0..=99 => format!("{share}%"),
+                    _ => return Err(REFUSED_LINE),
+                },
+                None => auditd_number(value)?.to_string(),
+            },
+            // The case of a path counts. auditd takes one word, so the path has no blank.
+            "log_file" if value.starts_with('/') => (*value).to_string(),
+            "log_file" => return Err(REFUSED_LINE),
+            _ => {
+                let word = value.to_ascii_lowercase();
+                let known = match key {
+                    "local_events" | "write_logs" => matches!(word.as_str(), "yes" | "no"),
+                    _ => word.bytes().all(|c| c.is_ascii_lowercase() || c == b'_'),
+                };
+                if !known {
+                    return Err(REFUSED_LINE);
+                }
+                word
             }
-            whole_number(value).ok_or(NOT_A_NUMBER)?.to_string()
-        } else {
-            let word = value.to_ascii_lowercase();
-            if !word.bytes().all(|c| c.is_ascii_lowercase() || c == b'_') {
-                return Err(REFUSED_LINE);
-            }
-            word
         });
     }
     Ok(found)
+}
+
+/// A number of `auditd.conf`, which has only digits and is always decimal.
+fn auditd_number(text: &str) -> Result<i64, ParseError> {
+    if !all_digits(text) {
+        return Err(NOT_A_NUMBER);
+    }
+    whole_number(text).ok_or(NOT_A_NUMBER)
 }

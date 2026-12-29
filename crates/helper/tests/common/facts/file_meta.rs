@@ -13,7 +13,7 @@ pub fn cases() -> Vec<FactCases> {
         Fact::FileMeta,
         Counts {
             refused: 15,
-            accepted: 32,
+            accepted: 34,
             refused_in_batch: 12,
             unknown_ids: 1,
         },

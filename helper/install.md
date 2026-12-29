@@ -1049,7 +1049,7 @@ This happens in three cases:
 | `coredump` | `/etc/systemd/coredump.conf` | `Storage` |
 | `timesyncd` | `/etc/systemd/timesyncd.conf` | `NTP` |
 | `chrony` | `/etc/chrony/chrony.conf` | `server`, `user`, `maxpoll` |
-| `auditd` | `/etc/audit/auditd.conf` | `admin_space_left_action`, `disk_error_action`, `disk_full_action`, `max_log_file`, `max_log_file_action`, `space_left_action` |
+| `auditd` | `/etc/audit/auditd.conf` | `admin_space_left`, `admin_space_left_action`, `disk_error_action`, `disk_full_action`, `local_events`, `log_file`, `log_format`, `max_log_file`, `max_log_file_action`, `num_logs`, `space_left_action`, `write_logs` |
 | `rsyslog` | `/etc/rsyslog.conf` | `$FileCreateMode`, `input_imtcp`, `input_imudp`, `input_imptcp`, `input_imrelp`, `input_imgssapi`, `input_imdtls`, `input_imczmq`, `action_forward` |
 | `ssh_client` | `/etc/ssh/ssh_config` | `Ciphers`, `MACs` |
 | `aide` | `/etc/aide/aide.conf` | `/usr/sbin/auditctl` |

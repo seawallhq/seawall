@@ -2233,6 +2233,19 @@ fn setting(id: &str, key: &str, n: u32, word: &str) -> (String, String) {
         ("chrony", "user") => same(format!("user {word}"), &word),
         ("chrony", _) => same(format!("pool a.example maxpoll {}", n % 24), &(n % 24)),
         ("auditd", "max_log_file") => same(format!("{key} = {n}"), &n),
+        ("auditd", "num_logs") => same(format!("{key} = {}", n % 1000), &(n % 1000)),
+        ("auditd", "admin_space_left") if n.is_multiple_of(2) => {
+            same(format!("{key} = 0{}%", n % 100), &format!("{}%", n % 100))
+        }
+        ("auditd", "admin_space_left") => same(format!("{key} = {n}"), &n),
+        ("auditd", "local_events" | "write_logs") => {
+            let value = yes_no(n.is_multiple_of(2));
+            same(format!("{key} = {}", value.to_uppercase()), &value)
+        }
+        ("auditd", "log_file") => {
+            let path = format!("/srv/{}/{word}.log", word.to_uppercase());
+            same(format!("{key} = {path}"), &path)
+        }
         ("auditd", _) => same(
             format!("{} = {}", key.to_uppercase(), word.to_uppercase()),
             &word,
@@ -2324,6 +2337,32 @@ fn config_a_line_that_the_program_refuses_is_an_error() {
             "max_log_file 8",
         ),
         ("auditd", "max_log_file", "max_log_file = 8", "num_logs"),
+        ("auditd", "num_logs", "num_logs = 5", "num_logs = 1000"),
+        (
+            "auditd",
+            "admin_space_left",
+            "admin_space_left = 50",
+            "admin_space_left = 100%",
+        ),
+        ("auditd", "write_logs", "write_logs = yes", "write_logs = 0"),
+        (
+            "auditd",
+            "local_events",
+            "local_events = yes",
+            "local_events no",
+        ),
+        (
+            "auditd",
+            "log_file",
+            "log_file = /srv/a.log",
+            "log_file = a.log",
+        ),
+        (
+            "auditd",
+            "log_format",
+            "log_format = raw",
+            "log_format = raw x",
+        ),
         ("chrony", "server", "server a.example", "server"),
         ("chrony", "user", "user _chrony", "user a b"),
         ("ssh_client", "Ciphers", "Ciphers a", "Ciphers a b"),

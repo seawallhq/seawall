@@ -299,22 +299,22 @@ The 35 checks of `audit` read the audit system, the part of Linux that records w
 | Check | A finding when | Class |
 | --- | --- | --- |
 | `audit-installed` | The package `auditd` is not installed | Human-only |
-| `audit-active` | `auditd.service` is not both enabled and active | Reversible, the fix is not built yet |
+| `audit-active` | `auditd.service` is not both enabled and active, `auditctl -s` shows `enabled 0`, or `auditd.conf` switches the records off | Reversible, the fix is not built yet |
 | `audit-rules-immutable` | The loaded rules can change without a reboot: `auditctl -s` does not show `enabled 2` | Human-only |
-| `audit-space-left-action` | Nobody gets a warning when the audit disk runs low: the action is `ignore`, `syslog` or `suspend` | Human-only |
-| `audit-admin-space-left-action` | The same three values when the disk is almost full | Human-only |
-| `audit-disk-full-action` | The same three values when the disk is full | Human-only |
-| `audit-disk-error-action` | The same three values on a disk error | Human-only |
+| `audit-space-left-action` | Nobody gets a warning when the audit disk runs low: the action is `ignore`, `syslog`, `rotate` or `suspend`, or it is `email` without a mail program | Human-only |
+| `audit-admin-space-left-action` | The same four values when the disk is almost full, or `admin_space_left` is 0 | Human-only |
+| `audit-disk-full-action` | The same four values when the disk is full | Human-only |
+| `audit-disk-error-action` | `ignore`, `syslog` or `suspend` on a disk error | Human-only |
 | `audit-max-log-file` | auditd starts a new log file before the old one has 8 MB | Reversible, the fix is not built yet |
-| `audit-max-log-file-action` | A full log file is neither kept nor rotated | Reversible, the fix is not built yet |
+| `audit-max-log-file-action` | A full log file is neither kept nor rotated. `rotate` needs `num_logs` of 2 or more | Reversible, the fix is not built yet |
 | `audit-boot-enabled` | The kernel started without `audit=1` | Human-only |
 | `audit-backlog-limit` | The kernel started without `audit_backlog_limit=8192` or more | Human-only |
-| `audit-conf-perms` | A file of `/etc/audit` or `/etc/audit/rules.d` is open to more than root | Reversible, the fix is not built yet |
-| `audit-log-dir-perms` | `/var/log/audit` is open to more than root and its group | Reversible, the fix is not built yet |
-| `audit-log-files-perms` | A file of `/var/log/audit` is open to more than root | Reversible, the fix is not built yet |
+| `audit-conf-perms` | `/etc/audit`, or something in it, in `rules.d` or in `plugins.d`, is open to more than root | Reversible, the fix is not built yet |
+| `audit-log-dir-perms` | `/var/log/audit` is open to more than root and its group, or `log_file` names another path | Reversible, the fix is not built yet |
+| `audit-log-files-perms` | A file of `/var/log/audit` is open to more than root, or `log_file` names another path | Reversible, the fix is not built yet |
 | `audit-tools-perms` | An account other than root can change an audit program, such as `/sbin/auditctl` | Reversible, the fix is not built yet |
 | `audit-aide-installed` | The package `aide`, which looks for changed files, is not installed | Human-only |
-| `audit-aide-scheduled` | `dailyaidecheck.timer` is not active, so AIDE does not run each day | Reversible, the fix is not built yet |
+| `audit-aide-scheduled` | `dailyaidecheck.timer` is not both enabled and active, or AIDE has no database, so each run fails | Reversible, the fix is not built yet |
 | `audit-aide-audit-tools` | The configuration of AIDE has no line for `/usr/sbin/auditctl` | Human-only |
 
 Another 17 checks each look for one set of audit rules. A check is a finding when a rule of its set is not loaded, or is not in `/etc/audit/rules.d`. All 17 are reversible, and the fix is not built yet:
@@ -344,10 +344,12 @@ What to know about them:
 *   The steps of the reversible checks are `audit_rules_add`, `config_set`, `file_restrict`, `glob_restrict` and `service_enable`. The helper does not perform them for these checks yet. `seawall fix plan` gives the advice of the check and makes no plan.
 *   Start with `audit-installed` and `audit-active`. The checks of the rules need a running auditd, and the six checks of `auditd.conf` need the package. Without them, these checks are `not_checked` with `requirement_not_met`. The two other checks of AIDE need `audit-aide-installed` in the same way.
 *   A new auditd has no rules, so all 17 checks of rules are findings after `apt install auditd`. The advice of each check has its rules, or names "The audit rules" below.
-*   When a key is missing from `auditd.conf`, auditd uses a weak value of its own. So a missing key is a finding.
+*   When an action, a size or a number is missing from `auditd.conf`, auditd uses a weak value of its own. So the missing key is a finding.
+*   `rotate` deletes the oldest records to make room. Somebody who fills the disk can use that to remove the records of an attack, so only `audit-max-log-file-action` accepts it.
+*   With `email`, auditd starts `/usr/lib/sendmail`. The check looks for this program only. It does not see whether the mail arrives.
 *   `halt` and `single` stop the services of the server when the audit disk is full. Where the server must go on, accept the finding instead.
 *   `audit-log-files-perms` is a finding after `apt install auditd`, because the package lets the group `adm` read the log. auditd sets that mode again at each start, so write `log_group = root` in `auditd.conf` first.
-*   The four checks of permissions are clean when a file is absent. They need no auditd, because the logs stay after its removal. A link is a finding, because Seawall does not read the file behind it.
+*   The four checks of permissions are clean when a file is absent. They need no auditd, because the logs stay after its removal. The two checks of the logs look only at `/var/log/audit`, so another `log_file` is a finding. A link is a finding, because Seawall does not read the file behind it.
 *   `audit-aide-installed` looks for AIDE only. On a server with another tool of this kind, accept the finding.
 *   `audit-aide-scheduled` does not run on Ubuntu 22.04. The package `aide-common` has a cron job there and no timer, so the check cannot tell whether AIDE runs.
 *   On a stock cloud image of each of the four releases, five checks are findings: `audit-installed`, `audit-active`, `audit-aide-installed`, `audit-boot-enabled` and `audit-backlog-limit`.
