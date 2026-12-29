@@ -197,7 +197,8 @@ fn the_binary_accepts_every_accepted_case() {
     }
 }
 
-/// The fault: a part of the walk is not connected. The folders of `/` are left out, so the walk is short.
+/// The fault: a part of the walk is not connected. The folders of `/` are left out, as far as the arguments
+/// take them, so the walk is short.
 /// An account that is not root cannot read the mounts of process 1.
 #[test]
 fn the_binary_walks_the_machine() {
@@ -207,8 +208,10 @@ fn the_binary_walks_the_machine() {
     let names = folders.map(|entry| entry.path().to_str().unwrap().to_string());
     // The walk never opens these.
     let left = ["/proc", "/sys", "/dev"];
-    words.extend(names.filter(|name| !left.contains(&name.as_str())));
-    assert!(words.len() <= 18, "{words:?}");
+    let names = names.filter(|name| !left.contains(&name.as_str()));
+    // Not `/lost+found`, for example.
+    let form = Fact::Scan.arguments()[0];
+    words.extend(names.filter(|name| form.check(name)).take(16));
     let out = run(&words);
     let stderr = String::from_utf8_lossy(&out.stderr);
     if !std::path::Path::new("/var/lib/dpkg/info").exists() {

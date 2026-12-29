@@ -97,7 +97,7 @@ The owner decided (2026-12-18) that every change must carry an approver's signat
 
 | Goal | Claim | Mechanism | Limit |
 | --- | --- | --- | --- |
-| CG1 Breadth | Seawall checks 17 areas of a Debian or Ubuntu server: `ssh`, `sudo`, `accounts`, `pam`, `sysctl`, `kmod`, `files`, `scans`, `services`, `time`, `logging`, `audit`, `cron`, `mounts`, `firewall`, `boot` and `packages`. 342 checks in the catalogue, against the owner's target of about 280. | 48 facts and 18 step types in the helper. Each check is an entry in an area file. | The count is the catalogue's. |
+| CG1 Breadth | Seawall checks 17 areas of a Debian or Ubuntu server: `ssh`, `sudo`, `accounts`, `pam`, `sysctl`, `kmod`, `files`, `scans`, `services`, `time`, `logging`, `audit`, `cron`, `mounts`, `firewall`, `boot` and `packages`. 342 checks in the catalogue, against the owner's target of about 280. | 49 facts and 18 step types in the helper. Each check is an entry in an area file. | The count is the catalogue's. |
 | CG2 Reversible where safe | Each check whose fix has a safe reverse gets one. Every other check is human-only, and the areas table states why. | Step types that change one object and save it. Property-gated steps. The lock-out guard on every step. An optional watch period. | A health check sees only what it tests. A failure later than the watch period is named on the fix card. |
 | CG3 Containment | A compromise of the tool's machine cannot run an arbitrary command on a target, and without an approver's private key it cannot change a target at all. | A Rust helper with closed tables, gated free arguments and no-follow file changes. Approver-signed plans checked by the helper. | An approver's key signs what its holder approves. A stolen key and an approver deceived about a plan are limits ("Approver-signed plans"). |
 | CG4 Defaults tracked | A change of default in a new pinned image or snapshot fails the `integration` job of the pull request that brings the new pin in. A weekly job reports a change in the newest image and notifies the maintainers. | Per-distribution expectations, default-machine expectations, the drift job. | A server can take an update that changes a default between two weekly runs. |
@@ -1814,7 +1814,7 @@ The classes print in this order:
 *   `unowned <uid> <gid> <path>` and `unresolved <uid> <gid> <path>`: an entry of any type whose owner or group has no name.
     "The names of the owners" below tells the two apart.
     The `unowned` check is `check_failed` with `owner_lookup_failed` when only `unresolved` lines remain.
-*   `log_file <mode> <owner> <group> <path>`: a regular file under `/var/log/` whose mode is wider than 0640, except `wtmp`, `btmp` and `lastlog`, whose modes the login tools need.
+*   `log_file <mode> <owner> <group> <path>`: a regular file under `/var/log/` whose mode is wider than 0640, except `/var/log/wtmp`, `/var/log/btmp` and `/var/log/lastlog`, whose modes the login tools need.
 *   `system_program <mode> <owner> <group> <path>`: a regular file under the folders of the glob id `bin_dirs` that group or others can write, or that root does not own.
 *   `system_library <mode> <owner> <group> <path>`: the same under the folders of `lib_dirs`.
 *   `home_file <kind> <mode> <owner> <path>`: a file directly in a home folder.
@@ -1836,6 +1836,8 @@ These mounts are `unread`:
 *   A mount of a listed type that cannot be opened, that another mount covers, or that lies below a mount where a look can hang.
 *   A mount of another type on a block device, except `squashfs` and `iso9660`, and any `bcachefs`: a local disk that nobody read.
 *   An `autofs` mount with nothing mounted on it, outside `/proc` and `/sys`.
+*   A FUSE mount, of the type `fuse` or `fuse.<name>`.
+    An account without root can put one on a folder of its own and so hide the local files below it.
 *   A path where process 1 has another device or folder mounted than the helper sees, unless its type there is left out.
     When the mounts of process 1 cannot be read, `/proc/1/mountinfo` is `unread`.
 
@@ -1847,6 +1849,7 @@ It does not cover a mount that appears after the helper has read the list, or a 
 **The walk.** The helper opens folders only, with no link on the path and no mount crossed.
 It takes the metadata of a folder from its descriptor, and that of any other entry without following a link.
 An entry that goes away during the walk is no error.
+Neither is a mount that is gone: when its folder is missing, the helper reads the list of the mounts again, and the mount is `unread` only when it is still there.
 It lowers its CPU priority to the lowest with `setpriority` and its I/O class to idle with `ionice` [Assumption A10].
 
 **The package of a setuid file.** The package is the one whose `/var/lib/dpkg/info/*.list` has the path, such as `passwd` or `libc6:amd64`.
@@ -1896,6 +1899,7 @@ It is never `clean` then.
 **Excluded paths.** The scope file gets `scan_exclude` per target, a list of 0 to 16 absolute paths, such as a large data volume.
 The gateway passes it as the `scan` argument, and the read line records it.
 The helper opens nothing in an excluded path, and a mount there has no line.
+`dpkg --verify` is the exception: it opens the files of a package with a setuid file wherever they are, also in an excluded path.
 
 **States.** A check that reads `scan` is a `finding` when its class has a line, whether the scan was complete or not.
 It is `clean` only when the scan is `complete` and the class is empty.

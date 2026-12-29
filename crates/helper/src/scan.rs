@@ -79,7 +79,7 @@ const PRIORITY_TIME: Duration = Duration::from_secs(10);
 const MAX_ACCOUNTS: usize = 32 * 1024 * 1024;
 
 /// The logs that the login tools need with a wider mode.
-const LOGIN_LOGS: [&[u8]; 3] = [b"wtmp", b"btmp", b"lastlog"];
+const LOGIN_LOGS: [&[u8]; 3] = [b"/var/log/wtmp", b"/var/log/btmp", b"/var/log/lastlog"];
 
 /// The files of a home folder that name a host or an address, or hold a password, and their kinds.
 const HOME_FILES: [(&[u8], &str); 4] = [
@@ -122,8 +122,8 @@ const DYNAMIC_IDS: std::ops::RangeInclusive<u32> = 61_184..=65_519;
 struct Machine<'a> {
     /// The folder that holds the files of the target: `/` outside the tests.
     root: &'a Path,
-    /// The mounts of this process.
-    own_mounts: &'a [u8],
+    /// Reads the mounts of this process, or gives `None` when they cannot be read.
+    own_mounts: &'a dyn Fn() -> Option<Vec<u8>>,
     /// The mounts of process 1, or `None` when they cannot be read.
     target_mounts: Option<&'a [u8]>,
     /// The time since the start.
@@ -145,11 +145,9 @@ pub(crate) fn scan(excluded: &[&str], programs: Programs, own_id: u32) -> Result
         PRIORITY_TIME,
     );
     let target_mounts = fsops::mount_list("1").ok();
-    let own_mounts = fsops::mount_list("self")
-        .map_err(|_| Cannot("the list of the mounts cannot be read".to_string()))?;
     let machine = Machine {
         root: Path::new("/"),
-        own_mounts: &own_mounts,
+        own_mounts: &|| fsops::mount_list("self").ok(),
         target_mounts: target_mounts.as_deref(),
         clock: &|| start.elapsed(),
         programs,
@@ -174,7 +172,9 @@ fn scan_with(
         end: machine.limits.time,
     };
     let excluded: Vec<&[u8]> = excluded.iter().map(|path| path.as_bytes()).collect();
-    let mounts = Mounts::new(machine.own_mounts, machine.target_mounts, &excluded)?;
+    let own_mounts = (machine.own_mounts)()
+        .ok_or_else(|| Cannot("the list of the mounts cannot be read".to_string()))?;
+    let mounts = Mounts::new(&own_mounts, machine.target_mounts, &excluded)?;
     let files = Files {
         root: machine.root,
         mounts: &mounts,
@@ -291,6 +291,12 @@ impl Walk<'_> {
             || folder != b"/" && self.home_folder.as_deref() == Some(split(folder).0)
     }
 
+    /// Whether a new look at the mounts of this process finds none at the path, such as the folder of a
+    /// user who logged out during the walk.
+    fn has_ended(&self, point: &[u8]) -> bool {
+        (self.machine.own_mounts)().is_some_and(|text| mounts::is_gone(&text, point))
+    }
+
     /// Walks the files of one mount. The folders wait in a list, the next one last, so the walk needs one
     /// open folder beside the root of the mount.
     fn mount(&mut self, point: &[u8]) {
@@ -303,6 +309,11 @@ impl Walk<'_> {
                 root
             }
             Ok(Entry::Other(meta)) => return self.classify(point, &meta),
+            Err(FsError::Io(e))
+                if e.kind() == std::io::ErrorKind::NotFound && self.has_ended(point) =>
+            {
+                return;
+            }
             Err(_) => return self.unread(point),
         };
         let mut waiting = Waiting::default();
@@ -403,8 +414,7 @@ impl Walk<'_> {
         if all_can_write {
             self.owned_line("world_writable", path, meta);
         }
-        let name = split(path).1;
-        let is_log = path.starts_with(b"/var/log/") && !LOGIN_LOGS.contains(&name);
+        let is_log = path.starts_with(b"/var/log/") && !LOGIN_LOGS.contains(&path);
         if is_log && meta.mode & 0o777 & !0o640 != 0 {
             self.owned_line("log_file", path, meta);
         }

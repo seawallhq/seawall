@@ -74,6 +74,7 @@ impl Compared {
 }
 
 /// One diversion, with mapped paths.
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
 struct Diverted {
     from: Vec<u8>,
     to: Vec<u8>,
@@ -195,7 +196,11 @@ impl<'a> Packages<'a> {
             to: self.mapped(diversion.to),
             by: diversion.by.map(str::to_string),
         });
-        Some(diverted.collect())
+        let mut diverted: Vec<Diverted> = diverted.collect();
+        // A package for a merged `/usr` can divert `/bin/x` and `/usr/bin/x`, which are one file there.
+        diverted.sort_unstable();
+        diverted.dedup();
+        Some(diverted)
     }
 
     /// The path as the walk sees it: a file in `/bin` is in `/usr/bin` on a system with a merged `/usr`.

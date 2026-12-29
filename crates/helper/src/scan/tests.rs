@@ -19,6 +19,8 @@ const ME: &str = "tester";
 struct Tree {
     root: PathBuf,
     own: String,
+    /// The mounts of this process at each look after the first one, when they are others.
+    later: Option<String>,
     target: Option<String>,
     /// The answers of the programs by their words. Without one, `getent` knows no id and `dpkg` names no
     /// file.
@@ -52,6 +54,7 @@ impl Tree {
         let tree = Self {
             root,
             own: ROOT_MOUNT.to_string(),
+            later: None,
             target: Some(ROOT_MOUNT.to_string()),
             programs: HashMap::new(),
             ran: RefCell::new(Vec::new()),
@@ -140,10 +143,16 @@ impl Tree {
             let default = ended(if program == Program::Getent { 2 } else { 0 }, "");
             Ok(self.programs.get(&words).cloned().unwrap_or(default))
         };
+        let looks = Cell::new(0);
+        let own_mounts = || {
+            let first = looks.replace(looks.get() + 1) == 0;
+            let later = self.later.as_ref().filter(|_| !first);
+            Some(later.unwrap_or(&self.own).clone().into_bytes())
+        };
         let limits = Limits { ..self.limits };
         let machine = Machine {
             root: &self.root,
-            own_mounts: self.own.as_bytes(),
+            own_mounts: &own_mounts,
             target_mounts: self.target.as_deref().map(str::as_bytes),
             clock: &clock,
             programs: &programs,
@@ -193,6 +202,7 @@ fn each_class_has_its_files_and_no_harmless_one() {
             ("/a/group", 0o664),
             ("/var/log/a/wide", 0o644),
             ("/var/log/a/close", 0o640),
+            ("/var/log/a/btmp", 0o644),
             ("/var/log/wtmp", 0o664),
             ("/var/log/btmp", 0o660),
             ("/var/log/lastlog", 0o664),
@@ -227,6 +237,7 @@ fn each_class_has_its_files_and_no_harmless_one() {
         format!("world_writable 0666 {me} {me} /home/a/.cache.db"),
         format!("world_writable 0666 {me} {me} /srv/b/.rhosts"),
         format!("sticky_missing 0777 {me} {me} /open"),
+        format!("log_file 0644 {me} {me} /var/log/a/btmp"),
         format!("log_file 0644 {me} {me} /var/log/a/wide"),
         format!("system_program 0775 {me} {me} /usr/bin/wide"),
         format!("system_library 0664 {me} {me} /usr/lib/a/wide.so"),
@@ -357,6 +368,8 @@ fn a_mount_that_nobody_read_is_unread() {
             &["/m"],
         ),
         ("server", vec!["2 1 0:9 / /m rw - nfs4"], None, nothing),
+        // An account that is not root can put one on a folder of its own.
+        ("fuse", vec!["2 1 0:9 / /m rw - fuse.a"], None, &["/m"]),
         ("autofs", vec!["2 1 0:9 / /m rw - autofs"], None, &["/m"]),
         (
             "used autofs",
@@ -409,6 +422,18 @@ fn a_mount_that_nobody_read_is_unread() {
         let want = ["unread /proc/1/mountinfo", "incomplete unreadable"];
         assert_eq!(tree.lines(&[]), want);
     }
+}
+
+/// The fault: a mount that ends during the walk makes the scan incomplete.
+#[test]
+fn a_mount_that_went_away_is_no_error() {
+    let mut tree = Tree::new();
+    tree.mount("2 1 0:9 / /gone rw - tmpfs");
+    tree.later = Some(ROOT_MOUNT.to_string());
+    assert_eq!(tree.lines(&[]), ["complete"]);
+    // Nobody knows whether it is still there.
+    tree.later = Some("x".to_string());
+    assert_eq!(tree.lines(&[]), ["unread /gone", "incomplete unreadable"]);
 }
 
 /// The fault: a look at a path starts an automount or waits for a server.
@@ -667,6 +692,14 @@ fn a_diverted_file_is_never_verified() {
     assert_eq!(changed[1], want[1]);
     assert_eq!(changed[2], "new modified /a/y");
     assert_eq!(changed[3], "old modified /a/y.real");
+    // One diversion under both names of a merged `/usr`.
+    tree.link("/bin", "usr/bin");
+    tree.file("/usr/bin/w.real", 0o4755, "");
+    tree.package("first", &["/bin/w"]);
+    let twice = "/bin/w\n/bin/w.real\nnew\n/usr/bin/w\n/usr/bin/w.real\nnew\n";
+    tree.file("/var/lib/dpkg/diversions", 0o644, twice);
+    let merged = states(&tree);
+    assert_eq!(merged[5], "first unknown /usr/bin/w.real");
     // Nobody knows the diversions: nothing is compared.
     tree.file("/var/lib/dpkg/diversions", 0o644, "/a/x\n");
     let unknown = states(&tree);

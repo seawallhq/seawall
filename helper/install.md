@@ -1206,7 +1206,7 @@ A file that cannot be read ends the fact only when the login reads it. A folder,
 | `sticky_missing <mode> <owner> <group> <path>` | A folder that everyone can write, without the sticky bit |
 | `unowned <uid> <gid> <path>` | A file, a folder or anything else whose owner or group has no name |
 | `unresolved <uid> <gid> <path>` | The same, when a source of names gave no answer, so nobody knows whether the name exists |
-| `log_file <mode> <owner> <group> <path>` | A regular file below `/var/log` with a wider mode than 0640, except `wtmp`, `btmp` and `lastlog` |
+| `log_file <mode> <owner> <group> <path>` | A regular file below `/var/log` with a wider mode than 0640, except `/var/log/wtmp`, `/var/log/btmp` and `/var/log/lastlog` |
 | `system_program <mode> <owner> <group> <path>` | A regular file below `/bin`, `/sbin`, `/usr/bin`, `/usr/sbin`, `/usr/local/bin` or `/usr/local/sbin` that the group or others can write, or that root does not own |
 | `system_library <mode> <owner> <group> <path>` | The same below `/lib`, `/lib64`, `/usr/lib`, `/usr/lib64` and `/usr/local/lib` |
 | `home_file <kind> <mode> <owner> <path>` | A file directly in a home folder. The kinds `netrc`, `rhosts`, `shosts` and `forward` have the names of their files. `dotfile_writable` is a start file of a shell, such as `.bashrc`, that everyone can write |
@@ -1225,12 +1225,14 @@ The checksums come from the server itself. A person who is root there can change
 The last line is `complete`, or `incomplete` with a reason:
 
 *   `deadline`: the scan did not end within 240 seconds. Leave out a large folder, such as `scan /srv/data`.
-*   `unreadable`: there is an `unread` line. Examples are a local disk with a file system that the scan does not know, a mount that another one covers, and an automount with nothing mounted on it.
+*   `unreadable`: there is an `unread` line. Examples are a local disk with a file system that the scan does not know, a mount that another one covers, an automount with nothing mounted on it, and a FUSE mount.
 *   `output_limit`: a class had too many bytes, so some of its lines did not print.
 
 A class prints at most 2,000 lines. When it has more, the last line can still be `complete`, so compare the count with the lines.
 
-The scan reads mounts of the types `ext2`, `ext3`, `ext4`, `xfs`, `btrfs`, `f2fs`, `zfs`, `tmpfs` and `vfat`, and the root file system whatever its type is. It leaves out network file systems, such as NFS, and images, such as those of snap. They have no `unread` line. It reads a folder that is mounted at two paths under both.
+The scan reads mounts of the types `ext2`, `ext3`, `ext4`, `xfs`, `btrfs`, `f2fs`, `zfs`, `tmpfs` and `vfat`, and the root file system whatever its type is. It leaves out network file systems, such as NFS, and images, such as those of snap. They have no `unread` line. A FUSE mount, such as a folder that `sshfs` mounts, has an `unread` line, because a user can hide local files below it. The scan reads a folder that is mounted at two paths under both.
+
+The scan opens nothing in a path that you leave out. But `dpkg --verify` opens the files of each package with a setuid file, also in such a path.
 
 The scan runs with the lowest priority for the processor and the disk. It does not look at a path below a network mount or an automount, because a server that is gone can hold it for ever. In two cases it can still hang: such a mount appears during the scan, or holds the programs or `/etc`. systemd then ends the call after 5 minutes, and the fact exits 1.
 

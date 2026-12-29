@@ -39,6 +39,11 @@ fn steps(path: &[u8]) -> impl Iterator<Item = &[u8]> {
         .map(|end| &path[..end])
 }
 
+/// Whether the list has no mount at the path. A list of another form says nothing.
+pub(super) fn is_gone(text: &[u8], point: &[u8]) -> bool {
+    mounts(text).is_ok_and(|mounts| mounts.iter().all(|mount| mount.folder != point))
+}
+
 /// The mounts of one process.
 struct List {
     /// In the order of the kernel.
@@ -115,8 +120,9 @@ impl List {
 enum Sort {
     /// The walk opens it.
     Walked,
-    /// Nobody reads it, and the scan says so: a local disk with another file system, and an automount
-    /// with nothing on it.
+    /// Nobody reads it, and the scan says so: a local disk with another file system, an automount with
+    /// nothing on it, and a FUSE mount. An account that is not root can put a FUSE mount on a folder of
+    /// its own, and so hide the files below it.
     Unread,
     /// It is left out: a network, a kernel or an image file system.
     LeftOut,
@@ -130,6 +136,8 @@ fn sort(mount: &Mount) -> Sort {
         Sort::Walked
     } else if kind == b"autofs" && !of_kernel
         || kind == b"bcachefs"
+        || kind == b"fuse"
+        || kind.starts_with(b"fuse.")
         || mount.device.0 != 0 && !IMAGES.contains(&kind)
     {
         Sort::Unread
