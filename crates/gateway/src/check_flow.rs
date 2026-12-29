@@ -1268,9 +1268,9 @@ read = [{ fact = "ssh_password_login", finding_when = { equals = "enabled" } }]
             "dev_shm",
             "home",
             "tmp",
-            "var",
-            "var_log",
             "var_log_audit",
+            "var_log",
+            "var",
             "var_tmp",
         ] {
             expected.push(format!("mount {id}"));
