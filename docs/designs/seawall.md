@@ -1938,6 +1938,7 @@ Crate order, each depending only on those before it: `evidence`.
     A missing macOS build is shown as not compared, and a merge does not wait for it.
     The daily run leaves these two jobs out.
     On a pull request, it also shows the lines of tests and of the product, as information only.
+    It gets zig from the first of several sources that delivers it, and checks each source against the same pinned checksum (`scripts/fetch-pinned.sh`).
     Range tests run where "Test range" says.
 *   `CLAUDE.md` (Create): points to `AGENTS.md` and `llms.txt`, for tools that read `CLAUDE.md` and not `AGENTS.md`.
     It holds no rule of its own.

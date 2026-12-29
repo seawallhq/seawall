@@ -118,9 +118,13 @@ Install everystate on a laptop with `cargo install --locked everystate --version
 
 The `ci` workflow downloads `node-v26.15.1-linux-x64.tar.gz` from nodejs.org. It checks its SHA-256 against `1866b4e5a0116e006cdffd40c32980429760613406df18fa5e8900efd0a662cd`, the line of the file in `SHASUMS256.txt` of the release. A version update changes the workflow, AGENTS.md and this table. The lowest version stands in `engines` of `web/package.json`, and `npm ci` refuses an older Node.js.
 
-Install zig from its [download page](https://ziglang.org/download/) or a package manager that has version 0.17.1. When the first `zig` on `PATH` is another version, set `SEAWALL_ZIG` to the path of zig 0.17.1. The workflow `ci` downloads `zig-x86_64-linux-0.17.1.tar.xz` and checks its SHA-256 against `3581863e3cbcfd0fce0efc682ce7e9e93da96668a977791d356a26d2a7e9b17a`, the value in the download index of zig.
+Install zig from its [download page](https://ziglang.org/download/) or a package manager that has version 0.17.1. When the first `zig` on `PATH` is another version, set `SEAWALL_ZIG` to the path of zig 0.17.1.
+
+The workflow `ci` downloads `zig-x86_64-linux-0.17.1.tar.xz` with [scripts/fetch-pinned.sh](../scripts/fetch-pinned.sh). The script tries four [community mirrors](https://ziglang.org/download/community-mirrors/) of zig in random order, then ziglang.org. For every source, the SHA-256 of the file must be `3581863e3cbcfd0fce0efc682ce7e9e93da96668a977791d356a26d2a7e9b17a`, the value in the download index of zig. When a source is slow, fails or delivers another file, the script tries the next one.
 
 `xtask` refuses another version of zig. A version update changes `ZIG_VERSION` in `crates/xtask/src/cli.rs` with its tests, the workflow `ci`, AGENTS.md, `crates/xtask/README.md`, `docs/reproducible-builds.md`, the design [models_local_operation.md](designs/models_local_operation.md) and this page. It also changes the bytes of the next release builds.
+
+Before you change the checksum in the workflow, check the minisign signature of the new archive with the public key on the download page. The trusted comment of the signature must name the same file. Then read the list of community mirrors again. Replace each mirror in the workflow that is gone or lacks the new version.
 
 ## Pinned files of nuclei
 
