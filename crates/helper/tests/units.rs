@@ -7,6 +7,7 @@ use std::path::Path;
 
 use helper::kind::Kind;
 use protocol::recipe::Recipe;
+use protocol::release::Family;
 use protocol::steps::StepType;
 
 /// The folders of the saved states and of the names of the waiting plans, which every recipe has beside
@@ -118,7 +119,12 @@ fn settings(unit: &str) -> Vec<String> {
 
 /// The settings that the recipe of the firewall fix and the lists above give, with the lines of `run`.
 fn wanted(run: &[&str]) -> Vec<String> {
-    let recipe = Recipe::new(StepType::FirewallRestrictPort, &["22", "10.0.0.1"], "p1");
+    let recipe = Recipe::new(
+        StepType::FirewallRestrictPort,
+        &["22", "10.0.0.1"],
+        "p1",
+        Family::Debian,
+    );
     let rights = recipe.expect("a recipe").rights;
     let mut want = vec![format!(
         "CapabilityBoundingSet={}",

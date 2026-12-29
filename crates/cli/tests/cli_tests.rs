@@ -3159,7 +3159,14 @@ fn block_of(plan: &str, step: StepType, args: &[&str], guard: Option<u64>) -> St
             item: args.first().cloned(),
         },
         step,
-        recipe: protocol::recipe::checksum_of(step, &args, plan, guard).unwrap(),
+        recipe: protocol::recipe::checksum_of(
+            step,
+            &args,
+            plan,
+            guard,
+            protocol::release::Family::Debian,
+        )
+        .unwrap(),
         args,
         guard,
         not_after: 1_798_000_000,

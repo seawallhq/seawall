@@ -5,6 +5,7 @@ mod common;
 use std::collections::BTreeMap;
 
 use checks::{Covers, Fact, ReadOutcome, State, counts_as_accepted, library};
+use protocol::release::Family;
 
 use common::{built_in, complete, cover, evaluate, get, item, key, line, partial, state_of_value};
 
@@ -66,7 +67,7 @@ fn listening_ports_checks() {
     );
 
     assert_eq!(unexpected("none"), clean);
-    for unit in checks::tables::EXPECTED_LISTENERS {
+    for unit in checks::tables::expected_listeners(Family::Debian) {
         for protocol in ["tcp", "udp"] {
             let value = format!("{protocol} 1000 non-local {unit} no");
             assert_eq!(unexpected(&value), clean, "{value}");

@@ -24,8 +24,10 @@ use protocol::recipe::{
     self, ACCOUNT_DIR, Account, Action, Call, Check, DROP_IN_DIR, Expiry, Folder, Guard, Keep,
     Place, Ruleset, TABLES_DIR, TABLES_FAILED, Table, TableText, Undo, UndoTimer,
 };
+use protocol::release::Family;
 use protocol::tables::Program;
 
+use crate::family;
 use crate::fsops;
 use crate::inspect::{self, Host, PENDING_DIR, RealHost, STATE_DIR};
 use crate::kind::Kind;
@@ -39,6 +41,8 @@ use crate::write::{LOAD_LOCK_WAIT, LOCK_WAIT, RULESET_LOCK_WAIT};
 
 /// What the write modes need from the machine, the checks of a signed plan included.
 pub trait Target: SigEnv {
+    /// The family of the system, `None` when it is not known: [`Host::family`].
+    fn family(&self) -> Option<Family>;
     /// Runs a program and captures its standard output: [`run::run`].
     fn capture(&self, program: Program, args: &[&str]) -> Result<Output, RunError>;
     /// Runs a program and keeps its standard error too: [`run::run_with_stderr`].
@@ -110,7 +114,11 @@ impl RealTarget {
     /// a guard.
     pub fn new(limited: bool) -> Self {
         Self {
-            host: RealHost::new(),
+            host: if limited {
+                RealHost::limited()
+            } else {
+                RealHost::new()
+            },
             limited,
         }
     }
@@ -131,8 +139,12 @@ impl SigEnv for RealTarget {
 }
 
 impl Target for RealTarget {
+    fn family(&self) -> Option<Family> {
+        self.host.family()
+    }
+
     fn capture(&self, program: Program, args: &[&str]) -> Result<Output, RunError> {
-        run::run(program, args)
+        run::run(program, args, self.family())
     }
 
     fn run_with_stderr(
@@ -140,11 +152,11 @@ impl Target for RealTarget {
         program: Program,
         args: &[&str],
     ) -> Result<(Output, Vec<u8>), RunError> {
-        run::run_with_stderr(program, args)
+        run::run_with_stderr(program, args, self.family())
     }
 
     fn status(&self, program: Program, args: &[&str]) -> Result<Option<i32>, RunError> {
-        run::status(program, args)
+        run::status(program, args, self.family())
     }
 
     fn status_with_input(
@@ -153,7 +165,7 @@ impl Target for RealTarget {
         args: &[&str],
         input: &[u8],
     ) -> Result<Option<i32>, RunError> {
-        run::run_with_input(program, args, input)
+        run::run_with_input(program, args, input, self.family())
     }
 
     fn state_dir(&self) -> PathBuf {
@@ -232,7 +244,7 @@ impl Target for RealTarget {
 pub fn run_for_guard(call: &Call) -> Result<Output, RunError> {
     let words = call.words();
     let words: Vec<&str> = words.iter().map(String::as_str).collect();
-    run::run(call.program(), &words)
+    run::run(call.program(), &words, family::of_this_system())
 }
 
 /// The result of a call of systemd that goes through a guard, or `None` for a call that this process

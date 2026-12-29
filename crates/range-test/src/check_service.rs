@@ -38,7 +38,7 @@ pub fn lines() -> Vec<String> {
                 .iter()
                 .map(|(id, key)| format!("{id} {key}"))
                 .collect(),
-            Fact::PamStack => PAM_SERVICES.map(str::to_string).to_vec(),
+            Fact::PamStack => PAM_SERVICES.map(|(id, _)| id.to_string()).to_vec(),
             Fact::AccountState => {
                 vec!["root".into(), "seawall-range".into(), "seawall-none".into()]
             }

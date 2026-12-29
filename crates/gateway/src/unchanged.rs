@@ -10,6 +10,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::net::IpAddr;
 use std::ops::RangeInclusive;
 
+use protocol::names::SshNames;
+
 /// The first port or unit that the step cost the target.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Lost {
@@ -28,9 +30,6 @@ pub struct Reachable {
     /// The number of ports over the limit, which get no connection.
     pub over: usize,
 }
-
-/// The units of the SSH port on the target distributions: the one that opened it.
-const SSH_UNITS: [&str; 2] = ["ssh.service", "ssh.socket"];
 
 /// The units that tell nothing about the program of a port. `-` is a socket whose unit nobody knows.
 /// `init.scope` is systemd itself: it opens the port of a socket unit there when the kernel refuses it a
@@ -171,24 +170,26 @@ fn compared<'a>(value: &'a str, expected_closed: &[u16]) -> impl Iterator<Item =
 /// The ports to connect to before the step: the compared TCP ports that listen on a non-local
 /// address, lowest first and at most `limit`. The ports of the SSH server get no connection, because
 /// `ssh_reconnect` tests the login and `ufw limit` counts the connections there: `target_port`, the
-/// port of the scope file, and each port of one of [`SSH_UNITS`], which differs behind a port forward.
+/// port of the scope file, and each port of a unit of `ssh`, which differs behind a port forward. `ssh`
+/// has the names of the target's family.
 /// When no TCP port has one of these units, each TCP port with a unit of [`NO_PROGRAM`] can be the SSH
 /// port and gets no connection. [`lost_port`] still compares it.
 pub fn reachable(
     value: &str,
+    ssh: &SshNames,
     target_port: u16,
     expected_closed: &[u16],
     limit: usize,
 ) -> Reachable {
     let tcp = || ports(value).filter(|p| p.protocol == "tcp");
-    let known = tcp().any(|p| SSH_UNITS.contains(&p.owner));
-    let ssh: BTreeSet<u16> = tcp()
-        .filter(|p| SSH_UNITS.contains(&p.owner) || (!known && NO_PROGRAM.contains(&p.owner)))
+    let known = tcp().any(|p| ssh.has(p.owner));
+    let skipped: BTreeSet<u16> = tcp()
+        .filter(|p| ssh.has(p.owner) || (!known && NO_PROGRAM.contains(&p.owner)))
         .map(|p| p.number)
         .chain([target_port])
         .collect();
     let mut ports: Vec<u16> = compared(value, expected_closed)
-        .filter(|p| p.protocol == "tcp" && p.non_local && !ssh.contains(&p.number))
+        .filter(|p| p.protocol == "tcp" && p.non_local && !skipped.contains(&p.number))
         .map(|p| p.number)
         .collect::<BTreeSet<u16>>()
         .into_iter()
@@ -307,7 +308,9 @@ pub fn lost_unit(before: &str, after: &str, expected_stopped: &[String]) -> Opti
 #[cfg(test)]
 mod tests {
     use protocol::facts::Fact;
+    use protocol::names;
     use protocol::parse::systemd_show::active_units;
+    use protocol::release::Family;
 
     use super::*;
 
@@ -453,10 +456,13 @@ mod tests {
 
     #[test]
     fn the_ports_that_get_a_connection() {
-        let ports = |value: &str, target: u16, closed: &[u16], limit: usize| {
+        let of = |family, value: &str, target: u16, closed: &[u16], limit: usize| {
             assert!(Fact::ListeningPorts.can_print(value), "{value:?}");
-            let r = reachable(value, target, closed, limit);
+            let r = reachable(value, &names::ssh(family), target, closed, limit);
             (r.ports, r.over)
+        };
+        let ports = |value: &str, target: u16, closed: &[u16], limit: usize| {
+            of(Family::Debian, value, target, closed, limit)
         };
         // Neither the SSH port, nor a local port, nor a UDP port.
         assert_eq!(ports(PORTS, 22, &[], 64), (vec![80], 0));
@@ -464,6 +470,11 @@ mod tests {
         assert_eq!(ports(PORTS, 2201, &[], 64), (vec![80], 0));
         let socket = "tcp 22 non-local ssh.socket yes\ntcp 80 non-local - no";
         assert_eq!(ports(socket, 2201, &[], 64), (vec![80], 0));
+        // The Red Hat family has other names for the units of SSH.
+        for unit in ["sshd.service", "sshd.socket"] {
+            let value = format!("tcp 22 non-local {unit} yes\ntcp 80 non-local - no");
+            assert_eq!(of(Family::RedHat, &value, 2201, &[], 64), (vec![80], 0));
+        }
         // The name of the SSH port is missing, so each port without a name can be the SSH port.
         let missed = "tcp 22 non-local - yes\ntcp 80 non-local nginx.service no";
         assert_eq!(ports(missed, 2201, &[], 64), (vec![80], 0));

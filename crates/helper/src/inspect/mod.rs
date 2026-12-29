@@ -12,7 +12,7 @@
 //! not implemented`. [`crate::parse_args`] and [`crate::parse_batch`] refuse the fact before. No fact
 //! is only declared now.
 
-use std::cell::Cell;
+use std::cell::{Cell, OnceCell};
 use std::io::{self, Read, Write};
 use std::ops::ControlFlow;
 use std::os::fd::OwnedFd;
@@ -24,9 +24,11 @@ use protocol::batch::{self, DEADLINE_SECONDS, EntryStatus, UNKNOWN_FACT};
 use protocol::facts::Fact;
 use protocol::parse::approvers::ApproversError;
 use protocol::parse::{FileMeta, ParseError, nft_clear};
+use protocol::release::Family;
 use protocol::tables::Program;
 use rustix::fs::FileType;
 
+use crate::family;
 use crate::files;
 use crate::fsops::{self, FsError, Kind, Loops, Meta};
 use crate::rpmdb::{self, Part, Stamp};
@@ -93,8 +95,17 @@ impl From<ParseError> for Cannot {
     }
 }
 
+/// The error for a name that the family of the system does not have, or whose family is not known. The
+/// fact opens nothing, because nothing there says that the thing is absent.
+pub(crate) fn no_known_name(id: &str) -> Cannot {
+    Cannot(format!("this system has no known name for {id}"))
+}
+
 /// What a fact needs from the machine.
 pub trait Host {
+    /// The family of the system, which decides its names of units, programs and files. `None` when it
+    /// is not known ([`family::of_this_system`]).
+    fn family(&self) -> Option<Family>;
     /// Starts the read of a fact. The value or its error when another service reads the fact.
     fn begin(&self, _fact: Fact, _arguments: &[&str]) -> Option<Result<String, Cannot>> {
         None
@@ -176,19 +187,34 @@ pub trait Host {
 /// The machine the helper runs on, for one call of the helper.
 pub(crate) struct RealHost {
     retry_time: Cell<Duration>,
+    /// The answer of the first [`Host::family`].
+    family: OnceCell<Option<Family>>,
 }
 
 impl RealHost {
     pub(crate) fn new() -> Self {
         Self {
             retry_time: Cell::new(RETRY_TIME),
+            family: OnceCell::new(),
+        }
+    }
+
+    /// The machine as the service of the firewall fix or of its undo sees it.
+    pub(crate) fn limited() -> Self {
+        Self {
+            family: OnceCell::from(family::of_the_limited_service()),
+            ..Self::new()
         }
     }
 }
 
 impl Host for RealHost {
+    fn family(&self) -> Option<Family> {
+        *self.family.get_or_init(family::of_this_system)
+    }
+
     fn run(&self, program: Program, args: &[&str]) -> Result<Output, RunError> {
-        run::run(program, args)
+        run::run(program, args, self.family())
     }
 
     fn run_with_stderr(
@@ -196,7 +222,7 @@ impl Host for RealHost {
         program: Program,
         args: &[&str],
     ) -> Result<(Output, Vec<u8>), RunError> {
-        run::run_with_stderr(program, args)
+        run::run_with_stderr(program, args, self.family())
     }
 
     fn run_through(
@@ -205,7 +231,7 @@ impl Host for RealHost {
         args: &[&str],
         input: &[u8],
     ) -> Result<Output, RunError> {
-        run::run_through(program, args, input)
+        run::run_through(program, args, input, self.family())
     }
 
     fn read_config(&self, path: &Path) -> Result<String, FsError> {
@@ -743,9 +769,9 @@ fn type_word(kind: FileType) -> &'static str {
 
 #[cfg(test)]
 mod tests {
-    use super::os_release::OS_RELEASE;
     use super::testing::*;
     use super::*;
+    use crate::family::OS_RELEASE;
     use crate::tries::lists_a_table_twice;
 
     /// The mark of a fact and its read change together: only a fact that is not built gives this error.
@@ -755,6 +781,142 @@ mod tests {
             let unread =
                 Fake::new().read(*fact, None) == Err("the fact is not implemented".to_string());
             assert_eq!(unread, !fact.is_implemented(), "{fact:?}");
+        }
+    }
+
+    /// A system of the Red Hat family, and one that nobody knows, with an answer for each read that
+    /// would look clean when the helper asked by a name of Debian.
+    fn other_system(os_release: &str) -> Fake {
+        let show = |unit: &str| {
+            format!("systemctl show --no-pager -p LoadState,UnitFileState,ActiveState -- {unit}")
+        };
+        let absent = "LoadState=not-found\nUnitFileState=\nActiveState=inactive\n";
+        Fake::new()
+            .file(OS_RELEASE, os_release)
+            .program(&show("cron.service"), 0, absent)
+            .program(&show("made-up.service"), 0, absent)
+            .program(&dpkg("vim"), 1, "")
+            .program("apt-config dump APT::Get::AllowUnauthenticated", 0, "")
+            .file(
+                "/var/lib/dpkg/status",
+                "Package: a\nStatus: install ok installed\nArchitecture: all\nVersion: 1\n",
+            )
+            .file("/etc/pam.d/common-auth", "auth required pam_unix.so\n")
+            .file("/etc/chrony/chrony.conf", "user root\n")
+            .file("/etc/chrony.conf", "user chrony\n")
+            .file(
+                "/boot/grub2/grub.cfg",
+                "set superusers=\"root\"\npassword_pbkdf2 root grub.pbkdf2.x\n",
+            )
+            .meta("/var/log/secure", FileType::RegularFile, 0o600, 0)
+            .meta("/etc/passwd", FileType::RegularFile, 0o644, 0)
+            .meta("/boot/grub/grub.cfg", FileType::RegularFile, 0o400, 0)
+            .matching("/etc/pki/tls/private", &["/etc/pki/tls/private"])
+            .meta("/etc/pki/tls/private", FileType::Directory, 0o755, 0)
+            .named(0, "root")
+    }
+
+    /// The faults: a name that the system does not have reads as clean, the helper reads the path of the
+    /// other family, or the family comes from the parser of the fact `os_release`, which needs a version.
+    #[test]
+    fn a_name_that_the_system_does_not_have_is_never_clean() {
+        const RED_HAT: &str = "ID=\"rocky\"\nVERSION_ID=\"9.9\"\n";
+        const UNKNOWN: &str = "VERSION_ID=9.9\n";
+        // The family of the first is that of Debian when one of two lines counts, and that of the second
+        // when a value of another form is one more distribution.
+        const REPEATED: &str = "ID=debian\nID=debian\n";
+        const MALFORMED: &str = "ID=\"Rocky Linux\"\n";
+        let unknown = |id: &str| Err(format!("this system has no known name for {id}"));
+        let failed = |why: &str| Err(why.to_string());
+        let value = |text: &str| Ok(text.to_string());
+        for (system, fact, argument, want) in [
+            (RED_HAT, Fact::Unit, "cron.service", unknown("cron.service")),
+            (
+                RED_HAT,
+                Fact::Unit,
+                "made-up.service",
+                unknown("made-up.service"),
+            ),
+            (
+                RED_HAT,
+                Fact::PamStack,
+                "common-auth",
+                unknown("common-auth"),
+            ),
+            (RED_HAT, Fact::AptSources, "", unknown("apt_sources")),
+            (
+                RED_HAT,
+                Fact::AptSourcesUnsigned,
+                "",
+                unknown("apt_sources"),
+            ),
+            (
+                RED_HAT,
+                Fact::PackageVersion,
+                "vim",
+                failed("dpkg-query failed"),
+            ),
+            (
+                RED_HAT,
+                Fact::PackageVersions,
+                "",
+                unknown("package_versions"),
+            ),
+            (
+                RED_HAT,
+                Fact::AptSetting,
+                "APT::Get::AllowUnauthenticated",
+                failed("apt-config dump failed"),
+            ),
+            (
+                RED_HAT,
+                Fact::FileMeta,
+                "auth_log",
+                value("file 0600 root root"),
+            ),
+            (
+                RED_HAT,
+                Fact::GlobMeta,
+                "ssl_private",
+                value("/etc/pki/tls/private directory 0755 root root"),
+            ),
+            (RED_HAT, Fact::ConfigValue, "chrony user", value("chrony")),
+            (RED_HAT, Fact::GrubPassword, "", value("set")),
+            (UNKNOWN, Fact::FileMeta, "grub_cfg", unknown("grub_cfg")),
+            (UNKNOWN, Fact::Unit, "cron.service", unknown("cron.service")),
+            (
+                REPEATED,
+                Fact::Unit,
+                "cron.service",
+                unknown("cron.service"),
+            ),
+            (
+                MALFORMED,
+                Fact::Unit,
+                "cron.service",
+                unknown("cron.service"),
+            ),
+            (
+                UNKNOWN,
+                Fact::FileMeta,
+                "passwd",
+                value("file 0644 root root"),
+            ),
+            (
+                "ID=debian\n",
+                Fact::FileMeta,
+                "grub_cfg",
+                value("file 0400 root root"),
+            ),
+        ] {
+            let host = other_system(system);
+            let argument = Some(argument).filter(|argument| !argument.is_empty());
+            let case = format!("{system:?} {} {argument:?}", fact.name());
+            assert_eq!(host.read(fact, argument), want, "{case}");
+            if want.is_err() {
+                assert!(host.ran.borrow().is_empty(), "{case}: {:?}", host.ran);
+                assert!(host.read.borrow().is_empty(), "{case}: {:?}", host.read);
+            }
         }
     }
 

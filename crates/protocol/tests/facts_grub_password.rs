@@ -3,7 +3,7 @@
 mod common;
 
 use protocol::facts::Fact;
-use protocol::parse::grub::password;
+use protocol::parse::grub::{password, user_password};
 
 use common::{each_file_has_a_secret, fixture, takes_no_argument};
 
@@ -61,13 +61,43 @@ fn a_password_counts_with_a_superuser() {
         (format!("#set superusers=root\n{HASH}"), "unset"),
         (format!("set superusers_old=root\n{HASH}"), "unset"),
     ] {
-        assert_eq!(password(&text), want, "{text:?}");
+        assert_eq!(password(&text, true), want, "{text:?}");
     }
+}
+
+/// The faults: a superuser in the block that GRUB does not run counts for a password outside it, the
+/// reader takes the lines after the block for a part of it, an `if` inside the block ends it, or an
+/// empty password counts, also after a full one.
+#[test]
+fn the_block_of_user_cfg_counts_only_with_its_password() {
+    let stock = fixture("grub", "almalinux-9.grub.cfg");
+    let own = "password_pbkdf2 admin grub.pbkdf2.x\n";
+    for (added, want) in [
+        (own.to_string(), "unset"),
+        (format!("set superusers=admin\n{own}"), "set"),
+    ] {
+        assert_eq!(password(&format!("{stock}{added}"), false), want, "{added}");
+    }
+    let users = "set superusers=";
+    assert!(stock.contains(users));
+    let inner = stock.replace(users, &format!("if true; then\ntrue\nfi\n{users}"));
+    assert_eq!(
+        password(&inner, false),
+        "unset",
+        "a block with an if inside"
+    );
+    assert!(!user_password("GRUB2_PASSWORD=x\nGRUB2_PASSWORD=\n"));
 }
 
 #[test]
 fn fixtures_grub() {
     each_file_has_a_secret("grub");
-    assert_eq!(password(&fixture("grub", "made.default.grub.cfg")), "unset");
-    assert_eq!(password(&fixture("grub", "made.password.grub.cfg")), "set");
+    assert_eq!(
+        password(&fixture("grub", "made.default.grub.cfg"), true),
+        "unset"
+    );
+    assert_eq!(
+        password(&fixture("grub", "made.password.grub.cfg"), true),
+        "set"
+    );
 }

@@ -1,8 +1,9 @@
 //! The closed files: the service `files`, which is the file reader, and the words `read` and `meta` of the
 //! SSH reader. Both services can open files that are closed to every account, so this code does as little
 //! as possible. It takes one path of a closed list ([`List`]) and copies the bytes, or one id of a fixed
-//! folder and copies the metadata of its entries. It starts no program, writes no file and parses nothing
-//! but the lines of `/etc/shadow`, which leave it without their hashes.
+//! folder and copies the metadata of its entries. It starts no program and writes no file. It parses only
+//! the lines of `/etc/shadow`, which leave it without their hashes, and the `ID` line of
+//! `/etc/os-release`, which decides the list ([`crate::family`]).
 //!
 //! An answer starts with the line `found` or `absent`, so a file that does not exist never looks like
 //! an empty one. The check service reads an answer with [`file_of`] and [`folder_of`].
@@ -13,11 +14,14 @@ use std::io;
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 
+use protocol::names::ByFamily;
 use protocol::parse::passwd_shadow;
+use protocol::release::Family;
 use protocol::tables::{
     META_FOLDERS, SSH_META_FOLDERS, meta_folder, meta_id, reader_gives, ssh_reader_gives,
 };
 
+use crate::family;
 use crate::fsops::{self, FsError, Meta};
 use crate::way_in::{MAX_INNER_ANSWER, Service};
 
@@ -29,14 +33,14 @@ const MAX_BYTES: usize = MAX_INNER_ANSWER - 64;
 /// The reason for a path that is anything but a regular file.
 pub const NOT_REGULAR: &str = "it is not a regular file";
 
-/// The closed list of a service that gives out files.
+/// The closed list of a service that gives out files. What is on it depends on the family of the system.
 pub struct List {
     /// The service.
     pub service: Service,
     /// Whether it gives out the file with this path.
-    gives: fn(&str) -> bool,
+    gives: fn(&str, Option<Family>) -> bool,
     /// The folders whose entries it describes, by their ids.
-    folders: &'static [(&'static str, &'static str)],
+    folders: &'static [(&'static str, ByFamily<&'static str>)],
 }
 
 /// The lists of the file reader and of the SSH reader. No file and no folder is on both.
@@ -48,7 +52,7 @@ const LISTS: [List; 2] = [
     },
     List {
         service: Service::ReadSsh,
-        gives: ssh_reader_gives,
+        gives: |path, _| ssh_reader_gives(path),
         folders: &SSH_META_FOLDERS,
     },
 ];
@@ -60,32 +64,36 @@ impl List {
     }
 
     /// The service that gives out the file with this path.
-    pub(crate) fn with_file(path: &str) -> Option<Service> {
-        let list = LISTS.iter().find(|list| (list.gives)(path));
+    pub(crate) fn with_file(path: &str, family: Option<Family>) -> Option<Service> {
+        let list = LISTS.iter().find(|list| (list.gives)(path, family));
         list.map(|list| list.service)
     }
 
     /// The service that describes the folder, and the id of the folder there.
-    pub(crate) fn with_folder(folder: &str) -> Option<(Service, &'static str)> {
+    pub(crate) fn with_folder(
+        folder: &str,
+        family: Option<Family>,
+    ) -> Option<(Service, &'static str)> {
         LISTS
             .iter()
-            .find_map(|list| Some((list.service, meta_id(list.folders, folder)?)))
+            .find_map(|list| Some((list.service, meta_id(list.folders, folder, family)?)))
     }
 
     /// `read <path>`: the answer with the bytes of the file.
     pub fn read(&self, path: &str) -> Result<Vec<u8>, String> {
-        self.read_in(Path::new("/"), path)
+        self.read_in(Path::new("/"), path, family::of_this_system())
     }
 
     /// `meta <folder id>`: the answer with the entries of the folder.
     pub fn meta(&self, id: &str) -> Result<Vec<u8>, String> {
-        let folder = meta_folder(self.folders, id).ok_or("the folder is not on the list")?;
+        let folder = meta_folder(self.folders, id, family::of_this_system())
+            .ok_or("the folder is not on the list")?;
         meta_in(Path::new("/"), folder)
     }
 
     /// [`read`](Self::read) in the folder `root`, which is `/` outside the tests.
-    fn read_in(&self, root: &Path, path: &str) -> Result<Vec<u8>, String> {
-        if !(self.gives)(path) {
+    fn read_in(&self, root: &Path, path: &str, family: Option<Family>) -> Result<Vec<u8>, String> {
+        if !(self.gives)(path, family) {
             return Err("the path is not on the list".to_string());
         }
         let opened = fsops::read_with_meta(&under(root, path), MAX_BYTES);
@@ -216,7 +224,9 @@ mod tests {
         }
 
         fn read_from(&self, service: Service, path: &str) -> Result<Option<Vec<u8>>, String> {
-            let answer = List::of(service).unwrap().read_in(&self.0, path)?;
+            let answer = List::of(service)
+                .unwrap()
+                .read_in(&self.0, path, Some(Family::Debian))?;
             Ok(file_of(&answer)?.map(<[u8]>::to_vec))
         }
     }
@@ -305,7 +315,7 @@ mod tests {
         }
         for path in ["/etc/ssh/sshd_config", "/etc/ssh/sshd_config.d/50-a.conf"] {
             assert_eq!(read(path), Ok(Some(b"x".to_vec())), "{path}");
-            assert_eq!(List::with_file(path), Some(Service::ReadSsh));
+            assert_eq!(List::with_file(path, None), Some(Service::ReadSsh));
         }
         for path in [
             "/etc/ssh/ssh_host_rsa_key",

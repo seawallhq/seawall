@@ -57,7 +57,8 @@ The helper runs the programs of the program table, reads the files and passes th
     `Call` is the closed list of the programs and words that the write side of the helper runs itself.
     A check can also read a fact through the read side of the helper, which runs its own fixed programs.
     `Recipe::text` writes down everything that a recipe says, and `Recipe::checksum` gives the checksum that a plan block holds.
-    `checksum_of` gives it for the step of a block.
+    `checksum_of` gives it for the step of a block and the family of the target.
+    `Recipe::of_block` finds the recipe of a block, which does not name the family.
     A `judge_*` function decides whether a value that the helper read is right, and gives the reason when it is not.
     `Recipe::differences` lists what is not the same when a person makes the change by hand.
     `TableText` is the text of a table file that a recipe writes, and `Ruleset` gives `nft` the rules of a file only from this type.
@@ -65,10 +66,15 @@ The helper runs the programs of the program table, reads the files and passes th
 *   [src/by_hand.rs](src/by_hand.rs): `ByHand`, the commands for a person that `seawall fix manual` prints.
     It takes their words, files and modes from the recipe of the plan.
     Its unit tests check the quotes of a word and the start order of the unit that loads a hand-made firewall table.
-*   [src/tables.rs](src/tables.rs): the closed tables of the step types and of the facts, the account and `listening` tables, and `Program`, the programs that the helper runs, each with its absolute path.
+*   [src/tables.rs](src/tables.rs): the closed tables of the step types and of the facts, the account and `listening` tables, and `Program`, the programs that the helper runs, each with its absolute path in each family.
     Each entry of a step type's table is a name, and its doc comment says the worst that the entry can do.
     It also holds the closed lists of the file reader (`reader_gives` and `META_FOLDERS`) and of the SSH reader (`ssh_reader_gives` and `SSH_META_FOLDERS`).
     `needs_root` with `ROOT_FACTS` holds the facts that the check service gets from the root service.
+*   [src/names.rs](src/names.rs): the names of units, programs, files, folders and PAM services that differ between the families of distributions.
+    `ByFamily` holds a value for each family, and `None` for a family that has no such name.
+    Put a new name that differs here.
+    `family_of` gives the family of a system.
+    A distribution outside both families gets the names of Debian.
 *   [src/release.rs](src/release.rs): `Family`, which is the Debian family or the Red Hat family.
     `release_of` gives the release that the rules use for a value of `os_release`.
 *   [src/args.rs](src/args.rs): the `valid_*` functions for each word form, and `ArgError`.
@@ -143,6 +149,7 @@ The helper runs the programs of the program table, reads the files and passes th
 *   [src/parse/modprobe_d.rs](src/parse/modprobe_d.rs): `kmod` from `/proc/modules` and from the output of `modprobe -n -v --show-depends`.
     It reads no file of `modprobe.d`, because `modprobe` does.
 *   [src/parse/grub.rs](src/parse/grub.rs): `grub_password` from the lines of `grub.cfg`.
+    In the Red Hat family, a block of that file counts only when `user.cfg` sets a password.
 *   [src/parse/banner.rs](src/parse/banner.rs): `banner` from the text of a login banner.
 *   [src/parse/apparmor.rs](src/parse/apparmor.rs): `apparmor` from the text of `aa-status`.
 *   [src/parse/apt_config.rs](src/parse/apt_config.rs): `apt_setting` from the output of `apt-config dump`.
@@ -153,6 +160,7 @@ The helper runs the programs of the program table, reads the files and passes th
 *   [tests/args_tests.rs](tests/args_tests.rs), [tests/sums_tests.rs](tests/sums_tests.rs) and [tests/debver_tests.rs](tests/debver_tests.rs): each form at its edges, each refused sums file and the Debian version order of `deb-version(7)`.
 *   [tests/rpmver_tests.rs](tests/rpmver_tests.rs): RPM version form, and the order on fixed pairs and on generated versions.
     RPM itself gives the same answer for each fixed pair.
+*   [tests/names_tests.rs](tests/names_tests.rs): no product code outside `names.rs` has a unit name that differs between the families.
 *   [tests/tables_tests.rs](tests/tables_tests.rs): the tables against the Fix column of [docs/designs/check_library_catalogue.md](../../docs/designs/check_library_catalogue.md), both ways.
     The keys of `config_value`, the entries of the tables of `pam_stack`, `kernel_cmdline`, `banner` and `apt_setting`, the mount ids and the audit rulesets must be those that the catalogue reads.
     [helper/install.md](../../helper/install.md) must list the same keys of `config_value`.
@@ -174,7 +182,8 @@ The helper runs the programs of the program table, reads the files and passes th
 *   [tests/fixtures/](tests/fixtures/): the recorded outputs, one folder per parser, and a made file (`made.*`, and the `rsyslog.conf` of Debian) for a program that an image does not have.
     The outputs come from Debian 13 and Ubuntu 24.04, the firewall rulesets from containers, and two ufw rulesets from a container of Ubuntu 22.04.
     The files of the package facts and the `findmnt` listings come from containers of Debian 12 and 13 and Ubuntu 22.04 and 24.04.
-    In each listing, one mount hides another.
+    `almalinux-9.grub.cfg` is the output of `grub2-mkconfig` in a container of AlmaLinux 9, with a fake secret in `GRUB_CMDLINE_LINUX`.
+    In each `findmnt` listing, one mount hides another.
     The line of `/home` with the fake secret is added by hand.
     The files of `rpmdb/` come from SQLite, with made-up packages, and `rpmdb_tests.rs` gives the commands that made them.
     Each fake secret `seawall-fixture-secret-<n>` stands in for a secret of a real file, and the tests check that no value and no error holds one.
@@ -197,6 +206,8 @@ For a fact that is not in the list, first add its line to the list in [src/facts
 2.  Replace the declared record in `src/facts/<group>.rs` with the full one.
     Add its unit tests there.
     When the argument is an id, add its table to [src/tables.rs](src/tables.rs).
+    Each path there has a value for each family of distributions.
+    One that differs is a constant in [src/names.rs](src/names.rs).
 3.  Write the read in `crates/helper/src/inspect/<group>.rs`, with its unit tests.
 4.  Replace the declared cases in `crates/helper/tests/common/facts/<group>.rs` with the refused and accepted calls of the fact, and give their counts.
 5.  Add `crates/checks/tests/fixtures/comparisons/<fact>.txt`.

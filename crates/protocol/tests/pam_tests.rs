@@ -485,7 +485,10 @@ fn the_catalogue_names_only_arguments_that_are_printed() {
         };
         for word in read.split('`').skip(1).step_by(2) {
             if let Some(service) = word.strip_prefix("pam_stack ") {
-                assert!(PAM_SERVICES.contains(&service), "{service}");
+                assert!(
+                    PAM_SERVICES.iter().any(|(id, _)| *id == service),
+                    "{service}"
+                );
             } else if word != "groups"
                 && !word.ends_with(".so")
                 && word.bytes().any(|c| c.is_ascii_lowercase())

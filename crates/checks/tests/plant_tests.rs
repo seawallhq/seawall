@@ -996,7 +996,12 @@ fn value_on(files: &BTreeMap<String, String>, distribution: &str, key: &ReadKey)
             let folders = file.drop_ins.iter().map(|f| format!("{f}/"));
             let folders: Vec<String> = folders.collect();
             let texts = Texts {
-                main: file.main.iter().find_map(|path| files.get(*path)).cloned(),
+                main: file
+                    .main
+                    .debian
+                    .iter()
+                    .find_map(|path| files.get(*path))
+                    .cloned(),
                 drop_ins: files
                     .iter()
                     .filter(|(path, _)| folders.iter().any(|f| path.starts_with(f)))

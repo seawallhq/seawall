@@ -11,6 +11,7 @@ use std::time::Duration;
 use protocol::by_hand::{Kind, Part};
 use protocol::plan_block::{Finding, PlanBlock};
 use protocol::recipe::checksum_of;
+use protocol::release::Family;
 use protocol::steps::StepType;
 use russh::keys::PrivateKey;
 use serde_json::Value;
@@ -199,9 +200,16 @@ pub fn guard_ids() -> [String; 3] {
 }
 
 /// The block with the checksum of the recipe of its step, words, plan id and guard delay, as the
-/// gateway computes it. The step of each range block has a recipe.
+/// gateway computes it. The step of each range block has a recipe, and the range machines are Debian and
+/// Ubuntu.
 pub fn with_recipe(block: PlanBlock) -> PlanBlock {
-    let recipe = checksum_of(block.step, &block.args, &block.plan_id, block.guard);
+    let recipe = checksum_of(
+        block.step,
+        &block.args,
+        &block.plan_id,
+        block.guard,
+        Family::Debian,
+    );
     PlanBlock {
         recipe: recipe.expect("a step with a recipe"),
         ..block

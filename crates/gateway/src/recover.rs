@@ -772,7 +772,14 @@ mod tests {
             step,
             args: Vec::new(),
             guard: Some(30),
-            recipe: protocol::recipe::checksum_of(step, &[], id, Some(30)).unwrap(),
+            recipe: protocol::recipe::checksum_of(
+                step,
+                &[],
+                id,
+                Some(30),
+                protocol::release::Family::Debian,
+            )
+            .unwrap(),
             not_after: EXPIRES,
             nonce: nonce_of(id),
         };
@@ -2001,6 +2008,7 @@ mod tests {
         let plan = Plan::new(
             "p1".into(),
             "web-1",
+            "debian 13",
             "management-port-public",
             spec("management-port-public", "8080"),
             Some("8080"),
@@ -2034,6 +2042,7 @@ mod tests {
         let plan = Plan::new(
             "p2".into(),
             "web-2",
+            "debian 13",
             "default-account-unlocked",
             spec("default-account-unlocked", "guest"),
             Some("guest"),

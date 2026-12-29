@@ -3,17 +3,11 @@
 
 use std::path::Path;
 
+use protocol::names;
 use protocol::parse::dpkg_status;
 use protocol::tables::Program;
 
-use super::{Budget, Cannot, Host, MAX_LISTED_FILES, exit_code};
-
-/// The status of every package.
-const DPKG_STATUS: &str = "/var/lib/dpkg/status";
-
-/// The folder of dpkg's journal: the changes that are not in the status file yet, in files whose
-/// names are numbers.
-const DPKG_JOURNAL: &str = "/var/lib/dpkg/updates";
+use super::{Budget, Cannot, Host, MAX_LISTED_FILES, exit_code, no_known_name};
 
 /// The most bytes of the status file and the journal together. A real status file has about 900
 /// bytes for each package.
@@ -42,8 +36,11 @@ fn dpkg_budget() -> Budget {
 /// dpkg removes its journal only after the status file holds it. So the journal is read first, and
 /// what is gone from it by then is in the status file that is read after it.
 pub(super) fn package_versions(host: &dyn Host) -> Result<String, Cannot> {
+    let known = |name: Option<&'static str>| name.ok_or_else(|| no_known_name("package_versions"));
+    let status = known(names::DPKG_STATUS.get(host.family()))?;
+    let folder = known(names::DPKG_JOURNAL.get(host.family()))?;
     let mut budget = dpkg_budget();
-    let journal = match dpkg_journal(host, &mut budget)? {
+    let journal = match dpkg_journal(host, folder, &mut budget)? {
         Some(journal) => journal,
         None => {
             budget = dpkg_budget();
@@ -51,29 +48,33 @@ pub(super) fn package_versions(host: &dyn Host) -> Result<String, Cannot> {
         }
     };
     let status = budget
-        .read(host, Path::new(DPKG_STATUS))?
-        .map_err(|_| Cannot(format!("{DPKG_STATUS} is missing or unreadable")))?;
+        .read(host, Path::new(status))?
+        .map_err(|_| Cannot(format!("{status} is missing or unreadable")))?;
     Ok(dpkg_status::package_versions(&status, &journal)?)
 }
 
 /// The texts of dpkg's journal in the order of their numbers, or `None` when a file is gone since
 /// the listing. An older file that was read may then be older than the status file, so none counts.
-fn dpkg_journal(host: &dyn Host, budget: &mut Budget) -> Result<Option<Vec<String>>, Cannot> {
-    let unreadable = || Cannot(format!("{DPKG_JOURNAL} cannot be read"));
-    let mut names = match host.list_config(Path::new(DPKG_JOURNAL)) {
+fn dpkg_journal(
+    host: &dyn Host,
+    folder: &str,
+    budget: &mut Budget,
+) -> Result<Option<Vec<String>>, Cannot> {
+    let unreadable = || Cannot(format!("{folder} cannot be read"));
+    let mut names = match host.list_config(Path::new(folder)) {
         Ok(names) => names,
         Err(e) if e.is_missing() => return Ok(Some(Vec::new())),
         Err(_) => return Err(unreadable()),
     };
     names.retain(|name| !name.is_empty() && name.bytes().all(|c| c.is_ascii_digit()));
     if names.len() > MAX_LISTED_FILES {
-        return Err(Cannot(format!("{DPKG_JOURNAL} has too many files")));
+        return Err(Cannot(format!("{folder} has too many files")));
     }
     // dpkg gives all names one length.
     names.sort_by(|a, b| (a.len(), a).cmp(&(b.len(), b)));
     let mut texts = Vec::new();
     for name in names {
-        match budget.read(host, &Path::new(DPKG_JOURNAL).join(name))? {
+        match budget.read(host, &Path::new(folder).join(name))? {
             Ok(text) => texts.push(text),
             Err(e) if e.is_missing() => return Ok(None),
             Err(_) => return Err(unreadable()),
@@ -94,6 +95,9 @@ mod tests {
     use super::*;
     use crate::inspect::testing::*;
     use crate::skip::skip;
+
+    const DPKG_STATUS: &str = names::DPKG_STATUS.debian;
+    const DPKG_JOURNAL: &str = names::DPKG_JOURNAL.debian;
 
     /// A new folder under the system's temporary folder, removed on drop.
     struct Folder(PathBuf);

@@ -92,7 +92,8 @@ The inner calls use the frames of the way in, through `ask_inner` in `src/way_in
 
 `serve files` is the file reader in `src/reader.rs`.
 It opens a path with no link on it, takes only regular files, and refuses a file or folder of mode 0, which is how systemd hides one.
-It takes the hashes out of `/etc/shadow` and parses nothing else.
+It parses only two files: `/etc/shadow`, to take the hashes out, and `/etc/os-release`, for its `ID` line.
+That line gives the family of the system, which decides the closed list.
 
 `serve read-ssh` uses the same code with a list of its own, `ssh_reader_gives` and `SSH_META_FOLDERS`.
 The programs of `serve read-ssh` and `serve read-firewall` are in `src/program_reader.rs`.
@@ -110,7 +111,14 @@ This crate runs the programs, reads the files and passes their text to `protocol
 The output of `cvtsudoers` goes to the parser as bytes, and so does that of `sshd -T` for `sshd_host_keys`.
 A name or a path there can hold bytes that are not UTF-8.
 
+*   The names of some units, programs, files and folders differ between the families of distributions.
+    `protocol::names` holds these names, and `src/family.rs` reads the family from the `ID` line of `/etc/os-release`.
+    In the services of the firewall fix and of its undo, it reads `/usr/lib/os-release`, because their `/etc` has no such file.
+    When the family has no name for what a fact reads, the fact cannot be read.
+    So such a unit or file never looks like one that is absent.
+    When the `ID` line is missing, repeated or malformed, only the names that both families share are known.
 *   Programs run with `std::process::Command`, by the absolute path of the program table `protocol::tables::Program`.
+    A program that has no path in the family of the system never starts.
     The environment is cleared, except `PATH=/usr/sbin:/usr/bin:/sbin:/bin` and `LC_ALL=C`.
     Each program runs in the folder `/`, as the SSH service does.
     So `sshd -T` gives the path that the server uses for a relative `HostKey`.
@@ -276,6 +284,7 @@ The files of each of these three facts have a size limit and a count limit, and 
 Neither runs a program.
 A listed file that is a link to `/dev/null` or to nothing counts as empty and still hides the files of its name.
 `kernel_cmdline`, `grub_password` and `banner` read one file each.
+In the Red Hat family, `grub_password` also reads `user.cfg` when `grub.cfg` uses the password of that file.
 `kernel_release` calls `uname`.
 
 `kmod` reads `/proc/modules` and then runs `modprobe -n -v --show-depends`, which loads nothing.
@@ -334,6 +343,11 @@ It refuses with exit 64 and the line `seawall-helper: refused: <reason>`:
 *   `key_unknown`, `signature_invalid`: `protocol::sshsig::verify` refuses the signature.
 *   `plan_expired`: the clock is past `not-after`, or `not-after` is more than 7 days and 5 minutes ahead.
 *   `recipe_mismatch`: the block's `recipe` is not the checksum of this helper's own recipe for the step.
+    The recipe has the unit names of the system's family.
+
+Before the last check, the helper reads the family of the system.
+When it is not known, `apply` exits 1 and the block stays unused.
+In that case, `confirm`, `reverse` and the undo timer use the recipe of the Debian family.
 
 Under the first lock, `apply` starts with two checks.
 The folder of the kind must not be on a read-only file system, and no folder of the names can be lost.
@@ -586,6 +600,7 @@ So `nft -f` on the file itself replaces the table in one transaction.
     It reads both files twice and compares the bytes and the file times.
     When they differ or the main file is missing, it tries again after a short pause.
     It builds on every host, and its unit tests let a simulated writer change the files between the pieces of a read.
+*   [src/family.rs](src/family.rs): the family of the system, which decides the names of units, programs and files.
 *   [src/files.rs](src/files.rs): the reads of `config_value`, `pam_stack` and `limits`.
     It holds which files each fact opens, in which order, and what a missing file means.
     Its unit tests use the same fake machine.
@@ -639,7 +654,7 @@ So `nft -f` on the file itself replaces the table in one transaction.
     The helper's code reaches it through `protocol`.
 *   [tests/linux_only.rs](tests/linux_only.rs): on macOS, says how many tests of this crate run on Linux only.
 
-`inspect/`, `reader.rs`, `sandbox.rs`, `files.rs`, `write.rs`, `runner.rs`, `saved.rs`, `run.rs`, `tries.rs` and `fsops.rs` are Linux only (`#[cfg(target_os = "linux")]`), and so are their unit tests, `tests/binary.rs` and `tests/dependencies.rs`.
+`inspect/`, `reader.rs`, `sandbox.rs`, `family.rs`, `files.rs`, `write.rs`, `runner.rs`, `saved.rs`, `run.rs`, `tries.rs` and `fsops.rs` are Linux only (`#[cfg(target_os = "linux")]`), and so are their unit tests, `tests/binary.rs` and `tests/dependencies.rs`.
 `tests/refused_input.rs`, `tests/runner_only.rs`, `tests/units.rs` and the tests of `lib.rs`, of `rpmdb.rs` and of the checks in `signature.rs` run on every host.
 
 ## Test

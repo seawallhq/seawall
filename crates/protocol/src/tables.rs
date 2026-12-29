@@ -10,10 +10,15 @@
 //! [`PATH_FILES`] and [`GLOB_PATTERNS`] hold the path behind each path id and the patterns behind
 //! each glob id, which the facts `file_meta` and `glob_meta` read. The other values behind the
 //! names, such as the mode of a path, come with the code that performs the step.
+//!
+//! A path here has a value for each family of distributions. One that differs comes from
+//! [`crate::names`].
 
 use crate::facts::Fact;
+use crate::names::{self, ByFamily, both};
 use crate::parse::apt_sources::source_format;
 use crate::parse::sudoers::is_drop_in;
+use crate::release::Family;
 
 /// The accounts that `account_lock` may lock: the helper's closed account list.
 pub const ACCOUNTS: [&str; 7] = ["admin", "debian", "guest", "pi", "test", "ubuntu", "user"];
@@ -92,88 +97,109 @@ pub fn needs_root<T: AsRef<str>>(fact: Fact, arguments: &[T]) -> bool {
 /// The folders whose entries the file reader describes, by the id that a request names. A closed
 /// folder hides its names, so a check cannot tell an empty one from a full one without this. None is
 /// below `/run`, which the reader does not see, and none holds the keys of a program.
-pub const META_FOLDERS: [(&str, &str); 31] = [
-    ("aide_conf_d", "/etc/aide/aide.conf.d"),
-    ("apt_sources_d", "/etc/apt/sources.list.d"),
-    ("audit", "/etc/audit"),
-    ("audit_logs", "/var/log/audit"),
-    ("audit_rules_d", "/etc/audit/rules.d"),
-    ("bash_completion_d", "/etc/bash_completion.d"),
-    ("chrony_conf_d", "/etc/chrony/conf.d"),
-    ("chrony_sources_d", "/etc/chrony/sources.d"),
-    ("coredump_etc", "/etc/systemd/coredump.conf.d"),
-    ("coredump_lib", "/usr/lib/systemd/coredump.conf.d"),
-    ("coredump_local", "/usr/local/lib/systemd/coredump.conf.d"),
-    ("grub_d", "/etc/default/grub.d"),
-    ("journal_upload_etc", "/etc/systemd/journal-upload.conf.d"),
+pub const META_FOLDERS: [(&str, ByFamily<&str>); 31] = [
+    ("aide_conf_d", names::AIDE_CONF_D),
+    ("apt_sources_d", names::APT_SOURCES_D),
+    ("audit", both("/etc/audit")),
+    ("audit_logs", both("/var/log/audit")),
+    ("audit_rules_d", both("/etc/audit/rules.d")),
+    ("bash_completion_d", both("/etc/bash_completion.d")),
+    ("chrony_conf_d", names::CHRONY_CONF_D),
+    ("chrony_sources_d", names::CHRONY_SOURCES_D),
+    ("coredump_etc", both("/etc/systemd/coredump.conf.d")),
+    ("coredump_lib", both("/usr/lib/systemd/coredump.conf.d")),
+    (
+        "coredump_local",
+        both("/usr/local/lib/systemd/coredump.conf.d"),
+    ),
+    ("grub_d", both("/etc/default/grub.d")),
+    (
+        "journal_upload_etc",
+        both("/etc/systemd/journal-upload.conf.d"),
+    ),
     (
         "journal_upload_lib",
-        "/usr/lib/systemd/journal-upload.conf.d",
+        both("/usr/lib/systemd/journal-upload.conf.d"),
     ),
     (
         "journal_upload_local",
-        "/usr/local/lib/systemd/journal-upload.conf.d",
+        both("/usr/local/lib/systemd/journal-upload.conf.d"),
     ),
-    ("journald_etc", "/etc/systemd/journald.conf.d"),
-    ("journald_lib", "/usr/lib/systemd/journald.conf.d"),
-    ("journald_local", "/usr/local/lib/systemd/journald.conf.d"),
-    ("limits_d", "/etc/security/limits.d"),
-    ("profile_d", "/etc/profile.d"),
-    ("pwquality_d", "/etc/security/pwquality.conf.d"),
-    ("rsyslog_d", "/etc/rsyslog.d"),
-    ("ssl_private", "/etc/ssl/private"),
-    ("sudoers_d", "/etc/sudoers.d"),
-    ("sysctl_etc", "/etc/sysctl.d"),
-    ("sysctl_lib", "/usr/lib/sysctl.d"),
-    ("sysctl_local", "/usr/local/lib/sysctl.d"),
-    ("sysctl_old_lib", "/lib/sysctl.d"),
-    ("timesyncd_etc", "/etc/systemd/timesyncd.conf.d"),
-    ("timesyncd_lib", "/usr/lib/systemd/timesyncd.conf.d"),
-    ("timesyncd_local", "/usr/local/lib/systemd/timesyncd.conf.d"),
+    ("journald_etc", both("/etc/systemd/journald.conf.d")),
+    ("journald_lib", both("/usr/lib/systemd/journald.conf.d")),
+    (
+        "journald_local",
+        both("/usr/local/lib/systemd/journald.conf.d"),
+    ),
+    ("limits_d", both("/etc/security/limits.d")),
+    ("profile_d", both("/etc/profile.d")),
+    ("pwquality_d", both("/etc/security/pwquality.conf.d")),
+    ("rsyslog_d", both("/etc/rsyslog.d")),
+    ("ssl_private", names::SSL_PRIVATE),
+    ("sudoers_d", both("/etc/sudoers.d")),
+    ("sysctl_etc", both("/etc/sysctl.d")),
+    ("sysctl_lib", both("/usr/lib/sysctl.d")),
+    ("sysctl_local", both("/usr/local/lib/sysctl.d")),
+    ("sysctl_old_lib", both("/lib/sysctl.d")),
+    ("timesyncd_etc", both("/etc/systemd/timesyncd.conf.d")),
+    ("timesyncd_lib", both("/usr/lib/systemd/timesyncd.conf.d")),
+    (
+        "timesyncd_local",
+        both("/usr/local/lib/systemd/timesyncd.conf.d"),
+    ),
 ];
 
 /// The one folder whose entries the SSH reader describes. It is not in [`META_FOLDERS`], because the file
 /// reader gives every folder of that list and hides `/etc/ssh`.
-pub const SSH_META_FOLDERS: [(&str, &str); 1] = [("sshd_dropins", SSHD_DROP_INS)];
+pub const SSH_META_FOLDERS: [(&str, ByFamily<&str>); 1] = [("sshd_dropins", both(SSHD_DROP_INS))];
 
 const SSHD_DROP_INS: &str = "/etc/ssh/sshd_config.d";
 
-/// The folder behind an id of [`META_FOLDERS`] or [`SSH_META_FOLDERS`].
-pub fn meta_folder(folders: &[(&str, &'static str)], id: &str) -> Option<&'static str> {
-    value_of(folders, id)
+/// The folder behind an id of [`META_FOLDERS`] or [`SSH_META_FOLDERS`] on a system of this family.
+pub fn meta_folder(
+    folders: &[(&str, ByFamily<&'static str>)],
+    id: &str,
+    family: Option<Family>,
+) -> Option<&'static str> {
+    value_of(folders, id)?.get(family)
 }
 
-/// The id of a folder of [`META_FOLDERS`] or [`SSH_META_FOLDERS`]. A slash at the end changes nothing.
-pub fn meta_id(folders: &[(&'static str, &str)], folder: &str) -> Option<&'static str> {
+/// The id of a folder of [`META_FOLDERS`] or [`SSH_META_FOLDERS`] on a system of this family. A slash
+/// at the end changes nothing.
+pub fn meta_id(
+    folders: &[(&'static str, ByFamily<&str>)],
+    folder: &str,
+    family: Option<Family>,
+) -> Option<&'static str> {
     let folder = folder.strip_suffix('/').unwrap_or(folder);
     folders
         .iter()
-        .find(|(_, path)| *path == folder)
+        .find(|(_, path)| path.get(family) == Some(folder))
         .map(|(id, _)| *id)
 }
 
 /// The files that the file reader gives out by their whole path, beside the main files of
 /// [`CONFIG_FILES`]. The files of `/root` are those that a login shell of root reads.
-const READER_FILES: [&str; 19] = [
-    "/etc/shadow",
-    "/etc/sudoers",
-    "/etc/environment",
-    "/etc/shells",
-    "/etc/profile",
-    "/etc/bash.bashrc",
-    "/etc/bash_completion",
-    "/etc/apt/sources.list",
-    "/etc/sysctl.conf",
-    "/etc/issue",
-    "/etc/issue.net",
-    "/etc/motd",
-    "/root/.bash_profile",
-    "/root/.bash_login",
-    "/root/.profile",
-    "/root/.bashrc",
-    "/root/.bash_aliases",
-    "/root/.bash_completion",
-    "/root/.config/bash_completion",
+const READER_FILES: [ByFamily<&str>; 19] = [
+    both("/etc/shadow"),
+    both("/etc/sudoers"),
+    both("/etc/environment"),
+    both("/etc/shells"),
+    both("/etc/profile"),
+    names::SYSTEM_BASHRC,
+    both("/etc/bash_completion"),
+    names::APT_SOURCES,
+    both("/etc/sysctl.conf"),
+    both("/etc/issue"),
+    both("/etc/issue.net"),
+    both("/etc/motd"),
+    both("/root/.bash_profile"),
+    both("/root/.bash_login"),
+    both("/root/.profile"),
+    both("/root/.bashrc"),
+    both("/root/.bash_aliases"),
+    both("/root/.bash_completion"),
+    both("/root/.config/bash_completion"),
 ];
 
 /// Whether a path is one that the file reader never gives out, whatever a table says: it hides
@@ -182,34 +208,38 @@ fn hidden_from_reader(path: &str) -> bool {
     path.starts_with("/etc/ssh/") || path.starts_with("/run/")
 }
 
-/// Whether the file reader gives out the file with this path. This is its closed list. A name in a
+/// Whether the file reader gives out the file with this path on a system of this family. This is its
+/// closed list, which holds no file that only the other family has. A name in a
 /// folder has only ASCII letters, digits, `_`, `.` and `-`, and does not start with a dot. In
 /// `/etc/sudoers.d`, it can also be any name that sudo reads there.
-pub fn reader_gives(path: &str) -> bool {
+pub fn reader_gives(path: &str, family: Option<Family>) -> bool {
     if hidden_from_reader(path) {
         return false;
     }
-    if READER_FILES.contains(&path) || CONFIG_FILES.iter().any(|file| file.main.contains(&path)) {
+    let is_main = |file: &ConfigFile| file.main.get(family).is_some_and(|m| m.contains(&path));
+    if READER_FILES.iter().any(|f| f.get(family) == Some(path)) || CONFIG_FILES.iter().any(is_main)
+    {
         return true;
     }
     let Some((folder, name)) = path.rsplit_once('/') else {
         return false;
     };
+    let is = |known: ByFamily<&str>| known.get(family) == Some(folder);
     match folder {
         // The program ignores every other name.
-        "/etc/apt/sources.list.d" => source_format(name).is_some(),
+        _ if is(names::APT_SOURCES_D) => source_format(name).is_some(),
         "/etc/sudoers.d" if is_drop_in(name) => true,
         _ if !is_plain_name(name) => false,
         "/etc/sudoers.d" | "/etc/pam.d" | "/usr/lib/pam.d" | "/etc/bash_completion.d" => true,
-        "/etc/aide/aide.conf.d" => !name.contains('.'),
+        _ if is(names::AIDE_CONF_D) => !name.contains('.'),
+        _ if is(names::CHRONY_CONF_D) => name.ends_with(".conf"),
+        _ if is(names::CHRONY_SOURCES_D) => name.ends_with(".sources"),
         "/etc/audit/rules.d" => name.ends_with(".rules"),
         "/etc/rsyslog.d"
-        | "/etc/chrony/conf.d"
         | "/etc/sysctl.d"
         | "/usr/lib/sysctl.d"
         | "/usr/local/lib/sysctl.d"
         | "/lib/sysctl.d" => name.ends_with(".conf"),
-        "/etc/chrony/sources.d" => name.ends_with(".sources"),
         "/etc/profile.d" => name.ends_with(".sh"),
         _ => {
             name.ends_with(".conf")
@@ -1065,112 +1095,118 @@ pub fn mount_point_of(id: &str) -> Option<&'static str> {
 /// The path behind each path id, the table `paths` of the fact `file_meta`, sorted by id. It holds
 /// each entry of [`PATHS`], and `at_allow`, `hosts_equiv` and `shosts_equiv`, which a check reads and
 /// no step changes.
-pub const PATH_FILES: &[(&str, &str)] = &[
-    ("at_allow", "/etc/at.allow"),
-    ("auth_log", "/var/log/auth.log"),
-    ("cloud_init_log", "/var/log/cloud-init.log"),
-    ("cron_allow", "/etc/cron.allow"),
-    ("cron_d", "/etc/cron.d"),
-    ("cron_daily", "/etc/cron.daily"),
-    ("cron_hourly", "/etc/cron.hourly"),
-    ("cron_monthly", "/etc/cron.monthly"),
-    ("cron_weekly", "/etc/cron.weekly"),
-    ("crontab", "/etc/crontab"),
-    ("group", "/etc/group"),
-    ("group_backup", "/etc/group-"),
-    ("grub_cfg", "/boot/grub/grub.cfg"),
-    ("gshadow", "/etc/gshadow"),
-    ("gshadow_backup", "/etc/gshadow-"),
-    ("hosts_equiv", "/etc/hosts.equiv"),
-    ("issue", "/etc/issue"),
-    ("issue_net", "/etc/issue.net"),
-    ("journalctl", "/usr/bin/journalctl"),
-    ("motd", "/etc/motd"),
-    ("opasswd", "/etc/security/opasswd"),
-    ("passwd", "/etc/passwd"),
-    ("passwd_backup", "/etc/passwd-"),
-    ("shadow", "/etc/shadow"),
-    ("shadow_backup", "/etc/shadow-"),
-    ("shells", "/etc/shells"),
-    ("shosts_equiv", "/etc/ssh/shosts.equiv"),
-    ("sshd_config", "/etc/ssh/sshd_config"),
-    ("sudoers", "/etc/sudoers"),
-    ("syslog_file", "/var/log/syslog"),
-    ("var_log", "/var/log"),
-    ("var_log_audit", "/var/log/audit"),
+pub const PATH_FILES: &[(&str, ByFamily<&str>)] = &[
+    ("at_allow", both("/etc/at.allow")),
+    ("auth_log", names::AUTH_LOG),
+    ("cloud_init_log", both("/var/log/cloud-init.log")),
+    ("cron_allow", both("/etc/cron.allow")),
+    ("cron_d", both("/etc/cron.d")),
+    ("cron_daily", both("/etc/cron.daily")),
+    ("cron_hourly", both("/etc/cron.hourly")),
+    ("cron_monthly", both("/etc/cron.monthly")),
+    ("cron_weekly", both("/etc/cron.weekly")),
+    ("crontab", both("/etc/crontab")),
+    ("group", both("/etc/group")),
+    ("group_backup", both("/etc/group-")),
+    ("grub_cfg", names::GRUB_CFG),
+    ("gshadow", both("/etc/gshadow")),
+    ("gshadow_backup", both("/etc/gshadow-")),
+    ("hosts_equiv", both("/etc/hosts.equiv")),
+    ("issue", both("/etc/issue")),
+    ("issue_net", both("/etc/issue.net")),
+    ("journalctl", both("/usr/bin/journalctl")),
+    ("motd", both("/etc/motd")),
+    ("opasswd", both("/etc/security/opasswd")),
+    ("passwd", both("/etc/passwd")),
+    ("passwd_backup", both("/etc/passwd-")),
+    ("shadow", both("/etc/shadow")),
+    ("shadow_backup", both("/etc/shadow-")),
+    ("shells", both("/etc/shells")),
+    ("shosts_equiv", both("/etc/ssh/shosts.equiv")),
+    ("sshd_config", both("/etc/ssh/sshd_config")),
+    ("sudoers", both("/etc/sudoers")),
+    ("syslog_file", names::SYSLOG_FILE),
+    ("var_log", both("/var/log")),
+    ("var_log_audit", both("/var/log/audit")),
 ];
 
-/// The absolute path of a path id of [`PATH_FILES`].
-pub fn path_of(id: &str) -> Option<&'static str> {
-    value_of(PATH_FILES, id)
+/// The absolute path of a path id of [`PATH_FILES`] on a system of this family.
+pub fn path_of(id: &str, family: Option<Family>) -> Option<&'static str> {
+    value_of(PATH_FILES, id)?.get(family)
 }
 
 /// The patterns behind each glob id, the table `globs` of the fact `glob_meta`, sorted by id. A
 /// pattern with no `*` names one path. `*` does not match a name that starts with `.`.
-pub const GLOB_PATTERNS: &[(&str, &[&str])] = &[
-    ("at_files", &["/etc/at.allow", "/etc/at.deny"]),
-    ("audit_conf", &["/etc/audit/*.conf", "/etc/audit/rules.d/*"]),
-    ("audit_logs", &["/var/log/audit/*"]),
+pub const GLOB_PATTERNS: &[(&str, ByFamily<&[&str]>)] = &[
+    ("at_files", both(&["/etc/at.allow", "/etc/at.deny"])),
+    (
+        "audit_conf",
+        both(&["/etc/audit/*.conf", "/etc/audit/rules.d/*"]),
+    ),
+    ("audit_logs", both(&["/var/log/audit/*"])),
     (
         "audit_tools",
-        &[
+        both(&[
             "/sbin/auditctl",
             "/sbin/aureport",
             "/sbin/ausearch",
             "/sbin/autrace",
             "/sbin/auditd",
             "/sbin/augenrules",
-        ],
+        ]),
     ),
     (
         "bin_dirs",
-        &[
+        both(&[
             "/bin",
             "/sbin",
             "/usr/bin",
             "/usr/sbin",
             "/usr/local/bin",
             "/usr/local/sbin",
-        ],
+        ]),
     ),
     (
         "journal_dirs",
-        &[
+        both(&[
             "/var/log/journal",
             "/var/log/journal/*",
             "/run/log/journal",
             "/run/log/journal/*",
-        ],
+        ]),
     ),
     (
         "journal_files",
-        &["/var/log/journal/*/*", "/run/log/journal/*/*"],
+        both(&["/var/log/journal/*/*", "/run/log/journal/*/*"]),
     ),
     (
         "lib_dirs",
-        &["/lib", "/lib64", "/usr/lib", "/usr/lib64", "/usr/local/lib"],
+        both(&["/lib", "/lib64", "/usr/lib", "/usr/lib64", "/usr/local/lib"]),
     ),
     (
         "login_records",
-        &[
+        both(&[
             "/var/log/wtmp",
             "/var/log/btmp",
             "/var/log/lastlog",
             "/var/log/lastlog2.db",
             "/run/utmp",
-        ],
+        ]),
     ),
-    ("ssh_host_private_keys", &["/etc/ssh/ssh_host_*_key"]),
-    ("ssh_host_public_keys", &["/etc/ssh/ssh_host_*_key.pub"]),
+    ("ssh_host_private_keys", both(&["/etc/ssh/ssh_host_*_key"])),
+    (
+        "ssh_host_public_keys",
+        both(&["/etc/ssh/ssh_host_*_key.pub"]),
+    ),
     // Only the names that the Include line of the stock sshd_config reads.
-    ("sshd_dropins", &["/etc/ssh/sshd_config.d/*.conf"]),
-    ("ssl_private", &["/etc/ssl/private", "/etc/ssl/private/*"]),
-    ("sudoers_d", &["/etc/sudoers.d/*"]),
+    ("sshd_dropins", both(&["/etc/ssh/sshd_config.d/*.conf"])),
+    ("ssl_private", names::SSL_PRIVATE_FILES),
+    ("sudoers_d", both(&["/etc/sudoers.d/*"])),
 ];
 
-/// The patterns of a glob id of [`GLOB_PATTERNS`].
-pub fn patterns_of(id: &str) -> Option<&'static [&'static str]> {
-    value_of(GLOB_PATTERNS, id)
+/// The patterns of a glob id of [`GLOB_PATTERNS`] on a system of this family.
+pub fn patterns_of(id: &str, family: Option<Family>) -> Option<&'static [&'static str]> {
+    value_of(GLOB_PATTERNS, id)?.get(family)
 }
 
 fn value_of<T: Copy>(table: &[(&str, T)], id: &str) -> Option<T> {
@@ -1213,7 +1249,7 @@ pub struct ConfigFile {
     /// The file id: the first argument word of `config_value`.
     pub id: &'static str,
     /// The paths of the main file. The first one that exists is read.
-    pub main: &'static [&'static str],
+    pub main: ByFamily<&'static [&'static str]>,
     /// The folders whose `*.conf` files are read with the main file. Of two files with one name,
     /// the one in the first folder counts.
     pub drop_ins: &'static [&'static str],
@@ -1227,12 +1263,12 @@ macro_rules! systemd_file {
     ($id:literal, $name:literal, $section:literal) => {
         ConfigFile {
             id: $id,
-            main: &[
+            main: both(&[
                 concat!("/etc/systemd/", $name),
                 concat!("/run/systemd/", $name),
                 concat!("/usr/local/lib/systemd/", $name),
                 concat!("/usr/lib/systemd/", $name),
-            ],
+            ]),
             drop_ins: &[
                 concat!("/etc/systemd/", $name, ".d"),
                 concat!("/run/systemd/", $name, ".d"),
@@ -1248,25 +1284,25 @@ macro_rules! systemd_file {
 pub const CONFIG_FILES: [ConfigFile; 15] = [
     ConfigFile {
         id: "login_defs",
-        main: &["/etc/login.defs"],
+        main: both(&["/etc/login.defs"]),
         drop_ins: &[],
         parser: ConfigParser::LoginDefs,
     },
     ConfigFile {
         id: "useradd_defaults",
-        main: &["/etc/default/useradd"],
+        main: both(&["/etc/default/useradd"]),
         drop_ins: &[],
         parser: ConfigParser::UseraddDefaults,
     },
     ConfigFile {
         id: "pwquality",
-        main: &["/etc/security/pwquality.conf"],
+        main: both(&["/etc/security/pwquality.conf"]),
         drop_ins: &["/etc/security/pwquality.conf.d"],
         parser: ConfigParser::Pwquality,
     },
     ConfigFile {
         id: "faillock",
-        main: &["/etc/security/faillock.conf"],
+        main: both(&["/etc/security/faillock.conf"]),
         drop_ins: &[],
         parser: ConfigParser::Faillock,
     },
@@ -1275,43 +1311,43 @@ pub const CONFIG_FILES: [ConfigFile; 15] = [
     systemd_file!("timesyncd", "timesyncd.conf", "Time"),
     ConfigFile {
         id: "chrony",
-        main: &["/etc/chrony/chrony.conf"],
+        main: names::CHRONY_CONF,
         drop_ins: &[],
         parser: ConfigParser::Chrony,
     },
     ConfigFile {
         id: "auditd",
-        main: &["/etc/audit/auditd.conf"],
+        main: both(&["/etc/audit/auditd.conf"]),
         drop_ins: &[],
         parser: ConfigParser::Auditd,
     },
     ConfigFile {
         id: "rsyslog",
-        main: &["/etc/rsyslog.conf"],
+        main: both(&["/etc/rsyslog.conf"]),
         drop_ins: &[],
         parser: ConfigParser::Rsyslog,
     },
     ConfigFile {
         id: "grub_defaults",
-        main: &["/etc/default/grub"],
+        main: both(&["/etc/default/grub"]),
         drop_ins: &["/etc/default/grub.d"],
         parser: ConfigParser::NoKey,
     },
     ConfigFile {
         id: "limits",
-        main: &["/etc/security/limits.conf"],
+        main: both(&["/etc/security/limits.conf"]),
         drop_ins: &["/etc/security/limits.d"],
         parser: ConfigParser::NoKey,
     },
     ConfigFile {
         id: "ssh_client",
-        main: &["/etc/ssh/ssh_config"],
+        main: both(&["/etc/ssh/ssh_config"]),
         drop_ins: &[],
         parser: ConfigParser::SshClient,
     },
     ConfigFile {
         id: "aide",
-        main: &["/etc/aide/aide.conf"],
+        main: names::AIDE_CONF,
         drop_ins: &[],
         parser: ConfigParser::Aide,
     },
@@ -1379,8 +1415,21 @@ pub fn config_file(id: &str) -> Option<&'static ConfigFile> {
     CONFIG_FILES.iter().find(|f| f.id == id)
 }
 
-/// The PAM services whose stack `pam_stack` reads, table `pam_services`.
-pub const PAM_SERVICES: [&str; 4] = ["common-auth", "common-password", "login", "su"];
+/// The PAM services whose stack `pam_stack` reads, table `pam_services`: the argument, and the names
+/// of the services with that work on a system.
+pub const PAM_SERVICES: [(&str, ByFamily<&[&str]>); 4] = [
+    ("common-auth", names::PAM_AUTH),
+    ("common-password", names::PAM_PASSWORD),
+    ("login", both(&["login"])),
+    ("su", both(&["su"])),
+];
+
+/// Whether a system of this family has the service of an argument of [`PAM_SERVICES`] under that name.
+/// `pam_stack` reads no service of another name in its place.
+pub fn has_pam_service(name: &str, family: Option<Family>) -> bool {
+    let services = value_of(&PAM_SERVICES, name).and_then(|services| services.get(family));
+    services.is_some_and(|services| services.contains(&name))
+}
 
 /// The form in which `pam_stack` prints a listed argument of a PAM module.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1500,13 +1549,13 @@ pub enum Program {
     Sshd,
     /// `/bin/systemctl`, package `systemd`.
     Systemctl,
-    /// `/bin/ss`, package `iproute2`.
+    /// `/bin/ss`, package `iproute2`. The Red Hat family has it in `/usr/sbin`.
     Ss,
     /// `/usr/sbin/nft`, package `nftables`.
     Nft,
     /// `/usr/bin/passwd`, package `passwd`.
     Passwd,
-    /// `/usr/bin/dpkg-query`, package `dpkg`.
+    /// `/usr/bin/dpkg-query`, package `dpkg`. The Red Hat family has none.
     DpkgQuery,
     /// `/usr/bin/getent`, package `libc-bin`.
     Getent,
@@ -1520,9 +1569,9 @@ pub enum Program {
     Cvtsudoers,
     /// `/sbin/modprobe`, package `kmod`.
     Modprobe,
-    /// `/usr/sbin/aa-status`, package `apparmor`.
+    /// `/usr/sbin/aa-status`, package `apparmor`. The Red Hat family has none.
     AaStatus,
-    /// `/usr/bin/apt-config`, package `apt`.
+    /// `/usr/bin/apt-config`, package `apt`. The Red Hat family has none.
     AptConfig,
     /// `/sbin/auditctl`, package `auditd`.
     Auditctl,
@@ -1577,26 +1626,26 @@ impl Program {
         }
     }
 
-    /// The absolute path that the helper runs.
-    pub fn path(self) -> &'static str {
+    /// The absolute path that the helper runs, for each family.
+    pub fn path(self) -> ByFamily<&'static str> {
         match self {
-            Self::Sshd => "/usr/sbin/sshd",
-            Self::Systemctl => "/bin/systemctl",
-            Self::Ss => "/bin/ss",
-            Self::Nft => "/usr/sbin/nft",
-            Self::Passwd => "/usr/bin/passwd",
-            Self::DpkgQuery => "/usr/bin/dpkg-query",
-            Self::Getent => "/usr/bin/getent",
-            Self::SystemdRun => "/usr/bin/systemd-run",
-            Self::Usermod => "/usr/sbin/usermod",
-            Self::Chage => "/usr/bin/chage",
-            Self::Cvtsudoers => "/usr/bin/cvtsudoers",
-            Self::Modprobe => "/sbin/modprobe",
-            Self::AaStatus => "/usr/sbin/aa-status",
-            Self::AptConfig => "/usr/bin/apt-config",
-            Self::Auditctl => "/sbin/auditctl",
-            Self::Findmnt => "/bin/findmnt",
-            Self::Timedatectl => "/usr/bin/timedatectl",
+            Self::Sshd => both("/usr/sbin/sshd"),
+            Self::Systemctl => both("/bin/systemctl"),
+            Self::Ss => names::SS,
+            Self::Nft => both("/usr/sbin/nft"),
+            Self::Passwd => both("/usr/bin/passwd"),
+            Self::DpkgQuery => names::DPKG_QUERY,
+            Self::Getent => both("/usr/bin/getent"),
+            Self::SystemdRun => both("/usr/bin/systemd-run"),
+            Self::Usermod => both("/usr/sbin/usermod"),
+            Self::Chage => both("/usr/bin/chage"),
+            Self::Cvtsudoers => both("/usr/bin/cvtsudoers"),
+            Self::Modprobe => both("/sbin/modprobe"),
+            Self::AaStatus => names::AA_STATUS,
+            Self::AptConfig => names::APT_CONFIG,
+            Self::Auditctl => both("/sbin/auditctl"),
+            Self::Findmnt => both("/bin/findmnt"),
+            Self::Timedatectl => both("/usr/bin/timedatectl"),
         }
     }
 }
@@ -1608,10 +1657,12 @@ mod tests {
     #[test]
     fn program_paths_are_absolute_and_end_in_the_name() {
         for program in Program::ALL {
-            let path = program.path();
-            assert!(path.starts_with('/'), "{program:?}");
-            assert!(!path.contains("//") && !path.ends_with('/'), "{program:?}");
-            assert_eq!(path.rsplit('/').next(), Some(program.name()), "{program:?}");
+            let paths = program.path();
+            for path in [Some(paths.debian), paths.red_hat].into_iter().flatten() {
+                assert!(path.starts_with('/'), "{program:?}");
+                assert!(!path.contains("//") && !path.ends_with('/'), "{program:?}");
+                assert_eq!(path.rsplit('/').next(), Some(program.name()), "{program:?}");
+            }
         }
     }
 
@@ -1619,6 +1670,11 @@ mod tests {
     /// reader gives out a file that no fact reads.
     #[test]
     fn the_reader_knows_the_closed_files_of_the_facts() {
+        let debian = Some(Family::Debian);
+        let reader_gives = |path: &str| super::reader_gives(path, debian);
+        let meta_id = |folders: &[(&'static str, ByFamily<&str>)], folder: &str| {
+            super::meta_id(folders, folder, debian)
+        };
         for file in CONFIG_FILES {
             for folder in file.drop_ins {
                 let known = !hidden_from_reader(folder);
@@ -1636,18 +1692,38 @@ mod tests {
             assert!(!reader_gives(&format!("{folder}/README")), "{folder}");
         }
         for id in ["audit_conf", "audit_logs", "ssl_private", "sudoers_d"] {
-            for pattern in patterns_of(id).unwrap().iter().filter(|p| p.contains('*')) {
+            for pattern in patterns_of(id, debian)
+                .unwrap()
+                .iter()
+                .filter(|p| p.contains('*'))
+            {
                 let (folder, _) = pattern.rsplit_once('/').unwrap();
                 assert!(meta_id(&META_FOLDERS, folder).is_some(), "{pattern}");
             }
         }
         for (id, folder) in META_FOLDERS {
+            let folder = folder.debian;
             let found = (
-                meta_folder(&META_FOLDERS, id),
+                meta_folder(&META_FOLDERS, id, debian),
                 meta_id(&META_FOLDERS, folder),
             );
             assert_eq!(found, (Some(folder), Some(id)));
             assert!(!folder.starts_with("/run") && folder != "/etc/ssh");
+        }
+        // The names of one family are closed to the reader of the other, and to one that does not know
+        // its family.
+        for (path, families) in [
+            ("/etc/bash.bashrc", [true, false, false]),
+            ("/etc/chrony/chrony.conf", [true, false, false]),
+            ("/etc/chrony/conf.d/a.conf", [true, false, false]),
+            ("/etc/apt/sources.list", [true, false, false]),
+            ("/etc/bashrc", [false, true, false]),
+            ("/etc/chrony.conf", [false, true, false]),
+            ("/etc/aide.conf", [false, true, false]),
+            ("/etc/sudoers", [true, true, true]),
+        ] {
+            let given = [debian, Some(Family::RedHat), None].map(|f| super::reader_gives(path, f));
+            assert_eq!(given, families, "{path}");
         }
         for path in [
             "/etc/shadow",
@@ -1715,10 +1791,10 @@ mod tests {
     /// The programs that a system whose `/usr` is not merged has only outside `/usr`.
     #[test]
     fn programs_of_an_unmerged_system_are_named_outside_usr() {
-        assert_eq!(Program::Modprobe.path(), "/sbin/modprobe");
-        assert_eq!(Program::Systemctl.path(), "/bin/systemctl");
-        assert_eq!(Program::Ss.path(), "/bin/ss");
-        assert_eq!(Program::Findmnt.path(), "/bin/findmnt");
-        assert_eq!(Program::Auditctl.path(), "/sbin/auditctl");
+        assert_eq!(Program::Modprobe.path().debian, "/sbin/modprobe");
+        assert_eq!(Program::Systemctl.path().debian, "/bin/systemctl");
+        assert_eq!(Program::Ss.path().debian, "/bin/ss");
+        assert_eq!(Program::Findmnt.path().debian, "/bin/findmnt");
+        assert_eq!(Program::Auditctl.path().debian, "/sbin/auditctl");
     }
 }

@@ -25,6 +25,7 @@ use std::time::{Duration, Instant, SystemTime};
 use protocol::batch::DEADLINE_SECONDS;
 use protocol::facts::Fact;
 use protocol::parse::approvers::ApproversError;
+use protocol::release::Family;
 use protocol::tables::{Program, needs_root};
 
 use super::{Cannot, Host, RealHost, batch_on, run_on};
@@ -142,7 +143,9 @@ impl<'a> CheckHost<'a> {
     /// The bytes of a file that `denied` says is closed.
     fn closed_file(&self, path: &Path, denied: FsError) -> Result<Vec<u8>, FsError> {
         let path = self.real(path);
-        let listed = path.to_str().and_then(|p| Some((p, List::with_file(p)?)));
+        let listed = path
+            .to_str()
+            .and_then(|p| Some((p, List::with_file(p, self.family())?)));
         let Some((path, service)) = listed else {
             return Err(denied);
         };
@@ -162,7 +165,8 @@ impl<'a> CheckHost<'a> {
     /// The entries of a folder that `denied` says is closed.
     fn closed_folder(&self, folder: &Path, denied: FsError) -> Result<Listing, FsError> {
         let real = self.real(folder);
-        let Some((service, id)) = real.to_str().and_then(List::with_folder) else {
+        let listed = |folder| List::with_folder(folder, self.family());
+        let Some((service, id)) = real.to_str().and_then(listed) else {
             return Err(denied);
         };
         if let Some(known) = self.folders.borrow().get(id) {
@@ -238,6 +242,10 @@ fn or_ask<T>(
 }
 
 impl Host for CheckHost<'_> {
+    fn family(&self) -> Option<Family> {
+        self.own.family()
+    }
+
     fn begin(&self, fact: Fact, arguments: &[&str]) -> Option<Result<String, Cannot>> {
         self.folders.borrow_mut().clear();
         self.trouble.borrow_mut().take();

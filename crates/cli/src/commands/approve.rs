@@ -41,7 +41,7 @@ use gateway::limits::valid_reason;
 use protocol::args::valid_plan_id;
 use protocol::by_hand::ByHand;
 use protocol::plan_block::{PlanBlock, parse_utc};
-use protocol::recipe::{PlanId, Recipe, checksum_of};
+use protocol::recipe::{PlanId, Recipe};
 use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
 use ssh_key::{Algorithm, HashAlg, LineEnding, PrivateKey};
@@ -265,10 +265,7 @@ pub(super) fn checked(given: &Given<'_>) -> Result<Shown, (&'static str, String)
             ))
         })?),
     };
-    let words: Vec<&str> = block.args.iter().map(String::as_str).collect();
-    let recipe = Recipe::new(block.step, &words, id).zip(PlanId::new(id));
-    let sum = checksum_of(block.step, &block.args, id, block.guard);
-    let Some((recipe, plan)) = recipe.filter(|_| sum.as_ref() == Some(&block.recipe)) else {
+    let Some((recipe, plan)) = Recipe::of_block(&block).zip(PlanId::new(id)) else {
         return Err((
             "recipe_mismatch",
             format!(
@@ -734,6 +731,8 @@ fn write_new(path: &Path, bytes: &[u8]) -> io::Result<()> {
 mod tests {
     use super::*;
     use protocol::plan_block::Finding;
+    use protocol::recipe::checksum_of;
+    use protocol::release::Family;
     use protocol::steps::StepType;
     use serde_json::json;
 
@@ -754,7 +753,13 @@ mod tests {
             not_after: 1_798_000_000,
             nonce: "0123456789abcdef0123456789abcdef".into(),
         };
-        let recipe = checksum_of(block.step, &block.args, &block.plan_id, block.guard);
+        let recipe = checksum_of(
+            block.step,
+            &block.args,
+            &block.plan_id,
+            block.guard,
+            Family::Debian,
+        );
         block.recipe = recipe.unwrap();
         block
     }
@@ -857,7 +862,13 @@ mod tests {
     fn a_guard_delay_that_does_not_fit_the_step_is_a_bad_response() {
         let mut block = block();
         block.guard = None;
-        let recipe = checksum_of(block.step, &block.args, &block.plan_id, block.guard);
+        let recipe = checksum_of(
+            block.step,
+            &block.args,
+            &block.plan_id,
+            block.guard,
+            Family::Debian,
+        );
         block.recipe = recipe.unwrap();
         let text = String::from_utf8(block.to_bytes().unwrap()).unwrap();
         let Err(outcome) = parse_show(&response(&text), "p0123456789abcdef", "fix approve") else {

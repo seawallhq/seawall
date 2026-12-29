@@ -145,6 +145,7 @@ use nix::sys::socket::{Backlog, listen};
 use nix::sys::stat::Mode;
 use nix::unistd::{Group, Uid, User};
 use protocol::plan_block::{PlanBlock, PlanError};
+use protocol::release::Family;
 use protocol::sums::{Arch, HelperSums, SumMatch};
 use russh::keys::PrivateKey;
 use serde_json::{Map, Value, json};
@@ -3260,9 +3261,15 @@ impl<'a> Fix<'a> {
                 let spec = found.plan(&item, &PlanInputs::default());
                 (item, spec)
             });
+            // A finding comes from a check that ran, so the value is there.
+            let os_release = lines.iter().find_map(check_flow::Line::os_release);
+            let os_release = os_release.map(str::to_owned);
             let make = |spec| {
                 let now = unix_secs();
-                fix_flow::Plan::new(id, name, check, spec, argument, settings, now, &seal)
+                let system = os_release.as_deref().ok_or(PlanError)?;
+                fix_flow::Plan::new(
+                    id, name, system, check, spec, argument, settings, now, &seal,
+                )
             };
             self.answer_lines(name, found, lines, item, make, reservation)
         })
@@ -3531,7 +3538,7 @@ impl<'a> Fix<'a> {
             runtime: None,
             comparison: None,
         };
-        let plan = match self.start(&plan, |health| checks.read_before(health)) {
+        let plan = match self.start(&plan, |health| checks.read_before(plan.family, health)) {
             Ok(plan) => plan,
             Err(response) => return response,
         };
@@ -3880,9 +3887,13 @@ fn started(slot: &mut Option<Runtime>) -> Result<&Runtime, String> {
 
 impl LiveHealth {
     /// The state of the target that the checks compare, read now.
-    fn read_before(&mut self, checks: &[HealthSpec]) -> Result<health::Before, String> {
+    fn read_before(
+        &mut self,
+        family: Family,
+        checks: &[HealthSpec],
+    ) -> Result<health::Before, String> {
         let key = Arc::clone(&self.key);
-        let read = health::read_before(&self.target, key, checks, &health::TIMES);
+        let read = health::read_before(&self.target, family, key, checks, &health::TIMES);
         started(&mut self.runtime)?.block_on(read)
     }
 }
@@ -5983,6 +5994,7 @@ pub(crate) mod tests {
         fix_flow::Plan::new(
             id.into(),
             target,
+            "debian 13",
             check,
             spec,
             Some("guest"),

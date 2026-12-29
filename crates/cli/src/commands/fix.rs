@@ -778,6 +778,7 @@ mod tests {
     use super::*;
     use protocol::plan_block::{Finding, PlanBlock};
     use protocol::recipe::checksum_of;
+    use protocol::release::Family;
     use protocol::steps::StepType;
     use serde_json::json;
 
@@ -802,7 +803,7 @@ mod tests {
             step,
             args: Vec::new(),
             guard: Some(300),
-            recipe: checksum_of(step, &[], ID, Some(300)).unwrap(),
+            recipe: checksum_of(step, &[], ID, Some(300), Family::Debian).unwrap(),
             not_after: 1_798_000_000,
             nonce: "0123456789abcdef0123456789abcdef".into(),
         }

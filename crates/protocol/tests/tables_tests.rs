@@ -9,6 +9,7 @@ use std::fs;
 use std::path::Path;
 
 use protocol::args::{valid_audit_ruleset, valid_table_id};
+use protocol::release::Family;
 use protocol::steps::{STEP_TYPES, StepType};
 use protocol::tables::{
     APT_KEYS, AUDIT_FOLDERS, AUDIT_RULES, AUDIT_RULESETS, BANNERS, CMDLINE_PARAMS, CONFIG_FILES,
@@ -222,14 +223,15 @@ fn the_fact_tables_have_the_ids_of_the_catalogue() {
     assert_eq!(arguments_of(&text, "file_meta"), set(&paths));
     assert_eq!(arguments_of(&text, "glob_meta"), set(&globs));
 
+    let debian = Some(Family::Debian);
     for (id, path) in PATH_FILES {
-        assert_eq!(path_of(id), Some(*path));
+        assert_eq!(path_of(id, debian), Some(path.debian));
     }
     for (id, patterns) in GLOB_PATTERNS {
-        assert_eq!(patterns_of(id), Some(*patterns));
+        assert_eq!(patterns_of(id, debian), Some(patterns.debian));
     }
-    assert_eq!(path_of("bin_dirs"), None);
-    assert_eq!(patterns_of("passwd"), None);
+    assert_eq!(path_of("bin_dirs", debian), None);
+    assert_eq!(patterns_of("passwd", debian), None);
 }
 
 /// The mount ids are those that the catalogue reads and that a step changes.
@@ -316,7 +318,7 @@ fn the_fact_tables_are_the_paths_of_the_captures() {
             .chain(err.lines().map(|l| l.split('\'').nth(1).unwrap()))
             .collect();
         assert!(named.insert(PATH_NOT_CAPTURED), "{distribution}");
-        let paths: BTreeSet<&str> = PATH_FILES.iter().map(|(_, path)| *path).collect();
+        let paths: BTreeSet<&str> = PATH_FILES.iter().map(|(_, path)| path.debian).collect();
         assert_eq!(paths.len(), PATH_FILES.len());
         assert_eq!(named, paths, "{distribution}");
 
@@ -338,7 +340,7 @@ fn the_fact_tables_are_the_paths_of_the_captures() {
         named.sort();
         let table: Vec<(&str, Vec<&str>)> = GLOB_PATTERNS
             .iter()
-            .map(|(id, patterns)| (*id, patterns.to_vec()))
+            .map(|(id, patterns)| (*id, patterns.debian.to_vec()))
             .collect();
         assert_eq!(named, table, "{distribution}");
     }
@@ -468,7 +470,7 @@ fn the_install_guide_lists_the_configuration_keys() {
             panic!("{row}");
         };
         let file = CONFIG_FILES.iter().find(|f| f.id == id[0]).unwrap();
-        assert_eq!(main[0], file.main[0], "{row}");
+        assert_eq!(main[0], file.main.debian[0], "{row}");
         listed.extend(keys.iter().map(|key| (file.id, key.clone())));
     }
     let table: Vec<(&str, String)> = CONFIG_KEYS.map(|(id, key)| (id, key.to_string())).into();
@@ -479,7 +481,7 @@ fn the_install_guide_lists_the_configuration_keys() {
 fn the_small_tables_are_those_that_the_catalogue_reads() {
     let text = catalogue();
     for (fact, table) in [
-        ("pam_stack", PAM_SERVICES.to_vec()),
+        ("pam_stack", PAM_SERVICES.map(|(id, _)| id).to_vec()),
         ("kernel_cmdline", CMDLINE_PARAMS.to_vec()),
         ("banner", BANNERS.map(|(id, _)| id).to_vec()),
         ("apt_setting", APT_KEYS.map(|(key, _)| key).to_vec()),

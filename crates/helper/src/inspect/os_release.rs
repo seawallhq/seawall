@@ -3,9 +3,7 @@
 use protocol::parse::os_release;
 
 use super::{Cannot, Host, required};
-
-/// The file that `os_release` reads.
-pub(super) const OS_RELEASE: &str = "/etc/os-release";
+use crate::family::OS_RELEASE;
 
 pub(super) fn os_release(host: &dyn Host) -> Result<String, Cannot> {
     Ok(os_release::parse(&required(host, OS_RELEASE)?)?.value())

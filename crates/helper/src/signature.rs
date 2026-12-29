@@ -367,6 +367,7 @@ pub(crate) mod testing {
     use ed25519_dalek::{Signer, SigningKey};
     use protocol::plan_block::{Finding, PlanBlock};
     use protocol::recipe::checksum_of;
+    use protocol::release::Family;
     use protocol::sshsig::{BEGIN, END, HASH, NAMESPACE, PublicKey, SK_SSH_ED25519, SSH_ED25519};
     use protocol::steps::StepType;
     use sha2::{Digest, Sha256, Sha512};
@@ -461,8 +462,14 @@ pub(crate) mod testing {
 
     /// The block with the checksum of the recipe of its step, words, plan id and guard delay.
     pub fn with_recipe(block: PlanBlock) -> PlanBlock {
-        let recipe = checksum_of(block.step, &block.args, &block.plan_id, block.guard)
-            .expect("a step with a recipe");
+        let recipe = checksum_of(
+            block.step,
+            &block.args,
+            &block.plan_id,
+            block.guard,
+            Family::Debian,
+        )
+        .expect("a step with a recipe");
         PlanBlock { recipe, ..block }
     }
 

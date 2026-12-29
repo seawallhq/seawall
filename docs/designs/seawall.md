@@ -246,6 +246,9 @@ It has six modes:
     A signed plan that fails a check is refused with exit 64 and the line `seawall-helper: refused: <reason>`, and the target's configuration stays unchanged.
     Most checks come right after the argument checks, before the helper creates the state folder or takes the lock.
     The last of these compares the checksum of the recipe that the helper is about to carry out with the signed one, and a difference is `recipe_mismatch`.
+    Before that check, the helper reads the family of the system from `/etc/os-release`, because the recipe has the unit names of that family.
+    The service of the firewall fix has no `/etc/os-release`, so there the helper reads `/usr/lib/os-release`, where the first one leads.
+    When the family is not known, `apply` exits 1, the target is unchanged and the block stays unused.
     Two come later for every step type: the second `plan_expired` check, which reads the clock again, and `plan_replayed`.
     By then the helper has created the folders of the step's kind in `/var/lib/seawall-pending` and `/var/lib/seawall-target` if they were missing, and taken the lock on the `.lock` file.
     They come with the claim of the block's nonce, which is its first change under the lock, so a check that fails later leaves a used block and no copy of the block can run after it.
@@ -362,6 +365,7 @@ seawall-read -> check.sock -> seawall-check@       user seawall-check, no capabi
 
 *   The check service reads each path as the plain account first.
     When the kernel denies it, the service asks the file reader, and only for a path or a folder of a closed list in `crates/protocol/src/tables.rs`.
+    The list has the names of the target's own family of distributions.
     For a link, it asks for the path that the link leads to, because the file reader follows none.
     A closed path that the list does not have makes the fact unreadable, and never looks like a file that is missing or sets nothing.
 *   The file reader takes one path or one id of a fixed folder.
@@ -2285,7 +2289,7 @@ Crate order, each depending only on those before it: `evidence`.
         The guard delay must fit the step, `found_at` must be missing, null or a UTC time, and `declined_before` must be missing, null or of its form.
         Any other value is `bad_response`, before the fix card.
         A plan whose `state` is not `pending` is `plan_not_pending`, also before the card.
-        A block whose `recipe` is not the checksum of the command's own recipe is `recipe_mismatch`, also before the card.
+        A block whose `recipe` is not the checksum of the command's own recipe for any family of distributions is `recipe_mismatch`, also before the card.
         When `fix approve` signs itself, it then reads the key file, shows the fix card of each plan on `/dev/tty` and asks there for the decision ([check_library.md](check_library.md), "Approver-signed plans").
         Enter ends with `not_approved`, and `d` declines the plan as `fix decline` does and ends with `declined`.
         Both have exit 1, and nothing is signed or approved.

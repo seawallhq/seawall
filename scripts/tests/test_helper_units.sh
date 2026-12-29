@@ -446,6 +446,7 @@ bad_way_in() {
         AmbientCapabilities=CAP_DAC_READ_SEARCH "${shared_limits[@]}"
         "InaccessiblePaths=-/etc/shadow -/etc/shadow- -/etc/gshadow -/etc/gshadow- -/var/backups/shadow.bak -/var/backups/gshadow.bak"
         "InaccessiblePaths=-/etc/security/opasswd -/etc/sudoers -/etc/sudoers.d -/etc/ssl/private -/root/.ssh -/boot/grub/grub.cfg -/var/lib/seawall-target"
+        "InaccessiblePaths=-/etc/pki/tls/private -/boot/grub2/grub.cfg -/boot/grub2/user.cfg"
         DevicePolicy=closed "${late_limits[@]}" "$refused_calls syslog"
         SystemCallErrorNumber=EPERM UMask=0077)
       ;;

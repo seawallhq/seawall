@@ -421,8 +421,12 @@ fn edited_modprobe_d() {
 
 #[test]
 fn edited_grub() {
-    check(CASES, edited(texts("grub", all)), |text| {
-        let _ = read("password", &text, || grub::password(&text));
+    let mut files = texts("grub", all);
+    files.push("GRUB2_PASSWORD=grub.pbkdf2.x\n".to_string());
+    check(CASES, edited(files), |text| {
+        let _ = read("password", &text, || grub::password(&text, false));
+        let _ = read("uses_user_cfg", &text, || grub::uses_user_cfg(&text));
+        let _ = read("user_password", &text, || grub::user_password(&text));
         Ok(())
     });
 }
@@ -528,6 +532,7 @@ fn edited_small_outputs() {
         let _ = fact(Fact::OsRelease, &text, || {
             os_release::parse(&text).map(|v| v.value())
         });
+        let _ = read("id", &text, || os_release::id(&text));
         Ok(())
     });
     check(CASES, edited(texts("approvers", all)), |text| {
@@ -2837,6 +2842,7 @@ fn os_release_has_the_id_and_the_version() {
         some_of(&[
             "NAME=\"Debian\"",
             "# ID=x",
+            " ID=x",
             "ID_LIKE=debian",
             "VERSION=\"13 (a)\"",
             "",
@@ -2860,6 +2866,9 @@ fn os_release_has_the_id_and_the_version() {
             let got = fact(Fact::OsRelease, &text, || {
                 os_release::parse(&text).map(|v| v.value())
             });
+            // The gateway takes the family from `parse`, and the helper from `id`.
+            let alone = read("id", &text, || os_release::id(&text));
+            prop_assert_eq!(alone, (!twice).then_some(id.as_str()), "{}", text);
             if twice {
                 prop_assert!(got.is_err(), "{:?} {}", got, text);
             } else {

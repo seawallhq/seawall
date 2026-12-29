@@ -42,6 +42,7 @@ use nix::unistd::Pid;
 use protocol::facts::Fact;
 use protocol::plan_block::{Finding, PlanBlock, format_utc, parse_utc};
 use protocol::recipe::checksum_of;
+use protocol::release::Family;
 use protocol::steps::StepType;
 use protocol::sums::Arch;
 use protocol::tables::ACCOUNTS;
@@ -3539,7 +3540,10 @@ fn plan_id(client: &mut Client) -> String {
     assert_eq!(block.plan_id, id);
     assert_eq!(block.finding.to_string(), "ssh-password-login");
     let step = StepType::SshDisablePasswordLogin;
-    assert_eq!(Some(block.recipe), checksum_of(step, &[], id, Some(30)));
+    assert_eq!(
+        Some(block.recipe),
+        checksum_of(step, &[], id, Some(30), Family::Debian)
+    );
     assert_eq!(block.step, step);
     assert!(block.args.is_empty());
     assert_eq!(block.guard, Some(30));
@@ -5568,7 +5572,14 @@ fn signed_record_with(dir: &TempDir, id: &str, host_key: String, seed: u8) -> Va
         step: StepType::SshDisablePasswordLogin,
         args: Vec::new(),
         guard: Some(30),
-        recipe: checksum_of(StepType::SshDisablePasswordLogin, &[], id, Some(30)).unwrap(),
+        recipe: checksum_of(
+            StepType::SshDisablePasswordLogin,
+            &[],
+            id,
+            Some(30),
+            Family::Debian,
+        )
+        .unwrap(),
         not_after: now.as_secs() + 24 * 3600,
         nonce: NONCE.into(),
     };

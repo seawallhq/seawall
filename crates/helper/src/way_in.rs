@@ -1218,7 +1218,7 @@ mod tests {
         let place = Place::new();
         let ssh = UndoTimer::Transient(PlanId::new("p1").unwrap());
         for call in [
-            Call::ReloadSsh,
+            Call::ReloadSsh("ssh.service"),
             Call::ReadMainPid(timer()),
             Call::StopUnit(ssh, Guard::Timer),
         ] {

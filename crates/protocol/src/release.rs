@@ -14,10 +14,13 @@ pub enum Family {
 }
 
 impl Family {
-    /// The family of a release or of a value of `os_release`, by its id. `None` for any other
+    /// Every family.
+    pub const ALL: [Self; 2] = [Self::Debian, Self::RedHat];
+
+    /// The family of a release, of a value of `os_release` or of its id alone. `None` for any other
     /// distribution. A family does not say that Seawall knows the release.
     pub fn of(release: &str) -> Option<Family> {
-        match release.split_once(' ')?.0 {
+        match release.split(' ').next()? {
             "debian" | "ubuntu" => Some(Family::Debian),
             "rhel" | "rocky" | "almalinux" => Some(Family::RedHat),
             _ => None,

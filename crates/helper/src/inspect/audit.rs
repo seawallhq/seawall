@@ -7,7 +7,7 @@ use protocol::parse::audit_rules;
 use protocol::sums::Arch;
 use protocol::tables::Program;
 
-use super::{Budget, Cannot, Host, MAX_LISTED_FILES, run_ok};
+use super::{Budget, Cannot, Host, MAX_LISTED_FILES, no_known_name, run_ok};
 
 /// The folder whose files `augenrules` puts together to the rules of a boot.
 const RULES_D: &str = "/etc/audit/rules.d";
@@ -23,8 +23,9 @@ const ARCH: Arch = if cfg!(target_arch = "aarch64") {
 };
 
 pub(super) fn audit_status(host: &dyn Host) -> Result<String, Cannot> {
+    let path = Program::Auditctl.path().get(host.family());
     let there = host
-        .exists_or_link(Path::new(Program::Auditctl.path()))
+        .exists_or_link(Path::new(path.ok_or_else(|| no_known_name("auditctl"))?))
         .map_err(|_| Cannot::new("/sbin/auditctl cannot be read"))?;
     if !there {
         return Ok("not-installed".to_string());
@@ -146,7 +147,7 @@ mod tests {
 
     #[test]
     fn audit_status_reads_the_flags() {
-        let path = Program::Auditctl.path();
+        let path = Program::Auditctl.path().debian;
         let status = fixture("audit_rules", "debian-13.auditctl-s");
         let fake = Fake::new()
             .file(path, "")
