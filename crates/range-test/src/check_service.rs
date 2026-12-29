@@ -299,8 +299,10 @@ fix-ssh: 1 seawall-helper: sandbox_missing: /run has another name than the unit 
 /// What [`REACH_SCRIPT`] prints. A call that the first line refuses, or one of the others allows, has its name
 /// at the end of the line.
 pub const REACH: &str = "\
+fix /run/sshd is empty and read-only
 fix refused 63 allowed 0
 outside refused 0 allowed 63
+undo /run/sshd is empty and read-only
 undo refused 63 allowed 0
 ";
 

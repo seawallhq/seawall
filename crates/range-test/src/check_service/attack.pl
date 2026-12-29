@@ -58,6 +58,8 @@ sub rights {
 
 sub within_reach {
     my ($fix) = @_;
+    # Services that systemd starts on demand and that end when nobody uses them.
+    system("$_ >/dev/null 2>&1") for qw(hostnamectl timedatectl localectl);
     my (undef, $ids, undef, $has, $own) = rights($fix) or die "the fix $fix does not wait\n";
     my @found;
     for my $pid (map { m{(\d+)$} } glob("/proc/[0-9]*")) {

@@ -26,7 +26,10 @@ for dummy in $dummies; do pids="$pids $(systemctl show -p MainPID --value "$dumm
 perl "$programs/reach.pl" "$programs/out/lines" outside $pids
 # stand_in <place>: the unit of the place runs reach.pl before each sshd.
 stand_in() {
+  # sshd needs /run/sshd, and Ubuntu 24.04 has none before the first login. The unit gives its own.
   printf '%s\n' "#!/bin/sh" "perl $programs/reach.pl $programs/out/lines $1$pids" \
+    "[ -d /run/sshd ] && [ -z \"\$(ls -A /run/sshd)\" ] && ! touch /run/sshd/range 2>/dev/null &&" \
+    "  echo '$1 /run/sshd is empty and read-only' >>$programs/out/lines" \
     "exec $programs/sshd \"\$@\"" >"$programs/$1"
   chmod 0755 "$programs/$1"
   mkdir -p "/run/systemd/system/seawall-$1-ssh@.service.d"
@@ -59,6 +62,6 @@ gone fix
 applied
 systemctl start "seawall-undo-ssh@$plan.service"
 gone undo
-# An undo starts sshd more than once, and each time has the same line.
+# A fix starts sshd more than once, and each time has the same lines.
 sort -u "$programs/out/lines"
 for dummy in $dummies; do systemctl --quiet is-active "$dummy.service"; done
