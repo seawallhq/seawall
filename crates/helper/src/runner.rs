@@ -39,6 +39,10 @@ use crate::tries;
 use crate::way_in::{self, Guarded};
 use crate::write::{FirstLock, LOAD_LOCK_WAIT, LOCK_WAIT, RULESET_LOCK_WAIT};
 
+/// The longest time of a run of `sshd`. A lookup on the way to an `Include` can wait for a server on the
+/// network, and a host name in the configuration for a DNS server. Two runs fit into the time of a fix.
+const SSHD_WAIT: Duration = Duration::from_secs(120);
+
 /// What the write modes need from the machine, the checks of a signed plan included.
 pub trait Target: SigEnv {
     /// The family of the system, `None` when it is not known: [`Host::family`].
@@ -170,7 +174,10 @@ impl Target for RealTarget {
     }
 
     fn status(&self, program: Program, args: &[&str]) -> Result<Option<i32>, RunError> {
-        run::status(program, args, self.family())
+        match program {
+            Program::Sshd => run::status_within(program, args, self.family(), SSHD_WAIT),
+            _ => run::status(program, args, self.family()),
+        }
     }
 
     fn status_with_input(

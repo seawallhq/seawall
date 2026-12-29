@@ -656,8 +656,9 @@ So `nft -f` on the file itself replaces the table in one transaction.
 *   [src/kind.rs](src/kind.rs): the three kinds of fix, the folder name of each and the kind of each step type.
     It builds on every host.
 *   [src/mounts.rs](src/mounts.rs): the mounts that the helper sees, from the text of `/proc/self/mountinfo`.
-    The SSH fix looks there for a folder that takes writes, and for an `Include` that goes to a place that it cannot see.
-    It opens no folder for this, because an open starts an automount.
+    The SSH fix looks there for a folder that takes writes.
+    With the same list, it finds out whether it can see the files that an `Include` line names.
+    It opens no folder behind an automount, because that can start the automount.
 *   [src/write.rs](src/write.rs): `apply`, `cancel`, `confirm`, `reverse`, `load_tables` and `load_ruleset`.
     It holds what every step type shares: the order, the locks, the nonce, the marks and the exit codes.
     It starts no program, and the two lock files are the only files that it makes.
@@ -670,6 +671,8 @@ So `nft -f` on the file itself replaces the table in one transaction.
     The unit tests of `write.rs` give it a temporary folder, fake programs and a fixed clock.
 *   [src/saved.rs](src/saved.rs): the saved state of a plan and its name for `pending`, which it writes, reads and removes.
 *   [src/run.rs](src/run.rs): runs a program and captures its standard output, or sends it to `/dev/null`, or writes to its standard input.
+    `status_within` ends the wait for a program after a time.
+    The write side uses it for `sshd`, which can wait for a server on the network.
     `run_through` does both at the same time, so a full pipe cannot stop it.
     For the ruleset and for the listings of the write side, it also captures the standard error.
 *   [src/tries.rs](src/tries.rs): the new tries of a listing of `nft`, for the facts and for the write side, and of the delete of a table.

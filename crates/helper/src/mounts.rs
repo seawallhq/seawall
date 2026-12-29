@@ -20,6 +20,8 @@ struct Mount {
     /// Whether a mount that somebody makes outside can still arrive below it.
     joined: bool,
     kind: String,
+    /// Whether the kernel lets only another account than root into the folder.
+    private: bool,
 }
 
 /// Every mount of the process.
@@ -33,8 +35,9 @@ pub enum Place {
     At(PathBuf),
     /// No file has this path.
     Missing,
-    /// The path goes through an automount that is not mounted here.
-    Automount,
+    /// This process cannot see what the server has there: the path goes through an automount that is not
+    /// mounted here, or through a folder that the unit replaces.
+    OutOfSight,
 }
 
 impl Mounts {
@@ -62,12 +65,13 @@ impl Mounts {
         mounts.find(|m| m.point == Path::new("/") && (m.parent == m.id || !known(m.parent)))
     }
 
-    /// The mount that a path without links is on. A mount covers what was at its folder before, also the
-    /// mounts below it, so the walk goes from the root to the nearest mount on the way each time.
-    fn over(&self, path: &Path) -> Option<&Mount> {
-        let mut at = self.root()?;
+    /// The mounts that the way to a path without links goes through, from the root to the one that the path
+    /// is on. A mount covers what was at its folder before, also the mounts below it, so the walk goes to the
+    /// nearest mount on the way each time.
+    fn way(&self, path: &Path) -> Vec<&Mount> {
+        let mut way: Vec<&Mount> = self.root().into_iter().collect();
         // No mount comes twice.
-        for _ in &self.0 {
+        while let Some(at) = way.last().filter(|_| way.len() <= self.0.len()) {
             let below = self.0.iter().filter(|m| {
                 m.parent == at.id
                     && m.id != at.id
@@ -75,39 +79,81 @@ impl Mounts {
                     && path.starts_with(&m.point)
             });
             match below.min_by_key(|m| m.point.components().count()) {
-                Some(next) => at = next,
+                Some(next) => way.push(next),
                 None => break,
             }
         }
-        Some(at)
+        way
     }
 
-    /// The mounts that a path can reach. Another mount covers each of the others.
-    fn in_sight(&self) -> impl Iterator<Item = &Mount> {
-        self.0
-            .iter()
-            .filter(|m| self.over(&m.point).is_some_and(|top| top.id == m.id))
+    /// The mount that a path without links is on.
+    fn over(&self, path: &Path) -> Option<&Mount> {
+        self.way(path).pop()
+    }
+
+    /// Whether another mount covers this one.
+    fn is_covered(&self, mount: &Mount) -> bool {
+        self.over(&mount.point).is_none_or(|top| top.id != mount.id)
+    }
+
+    /// Whether the kernel refuses root the way to this mount. Only a mount at the very folder of a private one
+    /// is open, because the way to it does not go through the private folder.
+    fn is_shut(&self, mount: &Mount) -> bool {
+        let way = self.way(&mount.point);
+        mount.private
+            || way
+                .windows(2)
+                .any(|two| two[0].private && two[1].point != two[0].point)
     }
 
     /// The first folder in the order of the names where the process can write, besides those of `own`.
     /// An automount that is not mounted takes no write: only systemd or the automounter makes names there.
-    pub fn writable_besides(&self, own: &[&str]) -> Option<&Path> {
-        self.in_sight()
-            .filter(|m| !m.read_only && m.kind != "autofs")
-            .map(|m| m.point.as_path())
-            .filter(|point| !own.iter().any(|own| Path::new(own) == *point))
-            .min()
+    /// Neither does a mount that root cannot get to.
+    pub fn writable_besides(&self, own: &[PathBuf]) -> Option<&Path> {
+        let open = self.0.iter().filter(|m| {
+            !m.read_only
+                && m.kind != "autofs"
+                && !own.contains(&m.point)
+                && !self.is_covered(m)
+                && !self.is_shut(m)
+        });
+        open.map(|m| m.point.as_path()).min()
     }
 
     /// The first folder in the order of the names where a mount from outside can still arrive.
     pub fn joined(&self) -> Option<&Path> {
-        let joined = self.in_sight().filter(|m| m.joined);
+        let joined = self.0.iter().filter(|m| m.joined && !self.is_covered(m));
         joined.map(|m| m.point.as_path()).min()
     }
 
+    /// The folders with their links followed, as systemd follows them for a line of a unit. A folder that
+    /// cannot be followed keeps its name.
+    pub fn real(&self, folders: &[&str]) -> Vec<PathBuf> {
+        let real = |folder: &&str| match self.place(Path::new(folder), &[]) {
+            Ok(Place::At(path)) => path,
+            _ => PathBuf::from(folder),
+        };
+        folders.iter().map(real).collect()
+    }
+
+    /// The first mount in sight below the automount that covers `at`, on the way to the names `left`, which
+    /// end at the first `..`. An automounter can keep one folder for many mounts below it.
+    fn mounted_below(&self, at: &Path, left: &[OsString]) -> Option<&Path> {
+        let names = left.iter().rev().take_while(|name| *name != "..");
+        let whole = names.fold(at.to_path_buf(), |path, name| path.join(name));
+        let mut on_the_way = self.0.iter().filter(|m| {
+            m.kind != "autofs"
+                && m.point != at
+                && m.point.starts_with(at)
+                && whole.starts_with(&m.point)
+                && !self.is_covered(m)
+        });
+        on_the_way.next().map(|m| m.point.as_path())
+    }
+
     /// Follows the links of a path. It looks at no name behind an automount that is not mounted, so it
-    /// starts none.
-    pub fn place(&self, path: &Path) -> Result<Place, FsError> {
+    /// starts none, and at none below a folder of `hidden`.
+    pub fn place(&self, path: &Path, hidden: &[PathBuf]) -> Result<Place, FsError> {
         let mut at = PathBuf::from("/");
         let mut left = parts(path);
         let mut links = 0;
@@ -117,8 +163,20 @@ impl Mounts {
                 continue;
             }
             let next = at.join(&part);
+            let is_hidden = |path: &Path| hidden.iter().any(|folder| path.starts_with(folder));
+            if is_hidden(&next) {
+                return Ok(Place::OutOfSight);
+            }
             if self.over(&next).is_some_and(|m| m.kind == "autofs") {
-                return Ok(Place::Automount);
+                let point = self.mounted_below(&next, &left);
+                let Some(point) = point.filter(|point| !is_hidden(point)) else {
+                    return Ok(Place::OutOfSight);
+                };
+                // The names on the way to a mount are folders of the automounter, so none is a link.
+                let known = point.components().count() - next.components().count();
+                left.truncate(left.len() - known);
+                at = point.to_path_buf();
+                continue;
             }
             if fsops::lstat_meta(&next)?.is_none() {
                 return Ok(Place::Missing);
@@ -175,6 +233,12 @@ fn mount(line: &str) -> Option<Mount> {
         }
     };
     let (own, whole) = (read_only(options)?, read_only(super_options)?);
+    // The kernel lets only the account of a FUSE mount pass, unless the mount says otherwise.
+    let has = |word| super_options.split(',').any(|option| option == word);
+    let user = super_options
+        .split(',')
+        .find_map(|option| option.strip_prefix("user_id="));
+    let fuse = kind == "fuse" || kind == "fuseblk" || kind.starts_with("fuse.");
     point.is_absolute().then(|| Mount {
         id,
         parent,
@@ -182,6 +246,7 @@ fn mount(line: &str) -> Option<Mount> {
         read_only: own || whole,
         joined,
         kind: kind.to_string(),
+        private: fuse && user.is_some_and(|id| id != "0") && !has("allow_other"),
     })
 }
 
@@ -215,7 +280,7 @@ mod tests {
     /// The faults: a mount that takes writes goes unnoticed, or a covered one stops the service.
     #[test]
     fn a_mount_that_takes_writes_is_found() {
-        let own = ["/tmp"];
+        let own = [PathBuf::from("/tmp")];
         let open = |text: &str| mounts(text).writable_besides(&own).map(Path::to_path_buf);
         let at = |point: &str| Some(PathBuf::from(point));
         assert_eq!(open(""), None);
@@ -242,6 +307,23 @@ mod tests {
         let above = line(3, 1, "/srv", "ro", "- tmpfs tmpfs rw");
         assert_eq!(open(&format!("{covered}{same}")), None);
         assert_eq!(open(&format!("{covered}{above}")), None);
+        // Only the account of a FUSE folder can pass it, so what is below takes no write of root.
+        let fuse = |rest: &str| line(2, 1, "/home/u/f", "rw", &format!("- fuse.sshfs h: {rest}"));
+        let in_it = line(3, 2, "/home/u/f/sub", "rw", "- tmpfs tmpfs rw");
+        for (rest, want) in [
+            ("rw,user_id=1000,group_id=1000", None),
+            ("rw,user_id=1000,group_id=1000,allow_other", at("/home/u/f")),
+            ("rw,user_id=0,group_id=0", at("/home/u/f")),
+            ("rw", at("/home/u/f")),
+        ] {
+            assert_eq!(open(&format!("{}{in_it}", fuse(rest))), want, "{rest}");
+        }
+        // The way to a mount at the very folder does not go through it. Another file system has no such rule.
+        let private = fuse("rw,user_id=1000,group_id=1000");
+        let on_it = line(3, 2, "/home/u/f", "rw", "- tmpfs tmpfs rw");
+        assert_eq!(open(&format!("{private}{on_it}")), at("/home/u/f"));
+        let other = line(2, 1, "/home/u/f", "rw", "- tmpfs tmpfs rw,user_id=1000");
+        assert_eq!(open(&other), at("/home/u/f"));
         // The root of the service.
         let open_root = Mounts::parse(&ROOT.replace("ro,", "rw,")).unwrap();
         assert_eq!(open_root.writable_besides(&own), Some(Path::new("/")));
@@ -294,6 +376,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join("auto/x")).unwrap();
         std::fs::create_dir_all(dir.join("real/x")).unwrap();
+        std::fs::create_dir_all(dir.join("auto/b/c/d")).unwrap();
         for (to, link) in [
             ("auto", "link"),
             ("../auto/x", "real/up"),
@@ -305,16 +388,34 @@ mod tests {
         let auto = dir.join("auto").display().to_string();
         let on = line(2, 1, &auto, "rw", "- autofs systemd-1 rw");
         let mounted = format!("{on}{}", line(3, 2, &auto, "ro", "- tmpfs tmpfs rw"));
-        let place = |text: &str, path: &str| mounts(text).place(&dir.join(path)).unwrap();
+        let place = |text: &str, path: &str| mounts(text).place(&dir.join(path), &[]).unwrap();
         for path in ["auto", "auto/none", "link/x", "real/up/y", "real/../auto"] {
-            assert_eq!(place(&on, path), Place::Automount, "{path}");
-            assert_ne!(place(&mounted, path), Place::Automount, "{path}");
+            assert_eq!(place(&on, path), Place::OutOfSight, "{path}");
+            assert_ne!(place(&mounted, path), Place::OutOfSight, "{path}");
         }
         assert_eq!(place(&on, "good/x"), Place::At(dir.join("real/x")));
         assert_eq!(place(&mounted, "link/x"), Place::At(dir.join("auto/x")));
         for path in ["none", "none/../auto", "loop"] {
             assert_eq!(place(&on, path), Place::Missing, "{path}");
         }
+        // An automounter with many mounts below one folder.
+        let map = |options: &str| {
+            let below = dir.join("auto/b/c").display().to_string();
+            format!("{on}{}", line(3, 2, &below, options, "- tmpfs tmpfs rw"))
+        };
+        let whole = Place::At(dir.join("auto/b/c/d"));
+        for path in ["auto/b/c/d", "link/b/c/d", "auto/b/c/../c/d"] {
+            assert_eq!(place(&map("ro"), path), whole, "{path}");
+        }
+        for path in ["auto/x", "auto/b", "auto/b/cc/d", "auto/b/../b/c/d"] {
+            assert_eq!(place(&map("ro"), path), Place::OutOfSight, "{path}");
+        }
+        // The folders of a unit, behind a link, and one that is not there.
+        let (good, none) = (dir.join("good"), dir.join("none"));
+        let names = [good.to_str().unwrap(), none.to_str().unwrap()];
+        assert_eq!(mounts("").real(&names), [dir.join("real"), none.clone()]);
+        let hidden = mounts("").place(&dir.join("good/x"), &[dir.join("real")]);
+        assert_eq!(hidden.unwrap(), Place::OutOfSight);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

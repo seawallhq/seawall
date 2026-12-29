@@ -25,6 +25,9 @@ use protocol::tables::Program;
 /// The `PATH` of every program, the shell helper's.
 pub const PATH: &str = "/usr/sbin:/usr/bin:/sbin:/bin";
 
+/// The time between two looks at a program with a time limit.
+const PAUSE: Duration = Duration::from_millis(10);
+
 /// What a program printed and how it ended.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Output {
@@ -112,6 +115,37 @@ pub fn status(
         .status()
         .map_err(RunError)?;
     Ok(status.code())
+}
+
+/// [`status`], for at most `limit`. Then the program gets a signal to end, and the result is an error at once.
+/// The filter of the SSH fix refuses that signal. systemd ends the program there, at the end of the service.
+pub fn status_within(
+    program: Program,
+    args: &[&str],
+    family: Option<Family>,
+    limit: Duration,
+) -> Result<Option<i32>, RunError> {
+    leave_after(command(program, args, family)?, limit)
+}
+
+fn leave_after(mut command: Command, limit: Duration) -> Result<Option<i32>, RunError> {
+    let start = Instant::now();
+    let mut child = command
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(RunError)?;
+    loop {
+        if let Some(status) = child.try_wait().map_err(RunError)? {
+            return Ok(status.code());
+        }
+        if start.elapsed() >= limit {
+            let _ = child.kill();
+            return Err(RunError(io::ErrorKind::TimedOut.into()));
+        }
+        thread::sleep(PAUSE);
+    }
 }
 
 /// Runs `program` with `args` and writes `input` to its standard input, as the shell's
@@ -391,6 +425,22 @@ mod tests {
             }
         }
         assert!(!ends(&mut Held, short).unwrap());
+    }
+
+    /// The fault: a program that waits for a server holds the undo, and its lock, for ever.
+    #[test]
+    fn a_program_with_a_limit_does_not_hold_the_helper() {
+        let limit = Duration::from_millis(200);
+        let start = Instant::now();
+        let slow = leave_after(Command::new("/bin/cat"), limit).map(|_| ());
+        assert!(slow.is_ok(), "cat reads an empty input: {slow:?}");
+        let mut sleeps = Command::new("/bin/sleep");
+        sleeps.arg("30");
+        let why = leave_after(sleeps, limit).unwrap_err();
+        assert_eq!(why.0.kind(), io::ErrorKind::TimedOut);
+        assert!(start.elapsed() < Duration::from_secs(10));
+        let code = leave_after(Command::new("/bin/false"), Duration::from_secs(10));
+        assert_eq!(code.unwrap(), Some(1));
     }
 
     /// `getent` is in `libc-bin`, on every Debian and Ubuntu system.

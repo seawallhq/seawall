@@ -63,10 +63,12 @@ pub(super) fn ssh_password_login(host: &dyn Host) -> Result<String, Cannot> {
 /// configuration than the one that the SSH server reads.
 pub(super) fn in_sight(host: &dyn Host, mounts: &Mounts, hidden: &[&str]) -> Result<(), String> {
     let cannot = |what: &str| format!("the Include lines of sshd cannot be followed: {what}");
+    let mut folders = mounts.real(hidden);
+    folders.extend(hidden.iter().map(PathBuf::from));
     let sight = Sight {
         host,
         mounts,
-        hidden,
+        hidden: folders,
     };
     let mut out_of_sight = None;
     if !matches!(sight.misses(SSHD_CONFIG), Ok(false)) {
@@ -95,7 +97,8 @@ pub(super) fn in_sight(host: &dyn Host, mounts: &Mounts, hidden: &[&str]) -> Res
 struct Sight<'a> {
     host: &'a dyn Host,
     mounts: &'a Mounts,
-    hidden: &'a [&'a str],
+    /// The folders that the unit replaces, with their links followed and as they are written.
+    hidden: Vec<PathBuf>,
 }
 
 impl Sight<'_> {
@@ -105,31 +108,31 @@ impl Sight<'_> {
         self.misses_below(Path::new("/"), &parts)
     }
 
-    /// The same for the names that are left below the folder `at`, a path without links.
+    /// The same for the names that are left below the folder `at`.
     fn misses_below(&self, at: &Path, parts: &[&str]) -> Result<bool, FsError> {
-        let Some((first, rest)) = parts.split_first() else {
+        let is_pattern = |part: &&str| part.contains(['*', '?', '[', '\\']);
+        let known = parts.iter().position(is_pattern);
+        let (known, rest) = parts.split_at(known.unwrap_or(parts.len()));
+        // All the names at once, because an automounter can have its mount some folders further down.
+        let at = match self.mounts.place(&at.join(known.join("/")), &self.hidden)? {
+            Place::OutOfSight => return Ok(true),
+            Place::Missing => return Ok(false),
+            Place::At(path) => path,
+        };
+        let Some((first, rest)) = rest.split_first() else {
             return Ok(false);
         };
-        let names = if first.contains(['*', '?', '[', '\\']) {
-            self.names(at, first)?
-        } else {
-            vec![first.to_string()]
-        };
-        for name in names {
-            match self.mounts.place(&at.join(&name))? {
-                Place::Automount => return Ok(true),
-                Place::At(path) if self.hidden.iter().any(|dir| path.starts_with(dir)) => {
-                    return Ok(true);
-                }
-                Place::At(path) if self.misses_below(&path, rest)? => return Ok(true),
-                Place::At(_) | Place::Missing => {}
+        for name in self.names(&at, first)? {
+            if self.misses_below(&at.join(name), rest)? {
+                return Ok(true);
             }
         }
         Ok(false)
     }
 
     /// The names in the folder that a part of a pattern can match. A set or a `\` counts as a match of
-    /// every name, so no other reading of it than here can hide a place.
+    /// every name, so no other reading of it than here can hide a place. As in the C library, only a part
+    /// that starts with a dot matches a name with a leading one.
     fn names(&self, at: &Path, part: &str) -> Result<Vec<String>, FsError> {
         let mut names = match self.host.list_config(at) {
             Ok(names) => names,
@@ -138,7 +141,11 @@ impl Sight<'_> {
         };
         names.extend([".", ".."].map(str::to_string));
         let every = part.contains(['[', '\\']);
-        names.retain(|name| every || matches_name(OsStr::new(part), OsStr::new(name)));
+        let dots = part.starts_with(['.', '\\']);
+        names.retain(|name| {
+            (dots || !name.starts_with('.'))
+                && (every || matches_name(OsStr::new(part), OsStr::new(name)))
+        });
         Ok(names)
     }
 }
@@ -220,6 +227,37 @@ mod tests {
             judged(&auto, "Include none.d/*.conf\nMatch User a\nBanner none\n"),
             Ok(())
         );
+        // A set matches no `..`, so it does not lead to the link in the folder above.
+        let dir = std::env::temp_dir().canonicalize().unwrap();
+        let dir = dir.join(format!("seawall-sight-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("ssh/conf1.d")).unwrap();
+        std::os::unix::fs::symlink("/proc/version", dir.join("v.conf")).unwrap();
+        let base = dir.display().to_string();
+        let judged_in = |text: &str| {
+            let host = Fake::new()
+                .file(SSHD_CONFIG, text)
+                .folder(&base, &["ssh", "v.conf"])
+                .folder(&format!("{base}/ssh"), &["conf1.d", ".old"])
+                .folder(&format!("{base}/ssh/conf1.d"), &[]);
+            in_sight(&host, &mounted, &hidden)
+        };
+        for part in ["conf[0-9].d", "conf*.d", "[!a]*"] {
+            let text = format!("Include {base}/ssh/{part}/*.conf\n");
+            assert_eq!(judged_in(&text), Ok(()), "{part}");
+        }
+        for part in [".*", "\\..", ".[.]"] {
+            let text = format!("Include {base}/ssh/{part}/*.conf\n");
+            assert!(judged_in(&text).is_err(), "{part}");
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+        // A folder below the one of an automounter, which is mounted already. /usr/lib is a real folder.
+        let map = format!(
+            "{root}2 1 0:2 / /usr rw - autofs map rw\n3 2 0:3 / /usr/lib ro - tmpfs t rw\n"
+        );
+        let map = Mounts::parse(&map).unwrap();
+        assert_eq!(judged(&map, "Include /usr/lib/a.conf\n"), Ok(()));
+        assert!(judged(&map, "Include /usr/share/a.conf\n").is_err());
         // A configuration that cannot be read is not accepted either.
         assert!(in_sight(&Fake::new(), &mounted, &hidden).is_err());
         assert!(judged(&mounted, "Match User a\nInclude /none\n").is_err());

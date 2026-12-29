@@ -335,7 +335,9 @@ seawall-undo-ssh@<plan id>.timer -> seawall-undo-ssh@<plan id>.service   the lim
     So the unit hides single paths, and a secret or a socket at another path outside `/run` stays open.
 *   Its mounts are private.
     systemd makes only the mounts read-only that are there when the service starts, and a later one takes writes in shared mounts.
-    An automount that is not mounted at the start then stays closed, and `sshd` skips an `Include` file behind it without an error.
+    The service then cannot see a folder behind an automount that is not mounted at the start, and `sshd` skips an `Include` file there without an error.
+    Before Linux 6.19, a lookup there can still make the server mount the folder, and waits for that.
+    So a run of `sshd` in a fix or an undo ends after 120 seconds.
     So `apply` follows each `Include` line before any change, and stops at a place that the service cannot see.
     An undo does not, because it only puts the earlier file back.
 *   `CAP_BLOCK_SUSPEND` is a mark that lets the fix do nothing here.

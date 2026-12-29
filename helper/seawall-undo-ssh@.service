@@ -7,7 +7,7 @@
 # files.
 #
 # There is no RuntimeMaxSec=, because nothing starts an undo again. It waits for the lock of another run
-# for as long as that takes.
+# for as long as that takes. After that, the helper ends its wait for sshd after 120 seconds.
 #
 # "journalctl -u 'seawall-undo-ssh@*'" shows why an undo failed. The saved state then stays, and
 # "seawall-helper reverse <plan id>" as root undoes the fix.

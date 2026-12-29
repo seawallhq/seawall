@@ -532,7 +532,8 @@ The case then puts the new way in back and checks it as in step 1 of `way-in`, a
     It also starts the SSH reader and the firewall reader without their right.
     Last, it starts the firewall fix with another capability, as root, with all of `/proc` and with the `/run` of the machine.
     It does the same with the SSH fix, as `nobody` in place of root.
-    It also starts the SSH fix without its capability, with an `/etc` or a `/home` that it can write, with mounts that are not private, and without the filter of system calls.
+    It also starts the SSH fix without its capability and without the filter of system calls.
+    Two more starts have an `/etc` or a `/home` that the service can write, and one has mounts that are not private.
     Each must answer `sandbox_missing`.
     It also starts the undo of an SSH fix with all of `/proc`.
     The journal of the undo must have the same answer, and the saved state must still be there.

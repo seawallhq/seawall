@@ -106,7 +106,7 @@ pub fn check(service: Service) -> Result<(), String> {
         .and_then(|()| match service {
             Service::Files | Service::ReadFirewall => only_incoming(Path::new("/run")),
             Service::Fix(Kind::Ssh) => only_bound(Path::new("/"), SSH_FOLDERS)
-                .and_then(|()| only_own_writes(&Mounts::of_this_process()?)),
+                .and_then(|()| only_own_writes(&Mounts::of_this_process()?, &SSH_WRITES)),
             Service::Fix(_) => only_bound(Path::new("/"), FIREWALL_FOLDERS),
             _ => Ok(()),
         })
@@ -216,10 +216,10 @@ fn only_bound(root: &Path, folders: &Bound) -> Result<(), String> {
     Ok(())
 }
 
-/// Whether the process can write only in the folders of [`SSH_WRITES`], and no mount of the server can still
+/// Whether the process can write only in the folders `writes`, whose links systemd follows, and no mount of the server can still
 /// arrive. The unit closes only the mounts that are there at the start of the service.
-fn only_own_writes(mounts: &Mounts) -> Result<(), String> {
-    if let Some(folder) = mounts.writable_besides(&SSH_WRITES) {
+fn only_own_writes(mounts: &Mounts, writes: &[&str]) -> Result<(), String> {
+    if let Some(folder) = mounts.writable_besides(&mounts.real(writes)) {
         return Err(format!("{} is not read-only", folder.display()));
     }
     match mounts.joined() {
@@ -406,7 +406,7 @@ mod tests {
         for (i, folder) in SSH_WRITES.iter().enumerate() {
             good += &line(i + 2, folder, "rw", "");
         }
-        let judged = |text: &str| only_own_writes(&Mounts::parse(text).unwrap());
+        let judged = |text: &str| only_own_writes(&Mounts::parse(text).unwrap(), &SSH_WRITES);
         assert_eq!(judged(&good), Ok(()));
         // The unit closes the folder that a link names, so a changed unit has a mount there.
         for folder in [
@@ -427,6 +427,18 @@ mod tests {
         }
         let open_root = good.replace("/ / ro", "/ / rw");
         assert_eq!(judged(&open_root), Err("/ is not read-only".to_string()));
+        // systemd puts the folder of the service at the target of a link.
+        let dir = std::env::temp_dir().canonicalize().unwrap();
+        let dir = dir.join(format!("seawall-writes-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("data")).unwrap();
+        std::os::unix::fs::symlink("data", dir.join("tmp")).unwrap();
+        let (link, data) = (dir.join("tmp"), dir.join("data"));
+        let mount = line(2, data.to_str().unwrap(), "rw", "");
+        let mounts = Mounts::parse(&format!("1 0 0:1 / / ro - ext4 /dev/vda rw\n{mount}")).unwrap();
+        assert_eq!(only_own_writes(&mounts, &[link.to_str().unwrap()]), Ok(()));
+        assert!(only_own_writes(&mounts, &["/tmp"]).is_err());
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     /// The fault: a fix sees a file, a socket or a process that its unit does not give it.
