@@ -648,6 +648,8 @@ fn auditd() {
 #[test]
 fn auditd_without_a_file() {
     const REMOTE: &str = "\n# a comment\nactive = yes\ndirection = out\npath = /sbin/audisp-remote\ntype = always\nargs = a b c\nformat = string\n";
+    const AF_UNIX: &str = "active = yes\ndirection = out\npath = builtin_af_unix\ntype = builtin \nargs = 0640 /var/run/audispd_events\nformat = string\n";
+    let long = |length: usize| format!("active = {:>1$}\n", "yes", length - 9);
     let texts = |main: &str| Texts {
         main: Some(main.to_string()),
         ..Texts::default()
@@ -667,6 +669,30 @@ fn auditd_without_a_file() {
         (format!("{REMOTE}other = x\n"), "no"),
         ("active = yes\n".to_string(), "no"),
         (String::new(), "no"),
+        // It also skips one with a value that it does not know, or a path with a short folder.
+        (REMOTE.replace("= out", "= in"), "no"),
+        (REMOTE.replace("= out", "= OUT"), "sent"),
+        (REMOTE.replace("= always", "= once"), "no"),
+        (REMOTE.replace("= always", "= Always"), "sent"),
+        (REMOTE.replace("= string", "= text"), "no"),
+        (REMOTE.replace("= string", "= Binary"), "sent"),
+        (REMOTE.replace("/sbin/audisp-remote", "audisp-remote"), "no"),
+        (REMOTE.replace("/sbin/audisp-remote", "/opt/"), "no"),
+        (REMOTE.replace("/sbin/audisp-remote", "/ab//b"), "no"),
+        (REMOTE.replace("/sbin/audisp-remote", "/opt/x"), "sent"),
+        // The packages of Debian 12 and Ubuntu 22.04 have a plugin inside auditd, and those versions
+        // start no other of this type.
+        (AF_UNIX.to_string(), "sent"),
+        (AF_UNIX.replace("builtin_af_unix", "builtin_other"), "no"),
+        (
+            AF_UNIX.replace("builtin_af_unix", "/sbin/audisp-remote"),
+            "no",
+        ),
+        (AF_UNIX.replace("= builtin ", "= always "), "no"),
+        // It passes over a last line without a line feed, and over a line of more than 158 bytes.
+        (REMOTE.replace("yes", "no") + "active = yes", "no"),
+        (REMOTE.replace("yes", "no") + &long(158), "sent"),
+        (REMOTE.replace("yes", "no") + &long(159), "no"),
     ];
     for (plugin, want) in cases {
         for (main, folder) in [

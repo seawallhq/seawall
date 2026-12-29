@@ -462,7 +462,7 @@ Every row is built in `checks-library/logging.toml`. The helper does not perform
 
 ### `audit` (36 checks)
 
-The Linux audit system. No image installs `auditd`, so every check here is `strict` only. Each ruleset check requires `audit-active`. The checks that read `auditd.conf` require `audit-installed`, and an unset action, size or number is a finding, because the built-in default of auditd is weak. The unset keys `write_logs`, `log_format`, `local_events` and `log_file` are clean, because their built-in defaults are the values of the packages. Every row but `audit-rules-privileged-local` is built. The helper does not perform the steps of these checks yet, so each finding gives advice only.
+The Linux audit system. No image installs `auditd`, so every check here is `strict` only. Each ruleset check requires `audit-active`. The checks that read `auditd.conf` require `audit-installed`, and an unset action, size or number is a finding, because the built-in default of auditd is weak. The unset keys `write_logs`, `local_events` and `log_file` are clean, because their built-in defaults are the values of the packages. Every row but `audit-rules-privileged-local` is built. The helper does not perform the steps of these checks yet, so each finding gives advice only.
 
 | Id | Rank | Title | Reads, and a finding when | Expected value | Profiles | Fix | STIG | Range |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |

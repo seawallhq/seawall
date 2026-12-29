@@ -1102,7 +1102,10 @@ How `config_value` reads a file:
     A tab is part of a word.
     `write_logs` is `no` or `sent` when auditd writes no file, which `log_format = nolog` also means.
     It is `sent` when a file in `plugin_dir` is `active` and names a program, because auditd still gives each event to its plugins.
-    auditd skips a plugin file with a line that it refuses, and one whose name starts with a dot or has two dots, and so does the parser.
+    auditd skips a plugin file with a line or a value that it refuses, and one whose name starts with a dot or has two dots, and so does the parser.
+    The values are `out` for `direction`, `always` or `builtin` for `type`, `binary` or `string` for `format`, and for `path` a program whose folder has at least 4 characters.
+    auditd 3.0 starts a plugin of the type `builtin` only with the path `builtin_af_unix`, and later versions start more, so the parser counts only that one.
+    auditd passes over a line of more than 158 bytes and over a last line without a line feed, and so does the parser.
     Whether the program exists, and where it sends the records, is not known.
     Without a file, auditd does not use its settings for the disk, so `log_file`, `max_log_file_action` and the keys of `space_left`, `admin_space_left`, `disk_full` and `disk_error` are `unused`.
     `max_log_file` and `num_logs` stay numbers.

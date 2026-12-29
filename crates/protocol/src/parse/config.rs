@@ -688,12 +688,21 @@ fn auditd_words(line: &str) -> Vec<&str> {
     line.split(' ').filter(|word| !word.is_empty()).collect()
 }
 
+/// The longest line of a plugin file that auditd reads, without its line feed.
+const PLUGIN_LINE: usize = 158;
+
 /// Whether auditd starts the plugin of this file: it is `active` and names a program. auditd skips a
-/// file with a line that it cannot read. Whether the program is there and what it does with the
-/// records is not known.
+/// file with a line or a value that it refuses. It passes over a line that is too long, and a last line
+/// without a line feed. Whether the program is there and what it does with the records is not known.
 fn is_active_plugin(text: &str) -> bool {
-    let (mut active, mut path) = (false, false);
-    for line in text.split('\n') {
+    let (mut active, mut builtin, mut path) = (false, false, None);
+    for line in text.split_inclusive('\n') {
+        let Some(line) = line
+            .strip_suffix('\n')
+            .filter(|line| line.len() <= PLUGIN_LINE)
+        else {
+            continue;
+        };
         let words = auditd_words(line);
         if words.first().is_none_or(|word| word.starts_with('#')) {
             continue;
@@ -701,19 +710,35 @@ fn is_active_plugin(text: &str) -> bool {
         let [name, "=", value, options @ ..] = words.as_slice() else {
             return false;
         };
-        match name.to_ascii_lowercase().as_str() {
-            "args" => continue,
-            "active" if value.eq_ignore_ascii_case("yes") => active = true,
-            "active" if value.eq_ignore_ascii_case("no") => active = false,
-            "path" => path = true,
-            "direction" | "type" | "format" => {}
+        let word = value.to_ascii_lowercase();
+        match (name.to_ascii_lowercase().as_str(), word.as_str()) {
+            ("args", _) => continue,
+            ("active", "yes" | "no") => active = word == "yes",
+            ("type", "always" | "builtin") => builtin = word == "builtin",
+            ("direction", "out") | ("format", "binary" | "string") => {}
+            ("path", _) if word.starts_with("builtin_") || !has_short_folder(value) => {
+                path = Some(word);
+            }
             _ => return false,
         }
         if !options.is_empty() {
             return false;
         }
     }
-    active && path
+    // auditd 3.0 starts a `builtin` plugin only by this name, and a program only with `always`. Later
+    // versions start more, so this never takes a plugin as started that one of them leaves out.
+    active
+        && path.is_some_and(|path| match path.strip_prefix("builtin_") {
+            Some(name) => builtin && name == "af_unix",
+            None => !builtin,
+        })
+}
+
+/// Whether the folder of a program has fewer than 4 characters, such as `/usr` or no folder at all.
+/// auditd refuses such a path.
+fn has_short_folder(path: &str) -> bool {
+    let folder = path.trim_end_matches('/').rsplit_once('/');
+    folder.is_none_or(|(folder, _)| folder.trim_end_matches('/').len() < 4)
 }
 
 /// A number of `auditd.conf`, which has only digits and is always decimal.
