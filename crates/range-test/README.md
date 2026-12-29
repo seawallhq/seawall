@@ -215,7 +215,10 @@ The second call of `full-check` runs `seawall check` without `--json`, on the sa
 It must exit 1 and print exactly these lines, in this order:
 
 1.  `run: <corr>`
-2.  One line for each target, which starts with `<target> strict `
+2.  One line for each target, which starts with `<target> strict `.
+    When checks of the library have no rule for the release of the target, the line with their number follows.
+    The case takes the number from the library.
+    On a release that runs every check, such a line fails the case.
 3.  `<target> <check> <state>` for each check line of the JSON response, in the same order
 4.  `fingerprint: <64 hexadecimal digits>`
 

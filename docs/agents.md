@@ -483,6 +483,7 @@ The text output has one line for each pair, sorted by target name and then check
 Each line is `<target> <check> <state>` or `<target> <check> <state> <reason>`, with `outputs.reason` as the reason.
 After `cannot_tell`, the line ends with the file and the line on the target.
 When checks of the library have no rule for the release of a target, `<target> <n> checks of the library have no rule for this release` stands before the lines of the target.
+For one check, it is `<target> 1 check of the library has no rule for this release`.
 The number comes from the newest `check` or `retest` line that gives the release.
 A target that the scope file does not hold gets no such line.
 The last line is the last fingerprint of the record, or 64 zeros for an empty record.
@@ -573,6 +574,7 @@ The text output has these lines for each target, in this order:
     With a target line, the lines of `boot-os-supported` can follow.
     When no complete run counts for the target, the profile and the time are `-`.
 *   `<target> <n> checks of the library have no rule for this release`, only when there are such checks.
+    For one check, it is `<target> 1 check of the library has no rule for this release`.
 *   One line for each finding, by rank and then check id: `<target> <check> rank=<n> items=<n>`.
     "The report operation" gives the ranks.
 *   One line for each exposure, by rank: `<target> exposure <exposure> clean=<n> finding=<n> check_failed=<n> not_checked=<n>`.

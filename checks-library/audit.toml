@@ -470,18 +470,18 @@ refs = "cis-pending"
 id = "audit-log-files-perms"
 title = "Audit log files are closed to others"
 problem = "More accounts than needed can read the audit records"
-means = "The audit system is the part of Linux that records who did what. At least one file with its records is open to other accounts than root, the account that can do everything. Or the records go to another place, which this check does not look at."
+means = "The audit system is the part of Linux that records who did what. At least one file or folder with its records is open to other accounts than root, the account that can do everything. Or the records go to another place, which this check does not look at."
 why = "The records show who ran which command, and can hold a password that somebody typed by mistake. Somebody who can change them can hide what happened."
 class = "reversible"
 read = [
   { fact = "glob_meta", argument = "audit_logs", finding_when = { any_line = { 2 = { not_equals = "directory" }, 3 = { mode_exceeds = "0600" } } }, unset_is = "clean" },
-  { fact = "glob_meta", argument = "audit_logs", finding_when = { any_line = { 2 = { equals = "directory" }, 3 = { mode_exceeds = "0750" } } }, unset_is = "clean" },
+  { fact = "glob_meta", argument = "audit_logs", finding_when = { any_line = { 2 = { equals = "directory" }, 3 = { mode_exceeds = "0700" } } }, unset_is = "clean" },
   { fact = "glob_meta", argument = "audit_logs", finding_when = { any_line = { 4 = { owner_not = "root" } } }, unset_is = "clean" },
   { fact = "glob_meta", argument = "audit_logs", finding_when = { any_line = { 5 = { group_not_in = ["root", "adm"] } } }, unset_is = "clean" },
   { fact = "config_value", argument = "auditd log_file", finding_when = { not_in = ["/var/log/audit/audit.log", "unused"] }, unset_is = "clean" },
 ]
 fix = { step = "glob_restrict", glob = "audit_logs" }
-advice = "Something in /var/log/audit is open to more than root, or has a wrong owner or group. The packages of Debian and Ubuntu let the group adm read it. First write log_group = root in /etc/audit/auditd.conf and run systemctl restart auditd.service, or auditd gives the group its right back at each start. Then run chown root:root on the path that the finding names, and chmod 0600 for a file or chmod 00750 for a folder. For a link, put a real file there. When log_file is not /var/log/audit/audit.log, write that path. A log tool that reads them through the group adm stops, so give it another way first."
+advice = "Something in /var/log/audit is open to more than root, or has a wrong owner or group. The packages of Debian and Ubuntu let the group adm read it. First write log_group = root in /etc/audit/auditd.conf and run systemctl restart auditd.service, or auditd gives the group its right back at each start. Then run chown root:root on the path that the finding names, and chmod 0600 for a file or chmod 00700 for a folder. For a link, put a real file there. When log_file is not /var/log/audit/audit.log, write that path. A log tool that reads them through the group adm stops, so give it another way first."
 refs = "cis-pending"
 
 [[check]]

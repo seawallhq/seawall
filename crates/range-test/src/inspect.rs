@@ -628,16 +628,32 @@ fn target_names<'a>(
     Ok(names)
 }
 
+/// The line of the text form on the checks of the library that have no rule for the release of the
+/// target, or `None` when it has every check.
+fn without_rule(library: &Library, target: &str, distribution: Distribution) -> Option<String> {
+    let checks = match library.without_rule(distribution.machines_value()) {
+        0 => return None,
+        1 => "1 check of the library has".to_string(),
+        number => format!("{number} checks of the library have"),
+    };
+    Some(format!("{target} {checks} no rule for this release"))
+}
+
 /// `full-check`: the text form of `seawall check` prints the `corr` of its run, a line for each
-/// target, the check lines of the JSON response `out` and a fingerprint, in this order and
-/// nothing else. Returns the `corr`.
+/// target, with the line of [`without_rule`] after it when there is one, the check lines of the JSON
+/// response `out` and a fingerprint, in this order and nothing else. Returns the `corr`.
 pub fn check_text(
     stdout: &str,
-    planted: &[&str],
-    clean: &[&str],
+    library: &Library,
+    planted: &[(&str, Distribution)],
+    clean: &[(&str, Distribution)],
     out: &Value,
 ) -> Result<String, String> {
-    let targets = target_names(out, planted, clean)?;
+    let distributions: BTreeMap<&str, Distribution> =
+        planted.iter().chain(clean).copied().collect();
+    let [planted, clean] =
+        [planted, clean].map(|machines| machines.iter().map(|(name, _)| *name).collect::<Vec<_>>());
+    let targets = target_names(out, &planted, &clean)?;
     let mut got = stdout.lines();
     let mut next = |want: &str| {
         got.next()
@@ -653,6 +669,12 @@ pub fn check_text(
         let line = next(&format!("the line of {target}"))?;
         if !line.starts_with(&want) {
             return Err(format!("a line is {line:?}, not `{want}...`"));
+        }
+        if let Some(want) = without_rule(library, target, distributions[target]) {
+            let line = next(&format!("`{want}`"))?;
+            if line != want {
+                return Err(format!("a line is {line:?}, not `{want}`"));
+            }
         }
     }
     for entry in lines(out)? {
@@ -984,9 +1006,9 @@ pub mod linux {
         })?;
         let out = ctx.seawall(&["check"])?;
         out.expect_exit(&[1])?;
-        super::full_check(&out.json, &borrowed(&planted), &borrowed(&clean))?;
-        let planted: Vec<&str> = planted.iter().map(|(n, _)| n.as_str()).collect();
-        let clean: Vec<&str> = clean.iter().map(|(n, _)| n.as_str()).collect();
+        let (planted, clean) = (borrowed(&planted), borrowed(&clean));
+        super::full_check(&out.json, &planted, &clean)?;
+        let library = Library::built_in().map_err(|e| e.to_string())?;
 
         let call = ctx.seawall_text(&["check"])?;
         call.out.expect_exit(&[1])?;
@@ -999,7 +1021,8 @@ pub mod linux {
                 head(&call.out.stderr, 500)
             )
         };
-        let corr = super::check_text(&text, &planted, &clean, &out.json).map_err(failed)?;
+        let corr =
+            super::check_text(&text, &library, &planted, &clean, &out.json).map_err(failed)?;
         let status = ctx.seawall(&["status", "--run", &corr])?;
         status.expect_exit(&[call.out.exit])?;
         super::check_run(&status.json, &corr, call.out.exit).map_err(failed)?;
@@ -1428,17 +1451,35 @@ mod tests {
     const PLANTED: [&str; 2] = ["debian-planted", "ubuntu-planted"];
     const CLEAN: [&str; 2] = ["debian-clean", "ubuntu-clean"];
 
+    fn check_text(
+        text: &str,
+        planted: &[&str],
+        clean: &[&str],
+        out: &Value,
+    ) -> Result<String, String> {
+        let library = Library::built_in().unwrap();
+        let [planted, clean] = [planted, clean].map(|names| {
+            let machines = names.iter().map(|n| (*n, release_of(n)));
+            machines.collect::<Vec<_>>()
+        });
+        super::check_text(text, &library, &planted, &clean, out)
+    }
+
     /// The JSON response and the text of a good run, with the targets in the order of
     /// range/scope.toml.
     fn good_run() -> (Value, Vec<String>) {
-        let order = [
+        run_of(&[
             "debian-planted",
             "debian-clean",
             "ubuntu-planted",
             "ubuntu-clean",
-        ];
+        ])
+    }
+
+    /// The same for these targets.
+    fn run_of(order: &[&str]) -> (Value, Vec<String>) {
         let state = |target: &str, check: &str| {
-            if PLANTED.contains(&target) {
+            if target.ends_with("-planted") {
                 planted_state(check).0
             } else {
                 clean_state(check).0
@@ -1447,17 +1488,21 @@ mod tests {
         let mut lines = Vec::new();
         let mut text = vec!["run: r2".to_string()];
         for target in order {
-            let clean = CHECKS
-                .iter()
-                .filter(|c| state(target, c) == "clean")
-                .count();
-            let finding = CHECKS.len() - clean;
+            let there = CHECKS.into_iter().filter(|c| has_check(target, c));
+            let states: Vec<_> = there.map(|c| state(target, c)).collect();
+            let clean = states.iter().filter(|s| **s == "clean").count();
+            let finding = states.len() - clean;
             text.push(format!(
                 "{target} strict clean={clean} finding={finding} check_failed=0 not_checked=0"
             ));
+            if release_of(target) == Distribution::Ubuntu2204 {
+                text.push(format!(
+                    "{target} 1 check of the library has no rule for this release"
+                ));
+            }
         }
         for target in order {
-            for check in CHECKS {
+            for check in CHECKS.into_iter().filter(|c| has_check(target, c)) {
                 let state = state(target, check);
                 lines.push(line(target, check, state, None));
                 text.push(format!("{target} {check} {state}"));
@@ -1534,6 +1579,42 @@ mod tests {
             let error = check(&changed).unwrap_err();
             assert!(error.contains(want), "{error}, not {want}");
         }
+    }
+
+    /// Only a machine of a release that a check leaves out has the line with their number, directly after
+    /// its own line.
+    #[test]
+    fn the_text_of_a_release_that_leaves_a_check_out() {
+        let (planted, clean) = (
+            ["debian-planted", "ubuntu2204-planted"],
+            ["ubuntu2204-clean"],
+        );
+        let (out, text) = run_of(&["debian-planted", "ubuntu2204-planted", "ubuntu2204-clean"]);
+        let check = |text: &[String]| check_text(&text.join("\n"), &planted, &clean, &out);
+        assert_eq!(check(&text).unwrap(), "r2");
+        let line = "ubuntu2204-planted 1 check of the library has no rule for this release";
+        assert_eq!(text[3], line);
+        type Change = fn(&mut Vec<String>);
+        let changes: [Change; 5] = [
+            |t| drop(t.remove(3)),
+            |t| t[3] = t[3].replace("1 check of the library has", "2 checks of the library have"),
+            |t| t[3] = t[3].replace("planted", "clean"),
+            |t| t.swap(2, 3),
+            |t| t.insert(4, t[3].clone()),
+        ];
+        for (i, change) in changes.iter().enumerate() {
+            let mut changed = text.clone();
+            change(&mut changed);
+            assert!(check(&changed).is_err(), "{i}");
+        }
+        // A machine that has every check has no such line.
+        let mut more = text.clone();
+        more.insert(2, line.replace("ubuntu2204", "debian"));
+        assert!(
+            check(&more)
+                .unwrap_err()
+                .contains("not `ubuntu2204-planted strict ...`")
+        );
     }
 
     #[test]
