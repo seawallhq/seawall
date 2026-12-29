@@ -709,6 +709,8 @@ Before it reads a request, the service checks its own limits. The undo does the 
 *   No later mount of the server can arrive, and each line of the list of mounts can be read.
 *   Three of the calls that the filter of the helper must refuse fail.
 
+systemd starts a service also when it cannot make a mount of the server read-only, such as a network folder that gives an error. A fix stops there. The undo goes on, because it only puts the earlier file back. Its journal then has the line `<folder> is not read-only. The undo goes on`.
+
 After `sandbox_missing`, do step 4 again. Then look for a drop-in with `systemctl cat seawall-fix-ssh@.service seawall-undo-ssh@.service`. An undo that stopped this way does not run again, so run `/usr/local/sbin/seawall-helper reverse <plan id>` as root.
 
 The undo can also stop this way on a server with the right units:

@@ -5,7 +5,7 @@
 //! their undo timers, before a request or a change. The firewall reader needs this most: without its right, `nft` of
 //! Ubuntu 20.04 prints no rules and exits 0.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use protocol::tables::{
     CHECK_ACCOUNT, FILES_ACCOUNT, FIX_FIREWALL_ACCOUNT, READ_FIREWALL_ACCOUNT, READ_SSH_ACCOUNT,
@@ -87,8 +87,35 @@ const FIREWALL_FOLDERS: &Bound = &[
 ];
 
 /// Checks the rights of this process against those of the service. A service that runs as root with no
-/// other limit has nothing to check. The undo of a fix has the rights of that fix.
+/// other limit has nothing to check.
 pub fn check(service: Service) -> Result<(), String> {
+    closed(open_mount(service)?)
+}
+
+/// [`check`] for the undo of a fix, which has the rights of that fix. A mount that takes writes does not
+/// stop it: systemd starts a service also when it cannot close a mount, and nothing starts an undo again. The
+/// line that comes back names that mount, for the journal.
+pub fn check_undo(kind: Kind) -> Result<Option<String>, String> {
+    Ok(open_mount(Service::Fix(kind))?.map(note))
+}
+
+fn closed(open: Option<PathBuf>) -> Result<(), String> {
+    match open {
+        Some(folder) => Err(format!(
+            "sandbox_missing: {} is not read-only",
+            folder.display()
+        )),
+        None => Ok(()),
+    }
+}
+
+fn note(open: PathBuf) -> String {
+    format!("{} is not read-only. The undo goes on", open.display())
+}
+
+/// The rights of this process, and the first mount that takes writes and must not. Every other right that is
+/// not as the unit gives it is an error.
+fn open_mount(service: Service) -> Result<Option<PathBuf>, String> {
     let (account, capabilities) = match service {
         Service::Check => (CHECK_ACCOUNT, 0),
         Service::Files => (FILES_ACCOUNT, READ_SEARCH),
@@ -99,16 +126,18 @@ pub fn check(service: Service) -> Result<(), String> {
         Service::CheckRoot
         | Service::Fix(Kind::Account)
         | Service::GuardSsh
-        | Service::GuardFirewall => return Ok(()),
+        | Service::GuardFirewall => return Ok(None),
     };
     let (status, passwd) = (read("/proc/self/status"), read("/etc/passwd"));
     rights_of(&status, &passwd, account, capabilities)
         .and_then(|()| match service {
-            Service::Files | Service::ReadFirewall => only_incoming(Path::new("/run")),
+            Service::Files | Service::ReadFirewall => {
+                only_incoming(Path::new("/run")).map(|()| None)
+            }
             Service::Fix(Kind::Ssh) => only_bound(Path::new("/"), SSH_FOLDERS)
-                .and_then(|()| only_own_writes(&Mounts::of_this_process()?, &SSH_WRITES)),
-            Service::Fix(_) => only_bound(Path::new("/"), FIREWALL_FOLDERS),
-            _ => Ok(()),
+                .and_then(|()| other_writes(&Mounts::of_this_process()?, &SSH_WRITES)),
+            Service::Fix(_) => only_bound(Path::new("/"), FIREWALL_FOLDERS).map(|()| None),
+            _ => Ok(None),
         })
         .map_err(|what| format!("sandbox_missing: {what}"))
 }
@@ -216,19 +245,18 @@ fn only_bound(root: &Path, folders: &Bound) -> Result<(), String> {
     Ok(())
 }
 
-/// Whether the process can write only in the folders `writes`, whose links systemd follows, and no mount of the server can still
-/// arrive. The unit closes only the mounts that are there at the start of the service.
-fn only_own_writes(mounts: &Mounts, writes: &[&str]) -> Result<(), String> {
-    if let Some(folder) = mounts.writable_besides(&mounts.real(writes)) {
-        return Err(format!("{} is not read-only", folder.display()));
-    }
-    match mounts.joined() {
-        Some(folder) => Err(format!(
+/// The first mount that takes writes besides the folders `writes`, whose links systemd follows. An error when
+/// a mount of the server can still arrive. The unit closes only the mounts that are there at the start of
+/// the service.
+fn other_writes(mounts: &Mounts, writes: &[&str]) -> Result<Option<PathBuf>, String> {
+    if let Some(folder) = mounts.joined() {
+        return Err(format!(
             "a new mount of the server can arrive in {}",
             folder.display()
-        )),
-        None => Ok(()),
+        ));
     }
+    let open = mounts.writable_besides(&mounts.real(writes));
+    Ok(open.map(Path::to_path_buf))
 }
 
 #[cfg(test)]
@@ -406,8 +434,8 @@ mod tests {
         for (i, folder) in SSH_WRITES.iter().enumerate() {
             good += &line(i + 2, folder, "rw", "");
         }
-        let judged = |text: &str| only_own_writes(&Mounts::parse(text).unwrap(), &SSH_WRITES);
-        assert_eq!(judged(&good), Ok(()));
+        let judged = |text: &str| other_writes(&Mounts::parse(text).unwrap(), &SSH_WRITES);
+        assert_eq!(judged(&good), Ok(None));
         // The unit closes the folder that a link names, so a changed unit has a mount there.
         for folder in [
             "/etc",
@@ -419,14 +447,20 @@ mod tests {
             "/usr",
         ] {
             let with = |options, tag| judged(&format!("{good}{}", line(9, folder, options, tag)));
-            let open = format!("{folder} is not read-only");
-            assert_eq!(with("rw", ""), Err(open));
+            let open = with("rw", "").unwrap();
+            assert_eq!(open, Some(PathBuf::from(folder)));
+            // The fix stops there, and its undo only says so.
+            let why = format!("sandbox_missing: {folder} is not read-only");
+            assert_eq!(closed(open.clone()), Err(why));
+            let line = format!("{folder} is not read-only. The undo goes on");
+            assert_eq!(open.map(note), Some(line));
             let joined = format!("a new mount of the server can arrive in {folder}");
             assert_eq!(with("ro", "master:1 "), Err(joined));
-            assert_eq!(with("ro", ""), Ok(()));
+            assert_eq!(with("ro", ""), Ok(None));
         }
         let open_root = good.replace("/ / ro", "/ / rw");
-        assert_eq!(judged(&open_root), Err("/ is not read-only".to_string()));
+        assert_eq!(judged(&open_root), Ok(Some(PathBuf::from("/"))));
+        assert_eq!(closed(None), Ok(()));
         // systemd puts the folder of the service at the target of a link.
         let dir = std::env::temp_dir().canonicalize().unwrap();
         let dir = dir.join(format!("seawall-writes-{}", std::process::id()));
@@ -436,8 +470,8 @@ mod tests {
         let (link, data) = (dir.join("tmp"), dir.join("data"));
         let mount = line(2, data.to_str().unwrap(), "rw", "");
         let mounts = Mounts::parse(&format!("1 0 0:1 / / ro - ext4 /dev/vda rw\n{mount}")).unwrap();
-        assert_eq!(only_own_writes(&mounts, &[link.to_str().unwrap()]), Ok(()));
-        assert!(only_own_writes(&mounts, &["/tmp"]).is_err());
+        assert_eq!(other_writes(&mounts, &[link.to_str().unwrap()]), Ok(None));
+        assert_eq!(other_writes(&mounts, &["/tmp"]), Ok(Some(data)));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

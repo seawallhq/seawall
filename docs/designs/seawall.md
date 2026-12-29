@@ -340,6 +340,8 @@ seawall-undo-ssh@<plan id>.timer -> seawall-undo-ssh@<plan id>.service   the lim
     So a run of `sshd` in a fix or an undo ends after 120 seconds.
     So `apply` follows each `Include` line before any change, and stops at a place that the service cannot see.
     An undo does not, because it only puts the earlier file back.
+    For the same reason, a mount that systemd did not make read-only stops a fix and not an undo.
+    The undo writes that mount into its journal.
 *   `CAP_BLOCK_SUSPEND` is a mark that lets the fix do nothing here.
     The kernel lets a process look into another one of the same user only when that one has no more capabilities.
     So a service of root without this mark cannot look into the fix.

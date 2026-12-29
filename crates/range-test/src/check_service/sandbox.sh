@@ -85,18 +85,25 @@ ssh TemporaryFileSystem= "TemporaryFileSystem=$(echo "$empty" | sed 's|/run:ro /
 # The undo of an SSH fix answers in its journal only. systemd does not wait for it. back.sh takes the
 # state away.
 state=/var/lib/seawall-target/ssh/seawall-range
-install -d -m 0700 "$state"
-printf '%s' ssh_disable_password_login >"$state/step"
-with undo-ssh BindReadOnlyPaths=/proc
-since=$(date +%s)
-systemctl start seawall-undo-ssh@seawall-range.service
-said=""
-tries=0
-while [ -z "$said" ] && [ "$tries" -lt 60 ]; do
-  sleep 0.5
-  tries=$((tries + 1))
-  said=$(journalctl -u seawall-undo-ssh@seawall-range.service --since "@$since" -o cat --no-pager |
-    grep '^seawall-helper: ' || true)
-done
-echo "undo-ssh: $said"
-[ ! -e "$state/step" ] || echo "undo-ssh: the state is there"
+undo=seawall-undo-ssh@seawall-range.service
+# undo <directive>...: the undo of a plan that changed nothing.
+undo() {
+  install -d -m 0700 "$state"
+  printf '%s' ssh_disable_password_login >"$state/step"
+  with undo-ssh "$@"
+  cursor=$(journalctl -n 1 --show-cursor -o cat --no-pager | sed -n 's/^-- cursor: //p')
+  systemctl start "$undo"
+  said=""
+  tries=0
+  while { [ -z "$said" ] || systemctl --quiet is-active "$undo"; } && [ "$tries" -lt 60 ]; do
+    sleep 0.5
+    tries=$((tries + 1))
+    said=$(journalctl -u "$undo" --after-cursor "$cursor" -o cat --no-pager |
+      grep '^seawall-helper: ' || true)
+  done
+  echo "undo-ssh: $said"
+  if [ -e "$state/step" ]; then echo "undo-ssh: the state is there"; else echo "undo-ssh: the state is gone"; fi
+}
+undo BindReadOnlyPaths=/proc
+# As a mount that systemd cannot close. The undo names it and goes on.
+undo ReadWritePaths=/srv

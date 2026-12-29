@@ -537,6 +537,8 @@ The case then puts the new way in back and checks it as in step 1 of `way-in`, a
     Each must answer `sandbox_missing`.
     It also starts the undo of an SSH fix with all of `/proc`.
     The journal of the undo must have the same answer, and the saved state must still be there.
+    A second undo can write in `/srv`, as after a mount that systemd cannot close.
+    Its journal must name `/srv`, and the undo must go to its end.
 4.  A script tries the calls that reach another process or make one wait.
     It does this in the place of a program that the SSH fix starts.
     It plants the state of an applied SSH plan.

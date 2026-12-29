@@ -298,6 +298,8 @@ fix-ssh: 1 seawall-helper: sandbox_missing: Seccomp
 fix-ssh: 1 seawall-helper: sandbox_missing: /run has another name than the unit gives it
 undo-ssh: seawall-helper: sandbox_missing: /proc has another name than the unit gives it
 undo-ssh: the state is there
+undo-ssh: seawall-helper: /srv is not read-only. The undo goes on
+undo-ssh: the state is gone
 ";
 
 /// What [`REACH_SCRIPT`] prints. A call that the first line refuses, or one of the others allows, has its name

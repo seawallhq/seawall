@@ -276,7 +276,11 @@ mod linux {
             _ => match parse_args(&words) {
                 // The undo runs with the limits of the fix of its kind, also when somebody calls it.
                 Ok(command @ Command::Undo { kind, .. }) => {
-                    let ready = sandbox::check(Service::Fix(kind));
+                    let ready = sandbox::check_undo(kind).map(|open| {
+                        if let Some(line) = open {
+                            let _ = writeln!(err, "{}{line}", helper::PREFIX);
+                        }
+                    });
                     match ready.and_then(|()| machine(Some(kind), true)) {
                         Ok(target) => {
                             perform(Reads::Root, &target, &command, &mut input, &mut out, err)
