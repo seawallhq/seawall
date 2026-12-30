@@ -719,9 +719,9 @@ These limits stay:
 
     Repair the network folder or the host name first. Then run `/usr/local/sbin/seawall-helper reverse <plan id>` as root. This call also waits at most 120 seconds.
 
-    The process that waits for the folder can stay after the call has ended, also after `SIGKILL`. It holds no lock, so other calls and the undo go on. `systemctl list-units 'seawall-fix-ssh@*'` shows its service as `deactivating` or `failed`. The process ends when the folder answers or is unmounted.
+    The process that waits for the folder can stay after the call has ended, also after `SIGKILL`. It holds no lock, so other calls and the undo go on. `systemctl list-units 'seawall-fix-ssh@*' 'seawall-undo-ssh@*'` shows its service as `deactivating` or `failed`. The process ends when the folder answers or is unmounted.
 
-    Each such service counts as one of the 8 calls that the socket takes at the same time. When all 8 are used, a call exits 1, and its message ends with `it closed the connection, so it can be busy`. Unmount the folder, or run `confirm` or `reverse` as root.
+    Each service of the SSH fix that is still `deactivating` counts as one of the 8 calls of the socket. When all 8 are used, a call exits 1, and its message ends with `it closed the connection, so it can be busy`. Unmount the folder, or run `confirm` or `reverse` as root.
 
 A host name in `ListenAddress` needs `/etc/resolv.conf`. When that is a link to another file in `/run` than the two of `systemd-resolved`, the service resolves no name.
 

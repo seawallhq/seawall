@@ -226,6 +226,9 @@ It is a static Rust binary, built for `x86_64` and `aarch64` and checked against
 One recipe in `crates/protocol` describes what each step type changes and how the change is undone, and the helper carries out that recipe ([check_library.md](check_library.md), "The Rust helper").
 It keeps the modes, arguments and exit codes of the shell script it replaced, adds exit 3 and the form `apply cancel` to `apply`, and adds `inspect batch`, `load-tables` and `load-ruleset`.
 `ask` and `serve`, the two ends of "The way in" below, are not in this list.
+`look` is not in it either.
+The helper starts itself with this mode to follow the `Include` lines of the SSH server.
+The mode prints its reason on standard output.
 It has six modes:
 
 *   `inspect <fact> [<argument>...]`: prints one fact from a fixed list on one line, except the facts with several lines.
@@ -348,14 +351,14 @@ seawall-undo-ssh@<plan id>.timer -> seawall-undo-ssh@<plan id>.service   the lim
     It then reloads the SSH server, but only when `sshd -t` accepts the earlier file in its time.
     `apply` follows each `Include` line before any change, and stops at a place that the service cannot see.
     This look gets at most 15 seconds.
+    An undo does not follow the lines, because it only puts the earlier file back.
+    For the same reason, a mount that systemd did not make read-only stops a fix and not an undo.
+    The undo writes that mount into its journal.
     A read of the SSH configuration can wait for a server on the network, and the kernel cannot always end that wait.
     So the helper makes these two reads in a process of its own, as it runs `sshd`.
     That process has no lock and no other file of the helper open.
     The lock is then free as soon as the helper ends, also when somebody kills it.
     The other process stays until the server answers or the folder is unmounted.
-    An undo does not, because it only puts the earlier file back.
-    For the same reason, a mount that systemd did not make read-only stops a fix and not an undo.
-    The undo writes that mount into its journal.
 *   `CAP_BLOCK_SUSPEND` is a mark that lets the fix do nothing here.
     The kernel lets a process look into another one of the same user only when that one has no more capabilities.
     So a service of root without this mark cannot look into the fix.

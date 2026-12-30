@@ -25,7 +25,9 @@ use protocol::tables::Program;
 /// The `PATH` of every program, the shell helper's.
 pub const PATH: &str = "/usr/sbin:/usr/bin:/sbin:/bin";
 
-/// The file of this program, also when another one is at its path by now.
+/// The file of this program, also when another one is at its path by now. In the service of the SSH
+/// fix, `/proc` has only the folder of the main process. A child of it then opens the link of the
+/// main process, which goes to the same program.
 const THIS_PROGRAM: &str = "/proc/self/exe";
 
 /// The time between two looks at a program with a time limit.
@@ -498,7 +500,15 @@ mod tests {
         assert!(!fsops::lock_is_free(&path("lock")).unwrap());
         // The end of the helper closes its files.
         drop(lock);
-        let free = fsops::lock_is_free(&path("lock")).unwrap();
+        // The lock can outlive the close: a program that another test starts holds a copy of the
+        // descriptor until its `exec`.
+        let start = Instant::now();
+        let is_free = || fsops::lock_is_free(&path("lock")).unwrap();
+        let mut free = is_free();
+        while !free && start.elapsed() < Duration::from_secs(30) {
+            thread::sleep(PAUSE);
+            free = is_free();
+        }
         let still_there = !stays.is_finished();
         std::fs::write(path("end"), "").unwrap();
         let ended = stays.join().unwrap();

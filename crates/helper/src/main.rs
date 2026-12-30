@@ -11,6 +11,8 @@
 //!
 //! `ask <word>...` and `serve <service>` are the two halves of the way in from an SSH key
 //! ([`helper::way_in`]). `ask` exits as the mode behind the socket does, or 4 when the answer was cut.
+//! The helper starts itself with `look` to follow the `Include` lines of the SSH server. This mode
+//! exits 0, or prints its reason on stdout and exits 1.
 //! A call that comes through the sudo rule of an earlier version is refused before its words are read.
 //! Off Linux, it prints one line and exits 64.
 
