@@ -84,7 +84,7 @@ range/down.sh
 | --- | --- |
 | `up.sh` | Starts every machine of `machines.toml`. |
 | `up.sh --distribution <d>[,<d>...]` | Starts the machines of the distributions in a comma-separated list, such as `debian-13` or `debian-12,ubuntu-22.04`. Each entry is a value of `distribution` with a `-` for its blank. The run's `scope.toml` lists only those machines, so run `seawall-range-test` with the same `--distribution` on it. |
-| `up.sh [--distribution <d>[,<d>...]] --planted` | Starts only the `planted` machines, of the listed distributions or of all. On it, run `seawall-range-test` with the same `--distribution` and with `--cases` for cases that need no other machine, such as `firewall-persist,firewall-reload,by-hand`. |
+| `up.sh [--distribution <d>[,<d>...]] --planted` | Starts only the `planted` machines, of the listed distributions or of all. On it, run `seawall-range-test` with the same `--distribution` and with `--cases` for cases that need no other machine, such as `firewall-persist,firewall-reload-idle,by-hand`. |
 | `up.sh --fetch [--distribution <d>[,<d>...]] [--planted]` | Downloads the images that the same start without `--fetch` needs, checks them, and starts nothing. It gets no package list. It needs no helper, so `scripts/check-integration.sh` runs it while the helper builds. |
 | `up.sh --machine <name>` | Starts one machine of `machines.toml`, such as `debian-default`. `seawall-range-test` has no option for a range of one machine. |
 | `up.sh --drift` | Starts the `default` machines from the newest daily images, with the current package archive. "The drift images" describes it. |
