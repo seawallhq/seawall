@@ -702,7 +702,7 @@ The service cannot see every file of the server. These places are out of its sig
 `sshd` skips an `Include` file that it does not find, and says nothing. So `apply` follows each `Include` line before it changes anything. It exits 1 in two cases:
 
 *   A line goes to a place that is out of sight, also when no file is there. The reason starts with `sshd reads "<path>"`. Mount the folder, or move the file to `/etc/ssh`. Then make a new plan.
-*   `apply` cannot follow a line. Examples are a folder that only another account can open, and a network folder that gives no answer for 15 seconds. The reason starts with `the Include lines of sshd cannot be followed`.
+*   `apply` cannot follow a line. Examples are a folder that only another account can open, and a network folder that gives no answer for 15 seconds. The reason starts with `the Include lines of sshd cannot be followed`. Repair or unmount the folder, or take the line out. Then make a new plan.
 
 These limits stay:
 
@@ -718,6 +718,10 @@ These limits stay:
     The undo puts the earlier file back first. When `sshd -t` then fails, the undo exits 2 and does not reload the SSH server. The saved state stays, and the SSH server keeps the setting of the fix. `journalctl -u 'seawall-undo-ssh@*'` shows `sshd -t refused the restored configuration`.
 
     Repair the network folder or the host name first. Then run `/usr/local/sbin/seawall-helper reverse <plan id>` as root. This call also waits at most 120 seconds.
+
+    The process that waits for the folder can stay after the call has ended, also after `SIGKILL`. It holds no lock, so other calls and the undo go on. `systemctl list-units 'seawall-fix-ssh@*'` shows its service as `deactivating` or `failed`. The process ends when the folder answers or is unmounted.
+
+    Each such service counts as one of the 8 calls that the socket takes at the same time. When all 8 are used, a call exits 1, and its message ends with `it closed the connection, so it can be busy`. Unmount the folder, or run `confirm` or `reverse` as root.
 
 A host name in `ListenAddress` needs `/etc/resolv.conf`. When that is a link to another file in `/run` than the two of `systemd-resolved`, the service resolves no name.
 

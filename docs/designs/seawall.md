@@ -348,7 +348,11 @@ seawall-undo-ssh@<plan id>.timer -> seawall-undo-ssh@<plan id>.service   the lim
     It then reloads the SSH server, but only when `sshd -t` accepts the earlier file in its time.
     `apply` follows each `Include` line before any change, and stops at a place that the service cannot see.
     This look gets at most 15 seconds.
-    A read that waits for a server on the network runs in a thread, and the helper goes on without it.
+    A read of the SSH configuration can wait for a server on the network, and the kernel cannot always end that wait.
+    So the helper makes these two reads in a process of its own, as it runs `sshd`.
+    That process has no lock and no other file of the helper open.
+    The lock is then free as soon as the helper ends, also when somebody kills it.
+    The other process stays until the server answers or the folder is unmounted.
     An undo does not, because it only puts the earlier file back.
     For the same reason, a mount that systemd did not make read-only stops a fix and not an undo.
     The undo writes that mount into its journal.

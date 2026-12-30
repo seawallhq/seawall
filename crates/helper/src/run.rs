@@ -25,6 +25,9 @@ use protocol::tables::Program;
 /// The `PATH` of every program, the shell helper's.
 pub const PATH: &str = "/usr/sbin:/usr/bin:/sbin:/bin";
 
+/// The file of this program, also when another one is at its path by now.
+const THIS_PROGRAM: &str = "/proc/self/exe";
+
 /// The time between two looks at a program with a time limit.
 const PAUSE: Duration = Duration::from_millis(10);
 
@@ -130,6 +133,14 @@ pub fn run_or_leave(
         return Err(RunError(io::ErrorKind::TimedOut.into()));
     }
     leave_after(command(program, args, family)?, limit).map_err(RunError)
+}
+
+/// Runs this helper once more with `args`, for at most `limit`, for a read that can wait for a server on the
+/// network. The kernel cannot always end such a wait, also not with SIGKILL. A thread that waits there keeps the
+/// files of its process open, and with them the lock of the helper. The other process has none of them, so
+/// the lock is free as soon as this process ends, however it ends.
+pub fn run_this_or_leave(args: &[&str], limit: Duration) -> Result<Output, RunError> {
+    leave_after(prepared(THIS_PROGRAM, args), limit).map_err(RunError)
 }
 
 fn leave_after(mut command: Command, limit: Duration) -> io::Result<Output> {
@@ -332,14 +343,20 @@ fn command(program: Program, args: &[&str], family: Option<Family>) -> Result<Co
         let why = format!("this system has no known path for {}", program.name());
         RunError(io::Error::new(io::ErrorKind::NotFound, why))
     };
-    let mut command = Command::new(program.path().get(family).ok_or_else(missing)?);
+    let path = program.path().get(family).ok_or_else(missing)?;
+    Ok(prepared(path, args))
+}
+
+/// The command of the program at `path`, with the environment and the folder that [`command`] names.
+fn prepared(path: &str, args: &[&str]) -> Command {
+    let mut command = Command::new(path);
     command
         .args(args)
         .current_dir("/")
         .env_clear()
         .env("PATH", PATH)
         .env("LC_ALL", "C");
-    Ok(command)
+    command
 }
 
 #[cfg(test)]
@@ -347,6 +364,7 @@ mod tests {
     use std::path::Path;
 
     use super::*;
+    use crate::fsops;
 
     #[test]
     fn the_output_keeps_its_bytes_without_trailing_newlines() {
@@ -460,6 +478,33 @@ mod tests {
         let script = "cat; head -c 200000 /dev/zero | tr '\\0' x; exit 3";
         let ended = leave_after(shell(script), wide).unwrap();
         assert_eq!((ended.code, ended.stdout.len()), (Some(3), 200_000));
+    }
+
+    /// The fault: a program that never ends keeps the lock of the helper after the helper has ended.
+    #[test]
+    fn a_program_that_stays_does_not_hold_the_lock() {
+        let folder = std::env::temp_dir().join(format!("helper-stays-{}", std::process::id()));
+        std::fs::create_dir(&folder).unwrap();
+        let path = |name: &str| folder.join(name);
+        let lock = fsops::open_lock(&path("lock")).unwrap();
+        fsops::lock(&lock).unwrap();
+        let mut command = Command::new("/bin/sh");
+        let script = ": >started; while [ ! -e end ]; do sleep 0.05; done";
+        command.args(["-c", script]).current_dir(&folder);
+        let stays = thread::spawn(move || leave_after(command, Duration::from_secs(300)));
+        while !path("started").exists() && !stays.is_finished() {
+            thread::sleep(PAUSE);
+        }
+        assert!(!fsops::lock_is_free(&path("lock")).unwrap());
+        // The end of the helper closes its files.
+        drop(lock);
+        let free = fsops::lock_is_free(&path("lock")).unwrap();
+        let still_there = !stays.is_finished();
+        std::fs::write(path("end"), "").unwrap();
+        let ended = stays.join().unwrap();
+        std::fs::remove_dir_all(&folder).unwrap();
+        assert!(free && still_there);
+        assert!(ended.unwrap().success());
     }
 
     /// `getent` is in `libc-bin`, on every Debian and Ubuntu system.

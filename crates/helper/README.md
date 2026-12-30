@@ -15,6 +15,7 @@ It prints the same values and uses the same exit codes, 0, 1, 2 and 64.
 It adds one exit code: `apply` exits 3 when another run of the helper holds the plan id or its nonce.
 `ask` exits 4 when the answer of a service is cut, so the result is unknown.
 The crate also adds the form `apply cancel` and the modes `load-tables`, `load-ruleset`, `ask` and `serve`.
+The helper starts itself with the mode `look`, and nobody else uses it.
 
 [docs/designs/check_library.md](../../docs/designs/check_library.md), "The Rust helper", gives its interfaces and code rules.
 [crates/xtask](../xtask/README.md) builds the binary for `x86_64` and `aarch64`.
@@ -677,6 +678,8 @@ So `nft -f` on the file itself replaces the table in one transaction.
     For the ruleset and for the listings of the write side, it also captures the standard error.
     `run_within` ends the wait for a program after a time.
     The write side uses it for each run of `sshd`, which can wait for a server on the network.
+    `run_this_within` does the same for the helper itself, for a read of the SSH configuration.
+    A process that never ends then has no lock.
 *   [src/tries.rs](src/tries.rs): the new tries of a listing of `nft`, for the facts and for the write side, and of the delete of a table.
     It starts no program.
 *   [src/fsops.rs](src/fsops.rs): all file access of both sides, with the owner and mode checks and the lock.

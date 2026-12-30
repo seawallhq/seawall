@@ -15,10 +15,10 @@
 use std::cell::Cell;
 use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
-use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
 
+use protocol::EXIT_CANNOT;
 use protocol::facts::Fact;
 use protocol::parse::approvers::ApproversError;
 use protocol::parse::passwd_shadow::Letter;
@@ -60,7 +60,7 @@ const SSHD_WAIT: Duration = Duration::from_secs(120);
 /// After that, only the stop of the timer is left. When the service ends there, the timer undoes the plan
 /// once more, which changes nothing.
 const SSHD_WAIT_IN_A_FIX: Duration = Duration::from_secs(25);
-/// The longest time of the look at the `Include` lines, which reads files itself and starts no program.
+/// The longest time of the look at the `Include` lines, which runs in a process of its own ([`LOOK`]).
 const LOOK_WAIT: Duration = Duration::from_secs(15);
 
 /// What the write modes need from the machine, the checks of a signed plan included.
@@ -253,12 +253,10 @@ impl Target for RealTarget {
         let value = match self.time_for(fact) {
             None => inspect::run_on(&self.host, fact, argument.as_slice()).ok(),
             Some(limit) => {
-                let host = host_with(self.limited, limit);
-                let argument = argument.map(str::to_string);
-                in_time(limit, move || {
-                    inspect::run_on(&host, fact, argument.as_slice()).ok()
-                })
-                .flatten()
+                let mut words = vec!["inspect", fact.name()];
+                words.extend(argument);
+                let read = run::run_this_or_leave(&words, limit).ok();
+                read.filter(Output::success).map(|value| value.text())
             }
         };
         value.unwrap_or_default()
@@ -274,17 +272,7 @@ impl Target for RealTarget {
 
     fn ssh_config_in_sight(&self) -> Result<(), String> {
         match self.limited {
-            Some(Kind::Ssh) => {
-                let host = host_with(self.limited, SSHD_WAIT_IN_A_FIX);
-                in_time(LOOK_WAIT, move || inspect::ssh_config_in_sight(&host)).unwrap_or_else(
-                    || {
-                        Err(format!(
-                            "the Include lines of sshd cannot be followed: no answer in {} seconds",
-                            LOOK_WAIT.as_secs()
-                        ))
-                    },
-                )
-            }
+            Some(Kind::Ssh) => judge_look(run::run_this_or_leave(&[LOOK], LOOK_WAIT)),
             _ => Ok(()),
         }
     }
@@ -337,17 +325,31 @@ fn host_with(limited: Option<Kind>, sshd_wait: Duration) -> RealHost {
     host
 }
 
-/// The result of `read`, or `None` when it takes longer than `limit`. Nothing in the process can end a read
-/// that waits for a server on the network. So it runs in a thread, and the helper goes on without it. The
-/// kernel ends the thread with the process, also in such a wait on NFS or FUSE.
-fn in_time<T: Send + 'static>(
-    limit: Duration,
-    read: impl FnOnce() -> T + Send + 'static,
-) -> Option<T> {
-    let (sender, receiver) = mpsc::channel();
-    let started = thread::Builder::new().spawn(move || sender.send(read()));
-    started.ok()?;
-    receiver.recv_timeout(limit).ok()
+/// The mode of the helper with which an `apply` in the service of the SSH fix looks at the `Include` lines. Only
+/// the helper itself uses it.
+pub const LOOK: &str = "look";
+
+/// Does the work of [`LOOK`], in the process that [`Target::ssh_config_in_sight`] starts.
+pub fn look() -> Result<(), String> {
+    inspect::ssh_config_in_sight(&RealHost::limited())
+}
+
+/// The result of a run of [`LOOK`], which exits 0, or prints its reason and exits 1.
+fn judge_look(run: Result<Output, RunError>) -> Result<(), String> {
+    let why = match run {
+        Ok(output) if output.success() => return Ok(()),
+        Ok(output) if output.code == Some(EXIT_CANNOT) && !output.stdout.is_empty() => {
+            return Err(output.text());
+        }
+        Ok(_) => "the look failed".to_string(),
+        Err(RunError(e)) if e.kind() == std::io::ErrorKind::TimedOut => {
+            format!("no answer in {} seconds", LOOK_WAIT.as_secs())
+        }
+        Err(e) => format!("the look did not start: {e}"),
+    };
+    Err(format!(
+        "the Include lines of sshd cannot be followed: {why}"
+    ))
 }
 
 /// Does what a service asked its guard for ([`way_in::guard_call`]), as root with every right. The guard
@@ -884,15 +886,22 @@ mod tests {
         assert!(other.unwrap().success());
     }
 
-    /// The fault: a file on a server that gives no answer holds `apply` until systemd ends the service.
+    /// The fault: `apply` goes on after a look that gave no result.
     #[test]
-    fn a_read_with_no_answer_does_not_hold_the_helper() {
-        let never = || -> u8 {
-            loop {
-                thread::park();
-            }
+    fn only_a_look_that_ends_well_lets_apply_go_on() {
+        let ended = |code, text: &str| judge_look(Ok(Output::new(code, text.into())));
+        let failed = |kind: std::io::ErrorKind| judge_look(Err(RunError(kind.into())));
+        let cannot = |why: &str| {
+            let start = "the Include lines of sshd cannot be followed: ";
+            Err(format!("{start}{why}"))
         };
-        assert_eq!(in_time(Duration::from_millis(50), never), None);
-        assert_eq!(in_time(Duration::from_secs(300), || 7), Some(7));
+        assert_eq!(ended(Some(0), ""), Ok(()));
+        assert_eq!(ended(Some(1), "why\n"), Err("why".to_string()));
+        for (code, text) in [(Some(1), ""), (Some(64), "why"), (None, "why")] {
+            assert_eq!(ended(code, text), cannot("the look failed"));
+        }
+        let late = failed(std::io::ErrorKind::TimedOut);
+        assert_eq!(late, cannot("no answer in 15 seconds"));
+        assert!(failed(std::io::ErrorKind::NotFound).is_err());
     }
 }

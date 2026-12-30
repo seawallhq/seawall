@@ -277,6 +277,13 @@ mod linux {
                 way_in::ask(&front, words, &mut input, &mut out, err, local)
             }
             Some((&"serve", words)) => serve(words, err),
+            Some((&runner::LOOK, [])) => match runner::look() {
+                Ok(()) => EXIT_OK,
+                Err(why) => {
+                    let _ = writeln!(out, "{why}").and_then(|()| out.flush());
+                    EXIT_CANNOT
+                }
+            },
             _ => match parse_args(&words) {
                 // The undo runs with the limits of the fix of its kind, also when somebody calls it.
                 Ok(command @ Command::Undo { kind, .. }) => {

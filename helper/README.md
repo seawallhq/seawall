@@ -8,7 +8,7 @@ The one for the firewall fix runs it as `seawall-fix-firewall` with only `CAP_NE
 
 The helper is a static Rust binary, one for each architecture: `seawall-helper-x86_64` and `seawall-helper-aarch64`. Its source is [crates/helper](../crates/helper/README.md), and "The Rust helper" in [docs/designs/check_library.md](../docs/designs/check_library.md) gives its design.
 
-It has the modes `inspect`, `apply`, `confirm`, `reverse`, `load-tables` and `load-ruleset`, and [install.md](install.md) lists their arguments and exit codes. The modes `ask` and `serve` are the two ends of the way in, which "The way in" there describes.
+It has the modes `inspect`, `apply`, `confirm`, `reverse`, `load-tables` and `load-ruleset`, and [install.md](install.md) lists their arguments and exit codes. The modes `ask` and `serve` are the two ends of the way in, which "The way in" there describes. The helper starts itself with the mode `look`, to follow the `Include` lines of the SSH server.
 
 The undo timers of the SSH fix and the firewall fix run the mode `undo`.
 
