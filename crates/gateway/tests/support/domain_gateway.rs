@@ -7,6 +7,8 @@
 
 #[path = "fake_lookup.rs"]
 mod fake_lookup;
+#[path = "whole_lines.rs"]
+mod whole_lines;
 
 use std::collections::VecDeque;
 use std::fs;
@@ -28,6 +30,7 @@ use tokio::sync::mpsc;
 use tokio::time::timeout;
 
 pub use fake_lookup::{Call, FakeLookup};
+pub use whole_lines::whole_lines;
 
 /// How long a test waits for something that must happen.
 pub const PATIENCE: Duration = Duration::from_secs(20);
@@ -60,7 +63,7 @@ pub fn scope(domains: &[&str]) -> String {
 pub struct Folder(PathBuf);
 
 impl Folder {
-    fn new() -> Self {
+    pub fn new() -> Self {
         static COUNTER: AtomicUsize = AtomicUsize::new(0);
         let n = COUNTER.fetch_add(1, Ordering::SeqCst);
         let path = std::env::temp_dir().join(format!("gd-{}-{n}", std::process::id()));
@@ -188,7 +191,7 @@ impl Gateway {
 
     /// The lines of the record.
     pub fn lines(&self) -> Vec<Value> {
-        evidence::read_all(self.record()).expect("the record")
+        whole_lines(PATIENCE, || evidence::read_all(self.record())).expect("the record")
     }
 
     /// The fields of the lines that a caller of the record reads: without the ones that every line

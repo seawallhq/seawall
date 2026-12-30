@@ -318,7 +318,9 @@ The plan ids are `guard-ssh-`, `guard-account-` and `guard-fw-`, each with 16 he
 The record holds no line of it.
 The guard delay is longer than a reboot, so the timer cannot be what removed the rule.
 For each reboot, the case reads `/proc/sys/kernel/random/boot_id` through the admin channel and runs `systemctl --no-block reboot`.
+It waits at most 3 seconds for the answer to that call, because the guest agent can stop before it answers.
 It then waits up to 180 seconds for a new boot id and for the planted listener.
+During this wait, each read of the boot id ends after at most 5 seconds, and the case then reads again.
 A machine that does not come back fails the case.
 
 When one machine fails, the others still run to their end.
@@ -492,7 +494,10 @@ Each step below runs through the admin channel, unless it names SSH.
 5.  A Perl script opens and closes 300 connections to `check.sock` within 2 seconds.
     The next call must get an answer within 30 seconds, and the socket must be active.
 
-`way-in-cut` runs on each planted machine:
+`way-in-cut` runs on all planted machines at the same time.
+A failure on one machine does not stop the others.
+The message of the case has the error of each failed machine.
+On each machine:
 
 1.  A transient unit holds the lock of the helper.
 2.  The case sends a signed `apply ssh_disable_password_login` with a guard delay of 30 seconds over SSH.
@@ -508,7 +513,13 @@ The case then puts the new way in back and checks it as in step 1 of `way-in`, a
 
 ## The case of the check service
 
-`check-service` runs on every machine of the chosen distributions, through the admin channel:
+`check-service` runs on every machine of the chosen distributions at the same time, through the admin channel.
+A failure on one machine does not stop the others.
+The message of the case has the error of each failed machine.
+Each line in the log names its machine.
+The last line of each machine gives the time of its longest script.
+A script that takes more than 60 seconds fails the case.
+On each machine:
 
 1.  A script closes some files and folders that a fact reads, and plants a value in each.
     One of the closed files is behind a link, and one is an sshd drop-in of mode 0600.
