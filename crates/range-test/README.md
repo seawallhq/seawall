@@ -64,8 +64,11 @@ Without `--case`, the program runs every case but `validation`, in this order:
 11. `feed-service`
 12. `verify-chain`
 
-Each case ends before the next one starts, except `setup` and `feed-service`.
-When a run has both, they run at the same time: `setup` uses only the planted machines and `feed-service` only the clean ones.
+Each case ends before the next one starts.
+Only a run with `--cases` that has both `setup` and `feed-service` runs these two at the same time.
+The legs of a pull request and of the merge queue get such a list.
+The daily run and the run before a release get none, so their cases run one at a time.
+The two share no machine: `setup` uses only the planted machines and `feed-service` only the clean ones.
 Neither one uses the gateway of the range host or a record of the run.
 Both run to their end, also when the other one fails, and the log has one `ok` or `FAIL` line for each.
 The last line names the first failed case in the order above.
@@ -1165,6 +1168,7 @@ On each machine, it checks these things in order:
 
 The case has 6 minutes on each machine.
 Step 9 gets the time that is left, and does not start when that is less than 90 seconds.
+Beside `setup`, the machine can be slower, so step 9 then always starts and gets at least 90 seconds.
 At its end, also after a failure, the case removes everything that it installed.
 The log has the seconds that each machine took.
 

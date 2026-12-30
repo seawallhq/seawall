@@ -57,7 +57,7 @@
 //! *   `verify-chain`: the export of both records of the run and `scripts/verify_chain.py` on
 //!     each.
 //!
-//! The cases run one after the other, except the two of [`BESIDE`], which run at the same time.
+//! The cases run one after the other. Only in a run with `--cases`, the two of [`BESIDE`] run at the same time.
 //!
 //! `--group` runs one half of the cases: `checks` or `restarts` ([`Group`]). `--cases` runs the cases of a list, for
 //! a change that cannot affect the others, and prints one line for each case that it leaves out.
@@ -312,17 +312,19 @@ fn left_out(case: &str, named: Option<&str>) -> Option<String> {
         .then(|| "a run of every case leaves it out. To run it, add --case copy-shelf".to_string())
 }
 
-/// Two cases that run at the same time when a run has both. `setup` uses only the planted machines and
-/// `feed-service` only the clean ones, both through the admin channel of each machine. Neither one sends a
-/// request to the gateway of the range host, writes to a record or opens a port there.
+/// Two cases that run at the same time in a run with `--cases` that has both. `setup` uses only the planted
+/// machines and `feed-service` only the clean ones, both through the admin channel of each machine. Neither
+/// one sends a request to the gateway of the range host, writes to a record or opens a port there.
 const BESIDE: [&str; 2] = ["setup", "feed-service"];
 
-/// The steps of a run: each case alone, in order, but the two of [`BESIDE`] together.
-fn steps(cases: &[&'static str]) -> Vec<Vec<&'static str>> {
+/// The steps of a run: each case alone, in order. With `divided`, the two of [`BESIDE`] are one step. Only a run
+/// with `--cases` is divided: the integration check gives a list to the legs of a pull request and of the merge
+/// queue. The daily run and the run before a release have no list, so their cases run one at a time.
+fn steps(cases: &[&'static str], divided: bool) -> Vec<Vec<&'static str>> {
     let mut steps: Vec<Vec<&'static str>> = Vec::new();
     for &case in cases {
         match steps.last_mut() {
-            Some(last) if *last == BESIDE[..1] && case == BESIDE[1] => last.push(case),
+            Some(last) if divided && *last == BESIDE[..1] && case == BESIDE[1] => last.push(case),
             _ => steps.push(vec![case]),
         }
     }
@@ -378,6 +380,8 @@ struct Args {
     cases: Vec<&'static str>,
     /// The cases that `--cases` leaves out.
     left: Vec<&'static str>,
+    /// Whether `--cases` is given, see [`steps`].
+    divided: bool,
     /// The case of `--case`, when given.
     named: Option<&'static str>,
     /// The folder of the call lines of `signed-plans`, when given.
@@ -515,6 +519,7 @@ fn parse_args(args: &[String]) -> Result<Args, String> {
         run: PathBuf::from(run),
         cases,
         left,
+        divided: list.is_some(),
         named,
         out: out.map(PathBuf::from),
         export: export.map(PathBuf::from),
@@ -1376,7 +1381,7 @@ fn machines(args: &[String]) {
     for case in &args.left {
         println!("range-test: left out: {case}");
     }
-    for step in steps(&args.cases) {
+    for step in steps(&args.cases, args.divided) {
         if let Some(why) = left_out(step[0], args.named) {
             println!("skip {}: {why}", step[0]);
             continue;
@@ -2114,7 +2119,7 @@ mod linux {
             let ctx = &*ctx;
             let (first, second) = tokio::join!(
                 crate::setup::linux::setup(ctx),
-                crate::feed_service::linux::feed_service(ctx)
+                crate::feed_service::linux::feed_service(ctx, true)
             );
             return vec![first, second];
         }
@@ -2172,7 +2177,7 @@ mod linux {
             "hardware-keys-only" => hardware_keys_only(ctx).await,
             "copy-shelf" => shelf::linux::copy_shelf(ctx).await,
             "setup" => setup::linux::setup(ctx).await,
-            "feed-service" => feed_service::linux::feed_service(ctx).await,
+            "feed-service" => feed_service::linux::feed_service(ctx, false).await,
             "verify-chain" => verify_chain(ctx, args.export.as_deref()),
             other => Err(format!("no code for the case {other}")),
         }
@@ -2655,12 +2660,12 @@ mod tests {
             &["feed-service"],
             &[],
         ] {
-            assert_eq!(steps(cases).concat(), cases);
-            for step in steps(cases) {
+            assert_eq!(steps(cases, true).concat(), cases);
+            for step in steps(cases, true) {
                 assert!(step.len() == 1 || step == BESIDE, "{step:?}");
             }
         }
-        let pairs = |cases: &[&'static str]| steps(cases).contains(&BESIDE.to_vec());
+        let pairs = |cases: &[&'static str]| steps(cases, true).contains(&BESIDE.to_vec());
         assert!(pairs(&CASES) && pairs(&CHECKS) && pairs(&["build", "setup", "feed-service"]));
         assert!(!pairs(&RESTARTS) && !pairs(&["setup", "verify-chain", "feed-service"]));
         assert!(!pairs(&["feed-service", "setup"]));
@@ -2680,6 +2685,24 @@ mod tests {
             roles(include_str!("feed_service.rs")),
             [false, true, false, false]
         );
+    }
+
+    /// Fault: the daily run or the run before a release, which give no list of cases, run two cases at the same
+    /// time.
+    #[test]
+    fn only_a_run_with_a_list_has_two_cases_at_once() {
+        let steps_of = |words: &str| {
+            let words: Vec<&str> = words.split(' ').collect();
+            let args = parse_args(&strings(&words)).unwrap();
+            steps(&args.cases, args.divided)
+        };
+        let every = steps_of("--run /r --built /b --export /e --out /o --distribution debian-13");
+        assert_eq!(every, CASES.map(|case| vec![case]));
+        for alone in ["--run /r --case setup", "--run /r --case feed-service"] {
+            assert!(steps_of(alone).iter().all(|step| step.len() == 1));
+        }
+        let some = steps_of("--run /r --cases build,way-in,setup,feed-service");
+        assert_eq!(some, [&["build"][..], &["way-in"], &BESIDE]);
     }
 
     /// Faults: a failure of one of two cases side by side gets the name of the other one, hides it, or passes.
