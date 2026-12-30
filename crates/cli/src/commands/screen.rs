@@ -774,6 +774,25 @@ mod tests {
         }
     }
 
+    /// The row comes from the recipe, whose checksum the approver signs, and not from another look
+    /// at the table. The helper performs no step type with a table yet, so the block and the recipe
+    /// are put together here, with the text of another entry in the recipe.
+    #[test]
+    fn what_can_go_wrong_is_the_text_of_the_recipe() {
+        let [mut block, ..] = blocks();
+        let plan = PlanId::new(ID).unwrap();
+        let by_hand = ByHand::new(&block).unwrap();
+        let mut recipe = Recipe::of_block(&block).unwrap();
+        block.step = StepType::SysctlSet;
+        block.args = vec!["net.ipv4.ip_forward-0".into()];
+        let other = StepType::SysctlSet.worst_effect(&["kernel.sysrq-176"]);
+        recipe.worst_effect = other.unwrap();
+        let rows = entries(&block, &recipe, &plan, "", &by_hand, &Unsigned::default());
+        let row = rows.iter().find(|row| row.label == "Can go wrong").unwrap();
+        assert_eq!(row.text, recipe.worst_effect);
+        assert_eq!(row.source, Source::Recipe);
+    }
+
     /// A screen that a person did not see whole, or an answer that did not come, decides nothing.
     #[test]
     fn a_screen_that_breaks_off_asks_nothing() {

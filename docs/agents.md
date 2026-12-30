@@ -920,7 +920,7 @@ The fix card has these rows:
 | `Changes` | Each action of the fix, in the order of the helper, with the text of each file and of the firewall rules. The row leaves out the checks that the helper makes first, because they change nothing. For the same reason, it leaves out the look at the firewall table at the confirmation. It also leaves out what the helper keeps for its own work, such as its locks and the used nonce. Some of these files and folders stay after an undo. With an undo timer, a second part says what the helper does after the gateway confirms the fix |
 | `Rights` | What somebody who controls the fix can do. For the account fix, that the helper runs as root with no other limit today. For the SSH fix, that a service holds it to the folders and capabilities of the card. It also says that this fix stays as strong as root. For the firewall fix, that a service with an account of its own holds it to them |
 | `Folders`, `Capabilities` | The folders in which the fix writes, and the capabilities that it has. A fix with no capability has no row `Capabilities`. The one of the SSH fix lets it do nothing: it keeps other services from looking into this one |
-| `Can go wrong` | The worst effect of the step |
+| `Can go wrong` | The worst effect of the step in the row `Step`. When the step names a setting, it is the worst effect of that exact setting |
 | `Before` | What the person makes sure of before the approval |
 | `After` | The health checks of the plan, and what happens when they pass and when one fails |
 | `Undo` | Who takes the change back later, with which command, and what comes back. Then until when that command works, and the command for root on the server after a restart of the gateway. The firewall fix also names the folder that stays after an undo |
@@ -2676,7 +2676,10 @@ The answer is:
 
 `block` and `block_sha256` are those of the `fix_plan` answer.
 `card.health` lists the health checks in the plan's order, `tcp_connect` with its port and `fact_value` with its fact and words.
-`card.worst_effect` is the step type's worst effect.
+`card.worst_effect` is the worst effect of the step with its words.
+When the step names a setting, it is the worst effect of that exact setting.
+`seawall fix approve` does not show this value.
+It shows its own text, which the recipe checksum in the signed block covers.
 `not_after` is the plan's expiry, the `not-after` time of the block.
 `found_at` is that of the `fix_plan` answer, and the block does not hold it.
 It is null for a plan that the recovery at start kept.

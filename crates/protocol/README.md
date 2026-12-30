@@ -47,7 +47,7 @@ The helper runs the programs of the program table, reads the files and passes th
     `verify_in` does the same for the bytes of any namespace.
     A domain state has the namespace `seawall-domain`, and a copy plan has `seawall-copy`.
     The module also gives the fingerprint of a public key of any type, which the helper compares with a block's `host-key`.
-*   [src/steps.rs](src/steps.rs): `STEP_TYPES`, `IMPLEMENTED_STEPS` and `StepType`, with the form of each step's words, its health types and its worst effect.
+*   [src/steps.rs](src/steps.rs): `STEP_TYPES`, `IMPLEMENTED_STEPS` and `StepType`, with the form of each step's words, its health types and the worst effect of the step with its words.
     `StepType::implemented` finds only a step type that the helper performs, so every part that takes a step type by its name refuses the others.
     Also `HEALTH_TYPES` and `HealthType`.
 *   [src/recipe.rs](src/recipe.rs): the `Recipe` of each step type that the helper performs.
@@ -70,6 +70,7 @@ The helper runs the programs of the program table, reads the files and passes th
     It refuses every other text, so the file cannot add an option or a second key.
 *   [src/tables.rs](src/tables.rs): the closed tables of the step types and of the facts, the account and `listening` tables, and `Program`, the programs that the helper runs, each with its absolute path in each family.
     Each entry of a step type's table is a name, and its doc comment says the worst that the entry can do.
+    The fix card shows the text of that comment.
     It also holds the closed lists of the file reader (`reader_gives` and `META_FOLDERS`) and of the SSH reader (`ssh_reader_gives` and `SSH_META_FOLDERS`).
     `PARTS` names the parts of Seawall on a target with their sockets, for the fact `parts` and for [crates/setup](../setup/README.md).
     `needs_root` with `ROOT_FACTS` holds the facts that the check service gets from the root service.
