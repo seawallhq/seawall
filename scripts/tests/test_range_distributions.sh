@@ -7,7 +7,9 @@
 #
 # It also runs the loop of .github/workflows/copies.yml that leaves only the default machines, on a copy of range/.
 #
-# check.sh runs this test when one of these changes: range/up.sh range/machines.toml range/scope.toml range/plants.toml
+# It also runs --fetch as the whole script, with stand-ins for the tools of the host, on a copy of range/ and helper/.
+#
+# check.sh runs this test when one of these changes: range/ helper/
 set -uo pipefail
 
 # Inside the pre-push hook, the GIT_* variables point at the real repository.
@@ -130,6 +132,62 @@ SEAWALL_RANGE_DIR="$work" SEAWALL_RANGE_MACHINES="$work/machines.toml" \
 [ "$rc" -eq 1 ] || fail "a misspelled key of an image: exit $rc, not 1"
 [ "$(cat "$work/err")" = "up.sh: $work/machines.toml: [image.ubuntu] has the unknown key codenam" ] ||
   fail "a misspelled key of an image: the message does not name the image and the key"
+
+# --fetch, as the whole script with stand-ins for the tools of the host. The copy of the script takes a file of the test
+# for /dev/kvm, and the copy of the machines file has the checksum of what the stand-in curl writes. The name of the
+# range folder is short, because up.sh puts Unix sockets in it.
+mkdir -p "$work/host/bin" "$work/host/range" "$work/d"
+cp -R "$root/helper" "$work/host/helper"
+cp "$root"/range/*.sh "$root"/range/*.toml "$work/host/range/"
+: >"$work/host/kvm"
+sed "s|/dev/kvm|$work/host/kvm|g" "$root/range/up.sh" >"$work/host/range/up.sh"
+echo "an image" >"$work/host/image"
+if command -v sha256sum >/dev/null 2>&1; then
+  image_sum="$(sha256sum "$work/host/image" | cut -d ' ' -f 1)"
+else
+  image_sum="$(shasum -a 256 "$work/host/image" | cut -d ' ' -f 1)"
+  printf '#!/bin/sh\nexec shasum -a 256 "$@"\n' >"$work/host/bin/sha256sum"
+fi
+sed "s/^sha256 = .*/sha256 = \"$image_sum\"/" "$root/range/machines.toml" >"$work/host/range/machines.toml"
+# shellcheck disable=SC2016 # The variables are those of the stand-ins.
+for tool in qemu-system-x86_64 qemu-img mkfs.vfat mcopy ss setsid cargo ssh ssh-keygen; do
+  printf '#!/bin/sh\necho "%s $*" >>"$STUB_CALLS"\nexit 1\n' "$tool" >"$work/host/bin/$tool"
+done
+printf '#!/bin/sh\nshift\nexec "$@"\n' >"$work/host/bin/timeout"
+cat >"$work/host/bin/curl" <<'EOF'
+#!/bin/sh
+echo "curl $*" >>"$STUB_CALLS"
+[ -z "${STUB_CURL_FAILS:-}" ] || exit 22
+while [ "$#" -gt 1 ]; do
+  [ "$1" != -o ] || cp "$STUB_IMAGE" "$2"
+  shift
+done
+EOF
+chmod +x "$work/host/bin"/*
+# fetches <want exit> <want downloads> [<env assignment> ...]: up.sh --fetch for the planted machine of Debian 13.
+fetches() {
+  local want_rc=$1 want=$2 rc=0 got
+  shift 2
+  : >"$work/host/calls"
+  env PATH="$work/host/bin:$PATH" STUB_CALLS="$work/host/calls" STUB_IMAGE="$work/host/image" \
+    SEAWALL_RANGE_DIR="$work/d" SEAWALL_RANGE_MACHINES="$work/host/range/machines.toml" \
+    SEAWALL_RANGE_OVMF_CODE="$work/host/image" SEAWALL_RANGE_OVMF_VARS="$work/host/image" SEAWALL_RANGE_HELPER= "$@" \
+    sh "$work/host/range/up.sh" --fetch --distribution debian-13 --planted >"$work/out" 2>"$work/err" || rc=$?
+  [ "$rc" -eq "$want_rc" ] || fail "up.sh --fetch $*: exit $rc, not $want_rc: $(cat "$work/err")"
+  # The question for the device loader is the only other call.
+  got="$(grep -v '^qemu-system-x86_64 -device help$' "$work/host/calls" | sed 's/^curl .* //' | tr '\n' ' ')"
+  [ "$got" = "$want" ] || fail "up.sh --fetch $*: the calls are '$got', not '$want'"
+  got="$(cd "$work/d" && find . -type f -o -name 'run*' | sort | tr '\n' ' ')"
+  [ "$got" = "${image_there:-}" ] || fail "up.sh --fetch $*: the range folder has '$got', not '${image_there:-}'"
+}
+image_url="$(sed -n '/^\[image.debian\]$/,/^sha256/s/^url = "\(.*\)"$/\1/p' "$root/range/machines.toml")"
+image_there=""
+fetches 1 "$image_url " STUB_CURL_FAILS=1
+image_there="./images/debian-$(printf %.12s "$image_sum").qcow2 "
+fetches 0 "$image_url "
+cmp -s "$work/host/image" "$work/d/${image_there% }" || fail "up.sh --fetch wrote another image"
+# The image is there and is only checked.
+fetches 0 ""
 
 # The jobs shelf of copies.yml: the loop leaves the machines that the jobs name, and range/up.sh takes the two files.
 # The unknown name for --machine ends the script after its comparison of the files, before the checks of the host.

@@ -13,8 +13,8 @@
 #                                          start only the planted machines, of these distributions or of all,
 #                                          for the cases of seawall-range-test that need no other
 #   up.sh --fetch [--distribution <d>[,<d>...]] [--planted]
-#                                          download the images and the package lists that the same start without
-#                                          --fetch needs, and start nothing. It needs no helper
+#                                          download the images that the same start without --fetch needs, and
+#                                          start nothing. It needs no helper
 #   up.sh --machine <name>                 start this one machine of the machines file, such as
 #                                          debian-default
 #   up.sh --drift                          start the default machines, each from the newest daily build of its
@@ -753,10 +753,7 @@ else
   done
 fi
 
-if [ -n "$fetch" ]; then
-  get_lists
-  exit 0
-fi
+[ -z "$fetch" ] || exit 0
 
 # ---------------------------------------------------------------------------------------
 # 3. The run's keys and plant scripts. From the first change to the range on, any failure, HUP,
