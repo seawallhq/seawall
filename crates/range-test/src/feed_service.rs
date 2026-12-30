@@ -270,7 +270,7 @@ pub mod linux {
 
     /// `feed-service`: on the clean machine of each chosen distribution, all at the same time. At its end,
     /// also after a failure, it removes what it made.
-    pub async fn feed_service(ctx: &mut Ctx) -> Result<Outcome, String> {
+    pub async fn feed_service(ctx: &Ctx) -> Result<Outcome, String> {
         let files = files(ctx)?;
         let mut set = JoinSet::new();
         for machine in ctx.of(&[Role::Clean]) {

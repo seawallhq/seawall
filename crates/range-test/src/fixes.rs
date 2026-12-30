@@ -1164,13 +1164,14 @@ pub mod linux {
         approval: Value,
         /// The fact before the plan.
         before: Vec<u8>,
-        undo: (String, Part),
-        since: String,
+        /// The commands that `seawall fix manual` prints: their title, the change and its undo.
+        title: String,
+        change: Vec<Part>,
+        undo: Part,
     }
 
-    /// Plans the fix of the check, signs its block, declines it, and makes the change with the
-    /// commands that `seawall fix manual` then prints. The approval is refused, and the next check is
-    /// clean and says that Seawall did not make the change.
+    /// Plans the fix of the check, signs its block and declines it. The approval is refused, and `seawall
+    /// fix manual` prints the commands of the plan.
     async fn decline_one(
         ctx: &Ctx,
         case: &Persist<'_>,
@@ -1213,7 +1214,21 @@ pub mod linux {
             return Err(format!("fix manual of {id} prints another text"));
         }
         let undo = commands.parts.pop().ok_or("a text with no part")?;
-        case.paste(&commands.title, &commands.parts).await?;
+        Ok(DeclinedPlan {
+            check,
+            id,
+            approval,
+            before,
+            title: commands.title,
+            change: commands.parts,
+            undo,
+        })
+    }
+
+    /// After the printed commands, the next check is clean and says that Seawall did not make the change:
+    /// since when.
+    fn changed_by_hand(ctx: &Ctx, machine: &str, plan: &DeclinedPlan) -> Result<String, String> {
+        let check = plan.check;
         let out = ctx.seawall(&["check", "--target", machine])?;
         // The other checks can still give findings.
         out.expect_exit(&[0, 1])?;
@@ -1223,72 +1238,112 @@ pub mod linux {
                 "{machine} {check} is {state} after the printed commands, not clean"
             ));
         }
-        let since = not_changed_since(&out.json, machine, check, &id)?;
-        Ok(DeclinedPlan {
-            check,
-            id,
-            approval,
-            before,
-            undo: (commands.title, undo),
-            since,
-        })
+        not_changed_since(&out.json, machine, check, &plan.id)
     }
 
-    /// `decline`: for each reversible check and planted machine, [`decline_one`]. After a restart of the
-    /// gateway, each approval is refused again, and a check still says since when the finding is
-    /// gone, which the gateway reads from its record. The printed undo then brings back each fact. The
-    /// decline goes to the socket, because `fix decline` needs a terminal.
+    /// The printed undo of each plan on one machine brings back its fact, and nothing is left.
+    async fn undo_by_hand(
+        case: &Persist<'_>,
+        plans: &[(DeclinedPlan, String)],
+    ) -> Result<(), String> {
+        for (plan, _) in plans {
+            case.paste(&plan.title, std::slice::from_ref(&plan.undo))
+                .await?;
+            let now = case.reader.fact(case.machine, plan.check).await?;
+            if now != plan.before {
+                return Err(format!(
+                    "{} {} is {:?} after the printed undo of {}, not {:?}",
+                    case.machine,
+                    fact_of(plan.check),
+                    shown(&now),
+                    plan.id,
+                    shown(&plan.before)
+                ));
+            }
+        }
+        case.nothing_left("after the printed undo").await
+    }
+
+    /// `decline`: for each reversible check and planted machine, [`decline_one`], the change with the
+    /// printed commands and [`changed_by_hand`]. After a restart of the gateway, each approval is refused
+    /// again, and a check still says since when the finding is gone, which the gateway reads from its
+    /// record. The printed undo then brings back each fact. The decline goes to the socket, because `fix
+    /// decline` needs a terminal.
+    ///
+    /// The printed commands run on all machines at the same time. They use only the admin channel and the SSH
+    /// port of their own machine. The machines share the gateway and its record, so every request to the
+    /// gateway comes between these steps, for one machine after the other.
     pub async fn decline(ctx: &mut Ctx) -> Result<Outcome, String> {
         let reader = Reader::new(ctx)?;
         let write_key = load_key(&ctx.run, Account::Write)?;
-        for (machine, _) in &planted(ctx) {
-            let case = Persist::new("decline", &ctx.run, &reader, machine, &write_key)?;
-            ctx.gateway(fix_spec(ctx, "gateway-main")?)?;
-            let mut declined = Vec::new();
-            for r in &REVERSIBLE {
-                declined.push(
-                    decline_one(ctx, &case, r.check)
+        let machines = planted(ctx);
+        let cases = machines
+            .iter()
+            .map(|(machine, _)| Persist::new("decline", &ctx.run, &reader, machine, &write_key))
+            .collect::<Result<Vec<Persist>, String>>()?;
+        // The plans of each machine, each with the time since when its finding is gone.
+        let mut declined: Vec<Vec<(DeclinedPlan, String)>> =
+            cases.iter().map(|_| Vec::new()).collect();
+        ctx.gateway(fix_spec(ctx, "gateway-main")?)?;
+        for r in &REVERSIBLE {
+            let mut plans = Vec::new();
+            for case in &cases {
+                plans.push(
+                    decline_one(ctx, case, r.check)
                         .await
                         .map_err(|e| case.named(&e))?,
                 );
             }
-            ctx.stop();
-            ctx.gateway(fix_spec(ctx, "gateway-main")?)?;
-            let checked = ctx.seawall_text(&["check", "--target", machine])?.out;
-            checked.expect_exit(&[0, 1])?;
-            let checked = String::from_utf8_lossy(&checked.stdout);
-            for plan in &declined {
-                refused_with(&request(ctx, &plan.approval)?, "unknown_plan")?;
-                let sentence = format!(
-                    "lean since the check at {}. Seawall did not make this change.",
-                    plan.since
-                );
-                let after = checked.split_once(&format!("{machine} {} clean\n", plan.check));
-                let next = after.and_then(|(_, rest)| rest.lines().next());
-                if !next.is_some_and(|line| line.ends_with(&sentence)) {
-                    return Err(format!(
-                        "{machine} {}: the line after it is {next:?}, not {sentence:?}",
-                        plan.check
-                    ));
-                }
+            let on_each = cases.iter().zip(&plans).map(async |(case, plan)| {
+                case.paste(&plan.title, &plan.change)
+                    .await
+                    .map_err(|e| case.named(&e))
+            });
+            all_of(on_each.collect()).await?;
+            for ((case, plan), done) in cases.iter().zip(plans).zip(&mut declined) {
+                let since =
+                    changed_by_hand(ctx, case.machine, &plan).map_err(|e| case.named(&e))?;
+                done.push((plan, since));
             }
-            for plan in &declined {
-                let (title, undo) = &plan.undo;
-                case.paste(title, std::slice::from_ref(undo)).await?;
-                let now = reader.fact(machine, plan.check).await?;
-                if now != plan.before {
-                    return Err(format!(
-                        "{machine} {} is {:?} after the printed undo of {}, not {:?}",
-                        fact_of(plan.check),
-                        shown(&now),
-                        plan.id,
-                        shown(&plan.before)
-                    ));
-                }
-            }
-            case.nothing_left("after the printed undo").await?;
         }
+        ctx.stop();
+        ctx.gateway(fix_spec(ctx, "gateway-main")?)?;
+        for (case, plans) in cases.iter().zip(&declined) {
+            still_declined(ctx, case.machine, plans)?;
+        }
+        let on_each = cases
+            .iter()
+            .zip(&declined)
+            .map(async |(case, plans)| undo_by_hand(case, plans).await.map_err(|e| case.named(&e)));
+        all_of(on_each.collect()).await?;
         Ok(Outcome::Done)
+    }
+
+    /// After a restart of the gateway, the approval of each plan is refused as unknown, and the text of a
+    /// check still says since when Seawall did not make the change.
+    fn still_declined(
+        ctx: &Ctx,
+        machine: &str,
+        plans: &[(DeclinedPlan, String)],
+    ) -> Result<(), String> {
+        let checked = ctx.seawall_text(&["check", "--target", machine])?.out;
+        checked.expect_exit(&[0, 1])?;
+        let checked = String::from_utf8_lossy(&checked.stdout);
+        for (plan, since) in plans {
+            refused_with(&request(ctx, &plan.approval)?, "unknown_plan")
+                .map_err(|e| format!("{machine} {}: {e}", plan.check))?;
+            let sentence =
+                format!("lean since the check at {since}. Seawall did not make this change.");
+            let after = checked.split_once(&format!("{machine} {} clean\n", plan.check));
+            let next = after.and_then(|(_, rest)| rest.lines().next());
+            if !next.is_some_and(|line| line.ends_with(&sentence)) {
+                return Err(format!(
+                    "{machine} {}: the line after it is {next:?}, not {sentence:?}",
+                    plan.check
+                ));
+            }
+        }
+        Ok(())
     }
 
     pub(crate) fn now() -> Result<u64, String> {

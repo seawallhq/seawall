@@ -56,6 +56,8 @@
 //! *   `verify-chain`: the export of both records of the run and `scripts/verify_chain.py` on
 //!     each.
 //!
+//! The cases run one after the other, except the two of [`BESIDE`], which run at the same time.
+//!
 //! `--group` runs one half of the cases: `checks` or `restarts` ([`Group`]). `--cases` runs the cases of a list, for
 //! a change that cannot affect the others, and prints one line for each case that it leaves out.
 //! `--build <folder>` only makes the
@@ -301,6 +303,47 @@ fn chosen(list: &str, of: &[&'static str]) -> Result<Vec<&'static str>, String> 
 fn left_out(case: &str, named: Option<&str>) -> Option<String> {
     (case == "copy-shelf" && named != Some(case))
         .then(|| "a run of every case leaves it out. To run it, add --case copy-shelf".to_string())
+}
+
+/// Two cases that run at the same time when a run has both. `setup` uses only the planted machines and
+/// `feed-service` only the clean ones, both through the admin channel of each machine. Neither one sends a
+/// request to the gateway of the range host, writes to a record or opens a port there.
+const BESIDE: [&str; 2] = ["setup", "feed-service"];
+
+/// The steps of a run: each case alone, in order, but the two of [`BESIDE`] together.
+fn steps(cases: &[&'static str]) -> Vec<Vec<&'static str>> {
+    let mut steps: Vec<Vec<&'static str>> = Vec::new();
+    for &case in cases {
+        match steps.last_mut() {
+            Some(last) if *last == BESIDE[..1] && case == BESIDE[1] => last.push(case),
+            _ => steps.push(vec![case]),
+        }
+    }
+    steps
+}
+
+/// The lines for the cases of a step, each with its own name, and the first case that failed with its error.
+/// The caller prints the `FAIL` line of that one, and the lines have those of any other failure.
+fn verdicts(
+    step: &[&'static str],
+    results: Vec<Result<tools::Outcome, String>>,
+) -> (Vec<String>, Option<(&'static str, String)>) {
+    let mut lines = Vec::new();
+    let mut failed = None;
+    let count = results.len();
+    for (&case, result) in step.iter().zip(results) {
+        match result {
+            Ok(tools::Outcome::Done) => lines.push(format!("ok {case}")),
+            Ok(tools::Outcome::Skip(why)) => lines.push(format!("skip {case}: {why}")),
+            Err(e) if failed.is_none() => failed = Some((case, e)),
+            Err(e) => lines.push(format!("FAIL {case}: {e}")),
+        }
+    }
+    // A case with no result must not pass.
+    if count != step.len() && failed.is_none() {
+        failed = Some((step[0], format!("{count} results for the cases {step:?}")));
+    }
+    (lines, failed)
 }
 
 /// The usage line of a usage error.
@@ -1326,15 +1369,18 @@ fn machines(args: &[String]) {
     for case in &args.left {
         println!("range-test: left out: {case}");
     }
-    for case in &args.cases {
-        if let Some(why) = left_out(case, args.named) {
-            println!("skip {case}: {why}");
+    for step in steps(&args.cases) {
+        if let Some(why) = left_out(step[0], args.named) {
+            println!("skip {}: {why}", step[0]);
             continue;
         }
-        match runtime.block_on(linux::run_case(&mut ctx, case, &args)) {
-            Ok(tools::Outcome::Done) => println!("ok {case}"),
-            Ok(tools::Outcome::Skip(why)) => println!("skip {case}: {why}"),
-            Err(e) => fail(ctx, case, e),
+        let results = runtime.block_on(linux::run_step(&mut ctx, &step, &args));
+        let (lines, failed) = verdicts(&step, results);
+        for line in lines {
+            println!("{line}");
+        }
+        if let Some((case, e)) = failed {
+            fail(ctx, case, e);
         }
     }
     if args.bless {
@@ -2049,8 +2095,30 @@ mod linux {
         Ok(outputs)
     }
 
+    /// Runs the cases of one step of [`super::steps`], and gives one result for each of them, in order. Both
+    /// cases of a pair run to their end, also when the other one fails, so each one puts its machines back.
+    pub async fn run_step(
+        ctx: &mut Ctx,
+        step: &[&'static str],
+        args: &Args,
+    ) -> Vec<Result<Outcome, String>> {
+        if *step == super::BESIDE {
+            let ctx = &*ctx;
+            let (first, second) = tokio::join!(
+                crate::setup::linux::setup(ctx),
+                crate::feed_service::linux::feed_service(ctx)
+            );
+            return vec![first, second];
+        }
+        let mut results = Vec::new();
+        for case in step {
+            results.push(run_case(ctx, case, args).await);
+        }
+        results
+    }
+
     /// Runs one case of the run.
-    pub async fn run_case(ctx: &mut Ctx, case: &str, args: &Args) -> Result<Outcome, String> {
+    async fn run_case(ctx: &mut Ctx, case: &str, args: &Args) -> Result<Outcome, String> {
         use super::{
             check_service, expected as exp, feed_service, fixes, inspect, setup, shelf, validation,
             way_in,
@@ -2562,6 +2630,90 @@ mod tests {
         want.sort_unstable();
         seen.sort_unstable();
         assert_eq!(seen, want);
+    }
+
+    /// Faults: the steps lose a case, run one twice or in another order, or put two cases side by side that
+    /// share a machine.
+    #[test]
+    fn the_steps_run_every_case_once() {
+        for cases in [
+            &CASES[..],
+            &RESTARTS,
+            &CHECKS,
+            &["setup"],
+            &["feed-service"],
+            &[],
+        ] {
+            assert_eq!(steps(cases).concat(), cases);
+            for step in steps(cases) {
+                assert!(step.len() == 1 || step == BESIDE, "{step:?}");
+            }
+        }
+        let pairs = |cases: &[&'static str]| steps(cases).contains(&BESIDE.to_vec());
+        assert!(pairs(&CASES) && pairs(&CHECKS) && pairs(&["build", "setup", "feed-service"]));
+        assert!(!pairs(&RESTARTS) && !pairs(&["setup", "verify-chain", "feed-service"]));
+        assert!(!pairs(&["feed-service", "setup"]));
+        // Each of the two takes its machines by one role.
+        let roles = |text: &str| {
+            let (text, _) = text.split_once("#[cfg(test)]").unwrap();
+            [
+                "Role::Default",
+                "Role::Clean",
+                "Role::Planted",
+                "planted(ctx)",
+            ]
+            .map(|role| text.contains(role))
+        };
+        assert_eq!(roles(include_str!("setup.rs")), [false, false, false, true]);
+        assert_eq!(
+            roles(include_str!("feed_service.rs")),
+            [false, true, false, false]
+        );
+    }
+
+    /// Faults: a failure of one of two cases side by side gets the name of the other one, hides it, or passes.
+    #[test]
+    fn a_failure_keeps_the_name_of_its_case() {
+        let done = || Ok(tools::Outcome::Done);
+        let failed = |e: &str| Err(e.to_string());
+        let named = |case, e: &str| Some((case, e.to_string()));
+        for (results, lines, want) in [
+            (
+                vec![done(), done()],
+                vec!["ok setup", "ok feed-service"],
+                None,
+            ),
+            (
+                vec![failed("a"), done()],
+                vec!["ok feed-service"],
+                named("setup", "a"),
+            ),
+            (
+                vec![done(), failed("b")],
+                vec!["ok setup"],
+                named("feed-service", "b"),
+            ),
+            (
+                vec![failed("a"), failed("b")],
+                vec!["FAIL feed-service: b"],
+                named("setup", "a"),
+            ),
+            (
+                vec![done()],
+                vec!["ok setup"],
+                named(
+                    "setup",
+                    "1 results for the cases [\"setup\", \"feed-service\"]",
+                ),
+            ),
+        ] {
+            let (got, failure) = verdicts(&BESIDE, results);
+            assert_eq!(got, lines);
+            assert_eq!(failure, want);
+        }
+        let skipped = vec![Ok(tools::Outcome::Skip("no machine".to_string()))];
+        let want = (vec!["skip time: no machine".to_string()], None);
+        assert_eq!(verdicts(&["time"], skipped), want);
     }
 
     #[test]

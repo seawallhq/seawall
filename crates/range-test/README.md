@@ -63,6 +63,12 @@ Without `--case`, the program runs every case but `validation`, in this order:
 11. `feed-service`
 12. `verify-chain`
 
+Each case ends before the next one starts, except `setup` and `feed-service`.
+When a run has both, they run at the same time: `setup` uses only the planted machines and `feed-service` only the clean ones.
+Neither one uses the gateway of the range host or a record of the run.
+Both run to their end, also when the other one fails, and the log has one `ok` or `FAIL` line for each.
+The last line names the first failed case in the order above.
+
 With `SEAWALL_CHECK_ALL=true` in the environment, `refused-forced` sends its whole list to every machine ("The case refused-forced" below).
 A run of every case leaves `copy-shelf` out and prints `skip copy-shelf` with the way to run it ("The case copy-shelf" below).
 
@@ -320,13 +326,18 @@ Each response of the command line must have a fingerprint.
 | `check` | `seawall check` on the planted machines | Exit 1. `ssh-password-login`, `default-account-unlocked` and `management-port-public` are `finding` on each planted machine |
 | `fix-closes` | For each of those three checks on each planted machine: `fix plan`, `fix approve`, then `seawall check --target` | `fix plan` exits 0 with a plan id for the check. The plan state is `applied`. The check exits 0 or 1, and the check is `clean` |
 | `reverse` | `fix reverse` of each of those plans | The plan state is `reversed`. The fact equals its value before the plan, and `pending` does not list the plan id |
-| `decline` | One planted machine after the other. For each of those checks: `fix plan`, `fix export` and a signature, then `fix_decline`, the signed `fix_approve`, the commands of `fix manual` as root, and `seawall check --target`. Then a restart of the gateway, each `fix_approve` again, one more check and the printed undo | The state is `declined`, and the approval is refused with `plan_not_pending`. `fix manual` prints the text whose SHA-256 the request had. The check is `clean`, and its entry has the plan in `not_changed_by_seawall`. After the restart, the approval is refused with `unknown_plan`, and the text output still says since when Seawall did not make the change. After the undo, each fact equals its value before the plan, and no file of the commands is left |
+| `decline` | For each of those checks on each planted machine: `fix plan`, `fix export` and a signature, then `fix_decline`, the signed `fix_approve`, the commands of `fix manual` as root, and `seawall check --target`. Then a restart of the gateway, each `fix_approve` again, one more check and the printed undo | The state is `declined`, and the approval is refused with `plan_not_pending`. `fix manual` prints the text whose SHA-256 the request had. The check is `clean`, and its entry has the plan in `not_changed_by_seawall`. After the restart, the approval is refused with `unknown_plan`, and the text output still says since when Seawall did not make the change. After the undo, each fact equals its value before the plan, and no file of the commands is left |
 | `health-fails` | With `gateway-changed`, `fix plan` and `fix approve` for each of those checks on each planted machine | `fix approve` exits 1. The plan state is `reversed`, and the one `ssh_reconnect` line failed with `timeout`. The fact equals its value before the plan, and `pending` does not list the plan id |
 | `guard-reverse` | On each planted machine, `ssh_disable_password_login`, `account_lock guest` and `firewall_restrict_port 8080 10.0.0.0/8`, applied as `seawall-write` with a guard delay of 30 seconds and no `confirm` | Each apply exits 0, and each fact changes. Within 120 seconds of the last apply, `pending` lists none of the plan ids, and each fact equals its value before the apply. Then root applies the firewall step with no service, and the same holds for it. The case reads `pending` every 5 seconds |
 | `firewall-persist` | On all planted machines at the same time, `firewall_restrict_port 8080 10.0.0.0/8`, applied as `seawall-write` with a guard delay of 600 seconds. First with a reboot before `confirm`, then with `confirm` and a reboot, then with `reverse` and a reboot | The port is open after the first reboot, `confirm` exits 1 and `reverse` exits 0. The port is restricted after the second reboot, after a start, a reload, a restart and a stop of `nftables.service`, and in each of 2000 reads while the table is replaced. After `reverse` and the third reboot, the port is open, and neither the table nor its files are left |
 | `firewall-reload` | On each planted machine, the same step, confirmed. Then [src/reload.py](src/reload.py) runs as root on all planted machines at the same time. It reloads and restarts `nftables.service` while it opens connections to port 8080 from an address outside the list. It then goes through the faults below | The script ends with success and `end` as the last line of its result file. No connection gets through and no read of `listening 8080` gives `allowed`. After `reverse`, the port is open and the table file is gone |
 | `state-kinds` | On each planted machine, a signed block for each of the three steps of `guard-reverse`. First each block with the words of each other step, then `apply cancel` of each block. Then a new block for each step, applied as `seawall-write` with a guard delay of 600 seconds and reversed. The account plan and the firewall plan lose their names directly before the `reverse` | Each call with the words of another step exits 64 with `plan_mismatch`, and `inspect nonce` of the block prints `unused`. After `apply cancel`, it prints `used`. Each applied plan has its folders and files in the folders of its kind, with the expected owner, mode and type. `seawall-read`, `seawall-write` and `nobody` cannot open the lock file, and they see the names of the plans. `pending` lists each plan until its `reverse`, and each fact then equals its value before the apply |
 | `by-hand` | On each planted machine, at the same time. First the three steps of `guard-reverse`, applied and confirmed as `seawall-write`, then a reboot and `reverse`. Then the commands of `seawall fix manual` for the same plans, run as root through the admin channel, a start, a reload, a restart and a stop of `nftables.service`, a reboot and the printed undo. Last, the printed SSH and firewall commands with a guard delay of 30 seconds and no confirm step, and the printed undo after the timers | Each printed command answers as its text says. The drop-in, the shadow line of `guest`, the rules, the table file and the three facts are the same in both forms, after the change and after the reboot. The hand-made table is loaded after each command to `nftables.service`. After each undo, they are as before. Within 120 seconds, the timers undo both changes. After each printed undo, no file of the commands is left |
+
+`decline` runs the printed commands on all planted machines at the same time, and their undo too.
+The machines share the gateway and its record, so no request goes to the gateway while these commands run.
+The requests go out one after the other, first those of one machine and then those of the next.
+One restart of the gateway serves all machines.
 
 `decline` sends `fix_decline` and `fix_approve` on the socket of the gateway, because `seawall fix decline` needs a terminal.
 The user of the range has both roles, so the refusal of an operator is a case of the tests of `crates/gateway`.
@@ -504,7 +515,9 @@ End every run with `range/down.sh`.
 [helper/install.md](../../helper/install.md), "The way in", describes the sockets that these cases test.
 Each step below runs through the admin channel, unless it names SSH.
 
-`way-in` runs on every machine of the chosen distributions:
+`way-in` runs on every machine of the chosen distributions.
+Steps 1 to 4 run on all machines at the same time.
+Step 5 then runs on one machine after the other, because the load of the other machines can make it slower than its 2 seconds:
 
 1.  The sockets are enabled and active, and each socket file has its owner, group and mode, as in step 7 of `helper/install.md`.
     `ask inspect approver_keys` gives a value.
