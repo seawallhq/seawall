@@ -556,7 +556,8 @@ printf 'key %s\ndisk %s\ndisk2 none\n' "$a" "$(sha256sum <"$folder/m.qcow2" | cu
 tar -cf "$work/plain" -P -C "$GITHUB_WORKSPACE" ../../temp/prepared
 gzip -c "$work/plain" >"$work/archive"
 # gzip in place of zstd, which is no tool of check.sh.
-stub zstd <<<'[ "$*" = "-d --long=30" ] && exec gzip -d -c'
+# GNU tar adds an argument -d of its own, and the tar of macOS adds none.
+stub zstd <<<'case "$*" in "-d --long=30" | "-d --long=30 -d") exec gzip -d -c ;; *) exit 1 ;; esac'
 # unpacks <checksum>
 unpacks() { PATH="$work/bin:$PATH" bash "$script" unpack "$SEAWALL_KEPT_ARCHIVE" "$folder" "$1"; }
 archive_sum="$(sha256sum <"$work/archive" | cut -d' ' -f1)"
