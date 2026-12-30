@@ -42,11 +42,12 @@
 # with everystate conform (step label conform), so these legs install the pinned everystate. The group restarts
 # writes no such record and leaves the step out.
 #
-# After a passing range run with the cases that write it, the leg newest-checks or newest uploads the checked export of the fix cases' record as the artifact
-# fixes-record (range/README.md, "The range test"). After any range run, passing or failing, it uploads the
-# helper calls of the signed-plans case as the artifact signed-plans-record (crates/range-test/README.md), so
-# that a failed run's lines up to the failure can be read. The leg older-checks or older uploads the same
-# two as fixes-record-older and signed-plans-record-older. The other legs have neither.
+# Only a leg whose cases include verify-chain writes and uploads two records. After a passing range run, the leg
+# newest-checks or newest uploads the checked export of the fix cases' record as the artifact fixes-record
+# (range/README.md, "The range test"). After any such range run, passing or failing, it uploads the helper calls of the
+# signed-plans case as the artifact signed-plans-record (crates/range-test/README.md), so that a failed run's lines up
+# to the failure can be read. The leg older-checks or older uploads the same two as fixes-record-older and
+# signed-plans-record-older. A leg without verify-chain uploads neither.
 name: integration
 
 on:

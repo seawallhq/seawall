@@ -35,7 +35,7 @@ The other sections describe the machine suite.
 Run it on Linux, from the repository root, after `range/up.sh`, as the user that ran `range/up.sh`:
 
 ```sh
-cargo run --locked --release -p range-test -- --run <run folder> [--distribution <debian-13|ubuntu-24.04|debian-12|ubuntu-22.04>[,...]] [--case <name> | --group <checks|restarts>] [--cases <name>[,...]] [--built <folder>] [--out <folder>] [--export <folder>] [--bless-expected]
+cargo run --locked --release -p range-test -- --run <run folder> [--distribution <debian-13|ubuntu-24.04|debian-12|ubuntu-22.04>[,...]] [--case <name> | [--group <checks|restarts>] [--cases <name>[,...]]] [--built <folder>] [--out <folder>] [--export <folder>] [--bless-expected]
 cargo run --locked --release -p range-test -- --build <folder>
 ```
 
