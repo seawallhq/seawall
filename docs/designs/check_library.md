@@ -2944,7 +2944,7 @@ The machines of Debian 12 and Ubuntu 22.04, such as `debian12-planted` and `ubun
 Each has 1 GiB [Assumption A4].
 A plant that conflicts with another, such as "no time daemon runs" and "two time daemons run", goes into a named variant.
 
-The Rust test `seawall-range-test --run <run folder> [--distribution <d>] [--case <name> | --group <checks|restarts>] [--built <folder>] [--out <folder>] [--export <folder>] [--bless-expected]` (crate `crates/range-test`) holds the range cases, so the range has one test program.
+The Rust test `seawall-range-test --run <run folder> [--distribution <d>] [--case <name> | --cases <name>[,...]] [--built <folder>] [--out <folder>] [--export <folder>] [--bless-expected]` (crate `crates/range-test`) holds the range cases, so the range has one test program.
 `seawall-range-test --build <folder>` makes only the programs of the case `build`, which a later run takes with `--built <folder>`.
 [crates/range-test/README.md](../../crates/range-test/README.md) gives each case.
 It talks to the gateway and the command line that it builds from the tree.
@@ -3002,21 +3002,21 @@ After a failed case, the program also reads the state of the apt jobs of the `de
 `seawall-range-test` builds a second gateway with the feature.
 These two switches and the second gateway are not built yet.
 
-**CI size.** On a pull request and in the merge queue, the `integration` workflow runs the machines in up to four legs of a matrix.
-`newest-checks` and `newest-restarts` have Debian 13 and Ubuntu 24.04, and `older-checks` and `older-restarts` have Debian 12 and Ubuntu 22.04.
-The two legs of a pair divide the cases into the groups `checks` and `restarts` of `seawall-range-test --group`.
-A leg of `checks` has six machines, and a leg of `restarts` has the two planted ones.
+**CI size.** On a pull request and in the merge queue, the `integration` workflow runs the machines in up to eight legs of a matrix.
+The table `range_legs` in `scripts/check-integration.sh` divides the cases over four legs: `gateway`, `services`, `restarts` and `reload`.
+Each one runs twice: as `newest-<name>` with Debian 13 and Ubuntu 24.04, and as `older-<name>` with Debian 12 and Ubuntu 22.04.
+A leg of `gateway` or `services` has six machines, and one of `restarts` or `reload` has the two planted ones.
 The merge queue runs all of them, and a pull request only the parts of the cases that its change can affect ([seawall.md](seawall.md), "Test range").
-A leg of `checks` then gets the picked cases as `--cases`, in the order of the group.
+Each leg gets its picked cases as `--cases` of `seawall-range-test`, and builds only the programs that they use.
 The parts and their cases are a table in `scripts/check-integration.sh`.
 The daily run and the run before a release have the legs `newest` and `older` instead, with every case in one order on six machines each.
 The aarch64 tests of the helper have a leg of their own, `aarch64`, and so has the domain range, `domain`.
 Each leg with machines passes its distributions as `--distribution` to `range/up.sh` and `seawall-range-test`.
 Twelve machines of 1 GiB in one job come near the 16 GB of the runner.
 Before the split into legs, one job with six machines, the domain range and the builds took 37 minutes in all.
-Before the split of the cases into groups, a passing leg with machines took up to 49 minutes.
+Before the split of the cases, a passing leg with machines took up to 49 minutes.
 The limit of a leg is 60 minutes, and 90 minutes for the undivided legs `newest` and `older`.
-The release builds of a leg run while its machines start.
+The images download while the helper builds, and the release builds of a leg run while its machines start.
 The legs run at the same time, so the wall time stays that of the slowest leg.
 A failed leg cancels the others.
 A final job named `integration` judges every leg, so `scripts/merge.sh` still waits for one name (AGENTS.md rule 8).
@@ -3366,7 +3366,7 @@ A part that is not in this list names its files in its section above.
     By default, it runs only the steps and the Rust tests that the change can affect.
     A pull request does the same, but runs every step when the `integration` workflow runs every part of the range for the change.
     The merge queue runs every step, unless every step passed on the pull request with the same tree.
-*   **`integration` workflow:** the aarch64 helper tests under `qemu-aarch64`, `range/up.sh` with the release builds next to it, one call of `seawall-range-test --export <dir>/fixes-record --out <dir>/signed-plans-record` for each leg with the fix cases, with `--cases` when a pull request leaves some out, and of `seawall-range-test --group restarts` for each leg with the restarts, the step `conform` on the record of the fix cases and the helper calls of `signed-plans`, and `range/down.sh`.
+*   **`integration` workflow:** the aarch64 helper tests under `qemu-aarch64`, `range/up.sh` with the release builds next to it, one call of `seawall-range-test --export <dir>/fixes-record --out <dir>/signed-plans-record` for each leg with the fix cases, and of `seawall-range-test` without these two options for each other leg, with `--cases` in every divided leg, the step `conform` on the record of the fix cases and the helper calls of `signed-plans`, and `range/down.sh`.
     [docs/runs/signed-plans/](../runs/signed-plans/README.md) holds the record and the refusals of one such run.
 *   **Owner decisions:** CIS's answer (O5), and any lowered coverage target with its reason.
 *   **Weekly:** the drift job and the advisory feed job, each opening an issue on failure.
