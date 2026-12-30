@@ -57,17 +57,20 @@ These fields of a row are times, or null when the time is not known:
 *   `no_answer_since` is that start when the server sent nothing back at each of these tries. It is null when a newer line of the gateway about the server does not say the same. A line from an earlier gateway never says it.
 *   `checked` is the last complete check. `looked` is the newest look, also a re-test.
 
+A row has `without` when the scans of its clean checks left out folders. "The answer about one server" describes the field.
+
 A lane has pieces of four kinds. `known` lies between two checks that said the same. `since` follows the last check, and `kept` follows a fix that was kept. In a `gap`, nobody knows the state. A mark comes only from an `outcome` line of the record.
 
 ### The answer about one server
 
-The thread that owns the record makes this answer. It reads the lines of the values again, because the states hold no value. [web/src/detail.ts](../../web/src/detail.ts) has the type of each field. These rules hold:
+The thread that owns the record makes this answer. It reads the lines of the values again, because the states hold no value beside the keys of the items and the left-out folders. [web/src/detail.ts](../../web/src/detail.ts) has the type of each field. These rules hold:
 
 *   Each fact has the `line` that it comes from, which is a `seq` of the record. A count has the first `line` and `last_line`. A fact without a line has `from`: `scope`, `library`, `both` or `none`. With `run_end`, the line is the end of a complete run.
 *   `problems` and `not_known` are apart. `not_known` has the checks that failed, those that were not done, and those that were not needed. A check is not needed only under an exception, and the page uses none yet. None of them is in the count `clean`.
 *   With `check`, `problem` has the `standing` of the check on this server and on the others. Its `case` is `clean` only when a line of the last 36 hours says so. No fix of the check can have left after that line. Every other case says why the state is not known, or that the problem is there.
+*   `without` stands beside a clean result whose scan left out folders. It is the finished text, such as `without /srv/data`, and the page must show it. The server, each of its `areas`, a `standing` and a clean part of `history` can have it. `others.clean.with_left_out` is the number of the other clean servers whose scan left out folders.
 *   `values` has at most 20 values, each with at most 40 lines and 2,000 characters. `cut` and `more` say what is missing. With `unread`, the program cannot read the lines now.
-*   `history` has the newest 20 parts, and the number of the older ones. A clean part ends where the reverse of a kept fix begins, as in the lane.
+*   `history` has the newest 20 parts, and the number of the older ones. A clean part ends where the reverse of a kept fix begins, as in the lane. It also ends where the left-out folders change, which the lane does not show.
 *   `trouble` stands in place of everything when a state cannot be shown, as in the list.
 
 ### The answer about one fix
