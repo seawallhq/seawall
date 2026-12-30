@@ -214,6 +214,9 @@ run_parts "$work/selected" PLAN="$plan" SEAWALL_CHECK_SELECT=true
 [ "$(sort "$RAN")" = "$(printf '%s\n' "checks normal a::two" "checks normal one" "gateway normal a::two" \
   "gateway normal one" "gateway test-ranges of_test_ranges")" ] || fail "the tests are: $(cat "$RAN")"
 judge "a selected run" part "$work/selected"
+queue='{"pass":{"result":"success","outputs":{"run":""}},"parts":{"result":"success"}}'
+judge "a selected run in the merge queue" "the merge queue runs everything" "$work/selected" EVENT_NAME=merge_group \
+  NEEDS="$queue"
 # Without any Rust test, no part has a list.
 run_parts "$work/no-tests" SEAWALL_CHECK_SELECT=true \
   PLAN="$(for step in helper-build clippy test test-faults test-ranges; do echo "skip $step: a reason"; done)"

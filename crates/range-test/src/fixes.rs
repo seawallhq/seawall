@@ -3511,6 +3511,22 @@ mod tests {
         }
     }
 
+    /// Fault: a case runs the part of another case, which passes against its own plan, and its own part runs nowhere.
+    #[test]
+    fn each_reload_case_runs_its_own_part() {
+        for (case, part) in [
+            ("firewall-reload-idle", Reloads::Idle),
+            ("firewall-reload-busy", Reloads::Busy),
+            ("firewall-load-tables", Reloads::LoadTables),
+        ] {
+            assert_eq!(part.case(), case);
+            let arm = format!(
+                "\n            \"{case}\" => fixes::linux::firewall_reload(ctx, Reloads::{part:?}).await,\n"
+            );
+            assert_eq!(include_str!("main.rs").matches(&arm).count(), 1, "{case}");
+        }
+    }
+
     /// Fault: the script does other rounds or faults than the case expects.
     #[test]
     fn the_reload_script_has_the_plan_of_each_case() {

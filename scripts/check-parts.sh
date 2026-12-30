@@ -10,7 +10,7 @@
 # The check passes in three cases:
 #   *  Every part passed, on the commit of HEAD. Each part has a record with exactly its steps. Each Rust test that a
 #      part left out for another one ran in that part, and no test ran twice. A selected run can leave steps and tests
-#      out, and its records say so.
+#      out, and its records say so. In the merge queue, no part can be a selected run.
 #   *  In the merge queue, the job pass found the pass of the pull request on the tree of HEAD, and no part ran.
 #   *  In another event, such as the daily run or a push to main, the one job that runs every step passed.
 # Everything else fails: a part that failed, was cancelled, was skipped or did not run, a record that is missing or has
@@ -107,7 +107,10 @@ for part in $check_parts; do
   part_every=true
   case "${lines[2]:-}" in
     "size everything") ;;
-    "size selected") part_every="" every="" ;;
+    "size selected")
+      [ "$event" != merge_group ] || fail "the part $part selected its steps, but the merge queue runs everything"
+      part_every="" every=""
+      ;;
     *) fail "the record of the part $part has no size" ;;
   esac
   at=3
