@@ -188,6 +188,11 @@ fetches 0 "$image_url "
 cmp -s "$work/host/image" "$work/d/${image_there% }" || fail "up.sh --fetch wrote another image"
 # The image is there and is only checked.
 fetches 0 ""
+# A prepared disk has only what differs from the image, so its start needs the image too, and nothing else of the setup.
+fetches 0 "" SEAWALL_RANGE_PREPARED=true
+image_file="$work/d/${image_there% }"
+rm "$image_file"
+fetches 0 "$image_url " SEAWALL_RANGE_PREPARED=require
 
 # The jobs shelf of copies.yml: the loop leaves the machines that the jobs name, and range/up.sh takes the two files.
 # The unknown name for --machine ends the script after its comparison of the files, before the checks of the host.

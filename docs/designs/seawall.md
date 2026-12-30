@@ -2066,6 +2066,8 @@ Crate order, each depending only on those before it: `evidence`.
     They are gate files of AGENTS.md.
 *   `.github/workflows/daily.yml` (Create): runs `ci.yml`, `integration.yml` and `copies.yml` once a day on `main`, with the tests that a pull request leaves out.
     `release.yml` calls it, and publishes nothing when it does not pass.
+*   `.github/workflows/range-disks.yml` and `scripts/range-disks.sh` (Create): make, test and store the prepared disks of the range machines from `main`, with read-only rights and no secrets.
+    A leg of the `integration` workflow unpacks an archive of disks only when a successful run on `main` has the artifact with its checksum.
 *   `.github/workflows/copies.yml` (Create): the jobs `kvm`, `without-kvm`, `shelf (newest)` and `shelf (older)` of "Test range", with read-only rights and no secrets.
     `daily.yml` calls it, and a person can start it by hand.
 *   `specs/` (Create): TLA+ models of the fix flow, the approver-signed plans and the order of the record lines, with their TLC `.cfg` files, a seeded config for each invariant, `suite.json` and a README.
@@ -2664,6 +2666,7 @@ Crate order, each depending only on those before it: `evidence`.
 
 *   `range/up.sh` and `range/down.sh` (Create): start and stop the range machines.
     `up.sh --machine <name>` starts one of them.
+*   `range/prepared.sh` (Create): the key, the checks and the store of the prepared disks, for `range/up.sh`.
 *   `range/provision.sh` (Create): provisions a range machine from inside, at its first boot.
 *   `range/package-lists.sh` (Create): gets the apt package lists of a release at the dated snapshot, once for all its machines.
 *   `range/machines.toml` (Create): four machines, two per distribution: one with all planted weaknesses, one with none.

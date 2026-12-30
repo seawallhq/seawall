@@ -1,0 +1,259 @@
+# range-disks: makes the prepared disks of the range machines and stores them in the cache of GitHub Actions, where the
+# legs of integration.yml find them. range/README.md, "Prepared disks", describes them, and AGENTS.md, "Build and
+# test", this workflow.
+#
+# Each job makes the digest of everything that can change its disks. When no successful run on main has a record of tested
+# disks with that digest, or the cache lost them, the job runs the full setup of its six machines, seals and stores their
+# disks, starts the machines from them and runs every case of the range test. It saves the disks only when all cases pass,
+# the ones that restart the machines too. The entry in the cache has the number of the run, so an entry that a run
+# left without a record is never used.
+#
+# Every job then reads the entry back, and uploads a small record as an artifact. The name of the record has the digest,
+# the entry and the SHA-256 of the archive in the cache. integration.yml takes an archive only when a successful run on main has its
+# record: a pull request can store an entry with any content in its own ref, but it cannot give a run on main an artifact
+# (scripts/range-disks.sh). The disks themselves are no artifacts: the free plan includes 500 MB of storage for those, and the documents of
+# GitHub do not say clearly whether a public repository is free of that limit.
+#
+# The workflow starts on no pull request and in no merge queue. Its token can read the code and the runs, no more,
+# and it has no secret. The repository is
+# public, so anybody can read the disks: they hold no key of a run.
+#
+# The daily run and a release use no prepared disk, so they test the full setup.
+name: range-disks
+
+on:
+  push:
+    branches: [main]
+  schedule:
+    # Every day, 05:23 UTC. GitHub removes an entry when the cache is full, and the runner image gets a new QEMU, which
+    # is a part of the digest.
+    - cron: "23 5 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  # Reads the records of the earlier runs. Only the step that does so gets the token.
+  actions: read
+
+# One run at a time, so that two runs never make the same disks. GitHub keeps one waiting run, the newest.
+concurrency:
+  group: range-disks-${{ github.ref }}
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  disks:
+    name: disks (${{ matrix.leg }})
+    # A person can start the workflow on another branch.
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-26.04
+    # With no entry, the cases take the most time: every case on six machines, as in the undivided legs of integration.yml.
+    timeout-minutes: 190
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - leg: newest
+            distributions: debian-13,ubuntu-24.04
+          - leg: older
+            distributions: debian-12,ubuntu-22.04
+    env:
+      # The rustup pin of integration.yml. scripts/tests/test_range_prepared.sh compares the two.
+      RUSTUP_VERSION: 1.29.4
+      RUSTUP_SHA256: dd881cd289f588cae10e098b675fe77e2dc66cba7246a2ef2381f33a0f363c13
+      # The pin of integration.yml too, for the case verify-chain.
+      EVERYSTATE_VERSION: 0.4.14
+      EVERYSTATE_SHA256: ea859928a337615de7eb28498c0788bdbe705238134728af9c25c62d435dcb6e
+      # The UEFI firmware of Ubuntu's ovmf package. range/up.sh defaults to the paths of RHEL.
+      SEAWALL_RANGE_OVMF_CODE: /usr/share/OVMF/OVMF_CODE_4M.fd
+      SEAWALL_RANGE_OVMF_VARS: /usr/share/OVMF/OVMF_VARS_4M.fd
+      DISTRIBUTIONS: ${{ matrix.distributions }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        timeout-minutes: 3
+        with:
+          # A record counts only when its run was on a commit of main.
+          fetch-depth: 0
+          persist-credentials: false
+
+      # The packages of integration.yml, because the version of QEMU and the firmware are parts of the digest.
+      - name: Install system packages
+        timeout-minutes: 8
+        run: |
+          sudo apt-get update
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+            qemu-system-x86 qemu-utils ovmf dosfstools mtools
+          dpkg-query -W qemu-system-x86 qemu-utils ovmf dosfstools mtools
+
+      # The committed plant scripts are those that up.sh writes: a test of crates/library-tool compares them.
+      - name: Make the digest of the disks
+        id: disks
+        timeout-minutes: 2
+        env:
+          SEAWALL_RANGE_DIR: ${{ runner.temp }}/seawall-range
+          SEAWALL_RANGE_PLANTS: ${{ github.workspace }}/crates/library-tool/tests/expected
+        run: |
+          digest="$(range/up.sh --prepared-key --distribution "$DISTRIBUTIONS")"
+          echo "digest=$digest" | tee -a "$GITHUB_OUTPUT"
+
+      # Without a record, or without an answer of GitHub, the job makes the disks and tests them.
+      - name: Look for the record of tested disks
+        id: tested
+        timeout-minutes: 3
+        env:
+          DIGEST: ${{ steps.disks.outputs.digest }}
+          GH_REPO: ${{ github.repository }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if list="$(scripts/range-disks.sh trusted)" && record="$(scripts/range-disks.sh record "$DIGEST" "$list")"; then
+            printf 'entry=%s\nsum=%s\n' "${record% *}" "${record#* }" | tee -a "$GITHUB_OUTPUT"
+          fi
+
+      - name: Look for the tested disks in the cache
+        id: cache
+        if: steps.tested.outputs.entry != ''
+        timeout-minutes: 3
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/seawall-range/prepared
+          key: range-disks-${{ steps.disks.outputs.digest }}-${{ steps.tested.outputs.entry }}
+          lookup-only: true
+
+      - name: Enable KVM
+        if: steps.cache.outputs.cache-hit != 'true'
+        timeout-minutes: 1
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' |
+            sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          ls -l /dev/kvm
+
+      - name: Install Rust
+        if: steps.cache.outputs.cache-hit != 'true'
+        timeout-minutes: 4
+        run: |
+          dir="${RUNNER_TEMP}/rustup"
+          mkdir -p "$dir"
+          curl -fsSL --proto '=https' --tlsv1.2 --retry 5 --retry-all-errors --connect-timeout 20 \
+            -o "$dir/rustup-init" \
+            "https://static.rust-lang.org/rustup/archive/${RUSTUP_VERSION}/x86_64-unknown-linux-gnu/rustup-init"
+          echo "${RUSTUP_SHA256}  $dir/rustup-init" | sha256sum -c -
+          chmod +x "$dir/rustup-init"
+          "$dir/rustup-init" -y --no-modify-path --default-toolchain none
+          echo "${HOME}/.cargo/bin" >> "$GITHUB_PATH"
+          # Installs the channel, components and targets of rust-toolchain.toml.
+          "${HOME}/.cargo/bin/rustup" toolchain install
+          "${HOME}/.cargo/bin/rustc" --version
+
+      - name: Install everystate
+        if: steps.cache.outputs.cache-hit != 'true'
+        timeout-minutes: 2
+        run: |
+          dir="${RUNNER_TEMP}/everystate"
+          archive="everystate-linux-x64.tar.gz"
+          mkdir -p "$dir"
+          curl -fsSL -o "$dir/$archive" \
+            "https://github.com/mattzcarey/everystate/releases/download/v${EVERYSTATE_VERSION}/$archive"
+          echo "${EVERYSTATE_SHA256}  $dir/$archive" | sha256sum -c -
+          tar -xzf "$dir/$archive" -C "$dir" everystate
+          echo "$dir" >> "$GITHUB_PATH"
+          "$dir/everystate" --version
+
+      - name: Prepare and store the disks
+        if: steps.cache.outputs.cache-hit != 'true'
+        timeout-minutes: 40
+        env:
+          SEAWALL_RANGE_DIR: ${{ runner.temp }}/seawall-range
+        run: |
+          range/up.sh --prepare --distribution "$DISTRIBUTIONS"
+          scripts/range-disks.sh sizes "$SEAWALL_RANGE_DIR/prepared"
+
+      # Every machine must start from its disk, and every case must pass on it. There is no list of cases here, so a new
+      # case is never left out. A disk that only a restart breaks would else fail each pull request.
+      - name: Run every case on machines from the disks
+        if: steps.cache.outputs.cache-hit != 'true'
+        timeout-minutes: 90
+        env:
+          SEAWALL_RANGE_DIR: ${{ runner.temp }}/seawall-range
+          SEAWALL_RANGE_PREPARED: require
+          SEAWALL_INTEGRATION_PART: machines
+          SEAWALL_INTEGRATION_DISTRIBUTIONS: ${{ matrix.distributions }}
+        run: |
+          scripts/check-integration.sh "" 2>&1 | tee "$RUNNER_TEMP/check-integration.log"
+          test "$(tail -n 1 "$RUNNER_TEMP/check-integration.log")" = "check-integration.sh: PASS range"
+          cat "$SEAWALL_RANGE_DIR"/prepared/*.manifest > "$RUNNER_TEMP/tested"
+
+      - name: Save the disks
+        if: steps.cache.outputs.cache-hit != 'true'
+        timeout-minutes: 10
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/seawall-range/prepared
+          key: range-disks-${{ steps.disks.outputs.digest }}-${{ github.run_id }}-${{ github.run_attempt }}
+
+      # actions/cache/save ends well also when it saved nothing, so each run reads the entry back, without unpacking it.
+      - name: Keep the archive of the cache whole
+        id: entry
+        timeout-minutes: 1
+        env:
+          ENTRY: ${{ steps.cache.outputs.cache-hit == 'true' && steps.tested.outputs.entry || format('{0}-{1}', github.run_id, github.run_attempt) }}
+        run: |
+          echo "entry=$ENTRY" >> "$GITHUB_OUTPUT"
+          scripts/range-disks.sh keep "$RUNNER_TEMP/keep"
+          echo "$RUNNER_TEMP/keep" >> "$GITHUB_PATH"
+
+      - name: Read the disks back
+        timeout-minutes: 5
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        env:
+          SEAWALL_KEPT_ARCHIVE: ${{ runner.temp }}/range-disks.archive
+        with:
+          path: ${{ runner.temp }}/seawall-range/prepared
+          key: range-disks-${{ steps.disks.outputs.digest }}-${{ steps.entry.outputs.entry }}
+          fail-on-cache-miss: true
+
+      # The disks are those of the older record, or else those that just passed.
+      - name: Check the disks and name the record
+        id: record
+        timeout-minutes: 5
+        env:
+          DIGEST: ${{ steps.disks.outputs.digest }}
+          ENTRY: ${{ steps.entry.outputs.entry }}
+          TESTED: ${{ steps.cache.outputs.cache-hit == 'true' && steps.tested.outputs.sum || '' }}
+        run: |
+          rm -r "$RUNNER_TEMP/keep"
+          archive="$RUNNER_TEMP/range-disks.archive"
+          sum="$(sha256sum "$archive" | cut -d ' ' -f 1)"
+          bytes="$(stat -c %s "$archive")"
+          scripts/range-disks.sh unpack "$archive" "$RUNNER_TEMP/seawall-range/prepared" "${TESTED:-$sum}"
+          [ -n "$TESTED" ] || cat "$RUNNER_TEMP"/seawall-range/prepared/*.manifest | cmp - "$RUNNER_TEMP/tested"
+          sizes="$(scripts/range-disks.sh sizes "$RUNNER_TEMP/seawall-range/prepared")"
+          printf '%s\n' "$sizes" "the archive in the cache: $((bytes / 1048576)) MiB" | tee -a "$GITHUB_STEP_SUMMARY"
+          echo "range-disks-$DIGEST-$ENTRY-$sum" > "$RUNNER_TEMP/record"
+          echo "name=range-disks-$DIGEST-$ENTRY-$sum" >> "$GITHUB_OUTPUT"
+
+      - name: Upload the record
+        timeout-minutes: 2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ steps.record.outputs.name }}
+          path: ${{ runner.temp }}/record
+          if-no-files-found: error
+          retention-days: 14
+          overwrite: true
+
+      - name: Print the consoles of the machines
+        if: failure()
+        timeout-minutes: 1
+        env:
+          SEAWALL_RANGE_DIR: ${{ runner.temp }}/seawall-range
+        run: |
+          for log in "$SEAWALL_RANGE_DIR"/logs/*; do
+            [ -f "$log" ] || continue
+            echo "--- ${log##*/}, the last 50 lines"
+            tail -n 50 "$log"
+          done

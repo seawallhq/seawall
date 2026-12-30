@@ -34,6 +34,7 @@ The files:
 *   `up.sh` and `down.sh`: start and stop the range, a part of it, or one machine.
 *   The range test `seawall-range-test` is not in this folder. It is the crate [crates/range-test](../crates/range-test/README.md), and "The range test" describes it.
 *   `package-lists.sh`: gets the apt package lists of a release at the dated snapshot, once for all machines of the release. `up.sh` runs it.
+*   `prepared.sh`: the functions of `up.sh` for the prepared disks, which "Prepared disks" describes.
 *   `provision.sh`: the script that provisions a machine from inside, at its first boot.
 *   `scope.toml`: the test scope file, one target for each machine.
 
@@ -85,9 +86,11 @@ range/down.sh
 | `up.sh` | Starts every machine of `machines.toml`. |
 | `up.sh --distribution <d>[,<d>...]` | Starts the machines of the distributions in a comma-separated list, such as `debian-13` or `debian-12,ubuntu-22.04`. Each entry is a value of `distribution` with a `-` for its blank. The run's `scope.toml` lists only those machines, so run `seawall-range-test` with the same `--distribution` on it. |
 | `up.sh [--distribution <d>[,<d>...]] --planted` | Starts only the `planted` machines, of the listed distributions or of all. On it, run `seawall-range-test` with the same `--distribution` and with `--cases` for cases that need no other machine, such as `firewall-persist,firewall-reload-idle,by-hand`. |
-| `up.sh --fetch [--distribution <d>[,<d>...]] [--planted]` | Downloads the images that the same start without `--fetch` needs, checks them, and starts nothing. It gets no package list. It needs no helper, so `scripts/check-integration.sh` runs it while the helper builds. |
+| `up.sh --fetch [--distribution <d>[,<d>...]] [--planted]` | Downloads the images that the same start without `--fetch` needs, checks them, and starts nothing. A start from prepared disks needs these images too, because a prepared disk has only what differs from its image. It gets no package list. It needs no helper, so `scripts/check-integration.sh` runs it while the helper builds. |
 | `up.sh --machine <name>` | Starts one machine of `machines.toml`, such as `debian-default`. `seawall-range-test` has no option for a range of one machine. |
 | `up.sh --drift` | Starts the `default` machines from the newest daily images, with the current package archive. "The drift images" describes it. |
+| `up.sh --prepare [--distribution <d>[,<d>...]]` | Makes the prepared disks of the machines in `<dir>/prepared/`, and leaves no machine running. "Prepared disks" describes it. |
+| `up.sh --prepared-key [--distribution <d>[,<d>...]]` | Prints one digest of everything that can change these disks. It needs QEMU and the firmware, but no `/dev/kvm`. |
 | `up.sh --variant <name> <dir>/run` | Restarts each planted machine of the running range whose distribution has a plant of the variant in `plants.toml`, with the variant's plant script. |
 | `up.sh --variant-end <dir>/run` | Restarts each machine that runs a variant with its base plant script. With no variant running, it prints a line and exits 0. |
 
@@ -126,7 +129,7 @@ These refusals follow:
 
 Otherwise it downloads each image once to `<dir>/images/` and checks its SHA-256. It makes `<dir>/run/` under the lock `<dir>/run.lock`, an empty file that it removes at once. Of two starts at the same time, only one goes on. It writes the keys, the plant scripts and the cloud-init data of the run to `<dir>/run/`. It gets the package lists of each release into `<dir>/package-lists/`, as "The package lists" says. Then it starts the machines and waits until each answers `helper_checksum` with the `seawall-helper-x86_64` line of `helper/SHA256SUMS`. It exits 0 when all of them are ready. On any failure after it created `<dir>/run/`, and on `HUP`, `INT` or `TERM`, it runs `down.sh` and exits 1.
 
-A variant start gets every plant script it needs before it stops a machine. Then, for each machine, it runs `down.sh --machine <name>` and starts the machine again. The machine gets a fresh disk, a fresh copy of the UEFI variables and a new seed with a new instance id. So cloud-init and `provision.sh` run again. The new seed gets the package lists that are in `<dir>/package-lists/`, and `up.sh` downloads none. The host key, the keys and the helper stay those of the run: `up.sh` checks the run's copy of the helper against `helper/SHA256SUMS` again. On any failure after the first machine stopped, `down.sh` stops the whole range.
+A variant start gets every plant script it needs before it stops a machine. Then, for each machine, it runs `down.sh --machine <name>` and starts the machine again. The machine gets a fresh disk, a fresh copy of the UEFI variables and a new seed with a new instance id. So cloud-init and `provision.sh` run again. The new seed gets the package lists that are in `<dir>/package-lists/`, and `up.sh` downloads none, except when a machine of the run started from a prepared disk. The host key, the keys and the helper stay those of the run: `up.sh` checks the run's copy of the helper against `helper/SHA256SUMS` again. On any failure after the first machine stopped, `down.sh` stops the whole range.
 
 For each ready machine, `up.sh` prints how long its start took and the seconds of each step. The first step, `boot`, is the time from the start of the machine until `provision.sh` starts. It includes the firmware and the boot loader. The script marks the start of each later step on the serial console:
 
@@ -155,6 +158,7 @@ The variables:
 | --- | --- | --- |
 | `SEAWALL_RANGE_DIR` | None: required | The range folder `<dir>` for the images, the run and the logs. Both scripts read it, from the environment or from `range/local.env`. |
 | `SEAWALL_RANGE_TIMEOUT` | `1200` | The seconds that `up.sh` waits for all the machines it started. |
+| `SEAWALL_RANGE_PREPARED` | `false` | Whether a full start uses the prepared disks: `true`, `require` or `false`. "Prepared disks" describes it. |
 | `SEAWALL_RANGE_LIFETIME` | `4h` | A fallback limit, in the form of `timeout(1)`: each machine stops after it, even without `down.sh`. |
 | `SEAWALL_RANGE_MACHINES` | `range/machines.toml` | The machines file, for a test with a changed copy. |
 | `SEAWALL_RANGE_OVMF_CODE` | `/usr/share/edk2/ovmf/OVMF_CODE.fd` | The UEFI firmware code. |
@@ -181,6 +185,49 @@ The numbers of the `integration` run of 2026-12-23, on two GitHub-hosted runners
 | `ubuntu2204-default` | 57 s | 30 s | 8 s | 10 s | 0 s | 0 s | 1087 | 476 |
 
 The steps `accounts` and `helper` took at most 1 second each. The planted machines take longer because they install 100 to 200 packages for the area `services`. `up.sh` took 320 seconds for Debian 13 and Ubuntu 24.04, and 295 seconds for Debian 12 and Ubuntu 22.04. That includes about 15 seconds for the helper build and 20 to 28 seconds for the download of two images. The times vary from run to run.
+
+### Prepared disks
+
+A full start installs every package and plants every weakness, which is most of its time. A prepared disk holds a machine after that work. A start puts an overlay on the disk and boots it. `up.sh --prepare` makes the disks, with the same `provision.sh` as a full start:
+
+```sh
+range/up.sh --prepare --distribution debian-13
+SEAWALL_RANGE_PREPARED=true range/up.sh --distribution debian-13
+```
+
+`SEAWALL_RANGE_PREPARED` has one of these values:
+
+*   Unset, empty or `false`: every machine gets the full setup.
+*   `true`: a machine starts from its prepared disk. When the disk is missing, damaged or has another key, the machine gets the full setup, and `up.sh` prints a line with the reason.
+*   `require`: `up.sh` fails when a machine cannot start from its prepared disk.
+
+With `SEAWALL_CHECK_ALL=true`, as in the daily run and a release, every machine gets the full setup. The same holds for `--drift` and for a machine with a variant. `--variant-end` uses the prepared disk again when the machine started from it.
+
+**The key.** Each disk has a key, a digest of everything that can change it. The function `prepared_inputs` of `prepared.sh` lists it all: the machine, `machines.toml` with the checksums of the images and the date of the packages, the plant script, `up.sh`, `prepared.sh`, `provision.sh`, `package-lists.sh`, the units and drop-ins of the helper, the version of QEMU and the firmware. A start makes the key again and compares it with the stored one. It also checks the SHA-256 of each disk. `scripts/tests/test_range_prepared.sh` fails when a file goes to a machine of `--prepare` and is not in the list.
+
+**What is not on a disk.** The disk has no helper, no key of a run and no approvers file. Before the machine shuts down, the step `seal` of `provision.sh` removes the host key, the keys of bind9, ssl-cert and Samba, the id of the machine, its journal and the seeds of random numbers. It does so in the whole of each file system of both disks. A plant copies a folder such as `/var/log` to the second disk and mounts the copy over the old one, so the old copy is still on a disk. The seal reads each file system through a second mount, which shows these copies too. It replaces the id of the machine in the logs that name it. It fails when a private key is left outside `/usr`, or in `/usr/local`.
+
+A deleted file can stay on a disk as a free block. So the seal writes a marker with the host key to each file system and deletes it, clears the journal of ext4, and gives the free blocks back with `fstrim`. A failure of one of these steps fails the seal. Then `up.sh` looks for the host key and the id of the machine in the whole content of both disks, also in blocks that no file uses, and stores them only when it finds nothing. Three values of the setup stay, and none of them gives access to anything: the hash of a random password of slapd that nobody knows, the engine id of snmpd and the initiator name of iSCSI.
+
+**What a start does.** The unit `seawall-range-identity.service` writes the host key of the run and makes the keys of bind9 and ssl-cert, before the services that read them start. After the boot, the unit `seawall-range-start.service` runs `provision.sh start`. It installs the public keys and sets again what a boot changes:
+
+*   The modules that a plant loaded, and the `sysctl` values that a plant set in the running kernel, in the order of the plant script.
+*   rsyslog. After a full setup it runs without the settings of the plants, because it started before them. A boot loads these settings, and does not start an rsyslog that a plant turned off.
+*   The owners and modes of files. auditd and systemd-tmpfiles set some of them at a boot, such as those of `/var/log` and `/var/log/audit`.
+*   The planted unit `seawall-range-restart.service`. Its restart counter starts at zero, so the script waits for 6 restarts.
+*   The state of the clock. The step `clock` waits for a time server, as in a full setup.
+
+Then the script removes both units, and installs the approvers file and the helper as in a full setup. These differences stay: the uptime and the journal start at this boot, and settings that a full setup has only written are in effect, such as those of journald and the `crashkernel` memory of kdump.
+
+A start from a prepared disk has the steps `boot`, `identity`, `settle`, `keys`, `runtime`, `clock` and `helper`. In the step `settle`, the script waits for the end of the boot.
+
+**The store of the workflows.** [range-disks.yml](../.github/workflows/range-disks.yml) makes the disks on `main`, runs every case of the range test on machines that start from them, and saves the disks in the cache of GitHub Actions. An entry has the disks of the six machines of two distributions. The workflow then reads the entry back, checks each disk, and prints the compressed sizes in the summary of the run. The expected size of all twelve machines is about 2.5 GB: about 400 MB for a planted machine, 150 MB for a clean one and 80 MB for a default one. These numbers are estimates.
+
+The legs of a pull request and of the merge queue get the entry and set `SEAWALL_RANGE_PREPARED=true`. A pull request can store an entry with any content and the same name in its own ref, and GitHub looks there before `main`. So no leg trusts the cache. Each successful run of `range-disks.yml` on `main` has a record, a small artifact whose name holds the digest of the inputs, the entry in the cache and the SHA-256 of its archive. A later run makes no new disks when the digest has such a record and the cache still has the entry. An entry without a record was perhaps never tested, so the workflow makes and tests the disks again under a new name. Only a run can give itself an artifact. The job `plan` reads these names from the runs of `main` and hands them to the legs. A leg keeps the archive packed and unpacks it only when its SHA-256 is one of them, because an archive can write to any path. In every other case, the machines get the full setup, and the run shows a warning. [scripts/range-disks.sh](../scripts/range-disks.sh) has these steps.
+
+A machine that does not start from a disk that fits fails the start. It gets no second try with the full setup: every case passed on the disk before it was stored, so the failure can come from the change, and a second try hides it. The message of `up.sh` says that the machine started from its prepared disk.
+
+A change to an input gives another key, so its pull request runs the full setup. After the merge, the next run of the workflow on `main` makes the new disks. To turn the prepared disks off, delete the cache entries whose names start with `range-disks-` and disable the workflow.
 
 ### The package lists
 
@@ -240,6 +287,8 @@ The workflow [drift.yml](../.github/workflows/drift.yml) does this once a week. 
 *   `<dir>/images/<image>-<first 12 digits of the checksum>.qcow2`: an image. Each daily build of `up.sh --drift` adds a file, and nothing deletes the old ones. You can delete a file when no range runs. The next start that needs it downloads it again.
 
 *   `<dir>/package-lists/<distribution>-<codename>-<snapshot>/`: the package lists of a release at one snapshot, up to 26 MB for Ubuntu and about 10 MB for Debian. You can delete the folder when no range runs. The next start gets the lists again.
+*   `<dir>/prepared/<name>.qcow2`, `<name>.disk2.qcow2` and `<name>.manifest`: a prepared disk, the second disk of the machine, and the key with both checksums. The disk has only what differs from the image, so it needs the file in `<dir>/images/`. You can delete the folder when no range runs.
+*   `<dir>/run/<name>.prepared`: an empty file, when the machine started from its prepared disk.
 *   `<dir>/run/scope.toml`: the scope file of this run, with the targets of the started machines only and the host key of each filled in.
 *   `<dir>/run/owner`: the value of `SEAWALL_RANGE_OWNER`, when it was set at the start.
 *   `<dir>/run/machines`: the names of the started machines, one per line, which a variant start reads.

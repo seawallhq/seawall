@@ -164,7 +164,9 @@ Each range machine installs `qemu-guest-agent` from its pinned apt snapshot, for
 
 The `integration` workflow runs the range on the GitHub-hosted runner `ubuntu-26.04`. It installs the Ubuntu packages `qemu-system-x86`, `qemu-utils`, `ovmf`, `dosfstools` and `mtools` from the runner's distribution. Its `ovmf` 2025.11 can hang when a machine restarts. `range/up.sh` prevents that, as [range/README.md](../range/README.md), "The range host", says.
 
-The `drift` workflow runs on the same runner and installs the same five packages.
+The `drift` and `range-disks` workflows run on the same runner and install the same five packages.
+
+The `range-disks` workflow saves the prepared disks of the range with `actions/cache/save`, and the `integration` workflow gets them with `actions/cache/restore`. `scripts/range-disks.sh keep` relies on the pinned version of `actions/cache/restore`: that version unpacks with the first `tar` on `PATH`. When another version unpacks in another way, a leg unpacks an archive before the check of its checksum. So read the code of the new version before you move this pin. Both are pinned to the commit of [actions/cache](https://github.com/actions/cache) v6.1.0, the newest release on 2026-12-30, with the MIT license.
 
 The `copies` workflow runs on the GitHub-hosted runner `ubuntu-24.04`, the first system that the copy machine supports (not built yet). It installs the same five packages and `tcpdump`. The suite also uses `ip` and `systemd-run` of the runner image. On 2026-12-27 the image had QEMU 8.2.2 and systemd 255.
 

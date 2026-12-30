@@ -112,6 +112,8 @@ want="$(for i in $(seq 6 25); do echo "  Get:$i http://archive.example/ubuntu a 
 is "the output of provision.sh" "$want" provision_output "$console"
 printf 'cloud-init[7]: one\ncloud-init[7]: two\n' >"$console"
 is "a short output of provision.sh" $'  one\n  two' provision_output "$console"
+printf '[ 9.1] seawall-range[812]: one\r\nseawall-range: step runtime 1 2\r\n[ 9.2] seawall-range[812]: two\r\n' >"$console"
+is "the output of a start from a prepared disk" $'  one\n  two' provision_output "$console"
 [ "$(call provision_output "$work/none")" = "exit 0" ] || fail "no console: the output of provision.sh"
 
 # The second boot after the step kernel. The uptime starts again, and the steps go on.
@@ -132,9 +134,9 @@ got="$(SERIAL="$work/no/serial" UPTIME="$work/uptime" sh -c "$run_step" sh "$wor
 got="$(SERIAL="$work/serial" UPTIME="$work/none" sh -c "$run_step" sh "$work/step.sh" 2>&1)"
 [ "$got" = "exit 0" ] || fail "an uptime that cannot be read: '$got'"
 
-# The steps that provision.sh marks, in their order.
+# The steps that provision.sh marks, in the order of the script. Its functions, with the steps clock to runtime, come first.
 got="$(sed -n 's/^ *step "\{0,1\}\([a-z-]*\)"\{0,1\}$/\1/p' "$root/range/provision.sh" | tr '\n' ' ')"
-want="package-lists packages kernel accounts plant-packages plants clock helper done "
+want="clock helper done seal identity settle keys runtime package-lists packages kernel accounts plant-packages plants "
 [ "$got" = "$want" ] || fail "provision.sh marks the steps '$got', not '$want'"
 
 # The memory and the disk of the summary, with a stub ps and du.
