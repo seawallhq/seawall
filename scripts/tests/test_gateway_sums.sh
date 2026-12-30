@@ -37,10 +37,16 @@ fn main() {
     print!("{}", xtask::inputs::inputs_text(&digest));
 }
 EOS
+host="$(rustc -vV | sed -n 's/^host: //p')"
+# A selected run of check.sh can start this test before any build, and the commands below work offline.
+if ! (cd "$root" && cargo fetch --locked --target "$host") >"$work/log" 2>&1; then
+  echo "test_gateway_sums: FAIL cannot download the crates of Cargo.lock, which this test needs"
+  cat "$work/log"
+  exit 1
+fi
 cd "$ws" || exit 1
 # Without the other crates, cargo drops their packages from the lock file, which is an input of the digest.
 # The filter keeps the call to the crates of this host, because a normal build downloads no others.
-host="$(rustc -vV | sed -n 's/^host: //p')"
 if ! cargo metadata --offline --format-version 1 --filter-platform "$host" >/dev/null 2>"$work/log"; then
   echo "test_gateway_sums: FAIL the temporary workspace does not resolve"
   cat "$work/log"
