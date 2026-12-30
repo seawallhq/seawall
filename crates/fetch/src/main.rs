@@ -224,6 +224,10 @@ mod tests {
         assert_eq!(advisories("").unwrap(), default);
         assert_eq!(advisories("other = 1\n[more]\nkey = 2\n").unwrap(), default);
 
+        let packaged = include_str!("../../../packaging/config.toml");
+        assert!(packaged.contains("\n[advisories]\n"));
+        assert_eq!(advisories(packaged).unwrap(), default);
+
         let text = "other = 1\n[advisories]\nmax_age_days = 3\n[more]\nkey = 2\n";
         assert_eq!(advisories(text).unwrap().max_age_days, 3);
 

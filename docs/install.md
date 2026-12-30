@@ -1,6 +1,6 @@
 # Install Seawall on the tool's machine
 
-These steps install Seawall on the tool's machine: the `seawall` command line, the gateway service, the executor service, the daily re-test timer and the lookup service. They hold for Debian 13 and Ubuntu 24.04 LTS. Each target server also needs the helper, which [helper/install.md](../helper/install.md) installs. The design is in [docs/designs/seawall.md](designs/seawall.md), "Processes on the tool's machine" and "8. `packaging/`".
+These steps install Seawall on the tool's machine: the `seawall` command line, the gateway service, the executor service, the daily re-test timer, the lookup service and the daily download of security data. They hold for Debian 13 and Ubuntu 24.04 LTS. Each target server also needs the helper, which [helper/install.md](../helper/install.md) installs. The design is in [docs/designs/seawall.md](designs/seawall.md), "Processes on the tool's machine" and "8. `packaging/`".
 
 Run the steps from the root of a copy of this repository. The steps that write under `/etc`, `/usr/local/bin` and `/var/lib` run with `sudo`. `seawall init` and `seawall probe key` run with `sudo` too, because they set the owners of the keys.
 
@@ -9,6 +9,7 @@ Run the steps from the root of a copy of this repository. The steps that write u
 *   A Debian 13 or Ubuntu 24.04 machine with systemd. It needs SSH access to each target.
 *   For the lookup service, outbound DNS to the internet: UDP and TCP port 53 to any public address. A local resolver is not enough, because the service asks the authoritative servers itself. Without this access every lookup fails, while the unit still shows as active.
 *   For the same service, outbound HTTPS to the internet: TCP port 443. The service also needs the certificate store of the system, which the package `ca-certificates` installs. The service uses both to search certificates and to look up who owns an address, for `seawall discover`. Without the store, the service still starts and answers DNS lookups, and prints one line to its journal.
+*   For the daily download of security data, outbound HTTPS to `security-tracker.debian.org` and `security-metadata.canonical.com`. It needs the same certificate store. A machine without internet access can [use copied files](#on-a-machine-without-internet-access) instead.
 *   The Rust toolchain that `rust-toolchain.toml` pins, to build the programs and the helper. rustup installs it.
 
 The gateway and the command line are small. A test run measured these figures, with an `aarch64` Linux build of `cargo build --release --locked`. An `x86_64` build can differ, and the executor was not part of the run.
@@ -39,7 +40,7 @@ Then build the programs, and install them as root:
 
 ```sh
 cargo build --release --locked
-sudo install -o root -g root -m 0755 target/release/seawall target/release/seawall-gatewayd target/release/seawall-executord target/release/seawall-lookupd /usr/local/bin/
+sudo install -o root -g root -m 0755 target/release/seawall target/release/seawall-gatewayd target/release/seawall-executord target/release/seawall-lookupd target/release/seawall-fetch /usr/local/bin/
 ```
 
 ## 2. Create the users and groups
@@ -49,7 +50,7 @@ sudo install -D -o root -g root -m 0644 packaging/sysusers.conf /etc/sysusers.d/
 sudo systemd-sysusers
 ```
 
-This creates four service users with no password and no login shell. `seawall-gw` runs the gateway, and `seawall-exec` runs the executor. `seawall-retest` runs the daily re-test, and `seawall-lookup` runs the lookup service. Each user gets a group of its own name. It also creates the two role groups, `seawall-operators` and `seawall-approvers`, and adds `seawall-retest` to `seawall-operators`, so the gateway gives the re-test the operator role. It adds `seawall-gw` to the group `seawall-lookup`, whose members can connect to the lookup service.
+This creates five service users with no password and no login shell. `seawall-gw` runs the gateway, and `seawall-exec` runs the executor. `seawall-retest` runs the daily re-test, and `seawall-lookup` runs the lookup service. `seawall-feed` downloads the security data. Each user gets a group of its own name. It also creates the two role groups, `seawall-operators` and `seawall-approvers`, and adds `seawall-retest` to `seawall-operators`, so the gateway gives the re-test the operator role. It adds `seawall-gw` to the group `seawall-lookup`, whose members can connect to the lookup service. It also adds `seawall-gw` to the group `seawall-feed`, whose members can read the security data.
 
 ## 3. Install the configuration file
 
@@ -57,16 +58,16 @@ This creates four service users with no password and no login shell. `seawall-gw
 sudo install -D -o root -g root -m 0644 packaging/config.toml /etc/seawall/config.toml
 ```
 
-The file holds four settings with these defaults:
+The file must have mode 0644, because the user `seawall-feed` reads it too. It holds four settings with these defaults:
 
 *   The guard delay: 300 seconds.
 *   The plan expiry: 86400 seconds, 24 hours.
 *   The record folder: `/var/lib/seawall/record`.
 *   The record file size: 16777216 bytes, 16 MiB.
 
-The gateway reads the guard delay and the plan expiry at each `fix_plan`. A missing or invalid file makes `fix_plan` refuse with `config_invalid`. The file can also hold the table `[advisories]`, for the security data of the distributions. The gateway and `seawall-fetch` both read it, and without it they use its defaults. [agents.md](agents.md), "The advisories_import operation", lists its keys. The gateway takes its record folder from the unit and its record file size from a constant. Both match the file.
+The gateway reads the guard delay and the plan expiry at each `fix_plan`. A missing or invalid file makes `fix_plan` refuse with `config_invalid`. The table `[advisories]` at the end of the file names the sources of the security data and its folder. The gateway and `seawall-fetch` both read the table, and without it they use the same defaults. A line that you add below the table belongs to it, so put the settings of the gateway above it. [agents.md](agents.md), "The advisories_import operation", lists its keys. The gateway takes its record folder from the unit and its record file size from a constant. Both match the file.
 
-Install the two approvers files too. They hold no key yet: step 10 adds the keys.
+Install the two approvers files too. They hold no key yet: step 11 adds the keys.
 
 ```sh
 sudo install -o root -g root -m 0644 packaging/approvers packaging/approvers-revoked /etc/seawall/
@@ -189,7 +190,7 @@ Each start or restart of the gateway also starts the lookup service, even when y
 
 The service reads the certificate store only at its start. Its journal can have a line with `no certificate search and no address registry can be asked`. In that case, install `ca-certificates` and restart the service.
 
-Follow these steps on a machine that already runs Seawall, with or without the lookup service. Replace all four programs. Never mix programs of different versions. An older `seawall` cannot remove the lookup service.
+Follow these steps on a machine that already runs Seawall, with or without the lookup service. Replace all five programs. Never mix programs of different versions. An older `seawall` cannot remove the lookup service.
 
 After the update, a certificate search no longer asks Cert Spotter, unless you [turn it on](#turn-on-cert-spotter).
 
@@ -207,16 +208,16 @@ After the update, a certificate search no longer asks Cert Spotter, unless you [
 
     Wait until 5 minutes after the plan expires, which is at most 7 days after somebody made it. Then run `seawall fix settle <target>`. The command is for plans in state `unknown`. For a plan in state `reverse_failed`, its output says what to do. If the fix is still applied on the target, an approver must also run `seawall fix reverse <plan>`.
 
-2.  Build and install the four programs as in step 1 of this guide.
-3.  Do step 2 of this guide again. It creates the user `seawall-lookup` when the machine does not have it.
-4.  Install the units of the gateway, the lookup service and the re-test. The unit of the re-test has no time limit, because `seawall retest` ends by itself. With an older unit, systemd can stop `seawall retest` early.
+2.  Build and install the five programs as in step 1 of this guide.
+3.  Do step 2 of this guide again. It creates the users `seawall-lookup` and `seawall-feed` when the machine does not have them. The units of the next step name these users.
+4.  Install the units of the gateway, the lookup service, the re-test and the download. The unit of the re-test has no time limit, because `seawall retest` ends by itself. With an older unit, systemd can stop `seawall retest` early.
 
     ```sh
-    sudo install -o root -g root -m 0644 packaging/seawall-gatewayd.service packaging/seawall-lookupd.service packaging/seawall-retest.service /etc/systemd/system/
+    sudo install -o root -g root -m 0644 packaging/seawall-gatewayd.service packaging/seawall-lookupd.service packaging/seawall-retest.service packaging/seawall-fetch.service packaging/seawall-fetch.timer /etc/systemd/system/
     sudo systemctl daemon-reload
     ```
 
-    The new unit of the gateway also creates the content folder at the restart in step 6. With an older unit, the gateway cannot store a draft check file.
+    At the restart in step 6, the new unit of the gateway also creates two folders: the content folder, and one for the gateway's own copy of the security data. With an older unit, the gateway cannot store a draft check file or that copy.
 
 5.  Enable the lookup service and restart it. The restart also starts it when it is not running:
 
@@ -232,8 +233,9 @@ After the update, a certificate search no longer asks Cert Spotter, unless you [
     ```
 
 7.  Run `seawall scope check`. If it prints `helper_checksum_mismatch` for a target, install the new helper there as [helper/install.md](../helper/install.md) says.
+8.  Run `systemctl is-enabled seawall-fetch.timer`. If it does not print `enabled`, do [step 10](#10-start-the-daily-download-of-security-data) of this guide. An older `/etc/seawall/config.toml` without the table `[advisories]` works, with the default sources.
 
-The restarts start the new programs. systemd starts the executor before the gateway. At its start, the gateway asks the executor to use up the signed plans of unfinished fixes. Until its restart, a running lookup service keeps the program and the view of `/run` that it started with. The gateway gets the group `seawall-lookup` at its restart. It needs that group to connect to the lookup service.
+The restarts start the new programs. systemd starts the executor before the gateway. At its start, the gateway asks the executor to use up the signed plans of unfinished fixes. Until its restart, a running lookup service keeps the program and the view of `/run` that it started with. The gateway gets the groups `seawall-lookup` and `seawall-feed` at its restart. It needs the first one to connect to the lookup service, and the second one to read the security data.
 
 ### Turn on Cert Spotter
 
@@ -282,7 +284,83 @@ sudo systemctl daemon-reload
 sudo systemctl restart seawall-lookupd.service
 ```
 
-## 10. Give people their roles
+## 10. Start the daily download of security data
+
+`seawall-fetch` downloads what Debian and Ubuntu say they fixed, and in which version. A timer runs it once a day as the user `seawall-feed`. It writes the data to `/var/lib/seawall-feed`, and the gateway reads it from there. The service holds no key. It cannot read the keys, the record or the scope file, and it cannot connect to the gateway. No check uses the data yet.
+
+1.  Install the units and enable the timer:
+
+    ```sh
+    sudo install -o root -g root -m 0644 packaging/seawall-fetch.service packaging/seawall-fetch.timer /etc/systemd/system/
+    sudo systemctl daemon-reload
+    sudo systemctl enable --now seawall-fetch.timer
+    systemctl list-timers seawall-fetch.timer
+    ```
+
+2.  Enabling the timer starts no download, so start the first one by hand. The command returns when the download has ended:
+
+    ```sh
+    sudo systemctl start seawall-fetch.service
+    ```
+
+3.  Check that the gateway's user can read the data. The command prints the source and the time of the data of each release:
+
+    ```sh
+    sudo -u seawall-gw cat /var/lib/seawall-feed/current/meta.json
+    ```
+
+The gateway takes the data into use at its next start or before its next run of checks. To use the data at once, an operator runs `seawall advisories import`.
+
+When a download fails, the data from before stays in use. A failure shows in three places:
+
+*   `systemctl status seawall-fetch.service` shows `failed` until the next good run.
+*   `sudo journalctl -u seawall-fetch.service` has a line for each release that failed, with the reason.
+*   When the data of a release is older than `max_age_days`, `seawall advisories status` shows the release as `stale` and exits 1. The default is 7 days. A release that never had data is `missing`.
+
+Never run `seawall-fetch` as root. Such a run leaves files that the user `seawall-feed` cannot replace, and the daily run then fails.
+
+The service can write only to `/var/lib/seawall-feed`. If you want another folder, choose one that is not below `/home`, `/root`, `/run/user`, `/tmp`, `/var/tmp`, `/etc/seawall` or `/var/lib/seawall`. The units hide these places from the download or from the gateway, and `ReadWritePaths=` does not open them.
+
+Set the folder as `feed_dir` in `/etc/seawall/config.toml`, and create it with the owner `seawall-feed`, the group `seawall-feed` and mode 0750. Then run `sudo systemctl edit seawall-fetch.service` and add these lines between the two comments at the top of the file:
+
+```ini
+[Service]
+ReadWritePaths=<folder>
+```
+
+### On a machine without internet access
+
+On such a machine, skip the three steps that install the units and start a download, because every download fails there. Each time you want newer data, bring it by hand:
+
+1.  On a machine with internet access, download the two files that `sources` in `/etc/seawall/config.toml` names:
+
+    ```sh
+    curl -fLO https://security-tracker.debian.org/tracker/data/json
+    curl -fLO https://security-metadata.canonical.com/osv/osv-all.tar.xz
+    ```
+
+2.  Copy both files to the tool's machine with their times, for example with `scp -p`. The time of a file becomes the fetch time of its data.
+3.  On the tool's machine, run these commands in the folder with the two files. Name only the releases that `sources` has. One Debian file serves each Debian release, and one Ubuntu file serves each Ubuntu release:
+
+    ```sh
+    sudo install -d -o seawall-feed -g seawall-feed -m 0750 /var/lib/seawall-feed
+    sudo install -d -o root -g seawall-feed -m 0750 /srv/seawall-feeds
+    sudo install -p -o root -g seawall-feed -m 0640 json osv-all.tar.xz /srv/seawall-feeds/
+    sudo -u seawall-feed sh -c 'umask 027
+      exec /usr/local/bin/seawall-fetch \
+        --from-file debian-12=/srv/seawall-feeds/json \
+        --from-file debian-13=/srv/seawall-feeds/json \
+        --from-file ubuntu-20.04=/srv/seawall-feeds/osv-all.tar.xz \
+        --from-file ubuntu-22.04=/srv/seawall-feeds/osv-all.tar.xz \
+        --from-file ubuntu-24.04=/srv/seawall-feeds/osv-all.tar.xz \
+        --from-file ubuntu-26.04=/srv/seawall-feeds/osv-all.tar.xz'
+    ```
+
+    The `umask` lets the gateway read the new files. This run does not have the limits of `seawall-fetch.service`. If an attacker takes over the program through a copied file, the program can read the scope file and connect to the gateway, which refuses its requests. The program cannot read a key or the record.
+
+4.  As an operator, run `seawall advisories import`, then `seawall advisories status`.
+
+## 11. Give people their roles
 
 The gateway decides the role of each caller from the caller's groups. A member of `seawall-operators` can view and plan. A member of `seawall-approvers` can also approve. Any other user has no role, and the gateway refuses that user.
 
@@ -317,7 +395,7 @@ The key id is 1 to 32 of `a-z`, `0-9` and `-`, and does not start with `-`. `sea
 seawall key show | sed -n 's/^approver: //p' | awk '{ print $1, $4, $2, $3 }' | sudo tee -a /etc/seawall/approvers
 ```
 
-Run `seawall key show` as the approver. The gateway accepts a signature only from a key of this file whose user is the caller. The same key goes on each target, in step 11.
+Run `seawall key show` as the approver. The gateway accepts a signature only from a key of this file whose user is the caller. The same key goes on each target, in step 12.
 
 `seawall fix approve` shows the plan on the terminal and asks for a decision. Enter does nothing. Only after `a` does it ask for the passphrase or the touch.
 
@@ -333,9 +411,9 @@ To revoke a key, add its fingerprint to `/etc/seawall/approvers-revoked`. `ssh-k
 
 If a fix that this key signed fails, or the gateway restarts while the fix is unfinished, the gateway does not cancel it on the target. The target can then stay busy, and the gateway refuses new fixes for it with `target_busy`. In that case, wait until 5 minutes after the fix expires, then run `seawall fix settle <target>`. [agents.md](agents.md), "seawall fix settle", describes the command.
 
-## 11. Prepare each target
+## 12. Prepare each target
 
-Follow [helper/install.md](../helper/install.md) on each target. It installs the accounts, the helper, the sockets of the way in and the two public keys from step 4. It also installs the approvers file with the keys of your approvers, the lines that `seawall key show` printed in step 10.
+Follow [helper/install.md](../helper/install.md) on each target. It installs the accounts, the helper, the sockets of the way in and the two public keys from step 4. It also installs the approvers file with the keys of your approvers, the lines that `seawall key show` printed in step 11.
 
 Each target can take hardware keys only. The line `hardware-keys-only` in its approvers file refuses every key of the file type. It cannot prove that a key lives in a device. So the person with root on the target enrolls only a key that they know was made on one. The SSH fix and the account fix are as strong as root on the target. "Take hardware keys only" in [helper/install.md](../helper/install.md) gives the steps.
 
@@ -347,7 +425,7 @@ seawall target setup <name>
 
 "The setup program" in [helper/install.md](../helper/install.md) has the other steps. Such a server has no approvers file yet, so `seawall scope check` prints `target_approvers_invalid missing` or `approver_keys_unread` for it and exits 1. `seawall check` still runs.
 
-## 12. Check the targets
+## 13. Check the targets
 
 ```sh
 seawall scope check
@@ -380,12 +458,15 @@ It prints the run's `corr` at once, then one line for each target as the gateway
 | `/usr/local/bin/seawall-gatewayd` | root, 0755 | The gateway |
 | `/usr/local/bin/seawall-executord` | root, 0755 | The executor |
 | `/usr/local/bin/seawall-lookupd` | root, 0755 | The lookup service |
+| `/usr/local/bin/seawall-fetch` | root, 0755 | The download of the security data |
 | `/etc/sysusers.d/seawall.conf` | root, 0644 | The service users and the role groups |
 | `/etc/systemd/system/seawall-gatewayd.service` | root, 0644 | The gateway unit |
 | `/etc/systemd/system/seawall-executord.service` | root, 0644 | The executor unit |
 | `/etc/systemd/system/seawall-retest.service` | root, 0644 | The re-test unit. It runs `seawall retest` as `seawall-retest` |
 | `/etc/systemd/system/seawall-retest.timer` | root, 0644 | The re-test timer, once a day |
 | `/etc/systemd/system/seawall-lookupd.service` | root, 0644 | The lookup unit |
+| `/etc/systemd/system/seawall-fetch.service` | root, 0644 | The unit of the download. It runs `seawall-fetch` as `seawall-feed` |
+| `/etc/systemd/system/seawall-fetch.timer` | root, 0644 | The timer of the download, once a day |
 | `/etc/seawall/` | root, 0755 | The configuration and the scope file |
 | `/etc/seawall/config.toml` | root, 0644 | The configuration file |
 | `/etc/seawall/installation` | root, 0644 | The installation identifier, from `seawall init` |
@@ -393,7 +474,7 @@ It prints the run's `corr` at once, then one line for each target as the gateway
 | `/etc/seawall/approvers` | root, 0644 | The approvers' keys, each with its user |
 | `/etc/seawall/approvers-revoked` | root, 0644 | The fingerprints of the revoked approver keys |
 | `~/.config/seawall/approver_ed25519`, `.pub` | the approver, 0600 and 0644 | An approver's key pair, from `seawall key create`, in the approver's home folder |
-| `/var/lib/seawall/` | root, 0755 | The home folder of the service users, except `seawall-lookup` |
+| `/var/lib/seawall/` | root, 0755 | The home folder of the service users, except `seawall-lookup` and `seawall-feed` |
 | `/var/lib/seawall/keys/` | root, 0755 | The keys, from `seawall init` and `seawall probe key` |
 | `/var/lib/seawall/keys/gw/` | `seawall-gw`, 0700 | The read key `read` and, after `seawall probe key`, the probe key `probe`, each mode 0600 |
 | `/var/lib/seawall/keys/exec/` | `seawall-exec`, 0700 | The write key `write`, mode 0600 |
@@ -401,6 +482,8 @@ It prints the run's `corr` at once, then one line for each target as the gateway
 | `/var/lib/seawall/keys/probe.pub` | root, 0644 | The public key line of the probe key, after `seawall probe key` |
 | `/var/lib/seawall/record/` | `seawall-gw`, group `seawall-operators`, 0750 | The record. Its files are 0640. systemd creates the folder when the gateway starts |
 | `/var/lib/seawall/content/` | `seawall-gw`, group `seawall-operators`, 0750 | The draft check files, each named by its SHA-256. Its files are 0640. systemd creates the folder when the gateway starts |
+| `/var/lib/seawall/advisories/` | `seawall-gw`, group `seawall-operators`, 0750 | The gateway's own copy of the security data. systemd creates the folder when the gateway starts |
+| `/var/lib/seawall-feed/` | `seawall-feed`, 0750 | The security data, from `seawall-fetch`. systemd creates the folder at the first download |
 | `/run/seawall/` | `seawall-gw`, 0755 | The gateway socket `gateway.sock`, mode 0666. systemd creates the folder when the gateway starts |
 | `/run/seawall-executor/` | `seawall-exec`, 0755 | The executor socket `executor.sock` |
 | `/run/seawall-lookup/` | `seawall-lookup`, 0750 | The lookup socket `lookup.sock`, mode 0660. systemd creates the folder when the lookup service starts |
@@ -416,21 +499,22 @@ seawall evidence anchor <file>
 seawall evidence export <dir>
 ```
 
-Keep the anchor file and the copy off this machine. Then run:
+Keep the anchor file and the copy off this machine. The uninstall stops the service of the download, but not a `seawall-fetch` that you started by hand. Let such a run end first. Then run:
 
 ```sh
 sudo seawall uninstall
 ```
 
-It stops and disables the re-test timer, the gateway, the lookup service and the executor, and stops a re-test that is running. Then it removes these items, when they exist, and prints `removed` and the item for each:
+It stops and disables the download timer, the re-test timer, the gateway, the lookup service and the executor, and stops a download or a re-test that is running. Then it removes these items, when they exist, and prints `removed` and the item for each:
 
-*   The five unit files in `/etc/systemd/system/`, then it runs `systemctl daemon-reload`.
+*   The seven unit files in `/etc/systemd/system/`, then it runs `systemctl daemon-reload`.
 *   `/etc/seawall/`, with the configuration, the installation identifier, the scope file and the approvers files.
 *   `/var/lib/seawall/keys/gw/probe` and `/var/lib/seawall/keys/probe.pub`, the two files of the probe key.
 *   `/var/lib/seawall/keys/`, with the read key and the write key.
+*   `/var/lib/seawall-feed/` and `/var/lib/seawall/advisories/`, the security data. It is public, and a new install downloads it again.
 *   `/etc/sysusers.d/seawall.conf`.
-*   The users `seawall-retest`, `seawall-exec`, `seawall-gw` and `seawall-lookup`, their groups and the groups `seawall-operators` and `seawall-approvers`.
-*   The four programs in `/usr/local/bin/`, `seawall` last.
+*   The users `seawall-retest`, `seawall-exec`, `seawall-gw`, `seawall-lookup` and `seawall-feed`, their groups and the groups `seawall-operators` and `seawall-approvers`.
+*   The five programs in `/usr/local/bin/`, `seawall` last.
 
 It keeps the record folder `/var/lib/seawall/record/`, because the record must stay checkable without the tool. Before it removes the users and groups, it gives the folder to root. So a user or a group that later gets a freed id cannot read it. It prints `kept /var/lib/seawall/record owner root`.
 
@@ -439,6 +523,8 @@ It keeps the content folder `/var/lib/seawall/content/` in the same way, because
 ```sh
 sudo rm -rf /var/lib/seawall/record /var/lib/seawall/content
 ```
+
+It also keeps a `feed_dir` that you put elsewhere, the folder `/srv/seawall-feeds` and a drop-in of `seawall-fetch.service`. Remove them by hand.
 
 If you turned on Cert Spotter, `seawall uninstall` does not remove its drop-in, because you made that file. If you leave it, a later install of Seawall turns Cert Spotter on again. If the file holds other settings, remove only its two `ExecStart=` lines. Otherwise, remove the file by hand:
 

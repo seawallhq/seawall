@@ -87,7 +87,7 @@ seawall-gatewayd --socket <path> --record <dir> --installation <id> --scope <fil
 | `--executor-socket` | `/run/seawall-executor/executor.sock` | The socket of the executor `seawall-executord` |
 | `--lookup-socket` | `/run/seawall-lookup/lookup.sock` | The socket of the lookup service `seawall-lookupd`, which `domain_prove`, `discover` and `domain_daily` ask |
 | `--lapse-seconds` | 3600 | The time from the first failed proof to the lapse of a domain, from 1 to 3600 seconds. Only a build with the feature `test-ranges` has it. |
-| `--advisories-dir` | `/var/lib/seawall/advisories` | The folder of the gateway's own copy of the security data. The gateway uses the copy at start when the folder of `seawall-fetch` is missing or bad. The gateway creates it. When it cannot, it says so on standard error and works without the copy. The packaged unit does not let it create the folder yet (not built yet). |
+| `--advisories-dir` | `/var/lib/seawall/advisories` | The folder of the gateway's own copy of the security data. The gateway uses the copy at start when the folder of `seawall-fetch` is missing or bad. The packaged unit creates the folder. Without that unit, the gateway creates it. When the gateway cannot write there, it says so on standard error and works without the copy. |
 | `--content` | `/var/lib/seawall/content` | The folder of the draft check files, each named by the SHA-256 of its bytes. The gateway also starts without the folder. It creates the folder at the first draft, when the parent folder exists. |
 
 On SIGTERM or SIGINT, it writes the open counts of the requests without a role and of the closed connections, then exits 0.

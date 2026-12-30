@@ -2895,13 +2895,13 @@ The Rust test `seawall-range-test --run <run folder> [--distribution <d>] [--cas
 [crates/range-test/README.md](../../crates/range-test/README.md) gives each case.
 It talks to the gateway and the command line that it builds from the tree.
 The fix cases and `refused-forced` read each fact and `pending` through the helper's `inspect` as `seawall-read` over SSH, as the tool sees it, and `guard-reverse`, `firewall-persist`, `firewall-reload`, `state-kinds` and `by-hand` apply their steps as `seawall-write` over SSH.
-Only `helper-checksum`, `signed-plans`, `hardware-keys-only`, `one-call`, `time`, `firewall-persist`, `firewall-reload`, `state-kinds`, `by-hand`, `decline`, `way-in`, `way-in-cut`, `way-in-old`, `check-service`, `validation` and `setup` use the admin channel of "Range formats", which exists only on range machines.
+Only `helper-checksum`, `signed-plans`, `hardware-keys-only`, `one-call`, `time`, `firewall-persist`, `firewall-reload`, `state-kinds`, `by-hand`, `decline`, `way-in`, `way-in-cut`, `way-in-old`, `check-service`, `validation`, `setup` and `feed-service` use the admin channel of "Range formats", which exists only on range machines.
 `helper-checksum` changes the helper of its machine through it and puts the first file back.
 The next four and `state-kinds` read machine state through it, `hardware-keys-only` also changes the approvers file through it, `firewall-persist` reboots its machines, runs `systemctl` and replaces its table through it, and `firewall-reload`, the three cases of the way in and `check-service` run their scripts through it.
 `by-hand` runs the printed commands through it, and reads and reboots its machines through it.
 `decline` runs the printed commands through it too.
 `validation` asks about its port, reads the SSH log, reboots its planted machines and puts them back through it.
-`setup` sends its files and runs its scripts through it.
+`setup` and `feed-service` send their files and run their scripts through it.
 After a failure, `firewall-persist` and `by-hand` also read the state of their machine through it.
 After a failed case, the program also reads the state of the apt jobs of the `default` machines through it.
 
@@ -2928,6 +2928,7 @@ After a failed case, the program also reads the state of the apt jobs of the `de
 | `way-in-old` | On one `planted` machine, with the key lines, the `sudo` rule and the home folders of an earlier version beside the new helper: every call over SSH exits 64 with the reason. The case puts the new way in back | built |
 | `check-service` | On each machine: a batch of every built fact through `seawall-check.socket` has the statuses and values of the helper as root, with closed files, an sshd drop-in of mode 0600, a home folder in `/var/tmp` and a folder of `PATH` in `/tmp`. A service whose inner control group is named `ssh.service` keeps its own name in `listening_ports`. The three readers refuse each word and path outside their lists, and a closed path gives "cannot read". A service with one right too many or too few, another user or no filter answers `sandbox_missing`, and so do the SSH fix and the firewall fix with another capability, another user, all of `/proc` or the real `/run`. The programs that the SSH fix or its undo starts can make no call that signals, slows or looks into another process, against a process of root and one of another account. An attack program in the place of the helper, in each service of the reads and in those of the SSH fix and the firewall fix, can do exactly what the table of docs/threat-model.md says | built |
 | `setup` | On each `planted` machine, after its install is saved and removed: `seawall-setup` and the commands that it prints leave the same paths, owners, modes, contents, accounts and socket states, for each choice of the parts. After "no" to part 1 and after each printed undo, the machine is as before. A read through a missing part fails. A start of fwupd in the middle of the case changes no result, and one changed file mode below `/etc` fails the comparison. The case puts the install back | built |
+| `feed-service` | On each `clean` machine: the packaged download of the security data runs with every limit of its unit, the gateway reads what it writes, and the case removes both. [check_library_advisories.md](check_library_advisories.md), "Fetch and conversion", describes the units | built |
 | `two-keys` | Two `config_set` plans on two keys of `login.defs`: the second gets `busy` until the first is confirmed, and each reverse restores its own bytes | not built yet |
 | `group-run` | Three signed plans with a forced health failure in the second: the first applied, the second reversed, the third `not_started` | not built yet |
 | `allow-file` | With an allow file that lists one setting id, the helper refuses another with `not_allowed_here`. An invalid allow file refuses every `apply` | not built yet |
@@ -2990,7 +2991,7 @@ Ubuntu 26.04 LTS adds three machines.
     `by-hand` runs the commands of `seawall fix manual` through it, and reads and reboots its machines through it.
     `decline` runs those commands through it too.
     `validation` asks about its port, reads the SSH log, reboots its planted machines and puts them back through it.
-    `setup` sends its files and runs its scripts through it.
+    `setup` and `feed-service` send their files and run their scripts through it.
     The other cases read state over SSH.
     After a failed case, `seawall-range-test` also reads the state of `apt-daily-upgrade.service` and `unattended-upgrades.service` on the `default` machines through the agent, and prints it.
     After a failure of `firewall-persist` or `by-hand`, it reads and prints the state of the machine of that case too.

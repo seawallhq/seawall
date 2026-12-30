@@ -13,6 +13,8 @@ tm="$pkg/seawall-retest.timer"
 lk="$pkg/seawall-lookupd.service"
 cs="$pkg/seawall-copy-fetch.socket"
 cf="$pkg/seawall-copy-fetch@.service"
+fs="$pkg/seawall-fetch.service"
+ft="$pkg/seawall-fetch.timer"
 
 fail() { echo "test_packaging: FAIL $*"; exit 1; }
 
@@ -20,7 +22,19 @@ fail() { echo "test_packaging: FAIL $*"; exit 1; }
 unit_values() { sed -n "s/^$2=//p" "$1"; }
 unit_value() { unit_values "$1" "$2" | head -n 1; }
 
-# config.toml: exactly the four keys, with the defaults of the design.
+# has_lines <unit>: each line of the standard input stands in the unit, and its key stands there once.
+has_lines() {
+  local unit="$1" line key
+  while IFS= read -r line; do
+    key="${line%%=*}"
+    [ "$(grep -c "^$key=" "$unit")" = 1 ] || fail "$(basename "$unit") does not have $key= exactly once"
+    grep -qxF -- "$line" "$unit" ||
+      fail "$(basename "$unit") has $key=$(unit_value "$unit" "$key") and not $line"
+  done
+}
+
+# config.toml: exactly the four keys and the table [advisories], with the defaults of the design. The
+# tests of crates/gateway and crates/fetch compare the values of the table with the defaults.
 # tomllib needs Python 3.11 or later, as AGENTS.md "Before you begin" says.
 python3 -c 'import sys; sys.exit(sys.version_info < (3, 11))' ||
   fail "python3 is $(python3 -V 2>&1), and this test needs Python 3.11 or later for tomllib"
@@ -28,7 +42,7 @@ out="$(python3 - "$pkg/config.toml" 2>&1 <<'EOF'
 import sys, tomllib
 with open(sys.argv[1], "rb") as f:
     c = tomllib.load(f)
-want = {"guard_delay_seconds", "plan_expiry_seconds", "record_dir", "record_file_bytes"}
+want = {"guard_delay_seconds", "plan_expiry_seconds", "record_dir", "record_file_bytes", "advisories"}
 if set(c) != want:
     sys.exit(f"keys are {sorted(c)}")
 g = c["guard_delay_seconds"]
@@ -40,10 +54,12 @@ if c["record_dir"] != "/var/lib/seawall/record":
     sys.exit(f"record_dir is {c['record_dir']!r}")
 if type(c["record_file_bytes"]) is not int or c["record_file_bytes"] != 16777216:
     sys.exit(f"record_file_bytes is {c['record_file_bytes']!r}")
-print(c["record_dir"])
+if set(c["advisories"]) != {"max_age_days", "feed_dir", "sources"}:
+    sys.exit(f"the keys of [advisories] are {sorted(c['advisories'])}")
+print(c["record_dir"], c["advisories"]["feed_dir"])
 EOF
 )" || fail "config.toml: $out"
-record_dir="$out"
+read -r record_dir feed_dir <<<"$out"
 
 grep -qxF 'const RECORD_FILE_BYTES: u64 = 16 * 1024 * 1024;' "$root/crates/gateway/src/main.rs" ||
   fail "the gateway's RECORD_FILE_BYTES is not 16 * 1024 * 1024, the record_file_bytes of config.toml"
@@ -91,10 +107,11 @@ grep -qxF 'const DEFAULT_SOCKET: &str = "/run/seawall/gateway.sock";' "$root/cra
 [ "/var/lib/$(unit_value "$gw" StateDirectory)" = "$record_dir" ] ||
   fail "the first StateDirectory= of the gateway is not the record_dir of config.toml"
 
-# systemd makes the record folder and then the content folder, which only the gateway writes and the
-# operators read. The unit, the gateway's default and the uninstall name one content folder.
-[ "$(unit_values "$gw" StateDirectory)" = $'seawall/record\nseawall/content' ] ||
-  fail "the gateway StateDirectory= lines are not seawall/record and seawall/content"
+# systemd makes the record folder, the content folder and the folder of the kept copy of the security
+# data, which only the gateway writes and the operators read. The unit, the gateway's default and the
+# uninstall name one content folder and one folder of the kept copy.
+[ "$(unit_values "$gw" StateDirectory)" = $'seawall/record\nseawall/content\nseawall/advisories' ] ||
+  fail "the gateway StateDirectory= lines are not seawall/record, seawall/content and seawall/advisories"
 [ "$(unit_values "$gw" StateDirectoryMode)" = 0750 ] ||
   fail "the gateway StateDirectoryMode= is not 0750"
 [ "$(unit_value "$gw" Group)" = seawall-operators ] ||
@@ -108,6 +125,13 @@ grep -qxF "            .unwrap_or_else(|| \"$content_dir\".into())" "$root/crate
   fail "the gateway's default --content is not $content_dir"
 grep -qxF "const CONTENT: &str = \"$content_dir\";" "$root/crates/cli/src/commands/uninstall.rs" ||
   fail "the CONTENT of the uninstall is not $content_dir"
+kept_dir="/var/lib/$(unit_values "$gw" StateDirectory | sed -n 3p)"
+case "$gw_exec" in
+  *"--advisories-dir $kept_dir "*) ;;
+  *) fail "the gateway ExecStart= lacks '--advisories-dir $kept_dir '" ;;
+esac
+grep -qxF "            .unwrap_or_else(|| \"$kept_dir\".into())" "$root/crates/gateway/src/main.rs" ||
+  fail "the gateway's default --advisories-dir is not $kept_dir"
 
 # Each unit's runtime folder is the folder of its socket.
 for pair in "$gw:seawall" "$ex:seawall-executor" "$lk:seawall-lookup"; do
@@ -147,11 +171,12 @@ fi
 [ "$(unit_value "$gw" User)" = seawall-gw ] || fail "the gateway User= is not seawall-gw"
 [ "$(unit_value "$ex" User)" = seawall-exec ] || fail "the executor User= is not seawall-exec"
 
-# sysusers.conf makes the four users and the gateway's two role groups, puts the re-test user in
-# the operators group, and the gateway's user in the group of the lookup socket.
+# sysusers.conf makes the five users and the gateway's two role groups, puts the re-test user in
+# the operators group, and the gateway's user in the groups of the lookup socket and of the feed folder.
 for line in '^u seawall-gw ' '^u seawall-exec ' '^u seawall-retest ' '^g seawall-operators ' \
   '^g seawall-approvers ' '^m seawall-retest seawall-operators$' '^u seawall-lookup ' \
-  '^m seawall-gw seawall-lookup$'; do
+  '^m seawall-gw seawall-lookup$' '^u seawall-feed .* /var/lib/seawall-feed /usr/sbin/nologin$' \
+  '^m seawall-gw seawall-feed$'; do
   grep -q "$line" "$pkg/sysusers.conf" || fail "sysusers.conf has no line $line"
 done
 
@@ -231,15 +256,6 @@ reserved="$(grep '^\*\*Reserved blocks\.\*\* ' "$root/docs/designs/domain_assess
 
 # The package shelf holds no key and no way to a copy. Each key of its two units stands once, with
 # this value, because no range machine runs them yet.
-has_lines() {
-  local unit="$1" line key
-  while IFS= read -r line; do
-    key="${line%%=*}"
-    [ "$(grep -c "^$key=" "$unit")" = 1 ] || fail "$(basename "$unit") does not have $key= exactly once"
-    grep -qxF -- "$line" "$unit" ||
-      fail "$(basename "$unit") has $key=$(unit_value "$unit" "$key") and not $line"
-  done
-}
 has_lines "$cs" <<'EOF'
 SocketUser=root
 SocketGroup=root
@@ -280,6 +296,66 @@ fi
   fail "IPAddressDeny= of the package shelf is not the reserved blocks of domain_assessment.md"
 grep -q '^u seawall-copy-fetch ' "$pkg/sysusers-copy.conf" ||
   fail "sysusers-copy.conf has no user seawall-copy-fetch"
+
+# The download of the security data, with each limit of docs/designs/check_library_advisories.md, "Units
+# and user". The range case feed-service shows what the limits do on the four systemd versions.
+has_lines "$fs" <<'EOF'
+Wants=network-online.target
+After=network-online.target
+Type=oneshot
+ExecStart=/usr/local/bin/seawall-fetch --config /etc/seawall/config.toml
+TimeoutStartSec=12h
+User=seawall-feed
+Group=seawall-feed
+UMask=0027
+StateDirectory=seawall-feed
+StateDirectoryMode=0750
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+InaccessiblePaths=-/var/lib/seawall
+TemporaryFileSystem=/etc/seawall:ro
+BindReadOnlyPaths=-/etc/seawall/config.toml
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectProc=invisible
+RestrictAddressFamilies=AF_INET AF_INET6
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+CapabilityBoundingSet=
+MemoryMax=512M
+EOF
+if grep -qE '^(AmbientCapabilities|BindPaths|ReadWritePaths|SupplementaryGroups|LoadCredential)=|^[^#].*/keys/' "$fs"; then
+  fail "the unit of the download has a right or a view that it must not have"
+fi
+has_lines "$ft" <<'EOF'
+OnCalendar=daily
+RandomizedDelaySec=1h
+Persistent=true
+Unit=seawall-fetch.service
+WantedBy=timers.target
+EOF
+# The configuration, the unit and the uninstall name one folder of the data.
+[ "/var/lib/$(unit_value "$fs" StateDirectory)" = "$feed_dir" ] ||
+  fail "the StateDirectory= of seawall-fetch.service is not the feed_dir of config.toml, $feed_dir"
+grep -qxF "const ADVISORIES: [&str; 2] = [\"$feed_dir\", \"$kept_dir\"];" \
+  "$root/crates/cli/src/commands/uninstall.rs" ||
+  fail "the ADVISORIES of the uninstall are not $feed_dir and $kept_dir"
+# The gateway starts on a machine where the download has never run.
+if grep -qE '^[^#].*seawall-fe(ed|tch)' "$gw"; then
+  fail "the gateway unit names the download or its folder"
+fi
 
 # The build of the install guide leaves out the test hooks, which sit behind a Cargo feature.
 build="$(grep '^cargo build ' "$root/docs/install.md")"

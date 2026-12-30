@@ -3,6 +3,8 @@
 # /etc/seawall/installation and the read key from /var/lib/seawall/keys/gw/read. It reads the
 # approvers files /etc/seawall/approvers and /etc/seawall/approvers-revoked at each fix_approve,
 # at a fix_settle of a plan with an unknown end, and at its start when the record leaves plans open.
+# It keeps its own copy of the security data in /var/lib/seawall/advisories. It also starts when no
+# security data was ever downloaded.
 [Unit]
 Description=Seawall gateway
 Documentation=https://github.com/seawallhq/seawall/blob/main/docs/install.md
@@ -23,10 +25,11 @@ Group=seawall-operators
 UMask=0027
 StateDirectory=seawall/record
 StateDirectory=seawall/content
+StateDirectory=seawall/advisories
 StateDirectoryMode=0750
 RuntimeDirectory=seawall
 RuntimeDirectoryMode=0755
-ExecStart=/bin/sh -c 'read -r id < /etc/seawall/installation && [ -n "$$id" ] && exec /usr/local/bin/seawall-gatewayd --socket /run/seawall/gateway.sock --record /var/lib/seawall/record --installation "$$id" --scope /etc/seawall/scope.toml --approvers /etc/seawall/approvers --approvers-revoked /etc/seawall/approvers-revoked --content /var/lib/seawall/content --read-key /var/lib/seawall/keys/gw/read'
+ExecStart=/bin/sh -c 'read -r id < /etc/seawall/installation && [ -n "$$id" ] && exec /usr/local/bin/seawall-gatewayd --socket /run/seawall/gateway.sock --record /var/lib/seawall/record --installation "$$id" --scope /etc/seawall/scope.toml --approvers /etc/seawall/approvers --approvers-revoked /etc/seawall/approvers-revoked --content /var/lib/seawall/content --advisories-dir /var/lib/seawall/advisories --read-key /var/lib/seawall/keys/gw/read'
 Restart=on-failure
 RestartSec=5s
 NoNewPrivileges=yes

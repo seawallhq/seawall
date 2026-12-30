@@ -5728,7 +5728,9 @@ fn advisories_bad_response() {
 /// `etc/passwd` under its `--root`, and its group from `etc/group` when `$USERGROUPS` is `yes`.
 /// The stub `groupdel` removes the group from `etc/group`. The stub `systemctl` copies the file
 /// `$STUB_LATER` over `$STUB_RECORD` when it stops the gateway, as if the gateway had appended lines
-/// until then. The stub `chown` changes nothing.
+/// until then. When it stops the download, it writes a file to the feed folder, as a run that still goes
+/// on can. It refuses `reset-failed`, as systemd does for a unit that is not loaded. The stub `chown`
+/// changes nothing.
 const STUB: &str = r#"#!/bin/sh
 name=$(basename "$0")
 printf '%s' "$name" >> "$STUB_LOG"
@@ -5752,6 +5754,14 @@ case "$name" in
     if [ -n "${STUB_LATER:-}" ] && [ "$3" = seawall-gatewayd.service ]; then
       cp "$STUB_LATER" "$STUB_RECORD"
     fi
+    if [ "$*" = "stop seawall-fetch.service" ]; then
+      feed=$(dirname "$0")/../root/var/lib/seawall-feed
+      mkdir -p "$feed" && echo x > "$feed/download.new"
+    fi
+    if [ "$1" = reset-failed ]; then
+      echo "Unit $2 not loaded." >&2
+      exit 1
+    fi
     ;;
 esac
 exit 0
@@ -5766,14 +5776,19 @@ struct Installed {
     log: PathBuf,
 }
 
-const UNITS: [&str; 5] = [
+const UNITS: [&str; 7] = [
+    "etc/systemd/system/seawall-fetch.timer",
+    "etc/systemd/system/seawall-fetch.service",
     "etc/systemd/system/seawall-retest.timer",
     "etc/systemd/system/seawall-retest.service",
     "etc/systemd/system/seawall-gatewayd.service",
     "etc/systemd/system/seawall-lookupd.service",
     "etc/systemd/system/seawall-executord.service",
 ];
-const PROGRAMS: [&str; 4] = [
+/// The folders of the security data, which go with their files.
+const ADVISORIES: [&str; 2] = ["var/lib/seawall-feed", "var/lib/seawall/advisories"];
+const PROGRAMS: [&str; 5] = [
+    "usr/local/bin/seawall-fetch",
     "usr/local/bin/seawall-gatewayd",
     "usr/local/bin/seawall-lookupd",
     "usr/local/bin/seawall-executord",
@@ -5784,6 +5799,7 @@ seawall-gw:x:990:990:Seawall gateway:/var/lib/seawall:/usr/sbin/nologin
 seawall-exec:x:991:991:Seawall executor:/var/lib/seawall:/usr/sbin/nologin
 seawall-retest:x:992:992:Seawall re-test:/var/lib/seawall:/usr/sbin/nologin
 seawall-lookup:x:995:995:Seawall lookup:/:/usr/sbin/nologin
+seawall-feed:x:996:996:Seawall advisory fetcher:/var/lib/seawall-feed:/usr/sbin/nologin
 alice:x:1000:1000::/home/alice:/bin/sh
 ";
 const GROUP: &str = "root:x:0:
@@ -5791,6 +5807,7 @@ seawall-gw:x:990:
 seawall-exec:x:991:
 seawall-retest:x:992:
 seawall-lookup:x:995:seawall-gw
+seawall-feed:x:996:seawall-gw
 seawall-operators:x:993:alice,seawall-retest
 seawall-approvers:x:994:alice
 alice:x:1000:
@@ -5821,6 +5838,8 @@ impl Installed {
             "var/lib/seawall/keys/exec/write",
             "var/lib/seawall/keys/read.pub",
             "etc/sysusers.d/seawall.conf",
+            "var/lib/seawall-feed/generations/20261223T040000Z/meta.json",
+            "var/lib/seawall/advisories/debian-13.meta.json",
         ]) {
             t.write(file, "x\n");
         }
@@ -5963,11 +5982,9 @@ fn uninstall_removes_each_item_and_a_second_run_removes_nothing() {
     assert_eq!(stderr(&out), "");
     let mut expected: Vec<String> = UNITS
         .iter()
-        .chain(&[
-            "etc/seawall",
-            "var/lib/seawall/keys",
-            "etc/sysusers.d/seawall.conf",
-        ])
+        .chain(&["etc/seawall", "var/lib/seawall/keys"])
+        .chain(&ADVISORIES)
+        .chain(&["etc/sysusers.d/seawall.conf"])
         .map(|p| format!("removed <root>/{p}"))
         .collect();
     expected.extend(
@@ -5976,6 +5993,7 @@ fn uninstall_removes_each_item_and_a_second_run_removes_nothing() {
             "removed user seawall-exec",
             "removed user seawall-gw",
             "removed user seawall-lookup",
+            "removed user seawall-feed",
             "removed group seawall-operators",
             "removed group seawall-approvers",
         ]
@@ -5992,6 +6010,9 @@ fn uninstall_removes_each_item_and_a_second_run_removes_nothing() {
     assert_eq!(
         t.commands(),
         [
+            "systemctl disable --now seawall-fetch.timer",
+            "systemctl stop seawall-fetch.service",
+            "systemctl reset-failed seawall-fetch.service",
             "systemctl disable --now seawall-retest.timer",
             "systemctl disable --now seawall-gatewayd.service",
             "systemctl disable --now seawall-lookupd.service",
@@ -6003,11 +6024,12 @@ fn uninstall_removes_each_item_and_a_second_run_removes_nothing() {
             "userdel --root <root> seawall-exec",
             "userdel --root <root> seawall-gw",
             "userdel --root <root> seawall-lookup",
+            "userdel --root <root> seawall-feed",
             "groupdel --root <root> seawall-operators",
             "groupdel --root <root> seawall-approvers",
         ]
     );
-    for item in UNITS.iter().chain(&PROGRAMS).chain(&[
+    for item in UNITS.iter().chain(&PROGRAMS).chain(&ADVISORIES).chain(&[
         "etc/seawall",
         "var/lib/seawall/keys",
         "etc/sysusers.d/seawall.conf",
@@ -6147,10 +6169,10 @@ fn uninstall_json_lists_the_removed_items() {
     let json = json_of(&out);
     assert_eq!(json["kept_content"], Value::Null);
     let removed = json["removed"].as_array().unwrap();
-    assert_eq!(removed.len(), 18);
+    assert_eq!(removed.len(), 24);
     assert_eq!(removed[0], t.path(UNITS[0]).display().to_string());
-    assert_eq!(removed[8], "user seawall-retest");
-    assert_eq!(removed[17], t.path(PROGRAMS[3]).display().to_string());
+    assert_eq!(removed[12], "user seawall-retest");
+    assert_eq!(removed[23], t.path(PROGRAMS[4]).display().to_string());
     assert_eq!(json["kept"]["owner_root"], true);
     assert_eq!(json["targets"], json!(["web-1", "db-1"]));
     assert_eq!(json["scope_error"], Value::Null);
@@ -6174,6 +6196,7 @@ fn uninstall_removes_a_group_that_userdel_left() {
             "removed group seawall-exec",
             "removed group seawall-gw",
             "removed group seawall-lookup",
+            "removed group seawall-feed",
             "removed group seawall-operators",
             "removed group seawall-approvers",
         ]
@@ -6197,11 +6220,9 @@ fn uninstall_stops_at_a_failed_command_and_a_second_run_goes_on() {
     assert_eq!(out.status.code(), Some(1));
     let mut expected: Vec<String> = UNITS
         .iter()
-        .chain(&[
-            "etc/seawall",
-            "var/lib/seawall/keys",
-            "etc/sysusers.d/seawall.conf",
-        ])
+        .chain(&["etc/seawall", "var/lib/seawall/keys"])
+        .chain(&ADVISORIES)
+        .chain(&["etc/sysusers.d/seawall.conf"])
         .map(|p| format!("removed <root>/{p}"))
         .collect();
     // The scope file is gone now, so the failed run names the targets and their commands.
@@ -6246,8 +6267,8 @@ fn uninstall_stops_at_a_failed_command_and_a_second_run_goes_on() {
     assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
     let lines = t.lines(&out);
     assert_eq!(lines[0], "removed user seawall-retest");
-    assert_eq!(lines[9], "removed <root>/usr/local/bin/seawall");
-    assert_eq!(lines[10], "kept <root>/var/lib/seawall/record owner root");
+    assert_eq!(lines[11], "removed <root>/usr/local/bin/seawall");
+    assert_eq!(lines[12], "kept <root>/var/lib/seawall/record owner root");
     assert_eq!(
         t.commands(),
         [
@@ -6256,24 +6277,34 @@ fn uninstall_stops_at_a_failed_command_and_a_second_run_goes_on() {
             "userdel --root <root> seawall-exec",
             "userdel --root <root> seawall-gw",
             "userdel --root <root> seawall-lookup",
+            "userdel --root <root> seawall-feed",
             "groupdel --root <root> seawall-operators",
             "groupdel --root <root> seawall-approvers",
         ]
     );
 }
 
-/// An installation from before the lookup service has none of its items.
+/// An installation from before the lookup service and the download of the security data has none of
+/// their items.
 #[test]
-fn uninstall_without_the_lookup_service() {
+fn uninstall_without_the_lookup_service_and_the_download() {
     let t = Installed::new();
     for file in [
         "etc/systemd/system/seawall-lookupd.service",
+        "etc/systemd/system/seawall-fetch.timer",
+        "etc/systemd/system/seawall-fetch.service",
         "usr/local/bin/seawall-lookupd",
+        "usr/local/bin/seawall-fetch",
     ] {
         fs::remove_file(t.path(file)).unwrap();
     }
+    for folder in ADVISORIES {
+        fs::remove_dir_all(t.path(folder)).unwrap();
+    }
     for (file, text) in [("etc/passwd", PASSWD), ("etc/group", GROUP)] {
-        let lines = text.lines().filter(|l| !l.contains("lookup"));
+        let lines = text
+            .lines()
+            .filter(|l| !l.contains("lookup") && !l.contains("feed"));
         t.write(file, &lines.map(|l| format!("{l}\n")).collect::<String>());
     }
     let out = t.run(&[], &[]);
@@ -6283,7 +6314,9 @@ fn uninstall_without_the_lookup_service() {
     let commands = t.commands();
     assert!(!commands.is_empty());
     for line in lines.iter().chain(&commands) {
-        assert!(!line.contains("lookup"), "{line}");
+        for item in ["lookup", "fetch", "feed", "advisories"] {
+            assert!(!line.contains(item), "{line}");
+        }
     }
 }
 
