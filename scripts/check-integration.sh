@@ -11,16 +11,20 @@
 # The two modes are the first and the last job of the workflow. Neither starts anything.
 #
 # --plan says which legs the workflow runs. It reads EVENT_NAME, BASE_SHA, BASE_REF, HEAD_SHA, BEFORE_SHA,
-# GH_REPO and GH_TOKEN, and prints three lines, run=<yes or no>, reason=<text> and legs=<JSON list for the
-# matrix>. Everything else goes to standard error. run=no has one of two reasons: "light", for a light change as
+# GH_REPO and GH_TOKEN, and prints four lines, run=<yes or no>, reason=<text>, domain=<yes or no>, which says
+# whether the leg domain is one of them, and legs=<JSON list for the matrix>. Everything else goes to standard error. run=no has one of two reasons: "light", for a light change as
 # step 1 below says, and "carried <old head>", when a pull request was rebased cleanly on main and the legs passed
 # on the head before the push. "carried_head" below has the conditions, and any error there means that the range
-# runs. The merge queue never carries. An event other than pull_request and merge_group gets every leg.
+# runs. The merge queue never carries. For pull_request and merge_group, the cases of the machine range run in two
+# groups, each on a runner of its own: newest-checks, newest-restarts, older-checks and older-restarts. Every other
+# event gets newest and older, which run every case in one order on the same machines. A chosen leg without an entry
+# for the matrix is an error.
 #
 # --result says whether the job integration passes, which is the required check. NEEDS is the JSON of the needs
-# context, with the jobs plan and range. It passes when every leg passed, or when the plan gave one of the two
-# reasons and the legs were skipped. Everything else fails: a failed, cancelled or abandoned job, a skip without
-# a reason, and a value that is missing. The last line is "check-integration.sh: PASS result" or
+# context, with the jobs plan and range, and EVENT_NAME the event. It passes when every leg passed and the list of
+# legs is the whole list of the event, or when the plan gave one of the two reasons and the legs were skipped.
+# Everything else fails: a failed, cancelled or abandoned job, a skip without a reason, a leg that the list lacks,
+# and a value that is missing. The last line is "check-integration.sh: PASS result" or
 # "check-integration.sh: FAIL result".
 #
 # With a base, the script runs the check itself, in two steps.
@@ -40,6 +44,10 @@
 # --distribution. Unset, the machine range has every machine. A value with a character outside a-z, 0-9, dot,
 # comma and hyphen, or an empty one, is "FAIL setup". An entry that no machine has fails the step up.
 #
+# SEAWALL_INTEGRATION_GROUP names the cases of the machine range: checks or restarts, the groups of
+# seawall-range-test --group. Unset, every case runs. Any other value, also an empty one, is "FAIL setup". The group
+# restarts starts the planted machines only (range/up.sh --planted), writes no record and runs no conform.
+#
 # Step 2 first runs the tests of the helper for aarch64-unknown-linux-musl under qemu-aarch64:
 # cargo run --locked -p xtask -- helper-test --target aarch64-unknown-linux-musl, from the
 # repository root, after the setup checks below and before anything touches <dir>. A failure
@@ -50,7 +58,15 @@
 # stops the containers of range/domain/ itself. On a failure the step is "domain <case>", from its last
 # line, or "domain" without that line, and no virtual machine starts.
 #
-# Then step 2 runs the machine range: range/up.sh, one call of seawall-range-test (crates/range-test,
+# Then step 2 runs the machine range. It builds the helper and gives it to range/up.sh (SEAWALL_RANGE_HELPER), so
+# that nothing writes helper/SHA256SUMS while the gateway build reads it. While range/up.sh starts the machines, the
+# release builds run in the background, with the lowest priority and in a process group of their own: the range
+# test, the programs of its case build (seawall-range-test --build) and seawall-record-trace. The group restarts needs
+# only the range test. They write to <dir>/build.<token>/ and <dir>/build.<token>.log, where the token is that of
+# this run, and the log is printed when they have ended. A failed build ends the run before the range test, once
+# range/up.sh has ended. After a failed start or a signal, the trap stops the builds. It removes both at the end.
+#
+# After range/up.sh and the builds come one call of seawall-range-test (crates/range-test,
 # step label range-test), which runs every range case on <dir>/run with --export <dir>/fixes-record
 # and --out <dir>/signed-plans-record, the conformance check of <dir>/fixes-record and
 # <dir>/signed-plans-record against the TLA+ specs of specs/ (step label conform, below), and
@@ -69,7 +85,7 @@
 # <dir>/domain/run/compose.env does. The script makes the token, and each up.sh writes it there
 # (SEAWALL_RANGE_OWNER and SEAWALL_DOMAIN_OWNER).
 #
-# With the part machines, an everystate that is missing or not the pinned
+# With the part machines and any group but restarts, an everystate that is missing or not the pinned
 # version (docs/dependencies.md) also fails setup, before the range starts. On a failure it prints
 # the last 50 lines of each console log of the run, the logs of a variant start
 # (<machine>.<variant>.console) among them: from <dir>/logs/ after down.sh, which empties that
@@ -78,23 +94,34 @@
 #
 # The last line is "check-integration.sh: PASS light", "check-integration.sh: PASS range" or
 # "check-integration.sh: FAIL <step>" (exit 1). The steps of a FAIL line are setup, aarch64,
-# domain (with the case), up, range-test, conform, down and interrupted.
+# domain (with the case), build, up, range-test, conform, down and interrupted.
 set -uo pipefail
 
 # ---------------------------------------------------------------------------------------
 # --result: the required check, from the results of the two jobs before it.
 
 if [ "${1:-}" = --result ]; then
-  verdict=$(jq -r '
-    (.plan.result // "missing" | tostring) as $plan
+  verdict=$(jq -r --arg event "${EVENT_NAME:-}" '
+    # The legs of the event, or null when the event or the plan does not say which.
+    (.plan.outputs.domain // "" | tostring) as $domain
+    | (if $event == "" or ($domain | IN("yes", "no") | not) then null
+       elif $event | IN("pull_request", "merge_group") then
+         ["newest-checks", "newest-restarts", "older-checks", "older-restarts", "aarch64"]
+         + (if $domain == "yes" then ["domain"] else [] end)
+       else ["newest", "older", "aarch64", "domain"] end) as $want
+    | (.plan.outputs.legs // "" | tostring | try (fromjson | map(.leg)) catch null) as $legs
+    | ($want != null and $legs != null and ($legs | sort) == ($want | sort)) as $whole
+    | (.plan.result // "missing" | tostring) as $plan
     | (.range.result // "missing" | tostring) as $range
     | (.plan.outputs.run // "" | tostring) as $run
     | (.plan.outputs.reason // "" | tostring) as $reason
     | (if $plan != "success" then "FAIL"
-       elif $run == "yes" and $range == "success" then "PASS"
+       elif $run == "yes" and $range == "success" and $whole then "PASS"
        elif $run == "no" and $range == "skipped" and ($reason | test("^(light|carried [0-9a-f]{40})$")) then "PASS"
        else "FAIL" end)
-      + " plan: " + $plan + ", run: " + ($run | tojson) + ", reason: " + ($reason | tojson) + ", range: " + $range' \
+      + " plan: " + $plan + ", run: " + ($run | tojson) + ", reason: " + ($reason | tojson) + ", range: " + $range
+      + ", event: " + ($event | tojson) + ", legs: " + ($legs | tojson)
+      + (if $whole or $run != "yes" then "" else ", which is not the list " + ($want | tojson) end)' \
     <<<"${NEEDS:-}" 2>/dev/null) || verdict=""
   echo "check-integration.sh: ${verdict:-FAIL the needs context cannot be read}"
   if [[ $verdict == "PASS "* ]]; then
@@ -117,7 +144,7 @@ base=${1:-}
 if [ "$base" = --plan ]; then
   planning=1
   base=${BASE_SHA:-}
-  # Only the three lines of the plan go to the real standard output.
+  # Only the four lines of the plan go to the real standard output.
   exec 3>&1 1>&2
 fi
 
@@ -237,11 +264,15 @@ carried_head() {
 if [ "$planning" = 1 ]; then
   run=yes
   reason=heavy
-  names=(newest older)
+  domain=no
+  names=(newest-checks newest-restarts older-checks older-restarts aarch64)
   case "${EVENT_NAME:-}" in
     pull_request | merge_group)
       # A light change runs no leg, so its list only has to be valid.
-      [ "$needs_domain" = 0 ] && [ "$light" = 0 ] || names+=(domain)
+      if [ "$needs_domain" = 1 ] || [ "$light" = 1 ]; then
+        domain=yes
+        names+=(domain)
+      fi
       if [ "$light" = 1 ]; then
         run=no
         reason=light
@@ -251,17 +282,29 @@ if [ "$planning" = 1 ]; then
       fi
       ;;
     *)
-      names+=(domain)
+      domain=yes
+      names=(newest older aarch64 domain)
       reason="every leg, for the event ${EVENT_NAME:-}"
       ;;
   esac
-  # The tests of the aarch64 helper need no machine and run once, in the shorter of the two machine legs.
-  legs=$(jq -nc '[
-      {leg: "newest", part: "aarch64,machines", distributions: "debian-13,ubuntu-24.04", suffix: ""},
-      {leg: "older", part: "machines", distributions: "debian-12,ubuntu-22.04", suffix: "-older"},
-      {leg: "domain", part: "domain", distributions: "", suffix: "-domain"}
-    ] | map(select(.leg | IN($ARGS.positional[])))' --args "${names[@]}") || exit 1
-  printf 'run=%s\nreason=%s\nlegs=%s\n' "$run" "$reason" "$legs" >&3
+  # The undivided legs run every case one after the other, so they get more minutes.
+  legs=$(jq -nc '
+    {part: "machines", distributions: "debian-13,ubuntu-24.04", minutes: 60} as $newest
+    | {part: "machines", distributions: "debian-12,ubuntu-22.04", minutes: 60} as $older
+    | {distributions: "", group: "", minutes: 60} as $no_machine
+    | [
+      $newest + {leg: "newest-checks", group: "checks", suffix: ""},
+      $newest + {leg: "newest-restarts", group: "restarts", suffix: "-newest-restarts"},
+      $older + {leg: "older-checks", group: "checks", suffix: "-older"},
+      $older + {leg: "older-restarts", group: "restarts", suffix: "-older-restarts"},
+      $newest + {leg: "newest", group: "", suffix: "", minutes: 90},
+      $older + {leg: "older", group: "", suffix: "-older", minutes: 90},
+      $no_machine + {leg: "aarch64", part: "aarch64", suffix: "-aarch64"},
+      $no_machine + {leg: "domain", part: "domain", suffix: "-domain"}
+    ] | map(select(.leg | IN($ARGS.positional[])))
+    | if length == ($ARGS.positional | length) then . else error("a leg has no entry for the matrix") end' \
+    --args "${names[@]}") || exit 1
+  printf 'run=%s\nreason=%s\ndomain=%s\nlegs=%s\n' "$run" "$reason" "$domain" "$legs" >&3
   exit 0
 fi
 
@@ -319,6 +362,22 @@ if [ -n "${SEAWALL_INTEGRATION_DISTRIBUTIONS+set}" ]; then
   only=(--distribution "$SEAWALL_INTEGRATION_DISTRIBUTIONS")
 fi
 
+# The arguments that name the group, for seawall-range-test, and with it the machines, for range/up.sh.
+group=()
+planted=()
+if [ -n "${SEAWALL_INTEGRATION_GROUP+set}" ]; then
+  case "$SEAWALL_INTEGRATION_GROUP" in
+    checks) ;;
+    restarts) planted=(--planted) ;;
+    *)
+      echo "check-integration.sh: SEAWALL_INTEGRATION_GROUP is not checks or restarts: $SEAWALL_INTEGRATION_GROUP" >&2
+      echo "check-integration.sh: FAIL setup"
+      exit 1
+      ;;
+  esac
+  group=(--group "$SEAWALL_INTEGRATION_GROUP")
+fi
+
 # free <folder> <script>: whether the run folder does not exist. An existing one can hold a live range.
 free() {
   [ -e "$1" ] || [ -L "$1" ] || return 0
@@ -330,7 +389,7 @@ if ! free "$dir/run" range/down.sh || ! free "$dir/domain/run" "range/domain/dow
   exit 1
 fi
 
-if [ "$machines_part" = 1 ]; then
+if [ "$machines_part" = 1 ] && [ "${#planted[@]}" = 0 ]; then
   # The conform step needs the pinned everystate. Checked before the range starts, so that no
   # range runs for nothing.
   everystate_version="everystate 0.4.14"
@@ -363,10 +422,54 @@ failed=""
 domain_began=0
 up_called=0
 
+# The builds in the background. builds_state is none, running or ended. The number of their process group is $!,
+# because this script starts no other job.
+build_dir=$dir/build.$owner
+build_log=$build_dir.log
+builds_state=none
+
+# builds: the release builds of the machine range, for the group of this run.
+builds() {
+  if [ "${#planted[@]}" != 0 ]; then
+    nice -n 19 cargo build --locked --release -p range-test
+    return
+  fi
+  nice -n 19 cargo run --locked --release -p range-test -- --build "$build_dir" &&
+    nice -n 19 cargo build --locked --release -p record-trace
+}
+
+# signal_builds <signal>: sends it to the process group of the builds. Signal 0 only asks whether it is there.
+# shellcheck disable=SC2329 # the EXIT trap calls it
+signal_builds() {
+  local job
+  # bash 3.2 takes an unset $! for an error, also with a default. A signal can come before the start of the job.
+  set +u
+  job=$!
+  set -u
+  [ -n "$job" ] && kill "-$1" -- "-$job" 2>/dev/null
+}
+
+# builds_gone: waits at most 5 seconds for the end of the process group.
+# shellcheck disable=SC2329 # the EXIT trap calls it
+builds_gone() {
+  local tries=50
+  while signal_builds 0; do
+    [ "$tries" -gt 0 ] || return 1
+    tries=$((tries - 1))
+    sleep 0.1
+  done
+}
+
+print_build_log() {
+  [ ! -f "$build_log" ] || { echo "==> the output of the builds"; cat "$build_log"; }
+}
+
 # shellcheck disable=SC2329 # the EXIT trap calls it
 finish() {
   local down_ok=1 f logs
   trap - EXIT HUP INT TERM
+  # Before the scripts below, so that the builds do not slow them.
+  [ "$builds_state" != running ] || signal_builds TERM
   # The range test stops its own range. This is for one that a kill of the range test left. A range of
   # someone else has another token or none.
   if grep -qxF "SEAWALL_DOMAIN_OWNER=$owner" "$dir/domain/run/compose.env" 2>/dev/null; then
@@ -376,6 +479,12 @@ finish() {
   if grep -qxF "$owner" "$dir/run/owner" 2>/dev/null; then
     "$root/range/down.sh" || { down_ok=0; failed=${failed:-down}; }
   fi
+  if [ "$builds_state" = running ]; then
+    builds_gone || { signal_builds KILL; builds_gone; } ||
+      echo "check-integration.sh: a build still runs after KILL" >&2
+    print_build_log
+  fi
+  rm -rf "$build_dir" "$build_log"
   if [ -n "$failed" ]; then
     if [ "$down_ok" = 1 ]; then
       logs=$dir/logs
@@ -430,17 +539,40 @@ if [ "$domain_part" = 1 ]; then
 fi
 [ "$machines_part" = 1 ] || exit 0
 
+# In the foreground, because it writes helper/SHA256SUMS, which the gateway build reads.
+cargo run --locked -p xtask -- helper-build || { failed=build; exit 1; }
+export SEAWALL_RANGE_HELPER=$root/target/helper/seawall-helper-x86_64
+
 free "$dir/run" range/down.sh || { failed=setup; exit 1; }
 # The logs of an earlier run would pass for the logs of this one when up.sh fails before it
 # starts a machine. The same holds for the record of the fix cases and the calls of the case
 # signed-plans of an earlier run.
 rm -rf "$dir/logs" "$dir/fixes-record" "$dir/signed-plans-record"
+mkdir -p "$dir" || { failed=setup; exit 1; }
+# Under set -m, the job gets a process group of its own, so that the trap can end it with its children.
+builds_state=running
+set -m
+builds >"$build_log" 2>&1 </dev/null &
+set +m
 up_called=1
 # The + form: bash before 4.4 takes an empty array for an unset variable.
-"$root/range/up.sh" ${only[@]+"${only[@]}"} || { failed=up; exit 1; }
-# Every range case, in the order of crates/range-test/README.md. The export folder must not exist.
-cargo run --locked --release -p range-test -- --run "$dir/run" --export "$dir/fixes-record" \
-  --out "$dir/signed-plans-record" ${only[@]+"${only[@]}"} || { failed=range-test; exit 1; }
+"$root/range/up.sh" ${only[@]+"${only[@]}"} ${planted[@]+"${planted[@]}"} || { failed=up; exit 1; }
+# A signal ends the wait, and its trap then ends the script.
+builds_rc=0
+wait "$!" || builds_rc=$?
+builds_state=ended
+print_build_log
+[ "$builds_rc" = 0 ] || { failed=build; exit 1; }
+
+# The range cases, in the order of crates/range-test/README.md. The export folder must not exist.
+range_args=(--run "$dir/run")
+[ "${#group[@]}" = 0 ] || range_args+=("${group[@]}")
+[ "${#planted[@]}" != 0 ] ||
+  range_args+=(--export "$dir/fixes-record" --out "$dir/signed-plans-record" --built "$build_dir")
+[ "${#only[@]}" = 0 ] || range_args+=("${only[@]}")
+cargo run --locked --release -p range-test -- "${range_args[@]}" || { failed=range-test; exit 1; }
+# The group restarts has no gateway case and no signed plan, so it left no record to check.
+[ "${#planted[@]}" = 0 ] || exit 0
 
 # The conformance check (step label conform): seawall-record-trace (crates/record-trace) writes
 # two traces for each plan of <dir>/fixes-record, the record of the fix cases, and everystate conform checks one against

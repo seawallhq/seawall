@@ -3,7 +3,9 @@
 #
 # A pull request leaves out the shell tests whose scripts did not change, the full size of one stress test, the
 # domain range when it cannot read a changed file, and most cases of the range case refused-forced on the machines
-# without plants. This run has them all, so a fault that only they find shows within a day.
+# without plants. This run has them all, so a fault that only they find shows within a day. A pull request also
+# divides the cases of the machine range into two groups, each on machines of its own. Here every case runs in one
+# order on the same machines, so a fault that needs a case of the other group before it shows here too.
 #
 # It also calls copies.yml, which runs the machine for the tests of a copy of a server and the range case copy-shelf,
 # and starts nowhere else but by hand.

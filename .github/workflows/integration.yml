@@ -1,6 +1,7 @@
 # integration: runs scripts/check-integration.sh, the range tests of the design, on every pull request and in the
 # merge queue. AGENTS.md, "The integration check", describes it. It has no run on main: the merge queue tests the
-# commit that main moves to. daily.yml calls this workflow every day and for a release, and then every leg runs.
+# commit that main moves to. daily.yml calls this workflow every day and for a release, and then the domain leg
+# always runs and the machine range is not divided.
 #
 # This file is a gate file (AGENTS.md rule 8): scripts/merge.sh requires a passing run of this workflow on
 # the head commit, and a change to this file needs the owner's approval.
@@ -15,16 +16,20 @@
 #
 # The legs run at the same time, and when one fails, GitHub cancels the others:
 #
-# *   newest: the tests of the helper for aarch64-unknown-linux-musl under qemu-aarch64, from the packages
-#     qemu-user and qemu-user-binfmt, then the machine range on Debian 13 and Ubuntu 24.04.
-# *   older: the machine range on Debian 12 and Ubuntu 22.04.
+# *   newest-checks and newest-restarts: the two groups of the cases of the machine range, on Debian 13 and
+#     Ubuntu 24.04. newest-restarts has the cases that restart a machine or reload its firewall.
+# *   older-checks and older-restarts: the same on Debian 12 and Ubuntu 22.04.
+# *   newest and older: every case of the machine range in one order on the same machines. They run in the place of
+#     the four legs above in a daily run and for a release.
+# *   aarch64: the tests of the helper for aarch64-unknown-linux-musl under qemu-aarch64, from the packages
+#     qemu-user and qemu-user-binfmt.
 # *   domain: the domain range, the containers of range/domain/. It runs only when a file changed that it can read.
 #     It needs Docker with Compose v2, which the runner image has. A step below installs both when the image has
 #     them no more. The containers are on a network with no way out of the runner.
 #
 # The range test, seawall-range-test (crates/range-test), runs on the range machines of range/, which
-# range/up.sh starts with qemu-kvm, so the legs with machines need /dev/kvm. Each has six machines: twelve in one
-# job would near the memory of the runner and the time limit of the job. The legs run on a GitHub-hosted Linux
+# range/up.sh starts with qemu-kvm, so the legs with machines need /dev/kvm. Each has six machines, or two in
+# the group restarts: twelve in one job would near the memory of the runner and the time limit of the job. The legs run on a GitHub-hosted Linux
 # runner, whose user can open /dev/kvm once the udev rule below is in place. CI
 # never reaches the owner's homelab: the job starts its own range on the runner, and the repository never
 # uses self-hosted runners, because there fork code would run on the owner's network. Every job has a
@@ -32,13 +37,14 @@
 #
 # After the range test, scripts/check-integration.sh converts the record of its fix cases and the helper
 # calls of its signed-plans case with seawall-record-trace, and checks them against the TLA+ specs of specs/
-# with everystate conform (step label conform), so these legs install the pinned everystate.
+# with everystate conform (step label conform), so these legs install the pinned everystate. The group restarts
+# writes no such record and leaves the step out.
 #
-# After a passing range run, the leg newest uploads the checked export of the fix cases' record as the artifact
+# After a passing range run, the leg newest-checks or newest uploads the checked export of the fix cases' record as the artifact
 # fixes-record (range/README.md, "The range test"). After any range run, passing or failing, it uploads the
 # helper calls of the signed-plans case as the artifact signed-plans-record (crates/range-test/README.md), so
-# that a failed run's lines up to the failure can be read. The leg older uploads the same two as
-# fixes-record-older and signed-plans-record-older. The leg domain has neither.
+# that a failed run's lines up to the failure can be read. The leg older-checks or older uploads the same
+# two as fixes-record-older and signed-plans-record-older. The other legs have neither.
 name: integration
 
 on:
@@ -49,11 +55,12 @@ on:
 permissions:
   contents: read
 
-# A new push to a pull request cancels its older run. Every other run finishes. A called workflow has the context
-# of its caller, so a call by daily.yml has a group of its own.
+# A new push to a pull request cancels its older run, and so does a new run of the same entry of the merge queue on
+# the same base, which has the same ref. Every other run finishes. A called workflow has the context of its
+# caller, so a call by daily.yml has a group of its own.
 concurrency:
   group: integration-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' || github.event_name == 'merge_group' }}
 
 defaults:
   run:
@@ -70,6 +77,7 @@ jobs:
     outputs:
       run: ${{ steps.plan.outputs.run }}
       reason: ${{ steps.plan.outputs.reason }}
+      domain: ${{ steps.plan.outputs.domain }}
       legs: ${{ steps.plan.outputs.legs }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -105,15 +113,15 @@ jobs:
       # A leg that failed ends the run soon, so that the last job reports it.
       fail-fast: true
       matrix:
-        # Each entry has the leg, its part and distributions for scripts/check-integration.sh, and the suffix of
-        # its artifacts.
+        # Each entry has the leg, its part, distributions and group for scripts/check-integration.sh, the suffix of
+        # its artifacts and its time limit in minutes.
         include: ${{ fromJSON(needs.plan.outputs.legs) }}
-    # A leg with machines: the aarch64 test build of the helper and its tests under qemu-aarch64 (newest), two
-    # image downloads of about 1 GB, the release build of seawall-range-test with the two gateways that it
-    # builds, and the range run on six machines. The leg domain: the image build and the cases. There the value
-    # is at least 45 minutes, so that a Docker that hangs still ends with a FAIL line and the logs: 30 minutes
+    # A leg with machines: two image downloads of about 1 GB, the release build of seawall-range-test with the
+    # gateways that it builds, and the range run. The undivided legs run every case, so they get 90 minutes, and
+    # every other leg gets 60. The merge queue waits 90 minutes for a check, and no undivided leg runs there. The
+    # leg domain: the image build and the cases. There the value is at least 45 minutes, so that a Docker that hangs still ends with a FAIL line and the logs: 30 minutes
     # for up.sh, 5 for its cleanup and 4.5 for a last down.sh.
-    timeout-minutes: 60
+    timeout-minutes: ${{ matrix.minutes }}
     env:
       RUSTUP_VERSION: 1.29.4
       RUSTUP_SHA256: dd881cd289f588cae10e098b675fe77e2dc66cba7246a2ef2381f33a0f363c13
@@ -127,16 +135,14 @@ jobs:
         with:
           persist-credentials: false
 
-      # These are packages of the image's distribution, not version pins: QEMU, the UEFI firmware, the tools
-      # that range/up.sh uses to write the cloud-init disk, and qemu-user with its binfmt entries for the aarch64
-      # tests of the helper. crates/helper/tests/binary.rs starts the aarch64 binary as a child process, and only
-      # the binfmt entry of qemu-aarch64 runs it, so the step checks that the entry exists and is enabled.
-      - name: Install system packages
-        if: matrix.leg != 'domain'
+      # These are packages of the image's distribution, not version pins: QEMU, the UEFI firmware and the tools
+      # that range/up.sh uses to write the cloud-init disk.
+      - name: Install the packages of the machine range
+        if: matrix.part == 'machines'
         run: |
           sudo apt-get update
           sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-            qemu-system-x86 qemu-utils ovmf dosfstools mtools qemu-user qemu-user-binfmt
+            qemu-system-x86 qemu-utils ovmf dosfstools mtools
           for f in "$SEAWALL_RANGE_OVMF_CODE" "$SEAWALL_RANGE_OVMF_VARS"; do
             if [ ! -r "$f" ]; then
               echo "::error::$f is missing. The ovmf package lists:"
@@ -144,7 +150,17 @@ jobs:
               exit 1
             fi
           done
-          dpkg-query -W qemu-system-x86 qemu-utils ovmf dosfstools mtools qemu-user qemu-user-binfmt
+          dpkg-query -W qemu-system-x86 qemu-utils ovmf dosfstools mtools
+
+      # Packages of the image's distribution too: qemu-user with its binfmt entries for the aarch64 tests of the
+      # helper. crates/helper/tests/binary.rs starts the aarch64 binary as a child process, and only the binfmt
+      # entry of qemu-aarch64 runs it, so the step checks that the entry exists and is enabled.
+      - name: Install qemu-user
+        if: matrix.part == 'aarch64'
+        run: |
+          sudo apt-get update
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends qemu-user qemu-user-binfmt
+          dpkg-query -W qemu-user qemu-user-binfmt
           entry=/proc/sys/fs/binfmt_misc/qemu-aarch64
           if [ ! -r "$entry" ] || [ "$(head -n 1 "$entry")" != enabled ]; then
             echo "::error::the binfmt entry $entry is missing or disabled"
@@ -156,7 +172,7 @@ jobs:
       # The domain range needs both. The user of the job is not in the group of a fresh docker.io, so the step
       # opens the socket. The runner is thrown away after the job.
       - name: Install Docker with Compose v2
-        if: matrix.leg == 'domain'
+        if: matrix.part == 'domain'
         run: |
           if ! docker compose version; then
             sudo apt-get update
@@ -170,7 +186,7 @@ jobs:
 
       # Lets the job's user open /dev/kvm, so that range/up.sh runs qemu-kvm without root.
       - name: Enable KVM
-        if: matrix.leg != 'domain'
+        if: matrix.part == 'machines'
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' |
             sudo tee /etc/udev/rules.d/99-kvm4all.rules
@@ -197,7 +213,7 @@ jobs:
       # publishes: gh api repos/mattzcarey/everystate/releases/tags/v0.4.14
       #   --jq '.assets[] | select(.name=="everystate-linux-x64.tar.gz") | .digest'
       - name: Install everystate
-        if: matrix.leg != 'domain'
+        if: matrix.part == 'machines' && matrix.group != 'restarts'
         run: |
           dir="${RUNNER_TEMP}/everystate"
           archive="everystate-linux-x64.tar.gz"
@@ -215,10 +231,12 @@ jobs:
         env:
           SEAWALL_INTEGRATION_PART: ${{ matrix.part }}
           DISTRIBUTIONS: ${{ matrix.distributions }}
+          GROUP: ${{ matrix.group }}
           SEAWALL_CHECK_ALL: ${{ github.event_name != 'pull_request' && github.event_name != 'merge_group' }}
         run: |
-          # The leg domain has none, and the script refuses an empty list.
+          # The legs aarch64 and domain have neither, and the undivided legs no group. The script refuses an empty one.
           [ -z "$DISTRIBUTIONS" ] || export SEAWALL_INTEGRATION_DISTRIBUTIONS="$DISTRIBUTIONS"
+          [ -z "$GROUP" ] || export SEAWALL_INTEGRATION_GROUP="$GROUP"
           export SEAWALL_RANGE_DIR="${RUNNER_TEMP}/seawall-range"
           log="${RUNNER_TEMP}/check-integration.log"
           status=0
@@ -271,5 +289,6 @@ jobs:
 
       - name: Judge the plan and the legs
         env:
+          EVENT_NAME: ${{ github.event_name }}
           NEEDS: ${{ toJSON(needs) }}
         run: scripts/check-integration.sh --result

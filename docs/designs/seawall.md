@@ -1799,11 +1799,14 @@ In CI, range tests run on GitHub-hosted Linux runners, which expose `/dev/kvm` (
 The job user can open `/dev/kvm` only after a udev rule grants access.
 The `integration` workflow, `.github/workflows/integration.yml`, adds that rule and runs `scripts/check-integration.sh`, which runs the range tests for every change outside the light paths of AGENTS.md.
 It runs on every pull request and in the merge queue, and not on `main`, because the merge queue tests the commit that `main` moves to.
-Two legs with virtual machines run at the same time, one with Debian 13 and Ubuntu 24.04 and one with Debian 12 and Ubuntu 22.04.
-A third leg runs the domain range, a set of containers that needs no virtual machine ([domain_assessment.md](domain_assessment.md), "Test range for domain assessment"), when a file changed that the domain range can read.
+Four legs with virtual machines run at the same time, two with Debian 13 and Ubuntu 24.04 and two with Debian 12 and Ubuntu 22.04.
+Of each two, one runs the cases that restart a machine, reload its firewall or cut its way in, on the planted machines only, and the other runs every other case.
+So no case of one leg runs after a case of the other, and a fault that needs such an order shows only in the workflow `daily`.
+Another leg runs the aarch64 tests of the helper, which need no virtual machine.
+One more leg runs the domain range, a set of containers that needs no virtual machine ([domain_assessment.md](domain_assessment.md), "Test range for domain assessment"), when a file changed that the domain range can read.
 A clean rebase of a pull request whose legs passed does not run them again, and the merge queue always runs them on the merged tree.
-The last job, `integration`, reports for every pull request and every entry of the merge queue, and fails unless each leg passed or the workflow has a reason to skip them.
-The workflow `daily` runs every leg and every test in full once a day and before a release.
+The last job, `integration`, reports for every pull request and every entry of the merge queue, and fails unless each leg of the event ran and passed or the workflow has a reason to skip them.
+The workflow `daily` runs every test in full once a day and before a release, with all the range cases of two distributions in one order on the same machines.
 It also calls the workflow `copies`, `.github/workflows/copies.yml`, which prepares the tests of a copy of a server.
 The copy machine is not built yet, so a systemd unit with no work runs in its place.
 The job `kvm` gives this unit `/dev/kvm`, and the job `without-kvm` does not.

@@ -10,7 +10,7 @@ For a release, `xtask` builds the command line `seawall` for Linux and macOS. It
 
 "Reproducible builds" in "The Rust helper" of [docs/designs/check_library.md](../../docs/designs/check_library.md) gives the flags of the helper. [docs/reproducible-builds.md](../../docs/reproducible-builds.md) tells a person how to rebuild the command line and compare it.
 
-`scripts/check.sh`, `range/up.sh`, `range/domain/up.sh` and `ci.yml` run `helper-build`, and `release.yml` runs `helper-build --check-release`. `scripts/check.sh` also runs `cli-check` for Linux amd64 and starts its test binaries through `test-run`, and `ci.yml` runs `test-lines` on a pull request. `scripts/check-integration.sh` runs `helper-test` for aarch64 before the range starts. [helper/install.md](../../helper/install.md) tells a person to build and check the binaries with `helper-build`.
+`scripts/check.sh`, `range/up.sh`, `range/domain/up.sh`, `scripts/check-integration.sh` and `ci.yml` run `helper-build`, and `release.yml` runs `helper-build --check-release`. `scripts/check.sh` also runs `cli-check` for Linux amd64 and starts its test binaries through `test-run`, and `ci.yml` runs `test-lines` on a pull request. `scripts/check-integration.sh` also runs `helper-test` for aarch64. [helper/install.md](../../helper/install.md) tells a person to build and check the binaries with `helper-build`.
 
 ## Commands
 
