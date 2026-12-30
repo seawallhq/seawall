@@ -1,4 +1,4 @@
-//! The installed packages: `package_version` and `package_versions`.
+//! The installed packages: `package_version`, `package_versions` and `package_origins`.
 
 use super::forms::{ESCAPED, sorted_lines, split_fields};
 use super::{
@@ -7,6 +7,7 @@ use super::{
 };
 use crate::args::valid_package_name;
 use crate::debver::valid_debian_version;
+use crate::parse::apt_lists::ORIGINS;
 use crate::parse::dpkg_status::{STATES, valid_name};
 
 /// `package_version <name>`: a Debian version or `not-installed`.
@@ -52,9 +53,38 @@ const FIELDS: &[FieldForm] = &[
     FieldForm::OneOf(&STATES),
 ];
 
+/// `package_origins`: one line `<name> <architecture> <version> <origin>` for each line of
+/// `package_versions`, in the same order. The origin is `distribution` when a package list of the
+/// release has exactly this name, architecture and version, and `other` for everything else.
+pub(super) const PACKAGE_ORIGINS: FactRecord = FactRecord {
+    name: "package_origins",
+    implemented: true,
+    arguments: Arguments::NONE,
+    value: ValueForm {
+        item_key: ItemKey::FirstTwoFields(':'),
+        ..ValueForm::lines(valid_origins, ORIGIN_FIELDS, &[])
+    },
+    max_output: MAX_PACKAGES_OUTPUT,
+};
+
+const ORIGIN_FIELDS: &[FieldForm] = &[
+    FieldForm::Word(valid_name),
+    ESCAPED,
+    ESCAPED,
+    FieldForm::OneOf(&ORIGINS),
+];
+
 fn valid_packages(value: &str) -> bool {
+    sorted_by_package(FIELDS, value)
+}
+
+fn valid_origins(value: &str) -> bool {
+    sorted_by_package(ORIGIN_FIELDS, value)
+}
+
+fn sorted_by_package(forms: &[FieldForm], value: &str) -> bool {
     sorted_lines(value, |line| {
-        split_fields(FIELDS, line).map(|f| (f[0], f[1]))
+        split_fields(forms, line).map(|f| (f[0], f[1]))
     })
 }
 
@@ -86,6 +116,27 @@ mod tests {
                 arguments: 0,
                 unknown_id: None,
             },
+        );
+        shape(
+            Fact::PackageOrigins,
+            Shape {
+                max_output: 4_194_304,
+                unset_words: UNSET,
+                multi_line: true,
+                fields: 4,
+                arguments: 0,
+                unknown_id: None,
+            },
+        );
+        prints(
+            Fact::PackageOrigins,
+            &["a all 1 distribution\na amd64 - other"],
+            &[
+                "",
+                "a all 1",
+                "a all 1 Debian",
+                "b all 1 other\na all 1 other",
+            ],
         );
         takes(Fact::PackageVersion, &["openssh-server"], &["Libc6"]);
         assert!(!Fact::PackageVersion.is_unknown_id(&["nologin"]));

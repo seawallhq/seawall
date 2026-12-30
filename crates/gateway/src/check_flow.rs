@@ -22,11 +22,12 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use checks::{
-    Check, Class, Context, Fact, FindingItem, Library, ReadKey, ReadOutcome, RequirementState,
-    State,
+    Check, Class, Context, Evaluation, Fact, FindingItem, Library, ReadKey, ReadOutcome,
+    RequirementState, State,
 };
 use serde_json::{Value, json};
 
+use gateway::limits::WHOLE_VALUE_BYTES;
 use gateway::read::ReadError;
 use gateway::run_line::REQUIREMENT_PROFILE;
 use protocol::release::release_of;
@@ -92,7 +93,7 @@ impl Line {
     /// of its record line. The target line has no items and no results.
     pub fn entry(&self, target: &str, fingerprint: &str) -> Value {
         let list = |key: &str| self.outputs.get(key).cloned().unwrap_or_else(|| json!([]));
-        json!({
+        let mut entry = json!({
             "target": target,
             "check": self.check,
             "state": self.state,
@@ -100,7 +101,37 @@ impl Line {
             "items": list("items"),
             "results": list("results"),
             "fingerprint": fingerprint,
-        })
+        });
+        copy_counts(&self.outputs, &mut entry);
+        entry
+    }
+}
+
+/// The keys of a check line that say what `items` lacks. A line has each only when there is something to
+/// say.
+const COUNTS: [&str; 3] = ["item_count", "unanswered", "unanswered_count"];
+
+/// Copies [`COUNTS`] from the `outputs` of a line to its entry in an answer.
+pub fn copy_counts(outputs: &Value, entry: &mut Value) {
+    for key in COUNTS {
+        if let Some(value) = outputs.get(key) {
+            entry[key] = value.clone();
+        }
+    }
+}
+
+/// Adds [`COUNTS`] to the `outputs` of a line: the number of all items when `items` lacks one, and
+/// the packages without an answer with their number.
+fn add_counts(outputs: &mut Value, evaluation: &Evaluation) {
+    if evaluation.item_count > evaluation.items.len() {
+        outputs["item_count"] = json!(evaluation.item_count);
+    }
+    if evaluation.unanswered_count > 0 {
+        let packages = evaluation.unanswered.iter();
+        outputs["unanswered"] = packages
+            .map(|package| json!({ "key": package.key, "reason": package.reason }))
+            .collect();
+        outputs["unanswered_count"] = json!(evaluation.unanswered_count);
     }
 }
 
@@ -364,9 +395,6 @@ fn distribution(os_release: &Result<String, Failure>) -> Option<String> {
         .map(|v| release_of(v).to_string())
 }
 
-/// The largest value that a record line holds whole.
-pub const WHOLE_VALUE_BYTES: usize = 16 * 1024;
-
 /// Adds the value of a read to its entry in a record line: `value`, or for a value over 16 KiB
 /// `value_head` (its first 16 KiB, cut at a character boundary), `bytes` and `sha256`.
 pub fn add_value(entry: &mut Value, value: &str) {
@@ -487,6 +515,7 @@ fn evaluate(
             "items": items,
             "results": results,
         });
+        add_counts(&mut outputs, &evaluation);
         if let Some(requirement) = &evaluation.requirement {
             outputs["requirement"] = json!(requirement);
         }
@@ -617,6 +646,8 @@ mod tests {
     use super::*;
 
     use std::collections::HashMap;
+
+    use checks::Unanswered;
 
     fn library() -> Library {
         Library::built_in().unwrap()
@@ -2361,7 +2392,7 @@ read = [
             let bytes: u64 = check
                 .needed_reads()
                 .iter()
-                .map(|key| key.fact.max_output() as u64 * result_factor(key.fact))
+                .map(|key| result_bytes(key.fact))
                 .sum();
             bytes + room
         };
@@ -2384,7 +2415,135 @@ read = [
     fn the_lines_of_the_library_stay_within_the_limits() {
         use gateway::limits::*;
         assert_limits(&library());
+        assert_limits(&package_library());
         const { assert!(PAGE_BYTES < MAX_LINE_BYTES && MAX_LINE_BYTES < MAX_RESPONSE) };
+    }
+
+    /// A library with a check that compares the packages, which reads both facts of 4 MiB.
+    fn package_library() -> Library {
+        Library::parse_area(
+            "packages",
+            r#"
+[[check]]
+id = "below-fixed"
+area = "packages"
+title = "Every package has its security fixes"
+class = "human-only"
+exposure = "hardening"
+distributions = ["debian 13"]
+profiles = ["strict"]
+advice = "Some advice."
+evaluator = "advisories_below_fixed"
+"#,
+        )
+        .unwrap()
+    }
+
+    /// A finding with `count` items and as many packages without an answer. An evaluator keeps 500 of
+    /// each. The source of a package is as long as its name, so that the packages fill `bytes` of
+    /// `package_versions`.
+    fn package_finding(count: usize, bytes: usize) -> (Evaluation, String) {
+        let length = (bytes / (2 * count) - " amd64 1  1 installed\n".len()) / 2;
+        let name = |n: usize| format!("{n:0length$}");
+        let ids = vec!["CVE-2026-1234567"; 32].join(",");
+        let item = |n| FindingItem {
+            key: format!("{}:amd64", name(n)),
+            fields: ["amd64", "1", &name(n), "1", "2", &ids, "-"]
+                .map(String::from)
+                .into(),
+        };
+        let missing = |n| Unanswered {
+            key: format!("{}:amd64", name(n)),
+            reason: "no_advisory_data".into(),
+        };
+        let kept = count.min(500);
+        let evaluation = Evaluation {
+            state: State::Finding,
+            reason: None,
+            requirement: None,
+            reads: Vec::new(),
+            items: (0..kept).map(item).collect(),
+            item_count: count,
+            unanswered: (count..count + kept).map(missing).collect(),
+            unanswered_count: count,
+            read_failed: true,
+        };
+        let line = |n| format!("{0} amd64 1 {0} 1 installed", name(n));
+        let lines: Vec<String> = (0..2 * count).map(line).collect();
+        (evaluation, lines.join("\n"))
+    }
+
+    /// The `outputs` of the line of such a finding.
+    fn package_outputs(evaluation: &Evaluation) -> Value {
+        let items = evaluation.items.iter();
+        let items: Vec<Value> = items
+            .map(|i| json!({ "key": i.key, "fields": i.fields }))
+            .collect();
+        let mut outputs = json!({ "check": "below-fixed", "items": items, "results": [] });
+        add_counts(&mut outputs, evaluation);
+        outputs
+    }
+
+    /// The faults: a line looks whole although it leaves out items, and a package that nobody has an
+    /// answer for is not named.
+    #[test]
+    fn a_line_says_what_its_items_lack() {
+        let (evaluation, _) = package_finding(501, 100_000);
+        let outputs = package_outputs(&evaluation);
+        assert_eq!(outputs["items"].as_array().unwrap().len(), 500);
+        assert_eq!(outputs["item_count"], 501);
+        assert_eq!(outputs["unanswered"].as_array().unwrap().len(), 500);
+        let first = &evaluation.unanswered[0].key;
+        assert_eq!(
+            outputs["unanswered"][0],
+            json!({ "key": first, "reason": "no_advisory_data" })
+        );
+        assert_eq!(outputs["unanswered_count"], 501);
+        let line = Line {
+            check: Some("below-fixed".into()),
+            state: "finding",
+            reason: None,
+            items: evaluation.items,
+            read_failed: true,
+            outputs: outputs.clone(),
+            reads: Vec::new(),
+        };
+        let entry = line.entry("web-1", "fp");
+        let stored = json!({ "kind": "check", "target": "web-1", "outputs": outputs });
+        let of_run = crate::run_entry(&stored, "fp");
+        for key in COUNTS {
+            assert_eq!(entry[key], outputs[key], "{key}");
+            assert_eq!(of_run[key], outputs[key], "{key}");
+        }
+
+        // A line that lacks nothing says nothing.
+        let (mut evaluation, _) = package_finding(500, 100_000);
+        evaluation.unanswered.clear();
+        evaluation.unanswered_count = 0;
+        let outputs = package_outputs(&evaluation);
+        assert!(COUNTS.iter().all(|key| outputs.get(key).is_none()));
+    }
+
+    /// The largest value of `package_versions` with the most items and the most packages without an
+    /// answer, which together name each package once.
+    #[test]
+    fn the_line_of_the_most_packages_stays_within_the_limit() {
+        use gateway::limits::*;
+        let max = Fact::PackageVersions.max_output();
+        let (evaluation, value) = package_finding(500, max);
+        assert!(
+            value.len() < max && value.len() > max - 4096,
+            "{}",
+            value.len()
+        );
+        assert!(Fact::PackageVersions.can_print(&value));
+        let mut outputs = package_outputs(&evaluation);
+        // A bound for a line of any version holds the whole value.
+        outputs["results"] = json!([{ "fact": "package_versions", "value": value }]);
+        let bytes = outputs.to_string().len() as u64;
+        assert!(bytes <= result_bytes(Fact::PackageVersions), "{bytes}");
+        // The names of all packages stand in it twice, so the test measures a full line.
+        assert!(bytes > 3 * max as u64 / 2, "{bytes}");
     }
 
     /// An area of 400 checks with the most reads of the facts with the longest output, and one

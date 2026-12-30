@@ -46,6 +46,14 @@ pub fn id(text: &str) -> Option<&str> {
     (ids.next().is_none() && valid_value(id)).then_some(id)
 }
 
+/// The `VERSION_CODENAME` of the text of `/etc/os-release`, such as `trixie`. `None` when there is no such
+/// line, more than one, or a value of another form.
+pub fn codename(text: &str) -> Option<&str> {
+    let mut names = lines(text).filter_map(|line| line.strip_prefix("VERSION_CODENAME="));
+    let name = unquote(names.next()?);
+    (names.next().is_none() && valid_value(name)).then_some(name)
+}
+
 /// Reads the text of `/etc/os-release`. A line that is blank or starts with `#` after blanks and
 /// tabs is skipped. A key counts only when it starts the line: `ID=` and `VERSION_ID=`, so
 /// `ID_LIKE=`, `VERSION=` and a key after a blank are skipped. One pair of matching quotes is

@@ -49,8 +49,9 @@ const KERNELS_WITHOUT_A_FIX: [(&str, &str); 24] = [
     ("ubuntu-26.04", "linux-nvidia-7.3"),
     ("ubuntu-26.04", "linux-nvidia-tegra"),
 ];
-/// The sources of kernel modules on Ubuntu 26.04. Each stands for itself and for every name that
-/// goes on with `-`, such as `linux-main-modules-aws`. The feed listed none of them on 2026-12-23.
+/// The sources of kernel modules of Ubuntu. Each stands for itself and for every name that goes on
+/// with `-`, such as `linux-main-modules-aws`. The feed listed none of them for any release on
+/// 2026-12-30.
 /// Like the kernels above, a source counts only while the data has no entry for it.
 const MODULE_SOURCES: [&str; 4] = [
     "linux-main-modules",
@@ -228,7 +229,7 @@ impl<'a> FreshIndex<'a> {
             }
             let not_listed = alias.is_some()
                 || KERNELS_WITHOUT_A_FIX.contains(&(index.release.id, source))
-                || (index.release.id == "ubuntu-26.04" && is_module_source(source));
+                || is_module_source(source);
             if not_listed && entries.is_empty() {
                 return Err(DataError::missing(format_args!(
                     "the data of {} has no entry to compare with the installed version of {source}",

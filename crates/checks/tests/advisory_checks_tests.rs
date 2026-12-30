@@ -20,6 +20,7 @@ const BELOW: &str = "advisories_below_fixed";
 const PRO: &str = "ubuntu_pro_only";
 const REBOOT: &str = "kernel_reboot_pending";
 
+const UBUNTU_20: &str = "ubuntu 20.04";
 const DEBIAN_12: &str = "debian 12";
 const DEBIAN_13: &str = "debian 13";
 const UBUNTU_22: &str = "ubuntu 22.04";
@@ -33,7 +34,7 @@ fn check(evaluator: &str) -> Check {
     let text = format!(
         "[[check]]\nid = \"a-check\"\narea = \"packages\"\ntitle = \"A check\"\n\
          class = \"human-only\"\nexposure = \"hardening\"\nprofiles = [\"strict\"]\n\
-         distributions = [\"debian 12\", \"debian 13\", \"ubuntu 22.04\", \"ubuntu 24.04\"]\n\
+         distributions = [\"debian 12\", \"debian 13\", \"ubuntu 20.04\", \"ubuntu 22.04\", \"ubuntu 24.04\"]\n\
          advice = \"Some advice.\"\nevaluator = \"{evaluator}\"\n"
     );
     let library = Library::parse_area("packages", &text).unwrap_or_else(|e| panic!("{e}"));
@@ -87,6 +88,47 @@ fn view(index: &AdvisoryIndex) -> AdvisoryView<'_> {
     }
 }
 
+/// The value of `package_origins` with each package of the list from the distribution. A cut list gives a
+/// cut value, and a failed one the same failure.
+fn all_from_the_distribution(packages: &ReadOutcome) -> ReadOutcome {
+    let origins = |lines: &str| -> String {
+        let lines = lines.lines().filter(|line| line.split(' ').count() == 6);
+        let line = |line: &str| {
+            let fields: Vec<&str> = line.split(' ').take(3).collect();
+            format!("{} distribution\n", fields.join(" "))
+        };
+        lines.map(line).collect()
+    };
+    match packages {
+        ReadOutcome::Complete(value) => complete(origins(value).trim_end()),
+        ReadOutcome::Partial { value, reason } => ReadOutcome::Partial {
+            value: origins(value.rsplit_once('\n').map_or("", |(lines, _)| lines)),
+            reason: reason.clone(),
+        },
+        failed => failed.clone(),
+    }
+}
+
+/// The version of the installed package of the running kernel, as a kernel of this package gives it.
+fn version_of_running(packages: &ReadOutcome, kernel: &ReadOutcome) -> ReadOutcome {
+    let (ReadOutcome::Complete(value) | ReadOutcome::Partial { value, .. }) = packages else {
+        return complete("unknown");
+    };
+    let ReadOutcome::Complete(release) = kernel else {
+        return kernel.clone();
+    };
+    let names = [
+        format!("linux-image-{release} "),
+        format!("linux-image-unsigned-{release} "),
+        format!("linux-image-{release}-unsigned "),
+    ];
+    let own = |line: &&str| names.iter().any(|name| line.starts_with(name));
+    let version = value.lines().find(own).and_then(|l| l.split(' ').nth(2));
+    complete(version.unwrap_or("unknown"))
+}
+
+/// The reads of a server whose packages are all from the distribution, and whose kernel is the one of
+/// its installed package.
 fn run_reads(
     evaluator: &str,
     distribution: &str,
@@ -94,9 +136,24 @@ fn run_reads(
     packages: ReadOutcome,
     kernel: ReadOutcome,
 ) -> Evaluation {
+    let origins = all_from_the_distribution(&packages);
+    let version = version_of_running(&packages, &kernel);
+    let reads = [packages, origins, kernel, version];
+    run_all(evaluator, distribution, advisories, reads)
+}
+
+/// The reads are those of `package_versions`, `package_origins`, `kernel_release` and `kernel_version`.
+fn run_all(
+    evaluator: &str,
+    distribution: &str,
+    advisories: Option<AdvisoryView<'_>>,
+    [packages, origins, kernel, version]: [ReadOutcome; 4],
+) -> Evaluation {
     let reads: BTreeMap<ReadKey, ReadOutcome> = BTreeMap::from([
         (key(Fact::PackageVersions, &[]), packages),
+        (key(Fact::PackageOrigins, &[]), origins),
         (key(Fact::KernelRelease, &[]), kernel),
+        (key(Fact::KernelVersion, &[]), version),
     ]);
     check(evaluator).evaluate(&Context {
         distribution: Some(distribution),
@@ -448,6 +505,104 @@ fn a_package_without_an_answer_is_reported_and_never_clean() {
     clean(&run(BELOW, &jammy, &covered, "5.15.0-217-generic"));
 }
 
+/// The fault: a package from another archive has no entry in the data, so it counts as clean.
+#[test]
+fn a_package_from_another_archive_is_never_clean() {
+    let covered = "alpha amd64 1.0-3 alpha 1.0-3 installed";
+    let packages = format!("{covered}\nzeta all 2.0-1 zeta 2.0-1 installed");
+    let origins = "alpha amd64 1.0-3 distribution";
+    let missing = [("zeta:all", "no_advisory_data")];
+    for (distribution, kernel) in [
+        (DEBIAN_13, DEBIAN_KERNEL),
+        (UBUNTU_20, "5.4.0-1-generic"),
+        (UBUNTU_24, "6.8.0-155-generic"),
+    ] {
+        let index = index(distribution, &[("alpha", "1.0-3", Free)]);
+        for evaluator in [BELOW, PRO] {
+            let read = |packages: &str, origins: ReadOutcome| {
+                let kernel = complete(kernel);
+                let reads = [complete(packages), origins, kernel, complete("unknown")];
+                run_all(evaluator, distribution, Some(view(&index)), reads)
+            };
+            let line = |line: &str| read(&packages, complete(&format!("{origins}\n{line}")));
+            clean(&line("zeta all 2.0-1 distribution"));
+            for foreign in [
+                "zeta all 2.0-1 other",
+                // The package changed between the two reads, or only its other architecture has a line.
+                "zeta all 2.0-2 distribution",
+                "zeta amd64 2.0-1 distribution",
+            ] {
+                let e = line(foreign);
+                check_failed(&e, "no_advisory_data");
+                assert_eq!(unanswered(&e), missing, "{foreign}");
+            }
+            let e = read(&packages, complete(origins));
+            check_failed(&e, "no_advisory_data");
+            assert_eq!(unanswered(&e), missing);
+
+            // A failed read names no package, and a cut one names those of its whole lines.
+            for reason in ["read_failed", "deadline"] {
+                let e = read(&packages, failed(reason));
+                check_failed(&e, reason);
+                assert_eq!(unanswered(&e), []);
+            }
+            let e = read(&packages, partial(&format!("{origins}\nzeta all")));
+            check_failed(&e, "output_limit");
+            assert_eq!(unanswered(&e), []);
+            let e = read(
+                &packages,
+                partial(&format!("{origins}\nzeta all 2.0-1 other\n")),
+            );
+            check_failed(&e, "output_limit");
+            assert_eq!(unanswered(&e), missing);
+            check_failed(&read(&packages, complete("zeta all")), "unexpected_value");
+        }
+
+        // A fix above the version stays a finding, whatever the origin is.
+        let below = "alpha amd64 1.0-1 alpha 1.0-1 installed";
+        let reads = [
+            complete(below),
+            complete("alpha amd64 1.0-1 other"),
+            complete(kernel),
+            complete("unknown"),
+        ];
+        let e = run_all(BELOW, distribution, Some(view(&index)), reads);
+        assert_eq!((e.state, e.item_count), (State::Finding, 1), "{e:?}");
+        assert_eq!((unanswered(&e).len(), e.read_failed), (0, false));
+    }
+}
+
+/// The faults: an id twice, or in another order than that of the versions; and the marker of a backport
+/// that hides a fix above it.
+#[test]
+fn a_package_below_two_fixes_and_a_backport_below_a_fix() {
+    let with_ids = |version: &str, ids: &[&str]| Entry {
+        ids: ids.iter().map(|id| id.to_string()).collect(),
+        ..entry("alpha", version, Free)
+    };
+    let entries = vec![
+        with_ids("1.0-4", &["CVE-2026-0002", "CVE-2026-0003"]),
+        with_ids("1.0-5", &["CVE-2026-0001", "CVE-2026-0002"]),
+        entry("beta", "2.0-1", Free),
+    ];
+    let index = index_of(DEBIAN_12, entries);
+    let lines = [
+        "alpha amd64 1.0-1 alpha 1.0-1 installed",
+        "beta amd64 2.0-1~bpo12+1 beta 2.0-1~bpo12+1 installed",
+    ];
+    let ids = "CVE-2026-0001,CVE-2026-0002,CVE-2026-0003";
+    let old = "2.0-1~bpo12+1";
+    let id = "CVE-2026-0001";
+    let items = [
+        item(
+            "alpha:amd64",
+            &["amd64", "1.0-1", "alpha", "1.0-1", "1.0-5", ids, "-"],
+        ),
+        item("beta:amd64", &["amd64", old, "beta", old, "2.0-1", id, "-"]),
+    ];
+    finding(&run(BELOW, &index, &lines, "6.1.0-56-amd64"), &items);
+}
+
 // --- The limits ------------------------------------------------------------------------------
 
 #[test]
@@ -592,6 +747,81 @@ fn a_newer_installed_kernel_of_the_flavour_waits_for_a_reboot() {
         ],
     );
     check_failed(&e, "unexpected_value");
+}
+
+/// The fault: an upgrade that keeps the package name of the running kernel shows no waiting reboot.
+#[test]
+fn an_upgrade_that_keeps_the_name_of_the_kernel_waits_for_a_reboot() {
+    let state =
+        |distribution: &str, release: &str, version: ReadOutcome, packages: &[(&str, &str)]| {
+            let packages = complete(&kernels(packages));
+            let origins = all_from_the_distribution(&packages);
+            let reads = [packages, origins, complete(release), version];
+            run_all(REBOOT, distribution, None, reads)
+        };
+    let debian = (DEBIAN_KERNEL, "6.12.121-2");
+    let newest = format!("linux-image-{DEBIAN_KERNEL}:amd64");
+    let e = state(DEBIAN_13, DEBIAN_KERNEL, complete("6.12.121-1"), &[debian]);
+    let fields = ["6.12.121-1", &newest, "6.12.121-2"];
+    finding(&e, &[item(DEBIAN_KERNEL, &fields)]);
+    let e = state(DEBIAN_13, DEBIAN_KERNEL, complete("6.12.121-2"), &[debian]);
+    clean(&e);
+    // Debian never adds `+<n>` to a signed image, so there it is a newer version.
+    let rebuilt = (DEBIAN_KERNEL, "6.12.121-1+1");
+    let e = state(DEBIAN_13, DEBIAN_KERNEL, complete("6.12.121-1"), &[rebuilt]);
+    assert_eq!((e.state, e.item_count), (State::Finding, 1));
+
+    // Without the running version, a newer kernel is still a finding, and none is no answer.
+    let newer = ("6.12.122+deb13-amd64", "6.12.122-1");
+    let newest = "linux-image-6.12.122+deb13-amd64:amd64";
+    let fields = ["6.12.121-2", newest, "6.12.122-1"];
+    for (version, reason) in [
+        (complete("unknown"), "cannot_tell"),
+        (failed("deadline"), "deadline"),
+    ] {
+        let e = state(DEBIAN_13, DEBIAN_KERNEL, version.clone(), &[debian]);
+        check_failed(&e, reason);
+        let e = state(DEBIAN_13, DEBIAN_KERNEL, version, &[debian, newer]);
+        assert_eq!(e.items, [item(DEBIAN_KERNEL, &fields)], "{reason}");
+        assert_eq!(e.read_failed, reason == "deadline");
+    }
+    // The running version does not say that its package is installed.
+    let e = state(DEBIAN_13, DEBIAN_KERNEL, complete("6.12.121-1"), &[newer]);
+    check_failed(&e, "cannot_tell");
+
+    // Ubuntu rebuilds a signed image with `+<n>` at the end of its version, and the kernel in it is the
+    // same.
+    let release = "6.17.0-42-generic";
+    let running = "6.17.0-42.42";
+    let state = |packages: &[(&str, &str)]| state(UBUNTU_24, release, complete(running), packages);
+    clean(&state(&[(release, "6.17.0-42.42+1")]));
+    clean(&state(&[(release, "6.17.0-42.42")]));
+    let next = ("6.17.0-43-generic", "6.17.0-43.43+1");
+    let e = state(&[(release, "6.17.0-42.42+1"), next]);
+    let newest = "linux-image-6.17.0-43-generic:amd64";
+    finding(&e, &[item(release, &[running, newest, "6.17.0-43.43+1"])]);
+    // Another ending is another kernel.
+    let e = state(&[(release, "6.17.0-42.42+fips1")]);
+    assert_eq!((e.state, e.item_count), (State::Finding, 1));
+}
+
+/// The faults: the last kernel of the list counts as the newest one, and a version without an order hides
+/// a newer kernel.
+#[test]
+fn the_newest_kernel_is_the_one_with_the_highest_version() {
+    let state = |packages: &[(&str, &str)]| {
+        let list = complete(&kernels(packages));
+        run_reads(REBOOT, DEBIAN_12, None, list, complete("6.1.0-9-amd64"))
+    };
+    let own = ("6.1.0-9-amd64", "6.1.27-1");
+    let newest = ("6.1.0-10-amd64", "6.1.38-1");
+    let middle = ("6.1.0-8-amd64", "6.1.30-1");
+    let fields = ["6.1.27-1", "linux-image-6.1.0-10-amd64:amd64", "6.1.38-1"];
+    let items = [item("6.1.0-9-amd64", &fields)];
+    finding(&state(&[own, newest, middle]), &items);
+    let e = state(&[own, newest, ("6.1.0-7-amd64", "abc")]);
+    assert_eq!((e.state, &e.reason), (State::Finding, &None));
+    assert_eq!((e.items.as_slice(), e.read_failed), (&items[..], true));
 }
 
 #[test]

@@ -241,8 +241,9 @@ fn finish(corr: &str, status: RunStatus, results: Results) -> Outcome {
 }
 
 /// The text line of an entry of `lines` in a `check`, `status` or `fix_plan` response:
-/// `<target> <check> <state> [<reason>]`, and after `cannot_tell` the file and the line. One more line
-/// follows for each declined finding that the entry shows gone.
+/// `<target> <check> <state> [<reason>]`, and after `cannot_tell` the words of [`cannot_tell_place`].
+/// One more line follows for each of the first packages without an answer, and for each declined finding
+/// that the entry shows gone.
 pub(crate) fn check_line(item: &Value) -> String {
     let name = str_of(item.get("target"));
     // A gate entry has no check id. `-` keeps four columns and is never a check id.
@@ -254,6 +255,18 @@ pub(crate) fn check_line(item: &Value) -> String {
         Some(place) => format!("{text} {place}"),
         None => text,
     };
+    let packages = item.get(UNANSWERED).and_then(Value::as_array);
+    let packages = packages.map_or(&[][..], Vec::as_slice);
+    let shown = &packages[..packages.len().min(MOST_PACKAGES)];
+    for package in shown {
+        let (key, reason) = (str_of(package.get("key")), str_of(package.get("reason")));
+        text.push_str(&format!("\n  {key}: no answer, {reason}"));
+    }
+    let all = item.get(UNANSWERED_COUNT).and_then(Value::as_u64);
+    let more = all.unwrap_or(0).saturating_sub(shown.len() as u64);
+    if more > 0 {
+        text.push_str(&format!("\n  And {more} more without an answer."));
+    }
     let marks = item.get(NOT_CHANGED).and_then(Value::as_array);
     for mark in marks.into_iter().flatten() {
         let since = str_of(mark.get("since"));
@@ -268,6 +281,34 @@ pub(crate) fn check_line(item: &Value) -> String {
         text.push_str(&format!("\n  And {more} more that Seawall did not change."));
     }
     text
+}
+
+/// The installed packages that the check has no answer for.
+const UNANSWERED: &str = "unanswered";
+/// The number of all of them, also of those that [`UNANSWERED`] lacks.
+const UNANSWERED_COUNT: &str = "unanswered_count";
+/// The most packages under one check line.
+const MOST_PACKAGES: usize = 20;
+
+/// Whether the counts of a check line and its packages without an answer have their form, so that no
+/// text of theirs can change what a terminal shows. A line without the fields lacks nothing.
+fn counts_have_form(item: &Map<String, Value>) -> bool {
+    let word = |reason: &str| {
+        !reason.is_empty() && reason.bytes().all(|c| c.is_ascii_lowercase() || c == b'_')
+    };
+    let package = |package: &Value| {
+        let key = str_of(package.get("key"));
+        !key.is_empty() && valid_reason(key) && word(str_of(package.get("reason")))
+    };
+    let packages = match (item.get(UNANSWERED), item.get(UNANSWERED_COUNT)) {
+        (None, None) => true,
+        (Some(Value::Array(packages)), Some(count)) => {
+            packages.iter().all(package)
+                && count.as_u64().is_some_and(|n| n >= packages.len() as u64)
+        }
+        _ => false,
+    };
+    packages && item.get("item_count").is_none_or(Value::is_u64)
 }
 
 /// The declined findings that a check line shows gone.
@@ -295,17 +336,22 @@ fn not_changed_has_form(item: &Map<String, Value>) -> bool {
     marks && item.get(NOT_CHANGED_MORE).is_none_or(Value::is_u64)
 }
 
-/// The file and the line of the first read that ended with `cannot_tell`, when that is the reason of
-/// the check too.
+/// The words after the reason `cannot_tell` of a check that read the kernel, and no read of which has
+/// this reason.
+const NO_KERNEL_VERSION: &str = "the running kernel has no installed package or no known version";
+
+/// What a check with the reason `cannot_tell` could not tell: the file and the line of the first read
+/// that ended with it, or [`NO_KERNEL_VERSION`].
 pub(crate) fn cannot_tell_place<'a>(
     reason: Option<&str>,
     results: Option<&'a Value>,
 ) -> Option<&'a str> {
     reason.filter(|reason| *reason == "cannot_tell")?;
-    let read = results?
-        .as_array()?
-        .iter()
-        .find(|read| str_of(read.get("read_reason")) == "cannot_tell")?;
+    let results = results?.as_array()?;
+    let is = |key: &str, text: &str| results.iter().find(|read| str_of(read.get(key)) == text);
+    let Some(read) = is("read_reason", "cannot_tell") else {
+        return is("fact", "kernel_release").map(|_| NO_KERNEL_VERSION);
+    };
     let detail = str_of(read.get("detail"));
     protocol::cannot_tell_place(&detail[detail.find(protocol::CANNOT_TELL)?..])
 }
@@ -331,6 +377,9 @@ pub(crate) fn check_check_item(item: &Value) -> Result<(), String> {
     }
     if !not_changed_has_form(item) {
         return Err(format!("a line's {NOT_CHANGED} does not have its form"));
+    }
+    if !counts_have_form(item) {
+        return Err("a line's item_count or unanswered does not have its form".into());
     }
     Ok(())
 }
@@ -401,6 +450,78 @@ mod tests {
         assert_eq!(o.json["state"], "complete");
         assert_eq!(o.json["exit"], 1);
         assert_eq!(o.json["targets"][1]["gate"]["reason"], "host_key_mismatch");
+    }
+
+    #[test]
+    fn a_line_says_why_a_kernel_cannot_be_compared() {
+        let entry = serde_json::json!({
+            "target": "web-1", "check": "c", "state": "check_failed", "reason": "cannot_tell",
+            "results": [
+                {"fact": "package_versions", "value": "x"},
+                {"fact": "kernel_release", "value": "6.12.121+deb13-amd64"},
+            ],
+        });
+        assert_eq!(
+            check_line(&entry),
+            "web-1 c check_failed cannot_tell \
+             the running kernel has no installed package or no known version"
+        );
+    }
+
+    #[test]
+    fn a_line_names_the_packages_without_an_answer() {
+        let entry = |count: usize, all: Value| {
+            let package =
+                |n| serde_json::json!({"key": format!("p{n}:amd64"), "reason": "no_advisory_data"});
+            serde_json::json!({
+                "target": "web-1", "check": "c", "state": "check_failed",
+                "reason": "no_advisory_data", "results": [],
+                "unanswered": (1..=count).map(package).collect::<Vec<_>>(),
+                "unanswered_count": all,
+            })
+        };
+        let text = |count: usize, all: usize| {
+            let entry = entry(count, all.into());
+            assert_eq!(check_check_item(&entry), Ok(()));
+            check_line(&entry)
+        };
+        let head = "web-1 c check_failed no_advisory_data";
+        assert_eq!(
+            text(1, 1),
+            format!("{head}\n  p1:amd64: no answer, no_advisory_data")
+        );
+        let twenty = text(20, 20);
+        assert_eq!(twenty.lines().count(), 21);
+        assert_eq!(
+            text(21, 21),
+            format!("{twenty}\n  And 1 more without an answer.")
+        );
+        assert_eq!(
+            text(500, 700),
+            format!("{twenty}\n  And 680 more without an answer.")
+        );
+
+        let whole = serde_json::json!({
+            "target": "web-1", "check": "c", "state": "finding", "reason": null, "item_count": 501,
+        });
+        assert_eq!(check_check_item(&whole), Ok(()));
+        let package = |key: &str, reason: &str| serde_json::json!([{"key": key, "reason": reason}]);
+        for (key, bad) in [
+            ("item_count", Value::from("501")),
+            (
+                "unanswered",
+                package("a\u{1b}[2Jb:amd64", "no_advisory_data"),
+            ),
+            ("unanswered", package("a:amd64", "a\nb")),
+            ("unanswered", serde_json::json!([{"key": "a:amd64"}])),
+            ("unanswered", Value::Null),
+            ("unanswered_count", Value::Null),
+            ("unanswered_count", 0.into()),
+        ] {
+            let mut entry = entry(1, 1.into());
+            entry[key] = bad;
+            assert!(check_check_item(&entry).is_err(), "{entry}");
+        }
     }
 
     #[test]

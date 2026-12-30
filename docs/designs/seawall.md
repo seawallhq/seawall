@@ -783,16 +783,19 @@ They live in `crates/protocol`, and [check_library.md](check_library.md) extends
     [check_library.md](check_library.md), "Sudo values", gives the fields of both.
     `package_versions` (`<name> <architecture> <version> <source> <source version> <state>` for each package that dpkg has in a state other than `not-installed` and `config-files`, one per line, sorted by the name and then the architecture.
     A status file with no such package exits 1).
+    `package_origins` (`<name> <architecture> <version> <origin>` for each of these packages, in the same order.
+    The origin is `distribution` when a package list of the release has this version, else `other`).
     `apt_sources` (`<type> <URI> <suite> <components>` for each enabled package source, one per line in the order in which apt reads them, or `none`.
     A user and password in a URI print as `***@`, and a query or a fragment does not print.
     Except for the public archives of Debian and Ubuntu, a path prints as `/***`, and a suite or a component with a path in it as `***`).
     `apt_sources_unsigned` (`<option> <type> <URI> <suite> <components>` for each enabled package source with the option `trusted` or `allow-insecure` set to yes, with the same hidden parts, or `none`).
-    [check_library_advisories.md](check_library_advisories.md), "Facts", gives the fields of the first two, and [check_library.md](check_library.md), "Kernel and boot values", the rules of the third.
+    [check_library_advisories.md](check_library_advisories.md), "Facts", gives the fields of the first three, and [check_library.md](check_library.md), "Kernel and boot values", the rules of the last one.
     `scan` (the files of the local file systems that belong to a class, such as `setuid` or `world_writable`, with 0 to 16 paths to leave out as arguments).
     [check_library.md](check_library.md), "The scan", gives the lines and the limits of the last one.
     `sysctl <key>` (the running value of a kernel setting, `empty` or `absent`).
     `sysctl_persisted <key>` (the value that `systemd-sysctl` sets at boot, `empty` or `unset`).
     `kernel_release` (the release of the running kernel).
+    `kernel_version` (the version of the package of the running kernel, or `unknown`).
     `kernel_cmdline <parameter>` (the value of a listed boot parameter, `present` for one without a value, or `absent`).
     `kmod <module>` (`<loaded or not-loaded> <loadable, disabled or absent>`).
     `grub_password` (`set` or `unset`).
@@ -1165,6 +1168,8 @@ The other built-in checks are in [check_library_catalogue.md](check_library_cata
         The target line has state `not_checked`, reason `no_checks_for_distribution` and `outputs` `{"check":null,"checks":0,"reason":"no_checks_for_distribution","os_release":<value>,"profile":<profile>}`.
         So a target that only `boot-os-supported` checked, or that nothing checked, never counts as clean, also when the run ends between its two lines.
         A check line's `outputs` are `{"check":<id>,"class":<class>,"reason":<reason or null>,"items":[{"key","fields"}...],"results":[...],"os_release":<value or null>,"profile":<profile>,"reads":[<seq>...]}`, and a `not_checked` line with `requirement_not_met` adds `requirement`, the id of the required check.
+        A line whose `items` lacks an item adds `item_count`, the number of all of them.
+        A line of a check with an evaluator that has no answer for a package adds `unanswered`, `[{"key","reason"}...]` with at most 500 packages, and `unanswered_count`, the number of all of them.
         `profile` is the target's profile, or `requirement` for a check outside it that a check of the profile requires.
         When checks of the library do not run on the release of the target, each of these lines, the target line too, adds `checks_without_rule`, their number ([check_library.md](check_library.md), "Changes to the gateway's check flow").
         `reads` holds the `seq` of the `read` lines of `os_release` and of the check's reads.
@@ -1213,7 +1218,7 @@ The other built-in checks are in [check_library_catalogue.md](check_library_cata
     `exit` is 0 when every check line so far counts as accepted by `counts_as_accepted` with no exception ([check_library.md](check_library.md), "Exit codes").
     A gate line or a target line is not accepted, and a `stopped` or `interrupted` run gives 1.
     In a run of `retest`, `profile` is null, and `exit` is 0 only when every line is `clean`.
-    With `results`, the answer adds `target`, `from`, `next` and `lines`, a page of the entries of the target's `check` and `refusal` lines in the form `{"target","check","state","reason","items","results","fingerprint"}`, each with the fingerprint of its own line.
+    With `results`, the answer adds `target`, `from`, `next` and `lines`, a page of the entries of the target's `check` and `refusal` lines in the form `{"target","check","state","reason","items","results","fingerprint"}`, each with the fingerprint of its own line, and with `item_count`, `unanswered` and `unanswered_count` when the line has them.
     A gate refusal has state `refused`, a failed gate `check_failed`, and the target line `not_checked` with `no_checks_for_distribution`, each with `check` null, `items` `[]` and `results` `[]`.
     A `corr` that names no run is `{"ok":false,"error":"unknown_run"}`, a target that is not in the run `not_in_run`, a `from` above 0 that names no line `no_such_line`, and a record that cannot be read, or another record at the path, `record_unreadable` with `detail`, none of them with a line.
     *   **Pages.** `from` is the index of the first entry of the page, from 0, and `next` that of the entry after it, or null when the target has no further line now.
@@ -1236,7 +1241,7 @@ The other built-in checks are in [check_library_catalogue.md](check_library_cata
     `checks_without_rule` is there as in `status`.
     `by_area` and `by_exposure` hold, for each area and exposure with a line, the counts `clean`, `finding`, `check_failed` and `not_checked`.
     A line with the profile `requirement` is in no count and not in `findings`.
-    `findings` holds `{"check","rank","items"}` for each finding, with `items` the number of its items, by rank and then check id.
+    `findings` holds `{"check","rank","items"}` for each finding, with `items` the number of all its items, by rank and then check id.
     The rank is 1 for the exposure `initial-access`, 2 for `privilege-escalation`, 3 for `detection` and 4 for `hardening`.
     A check id that the built-in library lacks has area and exposure `unknown` and rank 5.
     `exit` is 0 when every line of every target in the answer counts as accepted ([check_library.md](check_library.md), "Exit codes"), and a target with `no_checks` gives 1.

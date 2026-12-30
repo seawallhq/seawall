@@ -227,6 +227,8 @@ pub const AIDE_DB: ByFamily<&str> = debian_only("/var/lib/aide/aide.db");
 pub const APT_SOURCES: ByFamily<&str> = debian_only("/etc/apt/sources.list");
 /// The folder of the other lists of APT.
 pub const APT_SOURCES_D: ByFamily<&str> = debian_only("/etc/apt/sources.list.d");
+/// The folder of the package lists that APT fetched.
+pub const APT_LISTS: ByFamily<&str> = debian_only("/var/lib/apt/lists");
 /// The status of every package of dpkg.
 pub const DPKG_STATUS: ByFamily<&str> = debian_only("/var/lib/dpkg/status");
 /// The folder of dpkg's journal: the changes that are not in the status file yet, in files whose

@@ -407,9 +407,13 @@ The text output has these lines, in this order:
     When an interrupted run left out some lines of a target, `partial` comes before its counts: `<target> <profile> partial clean=<n> ...`.
 *   One line for each entry of the results, target after target: `<target> <check> <state>` or `<target> <check> <state> <reason>`.
     After `cannot_tell`, the line ends with the file and the line on the target.
+    For a check of the running kernel, it ends with `the running kernel has no installed package or no known version`.
     A gate entry has no check id, and neither has the target line of "The check operation".
     Their line has `-` in its place.
     The states and reasons are in "The check operation".
+    When the check has no answer for a package, one more line follows.
+    It starts with two spaces and is `<package>: no answer, <reason>`.
+    After 20 packages, `And <n> more without an answer.` gives the number of the others.
     When a declined finding is gone and Seawall did not change it, one more line follows the line of the check.
     It starts with two spaces and is `Clean since the check at <time>. Seawall did not make this change.`
     For a finding with an argument, it is `<argument>: clean since the check at <time>. Seawall did not make this change.`
@@ -421,7 +425,8 @@ It has `ok`, `error`, `detail`, and the `corr`, `state`, `exit` and `targets` of
 Its `lines` holds the entries of the results of every target, and `fingerprint` comes last.
 So the command holds the results of all targets in memory with `--json`.
 Without `--json`, it holds one page.
-It checks `target`, `check`, `state` and `reason` of each entry, and `not_changed_by_seawall` and `not_changed_by_seawall_more` when the entry has them.
+It checks `target`, `check`, `state` and `reason` of each entry.
+It also checks `item_count`, `unanswered`, `unanswered_count`, `not_changed_by_seawall` and `not_changed_by_seawall_more` when the entry has them.
 It passes `items` and `results` through unchecked.
 
 | Reason | Exit | When |
@@ -482,6 +487,7 @@ A later complete run that gives the target line ends the full check.
 The text output has one line for each pair, sorted by target name and then check id.
 Each line is `<target> <check> <state>` or `<target> <check> <state> <reason>`, with `outputs.reason` as the reason.
 After `cannot_tell`, the line ends with the file and the line on the target.
+For a check of the running kernel, it ends with `the running kernel has no installed package or no known version`.
 When checks of the library have no rule for the release of a target, `<target> <n> checks of the library have no rule for this release` stands before the lines of the target.
 For one check, it is `<target> 1 check of the library has no rule for this release`.
 The number comes from the newest `check` or `retest` line that gives the release.
@@ -2178,7 +2184,7 @@ A scope file with no target gives `"targets":[]` and a fingerprint.
 | `check_failed` | `auth_refused` | The target refused the sign-in. The account of Seawall or its key line on the target is missing or wrong. |
 | `check_failed` | `cannot_read` | The helper exited 1. When it cannot reach its socket, the detail names the socket. |
 | `check_failed` | `helper_refused` | The helper exited 64 for a reason other than an unknown fact or id. A target that still has the key lines of an earlier version gives this for every call. |
-| `check_failed` | `helper_failed` | Any other exit, no exit status, output over the fact's limit, output that is not UTF-8, no value, or more than one line for a fact of one line. Exit 4 means that the answer was cut, and 127 that the helper is missing. The limit is 256 KiB for `listening_ports`, `active_units`, `glob_meta`, `pam_stack`, `accounts` and `groups`, 4 MiB for `package_versions` and `scan`, and 64 KiB for every other fact. |
+| `check_failed` | `helper_failed` | Any other exit, no exit status, output over the fact's limit, output that is not UTF-8, no value, or more than one line for a fact of one line. Exit 4 means that the answer was cut, and 127 that the helper is missing. The limit is 256 KiB for `listening_ports`, `active_units`, `glob_meta`, `pam_stack`, `accounts` and `groups`, 4 MiB for `package_versions`, `package_origins` and `scan`, and 64 KiB for every other fact. |
 
 The record line of a `helper_checksum_mismatch` refusal has kind `refusal` and `outputs` `{"reason":"helper_checksum_mismatch","expected":{"current":{"x86_64":"<hex>","aarch64":"<hex>"},"previous":{...}},"helper_arch":"none","helper_version":"none","installed":"<hex>"}`.
 `expected` holds the lines of `helper/SHA256SUMS` and `helper/SHA256SUMS.previous` by architecture, and `previous` is `{}` while that file has no line.
@@ -2281,6 +2287,10 @@ A check that another check names in `requires` runs too, before the check that r
 {"target":"<name>","check":"<id or null>","state":"<state>","reason":"<reason or null>","items":[],"results":[],"fingerprint":"<fp>"}
 ```
 
+When `items` does not have every item of the finding, the entry has `item_count`, the number of all items.
+When the check has no answer for some installed packages, the entry has `unanswered` and `unanswered_count`.
+`unanswered` lists at most 500 packages as `{"key":"<name>:<architecture>","reason":"<reason>"}`, and `unanswered_count` is the number of all of them.
+
 An entry of a check line can also have `not_changed_by_seawall` and `not_changed_by_seawall_more`.
 They name the declined findings that the line shows gone while Seawall did not change them.
 [evidence-schema.md](evidence-schema.md), "Declined findings in check lines", gives their form.
@@ -2315,6 +2325,8 @@ The reasons of `check_failed` are:
     The `detail` of the read names the file and the line, such as `/etc/profile line 12`.
     That line can be one that Debian or Ubuntu ships, and the cause is then an earlier line or another file.
     [helper/install.md](../helper/install.md), "The account and login files", lists the lines that the helper knows and these cases.
+    When no read has this reason, the check has no version of the running kernel to compare.
+    Either the package of that kernel is not installed, or the kernel is one that somebody built.
 *   `deadline`: a read passed its deadline, and no read is a finding.
 *   `unexpected_value`: the helper printed a value that the fact cannot print.
 *   `release_unknown`: `boot-os-supported` does not know the Debian or Ubuntu release of the target, such as one that is newer than the installed Seawall.
@@ -2402,6 +2414,7 @@ A `read` line has kind `read`, the target, and `outputs` `{"fact":"<fact>","argu
 A value over 16 KiB keeps its first 16 KiB in `value_head`, with its length in `bytes` and its SHA-256 in `sha256`.
 A failed read has the read's reason as `status`, `value` null and `detail`.
 A check line has kind `check`, the target, the state, and `outputs` `{"check":"<id>","class":"<class>","reason":"<reason or null>","items":[],"results":[],"os_release":"<value or null>","profile":"<profile>","reads":[<seq>]}`.
+It also has `item_count`, `unanswered` and `unanswered_count` when the entry of the check has them.
 `reads` holds the `seq` of the `read` lines of `os_release` and of the check's reads.
 `profile` is the target's profile, or `requirement` for a check outside it that a check of the profile requires.
 A `finding` with the profile `requirement` counts as accepted for `exit`, and so does a check that is `not_checked` because of it.
@@ -2497,7 +2510,7 @@ When one differs, or the line has no `hosts`, no complete run counts for the tar
 | `no_checks` | Null for a target that the checks cover. Otherwise `{"state":"<state>","reason":"<reason>"}`: `refused` or `check_failed` with the reason of the gate line, `not_checked` with `no_checks_for_distribution`, or `not_checked` with `no_complete_run`. With `no_checks_for_distribution`, the counts and `findings` can still hold `boot-os-supported`. |
 | `checks_without_rule` | As in the answer to `status`, for the lines of the run |
 | `by_area`, `by_exposure` | The check lines by state, for each area and each exposure that has a line. A line with the profile `requirement` is not in them. |
-| `findings` | The checks of the profile whose state is `finding`, by rank and then check id. `items` is the number of items of the finding. |
+| `findings` | The checks of the profile whose state is `finding`, by rank and then check id. `items` is the number of all items of the finding, also of those that the record line leaves out. |
 | `exit` | 0 when every check line of the listed targets counts as accepted, by "Exit codes" in [designs/check_library.md](designs/check_library.md). A target with `no_checks` gives 1. |
 | `fingerprint` | The last fingerprint of the record |
 

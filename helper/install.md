@@ -914,7 +914,7 @@ A shell of each account cannot write to the key file, rename `.ssh` or make a fi
 
 ## The facts
 
-`seawall-helper inspect <fact> [<argument>...]` prints one fact and changes nothing on the target. Each fact is one line, except `parts`, `pending`, `approver_keys`, `sshd_option`, `sshd_host_keys`, `sshd_match_keywords`, `listening_ports`, `seawall_tables`, `active_units`, `glob_meta`, `pam_stack`, `accounts`, `groups`, `shells`, `root_path`, `shell_settings`, `sudo_defaults`, `sudo_rules`, `package_versions`, `apt_sources`, `apt_sources_unsigned` and `scan`. These print one part, plan id, key, value, keyword, socket, table, service, file, rule, account, group, shell, folder, setting, command of a rule, package, package source or file per line. `config_value` takes two arguments, and `scan` takes up to 16. Every other fact takes at most one.
+`seawall-helper inspect <fact> [<argument>...]` prints one fact and changes nothing on the target. Each fact is one line, except `parts`, `pending`, `approver_keys`, `sshd_option`, `sshd_host_keys`, `sshd_match_keywords`, `listening_ports`, `seawall_tables`, `active_units`, `glob_meta`, `pam_stack`, `accounts`, `groups`, `shells`, `root_path`, `shell_settings`, `sudo_defaults`, `sudo_rules`, `package_versions`, `package_origins`, `apt_sources`, `apt_sources_unsigned` and `scan`. These print one part, plan id, key, value, keyword, socket, table, service, file, rule, account, group, shell, folder, setting, command of a rule, package, package source or file per line. `config_value` takes two arguments, and `scan` takes up to 16. Every other fact takes at most one.
 
 | Fact | Argument | Values |
 | --- | --- | --- |
@@ -949,12 +949,14 @@ A shell of each account cannot write to the key file, rename `.ssh` or make a fi
 | `sudo_defaults` | None | `<name> <value> <scope>` for each `Defaults` setting of sudo, one per line and sorted, or `none` |
 | `sudo_rules` | None | `<file> <users> <run-as> <tags> <command>` for each command of each sudo rule, one per line in the order that sudo reads them, or `none` |
 | `package_versions` | None | `<name> <architecture> <version> <source> <source version> <state>` for each installed or partly installed package, one per line, sorted by name and then architecture. "The package facts" gives the fields |
+| `package_origins` | None | `<name> <architecture> <version> <origin>` for each package of `package_versions`, in the same order. The origin is `distribution` or `other`. "The package facts" gives the rule |
 | `apt_sources` | None | `<type> <URI> <suite> <components>` for each enabled package source, one per line in the order in which apt reads them, or `none` |
 | `apt_sources_unsigned` | None | `<option> <type> <URI> <suite> <components>` for each enabled package source with the option `trusted` or `allow-insecure` set to yes, one per line in the same order, or `none` |
 | `scan` | 0 to 16 paths to leave out, each matching `^/[A-Za-z0-9._/-]{1,200}$`, without `..` and without a `/` at the end | One line for each file or folder that belongs to a class, such as `setuid`, then a count and a checksum for each class, then `complete` or `incomplete <reason>`. "The scan of the file systems" gives the lines |
 | `sysctl` | A kernel setting that matches `^[a-z0-9_]+(\.[a-z0-9_-]+){1,6}$`, such as `net.ipv4.ip_forward`. A key that ends in `.tcp_fastopen_key` or `.stable_secret` is refused, because its value is a secret | The running value on one line, `empty` for a value with no text, or `absent` when the kernel has no such setting |
 | `sysctl_persisted` | The same | The value that `systemd-sysctl` sets at boot, `empty` for a value with no text, or `unset` when no file sets the key |
 | `kernel_release` | None | The release of the running kernel, such as `6.8.0-155-generic` |
+| `kernel_version` | None | The package version of the running kernel, such as `6.8.0-155.155`, or `unknown` for a kernel that is not from Debian or Ubuntu |
 | `kernel_cmdline` | `apparmor`, `audit`, `audit_backlog_limit` or `security` | The value of the boot parameter, `present` for one without a value, or `absent` |
 | `kmod` | The name of a kernel module that matches `^[a-z0-9_-]{1,56}$`, such as `usb-storage` | `<loaded or not-loaded> <loadable, disabled or absent>`, such as `not-loaded disabled` |
 | `grub_password` | None | `set` when GRUB asks for a password, else `unset` |
@@ -1103,12 +1105,14 @@ The helper reads each fact with these commands. The names of units, programs and
 | `sudo_defaults` | `/etc/sudoers` and the files that it includes, then `cvtsudoers -c '' -f sudoers` with their text as its input |
 | `sudo_rules` | The same, the same command with `-e`, which expands the aliases, and the first one again for the text of each file of `/etc/sudoers.d/` that sudo reads |
 | `package_versions` | The numbered files of `/var/lib/dpkg/updates/`, then `/var/lib/dpkg/status`. It runs no command |
+| `package_origins` | The same files, `/etc/os-release`, and the package lists and `Release` files of apt in `/var/lib/apt/lists/`. It runs no command |
 | `apt_sources` | `/etc/apt/sources.list`, then the `*.list` and `*.sources` files of `/etc/apt/sources.list.d/`. It runs no command |
 | `apt_sources_unsigned` | The same files. It runs no command |
 | `scan` | The names, types, modes and owners in the local file systems. It opens folders, and never the files that it finds. Also `/proc/self/mountinfo`, `/proc/1/mountinfo`, `/etc/passwd`, `/etc/group`, `/etc/nsswitch.conf`, and the `.list` and `.md5sums` files of `/var/lib/dpkg/info/` with `/var/lib/dpkg/diversions`. It runs `ionice -c 3 -p <its own process id>`, `getent passwd <uid>` and `getent group <gid>` for an id with no name in the two files, and `dpkg --verify <package>` for each package with a setuid file |
 | `sysctl <key>` | The file of the key in `/proc/sys/`, such as `/proc/sys/net/ipv4/ip_forward` |
 | `sysctl_persisted <key>` | The `*.conf` files of `/etc/sysctl.d/`, `/run/sysctl.d/`, `/usr/local/lib/sysctl.d/`, `/usr/lib/sysctl.d/` and `/lib/sysctl.d/`. It runs no command |
 | `kernel_release` | The system call `uname` |
+| `kernel_version` | The same system call. When its text has no known form, the value is `unknown`, and the text does not leave the target |
 | `kernel_cmdline <parameter>` | `/proc/cmdline` |
 | `kmod <module>` | `/proc/modules`, then `modprobe -n -v --show-depends -- <module>`, which loads nothing. When `modprobe` finds no such module, whether `/lib/modules/<kernel release>/modules.dep.bin` exists |
 | `grub_password` | `/boot/grub/grub.cfg` |
@@ -1384,7 +1388,7 @@ The fact also exits 1 in these cases:
 
 ### The package facts
 
-No check reads `package_versions` or `apt_sources` yet. `boot-apt-authenticated` reads `apt_sources_unsigned`. All three read files and run no program. In all three, some bytes of a field print as a backslash and three octal digits: the space (`\040`), the backslash (`\134`) and each byte that is not printable ASCII.
+No check reads `package_versions`, `package_origins` or `apt_sources` yet. `boot-apt-authenticated` reads `apt_sources_unsigned`. All four read files and run no program. In all four, some bytes of a field print as a backslash and three octal digits: the space (`\040`), the backslash (`\134`) and each byte that is not printable ASCII.
 
 A line of `package_versions` is, for example, `bash arm64 5.2.15-2+b10 bash 5.2.15-2 installed`. Its fields are:
 
@@ -1404,6 +1408,19 @@ dpkg writes each change to numbered files in `/var/lib/dpkg/updates/` first and 
 *   The value has more than 4 MiB.
 
 The fact does not check every rule of dpkg. It can print a line for an entry that `dpkg-query` refuses. Examples are an unknown value of `Multi-Arch` and the version `1-`.
+
+A line of `package_origins` is, for example, `bash arm64 5.2.15-2+b10 distribution`. If a package list of the release has exactly this name, architecture and version, the origin is `distribution`. The lists of the updates, of the security updates and of Ubuntu Pro belong to the release. Every other package is `other`, such as one from backports.
+
+The lists have only the newest version of each package. After `apt-get update`, an older installed package is `other` until you upgrade it. A package on hold stays `other`, and so does one that a phased update of Ubuntu holds back.
+
+The fact exits 1 in these cases:
+
+*   No list of the release is there. Run `apt-get update`.
+*   apt keeps a list only in compressed form. Images for containers set `Acquire::GzipIndexes "true"`, which does this.
+*   The account of Seawall cannot read a file of the lists, or a file goes away during the read.
+*   The files have more than 1 GiB together.
+*   `/etc/os-release` has no `VERSION_CODENAME`.
+*   `package_versions` exits 1.
 
 A line of `apt_sources` is, for example, `deb http://***@deb.example.org/*** trixie main,contrib`. Its fields are:
 

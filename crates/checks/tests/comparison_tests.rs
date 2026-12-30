@@ -616,6 +616,7 @@ fn an_item_of_sudo_rules_has_the_whole_line_as_its_key() {
         state: State::Finding,
         reason: None,
         items: items.to_vec(),
+        item_count: Some(items.len() as u64),
         requirement: None,
         outside_profile: false,
     };

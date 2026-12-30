@@ -388,7 +388,7 @@ impl<'a> Own<'a> {
         let explanation = check.and_then(|check| check.explanation());
         let explanation = explanation.filter(|_| line.state == State::Finding);
         let plain = explanation.map(|explanation| match &explanation.problem_one {
-            Some(one) if line.items.len() == 1 => one,
+            Some(one) if line.items.len() == 1 && line.all_items() == 1 => one,
             _ => &explanation.problem,
         });
         let items = line.items.iter().take(MOST_ITEMS);
@@ -399,7 +399,7 @@ impl<'a> Own<'a> {
             "plain": plain.is_some(),
             "word": lane::name(word_of(line.state)),
             "reason": line.reason.as_deref().map(safe),
-            "more_items": line.items.len() - items.len(),
+            "more_items": line.all_items() - items.len() as u64,
             "items": items,
         })
     }

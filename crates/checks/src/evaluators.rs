@@ -58,10 +58,17 @@ impl Evaluator {
     /// The reads that the evaluator needs, in read order.
     pub(crate) fn needed_reads(self) -> Vec<ReadKey> {
         let facts: &[Fact] = match self {
-            Self::AdvisoriesBelowFixed | Self::KernelRebootPending => {
-                &[Fact::PackageVersions, Fact::KernelRelease]
-            }
-            Self::UbuntuProOnly => &[Fact::PackageVersions],
+            Self::AdvisoriesBelowFixed => &[
+                Fact::PackageVersions,
+                Fact::PackageOrigins,
+                Fact::KernelRelease,
+            ],
+            Self::UbuntuProOnly => &[Fact::PackageVersions, Fact::PackageOrigins],
+            Self::KernelRebootPending => &[
+                Fact::PackageVersions,
+                Fact::KernelRelease,
+                Fact::KernelVersion,
+            ],
         };
         facts
             .iter()
@@ -70,6 +77,14 @@ impl Evaluator {
                 words: Vec::new(),
             })
             .collect()
+    }
+
+    /// Whether it compares the installed packages with the security data.
+    pub(crate) fn compares_packages(self) -> bool {
+        match self {
+            Self::AdvisoriesBelowFixed | Self::UbuntuProOnly => true,
+            Self::KernelRebootPending => false,
+        }
     }
 
     /// Whether an item can have this key.
@@ -93,7 +108,9 @@ impl Evaluator {
                 advisory_checks::advisories_below_fixed(distribution, context)
             }
             Self::UbuntuProOnly => advisory_checks::ubuntu_pro_only(distribution, context),
-            Self::KernelRebootPending => advisory_checks::kernel_reboot_pending(context),
+            Self::KernelRebootPending => {
+                advisory_checks::kernel_reboot_pending(distribution, context)
+            }
         }
     }
 }

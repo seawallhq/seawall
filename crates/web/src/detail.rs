@@ -557,6 +557,7 @@ fn problem(own: &Own, check: &str, fold: &Fold, scope: &Scope) -> Value {
         state: State::NotChecked,
         reason: None,
         items: Vec::new(),
+        item_count: Some(0),
         requirement: None,
         outside_profile: false,
     };

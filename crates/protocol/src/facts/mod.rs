@@ -24,6 +24,7 @@ mod grub_password;
 mod helper_checksum;
 mod kernel_cmdline;
 mod kernel_release;
+mod kernel_version;
 mod kmod;
 mod limits;
 mod listening;
@@ -107,6 +108,7 @@ facts! {
     HelperChecksum = helper_checksum::HELPER_CHECKSUM,
     KernelCmdline = kernel_cmdline::KERNEL_CMDLINE,
     KernelRelease = kernel_release::KERNEL_RELEASE,
+    KernelVersion = kernel_version::KERNEL_VERSION,
     Kmod = kmod::KMOD,
     Limits = limits::LIMITS,
     Listening = listening::LISTENING,
@@ -115,6 +117,7 @@ facts! {
     MountPersisted = mount::MOUNT_PERSISTED,
     Nonce = nonce::NONCE,
     OsRelease = os_release::OS_RELEASE,
+    PackageOrigins = packages::PACKAGE_ORIGINS,
     PackageVersion = packages::PACKAGE_VERSION,
     PackageVersions = packages::PACKAGE_VERSIONS,
     PamStack = pam_stack::PAM_STACK,
@@ -145,7 +148,7 @@ pub const MAX_OUTPUT: usize = 64 * 1024;
 /// The most bytes of a fact with many lines, such as `accounts` and `active_units`.
 pub const MAX_LONG_OUTPUT: usize = 256 * 1024;
 
-/// The most bytes of `package_versions` and `scan`: [`Fact::max_output`] of a fact with one line per
+/// The most bytes of `package_versions`, `package_origins` and `scan`: [`Fact::max_output`] of a fact with one line per
 /// installed package, or per file that a class takes.
 pub const MAX_PACKAGES_OUTPUT: usize = 4 * 1024 * 1024;
 

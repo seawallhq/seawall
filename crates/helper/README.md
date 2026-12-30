@@ -301,12 +301,19 @@ dpkg removes a journal file only after the status file holds its content, so no 
 When a listed journal file is gone, the helper uses the status file alone.
 It takes no lock.
 
+`package_origins` reads the same files and then the package lists of `/var/lib/apt/lists`.
+It runs no program and takes no lock.
+A read of a file cannot stop early, so the helper asks the size of each list first.
+It reads a list as a stream, and holds only the installed packages in memory.
+When a list is gone, or is there only compressed, the fact exits 1.
+
 `apt_sources` reads `/etc/apt/sources.list` first and then the files of `/etc/apt/sources.list.d/`, sorted by name.
 It runs no program.
 As apt does, it ignores a path that leads to no regular file.
 `apt_sources_unsigned` reads the same files in the same way.
 
-The files of each of these three facts have a size limit and a count limit, and the fact exits 1 above them.
+The files of `package_versions`, `apt_sources` and `apt_sources_unsigned` have a size limit and a count limit, and those of `package_origins` have a size limit.
+The fact exits 1 above its limits.
 [helper/install.md](../../helper/install.md), "The package facts", gives the values and the limits.
 
 `scan` walks the local file systems in `src/scan.rs`, and each file of `src/scan/` holds one part of it.
@@ -327,7 +334,7 @@ Neither runs a program.
 A listed file that is a link to `/dev/null` or to nothing counts as empty and still hides the files of its name.
 `kernel_cmdline`, `grub_password` and `banner` read one file each.
 In the Red Hat family, `grub_password` also reads `user.cfg` when `grub.cfg` uses the password of that file.
-`kernel_release` calls `uname`.
+`kernel_release` and `kernel_version` call `uname`.
 
 `kmod` reads `/proc/modules` and then runs `modprobe -n -v --show-depends`, which loads nothing.
 It reads the standard error of `modprobe` to tell a missing module from another failure.

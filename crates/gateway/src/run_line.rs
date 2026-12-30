@@ -45,6 +45,8 @@ pub enum RunLineBody {
         reason: Option<String>,
         /// The keys of the items of a finding.
         items: Vec<String>,
+        /// The number of all items ([`CheckLine::item_count`]).
+        item_count: Option<u64>,
         /// The id of the required check, for the reason `requirement_not_met`.
         requirement: Option<String>,
         /// Whether the check is outside the profile of its run (`REQUIREMENT_PROFILE`).
@@ -117,6 +119,7 @@ impl RunLine {
                 },
                 reason: text(&outputs["reason"]),
                 items: list("items").filter_map(|i| text(&i["key"])).collect(),
+                item_count: item_count(outputs),
                 requirement: text(&outputs["requirement"]),
                 outside_profile: outputs["profile"] == REQUIREMENT_PROFILE,
                 distribution: text(&outputs["os_release"])
@@ -160,6 +163,7 @@ impl RunLine {
             state,
             reason,
             items,
+            item_count,
             requirement,
             outside_profile,
             ..
@@ -179,14 +183,29 @@ impl RunLine {
             state,
             reason: reason.clone(),
             items: items.clone(),
+            item_count: *item_count,
             requirement: requirement.clone(),
             outside_profile: *outside_profile,
         })
     }
 }
 
+/// The number of all items of a finding with these `outputs`. A line that keeps all of them has no
+/// `item_count`, and so has every line of an earlier version. `None` for a count of another form, and for
+/// one below the number of the items that are there.
+fn item_count(outputs: &Value) -> Option<u64> {
+    let kept = outputs["items"].as_array().map_or(0, Vec::len) as u64;
+    match outputs.get("item_count") {
+        None => Some(kept),
+        Some(count) => count.as_u64().filter(|count| *count >= kept),
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeMap;
+
+    use checks::{Cover, Covers, counts_as_accepted};
     use serde_json::json;
 
     use super::*;
@@ -200,5 +219,32 @@ mod tests {
             panic!("{line:?}");
         };
         assert_eq!(distribution.as_deref(), Some("rocky 9"));
+    }
+
+    /// The fault: exceptions for the items that the line keeps accept a finding with more items.
+    #[test]
+    fn exceptions_by_item_accept_only_a_finding_whose_items_are_all_there() {
+        let keys: Vec<String> = (0..500).map(|n| format!("p{n}:amd64")).collect();
+        let items: Vec<Value> = keys.iter().map(|key| json!({ "key": key })).collect();
+        let accepted = |count: Option<Value>, all: bool| {
+            let mut outputs = json!({ "check": "a", "reason": null, "items": items });
+            if let Some(count) = count {
+                outputs["item_count"] = count;
+            }
+            let state = Some("finding");
+            let line = RunLine::new("check", Some("web-1"), &outputs, state, String::new());
+            let mut covers = Covers::default();
+            let items = keys.iter().cloned().collect();
+            covers.insert("a", Cover { all, items });
+            let line = line.unwrap().check_line().unwrap();
+            counts_as_accepted(&line, &BTreeMap::new(), &covers)
+        };
+        for count in [json!(501), json!(499), json!("501"), json!(-1), Value::Null] {
+            assert!(!accepted(Some(count.clone()), false), "{count}");
+            assert!(accepted(Some(count), true));
+        }
+        for count in [None, Some(json!(500))] {
+            assert!(accepted(count, false));
+        }
     }
 }

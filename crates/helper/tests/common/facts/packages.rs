@@ -1,4 +1,4 @@
-//! The cases of `package_version` and `package_versions`.
+//! The cases of `package_version`, `package_versions` and `package_origins`.
 
 use protocol::facts::Fact;
 
@@ -33,5 +33,17 @@ pub fn cases() -> Vec<FactCases> {
     );
     package_versions.refuse(&["extra"], "package_versions takes no argument");
     package_versions.accept(&[]);
-    vec![package_version, package_versions]
+
+    let mut package_origins = FactCases::new(
+        Fact::PackageOrigins,
+        Counts {
+            refused: 1,
+            accepted: 1,
+            refused_in_batch: 1,
+            unknown_ids: 0,
+        },
+    );
+    package_origins.refuse(&["extra"], "package_origins takes no argument");
+    package_origins.accept(&[]);
+    vec![package_version, package_versions, package_origins]
 }

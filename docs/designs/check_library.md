@@ -88,7 +88,7 @@ The library must also stay true.
 A check that was right for one OpenSSH version can be wrong for the next, a distribution can change a default in a point release, and a benchmark renumbers its recommendations between versions.
 
 Two more problems come with the size.
-First, the helper: the shell helper that Seawall first shipped had 1609 lines for 7 facts and 3 step types, and the check library needs 49 facts, more than six times as many, with configuration parsing that is unsafe in root shell.
+First, the helper: the shell helper that Seawall first shipped had 1609 lines for 7 facts and 3 step types, and the check library needs 51 facts, more than six times as many, with configuration parsing that is unsafe in root shell.
 The owner decided that the helper becomes a Rust binary.
 Second, the reach of a compromised tool machine: with 18 step types, an attacker who holds the executor can apply many more changes than with the base design's 3.
 The owner decided (2026-12-18) that every change must carry an approver's signature, checked on the target.
@@ -97,7 +97,7 @@ The owner decided (2026-12-18) that every change must carry an approver's signat
 
 | Goal | Claim | Mechanism | Limit |
 | --- | --- | --- | --- |
-| CG1 Breadth | Seawall checks 17 areas of a Debian or Ubuntu server: `ssh`, `sudo`, `accounts`, `pam`, `sysctl`, `kmod`, `files`, `scans`, `services`, `time`, `logging`, `audit`, `cron`, `mounts`, `firewall`, `boot` and `packages`. 342 checks in the catalogue, against the owner's target of about 280. | 49 facts and 18 step types in the helper. Each check is an entry in an area file. | The count is the catalogue's. |
+| CG1 Breadth | Seawall checks 17 areas of a Debian or Ubuntu server: `ssh`, `sudo`, `accounts`, `pam`, `sysctl`, `kmod`, `files`, `scans`, `services`, `time`, `logging`, `audit`, `cron`, `mounts`, `firewall`, `boot` and `packages`. 342 checks in the catalogue, against the owner's target of about 280. | 51 facts and 18 step types in the helper. Each check is an entry in an area file. | The count is the catalogue's. |
 | CG2 Reversible where safe | Each check whose fix has a safe reverse gets one. Every other check is human-only, and the areas table states why. | Step types that change one object and save it. Property-gated steps. The lock-out guard on every step. An optional watch period. | A health check sees only what it tests. A failure later than the watch period is named on the fix card. |
 | CG3 Containment | A compromise of the tool's machine cannot run an arbitrary command on a target, and without an approver's private key it cannot change a target at all. | A Rust helper with closed tables, gated free arguments and no-follow file changes. Approver-signed plans checked by the helper. | An approver's key signs what its holder approves. A stolen key and an approver deceived about a plan are limits ("Approver-signed plans"). |
 | CG4 Defaults tracked | A change of default in a new pinned image or snapshot fails the `integration` job of the pull request that brings the new pin in. A weekly job reports a change in the newest image and notifies the maintainers. | Per-distribution expectations, default-machine expectations, the drift job. | A server can take an update that changes a default between two weekly runs. |
@@ -344,7 +344,7 @@ The changes against the base design:
 
 | Part | Base design | Check library |
 | --- | --- | --- |
-| Helper | Shell script, 7 facts, 3 step types | Rust binary per architecture, 49 facts, 18 step types |
+| Helper | Shell script, 7 facts, 3 step types | Rust binary per architecture, 51 facts, 18 step types |
 | Helper checksum | SHA-256 of `helper/seawall-helper`, embedded by `include_bytes!` | `helper/SHA256SUMS` (current, generated) and `helper/SHA256SUMS.previous`, embedded by `include_str!` |
 | `apply` | Words on the command line | The same words, and the signed plan block on standard input |
 | Approval | The approver's group membership | Group membership and a signature with the approver's enrolled key |
@@ -989,7 +989,7 @@ The health checks that compare the target before and after a step send one batch
 One batch is one connection to `seawall-check.socket`, so a run leaves two lines of the way in per target in the journal of `seawall-check@` instead of about 500.
 The three readers and the root service of the reads leave two lines for each inner call in their own journals.
 
-**Output limits.** Each fact has `Fact::max_output()` in `crates/protocol`, its line feed included: 4 MiB for `scan` and `package_versions`, 256 KiB for `accounts`, `groups`, `active_units`, `listening_ports`, `pam_stack` and `glob_meta`, and 64 KiB for every other fact.
+**Output limits.** Each fact has `Fact::max_output()` in `crates/protocol`, its line feed included: 4 MiB for `scan`, `package_versions` and `package_origins`, 256 KiB for `accounts`, `groups`, `active_units`, `listening_ports`, `pam_stack` and `glob_meta`, and 64 KiB for every other fact.
 A value over the limit of its fact cannot be read: exit 1 alone, status 1 in a batch, with the reason `the value has an unexpected form`.
 `scan` never reaches its limit: it leaves out lines for the room of each class and ends with `incomplete output_limit` ("The scan").
 `crates/gateway/src/read.rs` replaces the base design's fixed 64 KiB limit and one-line rule with the batch's sum of limits, at most 24 MiB, accepts the multi-line forms of `crates/protocol`, and uses a channel timeout of 300 seconds for a batch with `scan` and 120 seconds for one without.
@@ -1001,7 +1001,7 @@ The earlier of the timeout and the deadline ends the batch.
 
 The base design's 7 facts keep their forms.
 The table under "Sources and parsers" gives the Status of each new fact.
-The facts `package_versions` and `apt_sources` are in [check_library_advisories.md](check_library_advisories.md).
+The facts `package_versions`, `package_origins` and `apt_sources` are in [check_library_advisories.md](check_library_advisories.md).
 "Free" names the form of a free argument.
 "Table" names a table of `crates/protocol`.
 When the family of the target has no name for the unit, the file, the folder or the PAM service that a fact reads, the helper exits 1 with `cannot read <fact>: this system has no known name for <id>`, before it opens the file or asks systemd.
@@ -1043,6 +1043,7 @@ When the family is not known, `unit` answers only the names that both families s
 | `audit_ruleset_persisted` | Table `audit_rulesets` | The same against the rules that `augenrules` loads at boot, from `/etc/audit/rules.d/*.rules` ("Audit rules") |
 | `time_sync` | None | `ntp=<yes or no> synced=<yes or no> local_rtc=<yes or no>` |
 | `kernel_release` | None | The running kernel release, from the `uname` system call: 1 to 64 of letters, digits, `.`, `+`, `_`, `~` and `-` |
+| `kernel_version` | None | The version of the package of the running kernel, from the texts of the `uname` system call, or `unknown`. On Debian, it is the word after `Debian ` in the text of the build. On Ubuntu, it is the release without its flavour, a dot and the number of the build: `6.8.0-163-generic` with `#163~22.04.1-Ubuntu` gives `6.8.0-163.163~22.04.1`. Any other text, such as that of a kernel that somebody built, is `unknown`, and the text never leaves the target |
 | `apparmor` | None | `disabled`, or `enabled <profiles in enforce> <in complain> <unconfined processes with a profile>` ("Kernel and boot values") |
 | `kernel_cmdline` | Table `cmdline_params`: `apparmor`, `audit`, `audit_backlog_limit`, `security` | The value of the parameter's last use in `/proc/cmdline`, `present` without a value or with an empty one, or `absent`. The line is read as the kernel reads it: `-` and `_` in a name are equal, double quotes group a value, and what follows `--` is not the kernel's |
 | `grub_password` | None | `set` or `unset` ("Kernel and boot values") |
@@ -1053,7 +1054,7 @@ When the family is not known, `unit` answers only the names that both families s
 | `approver_keys` | None | `<key id> <SHA256 fingerprint>` per key of `/etc/seawall-target/approvers`, `none`, or `invalid <reason>` ("Approver-signed plans") |
 | `nonce` | The nonce of a plan block: 32 lower-case hex digits | `unused`, `held` or `used` ("Approver-signed plans") |
 
-That is 40 new facts here and 2 in the advisories document: 49 with the base design's 7.
+That is 41 new facts here and 3 in the advisories document: 51 with the base design's 7.
 [check_library_catalogue.md](check_library_catalogue.md) names the facts that each check reads.
 
 **Declared facts.** The closed list can also have facts that the helper does not read yet, each marked in its own file.
@@ -1322,6 +1323,7 @@ Each new fact has a parser module in `crates/protocol/src/parse/` with fixtures 
 | `account_state` | `getent passwd` for whether the account exists, and the line of the account in `/etc/shadow` | `passwd_shadow` | built |
 | `sudo_defaults`, `sudo_rules` | `/etc/sudoers` and the files that it includes, through `cvtsudoers -c '' -f sudoers` [Assumption A8] | `sudoers` | built |
 | `package_versions`, `apt_sources`, `apt_sources_unsigned` | `/var/lib/dpkg/status`, `/var/lib/dpkg/updates`, `/etc/apt/sources.list`, `/etc/apt/sources.list.d` | `dpkg_status`, `apt_sources` | built |
+| `package_origins` | As `package_versions`, and the files `*InRelease`, `*Release` and `*_Packages` of `/var/lib/apt/lists` | `dpkg_status`, `apt_lists`, and `os_release` for the codename | built |
 | `accounts`, `groups` | `/etc/passwd`, `/etc/shadow`, `/etc/group`, `/etc/login.defs` | `passwd_shadow`, and `shell_settings` for `UID_MIN` | built |
 | `shells`, `root_path`, `shell_settings` | `/etc/shells`, `/etc/login.defs`, `/etc/environment`, the login shell's files, and `/etc/passwd` and `/etc/group` for the names of `root_path` | `shell_settings`, `login_shell` for `shell_settings`, and `passwd_shadow` for the names | built |
 | `file_meta`, `glob_meta` | `lstat`, `getent passwd <uid>`, `getent group <gid>` | none | built |
@@ -1333,6 +1335,7 @@ Each new fact has a parser module in `crates/protocol/src/parse/` with fixtures 
 | `audit_status`, `audit_ruleset`, `audit_ruleset_persisted` | `auditctl -s`, `auditctl -l`, `/etc/audit/rules.d` | `audit_rules` | built |
 | `time_sync` | `timedatectl show` | `timedatectl` | built |
 | `kernel_release` | `uname` | none | built |
+| `kernel_version` | `uname` | `kernel_version` | built |
 | `apparmor` | `/sys/module/apparmor/parameters/enabled`, `aa-status` | `apparmor` | built |
 | `kernel_cmdline` | `/proc/cmdline` | `cmdline` | built |
 | `grub_password` | `/boot/grub/grub.cfg`. In the Red Hat family, `/boot/grub2/grub.cfg`, and `/boot/grub2/user.cfg` when the first file uses its password | `grub` | built |
@@ -2444,6 +2447,7 @@ The keys:
     The loader refuses an unknown name, and `evaluator` beside `read` or beside a `combine` of the check itself.
     A `combine` of `[defaults]` has no effect on such a check.
     A check with neither `read` nor `evaluator` is refused too, and so is a pattern such as `debian *` with an evaluator.
+    `advisories_below_fixed` and `ubuntu_pro_only` are refused with a release whose data is by RPM package, such as `rocky 9`.
 *   `refs` and `refs_reason` say why no benchmark mapping lists the check.
     "Mapping files" of [check_library_profiles.md](check_library_profiles.md) defines them.
     `[defaults]` refuses both.
@@ -2698,7 +2702,8 @@ A read is complete or failed, and partial only when the helper cuts the entry of
 A line counts as accepted when it is:
 
 *   `clean`;
-*   `finding` with an exception that covers every one of its items ([check_library_profiles.md](check_library_profiles.md));
+*   `finding` with an exception that covers every one of its items ([check_library_profiles.md](check_library_profiles.md)).
+    When the line leaves out an item, only an exception for the whole check does that;
 *   `finding` of a required check outside the profile, whose line has the profile `requirement`, because the profile leaves that check out on purpose;
 *   `not_checked` with `requirement_not_met`, when the required check itself counts as accepted.
 
@@ -2778,7 +2783,7 @@ Version 2 is defined below in full, and the reader and `scripts/verify_chain.py`
     The outcome states of version 1 and `not_started`, `watch_passed` and `watch_failed`.
 *   **New fields live in `outputs`.** `run`: `phase` (`started`, `complete` or `stopped`), `targets`, `profiles`, on the `started` line `hosts` (`host`, `port` and the fingerprint `host_key` of each target), and on the `complete` or `stopped` line `advisories` (the SHA-256 of the advisory data that the run used, by release).
     `read`: `fact`, `argument`, `status`, and `value` when it is at most 16 KiB, or `value_head` (its first 16 KiB), `bytes` and `sha256`.
-    `check`: `profile`, `reads` (the `seq` of each read line used), `results` (at most 200 items, or 500 for packages, then `result_count`, each value in the form of a `read` line), `reason`, `exceptions` (the `seq` of each exception line that covered items at write time) and `uncovered_items` (the item keys that no exception covered then).
+    `check`: `profile`, `reads` (the `seq` of each read line used), `results` (each value in the form of a `read` line), `items` (the items of a finding, at most 500 for a check with an evaluator), `item_count` (the number of all items, only when `items` lacks one), `unanswered` (the packages that the check has no answer for, each with `key` and `reason`, at most 500) and `unanswered_count` (the number of all of them, both only when there is one), `reason`, `exceptions` (the `seq` of each exception line that covered items at write time) and `uncovered_items` (the item keys that no exception covered then).
     `exception`: `component` `gateway`, `target` the target's name, `corr` a new correlation id per request, `action` `add` or `remove`, `inputs` with `check`, `items` (a list of item keys, or `["*"]` for every item), `reason` (1 to 600 characters), `expires` (a date, `YYYY-MM-DD`) and `by` (the approver's user name) for `add`, or `exception` (the `seq` of the line it removes), `reason` and `by` for `remove`, and `outputs` empty.
     Expiry writes no line: it is evaluated at answer time.
     `data_import`: `component` `gateway`, `target` the release (`debian-13`, `ubuntu-24.04`), `corr` per import, which is the run's id for an import in a run, `action` `import`, `inputs` with `generation` (the folder name), `outputs` with `url`, `sha256`, `fetch_time`, `feed_time` (or `null`), `data_time`, `entries`, `form_version` (1 for data by source package, 2 for data by RPM package), and `older_than` only when the data replaces newer data: the `data_time` of that newer data.
@@ -3100,7 +3105,7 @@ Ubuntu 26.04 LTS adds three machines.
 
 ### Keeping the library's size manageable
 
-*   **Most checks are data.** 49 facts, 18 step types and 22 comparisons serve the 342 checks of [check_library_catalogue.md](check_library_catalogue.md).
+*   **Most checks are data.** 51 facts, 18 step types and 22 comparisons serve the 342 checks of [check_library_catalogue.md](check_library_catalogue.md).
     A new check in an existing fact and table is a few lines of TOML.
 *   **Root code changes are reviewed as root code.** A new fact, step type or table entry changes `crates/protocol` or `crates/helper`.
     By AGENTS.md rule 3, a change to either crate always gets a review of its plan.

@@ -990,9 +990,11 @@ mod tests {
             "sudo_defaults",
             "sudo_rules",
             "package_versions",
+            "package_origins",
             "apt_sources",
             "apt_sources_unsigned",
             "kernel_release",
+            "kernel_version",
             "grub_password",
             "apparmor",
         ] {
