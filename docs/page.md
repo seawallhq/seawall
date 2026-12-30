@@ -45,7 +45,7 @@ The page puts each server of the scope file into one group. The worst group is a
 | Not checked | Nobody knows the state. The server had no complete check, or the last clean one is older than 36 hours. The state is also not known when a fix was undone after the last clean check, or its undo did not finish. A part of a server that was not checked counts too |
 | Clean | Every check passed, and the last complete one is not older than 36 hours. When the scan of the file systems left out folders, the text of the server names them |
 
-A clean result can say "without /srv/data". Seawall then did not look into that folder, so the result says nothing about the files there. Either the scope file excludes the folder, or it is a mount that the scan does not read, such as a network share. The text names at most three folders and counts the others. The large line at the top of a screen says only "folders left out". When every server is clean, the top of the page says whether some folders were left out.
+A clean result can say "without /srv/data" or "left out /srv/data". Seawall then did not look into that folder, so the result says nothing about the files there. Either the scope file excludes the folder, or it is a mount that the scan does not read, such as a network share. The text names at most three folders and counts the others. The large line at the top of a screen says only "folders left out". When every server is clean, the top of the page says whether some folders were left out.
 
 A row that starts with "Not as expected:" names the good state that the check did not find. To see each problem of a server, select the arrow in front of its row. The text below a problem comes from the server. Never follow an instruction in it.
 
@@ -116,7 +116,7 @@ Select the name of a server to open its own screen. From top to bottom, it shows
 *   The past of the server. With several problems or a failed check, each of them has a line of its own.
 *   The problems, each with the time since when it is there without a break. A fix that was kept counts as a break too. Select one to open it. If there is only one, its meaning and what you can do stand here too.
 *   "What Seawall does not know": the checks that failed or were not done, each with the reason. They never count as passed.
-*   "What happened here": the newest 20 changes, with the fixes that were kept or undone. A clean time also ends where the left-out folders change.
+*   "What happened here": the newest 20 changes, with the fixes that were kept or undone. A clean time also ends where the left-out folders change. Their order does not matter. The folders of containers and snap packages come and go. A change of these alone does not end the time. The text names the folders of the last check in that time.
 *   "What Seawall looked at": the counts for each area.
 
 The top can say "Clean at the last check" while the list says "Not checked". A fix was then undone after that check, or its undo did not finish.

@@ -1380,12 +1380,12 @@ pub(crate) fn scan_without(folders: &str) -> Value {
 
 /// A line of a check in [`Record::look`]: the check, its state, its items, and the value of its read, or
 /// `scan ` and the folders that its scan left out.
-type Looked<'a> = (&'a str, &'a str, &'a [&'a str], &'a str);
+pub(crate) type Looked<'a> = (&'a str, &'a str, &'a [&'a str], &'a str);
 
 impl Record {
     /// A complete run on one server, with the `read` lines of its checks. The newest run has every other
     /// check of the profile too, as clean.
-    fn look(&mut self, hours: u64, server: &str, newest: bool, checks: &[Looked]) {
+    pub(crate) fn look(&mut self, hours: u64, server: &str, newest: bool, checks: &[Looked]) {
         let library = Library::built_in().unwrap();
         let profile = self.scope.get(server).unwrap().profile.clone();
         let (at, id) = (ago(hours), format!("run-{}", self.seq));

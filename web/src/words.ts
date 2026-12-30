@@ -88,6 +88,15 @@ export const LEFT = {
 export const cleanText = (text: string, { without }: { readonly without?: string }) =>
   without === undefined ? text : `${text}, ${without}`;
 
+/** The same for a full sentence, in which "without" would belong to the words before it: "It left out /srv/data". */
+const leftOut = ({ without }: { readonly without?: string }) => without?.replace(/^without /, "left out ");
+
+/** A sentence about what a check did, with what its scan left out. */
+function didText(text: string, of: { readonly without?: string }): string {
+  const left = leftOut(of);
+  return left === undefined ? `${text}.` : `${text} and ${left}.`;
+}
+
 function main(row: Known): string {
   const { count: n, parts, whole } = row;
   const [first] = parts;
@@ -317,10 +326,13 @@ export function standingText(of: Standing): string {
       return of.left?.undone ? LEFT.undone : LEFT.leaving;
     case "old":
       return time === null
-        ? `${cleanText("The last check did not find this problem", of)}. ${OLD_TIME}`
-        : `${cleanText(`The check of ${moment(time)} did not find this problem`, of)}. Not checked since.`;
-    case "clean":
-      return `${cleanText(`The last check did not find this problem${time === null ? "" : `, ${moment(time)}`}`, of)}.`;
+        ? `${didText("The last check did not find this problem", of)} ${OLD_TIME}`
+        : `${didText(`The check of ${moment(time)} did not find this problem`, of)} Not checked since.`;
+    case "clean": {
+      const left = leftOut(of);
+      if (left === undefined) return `The last check did not find this problem${time === null ? "" : `, ${moment(time)}`}.`;
+      return `The last check${time === null ? "" : `, ${moment(time)},`} did not find this problem. It ${left}.`;
+    }
   }
 }
 
@@ -349,10 +361,10 @@ export function head(of: KnownServer): readonly [string, string, Source | null] 
   if (of.left) return ["Not known", of.left.undone ? LEFT.undone : LEFT.leaving, of.left];
   if (of.clean_but_old) {
     const time = of.last_run?.time ?? null;
-    const found = cleanText("The last check found no problem", of);
-    return [time === null ? "Not known" : `Not checked since ${moment(time)}`, `${found}. It says nothing about now.`, of.last_run];
+    const found = didText("The last check found no problem", of);
+    return [time === null ? "Not known" : `Not checked since ${moment(time)}`, `${found} It says nothing about now.`, of.last_run];
   }
-  const others = `${cleanText("Seawall found no problem in the others", of)}.`;
+  const others = didText("Seawall found no problem in the others", of);
   switch (of.word) {
     case "problem":
       return [`${count(problems.length, "problem")} on ${name}`, "", of.count];
@@ -401,7 +413,8 @@ export function sinceText(word: Word, { without }: { readonly without?: string }
 /** Looks in a row that said the same. */
 export function looksText(of: Looks): string {
   const { word, clean_but_old, checks } = of;
-  const found = cleanText(clean_but_old ? "No problem found" : WORD[word], of);
+  const old = of.without === undefined ? "No problem found" : WORD.clean;
+  const found = cleanText(clean_but_old ? old : WORD[word], of);
   const what = clean_but_old ? `${found}, but the last complete check was old` : found;
   return checks > 1 ? `${what}, ${number(checks)} checks in a row` : what;
 }

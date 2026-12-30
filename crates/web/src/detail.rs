@@ -518,7 +518,7 @@ fn history(own: &Own, points: &[Point], check: Option<&str>) -> Value {
         }
         if let Some(Part::Looks(stretch)) = parts.last_mut()
             && stretch.last.clean_but_old == point.clean_but_old
-            && stretch.last.left_out == point.left_out
+            && stretch.last.left_out.means_the_same(&point.left_out)
             && !(left && point.word == Word::Clean)
             && let (Some(_), Some(time)) = (seen(stretch.last), seen(point))
             && joins(stretch.last.word, stretch.last.run_time, point.word, time)

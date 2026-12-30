@@ -239,7 +239,8 @@ pub struct Span {
     /// The lines of re-tests after the first line, in the order of the record. No [`Moment`] says
     /// which check a re-test looked at.
     pub retests: Vec<At>,
-    /// For `clean`: what the scan of the check left out. Clean lines with other folders do not say the same.
+    /// For `clean`: what the scan of the last line left out. Lines whose folders do not mean the same are in
+    /// two spans.
     pub left_out: LeftOut,
     /// The run of the last line, by the `seq` of its `started` line.
     run: u64,
@@ -338,10 +339,11 @@ impl Lanes {
                 if let Some(span) = spans.last_mut()
                     && span.state == *state
                     && span.reason == *reason
-                    && span.left_out == *left_out
+                    && span.left_out.means_the_same(left_out)
                     && span.ended.iter().all(|run| *run == change.run)
                 {
                     span.last = change.at.clone();
+                    span.left_out = left_out.clone();
                     if *retest {
                         span.retests.push(change.at.clone());
                     }

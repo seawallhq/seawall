@@ -360,7 +360,8 @@ fn history(own: &Value) -> Vec<String> {
 }
 
 /// Fault: a clean result with left-out folders reads like one without, on the page of a server that has a
-/// problem too, in the line of a re-test, or where the folders changed.
+/// problem too, in the line of a re-test, or where the folders changed. Or the history has a new part although
+/// the folders mean the same for a person.
 #[test]
 fn a_clean_result_says_what_its_scan_left_out() {
     let mut record = left_out();
@@ -427,6 +428,30 @@ fn a_clean_result_says_what_its_scan_left_out() {
         let areas = if folders.is_empty() { "" } else { "files" };
         assert_eq!(of(&record, server), same(text, "clean", areas));
     }
+
+    // Another order, or another snap, is the same for a person. The first folder or none at all is not.
+    for folders in [
+        "/srv/old /srv/data",
+        "/srv/data /srv/old /snap/core/1",
+        "/srv/data /srv/old /snap/core/2",
+        "/snap/core/2",
+        "/snap/core/3",
+        "",
+    ] {
+        let scan = format!("scan {folders}");
+        record.look(0, "app-01", true, &[(SCANNED, "clean", &[], &scan)]);
+    }
+    let own = record.detail("app-01", Some(SCANNED)).unwrap();
+    let want = [
+        "1 -".to_string(),
+        "2 without /snap/core/3".to_string(),
+        format!("5 {both}, /snap/core/2"),
+        format!("2 {data}"),
+    ];
+    assert_eq!(
+        (parts(&own), parts(&own["problem"])),
+        (want.to_vec(), want.to_vec())
+    );
 }
 
 /// A `read` line of the run `r`.

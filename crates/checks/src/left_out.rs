@@ -3,6 +3,8 @@
 //! `status`, `report` and the page all take the words from here, so a clean result with left-out folders
 //! reads the same in each place, and never like one without.
 
+use std::collections::BTreeSet;
+
 use protocol::facts::Fact;
 use serde_json::{Value, json};
 
@@ -11,6 +13,17 @@ const SHOWN: usize = 3;
 
 /// The most bytes of a folder that is shown: the longest excluded path of a scope file.
 const MAX_PATH: usize = 201;
+
+/// The places where containers and snap packages have their mounts. The paths below them change when a container
+/// is made again or a package is updated.
+const COME_AND_GO: [&str; 6] = [
+    "/run/containerd/",
+    "/snap/",
+    "/var/lib/containerd/",
+    "/var/lib/containers/",
+    "/var/lib/docker/",
+    "/var/lib/snapd/snap/",
+];
 
 /// The folders that the scan behind a clean line left out: the excluded paths of the target, then the
 /// mounts that the scan did not look into.
@@ -74,6 +87,19 @@ impl LeftOut {
     /// Whether the scan left out nothing.
     pub fn is_empty(&self) -> bool {
         self.folders.is_empty() && self.more == 0
+    }
+
+    /// Whether a clean result with these folders means the same for a person as one with those of `other`. The
+    /// order of the mounts changes with a restart, and the mounts of containers and snap packages come and go.
+    pub fn means_the_same(&self, other: &Self) -> bool {
+        let staying = |of: &Self| {
+            let folders = of.folders.iter();
+            let folders = folders.filter(|path| !COME_AND_GO.iter().any(|at| path.starts_with(at)));
+            folders.cloned().collect::<BTreeSet<String>>()
+        };
+        self.is_empty() == other.is_empty()
+            && (self.more > 0) == (other.more > 0)
+            && staying(self) == staying(other)
     }
 
     /// The folders that the words show, and the number of all others.
