@@ -5,9 +5,9 @@
 # cannot affect, the parts of the range that it cannot affect, the full size of one stress test, and most of the
 # requests of the range case refused-forced on the machines without plants. The merge queue has every test and every
 # range case, but not the full sizes. This run has them all, so a fault that only they find shows within a day. It
-# never takes the pass of another run. A pull request also divides the cases of the machine range into two groups, each on
-# machines of its own. Here every case runs in one order on the same machines, so a fault that needs a case of the
-# other group before it shows here too.
+# never takes the pass of another run. A pull request also divides the cases of the machine range over several legs, each
+# on machines of its own. Here every case runs in one order on the same machines, so a fault that needs a case of
+# another leg before it shows here too.
 #
 # It also calls copies.yml, which runs the machine for the tests of a copy of a server and the range case copy-shelf,
 # and starts nowhere else but by hand.

@@ -821,24 +821,30 @@ impl Bins {
         }
     }
 
-    /// The end of a build: each program is there, and the two gateways differ.
-    pub fn checked(self) -> Result<Bins, String> {
+    /// The end of a build: each of the programs is there, and the two gateways differ.
+    pub fn checked(self, programs: Programs) -> Result<Bins, String> {
         let [main, changed] = GATEWAYS.map(|name| self.gateway(name));
-        for program in [
-            &self.seawall(),
-            &self.executor(),
-            &self.copy_fetch(),
-            &self.setup(),
-            &self.fetch(),
-            &self.static_gateway(),
-            &main,
-            &changed,
-        ] {
+        let mut want = vec![self.copy_fetch()];
+        if programs.host {
+            want.extend([
+                self.seawall(),
+                self.executor(),
+                main.clone(),
+                changed.clone(),
+            ]);
+        }
+        if programs.setup {
+            want.push(self.setup());
+        }
+        if programs.feed {
+            want.extend([self.fetch(), self.static_gateway()]);
+        }
+        for program in want {
             if !program.is_file() {
                 return Err(format!("the build has no program {}", program.display()));
             }
         }
-        if same_file(&main, &changed)? {
+        if programs.host && same_file(&main, &changed)? {
             let [main, changed] = GATEWAYS;
             return Err(format!(
                 "the {main} build is the same binary as the {changed} build"
@@ -874,6 +880,37 @@ impl Bins {
 
     pub fn gateway(&self, name: &str) -> PathBuf {
         self.dir.join(name)
+    }
+}
+
+/// The programs that a build makes. The program of `copy-shelf` is in each build, because no case of the integration
+/// check uses it, and so its build is all that a change of it gets.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Programs {
+    /// The command line, the executor and the two gateways, which run on the range host.
+    pub host: bool,
+    /// The setup program.
+    pub setup: bool,
+    /// The feed program and the static gateway of `feed-service`.
+    pub feed: bool,
+}
+
+impl Programs {
+    /// The programs that the cases use. A list in which no case uses one gives every program.
+    pub fn of(cases: &[&str]) -> Programs {
+        let programs = Programs {
+            host: cases.iter().any(|c| crate::GATEWAY_CASES.contains(c)),
+            setup: cases.contains(&"setup"),
+            feed: cases.contains(&"feed-service"),
+        };
+        if programs.host || programs.setup || programs.feed {
+            return programs;
+        }
+        Programs {
+            host: true,
+            setup: true,
+            feed: true,
+        }
     }
 }
 
@@ -965,57 +1002,64 @@ fn copy_skips(tree: &Path, folders: &[&Path]) -> Result<Vec<PathBuf>, String> {
     Ok(skip)
 }
 
-/// The case `build`: the gateway, the executor, the command line, the package shelf, the feed program and the setup
-/// program of the tree, a static gateway, then the gateway of a copy with [`EDITS`], built in [`BuildPlaces::copies_dir`]. The programs go to `bin/` of the folder. The two gateways must differ.
-pub fn build(places: &BuildPlaces, folder: &Path) -> Result<Bins, String> {
+/// The case `build`: the package shelf, and of the other [`Programs`] those that the run uses: the gateway, the
+/// executor and the command line of the tree, the setup program, the feed program and a static gateway, and last the
+/// gateway of a copy with [`EDITS`], built in [`BuildPlaces::copies_dir`]. The programs go to `bin/` of the folder. The
+/// two gateways must differ. Each call of cargo gets the same packages in every run that has them, so a program never
+/// depends on the cases of the run for the features of its crates.
+pub fn build(places: &BuildPlaces, folder: &Path, programs: Programs) -> Result<Bins, String> {
     let bins = Bins::of(folder);
     std::fs::create_dir_all(&bins.dir)
         .map_err(|e| format!("cannot create {}: {e}", bins.dir.display()))?;
-    cargo_build(
-        places,
-        &places.tree,
-        &places.target_dir,
-        &["gateway", "executor", "cli", "copy-fetch", "fetch"],
-        None,
-    )?;
+    let (tree, target_dir) = (&places.tree, &places.target_dir);
+    let static_dir = target_dir.join(STATIC_TARGET);
     let target = Some(STATIC_TARGET);
-    // Two builds, so that the setup program gets no feature of a crate that only the gateway asks for.
-    cargo_build(places, &places.tree, &places.target_dir, &["setup"], target)?;
-    cargo_build(
-        places,
-        &places.tree,
-        &places.target_dir,
-        &["gateway"],
-        target,
-    )?;
-    let static_dir = places.target_dir.join(STATIC_TARGET);
-    copy_out(&static_dir, "seawall-setup", &bins.setup())?;
-    copy_out(&static_dir, "seawall-gatewayd", &bins.static_gateway())?;
-    copy_out(&places.target_dir, "seawall-fetch", &bins.fetch())?;
-    copy_out(
-        &places.target_dir,
-        "seawall-gatewayd",
-        &bins.gateway("gateway-main"),
-    )?;
-    copy_out(&places.target_dir, "seawall-executord", &bins.executor())?;
-    copy_out(&places.target_dir, "seawall", &bins.seawall())?;
-    copy_out(&places.target_dir, "seawall-copy-fetch", &bins.copy_fetch())?;
-    let copies = places.copies_dir();
-    let skip = copy_skips(&places.tree, &[&places.target_dir, folder])?;
-    let [_, changed] = GATEWAYS;
-    let tree = folder.join("tree-changed");
-    copy_tree(&places.tree, &tree, &skip)?;
-    for edit in &EDITS {
-        let path = tree.join(edit.file);
-        let text = std::fs::read_to_string(&path)
-            .map_err(|e| format!("cannot read {}: {e}", path.display()))?;
-        std::fs::write(&path, replace_once(&text, edit.old, edit.new, edit.file)?)
-            .map_err(|e| format!("cannot write {}: {e}", path.display()))?;
+    cargo_build(places, tree, target_dir, &["copy-fetch"], None)?;
+    copy_out(target_dir, "seawall-copy-fetch", &bins.copy_fetch())?;
+    if programs.setup {
+        // A build of its own, so that the setup program gets no feature of a crate that only the gateway asks for.
+        cargo_build(places, tree, target_dir, &["setup"], target)?;
+        copy_out(&static_dir, "seawall-setup", &bins.setup())?;
     }
-    cargo_build(places, &tree, &copies, &["gateway"], None)?;
-    copy_out(&copies, "seawall-gatewayd", &bins.gateway(changed))?;
-    std::fs::remove_dir_all(&tree).map_err(|e| format!("cannot remove {}: {e}", tree.display()))?;
-    bins.checked()
+    if programs.feed {
+        cargo_build(places, tree, target_dir, &["fetch"], None)?;
+        copy_out(target_dir, "seawall-fetch", &bins.fetch())?;
+        cargo_build(places, tree, target_dir, &["gateway"], target)?;
+        copy_out(&static_dir, "seawall-gatewayd", &bins.static_gateway())?;
+    }
+    if programs.host {
+        cargo_build(
+            places,
+            tree,
+            target_dir,
+            &["gateway", "executor", "cli"],
+            None,
+        )?;
+        copy_out(
+            target_dir,
+            "seawall-gatewayd",
+            &bins.gateway("gateway-main"),
+        )?;
+        copy_out(target_dir, "seawall-executord", &bins.executor())?;
+        copy_out(target_dir, "seawall", &bins.seawall())?;
+        let copies = places.copies_dir();
+        let skip = copy_skips(tree, &[target_dir, folder])?;
+        let [_, changed] = GATEWAYS;
+        let copy = folder.join("tree-changed");
+        copy_tree(tree, &copy, &skip)?;
+        for edit in &EDITS {
+            let path = copy.join(edit.file);
+            let text = std::fs::read_to_string(&path)
+                .map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+            std::fs::write(&path, replace_once(&text, edit.old, edit.new, edit.file)?)
+                .map_err(|e| format!("cannot write {}: {e}", path.display()))?;
+        }
+        cargo_build(places, &copy, &copies, &["gateway"], None)?;
+        copy_out(&copies, "seawall-gatewayd", &bins.gateway(changed))?;
+        std::fs::remove_dir_all(&copy)
+            .map_err(|e| format!("cannot remove {}: {e}", copy.display()))?;
+    }
+    bins.checked(programs)
 }
 
 /// A gateway of a case: the binary, the scope file, the record and whether it serves the fix
@@ -1746,13 +1790,31 @@ mod tests {
         for program in programs {
             std::fs::write(dir.join("bin").join(program), program).unwrap();
         }
-        let check = || Bins::of(&dir).checked().map(|_| ());
+        let every = Programs::of(&[]);
+        let check = || Bins::of(&dir).checked(every).map(|_| ());
         assert_eq!(check(), Ok(()));
         for program in programs {
             let path = dir.join("bin").join(program);
             std::fs::remove_file(&path).unwrap();
             assert!(check().unwrap_err().contains("has no program"), "{program}");
             std::fs::write(&path, program).unwrap();
+        }
+        // A run needs only the programs that its cases use.
+        for (case, unused, used) in [
+            ("setup", "seawall-fetch", "seawall-setup"),
+            ("feed-service", main, "gateway-static"),
+            ("full-check", "seawall-setup", "seawall-executord"),
+        ] {
+            let check = || {
+                let programs = Programs::of(&["build", "way-in", case]);
+                Bins::of(&dir).checked(programs).map(|_| ())
+            };
+            for (program, there) in [(unused, true), (used, false)] {
+                let path = dir.join("bin").join(program);
+                std::fs::remove_file(&path).unwrap();
+                assert_eq!(check().is_ok(), there, "{case} {program}");
+                std::fs::write(&path, program).unwrap();
+            }
         }
         std::fs::write(dir.join("bin").join(changed), main).unwrap();
         assert!(check().unwrap_err().contains("the same binary"));

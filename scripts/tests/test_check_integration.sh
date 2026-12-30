@@ -5,8 +5,8 @@
 # and calls no stub; any other change, a rename of a heavy file to a light path, an all-zero base,
 # an unknown base and a missing base are heavy. Step 2: every heavy case first calls cargo run
 # --locked -p xtask -- helper-test --target aarch64-unknown-linux-musl from the repository root,
-# then the domain suite of seawall-range-test on <dir>/domain, then helper-build, then up.sh with the release builds
-# next to it, then the one cargo run of seawall-range-test with --export <dir>/fixes-record and
+# then the domain suite of seawall-range-test on <dir>/domain, then helper-build with up.sh --fetch next to it, then
+# up.sh with the release builds next to it, then the one call of the built seawall-range-test with --export <dir>/fixes-record and
 # --out <dir>/signed-plans-record, then the conform step: the cargo run of record-trace and a stub
 # everystate conform for each trace of the record, then the cargo run of record-trace
 # --signed-plans and a stub everystate conform of its trace against SignedPlans.tla, then down.sh.
@@ -19,7 +19,8 @@
 # calls no other stub, and an existing <dir>/run/ or <dir>/domain/run/ calls neither cargo nor a stub.
 # The builds: each waits until up.sh has begun, and up.sh until they have, so a row fails when one comes after the
 # other. A failed build is "FAIL build", and a build that still runs is stopped after a failed start and a signal.
-# The group restarts starts the planted machines only and runs no conform.
+# helper-build waits until up.sh --fetch has begun. A failed download does not fail the run, and one that still runs is
+# stopped after a failed helper-build. A list of cases decides the machines, the builds and whether conform runs.
 # A failing domain suite prints "FAIL domain <case>" and the logs of <dir>/domain/logs/, and calls no
 # range stub. Each part runs its own steps only. SEAWALL_INTEGRATION_DISTRIBUTIONS goes to
 # up.sh and to the range-test call as --distribution, and a bad value fails setup and calls nothing. A run folder that this run did
@@ -30,7 +31,8 @@
 # a git hook.
 # Then come a table for --result, one row for each way in which the legs or the plan can end, and one for --plan,
 # in a repository of its own with an origin, a stand-in gh and a stand-in xtask. The rules of the real xtask have their
-# tests in crates/xtask/src/range_plan.rs. Together, the legs of a plan have every machine and every group. A small table
+# tests in crates/xtask/src/range_plan.rs. Together, the legs of a plan run every case once on each distribution, and a table of the script that has a case in no
+# leg or in two fails the plan and the result. A small table
 # runs the step of ci.yml that asks --plan for the size of the job check. Last comes a table for --whole-pass, one row for
 # each condition of the pass that the merge queue takes.
 # shellcheck disable=SC2016 # The variables in single quotes are those of jq and of the stand-ins.
@@ -49,6 +51,8 @@ trap 'rm -rf "$tmp"' EXIT
 
 work="$tmp/work"
 git init -q -b main "$work" || exit 1
+# The stand-in cargo puts the range test there.
+echo /target >>"$work/.git/info/exclude"
 mkdir -p "$work/scripts/lib" "$work/range/domain" "$work/docs" "$work/.claude" "$work/src"
 cp "$root/scripts/check-integration.sh" "$work/scripts/check-integration.sh"
 cp "$root/scripts/lib/git-env.sh" "$work/scripts/lib/git-env.sh"
@@ -65,6 +69,16 @@ fi
 cat >"$work/range/up.sh" <<'EOF'
 #!/usr/bin/env bash
 set -eu
+if [ "${1:-}" = --fetch ]; then
+  shift
+  echo "fetch $*" >"$STUB_CALLS.fetch"
+  echo "output of a download"
+  echo "$$" >"$STUB_CALLS.build-pid"
+  : >"$STUB_CALLS.fetch-began"
+  [ "${STUB_FETCH:-}" != runs ] || for _ in $(seq 1 300); do sleep 0.1; done
+  [ "${STUB_FETCH:-}" != fails ] || exit 1
+  exit 0
+fi
 echo "up $*" >>"$STUB_CALLS"
 [ "${SEAWALL_RANGE_HELPER:-}" = "$PWD/target/helper/seawall-helper-x86_64" ] || { echo "up.sh would build the helper" >&2; exit 1; }
 : >"$STUB_CALLS.up-began"
@@ -127,12 +141,16 @@ mkdir -p "$tmp/bin"
 # The builds in the background write their calls to a log of their own, because up.sh runs at the same time. The
 # range test, which comes after them, copies that log into the main one. STUB_FAIL=helper-build and STUB_FAIL=build
 # fail the two builds. STUB_BUILD=runs makes the build go on until a signal ends it, STUB_BUILD=ignores until KILL
-# does, and STUB_BUILD=signals makes it send TERM to the script after up.sh has ended, and go on.
+# does, and STUB_BUILD=signals makes it send TERM to the script after up.sh has ended, and go on. STUB_FETCH=fails fails
+# up.sh --fetch, and STUB_FETCH=runs makes it go on until a signal ends it.
+# The build of the range test makes a stand-in of it, which calls this one with the word range-test.
 cat >"$tmp/bin/cargo" <<'EOF'
 #!/usr/bin/env bash
+call="cargo $*"
+[ "$1" != range-test ] || call=$*
 case "$*" in
-  "build --locked --release "* | *" -- --build "*)
-    echo "cargo $* in $PWD" >>"$STUB_CALLS.builds"
+  "build --locked --release "* | "range-test --build "*)
+    echo "$call in $PWD" >>"$STUB_CALLS.builds"
     echo "output of a build"
     echo "$$" >"$STUB_CALLS.build-pid"
     [ "${STUB_BUILD:-}" != ignores ] || trap '' TERM
@@ -146,15 +164,24 @@ case "$*" in
     if [ -n "${STUB_BUILD:-}" ]; then
       for _ in $(seq 1 300); do sleep 0.1; done
     fi
-    case "$*" in
-      *" -- --build "*) mkdir -p "${*: -1}/bin" ;;
-    esac
     [ "${STUB_FAIL:-}" != build ] || exit 1
+    case "$*" in
+      "range-test --build "*) mkdir -p "$3/bin" ;;
+      *" -p range-test")
+        mkdir -p "$PWD/target/release"
+        printf '#!/usr/bin/env bash\nexec cargo range-test "$@"\n' >"$PWD/target/release/seawall-range-test"
+        chmod +x "$PWD/target/release/seawall-range-test"
+        ;;
+    esac
     exit 0
     ;;
-  *" -- --run "*) cat "$STUB_CALLS.builds" >>"$STUB_CALLS" ;;
+  "range-test --run "*) cat "$STUB_CALLS.builds" >>"$STUB_CALLS" ;;
+  *"-- helper-build")
+    . "$STUB_WAIT"
+    wait_for "$STUB_CALLS.fetch-began"
+    ;;
 esac
-echo "cargo $* in $PWD" >>"$STUB_CALLS"
+echo "$call in $PWD" >>"$STUB_CALLS"
 # leave <folder> <line>: a run folder of another range, or of a killed range test, with its compose.env.
 leave() {
   mkdir -p "$1/run" && printf '%s\n' "$2" >"$1/run/compose.env"
@@ -195,7 +222,7 @@ case "$*" in
     ;;
 esac
 case "${STUB_FAIL:-}:$*" in
-  cargo:*helper-test* | helper-build:*"-- helper-build" | range-test:*"-p range-test"*) exit 1 ;;
+  cargo:*helper-test* | helper-build:*"-- helper-build" | range-test:"range-test --run "*) exit 1 ;;
 esac
 # The record-trace runs of the conform step write the traces of one plan, or the signed-plans trace,
 # into their last argument. STUB_FAIL=signed-trace writes no signed-plans trace.
@@ -262,10 +289,10 @@ expect() {
   local name=$1 base=$2 want_rc=$3 want_last=$4 want_calls=$5
   shift 5
   local out rc=0 calls
-  rm -f "$tmp"/calls*
+  rm -rf "$tmp"/calls* "$work/target"
   : >"$tmp/calls"
-  out="$(cd "$work" && env PATH="$tmp/bin:$PATH" STUB_CALLS="$tmp/calls" STUB_WAIT="$tmp/wait.sh" SEAWALL_RANGE_DIR="$tmp/range-dir" "$@" \
-    bash scripts/check-integration.sh "$base" 2>&1)" || rc=$?
+  out="$(cd "$work" && env PATH="$tmp/bin:$PATH" STUB_CALLS="$tmp/calls" STUB_WAIT="$tmp/wait.sh" SEAWALL_RANGE_DIR="$tmp/range-dir" \
+    CARGO_TARGET_DIR="" "$@" bash scripts/check-integration.sh "$base" 2>&1)" || rc=$?
   # The token of the run is another one each time.
   calls="$(sed -E 's/build\.[0-9a-f]{32}/build.TOKEN/g' "$tmp/calls" | tr '\n' ';')"
   if [ -n "$(find "$tmp/range-dir" -maxdepth 1 -name 'build.*' ! -name 'build.other*' 2>/dev/null)" ]; then
@@ -287,9 +314,10 @@ expect() {
 work_root="$(cd "$work" && pwd)" || exit 1
 cargo_call="cargo run --locked -p xtask -- helper-test --target aarch64-unknown-linux-musl in $work_root;"
 helper_call="cargo run --locked -p xtask -- helper-build in $work_root;"
-build_calls="cargo run --locked --release -p range-test -- --build $tmp/range-dir/build.TOKEN in $work_root;\
+build_range_test="cargo build --locked --release -p range-test in $work_root;"
+build_calls="${build_range_test}range-test --build $tmp/range-dir/build.TOKEN in $work_root;\
 cargo build --locked --release -p record-trace in $work_root;"
-range_test_call="${build_calls}cargo run --locked --release -p range-test -- --run $tmp/range-dir/run --export $tmp/range-dir/fixes-record --out $tmp/range-dir/signed-plans-record --built $tmp/range-dir/build.TOKEN in $work_root"
+range_test_call="${build_calls}range-test --run $tmp/range-dir/run --export $tmp/range-dir/fixes-record --out $tmp/range-dir/signed-plans-record --built $tmp/range-dir/build.TOKEN in $work_root"
 domain_call="cargo run --release --locked -p range-test -- --suite domain --run $tmp/range-dir/domain in $work_root;"
 domain_down="domain-down $tmp/range-dir/domain;"
 before_conform="${cargo_call}${domain_call}${helper_call}up ;$range_test_call;"
@@ -418,7 +446,10 @@ done
 
 pair=debian-12,ubuntu-22.04
 with_built="--built $tmp/range-dir/build.TOKEN"
-only_calls="${helper_call}up --distribution $pair;${range_test_call/"$with_built"/"$with_built --distribution $pair"};"
+# Each replacement is an assignment of its own, with a pattern that has no written "/". Inside double quotes, bash 3.2
+# keeps the quote marks of the replacement, and it ends a pattern at a written "/", even between quotes.
+only_call=${range_test_call/"$with_built"/"$with_built --distribution $pair"}
+only_calls="${helper_call}up --distribution $pair;$only_call;"
 only_after="${conform_calls}${signed_convert}${signed_conform}down ;"
 for run in first second; do
   expect "the distributions go to up.sh and the range test, $run run" "$base_sha" 0 "check-integration.sh: PASS range" \
@@ -433,32 +464,34 @@ ubuntu-22.04' 'Debian-12'; do
     SEAWALL_INTEGRATION_DISTRIBUTIONS="$bad"
 done
 
-# The two groups. restarts needs no everystate.
-checks_call="${range_test_call/"--run $tmp/range-dir/run"/"--run $tmp/range-dir/run --group checks"}"
-expect "the group checks goes to the range test, on every machine" "$base_sha" 0 "check-integration.sh: PASS range" \
-  "${helper_call}up ;$checks_call;$only_after" SEAWALL_INTEGRATION_PART=machines SEAWALL_INTEGRATION_GROUP=checks
-expect "the group restarts runs on the planted machines, without conform" "$base_sha" 0 "check-integration.sh: PASS range" \
-  "${helper_call}up --distribution $pair --planted;cargo build --locked --release -p range-test in $work_root;\
-cargo run --locked --release -p range-test -- --run $tmp/range-dir/run --group restarts --distribution $pair in $work_root;down ;" \
-  SEAWALL_INTEGRATION_PART=machines SEAWALL_INTEGRATION_DISTRIBUTIONS=$pair SEAWALL_INTEGRATION_GROUP=restarts \
-  STUB_FAIL=version
-# Some cases of the group checks. Without verify-chain, the run writes no record, so it needs no everystate either.
-some_run="cargo run --locked --release -p range-test -- --run $tmp/range-dir/run --group checks --cases"
+# The list of the cases. It goes to the build and to the range test, and decides which machines start. Without
+# verify-chain, the run writes no record, so it needs no everystate either.
+with_run="--run $tmp/range-dir/run"
+# The calls of the builds and of the range test for the list, on every distribution.
+record_calls=${range_test_call/"$with_run"/"$with_run --cases build,verify-chain"}
+record_calls=${record_calls/"build.TOKEN in"/"build.TOKEN --cases build,verify-chain in"}
+some_run="range-test --run $tmp/range-dir/run --cases"
 expect "a list with the records runs conform" "$base_sha" 0 "check-integration.sh: PASS range" \
-  "${helper_call}up ;${checks_call/"--group checks"/"--group checks --cases build,verify-chain"};$only_after" \
-  SEAWALL_INTEGRATION_PART=machines SEAWALL_INTEGRATION_GROUP=checks SEAWALL_INTEGRATION_CASES=build,verify-chain
+  "${helper_call}up ;$record_calls;$only_after" \
+  SEAWALL_INTEGRATION_PART=machines SEAWALL_INTEGRATION_CASES=build,verify-chain
 expect "a list without the records runs no conform" "$base_sha" 0 "check-integration.sh: PASS range" \
-  "${helper_call}up ;${build_calls%%;*};$some_run build,setup --built $tmp/range-dir/build.TOKEN in $work_root;down ;" \
-  SEAWALL_INTEGRATION_PART=machines SEAWALL_INTEGRATION_GROUP=checks SEAWALL_INTEGRATION_CASES=build,setup STUB_FAIL=version
-for bad in '' 'build,' 'build setup'; do
+  "${helper_call}up ;${build_range_test}range-test --build $tmp/range-dir/build.TOKEN --cases build,setup in $work_root;\
+$some_run build,setup --built $tmp/range-dir/build.TOKEN in $work_root;down ;" \
+  SEAWALL_INTEGRATION_PART=machines SEAWALL_INTEGRATION_CASES=build,setup STUB_FAIL=version
+expect "a list without the case build builds the range test only" "$base_sha" 0 "check-integration.sh: PASS range" \
+  "${helper_call}up ;${build_range_test}$some_run by-hand,way-in in $work_root;down ;" \
+  SEAWALL_INTEGRATION_PART=machines SEAWALL_INTEGRATION_CASES=by-hand,way-in STUB_FAIL=version
+expect "a list of cases of the planted machines starts no other" "$base_sha" 0 "check-integration.sh: PASS range" \
+  "${helper_call}up --distribution $pair --planted;${build_range_test}$some_run by-hand,way-in-old --distribution $pair in $work_root;down ;" \
+  SEAWALL_INTEGRATION_PART=machines SEAWALL_INTEGRATION_DISTRIBUTIONS=$pair \
+  SEAWALL_INTEGRATION_CASES=by-hand,way-in-old STUB_FAIL=version
+if [ "$(cat "$tmp/calls.fetch")" != "fetch --distribution $pair --planted" ]; then
+  echo "FAIL: the download is not that of the machines that start: $(cat "$tmp/calls.fetch")"
+  failures=$((failures + 1))
+fi
+for bad in '' 'build,' 'build setup' other build,other domain; do
   expect "the cases '$bad' fail setup and call nothing" "$base_sha" 1 "check-integration.sh: FAIL setup" "" \
-    SEAWALL_INTEGRATION_GROUP=checks SEAWALL_INTEGRATION_CASES="$bad"
-done
-expect "cases of another group fail setup and call nothing" "$base_sha" 1 "check-integration.sh: FAIL setup" "" \
-  SEAWALL_INTEGRATION_GROUP=restarts SEAWALL_INTEGRATION_CASES=by-hand
-for bad in '' every checks,restarts; do
-  expect "the group '$bad' fails setup and calls nothing" "$base_sha" 1 "check-integration.sh: FAIL setup" "" \
-    SEAWALL_INTEGRATION_GROUP="$bad"
+    SEAWALL_INTEGRATION_CASES="$bad"
 done
 
 # The builds next to the start of the machines.
@@ -477,8 +510,12 @@ build_ended() {
     failures=$((failures + 1))
   fi
 }
-expect "a failed helper-build starts no machine" "$base_sha" 1 "check-integration.sh: FAIL build" "$helper_call" \
-  $machines_only STUB_FAIL=helper-build
+expect "a failed helper-build starts no machine and stops the download" "$base_sha" 1 "check-integration.sh: FAIL build" \
+  "$helper_call" $machines_only STUB_FAIL=helper-build STUB_FETCH=runs
+build_ended "a failed helper-build"
+expect "a failed download leaves the images to up.sh" "$base_sha" 0 "check-integration.sh: PASS range" \
+  "${helper_call}up ;$after_up" $machines_only STUB_FETCH=fails
+printed "the output of a failed download" "output of a download"
 expect "a failed build runs no range test" "$base_sha" 1 "check-integration.sh: FAIL build" "${helper_call}up ;down ;" \
   $machines_only STUB_FAIL=build
 printed "the output of a failed build" "output of a build"
@@ -568,10 +605,18 @@ expect "heavy with GIT_DIR set to another repository" "$base_sha" 0 "check-integ
 # --result: the job integration, whose result is the required check. The needs context of the workflow comes
 # in as JSON.
 
-divided=newest-checks,newest-restarts,older-checks,older-restarts,aarch64
+# table <name>: a table of the script.
+table() {
+  sed -n "/^$1='/,/'\$/p" "$root/scripts/check-integration.sh" | sed "s/^$1='//; s/'\$//"
+}
+range_parts="$(table range_parts)"
+range_legs="$(table range_legs)"
+if [[ $range_legs != "gateway every build "*$'\n'* ]]; then
+  echo "FAIL: the table of the legs cannot be read: $range_legs"
+  exit 1
+fi
+divided="$(for pair in newest older; do awk -v pair="$pair" '{ print pair "-" $1 }' <<<"$range_legs"; done | paste -sd , -),aarch64"
 undivided=newest,older,aarch64,domain
-# The table of the script.
-range_parts="$(sed -n "/^range_parts='/,/'\$/p" "$root/scripts/check-integration.sh" | sed "s/^range_parts='//; s/'\$//")"
 every_part="$(cut -d ' ' -f 1 <<<"$range_parts" | paste -sd , -)"
 if [[ $every_part != build,gateway,*,aarch64,domain ]]; then
   echo "FAIL: the table of the parts cannot be read: $every_part"
@@ -582,9 +627,18 @@ old=0123456789abcdef0123456789abcdef01234567
 # filter. The filter can call pick(<parts>), which gives the outputs of a plan of these parts with the right lists.
 needs() {
   jq -nc --arg run "${2-yes}" --arg reason "${3-heavy}" --arg r "${4-success}" --arg table "$range_parts" --arg tree "$old" \
-    --arg divided "$divided" --arg undivided "$undivided" '
+    --arg rows "$range_legs" --arg divided "$divided" --arg undivided "$undivided" '
     ($table | split("\n") | map(split(" ") | {part: .[0], cases: .[1:]})) as $all
-    | def legs($names; $cases): $names | split(",") | map({leg: ., cases: (if endswith("-checks") then $cases else "" end)}) | tojson;
+    | ($rows | split("\n") | map(split(" ") | {key: .[0], value: .[2:]}) | from_entries) as $row
+    # The entries of the matrix, with those of the cases that the leg has, or with all that it has.
+    | def legs($names; $cases): $names | split(",") | map(. as $leg | split("-") as [$pair, $name]
+        | ($row[$name // ""] // [] | map(select($cases == "" or (. as $c | $cases | split(",") | any(. == $c))))) as $mine
+        | {leg: $leg, cases: ($mine | join(","))} + (if IN("aarch64", "domain")
+            then {part: $leg, distributions: "", suffix: "-\($leg)", minutes: 60}
+          else {part: "machines", distributions: (if $pair == "newest" then "debian-13,ubuntu-24.04" else "debian-12,ubuntu-22.04" end),
+            minutes: (if $name then 60 else 90 end),
+            suffix: (if $name and ($mine | any(. == "verify-chain") | not) then "-\($leg)"
+              elif $pair == "older" then "-older" else "" end)} end)) | tojson;
       def pick($some; $legs; $cases): .plan.outputs += {
         parts: ($some | join(",")), cases: ([$all[] | select(.part | IN($some[])) | .cases[]] | join(",")),
         left: ([$all[] | select(.part | IN($some[]) | not) | . + {reason: "not read"}] | tojson),
@@ -610,7 +664,7 @@ result() {
   fi
 }
 # A plan of three parts, and the one of a change of range/up.sh, which the leg domain cannot read.
-some='pick(["build", "setup", "aarch64"]; "newest-checks,older-checks,aarch64"; "build,setup")'
+some='pick(["build", "setup", "aarch64"]; "newest-services,older-services,aarch64"; "build,setup")'
 no_domain='pick($all | map(.part) - ["domain"]; $divided; "")'
 nothing='pick([]; $divided + ",domain"; "")'
 result pass "legs that passed" "$(needs .)"
@@ -620,8 +674,11 @@ result pass "a selected run" "$(needs "$some")"
 result pass "every part but the domain range" "$(needs "$no_domain")"
 result fail "a selected run in the merge queue" "$(needs "$some")" merge_group
 result fail "a list without one leg" "$(needs '.plan.outputs.legs = legs($divided | sub("older-restarts,"; "") + ",domain"; "")')"
-result fail "a selected run without a leg that it planned" "$(needs "$some | .plan.outputs.legs = legs(\"newest-checks,aarch64\"; \"build,setup\")")"
-result fail "a leg that has fewer cases than the plan" "$(needs "$some | .plan.outputs.legs = legs(\"newest-checks,older-checks,aarch64\"; \"build\")")"
+result fail "a selected run without a leg that it planned" "$(needs "$some | .plan.outputs.legs = legs(\"newest-services,aarch64\"; \"build,setup\")")"
+result fail "a leg that has fewer cases than the plan" "$(needs "$some | .plan.outputs.legs = legs(\"newest-services,older-services,aarch64\"; \"build\")")"
+result fail "a case in two legs" "$(needs '.plan.outputs.legs |= (fromjson | map(if .leg == "newest-reload" then .cases += ",by-hand" else . end) | tojson)')"
+result fail "both pairs of legs on the same distributions" \
+  "$(needs '.plan.outputs.legs |= (fromjson | map(if .part == "machines" then .distributions = "debian-13,ubuntu-24.04" else . end) | tojson)')"
 result fail "an empty list of legs" "$(needs '.plan.outputs.legs = "[]"')"
 result fail "a list of legs that is not JSON" "$(needs '.plan.outputs.legs = "newest"')"
 result fail "a list without the domain leg that the plan needs" "$(needs '.plan.outputs.legs = legs($divided; "")')"
@@ -632,7 +689,8 @@ result fail "a plan that does not say whether the domain leg runs" "$(needs '.pl
 result fail "a case in neither list" "$(needs "$some | left(map(if .part == \"helper\" then .cases -= [\"way-in\"] else . end))")"
 result fail "a case that ran and that the plan does not name" "$(needs "$some | .plan.outputs.cases = \"build\"")"
 result fail "a part in neither list" "$(needs "$some | left(map(select(.part != \"helper\")))")"
-result fail "a part in both lists" "$(needs "$some | left(. + [{part: \"setup\", cases: [\"setup\"], reason: \"x\"}])")"
+# The braces are in single quotes, because bash 3.2 splits braces with a comma here into words.
+result fail "a part in both lists" "$(needs "$some"' | left(. + [{part: "setup", cases: ["setup"], reason: "x"}])')"
 result fail "a part without a reason" "$(needs "$some | left(map(if .part == \"helper\" then .reason = \"\" else . end))")"
 result fail "a selected run that calls itself whole" "$(needs "$some | .plan.outputs.whole = \"yes\"")"
 result pass "a light change" "$(needs . no light skipped)"
@@ -749,7 +807,7 @@ commit_on() {
 # plan <name> <want run> <want reason> <want legs> <head> [<env assignment> ...]: the event is a push to a pull
 # request on main_2 unless an assignment says otherwise. The checkout is the head. The parts that must be picked are
 # in $want_parts, which is every part of the wanted legs unless a row sets it.
-all_passed="newest-checks:success newest-restarts:success older-checks:success older-restarts:success aarch64:success domain:success"
+all_passed="$(tr , '\n' <<<"$divided,domain" | sed 's/$/:success/' | paste -sd ' ' -)"
 want_parts=""
 plan() {
   local name=$1 want head=$5 out rc=0 parts=$want_parts whole=no text
@@ -799,16 +857,16 @@ plan "a rebase of a head with no run" yes heavy "$every" "$head" RUN=none
 plan "a gh error on the run" yes heavy "$every" "$head" RUN=error
 plan "a gh error on the jobs" yes heavy "$every" "$head" JOBS=error
 plan "an old run without a leg that the new head needs" yes heavy "$every" "$head" JOBS="${all_passed/ domain:success/}"
-plan "an old run in which one group of one pair did not pass" yes heavy "$every" "$head" \
+plan "an old run in which one leg of one pair did not pass" yes heavy "$every" "$head" \
   JOBS="${all_passed/older-restarts:success/older-restarts:failure}"
 plan "an old run that was light" yes heavy "$every" "$head" JOBS="${all_passed//success/skipped}" PASSED="no range: light"
 # The parts of the old run. A run of fewer parts can have the same legs.
-checks_and_domain=newest-checks,older-checks,domain
+services_and_domain=newest-services,older-services,domain
 want_parts=build,setup,domain
-plan "an old run with more parts" no "carried $before" "$checks_and_domain" "$head" PICKED=build,setup \
+plan "an old run with more parts" no "carried $before" "$services_and_domain" "$head" PICKED=build,setup \
   PASSED="parts build,setup,aarch64,domain passed on $old"
 want_parts=build,setup,domain
-plan "an old run with fewer parts" yes heavy "$checks_and_domain" "$head" PICKED=build,setup \
+plan "an old run with fewer parts" yes heavy "$services_and_domain" "$head" PICKED=build,setup \
   PASSED="parts build,feed-service,domain passed on $old"
 plan "a pull request on another base than main" yes heavy "$every" "$head" BASE_REF=other
 plan "the merge queue" yes heavy "$every" "$head" EVENT_NAME=merge_group
@@ -845,34 +903,65 @@ with_merge() {
 before="$(with_merge "")"
 plan "a change that only a merge commit has" yes heavy "$every" "$(with_merge hidden.rs)"
 
-# whole_range <event> <groups> <minutes>: the legs with machines of the last plan have each distribution of
-# range/machines.toml once with each group, and the minutes. Two legs never share the names of their artifacts.
+# whole_range <event> <cases> <minutes>: the legs with machines of the last plan have each case once on each distribution
+# of range/machines.toml, and the minutes. build can be in several legs. The word every stands for a leg without a list.
+# Two legs never share the names of their artifacts, and a run has at most ten legs, because the account has 20 jobs.
 distributions="$(sed -n 's/^distribution = "\(.*\) \(.*\)"$/\1-\2/p' "$root/range/machines.toml" | sort -u)"
 whole_range() {
-  local want got group distribution
-  want="$(for group in $2; do
-    for distribution in $distributions; do echo "$distribution $group $3"; done
+  local want got one distribution
+  want="$(for one in $2; do
+    for distribution in $distributions; do echo "$distribution $one $3"; done
   done | sort)"
-  got="$(jq -r '.[] | select(.part == "machines") | . as $leg | .distributions | split(",")[]
-    | "\(.) \($leg.group | if . == "" then "every" else . end) \($leg.minutes)"' "$tmp/legs" | sort)"
+  got="$(jq -r '.[] | select(.part == "machines") | . as $leg | .distributions | split(",")[] as $on
+    | $leg.cases | if . == "" then "every" else split(",")[] end | "\($on) \(.) \($leg.minutes)"' "$tmp/legs" |
+    sort | awk '$2 != "build" || !seen[$0]++')"
   if [ -z "$distributions" ] || [ "$got" != "$want" ]; then
     echo "FAIL: the machine range of the event $1 is not whole:"
     printf '%s\nwant:\n%s\n' "$got" "$want" | sed 's/^/  /'
     failures=$((failures + 1))
   fi
-  if ! jq -e '(map(.suffix) | unique | length) == length' "$tmp/legs" >/dev/null; then
-    echo "FAIL: two legs of the event $1 have the same suffix"
+  if ! jq -e '(map(.suffix) | unique | length) == length and length <= 10' "$tmp/legs" >/dev/null; then
+    echo "FAIL: two legs of the event $1 have the same suffix, or it has more than ten legs"
     failures=$((failures + 1))
   fi
 }
 plan "the legs of a pull request" yes heavy "$every" "$head"
-whole_range pull_request "checks restarts" 60
+whole_range pull_request "$(cut -s -d ' ' -f 2- <<<"$range_parts")" 60
+want_parts=build
+plan "a change of the case build only" yes heavy newest-gateway,older-gateway "$(commit_on "$main_2" scripts/x.sh)" \
+  BEFORE_SHA= PICKED=build
+if ! jq -e 'all(.[]; .cases == "build")' "$tmp/legs" >/dev/null; then
+  echo "FAIL: the legs of the case build have other cases"
+  failures=$((failures + 1))
+fi
+# A table of the script that has a case in no leg, or in two. The plan fails, and so does the result, although the legs
+# are those of the table.
+for wrong in 's/ by-hand / /' 's/^reload planted /&by-hand /'; do
+  git -C "$planned" checkout -q --detach "$head" || exit 1
+  sed "/^range_legs='/,/'\$/$wrong" "$root/scripts/check-integration.sh" >"$planned/scripts/check-integration.sh"
+  if git -C "$planned" diff --quiet; then
+    echo "FAIL: the row $wrong changes nothing"
+    failures=$((failures + 1))
+  fi
+  if (cd "$planned" && env PATH="$tmp/plan-bin:$PATH" GH_LOG="$tmp/gh.log" GH_REPO=o/real GH_TOKEN=x EVENT_NAME=merge_group \
+    BASE_SHA="$main_2" HEAD_SHA="" BEFORE_SHA="" bash scripts/check-integration.sh --plan) >"$tmp/wrong" 2>&1; then
+    echo "FAIL: a table of the legs changed with $wrong gives a plan"
+    failures=$((failures + 1))
+  fi
+  wrong_legs="$(sed -n "/^range_legs='/,/'\$/p" "$planned/scripts/check-integration.sh" | sed "s/^range_legs='//; s/'\$//")"
+  wrong_needs="$(range_legs=$wrong_legs && needs .)"
+  if (cd "$planned" && EVENT_NAME=pull_request NEEDS="$wrong_needs" bash scripts/check-integration.sh --result) >"$tmp/wrong"; then
+    echo "FAIL: the result takes legs of a table changed with $wrong"
+    failures=$((failures + 1))
+  fi
+  git -C "$planned" checkout -q -- scripts/check-integration.sh || exit 1
+done
 plan "a schedule" yes "every leg, for the event schedule" "$undivided" "$main_2" EVENT_NAME=schedule BASE_SHA= HEAD_SHA= BEFORE_SHA=
 whole_range schedule every 90
 plan "a light change" no light "$every" "$(commit_on "$main_2" docs/a.txt README.md)" BEFORE_SHA=
 plan "a light change in the merge queue" yes heavy "$every" "$(commit_on "$main_2" README.md)" EVENT_NAME=merge_group
 want_parts=build,feed-service
-plan "docs/install.md, which a case reads" yes heavy newest-checks,older-checks "$(commit_on "$main_2" docs/install.md)" \
+plan "docs/install.md, which a case reads" yes heavy newest-services,older-services "$(commit_on "$main_2" docs/install.md)" \
   BEFORE_SHA= PICKED=build,feed-service
 want_parts=none
 plan "a change that no part reads" no nothing "$every" "$(commit_on "$main_2" scripts/x.sh)" BEFORE_SHA= PICKED=none
