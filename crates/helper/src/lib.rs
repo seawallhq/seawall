@@ -49,6 +49,8 @@ pub mod runner;
 pub mod sandbox;
 #[cfg(target_os = "linux")]
 mod saved;
+#[cfg(target_os = "linux")]
+mod scan;
 pub mod signature;
 #[cfg(all(test, target_os = "linux"))]
 #[path = "../../cli/tests/support/skip.rs"]

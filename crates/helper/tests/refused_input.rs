@@ -377,7 +377,7 @@ fn the_batch_refusals() {
 fn an_unknown_fact_is_an_entry() {
     assert_eq!(
         parse_batch(
-            b"os_release\nscan all\nlistening 22\nscan the disk\nconfig_value faillock deny"
+            b"os_release\nwalk all\nlistening 22\nwalk the disk\nconfig_value faillock deny"
         ),
         Ok(vec![
             BatchEntry::Fact {

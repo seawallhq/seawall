@@ -61,6 +61,9 @@ pub fn lines() -> Vec<String> {
             // Every account can read the first one, and only root the second one.
             Fact::Sysctl => vec!["net.ipv4.ip_forward".into(), "vm.mmap_rnd_bits".into()],
             Fact::SysctlPersisted => vec!["vm.seawall_range".into()],
+            // The files of these folders change between two walks. The second disk of a machine shows
+            // some of them below `/mnt` too.
+            Fact::Scan => vec!["/home /mnt /root /run /tmp /var".into()],
             _ => vec![String::new()],
         };
         let line = |id: String| format!("{} {id}", fact.name()).trim_end().to_string();
@@ -70,7 +73,7 @@ pub fn lines() -> Vec<String> {
 }
 
 /// What the value of a line of the batch must hold, so that each planted file was read.
-const PLANTED: [(&str, &str); 17] = [
+const PLANTED: [(&str, &str); 18] = [
     ("apt_setting APT::Periodic::Unattended-Upgrade", "42"),
     ("kmod seawall-range", "disabled"),
     ("sysctl_persisted vm.seawall_range", "4242"),
@@ -108,7 +111,34 @@ const PLANTED: [(&str, &str); 17] = [
     ),
     ("root_path", "/tmp/seawall-range-path directory 1777 "),
     ("accounts", " 0751 "),
+    (
+        "scan /home /mnt /root /run /tmp /var",
+        "setuid 4755 root root passwd verified /usr/bin/passwd\n",
+    ),
 ];
+
+/// Lines that a scan of the whole machine must have. `plant.sh` mounts the folder of the first file at a
+/// second place, over a `tmpfs`, and the file has a line under both paths. The folder in `/tmp` can be on
+/// the second disk, over the `tmpfs` of Debian 13.
+const IN_WHOLE_SCAN: [&str; 3] = [
+    "world_writable 0666 root root /srv/seawall-range/one/seawall-range-open",
+    "world_writable 0666 root root /srv/seawall-range/two/seawall-range-open",
+    "sticky_missing 0777 root root /tmp/seawall-range-path",
+];
+
+/// Checks a scan of the whole machine: it is complete, and has each line of [`IN_WHOLE_SCAN`] once.
+pub fn whole_scan(value: &str) -> Result<(), String> {
+    for line in IN_WHOLE_SCAN {
+        let found = value.lines().filter(|l| *l == line).count();
+        if found != 1 {
+            return Err(format!("scan: {line:?} is there {found} times"));
+        }
+    }
+    match value.lines().last() {
+        Some("complete") => Ok(()),
+        last => Err(format!("scan: the last line is {last:?}")),
+    }
+}
 
 /// The planted service that restarts every second. Its state and its count of restarts in
 /// `active_units` change between two batches.
@@ -522,6 +552,12 @@ pub mod linux {
         if errors.len() == TRIES {
             return Err(errors.join("; "));
         }
+        // The walk of the whole machine is in the log, for a person who wants to see what it finds.
+        let scan = on.script(AS_ROOT, &["scan"]).await?;
+        println!("range-test: check-service: the scan:\n{scan}");
+        let entries = parse_output(scan.as_bytes()).map_err(|e| format!("the scan: {e:?}"))?;
+        let value = entries.first().map(|entry| entry.bytes).unwrap_or_default();
+        whole_scan(&String::from_utf8_lossy(value))?;
         on.script(BACK_SCRIPT, &[]).await?;
         same_text(&on.script(REFUSALS_SCRIPT, &[CALL_SCRIPT]).await?, REFUSALS)?;
         same_text(&on.script(SANDBOX_SCRIPT, &[CALL_SCRIPT]).await?, SANDBOX)?;
@@ -681,6 +717,23 @@ mod tests {
             &[ACTIVE, OLD],
         ] {
             assert!(same(&root, service).is_err(), "{service:?}");
+        }
+    }
+
+    /// The fault: a file has no line under one of its paths or has two there, or the scan is cut.
+    #[test]
+    fn a_scan_without_each_path_of_a_file_fails() {
+        let [one, two, open] = IN_WHOLE_SCAN;
+        let scan = |lines: &[&str]| whole_scan(&lines.join("\n"));
+        assert_eq!(scan(&[one, two, open, "complete"]), Ok(()));
+        for bad in [
+            &[one, open, "complete"][..],
+            &[two, open, "complete"],
+            &[one, two, "complete"],
+            &[one, two, open, open, "complete"],
+            &[one, two, open, "incomplete unreadable"],
+        ] {
+            assert!(scan(bad).is_err(), "{bad:?}");
         }
     }
 

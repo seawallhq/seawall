@@ -13,12 +13,26 @@ pub struct ArgForm {
     check: fn(&str) -> bool,
     /// For a word that a table holds: the form that its ids have now and in a later version.
     later: Option<fn(&str) -> bool>,
+    /// For a word that can be left out and repeated: the most words of this form.
+    most: Option<usize>,
 }
 
 impl ArgForm {
     /// A word of an open form.
     pub(super) const fn word(check: fn(&str) -> bool) -> Self {
-        Self { check, later: None }
+        Self {
+            check,
+            later: None,
+            most: None,
+        }
+    }
+
+    /// The only form of a fact that takes from 0 to `most` words of it.
+    pub(super) const fn words_at_most(check: fn(&str) -> bool, most: usize) -> Self {
+        Self {
+            most: Some(most),
+            ..Self::word(check)
+        }
     }
 
     /// An id of a table: `check` says whether the table holds it, and `later` whether it has the
@@ -27,12 +41,18 @@ impl ArgForm {
         Self {
             check,
             later: Some(later),
+            most: None,
         }
     }
 
     /// Whether the word has this form.
     pub fn check(self, word: &str) -> bool {
         (self.check)(word)
+    }
+
+    /// The most words of this form, when they can be left out.
+    pub(super) fn most(self) -> Option<usize> {
+        self.most
     }
 
     /// Whether a table holds the words of this form.

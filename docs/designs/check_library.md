@@ -88,7 +88,7 @@ The library must also stay true.
 A check that was right for one OpenSSH version can be wrong for the next, a distribution can change a default in a point release, and a benchmark renumbers its recommendations between versions.
 
 Two more problems come with the size.
-First, the helper: the shell helper that Seawall first shipped had 1609 lines for 7 facts and 3 step types, and the check library needs 48 facts, more than six times as many, with configuration parsing that is unsafe in root shell.
+First, the helper: the shell helper that Seawall first shipped had 1609 lines for 7 facts and 3 step types, and the check library needs 49 facts, more than six times as many, with configuration parsing that is unsafe in root shell.
 The owner decided that the helper becomes a Rust binary.
 Second, the reach of a compromised tool machine: with 18 step types, an attacker who holds the executor can apply many more changes than with the base design's 3.
 The owner decided (2026-12-18) that every change must carry an approver's signature, checked on the target.
@@ -97,7 +97,7 @@ The owner decided (2026-12-18) that every change must carry an approver's signat
 
 | Goal | Claim | Mechanism | Limit |
 | --- | --- | --- | --- |
-| CG1 Breadth | Seawall checks 17 areas of a Debian or Ubuntu server: `ssh`, `sudo`, `accounts`, `pam`, `sysctl`, `kmod`, `files`, `scans`, `services`, `time`, `logging`, `audit`, `cron`, `mounts`, `firewall`, `boot` and `packages`. 342 checks in the catalogue, against the owner's target of about 280. | 48 facts and 18 step types in the helper. Each check is an entry in an area file. | The count is the catalogue's. |
+| CG1 Breadth | Seawall checks 17 areas of a Debian or Ubuntu server: `ssh`, `sudo`, `accounts`, `pam`, `sysctl`, `kmod`, `files`, `scans`, `services`, `time`, `logging`, `audit`, `cron`, `mounts`, `firewall`, `boot` and `packages`. 342 checks in the catalogue, against the owner's target of about 280. | 49 facts and 18 step types in the helper. Each check is an entry in an area file. | The count is the catalogue's. |
 | CG2 Reversible where safe | Each check whose fix has a safe reverse gets one. Every other check is human-only, and the areas table states why. | Step types that change one object and save it. Property-gated steps. The lock-out guard on every step. An optional watch period. | A health check sees only what it tests. A failure later than the watch period is named on the fix card. |
 | CG3 Containment | A compromise of the tool's machine cannot run an arbitrary command on a target, and without an approver's private key it cannot change a target at all. | A Rust helper with closed tables, gated free arguments and no-follow file changes. Approver-signed plans checked by the helper. | An approver's key signs what its holder approves. A stolen key and an approver deceived about a plan are limits ("Approver-signed plans"). |
 | CG4 Defaults tracked | A change of default in a new pinned image or snapshot fails the `integration` job of the pull request that brings the new pin in. A weekly job reports a change in the newest image and notifies the maintainers. | Per-distribution expectations, default-machine expectations, the drift job. | A server can take an update that changes a default between two weekly runs. |
@@ -215,9 +215,12 @@ A part that relies on an assumption is built only after a run on the range check
     Container runs on Debian 12 and 13 and on Ubuntu 22.04 and 24.04 confirmed it, also for a start of `nftables.service` that fails.
     With the drop-in `00-seawall.conf`, container runs on the same releases let no connection to a restricted port through during a start, a reload or a restart.
     `ReloadPropagatedFrom=nftables.service` on the unit adds a second load after a reload while the unit is active.
-*   **A10.** `rustix` exposes `ioprio_set`.
-    If not, the scan runs at the normal I/O class with the lowest CPU priority.
-*   **A11.** `/usr/bin/getent` resolves names from directory services and `DynamicUser` units on both distributions.
+*   **A10.** `ionice -c 3 -p <pid>` sets the idle I/O class of the helper with no right, and the programs that it starts later inherit it.
+    A run as a plain account confirmed it.
+    `rustix` has no `ioprio_set`, and the helper has no unsafe code.
+    When `ionice` fails, the scan runs at the normal I/O class with the lowest CPU priority.
+*   **A11.** `/usr/bin/getent` resolves names from directory services and running `DynamicUser` units on both distributions.
+    When it does not name a running unit, its files are `unowned`: a false finding, never a false `clean`.
 *   **A12.** The forced command passes standard input to `seawall-helper ask`, which sends it to the service with the words, before the service runs anything.
 *   **A13.** CIS publishes a CIS Debian Linux 13 Benchmark: v1.0.0 since January 2026 and v1.1.0 since September 2026.
     "The CIS mapping" of [check_library_profiles.md](check_library_profiles.md) names the Debian benchmark it maps.
@@ -324,7 +327,6 @@ The change that builds a part of this table deletes its row.
 | The list form of `fix_approve`, the group run, and the plan request for more than one finding with its `advice` list | "Approver-signed plans", "Approving several plans" | not built yet |
 | The worst effect of a table entry on the fix card | "Approver-signed plans", "Step types" | not built yet |
 | The values behind the table names, except those of `paths` and `globs` that the facts read | "Step types" | not built yet |
-| The cut of an entry at its output limit | "Batched reads" | not built yet |
 | A batch for the plan-time reads of the fix flow | "Batched reads" | not built yet |
 | The scope key `scan_exclude` | "The scan" | not built yet |
 | The watch period | "Watch period" | not built yet |
@@ -342,7 +344,7 @@ The changes against the base design:
 
 | Part | Base design | Check library |
 | --- | --- | --- |
-| Helper | Shell script, 7 facts, 3 step types | Rust binary per architecture, 48 facts, 18 step types |
+| Helper | Shell script, 7 facts, 3 step types | Rust binary per architecture, 49 facts, 18 step types |
 | Helper checksum | SHA-256 of `helper/seawall-helper`, embedded by `include_bytes!` | `helper/SHA256SUMS` (current, generated) and `helper/SHA256SUMS.previous`, embedded by `include_str!` |
 | `apply` | Words on the command line | The same words, and the signed plan block on standard input |
 | Approval | The approver's group membership | Group membership and a signature with the approver's enrolled key |
@@ -391,7 +393,7 @@ The `authorized_keys` lines run its mode `ask`, and the services behind the sock
 *   External programs run with `std::process::Command`, by absolute path, with the environment cleared except `PATH=/usr/sbin:/usr/bin:/sbin:/bin` and `LC_ALL=C`.
     Each runs in the folder `/`, as the SSH service does, so `sshd -T` gives the path that the server uses for a relative `HostKey`.
     No shell runs.
-    The programs are `sshd`, `systemctl`, `systemd-run`, `nft`, `ss`, `usermod`, `chage`, `passwd`, `sysctl`, `modprobe`, `auditctl`, `augenrules`, `visudo`, `cvtsudoers`, `findmnt`, `mount`, `timedatectl`, `apt-config`, `aa-status`, `dpkg`, `dpkg-query` and `getent`.
+    The programs are `sshd`, `systemctl`, `systemd-run`, `nft`, `ss`, `usermod`, `chage`, `passwd`, `sysctl`, `modprobe`, `auditctl`, `augenrules`, `visudo`, `cvtsudoers`, `findmnt`, `mount`, `timedatectl`, `apt-config`, `aa-status`, `dpkg`, `dpkg-query`, `getent` and `ionice`.
     Each is a table entry of `crates/protocol` with its path in each family of distributions.
     A program that the family of the system does not have never starts.
 *   Each name of a unit, a program, a file, a folder or a PAM service that differs between the families stands once, in `crates/protocol/src/names.rs`.
@@ -988,7 +990,7 @@ The three readers and the root service of the reads leave two lines for each inn
 
 **Output limits.** Each fact has `Fact::max_output()` in `crates/protocol`, its line feed included: 4 MiB for `scan` and `package_versions`, 256 KiB for `accounts`, `groups`, `active_units`, `listening_ports`, `pam_stack` and `glob_meta`, and 64 KiB for every other fact.
 A value over the limit of its fact cannot be read: exit 1 alone, status 1 in a batch, with the reason `the value has an unexpected form`.
-For a fact whose value ends in `complete` or `incomplete <reason>`, such as `scan`, the helper instead cuts the entry at its limit and marks it `incomplete output_limit`.
+`scan` never reaches its limit: it leaves out lines for the room of each class and ends with `incomplete output_limit` ("The scan").
 `crates/gateway/src/read.rs` replaces the base design's fixed 64 KiB limit and one-line rule with the batch's sum of limits, at most 24 MiB, accepts the multi-line forms of `crates/protocol`, and uses a channel timeout of 300 seconds for a batch with `scan` and 120 seconds for one without.
 The 120 seconds are the limit of a full `strict` run without `scan` ("Changes to the gateway's check flow").
 They do not grow with `check_deadline_seconds`: that value bounds a whole target and can be an hour, and a target that hangs can then hold the run for all of it.
@@ -1026,7 +1028,7 @@ When the family is not known, `unit` answers only the names that both families s
 | `shell_settings` | None | Always three lines: `umask_system <value> -`, `umask_root <value> -` and `tmout <value> <readonly or not-readonly>`. The value is `unset` when no file sets it. A static read of the files of root's login bash. It evaluates no shell code and knows a closed list of lines: a plain `umask` or `TMOUT`, a plain source command, an assignment to a variable of a fixed list, a few commands that change neither value, and the commands of the files that Debian and Ubuntu ship, word for word. The variables are a list of what a line can set, because bash gives a meaning of its own to more names than a list of refused ones can hold: an assignment to `RANDOM` runs its text as arithmetic. The read also ends where a known line depends on something that it does not read: an alias before a file of `bash-completion` or `byobu` (in `/etc/profile.d` in either order, because the language of the login decides it), `/etc/byobu/autolaunch`, a folder before those of `PATH` when a shipped line then runs `run-parts`, `dircolors` or `lesspipe`, and an environment that can be too large for `run-parts`. A folder and the null device count as an empty file, because bash goes on after them, and any other path that is no regular file is skipped only after a test with `-f`. When a shipped line sources `bash-completion` and the package is there, the read goes on to the regular files of `/etc/bash_completion.d` and `/usr/etc/bash_completion.d`, without the names that every supported version of `bash-completion` skips. The SHA-256 of the whole file decides whether it is one that a package ships, from the list `completion_files.txt` of `crates/protocol`, and those change neither value. Any other file with a command ends the fact at its first command, also a plain `umask`, because the language of the login decides the order of the files. At any other line the fact exits 1 with `cannot tell: <file> line <number>`, and the check is `check_failed` with `cannot_tell`. The fact ends as a whole, so one unknown line ends both `accounts-root-umask` and `accounts-shell-timeout`. The helper of the previous release prints `other` for a value that it cannot tell. A generated test compares the read with bash 5.0 to 5.3, and it must never give a value that bash does not end with. Nothing is run |
 | `file_meta` | Table `paths` | `absent`, or `<type> <mode> <owner> <group>`, mode in four octal digits, from `lstat` ("File metadata") |
 | `glob_meta` | Table `globs` | `absent` when nothing matches, or one line `<path> <type> <mode> <owner> <group>` per match of the entry's patterns, sorted by the path, no path twice ("File metadata") |
-| `scan` | 0 to 16 excluded paths, each `^/[A-Za-z0-9._/-]{1,200}$` without `..` | Per class: the lines, the count and the SHA-256, then `complete` or `incomplete <reason>` ("The scan") |
+| `scan` | 0 to 16 excluded paths, each `^/[A-Za-z0-9._/-]{1,200}$` without `..` | Per class: the lines, the count and the SHA-256, then `complete` or `incomplete <reason>`: `deadline`, `unreadable` or `output_limit` ("The scan") |
 | `mount` | Table `mounts` | `not-separate`, or `<fstype> <options>` of the mount at that exact point, the last one when several cover it ("Mount options") |
 | `mount_persisted` | Table `mounts` | The options of the next boot, or `none`: from the mount unit with its drop-ins, and for `/dev/shm` from `/etc/fstab` ("Mount options") |
 | `unit` | Free: `^[A-Za-z0-9@._:-]{1,128}\.(service\|socket\|timer\|mount\|path\|target)$`, with no `@` right before the suffix: `systemctl show` refuses a template with no instance, such as `getty@.service` | `not-found` for an inactive unit that systemd does not find, or `<unit file state> <active state>`, with `-` for a unit with no unit file. A unit whose file was deleted while it runs is `- active`, never `not-found`. An alias gives the state of its target |
@@ -1050,14 +1052,13 @@ When the family is not known, `unit` answers only the names that both families s
 | `approver_keys` | None | `<key id> <SHA256 fingerprint>` per key of `/etc/seawall-target/approvers`, `none`, or `invalid <reason>` ("Approver-signed plans") |
 | `nonce` | The nonce of a plan block: 32 lower-case hex digits | `unused`, `held` or `used` ("Approver-signed plans") |
 
-That is 39 new facts here and 2 in the advisories document: 48 with the base design's 7.
+That is 40 new facts here and 2 in the advisories document: 49 with the base design's 7.
 [check_library_catalogue.md](check_library_catalogue.md) names the facts that each check reads.
 
 **Declared facts.** The closed list can also have facts that the helper does not read yet, each marked in its own file.
 It has none now.
 `Fact::from_name` does not give a declared fact, so every part that takes a fact by its name refuses it as an unknown one: the helper with `unknown fact` and exit 64, or status 64 in a batch, the gateway with `invalid_fact`, and the loaders of the area files and of the plants.
 The mark changes in the same change that adds the read.
-`scan` is not in the list.
 
 `config_files` holds, for each file id, the main path, the drop-in folders if any, the parser and, for a systemd file, the section.
 Each program has its own parser, because each has its own comments, quotes and order of files.
@@ -1312,7 +1313,7 @@ Each new fact has a parser module in `crates/protocol/src/parse/` with fixtures 
 | `grub_password` | `/boot/grub/grub.cfg`. In the Red Hat family, `/boot/grub2/grub.cfg`, and `/boot/grub2/user.cfg` when the first file uses its password | `grub` | built |
 | `banner` | `/etc/issue`, `/etc/issue.net`, `/etc/motd` | `banner` | built |
 | `apt_setting` | `apt-config dump <key>` | `apt_config` | built |
-| `scan` | The walk, `/var/lib/dpkg/info/*.list`, `dpkg --verify`, `getent` | `dpkg_info` | not built yet |
+| `scan` | The walk, `/proc/self/mountinfo`, `/proc/1/mountinfo`, `/etc/passwd`, `/etc/group`, `/etc/nsswitch.conf`, `/var/lib/dpkg/info/*.list` and `*.md5sums`, `/var/lib/dpkg/diversions`, `dpkg --verify`, `getent`, `ionice` | `mountinfo`, `dpkg_info`, `nsswitch`, `passwd_shadow` | built |
 
 **The RPM database.** The module `rpmdb` reads the packages of releases 9 and 10 of the Red Hat family, and no fact uses it yet.
 The database is a SQLite file with a write-ahead log, and the reader takes both as bytes, with no SQLite library and no program.
@@ -1800,29 +1801,131 @@ So neither check can list `ubuntu 20.04` before the helper detects legacy rules,
 
 ### The scan
 
-The fact `scan` walks the local file systems once and collects every class on the way:
+The fact `scan` walks the local file systems once and collects every class on the way.
+The module `crates/helper/src/scan.rs` holds the walk, and `crates/protocol/src/facts/scan.rs` the form of its value.
+The root service of the reads runs it, because the file reader does not see `/home`, `/run` and `/tmp`.
+The classes print in this order:
 
-*   `setuid <mode> <owner> <group> <package or none> <verified, modified or unknown> <path>`: a file with the setuid or setgid bit.
-    The package comes from `/var/lib/dpkg/info/*.list`.
-    The helper runs `dpkg --verify <package>` once for each owning package, at most 64, and marks the file `modified` when `dpkg` lists it.
+*   `setuid <mode> <owner> <group> <package or none> <verified, modified or unknown> <path>`: a regular file with the setuid or setgid bit.
+    "The package of a setuid file" below defines the two words.
 *   `world_writable <mode> <owner> <group> <path>`: a regular file writable by others.
 *   `sticky_missing <mode> <owner> <group> <path>`: a folder writable by others without the sticky bit.
-*   `unowned <uid> <gid> <path>` and `unresolved <uid> <gid> <path>`: a file whose owner or group is not in `/etc/passwd` or `/etc/group`.
-    The static helper has no name service, so it asks `/usr/bin/getent passwd <uid>` and `getent group <gid>` once for each such id, at most 256 ids [Assumption A11].
-    An id that `getent` finds is not printed.
-    An id that `getent` reports as unknown is `unowned`.
-    An id that `getent` did not answer is `unresolved`, and the `unowned` check is `check_failed` with `owner_lookup_failed` when only `unresolved` lines remain.
-*   `log_file <mode> <owner> <group> <path>`: a regular file under `/var/log/` whose mode is wider than 0640, except `wtmp`, `btmp` and `lastlog`, whose modes the login tools need.
+*   `unowned <uid> <gid> <path>` and `unresolved <uid> <gid> <path>`: an entry of any type whose owner or group has no name.
+    "The names of the owners" below tells the two apart.
+    The `unowned` check is `check_failed` with `owner_lookup_failed` when only `unresolved` lines remain.
+*   `log_file <mode> <owner> <group> <path>`: a regular file under `/var/log/` whose mode is wider than 0640, except `/var/log/wtmp`, `/var/log/btmp` and `/var/log/lastlog`, whose modes the login tools need.
+*   `system_program <mode> <owner> <group> <path>`: a regular file under the folders of the glob id `bin_dirs` that group or others can write, or that root does not own.
+*   `system_library <mode> <owner> <group> <path>`: the same under the folders of `lib_dirs`.
+*   `home_file <kind> <mode> <owner> <path>`: a file directly in a home folder.
+    The kinds `netrc`, `rhosts`, `shosts` and `forward` are `.netrc`, `.rhosts`, `.shosts` and `.forward`, whatever they are except a folder.
+    The kind `dotfile_writable` is a start file of a shell, such as `.bashrc`, that others can write.
+    The home folders are those of `/etc/passwd` except `/`, after links, and each folder directly in `/home`.
+*   `unread <path>`: a folder, a mount or an entry that the walk did not read, although a file of a class can be there.
 
-**Order and limits.** The local file systems are the mounts whose type is `ext2`, `ext3`, `ext4`, `xfs`, `btrfs`, `f2fs`, `zfs`, `tmpfs` or `vfat`.
-The walk starts with the root file system, then the others in `findmnt` order, opens each folder with no-follow, stays on the mount it started on, and skips the paths of its arguments.
-It lowers its CPU priority to the lowest with `setpriority` and its I/O class to idle with `ioprio_set` [Assumption A10].
-A path with a byte outside printable ASCII is printed as `<unprintable>`.
-For each class, the helper prints its first 2000 lines, then `count <class> <n>` and `sha256 <class> <hex>` over every line of the class.
-The last line is `complete`, or `incomplete deadline` after 240 seconds, or `incomplete output_limit`.
+An owner or a group with no name prints as its number.
+A path prints as every other fact prints one: the backslash and each byte that is not `!` to `~` is a backslash and three octal digits.
+So each path is one word, no name can look like another line, and two odd paths stay apart.
+
+**The mounts.** The helper reads `/proc/self/mountinfo` and walks `/` first, whatever its type, then the other mounts in the order of that file.
+It walks a mount whose type is `ext2`, `ext3`, `ext4`, `xfs`, `btrfs`, `f2fs`, `zfs`, `tmpfs` or `vfat`.
+A bind mount and a file system that is mounted twice are walked under each of their paths.
+The classes `log_file`, `system_program`, `system_library` and `home_file` depend on the path.
+Each line is about a path, so a file has a line under each of its paths.
+`count` counts these lines.
+Two mounts can show the same file with other owners, or with other rules about who can use it.
+So no line stands for another path.
+Two hard links of a file are two paths too.
+
+The helper uses the other paths that mounts give a file for two questions only.
+It finds them from the device and the root folder of each mount, also in an excluded path:
+
+*   A setuid file has the package of the first of its paths that a package lists, its own path before the others.
+    So a second path never shows a program of a package as one without a package.
+*   An id of a dynamic user is not reported when another path of the file is in a folder of these users.
+    This does not hold when one of the two mounts is idmapped, because such a mount shows other ids.
+
+Network, kernel and image file systems are left out and have no line, so a `complete` scan says nothing about them.
+These mounts are `unread`:
+
+*   A mount of a listed type that cannot be opened, that another mount covers, or that lies below a mount where a look can hang.
+    A covered `tmpfs` is not `unread` when the walk reads the mount that covers it.
+    Debian 13 has a `tmpfs` at `/tmp`, and a disk that is mounted there later covers it.
+    The files in the `tmpfs` then have no path in the mounts of process 1, and a `complete` scan says nothing about them.
+    A container or a service with its own mounts can still have the `tmpfs` at a path.
+    A program that had one of the files open still reaches it.
+    The files come back when root unmounts the disk, and a restart removes them.
+    A covered disk stays `unread`, because its files outlive a restart.
+    A mount that the same folder covers is `unread` only when one of the two is idmapped.
+*   A mount of another type on a block device, except `squashfs` and `iso9660`, and any `bcachefs`: a local disk that nobody read.
+*   An `autofs` mount with nothing mounted on it, outside `/proc` and `/sys`.
+*   A FUSE mount, of the type `fuse` or `fuse.<name>`, outside `/proc` and `/sys`.
+    An account without root can put one on a folder of its own and so hide the local files below it.
+*   A path where process 1 has another device or folder mounted than the helper sees, unless its type there is left out.
+    A mount that is idmapped for only one of the two counts as another one.
+    When the mounts of process 1 cannot be read, `/proc/1/mountinfo` is `unread`.
+
+**The path guard.** A look at a path can start an automount, or wait for a server that is gone, and no time limit ends such a call.
+So the walk never looks at a path at or below a mount that is neither of a listed type nor `proc`, `sysfs`, `devtmpfs`, `overlay` or `squashfs`.
+The same guard comes before each look at a home folder, at the database of dpkg and at the files that `dpkg` opens, with their links followed one name at a time.
+It does not cover a mount that appears after the helper has read the list, or a server mount below the programs, the libraries or `/etc`.
+
+**The walk.** The helper opens folders only, with no link on the path and no mount crossed.
+It takes the metadata of a folder from its descriptor, and that of any other entry without following a link.
+An entry that goes away during the walk is no error.
+Neither is a mount that is gone: when its folder is missing, the helper reads the list of the mounts again, and the mount is `unread` only when it is still there or at another path.
+When an answer came from another path of a file, the helper reads the list once more after the walk.
+The mount where the walk met the file is `unread` when it changed or ended, or when the mount of the other path did.
+A list that cannot be read counts as a change.
+It lowers its CPU priority to the lowest with `setpriority` and its I/O class to idle with `ionice` [Assumption A10].
+
+**The package of a setuid file.** The package is the one whose `/var/lib/dpkg/info/*.list` has the path, such as `passwd` or `libc6:amd64`.
+Where `/bin`, `/sbin` or a `/lib` folder is a link to its folder in `/usr`, a listed `/bin/su` is `/usr/bin/su`.
+The helper runs `dpkg --verify <package>` once for each owning package, at most 64, for at most 60 seconds each:
+
+*   `modified`: `dpkg` says that the content of the file differs.
+*   `verified`: `dpkg` exits 0 and does not name the file, and the `.md5sums` file of the package has the file.
+    `dpkg` says nothing about a file without a checksum, so its silence alone proves nothing.
+*   `unknown`: everything else, such as a file of no package, a failed or late `dpkg`, and a package after the 64th.
+
+`dpkg --verify` opens the files of the package through their links.
+So it does not start for a package with a path that the path guard stops, or with a link that has no end.
+Neither side of a diversion of `/var/lib/dpkg/diversions` is ever `verified`.
+When that file cannot be read, no file is.
+
+**The names of the owners.** The static helper has no name service, so for an id that is not in `/etc/passwd` or `/etc/group` it asks `/usr/bin/getent passwd <uid>` or `getent group <gid>` once, at most 256 ids [Assumption A11].
+An id is unknown when `getent` exits 2 and `/etc/nsswitch.conf` names only `files`, `compat` and `systemd` for that database.
+`getent` exits 2 also when a directory service is down, so with another source the id has no answer.
+An entry is `unowned` when one of its two ids is unknown, and `unresolved` when one has no answer and none is unknown.
+After 30 seconds of questions with no answer, `getent` is asked no more.
+The ids of dynamic users, 61184 to 65519, are not reported below `/var/lib/private`, `/var/cache/private` and `/var/log/private`, because they have no name while the service does not run.
+
+**Order and limits.** For each class, the helper prints at most 2000 lines, then `count <class> <n>` and `sha256 <class> <hex>` over every line of the class, each with its line feed, in the order of the walk.
+A class also has a tenth of the bytes of the answer.
+Within `setuid`, the files without a package have at most half of the room, and those of them that root does not own at most a quarter.
+Within `home_file`, each kind has a fifth.
+So the files of one user cannot push out another class, the setuid file of a package or of root, or another kind of home file.
+They can push out other lines of the same class, and `count` then shows that lines are missing.
+A check on a field of the lines is never `clean` when `count` is larger than the number of printed lines.
+
+The last line is `complete`, or `incomplete` with the first of these reasons that holds:
+
+1.  `deadline`: the scan did not end within 240 seconds, the time of its programs and of the file lists of dpkg included.
+2.  `unreadable`: the class `unread` has a line.
+3.  `output_limit`: a line did not print because of the bytes of its class.
+    A line that is left out for the 2000 does not count here.
+
+A folder whose name does not fit into the 64 MiB for the names that wait, and a path over 4,095 bytes, are `unread`.
+The fact cannot be read when `/etc/passwd`, `/etc/group`, the list of the mounts or the file lists of dpkg cannot be read, or when the file lists have more than 256 MiB.
+It cannot be read on a system outside the Debian family.
+
+**A late scan.** The root service gives a scan 240 seconds, and the check service waits for it until 280 seconds after the start of the batch.
+When the facts before the scan take more than 40 seconds and the walk needs its whole time, every line is lost and the fact cannot be read.
+It is never `clean` then.
 
 **Excluded paths.** The scope file gets `scan_exclude` per target, a list of 0 to 16 absolute paths, such as a large data volume.
 The gateway passes it as the `scan` argument, and the read line records it.
+The helper opens nothing in an excluded path, and a mount there has no line.
+`dpkg --verify` is the exception: it opens the files of a package with a setuid file wherever they are, also in an excluded path.
 
 **States.** A check that reads `scan` is a `finding` when its class has a line, whether the scan was complete or not.
 It is `clean` only when the scan is `complete` and the class is empty.
@@ -2952,7 +3055,7 @@ Ubuntu 26.04 LTS adds three machines.
 
 ### Keeping the library's size manageable
 
-*   **Most checks are data.** 48 facts, 18 step types and 22 comparisons serve the 342 checks of [check_library_catalogue.md](check_library_catalogue.md).
+*   **Most checks are data.** 49 facts, 18 step types and 22 comparisons serve the 342 checks of [check_library_catalogue.md](check_library_catalogue.md).
     A new check in an existing fact and table is a few lines of TOML.
 *   **Root code changes are reviewed as root code.** A new fact, step type or table entry changes `crates/protocol` or `crates/helper`.
     By AGENTS.md rule 3, a change to either crate always gets a review of its plan.

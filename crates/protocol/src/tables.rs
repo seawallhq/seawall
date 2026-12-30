@@ -93,8 +93,9 @@ pub const WANTS_DIR: &str = "/etc/systemd/system/sockets.target.wants";
 /// and `modprobe` leave out a closed file and end with 0. The kernel gives the AppArmor profiles only to
 /// an account that can change them, and some files of `/proc/sys` only to the user id of root.
 /// `grub.cfg` can hold a password, which the check service never gets. The kernel answers `auditctl` only
-/// for root, and the unit of the check service changes the options of the mounts that it sees.
-pub const ROOT_FACTS: [Fact; 11] = [
+/// for root, and the unit of the check service changes the options of the mounts that it sees. The walk
+/// of `scan` opens folders that only root can open.
+pub const ROOT_FACTS: [Fact; 12] = [
     Fact::Apparmor,
     Fact::ApproverKeys,
     Fact::AptSetting,
@@ -105,6 +106,7 @@ pub const ROOT_FACTS: [Fact; 11] = [
     Fact::Mount,
     Fact::Nonce,
     Fact::Pending,
+    Fact::Scan,
     Fact::Sysctl,
 ];
 
@@ -1601,11 +1603,15 @@ pub enum Program {
     Findmnt,
     /// `/usr/bin/timedatectl`, package `systemd`.
     Timedatectl,
+    /// `/usr/bin/dpkg`, package `dpkg`. The Red Hat family has none.
+    Dpkg,
+    /// `/usr/bin/ionice`, package `util-linux`.
+    Ionice,
 }
 
 impl Program {
     /// Every program, in the order of the enum.
-    pub const ALL: [Self; 17] = [
+    pub const ALL: [Self; 19] = [
         Self::Sshd,
         Self::Systemctl,
         Self::Ss,
@@ -1623,6 +1629,8 @@ impl Program {
         Self::Auditctl,
         Self::Findmnt,
         Self::Timedatectl,
+        Self::Dpkg,
+        Self::Ionice,
     ];
 
     /// The name of the program, as a reason line names it.
@@ -1645,6 +1653,8 @@ impl Program {
             Self::Auditctl => "auditctl",
             Self::Findmnt => "findmnt",
             Self::Timedatectl => "timedatectl",
+            Self::Dpkg => "dpkg",
+            Self::Ionice => "ionice",
         }
     }
 
@@ -1668,6 +1678,8 @@ impl Program {
             Self::Auditctl => both("/sbin/auditctl"),
             Self::Findmnt => both("/bin/findmnt"),
             Self::Timedatectl => both("/usr/bin/timedatectl"),
+            Self::Dpkg => names::DPKG,
+            Self::Ionice => both("/usr/bin/ionice"),
         }
     }
 }

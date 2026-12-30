@@ -23,9 +23,10 @@ use protocol::parse::nft_clear::is_clear;
 use protocol::parse::nft_input::{RuledPorts, UNSURE, firewall_input, seawall_tables};
 use protocol::parse::ss::{Listening, Owner, Socket, listening, sockets};
 use protocol::parse::{
-    ParseError, apparmor, approvers, apt_config, audit_rules, banner, cgroup, cmdline, dpkg_status,
-    findmnt, fstab, grub, limits, login_shell, modprobe_d, os_release, pam, passwd_shadow,
-    shell_settings, sshd, sudoers, sysctl_d, systemd_cat, systemd_show, timedatectl,
+    ParseError, apparmor, approvers, apt_config, audit_rules, banner, cgroup, cmdline, dpkg_info,
+    dpkg_status, findmnt, fstab, grub, limits, login_shell, modprobe_d, mountinfo, nsswitch,
+    os_release, pam, passwd_shadow, shell_settings, sshd, sudoers, sysctl_d, systemd_cat,
+    systemd_show, timedatectl,
 };
 use protocol::sums::Arch;
 use protocol::tables::{
@@ -549,6 +550,31 @@ fn edited_small_outputs() {
         if let Some(unit) = read("cgroup", &text, || cgroup::unit(&text)) {
             assert!(cgroup::valid_unit(unit) && text.contains(unit), "{unit:?}");
         }
+        Ok(())
+    });
+}
+
+/// The readers of `scan`, which take the bytes of a file as they are.
+#[test]
+fn edited_scan_files() {
+    let sum = "0123456789abcdef0123456789abcdef";
+    let texts = vec![
+        "22 1 8:2 / / rw shared:1 - ext4 /dev/sda2 rw\n30 22 0:27 /a /b\\040c rw - tmpfs tmpfs rw\n"
+            .to_string(),
+        "/.\n/usr\n/usr/bin/su\n".to_string(),
+        format!("{sum}  usr/bin/su\n{sum}  usr/share/a b\n"),
+        "/bin/sh\n/bin/sh.distrib\ndash\n/a\n/a.distrib\n:\n".to_string(),
+        "??5?????? c /etc/a\n??5??????   /usr/bin/su\nmissing     /b\n".to_string(),
+        "passwd: files systemd [!SUCCESS=return] ldap\ngroup: files\n".to_string(),
+    ];
+    check(CASES, edited(texts), |text| {
+        let bytes = text.as_bytes();
+        let _ = read("mounts", &text, || mountinfo::mounts(bytes));
+        let _ = read("list_paths", &text, || dpkg_info::list_paths(bytes));
+        let _ = read("summed_paths", &text, || dpkg_info::summed_paths(bytes));
+        let _ = read("diversions", &text, || dpkg_info::diversions(bytes));
+        let _ = read("verified", &text, || dpkg_info::verified(bytes));
+        let _ = read("sources", &text, || nsswitch::sources(&text, "passwd"));
         Ok(())
     });
 }
@@ -2947,4 +2973,117 @@ fn a_service_cannot_take_another_name() {
             Ok(())
         },
     );
+}
+
+/// The bytes of a path without a line feed.
+fn path_bytes() -> impl Strategy<Value = Vec<u8>> {
+    vec(select(b"ab /\\#\t\xff".to_vec()), 0..6).prop_map(|name| [b"/", &name[..]].concat())
+}
+
+/// Each mount is in the list, with the bytes of its name.
+#[test]
+fn every_mount_is_in_the_list() {
+    let mount = (path_bytes(), path_bytes(), vec(any::<bool>(), 0..3));
+    check(CASES, vec(mount, 1..LINES), |built| {
+        let escaped = |name: &[u8]| {
+            let name = name.iter().map(|c| match c {
+                b' ' | b'\t' | b'\\' | b'#' => format!("\\{c:03o}").into_bytes(),
+                _ => vec![*c],
+            });
+            name.collect::<Vec<_>>().concat()
+        };
+        let mut text = Vec::new();
+        for (id, (root, folder, optional)) in built.iter().enumerate() {
+            text.extend(format!("{id} 1 8:{id} ").bytes());
+            text.extend([&escaped(root)[..], b" ", &escaped(folder), b" rw"].concat());
+            for shared in optional {
+                text.extend(if *shared {
+                    &b" shared:1"[..]
+                } else {
+                    b" master:2"
+                });
+            }
+            text.extend(b" - ext4  rw\n");
+        }
+        let shown = String::from_utf8_lossy(&text).into_owned();
+        let got = read("mounts", &shown, || mountinfo::mounts(&text)).unwrap();
+        prop_assert_eq!(got.len(), built.len());
+        for (mount, (root, folder, _)) in got.iter().zip(&built) {
+            prop_assert_eq!((&mount.root, &mount.folder), (root, folder), "{}", shown);
+        }
+        Ok(())
+    });
+}
+
+/// Each line of a file of dpkg is in the result, with the bytes of its path.
+#[test]
+fn every_path_of_dpkg_is_in_the_result() {
+    check(
+        CASES,
+        vec((path_bytes(), any::<bool>()), 0..LINES),
+        |built| {
+            let text = |line: &dyn Fn(&[u8], bool) -> Vec<u8>| {
+                let lines = built.iter().map(|(path, flag)| line(path, *flag));
+                lines.collect::<Vec<_>>().concat()
+            };
+            let list = text(&|path, _| [path, b"\n"].concat());
+            let want: Vec<&[u8]> = built.iter().map(|(path, _)| &path[..]).collect();
+            let shown = String::from_utf8_lossy(&list).into_owned();
+            let got = read("list_paths", &shown, || dpkg_info::list_paths(&list));
+            prop_assert_eq!(got, Ok(want.clone()), "{}", shown);
+
+            let sums = text(&|path, _| [&[b'a'; 32][..], b"  .", path, b"\n"].concat());
+            let got = read("summed_paths", &shown, || dpkg_info::summed_paths(&sums));
+            let owned: Vec<Vec<u8>> = want.iter().map(|path| path.to_vec()).collect();
+            prop_assert_eq!(got, Ok(owned), "{}", shown);
+
+            let output = text(&|path, content| {
+                let columns: &[u8] = if content {
+                    b"??5??????   "
+                } else {
+                    b"missing   c "
+                };
+                [columns, path, b"\n"].concat()
+            });
+            let got = read("verified", &shown, || dpkg_info::verified(&output)).unwrap();
+            let content = |flag| match flag {
+                true => dpkg_info::Difference::Content,
+                false => dpkg_info::Difference::Other,
+            };
+            let differences = built.iter().map(|(path, flag)| (content(*flag), &path[..]));
+            prop_assert_eq!(got, differences.collect::<Vec<_>>(), "{}", shown);
+
+            let diverted = text(&|path, own| {
+                let by: &[u8] = if own { b"\n:\n" } else { b"\ndash\n" };
+                [path, b"\n", path, b".distrib", by].concat()
+            });
+            let got = read("diversions", &shown, || dpkg_info::diversions(&diverted)).unwrap();
+            prop_assert_eq!(got.len(), built.len());
+            for (diversion, (path, own)) in got.iter().zip(&built) {
+                prop_assert_eq!(diversion.from, &path[..]);
+                prop_assert_eq!(diversion.to, [path, &b".distrib"[..]].concat());
+                prop_assert_eq!(diversion.by, (!own).then_some("dash"));
+            }
+            Ok(())
+        },
+    );
+}
+
+/// Each source of a database is in the result, and no action of it.
+#[test]
+fn every_source_of_nsswitch_is_in_the_result() {
+    let source = (
+        select(&["files", "ldap", "sss", "systemd"][..]),
+        any::<bool>(),
+    );
+    check(CASES, vec(source, 1..LINES), |built| {
+        let mut text = "# passwd: nis\ngroup: compat\npasswd:".to_string();
+        for (name, action) in &built {
+            text += &format!(" {name}{}", if *action { " [NOTFOUND=return]" } else { "" });
+        }
+        let got = read("sources", &text, || nsswitch::sources(&text, "passwd"));
+        let want: Vec<&str> = built.iter().map(|(name, _)| *name).collect();
+        prop_assert_eq!(got, Ok(want), "{}", text);
+        Ok(())
+    });
 }

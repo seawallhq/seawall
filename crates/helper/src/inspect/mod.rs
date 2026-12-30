@@ -33,6 +33,7 @@ use crate::files;
 use crate::fsops::{self, FsError, Kind, Loops, Meta};
 use crate::rpmdb::{self, Part, Stamp};
 use crate::run::{self, Output, RunError};
+use crate::scan;
 use crate::signature::{self, APPROVERS_FILE};
 use crate::tries::{self, PAUSE, RETRY_TIME, TRIES};
 use crate::{BatchEntry, PREFIX, argument_reason};
@@ -79,6 +80,9 @@ const LOGIN_DEFS: &str = "/etc/login.defs";
 
 /// The most files that `package_versions` reads of the journal, and `apt_sources` of its folder.
 const MAX_LISTED_FILES: usize = 1024;
+
+/// The most bytes that a program of the scan may print.
+const MAX_ANSWER: usize = 4 * 1024 * 1024;
 
 /// The fact cannot be read: exit 1 with the line `seawall-helper: cannot read <fact>: <reason>`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -183,6 +187,11 @@ pub trait Host {
     fn lock_is_free(&self, path: &Path) -> Result<bool, FsError>;
     /// The release of the running kernel: [`fsops::kernel_release`].
     fn kernel_release(&self) -> String;
+    /// The walk of the file systems without the excluded paths: [`scan::scan`]. Only the machine itself
+    /// has one, because the check service asks the root service for it.
+    fn scan(&self, _excluded: &[&str]) -> Result<String, Cannot> {
+        Err(Cannot::new("this service does not walk the file systems"))
+    }
 }
 
 /// The machine the helper runs on, for one call of the helper.
@@ -331,6 +340,18 @@ impl Host for RealHost {
     fn kernel_release(&self) -> String {
         fsops::kernel_release()
     }
+
+    fn scan(&self, excluded: &[&str]) -> Result<String, Cannot> {
+        // The packages of a setuid file come from dpkg.
+        let family = Some(Family::Debian);
+        if self.family() != family {
+            return Err(no_known_name("scan"));
+        }
+        let programs = |program: Program, args: &[&str], time| {
+            run::run_within(program, args, family, time, MAX_ANSWER)
+        };
+        scan::scan(excluded, &programs, run::lowest_priority())
+    }
 }
 
 /// An open file as the source of its bytes.
@@ -451,6 +472,7 @@ fn read(host: &dyn Host, fact: Fact, arguments: &[&str]) -> Result<String, Canno
         Fact::Parts => parts::parts(host),
         Fact::Pending => pending::pending(host),
         Fact::RootPath => login_files::root_path(host),
+        Fact::Scan => host.scan(arguments),
         Fact::SeawallTables => firewall::seawall_tables(host),
         Fact::ShellSettings => login_files::shell_settings(host),
         Fact::Shells => login_files::shells(host),

@@ -494,6 +494,128 @@ pub fn list_meta(dir: &Path) -> Result<(Meta, Vec<(OsString, Meta)>), FsError> {
     Ok((Meta::new(&rustix::fs::fstat(&folder)?), entries))
 }
 
+// --- The walk of `scan` -------------------------------------------------------------------------
+
+/// What a path of the walk is: a folder with its descriptor, or anything else.
+pub enum Entry {
+    /// An open folder and its metadata, from the descriptor.
+    Folder(OwnedFd, Meta),
+    /// Anything but a folder, with its metadata.
+    Other(Meta),
+}
+
+/// The entry at a mount point, with no link on its path. Its metadata is that of the mount on top. A
+/// file can be a mount point too, and it is never opened.
+pub fn entry_at_mount(path: &Path) -> Result<Entry, FsError> {
+    match open_dir_raw(path) {
+        Ok(folder) => folder_entry(folder),
+        Err(rustix::io::Errno::NOTDIR) => {
+            let (parent, name) = split(path)?;
+            let stat = lstat_in(&open_dir(parent)?, name)?;
+            Ok(Entry::Other(Meta::new(&stat)))
+        }
+        Err(e) => Err(e.into()),
+    }
+}
+
+/// Opens the folder `path` below the open folder `root`, with no link on the path and no mount: the
+/// kernel refuses a mount that appeared after the list of the mounts was read. A kernel with no `openat2`
+/// cannot refuse one, so there only the list keeps the walk on its mount.
+pub fn folder_below(root: &OwnedFd, path: &Path) -> Result<Entry, FsError> {
+    let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC;
+    let resolve = ResolveFlags::NO_SYMLINKS | ResolveFlags::BENEATH;
+    let (root, mode) = (root.as_fd(), Mode::empty());
+    let opened = match open_by_kernel(root, path, flags, mode, resolve | ResolveFlags::NO_XDEV) {
+        Err(rustix::io::Errno::NOSYS) => open_by_steps(root, path, flags, mode, resolve),
+        opened => opened,
+    };
+    folder_entry(opened?)
+}
+
+fn folder_entry(folder: OwnedFd) -> Result<Entry, FsError> {
+    let meta = Meta::new(&rustix::fs::fstat(&folder)?);
+    Ok(Entry::Folder(folder, meta))
+}
+
+/// The metadata of an entry of an open folder. A link is not followed, and no automount starts.
+fn lstat_in(folder: &OwnedFd, name: &OsStr) -> rustix::io::Result<rustix::fs::Stat> {
+    let flags = AtFlags::SYMLINK_NOFOLLOW | AtFlags::NO_AUTOMOUNT;
+    rustix::fs::statat(folder, name, flags)
+}
+
+/// The metadata of an entry of an open folder, or `None` when it is gone. A link is not followed.
+pub fn meta_in(folder: &OwnedFd, name: &OsStr) -> Result<Option<Meta>, FsError> {
+    meta(lstat_in(folder, name))
+}
+
+/// The names in the open folder, without `.` and `..`, in parts of at most `most` names. Each part is
+/// sorted and goes to `take` before the next one is read, so a folder of any size takes little memory.
+/// With each name goes whether the folder says that it is a folder. The listing ends when `take` gives
+/// false.
+pub fn list_parts(
+    folder: &OwnedFd,
+    most: usize,
+    mut take: impl FnMut(Vec<(OsString, bool)>) -> bool,
+) -> Result<(), FsError> {
+    let mut part = Vec::new();
+    for entry in Dir::read_from(folder)? {
+        let entry = entry?;
+        let name = OsStr::from_bytes(entry.file_name().to_bytes());
+        if name == "." || name == ".." {
+            continue;
+        }
+        part.push((
+            name.to_os_string(),
+            entry.file_type() == FileType::Directory,
+        ));
+        if part.len() >= most {
+            part.sort_unstable();
+            if !take(std::mem::take(&mut part)) {
+                return Ok(());
+            }
+        }
+    }
+    part.sort_unstable();
+    take(part);
+    Ok(())
+}
+
+/// The metadata of a path and, for a link, its target. `None` when the path does not exist. No link on
+/// the path is followed, the last name included: a link in a folder before it is an error.
+pub fn look_no_links(path: &Path) -> Result<Option<(Meta, Option<PathBuf>)>, FsError> {
+    let (parent, name) = split(path)?;
+    let folder = match open_no_links(
+        CWD,
+        parent,
+        FOLDER_FLAGS,
+        Mode::empty(),
+        ResolveFlags::NO_SYMLINKS,
+    ) {
+        // The way for a kernel with no `openat2` does not take `O_PATH` for the last part.
+        Err(rustix::io::Errno::INVAL) => open_dir_raw(parent),
+        folder => folder,
+    };
+    let folder = match folder {
+        Ok(folder) => folder,
+        Err(e) if is_absent(e) => return Ok(None),
+        Err(e) => return Err(e.into()),
+    };
+    let Some(meta) = meta_in(&folder, name)? else {
+        return Ok(None);
+    };
+    if meta.kind != FileType::Symlink {
+        return Ok(Some((meta, None)));
+    }
+    match rustix::fs::readlinkat(&folder, name, Vec::new()) {
+        Ok(target) => {
+            let target = PathBuf::from(OsString::from_vec(target.into_bytes()));
+            Ok(Some((meta, Some(target))))
+        }
+        Err(e) if is_absent(e) => Ok(None),
+        Err(e) => Err(e.into()),
+    }
+}
+
 /// The path without links, or `None` when that cannot be told.
 pub fn resolve(path: &Path) -> Option<PathBuf> {
     std::fs::canonicalize(path).ok()
@@ -1119,6 +1241,12 @@ pub fn null_stdin() -> Result<(), FsError> {
     let null = std::fs::File::open("/dev/null")?;
     rustix::stdio::dup2_stdin(&null).map_err(io::Error::from)?;
     Ok(())
+}
+
+/// The bytes of `/proc/<whose>/mountinfo`: `self` for the mounts of this process, `1` for those of the
+/// target.
+pub fn mount_list(whose: &str) -> Result<Vec<u8>, FsError> {
+    Ok(std::fs::read(format!("/proc/{whose}/mountinfo"))?)
 }
 
 /// The text of `/proc/1/mountinfo`: the mounts of the target. Those of this process can be the ones of
