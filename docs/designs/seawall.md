@@ -1810,6 +1810,8 @@ A clean rebase of a pull request whose legs passed does not run them again.
 The merge queue runs every case on the merged tree.
 It takes the pass of the pull request instead only when every case ran there on exactly the same tree, less than 24 hours ago.
 The job `check` of the workflow `ci` follows the same rule.
+On a pull request, `check` asks for the plan of the range too, and runs every step when every part of the range runs.
+So a change that needs every part can give the merge queue both passes.
 Without a merge queue, a pull request runs every leg.
 The last job, `integration`, reports for every pull request and every entry of the merge queue, and fails unless each leg of the plan ran and passed or the workflow has a reason to skip them.
 It also fails when a case neither ran nor was left out with a reason.
@@ -2037,7 +2039,9 @@ Crate order, each depending only on those before it: `evidence`.
 *   `CONTRIBUTING.md` (Create): contribution terms.
 *   `deny.toml` (Create): allowed licenses.
 *   `.github/workflows/ci.yml` (Create): runs `scripts/check.sh` (build, unit tests and lint) on pull requests, in the merge queue and on pushes to `main`, on a GitHub-hosted runner, with sccache on the GitHub Actions cache.
-    A pull request runs only the steps and the Rust tests that the change can affect, the merge queue runs everything that did not already pass on the same tree, and a push to `main` only compiles, to fill the cache.
+    A pull request runs only the steps and the Rust tests that the change can affect.
+    When the change needs every part of the test range, the pull request runs everything, so that the merge queue can take its pass for both workflows.
+    The merge queue runs everything that did not already pass on the same tree, and a push to `main` only compiles, to fill the cache.
     Its jobs `helper-build` and `helper-sums` build the helper on Linux and fail when that build is wrong or missing (`scripts/helper-sums.sh`).
     Its jobs `helper-build-macos` and `helper-compare` build it on macOS and fail when the checksums differ.
     A missing macOS build is shown as not compared, and a merge does not wait for it.

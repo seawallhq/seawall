@@ -8,7 +8,8 @@
 #
 # Three sizes of a run:
 #   selected    only the steps and the Rust test programs that the changed files can affect. The default on a machine.
-#               With CI set, only SEAWALL_CHECK_SELECT=true asks for it, as ci.yml does for a pull request.
+#               With CI set, only SEAWALL_CHECK_SELECT=true asks for it. ci.yml does so for a pull request, but only
+#               when the workflow integration does not run every part of the range for the change.
 #   everything  every step and every test: SEAWALL_CHECK_SELECT=false, the merge queue, and any doubt. The merge queue
 #               does not start the script when the pull request passed with everything on the same tree (ci.yml).
 #   full        everything, and the full size of a Rust test that reads the variable SEAWALL_CHECK_ALL, such as the

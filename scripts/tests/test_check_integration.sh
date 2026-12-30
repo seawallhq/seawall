@@ -30,8 +30,9 @@
 # a git hook.
 # Then come a table for --result, one row for each way in which the legs or the plan can end, and one for --plan,
 # in a repository of its own with an origin, a stand-in gh and a stand-in xtask. The rules of the real xtask have their
-# tests in crates/xtask/src/range_plan.rs. Together, the legs of a plan have every machine and every group. Last comes a
-# table for --whole-pass, one row for each condition of the pass that the merge queue takes.
+# tests in crates/xtask/src/range_plan.rs. Together, the legs of a plan have every machine and every group. A small table
+# runs the step of ci.yml that asks --plan for the size of the job check. Last comes a table for --whole-pass, one row for
+# each condition of the pass that the merge queue takes.
 # shellcheck disable=SC2016 # The variables in single quotes are those of jq and of the stand-ins.
 set -uo pipefail
 
@@ -909,6 +910,47 @@ done
 for file in scripts/check.sh range/up.sh specs/a.tla crates/executor/src/a.rs; do
   plan "a change of $file, which the domain range cannot read" yes heavy "$divided" "$(commit_on "$main_2" "$file")" BEFORE_SHA=
 done
+
+# ---------------------------------------------------------------------------------------
+# The step "Choose the size of the check" of ci.yml, taken out of the workflow and run as GitHub runs it.
+awk '
+  /^      - / { step = ($0 == "      - name: Choose the size of the check"); run = 0; next }
+  step && run && /^          / { print substr($0, 11) }
+  step && $0 == "        run: |" { run = 1 }' "$root/.github/workflows/ci.yml" >"$tmp/size.sh"
+if [ ! -s "$tmp/size.sh" ]; then
+  echo "FAIL: ci.yml has no step Choose the size of the check"
+  failures=$((failures + 1))
+fi
+# size <name> <want: selected or everything> <head> [<env assignment> ...]: the event is that of plan, without an old
+# head. ANSWER replaces the script by a stand-in that prints this text and exits with ANSWER_EXIT.
+size() {
+  local name=$1 want=$2 head=$3 got=everything setting
+  shift 3
+  git -C "$planned" checkout -q --detach "$head" || exit 1
+  for setting in "$@"; do
+    [[ $setting != ANSWER=* ]] ||
+      printf '#!/usr/bin/env bash\nprintf "%%s\\n" "$ANSWER"\nexit "${ANSWER_EXIT:-0}"\n' >"$planned/scripts/check-integration.sh"
+  done
+  : >"$tmp/size.out"
+  (cd "$planned" && env PATH="$tmp/plan-bin:$PATH" GH_LOG="$tmp/gh.log" GH_REPO=o/real GH_TOKEN=x TOKEN_SEEN="$tmp/token" \
+    EVENT_NAME=pull_request BASE_REF=main BASE_SHA="$main_2" HEAD_SHA="$head" BEFORE_SHA= QUEUE=yes PICKED=every \
+    GITHUB_OUTPUT="$tmp/size.out" "$@" bash --noprofile --norc -eo pipefail "$tmp/size.sh") >"$tmp/size.log" 2>&1
+  git -C "$planned" checkout -q -- scripts/check-integration.sh || exit 1
+  [ "$(cat "$tmp/size.out")" != "select=true" ] || got=selected
+  if [ "$got" = "$want" ] && { [ "$got" = selected ] || [ ! -s "$tmp/size.out" ]; }; then
+    echo "ok: the size of the check for $name is $want"
+  else
+    echo "FAIL: the size of the check for $name is not $want, the output is '$(cat "$tmp/size.out")'"
+    sed 's/^/  | /' "$tmp/size.log"
+    failures=$((failures + 1))
+  fi
+}
+heavy="$(commit_on "$main_2" src/new.rs)"
+size "a change that needs every part" everything "$heavy"
+size "a change that needs some parts" selected "$heavy" PICKED=build
+size "a light change" selected "$(commit_on "$main_2" README.md)"
+size "a script that fails after its answer" everything "$heavy" ANSWER=whole=no ANSWER_EXIT=1
+size "a script that does not say" everything "$heavy" ANSWER=run=yes
 
 # ---------------------------------------------------------------------------------------
 # --whole-pass: the pass of the pull request for the merge queue. The stand-in gh gives the files of $tmp/pass.

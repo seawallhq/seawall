@@ -1,5 +1,6 @@
 # ci: runs scripts/check.sh (build, unit tests and lint) on every pull request and in the merge queue. On a pull
-# request, the script runs only what the change can affect (SEAWALL_CHECK_SELECT), and in the merge queue it runs
+# request, the script runs only what the change can affect (SEAWALL_CHECK_SELECT). When the workflow integration runs
+# every part of the range for the change, the script runs every step on the pull request too. In the merge queue it runs
 # every test. The one exception: when the pull request ran every step on exactly the same tree less than 24 hours ago
 # and passed, the queue takes that pass (scripts/check-integration.sh --whole-pass). On each push to main it only
 # compiles (see below). The workflow also builds the static helper on Linux and on macOS and compares the two.
@@ -290,11 +291,38 @@ jobs:
           npm ci --ignore-scripts --no-audit --no-fund
           npm audit signatures
 
+      # Asks the script that the job plan of integration.yml asks, with the same variables, so that both workflows follow
+      # one set of rules and neither waits for the other. Only a clear "whole=no" gives a selected run: after a failure,
+      # at the time limit or without that line, the output stays empty and the next step runs everything.
+      # Only this step and the next two use sccache, so the install steps never call it.
+      # SCCACHE_IGNORE_SERVER_IO_ERROR=1 compiles locally when the sccache server cannot start or answer.
+      - name: Choose the size of the check
+        id: size
+        if: github.event_name == 'pull_request'
+        continue-on-error: true
+        timeout-minutes: 10
+        env:
+          SCCACHE_GHA_ENABLED: "true"
+          RUSTC_WRAPPER: sccache
+          CARGO_INCREMENTAL: "0"
+          SCCACHE_IGNORE_SERVER_IO_ERROR: "1"
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
+          BASE_REF: ${{ github.event.pull_request.base.ref }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          BEFORE_SHA: ${{ github.event.action == 'synchronize' && github.event.before || '' }}
+          GH_REPO: ${{ github.repository }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          plan="$(scripts/check-integration.sh --plan)"
+          grep -E '^(run|reason|parts|whole)=' <<<"$plan"
+          if [ "$(grep '^whole=' <<<"$plan")" = "whole=no" ]; then
+            echo "select=true" >> "$GITHUB_OUTPUT"
+          fi
+
       # Only a clean PASS counts: a result with -dirty or tool-skips= fails the job, so a tool that failed
       # to install cannot pass as a tool skip. A push to main ends with COMPILED in place of PASS, and no other run
       # may. A tag is a push too, so the condition names the branch.
-      # Only this step and the next one use sccache, so the install steps never call it.
-      # SCCACHE_IGNORE_SERVER_IO_ERROR=1 compiles locally when the sccache server cannot start or answer.
       - name: Run scripts/check.sh
         id: check
         if: steps.pass.outputs.run == ''
@@ -304,7 +332,7 @@ jobs:
           CARGO_INCREMENTAL: "0"
           SCCACHE_IGNORE_SERVER_IO_ERROR: "1"
           SEAWALL_CHECK_ALL: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/') }}
-          SEAWALL_CHECK_SELECT: ${{ github.event_name == 'pull_request' }}
+          SEAWALL_CHECK_SELECT: ${{ steps.size.outputs.select == 'true' }}
           SEAWALL_CHECK_COMPILE_ONLY: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
         run: |
           python3 --version
