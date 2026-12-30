@@ -2515,7 +2515,7 @@ It also refuses a line whose check has an explanation or does not exist.
 The list can only get shorter: `tests/explanation_tests.rs` refuses an id that a frozen copy of the first list does not have.
 The same tests hold every built-in explanation to the wording rules, which "Explain a check" of [CONTRIBUTING.md](../../CONTRIBUTING.md) gives.
 No test can tell whether a text says more than its check reads, so each text has a review too.
-No program shows the explanations yet.
+The page of `seawall web` shows the explanations.
 
 The comparisons are a general closed list.
 Facts arrive normalised, so no comparison parses a file:

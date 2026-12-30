@@ -32,7 +32,7 @@ Only the maintainer tool `seawall-data` of [crates/data-tool](../data-tool/READM
     "Check format", "Profiles" and "Exit codes" of the design define what each part does.
     `Check::explanation` gives the explanation of a check in plain words.
     `Library::built_in` refuses a check that has no explanation and no line in [checks-library/explanation-missing.txt](../../checks-library/explanation-missing.txt).
-    No program shows the explanations yet.
+    The page of `seawall web` shows the explanations.
 *   [src/profile.rs](src/profile.rs): the form of a custom profile, and `ProfileError` with the reasons why one is not valid.
     "Custom profiles" of [docs/designs/check_library_profiles.md](../../docs/designs/check_library_profiles.md) gives the rules.
 *   [src/format.rs](src/format.rs): the area-file format and its refusals, and `FormatError`.
