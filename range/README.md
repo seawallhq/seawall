@@ -323,7 +323,7 @@ The cases, in order:
 | `detect` | Each check that `plants.toml` plants for a distribution is `finding` on its planted machine and `clean` on its clean one, in the profile `strict`. The plants of variants are not part of it |
 | `default-expected` | Every check on each `default` machine has the state of `checks-library/expected/<distribution>.toml`. A failure names the differences of every machine |
 | `one-call` | One check of a default machine makes exactly one connection to `seawall-check.socket`, and the journal has the two lines of that call |
-| `time` | A `strict` check of `debian-planted` takes at most 120 seconds and makes exactly one connection to `seawall-check.socket` |
+| `time` | A `strict` check of `debian-planted` takes at most 120 seconds and makes exactly one connection to `seawall-check.socket`. The case prints the time, and the lines and bytes that the run wrote to the record |
 | `check` | `ssh-password-login`, `default-account-unlocked` and `management-port-public` are `finding` on each planted machine |
 | `fix-closes` | The fix of each of those checks on each planted machine, approved with the range's approver key, ends `applied`, and the check is then `clean` |
 | `reverse` | The reverse of each of those plans ends `reversed`, and the fact equals its value before the plan |

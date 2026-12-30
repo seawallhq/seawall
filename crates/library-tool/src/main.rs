@@ -11,10 +11,15 @@
 //!
 //! `seawall-library import-stig` writes the mapping of a DISA STIG to standard output, with every rule
 //! `unreviewed`, from the XCCDF file that DISA publishes (`import_stig.rs`).
+//!
+//! `seawall-library record-sample` writes a synthetic record of a chosen size, to measure `seawall status`
+//! (`record_sample.rs`).
 
 mod fixture;
 mod import_stig;
+mod record_sample;
 
+use std::fmt::Display;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -22,7 +27,7 @@ use std::process::ExitCode;
 use checks::Library;
 use checks::plants::{Action, Password, Plants, Role, Verb};
 
-const USAGE: &str = "usage: seawall-library plants <machine> [<variant>] | seawall-library advisories-fixture --machines <file> --out <folder> [--data-time <time>] [--empty] | seawall-library import-stig <xccdf file> --version <V1R6> --source-url <url> --source-sha256 <hex>";
+const USAGE: &str = "usage: seawall-library plants <machine> [<variant>] | seawall-library advisories-fixture --machines <file> --out <folder> [--data-time <time>] [--empty] | seawall-library import-stig <xccdf file> --version <V1R6> --source-url <url> --source-sha256 <hex> | seawall-library record-sample --bytes <n> --out <folder>";
 
 /// The options of every apt-get call: those of range/provision.sh, and --no-install-recommends.
 /// Recommended packages would make a planted machine install two to four times as many packages,
@@ -46,6 +51,10 @@ fn main() -> ExitCode {
         },
         [command, rest @ ..] if command == "import-stig" => match import_stig_options(rest) {
             Some(options) => import_stig::run(&options),
+            None => return usage(),
+        },
+        [command, rest @ ..] if command == "record-sample" => match record_sample_options(rest) {
+            Some(options) => record_sample::run(&options),
             None => return usage(),
         },
         _ => return usage(),
@@ -125,6 +134,42 @@ fn import_stig_options(args: &[String]) -> Option<import_stig::Options<'_>> {
         version: version?,
         source_url: source_url?,
         source_sha256: source_sha256?,
+    })
+}
+
+/// The options of record-sample, in any order and each once. `None` for wrong ones.
+fn record_sample_options(args: &[String]) -> Option<record_sample::Options<'_>> {
+    let (mut bytes, mut out) = (None, None);
+    let mut args = args.iter();
+    while let Some(arg) = args.next() {
+        let slot = match arg.as_str() {
+            "--bytes" => &mut bytes,
+            "--out" => &mut out,
+            _ => return None,
+        };
+        let value = args.next().filter(|value| !value.starts_with("--"))?;
+        if slot.replace(value.as_str()).is_some() {
+            return None;
+        }
+    }
+    Some(record_sample::Options {
+        bytes: bytes?,
+        out: out?,
+    })
+}
+
+/// Makes the folder `out` and fills it. After an error of `fill`, the folder is gone again. `what`
+/// names the content in the reason.
+fn fill_new_folder<T, E: Display>(
+    out: &Path,
+    what: &str,
+    fill: impl FnOnce() -> Result<T, E>,
+) -> Result<T, String> {
+    // It refuses every path that exists, so only the folder of this run is ever removed below.
+    std::fs::create_dir(out).map_err(|e| format!("the folder --out: {e}"))?;
+    fill().map_err(|error| match std::fs::remove_dir_all(out) {
+        Ok(()) => format!("writing {what}: {error}"),
+        Err(why) => format!("writing {what}: {error}. The unfinished folder stays: {why}"),
     })
 }
 
