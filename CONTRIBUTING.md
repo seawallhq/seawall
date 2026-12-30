@@ -241,7 +241,7 @@ When your crate reads a new file outside its folder, add the path to a row of th
     cargo test --locked -p xtask each_file_that_a_crate_reads_has_a_rule
     ```
 
-The test finds a path that stands in one string. It cannot find a path that the code puts together from parts, such as a loop over `crates/`. Add the row for such a path yourself. If it is missing, the pull request passes without the test, and the merge queue runs it.
+The test finds a path that stands in one string. It cannot find a path that the code puts together from parts, such as a loop over `crates/`. Add the row for such a path yourself. If it is missing, the pull request can pass without the test, and the merge queue runs it.
 
 A changed file that no rule names runs everything. The output then has a line that starts with `check.sh: runs everything:`.
 

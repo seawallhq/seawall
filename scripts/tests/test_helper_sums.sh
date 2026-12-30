@@ -201,9 +201,9 @@ copies="$(grep -vE '^ *#' "$root/.github/workflows/copies.yml")"
   fail "copies.yml has other permissions: $(permissions "$copies")"
 # The full run, of the daily run and of a release. Without it, both would leave out what a pull request does.
 has "ci.yml, check" "$(job "$ci" check)" "          SEAWALL_CHECK_ALL: \${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/') }}"
-# Only a pull request selects, so the merge queue runs everything. A tag is a push too, so the run that only compiles
-# names the branch.
-has "ci.yml, check" "$(job "$ci" check)" "          SEAWALL_CHECK_SELECT: \${{ github.event_name == 'pull_request' }}"
+# Only a pull request asks for the size, so only a pull request selects, and the merge queue runs everything. A tag is a
+# push too, so the run that only compiles names the branch.
+has "ci.yml, check" "$(job "$ci" check)" "          SEAWALL_CHECK_SELECT: \${{ steps.size.outputs.select == 'true' }}"
 has "ci.yml, check" "$(job "$ci" check)" "          SEAWALL_CHECK_COMPILE_ONLY: \${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}"
 integration="$(grep -vE '^ *#' "$root/.github/workflows/integration.yml")"
 has "integration.yml, range" "$(job "$integration" range)" "          SEAWALL_CHECK_ALL: \${{ github.event_name != 'pull_request' && github.event_name != 'merge_group' }}"
@@ -232,10 +232,26 @@ check="$(job "$ci" check)"
   fail "ci.yml, check has no step pass"
 [ "$(grep -A2 -- "- name: Look for the pass of the pull request" <<<"$check" | tail -n 1)" = \
   "        if: github.event_name == 'merge_group'" ] || fail "ci.yml looks for a pass outside the merge queue"
-# Without a pass, no step is left out. Every step after the two first ones has the condition, or is the last one,
-# which runs on a pull request only.
+# step_of <job text> <step name>: the lines of one step.
+step_of() { printf '%s\n' "$1" | awk -v name="      - name: $2" '/^      - / { on = ($0 == name) } on'; }
+# variables <step text>: its variables, without those of sccache, which change no result.
+variables() {
+  sed -n '/^        env:$/,/^        run:/p' <<<"$1" | grep '^          ' |
+    grep -vE '^ *(SCCACHE_GHA_ENABLED|RUSTC_WRAPPER|CARGO_INCREMENTAL|SCCACHE_IGNORE_SERVER_IO_ERROR):'
+}
+# The size comes from the plan of the workflow integration, so both must ask with the same variables. A step that
+# fails must not fail the job, which then runs everything.
+size="$(step_of "$check" "Choose the size of the check")"
+has "ci.yml, the size of the check" "$size" "        id: size"
+has "ci.yml, the size of the check" "$size" "        if: github.event_name == 'pull_request'"
+has "ci.yml, the size of the check" "$size" "        continue-on-error: true"
+want="$(variables "$(step_of "$(job "$integration" plan)" "Choose the legs")" | grep -v '^ *QUEUE_REF:')"
+[ -n "$want" ] && [ "$(variables "$size")" = "$want" ] ||
+  fail "ci.yml asks for the size of the check with other variables than integration.yml: $(variables "$size")"
+# Without a pass, no step is left out. Every step has the condition but these four: the checkout, the search for the
+# pass, and the two that run on a pull request only, which are the size and the last one.
 steps="$(grep -cE '^      - ' <<<"$check")"
-[ "$(grep -cxF "        if: steps.pass.outputs.run == ''" <<<"$check")" = "$((steps - 3))" ] ||
+[ "$(grep -cxF "        if: steps.pass.outputs.run == ''" <<<"$check")" = "$((steps - 4))" ] ||
   fail "ci.yml, check has a step with another condition than the pass"
 whole="$(job "$ci" whole)"
 has "ci.yml, whole" "$whole" "    needs: check"
