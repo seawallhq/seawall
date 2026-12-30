@@ -5,17 +5,17 @@
 //! copy of the tree, and runs the checks and the fixes through them ([`inspect`], [`fixes`],
 //! [`expected`], [`tools`]). It talks to the machines over SSH, with the keys and the pinned host
 //! keys of the run folder. The fix cases and `refused-forced` read each fact and `pending` as
-//! `seawall-read` over SSH, and `guard-reverse`, `firewall-persist`, `firewall-reload`,
+//! `seawall-read` over SSH, and `guard-reverse`, the firewall cases,
 //! `state-kinds` and `by-hand` apply their steps as `seawall-write`. Only `helper-checksum`, `signed-plans`,
-//! `hardware-keys-only`, `one-call`, `time`, `firewall-persist`, `firewall-reload`, `state-kinds`,
+//! `hardware-keys-only`, `one-call`, `time`, the firewall cases, `state-kinds`,
 //! `by-hand`, `decline`, `check-service`, `validation`, `setup`, `feed-service` and the three cases of [`way_in`] use the admin channel,
 //! the QEMU guest agent of [`agent`].
 //! `helper-checksum` changes the helper of a clean machine through it and puts the first file back. The next
 //! four and `state-kinds` read machine state through it,
-//! and `hardware-keys-only` also changes the approvers file through it. `firewall-persist` restarts its machines through it and changes an
-//! nftables table while the helper reads the rules. After a failure, it also reads the state of its
+//! and `hardware-keys-only` also changes the approvers file through it. `firewall-persist` restarts its machines through it, and `firewall-reads` changes an
+//! nftables table while the helper reads the rules. After a failure, both also read the state of their
 //! machine through it, and then the state of the processors from QEMU ([`qmp`]) and the last console
-//! lines ([`console`]). `firewall-reload` runs its script through the admin channel. `by-hand` runs the
+//! lines ([`console`]). The three cases of [`fixes::Reloads`] run their script through the admin channel. `by-hand` runs the
 //! commands that `seawall fix manual` prints through it, and restarts and reads its machines as
 //! `firewall-persist` does. `decline` runs them through it too. After a failed case, the program also reads the state of the apt jobs of the
 //! default machines through that channel. The cases, in the order of [`CASES`]:
@@ -25,7 +25,8 @@
 //! *   `default-expected` and `one-call` on the default machines, and `time` on the planted Debian
 //!     machine ([`expected`]).
 //! *   The fix cases `check`, `fix-closes`, `reverse`, `decline`, `health-fails`,
-//!     `guard-reverse`, `firewall-persist`, `firewall-reload`, `state-kinds` and `by-hand` ([`fixes`]).
+//!     `guard-reverse`, `firewall-persist`, `firewall-reads`, `firewall-reload-idle`,
+//!     `firewall-reload-busy`, `firewall-load-tables`, `state-kinds` and `by-hand` ([`fixes`]).
 //! *   `way-in`, `way-in-cut` and `way-in-old`: the sockets of the way in, a connection that breaks,
 //!     and the way in of an earlier version ([`way_in`]).
 //! *   `check-service`: the values, the refusals and the rights of the services that read the facts
@@ -127,7 +128,7 @@ use tools::{Distribution, Role};
 mod cases;
 
 /// The cases of the program, in the order that a run without `--case` runs them.
-const CASES: [&str; 31] = [
+const CASES: [&str; 34] = [
     "build",
     "full-check",
     "clean-target",
@@ -145,7 +146,10 @@ const CASES: [&str; 31] = [
     "health-fails",
     "guard-reverse",
     "firewall-persist",
-    "firewall-reload",
+    "firewall-reads",
+    "firewall-reload-idle",
+    "firewall-reload-busy",
+    "firewall-load-tables",
     "state-kinds",
     "by-hand",
     "way-in",
@@ -163,9 +167,12 @@ const CASES: [&str; 31] = [
 
 /// The cases of `--group restarts`: they restart a planted machine, reload its firewall or cut its way in.
 /// They need the planted machines only and no gateway.
-const RESTARTS: [&str; 5] = [
+const RESTARTS: [&str; 8] = [
     "firewall-persist",
-    "firewall-reload",
+    "firewall-reads",
+    "firewall-reload-idle",
+    "firewall-reload-busy",
+    "firewall-load-tables",
     "by-hand",
     "way-in-cut",
     "way-in-old",
@@ -1429,6 +1436,7 @@ mod linux {
 
     use super::agent::Agent;
     use super::connect::{self, Pin};
+    use super::fixes::Reloads;
     use super::tools::{Ctx, Outcome, Role};
     use super::{
         APT_UNITS, Account, Args, CallRecord, LOCKED, OBJECT, ObjectState, PlanBlock, Snapshot,
@@ -2148,7 +2156,10 @@ mod linux {
             "health-fails" => fixes::linux::health_fails(ctx).await,
             "guard-reverse" => fixes::linux::guard_reverse(ctx).await,
             "firewall-persist" => fixes::linux::firewall_persist(ctx).await,
-            "firewall-reload" => fixes::linux::firewall_reload(ctx).await,
+            "firewall-reads" => fixes::linux::firewall_reads(ctx).await,
+            "firewall-reload-idle" => fixes::linux::firewall_reload(ctx, Reloads::Idle).await,
+            "firewall-reload-busy" => fixes::linux::firewall_reload(ctx, Reloads::Busy).await,
+            "firewall-load-tables" => fixes::linux::firewall_reload(ctx, Reloads::LoadTables).await,
             "state-kinds" => fixes::linux::state_kinds(ctx).await,
             "by-hand" => fixes::linux::by_hand(ctx).await,
             "way-in" => way_in::linux::way_in(ctx).await,
@@ -2760,7 +2771,10 @@ mod tests {
                 "health-fails",
                 "guard-reverse",
                 "firewall-persist",
-                "firewall-reload",
+                "firewall-reads",
+                "firewall-reload-idle",
+                "firewall-reload-busy",
+                "firewall-load-tables",
                 "state-kinds",
                 "by-hand",
                 "way-in",
@@ -2809,7 +2823,10 @@ mod tests {
         for case in [
             "guard-reverse",
             "firewall-persist",
-            "firewall-reload",
+            "firewall-reads",
+            "firewall-reload-idle",
+            "firewall-reload-busy",
+            "firewall-load-tables",
             "state-kinds",
             "by-hand",
             "way-in",

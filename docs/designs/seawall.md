@@ -1784,13 +1784,13 @@ The range host gets the package lists of the dated snapshot once for all machine
 Each machine also has an admin channel: the QEMU guest agent, on a Unix socket of the range host, through which the cases `signed-plans`, `hardware-keys-only`, `one-call`, `time` and `state-kinds` of the Rust range test read machine state without SSH, so that no SSH or sudo fix cuts them off.
 `hardware-keys-only` also changes the approvers file through it.
 `helper-checksum` changes the helper of a clean machine through it and puts the first file back.
-The cases `firewall-reload`, `way-in`, `way-in-cut`, `way-in-old` and `check-service` run their scripts through it.
-`firewall-persist` restarts its machines, runs `systemctl` and changes a table through it.
+The cases `firewall-reload-idle`, `firewall-reload-busy`, `firewall-load-tables`, `way-in`, `way-in-cut`, `way-in-old` and `check-service` run their scripts through it.
+`firewall-persist` restarts its machines and runs `systemctl` through it, and `firewall-reads` changes a table through it.
 `by-hand` runs the commands of `seawall fix manual` through it, and reads and reboots its machines through it.
 `decline` runs those commands through it too.
 `validation` asks about its port, reads the SSH log, reboots its planted machines and puts them back through it.
 `setup` and `feed-service` send their files and run their scripts through it.
-After a failure, `firewall-persist` and `by-hand` also read the state of their machine through it.
+After a failure, `firewall-persist`, `firewall-reads` and `by-hand` also read the state of their machine through it.
 After a failed case, the range test also reads the state of the apt jobs of the `default` machines through it.
 The other cases read state over SSH, as the tool does.
 [range/README.md](../../range/README.md) describes the range host, the scripts and what is planted where.

@@ -1,6 +1,6 @@
 //! The fix cases: `check`, `fix-closes`, `reverse`, `decline`, `health-fails`, `guard-reverse`,
-//! `firewall-persist`, `firewall-reload`, `state-kinds` and `by-hand`. They plan, approve and reverse the fixes of the three checks of
-//! [`REVERSIBLE`] on the planted machines, through the gateway and the executor of the tree, and
+//! `firewall-persist`, `firewall-reads`, the three cases of [`Reloads`], `state-kinds` and `by-hand`.
+//! They plan, approve and reverse the fixes of the three checks of [`REVERSIBLE`] on the planted machines, through the gateway and the executor of the tree, and
 //! read each fact as `seawall-read` over SSH, as the tool sees it. The assertions on the JSON and
 //! the guard plan blocks are portable, with unit tests. The cases are Linux only, as the range is.
 
@@ -265,8 +265,8 @@ pub fn guard_blocks(
 /// rule that is gone after the restart was not reversed by the timer.
 pub const PERSIST_DELAY: u64 = 600;
 
-/// The block of `firewall-persist`: `firewall_restrict_port 8080 10.0.0.0/8` with the guard delay
-/// [`PERSIST_DELAY`].
+/// The block of `firewall-persist`, `firewall-reads` and the cases of [`Reloads`]:
+/// `firewall_restrict_port 8080 10.0.0.0/8` with the guard delay [`PERSIST_DELAY`].
 pub fn persist_block(machine: &str, host_key: &str, plan_id: &str, not_after: u64) -> PlanBlock {
     with_recipe(PlanBlock {
         target: machine.to_string(),
@@ -837,8 +837,95 @@ pub fn apply_words(block: &PlanBlock) -> String {
     words.join(" ")
 }
 
-/// The script of `firewall-reload`, which runs on the machine. Its text says what it does.
+/// The script of the cases of [`Reloads`], which runs on the machine. Its text says what it does.
 pub const RELOAD_SCRIPT: &str = include_str!("reload.py");
+
+/// The cases that run [`RELOAD_SCRIPT`]. Each one runs one part of it and needs no other one, so they can
+/// run on different machines.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Reloads {
+    /// `firewall-reload-idle`: reloads and restarts of `nftables.service` on an idle machine.
+    Idle,
+    /// `firewall-reload-busy`: the same with more busy loops than processors.
+    Busy,
+    /// `firewall-load-tables`: runs of `load-tables`, and then the faults of a load.
+    LoadTables,
+}
+
+impl Reloads {
+    #[cfg(test)]
+    pub const ALL: [Reloads; 3] = [Reloads::Idle, Reloads::Busy, Reloads::LoadTables];
+
+    /// The name of the case.
+    pub fn case(self) -> &'static str {
+        match self {
+            Reloads::Idle => "firewall-reload-idle",
+            Reloads::Busy => "firewall-reload-busy",
+            Reloads::LoadTables => "firewall-load-tables",
+        }
+    }
+
+    /// The word for its part in [`RELOAD_SCRIPT`].
+    pub fn part(self) -> &'static str {
+        match self {
+            Reloads::Idle => "idle",
+            Reloads::Busy => "busy",
+            Reloads::LoadTables => "load-tables",
+        }
+    }
+
+    /// What the script must report on each machine, in order: the start of the line of each phase, with its
+    /// rounds, and the line of each fault. The script has the same list, so a round or a fault that is lost
+    /// there fails a test and the case. The control comes first in each case.
+    pub fn plan(self) -> &'static [&'static str] {
+        match self {
+            Reloads::Idle => &[
+                "control rounds=20",
+                "idle reload rounds=300",
+                "idle restart rounds=40",
+            ],
+            Reloads::Busy => &[
+                "control rounds=20",
+                "load reload rounds=300",
+                "load restart rounds=40",
+            ],
+            Reloads::LoadTables => &[
+                "control rounds=20",
+                "load-tables rounds=2000",
+                "bad file ok",
+                "include ok",
+                "missing helper ok",
+                "held lock ok",
+                "operator drop in ok",
+                "old drop in alone ok",
+                "second command ok",
+                "operator path ok",
+                "relative include ok",
+                "wrong rights ok",
+                "changed rules ok",
+            ],
+        }
+    }
+
+    /// Checks that the lines of a script that passed have every phase and fault of the plan, once and in
+    /// order. Its other lines are what it saw in a fault.
+    pub fn went_through(self, lines: &[String]) -> Result<(), String> {
+        let done: Vec<&str> = lines
+            .iter()
+            .filter_map(|line| match line.split_once(" connections=") {
+                Some((phase, _)) => Some(phase),
+                None => line.ends_with(" ok").then_some(line.as_str()),
+            })
+            .collect();
+        if done == self.plan() {
+            return Ok(());
+        }
+        Err(format!(
+            "the script went through {done:?}, not {:?}",
+            self.plan()
+        ))
+    }
+}
 
 /// What the unit of [`RELOAD_SCRIPT`] came to. `unit` is the output of `systemctl show -p SubState -p
 /// Result`, and `result` the text of the result file, which is empty when there is none. `None` while
@@ -900,7 +987,7 @@ pub mod linux {
     use super::{
         BY_HAND_FILES, BY_HAND_LEFT, GUARD_DELAY, KIND_FOLDERS, LOCK, NETWORK_SERVICES,
         PERSIST_DELAY, READ_LIMIT, READ_RUNS, READ_SCRIPT, READS_PER_RUN, RELOAD_SCRIPT,
-        REVERSIBLE, ReadCounts, STAND_IN, STAND_IN_UNIT, all_of, apply_words, boot_id,
+        REVERSIBLE, ReadCounts, Reloads, STAND_IN, STAND_IN_UNIT, all_of, apply_words, boot_id,
         by_hand_answer, by_hand_blocks, calls_of_another_kind, came_before_the_network, cancel_of,
         diagnose, ended, fact_of, first_start_drop_in, first_start_file, guard_blocks, guard_ids,
         health_timeout, kind_blocks, line_state, lists, not_changed_since, persist_block,
@@ -1564,7 +1651,7 @@ pub mod linux {
         Ok(run.stdout)
     }
 
-    /// The check whose fact `firewall-persist` and `firewall-reload` read.
+    /// The check whose fact the firewall cases read.
     const PORT_CHECK: &str = "management-port-public";
 
     const BOOT_UNIT: &str = "seawall-firewall.service";
@@ -1590,7 +1677,7 @@ pub mod linux {
         format!("/etc/systemd/system/{service}.d")
     }
 
-    /// How long the scripts of `firewall-reload` may take on all machines together. It is longer than
+    /// How long the scripts of one case of [`Reloads`] may take on all machines together. It is longer than
     /// [`RELOAD_LIMIT`], after which systemd ends a script.
     const RELOAD_DEADLINE: Duration = Duration::from_secs(17 * 60);
 
@@ -1606,8 +1693,7 @@ pub mod linux {
     const RELOAD_FILE: &str = "/var/lib/seawall-range/reload.py";
     const RELOAD_RESULT: &str = "/var/lib/seawall-range/reload.result";
 
-    /// One planted machine of `decline`, `firewall-persist`, `firewall-reload`, `state-kinds` or
-    /// `by-hand`, or one machine of `validation`.
+    /// One planted machine of `decline`, a firewall case, `state-kinds` or `by-hand`, or one machine of `validation`.
     pub(crate) struct Persist<'a> {
         /// The name of the case, for its lines in the log.
         case: &'static str,
@@ -1779,7 +1865,8 @@ pub mod linux {
                 }
             }
             println!(
-                "range-test: firewall-persist: {}: {counts}, in {} seconds",
+                "range-test: {}: {}: {counts}, in {} seconds",
+                self.case,
                 self.machine,
                 start.elapsed().as_secs()
             );
@@ -2078,7 +2165,6 @@ pub mod linux {
                 self.systemctl(verb, NFTABLES).await?;
                 self.is_restricted(id, &when).await?;
             }
-            self.reads_beside_changes(id).await?;
             self.starts_beside_a_conflict(id).await?;
 
             self.at("a restart of the unit with a bad file");
@@ -2133,8 +2219,36 @@ pub mod linux {
             self.reader.not_pending(self.machine, id).await
         }
 
-        /// A confirmed rule, then the start of [`RELOAD_SCRIPT`] with its table.
-        async fn start_reloads(&self, approver: &PrivateKey, id: &str) -> Result<(), String> {
+        /// The steps of `firewall-reads` on this machine: a confirmed rule, [`Persist::reads_beside_changes`]
+        /// and the reverse. The port reads as open before and after, so a read can tell the two apart.
+        async fn read_steps(&self, approver: &PrivateKey) -> Result<(), String> {
+            let tables = self.set_plants_aside().await?;
+            let stop = format!("the stop of {NFTABLES}");
+            self.at(&stop);
+            self.systemctl("stop", NFTABLES).await?;
+            self.is_open(&format!("after {stop}")).await?;
+            let plan_id = plan_id("reads");
+            let id = plan_id.as_str();
+            self.apply(approver, id).await?;
+            self.at("the confirm");
+            self.done(&format!("confirm {id}"), None).await?;
+            self.is_restricted(id, "after the confirm").await?;
+            self.reads_beside_changes(id).await?;
+            self.at("the reverse");
+            self.done(&format!("reverse {id}"), None).await?;
+            self.is_open("after the reverse").await?;
+            self.no_table_file("after the reverse").await?;
+            self.reader.not_pending(self.machine, id).await?;
+            self.put_plants_back(&tables).await
+        }
+
+        /// A confirmed rule, then the start of [`RELOAD_SCRIPT`] with its part and its table.
+        async fn start_reloads(
+            &self,
+            approver: &PrivateKey,
+            part: Reloads,
+            id: &str,
+        ) -> Result<(), String> {
             self.apply(approver, id).await?;
             self.done(&format!("confirm {id}"), None).await?;
             self.is_restricted(id, "after the confirm").await?;
@@ -2151,6 +2265,7 @@ pub mod linux {
                     RELOAD_LIMIT,
                     "/usr/bin/python3",
                     RELOAD_FILE,
+                    part.part(),
                     &table,
                     RELOAD_RESULT,
                 ],
@@ -2165,8 +2280,8 @@ pub mod linux {
             Ok(String::from_utf8_lossy(&run.stdout).into_owned())
         }
 
-        /// Whether the script passed. `false` while it runs.
-        async fn reloads_passed(&self) -> Result<bool, String> {
+        /// Whether the script passed, with every phase and fault of its part. `false` while it runs.
+        async fn reloads_passed(&self, part: Reloads) -> Result<bool, String> {
             // The state comes first, so the file of a script that ended is complete.
             let show = ["show", "-p", "SubState", "-p", "Result", RELOAD_UNIT];
             let unit = self.root("/usr/bin/systemctl", &show).await?;
@@ -2174,7 +2289,11 @@ pub mod linux {
             let lines = reload_result(&shown(&unit), &result)
                 .map_err(|e| format!("{}: {e}", self.machine))?;
             for line in lines.iter().flatten() {
-                println!("range-test: firewall-reload: {}: {line}", self.machine);
+                println!("range-test: {}: {}: {line}", self.case, self.machine);
+            }
+            if let Some(lines) = &lines {
+                part.went_through(lines)
+                    .map_err(|e| format!("{}: {e}", self.machine))?;
             }
             Ok(lines.is_some())
         }
@@ -2576,15 +2695,39 @@ pub mod linux {
     /// 10.0.0.0/8`, signed with the range's approver key and applied as `seawall-write` with a guard delay of
     /// 600 seconds. A restart before `confirm` removes the rule. After `confirm`, the rule outlasts a
     /// restart, where the boot unit loads it before the network services start, and a start, a
-    /// reload, a restart and a stop of `nftables.service`, and the helper reads it right while the
-    /// table is replaced. It also outlasts a restart with `nftables.service` and a firewall that
-    /// conflicts with it enabled, and that firewall starts.
+    /// reload, a restart and a stop of `nftables.service`. It also outlasts a restart with
+    /// `nftables.service` and a firewall that conflicts with it enabled, and that firewall starts.
     /// After `reverse` and a restart, neither the table nor its file nor its mark is left. The case
     /// sets the firewall plants of the machine aside and puts them back at its end. A failure on one
     /// machine does not stop the others. After a failure, the case
     /// prints the state of the machine: what its guest agent says, what QEMU says and its last console
     /// lines. The record holds no line of this case.
     pub async fn firewall_persist(ctx: &mut Ctx) -> Result<Outcome, String> {
+        on_each_planted(ctx, "firewall-persist", async |case, approver| {
+            case.steps(approver).await
+        })
+        .await
+    }
+
+    /// `firewall-reads`: on all planted machines at the same time, the step of `firewall-persist`, applied
+    /// and confirmed. The helper then reads the port right in 2000 reads while the table is replaced again
+    /// and again. After `reverse`, the port is open. The case sets the firewall plants aside and prints the
+    /// state after a failure as `firewall-persist` does, and restarts no machine. The record holds no line
+    /// of this case.
+    pub async fn firewall_reads(ctx: &mut Ctx) -> Result<Outcome, String> {
+        on_each_planted(ctx, "firewall-reads", async |case, approver| {
+            case.read_steps(approver).await
+        })
+        .await
+    }
+
+    /// Runs the steps on all planted machines at the same time, each with its port open before. After a
+    /// failure, it prints the state of that machine.
+    async fn on_each_planted(
+        ctx: &Ctx,
+        name: &'static str,
+        steps: impl AsyncFn(&Persist<'_>, &PrivateKey) -> Result<(), String>,
+    ) -> Result<Outcome, String> {
         let reader = Reader::new(ctx)?;
         let write_key = load_key(&ctx.run, Account::Write)?;
         let path = ctx.path("approver_ed25519");
@@ -2593,7 +2736,17 @@ pub mod linux {
         let machines = planted(ctx);
         let run = ctx.run.as_path();
         let on_each = machines.iter().map(async |(machine, _)| {
-            let result = persists_on(run, &reader, machine, &write_key, &approver).await;
+            let mut case = Persist::new(name, run, &reader, machine, &write_key)?;
+            let result = async {
+                case.starts_open().await?;
+                steps(&case, &approver).await
+            }
+            .await;
+            if let Err(e) = &result {
+                case.diagnose(e).await;
+            }
+            // An error names the machine and the step.
+            let result = result.map_err(|e| case.named(&e));
             if result.is_err() {
                 let mut lines = qmp::state_lines(run, machine, qmp::EXCHANGE).await;
                 lines.extend(console::last_lines(run, machine));
@@ -2607,34 +2760,14 @@ pub mod linux {
         Ok(Outcome::Done)
     }
 
-    /// The case on one planted machine. An error names the machine and the step.
-    async fn persists_on(
-        run: &Path,
-        reader: &Reader,
-        machine: &str,
-        write_key: &Arc<PrivateKey>,
-        approver: &PrivateKey,
-    ) -> Result<(), String> {
-        let mut case = Persist::new("firewall-persist", run, reader, machine, write_key)?;
-        let result = async {
-            case.starts_open().await?;
-            case.steps(approver).await
-        }
-        .await;
-        if let Err(e) = &result {
-            case.diagnose(e).await;
-        }
-        result.map_err(|e| case.named(&e))
-    }
-
-    /// `firewall-reload`: on each planted machine, `firewall_restrict_port 8080 10.0.0.0/8`, applied
-    /// and confirmed as in `firewall-persist`. Then [`RELOAD_SCRIPT`] runs on all machines at the same
-    /// time. No connection from an address outside the list may get through while `nftables.service`
-    /// reloads and restarts, and no read of `listening 8080` may give `allowed`. The script then plants
-    /// failures of a load, and the boot unit must be failed while the table is missing. The case tries
-    /// nothing a second time. It sets the firewall plants aside and puts them back at its end. The
-    /// record holds no line of this case.
-    pub async fn firewall_reload(ctx: &mut Ctx) -> Result<Outcome, String> {
+    /// A case of [`Reloads`]: on each planted machine, `firewall_restrict_port 8080 10.0.0.0/8`, applied
+    /// and confirmed as in `firewall-persist`. Then its part of [`RELOAD_SCRIPT`] runs on all machines at
+    /// the same time. No connection from an address outside the list may get through while
+    /// `nftables.service` reloads and restarts, or while `load-tables` runs, and no read of `listening
+    /// 8080` may give `allowed`. In `firewall-load-tables`, the script then plants failures of a load, and
+    /// the boot unit must be failed while the table is missing. The case tries nothing a second time. It
+    /// sets the firewall plants aside and puts them back at its end. The record holds no line of this case.
+    pub async fn firewall_reload(ctx: &mut Ctx, part: Reloads) -> Result<Outcome, String> {
         let reader = Reader::new(ctx)?;
         let write_key = load_key(&ctx.run, Account::Write)?;
         let path = ctx.path("approver_ed25519");
@@ -2644,21 +2777,21 @@ pub mod linux {
         let plan_id = plan_id("reload");
         let mut cases = Vec::new();
         for (machine, _) in &machines {
-            let mut case = Persist::new("firewall-reload", &ctx.run, &reader, machine, &write_key)?;
+            let mut case = Persist::new(part.case(), &ctx.run, &reader, machine, &write_key)?;
             case.starts_open().await?;
             let tables = case.set_plants_aside().await?;
             cases.push((case, tables));
         }
         let start = Instant::now();
         for (case, _) in &cases {
-            case.start_reloads(&approver, &plan_id).await?;
+            case.start_reloads(&approver, part, &plan_id).await?;
         }
         let mut running: Vec<&Persist> = cases.iter().map(|(case, _)| case).collect();
         while !running.is_empty() {
             tokio::time::sleep(RELOAD_POLL).await;
             let mut left = Vec::new();
             for case in running {
-                if !case.reloads_passed().await? {
+                if !case.reloads_passed(part).await? {
                     left.push(case);
                 }
             }
@@ -3324,6 +3457,92 @@ mod tests {
             assert!(error.contains(want), "{unit:?} {text:?}: {error}");
         }
         assert_eq!(so_far("a\nb\n"), "a; b");
+    }
+
+    /// Fault: the split of the reloads into cases loses a phase, a round or a fault, or runs one twice. The
+    /// list holds what the one script did before the split.
+    #[test]
+    fn the_reload_cases_hold_every_round_and_fault_once() {
+        let mut all: Vec<&str> = Vec::new();
+        for part in Reloads::ALL {
+            let (control, rest) = part.plan().split_first().unwrap();
+            // Each case shows by itself that it can see a gap.
+            assert_eq!(*control, "control rounds=20", "{part:?}");
+            all.extend(rest);
+        }
+        assert_eq!(
+            all,
+            [
+                "idle reload rounds=300",
+                "idle restart rounds=40",
+                "load reload rounds=300",
+                "load restart rounds=40",
+                "load-tables rounds=2000",
+                "bad file ok",
+                "include ok",
+                "missing helper ok",
+                "held lock ok",
+                "operator drop in ok",
+                "old drop in alone ok",
+                "second command ok",
+                "operator path ok",
+                "relative include ok",
+                "wrong rights ok",
+                "changed rules ok",
+            ]
+        );
+        assert_eq!(READS_PER_RUN * READ_RUNS, 2000);
+        for part in Reloads::ALL {
+            assert!(crate::RESTARTS.contains(&part.case()), "{part:?}");
+        }
+    }
+
+    /// Fault: the script does other rounds or faults than the case expects.
+    #[test]
+    fn the_reload_script_has_the_plan_of_each_case() {
+        for part in Reloads::ALL {
+            let out = std::process::Command::new("python3")
+                .args(["-I", "-c", RELOAD_SCRIPT, "--plan", part.part()])
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{out:?}");
+            let lines = String::from_utf8(out.stdout).unwrap();
+            assert_eq!(lines.lines().collect::<Vec<_>>(), part.plan(), "{part:?}");
+        }
+    }
+
+    /// Fault: a script that ends well without one of its phases or faults passes.
+    #[test]
+    fn a_reload_case_misses_a_lost_phase_or_fault() {
+        let reported = |plan: &[&str]| -> Vec<String> {
+            let mut lines = vec!["wrong rights, reload: port=allowed".to_string()];
+            lines.extend(plan.iter().map(|line| match line.contains(" rounds=") {
+                true => format!("{line} connections=9000 through=0 seconds=5"),
+                false => line.to_string(),
+            }));
+            lines
+        };
+        for part in Reloads::ALL {
+            let plan = part.plan();
+            assert_eq!(part.went_through(&reported(plan)), Ok(()));
+            for at in 0..plan.len() {
+                let mut fewer = plan.to_vec();
+                let lost = fewer.remove(at);
+                let error = part.went_through(&reported(&fewer)).unwrap_err();
+                assert!(error.contains(lost), "{error}");
+                let mut twice = plan.to_vec();
+                twice.insert(at, lost);
+                assert!(part.went_through(&reported(&twice)).is_err(), "{lost}");
+            }
+        }
+        let fewer = [
+            "control rounds=20",
+            "idle reload rounds=30",
+            "idle restart rounds=40",
+        ];
+        assert!(Reloads::Idle.went_through(&reported(&fewer)).is_err());
+        let other = reported(Reloads::Busy.plan());
+        assert!(Reloads::Idle.went_through(&other).is_err());
     }
 
     /// An agent that goes silent, as on a machine that goes down, ends neither the restart call nor a
