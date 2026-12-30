@@ -5,6 +5,7 @@ use std::fs;
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::UnixListener;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -1193,7 +1194,8 @@ fn the_list_follows_the_files() {
     );
 }
 
-/// The gateway is never asked about a kept fix that a page opened, so its undo command never comes.
+/// The gateway is never asked about a kept fix that a page opened, so its undo command never comes. Or the
+/// fix stays kept in the page or in the list after the gateway undid it and could not write that.
 #[test]
 fn an_opened_kept_fix_gets_its_undo_command() {
     let dir = TempDir::new();
@@ -1217,6 +1219,8 @@ fn an_opened_kept_fix_gets_its_undo_command() {
         ],
     );
     let listener = UnixListener::bind(&paths.socket).unwrap();
+    let undone = Arc::new(AtomicBool::new(false));
+    let is_undone = Arc::clone(&undone);
     // It ends with the test program.
     thread::spawn(move || {
         for stream in listener.incoming() {
@@ -1225,7 +1229,9 @@ fn an_opened_kept_fix_gets_its_undo_command() {
             for line in lines.map_while(Result::ok) {
                 let question: Value = serde_json::from_str(&line).unwrap();
                 let id = &question["plan_id"];
-                let answer = json!({"ok": true, "plan_id": id, "state": "applied"});
+                let undone = is_undone.load(Ordering::SeqCst);
+                let state = if undone { "reversed" } else { "applied" };
+                let answer = json!({"ok": true, "plan_id": id, "state": state});
                 let _ = writeln!(stream, "{answer}");
             }
         }
@@ -1234,16 +1240,20 @@ fn an_opened_kept_fix_gets_its_undo_command() {
     let limit = Duration::from_secs(40);
     let from = Instant::now();
     let mut version = follow.all()["version"].as_str().unwrap().to_string();
-    loop {
-        let answer = follow.ask(Ask::Fix(id.to_string()), limit).flatten();
-        let undo = answer.map_or(Value::Null, |answer| answer["undo"].clone());
-        if undo == "held" {
-            break;
+    for (key, wanted) in [("undo", "held"), ("state", "missed")] {
+        loop {
+            let answer = follow.ask(Ask::Fix(id.to_string()), limit).flatten();
+            let part = answer.map_or(Value::Null, |answer| answer[key].clone());
+            if part == wanted {
+                break;
+            }
+            assert!(from.elapsed() < limit, "{key}: {part}");
+            let news = follow.wait(&version, limit, || true).unwrap();
+            version = news["version"].as_str().unwrap().to_string();
         }
-        assert!(from.elapsed() < limit, "{undo}");
-        let news = follow.wait(&version, limit, || true).unwrap();
-        version = news["version"].as_str().unwrap().to_string();
+        undone.store(true, Ordering::SeqCst);
     }
+    assert_eq!(follow.all()["fixes"]["rows"][0]["state"], "missed");
 }
 
 /// An open panel keeps a command that the gateway refuses, because the page hears of no change.

@@ -156,7 +156,7 @@ The list has these groups, in this order:
 | Nobody knows the end | The fix started, and the record does not say how it ended. A fix whose undo failed is here too, because the change can still be on the server |
 | Runs now | Seawall makes the change now, or undoes it |
 | Waits for you, or Waits for an approver | The gateway holds the plan, and nobody has approved or declined it |
-| Not known | The gateway has not confirmed that a plan still waits, or that a started fix still runs |
+| Not known | The gateway has not confirmed that a plan still waits, or that a started fix still runs. Without a role, the page cannot ask it |
 | Kept | The change passed its tests and stays. Only the next check says whether the problem is gone |
 | Undone | The server has its old settings again |
 | Declined | An approver decided against the plan. Nothing changed |
@@ -191,10 +191,10 @@ Open the fix and follow the steps of the page in their order. Seawall allows no 
     *   `none` means that the server holds no saved state and no timer. This alone does not say how the fix ended.
     *   An error says nothing about the saved states. "[A lost folder of the names](../helper/install.md#a-lost-folder-of-the-names)" says how to repair it.
     *   If the plan is in the answer, the change can be on the server. If the fix has a timer, look again after the time that the page gives. If the answer still has the plan, an approver undoes the fix.
-2.  If the page names a reason that stopped Seawall, repair it.
+2.  If the page has the step "Repair what stopped Seawall", repair the cause that it names.
 3.  The last command, `seawall fix settle`, looks for the end and writes it into the record. It never applies a fix and never undoes one.
 
-After an undo that failed, the last command restarts the gateway. `seawall fix settle` does not take such a fix.
+After an undo that failed, the page shows the reason, and the last command restarts the gateway. `seawall fix settle` does not take such a fix.
 
 Never restart the gateway while the record is missing or incomplete. The gateway then starts without the lines that are gone. It can forget that somebody stopped it, and accept fixes again. [agents.md](agents.md#requests-and-responses) says how to bring the record back.
 
@@ -203,6 +203,8 @@ A restart also interrupts the fixes that run and drops every waiting plan. After
 "The record misses its end" is another case. The gateway knows an end, and writing it into the record failed. The disk can be full, or the record folder can be another one than before. The journal of `seawall-gatewayd` names the cause.
 
 Repair the cause first. Then take the next step on the page, because the gateway does not write the missing end by itself. The step is an undo by an approver, `seawall fix settle` or a restart of the gateway.
+
+The record can also miss the undo of a fix that was kept. The page learns of it only while somebody has the fix open. If the undo is over, the step on the page is `seawall check`, because no command writes that undo into the record. After a restart of the gateway, the page shows the fix as "Kept" again.
 
 ## Find the line of a fact
 

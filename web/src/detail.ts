@@ -250,8 +250,9 @@ export interface FixDetail extends FixRow {
   })[];
   /** Whether the gateway still takes the undo, for a fix that can be there. */
   readonly undo: "held" | "lost" | "not_known" | null;
-  /** The gateway knows an end that the record misses. It says which command can work, and never the end. */
-  readonly missed: { readonly undo: boolean; readonly settle: boolean } | null;
+  /** The gateway knows an end that the record misses. It says which command can work, and never the end.
+   * `kept`: the record has the fix as kept, and misses its undo. */
+  readonly missed: { readonly kept: boolean; readonly undo: boolean; readonly settle: boolean } | null;
   /** What comes before the settlement of an unknown end. */
   readonly first?: "nothing" | "undo" | "repair";
   /** The last earlier fix for the same check with a known end, on any server, when it was undone. */

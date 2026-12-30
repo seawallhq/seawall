@@ -74,12 +74,14 @@ The thread that owns the record makes this answer. It reads the lines of the val
 
 The thread that owns the record makes this answer too. [web/src/detail.ts](../../web/src/detail.ts) has the type of each field. These rules hold:
 
-*   `state` comes from the record. The gateway only confirms that a plan still waits or that a started fix still runs. A plan that it did not confirm has the state `maybe_waits`. A started fix has `maybe_runs` until an answer is sure, and `open` when nobody knows.
+*   `state` comes from the record. The gateway only confirms that a plan still waits or that a started fix still runs. A plan that it did not confirm has the state `maybe_waits`. A started fix has `maybe_runs` until an answer is sure, and `open` when the program asked and nobody knows.
 *   An answer of the gateway counts only for the line of the record that it was asked about. After a new line, the program asks again at once. Only `running` still counts for the next step of the same fix.
-*   With `missed`, the gateway knows an end that the record does not have. The answer says what a person can still do, and never which end it is.
+*   With `missed`, the gateway knows an end that the record does not have. The answer says what a person can still do, and never which end it is. `kept` in it says that the record has the fix as kept and misses its undo.
 *   `undo` says whether the gateway still takes `fix_reverse`: `held`, `lost` or `not_known`. It is null for a fix that nobody can undo that way now.
 *   For a fix with the state `unknown`, `first` says what comes before a `fix_settle`: `undo`, `repair` or `nothing`. It is `nothing` only after an undo that a person asked for.
 *   `by` in `ended` says who brought the last result: `person`, `seawall` or `found`. It comes from the line of that result. With `found`, Seawall looked for the end later, so an undo that began earlier can have changed nothing. Only `person` has a name in `who`.
+*   `reason` in `ended` says why Seawall found no end when it looked for it later. For a run that failed, it is the error of the executor and its detail. It can hold text of a server.
+*   `health` comes from the last run of the apply. A result that Seawall found later has no health checks.
 *   `before` is the last earlier fix for the same check with a known end, on any server. It is null when that fix was not undone.
 *   `asked`, `approved`, `declined`, `started`, `undo_started`, `ended` and each part of `health` have the `line` that they come from.
 *   With `unread`, the program cannot read the lines now. The state still counts.

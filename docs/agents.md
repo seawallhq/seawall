@@ -1843,7 +1843,8 @@ Every user who can read the record and the scope file gets them, also without a 
 The command connects to the gateway socket every 5 seconds, to see whether the gateway answers.
 If the record has a run without an end line, it also sends `status`, but only for a user with a role.
 For such a user, it also sends `plan_show` for each plan that waits or started, and for a kept fix that the page has open.
-One look asks about at most 100 plans.
+While the gateway names an undo that the record does not have, the command goes on with that kept fix.
+One look asks about at most 100 plans, first those that started, then those that the page has open, then the others.
 It sends no other operation, so the page starts no check of a server, approves and undoes no fix, and changes nothing.
 When a person asks for it, the command reads the whole record again.
 [page.md](page.md) is the guide for a person.

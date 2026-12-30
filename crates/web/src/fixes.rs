@@ -36,7 +36,8 @@ pub(crate) enum Shown {
     MaybeWaits,
     Running,
     Undoing,
-    /// It started, and the gateway knows an end that the record does not have.
+    /// The gateway knows an end that the record does not have: of a fix that started, or of the undo of a
+    /// kept fix.
     Missed,
     /// A step of it started, and the gateway has not said yet whether it still runs.
     MaybeRuns,
@@ -76,7 +77,12 @@ impl Shown {
             },
             PlanState::Unknown => Shown::Unknown,
             PlanState::ReverseFailed => Shown::UndoFailed,
-            PlanState::Applied => Shown::Kept,
+            // An undo runs although the gateway cannot write its lines. Only the gateway knows of it then.
+            PlanState::Applied => match said.flatten() {
+                Some(Says::Running) => Shown::Undoing,
+                Some(Says::Reversed | Says::ReverseFailed | Says::Unknown) => Shown::Missed,
+                _ => Shown::Kept,
+            },
             PlanState::Reversed => Shown::Undone,
             PlanState::Failed => Shown::NotApplied,
             PlanState::Declined => Shown::Declined,
@@ -135,8 +141,8 @@ fn said(plan: &Plan, live: &Live) -> Option<Option<Says>> {
     (runs || asked == now).then_some(says)
 }
 
-/// The plans that the program asks the gateway about, the most important first. `watched` are the plans
-/// that a page has open.
+/// The plans that the program asks the gateway about, the most important first: those that started, then
+/// those that a page has open (`watched`), then the others that wait.
 pub(crate) fn questions(view: &View, watched: &[String], now: u64) -> Vec<(String, About)> {
     let wanted = |plan: &Plan, about: &About| match about.why {
         Why::Waits => !parse_utc(&plan.expires).is_ok_and(|expires| expires <= now),
@@ -150,8 +156,14 @@ pub(crate) fn questions(view: &View, watched: &[String], now: u64) -> Vec<(Strin
         .map(|(plan, about)| (plan.id.clone(), about))
         .collect();
     // A stable sort, so the newest stay first.
-    questions.sort_by_key(|(_, about)| about.why == Why::Kept);
+    questions.sort_by_key(|(id, about)| (about.why != Why::Started, !watched.contains(id)));
     questions
+}
+
+/// Whether the gateway can say something about the plan `id` that the record does not say.
+pub(crate) fn is_asked(view: &View, id: &str) -> bool {
+    let mut plans = view.fold.plans().iter();
+    plans.any(|plan| plan.id == id && about(plan).is_some())
 }
 
 /// The fixes of the list, the newest first.
@@ -226,7 +238,7 @@ pub(crate) struct Needs {
     declined: Option<u64>,
     started: Option<u64>,
     undo: Option<u64>,
-    /// The last result of the apply.
+    /// The last result of the run of the apply. A result that the gateway found later has no health checks.
     applied: Option<u64>,
     /// The last result of all.
     ended: Option<u64>,
@@ -265,6 +277,8 @@ pub(crate) fn detail(
     });
     // What a person can still do, and never the end itself, because the record does not have it.
     answer["missed"] = json!((shown == Shown::Missed).then(|| json!({
+        // The record has the fix as kept, and misses its undo.
+        "kept": plan.state == PlanState::Applied,
         "undo": matches!(says, Some(Says::Applied | Says::ReverseFailed | Says::Unknown)),
         "settle": says == Some(Says::Unknown),
     })));
@@ -278,11 +292,12 @@ pub(crate) fn detail(
         let time = last(old).and_then(|line| known_time(seconds(&line.at.time), now));
         json!({"id": old.id, "server": safe(&old.server), "time": time})
     }));
-    let find = |kind: &str, action: &str| {
+    let seq = |fits: &dyn Fn(&PlanLine) -> bool| {
         let mut lines = plan.lines.iter().rev();
-        let line =
-            lines.find(|line| line.kind == kind && (action.is_empty() || line.action == action));
-        line.map(|line| line.at.seq)
+        lines.find(|line| fits(line)).map(|line| line.at.seq)
+    };
+    let find = |kind: &str, action: &str| {
+        seq(&|line| line.kind == kind && (action.is_empty() || line.action == action))
     };
     let needs = Needs {
         asked: find("check", "fix_plan"),
@@ -290,7 +305,7 @@ pub(crate) fn detail(
         declined: find("decline", ""),
         started: find("intent", "apply"),
         undo: find("intent", "reverse"),
-        applied: find("outcome", "apply"),
+        applied: seq(&|line| line.kind == "outcome" && line.action == "apply" && !line.recovered),
         ended: find("outcome", ""),
     };
     Some((answer, needs))
@@ -368,13 +383,12 @@ impl Needs {
         let ended = one(self.ended)?;
         if !ended.is_null() {
             let by = by(&ended);
-            let reason = &ended["outputs"]["reason"];
             answer["ended"] = place(&ended);
             answer["ended"]["action"] = json!(text(&ended["action"]));
             answer["ended"]["by"] = json!(by);
             let who = (by == Some("person")).then(|| caller(&ended["inputs"]));
             answer["ended"]["who"] = json!(who.flatten());
-            answer["ended"]["reason"] = json!(text(reason));
+            answer["ended"]["reason"] = json!(reason(&ended["outputs"]));
             if answer["state"] == "unknown" {
                 answer["first"] = json!(first(&ended));
             }
@@ -382,6 +396,21 @@ impl Needs {
         answer["unread"] = json!(unread);
         Ok(())
     }
+}
+
+/// Why a result is not the wanted one. A look for the end has a `reason`. The run of an apply or of an undo
+/// has the answer of the executor to each request, with its `error` and often a `detail`.
+fn reason(outputs: &Value) -> Option<String> {
+    if let Some(reason) = outputs["reason"].as_str() {
+        return Some(safe(reason));
+    }
+    let answers = ["reverse", "apply", "confirm"].map(|step| &outputs[step]);
+    let answer = answers.into_iter().find(|answer| answer["ok"] == false)?;
+    let error = answer["error"].as_str()?;
+    Some(match answer["detail"].as_str() {
+        Some(detail) => safe(&format!("{error}: {detail}")),
+        None => safe(error),
+    })
 }
 
 /// Who brought a result, by its own line: a person with an undo, Seawall in the run of the approval, or

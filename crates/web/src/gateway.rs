@@ -56,7 +56,8 @@ pub(crate) struct About {
 }
 
 /// What counts about the plans, by plan id: the question, and what the gateway says to it. `None` means
-/// that the program asked and nobody knows. A plan that is not here has no sure answer yet.
+/// that the program asked and nobody knows. A plan that is not here was not asked about, or has no sure
+/// answer yet.
 pub(crate) type Counts = BTreeMap<String, (About, Option<Says>)>;
 
 /// What the gateway says about a plan.
@@ -100,9 +101,19 @@ impl Says {
     }
 
     /// Whether one answer proves nothing. The gateway writes the line of a new plan before it holds the
-    /// plan, and it knows an end before the program has read the line of the end.
+    /// plan. It writes the line of an end before it says so, or the program has not read that line yet.
     fn needs_two(self, why: Why) -> bool {
-        self == Says::Gone || (why == Why::Started && self.is_end())
+        match why {
+            Why::Waits => self == Says::Gone,
+            Why::Started => self == Says::Gone || self.is_end(),
+            // The record says "applied", so any other answer is about an undo that it does not have.
+            Why::Kept => self != Says::Applied,
+        }
+    }
+
+    /// Whether two answers in a row say the same, for the state of the page.
+    fn agrees(self, other: Says) -> bool {
+        self == other || (self.is_end() && other.is_end())
     }
 }
 
@@ -137,7 +148,7 @@ impl Known {
             None => missed.then_some(None),
             Some(Some(says)) if says.needs_two(self.about.why) => {
                 self.once = Some(says);
-                let agree = once.is_some_and(|once| once.is_end() == says.is_end());
+                let agree = once.is_some_and(|once| once.agrees(says));
                 agree.then_some(Some(says))
             }
             Some(says) => Some(says),
@@ -246,8 +257,8 @@ impl Gateway {
     }
 
     /// What counts about these plans after one more look. It asks one plan after the other on this one
-    /// connection, and all of them together have one limit. About a plan that it does not ask about,
-    /// nobody knows more.
+    /// connection, and all of them together have one limit. A plan that it does not ask about has no
+    /// answer, so nothing counts for it.
     fn answers_about(
         &mut self,
         plans: &[(String, About)],
@@ -257,17 +268,14 @@ impl Gateway {
         let end = Instant::now() + self.limit;
         let old = self.counts();
         let mut before = std::mem::take(&mut self.plans);
-        for (index, (id, about)) in plans.iter().enumerate() {
-            let answer = if may_ask && index < MOST_PLANS {
-                let answer = stream.and_then(|stream| show(stream, id, end).ok());
-                if answer.is_none() {
-                    // The connection can still bring the answer to this question, so it takes no other one.
-                    stream = None;
-                }
-                answer.map(|answer| Says::of(id, &answer))
-            } else {
-                Some(None)
-            };
+        let most = if may_ask { MOST_PLANS } else { 0 };
+        for (id, about) in plans.iter().take(most) {
+            let answer = stream.and_then(|stream| show(stream, id, end).ok());
+            if answer.is_none() {
+                // The connection can still bring the answer to this question, so it takes no other one.
+                stream = None;
+            }
+            let answer = answer.map(|answer| Says::of(id, &answer));
             let known = before.remove(id).filter(|known| known.about == *about);
             let mut known = known.unwrap_or_else(|| Known::new(*about));
             known.take(answer);
@@ -691,6 +699,7 @@ mod tests {
     const PENDING: Reply = Reply::Says("pending");
     const RUNNING: Reply = Reply::Says("running");
     const APPLIED: Reply = Reply::Says("applied");
+    const REVERSED: Reply = Reply::Says("reversed");
 
     /// Each row names what the page says about a plan after a bad answer. The two plans are asked on one
     /// connection, `p1` first, and each look has its own replies.
@@ -764,6 +773,16 @@ mod tests {
                 Kept,
                 vec![(vec![APPLIED, GONE], [says(Says::Applied), ASKING])],
             ),
+            (
+                "one look during an apply that ends says that a kept fix is undone, or two looks do not",
+                Kept,
+                vec![
+                    (vec![RUNNING, REVERSED], [ASKING, ASKING]),
+                    (vec![GONE, REVERSED], [ASKING, says(Says::Reversed)]),
+                    (vec![APPLIED, RUNNING], [says(Says::Applied), ASKING]),
+                    (vec![RUNNING, RUNNING], [ASKING, says(Says::Running)]),
+                ],
+            ),
         ];
         for (name, why, looks) in cases {
             let dir = TempDir::new();
@@ -775,7 +794,7 @@ mod tests {
             let counts =
                 |live: &Live| ["p1", "p2"].map(|id| live.plans.get(id).map(|(_, says)| *says));
             let live = gateway.look(&[], &plans, false, 1);
-            assert_eq!(counts(&live), [NOBODY; 2], "{name}");
+            assert_eq!(counts(&live), [ASKING; 2], "{name}");
             assert!(
                 questions.try_recv().is_err(),
                 "{name}: asked without a role"
@@ -837,6 +856,25 @@ mod tests {
         assert_eq!(counts(&gateway.ask_new(&other, true).0), running);
         assert_eq!(look(&mut gateway, &other), None);
         assert_eq!(questions.try_iter().count(), 7);
+    }
+
+    /// A plan after the first 100 gets the answer "nobody knows", although nobody was asked.
+    #[test]
+    fn a_plan_that_was_not_asked_about_has_no_answer() {
+        let dir = TempDir::new();
+        let socket = dir.0.join("s");
+        let replies = (0..MOST_PLANS).map(|_| PENDING).collect();
+        let questions = stand_in(&socket, vec![replies]);
+        let mut gateway = Gateway::new(socket);
+        let about = About {
+            why: Why::Waits,
+            line: 1,
+        };
+        let plans: Vec<_> = (0..=MOST_PLANS).map(|n| (format!("p{n}"), about)).collect();
+        let counts = gateway.look(&[], &plans, true, 1).plans;
+        assert_eq!(counts.len(), MOST_PLANS);
+        assert!(!counts.contains_key(&plans[MOST_PLANS].0));
+        assert_eq!(questions.try_iter().count(), MOST_PLANS);
     }
 
     /// One lost connect raises an alarm, or a stopped gateway raises none.

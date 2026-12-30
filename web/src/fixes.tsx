@@ -5,9 +5,9 @@ import type { FixDetail } from "./detail";
 import { Lane } from "./drawing";
 import { From, Term, TimeTerm } from "./facts";
 import { FIX_STAGE_HEIGHT, fixStage } from "./fixstage";
-import { caption, delayWords, FIX_WORDS, fixFor, GROUP_GLYPHS, groupName, healthText, largeWord, rowText, undoneBy } from "./fixwords";
+import { caption, delayWords, FIX_WORDS, fixFor, GROUP_GLYPHS, groupName, healthText, largeWord, NOT_ASKED, rowText, undoneBy } from "./fixwords";
 import { Glyph, Keys, Sign } from "./icon";
-import { isApprover, openPanel, Panel, panel, panelOf, PANEL_TITLES, PutBack, UndoCommand } from "./panel";
+import { hasRole, isApprover, openPanel, Panel, panel, panelOf, PANEL_TITLES, PutBack, UndoCommand } from "./panel";
 import { fixHash, placeBefore, problemHash, serverHash } from "./places";
 import { widthOf } from "./stage";
 import { FIX_GROUPS, fixes, type FixGroup, shared } from "./state";
@@ -104,7 +104,7 @@ function FixStage(props: { of: FixDetail }) {
   let stage!: HTMLElement;
   const width = widthOf(() => stage);
   const shapes = createMemo(() => (width() === 0 ? [] : fixStage(props.of, width())));
-  const words = () => caption(props.of);
+  const words = () => caption(props.of, hasRole());
   return (
     <section class="stage way" aria-label="The way of this fix" ref={stage}>
       <Lane width={width()} height={FIX_STAGE_HEIGHT} shapes={shapes} />
@@ -225,6 +225,8 @@ function FindOut(props: { of: FixDetail }) {
       <h2>Find out how it ended</h2>
       <Show when={failed()}>
         <p class="say">Nobody can say that the old settings are back.</p>
+      </Show>
+      <Show when={failed() || (props.of.state === "unknown" && props.of.first !== "repair")}>
         <Reason of={props.of.ended?.reason} />
       </Show>
       <Show when={props.of.unread}>
@@ -293,13 +295,17 @@ function FindOut(props: { of: FixDetail }) {
 }
 
 function Missed(props: { of: FixDetail }) {
-  const restarts = () => props.of.in_scope && !props.of.missed?.undo && !props.of.missed?.settle;
+  const kept = () => props.of.missed?.kept === true;
+  /** Neither an undo nor a settle works. */
+  const over = () => !props.of.missed?.undo && !props.of.missed?.settle;
+  const restarts = () => props.of.in_scope && over() && !kept();
   return (
     <>
-      <h2>The record misses the end</h2>
+      <h2>{kept() ? "The record misses the undo" : "The record misses the end"}</h2>
       <p class="say">
-        The gateway knows an end of this fix and could not write it into the record. This page shows only what the record
-        says, so it does not say which end.
+        {kept()
+          ? "The record says that this fix was kept. After that, the gateway undid it or tried to, and could not write that into the record. So this page does not say how the undo ended."
+          : "The gateway knows an end of this fix and could not write it into the record. This page shows only what the record says, so it does not say which end."}
       </p>
       <p>
         Find out why the gateway cannot write the record, and repair that first. The disk can be full, or the record
@@ -314,7 +320,7 @@ function Missed(props: { of: FixDetail }) {
           <h3>After the repair: undo the fix</h3>
           <p>An approver undoes it, and the record gets that end. Then ask for a new plan.</p>
           <UndoCommand id={props.of.id} />
-          <Show when={!props.of.missed?.settle}>
+          <Show when={!props.of.missed?.settle && !kept()}>
             <p>A restart of the gateway does not bring the end, as long as the server holds the saved state of the fix.</p>
           </Show>
         </Show>
@@ -325,6 +331,20 @@ function Missed(props: { of: FixDetail }) {
         <Show when={restarts()}>
           <h3>After the repair: restart the gateway</h3>
           <Restart />
+        </Show>
+        <Show when={kept() && over()}>
+          <h3>After the repair: check the server again</h3>
+          <Copy text={`seawall check --target ${props.of.server}`} label="Check the server again" />
+          <p>
+            No command writes this undo into the record any more. The check says whether the problem is there again. If it
+            is, ask for a new plan.
+          </p>
+        </Show>
+        <Show when={kept()}>
+          <p>
+            A restart of the gateway does not write the undo. The gateway then forgets it, and this page shows the fix as
+            kept again.
+          </p>
         </Show>
       </Show>
     </>
@@ -373,7 +393,9 @@ function Text(props: { of: FixDetail }) {
       <Show when={state() === "maybe_runs"}>
         <h2>Does it still run?</h2>
         <p class="say">
-          You do not have to do anything now. The page asks the gateway, and the answer usually comes in a few seconds.
+          {hasRole()
+            ? "You do not have to do anything now. The page asks the gateway, and the answer usually comes in a few seconds."
+            : NOT_ASKED}
         </p>
       </Show>
       <Show when={["unknown", "open", "undo_failed"].includes(state())}>
@@ -434,7 +456,7 @@ const whoUndoes = (of: FixDetail) =>
 function Decide(props: { of: FixDetail }) {
   const own = () => panelOf(props.of);
   const waits = () =>
-    ["unknown", "open", "undo_failed"].includes(props.of.state) || (props.of.state === "missed" && props.of.missed?.settle === true);
+    ["unknown", "open", "undo_failed"].includes(props.of.state) || (props.of.missed?.settle ?? false) || (props.of.missed?.kept && props.of.missed.undo);
   return (
     <>
       <Show when={own()}>
@@ -481,7 +503,8 @@ const Who = (props: { name: string; of: FixDetail["asked"] }) => (
 
 /** The facts about the fix, each with its line. */
 function Side(props: { of: FixDetail }) {
-  const ended = () => (["unknown", "undo_failed", "kept", "undone", "not_applied"].includes(props.of.state) ? props.of.ended : undefined);
+  const ended = () =>
+    props.of.missed?.kept || ["unknown", "undo_failed", "kept", "undone", "not_applied"].includes(props.of.state) ? props.of.ended : undefined;
   const waits = () => ["waiting", "maybe_waits", "expired"].includes(props.of.state);
   return (
     <aside class="props" aria-label="About this fix">

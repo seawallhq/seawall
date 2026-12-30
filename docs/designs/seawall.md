@@ -2923,9 +2923,11 @@ The data is a library that reads the record itself, checks every line and folds 
     The question then stays open, and a later look reads its answer, so the program never has two questions open.
     A question that is lost, because the connection closed or no answer came after 120 looks, is asked again after about a minute, and then after twice as long each time, up to an hour.
     On the first connection of each look, it sends `plan_show` for the plans that wait or started, and for the kept fixes that a page has open.
+    It goes on with a kept fix while the gateway names an undo that the record does not have.
     One look asks about at most 100 plans and takes at most 2 seconds for all of them.
+    The plans that started come first, then those that a page has open, and a plan that was not asked about has no answer.
     The gateway and the record do not change at the same moment.
-    So two answers need a second look that says the same: that the gateway does not have the plan, and that a started fix has an end.
+    So three answers need a second look that says the same: that the gateway does not have the plan, that a started fix has an end, and that a kept fix has an undo.
     After two looks without an answer, nothing is known about the plan.
     Without a role it asks neither question, because the gateway writes a line for that refusal.
 *   `crates/web/src/plans.rs` (Create): the plans, with one state from the last line that sets one.

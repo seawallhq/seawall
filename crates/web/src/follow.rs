@@ -26,7 +26,7 @@ use serde_json::{Value, json};
 use crate::detail::{Question, detail};
 use crate::fixes;
 use crate::fold::Phase;
-use crate::gateway::{About, Gateway, PAUSE};
+use crate::gateway::{About, Gateway, PAUSE, Says, Why};
 use crate::list::{Hidden, List, Live, hidden, shown, trouble};
 use crate::record::record;
 use crate::sentence::Titles;
@@ -46,10 +46,9 @@ const ROUND: Duration = Duration::from_secs(5);
 /// The questions that can wait for the thread at once.
 const QUESTIONS: usize = 8;
 
-/// The most kept fixes that the gateway is asked about at once.
+/// The most opened fixes that the thread keeps in mind at once.
 const MOST_WATCHED: usize = 8;
-/// So long after its last question from a page, the gateway is still asked about a kept fix. An open page
-/// asks more often.
+/// So long after the last question from a page, a fix still counts as open. An open page asks more often.
 const WATCHED: Duration = Duration::from_secs(120);
 
 /// The files and the socket that the list comes from.
@@ -379,7 +378,7 @@ struct Reader {
     /// How far the record was read at the last look, or its trouble.
     seen: Option<Result<Seen, Trouble>>,
     live: Live,
-    /// The kept fixes that a page asked about, the newest question first.
+    /// The fixes that a page asked about and the gateway can say more about, the newest question first.
     watched: Vec<(String, Instant)>,
     /// The time of the last list.
     built: Option<Instant>,
@@ -480,15 +479,18 @@ impl Reader {
             Ok(scope) => scope,
             Err(reason) => return hidden(Hidden::Scope(reason)),
         };
-        let known = match self.source.view() {
-            Ok(view) => fixes::detail(&view, scope, library, &self.live, id, unix_now()),
+        let (known, is_asked) = match self.source.view() {
+            Ok(view) => (
+                fixes::detail(&view, scope, library, &self.live, id, unix_now()),
+                fixes::is_asked(&view, id),
+            ),
             Err(trouble) => {
                 let read = self.source.progress();
                 return hidden(Hidden::Record { trouble, read });
             }
         };
         let (mut answer, needs) = known?;
-        if answer["state"] == "kept" {
+        if is_asked {
             let new = self.watched.iter().all(|(watched, _)| watched != id);
             self.watched.retain(|(watched, _)| watched != id);
             self.watched.insert(0, (id.to_string(), Instant::now()));
@@ -507,7 +509,7 @@ impl Reader {
     }
 
     fn list(&mut self, follow: &Follow, library: &Library) -> List {
-        self.watched.retain(|(_, asked)| asked.elapsed() < WATCHED);
+        forget(&mut self.watched, &self.live, Instant::now());
         let scope = match &self.scope {
             Ok(scope) => scope,
             Err(reason) => return hidden(None, Hidden::Scope(reason)),
@@ -543,6 +545,16 @@ impl Reader {
     }
 }
 
+/// Removes the fixes that no page has open any more. A fix that the record calls kept stays while the
+/// gateway says something else, because without the question the list calls it kept again.
+fn forget(watched: &mut Vec<(String, Instant)>, live: &Live, now: Instant) {
+    let is_undone = |id: &str| match live.plans.get(id) {
+        Some((about, Some(says))) => about.why == Why::Kept && *says != Says::Applied,
+        _ => false,
+    };
+    watched.retain(|(id, asked)| now.duration_since(*asked) < WATCHED || is_undone(id));
+}
+
 #[cfg(test)]
 mod tests {
     use std::sync::atomic::{AtomicBool, Ordering};
@@ -568,6 +580,30 @@ mod tests {
     fn names(answer: &Value) -> Vec<&str> {
         let servers = answer["servers"].as_array().unwrap().iter();
         servers.map(|row| row["name"].as_str().unwrap()).collect()
+    }
+
+    /// A kept fix that the gateway undid is kept again in the list, 2 minutes after its page is closed. Or the
+    /// gateway is asked about every fix that was ever open.
+    #[test]
+    fn only_an_undo_without_a_line_is_asked_about_after_the_page_is_closed() {
+        let says = |why, says| (About { why, line: 1 }, Some(says));
+        let plans = [
+            ("undone", says(Why::Kept, Says::Reversed)),
+            ("kept", says(Why::Kept, Says::Applied)),
+            ("waits", says(Why::Waits, Says::Pending)),
+            ("silent", (says(Why::Kept, Says::Applied).0, None)),
+        ];
+        let ids = plans.map(|(id, _)| id);
+        let live = Live {
+            plans: plans.map(|(id, says)| (id.to_string(), says)).into(),
+            ..Live::default()
+        };
+        let opened = Instant::now();
+        let mut watched = ids.map(|id| (id.to_string(), opened)).to_vec();
+        for (later, left) in [(WATCHED / 2, &ids[..]), (WATCHED, &ids[..1])] {
+            forget(&mut watched, &live, opened + later);
+            assert!(watched.iter().map(|(id, _)| id).eq(left), "{later:?}");
+        }
     }
 
     /// A change is not sent, or is sent for other servers.

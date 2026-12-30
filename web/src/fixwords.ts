@@ -77,8 +77,8 @@ export function undoneBy(of: Pick<FixDetail, "ended" | "health">): string {
   }
 }
 
-/** The two sentences beside the large word. */
-export function caption(of: FixDetail): readonly [string, string] {
+/** The two sentences beside the large word. `asks`: the user has a role, so the page asks the gateway. */
+export function caption(of: FixDetail, asks: boolean): readonly [string, string] {
   const { server, guard_delay: delay } = of;
   const nothing = `Nothing changed on ${server}.`;
   switch (of.state) {
@@ -96,10 +96,11 @@ export function caption(of: FixDetail): readonly [string, string] {
     case "undoing":
       return [`${server} goes back to its old settings`, "The undo has begun, and its end is not in the record yet."];
     case "maybe_runs":
-      return [of.undo_started ? "The undo began, its end is not known yet" : "It started, its end is not known yet", "The page asks the gateway whether it still runs."];
+      return [of.undo_started ? "The undo began, its end is not known yet" : "It started, its end is not known yet", asks ? "The page asks the gateway whether it still runs." : NOT_ASKED];
     case "open":
       return ["It started, and its end is not in the record", "The gateway does not say that it still runs."];
     case "missed":
+      if (of.missed?.kept) return ["It was kept, and the record misses its undo", "The gateway undid it or tried to, and could not write it."];
       return ["It started, and the record misses its end", "The gateway knows an end and could not write it."];
     case "unknown":
       return ["The end of this fix is not known", `The change can be on ${server} or not.`];
@@ -121,6 +122,9 @@ export function caption(of: FixDetail): readonly [string, string] {
       return ["The gateway stopped while it made the plan", nothing];
   }
 }
+
+/** Without a role, the gateway takes no question. */
+export const NOT_ASKED = "Without a role, the page cannot ask the gateway.";
 
 const HEALTH: Record<string, string> = {
   ssh_reconnect: "A new login over SSH works",

@@ -17,6 +17,12 @@ export function shownFix(): FixDetail | undefined {
   return now.is === "shown" && !now.detail.not_read_yet ? now.detail : undefined;
 }
 
+/** The gateway takes a question only from a user with a role. */
+export const hasRole = () => {
+  const now = session();
+  return now.is === "open" && now.role !== null;
+};
+
 export const isApprover = () => {
   const now = session();
   return now.is === "open" && now.role === "approver";

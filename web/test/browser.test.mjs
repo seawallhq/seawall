@@ -472,15 +472,19 @@ const goTo = (page, hash) => page.evaluate((hash) => void (location.hash = hash)
 test("each fix says what a person can do, and never how to approve", { skip }, async (t) => {
   const answer = saved("fixes");
   const all = details("fixes");
-  // Nobody knows about the undo of the first one yet, and the gateway knows another end of the next two.
+  // Nobody knows about the undo of the first one yet. The gateway knows another end of the next two, and an undo
+  // of the last three, which the record has as kept.
   const more = [
     { ...all.p0000000000000001, id: "p-not-known", undo: "not_known" },
-    { ...all.p000000000000000e, id: "p-missed-kept", missed: { undo: true, settle: false } },
-    { ...all.p000000000000000e, id: "p-missed-gone", missed: { undo: false, settle: false } },
+    { ...all.p000000000000000e, id: "p-missed-kept", missed: { kept: false, undo: true, settle: false } },
+    { ...all.p000000000000000e, id: "p-missed-gone", missed: { kept: false, undo: false, settle: false } },
+    ...[[false, false], [true, false], [true, true]].map(([undo, settle]) => ({
+      ...all.p0000000000000001, id: `p-undo-${undo}-${settle}`, state: "missed", group: "no_end", undo: null, missed: { kept: true, undo, settle },
+    })),
   ];
   for (const fix of more) all[fix.id] = fix;
   const rows = [...answer.fixes.rows, ...more];
-  const { page, server, faults } = await open(t, { ...answer, fixes: { rows, older: 0 } }, all);
+  const { page, server, faults } = await open(t, { ...answer, fixes: { rows, older: 12 } }, all);
   const press = async (...keys) => {
     for (const key of keys) await page.keyboard.press(key);
   };
@@ -492,6 +496,7 @@ test("each fix says what a person can do, and never how to approve", { skip }, a
     const settle = `seawall fix settle ${server}`;
     if (state === "unknown" || state === "open") return [in_scope ? [pending, reverse, settle] : [pending]];
     const restart = "sudo systemctl restart seawall-gatewayd.service";
+    if (missed?.kept && !missed.undo) return [[`seawall check --target ${server}`]];
     if (state === "missed") return [missed.settle ? [reverse, settle] : [missed.undo ? reverse : restart]];
     if (state === "waiting") return [[], "a", []];
     if (state === "undo_failed") return [[pending, reverse, restart], "u", [reverse]];
@@ -512,6 +517,12 @@ test("each fix says what a person can do, and never how to approve", { skip }, a
     const restart = text.indexOf("systemctl restart");
     assert.equal(condition >= 0, restart >= 0 || of.state === "missed", name);
     assert.ok(restart < 0 || condition < restart, name);
+    // A page never says that a fix stays when the gateway undid it, and never that a restart finds that undo.
+    if (of.missed?.kept) {
+      assert.match(text, /The record misses the undo[^]*A restart of the gateway does not write the undo/, name);
+      assert.doesNotMatch(await page.locator(".fix, .stage").allInnerTexts().then((all) => all.join()), /so it stays|It started/, name);
+    }
+    if (of.state === "undo_failed" || id === "p000000000000000d") assert.ok(text.includes(`Reason: ${of.ended.reason}`), name);
     await press("a", "u");
     assert.equal(await page.locator(".panel").count(), key ? 1 : 0, name);
     if (key) {
@@ -540,6 +551,22 @@ test("each fix says what a person can do, and never how to approve", { skip }, a
   const links = await page.locator(".fix-row").evaluateAll((links) => links.map(({ hash }) => hash));
   await press("j");
   assert.equal(await inFocus(), links[links.indexOf("#/fix/p0000000000000005") + 1]);
+  // At the last fix, J scrolls to the words below it, and at the first one, K scrolls to the title above it.
+  await page.setViewportSize({ width: 1440, height: 400 });
+  const list = page.locator(".fixes");
+  for (const [key, place, by] of [["j", "last", -30], ["k", "first", 30]]) {
+    await page.locator(".fix-row")[place]().focus();
+    const before = await list.evaluate((list, by) => (list.scrollTop += by), by);
+    await press(key);
+    assert.equal((await list.evaluate((list) => list.scrollTop)) - before, -by, `${key} at the ${place} fix`);
+  }
+  await page.setViewportSize({ width: 1440, height: 900 });
+
+  // Without a role, the gateway is not asked, and the page does not say that it is.
+  server.send({ ...answer, role: null });
+  await goTo(page, "#/fix/p0000000000000016");
+  await page.locator(".col", { hasText: "Without a role, the page cannot ask the gateway." }).waitFor();
+  assert.doesNotMatch(await page.locator("main").innerText(), /page asks the gateway/);
 
   // An operator reads who can undo a fix, and only when somebody can.
   const kept = { ...all.p0000000000000001 };

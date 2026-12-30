@@ -59,6 +59,9 @@ pub struct PlanLine {
     pub state: Option<String>,
     /// The reason of a refusal.
     pub reason: Option<String>,
+    /// Whether the gateway wrote the `outcome` line when it looked for the end later. It has no health
+    /// checks.
+    pub recovered: bool,
 }
 
 /// One plan.
@@ -160,6 +163,7 @@ impl PlanStep {
                 action: action.to_string(),
                 state: state.filter(|_| kind == "outcome").map(str::to_string),
                 reason: reason.filter(|_| kind == "refusal").map(str::to_string),
+                recovered: outputs["recovered"] == true,
             },
             effect,
             made,

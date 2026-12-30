@@ -7,7 +7,7 @@ import { bundle } from "./bundle.mjs";
 import { details, saved } from "./serve.mjs";
 
 const MODULE = await bundle(
-  'export * from "./src/state"; export { session, start, onOpen } from "./src/session"; export { head, laneWords, othersText, says } from "./src/words"; export { changed, look, seen, wanted } from "./src/detail"; export { flush } from "solid-js";',
+  'export * from "./src/state"; export { session, start, onOpen } from "./src/session"; export { head, laneWords, moment, othersText, says, when } from "./src/words"; export { changed, look, seen, wanted } from "./src/detail"; export { flush } from "solid-js";',
 );
 let loads = 0;
 
@@ -260,6 +260,24 @@ test("a waiting fix expires by the clock of the page alone", async (t) => {
   assert.deepEqual([ended.state, ended.group, ended.time], ["expired", "no_fix", ended.expires]);
   pass(5);
   assert.deepEqual(waiting(), []);
+});
+
+test("a time after the next midnight names its day", async () => {
+  const { moment, now, when } = await page(LIST);
+  const at = new Date(now() * 1000);
+  /** Midnight, so many days after today, and so many seconds more. */
+  const day = (days, seconds = 0) => new Date(at.getFullYear(), at.getMonth(), at.getDate() + days).getTime() / 1000 + seconds;
+  const cases = [
+    [day(-2), "22 Dec", "22 Dec, 00:00"],
+    [day(0, -60), "yesterday", "yesterday, 23:59"],
+    [day(0), "00:00", "today, 00:00"],
+    [day(1, -60), "23:59", "today, 23:59"],
+    [day(1), "tomorrow, 00:00", "tomorrow, 00:00"],
+    [day(2, -60), "tomorrow, 23:59", "tomorrow, 23:59"],
+    [day(2), "26 Dec, 00:00", "26 Dec, 00:00"],
+    [day(7), "31 Dec, 00:00", "31 Dec, 00:00"],
+  ];
+  for (const [time, short, long] of cases) assert.deepEqual([when(time), moment(time)], [short, long]);
 });
 
 test("a server that refuses the sign-in shows a sentence and no code", async () => {

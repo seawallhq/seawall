@@ -24,11 +24,20 @@ export const day = (seconds: number) => `${at(seconds).getDate()} ${MONTHS[at(se
 /** The first second of the day that holds this time. */
 export const midnight = (seconds: number) => at(seconds).setHours(0, 0, 0, 0) / 1000;
 
-/** The time of today, or the day. */
-export function when(seconds: number): string {
+/** The day of a time, before or after now. Half a day more finds the next midnight also when the clocks change. */
+function dayName(seconds: number): string {
   const today = midnight(now());
-  if (seconds >= today) return clockTime(seconds);
+  const tomorrow = midnight(today + 1.5 * DAY);
+  if (seconds >= tomorrow) return seconds < midnight(tomorrow + 1.5 * DAY) ? "tomorrow" : day(seconds);
+  if (seconds >= today) return "today";
   return seconds >= midnight(today - DAY / 2) ? "yesterday" : day(seconds);
+}
+
+/** The time of today, or the day. A time that comes on a later day has both. */
+export function when(seconds: number): string {
+  const name = dayName(seconds);
+  if (name === "today") return clockTime(seconds);
+  return seconds > now() ? moment(seconds) : name;
 }
 
 export const count = (n: number, one: string, many = `${one}s`) => `${n.toLocaleString("en")} ${n === 1 ? one : many}`;
@@ -224,12 +233,7 @@ export function footText(): { readonly text: string; readonly sign: "clean" | "p
 const number = (n: number) => n.toLocaleString("en");
 
 /** A time with its day: "today, 09:14". */
-export function moment(seconds: number): string {
-  const today = midnight(now());
-  const time = clockTime(seconds);
-  if (seconds >= today) return `today, ${time}`;
-  return `${seconds >= midnight(today - DAY / 2) ? "yesterday" : day(seconds)}, ${time}`;
-}
+export const moment = (seconds: number) => `${dayName(seconds)}, ${clockTime(seconds)}`;
 export const momentOr = (seconds: number | null | undefined, none = "time not known") =>
   seconds === null || seconds === undefined ? none : moment(seconds);
 

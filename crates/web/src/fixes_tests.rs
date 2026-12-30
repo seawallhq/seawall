@@ -142,9 +142,23 @@ fn undo() -> Step {
     step(Kind::Intent, "reverse", "", "fix_reverse")
 }
 
-/// The result of an undo that a person asked for.
+/// The result of an undo that a person asked for, with the answer of the executor as the gateway keeps it.
 fn undo_ended(state: &'static str) -> Step {
-    step(Kind::Outcome, "reverse", state, "fix_reverse")
+    let answer = match state {
+        "reversed" => json!({"ok": true}),
+        "failed" => {
+            json!({"ok": false, "error": "executor_unreachable", "detail": "connection refused"})
+        }
+        _ => json!({"ok": false, "error": "helper_refused", "detail": "no saved state"}),
+    };
+    step(Kind::Outcome, "reverse", state, "fix_reverse").with(json!({"reverse": answer}))
+}
+
+/// The apply worked and passed its checks, and no answer to the confirm came.
+fn lost_confirm() -> Step {
+    let confirm = json!({"ok": false, "error": "executor_no_response", "detail": "closed"});
+    step(Kind::Outcome, "apply", "unknown", "fix_approve")
+        .with(json!({"apply": {"ok": true}, "health": health(true), "confirm": confirm}))
 }
 
 /// The undo that Seawall began by itself.
@@ -332,7 +346,7 @@ fn the_record_and_the_gateway_give_the_state_of_a_fix() {
             Some(Some(Applied)),
             "missed",
             "no_end",
-            json!({"undo": null, "missed": {"undo": true, "settle": false}}),
+            json!({"undo": null, "missed": {"kept": false, "undo": true, "settle": false}}),
         ),
         (
             "a settle has nothing to find",
@@ -405,6 +419,94 @@ fn the_record_and_the_gateway_give_the_state_of_a_fix() {
             "kept",
             "kept",
             json!({"undo": "lost"}),
+        ),
+        (
+            "a fix that the gateway undid stays kept, or a restart is said to bring the undo",
+            kept(),
+            5,
+            Some(Some(Says::Reversed)),
+            "missed",
+            "no_end",
+            json!({"undo": null, "missed": {"kept": true, "undo": false, "settle": false}}),
+        ),
+        (
+            "a fix whose undo failed stays kept",
+            kept(),
+            5,
+            Some(Some(Says::ReverseFailed)),
+            "missed",
+            "no_end",
+            json!({"missed": {"kept": true, "undo": true, "settle": false}}),
+        ),
+        (
+            "a fix whose undo has an unknown end stays kept",
+            kept(),
+            5,
+            Some(Some(Unknown)),
+            "missed",
+            "no_end",
+            json!({"missed": {"kept": true, "undo": true, "settle": true}}),
+        ),
+        (
+            "a fix stays kept while an undo runs that the record misses",
+            kept(),
+            5,
+            Some(Some(Running)),
+            "undoing",
+            "runs",
+            nothing(),
+        ),
+        (
+            "nobody learns why an undo failed, or its text turns the page around",
+            [
+                undoing(),
+                vec![undo_ended("failed").with(json!({"reverse": {
+                    "ok": false, "error": "executor_unreachable", "detail": "no\u{202e} socket",
+                }}))],
+            ]
+            .concat_steps(),
+            5,
+            None,
+            "undo_failed",
+            "no_end",
+            json!({"ended": {"reason": "executor_unreachable: no‹U+202E› socket"}}),
+        ),
+        (
+            "nobody learns why an apply failed",
+            after(ended("apply", "failed").with(
+                json!({"reason": null, "apply": {"ok": false, "error": "helper_refused"}, "health": []}),
+            )),
+            5,
+            None,
+            "not_applied",
+            "no_fix",
+            json!({"ended": {"reason": "helper_refused"}}),
+        ),
+        (
+            "the health checks go away after a settle, or the lost confirm is not named",
+            [
+                after(lost_confirm()),
+                vec![ended("apply", "unknown")
+                    .with(json!({"recovered": true, "reason": "nonce_unreadable"}))],
+            ]
+            .concat_steps(),
+            5,
+            None,
+            "unknown",
+            "no_end",
+            json!({"ended": {"reason": "nonce_unreadable", "line": 5}, "first": "repair", "health": [
+                {"name": "ssh_reconnect", "passed": true, "line": 4},
+                {"name": "tcp_connect", "passed": true, "line": 4},
+            ]}),
+        ),
+        (
+            "nobody learns that the confirm was lost",
+            after(lost_confirm()),
+            5,
+            None,
+            "unknown",
+            "no_end",
+            json!({"ended": {"reason": "executor_no_response: closed"}, "first": "undo"}),
         ),
         (
             "a failed undo is lost, because its plan has no block",
@@ -727,8 +829,8 @@ fn assert_has(value: &Value, parts: &Value, fault: &str) {
     }
 }
 
-/// The gateway is asked about plans that it cannot say anything new about, or the kept fix that is open
-/// in a page takes the place of a plan that waits. The list grows without an end.
+/// The gateway is asked about plans that it cannot say anything new about. Many waiting plans take the place
+/// of one that started, or of one that a page has open. The list grows without an end.
 #[test]
 fn the_newest_and_the_open_fixes_come_first() {
     let mut record = Record::new(&["web-01"]);
@@ -751,9 +853,12 @@ fn the_newest_and_the_open_fixes_come_first() {
         add(&mut record, &Fix::new(n, "web-01", start + n), done());
     }
     let id = |n: u64| format!("p{n:016x}");
-    let asked = questions(&record.view(true), &[id(3), id(1)], NOW);
-    let asked: Vec<String> = asked.into_iter().map(|(id, _)| id).collect();
-    assert_eq!(asked, [id(2), id(1), id(3)]);
+    let asked = |watched: &[String]| -> Vec<String> {
+        let asked = questions(&record.view(true), watched, NOW);
+        asked.into_iter().map(|(id, _)| id).collect()
+    };
+    assert_eq!(asked(&[id(3)]), [id(1), id(3), id(2)]);
+    assert_eq!(asked(&[]), [id(1), id(2)]);
     let library = Library::built_in().unwrap();
     let list = rows(
         &record.view(true),
