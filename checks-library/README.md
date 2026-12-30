@@ -29,13 +29,14 @@ A check file that a person approves is separate from the files of this folder. I
 *   [logging.toml](logging.toml): the ten checks of "The logging checks" below.
 *   [time.toml](time.toml): the seven checks of "The time checks" below.
 *   [mounts.toml](mounts.toml): the 26 checks of "The mounts checks" below.
+*   [audit.toml](audit.toml): the 35 checks of "The audit checks" below.
 *   [boot.toml](boot.toml): the checks of "The release check" and "The boot checks" below.
 *   [sysctl.toml](sysctl.toml): the checks of "The kernel settings checks" below.
 *   [kmod.toml](kmod.toml): the checks of "The kernel module checks" below.
 
-Each check runs on Debian 13, Debian 12, Ubuntu 24.04 and Ubuntu 22.04. `boot-os-supported` also runs on the other releases that "The release check" names. All 290 checks are in the profile `strict`, and 217 are also in `baseline`. The other 73 are in `strict` only. Thirteen of them are checks of accounts, which "The accounts checks" marks. Another 11 are checks of the login stack, which "The login stack checks" marks. The kernel settings have eight, the kernel modules five, the boot checks seven and the mounts five, and their sections name them. The other 24 are `at-allow-exists`, `cron-allow-exists`, `firewall-open-ports-ruled`, `firewall-ufw-rate-limit`, `logging-remote-host`, `package-ldap-client-absent`, `service-autofs-off`, `service-kdump-off`, `service-restart-loop`, `service-web-server-off`, `ssh-ciphers-fips`, `ssh-client-alive-count`, `ssh-client-ciphers-fips`, `ssh-client-macs-fips`, `ssh-gssapi-off`, `ssh-kex-fips`, `ssh-macs-fips`, `ssh-match-overrides`, `ssh-tcp-forwarding-off`, `ssh-x11-localhost`, `su-restricted`, `sudo-all-rules-listed`, `time-chrony-maxpoll` and `time-servers-set`. On a target of another distribution, a check writes no line. The other lines of the target then hold the number of checks with no rule for its release. `seawall check`, `status` and `report` print it.
+Each check but one runs on Debian 13, Debian 12, Ubuntu 24.04 and Ubuntu 22.04. `audit-aide-scheduled` does not run on Ubuntu 22.04. `boot-os-supported` also runs on the other releases that "The release check" names. All 325 checks are in the profile `strict`, and 217 are also in `baseline`. The other 108 are in `strict` only. All 35 checks of the audit system are among them. Thirteen are checks of accounts, which "The accounts checks" marks. Another 11 are checks of the login stack, which "The login stack checks" marks. The kernel settings have eight, the kernel modules five, the boot checks seven and the mounts five, and their sections name them. The other 24 are `at-allow-exists`, `cron-allow-exists`, `firewall-open-ports-ruled`, `firewall-ufw-rate-limit`, `logging-remote-host`, `package-ldap-client-absent`, `service-autofs-off`, `service-kdump-off`, `service-restart-loop`, `service-web-server-off`, `ssh-ciphers-fips`, `ssh-client-alive-count`, `ssh-client-ciphers-fips`, `ssh-client-macs-fips`, `ssh-gssapi-off`, `ssh-kex-fips`, `ssh-macs-fips`, `ssh-match-overrides`, `ssh-tcp-forwarding-off`, `ssh-x11-localhost`, `su-restricted`, `sudo-all-rules-listed`, `time-chrony-maxpoll` and `time-servers-set`. On a target of another distribution, a check writes no line. The other lines of the target then hold the number of checks with no rule for its release. `seawall check`, `status` and `report` print it.
 
-The `[defaults]` table of each area file but `boot.toml` lists the four releases. A check that cannot hold on one of them leaves it out with a `distributions` list of its own. No check does so today. The reason for such a gap goes into this section, and the check and the release go into the list `LEFT_OUT` of [crates/checks/src/tables.rs](../crates/checks/src/tables.rs). A test there fails on a gap that the list does not have.
+The `[defaults]` table of each area file but `boot.toml` lists the four releases. A check that cannot hold on one of them leaves it out with a `distributions` list of its own. Today only `audit-aide-scheduled` does so, for Ubuntu 22.04, where the package `aide-common` has a cron job and no timer. The reason for such a gap goes into this section, and the check and the release go into the list `LEFT_OUT` of [crates/checks/src/tables.rs](../crates/checks/src/tables.rs). A test there fails on a gap that the list does not have.
 
 ### The accounts checks
 
@@ -290,6 +291,127 @@ Seven more checks find a folder that is not a mount of its own: `mount-dev-shm-s
 *   A bind mount from the same file system counts as a mount of its own, although it shares the free space.
 *   In a container, the host makes the mount of `/dev/shm`. The checks do not see which options the next start gives it.
 *   The range plants each check of an option on each planted machine, and the `-separate` checks with the variant `one-file-system`. It plants `mount-dev-shm-separate` on no machine, because systemd mounts `/dev/shm` at each boot. No machine of Debian 13 has a plant of `mount-tmp-separate`.
+
+### The audit checks
+
+The 35 checks of `audit` read the audit system, the part of Linux that records who did what. All of them are in `strict` only. No cloud image of the four releases has the package `auditd`.
+
+| Check | A finding when | Class |
+| --- | --- | --- |
+| `audit-installed` | The package `auditd` is not installed | Human-only |
+| `audit-active` | `auditd.service` is not both enabled and active, `auditctl -s` shows `enabled 0`, or `auditd.conf` keeps the records nowhere | Reversible, the fix is not built yet |
+| `audit-rules-immutable` | The loaded rules can change without a reboot: `auditctl -s` does not show `enabled 2` | Human-only |
+| `audit-space-left-action` | Nobody gets a warning when the audit disk runs low: the action is `ignore`, `syslog`, `rotate` or `suspend`, or it is `email` without a mail program | Human-only |
+| `audit-admin-space-left-action` | The same four values when the disk is almost full, or `admin_space_left` or `space_left` is 0 | Human-only |
+| `audit-disk-full-action` | The same four values when the disk is full | Human-only |
+| `audit-disk-error-action` | `ignore`, `syslog` or `suspend` on a disk error | Human-only |
+| `audit-max-log-file` | auditd starts a new log file before the old one has 8 MB | Reversible, the fix is not built yet |
+| `audit-max-log-file-action` | A full log file is neither kept nor rotated. `rotate` needs `num_logs` of 2 or more | Reversible, the fix is not built yet |
+| `audit-boot-enabled` | The kernel started without `audit=1` | Human-only |
+| `audit-backlog-limit` | The kernel started without `audit_backlog_limit=8192` or more | Human-only |
+| `audit-conf-perms` | `/etc/audit`, or something in it, in `rules.d` or in `plugins.d`, is open to more than root | Reversible, the fix is not built yet |
+| `audit-log-dir-perms` | `/var/log/audit` is open to more than root and its group, or `log_file` names another path | Reversible, the fix is not built yet |
+| `audit-log-files-perms` | A file or folder in `/var/log/audit` is open to more than root, or `log_file` names another path | Reversible, the fix is not built yet |
+| `audit-tools-perms` | An account other than root can change an audit program, such as `/sbin/auditctl` | Reversible, the fix is not built yet |
+| `audit-aide-installed` | The package `aide`, which looks for changed files, is not installed | Human-only |
+| `audit-aide-scheduled` | `dailyaidecheck.timer` is not both enabled and active, or AIDE has no database, so each run fails | Reversible, the fix is not built yet |
+| `audit-aide-audit-tools` | The configuration of AIDE has no line for `/usr/sbin/auditctl` | Human-only |
+
+Another 17 checks each look for one set of audit rules. A check is a finding when a rule of its set is not loaded, or is not in `/etc/audit/rules.d`. All 17 are reversible, and the fix is not built yet:
+
+| Check | What the rules record |
+| --- | --- |
+| `audit-rules-access` | Refused attempts to open a file |
+| `audit-rules-cron` | Changes to the scheduled jobs |
+| `audit-rules-delete` | Files that a user deletes or renames |
+| `audit-rules-identity` | Changes to the lists of accounts, groups and passwords, and to the login rules |
+| `audit-rules-journal` | Changes to the journal files |
+| `audit-rules-logins` | Changes to the records of the last and the failed logins |
+| `audit-rules-mac-policy` | Changes to the settings of AppArmor |
+| `audit-rules-modules` | Kernel modules that a user loads or unloads |
+| `audit-rules-mounts` | File systems that a user mounts |
+| `audit-rules-perm-mod` | Changes to the mode, the owner or the attributes of a file |
+| `audit-rules-perm-tools` | Use of the tools for ACLs, labels and groups |
+| `audit-rules-priv-standard` | Use of the usual commands that run with more rights than the user has |
+| `audit-rules-session` | Changes to the session records |
+| `audit-rules-sudo-log` | Changes to the log file of sudo |
+| `audit-rules-sudoers` | Changes to the sudo rules |
+| `audit-rules-system-locale` | Changes to the host name, the network settings and the login texts |
+| `audit-rules-time-change` | Changes to the clock |
+
+What to know about them:
+
+*   The steps of the reversible checks are `audit_rules_add`, `config_set`, `file_restrict`, `glob_restrict` and `service_enable`. The helper does not perform them for these checks yet. `seawall fix plan` gives the advice of the check and makes no plan.
+*   Start with `audit-installed` and `audit-active`. The checks of the rules need a running auditd, and the six checks of `auditd.conf` need the package. Without them, these checks are `not_checked` with `requirement_not_met`. The two other checks of AIDE need `audit-aide-installed` in the same way.
+*   A new auditd has no rules, so all 17 checks of rules are findings after `apt install auditd`. The advice of each check has its rules, or names "The audit rules" below.
+*   When an action, a size or a number is missing from `auditd.conf`, auditd uses a weak value of its own. So the missing key is a finding.
+*   `rotate` deletes the oldest records to make room. Somebody who fills the disk can use that to remove the records of an attack, so only `audit-max-log-file-action` accepts it.
+*   With `email`, auditd starts `/usr/lib/sendmail`. `audit-space-left-action` looks for this program, and does not see whether the mail arrives. `audit-admin-space-left-action` does not look for the program.
+*   With `exec`, auditd closes its log file and then starts a program. This holds for each of the four disk actions. From then on, auditd writes no record to the file until it gets the signal `SIGUSR2` or starts again. So the program must first remove the cause, such as a full disk, and then send the signal. When the cause is still there, auditd starts the program again. The four checks are clean with `exec` and do not see what the program does. A script that only sends a message stops the log, and the checks stay clean.
+*   With `write_logs = no`, auditd writes no file. A server that sends its records to another host can use that. `audit-active` is then clean when an active plugin in `/etc/audit/plugins.d` has settings that auditd accepts, and a finding when there is no such plugin. It does not see whether the plugin runs, or whether the records arrive. The checks of the disk and of `log_file` find nothing there, because auditd does not use these settings.
+*   `halt` and `single` stop the services of the server when the audit disk is full. Where the server must go on, accept the finding instead.
+*   `audit-log-files-perms` is a finding after `apt install auditd`, because the package lets the group `adm` read the log. auditd sets that mode again at each start, so write `log_group = root` in `auditd.conf` first.
+*   `audit-conf-perms` wants mode 0750 for the folders, which is the mode of the package. A tool that writes `/etc/audit/rules.d` before auditd is installed often makes the folder with 0755, and the package keeps that mode. This is a finding. Other accounts then see the names of the files, and can open each new file that a tool writes with mode 0644.
+*   The four checks of permissions are clean when a file is absent. They need no auditd, because the logs stay after its removal. The two checks of the logs look only at `/var/log/audit`, so another `log_file` is a finding. A folder in it, such as the `lost+found` of an ext4 file system, must have mode 0700. Seawall does not read the files in such a folder, and with this mode only root can open them. A link is a finding, because Seawall does not read the file behind it.
+*   `audit-aide-installed` looks for AIDE only. On a server with another tool of this kind, accept the finding.
+*   `audit-aide-scheduled` does not run on Ubuntu 22.04. The package `aide-common` has a cron job there and no timer, so the check cannot tell whether AIDE runs. On the other releases, the check looks for the database that `database_in` in the configuration of AIDE names. It does not see whether the database is complete. No service of Seawall can look into a closed folder other than `/var/lib/aide`. When the database is in such a folder, the check fails.
+*   On a stock cloud image of each of the four releases, five checks are findings: `audit-installed`, `audit-active`, `audit-aide-installed`, `audit-boot-enabled` and `audit-backlog-limit`.
+*   The range plants `audit-installed`, `audit-active` and `audit-aide-installed` with the variant `no-audit`. It does not plant `audit-boot-enabled` and `audit-backlog-limit`, which are findings on every range machine. It plants the others on each planted machine.
+
+### The audit rules
+
+The rules of three checks do not fit in their advice, so they are here. Write the rules that are missing to a file in `/etc/audit/rules.d`, one on each line. The advice names the file. Then load them:
+
+```sh
+sudo augenrules --load
+```
+
+If another file there already has a rule, leave it out of yours. The load stops at a rule that is there twice. When `auditctl -s` shows `enabled 2`, the rules are locked, and the new ones load at the next reboot.
+
+The rules of `audit-rules-access`:
+
+```text
+-a always,exit -F arch=b64 -S creat,open,openat,open_by_handle_at,truncate,ftruncate -F exit=-EACCES -F auid>=1000 -F auid!=unset
+-a always,exit -F arch=b32 -S creat,open,openat,open_by_handle_at,truncate,ftruncate -F exit=-EACCES -F auid>=1000 -F auid!=unset
+-a always,exit -F arch=b64 -S creat,open,openat,open_by_handle_at,truncate,ftruncate -F exit=-EPERM -F auid>=1000 -F auid!=unset
+-a always,exit -F arch=b32 -S creat,open,openat,open_by_handle_at,truncate,ftruncate -F exit=-EPERM -F auid>=1000 -F auid!=unset
+```
+
+The rules of `audit-rules-perm-mod`:
+
+```text
+-a always,exit -F arch=b64 -S chmod,fchmod,fchmodat -F auid>=1000 -F auid!=unset
+-a always,exit -F arch=b32 -S chmod,fchmod,fchmodat -F auid>=1000 -F auid!=unset
+-a always,exit -F arch=b64 -S chown,fchown,lchown,fchownat -F auid>=1000 -F auid!=unset
+-a always,exit -F arch=b32 -S chown,fchown,lchown,fchownat -F auid>=1000 -F auid!=unset
+-a always,exit -F arch=b64 -S setxattr,lsetxattr,fsetxattr,removexattr,lremovexattr,fremovexattr -F auid>=1000 -F auid!=unset
+-a always,exit -F arch=b32 -S setxattr,lsetxattr,fsetxattr,removexattr,lremovexattr,fremovexattr -F auid>=1000 -F auid!=unset
+-a always,exit -F arch=b64 -S setxattr,lsetxattr,fsetxattr,removexattr,lremovexattr,fremovexattr -F auid=0
+-a always,exit -F arch=b32 -S setxattr,lsetxattr,fsetxattr,removexattr,lremovexattr,fremovexattr -F auid=0
+```
+
+The rules of `audit-rules-priv-standard`:
+
+```text
+-w /usr/sbin/fdisk -p x
+-a always,exit -F path=/usr/sbin/apparmor_parser -F perm=x -F auid>=1000 -F auid!=unset
+-a always,exit -F path=/usr/bin/chage -F perm=x -F auid>=1000 -F auid!=unset
+-a always,exit -F path=/usr/bin/chfn -F perm=x -F auid>=1000 -F auid!=unset
+-a always,exit -F path=/usr/bin/chsh -F perm=x -F auid>=1000 -F auid!=unset
+-a always,exit -F path=/usr/bin/crontab -F perm=x -F auid>=1000 -F auid!=unset
+-a always,exit -F path=/usr/bin/gpasswd -F perm=x -F auid>=1000 -F auid!=unset
+-a always,exit -F path=/usr/bin/mount -F perm=x -F auid>=1000 -F auid!=unset
+-a always,exit -F path=/usr/bin/newgrp -F perm=x -F auid>=1000 -F auid!=unset
+-a always,exit -F path=/usr/sbin/pam_timestamp_check -F perm=x -F auid>=1000 -F auid!=unset
+-a always,exit -F path=/usr/bin/passwd -F perm=x -F auid>=1000 -F auid!=unset
+-a always,exit -F path=/usr/bin/ssh-agent -F perm=x -F auid>=1000 -F auid!=unset
+-a always,exit -F path=/usr/lib/openssh/ssh-keysign -F perm=x -F auid>=1000 -F auid!=unset
+-a always,exit -F path=/usr/bin/su -F perm=x -F auid>=1000 -F auid!=unset
+-a always,exit -F path=/usr/bin/sudo -F perm=x -F auid>=1000 -F auid!=unset
+-a always,exit -F path=/usr/bin/sudoedit -F perm=x -F auid>=1000 -F auid!=unset
+-a always,exit -F path=/usr/bin/umount -F perm=x -F auid>=1000 -F auid!=unset
+-a always,exit -F path=/usr/sbin/unix_update -F perm=x -F auid>=1000 -F auid!=unset
+```
 
 ### The release check
 

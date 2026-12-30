@@ -192,7 +192,7 @@ fn enabled_unit(entry: &str) -> Option<UnitValue> {
     const ENABLED_OR_STATIC: &[&str] = &["enabled active", "static active"];
     const ACTIVE: &[&str] = &["* active"];
     let (unit, accepted) = match entry {
-        "aide-timer" => (AIDE_TIMER.debian, ACTIVE),
+        "aide-timer" => (AIDE_TIMER.debian, ENABLED),
         "auditd" => ("auditd.service", ENABLED),
         "cron" => (CRON.debian, ENABLED),
         "logrotate-timer" => ("logrotate.timer", ACTIVE),
@@ -925,7 +925,7 @@ mod tests {
     #[test]
     fn the_unit_of_each_entry() {
         let enabled: [(&str, &str, &[&str]); 6] = [
-            ("aide-timer", "dailyaidecheck.timer", &["* active"]),
+            ("aide-timer", "dailyaidecheck.timer", &["enabled active"]),
             ("auditd", "auditd.service", &["enabled active"]),
             ("cron", "cron.service", &["enabled active"]),
             ("logrotate-timer", "logrotate.timer", &["* active"]),

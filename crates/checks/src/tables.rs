@@ -273,7 +273,7 @@ mod tests {
 
     /// The releases that a check leaves out, as pairs of a check id and a release. Each pair has its
     /// reason in checks-library/README.md.
-    const LEFT_OUT: [(&str, &str); 0] = [];
+    const LEFT_OUT: [(&str, &str); 1] = [("audit-aide-scheduled", "ubuntu 22.04")];
 
     /// Whether each check has the releases given, once each and in any order, without those that
     /// `left_out` gives for it, and at least one.

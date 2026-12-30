@@ -314,6 +314,8 @@ fn at_most_one_check_in_twenty_is_not_on_the_range() {
         BTreeSet::from([
             "accounts-root-gid0",
             "accounts-root-locked-or-set",
+            "audit-backlog-limit",
+            "audit-boot-enabled",
             "boot-apparmor-at-boot",
             "boot-apparmor-installed",
             "boot-fips-mode",
@@ -342,6 +344,14 @@ fn a_package_comes_before_the_plants_of_its_files() {
     let library = built_in();
     let plants = range_plants(&library);
     let at: &[&str] = &["/etc/at.deny"];
+    let auditd: &[&str] = &[
+        "/etc/audit/auditd.conf",
+        "/sbin/auditctl",
+        "/var/log/audit",
+        "/var/log/audit/audit.log",
+    ];
+    // Ubuntu 22.04 gets only aide, and its plant writes the files that aide-common has elsewhere.
+    let aide: &[&str] = &["/etc/aide/aide.conf.d/90_seawall_range"];
     let cron: &[&str] = &["/etc/crontab", "/etc/cron.hourly", "/etc/cron.monthly"];
     let mut changes = 0;
     for distribution in RELEASES {
@@ -361,7 +371,13 @@ fn a_package_comes_before_the_plants_of_its_files() {
                     _ => continue,
                 };
                 let place = format!("{role:?} {distribution} {path}");
-                for (package, files) in [("at", at), ("cron", cron)] {
+                for (package, files) in [
+                    ("at", at),
+                    ("cron", cron),
+                    ("auditd", auditd),
+                    ("aide", aide),
+                    ("aide-common", aide),
+                ] {
                     if !files.contains(&path.as_str()) {
                         continue;
                     }
@@ -375,8 +391,10 @@ fn a_package_comes_before_the_plants_of_its_files() {
             }
         }
     }
-    // /etc/at.deny on each of the eight machines, and the three files of cron on six of them.
-    assert_eq!(changes, 8 + 6 * 3);
+    // /etc/at.deny on each of the eight machines, and the three files of cron on six of them. The
+    // files of auditd: ten changes on a planted machine and one on a clean one. The file of aide
+    // counts for both of its packages.
+    assert_eq!(changes, 8 + 6 * 3 + 4 * (10 + 1) + 8 * 2);
 }
 
 #[test]
@@ -533,6 +551,36 @@ fn machine_selection() {
         "time-servers-set",
         "time-synchronised",
         "time-rtc-utc",
+        "audit-rules-access",
+        "audit-rules-cron",
+        "audit-rules-delete",
+        "audit-rules-identity",
+        "audit-rules-journal",
+        "audit-rules-logins",
+        "audit-rules-mac-policy",
+        "audit-rules-modules",
+        "audit-rules-mounts",
+        "audit-rules-perm-mod",
+        "audit-rules-perm-tools",
+        "audit-rules-priv-standard",
+        "audit-rules-session",
+        "audit-rules-sudo-log",
+        "audit-rules-sudoers",
+        "audit-rules-system-locale",
+        "audit-rules-time-change",
+        "audit-rules-immutable",
+        "audit-space-left-action",
+        "audit-admin-space-left-action",
+        "audit-disk-full-action",
+        "audit-disk-error-action",
+        "audit-max-log-file",
+        "audit-max-log-file-action",
+        "audit-conf-perms",
+        "audit-log-dir-perms",
+        "audit-log-files-perms",
+        "audit-tools-perms",
+        "audit-aide-scheduled",
+        "audit-aide-audit-tools",
         "cron-active",
         "at-allow-exists",
         "at-files-perms",
@@ -676,6 +724,10 @@ fn machine_selection() {
             let inetd = ids.iter().position(|id| *id == "service-inetd-off");
             ids.insert(inetd.unwrap(), "logging-rsyslog-active");
         }
+        // The package of Ubuntu 22.04 has no timer.
+        if distribution == "ubuntu 22.04" {
+            ids.retain(|id| *id != "audit-aide-scheduled");
+        }
         ids
     };
     for distribution in RELEASES {
@@ -695,7 +747,6 @@ fn machine_selection() {
         ids.position(|id| *id == "accounts-password-shadowed")
             .unwrap()
     };
-    let at = first_account(&base);
     let folders = ["var", "var-log", "var-log-audit", "var-tmp", "home", "tmp"];
     let one_file_system: Vec<String> = folders
         .iter()
@@ -738,7 +789,35 @@ fn machine_selection() {
             assert_eq!(checks[end..], base[at..], "{variant} {distribution}");
         }
     }
+    // The variant no-audit plants its three checks, and nothing installs aide there: the other two
+    // checks of aide have a plant with no action.
+    for distribution in RELEASES {
+        let selected = plants
+            .selected(Role::Planted, distribution, Some("no-audit"))
+            .unwrap();
+        let of_variant = selected.iter().filter(|(p, _)| p.variant().is_some());
+        let mut ids: Vec<&str> = of_variant.map(|(p, _)| p.check()).collect();
+        ids.retain(|id| *id != "audit-aide-scheduled");
+        assert_eq!(
+            ids,
+            [
+                "audit-installed",
+                "audit-active",
+                "audit-aide-installed",
+                "audit-aide-audit-tools"
+            ],
+            "{distribution}"
+        );
+        let mut actions = selected.iter().flat_map(|(_, actions)| *actions);
+        assert!(
+            !actions.any(
+                |a| matches!(a, Action::InstallPackage { name, .. } if name.starts_with("aide"))
+            ),
+            "{distribution}"
+        );
+    }
     // The variant's plant replaces the base plant of its check.
+    let at = first_account(&order("debian 13"));
     let selected = plants
         .selected(Role::Planted, "debian 13", Some("dpkg-unreadable"))
         .unwrap();
@@ -781,7 +860,7 @@ fn no_package_or_service_action_follows_an_odd_account_entry() {
     let library = built_in();
     let plants = range_plants(&library);
     let variants: BTreeSet<&str> = plants.plants().iter().filter_map(Plant::variant).collect();
-    assert_eq!(variants.len(), 8);
+    assert_eq!(variants.len(), 9);
     let machines = [(Role::Clean, None), (Role::Planted, None)]
         .into_iter()
         .chain(variants.iter().map(|v| (Role::Planted, Some(*v))));

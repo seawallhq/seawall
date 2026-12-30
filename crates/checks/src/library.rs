@@ -1342,7 +1342,8 @@ mod tests {
     }
 
     /// `fact_value` after `service_enable` accepts exactly the values for which the check that the
-    /// step fixes is clean. Another unit that the check reads is not on the server.
+    /// step fixes is clean. Another unit that the check reads is not on the server, and every other
+    /// read has a value that is clean.
     #[test]
     fn the_accepted_values_are_the_clean_values_of_the_check() {
         let library = Library::built_in().unwrap();
@@ -1372,9 +1373,15 @@ mod tests {
                         .needed_reads()
                         .into_iter()
                         .map(|key| {
-                            assert_eq!(key.fact, Fact::Unit, "{unit}");
-                            let own = key.words == [value.unit];
-                            let shown = if own { shown.as_str() } else { "not-found" };
+                            let words: Vec<&str> = key.words.iter().map(String::as_str).collect();
+                            let shown = match (key.fact, words.as_slice()) {
+                                (Fact::Unit, [own]) if *own == value.unit => shown.as_str(),
+                                (Fact::Unit, _) => "not-found",
+                                (Fact::AuditStatus, _) => "1 1 8192",
+                                (Fact::ConfigValue, ["auditd", _]) => "unset",
+                                (Fact::FileMeta, ["aide_db"]) => "file 0600 root root",
+                                _ => panic!("{unit}: no clean value for {key:?}"),
+                            };
                             (key, ReadOutcome::Complete(shown.to_string()))
                         })
                         .collect();
@@ -1395,7 +1402,14 @@ mod tests {
         entries.sort_unstable();
         assert_eq!(
             entries,
-            ["cron", "logrotate-timer", "rsyslog", "systemd-timesyncd"]
+            [
+                "aide-timer",
+                "auditd",
+                "cron",
+                "logrotate-timer",
+                "rsyslog",
+                "systemd-timesyncd"
+            ]
         );
     }
 

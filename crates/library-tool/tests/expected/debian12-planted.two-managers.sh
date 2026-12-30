@@ -1004,6 +1004,310 @@ printf '%s' '0.0 0 0.0
 LOCAL
 ' >'/etc/adjtime'
 
+# audit-rules-access
+rm -f -- '/etc/audit/rules.d/zz-seawall-range.rules'
+
+# audit-rules-cron
+rm -f -- '/etc/audit/rules.d/zz-seawall-range.rules'
+
+# audit-rules-delete
+rm -f -- '/etc/audit/rules.d/zz-seawall-range.rules'
+
+# audit-rules-identity
+rm -f -- '/etc/audit/rules.d/zz-seawall-range.rules'
+
+# audit-rules-journal
+rm -f -- '/etc/audit/rules.d/zz-seawall-range.rules'
+
+# audit-rules-logins
+rm -f -- '/etc/audit/rules.d/zz-seawall-range.rules'
+
+# audit-rules-mac-policy
+rm -f -- '/etc/audit/rules.d/zz-seawall-range.rules'
+
+# audit-rules-modules
+rm -f -- '/etc/audit/rules.d/zz-seawall-range.rules'
+
+# audit-rules-mounts
+rm -f -- '/etc/audit/rules.d/zz-seawall-range.rules'
+
+# audit-rules-perm-mod
+rm -f -- '/etc/audit/rules.d/zz-seawall-range.rules'
+
+# audit-rules-perm-tools
+rm -f -- '/etc/audit/rules.d/zz-seawall-range.rules'
+
+# audit-rules-priv-standard
+rm -f -- '/etc/audit/rules.d/zz-seawall-range.rules'
+
+# audit-rules-session
+rm -f -- '/etc/audit/rules.d/zz-seawall-range.rules'
+
+# audit-rules-sudo-log
+rm -f -- '/etc/audit/rules.d/zz-seawall-range.rules'
+
+# audit-rules-sudoers
+rm -f -- '/etc/audit/rules.d/zz-seawall-range.rules'
+
+# audit-rules-system-locale
+rm -f -- '/etc/audit/rules.d/zz-seawall-range.rules'
+
+# audit-rules-time-change
+rm -f -- '/etc/audit/rules.d/zz-seawall-range.rules'
+
+# audit-rules-immutable
+rm -f -- '/etc/audit/rules.d/zz-seawall-range.rules'
+DEBIAN_FRONTEND=noninteractive apt-get -y -q --no-install-recommends -o DPkg::Lock::Timeout=300 -o Acquire::Check-Valid-Until=false install 'auditd=1:3.0.9-1'
+apt-mark hold 'auditd'
+
+# audit-space-left-action
+mkdir -p '/etc/audit'
+install -o 'root' -g 'root' -m '0640' /dev/null '/etc/audit/auditd.conf'
+printf '%s' 'local_events = yes
+write_logs = yes
+log_file = /var/log/audit/audit.log
+log_group = adm
+log_format = ENRICHED
+flush = INCREMENTAL_ASYNC
+freq = 50
+max_log_file = 1
+num_logs = 5
+priority_boost = 4
+name_format = NONE
+max_log_file_action = ignore
+space_left = 75
+space_left_action = SYSLOG
+verify_email = yes
+action_mail_acct = root
+admin_space_left = 50
+admin_space_left_action = SUSPEND
+disk_full_action = SUSPEND
+disk_error_action = SUSPEND
+use_libwrap = yes
+tcp_listen_queue = 5
+tcp_max_per_addr = 1
+tcp_client_max_idle = 0
+transport = TCP
+krb5_principal = auditd
+distribute_network = no
+q_depth = 2000
+overflow_action = SYSLOG
+max_restarts = 10
+plugin_dir = /etc/audit/plugins.d
+end_of_event_timeout = 2
+' >'/etc/audit/auditd.conf'
+
+# audit-admin-space-left-action
+mkdir -p '/etc/audit'
+install -o 'root' -g 'root' -m '0640' /dev/null '/etc/audit/auditd.conf'
+printf '%s' 'local_events = yes
+write_logs = yes
+log_file = /var/log/audit/audit.log
+log_group = adm
+log_format = ENRICHED
+flush = INCREMENTAL_ASYNC
+freq = 50
+max_log_file = 1
+num_logs = 5
+priority_boost = 4
+name_format = NONE
+max_log_file_action = ignore
+space_left = 75
+space_left_action = SYSLOG
+verify_email = yes
+action_mail_acct = root
+admin_space_left = 50
+admin_space_left_action = SUSPEND
+disk_full_action = SUSPEND
+disk_error_action = SUSPEND
+use_libwrap = yes
+tcp_listen_queue = 5
+tcp_max_per_addr = 1
+tcp_client_max_idle = 0
+transport = TCP
+krb5_principal = auditd
+distribute_network = no
+q_depth = 2000
+overflow_action = SYSLOG
+max_restarts = 10
+plugin_dir = /etc/audit/plugins.d
+end_of_event_timeout = 2
+' >'/etc/audit/auditd.conf'
+
+# audit-disk-full-action
+mkdir -p '/etc/audit'
+install -o 'root' -g 'root' -m '0640' /dev/null '/etc/audit/auditd.conf'
+printf '%s' 'local_events = yes
+write_logs = yes
+log_file = /var/log/audit/audit.log
+log_group = adm
+log_format = ENRICHED
+flush = INCREMENTAL_ASYNC
+freq = 50
+max_log_file = 1
+num_logs = 5
+priority_boost = 4
+name_format = NONE
+max_log_file_action = ignore
+space_left = 75
+space_left_action = SYSLOG
+verify_email = yes
+action_mail_acct = root
+admin_space_left = 50
+admin_space_left_action = SUSPEND
+disk_full_action = SUSPEND
+disk_error_action = SUSPEND
+use_libwrap = yes
+tcp_listen_queue = 5
+tcp_max_per_addr = 1
+tcp_client_max_idle = 0
+transport = TCP
+krb5_principal = auditd
+distribute_network = no
+q_depth = 2000
+overflow_action = SYSLOG
+max_restarts = 10
+plugin_dir = /etc/audit/plugins.d
+end_of_event_timeout = 2
+' >'/etc/audit/auditd.conf'
+
+# audit-disk-error-action
+mkdir -p '/etc/audit'
+install -o 'root' -g 'root' -m '0640' /dev/null '/etc/audit/auditd.conf'
+printf '%s' 'local_events = yes
+write_logs = yes
+log_file = /var/log/audit/audit.log
+log_group = adm
+log_format = ENRICHED
+flush = INCREMENTAL_ASYNC
+freq = 50
+max_log_file = 1
+num_logs = 5
+priority_boost = 4
+name_format = NONE
+max_log_file_action = ignore
+space_left = 75
+space_left_action = SYSLOG
+verify_email = yes
+action_mail_acct = root
+admin_space_left = 50
+admin_space_left_action = SUSPEND
+disk_full_action = SUSPEND
+disk_error_action = SUSPEND
+use_libwrap = yes
+tcp_listen_queue = 5
+tcp_max_per_addr = 1
+tcp_client_max_idle = 0
+transport = TCP
+krb5_principal = auditd
+distribute_network = no
+q_depth = 2000
+overflow_action = SYSLOG
+max_restarts = 10
+plugin_dir = /etc/audit/plugins.d
+end_of_event_timeout = 2
+' >'/etc/audit/auditd.conf'
+
+# audit-max-log-file
+mkdir -p '/etc/audit'
+install -o 'root' -g 'root' -m '0640' /dev/null '/etc/audit/auditd.conf'
+printf '%s' 'local_events = yes
+write_logs = yes
+log_file = /var/log/audit/audit.log
+log_group = adm
+log_format = ENRICHED
+flush = INCREMENTAL_ASYNC
+freq = 50
+max_log_file = 1
+num_logs = 5
+priority_boost = 4
+name_format = NONE
+max_log_file_action = ignore
+space_left = 75
+space_left_action = SYSLOG
+verify_email = yes
+action_mail_acct = root
+admin_space_left = 50
+admin_space_left_action = SUSPEND
+disk_full_action = SUSPEND
+disk_error_action = SUSPEND
+use_libwrap = yes
+tcp_listen_queue = 5
+tcp_max_per_addr = 1
+tcp_client_max_idle = 0
+transport = TCP
+krb5_principal = auditd
+distribute_network = no
+q_depth = 2000
+overflow_action = SYSLOG
+max_restarts = 10
+plugin_dir = /etc/audit/plugins.d
+end_of_event_timeout = 2
+' >'/etc/audit/auditd.conf'
+
+# audit-max-log-file-action
+mkdir -p '/etc/audit'
+install -o 'root' -g 'root' -m '0640' /dev/null '/etc/audit/auditd.conf'
+printf '%s' 'local_events = yes
+write_logs = yes
+log_file = /var/log/audit/audit.log
+log_group = adm
+log_format = ENRICHED
+flush = INCREMENTAL_ASYNC
+freq = 50
+max_log_file = 1
+num_logs = 5
+priority_boost = 4
+name_format = NONE
+max_log_file_action = ignore
+space_left = 75
+space_left_action = SYSLOG
+verify_email = yes
+action_mail_acct = root
+admin_space_left = 50
+admin_space_left_action = SUSPEND
+disk_full_action = SUSPEND
+disk_error_action = SUSPEND
+use_libwrap = yes
+tcp_listen_queue = 5
+tcp_max_per_addr = 1
+tcp_client_max_idle = 0
+transport = TCP
+krb5_principal = auditd
+distribute_network = no
+q_depth = 2000
+overflow_action = SYSLOG
+max_restarts = 10
+plugin_dir = /etc/audit/plugins.d
+end_of_event_timeout = 2
+' >'/etc/audit/auditd.conf'
+
+# audit-conf-perms
+chmod '0644' '/etc/audit/auditd.conf'
+
+# audit-log-dir-perms
+chmod '0755' '/var/log/audit'
+
+# audit-log-files-perms
+chmod '0644' '/var/log/audit/audit.log'
+
+# audit-tools-perms
+chmod '0757' '/sbin/auditctl'
+
+# audit-aide-scheduled
+DEBIAN_FRONTEND=noninteractive apt-get -y -q --no-install-recommends -o DPkg::Lock::Timeout=300 -o Acquire::Check-Valid-Until=false install 'aide=0.18.3-1+deb12u5'
+apt-mark hold 'aide'
+DEBIAN_FRONTEND=noninteractive apt-get -y -q --no-install-recommends -o DPkg::Lock::Timeout=300 -o Acquire::Check-Valid-Until=false install 'aide-common=0.18.3-1+deb12u5'
+apt-mark hold 'aide-common'
+systemctl daemon-reload
+systemctl disable --now -- 'dailyaidecheck.timer'
+
+# audit-aide-audit-tools
+mkdir -p '/etc/aide/aide.conf.d'
+install -o 'root' -g 'root' -m '0644' /dev/null '/etc/aide/aide.conf.d/90_seawall_range'
+printf '%s' '# Seawall range: no line for the audit tools.
+' >'/etc/aide/aide.conf.d/90_seawall_range'
+
 # cron-active
 DEBIAN_FRONTEND=noninteractive apt-get -y -q --no-install-recommends -o DPkg::Lock::Timeout=300 -o Acquire::Check-Valid-Until=false install 'cron=3.0pl1-162'
 apt-mark hold 'cron'

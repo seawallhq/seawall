@@ -483,6 +483,7 @@ The text output has one line for each pair, sorted by target name and then check
 Each line is `<target> <check> <state>` or `<target> <check> <state> <reason>`, with `outputs.reason` as the reason.
 After `cannot_tell`, the line ends with the file and the line on the target.
 When checks of the library have no rule for the release of a target, `<target> <n> checks of the library have no rule for this release` stands before the lines of the target.
+For one check, it is `<target> 1 check of the library has no rule for this release`.
 The number comes from the newest `check` or `retest` line that gives the release.
 A target that the scope file does not hold gets no such line.
 The last line is the last fingerprint of the record, or 64 zeros for an empty record.
@@ -573,6 +574,7 @@ The text output has these lines for each target, in this order:
     With a target line, the lines of `boot-os-supported` can follow.
     When no complete run counts for the target, the profile and the time are `-`.
 *   `<target> <n> checks of the library have no rule for this release`, only when there are such checks.
+    For one check, it is `<target> 1 check of the library has no rule for this release`.
 *   One line for each finding, by rank and then check id: `<target> <check> rank=<n> items=<n>`.
     "The report operation" gives the ranks.
 *   One line for each exposure, by rank: `<target> exposure <exposure> clean=<n> finding=<n> check_failed=<n> not_checked=<n>`.
@@ -991,6 +993,7 @@ In [checks-library/sudo.toml](../checks-library/sudo.toml), they are `sudo-logfi
 In [checks-library/sysctl.toml](../checks-library/sysctl.toml), they are all checks except `sysctl-kexec-off`, which is human-only.
 Every check in [checks-library/kmod.toml](../checks-library/kmod.toml) is among them too.
 In [checks-library/boot.toml](../checks-library/boot.toml), they are `boot-core-dumps-limited`, `boot-coredump-storage-off`, `boot-grub-cfg-perms` and `boot-max-logins`.
+In [checks-library/audit.toml](../checks-library/audit.toml), they are the 25 checks with a `fix` key.
 The gateway answers `fix_not_yet_available` with the advice in `detail`, and the command prints:
 
 ```text example
@@ -2225,8 +2228,8 @@ The checks are the `[[check]]` entries of the area files of `checks-library/`, b
 Each target runs the checks of its profile, in id order.
 The profile is the target's `profile` key in the scope file, by default `baseline`, or the request's `profile` string for every target.
 The library has the profiles `baseline` and `strict`.
-`strict` has all 290 checks, and `baseline` has 217 of them.
-[checks-library/README.md](../checks-library/README.md) names the other 73.
+`strict` has all 325 checks, and `baseline` has 217 of them.
+[checks-library/README.md](../checks-library/README.md) names the other 108.
 
 These refusals come before the run starts, in this order, each with the refusal form and a `fingerprint`:
 
@@ -2587,6 +2590,7 @@ They have the step types `sudo_default_set`, `file_restrict` and `glob_restrict`
 The area of kernel settings adds each check with `sysctl_set`, which is every one but `sysctl-kexec-off`.
 The area of kernel modules adds all 15 checks, with `kmod_disable`.
 The boot area adds four: `boot-core-dumps-limited`, `boot-coredump-storage-off` and `boot-max-logins` with `config_set`, and `boot-grub-cfg-perms` with `file_restrict`.
+The audit area adds 25: 17 with `audit_rules_add`, and eight with `config_set`, `file_restrict`, `glob_restrict` or `service_enable`.
 The `refusal` line and the answer have the reason `fix_not_yet_available` in place of `not_reversible`.
 The gateway reserves no target and makes no plan id.
 `retest` runs the check of such an open finding again, as for a human-only check.

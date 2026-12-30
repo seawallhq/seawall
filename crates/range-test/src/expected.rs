@@ -637,7 +637,7 @@ mod tests {
     }
 
     /// The committed expected file of each distribution is what `--bless-expected` writes for its
-    /// states, and names every check.
+    /// states, and names every check that runs on the release.
     #[test]
     fn the_committed_files() {
         for distribution in Distribution::ALL {
@@ -649,8 +649,12 @@ mod tests {
             let text = std::fs::read_to_string(&path).unwrap();
             let states = parse(&text).unwrap();
             assert_eq!(write(distribution, &states), text, "{path}");
-            let ids: Vec<String> = states.into_keys().collect();
-            assert_eq!(ids, crate::inspect::CHECKS.map(str::to_string), "{path}");
+            let ids: BTreeSet<String> = states.into_keys().collect();
+            assert_eq!(
+                ids,
+                crate::inspect::checks_on(distribution).unwrap(),
+                "{path}"
+            );
         }
     }
 }

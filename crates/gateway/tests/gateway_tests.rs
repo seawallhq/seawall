@@ -1862,7 +1862,7 @@ fn a_helper_that_does_not_know_a_fact_leaves_the_checks_of_the_fact_open() {
     let gw = scope_gateway(Some(&strict_target(&server, "web-1")), Some(&key));
     let response = run_check(&mut gw.connect(), r#"{"op":"check"}"#);
     let lines = check_lines(&gw, &response);
-    assert_eq!(lines.len(), 290);
+    assert_eq!(lines.len(), 325);
     for line in &lines {
         let id = line["outputs"]["check"].as_str().unwrap();
         if has_own_state(id) {
@@ -2611,6 +2611,7 @@ fn report_gives_the_current_state_by_area_and_exposure() {
             "no_checks": null,
             "by_area": {
                 "accounts": counts(32, 0),
+                "audit": counts(35, 0),
                 "boot": counts_and_release(17, 0),
                 "cron": counts(11, 0),
                 "files": counts(25, 0),
@@ -2629,7 +2630,7 @@ fn report_gives_the_current_state_by_area_and_exposure() {
             "by_exposure": {
                 "initial-access": counts_and_release(76, 1),
                 "privilege-escalation": counts(91, 0),
-                "detection": counts(26, 0),
+                "detection": counts(61, 0),
                 "hardening": counts(95, 0),
             },
             "findings": findings_and_release("ssh-password-login"),

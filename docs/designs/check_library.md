@@ -338,7 +338,7 @@ The change that builds a part of this table deletes its row.
 | `xtask release-check` | "Testing" | not built yet |
 | The tests of the area files | "Testing" | not built yet |
 | The switches `SEAWALL_TEST_FAULT` and `SEAWALL_TEST_WATCH_INTERVAL_SECONDS` of the Cargo feature `test-faults`, and the second gateway of `seawall-range-test` | "Testing" | not built yet |
-| The plant actions that `crates/checks/src/plants.rs` refuses, the password `locked`, and variants other than `dpkg-unreadable`, `ufw-allow-ssh`, `two-managers`, `no-cron-allow`, `os-release-old`, `pam-modules-off`, `two-time-daemons` and `one-file-system` | "Range formats" | not built yet |
+| The plant actions that `crates/checks/src/plants.rs` refuses, the password `locked`, and variants other than `dpkg-unreadable`, `ufw-allow-ssh`, `two-managers`, `no-cron-allow`, `os-release-old`, `pam-modules-off`, `two-time-daemons`, `one-file-system` and `no-audit` | "Range formats" | not built yet |
 
 The changes against the base design:
 
@@ -1080,7 +1080,7 @@ How `config_value` reads a file:
     The drop-ins of the four folders follow in file-name order, and the first folder with a name hides that name in the later ones.
     A link to `/dev/null` is an empty file that still hides.
 *   **Values.** A value is printed as the file has it, except where two spellings mean the same to the program.
-    A systemd switch prints `yes` or `no`, an `auditd` action prints in lower case, `unlock_time = never` prints `0`, and a number prints in its shortest form.
+    A systemd switch prints `yes` or `no`, a word of `auditd` prints in lower case, but the path of its `log_file` prints as it is, `unlock_time = never` prints `0`, and a number prints in its shortest form.
     A `UMASK` that starts with `0` prints as three octal digits, so `0027` is `027`.
     A flag, such as `audit` of `faillock`, prints `present`.
     Of a URL, the scheme, the host and the port print.
@@ -1098,6 +1098,30 @@ How `config_value` reads a file:
 *   **`ssh_client`.** Only a value outside every block, in `Host *` or in `Match all` counts.
     A `+`, `^` or `-` before a list changes the default list of `ssh`, for which the word `default` stands: `+a,b` prints `default,a,b`, `^a,b` prints `a,b,default` and `-a,b` prints `default,-a,-b`.
     So `list_has_any` finds what a line adds and not what it removes.
+*   **`auditd`.** The parser reads the lines of `auditd.conf` and of the plugin files by the same rules as auditd.
+    Only blanks are between the words of a line.
+    A tab or a carriage return is part of a word.
+    A line of more than 158 bytes does not count, and neither does a last line without a line feed.
+    After a NUL, auditd does not see the line feed, so that line and the next one do not count.
+    When a key has more than one line, the last one counts.
+    auditd does not start with an unknown key or with a value that it refuses.
+    Such a line in `auditd.conf` is an error, whichever key the check asks for.
+    auditd also does not start when `flush` is `incremental` or `incremental_async` and `freq` is 0 or not set.
+    This is an error too.
+    The same holds when `space_left` is a number above 0 and not above the number of `admin_space_left`.
+    It also holds when `name_format` is `user` and no line sets `name`.
+    When `space_left` is 0 or not set, the parser gives that value, because a check has a finding for it.
+    The packages of Ubuntu ignore the values of the `tcp_` keys.
+    The parser refuses the values that auditd refuses on Debian.
+    The parser does not know whether a program, a group or a folder that `auditd.conf` names is on the server.
+    `write_logs` is `no` or `sent` when auditd writes no file, which `log_format = nolog` also means.
+    It is `sent` when a file in `plugin_dir` is `active` and names a program, because auditd still gives each event to its plugins.
+    auditd skips a plugin file with a line or a value that it refuses, and one whose name starts with a dot or has two dots, and so does the parser.
+    The values are `out` for `direction`, `always` or `builtin` for `type`, `binary` or `string` for `format`, and for `path` a program whose folder has at least 4 characters.
+    auditd 3.0 starts a plugin of the type `builtin` only with the path `builtin_af_unix`, and later versions start more, so the parser counts only that one.
+    Whether the program exists, and where it sends the records, is not known.
+    Without a file, auditd does not use its settings for the disk, so `log_file`, `max_log_file_action` and the keys of `space_left`, `admin_space_left`, `disk_full` and `disk_error` are `unused`.
+    `max_log_file` and `num_logs` stay numbers.
 *   **`aide`.** A path is `present` when a selection line names exactly it, with or without a final `$`.
     A selection line inside an `@@if` block does not count.
     `@@x_include` runs a file that its owner can execute.
@@ -1961,7 +1985,7 @@ Every step type is guarded ("The lock-out guard on every step").
 
 **Staging.** `crates/protocol` declares each step type and its tables, with `IMPLEMENTED_STEPS` listing those that the helper performs.
 Until a step type is in that list, `StepType::implemented` does not give it, so every part that takes a step type by its name refuses it as an unknown one: the helper with exit 64, the executor with `malformed_request`, and the plan block with `plan_malformed`.
-The area-file loader refuses it too, except `sshd_set`, `config_set` and `sudo_default_set` with their `setting`, `service_disable` and `service_enable` with their `unit`, `file_restrict` with its `path`, `glob_restrict` with its `glob`, `sysctl_set` with its `setting`, `kmod_disable` with its `module`, `account_lock_empty`, `account_nologin` and `firewall_default_drop`.
+The area-file loader refuses it too, except `sshd_set`, `config_set` and `sudo_default_set` with their `setting`, `service_disable` and `service_enable` with their `unit`, `file_restrict` with its `path`, `glob_restrict` with its `glob`, `sysctl_set` with its `setting`, `kmod_disable` with its `module`, `audit_rules_add` with its `ruleset`, `account_lock_empty`, `account_nologin` and `firewall_default_drop`.
 `Check::plan` returns no plan for such a check: `fix_plan` writes the check line of the finding, then refuses with `fix_not_yet_available`, with the check line in `lines` and the advice of the finding in `detail`.
 `retest` selects such a finding while it is open, as a human-only one, so a fix by hand closes at the next re-test.
 A step type joins the list in the same change that implements it, with its recipe in `crates/protocol/src/recipe.rs` ("The Rust helper").
@@ -1969,7 +1993,9 @@ A step type joins the list in the same change that implements it, with its recip
 **Tables.** `crates/protocol/src/tables.rs` holds the name of each table entry, with its worst effect as a doc comment.
 An entry of `config_settings` and of `mounts` is a pair of words, so a pair that is not in the table, such as `var noexec`, is refused.
 `PATH_FILES` holds the paths of `paths` and `GLOB_PATTERNS` the patterns of `globs`, for each family, which `file_meta` and `glob_meta` read.
-`PATH_FILES` also holds `at_allow`, `hosts_equiv` and `shosts_equiv`, which a check reads and no step type changes.
+`PATH_FILES` also holds `aide_db`, `at_allow`, `hosts_equiv`, `sendmail` and `shosts_equiv`, which a check reads and no step type changes.
+For `aide_db`, the helper takes the path that `dailyaidecheck` uses: the first `database_in` line with a `file:/` path in the file that `CONFIG` in `/etc/default/aide` names.
+Without such a line, it is the path of the table.
 The other values (maximum modes, owners, groups, unit names, configuration lines) come with the code that performs their step type.
 The fix card shows the worst effect of the entry that the plan names.
 The Fix column of [check_library_catalogue.md](check_library_catalogue.md) names every entry, and `crates/protocol/tests/tables_tests.rs` keeps the two equal.
@@ -2218,8 +2244,8 @@ Three types compare the target after the step with the target before it:
     The plan's expected stopped units are left out.
 *   **`fact_value`.** After the step, the fix flow reads one fact through the helper and compares the value with the ones that the step sets.
     It fails with `value_differs` and the value that was read.
-    For `service_enable`, the values are the clean values of the check for the entry: `enabled active` for `auditd` and `cron`, and also `static active` for `rsyslog`.
-    For `aide-timer`, `logrotate-timer` and `systemd-timesyncd`, the unit is `active` with any unit file state.
+    For `service_enable`, the values are the clean values of the check for the entry: `enabled active` for `auditd`, `aide-timer` and `cron`, and also `static active` for `rsyslog`.
+    For `logrotate-timer` and `systemd-timesyncd`, the unit is `active` with any unit file state.
     For each other step type, the value must be the one from before the step, or `active` with the same unit file state.
     So a step whose restart starts a stopped or failed unit passes.
 
@@ -2375,6 +2401,8 @@ The keys:
     `first-and-any` is a finding when the first read and at least one other read are findings, and needs two or more reads.
     It serves `pam-pwquality-classes`: `minclass` is below 4, and one of the four credits does not ask for its class.
     It also serves `ssh-x11-forwarding-off`: `X11Forwarding` is not `no`, and one of these holds: `DisableForwarding` is not `yes`, the `openssh-server` package is not known to apply it to X11, or a `Match` block sets `DisableForwarding` again.
+    It also serves `audit-max-log-file-action`: `max_log_file_action` is not `keep_logs`, and it is not `rotate` either or `num_logs` is below 2.
+    It also serves `audit-space-left-action`: the action is not `exec`, `single` or `halt`, and it is not `email` either or no mail program is there.
     `all` serves checks such as `time-daemon-active`, which reads `unit chrony.service` and `unit systemd-timesyncd.service`.
 *   `retest` is `findings` (the default: the re-test timer re-runs the check when it has a closed finding, or an open one that only a person can fix, as "Re-test" in [seawall.md](seawall.md) says) or `always` (the re-test timer runs it on every target each time).
     `always` serves checks whose state can change without a fix: `boot-os-supported`, `firewall-seawall-tables-loaded`, `kernel-reboot-pending`, `package-below-fixed` and the advisory data checks.
@@ -2393,6 +2421,7 @@ The keys:
     `sudo_default_set` takes `setting`, an entry of `sudo_settings`, and the check must read `sudo_defaults`.
     `sysctl_set` takes `setting`, an entry of `sysctl_settings` whose key is the argument of a `sysctl` read of the check.
     `kmod_disable` takes `module`, an entry of `modules` that is the argument of a `kmod` read of the check.
+    `audit_rules_add` takes `ruleset`, an entry of `audit_rulesets` that is the argument of an `audit_ruleset` read of the check.
     `account_lock_empty` and `account_nologin` take no key, and the check must read `accounts`.
     `service_disable` takes `unit`, an entry of `units_disable`, and the check must read the fact `unit`.
     `service_enable` takes `unit`, an entry of `units_enable`, and the check must read the unit that the entry stands for.
@@ -2548,7 +2577,7 @@ For each area: the number of checks, the facts, the reversible steps, the human-
 | `services` | 36 | `unit`, `package_version`, `active_units`, `listening_ports` | `service_disable` | Removing the package, which the benchmarks ask: a non-goal. `service_disable` stops and masks instead, and the advice names the package |
 | `time` | 7 | `time_sync`, `unit`, `config_value` | `service_enable`, `service_disable` of a second daemon | The time servers: they are the site's |
 | `logging` | 10 | `config_value`, `unit` | `config_set` of `journald` (`Storage`, `Compress`, `ForwardToSyslog`), `service_enable` of `rsyslog` and `logrotate-timer`, `service_disable` of `journal-remote` | The remote log host: the site's |
-| `audit` | 36 | `audit_status`, `audit_ruleset`, `audit_ruleset_persisted`, `config_value`, `kernel_cmdline`, `unit` | `audit_rules_add`, `config_set` of `auditd` (`max_log_file`, `max_log_file_action`), `service_enable` | Installing `auditd`: a package change. Immutable rules: only a reboot reverses them. Rules for privileged commands: per target, from its setuid files. Actions that halt the system or mail an administrator: an availability decision and the site's mail. `audit=1` and `audit_backlog_limit` at boot: they need a reboot |
+| `audit` | 36 | `audit_status`, `audit_ruleset`, `audit_ruleset_persisted`, `config_value`, `file_meta`, `glob_meta`, `kernel_cmdline`, `package_version`, `unit` | `audit_rules_add`, `config_set` of `auditd` (`max_log_file`, `max_log_file_action`), `service_enable` | Installing `auditd`: a package change. Immutable rules: only a reboot reverses them. Rules for privileged commands: per target, from its setuid files. Actions that halt the system or mail an administrator: an availability decision and the site's mail. `audit=1` and `audit_backlog_limit` at boot: they need a reboot |
 | `cron` | 11 | `file_meta`, `glob_meta`, `unit`, `package_version` | `file_restrict`, `glob_restrict`, `service_enable` of `cron` | `cron.allow` and `at.allow`: the people are the site's. A user who is not listed can no longer change their cron jobs or schedule an `at` job |
 | `mounts` | 26 | `mount`, `mount_persisted` | `mount_option_add`, if A2 holds | A separate partition for `/tmp`, `/var`, `/var/tmp`, `/var/log`, `/var/log/audit` or `/home`: no reverse. The helper does not perform `mount_option_add` yet, so the option checks are human-only too |
 | `firewall` | 8 | `firewall_input`, `listening_ports`, `listening`, `seawall_tables` | `firewall_default_drop`, `firewall_restrict_port` | A target with ufw or firewalld active: advice in that tool's terms |
@@ -3017,6 +3046,9 @@ Ubuntu 26.04 LTS adds three machines.
     The disk has one ext4 file system, and each mount is a bind line in `/etc/fstab`, so the images need no partition tool and the mounts come back after a reboot.
     A plant that repeats the action of another with the same options changes nothing, and any other line for the folder in `/etc/fstab` stops the script.
     The plants of the mounts come first in the file, each folder before the folders below it, because a mount hides the files that another plant wrote before.
+    The variant `no-audit` plants `audit-installed`, `audit-active` and `audit-aide-installed`: `/sbin/auditctl` is gone, `auditd.service` is masked, and the machine never gets the package `aide`.
+    These checks are `not_on_range` on the base planted machines, because the other checks of the area need auditd and `aide` there.
+    On this variant, the checks that require one of the three are `not_checked`.
     The plant of a check with a pattern lists its `distributions`, each an exact release, and the loader refuses it without them.
 *   **`checks-library/expected/<distribution>.toml`.** One `[expected]` table of `"<check id>" = "<state>"`.
     `seawall-range-test --bless-expected` writes it from a range run, for review in the pull request.
@@ -3064,8 +3096,8 @@ Ubuntu 26.04 LTS adds three machines.
 *   **Area files and defaults.** An area's shared distributions, profiles and exposure are written once.
 *   **Shared reads.** The cost on a target grows with distinct facts, not with checks.
 *   **A cap on untested checks.** At most 5% of the catalogue's 342 checks carry `not_on_range` and have no variant that plants them.
-    Today the catalogue marks 26 checks, and a variant plants 14 of them.
-    The other 12 are 3.51%.
+    Today the catalogue marks 31 checks, and a variant plants 17 of them.
+    The other 14 are 4.09%.
     A test of `plant_tests.rs` fails when more than 5% of the checks of the library have `not_on_range` and no variant that plants them.
 
 ## Alternatives Considered

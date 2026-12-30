@@ -1,7 +1,7 @@
 //! `config_value`: each syntax on the fixtures and on inline cases, with an expand function over a
 //! map of files.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -28,9 +28,10 @@ type Files<'a> = HashMap<&'a str, Vec<String>>;
 
 fn named(include: &Include) -> String {
     match include {
-        Include::Rsyslog { path, .. } | Include::SshClient(path) | Include::Chrony(path) => {
-            path.clone()
-        }
+        Include::Rsyslog { path, .. }
+        | Include::SshClient(path)
+        | Include::Chrony(path)
+        | Include::AuditdPlugins(path) => path.clone(),
         Include::ChronyFolders { folders, suffix } => format!("{} {suffix}", folders.join(" ")),
         Include::Aide {
             path, expression, ..
@@ -151,12 +152,22 @@ fn the_default_machines() {
         ("journald", "ForwardToSyslog", ["yes", "yes"]),
         ("coredump", "Storage", ["unset", "unset"]),
         ("timesyncd", "NTP", ["unset", "unset"]),
+        ("auditd", "admin_space_left", ["50", "50"]),
         ("auditd", "admin_space_left_action", ["suspend", "suspend"]),
         ("auditd", "disk_error_action", ["suspend", "suspend"]),
         ("auditd", "disk_full_action", ["suspend", "suspend"]),
+        ("auditd", "local_events", ["yes", "yes"]),
+        (
+            "auditd",
+            "log_file",
+            ["/var/log/audit/audit.log", "/var/log/audit/audit.log"],
+        ),
         ("auditd", "max_log_file", ["8", "8"]),
         ("auditd", "max_log_file_action", ["rotate", "rotate"]),
+        ("auditd", "num_logs", ["5", "5"]),
+        ("auditd", "space_left", ["75", "75"]),
         ("auditd", "space_left_action", ["syslog", "syslog"]),
+        ("auditd", "write_logs", ["yes", "yes"]),
         ("rsyslog", "$FileCreateMode", ["0640", "0640"]),
         ("rsyslog", "input_imtcp", ["unset", "unset"]),
         ("rsyslog", "input_imudp", ["unset", "unset"]),
@@ -526,10 +537,17 @@ fn faillock() {
     }
 }
 
+/// Checks the value of a key of `auditd.conf` for the lines of each case. auditd passes over a last line
+/// without a line feed, so each one gets it.
+fn check_auditd(key: &str, cases: &[(&str, Option<&str>)]) {
+    for (lines, want) in cases {
+        check("auditd", key, &[(&format!("{lines}\n"), *want)]);
+    }
+}
+
 #[test]
 fn auditd() {
-    check(
-        "auditd",
+    check_auditd(
         "space_left_action",
         &[
             ("space_left_action = SYSLOG", Some("syslog")),
@@ -546,10 +564,50 @@ fn auditd() {
             ("space_left_action = email\nspace_left_action =", None),
             ("space_left_action = email\nfreq", None),
             ("space_left_action = /bin/x", None),
+            ("space_left_action = exec", None),
+            ("space_left_action = exec x", None),
+            ("space_left_action = halt\r", None),
+            ("space_left_action = halt\n\r", None),
+            // Also when the line is of another key, or of none.
+            ("space_left_action = halt\nspace_left_actoin = halt", None),
+            ("space_left_action = halt\nflush = x", None),
+            ("space_left_action = halt\nfreq = 50 # x", None),
+            ("space_left_action = halt\ndisk_error_action = rotate", None),
+            ("space_left_action = halt\ndisk_full_action = email", None),
+            ("space_left_action = halt\ntcp_max_per_addr = 1025", None),
+            ("space_left_action = halt\ntcp_client_ports = 9-1", None),
+            ("space_left_action = halt\naction_mail_acct = a@b", None),
+            ("space_left_action = halt\naction_mail_acct = r", None),
+            (
+                "space_left_action = halt\nverify_email = no\naction_mail_acct = r",
+                Some("halt"),
+            ),
+            // A group is a name or a number, and auditd reads only the digits at the start of a number.
+            ("space_left_action = halt\nlog_group = adm\r", None),
+            ("space_left_action = halt\nlog_group = 0\t", Some("halt")),
+            // Two settings that auditd refuses together.
+            ("space_left_action = halt\nflush = incremental", None),
+            ("space_left_action = halt\nname_format = user", None),
+            (
+                "space_left_action = halt\nname_format = USER\nname = a",
+                Some("halt"),
+            ),
+            (
+                "space_left_action = halt\nspace_left = 50\nadmin_space_left = 50",
+                None,
+            ),
+            (
+                "space_left_action = halt\nspace_left = 5%\nadmin_space_left = 50",
+                Some("halt"),
+            ),
+            // Only blanks are between two words. A tab is part of a word.
+            ("space_left_action\t= email", None),
+            ("space_left_action =\temail", None),
+            ("\t# a comment", None),
+            ("  # a comment", Some("unset")),
         ],
     );
-    check(
-        "auditd",
+    check_auditd(
         "max_log_file",
         &[
             ("max_log_file = 32", Some("32")),
@@ -559,14 +617,244 @@ fn auditd() {
             ("max_log_file =", None),
         ],
     );
-    check(
-        "auditd",
+    check_auditd(
         "max_log_file_action",
         &[
             ("max_log_file_action = KEEP_LOGS", Some("keep_logs")),
             ("max_log_file_action = rotate now", None),
         ],
     );
+    check_auditd(
+        "num_logs",
+        &[
+            ("num_logs = 005", Some("5")),
+            ("num_logs = 999", Some("999")),
+            // auditd does not start with more files.
+            ("num_logs = 1000", None),
+            ("num_logs = -1", None),
+            ("num_logs = 5 6", None),
+        ],
+    );
+    for key in ["admin_space_left", "space_left"] {
+        check_auditd(
+            key,
+            &[
+                (&format!("{key} = 050"), Some("50")),
+                (&format!("{key} = 00%"), Some("0%")),
+                (&format!("{key} = 99%"), Some("99%")),
+                (&format!("{key} = 100%"), None),
+                (&format!("{key} = %"), None),
+                (&format!("{key} = 5 %"), None),
+            ],
+        );
+    }
+    check_auditd(
+        "log_file",
+        &[
+            ("log_file = /srv/Audit/a.log", Some("/srv/Audit/a.log")),
+            ("log_file = audit.log", None),
+            ("log_file = /srv/a b.log", None),
+        ],
+    );
+    // The last line that says something about the file counts, as in auditd.
+    check_auditd(
+        "write_logs",
+        &[
+            ("log_format = NOLOG", Some("no")),
+            ("log_format = raw", Some("unset")),
+            ("write_logs = yes\nlog_format = nolog", Some("no")),
+            ("log_format = nolog\nwrite_logs = yes", Some("yes")),
+        ],
+    );
+    for key in ["local_events", "write_logs"] {
+        check_auditd(
+            key,
+            &[
+                (&format!("{key} = NO"), Some("no")),
+                (&format!("{key} = yes"), Some("yes")),
+                (&format!("{key} = 0"), None),
+                (&format!("{key} = no x"), None),
+            ],
+        );
+    }
+}
+
+/// Each key of auditd 3.0.7 to 4.0.2, with a value that auditd takes.
+#[test]
+fn auditd_takes_each_of_its_keys() {
+    const KEYS: &str = "\
+local_events = yes
+write_logs = yes
+log_file = /var/log/audit/audit.log
+log_format = ENRICHED
+log_group = adm
+flush = INCREMENTAL_ASYNC
+freq = 50
+num_logs = 5
+dispatcher = /sbin/audispd
+name_format = NONE
+name = a.example
+disp_qos = lossy
+max_log_file = 8
+max_log_file_action = ROTATE
+space_left = 75
+space_left_action = SYSLOG
+action_mail_acct = root
+verify_email = yes
+admin_space_left = 50
+admin_space_left_action = SUSPEND
+disk_full_action = SUSPEND
+disk_error_action = SUSPEND
+priority_boost = 4
+tcp_listen_port = 60
+tcp_listen_queue = 5
+tcp_max_per_addr = 1
+use_libwrap = yes
+tcp_client_ports = 1024-65535
+tcp_client_max_idle = 0
+transport = TCP
+enable_krb5 = no
+krb5_principal = auditd
+krb5_key_file = /etc/audit/audit.key
+distribute_network = no
+q_depth = 2000
+overflow_action = SYSLOG
+max_restarts = 10
+plugin_dir = /etc/audit/plugins.d
+end_of_event_timeout = 2
+";
+    let keys: HashSet<&str> = KEYS
+        .lines()
+        .filter_map(|line| line.split(' ').next())
+        .collect();
+    assert_eq!(keys.len(), 39);
+    check("auditd", "space_left_action", &[(KEYS, Some("syslog"))]);
+}
+
+/// A line of `auditd.conf` that auditd passes over does not count, so the earlier value stays.
+#[test]
+fn auditd_passes_over_a_line() {
+    for (key, earlier, later) in [
+        ("admin_space_left", "50", "0"),
+        ("admin_space_left_action", "ignore", "halt"),
+        ("disk_error_action", "ignore", "halt"),
+        ("disk_full_action", "ignore", "halt"),
+        ("local_events", "no", "yes"),
+        ("log_file", "/srv/a.log", "/srv/b.log"),
+        ("max_log_file", "0", "8"),
+        ("max_log_file_action", "ignore", "keep_logs"),
+        ("num_logs", "0", "5"),
+        ("space_left", "0", "75"),
+        ("space_left_action", "ignore", "halt"),
+        ("write_logs", "no", "yes"),
+    ] {
+        let first = format!("{key} = {earlier}\n");
+        let line = format!("{key} = {later}");
+        let long = |length: usize| format!("{key} = {later:>0$}", length - key.len() - 3);
+        let comment = |length: usize| format!("#{}", "x".repeat(length - 1));
+        let cases = [
+            (format!("{first}{line}\n"), later),
+            (format!("{first}{line}"), earlier),
+            (line.clone(), "unset"),
+            (format!("{first}{}\n", long(158)), later),
+            (format!("{first}{}\n", long(159)), earlier),
+            // The rest of a long line is no line of its own, and the next line counts again.
+            (format!("{first}{}{line}\n", comment(159)), earlier),
+            (format!("{first}{}\n{line}\n", comment(159)), later),
+            // auditd does not see the line feed after a NUL, so it passes over the next line too.
+            (format!("{first}# \0\n{line}\n"), earlier),
+            (format!("{first}# \0\n\n{line}\n"), later),
+        ];
+        for (main, want) in cases {
+            check("auditd", key, &[(&main, Some(want))]);
+        }
+    }
+    // A last line that auditd would refuse does not count either.
+    check("auditd", "num_logs", &[("num_logs = 5\nfreq", Some("5"))]);
+}
+
+/// A server that sends its records to another host needs no file of its own. Each case is the text of
+/// one plugin file, and whether auditd starts that plugin.
+#[test]
+fn auditd_without_a_file() {
+    const REMOTE: &str = "\n# a comment\nactive = yes\ndirection = out\npath = /sbin/audisp-remote\ntype = always\nargs = a b c\nformat = string\n";
+    const AF_UNIX: &str = "active = yes\ndirection = out\npath = builtin_af_unix\ntype = builtin \nargs = 0640 /var/run/audispd_events\nformat = string\n";
+    let long = |length: usize| format!("active = {:>1$}\n", "yes", length - 9);
+    let texts = |main: &str| Texts {
+        main: Some(main.to_string()),
+        ..Texts::default()
+    };
+    let cases = [
+        (REMOTE.to_string(), "sent"),
+        (
+            REMOTE.replace("active", "ACTIVE").replace("yes", "Yes"),
+            "sent",
+        ),
+        (REMOTE.replace("yes", "no"), "no"),
+        (format!("{REMOTE}active = no\n"), "no"),
+        // auditd skips a file with a line that it refuses, and one that names no program.
+        (REMOTE.replace("active =", "active="), "no"),
+        (REMOTE.replace("active =", "active\t="), "no"),
+        (REMOTE.replace("= yes", "= yes x"), "no"),
+        (format!("{REMOTE}other = x\n"), "no"),
+        ("active = yes\n".to_string(), "no"),
+        (String::new(), "no"),
+        // It also skips one with a value that it does not know, or a path with a short folder.
+        (REMOTE.replace("= out", "= in"), "no"),
+        (REMOTE.replace("= out", "= OUT"), "sent"),
+        (REMOTE.replace("= always", "= once"), "no"),
+        (REMOTE.replace("= always", "= Always"), "sent"),
+        (REMOTE.replace("= string", "= text"), "no"),
+        (REMOTE.replace("= string", "= Binary"), "sent"),
+        (REMOTE.replace("/sbin/audisp-remote", "audisp-remote"), "no"),
+        (REMOTE.replace("/sbin/audisp-remote", "/opt/"), "no"),
+        (REMOTE.replace("/sbin/audisp-remote", "/ab//b"), "no"),
+        (REMOTE.replace("/sbin/audisp-remote", "/opt/x"), "sent"),
+        // The packages of Debian 12 and Ubuntu 22.04 have a plugin inside auditd, and those versions
+        // start no other of this type.
+        (AF_UNIX.to_string(), "sent"),
+        (AF_UNIX.replace("builtin_af_unix", "builtin_other"), "no"),
+        (
+            AF_UNIX.replace("builtin_af_unix", "/sbin/audisp-remote"),
+            "no",
+        ),
+        (AF_UNIX.replace("= builtin ", "= always "), "no"),
+        // It passes over a last line without a line feed, and over a line of more than 158 bytes.
+        (REMOTE.replace("yes", "no") + "active = yes", "no"),
+        (REMOTE.replace("yes", "no") + &long(158), "sent"),
+        (REMOTE.replace("yes", "no") + &long(159), "no"),
+    ];
+    for (plugin, want) in cases {
+        for (main, folder) in [
+            ("write_logs = no\n", "/etc/audit/plugins.d"),
+            (
+                "plugin_dir = /srv/Plugins\nlog_format = NOLOG\n",
+                "/srv/Plugins",
+            ),
+        ] {
+            let files = Files::from([(folder, vec!["active = no\n".to_string(), plugin.clone()])]);
+            let got = read_with("auditd", "write_logs", &texts(main), &files);
+            assert_eq!(got.as_deref(), Ok(want), "{main:?} {plugin:?}");
+        }
+    }
+    // Nothing fills a disk, so its limits and actions do not count, also when they are not set.
+    let main = texts("write_logs = no\nspace_left = 0\nlog_file = /srv/a.log\nnum_logs = 3\n");
+    for (key, want) in [
+        ("admin_space_left", "unused"),
+        ("admin_space_left_action", "unused"),
+        ("disk_error_action", "unused"),
+        ("disk_full_action", "unused"),
+        ("log_file", "unused"),
+        ("max_log_file_action", "unused"),
+        ("space_left", "unused"),
+        ("space_left_action", "unused"),
+        ("num_logs", "3"),
+        ("max_log_file", "unset"),
+        ("local_events", "unset"),
+    ] {
+        let got = read_with("auditd", key, &main, &Files::new());
+        assert_eq!(got.as_deref(), Ok(want), "{key}");
+    }
 }
 
 // --- systemd ----------------------------------------------------------------------------------

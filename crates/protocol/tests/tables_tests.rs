@@ -198,10 +198,16 @@ fn arguments_of<'a>(text: &'a str, fact: &str) -> BTreeSet<&'a str> {
 }
 
 /// The keys of the two tables of the facts are the entries of the step tables and the ids that the
-/// catalogue reads. The three path ids with no fix are only in the table of the fact.
+/// catalogue reads. The path ids with no fix are only in the table of the fact.
 #[test]
 fn the_fact_tables_have_the_ids_of_the_catalogue() {
-    let no_fix = ["at_allow", "hosts_equiv", "shosts_equiv"];
+    let no_fix = [
+        "aide_db",
+        "at_allow",
+        "hosts_equiv",
+        "sendmail",
+        "shosts_equiv",
+    ];
     let paths: Vec<&str> = PATH_FILES.iter().map(|(id, _)| *id).collect();
     let globs: Vec<&str> = GLOB_PATTERNS.iter().map(|(id, _)| *id).collect();
     for ids in [&paths, &globs] {
@@ -293,19 +299,63 @@ const NOT_CAPTURED: [(&str, &str); 2] = [
     ("journal_files", "/run/log/journal/*/*"),
 ];
 
-/// The path that the commands of the captures do not name.
-const PATH_NOT_CAPTURED: &str = "/etc/ssh/shosts.equiv";
+/// The paths that the commands of the captures do not name.
+const PATHS_NOT_CAPTURED: [&str; 3] = [
+    "/etc/ssh/shosts.equiv",
+    "/usr/lib/sendmail",
+    "/var/lib/aide/aide.db",
+];
 
-/// The captures list every file of the folder. The table takes only the names that the `Include` line
-/// of the stock `sshd_config` reads.
-const NARROWED: (&str, &str, &str) = (
-    "sshd_dropins",
-    "/etc/ssh/sshd_config.d/*",
-    "/etc/ssh/sshd_config.d/*.conf",
-);
+/// The sets whose patterns in the table are not those of the captures: the id, the patterns of the
+/// captures and those of the table.
+const CHANGED: [(&str, &[&str], &[&str]); 3] = [
+    // The table adds the folders, the settings of the plugins and the rules that augenrules writes.
+    (
+        "audit_conf",
+        &["/etc/audit/*.conf", "/etc/audit/rules.d/*"],
+        &[
+            "/etc/audit",
+            "/etc/audit/*",
+            "/etc/audit/plugins.d/*",
+            "/etc/audit/rules.d/*",
+        ],
+    ),
+    // The table adds the plugins, which auditd starts as root.
+    (
+        "audit_tools",
+        &[
+            "/sbin/auditctl",
+            "/sbin/aureport",
+            "/sbin/ausearch",
+            "/sbin/autrace",
+            "/sbin/auditd",
+            "/sbin/augenrules",
+        ],
+        &[
+            "/sbin/auditctl",
+            "/sbin/aureport",
+            "/sbin/ausearch",
+            "/sbin/autrace",
+            "/sbin/auditd",
+            "/sbin/augenrules",
+            "/sbin/audisp-af_unix",
+            "/sbin/audisp-filter",
+            "/sbin/audisp-remote",
+            "/sbin/audisp-syslog",
+            "/sbin/audispd-zos-remote",
+        ],
+    ),
+    // The captures list every file of the folder. The table takes only the names that the
+    // `Include` line of the stock `sshd_config` reads.
+    (
+        "sshd_dropins",
+        &["/etc/ssh/sshd_config.d/*"],
+        &["/etc/ssh/sshd_config.d/*.conf"],
+    ),
+];
 
 /// The range captures name each path and pattern of the two tables, and no other, except
-/// [`PATH_NOT_CAPTURED`], the patterns of [`NOT_CAPTURED`] and the pattern of [`NARROWED`].
+/// [`PATHS_NOT_CAPTURED`], the patterns of [`NOT_CAPTURED`] and the sets of [`CHANGED`].
 #[test]
 fn the_fact_tables_are_the_paths_of_the_captures() {
     for distribution in ["debian-13", "ubuntu-24.04"] {
@@ -317,7 +367,9 @@ fn the_fact_tables_are_the_paths_of_the_captures() {
             .map(|l| l.rsplit(' ').next().unwrap())
             .chain(err.lines().map(|l| l.split('\'').nth(1).unwrap()))
             .collect();
-        assert!(named.insert(PATH_NOT_CAPTURED), "{distribution}");
+        for path in PATHS_NOT_CAPTURED {
+            assert!(named.insert(path), "{distribution}: {path}");
+        }
         let paths: BTreeSet<&str> = PATH_FILES.iter().map(|(_, path)| path.debian).collect();
         assert_eq!(paths.len(), PATH_FILES.len());
         assert_eq!(named, paths, "{distribution}");
@@ -333,10 +385,11 @@ fn the_fact_tables_are_the_paths_of_the_captures() {
             assert!(!patterns.contains(&pattern), "{distribution}: {pattern}");
             patterns.push(pattern);
         }
-        let (id, wide, narrow) = NARROWED;
-        let (_, patterns) = named.iter_mut().find(|(key, _)| *key == id).unwrap();
-        assert_eq!(*patterns, [wide], "{distribution}");
-        *patterns = vec![narrow];
+        for (id, captured, table) in CHANGED {
+            let (_, patterns) = named.iter_mut().find(|(key, _)| *key == id).unwrap();
+            assert_eq!(*patterns, captured, "{distribution}: {id}");
+            *patterns = table.to_vec();
+        }
         named.sort();
         let table: Vec<(&str, Vec<&str>)> = GLOB_PATTERNS
             .iter()

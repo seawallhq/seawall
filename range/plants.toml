@@ -3546,6 +3546,757 @@ planted = [
 ]
 values = [{ fact = "time_sync", planted_value = "ntp=no synced=yes local_rtc=yes", clean_value = "ntp=yes synced=yes local_rtc=no" }]
 
+# The checks of the audit area. The rules come before the package auditd, because its start loads
+# them. All rules of a clean machine are in one file, and the last line locks them. A second file
+# with the same rules would stop the load, and the case check-service of the range test replaces
+# this file and puts it back. A clean machine starts auditd again after its settings change, so the log
+# files that auditd makes later are closed too. A planted machine does not. The variant no-audit plants
+# the three checks that need a machine without auditd or aide.
+
+[[plant]]
+check = "audit-rules-access"
+planted = [{ action = "remove", path = "/etc/audit/rules.d/zz-seawall-range.rules" }]
+clean = [
+  { action = "write_file", path = "/etc/audit/rules.d/zz-seawall-range.rules", mode = "0640", owner = "root", group = "root", content = '''
+-a always,exit -F arch=b64 -S creat,open,openat,open_by_handle_at,truncate,ftruncate -F exit=-EACCES -F auid>=1000 -F auid!=unset
+-a always,exit -F arch=b32 -S creat,open,openat,open_by_handle_at,truncate,ftruncate -F exit=-EACCES -F auid>=1000 -F auid!=unset
+-a always,exit -F arch=b64 -S creat,open,openat,open_by_handle_at,truncate,ftruncate -F exit=-EPERM -F auid>=1000 -F auid!=unset
+-a always,exit -F arch=b32 -S creat,open,openat,open_by_handle_at,truncate,ftruncate -F exit=-EPERM -F auid>=1000 -F auid!=unset
+-w /etc/cron.d -p wa
+-w /var/spool/cron -p wa
+-a always,exit -F arch=b64 -S rename,renameat,rmdir,unlink,unlinkat -F auid>=1000 -F auid!=unset
+-a always,exit -F arch=b32 -S rename,renameat,rmdir,unlink,unlinkat -F auid>=1000 -F auid!=unset
+-w /etc/group -p wa
+-w /etc/passwd -p wa
+-w /etc/gshadow -p wa
+-w /etc/shadow -p wa
+-w /etc/security/opasswd -p wa
+-w /etc/nsswitch.conf -p wa
+-w /etc/pam.conf -p wa
+-w /etc/pam.d -p wa
+-w /var/log/journal -p wa
+-w /var/log/faillog -p wa
+-w /var/log/lastlog -p wa
+-w /var/run/faillock -p wa
+-w /etc/apparmor -p wa
+-w /etc/apparmor.d -p wa
+-a always,exit -F arch=b64 -S init_module,finit_module,delete_module,create_module,query_module -F auid>=1000 -F auid!=unset
+-a always,exit -F arch=b32 -S init_module,finit_module,delete_module -F auid>=1000 -F auid!=unset
+-w /usr/bin/kmod -p x
+-w /usr/sbin/modprobe -p x
+-a always,exit -F arch=b64 -S mount -F auid>=1000 -F auid!=unset
+-a always,exit -F arch=b32 -S mount -F auid>=1000 -F auid!=unset
+-a always,exit -F arch=b64 -S chmod,fchmod,fchmodat -F auid>=1000 -F auid!=unset
+-a always,exit -F arch=b32 -S chmod,fchmod,fchmodat -F auid>=1000 -F auid!=unset
+-a always,exit -F arch=b64 -S chown,fchown,lchown,fchownat -F auid>=1000 -F auid!=unset
+-a always,exit -F arch=b32 -S chown,fchown,lchown,fchownat -F auid>=1000 -F auid!=unset
+-a always,exit -F arch=b64 -S setxattr,lsetxattr,fsetxattr,removexattr,lremovexattr,fremovexattr -F auid>=1000 -F auid!=unset
+-a always,exit -F arch=b32 -S setxattr,lsetxattr,fsetxattr,removexattr,lremovexattr,fremovexattr -F auid>=1000 -F auid!=unset
+-a always,exit -F arch=b64 -S setxattr,lsetxattr,fsetxattr,removexattr,lremovexattr,fremovexattr -F auid=0
+-a always,exit -F arch=b32 -S setxattr,lsetxattr,fsetxattr,removexattr,lremovexattr,fremovexattr -F auid=0
+-a always,exit -F path=/usr/bin/chacl -F perm=x -F auid>=1000 -F auid!=unset
+-a always,exit -F path=/usr/bin/chcon -F perm=x -F auid>=1000 -F auid!=unset
+-a always,exit -F path=/usr/bin/setfacl -F perm=x -F auid>=1000 -F auid!=unset
+-a always,exit -F path=/usr/sbin/usermod -F perm=x -F auid>=1000 -F auid!=unset
+-w /usr/sbin/fdisk -p x
+-a always,exit -F path=/usr/sbin/apparmor_parser -F perm=x -F auid>=1000 -F auid!=unset
+-a always,exit -F path=/usr/bin/chage -F perm=x -F auid>=1000 -F auid!=unset
+-a always,exit -F path=/usr/bin/chfn -F perm=x -F auid>=1000 -F auid!=unset
+-a always,exit -F path=/usr/bin/chsh -F perm=x -F auid>=1000 -F auid!=unset
+-a always,exit -F path=/usr/bin/crontab -F perm=x -F auid>=1000 -F auid!=unset
+-a always,exit -F path=/usr/bin/gpasswd -F perm=x -F auid>=1000 -F auid!=unset
+-a always,exit -F path=/usr/bin/mount -F perm=x -F auid>=1000 -F auid!=unset
+-a always,exit -F path=/usr/bin/newgrp -F perm=x -F auid>=1000 -F auid!=unset
+-a always,exit -F path=/usr/sbin/pam_timestamp_check -F perm=x -F auid>=1000 -F auid!=unset
+-a always,exit -F path=/usr/bin/passwd -F perm=x -F auid>=1000 -F auid!=unset
+-a always,exit -F path=/usr/bin/ssh-agent -F perm=x -F auid>=1000 -F auid!=unset
+-a always,exit -F path=/usr/lib/openssh/ssh-keysign -F perm=x -F auid>=1000 -F auid!=unset
+-a always,exit -F path=/usr/bin/su -F perm=x -F auid>=1000 -F auid!=unset
+-a always,exit -F path=/usr/bin/sudo -F perm=x -F auid>=1000 -F auid!=unset
+-a always,exit -F path=/usr/bin/sudoedit -F perm=x -F auid>=1000 -F auid!=unset
+-a always,exit -F path=/usr/bin/umount -F perm=x -F auid>=1000 -F auid!=unset
+-a always,exit -F path=/usr/sbin/unix_update -F perm=x -F auid>=1000 -F auid!=unset
+-w /var/run/utmp -p wa
+-w /var/log/wtmp -p wa
+-w /var/log/btmp -p wa
+-w /var/log/sudo.log -p wa
+-w /etc/sudoers -p wa
+-w /etc/sudoers.d -p wa
+-a always,exit -F arch=b64 -S sethostname,setdomainname
+-a always,exit -F arch=b32 -S sethostname,setdomainname
+-w /etc/issue -p wa
+-w /etc/issue.net -p wa
+-w /etc/hosts -p wa
+-w /etc/networks -p wa
+-w /etc/network -p wa
+-w /etc/netplan -p wa
+-a always,exit -F arch=b64 -S adjtimex,settimeofday
+-a always,exit -F arch=b32 -S adjtimex,settimeofday
+-a always,exit -F arch=b64 -S clock_settime -F a0=0x0
+-a always,exit -F arch=b32 -S clock_settime -F a0=0x0
+-w /etc/localtime -p wa
+-e 2
+''' },
+]
+values = [
+  { fact = "audit_ruleset", argument = "access", planted_value = "missing 4", clean_value = "complete" },
+  { fact = "audit_ruleset_persisted", argument = "access", planted_value = "missing 4", clean_value = "complete" },
+]
+
+[[plant]]
+check = "audit-rules-cron"
+planted = [{ action = "remove", path = "/etc/audit/rules.d/zz-seawall-range.rules" }]
+values = [
+  { fact = "audit_ruleset", argument = "cron", planted_value = "missing 2", clean_value = "complete" },
+  { fact = "audit_ruleset_persisted", argument = "cron", planted_value = "missing 2", clean_value = "complete" },
+]
+
+[[plant]]
+check = "audit-rules-delete"
+planted = [{ action = "remove", path = "/etc/audit/rules.d/zz-seawall-range.rules" }]
+values = [
+  { fact = "audit_ruleset", argument = "delete", planted_value = "missing 2", clean_value = "complete" },
+  { fact = "audit_ruleset_persisted", argument = "delete", planted_value = "missing 2", clean_value = "complete" },
+]
+
+[[plant]]
+check = "audit-rules-identity"
+planted = [{ action = "remove", path = "/etc/audit/rules.d/zz-seawall-range.rules" }]
+values = [
+  { fact = "audit_ruleset", argument = "identity", planted_value = "missing 8", clean_value = "complete" },
+  { fact = "audit_ruleset_persisted", argument = "identity", planted_value = "missing 8", clean_value = "complete" },
+]
+
+[[plant]]
+check = "audit-rules-journal"
+planted = [{ action = "remove", path = "/etc/audit/rules.d/zz-seawall-range.rules" }]
+values = [
+  { fact = "audit_ruleset", argument = "journal", planted_value = "missing 1", clean_value = "complete" },
+  { fact = "audit_ruleset_persisted", argument = "journal", planted_value = "missing 1", clean_value = "complete" },
+]
+
+[[plant]]
+check = "audit-rules-logins"
+planted = [{ action = "remove", path = "/etc/audit/rules.d/zz-seawall-range.rules" }]
+values = [
+  { fact = "audit_ruleset", argument = "logins", planted_value = "missing 3", clean_value = "complete" },
+  { fact = "audit_ruleset_persisted", argument = "logins", planted_value = "missing 3", clean_value = "complete" },
+]
+
+[[plant]]
+check = "audit-rules-mac-policy"
+planted = [{ action = "remove", path = "/etc/audit/rules.d/zz-seawall-range.rules" }]
+values = [
+  { fact = "audit_ruleset", argument = "mac-policy", planted_value = "missing 2", clean_value = "complete" },
+  { fact = "audit_ruleset_persisted", argument = "mac-policy", planted_value = "missing 2", clean_value = "complete" },
+]
+
+[[plant]]
+check = "audit-rules-modules"
+planted = [{ action = "remove", path = "/etc/audit/rules.d/zz-seawall-range.rules" }]
+values = [
+  { fact = "audit_ruleset", argument = "modules", planted_value = "missing 4", clean_value = "complete" },
+  { fact = "audit_ruleset_persisted", argument = "modules", planted_value = "missing 4", clean_value = "complete" },
+]
+
+[[plant]]
+check = "audit-rules-mounts"
+planted = [{ action = "remove", path = "/etc/audit/rules.d/zz-seawall-range.rules" }]
+values = [
+  { fact = "audit_ruleset", argument = "mounts", planted_value = "missing 2", clean_value = "complete" },
+  { fact = "audit_ruleset_persisted", argument = "mounts", planted_value = "missing 2", clean_value = "complete" },
+]
+
+[[plant]]
+check = "audit-rules-perm-mod"
+planted = [{ action = "remove", path = "/etc/audit/rules.d/zz-seawall-range.rules" }]
+values = [
+  { fact = "audit_ruleset", argument = "perm-mod", planted_value = "missing 8", clean_value = "complete" },
+  { fact = "audit_ruleset_persisted", argument = "perm-mod", planted_value = "missing 8", clean_value = "complete" },
+]
+
+[[plant]]
+check = "audit-rules-perm-tools"
+planted = [{ action = "remove", path = "/etc/audit/rules.d/zz-seawall-range.rules" }]
+values = [
+  { fact = "audit_ruleset", argument = "perm-tools", planted_value = "missing 4", clean_value = "complete" },
+  { fact = "audit_ruleset_persisted", argument = "perm-tools", planted_value = "missing 4", clean_value = "complete" },
+]
+
+[[plant]]
+check = "audit-rules-priv-standard"
+planted = [{ action = "remove", path = "/etc/audit/rules.d/zz-seawall-range.rules" }]
+values = [
+  { fact = "audit_ruleset", argument = "priv-standard", planted_value = "missing 18", clean_value = "complete" },
+  { fact = "audit_ruleset_persisted", argument = "priv-standard", planted_value = "missing 18", clean_value = "complete" },
+]
+
+[[plant]]
+check = "audit-rules-session"
+planted = [{ action = "remove", path = "/etc/audit/rules.d/zz-seawall-range.rules" }]
+values = [
+  { fact = "audit_ruleset", argument = "session", planted_value = "missing 3", clean_value = "complete" },
+  { fact = "audit_ruleset_persisted", argument = "session", planted_value = "missing 3", clean_value = "complete" },
+]
+
+[[plant]]
+check = "audit-rules-sudo-log"
+planted = [{ action = "remove", path = "/etc/audit/rules.d/zz-seawall-range.rules" }]
+values = [
+  { fact = "audit_ruleset", argument = "sudo-log", planted_value = "missing 1", clean_value = "complete" },
+  { fact = "audit_ruleset_persisted", argument = "sudo-log", planted_value = "missing 1", clean_value = "complete" },
+]
+
+[[plant]]
+check = "audit-rules-sudoers"
+planted = [{ action = "remove", path = "/etc/audit/rules.d/zz-seawall-range.rules" }]
+values = [
+  { fact = "audit_ruleset", argument = "sudoers", planted_value = "missing 2", clean_value = "complete" },
+  { fact = "audit_ruleset_persisted", argument = "sudoers", planted_value = "missing 2", clean_value = "complete" },
+]
+
+[[plant]]
+check = "audit-rules-system-locale"
+planted = [{ action = "remove", path = "/etc/audit/rules.d/zz-seawall-range.rules" }]
+values = [
+  { fact = "audit_ruleset", argument = "system-locale", planted_value = "missing 8", clean_value = "complete" },
+  { fact = "audit_ruleset_persisted", argument = "system-locale", planted_value = "missing 8", clean_value = "complete" },
+]
+
+[[plant]]
+check = "audit-rules-time-change"
+planted = [{ action = "remove", path = "/etc/audit/rules.d/zz-seawall-range.rules" }]
+values = [
+  { fact = "audit_ruleset", argument = "time-change", planted_value = "missing 5", clean_value = "complete" },
+  { fact = "audit_ruleset_persisted", argument = "time-change", planted_value = "missing 5", clean_value = "complete" },
+]
+
+[[plant]]
+check = "audit-rules-immutable"
+distributions = ["debian 13"]
+planted = [
+  { action = "remove", path = "/etc/audit/rules.d/zz-seawall-range.rules" },
+  { action = "install_package", name = "auditd", version = "1:4.0.2-2+deb13u1" },
+]
+clean = [{ action = "install_package", name = "auditd", version = "1:4.0.2-2+deb13u1" }]
+values = [{ fact = "audit_status", planted_value = "1 1 8192", clean_value = "2 1 8192" }]
+
+[[plant]]
+check = "audit-rules-immutable"
+distributions = ["debian 12"]
+planted = [
+  { action = "remove", path = "/etc/audit/rules.d/zz-seawall-range.rules" },
+  { action = "install_package", name = "auditd", version = "1:3.0.9-1" },
+]
+clean = [{ action = "install_package", name = "auditd", version = "1:3.0.9-1" }]
+values = [{ fact = "audit_status", planted_value = "1 1 8192", clean_value = "2 1 8192" }]
+
+[[plant]]
+check = "audit-rules-immutable"
+distributions = ["ubuntu 24.04"]
+planted = [
+  { action = "remove", path = "/etc/audit/rules.d/zz-seawall-range.rules" },
+  { action = "install_package", name = "auditd", version = "1:3.1.2-2.1ubuntu0.1" },
+]
+clean = [{ action = "install_package", name = "auditd", version = "1:3.1.2-2.1ubuntu0.1" }]
+values = [{ fact = "audit_status", planted_value = "1 1 8192", clean_value = "2 1 8192" }]
+
+[[plant]]
+check = "audit-rules-immutable"
+distributions = ["ubuntu 22.04"]
+planted = [
+  { action = "remove", path = "/etc/audit/rules.d/zz-seawall-range.rules" },
+  { action = "install_package", name = "auditd", version = "1:3.0.7-1ubuntu0.1" },
+]
+clean = [{ action = "install_package", name = "auditd", version = "1:3.0.7-1ubuntu0.1" }]
+values = [{ fact = "audit_status", planted_value = "1 1 8192", clean_value = "2 1 8192" }]
+
+[[plant]]
+check = "audit-space-left-action"
+# The file of the package, with other values. The next five plants write the same planted file. Only
+# the planted machine has a mail program: the plant of service-mta-local-only installs postfix.
+planted = [
+  { action = "write_file", path = "/etc/audit/auditd.conf", mode = "0640", owner = "root", group = "root", content = '''
+local_events = yes
+write_logs = yes
+log_file = /var/log/audit/audit.log
+log_group = adm
+log_format = ENRICHED
+flush = INCREMENTAL_ASYNC
+freq = 50
+max_log_file = 1
+num_logs = 5
+priority_boost = 4
+name_format = NONE
+max_log_file_action = ignore
+space_left = 75
+space_left_action = SYSLOG
+verify_email = yes
+action_mail_acct = root
+admin_space_left = 50
+admin_space_left_action = SUSPEND
+disk_full_action = SUSPEND
+disk_error_action = SUSPEND
+use_libwrap = yes
+tcp_listen_queue = 5
+tcp_max_per_addr = 1
+tcp_client_max_idle = 0
+transport = TCP
+krb5_principal = auditd
+distribute_network = no
+q_depth = 2000
+overflow_action = SYSLOG
+max_restarts = 10
+plugin_dir = /etc/audit/plugins.d
+end_of_event_timeout = 2
+''' },
+]
+clean = [
+  { action = "write_file", path = "/etc/audit/auditd.conf", mode = "0640", owner = "root", group = "root", content = '''
+local_events = yes
+write_logs = yes
+log_file = /var/log/audit/audit.log
+log_group = root
+log_format = ENRICHED
+flush = INCREMENTAL_ASYNC
+freq = 50
+max_log_file = 32
+num_logs = 5
+priority_boost = 4
+name_format = NONE
+max_log_file_action = keep_logs
+space_left = 75
+space_left_action = single
+verify_email = yes
+action_mail_acct = root
+admin_space_left = 50
+admin_space_left_action = single
+disk_full_action = halt
+disk_error_action = halt
+use_libwrap = yes
+tcp_listen_queue = 5
+tcp_max_per_addr = 1
+tcp_client_max_idle = 0
+transport = TCP
+krb5_principal = auditd
+distribute_network = no
+q_depth = 2000
+overflow_action = SYSLOG
+max_restarts = 10
+plugin_dir = /etc/audit/plugins.d
+end_of_event_timeout = 2
+''' },
+  { action = "systemctl", verb = "try-reload-or-restart", unit = "auditd.service" },
+]
+values = [
+  { fact = "config_value", argument = "auditd space_left_action", planted_value = "syslog", clean_value = "single" },
+  { fact = "file_meta", argument = "sendmail", planted_value = "link 0777 root root", clean_value = "absent" },
+]
+
+[[plant]]
+check = "audit-admin-space-left-action"
+planted = [
+  { action = "write_file", path = "/etc/audit/auditd.conf", mode = "0640", owner = "root", group = "root", content = '''
+local_events = yes
+write_logs = yes
+log_file = /var/log/audit/audit.log
+log_group = adm
+log_format = ENRICHED
+flush = INCREMENTAL_ASYNC
+freq = 50
+max_log_file = 1
+num_logs = 5
+priority_boost = 4
+name_format = NONE
+max_log_file_action = ignore
+space_left = 75
+space_left_action = SYSLOG
+verify_email = yes
+action_mail_acct = root
+admin_space_left = 50
+admin_space_left_action = SUSPEND
+disk_full_action = SUSPEND
+disk_error_action = SUSPEND
+use_libwrap = yes
+tcp_listen_queue = 5
+tcp_max_per_addr = 1
+tcp_client_max_idle = 0
+transport = TCP
+krb5_principal = auditd
+distribute_network = no
+q_depth = 2000
+overflow_action = SYSLOG
+max_restarts = 10
+plugin_dir = /etc/audit/plugins.d
+end_of_event_timeout = 2
+''' },
+]
+values = [
+  { fact = "config_value", argument = "auditd admin_space_left_action", planted_value = "suspend", clean_value = "single" },
+  { fact = "config_value", argument = "auditd admin_space_left", planted_value = "50", clean_value = "50" },
+  { fact = "config_value", argument = "auditd space_left", planted_value = "75", clean_value = "75" },
+]
+
+[[plant]]
+check = "audit-disk-full-action"
+planted = [
+  { action = "write_file", path = "/etc/audit/auditd.conf", mode = "0640", owner = "root", group = "root", content = '''
+local_events = yes
+write_logs = yes
+log_file = /var/log/audit/audit.log
+log_group = adm
+log_format = ENRICHED
+flush = INCREMENTAL_ASYNC
+freq = 50
+max_log_file = 1
+num_logs = 5
+priority_boost = 4
+name_format = NONE
+max_log_file_action = ignore
+space_left = 75
+space_left_action = SYSLOG
+verify_email = yes
+action_mail_acct = root
+admin_space_left = 50
+admin_space_left_action = SUSPEND
+disk_full_action = SUSPEND
+disk_error_action = SUSPEND
+use_libwrap = yes
+tcp_listen_queue = 5
+tcp_max_per_addr = 1
+tcp_client_max_idle = 0
+transport = TCP
+krb5_principal = auditd
+distribute_network = no
+q_depth = 2000
+overflow_action = SYSLOG
+max_restarts = 10
+plugin_dir = /etc/audit/plugins.d
+end_of_event_timeout = 2
+''' },
+]
+values = [{ fact = "config_value", argument = "auditd disk_full_action", planted_value = "suspend", clean_value = "halt" }]
+
+[[plant]]
+check = "audit-disk-error-action"
+planted = [
+  { action = "write_file", path = "/etc/audit/auditd.conf", mode = "0640", owner = "root", group = "root", content = '''
+local_events = yes
+write_logs = yes
+log_file = /var/log/audit/audit.log
+log_group = adm
+log_format = ENRICHED
+flush = INCREMENTAL_ASYNC
+freq = 50
+max_log_file = 1
+num_logs = 5
+priority_boost = 4
+name_format = NONE
+max_log_file_action = ignore
+space_left = 75
+space_left_action = SYSLOG
+verify_email = yes
+action_mail_acct = root
+admin_space_left = 50
+admin_space_left_action = SUSPEND
+disk_full_action = SUSPEND
+disk_error_action = SUSPEND
+use_libwrap = yes
+tcp_listen_queue = 5
+tcp_max_per_addr = 1
+tcp_client_max_idle = 0
+transport = TCP
+krb5_principal = auditd
+distribute_network = no
+q_depth = 2000
+overflow_action = SYSLOG
+max_restarts = 10
+plugin_dir = /etc/audit/plugins.d
+end_of_event_timeout = 2
+''' },
+]
+values = [{ fact = "config_value", argument = "auditd disk_error_action", planted_value = "suspend", clean_value = "halt" }]
+
+[[plant]]
+check = "audit-max-log-file"
+planted = [
+  { action = "write_file", path = "/etc/audit/auditd.conf", mode = "0640", owner = "root", group = "root", content = '''
+local_events = yes
+write_logs = yes
+log_file = /var/log/audit/audit.log
+log_group = adm
+log_format = ENRICHED
+flush = INCREMENTAL_ASYNC
+freq = 50
+max_log_file = 1
+num_logs = 5
+priority_boost = 4
+name_format = NONE
+max_log_file_action = ignore
+space_left = 75
+space_left_action = SYSLOG
+verify_email = yes
+action_mail_acct = root
+admin_space_left = 50
+admin_space_left_action = SUSPEND
+disk_full_action = SUSPEND
+disk_error_action = SUSPEND
+use_libwrap = yes
+tcp_listen_queue = 5
+tcp_max_per_addr = 1
+tcp_client_max_idle = 0
+transport = TCP
+krb5_principal = auditd
+distribute_network = no
+q_depth = 2000
+overflow_action = SYSLOG
+max_restarts = 10
+plugin_dir = /etc/audit/plugins.d
+end_of_event_timeout = 2
+''' },
+]
+values = [
+  { fact = "config_value", argument = "auditd max_log_file", planted_value = "1", clean_value = "32" },
+  { fact = "config_value", argument = "auditd write_logs", planted_value = "yes", clean_value = "yes" },
+]
+
+[[plant]]
+check = "audit-max-log-file-action"
+planted = [
+  { action = "write_file", path = "/etc/audit/auditd.conf", mode = "0640", owner = "root", group = "root", content = '''
+local_events = yes
+write_logs = yes
+log_file = /var/log/audit/audit.log
+log_group = adm
+log_format = ENRICHED
+flush = INCREMENTAL_ASYNC
+freq = 50
+max_log_file = 1
+num_logs = 5
+priority_boost = 4
+name_format = NONE
+max_log_file_action = ignore
+space_left = 75
+space_left_action = SYSLOG
+verify_email = yes
+action_mail_acct = root
+admin_space_left = 50
+admin_space_left_action = SUSPEND
+disk_full_action = SUSPEND
+disk_error_action = SUSPEND
+use_libwrap = yes
+tcp_listen_queue = 5
+tcp_max_per_addr = 1
+tcp_client_max_idle = 0
+transport = TCP
+krb5_principal = auditd
+distribute_network = no
+q_depth = 2000
+overflow_action = SYSLOG
+max_restarts = 10
+plugin_dir = /etc/audit/plugins.d
+end_of_event_timeout = 2
+''' },
+]
+values = [
+  { fact = "config_value", argument = "auditd max_log_file_action", planted_value = "ignore", clean_value = "keep_logs" },
+  { fact = "config_value", argument = "auditd num_logs", planted_value = "5", clean_value = "5" },
+]
+
+[[plant]]
+check = "audit-conf-perms"
+# On a clean machine, the rules file above makes both folders with mode 0755 before the package comes, and
+# the package keeps that mode.
+# auditd of this release also has the plugin filter with two settings files.
+distributions = ["debian 13"]
+planted = [{ action = "chmod", path = "/etc/audit/auditd.conf", mode = "0644" }]
+clean = [
+  { action = "chmod", path = "/etc/audit", mode = "0750" },
+  { action = "chmod", path = "/etc/audit/rules.d", mode = "0750" },
+]
+values = [{ fact = "glob_meta", argument = "audit_conf", planted_value = "/etc/audit directory 0750 root root\n/etc/audit/audisp-filter.conf file 0640 root root\n/etc/audit/audit-stop.rules file 0640 root root\n/etc/audit/audit.rules file 0640 root root\n/etc/audit/auditd.conf file 0644 root root\n/etc/audit/plugins.d directory 0750 root root\n/etc/audit/plugins.d/af_unix.conf file 0640 root root\n/etc/audit/plugins.d/filter.conf file 0640 root root\n/etc/audit/plugins.d/syslog.conf file 0640 root root\n/etc/audit/rules.d directory 0750 root root\n/etc/audit/rules.d/audit.rules file 0640 root root", clean_value = "/etc/audit directory 0750 root root\n/etc/audit/audisp-filter.conf file 0640 root root\n/etc/audit/audit-stop.rules file 0640 root root\n/etc/audit/audit.rules file 0640 root root\n/etc/audit/auditd.conf file 0640 root root\n/etc/audit/plugins.d directory 0750 root root\n/etc/audit/plugins.d/af_unix.conf file 0640 root root\n/etc/audit/plugins.d/filter.conf file 0640 root root\n/etc/audit/plugins.d/syslog.conf file 0640 root root\n/etc/audit/rules.d directory 0750 root root\n/etc/audit/rules.d/audit.rules file 0640 root root\n/etc/audit/rules.d/zz-seawall-range.rules file 0640 root root" }]
+
+[[plant]]
+check = "audit-conf-perms"
+distributions = ["ubuntu 24.04", "debian 12", "ubuntu 22.04"]
+planted = [{ action = "chmod", path = "/etc/audit/auditd.conf", mode = "0644" }]
+clean = [
+  { action = "chmod", path = "/etc/audit", mode = "0750" },
+  { action = "chmod", path = "/etc/audit/rules.d", mode = "0750" },
+]
+values = [{ fact = "glob_meta", argument = "audit_conf", planted_value = "/etc/audit directory 0750 root root\n/etc/audit/audit-stop.rules file 0640 root root\n/etc/audit/audit.rules file 0640 root root\n/etc/audit/auditd.conf file 0644 root root\n/etc/audit/plugins.d directory 0750 root root\n/etc/audit/plugins.d/af_unix.conf file 0640 root root\n/etc/audit/plugins.d/syslog.conf file 0640 root root\n/etc/audit/rules.d directory 0750 root root\n/etc/audit/rules.d/audit.rules file 0640 root root", clean_value = "/etc/audit directory 0750 root root\n/etc/audit/audit-stop.rules file 0640 root root\n/etc/audit/audit.rules file 0640 root root\n/etc/audit/auditd.conf file 0640 root root\n/etc/audit/plugins.d directory 0750 root root\n/etc/audit/plugins.d/af_unix.conf file 0640 root root\n/etc/audit/plugins.d/syslog.conf file 0640 root root\n/etc/audit/rules.d directory 0750 root root\n/etc/audit/rules.d/audit.rules file 0640 root root\n/etc/audit/rules.d/zz-seawall-range.rules file 0640 root root" }]
+
+[[plant]]
+check = "audit-log-dir-perms"
+# auditd narrows this folder and its log file at each start, so the clean machine needs no action here
+# and in the next plant.
+planted = [{ action = "chmod", path = "/var/log/audit", mode = "0755" }]
+values = [
+  { fact = "file_meta", argument = "var_log_audit", planted_value = "directory 0755 root adm", clean_value = "directory 0700 root root" },
+  { fact = "config_value", argument = "auditd log_file", planted_value = "/var/log/audit/audit.log", clean_value = "/var/log/audit/audit.log" },
+]
+
+[[plant]]
+check = "audit-log-files-perms"
+planted = [{ action = "chmod", path = "/var/log/audit/audit.log", mode = "0644" }]
+values = [
+  { fact = "glob_meta", argument = "audit_logs", planted_value = "/var/log/audit/audit.log file 0644 root adm", clean_value = "/var/log/audit/audit.log file 0600 root root" },
+  { fact = "config_value", argument = "auditd log_file", planted_value = "/var/log/audit/audit.log", clean_value = "/var/log/audit/audit.log" },
+]
+
+[[plant]]
+check = "audit-tools-perms"
+distributions = ["debian 13"]
+planted = [{ action = "chmod", path = "/sbin/auditctl", mode = "0757" }]
+values = [{ fact = "glob_meta", argument = "audit_tools", planted_value = "/sbin/audisp-af_unix file 0755 root root\n/sbin/audisp-filter file 0755 root root\n/sbin/audisp-syslog file 0755 root root\n/sbin/auditctl file 0757 root root\n/sbin/auditd file 0755 root root\n/sbin/augenrules file 0755 root root\n/sbin/aureport file 0755 root root\n/sbin/ausearch file 0755 root root", clean_value = "/sbin/audisp-af_unix file 0755 root root\n/sbin/audisp-filter file 0755 root root\n/sbin/audisp-syslog file 0755 root root\n/sbin/auditctl file 0755 root root\n/sbin/auditd file 0755 root root\n/sbin/augenrules file 0755 root root\n/sbin/aureport file 0755 root root\n/sbin/ausearch file 0755 root root" }]
+
+[[plant]]
+check = "audit-tools-perms"
+distributions = ["ubuntu 24.04"]
+planted = [{ action = "chmod", path = "/sbin/auditctl", mode = "0757" }]
+values = [{ fact = "glob_meta", argument = "audit_tools", planted_value = "/sbin/audisp-af_unix file 0755 root root\n/sbin/audisp-syslog file 0755 root root\n/sbin/auditctl file 0757 root root\n/sbin/auditd file 0755 root root\n/sbin/augenrules file 0755 root root\n/sbin/aureport file 0755 root root\n/sbin/ausearch file 0755 root root\n/sbin/autrace file 0755 root root", clean_value = "/sbin/audisp-af_unix file 0755 root root\n/sbin/audisp-syslog file 0755 root root\n/sbin/auditctl file 0755 root root\n/sbin/auditd file 0755 root root\n/sbin/augenrules file 0755 root root\n/sbin/aureport file 0755 root root\n/sbin/ausearch file 0755 root root\n/sbin/autrace file 0755 root root" }]
+
+[[plant]]
+check = "audit-tools-perms"
+distributions = ["debian 12", "ubuntu 22.04"]
+planted = [{ action = "chmod", path = "/sbin/auditctl", mode = "0757" }]
+values = [{ fact = "glob_meta", argument = "audit_tools", planted_value = "/sbin/audisp-syslog file 0755 root root\n/sbin/auditctl file 0757 root root\n/sbin/auditd file 0755 root root\n/sbin/augenrules file 0755 root root\n/sbin/aureport file 0755 root root\n/sbin/ausearch file 0755 root root\n/sbin/autrace file 0755 root root", clean_value = "/sbin/audisp-syslog file 0755 root root\n/sbin/auditctl file 0755 root root\n/sbin/auditd file 0755 root root\n/sbin/augenrules file 0755 root root\n/sbin/aureport file 0755 root root\n/sbin/ausearch file 0755 root root\n/sbin/autrace file 0755 root root" }]
+
+[[plant]]
+check = "audit-aide-scheduled"
+# aide-common has the timer and the configuration, and aide only recommends it. It makes no
+# database, so the clean machine gets a file in its place. A run with that file fails, so the clean
+# machine moves the date of the timer far away.
+distributions = ["debian 13"]
+planted = [
+  { action = "install_package", name = "aide", version = "0.19.1-2+deb13u6" },
+  { action = "install_package", name = "aide-common", version = "0.19.1-2+deb13u6" },
+  { action = "systemctl", verb = "disable-now", unit = "dailyaidecheck.timer" },
+]
+clean = [
+  { action = "write_file", path = "/etc/systemd/system/dailyaidecheck.timer.d/zz-seawall-range.conf", mode = "0644", owner = "root", group = "root", content = '''
+[Timer]
+OnCalendar=
+OnCalendar=2099-01-01
+RandomizedDelaySec=0
+Persistent=false
+''' },
+  { action = "install_package", name = "aide", version = "0.19.1-2+deb13u6" },
+  { action = "install_package", name = "aide-common", version = "0.19.1-2+deb13u6" },
+  { action = "systemctl", verb = "enable-now", unit = "dailyaidecheck.timer" },
+  { action = "write_file", path = "/var/lib/aide/aide.db", content = "# Seawall range: no database.\n", mode = "0600", owner = "root", group = "root" },
+]
+values = [
+  { fact = "unit", argument = "dailyaidecheck.timer", planted_value = "disabled inactive", clean_value = "enabled active" },
+  { fact = "file_meta", argument = "aide_db", planted_value = "absent", clean_value = "file 0600 root root" },
+]
+
+[[plant]]
+check = "audit-aide-scheduled"
+distributions = ["debian 12"]
+planted = [
+  { action = "install_package", name = "aide", version = "0.18.3-1+deb12u5" },
+  { action = "install_package", name = "aide-common", version = "0.18.3-1+deb12u5" },
+  { action = "systemctl", verb = "disable-now", unit = "dailyaidecheck.timer" },
+]
+clean = [
+  { action = "write_file", path = "/etc/systemd/system/dailyaidecheck.timer.d/zz-seawall-range.conf", mode = "0644", owner = "root", group = "root", content = '''
+[Timer]
+OnCalendar=
+OnCalendar=2099-01-01
+RandomizedDelaySec=0
+Persistent=false
+''' },
+  { action = "install_package", name = "aide", version = "0.18.3-1+deb12u5" },
+  { action = "install_package", name = "aide-common", version = "0.18.3-1+deb12u5" },
+  { action = "systemctl", verb = "enable-now", unit = "dailyaidecheck.timer" },
+  { action = "write_file", path = "/var/lib/aide/aide.db", content = "# Seawall range: no database.\n", mode = "0600", owner = "root", group = "root" },
+]
+values = [
+  { fact = "unit", argument = "dailyaidecheck.timer", planted_value = "disabled inactive", clean_value = "enabled active" },
+  { fact = "file_meta", argument = "aide_db", planted_value = "absent", clean_value = "file 0600 root root" },
+]
+
+[[plant]]
+check = "audit-aide-scheduled"
+distributions = ["ubuntu 24.04"]
+planted = [
+  { action = "install_package", name = "aide", version = "0.18.6-2ubuntu0.1" },
+  { action = "install_package", name = "aide-common", version = "0.18.6-2ubuntu0.1" },
+  { action = "systemctl", verb = "disable-now", unit = "dailyaidecheck.timer" },
+]
+clean = [
+  { action = "write_file", path = "/etc/systemd/system/dailyaidecheck.timer.d/zz-seawall-range.conf", mode = "0644", owner = "root", group = "root", content = '''
+[Timer]
+OnCalendar=
+OnCalendar=2099-01-01
+RandomizedDelaySec=0
+Persistent=false
+''' },
+  { action = "install_package", name = "aide", version = "0.18.6-2ubuntu0.1" },
+  { action = "install_package", name = "aide-common", version = "0.18.6-2ubuntu0.1" },
+  { action = "systemctl", verb = "enable-now", unit = "dailyaidecheck.timer" },
+  { action = "write_file", path = "/var/lib/aide/aide.db", content = "# Seawall range: no database.\n", mode = "0600", owner = "root", group = "root" },
+]
+values = [
+  { fact = "unit", argument = "dailyaidecheck.timer", planted_value = "disabled inactive", clean_value = "enabled active" },
+  { fact = "file_meta", argument = "aide_db", planted_value = "absent", clean_value = "file 0600 root root" },
+]
+
+[[plant]]
+check = "audit-aide-audit-tools"
+distributions = ["debian 13", "ubuntu 24.04", "debian 12"]
+planted = [{ action = "write_file", path = "/etc/aide/aide.conf.d/90_seawall_range", content = "# Seawall range: no line for the audit tools.\n", mode = "0644", owner = "root", group = "root" }]
+clean = [{ action = "write_file", path = "/etc/aide/aide.conf.d/90_seawall_range", content = "/usr/sbin/auditctl p+i+n+u+g+s+b+acl+xattrs+sha512\n", mode = "0644", owner = "root", group = "root" }]
+values = [{ fact = "config_value", argument = "aide /usr/sbin/auditctl", planted_value = "unset", clean_value = "present" }]
+
+[[plant]]
+check = "audit-aide-audit-tools"
+# aide-common of this release can bring a mail server, so the machine has only aide and a
+# configuration of its own.
+distributions = ["ubuntu 22.04"]
+planted = [
+  { action = "install_package", name = "aide", version = "0.17.4-1ubuntu0.2" },
+  { action = "write_file", path = "/etc/aide/aide.conf", content = "@@x_include /etc/aide/aide.conf.d ^[a-zA-Z0-9_-]+$\n", mode = "0644", owner = "root", group = "root" },
+  { action = "write_file", path = "/etc/aide/aide.conf.d/90_seawall_range", content = "# Seawall range: no line for the audit tools.\n", mode = "0644", owner = "root", group = "root" },
+]
+clean = [
+  { action = "install_package", name = "aide", version = "0.17.4-1ubuntu0.2" },
+  { action = "write_file", path = "/etc/aide/aide.conf", content = "@@x_include /etc/aide/aide.conf.d ^[a-zA-Z0-9_-]+$\n", mode = "0644", owner = "root", group = "root" },
+  { action = "write_file", path = "/etc/aide/aide.conf.d/90_seawall_range", content = "/usr/sbin/auditctl p+i+n+u+g+s+b+acl+xattrs+sha512\n", mode = "0644", owner = "root", group = "root" },
+]
+values = [{ fact = "config_value", argument = "aide /usr/sbin/auditctl", planted_value = "unset", clean_value = "present" }]
+
+[[plant]]
+check = "audit-installed"
+not_on_range = "The other audit checks need auditd on the planted machine. The variant no-audit plants it."
+values = [{ fact = "audit_status", planted_value = "not-installed", clean_value = "2 1 8192" }]
+
+[[plant]]
+check = "audit-active"
+not_on_range = "The other audit checks need a running auditd on the planted machine. The variant no-audit plants it."
+values = [
+  { fact = "unit", argument = "auditd.service", planted_value = "masked inactive", clean_value = "enabled active" },
+  { fact = "audit_status", planted_value = "not-installed", clean_value = "2 1 8192" },
+  { fact = "config_value", argument = "auditd write_logs", planted_value = "yes", clean_value = "yes" },
+  { fact = "config_value", argument = "auditd local_events", planted_value = "yes", clean_value = "yes" },
+]
+
+[[plant]]
+check = "audit-aide-installed"
+not_on_range = "The other aide checks need the package on the planted machine. The variant no-audit plants it."
+values = [{ fact = "package_version", argument = "aide", planted_value = "not-installed", clean_value = "0.19.1-2+deb13u6" }]
+
+[[plant]]
+check = "audit-boot-enabled"
+not_on_range = "The value needs a boot with other kernel parameters. The parameter is on no machine, so the check is a finding on every machine."
+values = [{ fact = "kernel_cmdline", argument = "audit", planted_value = "absent", clean_value = "1" }]
+
+[[plant]]
+check = "audit-backlog-limit"
+not_on_range = "The value needs a boot with other kernel parameters. The parameter is on no machine, so the check is a finding on every machine."
+values = [{ fact = "kernel_cmdline", argument = "audit_backlog_limit", planted_value = "absent", clean_value = "8192" }]
+
 # The checks of cron and at. The Debian images have no cron: the planted machine installs it, and the
 # clean one stays without it. With its dependency cron-daemon-common, the package brings /etc/crontab,
 # /etc/cron.hourly and /etc/cron.monthly, so cron-active comes before the plants that change them. In
@@ -4158,8 +4909,9 @@ values = [{ fact = "file_meta", argument = "shells", planted_value = "file 0646 
 # The variant dpkg-unreadable: a line without a colon at the end of the dpkg status file is not
 # a dpkg field, so dpkg-query exits 2, the helper's read fails and the check is check_failed
 # with the reason read_failed. The read has no planted value: it fails. The reads of the packages at,
-# vlock, systemd-coredump and sudo fail too, so at-allow-exists, boot-console-lock-tool,
-# boot-coredump-storage-off and sudo-installed are check_failed there as well.
+# vlock, systemd-coredump, sudo and aide fail too, so at-allow-exists, boot-console-lock-tool,
+# boot-coredump-storage-off, sudo-installed and audit-aide-installed are check_failed there as well,
+# and the two checks that require audit-aide-installed are not_checked.
 [[plant]]
 check = "package-below-fixed"
 variant = "dpkg-unreadable"
@@ -4199,6 +4951,49 @@ planted = [
   { action = "append_line", path = "/var/lib/dpkg/status", line = "seawall-range not a dpkg field" },
 ]
 values = [{ fact = "package_version", argument = "libde265-0" }]
+
+# The variant no-audit: auditd is installed, and its control program is gone and its unit is masked.
+# aide is never installed, because a planted package is held and cannot be removed. The two other
+# checks of aide have no action here, so nothing installs it. The checks that require one of the
+# three are not_checked.
+
+[[plant]]
+check = "audit-installed"
+variant = "no-audit"
+planted = [{ action = "remove", path = "/sbin/auditctl" }]
+values = [{ fact = "audit_status", planted_value = "not-installed" }]
+
+[[plant]]
+check = "audit-active"
+variant = "no-audit"
+planted = [{ action = "systemctl", verb = "mask-now", unit = "auditd.service" }]
+values = [
+  { fact = "unit", argument = "auditd.service", planted_value = "masked inactive" },
+  { fact = "audit_status", planted_value = "not-installed" },
+  { fact = "config_value", argument = "auditd write_logs", planted_value = "yes" },
+  { fact = "config_value", argument = "auditd local_events", planted_value = "yes" },
+]
+
+[[plant]]
+check = "audit-aide-installed"
+variant = "no-audit"
+planted = []
+values = [{ fact = "package_version", argument = "aide", planted_value = "not-installed" }]
+
+[[plant]]
+check = "audit-aide-scheduled"
+variant = "no-audit"
+planted = []
+values = [
+  { fact = "unit", argument = "dailyaidecheck.timer", planted_value = "not-found" },
+  { fact = "file_meta", argument = "aide_db", planted_value = "absent" },
+]
+
+[[plant]]
+check = "audit-aide-audit-tools"
+variant = "no-audit"
+planted = []
+values = [{ fact = "config_value", argument = "aide /usr/sbin/auditctl", planted_value = "unset" }]
 
 # The variant no-cron-allow removes the file that the plant of cron-allow-perms writes, so
 # cron-allow-perms is clean there.

@@ -439,14 +439,17 @@ pub mod linux {
 
     const BOOT_UNIT: &str = "seawall-firewall.service";
 
-    /// The paths whose planted mode a boot sets back: systemd-tmpfiles and cloud-init do that.
-    const MODES: [&str; 6] = [
+    /// The paths whose planted mode a boot sets back: systemd-tmpfiles, cloud-init and auditd do
+    /// that.
+    const MODES: [&str; 8] = [
         "/var/log",
         "/var/log/journal",
         "/var/log/wtmp",
         "/var/log/cloud-init.log",
         "/var/log/auth.log",
         "/var/log/syslog",
+        "/var/log/audit",
+        "/var/log/audit/audit.log",
     ];
 
     /// Prints the mode and the path of each argument that exists.

@@ -3,12 +3,13 @@
 
 use std::collections::BTreeMap;
 use std::os::unix::ffi::OsStrExt;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use protocol::facts::escape;
 use protocol::tables::{Program, path_of, patterns_of};
 
 use super::{Cannot, Host, exit_code, no_known_name, type_word};
+use crate::files::aide_database;
 use crate::fsops::{Loops, Meta};
 
 /// The names of the owners and groups of one fact read. Each id is looked up once.
@@ -74,7 +75,12 @@ const LSTAT_FAILED: &str = "lstat failed";
 pub(super) fn file_meta(host: &dyn Host, id: &str) -> Result<String, Cannot> {
     // parse_args checked the id.
     let path = path_of(id, host.family()).ok_or_else(|| no_known_name(id))?;
-    match host.lstat(Path::new(path)) {
+    let mut path = PathBuf::from(path);
+    if id == "aide_db" {
+        // The configuration of AIDE can name another file.
+        path = aide_database(host)?.unwrap_or(path);
+    }
+    match host.lstat(&path) {
         Ok(Some(meta)) => Names::new(host).fields(meta),
         Ok(None) => Ok("absent".to_string()),
         Err(_) => Err(Cannot::new(LSTAT_FAILED)),
@@ -152,13 +158,83 @@ mod tests {
         }
     }
 
+    /// The database is the one that `dailyaidecheck` takes from its own configuration.
+    #[test]
+    fn the_database_of_aide_is_the_one_of_its_configuration() {
+        const CONF: &str = "/etc/aide/aide.conf";
+        const DEFAULTS: &str = "/etc/default/aide";
+        let host = || {
+            Fake::new()
+                .meta("/var/lib/aide/aide.db", FILE, 0o600, 0)
+                .meta("/srv/aide.db", FILE, 0o640, 0)
+                .named(0, "root")
+        };
+        let read = |host: Fake| host.read(Fact::FileMeta, Some("aide_db"));
+        let packaged = Ok("file 0600 root root".to_string());
+        let other = Ok("file 0640 root root".to_string());
+        let absent = Ok("absent".to_string());
+        for (text, want) in [
+            ("database_in=file:/var/lib/aide/aide.db\n", &packaged),
+            ("database_in=file:/srv/aide.db\n", &other),
+            ("database_in \t= file:/srv/aide.db:x\n", &other),
+            ("database_in=file:/srv/gone.db\n", &absent),
+            (
+                "database_in=file:/srv/aide.db\ndatabase_in=file:/srv/gone.db",
+                &other,
+            ),
+            // The script does not see these lines, and takes the packaged path.
+            (" database_in=file:/srv/aide.db\n", &packaged),
+            ("#database_in=file:/srv/aide.db\n", &packaged),
+            ("database_in=file:@@{DBDIR}/aide.db\n", &packaged),
+            ("database_input=file:/srv/aide.db\n", &packaged),
+            ("database_out=file:/srv/aide.db\n", &packaged),
+        ] {
+            assert_eq!(read(host().file(CONF, text)), *want, "{text:?}");
+        }
+        // The script reads the file that its settings name.
+        let moved = |defaults: &str| {
+            host()
+                .file(DEFAULTS, defaults)
+                .file(CONF, "database_in=file:/srv/gone.db\n")
+                .file("/srv/a.conf", "database_in=file:/srv/aide.db\n")
+        };
+        for (defaults, want) in [
+            ("CONFIG=\"/srv/a.conf\"\n", &other),
+            ("CONFIG='/srv/a.conf'\n", &other),
+            ("CONFIG=/etc/aide/aide.conf\nCONFIG=/srv/a.conf\n", &other),
+            ("#CONFIG=/srv/a.conf\nMAILTO=root\n", &absent),
+        ] {
+            assert_eq!(read(moved(defaults)), *want, "{defaults:?}");
+        }
+        for defaults in [
+            "CONFIG=\"$DIR/a.conf\"\n",
+            "CONFIG=a.conf\n",
+            "CONFIG=\"/srv/a.conf\n",
+            "export CONFIG=/srv/a.conf\n",
+        ] {
+            assert_eq!(
+                read(moved(defaults)),
+                Err("the path of the aide configuration is not plain".to_string()),
+                "{defaults:?}"
+            );
+        }
+        for path in [CONF, DEFAULTS] {
+            assert_eq!(
+                read(host().denied(path)),
+                Err("a configuration file cannot be read".to_string()),
+                "{path}"
+            );
+        }
+    }
+
     #[test]
     fn glob_meta_reads_the_patterns_of_each_id() {
         for (id, patterns) in GLOB_PATTERNS {
             let mut fake = Fake::new().named(0, "root");
             let mut want = Vec::new();
             for (i, pattern) in patterns.debian.iter().enumerate() {
-                let path = format!("/match-{i}");
+                // Two digits, because the lines are sorted as text.
+                let path = format!("/match-{i:02}");
                 fake = fake.matching(pattern, &[&path]).meta(&path, FILE, 0o640, 0);
                 want.push(format!("{path} file 0640 root root"));
             }
@@ -376,7 +452,7 @@ mod tests {
     #[test]
     fn the_lines_of_all_patterns_are_sorted_with_no_path_twice() {
         let fake = Fake::new()
-            .matching("/etc/audit/*.conf", &["/m", "/z"])
+            .matching("/etc/audit/*", &["/m", "/z"])
             .matching("/etc/audit/rules.d/*", &["/a", "/m"])
             .meta("/a", FILE, 0o600, 0)
             .meta("/m", FILE, 0o600, 0)

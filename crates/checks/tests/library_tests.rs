@@ -17,6 +17,7 @@ use checks::tables::range_release;
 use common::{
     RELEASES, TODAY,
     accounts::ACCOUNT_CHECKS,
+    audit::AUDIT_CHECKS,
     boot::BOOT_CHECKS,
     built_in, compares, comparison, complete, cover, evaluate, failed,
     files::FILES_CHECKS,
@@ -38,7 +39,8 @@ use common::{
 fn the_checks_of_each_profile() {
     let library = built_in();
     // The checks that are not in `SSHD_CHECKS`, `SERVICE_CHECKS`, `ACCOUNT_CHECKS`, `PAM_CHECKS`,
-    // `LOGGING_CHECKS`, `SYSCTL_CHECKS`, `KMOD_CHECKS`, `BOOT_CHECKS`, `TIME_CHECKS` or `mount_checks`.
+    // `LOGGING_CHECKS`, `SYSCTL_CHECKS`, `KMOD_CHECKS`, `BOOT_CHECKS`, `TIME_CHECKS`, `mount_checks` or
+    // `AUDIT_CHECKS`, whose checks are all `strict` only.
     const BOTH: &[&str] = &["baseline", "strict"];
     const STRICT: &[&str] = &["strict"];
     let (reversible, human_only) = (Class::Reversible, Class::HumanOnly);
@@ -389,9 +391,10 @@ fn the_checks_of_each_profile() {
     expected.extend(TIME_CHECKS.iter().map(|row| row.0));
     let mounts = mount_checks();
     expected.extend(mounts.iter().map(|row| row.0.as_str()));
+    expected.extend(AUDIT_CHECKS.iter().map(|row| row.0));
     expected.sort_unstable();
     assert_eq!(ids("strict"), expected);
-    assert_eq!(expected.len(), 290);
+    assert_eq!(expected.len(), 325);
     let strict_only = |id: &str| {
         rows.iter().any(|r| r.0 == id && r.3 == STRICT)
             || SSHD_CHECKS.iter().any(|row| row.0 == id && !row.2)
@@ -404,6 +407,7 @@ fn the_checks_of_each_profile() {
             || BOOT_CHECKS.iter().any(|row| row.0 == id && !row.2)
             || TIME_CHECKS.iter().any(|row| row.0 == id && !row.2)
             || mounts.iter().any(|row| row.0 == id && !row.1)
+            || AUDIT_CHECKS.iter().any(|row| row.0 == id)
     };
     expected.retain(|id| !strict_only(id));
     assert_eq!(ids("baseline"), expected);

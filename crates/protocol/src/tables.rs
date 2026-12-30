@@ -121,11 +121,13 @@ pub fn needs_root<T: AsRef<str>>(fact: Fact, arguments: &[T]) -> bool {
 /// The folders whose entries the file reader describes, by the id that a request names. A closed
 /// folder hides its names, so a check cannot tell an empty one from a full one without this. None is
 /// below `/run`, which the reader does not see, and none holds the keys of a program.
-pub const META_FOLDERS: [(&str, ByFamily<&str>); 31] = [
+pub const META_FOLDERS: [(&str, ByFamily<&str>); 33] = [
     ("aide_conf_d", names::AIDE_CONF_D),
+    ("aide_lib", both("/var/lib/aide")),
     ("apt_sources_d", names::APT_SOURCES_D),
     ("audit", both("/etc/audit")),
     ("audit_logs", both("/var/log/audit")),
+    ("audit_plugins_d", both("/etc/audit/plugins.d")),
     ("audit_rules_d", both("/etc/audit/rules.d")),
     ("bash_completion_d", both("/etc/bash_completion.d")),
     ("chrony_conf_d", names::CHRONY_CONF_D),
@@ -258,6 +260,7 @@ pub fn reader_gives(path: &str, family: Option<Family>) -> bool {
         _ if is(names::AIDE_CONF_D) => !name.contains('.'),
         _ if is(names::CHRONY_CONF_D) => name.ends_with(".conf"),
         _ if is(names::CHRONY_SOURCES_D) => name.ends_with(".sources"),
+        "/etc/audit/plugins.d" => is_audit_plugin(name),
         "/etc/audit/rules.d" => name.ends_with(".rules"),
         "/etc/rsyslog.d"
         | "/etc/sysctl.d"
@@ -272,6 +275,12 @@ pub fn reader_gives(path: &str, family: Option<Family>) -> bool {
                     .any(|file| file.drop_ins.contains(&folder))
         }
     }
+}
+
+/// Whether auditd reads the file with this name as the settings of a plugin. It skips a hidden file and
+/// a name with two dots, such as the `.conf.dpkg-dist` of a package.
+pub fn is_audit_plugin(name: &str) -> bool {
+    !name.starts_with('.') && name.matches('.').count() < 2
 }
 
 /// Whether the name of a file has only ASCII letters, digits, `_`, `.` and `-`, and does not start with a
@@ -1117,9 +1126,10 @@ pub fn mount_point_of(id: &str) -> Option<&'static str> {
 }
 
 /// The path behind each path id, the table `paths` of the fact `file_meta`, sorted by id. It holds
-/// each entry of [`PATHS`], and `at_allow`, `hosts_equiv` and `shosts_equiv`, which a check reads and
-/// no step changes.
+/// each entry of [`PATHS`], and `aide_db`, `at_allow`, `hosts_equiv`, `sendmail` and `shosts_equiv`, which
+/// a check reads and no step changes.
 pub const PATH_FILES: &[(&str, ByFamily<&str>)] = &[
+    ("aide_db", names::AIDE_DB),
     ("at_allow", both("/etc/at.allow")),
     ("auth_log", names::AUTH_LOG),
     ("cloud_init_log", both("/var/log/cloud-init.log")),
@@ -1143,6 +1153,8 @@ pub const PATH_FILES: &[(&str, ByFamily<&str>)] = &[
     ("opasswd", both("/etc/security/opasswd")),
     ("passwd", both("/etc/passwd")),
     ("passwd_backup", both("/etc/passwd-")),
+    // The program that auditd sends its mail with.
+    ("sendmail", both("/usr/lib/sendmail")),
     ("shadow", both("/etc/shadow")),
     ("shadow_backup", both("/etc/shadow-")),
     ("shells", both("/etc/shells")),
@@ -1165,7 +1177,12 @@ pub const GLOB_PATTERNS: &[(&str, ByFamily<&[&str]>)] = &[
     ("at_files", both(&["/etc/at.allow", "/etc/at.deny"])),
     (
         "audit_conf",
-        both(&["/etc/audit/*.conf", "/etc/audit/rules.d/*"]),
+        both(&[
+            "/etc/audit",
+            "/etc/audit/*",
+            "/etc/audit/plugins.d/*",
+            "/etc/audit/rules.d/*",
+        ]),
     ),
     ("audit_logs", both(&["/var/log/audit/*"])),
     (
@@ -1177,6 +1194,11 @@ pub const GLOB_PATTERNS: &[(&str, ByFamily<&[&str]>)] = &[
             "/sbin/autrace",
             "/sbin/auditd",
             "/sbin/augenrules",
+            "/sbin/audisp-af_unix",
+            "/sbin/audisp-filter",
+            "/sbin/audisp-remote",
+            "/sbin/audisp-syslog",
+            "/sbin/audispd-zos-remote",
         ]),
     ),
     (
@@ -1381,7 +1403,7 @@ pub const CONFIG_FILES: [ConfigFile; 15] = [
 /// The keys that `config_value` can read, table `config_keys`: the file id, then the key. A key
 /// that can hold a secret is never in it. The `input_` keys and `action_forward` of `rsyslog`
 /// and `/usr/sbin/auditctl` name something that is `present` in the file or not.
-pub const CONFIG_KEYS: [(&str, &str); 50] = [
+pub const CONFIG_KEYS: [(&str, &str); 56] = [
     ("login_defs", "ENCRYPT_METHOD"),
     ("login_defs", "PASS_MAX_DAYS"),
     ("login_defs", "PASS_MIN_DAYS"),
@@ -1413,12 +1435,18 @@ pub const CONFIG_KEYS: [(&str, &str); 50] = [
     ("chrony", "server"),
     ("chrony", "user"),
     ("chrony", "maxpoll"),
+    ("auditd", "admin_space_left"),
     ("auditd", "admin_space_left_action"),
     ("auditd", "disk_error_action"),
     ("auditd", "disk_full_action"),
+    ("auditd", "local_events"),
+    ("auditd", "log_file"),
     ("auditd", "max_log_file"),
     ("auditd", "max_log_file_action"),
+    ("auditd", "num_logs"),
+    ("auditd", "space_left"),
     ("auditd", "space_left_action"),
+    ("auditd", "write_logs"),
     ("rsyslog", "$FileCreateMode"),
     ("rsyslog", "input_imtcp"),
     ("rsyslog", "input_imudp"),
@@ -1766,6 +1794,8 @@ mod tests {
             "/etc/rsyslog.d/20-x.conf",
             "/etc/chrony/sources.d/a.sources",
             "/etc/aide/aide.conf.d/31_aide_x-y",
+            "/etc/audit/plugins.d/au-remote.conf",
+            "/etc/audit/plugins.d/site",
             "/etc/audit/rules.d/10-a.rules",
             "/etc/apt/sources.list.d/a:b.list",
             "/etc/environment",
@@ -1802,6 +1832,8 @@ mod tests {
             "/etc/sudoers.d/a b.c",
             "/etc/sudoers.d/../shadow",
             "/etc/aide/aide.conf.d/a.b",
+            "/etc/audit/plugins.d/a.conf.bak",
+            "/etc/audit/plugins.d/.a",
             "/etc/audit/rules.d/a.rules.bak",
             "/etc/audit/audit.rules",
             "/run/systemd/journald.conf",
@@ -1813,8 +1845,9 @@ mod tests {
         }
     }
 
-    /// The range machines have no `auditd`, so the range does not show a fact of it that is read by
-    /// the wrong service.
+    /// The kernel answers `auditctl` only for root. The default machines of the range have no
+    /// `auditd`, so they do not show a fact of it that is read by the wrong service. The planted and
+    /// the clean machines do.
     #[test]
     fn the_kernel_gives_its_audit_state_only_to_root() {
         assert!(needs_root::<&str>(Fact::AuditStatus, &[]));

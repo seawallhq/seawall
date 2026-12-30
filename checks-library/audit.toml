@@ -1,0 +1,540 @@
+# The audit area. The format is in "Check format" of docs/designs/check_library.md, and the rows
+# are in "audit" of docs/designs/check_library_catalogue.md. The helper does not perform the steps
+# audit_rules_add, config_set, file_restrict, glob_restrict and service_enable for these checks
+# yet, so the advice says what a person does. The rules of each set are AUDIT_RULES in
+# crates/protocol/src/tables.rs. An advice has the rules of its set when they fit, and
+# checks-library/README.md has those of access, perm-mod and priv-standard. A set has two reads: the
+# rules that the kernel holds now, and those that the next start loads. An action, a
+# size or a number that auditd.conf does not set has a weak default in auditd, so it is a finding. The values that the range plants
+# are in range/plants.toml.
+
+[defaults]
+area = "audit"
+class = "human-only"
+distributions = ["debian 13", "ubuntu 24.04", "debian 12", "ubuntu 22.04"]
+profiles = ["strict"]
+exposure = "detection"
+
+[[check]]
+id = "audit-installed"
+title = "The audit daemon is installed"
+problem = "The server keeps no record of who did what"
+means = "The audit system is the part of Linux that records who did what. It is not installed here. This check looks for its control program only."
+why = "After an attack, it is then hard to tell which files somebody read or changed. The journal of the system records much less. This alone is no sign of an attack."
+read = [{ fact = "audit_status", finding_when = { equals = "not-installed" } }]
+advice = "The program /sbin/auditctl is missing, so the package auditd is not installed. Run apt install auditd, which also starts it. It has no rules at first, so the other audit checks then say which ones are missing. The records take disk space in /var/log/audit, so watch the free space of /var. In a container, the kernel of the host does the audit, so install it there and accept the finding here."
+refs = "cis-pending"
+
+[[check]]
+id = "audit-active"
+title = "The audit daemon runs and is enabled"
+problem = "The audit system keeps no records, or not after a restart"
+means = "The audit system is the part of Linux that records who did what. Its service is off, does not start with the server or is not installed. Or the service runs, but its settings keep the records nowhere."
+why = "Until that changes, nothing keeps these records. After an attack, it is then hard to tell what happened."
+class = "reversible"
+read = [
+  { fact = "unit", argument = "auditd.service", finding_when = { not_equals = "enabled active" }, unset_is = "finding" },
+  { fact = "audit_status", finding_when = { any_line = { 1 = { not_in = ["1", "2"] } } } },
+  { fact = "config_value", argument = "auditd write_logs", finding_when = { equals = "no" }, unset_is = "clean" },
+  { fact = "config_value", argument = "auditd local_events", finding_when = { equals = "no" }, unset_is = "clean" },
+]
+fix = { step = "service_enable", unit = "auditd" }
+advice = "Read systemctl status auditd.service and auditctl -s. When the service is not found, run apt install auditd. When it is masked, run systemctl unmask auditd.service. Then run systemctl enable --now auditd.service. When it does not start, look for the kernel parameter audit=0 and for a wrong line in /etc/audit/auditd.conf. When auditctl -s shows enabled 0, run auditctl -e 1. In auditd.conf, write yes for write_logs and local_events, and ENRICHED for log_format, then run systemctl restart auditd.service. write_logs = no is enough while an active plugin in /etc/audit/plugins.d gets the records."
+refs = "cis-pending"
+
+[[check]]
+id = "audit-rules-access"
+title = "Refused file access is audited"
+problem = "Refused attempts to open files may not be recorded"
+means = "The audit system is the part of Linux that records who did what. At least one of its rules that record each time that Linux refuses a user a file is not active, or is missing from the files that it reads when it starts."
+why = "Somebody who looks for files to steal is often refused first. Without these records, nobody sees the attempts."
+class = "reversible"
+requires = ["audit-active"]
+read = [
+  { fact = "audit_ruleset", argument = "access", finding_when = { not_equals = "complete" } },
+  { fact = "audit_ruleset_persisted", argument = "access", finding_when = { not_equals = "complete" } },
+]
+fix = { step = "audit_rules_add", ruleset = "access" }
+advice = "At least one rule of the set access is not loaded, or not in /etc/audit/rules.d. The section on audit rules in checks-library/README.md of Seawall has the full set. Write the missing rules to /etc/audit/rules.d/zz-local-access.rules, one on each line, then run augenrules --load. When auditctl -s shows enabled 2, reboot after that. A program that often tries files that it may not open floods the records, which slows it and fills the disk."
+refs = "cis-pending"
+
+[[check]]
+id = "audit-rules-cron"
+title = "Changes to scheduled jobs are audited"
+problem = "Changes to scheduled jobs may not be recorded"
+means = "The audit system is the part of Linux that records who did what. At least one of its rules that record changes to the jobs that the server starts at set times is not active, or is missing from the files that it reads when it starts."
+why = "An attacker can add a job to come back later. Without these records, it is hard to tell who added it and when."
+class = "reversible"
+requires = ["audit-active"]
+read = [
+  { fact = "audit_ruleset", argument = "cron", finding_when = { not_equals = "complete" } },
+  { fact = "audit_ruleset_persisted", argument = "cron", finding_when = { not_equals = "complete" } },
+]
+fix = { step = "audit_rules_add", ruleset = "cron" }
+advice = "At least one rule of the set cron is not loaded, or not in /etc/audit/rules.d. Write the missing rules to /etc/audit/rules.d/zz-local-cron.rules, one on each line, then run augenrules --load. When auditctl -s shows enabled 2, reboot after that. A tool that often rewrites the jobs adds a record each time. The rules, with a semicolon between them: -w /etc/cron.d -p wa; -w /var/spool/cron -p wa"
+refs = "cis-pending"
+
+[[check]]
+id = "audit-rules-delete"
+title = "File deletion by users is audited"
+problem = "Files that users delete may not be recorded"
+means = "The audit system is the part of Linux that records who did what. At least one of its rules that record each file that a user deletes or renames is not active, or is missing from the files that it reads when it starts."
+why = "An attacker can delete files to hide what happened. Without these records, nobody can tell who did it."
+class = "reversible"
+requires = ["audit-active"]
+read = [
+  { fact = "audit_ruleset", argument = "delete", finding_when = { not_equals = "complete" } },
+  { fact = "audit_ruleset_persisted", argument = "delete", finding_when = { not_equals = "complete" } },
+]
+fix = { step = "audit_rules_add", ruleset = "delete" }
+advice = "At least one rule of the set delete is not loaded, or not in /etc/audit/rules.d. Write the missing rules to /etc/audit/rules.d/zz-local-delete.rules, one on each line, then run augenrules --load. When auditctl -s shows enabled 2, reboot after that. A build or mail server deletes many files, so it can slow down and fill its disk. The rules, with a semicolon between them: -a always,exit -F arch=b64 -S rename,renameat,rmdir,unlink,unlinkat -F auid>=1000 -F auid!=unset; -a always,exit -F arch=b32 -S rename,renameat,rmdir,unlink,unlinkat -F auid>=1000 -F auid!=unset"
+refs = "cis-pending"
+
+[[check]]
+id = "audit-rules-identity"
+title = "Changes to accounts and groups are audited"
+problem = "Changes to accounts may not be recorded"
+means = "The audit system is the part of Linux that records who did what. At least one of its rules that record changes to the lists of accounts, groups and passwords, and to the login rules is not active, or is missing from the files that it reads when it starts."
+why = "An attacker can add an account to come back later. Without these records, it is hard to tell who added it and when."
+class = "reversible"
+requires = ["audit-active"]
+read = [
+  { fact = "audit_ruleset", argument = "identity", finding_when = { not_equals = "complete" } },
+  { fact = "audit_ruleset_persisted", argument = "identity", finding_when = { not_equals = "complete" } },
+]
+fix = { step = "audit_rules_add", ruleset = "identity" }
+advice = "At least one rule of the set identity is not loaded, or not in /etc/audit/rules.d. Write the missing rules to /etc/audit/rules.d/zz-local-identity.rules, one on each line, then run augenrules --load. When auditctl -s shows enabled 2, reboot after that. A tool that often rewrites these files adds a record each time. The rules, with a semicolon between them: -w /etc/group -p wa; -w /etc/passwd -p wa; -w /etc/gshadow -p wa; -w /etc/shadow -p wa; -w /etc/security/opasswd -p wa; -w /etc/nsswitch.conf -p wa; -w /etc/pam.conf -p wa; -w /etc/pam.d -p wa"
+refs = "cis-pending"
+
+[[check]]
+id = "audit-rules-journal"
+title = "Changes to the journal files are audited"
+problem = "Changes to the system journal may not be recorded"
+means = "The audit system is the part of Linux that records who did what. At least one of its rules that record changes to the journal, where the system writes what its programs report is not active, or is missing from the files that it reads when it starts."
+why = "An attacker can change the journal to hide what happened. Without these records, nobody sees that."
+class = "reversible"
+requires = ["audit-active"]
+read = [
+  { fact = "audit_ruleset", argument = "journal", finding_when = { not_equals = "complete" } },
+  { fact = "audit_ruleset_persisted", argument = "journal", finding_when = { not_equals = "complete" } },
+]
+fix = { step = "audit_rules_add", ruleset = "journal" }
+advice = "At least one rule of the set journal is not loaded, or not in /etc/audit/rules.d. Write this rule to /etc/audit/rules.d/zz-local-journal.rules, then run augenrules --load. When auditctl -s shows enabled 2, reboot after that. A busy journal can add many records. The rule: -w /var/log/journal -p wa"
+refs = "cis-pending"
+
+[[check]]
+id = "audit-rules-logins"
+title = "Login and lock-out records are audited"
+problem = "Changes to the login records may not be recorded"
+means = "The audit system is the part of Linux that records who did what. At least one of its rules that record changes to the files that show the last logins and the failed ones is not active, or is missing from the files that it reads when it starts."
+why = "An attacker can change these files to hide a login. Without these records, nobody sees that."
+class = "reversible"
+requires = ["audit-active"]
+read = [
+  { fact = "audit_ruleset", argument = "logins", finding_when = { not_equals = "complete" } },
+  { fact = "audit_ruleset_persisted", argument = "logins", finding_when = { not_equals = "complete" } },
+]
+fix = { step = "audit_rules_add", ruleset = "logins" }
+advice = "At least one rule of the set logins is not loaded, or not in /etc/audit/rules.d. Write the missing rules to /etc/audit/rules.d/zz-local-logins.rules, one on each line, then run augenrules --load. When auditctl -s shows enabled 2, reboot after that. A server with many short logins gets many records. The rules, with a semicolon between them: -w /var/log/faillog -p wa; -w /var/log/lastlog -p wa; -w /var/run/faillock -p wa"
+refs = "cis-pending"
+
+[[check]]
+id = "audit-rules-mac-policy"
+title = "Changes to AppArmor policy are audited"
+problem = "Changes to the limits of programs may not be recorded"
+means = "The audit system is the part of Linux that records who did what. At least one of its rules that record changes to the settings of AppArmor, which limits what each program can do is not active, or is missing from the files that it reads when it starts."
+why = "An attacker can lift such a limit to get further. Without these records, nobody sees who did it and when."
+class = "reversible"
+requires = ["audit-active"]
+read = [
+  { fact = "audit_ruleset", argument = "mac-policy", finding_when = { not_equals = "complete" } },
+  { fact = "audit_ruleset_persisted", argument = "mac-policy", finding_when = { not_equals = "complete" } },
+]
+fix = { step = "audit_rules_add", ruleset = "mac-policy" }
+advice = "At least one rule of the set mac-policy is not loaded, or not in /etc/audit/rules.d. Write the missing rules to /etc/audit/rules.d/zz-local-mac-policy.rules, one on each line, then run augenrules --load. When auditctl -s shows enabled 2, reboot after that. A tool that often reloads profiles, such as a container engine, adds many records. The rules, with a semicolon between them: -w /etc/apparmor -p wa; -w /etc/apparmor.d -p wa"
+refs = "cis-pending"
+
+[[check]]
+id = "audit-rules-modules"
+title = "Kernel module loads and unloads are audited"
+problem = "New parts of the system core may not be recorded"
+means = "The audit system is the part of Linux that records who did what. At least one of its rules that record each part that a user loads into the kernel, the core of the system, or takes out of it is not active, or is missing from the files that it reads when it starts."
+why = "An attacker can load such a part to hide in the system. Without these records, nobody sees when that happened."
+class = "reversible"
+requires = ["audit-active"]
+read = [
+  { fact = "audit_ruleset", argument = "modules", finding_when = { not_equals = "complete" } },
+  { fact = "audit_ruleset_persisted", argument = "modules", finding_when = { not_equals = "complete" } },
+]
+fix = { step = "audit_rules_add", ruleset = "modules" }
+advice = "At least one rule of the set modules is not loaded, or not in /etc/audit/rules.d. Write the missing rules to /etc/audit/rules.d/zz-local-modules.rules, one on each line, then run augenrules --load. When auditctl -s shows enabled 2, reboot after that. The rules, with a semicolon between them: -a always,exit -F arch=b64 -S init_module,finit_module,delete_module,create_module,query_module -F auid>=1000 -F auid!=unset; -a always,exit -F arch=b32 -S init_module,finit_module,delete_module -F auid>=1000 -F auid!=unset; -w /usr/bin/kmod -p x; -w /usr/sbin/modprobe -p x"
+refs = "cis-pending"
+
+[[check]]
+id = "audit-rules-mounts"
+title = "Mounts by users are audited"
+problem = "Disks that users attach may not be recorded"
+means = "The audit system is the part of Linux that records who did what. At least one of its rules that record each disk or folder that a user attaches to the server is not active, or is missing from the files that it reads when it starts."
+why = "Somebody can copy data to a disk that they attach. Without these records, nobody can tell who did it and when."
+class = "reversible"
+requires = ["audit-active"]
+read = [
+  { fact = "audit_ruleset", argument = "mounts", finding_when = { not_equals = "complete" } },
+  { fact = "audit_ruleset_persisted", argument = "mounts", finding_when = { not_equals = "complete" } },
+]
+fix = { step = "audit_rules_add", ruleset = "mounts" }
+advice = "At least one rule of the set mounts is not loaded, or not in /etc/audit/rules.d. Write the missing rules to /etc/audit/rules.d/zz-local-mounts.rules, one on each line, then run augenrules --load. When auditctl -s shows enabled 2, reboot after that. Sessions that run containers mount often and add many records. The rules, with a semicolon between them: -a always,exit -F arch=b64 -S mount -F auid>=1000 -F auid!=unset; -a always,exit -F arch=b32 -S mount -F auid>=1000 -F auid!=unset"
+refs = "cis-pending"
+
+[[check]]
+id = "audit-rules-perm-mod"
+title = "Changes to file permissions and owners are audited"
+problem = "Changes to file rights may not be recorded"
+means = "The audit system is the part of Linux that records who did what. At least one of its rules that record each change that a user makes to the owner or the rights of a file is not active, or is missing from the files that it reads when it starts."
+why = "An attacker can open a file to everybody or make a program run with more rights. Without these records, nobody sees who did it."
+class = "reversible"
+requires = ["audit-active"]
+read = [
+  { fact = "audit_ruleset", argument = "perm-mod", finding_when = { not_equals = "complete" } },
+  { fact = "audit_ruleset_persisted", argument = "perm-mod", finding_when = { not_equals = "complete" } },
+]
+fix = { step = "audit_rules_add", ruleset = "perm-mod" }
+advice = "At least one rule of the set perm-mod is not loaded, or not in /etc/audit/rules.d. The section on audit rules in checks-library/README.md of Seawall has the full set. Write the missing rules to /etc/audit/rules.d/zz-local-perm-mod.rules, one on each line, then run augenrules --load. When auditctl -s shows enabled 2, reboot after that. Each change by a user adds a record, so unpacking a large archive slows down and fills the disk."
+refs = "cis-pending"
+
+[[check]]
+id = "audit-rules-perm-tools"
+title = "Use of the ACL and label tools is audited"
+problem = "Use of the tools for file rights may not be recorded"
+means = "The audit system is the part of Linux that records who did what. At least one of its rules that record each use of four tools that change the rights of files or the groups of an account is not active, or is missing from the files that it reads when it starts."
+why = "An attacker can use these tools to give an account more rights. Without these records, nobody sees who did it."
+class = "reversible"
+requires = ["audit-active"]
+read = [
+  { fact = "audit_ruleset", argument = "perm-tools", finding_when = { not_equals = "complete" } },
+  { fact = "audit_ruleset_persisted", argument = "perm-tools", finding_when = { not_equals = "complete" } },
+]
+fix = { step = "audit_rules_add", ruleset = "perm-tools" }
+advice = "At least one rule of the set perm-tools is not loaded, or not in /etc/audit/rules.d. Write the missing rules to /etc/audit/rules.d/zz-local-perm-tools.rules, one on each line, then run augenrules --load. When auditctl -s shows enabled 2, reboot after that. A script that calls these tools for many files adds a record for each call. There are four rules, one for each PATH of /usr/bin/chacl, /usr/bin/chcon, /usr/bin/setfacl and /usr/sbin/usermod: -a always,exit -F path=PATH -F perm=x -F auid>=1000 -F auid!=unset"
+refs = "cis-pending"
+
+[[check]]
+id = "audit-rules-priv-standard"
+title = "Use of the standard privileged commands is audited"
+problem = "Commands with extra rights may not be recorded"
+means = "The audit system is the part of Linux that records who did what. At least one of its rules that record each use of the usual commands that run with more rights than the user has is not active, or is missing from the files that it reads when it starts."
+why = "An attacker with a normal account tries such commands to get more rights. Without these records, nobody sees the attempts."
+class = "reversible"
+requires = ["audit-active"]
+read = [
+  { fact = "audit_ruleset", argument = "priv-standard", finding_when = { not_equals = "complete" } },
+  { fact = "audit_ruleset_persisted", argument = "priv-standard", finding_when = { not_equals = "complete" } },
+]
+fix = { step = "audit_rules_add", ruleset = "priv-standard" }
+advice = "At least one rule of the set priv-standard is not loaded, or not in /etc/audit/rules.d. The section on audit rules in checks-library/README.md of Seawall has the full set. Write the missing rules to /etc/audit/rules.d/zz-local-priv-standard.rules, one on each line, then run augenrules --load. When auditctl -s shows enabled 2, reboot after that. A script that calls such a command in a loop adds a record for each call."
+refs = "cis-pending"
+
+[[check]]
+id = "audit-rules-session"
+title = "Session records are audited"
+problem = "Changes to the session records may not be recorded"
+means = "The audit system is the part of Linux that records who did what. At least one of its rules that record changes to the files that show who was logged in and when is not active, or is missing from the files that it reads when it starts."
+why = "An attacker can change these files to hide a session. Without these records, nobody sees that."
+class = "reversible"
+requires = ["audit-active"]
+read = [
+  { fact = "audit_ruleset", argument = "session", finding_when = { not_equals = "complete" } },
+  { fact = "audit_ruleset_persisted", argument = "session", finding_when = { not_equals = "complete" } },
+]
+fix = { step = "audit_rules_add", ruleset = "session" }
+advice = "At least one rule of the set session is not loaded, or not in /etc/audit/rules.d. Write the missing rules to /etc/audit/rules.d/zz-local-session.rules, one on each line, then run augenrules --load. When auditctl -s shows enabled 2, reboot after that. A server with many short sessions gets many records. The rules, with a semicolon between them: -w /var/run/utmp -p wa; -w /var/log/wtmp -p wa; -w /var/log/btmp -p wa"
+refs = "cis-pending"
+
+[[check]]
+id = "audit-rules-sudo-log"
+title = "Changes to the sudo log are audited"
+problem = "Changes to the record of admin commands may be missed"
+means = "The audit system is the part of Linux that records who did what. At least one of its rules that record changes to the file that lists the commands that people ran with admin rights is not active, or is missing from the files that it reads when it starts."
+why = "An attacker can change this file to hide such a command. Without these records, nobody sees that."
+class = "reversible"
+requires = ["audit-active"]
+read = [
+  { fact = "audit_ruleset", argument = "sudo-log", finding_when = { not_equals = "complete" } },
+  { fact = "audit_ruleset_persisted", argument = "sudo-log", finding_when = { not_equals = "complete" } },
+]
+fix = { step = "audit_rules_add", ruleset = "sudo-log" }
+advice = "At least one rule of the set sudo-log is not loaded, or not in /etc/audit/rules.d. Write this rule to /etc/audit/rules.d/zz-local-sudo-log.rules, then run augenrules --load. When auditctl -s shows enabled 2, reboot after that. A script that often uses sudo adds many records. When sudo writes to the journal only, the file does not exist, and the rule does no harm. The rule: -w /var/log/sudo.log -p wa"
+refs = "cis-pending"
+
+[[check]]
+id = "audit-rules-sudoers"
+title = "Changes to sudo rules are audited"
+problem = "Changes to who has admin rights may not be recorded"
+means = "The audit system is the part of Linux that records who did what. At least one of its rules that record changes to the files that say who can run commands with admin rights is not active, or is missing from the files that it reads when it starts."
+why = "An attacker can give an account these rights to come back later. Without these records, it is hard to tell who did it and when."
+class = "reversible"
+requires = ["audit-active"]
+read = [
+  { fact = "audit_ruleset", argument = "sudoers", finding_when = { not_equals = "complete" } },
+  { fact = "audit_ruleset_persisted", argument = "sudoers", finding_when = { not_equals = "complete" } },
+]
+fix = { step = "audit_rules_add", ruleset = "sudoers" }
+advice = "At least one rule of the set sudoers is not loaded, or not in /etc/audit/rules.d. Write the missing rules to /etc/audit/rules.d/zz-local-sudoers.rules, one on each line, then run augenrules --load. When auditctl -s shows enabled 2, reboot after that. A tool that rewrites these files at each run adds records each time. The rules, with a semicolon between them: -w /etc/sudoers -p wa; -w /etc/sudoers.d -p wa"
+refs = "cis-pending"
+
+[[check]]
+id = "audit-rules-system-locale"
+title = "Changes to the host name and network settings are audited"
+problem = "Changes to the name and network may not be recorded"
+means = "The audit system is the part of Linux that records who did what. At least one of its rules that record changes to the name of the server, its network settings and its login texts is not active, or is missing from the files that it reads when it starts."
+why = "An attacker can change these settings to send traffic elsewhere. Without these records, nobody sees who did it."
+class = "reversible"
+requires = ["audit-active"]
+read = [
+  { fact = "audit_ruleset", argument = "system-locale", finding_when = { not_equals = "complete" } },
+  { fact = "audit_ruleset_persisted", argument = "system-locale", finding_when = { not_equals = "complete" } },
+]
+fix = { step = "audit_rules_add", ruleset = "system-locale" }
+advice = "At least one rule of the set system-locale is not loaded, or not in /etc/audit/rules.d. Write the missing rules to /etc/audit/rules.d/zz-local-system-locale.rules, one on each line, then run augenrules --load. When auditctl -s shows enabled 2, reboot after that. Frequent changes add many records. The rules, with a semicolon between them: -a always,exit -F arch=b64 -S sethostname,setdomainname; -a always,exit -F arch=b32 -S sethostname,setdomainname; -w /etc/issue -p wa; -w /etc/issue.net -p wa; -w /etc/hosts -p wa; -w /etc/networks -p wa; -w /etc/network -p wa; -w /etc/netplan -p wa"
+refs = "cis-pending"
+
+[[check]]
+id = "audit-rules-time-change"
+title = "Changes to the clock are audited"
+problem = "Changes to the clock may not be recorded"
+means = "The audit system is the part of Linux that records who did what. At least one of its rules that record each change of the server's clock is not active, or is missing from the files that it reads when it starts."
+why = "A wrong clock makes it hard to tell what happened when, and an attacker can use that. Without these records, nobody sees who changed it."
+class = "reversible"
+requires = ["audit-active"]
+read = [
+  { fact = "audit_ruleset", argument = "time-change", finding_when = { not_equals = "complete" } },
+  { fact = "audit_ruleset_persisted", argument = "time-change", finding_when = { not_equals = "complete" } },
+]
+fix = { step = "audit_rules_add", ruleset = "time-change" }
+advice = "At least one rule of the set time-change is not loaded, or not in /etc/audit/rules.d. Write the missing rules to /etc/audit/rules.d/zz-local-time-change.rules, one on each line, then run augenrules --load. When auditctl -s shows enabled 2, reboot after that. A program that keeps the clock right can add many records. The rules, with a semicolon between them: -a always,exit -F arch=b64 -S adjtimex,settimeofday; -a always,exit -F arch=b32 -S adjtimex,settimeofday; -a always,exit -F arch=b64 -S clock_settime -F a0=0x0; -a always,exit -F arch=b32 -S clock_settime -F a0=0x0; -w /etc/localtime -p wa"
+refs = "cis-pending"
+
+[[check]]
+id = "audit-rules-immutable"
+title = "Loaded audit rules cannot change before a reboot"
+problem = "The audit rules can be changed while the server runs"
+means = "The audit system is the part of Linux that records who did what. Its rules say what it records. They are not locked, so they can change without a restart of the server."
+why = "An attacker with full rights can switch the records off, and nobody sees a restart. With locked rules, that takes a restart, which people notice."
+requires = ["audit-active"]
+read = [{ fact = "audit_status", finding_when = { any_line = { 1 = { not_equals = "2" } } } }]
+advice = "auditctl -s does not show enabled 2, so root can change or remove the audit rules at any time. First get the other audit rules right. Then write the line -e 2 to /etc/audit/rules.d/zz-local-lock.rules and run augenrules --load. From then on, each change of a rule needs a reboot, also a change by a package or a tool, so test the rules before you lock them. To open them again, remove the line and reboot."
+refs = "cis-pending"
+
+[[check]]
+id = "audit-space-left-action"
+title = "The audit daemon warns when its disk runs low"
+problem = "Nobody gets a warning when the audit disk fills up"
+means = "The audit system is the part of Linux that records who did what. When the disk with its records runs low, it writes a line that few people read, deletes its oldest records, stops them or does nothing."
+why = "Nobody then makes room in time, and the records can stop. After an attack, the part that matters can be missing."
+requires = ["audit-installed"]
+combine = "first-and-any"
+read = [
+  { fact = "config_value", argument = "auditd space_left_action", finding_when = { not_in = ["exec", "single", "halt", "unused"] }, unset_is = "finding" },
+  { fact = "config_value", argument = "auditd space_left_action", finding_when = { not_equals = "email" }, unset_is = "finding" },
+  { fact = "file_meta", argument = "sendmail", finding_when = { equals = "absent" }, unset_is = "finding" },
+]
+advice = "space_left_action in /etc/audit/auditd.conf warns nobody, or it is not set, which means ignore. Or it is email, and the mail program /usr/lib/sendmail is missing, so auditd only writes a line to the log. Install a mail program, write space_left_action = email and set action_mail_acct to an address that somebody reads. Then run systemctl restart auditd.service. With exec, auditd stops its log and starts a script. It writes again only after the signal SIGUSR2 or a restart, and the check does not see that. Accept the finding when another tool watches the free space of /var/log/audit."
+refs = "cis-pending"
+
+[[check]]
+id = "audit-admin-space-left-action"
+title = "The audit daemon acts when its disk is almost full"
+problem = "The server goes on when the audit disk is almost full"
+means = "The audit system is the part of Linux that records who did what. When the disk with its records is almost full, it writes a line, deletes its oldest records, stops them or does nothing, and the server goes on. Or one of its two limits for free space is 0."
+why = "An attacker can fill the disk on purpose and then work without a record. Where a server must not stop, that can be the better choice."
+requires = ["audit-installed"]
+read = [
+  { fact = "config_value", argument = "auditd admin_space_left_action", finding_when = { in = ["ignore", "syslog", "rotate", "suspend"] }, unset_is = "finding" },
+  { fact = "config_value", argument = "auditd admin_space_left", finding_when = { in = ["0", "0%"] }, unset_is = "finding" },
+  { fact = "config_value", argument = "auditd space_left", finding_when = { in = ["0", "0%"] }, unset_is = "finding" },
+]
+advice = "In /etc/audit/auditd.conf, admin_space_left_action is ignore, syslog, rotate or suspend, or not set, which means ignore. Or space_left or admin_space_left is 0 or not set, so auditd does nothing at that limit: write 75 and 50, in megabytes. The action is your choice. single takes the server to single-user mode, and halt turns it off, at once when the disk is almost full already. Where the server must go on, email is enough. It needs the mail program /usr/lib/sendmail, which only audit-space-left-action looks for. Then run systemctl restart auditd.service."
+refs = "cis-pending"
+
+[[check]]
+id = "audit-disk-full-action"
+title = "The audit daemon acts when its disk is full"
+problem = "The server goes on without records on a full disk"
+means = "The audit system is the part of Linux that records who did what. When the disk with its records is full, it writes a line, deletes its oldest records, stops them or does nothing, and the server goes on."
+why = "An attacker can fill the disk on purpose and then work without a record. Where a server must not stop, that can be the better choice."
+requires = ["audit-installed"]
+read = [{ fact = "config_value", argument = "auditd disk_full_action", finding_when = { in = ["ignore", "syslog", "rotate", "suspend"] }, unset_is = "finding" }]
+advice = "disk_full_action in /etc/audit/auditd.conf is ignore, syslog, rotate or suspend, or it is not set, which means ignore. rotate deletes the oldest records. The choice is yours. single takes the server to single-user mode, and halt turns it off, so both stop its services when the disk is full. Where the server must go on, accept the finding and watch the free space of /var/log/audit. Otherwise write disk_full_action = halt or single, then run systemctl restart auditd.service."
+refs = "cis-pending"
+
+[[check]]
+id = "audit-disk-error-action"
+title = "The audit daemon acts on a disk error"
+problem = "The server goes on without records on a disk error"
+means = "The audit system is the part of Linux that records who did what. When it cannot write to its disk, it does nothing, writes a line or stops its records, and the server goes on without them."
+why = "What happens after the error is then not recorded. Where a server must not stop, that can be the better choice."
+requires = ["audit-installed"]
+read = [{ fact = "config_value", argument = "auditd disk_error_action", finding_when = { in = ["ignore", "syslog", "suspend"] }, unset_is = "finding" }]
+advice = "disk_error_action in /etc/audit/auditd.conf is ignore, syslog or suspend, or it is not set, which means syslog. The choice is yours. single takes the server to single-user mode, and halt turns it off, so one disk error stops its services. Where the server must go on, accept the finding and watch the disk. Otherwise write disk_error_action = halt or single, then run systemctl restart auditd.service."
+refs = "cis-pending"
+
+[[check]]
+id = "audit-max-log-file"
+title = "Audit log files grow to 8 MB or more before rotation"
+problem = "The files with the audit records are very small"
+means = "The audit system is the part of Linux that records who did what. Each file with its records holds less than 8 MB, or its settings give no size."
+why = "A few minutes of work can fill all the files, and the oldest records are then deleted. An attacker can use that to hide what happened."
+class = "reversible"
+requires = ["audit-installed"]
+combine = "all"
+read = [
+  { fact = "config_value", argument = "auditd max_log_file", finding_when = { int_below = 8 }, unset_is = "finding" },
+  { fact = "config_value", argument = "auditd write_logs", finding_when = { not_in = ["no", "sent"] }, unset_is = "finding" },
+]
+fix = { step = "config_set", setting = "auditd max_log_file-32" }
+advice = "max_log_file in /etc/audit/auditd.conf is below 8, or it is not set. The number is the size of one file in megabytes. Write max_log_file = 32, then run systemctl restart auditd.service. num_logs says how many files auditd keeps when max_log_file_action is rotate, so the two numbers together give the disk space. With keep_logs, auditd deletes no file, so look at the free space of /var/log/audit first."
+refs = "cis-pending"
+
+[[check]]
+id = "audit-max-log-file-action"
+title = "Full audit logs are kept, not overwritten"
+problem = "Full files of audit records are not kept"
+means = "The audit system is the part of Linux that records who did what. When a file with its records is full, the settings do not make it start a new one, or they name too few files for that."
+why = "The file then grows until the disk is full, or the records stop. After an attack, the part that matters can be missing."
+class = "reversible"
+requires = ["audit-installed"]
+combine = "first-and-any"
+read = [
+  { fact = "config_value", argument = "auditd max_log_file_action", finding_when = { not_in = ["keep_logs", "unused"] }, unset_is = "finding" },
+  { fact = "config_value", argument = "auditd max_log_file_action", finding_when = { not_in = ["keep_logs", "rotate"] }, unset_is = "finding" },
+  { fact = "config_value", argument = "auditd num_logs", finding_when = { int_below = 2 }, unset_is = "finding" },
+]
+fix = { step = "config_set", setting = "auditd max_log_file_action-keep_logs" }
+advice = "max_log_file_action in /etc/audit/auditd.conf is neither keep_logs nor rotate, or it is not set. Or it is rotate, and num_logs is below 2 or not set, so auditd never rotates. Write max_log_file_action = keep_logs, then run systemctl restart auditd.service. auditd then deletes no file, so the disk fills up unless you move the old files away. Where nobody does that, write rotate and num_logs = 5: auditd then keeps five files and deletes older ones."
+refs = "cis-pending"
+
+[[check]]
+id = "audit-boot-enabled"
+title = "Auditing starts before the audit daemon"
+problem = "Programs that start early leave no full audit record"
+means = "The audit system is the part of Linux that records who did what. The start settings of the server do not switch it on, so it begins only when its service starts."
+why = "Programs that run before that moment are not recorded in full. An attacker who starts something that early can stay unseen. The danger is small."
+read = [{ fact = "kernel_cmdline", argument = "audit", finding_when = { not_in = ["1", "on"] }, unset_is = "finding" }]
+advice = "The kernel did not start with audit=1, so processes that started before auditd have no full record. Add audit=1 to GRUB_CMDLINE_LINUX in /etc/default/grub, run update-grub, and reboot. A file in /etc/default/grub.d can set the variable again, so look there too. With audit=0, auditd does not start at all. A cloud provider can start the server with its own kernel line, and a container has the line of its host, so accept the finding where you cannot change it."
+refs = "cis-pending"
+
+[[check]]
+id = "audit-backlog-limit"
+title = "The early audit queue holds 8192 events"
+problem = "Early audit records can get lost at the start"
+means = "The audit system is the part of Linux that records who did what. The start settings of the server do not give it a waiting line for 8192 records until its service starts."
+why = "When more happens during the start than the line holds, records are lost. The danger is small."
+read = [{ fact = "kernel_cmdline", argument = "audit_backlog_limit", finding_when = { int_below = 8192 }, unset_is = "finding" }]
+advice = "The kernel did not start with audit_backlog_limit=8192 or more. Without the parameter, the queue holds 64 records until auditd loads its rules. Add audit_backlog_limit=8192 to GRUB_CMDLINE_LINUX in /etc/default/grub, run update-grub, and reboot. A file in /etc/default/grub.d can set the variable again, so look there too. A cloud provider can start the server with its own kernel line, and a container has the line of its host, so accept the finding where you cannot change it."
+refs = "cis-pending"
+
+[[check]]
+id = "audit-conf-perms"
+title = "Audit settings are writable by root only"
+problem = "Others can read or change the audit settings"
+means = "The audit system is the part of Linux that records who did what. At least one of its settings files or their folders is open to other accounts than root, the account that can do everything."
+why = "Somebody who can read the rules knows what is not recorded. Somebody who can change them can switch the records off at the next start."
+class = "reversible"
+read = [
+  { fact = "glob_meta", argument = "audit_conf", finding_when = { any_line = { 2 = { not_equals = "directory" }, 3 = { mode_exceeds = "0640" } } }, unset_is = "clean" },
+  { fact = "glob_meta", argument = "audit_conf", finding_when = { any_line = { 2 = { equals = "directory" }, 3 = { mode_exceeds = "0750" } } }, unset_is = "clean" },
+  { fact = "glob_meta", argument = "audit_conf", finding_when = { any_line = { 4 = { owner_not = "root" } } }, unset_is = "clean" },
+  { fact = "glob_meta", argument = "audit_conf", finding_when = { any_line = { 5 = { group_not_in = ["root"] } } }, unset_is = "clean" },
+]
+fix = { step = "glob_restrict", glob = "audit_conf" }
+advice = "The folder /etc/audit, or something in it, in rules.d or in plugins.d, is open to more than root. To fix it, run chown root:root on the path that the finding names, then chmod 0640 for a file or chmod 00750 for a folder. When the finding is a link, Seawall does not read the file behind it: put a real file in place of the link. auditd runs as root, so it still reads its settings. A tool that reads or writes these files without root rights fails."
+refs = "cis-pending"
+
+[[check]]
+id = "audit-log-dir-perms"
+title = "The audit log folder is closed to others"
+problem = "Others can look into the folder of the audit records"
+means = "The audit system is the part of Linux that records who did what. The folder with its records is open to more accounts than it needs, or root, the account that can do everything, does not own it. Or the records go to another place, which this check does not look at."
+why = "Somebody who can write there can delete records to hide what happened. Somebody who can look into it learns how much is recorded."
+class = "reversible"
+read = [
+  { fact = "file_meta", argument = "var_log_audit", finding_when = { any_line = { 2 = { mode_exceeds = "0750" } } }, unset_is = "clean" },
+  { fact = "file_meta", argument = "var_log_audit", finding_when = { any_line = { 3 = { owner_not = "root" } } }, unset_is = "clean" },
+  { fact = "config_value", argument = "auditd log_file", finding_when = { not_in = ["/var/log/audit/audit.log", "unused"] }, unset_is = "clean" },
+]
+fix = { step = "file_restrict", path = "var_log_audit" }
+advice = "The folder /var/log/audit is open to more than root and its group, or root does not own it. To fix it, run chown root /var/log/audit and chmod 00750 /var/log/audit. When the finding is a link, Seawall does not read the folder behind it: put a real folder in place of the link, or mount the other disk there. When log_file in /etc/audit/auditd.conf is not /var/log/audit/audit.log, write that path and run systemctl restart auditd.service, or accept the finding. A log tool that reads the folder without root or its group can no longer do so."
+refs = "cis-pending"
+
+[[check]]
+id = "audit-log-files-perms"
+title = "Audit log files are closed to others"
+problem = "More accounts than needed can read the audit records"
+means = "The audit system is the part of Linux that records who did what. At least one file or folder with its records is open to other accounts than root, the account that can do everything. Or the records go to another place, which this check does not look at."
+why = "The records show who ran which command, and can hold a password that somebody typed by mistake. Somebody who can change them can hide what happened."
+class = "reversible"
+read = [
+  { fact = "glob_meta", argument = "audit_logs", finding_when = { any_line = { 2 = { not_equals = "directory" }, 3 = { mode_exceeds = "0600" } } }, unset_is = "clean" },
+  { fact = "glob_meta", argument = "audit_logs", finding_when = { any_line = { 2 = { equals = "directory" }, 3 = { mode_exceeds = "0700" } } }, unset_is = "clean" },
+  { fact = "glob_meta", argument = "audit_logs", finding_when = { any_line = { 4 = { owner_not = "root" } } }, unset_is = "clean" },
+  { fact = "glob_meta", argument = "audit_logs", finding_when = { any_line = { 5 = { group_not_in = ["root", "adm"] } } }, unset_is = "clean" },
+  { fact = "config_value", argument = "auditd log_file", finding_when = { not_in = ["/var/log/audit/audit.log", "unused"] }, unset_is = "clean" },
+]
+fix = { step = "glob_restrict", glob = "audit_logs" }
+advice = "Something in /var/log/audit is open to more than root, or has a wrong owner or group. The packages of Debian and Ubuntu let the group adm read it. First write log_group = root in /etc/audit/auditd.conf and run systemctl restart auditd.service, or auditd gives the group its right back at each start. Then run chown root:root on the path that the finding names, and chmod 0600 for a file or chmod 00700 for a folder. For a link, put a real file there. When log_file is not /var/log/audit/audit.log, write that path. A log tool that reads them through the group adm stops, so give it another way first."
+refs = "cis-pending"
+
+[[check]]
+id = "audit-tools-perms"
+title = "The audit tools are writable by root only"
+problem = "Others can replace the audit programs"
+means = "The audit system is the part of Linux that records who did what. At least one of its programs can be changed by another account than root, the account that can do everything."
+why = "Somebody who changes such a program can make it hide records. It runs with full rights, so they can also take over the server."
+class = "reversible"
+read = [
+  { fact = "glob_meta", argument = "audit_tools", finding_when = { any_line = { 3 = { mode_exceeds = "0755" } } }, unset_is = "clean" },
+  { fact = "glob_meta", argument = "audit_tools", finding_when = { any_line = { 4 = { owner_not = "root" } } }, unset_is = "clean" },
+]
+fix = { step = "glob_restrict", glob = "audit_tools" }
+advice = "Another user than root can change an audit program such as /sbin/auditctl, or the file has a special mode bit, such as setuid. First find out whether somebody changed it: run dpkg --verify auditd, and when it lists the file, run apt install --reinstall auditd. Then run chown root:root and chmod 0755 on the file that the finding names. When the finding is a link, Seawall does not read the file behind it: put the real program in its place. Nobody can then replace the program without root rights."
+refs = "cis-pending"
+
+[[check]]
+id = "audit-aide-installed"
+title = "A file integrity tool is installed"
+problem = "No known tool watches for changed system files"
+means = "AIDE is a tool that remembers what the system files look like and reports each one that changed. It is not installed here. This check does not look for another tool that does the same."
+why = "An attacker can replace a system program with one of their own. Without such a tool, nobody sees that."
+read = [{ fact = "package_version", argument = "aide", finding_when = { equals = "not-installed" } }]
+advice = "The package aide is not installed. The check knows no other tool, so accept the finding on a server that uses one, such as Tripwire or Wazuh. Otherwise run apt install aide aide-common, which can bring a mail server on Ubuntu 22.04, then aideinit, which reads all files and can take long. It writes /var/lib/aide/aide.db.new: copy it to /var/lib/aide/aide.db. Start on a server that you trust: AIDE takes the files as they are now for good. After each update, it reports the new files until you make a new database."
+refs = "cis-pending"
+
+# The package aide-common of Ubuntu 22.04 has a cron job and no timer, so the check would find a
+# fault on every server there.
+[[check]]
+id = "audit-aide-scheduled"
+title = "The file integrity tool runs on a schedule"
+problem = "The tool that watches system files does not run by itself"
+means = "AIDE is a tool that remembers what the system files look like and reports each one that changed. It is installed, but the timer that starts it each day is off, missing or not kept after a restart, or its database is missing, so that each run fails."
+why = "Nobody then sees that an attacker replaced a system program, unless somebody starts the tool by hand."
+class = "reversible"
+distributions = ["debian 13", "ubuntu 24.04", "debian 12"]
+requires = ["audit-aide-installed"]
+read = [
+  { fact = "unit", argument = "dailyaidecheck.timer", finding_when = { not_equals = "enabled active" }, unset_is = "finding" },
+  { fact = "file_meta", argument = "aide_db", finding_when = { equals = "absent" }, unset_is = "finding" },
+]
+fix = { step = "service_enable", unit = "aide-timer" }
+advice = "dailyaidecheck.timer is not both enabled and active, or the database is missing: /var/lib/aide/aide.db, or the file in the first database_in line of /etc/aide/aide.conf. The check fails when it is in another closed folder. When the timer is not found, run apt install aide-common first. When it is masked, run systemctl unmask dailyaidecheck.timer. Then run systemctl enable --now dailyaidecheck.timer. Without the database, run aideinit, then copy /var/lib/aide/aide.db.new to that path. The daily run can slow a server with slow disks. When a cron job starts AIDE instead, accept the finding."
+refs = "cis-pending"
+
+[[check]]
+id = "audit-aide-audit-tools"
+title = "The file integrity tool watches the audit tools"
+problem = "The tool that watches files skips the audit programs"
+means = "AIDE is a tool that remembers what the system files look like and reports each one that changed. Its settings have no line of their own for the programs of the audit system, which records who did what."
+why = "An attacker can replace such a program to hide what happened. A general line of the settings can still cover it, and this check does not see that."
+requires = ["audit-aide-installed"]
+read = [{ fact = "config_value", argument = "aide /usr/sbin/auditctl", finding_when = { equals = "unset" }, unset_is = "finding" }]
+advice = "The configuration of AIDE has no line for /usr/sbin/auditctl. Write this line to the file /etc/aide/aide.conf.d/90_local_audit, whose name must have no dot: /usr/sbin/auditctl p+i+n+u+g+s+b+acl+xattrs+sha512. Write the same line for auditd, ausearch, aureport, autrace and augenrules in /usr/sbin. The check looks for the line of auditctl only. Then run aideinit and copy /var/lib/aide/aide.db.new to /var/lib/aide/aide.db. After an update of the package auditd, AIDE reports these files until you make a new database."
+refs = "cis-pending"

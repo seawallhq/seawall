@@ -2259,10 +2259,24 @@ fn setting(id: &str, key: &str, n: u32, word: &str) -> (String, String) {
         ("chrony", "user") => same(format!("user {word}"), &word),
         ("chrony", _) => same(format!("pool a.example maxpoll {}", n % 24), &(n % 24)),
         ("auditd", "max_log_file") => same(format!("{key} = {n}"), &n),
-        ("auditd", _) => same(
-            format!("{} = {}", key.to_uppercase(), word.to_uppercase()),
-            &word,
-        ),
+        ("auditd", "num_logs") => same(format!("{key} = {}", n % 1000), &(n % 1000)),
+        ("auditd", "admin_space_left" | "space_left") if n.is_multiple_of(2) => {
+            same(format!("{key} = 0{}%", n % 100), &format!("{}%", n % 100))
+        }
+        ("auditd", "admin_space_left" | "space_left") => same(format!("{key} = {n}"), &n),
+        ("auditd", "local_events" | "write_logs") => {
+            let value = yes_no(n.is_multiple_of(2));
+            same(format!("{key} = {}", value.to_uppercase()), &value)
+        }
+        ("auditd", "log_file") => {
+            let path = format!("/srv/{}/{word}.log", word.to_uppercase());
+            same(format!("{key} = {path}"), &path)
+        }
+        ("auditd", _) => {
+            let word = ["ignore", "syslog", "suspend"][n as usize % 3];
+            let line = format!("{} = {}", key.to_uppercase(), word.to_uppercase());
+            same(line, &word)
+        }
         ("rsyslog", "input_imtcp") => (
             format!("input(type=\"imtcp\" port=\"{n}\")"),
             "present".to_string(),
@@ -2323,7 +2337,11 @@ fn config_the_value_that_the_program_uses() {
         }
         lines.push(line);
         lines.extend(comments);
-        let text = lines.join("\n");
+        let mut text = lines.join("\n");
+        // auditd passes over a last line without a line feed.
+        if id == "auditd" {
+            text.push('\n');
+        }
         let texts = Texts {
             main: Some(text.clone()),
             drop_ins: Vec::new(),
@@ -2350,6 +2368,32 @@ fn config_a_line_that_the_program_refuses_is_an_error() {
             "max_log_file 8",
         ),
         ("auditd", "max_log_file", "max_log_file = 8", "num_logs"),
+        ("auditd", "num_logs", "num_logs = 5", "num_logs = 1000"),
+        (
+            "auditd",
+            "admin_space_left",
+            "admin_space_left = 50",
+            "admin_space_left = 100%",
+        ),
+        ("auditd", "write_logs", "write_logs = yes", "write_logs = 0"),
+        (
+            "auditd",
+            "local_events",
+            "local_events = yes",
+            "local_events no",
+        ),
+        (
+            "auditd",
+            "log_file",
+            "log_file = /srv/a.log",
+            "log_file = a.log",
+        ),
+        (
+            "auditd",
+            "space_left",
+            "space_left = 75",
+            "space_left\t= 75",
+        ),
         ("chrony", "server", "server a.example", "server"),
         ("chrony", "user", "user _chrony", "user a b"),
         ("ssh_client", "Ciphers", "Ciphers a", "Ciphers a b"),
@@ -2363,9 +2407,12 @@ fn config_a_line_that_the_program_refuses_is_an_error() {
     ][..];
     let strategy = (select(refused), 0..=NOISE, 0..=NOISE);
     check(CASES, strategy, |((id, key, good, bad), before, after)| {
-        let text = [vec![good; before], vec![bad], vec![good; after]]
+        let mut text = [vec![good; before], vec![bad], vec![good; after]]
             .concat()
             .join("\n");
+        if id == "auditd" {
+            text.push('\n');
+        }
         let texts = Texts {
             main: Some(text.clone()),
             drop_ins: Vec::new(),

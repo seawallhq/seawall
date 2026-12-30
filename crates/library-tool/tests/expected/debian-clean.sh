@@ -654,6 +654,159 @@ NTP=0.debian.pool.ntp.org 1.debian.pool.ntp.org 2.debian.pool.ntp.org 3.debian.p
 systemctl daemon-reload
 systemctl try-reload-or-restart -- 'systemd-timesyncd.service'
 
+# audit-rules-access
+mkdir -p '/etc/audit/rules.d'
+install -o 'root' -g 'root' -m '0640' /dev/null '/etc/audit/rules.d/zz-seawall-range.rules'
+printf '%s' '-a always,exit -F arch=b64 -S creat,open,openat,open_by_handle_at,truncate,ftruncate -F exit=-EACCES -F auid>=1000 -F auid!=unset
+-a always,exit -F arch=b32 -S creat,open,openat,open_by_handle_at,truncate,ftruncate -F exit=-EACCES -F auid>=1000 -F auid!=unset
+-a always,exit -F arch=b64 -S creat,open,openat,open_by_handle_at,truncate,ftruncate -F exit=-EPERM -F auid>=1000 -F auid!=unset
+-a always,exit -F arch=b32 -S creat,open,openat,open_by_handle_at,truncate,ftruncate -F exit=-EPERM -F auid>=1000 -F auid!=unset
+-w /etc/cron.d -p wa
+-w /var/spool/cron -p wa
+-a always,exit -F arch=b64 -S rename,renameat,rmdir,unlink,unlinkat -F auid>=1000 -F auid!=unset
+-a always,exit -F arch=b32 -S rename,renameat,rmdir,unlink,unlinkat -F auid>=1000 -F auid!=unset
+-w /etc/group -p wa
+-w /etc/passwd -p wa
+-w /etc/gshadow -p wa
+-w /etc/shadow -p wa
+-w /etc/security/opasswd -p wa
+-w /etc/nsswitch.conf -p wa
+-w /etc/pam.conf -p wa
+-w /etc/pam.d -p wa
+-w /var/log/journal -p wa
+-w /var/log/faillog -p wa
+-w /var/log/lastlog -p wa
+-w /var/run/faillock -p wa
+-w /etc/apparmor -p wa
+-w /etc/apparmor.d -p wa
+-a always,exit -F arch=b64 -S init_module,finit_module,delete_module,create_module,query_module -F auid>=1000 -F auid!=unset
+-a always,exit -F arch=b32 -S init_module,finit_module,delete_module -F auid>=1000 -F auid!=unset
+-w /usr/bin/kmod -p x
+-w /usr/sbin/modprobe -p x
+-a always,exit -F arch=b64 -S mount -F auid>=1000 -F auid!=unset
+-a always,exit -F arch=b32 -S mount -F auid>=1000 -F auid!=unset
+-a always,exit -F arch=b64 -S chmod,fchmod,fchmodat -F auid>=1000 -F auid!=unset
+-a always,exit -F arch=b32 -S chmod,fchmod,fchmodat -F auid>=1000 -F auid!=unset
+-a always,exit -F arch=b64 -S chown,fchown,lchown,fchownat -F auid>=1000 -F auid!=unset
+-a always,exit -F arch=b32 -S chown,fchown,lchown,fchownat -F auid>=1000 -F auid!=unset
+-a always,exit -F arch=b64 -S setxattr,lsetxattr,fsetxattr,removexattr,lremovexattr,fremovexattr -F auid>=1000 -F auid!=unset
+-a always,exit -F arch=b32 -S setxattr,lsetxattr,fsetxattr,removexattr,lremovexattr,fremovexattr -F auid>=1000 -F auid!=unset
+-a always,exit -F arch=b64 -S setxattr,lsetxattr,fsetxattr,removexattr,lremovexattr,fremovexattr -F auid=0
+-a always,exit -F arch=b32 -S setxattr,lsetxattr,fsetxattr,removexattr,lremovexattr,fremovexattr -F auid=0
+-a always,exit -F path=/usr/bin/chacl -F perm=x -F auid>=1000 -F auid!=unset
+-a always,exit -F path=/usr/bin/chcon -F perm=x -F auid>=1000 -F auid!=unset
+-a always,exit -F path=/usr/bin/setfacl -F perm=x -F auid>=1000 -F auid!=unset
+-a always,exit -F path=/usr/sbin/usermod -F perm=x -F auid>=1000 -F auid!=unset
+-w /usr/sbin/fdisk -p x
+-a always,exit -F path=/usr/sbin/apparmor_parser -F perm=x -F auid>=1000 -F auid!=unset
+-a always,exit -F path=/usr/bin/chage -F perm=x -F auid>=1000 -F auid!=unset
+-a always,exit -F path=/usr/bin/chfn -F perm=x -F auid>=1000 -F auid!=unset
+-a always,exit -F path=/usr/bin/chsh -F perm=x -F auid>=1000 -F auid!=unset
+-a always,exit -F path=/usr/bin/crontab -F perm=x -F auid>=1000 -F auid!=unset
+-a always,exit -F path=/usr/bin/gpasswd -F perm=x -F auid>=1000 -F auid!=unset
+-a always,exit -F path=/usr/bin/mount -F perm=x -F auid>=1000 -F auid!=unset
+-a always,exit -F path=/usr/bin/newgrp -F perm=x -F auid>=1000 -F auid!=unset
+-a always,exit -F path=/usr/sbin/pam_timestamp_check -F perm=x -F auid>=1000 -F auid!=unset
+-a always,exit -F path=/usr/bin/passwd -F perm=x -F auid>=1000 -F auid!=unset
+-a always,exit -F path=/usr/bin/ssh-agent -F perm=x -F auid>=1000 -F auid!=unset
+-a always,exit -F path=/usr/lib/openssh/ssh-keysign -F perm=x -F auid>=1000 -F auid!=unset
+-a always,exit -F path=/usr/bin/su -F perm=x -F auid>=1000 -F auid!=unset
+-a always,exit -F path=/usr/bin/sudo -F perm=x -F auid>=1000 -F auid!=unset
+-a always,exit -F path=/usr/bin/sudoedit -F perm=x -F auid>=1000 -F auid!=unset
+-a always,exit -F path=/usr/bin/umount -F perm=x -F auid>=1000 -F auid!=unset
+-a always,exit -F path=/usr/sbin/unix_update -F perm=x -F auid>=1000 -F auid!=unset
+-w /var/run/utmp -p wa
+-w /var/log/wtmp -p wa
+-w /var/log/btmp -p wa
+-w /var/log/sudo.log -p wa
+-w /etc/sudoers -p wa
+-w /etc/sudoers.d -p wa
+-a always,exit -F arch=b64 -S sethostname,setdomainname
+-a always,exit -F arch=b32 -S sethostname,setdomainname
+-w /etc/issue -p wa
+-w /etc/issue.net -p wa
+-w /etc/hosts -p wa
+-w /etc/networks -p wa
+-w /etc/network -p wa
+-w /etc/netplan -p wa
+-a always,exit -F arch=b64 -S adjtimex,settimeofday
+-a always,exit -F arch=b32 -S adjtimex,settimeofday
+-a always,exit -F arch=b64 -S clock_settime -F a0=0x0
+-a always,exit -F arch=b32 -S clock_settime -F a0=0x0
+-w /etc/localtime -p wa
+-e 2
+' >'/etc/audit/rules.d/zz-seawall-range.rules'
+
+# audit-rules-immutable
+DEBIAN_FRONTEND=noninteractive apt-get -y -q --no-install-recommends -o DPkg::Lock::Timeout=300 -o Acquire::Check-Valid-Until=false install 'auditd=1:4.0.2-2+deb13u1'
+
+# audit-space-left-action
+mkdir -p '/etc/audit'
+install -o 'root' -g 'root' -m '0640' /dev/null '/etc/audit/auditd.conf'
+printf '%s' 'local_events = yes
+write_logs = yes
+log_file = /var/log/audit/audit.log
+log_group = root
+log_format = ENRICHED
+flush = INCREMENTAL_ASYNC
+freq = 50
+max_log_file = 32
+num_logs = 5
+priority_boost = 4
+name_format = NONE
+max_log_file_action = keep_logs
+space_left = 75
+space_left_action = single
+verify_email = yes
+action_mail_acct = root
+admin_space_left = 50
+admin_space_left_action = single
+disk_full_action = halt
+disk_error_action = halt
+use_libwrap = yes
+tcp_listen_queue = 5
+tcp_max_per_addr = 1
+tcp_client_max_idle = 0
+transport = TCP
+krb5_principal = auditd
+distribute_network = no
+q_depth = 2000
+overflow_action = SYSLOG
+max_restarts = 10
+plugin_dir = /etc/audit/plugins.d
+end_of_event_timeout = 2
+' >'/etc/audit/auditd.conf'
+systemctl daemon-reload
+systemctl try-reload-or-restart -- 'auditd.service'
+
+# audit-conf-perms
+chmod '0750' '/etc/audit'
+chmod '0750' '/etc/audit/rules.d'
+
+# audit-aide-scheduled
+mkdir -p '/etc/systemd/system/dailyaidecheck.timer.d'
+install -o 'root' -g 'root' -m '0644' /dev/null '/etc/systemd/system/dailyaidecheck.timer.d/zz-seawall-range.conf'
+printf '%s' '[Timer]
+OnCalendar=
+OnCalendar=2099-01-01
+RandomizedDelaySec=0
+Persistent=false
+' >'/etc/systemd/system/dailyaidecheck.timer.d/zz-seawall-range.conf'
+DEBIAN_FRONTEND=noninteractive apt-get -y -q --no-install-recommends -o DPkg::Lock::Timeout=300 -o Acquire::Check-Valid-Until=false install 'aide=0.19.1-2+deb13u6'
+DEBIAN_FRONTEND=noninteractive apt-get -y -q --no-install-recommends -o DPkg::Lock::Timeout=300 -o Acquire::Check-Valid-Until=false install 'aide-common=0.19.1-2+deb13u6'
+systemctl daemon-reload
+systemctl enable --now -- 'dailyaidecheck.timer'
+mkdir -p '/var/lib/aide'
+install -o 'root' -g 'root' -m '0600' /dev/null '/var/lib/aide/aide.db'
+printf '%s' '# Seawall range: no database.
+' >'/var/lib/aide/aide.db'
+
+# audit-aide-audit-tools
+mkdir -p '/etc/aide/aide.conf.d'
+install -o 'root' -g 'root' -m '0644' /dev/null '/etc/aide/aide.conf.d/90_seawall_range'
+printf '%s' '/usr/sbin/auditctl p+i+n+u+g+s+b+acl+xattrs+sha512
+' >'/etc/aide/aide.conf.d/90_seawall_range'
+
 # at-allow-exists
 mkdir -p '/etc'
 install -o 'root' -g 'daemon' -m '0640' /dev/null '/etc/at.allow'
