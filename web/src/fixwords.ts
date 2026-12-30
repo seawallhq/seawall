@@ -62,12 +62,18 @@ export const delayWords = (seconds: number) => (seconds % 60 === 0 ? count(secon
 /** The large word of the stage. */
 export const largeWord = (of: FixDetail) => (of.state === "waiting" && of.guard_delay ? delayText(of.guard_delay) : FIX_WORDS[of.state][1]);
 
-/** Who or what undid the fix. */
-export function undoneBy(of: FixDetail): string {
-  if (of.unread) return "The change is undone.";
-  if (of.undo_started?.by_person) return `${of.undo_started.who ?? "An approver"} undid the change in the terminal.`;
-  if (of.health.some(({ passed }) => !passed)) return "A health check did not pass, so Seawall undid the change.";
-  return of.ended?.recovered ? "Seawall found later that the change is undone." : "The change is undone.";
+/** Who or what undid the fix, by the line of its end. An undo that began earlier can have changed nothing. */
+export function undoneBy(of: Pick<FixDetail, "ended" | "health">): string {
+  switch (of.ended?.by) {
+    case "person":
+      return `${of.ended.who ?? "An approver"} undid the change in the terminal.`;
+    case "seawall":
+      return of.health.some(({ passed }) => !passed) ? "A health check did not pass, so Seawall undid the change." : "Seawall undid the change by itself.";
+    case "found":
+      return "Seawall found later that the change is undone.";
+    default:
+      return "The change is undone.";
+  }
 }
 
 /** The two sentences beside the large word. */
@@ -85,9 +91,9 @@ export function caption(of: FixDetail): readonly [string, string] {
     case "maybe_waits":
       return ["Nobody knows whether it still waits", "The record has the plan, and the gateway did not confirm it."];
     case "running":
-      return [`Seawall changes ${server} now`, delay ? "Without a proof, the server goes back by itself." : "The record gets the end when it is over."];
+      return [`Seawall changes ${server} now`, delay ? "Without a proof, the server goes back by itself." : "This fix has no timer. If a test does not pass, Seawall undoes the change."];
     case "undoing":
-      return [`${server} goes back to its old settings`, "The record gets the end when it is over."];
+      return [`${server} goes back to its old settings`, "The undo has begun, and its end is not in the record yet."];
     case "open":
       return ["It started, and its end is not in the record", "The gateway does not say that it still runs."];
     case "missed":

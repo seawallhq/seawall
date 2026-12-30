@@ -90,8 +90,9 @@ export function fixStage(of: StageOf, width: number): readonly Shape[] {
     return Math.round(top + Math.min(Math.max((to - from) / delay, 0), 1) * (turn - top));
   };
 
-  // Seawall undoes an unproven fix at once. Any other undo turns where the timer turns.
-  const at = drawing === "undone" && of.undo_started && !of.undo_started.by_person ? placeOf(of.undo_started) : turn;
+  // Seawall undoes an unproven fix at once. Any other undo turns where the timer turns, also one that Seawall
+  // found later: nobody knows what ended that fix, and when.
+  const at = drawing === "undone" && of.ended?.by === "seawall" && of.undo_started ? placeOf(of.undo_started) : turn;
   const timer = delay !== null && !["declined", "not_applied", "maybe"].includes(drawing);
 
   if (drawing === "declined") {

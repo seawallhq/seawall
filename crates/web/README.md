@@ -77,7 +77,9 @@ The thread that owns the record makes this answer too. [web/src/detail.ts](../..
 *   `state` comes from the record. The gateway only confirms that a plan still waits or that a started fix still runs. A plan that it did not confirm has the state `maybe_waits`, and a started fix `open`.
 *   With `missed`, the gateway knows an end that the record does not have. The answer says what a person can still do, and never which end it is.
 *   `undo` says whether the gateway still takes `fix_reverse`: `held`, `lost` or `not_known`. It is null for a fix that nobody can undo that way now.
-*   For a fix with the state `unknown`, `first` says what comes before a `fix_settle`: `undo`, `repair` or `nothing`.
+*   For a fix with the state `unknown`, `first` says what comes before a `fix_settle`: `undo`, `repair` or `nothing`. It is `nothing` only after an undo that a person asked for.
+*   `by` in `ended` says who brought the last result: `person`, `seawall` or `found`. It comes from the line of that result. With `found`, Seawall looked for the end later, so an undo that began earlier can have changed nothing. Only `person` has a name in `who`.
+*   `before` is the last earlier fix for the same check with a known end, on any server. It is null when that fix was not undone.
 *   `asked`, `approved`, `declined`, `started`, `undo_started`, `ended` and each part of `health` have the `line` that they come from.
 *   With `unread`, the program cannot read the lines now. The state still counts.
 *   With `not_read_yet`, no line that was read has the plan, and older lines are still unread.

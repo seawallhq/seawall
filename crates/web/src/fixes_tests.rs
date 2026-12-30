@@ -10,6 +10,7 @@ use crate::fixes::{detail, questions, rows};
 use crate::gateway::Says;
 use crate::list::Live;
 use crate::list_tests::{BAD, CLEAN, HOSTILE, HOUR, NOW, ROOT, Record, time};
+use crate::source::Trouble;
 use crate::support::{LOGIN, event};
 
 const MINUTE: u64 = 60;
@@ -141,6 +142,11 @@ fn undo() -> Step {
     step(Kind::Intent, "reverse", "", "fix_reverse")
 }
 
+/// The result of an undo that a person asked for.
+fn undo_ended(state: &'static str) -> Step {
+    step(Kind::Outcome, "reverse", state, "fix_reverse")
+}
+
 /// The undo that Seawall began by itself.
 fn own_undo() -> Step {
     step(Kind::Intent, "reverse", "", "fix_approve")
@@ -198,7 +204,8 @@ fn the_record_and_the_gateway_give_the_state_of_a_fix() {
     let after = |step: Step| [started(), vec![step]].concat_steps();
     let recovered =
         |step: Step, reason: Value| after(step.with(json!({"recovered": true, "reason": reason})));
-    let failed_undo = || [undoing(), vec![ended("reverse", "failed")]].concat_steps();
+    let failed_undo = || [undoing(), vec![undo_ended("failed")]].concat_steps();
+    let nothing_undone = || [undoing(), vec![undo_ended("unknown")]].concat_steps();
     // The lines, the minutes since the plan, the answer, the state and its group, and parts of the detail.
     type Case = (
         &'static str,
@@ -402,12 +409,25 @@ fn the_record_and_the_gateway_give_the_state_of_a_fix() {
         ),
         (
             "an undo by a person has nobody",
-            [undoing(), vec![ended("reverse", "reversed")]].concat_steps(),
+            [undoing(), vec![undo_ended("reversed")]].concat_steps(),
             5,
             None,
             "undone",
             "undone",
-            json!({"undo_started": {"who": "ben", "by_person": true}}),
+            json!({"ended": {"by": "person", "who": "ben"}}),
+        ),
+        (
+            "an undo that changed nothing gets the credit for an end that Seawall found later",
+            [
+                nothing_undone(),
+                vec![ended("reverse", "reversed").with(json!({"recovered": true}))],
+            ]
+            .concat_steps(),
+            5,
+            None,
+            "undone",
+            "undone",
+            json!({"ended": {"by": "found", "who": null}}),
         ),
         (
             "an undo by Seawall has a person",
@@ -420,7 +440,7 @@ fn the_record_and_the_gateway_give_the_state_of_a_fix() {
             None,
             "undone",
             "undone",
-            json!({"undo_started": {"who": null, "by_person": false}, "health": [
+            json!({"ended": {"by": "seawall", "who": null}, "health": [
                 {"name": "ssh_reconnect", "passed": true, "reason": null},
                 {"name": "tcp_connect", "argument": "22", "passed": false, "reason": "timeout"},
             ]}),
@@ -457,12 +477,25 @@ fn the_record_and_the_gateway_give_the_state_of_a_fix() {
         ),
         (
             "the undo that changed nothing comes again and again",
-            [undoing(), vec![ended("reverse", "unknown")]].concat_steps(),
+            nothing_undone(),
             5,
             None,
             "unknown",
             "no_end",
             json!({"first": "nothing"}),
+        ),
+        (
+            "the undo that Seawall began by itself counts as one that a person tried",
+            [
+                after(unproved()),
+                vec![own_undo(), ended("reverse", "unknown")],
+            ]
+            .concat_steps(),
+            5,
+            None,
+            "unknown",
+            "no_end",
+            json!({"first": "undo"}),
         ),
         (
             "a settlement that found the plan on the server asks for a settlement",
@@ -471,7 +504,7 @@ fn the_record_and_the_gateway_give_the_state_of_a_fix() {
             None,
             "unknown",
             "no_end",
-            json!({"first": "undo", "ended": {"recovered": true}}),
+            json!({"first": "undo", "ended": {"by": "found"}}),
         ),
         (
             "a reason of the recovery is not shown",
@@ -480,7 +513,7 @@ fn the_record_and_the_gateway_give_the_state_of_a_fix() {
             None,
             "unknown",
             "no_end",
-            json!({"first": "repair", "ended": {"reason": "not_in_scope", "recovered": true}}),
+            json!({"first": "repair", "ended": {"reason": "not_in_scope", "by": "found"}}),
         ),
     ];
     for (fault, steps, minutes, says, state, group, parts) in cases {
@@ -532,6 +565,49 @@ fn a_fix_with_a_part_missing_says_so() {
     record.fold = crate::fold::Fold::of_newest();
     let answer = record.fix_detail(&Live::default(), other).unwrap();
     assert_eq!(answer["not_read_yet"], true);
+}
+
+/// A disk that cannot be read now takes the state off the page, or a missing part looks like one that the
+/// record does not have. A line that is another one than before still gives an answer.
+#[test]
+fn a_fix_whose_lines_cannot_be_read_keeps_its_state() {
+    let mut record = Record::new(&["web-01"]);
+    let fix = Fix::new(1, "web-01", NOW - 5 * MINUTE);
+    let unknown = ended("apply", "unknown").with(json!({"reason": "unreachable"}));
+    add(&mut record, &fix, vec![plan(), approve(), apply(), unknown]);
+    let library = Library::built_in().unwrap();
+    let view = record.view(true);
+    let live = Live::default();
+    let (mut answer, needs) = detail(&view, &record.scope, &library, &live, &fix.id, NOW).unwrap();
+    let unreadable = |_, _| Err(Trouble::Unreadable("no".to_string()));
+    needs.fill(&mut answer, unreadable).unwrap();
+    let parts = json!({"state": "unknown", "unread": true, "health": []});
+    assert_has(&answer, &parts, "unreadable");
+    for part in ["asked", "ended", "first"] {
+        assert_eq!(answer.get(part), None, "{part}");
+    }
+    let changed = needs.fill(&mut answer, |_, _| Err(Trouble::Reading));
+    assert!(changed.is_err());
+}
+
+/// "Last time" names an older fix, although a later one was kept.
+#[test]
+fn only_the_last_fix_for_a_problem_is_the_last_time() {
+    let mut record = Record::new(&["web-01"]);
+    let start = NOW - 50 * MINUTE;
+    let kept = || vec![plan(), approve(), apply(), applied()];
+    let undone = [kept(), vec![undo(), undo_ended("reversed")]].concat_steps();
+    let fixes = [undone, vec![plan()], kept(), vec![plan()]];
+    for (n, steps) in (1..).zip(fixes) {
+        add(&mut record, &Fix::new(n, "web-01", start + n), steps);
+    }
+    let before = |n: u64| {
+        let id = format!("p{n:016x}");
+        let answer = record.fix_detail(&Live::default(), &id).unwrap();
+        answer["before"]["id"].as_str().map(str::to_string)
+    };
+    assert_eq!(before(3).unwrap(), format!("p{:016x}", 1));
+    assert_eq!(before(4), None);
 }
 
 /// Every key of `parts` with its value.
@@ -676,10 +752,7 @@ pub(crate) fn every_state() -> (Record, Live) {
         "mail-02",
         44 * 60,
         None,
-        and(
-            started(),
-            vec![applied(), undo(), ended("reverse", "reversed")],
-        ),
+        and(started(), vec![applied(), undo(), undo_ended("reversed")]),
     );
     let decline = step(Kind::Decline, "fix_decline", "", "fix_decline");
     fix(
@@ -706,10 +779,7 @@ pub(crate) fn every_state() -> (Record, Live) {
         "db-02",
         39 * 60,
         None,
-        and(
-            started(),
-            vec![applied(), undo(), ended("reverse", "failed")],
-        ),
+        and(started(), vec![applied(), undo(), undo_ended("failed")]),
     );
     fix("gone-01", 38 * 60, None, settled(json!("not_in_scope")));
     fix("app-01", 37 * 60, None, settled(Value::Null));
@@ -718,10 +788,7 @@ pub(crate) fn every_state() -> (Record, Live) {
         "db-01",
         35 * 60,
         None,
-        and(
-            started(),
-            vec![applied(), undo(), ended("reverse", "unknown")],
-        ),
+        and(started(), vec![applied(), undo(), undo_ended("unknown")]),
     );
     fix("web-01", 50, Some(Says::Unknown), started());
     fix("vpn-01", 45, None, started());

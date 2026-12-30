@@ -8,7 +8,9 @@ import { test } from "node:test";
 import { bundle } from "./bundle.mjs";
 import { details, saved } from "./serve.mjs";
 
-const { fixStage, lane, RANGES, windowOf } = await import(await bundle('export * from "./src/lane"; export * from "./src/fixstage";'));
+const { fixStage, lane, RANGES, undoneBy, windowOf } = await import(
+  await bundle('export * from "./src/lane"; export * from "./src/fixstage"; export { undoneBy } from "./src/fixwords";'),
+);
 
 const HOUR = 3600;
 const RANGE = Object.fromEntries(RANGES.map(({ label }, range) => [label, range]));
@@ -154,6 +156,21 @@ test("the words of a failure stand beside its bar, or nowhere", () => {
   for (const { name, data } of lanesOf(reach).filter(({ word }) => word !== "check_failed")) {
     assert.deepEqual(texts(data), [], name);
   }
+});
+
+test("an undone fix has the words and the turn of its last line, and not of an earlier undo", () => {
+  const all = details("fixes");
+  const [bySeawall, byPerson] = [all.p0000000000000003, all.p0000000000000004];
+  const found = (fix) => ({ ...fix, ended: { ...fix.ended, by: "found", who: null } });
+  const turn = (fix) => fixStage(fix, 1160).find(({ c }) => c?.startsWith("turn-point")).d;
+  assert.equal(undoneBy(bySeawall), "A health check did not pass, so Seawall undid the change.");
+  assert.equal(undoneBy(byPerson), "ben undid the change in the terminal.");
+  // Both undos began, and Seawall found later that the change was gone.
+  for (const fix of [bySeawall, byPerson]) {
+    assert.equal(undoneBy(found(fix)), "Seawall found later that the change is undone.");
+    assert.equal(turn(found(fix)), turn(byPerson));
+  }
+  assert.notEqual(turn(bySeawall), turn(byPerson));
 });
 
 test("the stage of a fix draws no way that the record does not prove", () => {

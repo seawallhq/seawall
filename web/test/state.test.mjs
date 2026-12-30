@@ -240,6 +240,28 @@ test("a server whose distribution has no checks shows a sentence and no code", a
   assert.equal(says({ name: "web-01", word: "not_checked", fix: null, parts: [], whole }), "Seawall has no checks for this distribution");
 });
 
+test("a waiting fix expires by the clock of the page alone", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const start = performance.now();
+  let passed = 0;
+  t.mock.method(performance, "now", () => start + passed);
+  const tab = await page(saved("fixes"));
+  const pass = (minutes) => {
+    passed += minutes * 60_000;
+    t.mock.timers.tick(minutes * 60_000);
+    tab.flush();
+  };
+  const waiting = () => tab.fixes().filter(({ group }) => group === "waits").map(({ server }) => server);
+  assert.deepEqual(waiting(), ["vpn-02", "mail-01"]);
+  // No answer comes. One plan has 30 minutes left, and the other one 35.
+  pass(30.5);
+  assert.deepEqual(waiting(), ["vpn-02"]);
+  const ended = tab.fixes().find(({ id }) => id === "p0000000000000012");
+  assert.deepEqual([ended.state, ended.group, ended.time], ["expired", "no_fix", ended.expires]);
+  pass(5);
+  assert.deepEqual(waiting(), []);
+});
+
 test("a server that refuses the sign-in shows a sentence and no code", async () => {
   const { says } = await import(`${MODULE}#${loads++}`);
   const whole = { state: "check_failed", reason: "auth_refused" };

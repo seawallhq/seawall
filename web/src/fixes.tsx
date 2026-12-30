@@ -188,12 +188,32 @@ const SettleCommand = (props: { server: string }) => (
   </>
 );
 
-/** The steps for a fix whose end nobody knows. No step says which way the server went, before a command showed it. */
+/** A running gateway settles only an end that it calls unknown. A start of it looks for every other one. */
+const Restart = () => (
+  <>
+    <p>
+      First let the running fixes end, because a restart of the gateway interrupts them. It also drops every waiting
+      plan, so ask for those again. After it, only root on the server can undo a fix that is kept now.
+    </p>
+    <Copy text="sudo systemctl restart seawall-gatewayd.service" label="Restart the gateway" />
+    <p>
+      Run it on the machine of Seawall. The gateway looks for the end when it starts, and writes what it finds into the
+      record.
+    </p>
+  </>
+);
+
+/** The steps for a fix whose end nobody knows, also after an undo that failed. No step says which way the server went, before a command showed it. */
 function FindOut(props: { of: FixDetail }) {
   const undoNext = () => props.of.first === "undo";
+  const failed = () => props.of.state === "undo_failed";
   return (
     <>
       <h2>Find out how it ended</h2>
+      <Show when={failed()}>
+        <p class="say">Nobody can say that the old settings are back.</p>
+        <Reason of={props.of.ended?.reason} />
+      </Show>
       <Show when={props.of.unread}>
         <p class="say">The lines of this fix cannot be read now, so a step can be missing here. The page asks again.</p>
       </Show>
@@ -245,7 +265,9 @@ function FindOut(props: { of: FixDetail }) {
             <Show when={props.of.first === "repair"}>
               <p>Run it after that repair.</p>
             </Show>
-            <SettleCommand server={props.of.server} />
+            <Show when={failed()} fallback={<SettleCommand server={props.of.server} />}>
+              <Restart />
+            </Show>
           </Do>
         </Show>
       </ol>
@@ -261,36 +283,47 @@ function Missed(props: { of: FixDetail }) {
         The gateway knows an end of this fix and could not write it into the record. This page shows only what the record
         says, so it does not say which end.
       </p>
-      <p>Find out why the gateway cannot write the record, such as a full disk, and repair that first.</p>
+      <p>
+        Find out why the gateway cannot write the record, such as a full disk, and repair that first. The gateway does
+        not write the missing end after the repair, so take the next step too.
+      </p>
       <Show when={props.of.in_scope} fallback={<PutBack server={props.of.server} />}>
         <Show when={props.of.missed?.undo}>
-          <h3>If the change must go</h3>
-          <p>An approver can undo it:</p>
+          <h3>After the repair: undo the fix</h3>
+          <p>An approver undoes it, and the record gets that end. Then ask for a new plan.</p>
           <UndoCommand id={props.of.id} />
+          <Show when={!props.of.missed?.settle}>
+            <p>A restart of the gateway does not bring the end, as long as the server holds the saved state of the fix.</p>
+          </Show>
         </Show>
         <Show when={props.of.missed?.settle}>
-          <h3>Let Seawall find the end</h3>
+          <h3>Or let Seawall find the end</h3>
           <SettleCommand server={props.of.server} />
+        </Show>
+        <Show when={props.of.missed && !props.of.missed.undo && !props.of.missed.settle}>
+          <h3>After the repair: restart the gateway</h3>
+          <Restart />
         </Show>
       </Show>
     </>
   );
 }
 
+const Reason = (props: { of: string | null | undefined }) => (
+  <Show when={props.of}>
+    {(reason) => (
+      <p>
+        Reason: <bdi>{reason()}</bdi>
+      </p>
+    )}
+  </Show>
+);
+
 /** The text below the stage. */
 function Text(props: { of: FixDetail }) {
   const state = () => props.of.state;
   const waits = () => state() === "waiting" || state() === "maybe_waits";
   const never = () => ["expired", "forgotten", "not_made"].includes(state());
-  const Reason = (own: { of: string | null | undefined }) => (
-    <Show when={own.of}>
-      {(reason) => (
-        <p>
-          Reason: <bdi>{reason()}</bdi>
-        </p>
-      )}
-    </Show>
-  );
   return (
     <>
       <Show when={waits()}>
@@ -313,21 +346,13 @@ function Text(props: { of: FixDetail }) {
         <h2>
           {state() === "running" ? "What happens on" : "The old settings come back on"} <bdi>{props.of.server}</bdi>
         </h2>
-        <p class="say">Seawall writes the end into the record when it is over. This page then shows it.</p>
-        <Show when={state() === "running" && props.of.guard_delay}>
-          <p>If no proof comes, the server goes back by itself. You do not have to do anything.</p>
-        </Show>
+        <p class="say">You do not have to do anything. This page shows the end as soon as the record has it.</p>
       </Show>
-      <Show when={state() === "unknown" || state() === "open"}>
+      <Show when={["unknown", "open", "undo_failed"].includes(state())}>
         <FindOut of={props.of} />
       </Show>
       <Show when={state() === "missed"}>
         <Missed of={props.of} />
-      </Show>
-      <Show when={state() === "undo_failed"}>
-        <h2>The change can still be there</h2>
-        <p class="say">The undo failed. Nobody can say that the old settings are back.</p>
-        <Reason of={props.of.ended?.reason} />
       </Show>
       <Show when={state() === "kept"}>
         <h2>The change stays</h2>
@@ -361,13 +386,21 @@ function Text(props: { of: FixDetail }) {
       <Show when={never() || ["undone", "not_applied", "declined"].includes(state())}>
         <ProblemLink of={props.of} />
       </Show>
-      <Show when={props.of.unread && state() !== "unknown" && state() !== "open"}>
+      <Show when={props.of.unread && !["unknown", "open", "undo_failed"].includes(state())}>
         <p>The lines of this fix cannot be read now, so something is missing here. The page asks again.</p>
       </Show>
       <Health of={props.of} />
     </>
   );
 }
+
+/** Who can undo a kept fix, for a person who cannot. */
+const whoUndoes = (of: FixDetail) =>
+  of.undo === "held"
+    ? "An approver can undo it in the terminal."
+    : of.undo === "lost"
+      ? `The gateway no longer has this plan, so only root on ${of.server} can undo it.`
+      : "Nobody knows yet whether the undo command can work.";
 
 /** What a person can do now. */
 function Decide(props: { of: FixDetail }) {
@@ -389,13 +422,19 @@ function Decide(props: { of: FixDetail }) {
           <b>An approver decides.</b> You can read the plan here.
         </p>
       </Show>
-      <Show when={!isApprover() && (props.of.state === "kept" || props.of.state === "undo_failed")}>
-        <p class="note-text">An approver can undo it in the terminal.</p>
+      <Show when={!isApprover() && props.of.state === "kept"}>
+        <Show when={props.of.undo === "held" && !props.of.in_scope} fallback={<p class="note-text">{whoUndoes(props.of)}</p>}>
+          <div class="note-text">
+            <PutBack server={props.of.server} />
+          </div>
+        </Show>
       </Show>
       <Show when={waits()}>
         <p class="note-text">
-          <b>Wait for the answer.</b> Seawall allows no other fix on <bdi>{props.of.server}</bdi> until it knows how this one
-          ended.
+          <b>
+            No other fix on <bdi>{props.of.server}</bdi> for now.
+          </b>{" "}
+          Seawall allows one only when it knows how this one ended.
         </p>
       </Show>
     </>
@@ -418,7 +457,9 @@ function Side(props: { of: FixDetail }) {
   const waits = () => ["waiting", "maybe_waits", "expired"].includes(props.of.state);
   return (
     <aside class="props" aria-label="About this fix">
-      <Decide of={props.of} />
+      <div class="decide">
+        <Decide of={props.of} />
+      </div>
       <dl>
         <Term name="Server">
           <Show when={props.of.in_scope} fallback={<><bdi>{props.of.server}</bdi>, not in the scope file</>}>
@@ -456,9 +497,9 @@ function Side(props: { of: FixDetail }) {
         <Show when={ended()}>{(line) => <TimeTerm name="Last result" of={line()} />}</Show>
         <Show when={props.of.before}>
           {(before) => (
-            <Term name="Before">
+            <Term name="Last time">
               <a class="link" href={fixHash(before().id)}>
-                Undone on <bdi>{before().server}</bdi>
+                An earlier fix for this problem on <bdi>{before().server}</bdi> was undone
               </a>
             </Term>
           )}

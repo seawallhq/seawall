@@ -2319,7 +2319,7 @@ h4 {
 .fix .by-hand p {
   margin-top: 4px;
 }
-.fix .props > dl:not(:first-child) {
+.decide:not(:empty) + dl {
   margin-top: 20px;
 }
 .note-text {
@@ -2768,16 +2768,25 @@ h4 {
     border-left: 0;
     border-top: 1px solid var(--line);
   }
-  /* What a person can do with a fix comes before its text. */
+  /* What a person can do with a fix comes first, then its text, then the facts. */
   .two.fix {
     display: flex;
     flex-direction: column;
   }
-  .fix .props {
+  .fix .props:not(.panel) {
+    display: contents;
+  }
+  .fix .panel,
+  .decide:not(:empty) {
     order: -1;
-    padding-bottom: 20px;
+    padding: var(--column-top) 16px 20px;
     border-top: 0;
     border-bottom: 1px solid var(--line);
+  }
+  .fix .props > dl {
+    margin: 0;
+    padding: 20px 16px 40px;
+    border-top: 1px solid var(--line);
   }
   .caption {
     inset: 14px 16px auto;

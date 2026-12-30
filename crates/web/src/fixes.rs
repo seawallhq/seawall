@@ -249,10 +249,13 @@ pub(crate) fn detail(
         "undo": matches!(says, Some(Says::Applied | Says::ReverseFailed | Says::Unknown)),
         "settle": says == Some(Says::Unknown),
     })));
-    let before = plans[..index].iter().rev();
-    let mut before =
-        before.filter(|old| old.check == plan.check && old.state == PlanState::Reversed);
-    answer["before"] = json!(before.next().map(|old| {
+    // Only the last one counts: an older one that was undone is not "the last time".
+    let mut before = plans[..index].iter().rev().filter(|old| {
+        let known = [PlanState::Applied, PlanState::Reversed, PlanState::Failed];
+        old.check == plan.check && known.contains(&old.state)
+    });
+    let before = before.next().filter(|old| old.state == PlanState::Reversed);
+    answer["before"] = json!(before.map(|old| {
         let time = last(old).and_then(|line| known_time(seconds(&line.at.time), now));
         json!({"id": old.id, "server": safe(&old.server), "time": time})
     }));
@@ -329,11 +332,6 @@ impl Needs {
         let undo = one(self.undo)?;
         if !undo.is_null() {
             answer["undo_started"] = place(&undo);
-            // Seawall begins the undo by itself in the run of the approval.
-            let by_person = undo["inputs"]["request"]["op"] == "fix_reverse";
-            answer["undo_started"]["by_person"] = json!(by_person);
-            answer["undo_started"]["who"] =
-                json!(by_person.then(|| caller(&undo["inputs"])).flatten());
         }
         let applied = one(self.applied)?;
         let health = applied["outputs"]["health"].as_array();
@@ -350,11 +348,13 @@ impl Needs {
         answer["health"] = health.collect();
         let ended = one(self.ended)?;
         if !ended.is_null() {
-            let recovered = ended["outputs"]["recovered"] == true;
+            let by = by(&ended);
             let reason = &ended["outputs"]["reason"];
             answer["ended"] = place(&ended);
             answer["ended"]["action"] = json!(text(&ended["action"]));
-            answer["ended"]["recovered"] = json!(recovered);
+            answer["ended"]["by"] = json!(by);
+            let who = (by == Some("person")).then(|| caller(&ended["inputs"]));
+            answer["ended"]["who"] = json!(who.flatten());
             answer["ended"]["reason"] = json!(text(reason));
             if answer["state"] == "unknown" {
                 answer["first"] = json!(first(&ended));
@@ -365,13 +365,25 @@ impl Needs {
     }
 }
 
+/// Who brought a result, by its own line: a person with an undo, Seawall in the run of the approval, or
+/// Seawall when it looked for the end later. A line of an earlier intent never says that.
+fn by(ended: &Value) -> Option<&'static str> {
+    if ended["outputs"]["recovered"] == true {
+        return Some("found");
+    }
+    match ended["inputs"]["request"]["op"].as_str() {
+        Some("fix_reverse") => Some("person"),
+        Some("fix_approve") => Some("seawall"),
+        _ => None,
+    }
+}
+
 /// What to do before a `fix_settle`, by the last result of a fix whose end is not known. It follows the
-/// table of `seawall fix approve` in docs/agents.md.
+/// table of `seawall fix approve` in docs/agents.md, and "The fix_reverse operation" there.
 fn first(ended: &Value) -> &'static str {
-    let recovered = ended["outputs"]["recovered"] == true;
     match ended["outputs"]["reason"].as_str() {
-        // An undo that ran and changed nothing changes nothing again.
-        _ if ended["action"] == "reverse" && !recovered => "nothing",
+        // The undo of a person ran and changed nothing, so it changes nothing again.
+        _ if by(ended) == Some("person") => "nothing",
         None | Some("plan_in_use") => "undo",
         Some(_) => "repair",
     }

@@ -2,6 +2,8 @@
 
 use std::collections::BTreeMap;
 use std::fs;
+use std::io::{BufRead, BufReader, Write};
+use std::os::unix::net::UnixListener;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
@@ -1189,6 +1191,59 @@ fn the_list_follows_the_files() {
         ),
         (&json!("problem"), &json!(["read-value"]))
     );
+}
+
+/// The gateway is never asked about a kept fix that a page opened, so its undo command never comes.
+#[test]
+fn an_opened_kept_fix_gets_its_undo_command() {
+    let dir = TempDir::new();
+    let paths = Paths {
+        record: dir.record(),
+        scope: dir.0.join("scope.toml"),
+        socket: dir.0.join("socket"),
+    };
+    fs::create_dir(dir.record()).unwrap();
+    fs::write(&paths.scope, scope_text(&["a"])).unwrap();
+    let mut writer = Writer::open(dir.record(), 1 << 20).unwrap();
+    let id = "p0000000000000001";
+    let at = time(unix_now() - HOUR);
+    let line = |kind, state| event(&at, kind, "apply", id, Some("a"), json!({}), state);
+    append(
+        &mut writer,
+        &[
+            planned(&at, id, "a"),
+            line(Kind::Intent, None),
+            line(Kind::Outcome, Some(State::Applied)),
+        ],
+    );
+    let listener = UnixListener::bind(&paths.socket).unwrap();
+    // It ends with the test program.
+    thread::spawn(move || {
+        for stream in listener.incoming() {
+            let mut stream = stream.unwrap();
+            let lines = BufReader::new(stream.try_clone().unwrap()).lines();
+            for line in lines.map_while(Result::ok) {
+                let question: Value = serde_json::from_str(&line).unwrap();
+                let id = &question["plan_id"];
+                let answer = json!({"ok": true, "plan_id": id, "state": "applied"});
+                let _ = writeln!(stream, "{answer}");
+            }
+        }
+    });
+    let follow = Follow::start(paths, || true);
+    let limit = Duration::from_secs(40);
+    let from = Instant::now();
+    let mut version = follow.all()["version"].as_str().unwrap().to_string();
+    loop {
+        let answer = follow.ask(Ask::Fix(id.to_string()), limit).flatten();
+        let undo = answer.map_or(Value::Null, |answer| answer["undo"].clone());
+        if undo == "held" {
+            break;
+        }
+        assert!(from.elapsed() < limit, "{undo}");
+        let news = follow.wait(&version, limit, || true).unwrap();
+        version = news["version"].as_str().unwrap().to_string();
+    }
 }
 
 /// An open panel keeps a command that the gateway refuses, because the page hears of no change.

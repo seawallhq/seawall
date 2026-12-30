@@ -472,10 +472,14 @@ const goTo = (page, hash) => page.evaluate((hash) => void (location.hash = hash)
 test("each fix says what a person can do, and never how to approve", { skip }, async (t) => {
   const answer = saved("fixes");
   const all = details("fixes");
-  // Nobody knows about the undo of the last one yet.
-  const id = "p-not-known";
-  all[id] = { ...all["p0000000000000001"], id, undo: "not_known" };
-  const rows = [...answer.fixes.rows, all[id]];
+  // Nobody knows about the undo of the first one yet, and the gateway knows another end of the next two.
+  const more = [
+    { ...all.p0000000000000001, id: "p-not-known", undo: "not_known" },
+    { ...all.p000000000000000e, id: "p-missed-kept", missed: { undo: true, settle: false } },
+    { ...all.p000000000000000e, id: "p-missed-gone", missed: { undo: false, settle: false } },
+  ];
+  for (const fix of more) all[fix.id] = fix;
+  const rows = [...answer.fixes.rows, ...more];
   const { page, server, faults } = await open(t, { ...answer, fixes: { rows, older: 0 } }, all);
   const press = async (...keys) => {
     for (const key of keys) await page.keyboard.press(key);
@@ -483,13 +487,15 @@ test("each fix says what a person can do, and never how to approve", { skip }, a
   const commands = () => page.locator(".fix .cmd pre").allTextContents();
   const pending = "sudo /usr/local/sbin/seawall-helper inspect pending";
   /** The commands on the screen, the key of the panel, and its commands. */
-  const expected = ({ id, server, state, in_scope, undo }) => {
+  const expected = ({ id, server, state, in_scope, undo, missed }) => {
     const reverse = `seawall fix reverse ${id}`;
     const settle = `seawall fix settle ${server}`;
     if (state === "unknown" || state === "open") return [in_scope ? [pending, reverse, settle] : [pending]];
-    if (state === "missed") return [[reverse, settle]];
+    const restart = "sudo systemctl restart seawall-gatewayd.service";
+    if (state === "missed") return [missed.settle ? [reverse, settle] : [missed.undo ? reverse : restart]];
     if (state === "waiting") return [[], "a", []];
-    if (state !== "kept" && state !== "undo_failed") return [[]];
+    if (state === "undo_failed") return [[pending, reverse, restart], "u", [reverse]];
+    if (state !== "kept") return [[]];
     const root = `sudo /usr/local/sbin/seawall-helper reverse ${id}`;
     return [[], "u", { held: [reverse], lost: [root], not_known: [] }[undo]];
   };
@@ -529,8 +535,32 @@ test("each fix says what a person can do, and never how to approve", { skip }, a
   await press("j");
   assert.equal(await inFocus(), links[links.indexOf("#/fix/p0000000000000005") + 1]);
 
+  // An operator reads who can undo a fix, and only when somebody can.
+  const kept = { ...all.p0000000000000001 };
+  all[kept.id] = kept;
+  const says = [
+    [{ undo: "held" }, "An approver can undo it in the terminal."],
+    [{ undo: "lost" }, "only root on log-01 can undo it"],
+    [{ undo: "not_known" }, "Nobody knows yet whether the undo command can work."],
+    [{ undo: "held", in_scope: false }, "is not in the scope file, so the gateway takes no command for it"],
+  ];
+  // On a narrow page, the text stands between what a person can do and the facts.
+  await page.setViewportSize({ width: 390, height: 844 });
+  for (const [changed, text] of says) {
+    Object.assign(kept, changed);
+    server.send({ ...answer, role: "operator", fixes: { rows: [kept], older: 0 } });
+    await goTo(page, `#/fix/${kept.id}`);
+    await page.locator(".decide", { hasText: text }).waitFor();
+    const tops = await page.locator(".decide, .fix .col, .fix dl").evaluateAll((parts) => parts.map((part) => part.getBoundingClientRect().top));
+    const [col, decide, facts] = tops;
+    assert.ok(decide < col && col < facts, `${tops}`);
+    await goTo(page, "#/fixes");
+  }
+  await page.setViewportSize({ width: 1440, height: 900 });
+  server.send(answer);
+
   // News about an open panel: it stays with its button, and goes with it.
-  const fix = { ...all["p0000000000000001"] };
+  const fix = { ...kept, undo: "held", in_scope: true };
   all[fix.id] = fix;
   const news = (changed) => {
     Object.assign(fix, changed);

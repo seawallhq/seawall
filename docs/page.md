@@ -172,7 +172,9 @@ Select a fix to open it. The drawing at the top has two lines. The lower one is 
 *   A hatched part means that nobody knows the state.
 *   If the fix has a timer, its time stands at the top. The server undoes the change by itself when no proof comes in that time. The drawing does not show how much of the time is over.
 
-The side shows who asked for the fix, who approved it and when it ran, each with its line of the record. For a fix that ran, the page also shows what Seawall tested after the change.
+The side shows who asked for the fix, who approved it and when it ran, each with its line of the record. In a narrow window, these facts stand below the text. For a fix that ran, the page also shows what Seawall tested after the change.
+
+The side has the line "Last time" when the last fix for the same problem was undone. That fix can be on another server.
 
 An approver has a button in two cases:
 
@@ -191,7 +193,11 @@ Open the fix and follow the steps of the page in their order. Seawall allows no 
 2.  If the page names a reason that stopped Seawall, repair it.
 3.  The last command, `seawall fix settle`, looks for the end and writes it into the record. It never applies a fix and never undoes one.
 
+After an undo that failed, the last command restarts the gateway. `seawall fix settle` does not take such a fix. A restart interrupts the fixes that run and drops every waiting plan. After it, only root on the server can undo a fix that was kept before.
+
 "The record misses its end" is another case. The gateway knows an end, and writing it into the record failed. Find out why, for example a full disk, and repair that first.
+
+Then take the next step on the page, because the gateway does not write the missing end by itself. The step is an undo by an approver, `seawall fix settle` or a restart of the gateway.
 
 ## Find the line of a fact
 

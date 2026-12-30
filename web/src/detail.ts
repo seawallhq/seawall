@@ -231,13 +231,15 @@ export interface FixDetail extends FixRow {
   readonly approved?: Act;
   readonly declined?: Act & { readonly reason: string | null };
   readonly started?: Point;
-  readonly undo_started?: Act & { readonly by_person: boolean };
+  readonly undo_started?: Point;
   /** The last result, of the apply or of the undo. */
   readonly ended?: Point & {
     readonly action: string | null;
     readonly reason: string | null;
-    /** Seawall found it later. */
-    readonly recovered: boolean;
+    /** A person with an undo, Seawall in the run of the approval, or Seawall when it looked for the end later. */
+    readonly by: "person" | "seawall" | "found" | null;
+    /** The person of an undo. */
+    readonly who: string | null;
   };
   readonly health: readonly (Source & {
     readonly name: string | null;
@@ -252,7 +254,7 @@ export interface FixDetail extends FixRow {
   readonly missed: { readonly undo: boolean; readonly settle: boolean } | null;
   /** What comes before the settlement of an unknown end. */
   readonly first?: "nothing" | "undo" | "repair";
-  /** The newest earlier fix for the same check that was undone. */
+  /** The last earlier fix for the same check with a known end, on any server, when it was undone. */
   readonly before: { readonly id: string; readonly server: string; readonly time: number | null } | null;
   /** The lines cannot be read now. */
   readonly unread: boolean;
