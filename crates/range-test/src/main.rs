@@ -159,21 +159,6 @@ const CASES: [&str; 31] = [
     "verify-chain",
 ];
 
-/// The cases that use the planted machines only, so they can run on a range of `range/up.sh --planted`. A leg of the
-/// table `range_legs` in `scripts/check-integration.sh` starts only those machines when it has no other case.
-#[cfg(test)]
-const PLANTED_ONLY: [&str; 9] = [
-    "guard-reverse",
-    "firewall-persist",
-    "firewall-reload",
-    "state-kinds",
-    "by-hand",
-    "way-in-cut",
-    "way-in-old",
-    "hardware-keys-only",
-    "setup",
-];
-
 /// The cases that are not in [`CASES`], so that only `--case` starts them. `validation` takes long, and
 /// a planted machine is a little different after its restart.
 const BY_NAME_ONLY: [&str; 1] = ["validation"];
@@ -2436,6 +2421,116 @@ mod tests {
         table.lines().map(|l| l.split(' ').collect()).collect()
     }
 
+    /// One function of the program, as its text says.
+    struct Function {
+        file: String,
+        name: String,
+        takes_ctx: bool,
+        /// The calls of its body as `<name>(`, and `Role::<name>` and `ctx.machines` where they stand there.
+        uses: Vec<String>,
+    }
+
+    /// The functions of the files of `src/`, without the tests. A function ends at the brace with its own indentation.
+    fn functions() -> Vec<Function> {
+        let mut found = Vec::new();
+        for entry in std::fs::read_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/src")).unwrap() {
+            let path = entry.unwrap().path();
+            if path.extension().is_none_or(|e| e != "rs") {
+                continue;
+            }
+            let text = std::fs::read_to_string(&path).unwrap();
+            let text = text.split("\nmod tests {").next().unwrap();
+            let lines: Vec<&str> = text.lines().collect();
+            for (i, line) in lines.iter().enumerate() {
+                let Some((before, after)) = line.split_once("fn ") else {
+                    continue;
+                };
+                let known = ["pub", "pub(crate)", "pub(super)", "async", "const"];
+                if !before.split_whitespace().all(|w| known.contains(&w)) {
+                    continue;
+                }
+                let name: String = after.chars().take_while(|c| is_word(*c)).collect();
+                let indent = &line[..line.len() - line.trim_start().len()];
+                let end = format!("{indent}}}");
+                let body: Vec<&str> = lines[i..]
+                    .iter()
+                    .take_while(|l| **l != end)
+                    .copied()
+                    .filter(|l| !l.trim_start().starts_with("//"))
+                    .collect();
+                let head = body.iter().position(|l| l.ends_with('{')).unwrap_or(0);
+                found.push(Function {
+                    file: path.file_stem().unwrap().to_str().unwrap().to_owned(),
+                    name,
+                    takes_ctx: body[..=head].iter().any(|l| l.contains("ctx: &")),
+                    uses: body
+                        .join("\n")
+                        .split_inclusive(|c: char| !is_word(c) && c != ':' && c != '.')
+                        .flat_map(uses_of)
+                        .collect(),
+                });
+            }
+        }
+        found
+    }
+
+    fn is_word(c: char) -> bool {
+        c.is_ascii_alphanumeric() || c == '_'
+    }
+
+    /// What a path such as `Role::Planted`, `super::planted(` or `ctx.machines` says, with the character after it.
+    fn uses_of(path: &str) -> Vec<String> {
+        let mut uses = Vec::new();
+        let called = path.strip_suffix('(').or(path.strip_suffix("::<"));
+        if let Some(name) = called.and_then(|c| c.rsplit([':', '.']).next()) {
+            uses.push(format!("{name}("));
+        }
+        if let Some((_, role)) = path.split_once("Role::") {
+            uses.push(format!("Role::{}", role.trim_end_matches(|c| !is_word(c))));
+        }
+        if path.contains("ctx.machines") {
+            uses.push("ctx.machines".to_owned());
+        }
+        uses
+    }
+
+    /// Whether the case uses planted machines and no other, so that it can run on a range of `range/up.sh --planted`.
+    /// The answer comes from the text of its function and of those that it reaches: each one that it calls, when it
+    /// is in the same file or takes the `Ctx`, which alone knows the machines. A function that reads `ctx.machines`
+    /// counts as one that uses every machine.
+    fn planted_only(case: &str, functions: &[Function]) -> bool {
+        let arm = format!("\n            \"{case}\" => ");
+        let (_, call) = include_str!("main.rs").split_once(&arm).unwrap();
+        let (path, _) = call.split_once('(').unwrap();
+        let name = path.rsplit("::").next().unwrap();
+        let mut reached: Vec<&Function> = functions
+            .iter()
+            .filter(|f| f.name == name && f.takes_ctx)
+            .collect();
+        assert_eq!(
+            reached.len(),
+            1,
+            "{case}: the functions with the name {name}"
+        );
+        let mut next = 0;
+        while let Some(from) = reached.get(next).copied() {
+            next += 1;
+            for f in functions {
+                if (f.takes_ctx || f.file == from.file)
+                    && from.uses.contains(&format!("{}(", f.name))
+                    && !reached.iter().any(|r| std::ptr::eq(*r, f))
+                {
+                    reached.push(f);
+                }
+            }
+        }
+        let uses = |what: &str| reached.iter().any(|f| f.uses.iter().any(|u| u == what));
+        uses("Role::Planted")
+            && !["Role::Default", "Role::Clean", "ctx.machines"]
+                .into_iter()
+                .any(uses)
+    }
+
     /// Every case that a run without `--case` runs, sorted.
     fn every_case() -> Vec<&'static str> {
         let mut cases: Vec<&str> = CASES
@@ -2452,6 +2547,17 @@ mod tests {
     /// several legs, because each leg builds its own programs.
     #[test]
     fn every_case_is_in_one_leg() {
+        let functions = functions();
+        for case in [
+            "full-check",
+            "one-call",
+            "way-in",
+            "check-service",
+            "feed-service",
+            "verify-chain",
+        ] {
+            assert!(!planted_only(case, &functions), "{case}");
+        }
         let mut seen: Vec<&str> = Vec::new();
         for row in script_table("range_legs") {
             let (leg, machines, cases) = (row[0], row[1], &row[2..]);
@@ -2463,7 +2569,7 @@ mod tests {
                 "every" => {}
                 "planted" => {
                     for case in cases {
-                        assert!(PLANTED_ONLY.contains(case), "{leg} {case}");
+                        assert!(planted_only(case, &functions), "{leg} {case}");
                     }
                 }
                 other => panic!("{leg}: {other} is not every or planted"),
