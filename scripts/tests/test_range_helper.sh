@@ -69,7 +69,7 @@ calls="$(grep -E '^[^#]*cargo run .*helper-build' "$root/range/up.sh" | grep -v 
 want='  (cd "$repo" && cargo run --locked -p xtask -- helper-build) ||'
 [ "$calls" = "$want" ] || fail "the build call of range/up.sh is: $calls"
 # shellcheck disable=SC2016
-[ "$(grep -cxF 'check_helper "$helper"' "$root/range/up.sh")" = 1 ] || fail "range/up.sh does not check each helper"
+[ "$(grep -cxF '[ -n "$prepare" ] || check_helper "$helper"' "$root/range/up.sh")" = 1 ] || fail "range/up.sh does not check each helper"
 
 [ "$failures" -eq 0 ] || exit 1
 echo "test_range_helper: all cases passed"

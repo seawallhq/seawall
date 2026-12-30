@@ -33,6 +33,15 @@
 # the marker file rebooting, fails unless uname -r is the release, disables the unit and goes on
 # after the kernel step.
 #
+# A prepared disk (range/README.md, "Prepared disks") splits this in two. The phase, SEAWALL_PHASE, is one of these:
+#   full     everything above in one boot
+#   prepare  every step up to the plants, without a key of the run. Then the script seals the disk: it removes what
+#            only one machine may have, enables the two units below and shuts the machine down
+#   start    a boot from an overlay on that disk. The unit seawall-range-identity.service runs "provision.sh identity"
+#            before the services that need a key, and seawall-range-start.service runs "provision.sh start" after the
+#            boot. The seed has the settings (start.env), the approvers file and the host key. The script plants again
+#            what a boot changes, and goes on with the clock and the step helper as in the phase full
+#
 # The script stops at the first error. Then it writes "seawall-range: provision failed" to the
 # serial console, where up.sh looks for it. It installs the helper as its last command, so a
 # helper_checksum read that works means that every step before it is done. Directly before that, it checks
@@ -41,7 +50,9 @@
 # At the start of each step, it writes "seawall-range: step <name> <epoch seconds> <uptime seconds>"
 # to the serial console, from which up.sh says how long each step took. The steps are package-lists,
 # packages, kernel (only with SEAWALL_BOOT_KERNEL), accounts, plant-packages,
-# plants, clock (only where systemd-timesyncd runs), helper and done.
+# plants, clock (only where systemd-timesyncd runs), helper and done. The phase prepare ends with the step seal, after
+# which the script writes "seawall-range: disk sealed". The phase start has the steps identity, settle, keys and
+# runtime before the clock.
 set -eu
 
 stage=/var/lib/seawall-range
@@ -65,11 +76,49 @@ step() {
   } 2>/dev/null || true
 }
 
-# provision.env sets SEAWALL_ROLE (default, clean or planted), SEAWALL_BOOT_KERNEL (a kernel
-# release or empty), SEAWALL_APT_SNAPSHOT (empty for the current archive), SEAWALL_READ_KEY and
-# SEAWALL_WRITE_KEY. up.sh checks every value before it writes the file.
-# shellcheck source=/dev/null
-. "$stage/provision.env"
+# The seed, read-only, from up.sh. It is not below /var, because a plant can mount another /var. After a
+# reboot its device can come up after this script starts. apt reads the lists on it as the user _apt, so only the
+# seed of a start from a prepared disk, which has no lists, is for root alone.
+seed=/run/seawall-range-seed
+# mount_seed <umask of its files>
+mount_seed() {
+  i=0
+  until [ -e /dev/disk/by-label/CIDATA ]; do
+    i=$((i + 1))
+    [ "$i" -le 60 ] || { echo "provision.sh: no disk with the label CIDATA" >&2; exit 1; }
+    sleep 1
+  done
+  mkdir -p "$seed"
+  mount -o "ro,umask=$1" /dev/disk/by-label/CIDATA "$seed"
+}
+
+# provision.env sets SEAWALL_PHASE (full, prepare or start), SEAWALL_ROLE (default, clean or planted),
+# SEAWALL_BOOT_KERNEL (a kernel release or empty), SEAWALL_APT_SNAPSHOT (empty for the current archive), SEAWALL_READ_KEY and
+# SEAWALL_WRITE_KEY. up.sh checks every value before it writes the file. The two keys are missing in the phase prepare.
+# On a prepared disk, the settings of the start are on the seed, and the file is that of the setup.
+part=${1:-}
+case "$part" in
+  '')
+    # shellcheck source=/dev/null
+    . "$stage/provision.env"
+    ;;
+  identity | start)
+    mount_seed 077
+    # shellcheck source=/dev/null
+    . "$seed/start.env"
+    ;;
+  *)
+    echo "provision.sh: unknown part $part" >&2
+    exit 1
+    ;;
+esac
+case "$part:$SEAWALL_PHASE" in
+  :full | :prepare | identity:start | start:start) ;;
+  *)
+    echo "provision.sh: the phase $SEAWALL_PHASE does not go with this call: '$part'" >&2
+    exit 1
+    ;;
+esac
 
 export DEBIAN_FRONTEND=noninteractive
 # The settings of every apt call of this script and of plants.sh, from write_apt_conf.
@@ -275,19 +324,291 @@ wait_clock() {
   done
 }
 
-# The seed, read-only, from up.sh. It is not below /var, because a plant can mount another /var. After a
-# reboot its device can come up after this script starts. apt reads the lists on it as the user _apt.
-seed=/run/seawall-range-seed
-mount_seed() {
-  i=0
-  until [ -e /dev/disk/by-label/CIDATA ]; do
-    i=$((i + 1))
-    [ "$i" -le 60 ] || { echo "provision.sh: no disk with the label CIDATA" >&2; exit 1; }
+# clock: waits for the clock where a time daemon runs. Only a planted machine without the variant two-time-daemons
+# runs none.
+clock() {
+  if systemctl is-active --quiet systemd-timesyncd.service; then
+    step clock
+    wait_clock 120
+  fi
+}
+
+# Step 5 of helper/install.md: the public keys, with the forced command.
+install_key() {
+  file=/etc/seawall-target/login/$1/.ssh/authorized_keys
+  install -o root -g "$1" -m 0640 /dev/null "$file"
+  printf '%s\n' "restrict,command=\"set -f; exec /usr/local/sbin/seawall-helper ask \$SSH_ORIGINAL_COMMAND\" $2" >"$file"
+}
+install_keys() {
+  install_key seawall-read "$SEAWALL_READ_KEY"
+  install_key seawall-write "$SEAWALL_WRITE_KEY"
+}
+
+# install_helper <approvers file>: the last step of the phases full and start.
+install_helper() {
+  step helper
+  # Step 6: the approvers file, with the range's test approver key.
+  install -o root -g root -m 0644 "$1" /etc/seawall-target/approvers
+
+  # The boot unit of the firewall tables and the drop-ins of nftables.service. The unit is only
+  # enabled, not started: it runs the helper, which comes last.
+  install -o root -g root -m 0644 "$stage/seawall-firewall.service" \
+    /etc/systemd/system/seawall-firewall.service
+  install -d -o root -g root -m 0755 /etc/systemd/system/nftables.service.d
+  install -o root -g root -m 0644 "$stage/nftables-seawall.conf" \
+    /etc/systemd/system/nftables.service.d/seawall.conf
+  install -o root -g root -m 0644 "$stage/nftables-seawall-ruleset.conf" \
+    /etc/systemd/system/nftables.service.d/00-seawall.conf
+  systemctl daemon-reload
+  systemctl enable seawall-firewall.service
+
+  # A plant can take the socket of the system log away, and then no program logs.
+  check_log /dev/log
+
+  # Step 3, last: the helper binary, from the seed. Nothing writes the helper's path before.
+  install -o root -g root -m 0755 "$seed/seawall-helper" /usr/local/sbin/seawall-helper
+  umount "$seed"
+  step "done"
+  echo "seawall-range: provision done" >/dev/ttyS0 || true
+}
+
+# ---------------------------------------------------------------------------------------
+# The prepared disk: the seal, and what a start does in place of the setup.
+
+host_key=/etc/ssh/ssh_host_ed25519_key
+
+# install_host_key: writes the host key of the seed into the files that cloud-init made. They keep their owner and
+# their mode, which the plant of ssh-host-public-keys sets.
+install_host_key() {
+  cat "$seed/host_key" >"$host_key"
+  cat "$seed/host_key.pub" >"$host_key.pub"
+}
+
+# record_modes: a line "<mode> <user id> <group id> <path>" for each folder and file outside the folders that only
+# programs and packages use. A file that goes away during the search is no fault. The mode has 5 digits, because
+# chmod keeps the setgid bit of a folder with fewer.
+record_modes() {
+  { find /boot /etc /home /root /usr/bin /usr/sbin /usr/local /var -xdev \( -type d -o -type f \) \
+    -printf '%m %U %G %p\n' 2>/dev/null || true; } |
+    awk '{ mode = $1; while (length(mode) < 5) mode = "0" mode; print mode substr($0, length($1) + 1) }'
+}
+
+# changed_modes <recorded> <now>: the recorded line of each path that has another line now. A path that is gone or new
+# gives none.
+changed_modes() {
+  awk '
+    { path = substr($0, length($1) + length($2) + length($3) + 4) }
+    FILENAME == ARGV[1] { now[path] = $0; next }
+    path in now && now[path] != $0 { print }' "$2" "$1"
+}
+
+# restore_modes <recorded>: gives each path its recorded owner and mode back. At a boot, auditd sets the modes of its
+# log, and systemd-tmpfiles those of /var/log, /var/log/journal and /var/log/wtmp, which plants change.
+restore_modes() {
+  record_modes >"$stage/modes.now"
+  changed_modes "$1" "$stage/modes.now" >"$stage/modes.changed"
+  while read -r mode user group path; do
+    echo "provision.sh: the boot changed $path, now again $mode $user:$group"
+    chown "$user:$group" "$path"
+    chmod "$mode" "$path"
+  done <"$stage/modes.changed"
+  rm -f "$stage/modes.now" "$stage/modes.changed"
+}
+
+# runtime_lines <plant script>: the lines that set only the running kernel, in their order: the modules, the sysctl
+# values and the check of each value. scripts/tests/test_range_prepared.sh fails when a plant script has a command
+# that is neither here nor on its list of commands whose result a boot keeps.
+runtime_lines() {
+  # shellcheck disable=SC2016 # The text of the plant script, not its value.
+  sed -n -e '/^modprobe -- /p' -e '/^sysctl -q -w /p' -e '/^\[ "\$(sysctl -n /p' "$1"
+}
+
+# restart_rsyslog: after a full setup, rsyslog runs without the drop-ins of the plants, because it started before them
+# and only the checks read them. A boot loads them. It would open the port of a planted machine and send the log of a
+# clean one to another host. A planted rsyslog is also off at boot. So rsyslog starts again here without the drop-ins.
+restart_rsyslog() {
+  systemctl cat rsyslog.service >/dev/null 2>&1 || return 0
+  mkdir -p "$stage/rsyslog.d"
+  for file in /etc/rsyslog.d/zz-seawall-range-*.conf; do
+    [ ! -e "$file" ] || mv "$file" "$stage/rsyslog.d/"
+  done
+  systemctl restart rsyslog.service
+  for file in "$stage"/rsyslog.d/*.conf; do
+    [ ! -e "$file" ] || mv "$file" /etc/rsyslog.d/
+  done
+  rmdir "$stage/rsyslog.d"
+}
+
+# wait_restarts <unit> <restarts>: waits until the planted unit that keeps restarting has restarted that often, since
+# the counter starts again at each boot. A machine without the unit does not wait.
+wait_restarts() {
+  [ -e "/etc/systemd/system/$1" ] || return 0
+  waited=0
+  until [ "$(systemctl show --property=NRestarts --value "$1")" -ge "$2" ]; do
+    waited=$((waited + 1))
+    [ "$waited" -le 60 ] || { echo "provision.sh: $1 did not restart $2 times in 60 seconds" >&2; exit 1; }
     sleep 1
   done
-  mkdir -p "$seed"
-  mount -o ro,umask=022 /dev/disk/by-label/CIDATA "$seed"
 }
+
+# settle: waits for the end of the boot. A planted unit fails, so the state degraded is as good as running.
+settle() {
+  timeout 600 systemctl is-system-running --wait >/dev/null || true
+  state=$(systemctl is-system-running || true)
+  case "$state" in
+    running | degraded) ;;
+    *)
+      echo "provision.sh: the boot did not end, the system is '$state'" >&2
+      exit 1
+      ;;
+  esac
+}
+
+# key_files <root>: each file with a private key, outside the folders of the packages. The root is empty for the
+# machine itself.
+key_files() {
+  grep -rlaE -e '-----BEGIN ([A-Z0-9]+ )*PRIVATE KEY-----' "$1/etc" "$1/home" "$1/root" "$1/usr/local" "$1/var" \
+    2>/dev/null || true
+}
+
+# remove_ids <root>: removes the keys, the journal, the seeds of random numbers and the time stamps of the timers. The
+# part identity makes the keys of bind9 and of the package ssl-cert again. Samba and systemd make their own.
+remove_ids() {
+  rm -f "$1/var/lib/samba/private/secrets.tdb" "$1/etc/bind/rndc.key" "$1/etc/ssl/private/ssl-cert-snakeoil.key" \
+    "$1/etc/ssl/certs/ssl-cert-snakeoil.pem" "$1/var/lib/systemd/random-seed" "$1/var/lib/systemd/credential.secret"
+  # On an image, this is a link to /etc/machine-id or a copy of it.
+  [ -L "$1/var/lib/dbus/machine-id" ] || rm -f "$1/var/lib/dbus/machine-id"
+  # The journal is in a folder with the id of the machine as its name.
+  for folder in "$1/var/log/journal/"*; do
+    if printf '%s\n' "${folder##*/}" | grep -Eqx '[0-9a-f]{32}'; then rm -rf "$folder"; fi
+  done
+  # Without its time stamp, a timer waits for its next date, as at a first boot. With one that is days old, its job
+  # would start at once.
+  rm -f "$1/var/lib/systemd/timers/"*
+}
+
+# unit <name> <type> <argument> <lines of [Unit]>: writes and enables a unit that runs this script at the next boot. It
+# writes to the console, where up.sh reads the last lines after a failure.
+unit() {
+  cat >"/etc/systemd/system/$1" <<EOF
+[Unit]
+Description=Seawall range: provision.sh $3
+$4
+
+[Service]
+Type=$2
+ExecStart=$stage/provision.sh $3
+SyslogIdentifier=seawall-range
+StandardOutput=journal+console
+StandardError=journal+console
+
+[Install]
+WantedBy=multi-user.target
+EOF
+  systemctl enable "$1"
+}
+
+# seal: the end of the phase prepare. The disk keeps no key, no id of this machine and no seed of random numbers.
+seal() {
+  step seal
+  if [ -e /usr/local/sbin/seawall-helper ]; then
+    echo "provision.sh: a prepared disk must not have the helper" >&2
+    exit 1
+  fi
+  record_modes >"$stage/modes"
+  # The search must find the host key, or it proves nothing below.
+  if ! key_files "" | grep -qxF "$host_key"; then
+    echo "provision.sh: the search for private keys does not find the host key" >&2
+    exit 1
+  fi
+
+  # Each service writes its file again when it stops, so it stops first.
+  for service in smbd.service nmbd.service systemd-random-seed.service; do
+    if systemctl is-active --quiet "$service"; then systemctl stop "$service"; fi
+  done
+  : >"$host_key"
+  : >"$host_key.pub"
+  # With an empty file, systemd makes a new id at the next boot and does not take that boot for the first one, which
+  # would set every unit back to the default of the distribution.
+  : >/etc/machine-id
+  journalctl --relinquish-var
+  # The downloaded packages, which are installed.
+  rm -f /var/cache/apt/archives/*.deb "$stage"/apt/cache/archives/*.deb
+  # A plant mounts the second disk at /var and copies the old folder there. The old one stays below the mount, where
+  # only a second mount of the root file system shows it.
+  below=/run/seawall-range-root
+  mkdir -p "$below"
+  mount --bind / "$below"
+  remove_ids ""
+  remove_ids "$below"
+  left=$(key_files ""; key_files "$below")
+  umount "$below"
+  if [ -n "$left" ]; then
+    echo "provision.sh: a prepared disk must not have a private key: $left" >&2
+    exit 1
+  fi
+
+  unit seawall-range-identity.service oneshot identity "After=local-fs.target
+Before=ssh.service named.service dovecot.service postfix.service nginx.service"
+  # With the type exec, the unit counts as started while the script runs. So the script can wait for the end of the
+  # boot, which waits for each unit.
+  unit seawall-range-start.service exec start "Wants=network-online.target
+After=network-online.target seawall-range-identity.service"
+  umount "$seed"
+  # The free blocks go back to the host, so that no deleted file is in the stored disk. up.sh looks for the host key
+  # in the stored disk.
+  sync
+  fstrim -a || true
+  sync
+  echo "seawall-range: disk sealed" >/dev/ttyS0
+  systemctl --no-block poweroff
+}
+
+# identity: the keys of this start, before a service reads them.
+identity() {
+  step identity
+  install_host_key
+  if command -v rndc-confgen >/dev/null && id bind >/dev/null 2>&1; then
+    rndc-confgen -a >/dev/null
+    chown bind:bind /etc/bind/rndc.key
+    chmod 0640 /etc/bind/rndc.key
+  fi
+  if command -v make-ssl-cert >/dev/null; then
+    make-ssl-cert generate-default-snakeoil --force-overwrite
+  fi
+  umount "$seed"
+}
+
+# after_boot: the part start.
+after_boot() {
+  step settle
+  settle
+  step keys
+  install_keys
+  step runtime
+  { echo 'set -eu'; runtime_lines "$seed/plants.sh"; } >"$stage/runtime.sh"
+  sh "$stage/runtime.sh"
+  restart_rsyslog
+  wait_restarts seawall-range-restart.service 6
+  restore_modes "$stage/modes"
+  # The machine is then as after a full setup, and its next boot is a normal one.
+  systemctl disable seawall-range-identity.service seawall-range-start.service
+  rm -f /etc/systemd/system/seawall-range-identity.service /etc/systemd/system/seawall-range-start.service \
+    "$stage/modes" "$stage/runtime.sh"
+  clock
+  install_helper "$seed/approvers"
+}
+
+case "$part" in
+  identity)
+    identity
+    exit 0
+    ;;
+  start)
+    after_boot
+    exit 0
+    ;;
+esac
 
 if [ -e "$stage/rebooting" ]; then
   # The second run, after the reboot into SEAWALL_BOOT_KERNEL.
@@ -298,7 +619,7 @@ if [ -e "$stage/rebooting" ]; then
   fi
   systemctl disable seawall-range-provision.service
   rm -f "$stage/rebooting"
-  mount_seed
+  mount_seed 022
   # The first run left its source list, of live or of snapshot. prefetch needs to know which.
   sources=snapshot
   if grep -q mirror+file: "$stage/apt/sources.list"; then
@@ -306,7 +627,7 @@ if [ -e "$stage/rebooting" ]; then
   fi
 else
   step package-lists
-  mount_seed
+  mount_seed 022
   # The apt sources: the dated snapshot of range/machines.toml, so that the planted and the fixed package
   # versions stay installable. Ubuntu also needs universe, where qemu-guest-agent is; Debian has it in main.
   write_apt_conf
@@ -417,14 +738,13 @@ install -o root -g root -m 0644 "$stage/seawall-read-firewall.socket" "$stage/se
 systemctl daemon-reload
 systemctl enable --now seawall-read-firewall.socket
 
-# Step 5: the public keys, with the forced command.
-install_key() {
-  file=/etc/seawall-target/login/$1/.ssh/authorized_keys
-  install -o root -g "$1" -m 0640 /dev/null "$file"
-  printf '%s\n' "restrict,command=\"set -f; exec /usr/local/sbin/seawall-helper ask \$SSH_ORIGINAL_COMMAND\" $2" >"$file"
-}
-install_key seawall-read "$SEAWALL_READ_KEY"
-install_key seawall-write "$SEAWALL_WRITE_KEY"
+# Step 5. The disk of the phase prepare gets the host key of its setup here, so early that the key is written to the disk
+# before the seal deletes it. up.sh then looks for it in the stored disk.
+if [ "$SEAWALL_PHASE" = prepare ]; then
+  install_host_key
+else
+  install_keys
+fi
 
 step plant-packages
 # One download of every package that the plants install. When it fails, plants.sh downloads each package.
@@ -454,33 +774,9 @@ Version: 1.0
 Description: Seawall range fixture: a package that dpkg left half-installed' >>/var/lib/dpkg/status
 fi
 
-# Only a planted machine without the variant two-time-daemons runs no time daemon.
-if systemctl is-active --quiet systemd-timesyncd.service; then
-  step clock
-  wait_clock 120
+if [ "$SEAWALL_PHASE" = prepare ]; then
+  seal
+  exit 0
 fi
-
-step helper
-# Step 6: the approvers file, with the range's test approver key.
-install -o root -g root -m 0644 "$stage/approvers" /etc/seawall-target/approvers
-
-# The boot unit of the firewall tables and the drop-ins of nftables.service. The unit is only
-# enabled, not started: it runs the helper, which comes last.
-install -o root -g root -m 0644 "$stage/seawall-firewall.service" \
-  /etc/systemd/system/seawall-firewall.service
-install -d -o root -g root -m 0755 /etc/systemd/system/nftables.service.d
-install -o root -g root -m 0644 "$stage/nftables-seawall.conf" \
-  /etc/systemd/system/nftables.service.d/seawall.conf
-install -o root -g root -m 0644 "$stage/nftables-seawall-ruleset.conf" \
-  /etc/systemd/system/nftables.service.d/00-seawall.conf
-systemctl daemon-reload
-systemctl enable seawall-firewall.service
-
-# A plant can take the socket of the system log away, and then no program logs.
-check_log /dev/log
-
-# Step 3, last: the helper binary, from the seed. Nothing writes the helper's path before.
-install -o root -g root -m 0755 "$seed/seawall-helper" /usr/local/sbin/seawall-helper
-umount "$seed"
-step "done"
-echo "seawall-range: provision done" >/dev/ttyS0 || true
+clock
+install_helper "$stage/approvers"

@@ -16,6 +16,11 @@
 #                                          debian-default
 #   up.sh --drift                          start the default machines, each from the newest daily build of its
 #                                          image, with the current package archive
+#   up.sh --prepare [--distribution <d>[,<d>...]]
+#                                          make the prepared disks of the machines in <dir>/prepared/, and
+#                                          leave no machine running
+#   up.sh --prepared-key [--distribution <d>[,<d>...]]
+#                                          print one digest of everything that can change these disks
 #   up.sh --variant <name> <run folder>    restart each planted machine of the running range
 #                                          whose distribution has the variant in range/plants.toml,
 #                                          with the variant's plant script
@@ -59,6 +64,10 @@
 #                           plants wrote, named <machine>.sh and <machine>.<variant>.sh, as in
 #                           crates/library-tool/tests/expected/. When it is unset or empty, up.sh
 #                           runs cargo run --locked -p library-tool -- plants <machine> [<variant>].
+#   SEAWALL_RANGE_PREPARED  true: a full start uses the prepared disks of <dir>/prepared/. require: it also fails when
+#                           a machine cannot use one. Unset, empty or false: every machine gets the full setup.
+#   SEAWALL_CHECK_ALL       true, as in the daily run and a release: no prepared disk is used, whatever
+#                           SEAWALL_RANGE_PREPARED says
 #   SEAWALL_RANGE_OWNER     a token that a full start writes to <dir>/run/owner, when it is set.
 #                           scripts/check-integration.sh sets it, to know the range that it started
 #                           from another one.
@@ -66,6 +75,11 @@
 # A full start gets the apt package lists of each image that has a codename in the machines file, with
 # range/package-lists.sh, into <dir>/package-lists/, which stays for the next start. Each machine gets
 # the lists of its release on its seed. A list that is missing makes the start slower and does not end it.
+#
+# A prepared disk holds a machine after its plants, without the helper, the keys and the values of one run. A full
+# start with SEAWALL_RANGE_PREPARED puts an overlay on it in place of the setup from nothing. range/prepared.sh has
+# the key of a disk, its checks and the way it is stored. A machine whose disk is missing, damaged or of another key
+# gets the full setup, and a line says why. --variant-end uses the disk again. A drift start and a variant use none.
 #
 # With --drift, the tables [drift.<image>] of the machines file take the place of the pinned images. up.sh gets
 # the published checksum file over HTTPS and boots only an image that matches it. The packages come from the
@@ -110,6 +124,8 @@ boot_unit=$repo/helper/seawall-firewall.service
 boot_drop_in=$repo/helper/nftables-seawall.conf
 ruleset_drop_in=$repo/helper/nftables-seawall-ruleset.conf
 provision=$here/provision.sh
+prepared_script=$here/prepared.sh
+prepared_var=${SEAWALL_RANGE_PREPARED:-}
 package_lists=$here/package-lists.sh
 plants_file=$here/plants.toml
 
@@ -119,7 +135,7 @@ die() {
 }
 
 usage() {
-  echo "usage: up.sh [[--distribution <d>[,<d>...]] [--planted] | --machine <name> | --drift | --variant <name> <run folder> | --variant-end <run folder>]" >&2
+  echo "usage: up.sh [[--distribution <d>[,<d>...]] [--planted] | --machine <name> | --drift | --prepare [--distribution <d>[,<d>...]] | --prepared-key [--distribution <d>[,<d>...]] | --variant <name> <run folder> | --variant-end <run folder>]" >&2
   exit 2
 }
 
@@ -135,6 +151,19 @@ planted=""
 drift=""
 variant=""
 run_arg=""
+# prepare is disks for --prepare, key for --prepared-key, and else empty.
+prepare=""
+case "${1:-}" in
+  --prepare) prepare=disks ;;
+  --prepared-key) prepare=key ;;
+esac
+if [ -n "$prepare" ]; then
+  shift
+  case "$#:${1:-}" in
+    0: | 2:--distribution) ;;
+    *) usage ;;
+  esac
+fi
 case "${1:-}" in
   '') [ "$#" -eq 0 ] || usage ;;
   --distribution)
@@ -185,6 +214,18 @@ case "${lifetime%[smhd]}" in
   *[!0]*) ;;
   *) die "SEAWALL_RANGE_LIFETIME must be more than zero: $lifetime" ;;
 esac
+case "$prepared_var" in
+  '' | false) prepared_var="" ;;
+  true | require) ;;
+  *) die "SEAWALL_RANGE_PREPARED must be true, require or false: $prepared_var" ;;
+esac
+if [ "$mode" != all ] || [ -n "$drift" ] || [ -n "$prepare" ]; then
+  prepared_var=""
+elif [ -n "$prepared_var" ] && [ "${SEAWALL_CHECK_ALL:-}" = true ]; then
+  [ "$prepared_var" != require ] || die "SEAWALL_RANGE_PREPARED=require does not go with SEAWALL_CHECK_ALL=true"
+  echo "up.sh: SEAWALL_CHECK_ALL is true, so every machine gets the full setup"
+  prepared_var=""
+fi
 case "$plants_var" in
   '' | /*) ;;
   *) die "SEAWALL_RANGE_PLANTS must be an absolute path: $plants_var" ;;
@@ -441,6 +482,20 @@ case "$mode" in
     ;;
 esac
 
+# A machine with a boot_kernel reboots inside its setup, so it has no prepared disk.
+if [ -n "$prepare" ]; then
+  rest=$machines
+  machines=""
+  for m in $rest; do
+    if [ -n "$(get_optional "$m" boot_kernel)" ]; then
+      echo "up.sh: $(get "$m" name) has a boot_kernel, so it gets no prepared disk" >&2
+    else
+      machines="$machines $m"
+    fi
+  done
+  [ -n "$machines" ] || die "no machine of this start can have a prepared disk"
+fi
+
 images=""
 for m in $machines; do
   image=$(get "$m" image)
@@ -455,8 +510,8 @@ if [ -n "$drift" ]; then
   done
 fi
 
-# The checks of this host.
-[ -r /dev/kvm ] && [ -w /dev/kvm ] || die "/dev/kvm is not readable and writable for $(id -un)"
+# The checks of this host. The digest of --prepared-key needs no machine.
+[ "$prepare" = key ] || { [ -r /dev/kvm ] && [ -w /dev/kvm ]; } || die "/dev/kvm is not readable and writable for $(id -un)"
 if [ -x /usr/libexec/qemu-kvm ]; then
   qemu=/usr/libexec/qemu-kvm
 elif command -v qemu-system-x86_64 >/dev/null 2>&1; then
@@ -469,9 +524,11 @@ tools="qemu-img mkfs.vfat mcopy ssh-keygen ssh curl sha256sum ss setsid timeout 
 # plant scripts of a full or variant start when SEAWALL_RANGE_PLANTS names no folder of them. A
 # variant start installs the run's copy of the helper, and --variant-end reuses the run's plant
 # scripts, so --variant-end never needs cargo.
+# A prepared disk holds no helper.
+[ "$prepare" != key ] || tools="sha256sum"
 case $mode in
   all)
-    if [ -z "$helper_var" ] || [ -z "$plants_var" ]; then
+    if { [ -z "$helper_var" ] && [ -z "$prepare" ]; } || [ -z "$plants_var" ]; then
       tools="$tools cargo"
     fi
     ;;
@@ -499,7 +556,7 @@ if has_loader; then
 else
   echo "up.sh: $qemu lists no device loader: a machine can hang after a restart when the UEFI firmware lacks the edk2 fix e4f99a85" >&2
 fi
-for f in "$ovmf_code" "$ovmf_vars" "$boot_unit" "$boot_drop_in" "$ruleset_drop_in" "$provision" "$package_lists"; do
+for f in "$ovmf_code" "$ovmf_vars" "$boot_unit" "$boot_drop_in" "$ruleset_drop_in" "$provision" "$package_lists" "$prepared_script"; do
   [ -r "$f" ] || die "$f is missing"
 done
 for unit in $way_in_units; do
@@ -519,9 +576,12 @@ check_helper() {
 }
 
 # The helper: the binary that SEAWALL_RANGE_HELPER names, or else the amd64 build of this
-# tree, or for a variant the copy of the running range. The build is of both architectures,
-# because only that writes helper/SHA256SUMS.
-if [ "$mode" != all ]; then
+# tree, or for a variant the copy of the running range. A prepared disk gets none. The build is of
+# both architectures, because only that writes helper/SHA256SUMS.
+helper=""
+if [ -n "$prepare" ]; then
+  :
+elif [ "$mode" != all ]; then
   helper=$run/seawall-helper
   [ -f "$helper" ] || die "$run has no copy of the helper"
 elif [ -n "$helper_var" ]; then
@@ -538,7 +598,7 @@ else
     die "the helper build failed"
   helper=$repo/target/helper/seawall-helper-x86_64
 fi
-check_helper "$helper"
+[ -n "$prepare" ] || check_helper "$helper"
 
 # small_file <url>: prints a small published file. A stalled call ends after 60 seconds.
 small_file() {
@@ -647,6 +707,23 @@ fetch_plants() {
   fi
   [ "$(head -n 1 "$3")" = '#!/bin/sh' ] || die "the plant script of $1 does not start with #!/bin/sh: $3"
 }
+
+# shellcheck source=range/prepared.sh
+. "$prepared_script"
+
+if [ "$prepare" = key ]; then
+  scratch=$(mktemp -d "${TMPDIR:-/tmp}/seawall-range-key.XXXXXX") || die "cannot make a folder for the plant scripts"
+  trap 'rm -rf "$scratch"' EXIT
+  trap 'exit 1' HUP INT TERM
+  : >"$scratch/keys"
+  for m in $machines; do
+    fetch_plants "$(get "$m" name)" "" "$scratch/plants.sh"
+    key=$(prepared_key "$m" "$scratch/plants.sh") || die "the key of $(get "$m" name) cannot be made"
+    printf '%s %s\n' "$(get "$m" name)" "$key" >>"$scratch/keys"
+  done
+  sum_of "$scratch/keys" || die "the digest of the keys cannot be made"
+  exit 0
+fi
 
 if [ "$mode" = all ]; then
   [ ! -e "$run" ] || die "$run exists from an earlier run, live or not: run range/down.sh first"
@@ -793,7 +870,16 @@ trap on_exit EXIT
 trap 'exit 1' HUP INT TERM
 umask 077
 
-if [ "$mode" = all ]; then
+if [ "$prepare" = disks ]; then
+  # No key of a run. start_machine makes a host key for each machine, which no later start uses.
+  claim_run
+  for m in $machines; do
+    name=$(get "$m" name)
+    fetch_plants "$name" "" "$run/$name.plants.sh"
+    printf '%s\n' "$name" >>"$run/machines"
+  done
+  get_lists
+elif [ "$mode" = all ]; then
   claim_run
   ssh-keygen -q -t ed25519 -N '' -C seawall-read -f "$run/read_key"
   ssh-keygen -q -t ed25519 -N '' -C seawall-write -f "$run/write_key"
@@ -813,12 +899,35 @@ if [ "$mode" = all ]; then
     fetch_plants "$name" "" "$run/$name.plants.sh"
     printf '%s\n' "$name" >>"$run/machines"
   done
-  get_lists
+  # <name>.prepared marks a machine that starts from its prepared disk.
+  full=""
+  for m in $machines; do
+    name=$(get "$m" name)
+    if [ -z "$prepared_var" ]; then
+      full=yes
+      continue
+    fi
+    fault=$(prepared_fault "$m" "$run/$name.plants.sh") || fault="its check failed"
+    if [ -z "$fault" ]; then
+      : >"$run/$name.prepared"
+      echo "up.sh: $name starts from its prepared disk"
+    elif [ "$prepared_var" = require ]; then
+      die "$name has no prepared disk that fits: $fault"
+    else
+      full=yes
+      echo "up.sh: $name gets the full setup, because it has no prepared disk that fits: $fault"
+    fi
+  done
+  [ -z "$full" ] || get_lists
 elif [ "$mode" = variant ]; then
   # Every script before any machine stops.
   for m in $machines; do
     name=$(get "$m" name)
     fetch_plants "$name" "$variant" "$run/$name.$variant.plants.sh"
+  done
+  # A variant gets the full setup. When its machine started from a prepared disk, no start got the package lists yet.
+  for m in $machines; do
+    [ ! -e "$run/$(get "$m" name).prepared" ] || { get_lists; break; }
   done
 else
   for m in $machines; do
@@ -862,11 +971,13 @@ copy_lists() {
     echo "up.sh: the package lists did not fit or were not found, the machine reads the snapshot archive: $2" >&2
 }
 
-# start_machine <table> <plant script> <log suffix>: writes the machine's seed and disks and
-# starts it. The console and QEMU logs are <stem>.console and <stem>.qemu.log, with the stem of
+# start_machine <table> <plant script> <log suffix> [<phase>]: writes the machine's seed and disks and
+# starts it. The phase is full, the default, for the whole setup, prepare for the setup of a prepared disk, or start for
+# a start from one. The console and QEMU logs are <stem>.console and <stem>.qemu.log, with the stem of
 # log_stem, and <name>.console-file names the console file for wait_ready.
 start_machine() {
   m=$1
+  phase=${4:-full}
   name=$(get "$m" name)
   port=$(get "$m" ssh_port)
   image=$(get "$m" image)
@@ -883,15 +994,17 @@ start_machine() {
     ssh-keygen -q -t ed25519 -N '' -C "$name" -f "$run/$name.host_key"
     printf '[127.0.0.1]:%s %s\n' "$port" "$(cut -d' ' -f1,2 "$run/$name.host_key.pub")" >>"$run/known_hosts"
   fi
-  if [ ! -f "$run/$name.provision.env" ]; then
-    {
-      printf "SEAWALL_ROLE='%s'\n" "$role"
-      printf "SEAWALL_BOOT_KERNEL='%s'\n" "$(get_optional "$m" boot_kernel)"
-      printf "SEAWALL_APT_SNAPSHOT='%s'\n" "$(get "image.$image" apt_snapshot)"
+  # A prepared disk gets no key of a run.
+  {
+    printf "SEAWALL_PHASE='%s'\n" "$phase"
+    printf "SEAWALL_ROLE='%s'\n" "$role"
+    printf "SEAWALL_BOOT_KERNEL='%s'\n" "$(get_optional "$m" boot_kernel)"
+    printf "SEAWALL_APT_SNAPSHOT='%s'\n" "$(get "image.$image" apt_snapshot)"
+    if [ "$phase" != prepare ]; then
       printf "SEAWALL_READ_KEY='%s seawall-read'\n" "$(cut -d' ' -f1,2 "$run/read_key.pub")"
       printf "SEAWALL_WRITE_KEY='%s seawall-write'\n" "$(cut -d' ' -f1,2 "$run/write_key.pub")"
-    } >"$run/$name.provision.env"
-  fi
+    fi
+  } >"$run/$name.provision.env"
 
   {
     echo '#cloud-config'
@@ -908,32 +1021,50 @@ start_machine() {
       echo 'users: []'
     fi
     echo 'ssh_deletekeys: true'
-    echo 'ssh_genkeytypes: []'
-    echo 'ssh_keys:'
-    echo '  ed25519_private: |'
-    sed 's/^/    /' "$run/$name.host_key"
-    echo "  ed25519_public: $(cut -d' ' -f1,2 "$run/$name.host_key.pub")"
-    if [ "$role" != default ]; then
+    if [ "$phase" = full ]; then
+      echo 'ssh_genkeytypes: []'
+      echo 'ssh_keys:'
+      echo '  ed25519_private: |'
+      sed 's/^/    /' "$run/$name.host_key"
+      echo "  ed25519_public: $(cut -d' ' -f1,2 "$run/$name.host_key.pub")"
+    else
+      # cloud-init keeps its user data on the disk, so the key of a prepared disk is not in it.
+      echo 'ssh_genkeytypes: [ed25519]'
+    fi
+    if [ "$role" != default ] || [ "$phase" = prepare ]; then
       echo 'bootcmd:'
+    fi
+    if [ "$phase" = prepare ]; then
+      # Until the end of this boot only. snapd makes a device key at its first start, which is then that of
+      # each later start. The apt jobs of a default machine would change its packages.
+      echo '  - [sh, -c, "systemctl mask --runtime --now snapd.socket snapd.service snapd.seeded.service apt-daily.timer apt-daily-upgrade.timer || true"]'
+    fi
+    if [ "$role" != default ]; then
       echo '  - [sh, -c, "systemctl stop apt-daily.timer apt-daily-upgrade.timer unattended-upgrades.service || true; systemctl mask apt-daily.timer apt-daily-upgrade.timer unattended-upgrades.service || true"]'
     fi
-    echo 'write_files:'
-    # The helper binary and the plant script do not go here. They go on the seed as files of
-    # their own, below.
-    write_file provision.sh 0700 "$provision"
-    write_file provision.env 0600 "$run/$name.provision.env"
-    write_file approvers 0644 "$run/approvers.target"
-    for unit in $way_in_units; do
-      write_file "$unit" 0644 "$repo/helper/$unit"
-    done
-    write_file seawall-firewall.service 0644 "$boot_unit"
-    write_file nftables-seawall.conf 0644 "$boot_drop_in"
-    write_file nftables-seawall-ruleset.conf 0644 "$ruleset_drop_in"
-    echo 'runcmd:'
-    echo '  - [/var/lib/seawall-range/provision.sh]'
+    # A prepared disk has these files already, and a unit on it runs the script.
+    if [ "$phase" != start ]; then
+      echo 'write_files:'
+      # The helper binary and the plant script do not go here. They go on the seed as files of
+      # their own, below.
+      write_file provision.sh 0700 "$provision"
+      write_file provision.env 0600 "$run/$name.provision.env"
+      [ "$phase" = prepare ] || write_file approvers 0644 "$run/approvers.target"
+      for unit in $way_in_units; do
+        write_file "$unit" 0644 "$repo/helper/$unit"
+      done
+      write_file seawall-firewall.service 0644 "$boot_unit"
+      write_file nftables-seawall.conf 0644 "$boot_drop_in"
+      write_file nftables-seawall-ruleset.conf 0644 "$ruleset_drop_in"
+      echo 'runcmd:'
+      echo '  - [/var/lib/seawall-range/provision.sh]'
+    fi
   } >"$run/$name.user-data"
-  # A new instance id on each start, so that cloud-init runs on the fresh disk.
-  printf 'instance-id: seawall-range-%s-%s\nlocal-hostname: %s\n' "$name" "$(date +%s)" "$name" >"$run/$name.meta-data"
+  # A new instance id on each start, so that cloud-init runs on the fresh disk. A prepared disk keeps its id, so
+  # that cloud-init takes the start from it for one more boot of the same machine and sets up nothing again.
+  instance=$(date +%s)
+  [ "$phase" = full ] || instance=prepared
+  printf 'instance-id: seawall-range-%s-%s\nlocal-hostname: %s\n' "$name" "$instance" "$name" >"$run/$name.meta-data"
 
   # A 64 MiB seed, with room for the helper binary and the package lists. The lists go last, so that a
   # full seed never costs a file that the machine needs. A restart gets fresh disks and a fresh copy
@@ -942,12 +1073,27 @@ start_machine() {
   mkfs.vfat -n CIDATA -C "$run/$name.seed.img" 65536 >/dev/null
   mcopy -i "$run/$name.seed.img" "$run/$name.user-data" ::user-data
   mcopy -i "$run/$name.seed.img" "$run/$name.meta-data" ::meta-data
-  mcopy -i "$run/$name.seed.img" "$helper" ::seawall-helper
+  [ "$phase" = prepare ] || mcopy -i "$run/$name.seed.img" "$helper" ::seawall-helper
   mcopy -i "$run/$name.seed.img" "$2" ::plants.sh
+  if [ "$phase" != full ]; then
+    mcopy -i "$run/$name.seed.img" "$run/$name.host_key" ::host_key
+    mcopy -i "$run/$name.seed.img" "$run/$name.host_key.pub" ::host_key.pub
+  fi
+  if [ "$phase" = start ]; then
+    mcopy -i "$run/$name.seed.img" "$run/$name.provision.env" ::start.env
+    mcopy -i "$run/$name.seed.img" "$run/approvers.target" ::approvers
+  fi
   lists=$(lists_name "$m")
-  [ -z "$lists" ] || copy_lists "$run/$name.seed.img" "$dir/package-lists/$lists"
+  [ -z "$lists" ] || [ "$phase" = start ] || copy_lists "$run/$name.seed.img" "$dir/package-lists/$lists"
   cp "$ovmf_vars" "$run/$name.vars.fd"
-  qemu-img create -q -f qcow2 -F qcow2 -b "$(image_file "$image")" "$run/$name.qcow2" "${disk}G"
+  # The disk of --prepare gives freed blocks back, so that a deleted key does not stay in the file.
+  discard=""
+  if [ "$phase" = start ]; then
+    qemu-img create -q -f qcow2 -F qcow2 -b "$dir/prepared/$name.qcow2" "$run/$name.qcow2"
+  else
+    [ "$phase" = full ] || discard=",discard=unmap,detect-zeroes=unmap"
+    qemu-img create -q -f qcow2 -F qcow2 -b "$(image_file "$image")" "$run/$name.qcow2" "${disk}G"
+  fi
   qemu_log=$logs.qemu.log
   # The positional parameters become the extra QEMU arguments: the loader devices and the second disk.
   set --
@@ -961,8 +1107,14 @@ start_machine() {
   fi
   if [ "$(get_optional "$m" second_disk)" = true ]; then
     # A sparse file. The action second_disk of the plant script finds the disk by its serial.
-    qemu-img create -q -f raw "$run/$name.disk2.img" 4G
-    set -- "$@" -drive "if=none,id=disk2,format=raw,file=$run/$name.disk2.img" \
+    disk2_format=raw
+    if [ "$phase" = start ]; then
+      disk2_format=qcow2
+      qemu-img create -q -f qcow2 -F qcow2 -b "$dir/prepared/$name.disk2.qcow2" "$run/$name.disk2.img"
+    else
+      qemu-img create -q -f raw "$run/$name.disk2.img" 4G
+    fi
+    set -- "$@" -drive "if=none,id=disk2,format=$disk2_format,file=$run/$name.disk2.img$discard" \
       -device "virtio-blk-pci,drive=disk2,serial=seawall-disk2"
   fi
   printf '%s\n' "$console" >"$run/$name.console-file"
@@ -977,7 +1129,7 @@ start_machine() {
     -pidfile "$run/$name.pid" \
     -drive "if=pflash,format=raw,unit=0,readonly=on,file=$ovmf_code" \
     -drive "if=pflash,format=raw,unit=1,file=$run/$name.vars.fd" \
-    -drive "if=virtio,format=qcow2,file=$run/$name.qcow2" \
+    -drive "if=virtio,format=qcow2,file=$run/$name.qcow2$discard" \
     -drive "if=virtio,format=raw,file=$run/$name.seed.img" \
     "$@" \
     -netdev "user,id=net0,$forwards" \
@@ -1041,11 +1193,12 @@ slowest_step() {
 }
 
 # provision_output <console>: the last 20 lines that cloud-init, and so provision.sh with its apt calls, wrote to
-# the console, without the lines of systemd around them. After a reboot into a boot_kernel, a systemd unit runs
+# the console, without the lines of systemd around them. On a prepared disk, the units of provision.sh write there
+# under the name seawall-range. After a reboot into a boot_kernel, a systemd unit runs
 # the script, and its output is in the journal only.
 provision_output() {
   { cat "$1" 2>/dev/null || true; } | tr -d '\r' | LC_ALL=C awk '
-    /cloud-init\[[0-9]+\]: / { sub(/^.*cloud-init\[[0-9]+\]: /, ""); line[n++ % 20] = $0 }
+    /(cloud-init|seawall-range)\[[0-9]+\]: / { sub(/^.*(cloud-init|seawall-range)\[[0-9]+\]: /, ""); line[n++ % 20] = $0 }
     END { for (i = (n > 20 ? n - 20 : 0); i < n; i++) print "  " line[i % 20] }'
 }
 
@@ -1068,6 +1221,61 @@ disk_mib() {
     END { print (mib == "" ? "-" : mib) }'
 }
 
+# check_provision <name>: ends the start when the provision script of the machine failed.
+check_provision() {
+  console=$(cat "$run/$1.console-file")
+  if grep -q 'seawall-range: provision failed' "$console" 2>/dev/null; then
+    steps=$(step_report "$console" "$(cat "$run/$1.started")" "$(elapsed "$1")")
+    steps=${steps##*, }
+    echo "up.sh: the last output of provision.sh on $1:" >&2
+    provision_output "$console" >&2
+    die "$1: the provision script failed in the step ${steps%% *}, see ${console##*/} in $dir/logs/"
+  fi
+}
+
+# late <tables>: ends the start with the slowest step of each machine that is not ready in time.
+late() {
+  for m in $1; do
+    name=$(get "$m" name)
+    steps=$(step_report "$(cat "$run/$name.console-file")" "$(cat "$run/$name.started")" "$(elapsed "$name")")
+    echo "up.sh: $name not ready, the slowest step is $(slowest_step "$steps"): $steps" >&2
+    echo "up.sh: the last output of provision.sh on $name:" >&2
+    provision_output "$(cat "$run/$name.console-file")" >&2
+  done
+  die "not every machine was ready within $wait_s seconds"
+}
+
+# wait_sealed <tables>: waits until each machine of --prepare has sealed its disk and has shut down, at most
+# SEAWALL_RANGE_TIMEOUT seconds. A machine that ends in another way left a disk that nobody may use.
+wait_sealed() {
+  deadline=$(($(date +%s) + wait_s))
+  pending=$1
+  while :; do
+    next=""
+    for m in $pending; do
+      name=$(get "$m" name)
+      check_provision "$name"
+      pid=$(cat "$run/$name.pid" 2>/dev/null || true)
+      if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then
+        next="$next $m"
+        continue
+      fi
+      # The launcher is a child of this shell, and its exit code is that of QEMU.
+      ended=0
+      wait "$(cat "$run/$name.launcher.pid")" || ended=$?
+      [ "$ended" = 0 ] || die "$name: QEMU ended with $ended, see the QEMU log of ${console##*/} in $dir/logs/"
+      grep -q 'seawall-range: disk sealed' "$console" ||
+        die "$name: the machine stopped before its disk was sealed, see ${console##*/} in $dir/logs/"
+      took=$(elapsed "$name")
+      echo "up.sh: $name is sealed after $took seconds: $(step_report "$console" "$(cat "$run/$name.started")" "$took" ready)"
+    done
+    pending=$next
+    [ -n "$pending" ] || break
+    [ "$(date +%s)" -lt "$deadline" ] || late "$pending"
+    sleep 5
+  done
+}
+
 # wait_ready <tables>: waits for the machines, at most SEAWALL_RANGE_TIMEOUT seconds.
 wait_ready() {
   deadline=$(($(date +%s) + wait_s))
@@ -1077,14 +1285,7 @@ wait_ready() {
     for m in $pending; do
       name=$(get "$m" name)
       port=$(get "$m" ssh_port)
-      console=$(cat "$run/$name.console-file")
-      if grep -q 'seawall-range: provision failed' "$console" 2>/dev/null; then
-        steps=$(step_report "$console" "$(cat "$run/$name.started")" "$(elapsed "$name")")
-        steps=${steps##*, }
-        echo "up.sh: the last output of provision.sh on $name:" >&2
-        provision_output "$console" >&2
-        die "$name: the provision script failed in the step ${steps%% *}, see ${console##*/} in $dir/logs/"
-      fi
+      check_provision "$name"
       pid=$(cat "$run/$name.pid" 2>/dev/null || true)
       if [ -z "$pid" ] || ! kill -0 "$pid" 2>/dev/null; then
         die "$name: qemu-kvm is no longer running, see the QEMU log of ${console##*/} in $dir/logs/"
@@ -1104,16 +1305,7 @@ wait_ready() {
     done
     pending=$next
     [ -n "$pending" ] || break
-    if [ "$(date +%s)" -ge "$deadline" ]; then
-      for m in $pending; do
-        name=$(get "$m" name)
-        steps=$(step_report "$(cat "$run/$name.console-file")" "$(cat "$run/$name.started")" "$(elapsed "$name")")
-        echo "up.sh: $name not ready, the slowest step is $(slowest_step "$steps"): $steps" >&2
-        echo "up.sh: the last output of provision.sh on $name:" >&2
-        provision_output "$(cat "$run/$name.console-file")" >&2
-      done
-      die "not every machine was ready within $wait_s seconds"
-    fi
+    [ "$(date +%s)" -lt "$deadline" ] || late "$pending"
     sleep 5
   done
 }
@@ -1127,10 +1319,26 @@ restart() {
   start_machine "$@"
 }
 
+if [ "$prepare" = disks ]; then
+  for m in $machines; do
+    start_machine "$m" "$run/$(get "$m" name).plants.sh" "" prepare
+  done
+  wait_sealed "$machines"
+  for m in $machines; do
+    store_prepared "$m" "$run/$(get "$m" name).plants.sh"
+  done
+  SEAWALL_RANGE_DIR=$dir "$here/down.sh"
+  echo "up.sh: the prepared disks are in $dir/prepared/"
+  exit 0
+fi
+
 case "$mode" in
   all)
     for m in $machines; do
-      start_machine "$m" "$run/$(get "$m" name).plants.sh" ""
+      name=$(get "$m" name)
+      phase=full
+      [ ! -e "$run/$name.prepared" ] || phase=start
+      start_machine "$m" "$run/$name.plants.sh" "" "$phase"
     done
     wait_ready "$machines"
     ;;
@@ -1148,7 +1356,10 @@ case "$mode" in
     ;;
   end)
     for m in $machines; do
-      restart "$m" "$run/$(get "$m" name).plants.sh" ".base"
+      name=$(get "$m" name)
+      phase=full
+      [ ! -e "$run/$name.prepared" ] || phase=start
+      restart "$m" "$run/$name.plants.sh" ".base" "$phase"
     done
     wait_ready "$machines"
     for m in $machines; do
