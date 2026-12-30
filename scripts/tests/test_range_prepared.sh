@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # Tests the prepared disks of the range: their key, the checks before a start uses one, the scan before one is stored,
-# what goes on the seed of each phase, and the seal of range/provision.sh. It takes the
+# what goes on the seed of each phase, the seal of range/provision.sh, and the workflow range-disks.yml. It takes the
 # functions out of the scripts and runs them with sh and stub programs, so it starts no virtual machine.
 #
-# check.sh runs this test when one of these changes: range/up.sh range/prepared.sh range/provision.sh range/package-lists.sh range/machines.toml helper/ crates/library-tool/tests/expected/
+# check.sh runs this test when one of these changes: range/up.sh range/prepared.sh range/provision.sh range/package-lists.sh range/machines.toml helper/ .github/ crates/library-tool/tests/expected/
 # shellcheck disable=SC2016
 set -uo pipefail
 
@@ -399,6 +399,42 @@ same "a search that finds nothing" "$(BEFORE=': >"$ROOT/etc/ssh/ssh_host_ed25519
 for name in left below helper blind; do
   [ ! -s "$work/$name/dev/ttyS0" ] || fail "$name: the disk counts as sealed"
 done
+
+# --- The workflows -------------------------------------------------------------------------------------------------
+
+disks="$(grep -vE '^ *#' "$root/.github/workflows/range-disks.yml")"
+integration="$(grep -vE '^ *#' "$root/.github/workflows/integration.yml")"
+block() { awk -v key="$1:" '$0 == key { on = 1; next } on && /^[^ ]/ { on = 0 } on && NF' <<<"$disks"; }
+line() { grep -qxF -- "$2" <<<"$1" || fail "workflow: no line '$2'"; }
+same "range-disks: triggers" "$(block on)" '  push:
+    branches: [main]
+  schedule:
+    - cron: "23 5 * * *"
+  workflow_dispatch:'
+same "range-disks: rights" "$(grep -A2 'permissions:' <<<"$disks" | grep -v '^$')" $'permissions:\n  contents: read'
+same "range-disks: tokens" "$(grep -E 'GH_TOKEN|github\.token|secrets\.' <<<"$disks")" ""
+line "$disks" "    if: github.ref == 'refs/heads/main'"
+line "$disks" '          SEAWALL_RANGE_PREPARED: require'
+line "$disks" '    shell: bash'
+! grep -q 'continue-on-error' <<<"$disks" || fail "range-disks: continue-on-error hides a failure"
+same "range-disks: checkouts without the token" "$(grep -c 'persist-credentials: false' <<<"$disks")" \
+  "$(grep -c 'uses: actions/checkout@' <<<"$disks")"
+same "actions without a pin" "$(printf '%s\n' "$disks" "$integration" | grep -E '^ *(- )?uses: actions/' | grep -Ev '@[0-9a-f]{40} # v')" ""
+same "range-disks: the order of the steps" "$(grep -oE '(up\.sh --prepare |check-integration\.sh ""|cache/save)' <<<"$disks" | tr '\n' ';')" \
+  'up.sh --prepare ;check-integration.sh "";cache/save;'
+limits="$(sed -n 's/^        timeout-minutes: //p' <<<"$disks")"
+same "range-disks: limits of the steps" "$(grep -c . <<<"$limits")" "$(grep -c '^      - ' <<<"$disks")"
+[ "$(awk '{ sum += $1 } END { print sum }' <<<"$limits")" -lt "$(sed -n 's/^    timeout-minutes: //p' <<<"$disks")" ] ||
+  fail "range-disks: the steps take more minutes than the job has"
+for pin in RUSTUP_VERSION RUSTUP_SHA256; do
+  same "range-disks: $pin" "$(sed -n "s/^      $pin: //p" <<<"$disks")" "$(sed -n "s/^  $pin: //p" <<<"$integration")"
+done
+# Every distribution is in one job.
+same "range-disks: the distributions" \
+  "$(sed -n 's/^            distributions: //p' <<<"$disks" | tr ',' '\n' | sort | tr '\n' ' ')" \
+  "$(sed -n 's/^distribution = "\(.*\)"$/\1/p' "$root/range/machines.toml" | tr ' ' - | sort -u | tr '\n' ' ')"
+# Only range-disks.yml saves disks.
+same "workflows that save a cache" "$(grep -rlE 'actions/cache(/save)?@' "$root/.github" | sed 's|.*/||' | tr '\n' ' ')" "range-disks.yml "
 
 [ "$failures" -eq 0 ] || exit 1
 echo "test_range_prepared: PASS"

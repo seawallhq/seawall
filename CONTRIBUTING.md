@@ -287,6 +287,7 @@ SEAWALL_CHECK_FRESH=true scripts/check.sh
 | --- | --- | --- | --- |
 | [advisory-feeds.yml](.github/workflows/advisory-feeds.yml) | Monday, 05:23 UTC | Downloads the live security feeds of Debian and Ubuntu, converts them with `seawall-fetch`, and prints the number of entries and the file size of each release | Opens the issue "Advisory feed changed", or adds a comment to the open one |
 | [daily.yml](.github/workflows/daily.yml) | Every day, 03:41 UTC | Runs `scripts/check.sh` and the range tests in full, with the tests that a pull request leaves out. It also runs the four jobs of [copies.yml](.github/workflows/copies.yml). It builds nothing on macOS | GitHub sends a mail to the person who last changed the time of the schedule |
+| [range-disks.yml](.github/workflows/range-disks.yml) | Every day, 05:23 UTC, and each push to `main` | Makes the prepared disks of the range machines, tests them and saves them in the cache, when the cache has none for the current files | GitHub sends a mail. The range tests go on with the full setup of the machines |
 | [drift.yml](.github/workflows/drift.yml) | Wednesday, 12:17 UTC | Starts the default machines from the newest daily cloud images, and compares the state of every check with [checks-library/expected/](checks-library/expected/) | Opens the issue "Distribution drift", or adds a comment to the open one |
 
 No pull request waits for a scheduled job. `advisory-feeds.yml` and `drift.yml` never close their issues. Close an issue by hand after the fix, so that the next failure opens a new one.

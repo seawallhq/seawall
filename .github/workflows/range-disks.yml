@@ -1,0 +1,166 @@
+# range-disks: makes the prepared disks of the range machines and stores them in the cache of GitHub Actions, where the
+# legs of integration.yml find them. range/README.md, "Prepared disks", describes them, and AGENTS.md, "Build and
+# test", this workflow.
+#
+# Each job makes the digest of everything that can change its disks. When the cache has an entry with that digest, the
+# job ends after about a minute. Else it runs the full setup of its six machines, seals and stores their disks, and
+# starts the machines from them. It saves the disks only when the cases that read every check find each machine as they
+# find one after a full setup.
+#
+# Only this workflow writes these entries, and only from main. GitHub gives an entry of main to each branch, pull
+# request and entry of the merge queue, and an entry of any other ref to that ref alone. The workflow starts on no pull
+# request and in no merge queue. It has a read-only token and no secret. The repository is public, so anybody can read
+# the disks: they hold no key of a run.
+#
+# The daily run and a release use no prepared disk, so they test the full setup.
+name: range-disks
+
+on:
+  push:
+    branches: [main]
+  schedule:
+    # Every day, 05:23 UTC. GitHub removes an entry when the cache is full, and the runner image gets a new QEMU, which
+    # is a part of the digest.
+    - cron: "23 5 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# One run at a time, so that two runs never make the same disks. GitHub keeps one waiting run, the newest.
+concurrency:
+  group: range-disks-${{ github.ref }}
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  disks:
+    name: disks (${{ matrix.leg }})
+    # A person can start the workflow on another branch.
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 130
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - leg: newest
+            distributions: debian-13,ubuntu-24.04
+          - leg: older
+            distributions: debian-12,ubuntu-22.04
+    env:
+      # The rustup pin of integration.yml. scripts/tests/test_range_prepared.sh compares the two.
+      RUSTUP_VERSION: 1.29.4
+      RUSTUP_SHA256: dd881cd289f588cae10e098b675fe77e2dc66cba7246a2ef2381f33a0f363c13
+      # The UEFI firmware of Ubuntu's ovmf package. range/up.sh defaults to the paths of RHEL.
+      SEAWALL_RANGE_OVMF_CODE: /usr/share/OVMF/OVMF_CODE_4M.fd
+      SEAWALL_RANGE_OVMF_VARS: /usr/share/OVMF/OVMF_VARS_4M.fd
+      DISTRIBUTIONS: ${{ matrix.distributions }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        timeout-minutes: 3
+        with:
+          persist-credentials: false
+
+      # The packages of integration.yml, because the version of QEMU and the firmware are parts of the digest.
+      - name: Install system packages
+        timeout-minutes: 8
+        run: |
+          sudo apt-get update
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+            qemu-system-x86 qemu-utils ovmf dosfstools mtools
+          dpkg-query -W qemu-system-x86 qemu-utils ovmf dosfstools mtools
+
+      # The committed plant scripts are those that up.sh writes: a test of crates/library-tool compares them.
+      - name: Make the digest of the disks
+        id: disks
+        timeout-minutes: 2
+        env:
+          SEAWALL_RANGE_DIR: ${{ runner.temp }}/seawall-range
+          SEAWALL_RANGE_PLANTS: ${{ github.workspace }}/crates/library-tool/tests/expected
+        run: |
+          digest="$(range/up.sh --prepared-key --distribution "$DISTRIBUTIONS")"
+          echo "key=range-disks-$digest" | tee -a "$GITHUB_OUTPUT"
+
+      - name: Look for the disks in the cache
+        id: cache
+        timeout-minutes: 3
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/seawall-range/prepared
+          key: ${{ steps.disks.outputs.key }}
+          lookup-only: true
+
+      - name: Enable KVM
+        if: steps.cache.outputs.cache-hit != 'true'
+        timeout-minutes: 1
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' |
+            sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          ls -l /dev/kvm
+
+      - name: Install Rust
+        if: steps.cache.outputs.cache-hit != 'true'
+        timeout-minutes: 4
+        run: |
+          dir="${RUNNER_TEMP}/rustup"
+          mkdir -p "$dir"
+          curl -fsSL --proto '=https' --tlsv1.2 --retry 5 --retry-all-errors --connect-timeout 20 \
+            -o "$dir/rustup-init" \
+            "https://static.rust-lang.org/rustup/archive/${RUSTUP_VERSION}/x86_64-unknown-linux-gnu/rustup-init"
+          echo "${RUSTUP_SHA256}  $dir/rustup-init" | sha256sum -c -
+          chmod +x "$dir/rustup-init"
+          "$dir/rustup-init" -y --no-modify-path --default-toolchain none
+          echo "${HOME}/.cargo/bin" >> "$GITHUB_PATH"
+          # Installs the channel, components and targets of rust-toolchain.toml.
+          "${HOME}/.cargo/bin/rustup" toolchain install
+          "${HOME}/.cargo/bin/rustc" --version
+
+      - name: Prepare and store the disks
+        if: steps.cache.outputs.cache-hit != 'true'
+        timeout-minutes: 40
+        env:
+          SEAWALL_RANGE_DIR: ${{ runner.temp }}/seawall-range
+        run: |
+          range/up.sh --prepare --distribution "$DISTRIBUTIONS"
+          ls -l "$SEAWALL_RANGE_DIR/prepared"
+
+      # Every machine must start from its disk, and each check must read what it reads after a full setup.
+      - name: Test the machines of the disks
+        if: steps.cache.outputs.cache-hit != 'true'
+        timeout-minutes: 50
+        env:
+          SEAWALL_RANGE_DIR: ${{ runner.temp }}/seawall-range
+          SEAWALL_RANGE_PREPARED: require
+          SEAWALL_INTEGRATION_PART: machines
+          SEAWALL_INTEGRATION_DISTRIBUTIONS: ${{ matrix.distributions }}
+          SEAWALL_INTEGRATION_GROUP: checks
+          SEAWALL_INTEGRATION_CASES: build,full-check,clean-target,detect,default-expected
+        run: |
+          scripts/check-integration.sh "" 2>&1 | tee "$RUNNER_TEMP/check-integration.log"
+          test "$(tail -n 1 "$RUNNER_TEMP/check-integration.log")" = "check-integration.sh: PASS range"
+
+      - name: Save the disks
+        if: steps.cache.outputs.cache-hit != 'true'
+        timeout-minutes: 10
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/seawall-range/prepared
+          key: ${{ steps.disks.outputs.key }}
+
+      - name: Print the consoles of the machines
+        if: failure()
+        timeout-minutes: 1
+        env:
+          SEAWALL_RANGE_DIR: ${{ runner.temp }}/seawall-range
+        run: |
+          for log in "$SEAWALL_RANGE_DIR"/logs/*; do
+            [ -f "$log" ] || continue
+            echo "--- ${log##*/}, the last 50 lines"
+            tail -n 50 "$log"
+          done
