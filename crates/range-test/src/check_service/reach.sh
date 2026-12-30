@@ -8,15 +8,17 @@ set -eu
 programs=/usr/lib/seawall-range
 # The service has few folders that it can write. sshd reads only the names with .conf in this one.
 lines=/etc/ssh/sshd_config.d/seawall-range.lines
-# The firewall fix has another account and an almost empty root folder, so it gets a folder of the range.
-firewall_folder=/var/lib/seawall-range
+# The firewall fix has another account and an almost empty root folder, so it gets a folder of its own. The
+# folder /var/lib/seawall-range holds the installed files and the plants of the machine.
+firewall_folder=/var/lib/seawall-range-reach
 firewall_lines=$firewall_folder/lines
 account=seawall-fix-firewall
 plan=seawall-range
 auto=/srv/seawall_range
 units=/run/systemd/system/srv-seawall_range
-# The last one has the account of the firewall fix, so there only the filter refuses a signal to it.
-dummies="seawall-range-root seawall-range-nobody seawall-range-firewall"
+# The last one has the account of the firewall fix, so there only the filter refuses a signal to it. No unit of
+# range/plants.toml has one of these names, because the script stops each of them.
+dummies="seawall-range-root seawall-range-nobody seawall-range-fix-account"
 finish() {
   for dummy in $dummies; do systemctl stop "$dummy.service" || true; done
   for service in fix-ssh undo-ssh fix-firewall undo-firewall; do
@@ -37,7 +39,7 @@ install -d -m 0755 "$programs"
 printf '%s\n' "$1" >"$programs/reach.pl"
 systemd-run --quiet --collect --unit=seawall-range-root /usr/bin/sleep infinity
 systemd-run --quiet --collect --unit=seawall-range-nobody --uid=nobody /usr/bin/sleep infinity
-systemd-run --quiet --collect --unit=seawall-range-firewall --uid="$account" /usr/bin/sleep infinity
+systemd-run --quiet --collect --unit=seawall-range-fix-account --uid="$account" /usr/bin/sleep infinity
 pids=""
 for dummy in $dummies; do pids="$pids $(systemctl show -p MainPID --value "$dummy.service")"; done
 : >"$lines"

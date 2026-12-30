@@ -787,9 +787,11 @@ It then removes the files of that kind whose `not-after` passed more than a day 
 The result of the claim counts only after the base design's refusal of a plan id with a saved state or a loaded timer, which exits 3.
 For `firewall_restrict_port`, an `apply` by hand then waits for the lock of the table files ("The firewall boot unit").
 It keeps the first lock during that wait and reads the clock once more after it.
-The service of the firewall fix has both locks before it reads the block.
 It refuses a block whose `not-after` has passed by then with `plan_expired`.
 The plan is used by then, so a wait that ends or a lock file that cannot be opened exits 1 with no second claim.
+The service of the firewall fix has both locks before it reads the block.
+So a block that expired during the wait of the service stays unused.
+When the service cannot open the lock file of the table files, `apply` exits 1 after the claim too.
 The precondition of the step type comes after that, so a precondition that fails leaves a used plan.
 The gateway records such an `apply` as `failed` once it has read that the nonce is used, and no copy of the block can run after it.
 A refusal before the lock leaves no nonce file, so the same signed plan can come again.

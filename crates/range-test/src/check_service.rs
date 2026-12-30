@@ -901,6 +901,31 @@ mod tests {
         }
     }
 
+    /// The fault: a script stops a unit or removes a folder that a plant made, such as the firewall of a clean
+    /// machine or the files of the planted web server.
+    #[test]
+    fn no_script_takes_a_unit_or_a_folder_of_the_plants() {
+        let in_name = |c: char| c.is_ascii_alphanumeric() || "-_./@".contains(c);
+        // A comment can name what the script leaves alone.
+        let words = |text: &'static str| {
+            let lines = text.lines().filter(|line| !line.starts_with('#'));
+            lines.flat_map(move |line| line.split(move |c| !in_name(c)))
+        };
+        let plants = include_str!("../../../range/plants.toml");
+        for script in [REFUSALS_SCRIPT, REACH_SCRIPT, ATTACK_SCRIPT, BACK_SCRIPT] {
+            for word in words(script).filter(|word| word.contains("seawall-range")) {
+                let unit = format!("{}.service", word.trim_end_matches(".service"));
+                let below = format!("{word}/");
+                let taken = |planted: &&str| {
+                    let name = planted.rsplit('/').next();
+                    let path = word.starts_with('/') && *planted == word;
+                    path || planted.starts_with(&below) || name == Some(unit.as_str())
+                };
+                assert_eq!(words(plants).find(taken), None, "{word}");
+            }
+        }
+    }
+
     /// The fault: a fact without a comparison, or a planted file whose value nothing reads.
     #[test]
     fn the_batch_has_every_fact() {

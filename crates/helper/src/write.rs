@@ -8207,37 +8207,51 @@ mod tests {
     /// more: a refused `confirm` hides that no timer guards the step, or that a `reverse` failed.
     #[test]
     fn a_false_firewall_state_confirms_no_other_fix() {
-        let (args, _) = firewall_block();
-        let block = |plan: &str| protocol::plan_block::PlanBlock {
+        let block = |plan: &str, args: [&str; 2]| protocol::plan_block::PlanBlock {
             step: StepType::FirewallRestrictPort,
-            args: args.clone(),
+            args: words(&args),
             plan_id: plan.to_string(),
             ..testing::block(Some(300))
         };
-        let by = |plan: &str, key| testing::input(&testing::with_recipe(block(plan)), key);
+        let by =
+            |plan: &str, args, key| testing::input(&testing::with_recipe(block(plan, args)), key);
+        let saved = ["22", "10.0.0.1"];
         let refused = |why: &str| format!("its signed block is refused: {why}");
         let none = "it has no signed block";
         let failed = ". A reverse of p1 failed, so the target can be changed";
         for (made_up, marked, timer, why) in [
-            (None, false, "not-found", format!("{none}{NO_TIMER}")),
-            (None, false, "loaded", none.to_string()),
-            (None, true, "not-found", format!("{none}{failed}{NO_TIMER}")),
+            (None, false, (0, "not-found"), format!("{none}{NO_TIMER}")),
+            // systemd does not say whether the timer is there.
+            (None, false, (1, ""), format!("{none}{NO_TIMER}")),
+            (
+                None,
+                true,
+                (0, "not-found"),
+                format!("{none}{failed}{NO_TIMER}"),
+            ),
             (
                 Some(signed(Some(300))),
                 false,
-                "loaded",
+                (0, "loaded"),
                 refused("plan_mismatch"),
             ),
             (
-                Some(by("p2", testing::APPROVER)),
+                Some(by("p2", saved, testing::APPROVER)),
                 false,
-                "loaded",
+                (0, "loaded"),
+                refused("plan_mismatch"),
+            ),
+            // An approver signed this plan with another address than the step file has.
+            (
+                Some(by(P, ["22", "10.0.0.2"], testing::APPROVER)),
+                false,
+                (0, "loaded"),
                 refused("plan_mismatch"),
             ),
             (
-                Some(by(P, testing::APPROVER + 1)),
+                Some(by(P, saved, testing::APPROVER + 1)),
                 false,
-                "loaded",
+                (0, "loaded"),
                 refused("key_unknown"),
             ),
         ] {
@@ -8249,7 +8263,7 @@ mod tests {
             let fake = fake
                 .with_saved(&FW_SAVED)
                 .with_tables(&[])
-                .reply(LOAD_UNDO_TIMER, &[(0, timer)]);
+                .reply(LOAD_UNDO_TIMER, &[timer]);
             let folder = fake.kind(Kind::Firewall).join(P);
             std::fs::remove_file(folder.join("block")).unwrap();
             if let Some(made_up) = made_up {
