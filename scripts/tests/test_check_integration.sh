@@ -967,8 +967,13 @@ whole_range() {
     failures=$((failures + 1))
   fi
 }
+# With a list, the range test runs setup and feed-service at the same time. So each leg with machines of these two events
+# has one, and no leg of another event has. whole_range fails for a leg without a list here, and for one with a list there.
+every_case="$(cut -s -d ' ' -f 2- <<<"$range_parts")"
+plan "the legs of the merge queue" yes heavy "$every" "$head" EVENT_NAME=merge_group
+whole_range merge_group "$every_case" 60
 plan "the legs of a pull request" yes heavy "$every" "$head"
-whole_range pull_request "$(cut -s -d ' ' -f 2- <<<"$range_parts")" 60
+whole_range pull_request "$every_case" 60
 want_parts=build
 plan "a change of the case build only" yes heavy newest-gateway,older-gateway "$(commit_on "$main_2" scripts/x.sh)" \
   BEFORE_SHA= PICKED=build
@@ -978,7 +983,8 @@ if ! jq -e 'all(.[]; .cases == "build")' "$tmp/legs" >/dev/null; then
 fi
 # A table of the script that has a case in no leg, or in two. The plan fails, and so does the result, although the legs
 # are those of the table.
-for wrong in 's/ by-hand / /' 's/^reload planted /&by-hand /'; do
+for wrong in 's/ by-hand / /' 's/^reload planted /&by-hand /' 's/ firewall-reads / /' \
+  's/^restarts planted /&firewall-reads /' 's/ firewall-load-tables//' 's/^restarts planted /&firewall-load-tables /'; do
   git -C "$planned" checkout -q --detach "$head" || exit 1
   sed "/^range_legs='/,/'\$/$wrong" "$root/scripts/check-integration.sh" >"$planned/scripts/check-integration.sh"
   if git -C "$planned" diff --quiet; then
@@ -998,8 +1004,11 @@ for wrong in 's/ by-hand / /' 's/^reload planted /&by-hand /'; do
   fi
   git -C "$planned" checkout -q -- scripts/check-integration.sh || exit 1
 done
-plan "a schedule" yes "every leg, for the event schedule" "$undivided" "$main_2" EVENT_NAME=schedule BASE_SHA= HEAD_SHA= BEFORE_SHA=
-whole_range schedule every 90
+# The daily run, a run by hand and the run of a release, whose event is the push of the tag.
+for event in schedule workflow_dispatch push; do
+  plan "the event $event" yes "every leg, for the event $event" "$undivided" "$main_2" EVENT_NAME=$event BASE_SHA= HEAD_SHA= BEFORE_SHA=
+  whole_range $event every 90
+done
 plan "a light change" no light "$every" "$(commit_on "$main_2" docs/a.txt README.md)" BEFORE_SHA=
 plan "a light change in the merge queue" yes heavy "$every" "$(commit_on "$main_2" README.md)" EVENT_NAME=merge_group
 want_parts=build,feed-service
@@ -1126,6 +1135,28 @@ leg() {
 leg machines debian-12,debian-13 build,setup "part=machines distributions=debian-12,debian-13 cases=build,setup"
 leg machines debian-12,debian-13 "" "part=machines distributions=debian-12,debian-13 cases=unset"
 leg domain "" "" "part=domain distributions=unset cases=unset"
+
+# The names of the jobs that --whole-pass, the carry and scripts/merge.sh read, each once in its workflow. A job without
+# the key name has the name of its key.
+while IFS='|' read -r file line; do
+  if [ "$(grep -cxF -- "$line" "$root/.github/workflows/$file")" != 1 ]; then
+    echo "FAIL: $file has the line '$line' not exactly once"
+    failures=$((failures + 1))
+  fi
+done <<'EOF'
+ci.yml|  check:
+ci.yml|    name: every step passed on ${{ needs.check.outputs.tree }}
+integration.yml|  plan:
+integration.yml|    name: range (${{ matrix.leg }})
+integration.yml|  integration:
+integration.yml|      ${{ needs.plan.outputs.run == 'no' && format('no range: {0}', needs.plan.outputs.reason)
+integration.yml|      || needs.plan.outputs.whole == 'yes' && format('every case passed on {0}', needs.plan.outputs.tree)
+integration.yml|      || format('parts {0} passed on {1}', needs.plan.outputs.parts, needs.plan.outputs.tree) }}
+EOF
+if grep -A1 -E '^  (check|plan|integration):$' "$root/.github/workflows/ci.yml" "$root/.github/workflows/integration.yml" | grep -E '^[^ ]*-    name: '; then
+  echo "FAIL: a job that is read by its key has another name"
+  failures=$((failures + 1))
+fi
 
 # ---------------------------------------------------------------------------------------
 # --whole-pass: the pass of the pull request for the merge queue. The stand-in gh gives the files of $tmp/pass.

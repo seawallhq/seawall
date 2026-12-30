@@ -151,7 +151,7 @@ gateway full-check clean-target host-key helper-checksum helper-fails detect def
 setup setup
 feed-service feed-service
 helper guard-reverse state-kinds way-in check-service refused-forced hardware-keys-only
-restarts firewall-persist firewall-reload by-hand way-in-cut way-in-old
+restarts firewall-persist firewall-reads firewall-reload-idle firewall-reload-busy firewall-load-tables by-hand way-in-cut way-in-old
 aarch64
 domain'
 # The cases of each part: end
@@ -168,8 +168,8 @@ domain'
 # The cases of each leg: begin
 range_legs='gateway every build full-check clean-target host-key helper-checksum helper-fails detect default-expected one-call time check fix-closes reverse decline health-fails signed-plans verify-chain
 services every build guard-reverse way-in check-service refused-forced hardware-keys-only setup feed-service
-restarts planted firewall-persist state-kinds by-hand way-in-cut way-in-old
-reload planted firewall-reload'
+restarts planted firewall-persist firewall-reload-idle state-kinds by-hand way-in-cut way-in-old
+reload planted firewall-reads firewall-reload-busy firewall-load-tables'
 # The cases of each leg: end
 
 # For jq: the two tables, and the legs that parts need, each as its entry in the matrix. The cases of a leg are a

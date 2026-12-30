@@ -217,8 +217,8 @@ The job `range` is a matrix of legs that run at the same time. When one leg fail
 | --- | --- | --- | --- | --- | --- |
 | `newest-gateway`, `older-gateway` | `machines` | Its cases | `build`, the check cases, the fix cases with a gateway, `signed-plans` and `verify-chain`, on six machines | In the merge queue, and on a pull request when the plan picks one of their cases | 60 |
 | `newest-services`, `older-services` | `machines` | Its cases | `build`, `guard-reverse`, `way-in`, `check-service`, `refused-forced`, `hardware-keys-only`, `setup` and `feed-service`, on six machines | The same | 60 |
-| `newest-restarts`, `older-restarts` | `machines` | Its cases | `firewall-persist`, `state-kinds`, `by-hand`, `way-in-cut` and `way-in-old`, on the two planted machines | The same | 60 |
-| `newest-reload`, `older-reload` | `machines` | Its cases | `firewall-reload`, on the two planted machines | The same | 60 |
+| `newest-restarts`, `older-restarts` | `machines` | Its cases | `firewall-persist`, `firewall-reload-idle`, `state-kinds`, `by-hand`, `way-in-cut` and `way-in-old`, on the two planted machines | The same | 60 |
+| `newest-reload`, `older-reload` | `machines` | Its cases | `firewall-reads`, `firewall-reload-busy` and `firewall-load-tables`, on the two planted machines | The same | 60 |
 | `newest`, `older` | `machines` | Unset | Every case in one order, on six machines | Every other event: the daily run and a release | 90 |
 | `aarch64` | `aarch64` | Unset | The aarch64 tests of the helper | When the plan picks the part `aarch64`, and for every other event | 60 |
 | `domain` | `domain` | Unset | The domain range | When the plan picks the part `domain`, and for every other event | 60 |
@@ -234,7 +234,7 @@ The rows of the table `range_legs` are the legs. To move a case to another leg, 
 
 The slowest leg sets the time of the run, so keep the times of the legs about equal.
 
-The split makes one point weaker. In the divided legs, no case runs after a case of another leg. In the undivided legs, for example, `way-in`, `check-service` and `setup` run after the fix cases and after restarts and reloads of the planted machines, `by-hand` runs after `firewall-reload`, and `firewall-persist` runs after the fix cases. A fault that shows only in such an order passes a pull request and the merge queue. The daily run and the run before a release find it, because only they run the undivided legs.
+The split makes one point weaker. In the divided legs, no case runs after a case of another leg. In the undivided legs, for example, `way-in`, `check-service` and `setup` run after the fix cases and after restarts and reloads of the planted machines, `by-hand` runs after the three cases that reload the firewall, and `firewall-persist` runs after the fix cases. A fault that shows only in such an order passes a pull request and the merge queue. The daily run and the run before a release find it, because only they run the undivided legs.
 
 A new push to a pull request ends its older run. So does a new run of the same entry of the merge queue on the same base, because it has the same ref. When an entry ahead drops out of the queue, the entries behind it get a new base and so a new ref. Their older runs then go on until they end. A daily run and a release are never ended.
 

@@ -5,17 +5,17 @@
 //! copy of the tree, and runs the checks and the fixes through them ([`inspect`], [`fixes`],
 //! [`expected`], [`tools`]). It talks to the machines over SSH, with the keys and the pinned host
 //! keys of the run folder. The fix cases and `refused-forced` read each fact and `pending` as
-//! `seawall-read` over SSH, and `guard-reverse`, `firewall-persist`, `firewall-reload`,
+//! `seawall-read` over SSH, and `guard-reverse`, the firewall cases,
 //! `state-kinds` and `by-hand` apply their steps as `seawall-write`. Only `helper-checksum`, `signed-plans`,
-//! `hardware-keys-only`, `one-call`, `time`, `firewall-persist`, `firewall-reload`, `state-kinds`,
+//! `hardware-keys-only`, `one-call`, `time`, the firewall cases, `state-kinds`,
 //! `by-hand`, `decline`, `check-service`, `validation`, `setup`, `feed-service` and the three cases of [`way_in`] use the admin channel,
 //! the QEMU guest agent of [`agent`].
 //! `helper-checksum` changes the helper of a clean machine through it and puts the first file back. The next
 //! four and `state-kinds` read machine state through it,
-//! and `hardware-keys-only` also changes the approvers file through it. `firewall-persist` restarts its machines through it and changes an
-//! nftables table while the helper reads the rules. After a failure, it also reads the state of its
+//! and `hardware-keys-only` also changes the approvers file through it. `firewall-persist` restarts its machines through it, and `firewall-reads` changes an
+//! nftables table while the helper reads the rules. After a failure, both also read the state of their
 //! machine through it, and then the state of the processors from QEMU ([`qmp`]) and the last console
-//! lines ([`console`]). `firewall-reload` runs its script through the admin channel. `by-hand` runs the
+//! lines ([`console`]). The three cases of [`fixes::Reloads`] run their script through the admin channel. `by-hand` runs the
 //! commands that `seawall fix manual` prints through it, and restarts and reads its machines as
 //! `firewall-persist` does. `decline` runs them through it too. After a failed case, the program also reads the state of the apt jobs of the
 //! default machines through that channel. The cases, in the order of [`CASES`]:
@@ -25,7 +25,8 @@
 //! *   `default-expected` and `one-call` on the default machines, and `time` on the planted Debian
 //!     machine ([`expected`]).
 //! *   The fix cases `check`, `fix-closes`, `reverse`, `decline`, `health-fails`,
-//!     `guard-reverse`, `firewall-persist`, `firewall-reload`, `state-kinds` and `by-hand` ([`fixes`]).
+//!     `guard-reverse`, `firewall-persist`, `firewall-reads`, `firewall-reload-idle`,
+//!     `firewall-reload-busy`, `firewall-load-tables`, `state-kinds` and `by-hand` ([`fixes`]).
 //! *   `way-in`, `way-in-cut` and `way-in-old`: the sockets of the way in, a connection that breaks,
 //!     and the way in of an earlier version ([`way_in`]).
 //! *   `check-service`: the values, the refusals and the rights of the services that read the facts
@@ -55,6 +56,8 @@
 //!     removes what it made.
 //! *   `verify-chain`: the export of both records of the run and `scripts/verify_chain.py` on
 //!     each.
+//!
+//! The cases run one after the other. Only in a run with `--cases`, the two of [`BESIDE`] run at the same time.
 //!
 //! `--cases` runs the cases of a list and prints one line for each case that it leaves out. So the integration check
 //! divides the cases over several runners, and leaves out those that a change cannot affect.
@@ -125,7 +128,7 @@ use tools::{Distribution, Role};
 mod cases;
 
 /// The cases of the program, in the order that a run without `--case` runs them.
-const CASES: [&str; 31] = [
+const CASES: [&str; 34] = [
     "build",
     "full-check",
     "clean-target",
@@ -143,7 +146,10 @@ const CASES: [&str; 31] = [
     "health-fails",
     "guard-reverse",
     "firewall-persist",
-    "firewall-reload",
+    "firewall-reads",
+    "firewall-reload-idle",
+    "firewall-reload-busy",
+    "firewall-load-tables",
     "state-kinds",
     "by-hand",
     "way-in",
@@ -236,6 +242,49 @@ fn left_out(case: &str, named: Option<&str>) -> Option<String> {
         .then(|| "a run of every case leaves it out. To run it, add --case copy-shelf".to_string())
 }
 
+/// Two cases that run at the same time in a run with `--cases` that has both. `setup` uses only the planted
+/// machines and `feed-service` only the clean ones, both through the admin channel of each machine. Neither
+/// one sends a request to the gateway of the range host, writes to a record or opens a port there.
+const BESIDE: [&str; 2] = ["setup", "feed-service"];
+
+/// The steps of a run: each case alone, in order. With `divided`, the two of [`BESIDE`] are one step. Only a run
+/// with `--cases` is divided: the integration check gives a list to the legs of a pull request and of the merge
+/// queue. The daily run and the run before a release have no list, so their cases run one at a time.
+fn steps(cases: &[&'static str], divided: bool) -> Vec<Vec<&'static str>> {
+    let mut steps: Vec<Vec<&'static str>> = Vec::new();
+    for &case in cases {
+        match steps.last_mut() {
+            Some(last) if divided && *last == BESIDE[..1] && case == BESIDE[1] => last.push(case),
+            _ => steps.push(vec![case]),
+        }
+    }
+    steps
+}
+
+/// The lines for the cases of a step, each with its own name, and the first case that failed with its error.
+/// The caller prints the `FAIL` line of that one, and the lines have those of any other failure.
+fn verdicts(
+    step: &[&'static str],
+    results: Vec<Result<tools::Outcome, String>>,
+) -> (Vec<String>, Option<(&'static str, String)>) {
+    let mut lines = Vec::new();
+    let mut failed = None;
+    let count = results.len();
+    for (&case, result) in step.iter().zip(results) {
+        match result {
+            Ok(tools::Outcome::Done) => lines.push(format!("ok {case}")),
+            Ok(tools::Outcome::Skip(why)) => lines.push(format!("skip {case}: {why}")),
+            Err(e) if failed.is_none() => failed = Some((case, e)),
+            Err(e) => lines.push(format!("FAIL {case}: {e}")),
+        }
+    }
+    // A case with no result must not pass.
+    if count != step.len() && failed.is_none() {
+        failed = Some((step[0], format!("{count} results for the cases {step:?}")));
+    }
+    (lines, failed)
+}
+
 /// The usage line of a usage error.
 const USAGE: &str = "usage: seawall-range-test --run <run folder> [--distribution <debian-13|ubuntu-24.04|debian-12|ubuntu-22.04>[,...]] [--case <name> | --cases <name>[,...]] [--built <folder>] [--out <folder>] [--export <folder>] [--bless-expected]
        seawall-range-test --build <folder> [--cases <name>[,...]]";
@@ -261,6 +310,8 @@ struct Args {
     cases: Vec<&'static str>,
     /// The cases that `--cases` leaves out.
     left: Vec<&'static str>,
+    /// Whether `--cases` is given, see [`steps`].
+    divided: bool,
     /// The case of `--case`, when given.
     named: Option<&'static str>,
     /// The folder of the call lines of `signed-plans`, when given.
@@ -379,6 +430,7 @@ fn parse_args(args: &[String]) -> Result<Args, String> {
         run: PathBuf::from(run),
         cases,
         left,
+        divided: list.is_some(),
         named,
         out: out.map(PathBuf::from),
         export: export.map(PathBuf::from),
@@ -1240,15 +1292,18 @@ fn machines(args: &[String]) {
     for case in &args.left {
         println!("range-test: left out: {case}");
     }
-    for case in &args.cases {
-        if let Some(why) = left_out(case, args.named) {
-            println!("skip {case}: {why}");
+    for step in steps(&args.cases, args.divided) {
+        if let Some(why) = left_out(step[0], args.named) {
+            println!("skip {}: {why}", step[0]);
             continue;
         }
-        match runtime.block_on(linux::run_case(&mut ctx, case, &args)) {
-            Ok(tools::Outcome::Done) => println!("ok {case}"),
-            Ok(tools::Outcome::Skip(why)) => println!("skip {case}: {why}"),
-            Err(e) => fail(ctx, case, e),
+        let results = runtime.block_on(linux::run_step(&mut ctx, &step, &args));
+        let (lines, failed) = verdicts(&step, results);
+        for line in lines {
+            println!("{line}");
+        }
+        if let Some((case, e)) = failed {
+            fail(ctx, case, e);
         }
     }
     if args.bless {
@@ -1297,6 +1352,7 @@ mod linux {
 
     use super::agent::Agent;
     use super::connect::{self, Pin};
+    use super::fixes::Reloads;
     use super::tools::{Ctx, Outcome, Role};
     use super::{
         APT_UNITS, Account, Args, CallRecord, LOCKED, OBJECT, ObjectState, PlanBlock, Snapshot,
@@ -1968,8 +2024,30 @@ mod linux {
         Ok(outputs)
     }
 
+    /// Runs the cases of one step of [`super::steps`], and gives one result for each of them, in order. Both
+    /// cases of a pair run to their end, also when the other one fails, so each one puts its machines back.
+    pub async fn run_step(
+        ctx: &mut Ctx,
+        step: &[&'static str],
+        args: &Args,
+    ) -> Vec<Result<Outcome, String>> {
+        if *step == super::BESIDE {
+            let ctx = &*ctx;
+            let (first, second) = tokio::join!(
+                crate::setup::linux::setup(ctx),
+                crate::feed_service::linux::feed_service(ctx, true)
+            );
+            return vec![first, second];
+        }
+        let mut results = Vec::new();
+        for case in step {
+            results.push(run_case(ctx, case, args).await);
+        }
+        results
+    }
+
     /// Runs one case of the run.
-    pub async fn run_case(ctx: &mut Ctx, case: &str, args: &Args) -> Result<Outcome, String> {
+    async fn run_case(ctx: &mut Ctx, case: &str, args: &Args) -> Result<Outcome, String> {
         use super::{
             check_service, expected as exp, feed_service, fixes, inspect, setup, shelf, validation,
             way_in,
@@ -2000,7 +2078,10 @@ mod linux {
             "health-fails" => fixes::linux::health_fails(ctx).await,
             "guard-reverse" => fixes::linux::guard_reverse(ctx).await,
             "firewall-persist" => fixes::linux::firewall_persist(ctx).await,
-            "firewall-reload" => fixes::linux::firewall_reload(ctx).await,
+            "firewall-reads" => fixes::linux::firewall_reads(ctx).await,
+            "firewall-reload-idle" => fixes::linux::firewall_reload(ctx, Reloads::Idle).await,
+            "firewall-reload-busy" => fixes::linux::firewall_reload(ctx, Reloads::Busy).await,
+            "firewall-load-tables" => fixes::linux::firewall_reload(ctx, Reloads::LoadTables).await,
             "state-kinds" => fixes::linux::state_kinds(ctx).await,
             "by-hand" => fixes::linux::by_hand(ctx).await,
             "way-in" => way_in::linux::way_in(ctx).await,
@@ -2013,7 +2094,7 @@ mod linux {
             "hardware-keys-only" => hardware_keys_only(ctx).await,
             "copy-shelf" => shelf::linux::copy_shelf(ctx).await,
             "setup" => setup::linux::setup(ctx).await,
-            "feed-service" => feed_service::linux::feed_service(ctx).await,
+            "feed-service" => feed_service::linux::feed_service(ctx, false).await,
             "verify-chain" => verify_chain(ctx, args.export.as_deref()),
             other => Err(format!("no code for the case {other}")),
         }
@@ -2604,6 +2685,107 @@ mod tests {
         assert_eq!(seen, every_case());
     }
 
+    /// Faults: the steps lose a case, run one twice or in another order, or put two cases side by side that
+    /// share a machine.
+    #[test]
+    fn the_steps_run_every_case_once() {
+        let mut lists: Vec<Vec<&'static str>> = script_table("range_legs")
+            .into_iter()
+            .map(|row| row[2..].to_vec())
+            .collect();
+        let pairs = |cases: &[&'static str]| steps(cases, true).contains(&BESIDE.to_vec());
+        assert_eq!(lists.iter().filter(|cases| pairs(cases)).count(), 1);
+        lists.extend([CASES.to_vec(), vec!["setup"], vec!["feed-service"], vec![]]);
+        for cases in lists {
+            assert_eq!(steps(&cases, true).concat(), cases);
+            for step in steps(&cases, true) {
+                assert!(step.len() == 1 || step == BESIDE, "{step:?}");
+            }
+        }
+        assert!(pairs(&CASES) && pairs(&["build", "setup", "feed-service"]));
+        assert!(!pairs(&["setup", "verify-chain", "feed-service"]));
+        assert!(!pairs(&["feed-service", "setup"]));
+        // Each of the two takes its machines by one role.
+        let roles = |text: &str| {
+            let (text, _) = text.split_once("#[cfg(test)]").unwrap();
+            [
+                "Role::Default",
+                "Role::Clean",
+                "Role::Planted",
+                "planted(ctx)",
+            ]
+            .map(|role| text.contains(role))
+        };
+        assert_eq!(roles(include_str!("setup.rs")), [false, false, false, true]);
+        assert_eq!(
+            roles(include_str!("feed_service.rs")),
+            [false, true, false, false]
+        );
+    }
+
+    /// Fault: the daily run or the run before a release, which give no list of cases, run two cases at the same
+    /// time.
+    #[test]
+    fn only_a_run_with_a_list_has_two_cases_at_once() {
+        let steps_of = |words: &str| {
+            let words: Vec<&str> = words.split(' ').collect();
+            let args = parse_args(&strings(&words)).unwrap();
+            steps(&args.cases, args.divided)
+        };
+        let every = steps_of("--run /r --built /b --export /e --out /o --distribution debian-13");
+        assert_eq!(every, CASES.map(|case| vec![case]));
+        for alone in ["--run /r --case setup", "--run /r --case feed-service"] {
+            assert!(steps_of(alone).iter().all(|step| step.len() == 1));
+        }
+        let some = steps_of("--run /r --cases build,way-in,setup,feed-service");
+        assert_eq!(some, [&["build"][..], &["way-in"], &BESIDE]);
+    }
+
+    /// Faults: a failure of one of two cases side by side gets the name of the other one, hides it, or passes.
+    #[test]
+    fn a_failure_keeps_the_name_of_its_case() {
+        let done = || Ok(tools::Outcome::Done);
+        let failed = |e: &str| Err(e.to_string());
+        let named = |case, e: &str| Some((case, e.to_string()));
+        for (results, lines, want) in [
+            (
+                vec![done(), done()],
+                vec!["ok setup", "ok feed-service"],
+                None,
+            ),
+            (
+                vec![failed("a"), done()],
+                vec!["ok feed-service"],
+                named("setup", "a"),
+            ),
+            (
+                vec![done(), failed("b")],
+                vec!["ok setup"],
+                named("feed-service", "b"),
+            ),
+            (
+                vec![failed("a"), failed("b")],
+                vec!["FAIL feed-service: b"],
+                named("setup", "a"),
+            ),
+            (
+                vec![done()],
+                vec!["ok setup"],
+                named(
+                    "setup",
+                    "1 results for the cases [\"setup\", \"feed-service\"]",
+                ),
+            ),
+        ] {
+            let (got, failure) = verdicts(&BESIDE, results);
+            assert_eq!(got, lines);
+            assert_eq!(failure, want);
+        }
+        let skipped = vec![Ok(tools::Outcome::Skip("no machine".to_string()))];
+        let want = (vec!["skip time: no machine".to_string()], None);
+        assert_eq!(verdicts(&["time"], skipped), want);
+    }
+
     #[test]
     fn a_build_takes_a_new_folder_and_nothing_else() {
         let dir = std::env::temp_dir().join(format!("range-test-build-{}", std::process::id()));
@@ -2654,7 +2836,10 @@ mod tests {
                 "health-fails",
                 "guard-reverse",
                 "firewall-persist",
-                "firewall-reload",
+                "firewall-reads",
+                "firewall-reload-idle",
+                "firewall-reload-busy",
+                "firewall-load-tables",
                 "state-kinds",
                 "by-hand",
                 "way-in",
@@ -2703,7 +2888,10 @@ mod tests {
         for case in [
             "guard-reverse",
             "firewall-persist",
-            "firewall-reload",
+            "firewall-reads",
+            "firewall-reload-idle",
+            "firewall-reload-busy",
+            "firewall-load-tables",
             "state-kinds",
             "by-hand",
             "way-in",

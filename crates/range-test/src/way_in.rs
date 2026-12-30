@@ -380,17 +380,35 @@ pub mod linux {
     /// reaches only its own sockets, `nobody` reaches none, and no account can change its key file or
     /// its login folder. A service that is killed gives exit 4. After 300 connections in 2 seconds,
     /// the socket is active and answers.
+    ///
+    /// The machines run at the same time, because each step uses only the admin channel of its own machine.
+    /// The connections come after that, on one machine after the other: they count only within 2 seconds, and
+    /// the load of the other machines could make them slower. A failure on one machine does not stop the
+    /// others at the first steps.
     pub async fn way_in(ctx: &mut Ctx) -> Result<Outcome, String> {
-        for machine in ctx.of(&[Role::Default, Role::Clean, Role::Planted]) {
-            let on = Machine::new(ctx, &machine.name)?;
-            on.install_is_whole().await?;
-            on.sockets_keep_accounts_apart().await?;
-            on.keys_belong_to_root().await?;
-            let said = on.script(KILLED_SCRIPT, &[&plan_id("way-in")]).await?;
-            killed(&said).map_err(|e| format!("{}: {e}", on.name))?;
-            on.outlasts_a_burst().await?;
+        let ctx = &*ctx;
+        let machines = ctx
+            .of(&[Role::Default, Role::Clean, Role::Planted])
+            .iter()
+            .map(|machine| Machine::new(ctx, &machine.name))
+            .collect::<Result<Vec<Machine>, String>>()?;
+        let on_each = machines
+            .iter()
+            .map(async |on| way_in_holds(on).await.map_err(|e| on.named(e)));
+        all_of(on_each.collect()).await?;
+        for on in &machines {
+            on.outlasts_a_burst().await.map_err(|e| on.named(e))?;
         }
         Ok(Outcome::Done)
+    }
+
+    /// The steps of `way-in` on one machine before the 300 connections.
+    async fn way_in_holds(on: &Machine) -> Result<(), String> {
+        on.install_is_whole().await?;
+        on.sockets_keep_accounts_apart().await?;
+        on.keys_belong_to_root().await?;
+        let said = on.script(KILLED_SCRIPT, &[&plan_id("way-in")]).await?;
+        killed(&said)
     }
 
     /// The socket of the SSH fixes.
