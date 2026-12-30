@@ -1964,6 +1964,15 @@ The gateway passes the paths as the `scan` argument, in the batch of a run and i
 The `read` line and the entry of the read in the `check` line record them as `argument`.
 The helper opens nothing in an excluded path, and a mount there has no line.
 `dpkg --verify` is the exception: it opens the files of a package with a setuid file wherever they are, also in an excluded path.
+When an excluded path is the link to a home folder in another place, the helper does not follow it.
+The files of that folder then get no `home_file` line.
+
+A file that a run left out is not a solved finding.
+So a declined item gets no `not_changed_by_seawall` entry when its path is an excluded path of that run or below one.
+In a check of the class `home_file`, no declined item gets one while the target excludes a path, because the line does not say where a link leads.
+The other readers of the record, which are `report`, `status`, `retest` and the page, compare no items of two runs.
+They take the state of the check, and `clean` covers only the files outside the excluded paths.
+A check that `retest` runs because of an earlier finding stays in the re-test after such a `clean` line.
 
 **States.** A check reads one class of the scan, which `scan_class` of its area file names ("Check format").
 `ScanClass` in `crates/protocol/src/facts/scan.rs` reads the class from the value.

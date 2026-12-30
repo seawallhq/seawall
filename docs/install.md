@@ -138,7 +138,7 @@ A target can also have `scan_exclude`, a list of at most 16 paths. The scan of i
 scan_exclude = ["/srv/data", "/mnt/backup"]
 ```
 
-Each path starts with `/` and does not end with it. It has only ASCII letters, digits, `.`, `_`, `/` and `-`, and no `..`. One bad path makes the whole file invalid, and the error names the target and the path. The record of each run shows the paths that the scan left out. Seawall reports nothing about the files in them.
+Each path starts with `/` and does not end with it. After the first `/`, it has at most 200 characters: ASCII letters, digits, `.`, `_`, `/` and `-`. It has no `..` and no empty or `.` part, such as in `/srv//data` or `/srv/./data`. One bad path makes the whole file invalid, and the error names the target and the path. The record of each run shows the paths that the scan left out. Seawall reports nothing about the files in them.
 
 A scan can take 240 seconds, and the whole read of a target with a scan 420 seconds. The key `check_deadline_seconds` in `/etc/seawall/config.toml` limits the time of a target, 900 seconds by default. With a value below 420, the read can end before the scan does. The checks of the scan then fail with `deadline`. Raise the value, or leave out a large folder with `scan_exclude`.
 

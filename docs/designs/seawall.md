@@ -1546,6 +1546,7 @@ A hardware key there stops only the theft of the key.
     A `clean` line shows that.
     A `finding` line shows it for a missing item, and only when no read of the check failed, because a value that broke off can hide an item.
     A value that the check cannot use (`unexpected_value`) is a failed read too, also when the target sent it without an error, so `Evaluation::read_failed` of the library decides this and not the `read_reason` of the results.
+    Neither line shows it for a file that the `scan` left out ([check_library.md](check_library.md), "The scan").
     The host key of the target must be the one in the declined block.
     An `intent` line of the same step with the same first word on the target ends the `not_changed_by_seawall` entries of the finding, because Seawall can then have changed that setting.
     `declined_before` still gives the decline, because the `intent` line comes before the step, which can fail with nothing changed.

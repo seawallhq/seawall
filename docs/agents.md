@@ -2297,7 +2297,7 @@ They name the declined findings that the line shows gone while Seawall did not c
 | `check_failed` | The check id | The state cannot be known. The reason says why. |
 | `not_checked` | The check id | A check that this check requires is not `clean`. The reason is `requirement_not_met`. |
 | `not_checked` | The check id | The helper on the target does not know a fact that the check reads, or an id in the fact's argument. No read failed for another reason, and the check is not a finding. The reason is `helper_too_old`. Do "Replace an earlier helper" in [helper/install.md](../helper/install.md) first, then install the current helper on the target. |
-| `not_checked` | The check id | The scan of the file systems shows no finding, and it did not see or does not show every file. The reason is `scan_incomplete`. |
+| `not_checked` | The check id | The scan of the file systems shows no finding, and it did not see or does not show every file. The reason is `scan_incomplete`. In the object `scan` of the result, `end`, `lines`, `count` and `unknown` show the cause. |
 | `clean` | The check id | Every read of the check arrived whole, and the reads are not a finding. |
 
 A check that does not run on the release of the target writes no line.
@@ -2355,9 +2355,9 @@ For `package_versions`, it is the name and the architecture of the package, such
 For `sudo_rules`, `apt_sources` and `apt_sources_unsigned`, it is the whole line.
 For `listening_ports`, the key is the protocol and the port, such as `tcp/8081`.
 Two services on one port give two items with the same key.
-For `scan`, the key is the path of the file, also with `not_empty`.
-The `fields` are then the other fields of the line.
 The `fields` are all fields of the line.
+For `scan`, the key is the path of the file, also with `not_empty`.
+Its `fields` are the other fields of the line, without the path.
 For `pam_stack`, one item has the service as its key and each matching rule as a field.
 With `no_line`, no line matched, so the key is that of the read.
 For a `faillock` or `pwquality` setting that comes from the line of its PAM module, the field is the argument, such as `deny=100`.
@@ -2372,6 +2372,21 @@ The `results` of a check line hold one entry for each read of the check, in read
 
 A value over 16 KiB has `value_head`, its first 16 KiB, with `bytes` and `sha256` in place of `value`.
 The `items` still come from the whole value.
+
+The entry of a `scan` also has the object `scan`, unless the read failed:
+
+```json
+{"class":"setuid","end":"complete","lines":2000,"count":2140,"unknown":3}
+```
+
+It says whether the scan saw and shows every file.
+When it does not, a finding can lack files.
+[evidence-schema.md](evidence-schema.md), "The scan in a check line", explains each field.
+
+The `argument` of this entry holds the paths of `scan_exclude` of the target, separated by spaces, or null without the setting.
+The scan says nothing about the files in these paths, also when the check is `clean`.
+[install.md](install.md), "5. Write the scope file", describes the setting.
+
 A failed read adds two fields.
 `read_reason` is the reason of the read, such as `cannot_read`, `cannot_tell`, `deadline`, `unreachable`, `auth_refused`, `host_key_mismatch` or `helper_too_old`.
 `detail` is the first line of the helper's stderr or the error text, at most 4 KiB of it.
@@ -2627,6 +2642,9 @@ The response is `{"ok":false,"error":"not_a_finding","lines":[...],"fingerprint"
 When the check ran, `lines` has the form of the `check` response.
 For a check of another distribution, `lines` holds the target line.
 When the gate stops the target, `lines` holds one response line of the gate, with state `refused` and the reason of the refusal.
+For a check that reads the `scan`, `not_a_finding` does not prove that the file is repaired.
+The path can be in `scan_exclude` of the target, or the scan did not see or show every file.
+The `argument` and the object `scan` of the result in `lines` tell the two cases apart.
 
 The gate of `fix_plan` is stricter than the gate of `check`.
 A target on the helper of the previous release gets no plan, because the executor applies a plan only with the current helper.

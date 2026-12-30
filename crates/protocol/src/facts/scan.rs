@@ -22,7 +22,7 @@ pub const SCAN_CLASSES: [&str; 10] = [
     "log_file",
     "system_program",
     "system_library",
-    "home_file",
+    HOME_FILE,
     "unread",
 ];
 
@@ -38,6 +38,9 @@ pub const UNOWNED: &str = "unowned";
 /// The class of the files whose owner or group got no answer, so nobody knows whether they are
 /// [`UNOWNED`].
 pub const UNRESOLVED: &str = "unresolved";
+
+/// The class of the files in a home folder that let somebody in, hold a password or run at a login.
+pub const HOME_FILE: &str = "home_file";
 
 /// The last line of a scan that read everything.
 pub const COMPLETE: &str = "complete";
@@ -89,7 +92,7 @@ fn class_fields(class: &str) -> &'static [FieldForm] {
     match class {
         SETUID => &[MODE, NAME, NAME, PACKAGE, STATE, PATH],
         UNOWNED | UNRESOLVED => &[COUNT, COUNT, PATH],
-        "home_file" => &[HOME_KIND, MODE, NAME, PATH],
+        HOME_FILE => &[HOME_KIND, MODE, NAME, PATH],
         "unread" => &[PATH],
         _ => &[MODE, NAME, NAME, PATH],
     }
