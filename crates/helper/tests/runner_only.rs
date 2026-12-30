@@ -624,54 +624,79 @@ fn writers() -> impl Iterator<Item = &'static str> {
 fn refused(sources: &[Source]) -> Vec<String> {
     let read: Vec<_> = sources
         .iter()
-        .map(|(file, source)| (file.as_str(), production(source)))
+        .map(|(file, source)| (file.as_str(), seen(file, source)))
         .collect();
     let files_of = |test: bool| -> BTreeSet<String> {
         read.iter()
-            .flat_map(|(file, (_, modules))| modules.iter().map(move |module| (file, module)))
+            .flat_map(|(file, s)| s.1.iter().map(move |module| (file, module)))
             .filter(|(_, (_, is_test))| *is_test == test)
             .flat_map(|(file, (name, _))| module_files(file, name))
             .collect()
     };
     let (test_files, other_files) = (files_of(true), files_of(false));
     let mut found = Vec::new();
-    for (file, (tokens, _)) in &read {
+    for (file, s) in &read {
         if test_files.contains(*file) && !other_files.contains(*file) {
             continue;
         }
-        let mut refuse = |i: usize| {
-            let around = i.saturating_sub(4)..tokens.len().min(i + 5);
-            found.push(format!("{file}: {}", tokens[around].join(" ")));
-        };
-        for i in 0..tokens.len() {
-            if is_guarded(file, tokens, i) && !is_allowed(file, tokens, i) {
+        found.extend_from_slice(&s.2);
+    }
+    found
+}
+
+/// The production tokens of a file, its modules, and what it refuses.
+type Seen = std::sync::Arc<(Vec<String>, Vec<(String, bool)>, Vec<String>)>;
+
+/// Reads one file, and keeps the result for the next case with the same file name and the same text.
+fn seen(file: &str, source: &str) -> Seen {
+    static SEEN: std::sync::Mutex<std::collections::BTreeMap<(String, String), Seen>> =
+        std::sync::Mutex::new(std::collections::BTreeMap::new());
+    let key = (file.to_string(), source.to_string());
+    if let Some(s) = SEEN.lock().unwrap().get(&key) {
+        return s.clone();
+    }
+    let (tokens, modules) = production(source);
+    let found = refused_in(file, &tokens);
+    let s = Seen::new((tokens, modules, found));
+    SEEN.lock().unwrap().insert(key, s.clone());
+    s
+}
+
+/// What the production tokens of one file refuse.
+fn refused_in(file: &str, tokens: &[String]) -> Vec<String> {
+    let mut found = Vec::new();
+    let mut refuse = |i: usize| {
+        let around = i.saturating_sub(4)..tokens.len().min(i + 5);
+        found.push(format!("{file}: {}", tokens[around].join(" ")));
+    };
+    for i in 0..tokens.len() {
+        if is_guarded(file, tokens, i) && !is_allowed(file, tokens, i) {
+            refuse(i);
+        }
+        // Text from another file, which this test would not see.
+        if starts_with(tokens, i, "include !") {
+            refuse(i);
+        }
+        if starts_with(tokens, i, "# [") || starts_with(tokens, i, "# ! [") {
+            let open = if tokens[i + 1] == "[" { i + 1 } else { i + 2 };
+            (open..after_bracket(tokens, open))
+                .filter(|&k| tokens[k] == "path")
+                .for_each(&mut refuse);
+        }
+        // A second way to a guarded module.
+        if tokens[i] == "pub" {
+            let mut start = i + 1;
+            if starts_with(tokens, start, "(") {
+                start = after_bracket(tokens, start);
+            }
+            if starts_with(tokens, start, "use")
+                && tokens[start..].iter().take_while(|t| *t != ";").any(|t| {
+                    t == "std"
+                        || GUARDED.contains(&t.as_str())
+                        || GUARDED_IN_HELPER.contains(&t.as_str())
+                })
+            {
                 refuse(i);
-            }
-            // Text from another file, which this test would not see.
-            if starts_with(tokens, i, "include !") {
-                refuse(i);
-            }
-            if starts_with(tokens, i, "# [") || starts_with(tokens, i, "# ! [") {
-                let open = if tokens[i + 1] == "[" { i + 1 } else { i + 2 };
-                (open..after_bracket(tokens, open))
-                    .filter(|&k| tokens[k] == "path")
-                    .for_each(&mut refuse);
-            }
-            // A second way to a guarded module.
-            if tokens[i] == "pub" {
-                let mut start = i + 1;
-                if starts_with(tokens, start, "(") {
-                    start = after_bracket(tokens, start);
-                }
-                if starts_with(tokens, start, "use")
-                    && tokens[start..].iter().take_while(|t| *t != ";").any(|t| {
-                        t == "std"
-                            || GUARDED.contains(&t.as_str())
-                            || GUARDED_IN_HELPER.contains(&t.as_str())
-                    })
-                {
-                    refuse(i);
-                }
             }
         }
     }

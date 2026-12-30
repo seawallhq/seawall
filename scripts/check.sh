@@ -487,14 +487,44 @@ is_left_out() {
 }
 if wants shell-tests; then
   step shell-tests
+  shell_tests=()
   for test in scripts/tests/*.sh; do
     [ -e "$test" ] || continue
     if is_left_out "$test"; then
       skip "shell-tests ($test)" "nothing that it tests changed"
       continue
     fi
-    bash "$test" || fail "shell-tests ($test)"
+    shell_tests+=("$test")
   done
+  if [ "${#shell_tests[@]}" -gt 0 ]; then
+    shell_logs="$(mktemp -d "${TMPDIR:-/tmp}/check-shell.XXXXXX")" || fail shell-tests
+    # Four tests run at a time. Each writes its output and its exit code to files, so that no two outputs mix. After a
+    # failure, the running tests end and no other test starts.
+    # shellcheck disable=SC2016 # The inner bash expands these variables.
+    printf '%s\0' "${shell_tests[@]}" | xargs -0 -n 1 -P 4 bash -c '
+      [ ! -e "$1/failed" ] || exit 0
+      log="$1/$(basename "$2")"
+      bash "$2" >"$log.log" 2>&1 </dev/null
+      status=$?
+      echo "$status" >"$log.status"
+      [ "$status" -eq 0 ] || : >"$1/failed"' check-shell "$shell_logs"
+    failed_test=""
+    unfinished_test=""
+    for test in "${shell_tests[@]}"; do
+      log="$shell_logs/$(basename "$test")"
+      [ ! -f "$log.log" ] || cat "$log.log"
+      # A test without a status did not end, or never started after a failure of another one.
+      status="$(cat "$log.status" 2>/dev/null)" || status=""
+      case "$status" in
+        0) ;;
+        "") unfinished_test="${unfinished_test:-$test}" ;;
+        *) failed_test="${failed_test:-$test}" ;;
+      esac
+    done
+    rm -rf "$shell_logs"
+    failed_test="${failed_test:-$unfinished_test}"
+    [ -z "$failed_test" ] || fail "shell-tests ($failed_test)"
+  fi
 fi
 
 # The test-only switches of the gateway sit behind the Cargo feature test-faults
