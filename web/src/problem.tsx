@@ -1,6 +1,7 @@
 import { For, Show } from "@solidjs/web";
 import type { CheckDetail, OtherServer, ServerDetail, Value } from "./detail";
 import { AdviceText, FixText, From, History, Term, TimeTerm } from "./facts";
+import { FixLink } from "./fixes";
 import { Icon, Sign } from "./icon";
 import { problemHash, serverHash } from "./places";
 import { NO_EXPLANATION } from "./server";
@@ -246,6 +247,7 @@ export function Problem(props: { server: ServerDetail; of: CheckDetail }) {
             </Term>
             <Show when={there() && props.of.since}>{(since) => <TimeTerm name="Found" of={since()} />}</Show>
             <Term name="State">{word().word}</Term>
+            <FixLink server={props.server.name} check={props.of.check} />
             <Show when={state().line !== undefined && state().case !== "whole"}>
               <Term name="Last check" of={state()}>
                 {momentOr(state().time)}

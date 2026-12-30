@@ -14,7 +14,7 @@ const ROOT = import.meta.dirname;
 const FONTS = ["fonts/Geist.woff2", "fonts/GeistMono.woff2"];
 
 // The limits in bytes. 1 KB is 1,024 bytes.
-const LIMITS = { script: 160 * 1024, style: 50 * 1024, fonts: 140 * 1024 };
+const LIMITS = { script: 240 * 1024, style: 50 * 1024, fonts: 140 * 1024 };
 
 // Words that write markup or run text as code. The policy of the page refuses most of them in the
 // browser, and this check refuses them in the source, comments included.

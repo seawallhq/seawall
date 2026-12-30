@@ -58,7 +58,7 @@ export function many() {
   return { ...fleet, servers, names: servers.map((server) => server.name) };
 }
 
-/** Serves the page in `dist` with `answer`, the details of its servers, and `lines`: answers about a record by what
+/** Serves the page in `dist` with `answer`, the details of its servers and fixes, and `lines`: answers about a record by what
  * stands after `/api/record`. `send` gives the next answer to the page that waits for news. */
 export async function serve(dist, answer, servers = {}, lines = records().complete) {
   const headers = {
@@ -73,6 +73,7 @@ export async function serve(dist, answer, servers = {}, lines = records().comple
   let now = answer;
   let record = lines;
   let checks = 0;
+  let other;
   const waiting = new Set();
   const give = (response) => {
     response.writeHead(200, { ...headers, "Content-Type": "application/json" });
@@ -80,6 +81,11 @@ export async function serve(dist, answer, servers = {}, lines = records().comple
   };
   const server = createServer((request, response) => {
     const { pathname, searchParams } = new URL(request.url, "http://127.0.0.1");
+    if (other !== undefined) {
+      response.writeHead(other, { "Content-Type": "text/html" });
+      response.end("<p>The page of another program</p>");
+      return;
+    }
     if (pathname === "/api/state") {
       if (searchParams.get("since") !== `saved-${turn}`) return give(response);
       waiting.add(response);
@@ -103,8 +109,9 @@ export async function serve(dist, answer, servers = {}, lines = records().comple
       response.end(part && JSON.stringify(part));
       return;
     }
-    if (pathname.startsWith("/api/server/")) {
-      const detail = servers[request.url.slice("/api/server/".length)];
+    const about = /^\/api\/(?:server|fix)\//.exec(pathname);
+    if (about) {
+      const detail = servers[request.url.slice(about[0].length)];
       response.writeHead(detail ? 200 : 404, { ...headers, "Content-Type": "application/json" });
       response.end(detail && JSON.stringify(detail));
       return;
@@ -135,6 +142,11 @@ export async function serve(dist, answer, servers = {}, lines = records().comple
     /** The next answers about the record. Without one, the program is silent about it. */
     lines(next) {
       record = next;
+    },
+    /** The program ends, and another one gives this status on the same port. The port is never free in between. */
+    takeOver(status) {
+      other = status;
+      server.closeAllConnections();
     },
     /** How often the page asked for a new check of the record. */
     checks: () => checks,

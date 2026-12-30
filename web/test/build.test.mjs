@@ -60,7 +60,7 @@ const FAULTS = [
   [MAIN, "<TrustedHTML>x;", /src\/main\.tsx:\d+: forbidden word: <TrustedHTML/],
   [MAIN, 'export const planted: number = "x";', /TS2322/],
   [MAIN, 'export const planted = () => <svg widht="3" />;', /widht/],
-  [MAIN, `console.log("${"x".repeat(160 * 1024)}");`, /the script app\.js: \d+ bytes, the limit is 163840/],
+  [MAIN, `console.log("${"x".repeat(240 * 1024)}");`, /the script app\.js: \d+ bytes, the limit is 245760/],
   ["src/style.css", `.x::after { content: "${"x".repeat(50 * 1024)}"; }`, /the style app\.css: \d+ bytes, the limit is 51200/],
   ["fonts/Geist.woff2", "x".repeat(4 * 1024), /the fonts: \d+ bytes, the limit is 143360/],
 ];

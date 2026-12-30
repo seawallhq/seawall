@@ -10,6 +10,7 @@ import { problemHash } from "./places";
 import { laneView, nowAt, range } from "./range";
 import { NO_EXPLANATION, systemText } from "./server";
 import { focusRow, Title } from "./servers";
+import { widthOf } from "./stage";
 import { type Part, row, shared } from "./state";
 import { count, FIX, laneWords, momentOr, NO_ANSWER, says, standingText, troubleText, when, WORD } from "./words";
 
@@ -28,18 +29,8 @@ export const peekHides = () => covers() && peeked() !== undefined;
 const text = (c: string, x: number, text: string): Shape => ({ is: "text", c, x, y: 88, text });
 
 function PeekLane(props: { data: LaneData; words: ReturnType<typeof laneWords> }) {
-  const [width, setWidth] = createSignal(0);
   let place!: HTMLDivElement;
-  createEffect(
-    () => {},
-    () => {
-      const measure = () => setWidth(place.clientWidth);
-      const sizes = new ResizeObserver(measure);
-      sizes.observe(place);
-      measure();
-      return () => sizes.disconnect();
-    },
-  );
+  const width = widthOf(() => place);
   const shapes = createMemo((): Shape[] => {
     const view = laneView(width());
     if (view.w === 0) return [];

@@ -5,6 +5,7 @@
 
 use std::collections::BTreeMap;
 
+use protocol::args::valid_plan_id;
 use serde_json::Value;
 
 use crate::fold::At;
@@ -58,6 +59,9 @@ pub struct PlanLine {
     pub state: Option<String>,
     /// The reason of a refusal.
     pub reason: Option<String>,
+    /// Whether the gateway wrote the `outcome` line when it looked for the end later. It has no health
+    /// checks.
+    pub recovered: bool,
 }
 
 /// One plan.
@@ -159,10 +163,16 @@ impl PlanStep {
                 action: action.to_string(),
                 state: state.filter(|_| kind == "outcome").map(str::to_string),
                 reason: reason.filter(|_| kind == "refusal").map(str::to_string),
+                recovered: outputs["recovered"] == true,
             },
             effect,
             made,
         })
+    }
+
+    /// The id of the plan, or `None` for a refusal, which can name a plan that never was.
+    pub(crate) fn fix(&self) -> Option<&str> {
+        (self.line.kind != "refusal" && valid_plan_id(&self.id)).then_some(&*self.id)
     }
 
     /// The branch that the record draws at this line: `open` where a fix leaves, `on` while it runs,

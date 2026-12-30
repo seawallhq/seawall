@@ -2,7 +2,7 @@ import { For, type JSX, Show } from "@solidjs/web";
 import { createEffect, createMemo, createRoot, createSignal } from "solid-js";
 import { Copy } from "./copy";
 import { Sign, type SignName } from "./icon";
-import { place, RECORD, recordHash, serverHash } from "./places";
+import { fixHash, place, RECORD, recordHash, serverHash } from "./places";
 import { checkAgain, type Line, press, type RecordAnswer, seenRecord, wholeAnswer } from "./record";
 import { TakenBack } from "./servers";
 import { now, shared } from "./state";
@@ -117,7 +117,8 @@ const short = (name: string) => (name.length > 14 ? `${name.slice(0, 5)}…${nam
 function Row(props: { of: Line; same: boolean }) {
   const on = () => selected() === props.of.seq;
   const target = () => {
-    const { server } = props.of;
+    const { server, fix } = props.of;
+    if (fix !== null) return fixHash(fix);
     return server !== null && shared()?.names.includes(server) ? serverHash(server) : undefined;
   };
   const inside = () => (
@@ -140,7 +141,7 @@ function Row(props: { of: Line; same: boolean }) {
       <code>{props.of.fingerprint?.match(/.{4}/g)?.join(" ") ?? ""}</code>
     </>
   );
-  // Without a server of the scope file, there is no screen to open.
+  // Without a fix or a server of the scope file, there is no screen to open.
   return (
     <Show
       when={target()}
@@ -478,6 +479,7 @@ function Broken(props: { of: NonNullable<ReturnType<typeof broken>> }) {
         />
         <Step
           title="Start with a new record"
+          says='The gateway then knows nothing of the old record. If somebody stopped it with "seawall stop", it accepts fixes again, so stop it once more. It also loses the approved check files and the tokens of the domains.'
           command="sudo systemctl start seawall-gatewayd.service"
         />
         <Step

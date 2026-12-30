@@ -39,6 +39,31 @@ export function Keys(props: { of: readonly string[] }) {
   );
 }
 
+/** The way of a fix as a small picture: the low line is before the fix, and the high one is with it. */
+const GLYPHS = {
+  waiting: { d: "M.5 13H4", dashed: "m7.5 11 6.5-6.5h8M9 13h13", dot: "M3.1 13a2.4 2.4 0 1 0 4.8 0a2.4 2.4 0 1 0-4.8 0" },
+  running: { d: "M.5 12.5H5l8-8", dashed: "m13.5 4.5 8 8", dot: "M10.5 4.5a3 3 0 1 0 6 0a3 3 0 1 0-6 0" },
+  kept: { d: "M.5 12.5H5", clean: "m5 12.5 8-8h8.5" },
+  undone: { d: "M.5 12.5H3l7.5-8h1l7.5 8h2.5" },
+  declined: { d: "M.5 12.5h21m-13.5-9.5 6 6m0-6L8 9" },
+  unknown: { d: "M.5 12.5H3l6.5-8m-1.5-2.5 5 5m0-5-5 5", dashed: "M13 4.5h9M13 12.5h9" },
+} as const;
+
+export type GlyphName = keyof typeof GLYPHS;
+
+/** The word always stands beside it, so a screen reader skips it. */
+export function Glyph(props: { name: GlyphName }) {
+  const of = (): { d: string; dashed?: string; clean?: string; dot?: string } => GLYPHS[props.name];
+  return (
+    <svg class="glyph" width="22" height="16" viewBox="0 0 22 16" aria-hidden="true">
+      <path d={of().d} />
+      <path class="dashed" d={of().dashed ?? ""} />
+      <path class="g-clean" d={of().clean ?? ""} />
+      <path class="g-dot" d={of().dot ?? ""} />
+    </svg>
+  );
+}
+
 const SIGNS = {
   problem: ["s-problem", "M8 1.9 14.9 14H1.1z", "M8 6v4M8 11.6v1.2"],
   check_failed: ["s-failed", "M1.9 1.9h12.2v12.2H1.9z", "m5.2 5.2 5.6 5.6m0-5.6-5.6 5.6"],

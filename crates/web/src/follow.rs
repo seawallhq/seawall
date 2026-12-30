@@ -4,7 +4,7 @@
 //! requests that wait for news. A second thread looks at the gateway, so a gateway that hangs does
 //! not hold the first one. A request reads only the list in memory.
 //!
-//! A request for the detail of a server or for a part of the record needs lines of the record, and
+//! A request for the detail of a server or of a fix, or for a part of the record needs lines of the record, and
 //! only the thread of the [`Source`] can read them. A new check of the record is its work too. So the
 //! request puts an [`Ask`] into a channel and waits. The thread
 //! takes at most one question between two looks at the record.
@@ -24,8 +24,9 @@ use checks::Library;
 use serde_json::{Value, json};
 
 use crate::detail::{Question, detail};
+use crate::fixes;
 use crate::fold::Phase;
-use crate::gateway::{Gateway, PAUSE};
+use crate::gateway::{About, Gateway, PAUSE, Says, Why};
 use crate::list::{Hidden, List, Live, hidden, shown, trouble};
 use crate::record::record;
 use crate::sentence::Titles;
@@ -44,6 +45,11 @@ const DEAD: Duration = Duration::from_secs(30);
 const ROUND: Duration = Duration::from_secs(5);
 /// The questions that can wait for the thread at once.
 const QUESTIONS: usize = 8;
+
+/// The most opened fixes that the thread keeps in mind at once.
+const MOST_WATCHED: usize = 8;
+/// So long after the last question from a page, a fix still counts as open. An open page asks more often.
+const WATCHED: Duration = Duration::from_secs(120);
 
 /// The files and the socket that the list comes from.
 #[derive(Debug, Clone)]
@@ -80,6 +86,8 @@ pub(crate) enum Ask {
     Detail(Question),
     /// The newest lines of the record, or those before the line with this `seq`.
     Record(Option<u64>),
+    /// The detail of the fix with this plan id.
+    Fix(String),
     /// A new read of the whole record. While one goes on, it changes nothing.
     CheckAgain,
 }
@@ -103,8 +111,19 @@ pub(crate) struct Follow {
     snapshot: Mutex<Snapshot>,
     news: Condvar,
     live: Mutex<Live>,
+    /// What to ask the gateway about.
+    open: Mutex<Open>,
+    /// Says that the questions about the plans changed.
+    changed: SyncSender<()>,
+}
+
+/// What the record leaves open, so only the gateway knows more.
+#[derive(Debug, Clone, Default)]
+struct Open {
     /// The runs without an end line, the newest first.
-    open: Mutex<Vec<String>>,
+    runs: Vec<String>,
+    /// The plans, the most important first.
+    plans: Vec<(String, About)>,
 }
 
 /// No holder of these locks can panic between two parts of one change, so a poisoned lock holds a
@@ -114,9 +133,11 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 impl Follow {
-    /// The list, and where the questions for its thread come out.
-    fn new() -> (Follow, Receiver<Asked>) {
+    /// The list, with what its two threads receive: the questions, and the word that something is new.
+    fn new() -> (Follow, Receiver<Asked>, Receiver<()>) {
         let (questions, asked) = sync_channel(QUESTIONS);
+        // One word is enough for all changes that nobody looked at yet.
+        let (changed, changes) = sync_channel(1);
         let follow = Follow {
             questions,
             start: format!("{:08x}", rand::random::<u32>()),
@@ -129,8 +150,9 @@ impl Follow {
             news: Condvar::new(),
             live: Mutex::default(),
             open: Mutex::default(),
+            changed,
         };
-        (follow, asked)
+        (follow, asked, changes)
     }
 
     /// A list that no thread changes.
@@ -147,19 +169,19 @@ impl Follow {
     /// Starts the two threads. They end after the last use of the answer. `may_ask` says whether the
     /// gateway takes a question from this user.
     pub(crate) fn start(paths: Paths, may_ask: impl Fn() -> bool + Send + 'static) -> Arc<Follow> {
-        let (follow, asked) = Follow::new();
+        let (follow, asked, changes) = Follow::new();
         let follow = Arc::new(follow);
         let weak = Arc::downgrade(&follow);
         let gateway = Gateway::new(paths.socket.clone());
         // When a thread cannot start, the list gets old and says so, or shows no run.
-        let _ = thread::Builder::new().spawn(move || ask(&weak, gateway, may_ask));
+        let _ = thread::Builder::new().spawn(move || ask(&weak, gateway, may_ask, &changes));
         let weak = Arc::downgrade(&follow);
         let _ = thread::Builder::new().spawn(move || read(&weak, &paths, &asked));
         follow
     }
 
     /// Takes the next list and wakes the waiting requests when something in it is new.
-    fn publish(&self, list: List) {
+    pub(crate) fn publish(&self, list: List) {
         let mut guard = lock(&self.snapshot);
         let snapshot = &mut *guard;
         snapshot.looked = Instant::now();
@@ -283,14 +305,31 @@ fn reading<'a>(read: (u64, u64)) -> Hidden<'a> {
     }
 }
 
-/// The thread that looks at the gateway.
-fn ask(follow: &Weak<Follow>, mut gateway: Gateway, may_ask: impl Fn() -> bool) {
-    while let Some(follow) = follow.upgrade() {
+/// The thread that looks at the gateway. Between two looks, it asks only what is new about the plans.
+fn ask(
+    weak: &Weak<Follow>,
+    mut gateway: Gateway,
+    may_ask: impl Fn() -> bool,
+    changes: &Receiver<()>,
+) {
+    while let Some(follow) = weak.upgrade() {
         let open = lock(&follow.open).clone();
-        let live = gateway.look(&open, !open.is_empty() && may_ask(), unix_now());
+        let may = !(open.runs.is_empty() && open.plans.is_empty()) && may_ask();
+        let live = gateway.look(&open.runs, &open.plans, may, unix_now());
         *lock(&follow.live) = live;
         drop(follow);
-        thread::sleep(PAUSE);
+        let next = Instant::now() + PAUSE;
+        let left = || next.saturating_duration_since(Instant::now());
+        // It ends at once when the last use of the list is over, and so does the loop.
+        while !left().is_zero() && changes.recv_timeout(left()).is_ok() {
+            let Some(follow) = weak.upgrade() else {
+                return;
+            };
+            let plans = lock(&follow.open).plans.clone();
+            let (counts, changes) = gateway.ask_new(&plans, may_ask());
+            let mut live = lock(&follow.live);
+            (live.plans, live.changes) = (counts, changes);
+        }
     }
 }
 
@@ -304,6 +343,7 @@ fn read(follow: &Weak<Follow>, paths: &Paths, asked: &Receiver<Asked>) {
         scope_read: Instant::now(),
         seen: None,
         live: Live::default(),
+        watched: Vec::new(),
         built: None,
         due: true,
     };
@@ -338,6 +378,8 @@ struct Reader {
     /// How far the record was read at the last look, or its trouble.
     seen: Option<Result<Seen, Trouble>>,
     live: Live,
+    /// The fixes that a page asked about and the gateway can say more about, the newest question first.
+    watched: Vec<(String, Instant)>,
     /// The time of the last list.
     built: Option<Instant>,
     /// Whether something changed since the last list.
@@ -390,6 +432,7 @@ impl Reader {
     fn answer(&mut self, ask: &Ask, library: &Library, titles: &Titles) -> Option<Value> {
         match ask {
             Ask::Detail(question) => self.detail(question, library),
+            Ask::Fix(id) => self.fix(id, library),
             // The scope file says nothing about the lines, so a broken one hides none.
             Ask::Record(before) => Some(record(&mut self.source, titles, *before)),
             Ask::CheckAgain => {
@@ -427,7 +470,46 @@ impl Reader {
         }
     }
 
-    fn list(&self, follow: &Follow, library: &Library) -> List {
+    /// The detail of a fix, by the same rules. From here on, the gateway is asked about it for some time.
+    fn fix(&mut self, id: &str, library: &Library) -> Option<Value> {
+        fn hidden(why: Hidden) -> Option<Value> {
+            Some(json!({"trouble": trouble(why)}))
+        }
+        let scope = match &self.scope {
+            Ok(scope) => scope,
+            Err(reason) => return hidden(Hidden::Scope(reason)),
+        };
+        let (known, is_asked) = match self.source.view() {
+            Ok(view) => (
+                fixes::detail(&view, scope, library, &self.live, id, unix_now()),
+                fixes::is_asked(&view, id),
+            ),
+            Err(trouble) => {
+                let read = self.source.progress();
+                return hidden(Hidden::Record { trouble, read });
+            }
+        };
+        let (mut answer, needs) = known?;
+        if is_asked {
+            let new = self.watched.iter().all(|(watched, _)| watched != id);
+            self.watched.retain(|(watched, _)| watched != id);
+            self.watched.insert(0, (id.to_string(), Instant::now()));
+            self.watched.truncate(MOST_WATCHED);
+            // The next list tells the thread that asks.
+            self.due |= new;
+        }
+        match needs.fill(&mut answer, |from, to| self.source.lines(from, to)) {
+            Ok(()) => Some(answer),
+            // A line is another one than before. The source reads the whole record again.
+            Err(trouble) => hidden(Hidden::Record {
+                trouble: &trouble,
+                read: self.source.progress(),
+            }),
+        }
+    }
+
+    fn list(&mut self, follow: &Follow, library: &Library) -> List {
+        forget(&mut self.watched, &self.live, Instant::now());
         let scope = match &self.scope {
             Ok(scope) => scope,
             Err(reason) => return hidden(None, Hidden::Scope(reason)),
@@ -450,9 +532,27 @@ impl Reader {
         let mut live = self.live.clone();
         // The end line can be in the record before the next question.
         live.run.take_if(|run| !open.contains(&run.id));
-        *lock(&follow.open) = open;
-        shown(&view, scope, library, &live, unix_now())
+        let watched: Vec<String> = self.watched.iter().map(|(id, _)| id.clone()).collect();
+        let now = unix_now();
+        let plans = fixes::questions(&view, &watched, now);
+        let new = Open { runs: open, plans };
+        let old = std::mem::replace(&mut *lock(&follow.open), new.clone());
+        if old.plans != new.plans {
+            // A word that still waits there is enough.
+            let _ = follow.changed.try_send(());
+        }
+        shown(&view, scope, library, &live, now)
     }
+}
+
+/// Removes the fixes that no page has open any more. A fix that the record calls kept stays while the
+/// gateway says something else, because without the question the list calls it kept again.
+fn forget(watched: &mut Vec<(String, Instant)>, live: &Live, now: Instant) {
+    let is_undone = |id: &str| match live.plans.get(id) {
+        Some((about, Some(says))) => about.why == Why::Kept && *says != Says::Applied,
+        _ => false,
+    };
+    watched.retain(|(id, asked)| now.duration_since(*asked) < WATCHED || is_undone(id));
 }
 
 #[cfg(test)]
@@ -480,6 +580,30 @@ mod tests {
     fn names(answer: &Value) -> Vec<&str> {
         let servers = answer["servers"].as_array().unwrap().iter();
         servers.map(|row| row["name"].as_str().unwrap()).collect()
+    }
+
+    /// A kept fix that the gateway undid is kept again in the list, 2 minutes after its page is closed. Or the
+    /// gateway is asked about every fix that was ever open.
+    #[test]
+    fn only_an_undo_without_a_line_is_asked_about_after_the_page_is_closed() {
+        let says = |why, says| (About { why, line: 1 }, Some(says));
+        let plans = [
+            ("undone", says(Why::Kept, Says::Reversed)),
+            ("kept", says(Why::Kept, Says::Applied)),
+            ("waits", says(Why::Waits, Says::Pending)),
+            ("silent", (says(Why::Kept, Says::Applied).0, None)),
+        ];
+        let ids = plans.map(|(id, _)| id);
+        let live = Live {
+            plans: plans.map(|(id, says)| (id.to_string(), says)).into(),
+            ..Live::default()
+        };
+        let opened = Instant::now();
+        let mut watched = ids.map(|id| (id.to_string(), opened)).to_vec();
+        for (later, left) in [(WATCHED / 2, &ids[..]), (WATCHED, &ids[..1])] {
+            forget(&mut watched, &live, opened + later);
+            assert!(watched.iter().map(|(id, _)| id).eq(left), "{later:?}");
+        }
     }
 
     /// A change is not sent, or is sent for other servers.
@@ -577,7 +701,7 @@ mod tests {
     /// A request for a detail hangs, or more questions wait than the channel has places.
     #[test]
     fn a_question_without_an_answer_ends() {
-        let (follow, asked) = Follow::new();
+        let (follow, asked, _changes) = Follow::new();
         let question = Ask::Record(None);
         for _ in 0..QUESTIONS {
             assert_eq!(follow.ask(question.clone(), Duration::from_millis(5)), None);
