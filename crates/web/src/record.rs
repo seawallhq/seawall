@@ -1,7 +1,7 @@
 //! The answer of `GET /api/record`: a part of the lines, and whether the record is whole.
 //!
 //! The answer never holds a line that the source did not check. While a break hides the states, a line
-//! has no state and no mark: both say something about a server.
+//! has no state and no mark, and its text does not say what a check found.
 
 use serde_json::{Value, json};
 
@@ -74,13 +74,9 @@ pub(crate) fn record(source: &mut Source, titles: &Titles, before: Option<u64>) 
     }
     let mut shown = Vec::with_capacity(lines.len());
     for line in lines.iter().rev() {
-        let mut own = sentence(line, titles);
+        let mut own = sentence(line, titles, !broken);
         let short = after.map(|whole| whole.chars().take(SHORT).collect::<String>());
         own["fingerprint"] = json!(short);
-        if broken {
-            own["state"] = Value::Null;
-            own["mark"] = Value::Null;
-        }
         after = line["prev"].as_str().map(str::to_string);
         shown.push(own);
     }
@@ -189,6 +185,11 @@ mod tests {
         for line in part["lines"].as_array().unwrap() {
             assert!(line["state"].is_null() && line["mark"].is_null(), "{line}");
         }
+        // The title of a clean check is the good state.
+        assert_eq!(
+            part["lines"][0]["text"],
+            "A check was recorded: ssh-password-login"
+        );
         fs::rename(&dir, folder.0.join("aside")).unwrap();
         let part = record(&mut source, &titles, None);
         assert_eq!((&part["lines"], &part["trouble"]), (&Value::Null, trouble));

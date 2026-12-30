@@ -200,14 +200,14 @@ export function footText(): { readonly text: string; readonly sign: "clean" | "p
   const all = shared();
   const trouble = all?.trouble;
   if (trouble) {
-    const line = "line" in trouble ? trouble.line.toLocaleString("en") : "";
     switch (trouble.kind) {
       case "reading":
         return { text: `Reading: ${trouble.percent}%`, sign: "hidden" };
       case "broken":
-        return { text: `Record broken at ${line}`, sign: "problem" };
+        // Its line counts in one file, and beside the lines of the record it would name another one.
+        return { text: "Record broken", sign: "problem" };
       case "lost":
-        return { text: `Record without ${line}`, sign: "problem" };
+        return { text: `Record without ${trouble.line.toLocaleString("en")}`, sign: "problem" };
       case "scope":
         return { text: "Scope file not read", sign: "problem" };
       default:

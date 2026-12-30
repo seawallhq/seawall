@@ -2670,7 +2670,7 @@ The data is a library that reads the record itself, checks every line and folds 
         New lines of the gateway are added, and no work is lost.
     *   The lines before a break.
         After `Broken`, the next calls read the record up to its first break, and the trouble then names that one.
-        `Source::before` says how this read ended: some lines fit, none fits, or nobody knows, because no break was found or a file changed meanwhile.
+        `Source::before` says how this read ended: some lines fit, none fits, or nobody knows, because no break was found, or a file changed or went away meanwhile.
         `Source::record_lines` gives the lines that fit, and `Source::view` still gives no state.
         From then on, only `check_again` ends the trouble.
         An I/O error or a folder that was moved away removes only the lines, because a person who follows the steps for a broken record moves that folder.
@@ -2768,6 +2768,7 @@ The data is a library that reads the record itself, checks every line and folds 
 *   `crates/web/src/record.rs` (Create): the answer with 100 lines of the record, their fingerprints, and whether the record is whole.
     While older lines are unread, the checked lines have a hole, so the answer goes back only to the first line of the newest part.
     With a trouble, no line has a state or a mark, because both say something about a server.
+    Its sentence gives the id of a check in place of the title, because a title says how a server is.
 *   `crates/web/src/sentence.rs` (Create): one sentence for each line of the record.
     The page gets this text and never the fields of a line.
     A new kind does not compile without a sentence, and a kind that this version does not know says so.

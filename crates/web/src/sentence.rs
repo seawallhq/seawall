@@ -4,11 +4,13 @@
 //! compile, and a kind that this version does not know says so. Each part that comes from the
 //! record goes through [`safe`].
 //!
-//! Three rules keep a sentence from saying more than its line:
+//! Four rules keep a sentence from saying more than its line:
 //!
 //! * A person stands only at a line that is their act, and never at a result.
 //! * Only the line of one check has a state.
 //! * The branch of a fix comes from the effect of its line in `plans.rs`.
+//! * In a broken record, a sentence tells what was done and not how a server or a domain is. A title is a
+//!   state too, so the id of the check stands in its place.
 
 use std::collections::BTreeSet;
 
@@ -103,17 +105,20 @@ impl Said {
     }
 }
 
-/// The line as the page shows it, without its fingerprint.
-pub(crate) fn sentence(line: &Value, titles: &Titles) -> Value {
-    let said = said(line, titles);
+/// The line as the page shows it, without its fingerprint. `states` is false for a broken record, whose
+/// lines say nothing about a server.
+pub(crate) fn sentence(line: &Value, titles: &Titles, states: bool) -> Value {
+    let said = said(line, titles, states);
+    let state = state(line).filter(|_| states);
+    let mark = PlanStep::of(line).filter(|_| states);
     json!({
         "seq": line["seq"],
         "time": line["time"].as_str().and_then(|time| parse_utc(time).ok()),
         "who": said.who,
         "text": said.what,
         "server": line["target"].as_str().map(safe),
-        "state": state(line).map(|state| name(word_of(state))),
-        "mark": PlanStep::of(line).and_then(|step| step.mark()),
+        "state": state.map(|state| name(word_of(state))),
+        "mark": mark.and_then(|step| step.mark()),
     })
 }
 
@@ -136,7 +141,7 @@ fn check_state(line: &Value) -> Option<State> {
     })
 }
 
-fn said(line: &Value, titles: &Titles) -> Said {
+fn said(line: &Value, titles: &Titles, states: bool) -> Said {
     let kind = line["kind"].as_str().unwrap_or_default();
     let Some(kind) = Kind::from_name(kind) else {
         let kind = safe(kind);
@@ -158,7 +163,14 @@ fn said(line: &Value, titles: &Titles) -> Said {
     };
     // A title after a colon, or nothing for a line that names no check.
     let of = |title: Option<String>| title.map(|title| format!(": {title}")).unwrap_or_default();
-    let problem = || of(titles.problem(outputs));
+    let problem_of = |names: &Value| {
+        of(if states {
+            titles.problem(names)
+        } else {
+            names["check"].as_str().map(safe)
+        })
+    };
+    let problem = || problem_of(outputs);
     match kind {
         Kind::Check if action == "fix_plan" && outputs["plan"].is_object() => {
             let problem = problem();
@@ -167,6 +179,7 @@ fn said(line: &Value, titles: &Titles) -> Said {
                 format!("A fix was planned{problem}"),
             )
         }
+        Kind::Check if !states => Said::nobody(format!("A check was recorded{}", problem())),
         Kind::Check => Said::nobody(check(line, titles)),
         Kind::Approval if action == "check_approve" => {
             let id = of(outputs["id"].as_str().map(safe));
@@ -245,7 +258,7 @@ fn said(line: &Value, titles: &Titles) -> Said {
             })
         }
         Kind::Exception => {
-            let problem = of(titles.problem(inputs));
+            let problem = problem_of(inputs);
             match action {
                 "add" => {
                     let until = match &inputs["expires"] {
@@ -277,11 +290,13 @@ fn said(line: &Value, titles: &Titles) -> Said {
             "imported security data".to_string(),
             "Security data was imported".to_string(),
         ),
+        Kind::Proof if !states => Said::nobody("A proof for the domain was recorded"),
         Kind::Proof => Said::nobody(match state {
             "proved" => "The proof for the domain is there",
             "not_proved" => "The proof for the domain is not there",
             _ => "A new proof was made for the domain",
         }),
+        Kind::Discovery if !states => Said::nobody("A look at the host of the domain was recorded"),
         Kind::Discovery => Said::nobody(if outputs["gone"] == true {
             "The host of the domain is gone"
         } else if outputs["new"] == true {
@@ -504,7 +519,7 @@ mod tests {
 
     /// The parts that the page shows: who, the text, the state and the mark.
     fn parts(line: &Value, titles: &Titles) -> String {
-        let shown = sentence(line, titles);
+        let shown = sentence(line, titles, true);
         let part = |key: &str| shown[key].as_str().unwrap_or("-").to_string();
         [part("who"), part("text"), part("state"), part("mark")].join(" | ")
     }
@@ -525,7 +540,7 @@ mod tests {
             for outputs in [json!({}), json!(null), json!(["timer"])] {
                 let line =
                     json!({"kind": kind, "state": state, "inputs": null, "outputs": outputs});
-                let shown = sentence(&line, &titles);
+                let shown = sentence(&line, &titles, true);
                 let text = shown["text"].as_str().unwrap().to_string();
                 assert!(
                     !text.contains("does not know") && !text.is_empty(),
@@ -598,6 +613,22 @@ mod tests {
         for (kind, action, state, inputs, outputs, wanted) in rows {
             let line = json!({"kind": kind, "action": action, "state": state, "corr": "p1", "target": "web-1", "inputs": inputs, "outputs": outputs});
             assert_eq!(parts(&line, &titles), wanted);
+            // In a broken record, a line that was changed from one result to another says the same.
+            let hidden = sentence(&line, &titles, false);
+            assert!(
+                hidden["state"].is_null() && hidden["mark"].is_null(),
+                "{hidden}"
+            );
+            let text = hidden["text"].as_str().unwrap();
+            match (kind, action) {
+                ("check", "fix_plan") => assert_eq!(text, "asked for a fix: ssh-password-login"),
+                ("check", _) => {
+                    let id = outputs["check"].as_str();
+                    let id = id.map(|id| format!(": {id}")).unwrap_or_default();
+                    assert_eq!(text, format!("A check was recorded{id}"));
+                }
+                _ => {}
+            }
         }
 
         // Every version of the samples, with the lines whose names stand in other fields.

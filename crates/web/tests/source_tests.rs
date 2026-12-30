@@ -944,24 +944,39 @@ fn the_lines_before_the_first_break_stay_readable() {
         );
     }
 
-    // The new record comes during the search for the first break.
-    fs::rename(&dir, tmp.0.join("new")).unwrap();
-    fs::rename(&aside, &dir).unwrap();
-    let mut source = until_break();
-    let first = trouble(&source);
-    fs::rename(&dir, &aside).unwrap();
-    fs::rename(tmp.0.join("new"), &dir).unwrap();
-    settle(&mut source);
-    assert_eq!(
-        (trouble(&source), source.before()),
-        (first, Before::NotRead)
-    );
-    assert_eq!(source.extent().last, None);
-    assert!(source.record_lines(1, 60).is_err());
+    // The new record comes during the search for the first break, before and after the list of files.
+    // It has as many files, or only one, as after the first line of a new gateway.
+    let new = tmp.0.join("new");
+    fs::rename(&dir, &new).unwrap();
+    for (listed, short) in [(false, false), (true, false), (true, true)] {
+        if short {
+            for file in &files(&new)[1..] {
+                fs::remove_file(file).unwrap();
+            }
+        }
+        fs::rename(&aside, &dir).unwrap();
+        let mut source = until_break();
+        let first = trouble(&source);
+        if listed {
+            source.advance(now());
+        }
+        fs::rename(&dir, &aside).unwrap();
+        fs::rename(&new, &dir).unwrap();
+        settle(&mut source);
+        assert_eq!(
+            (trouble(&source), source.before()),
+            (first, Before::NotRead),
+            "{listed} {short}"
+        );
+        assert_eq!(source.extent().last, None);
+        assert!(source.record_lines(1, 60).is_err());
+        fs::rename(&dir, &new).unwrap();
+    }
 }
 
 /// A record that is broken in its list of files, or at its first line, shows a line too many or none, or
-/// the search for the break never ends.
+/// the search for the break never ends. An error that passes ends the search, because a missing file
+/// looks like another record.
 #[test]
 fn a_break_of_a_file_keeps_the_lines_before_it() {
     type Break = fn(&Path);
@@ -1011,6 +1026,17 @@ fn a_break_of_a_file_keeps_the_lines_before_it() {
         let all = files(&dir);
         damage(&all[at]);
         let mut source = Source::open(&dir);
+        while !matches!(source.view(), Err(Trouble::Broken { .. })) {
+            source.advance(now());
+        }
+        // The files are listed, and then the first one cannot be read for a moment.
+        source.advance(now());
+        let aside = tmp.0.join("aside");
+        fs::rename(&all[0], &aside).unwrap();
+        std::os::unix::fs::symlink("nowhere", &all[0]).unwrap();
+        settle(&mut source);
+        assert_eq!(source.before(), Before::Reading, "{case}");
+        fs::rename(&aside, &all[0]).unwrap();
         settle(&mut source);
         assert!(
             matches!(trouble(&source), Trouble::Broken { file, line, .. } if file == all[at] && line == wanted),

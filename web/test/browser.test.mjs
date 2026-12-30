@@ -404,6 +404,8 @@ test("a broken record takes every state off the page", { skip }, async (t) => {
   await page.locator(".cut-row").waitFor();
   const { last_fit } = lines[""].trouble;
   assert.equal(await page.locator(".rec .no").first().textContent(), String(last_fit));
+  // The break has the number of a line in its file. Beside the rows, it would name another line.
+  assert.equal(await page.locator(".foot .word").textContent(), "Record broken");
   assert.match(await page.locator(".cut-row").innerText(), /it can still be the changed one/);
   assert.equal(await page.locator(".rec .on-server .sign, .drawn .proof, .drawn [class^=b-]").count(), 0);
   assert.doesNotMatch(await page.locator("main").innerText(), /complete\b|all \d+ lines fit/i);
@@ -478,7 +480,7 @@ test("each server that Seawall cannot judge says why, and is not counted as clea
 
 test("the record", { skip }, async (t) => {
   const answer = saved("cases");
-  const { complete, newer, note } = records();
+  const { complete, newer, note, older } = records();
   const { page, server, faults } = await open(t, answer, details("cases"), complete);
   await page.context().grantPermissions(["clipboard-read", "clipboard-write"]);
   const press = async (...keys) => {
@@ -555,5 +557,25 @@ test("the record", { skip }, async (t) => {
   server.send(saved("scope"));
   await page.locator(".foot", { hasText: "Scope file not read" }).waitFor();
   assert.match(await page.locator(".state-word").textContent(), /Complete/);
+
+  // The newest lines are no complete record, and a line that is not read yet is not a line that is not there.
+  server.lines(older);
+  server.send(answer);
+  await page.locator(".big", { hasText: "The newest lines fit" }).waitFor();
+  const word = page.locator(".state-word", { hasText: "Not known" });
+  await word.waitFor();
+  assert.equal(await page.locator(".rec").count(), lines.length);
+  await page.evaluate((first) => void (location.hash = `#/record/${first}`), older[""].first);
+  await page.locator(".no-lines", { hasText: "Older lines are still being read" }).waitFor();
+  await press("Escape");
+  server.lines(complete);
+  await page.locator(".state-word", { hasText: "Complete" }).waitFor();
+  await top.waitFor();
   assert.deepEqual(faults, []);
+
+  // Without an answer about the record, nobody knows whether the lines still fit. The browser reports each refusal.
+  server.lines(undefined);
+  await word.waitFor();
+  assert.equal(await page.locator(".rec").count(), 0);
+  assert.deepEqual(faults.filter((fault) => !/status of 503/.test(fault)), []);
 });

@@ -284,10 +284,11 @@ function noLines(): string {
   const now = seenRecord();
   if (now.is === "waiting") return "";
   if (now.is === "silent") return NO_LINES.silent;
-  const { trouble, lines, last } = now.answer;
+  const { trouble, lines, last, whole, percent } = now.answer;
   switch (trouble?.kind) {
     case undefined:
-      return last && lines ? NO_LINES.no_such : NO_LINES.empty;
+      if (!last || !lines) return NO_LINES.empty;
+      return whole ? NO_LINES.no_such : `Older lines are still being read: ${percent ?? 0}% of the record is checked.`;
     case "broken":
       if (trouble.before === "none_fits") return NO_LINES.none_fits;
       if (trouble.before === "not_read") return NO_LINES.not_read;

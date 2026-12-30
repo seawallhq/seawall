@@ -427,14 +427,12 @@ impl Follower {
     /// tells a file that is gone, which a new try cannot read, from an error that can end. When the
     /// folder cannot be listed, that is an I/O error too.
     ///
-    /// It looks at no stamp, because the gateway may have written since the last look.
+    /// It looks at no stamp, because the gateway may have written since the last look. Only the files
+    /// before the first missing number count, also after [`Follower::open_to_break`], whose list can
+    /// end at such a number.
     pub fn has_every_file(&self) -> Result<bool, Error> {
-        match record_files(&self.dir) {
-            Ok(paths) => Ok(paths.len() >= self.files.len()),
-            Err(Error::Io(e)) => Err(Error::Io(e)),
-            // A number is missing between two files.
-            Err(_) => Ok(false),
-        }
+        let (paths, _) = record_files_to_gap(&self.dir)?;
+        Ok(paths.len() >= self.files.len())
     }
 
     /// Looks for new lines, calls `f` with each and returns what it keeps. It reads the complete

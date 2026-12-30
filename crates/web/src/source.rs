@@ -105,8 +105,8 @@ pub enum Before {
     Read,
     /// The first line does not fit.
     NoneFits,
-    /// The read found no break, or a file changed meanwhile, so another record can be there. The
-    /// trouble is still the first one, and nobody read the lines before it.
+    /// The read found no break, or a file changed or went away meanwhile, so another record can be
+    /// there. The trouble is still the first one, and nobody read the lines before it.
     NotRead,
 }
 
@@ -236,8 +236,16 @@ impl Source {
     pub fn advance(&mut self, now: u64) -> bool {
         match self.stage {
             Stage::Halt => return false,
-            // An I/O error changed nothing, so the next call can do the step again.
-            Stage::Locate { next } => return self.locate(next).unwrap_or(false),
+            Stage::Locate { next } => {
+                return self.locate(next).unwrap_or_else(|_| {
+                    // The error changed nothing, so the next call can do the step again. Without one of
+                    // its files, another record is in the folder, and no new try can read this one.
+                    if self.file_is_gone() {
+                        self.not_located();
+                    }
+                    false
+                });
+            }
             _ => {}
         }
         match self.work(now) {
@@ -409,12 +417,17 @@ impl Source {
                     Before::NoneFits
                 };
             }
-            _ => {
-                self.follower = None;
-                self.before = Before::NotRead;
-            }
+            _ => self.not_located(),
         }
         Ok(false)
+    }
+
+    /// Ends the search for the first break without one. The first trouble stays.
+    fn not_located(&mut self) {
+        self.stage = Stage::Halt;
+        self.follower = None;
+        self.found = None;
+        self.before = Before::NotRead;
     }
 
     fn work(&mut self, now: u64) -> Result<bool, Trouble> {
