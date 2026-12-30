@@ -6,8 +6,9 @@ use crate::args::{
 use crate::facts::check_words;
 use crate::names::{AIDE_TIMER, CRON};
 use crate::tables::{
-    ACCOUNTS, AUDIT_RULESETS, CONFIG_SETTINGS, GLOBS, MODULES, MOUNTS, NEVER_LOCKED, NEVER_NOLOGIN,
-    PATHS, SSHD_SETTINGS, SUDO_SETTINGS, SYSCTL_SETTINGS, UNITS_DISABLE, UNITS_ENABLE,
+    ACCOUNTS, AUDIT_RULESETS_TABLE, CONFIG_SETTINGS_TABLE, GLOBS_TABLE, MODULES_TABLE,
+    MOUNTS_TABLE, NEVER_LOCKED, NEVER_NOLOGIN, PATHS_TABLE, SSHD_SETTINGS_TABLE,
+    SUDO_SETTINGS_TABLE, SYSCTL_SETTINGS_TABLE, Table, UNITS_DISABLE_TABLE, UNITS_ENABLE_TABLE,
 };
 
 /// The step types of the helper's `apply`: first those of "Closed lists" in
@@ -289,25 +290,9 @@ impl StepType {
     /// The closed table that holds the words of the step type, for a step type that has one. An
     /// entry is the words with one space between them.
     pub fn table(self) -> Option<&'static [&'static str]> {
-        match self {
-            Self::SshdSet => Some(SSHD_SETTINGS),
-            Self::SysctlSet => Some(SYSCTL_SETTINGS),
-            Self::ConfigSet => Some(CONFIG_SETTINGS),
-            Self::SudoDefaultSet => Some(SUDO_SETTINGS),
-            Self::FileRestrict => Some(PATHS),
-            Self::GlobRestrict => Some(GLOBS),
-            Self::KmodDisable => Some(MODULES),
-            Self::ServiceDisable => Some(UNITS_DISABLE),
-            Self::ServiceEnable => Some(UNITS_ENABLE),
-            Self::AuditRulesAdd => Some(AUDIT_RULESETS),
-            Self::MountOptionAdd => Some(MOUNTS),
-            Self::SshDisablePasswordLogin
-            | Self::AccountLock
-            | Self::FirewallRestrictPort
-            | Self::AccountLockEmpty
-            | Self::AccountNologin
-            | Self::LogfileRestrict
-            | Self::FirewallDefaultDrop => None,
+        match self.worst() {
+            Worst::OfEntry(table) => Some(table.names),
+            Worst::OfStep(_) => None,
         }
     }
 
@@ -441,83 +426,79 @@ impl StepType {
         !matches!(self, Self::AccountLock)
     }
 
-    /// The worst that the step can do when it is wrong for the machine, one sentence for the fix
-    /// card.
-    pub fn worst_effect(self) -> &'static str {
-        match self {
-            Self::SshDisablePasswordLogin => {
-                "A person or program that logs in over SSH with a password and has no key can no \
-                 longer log in."
-            }
-            Self::AccountLock => {
-                "A person or program that logs in as this account can no longer log in. Sessions \
-                 that are open stay open."
-            }
-            Self::FirewallRestrictPort => {
-                "A client outside the allowed addresses can no longer open a connection to the \
-                 port, so the service stops for it."
-            }
-            Self::SshdSet => {
-                "A person or program whose SSH login or session depends on the old value can no \
-                 longer log in or work."
-            }
-            Self::SysctlSet => {
-                "The machine loses a network or kernel function that it needs, such as the \
-                 routing of a router."
-            }
-            Self::ConfigSet => {
-                "People can be locked out by a login or password rule, or logs can fill the \
-                 disk."
-            }
-            Self::SudoDefaultSet => "A script that runs commands through sudo stops working.",
-            Self::FileRestrict => {
-                "A program that reads or writes the file without root can no longer do so, and \
-                 its service can fail."
-            }
-            Self::GlobRestrict => {
-                "A program that reads or writes one of the files without root can no longer do \
-                 so, and its service can fail."
-            }
-            Self::KmodDisable => {
-                "A device, file system or network protocol that needs the module stops working."
-            }
-            Self::ServiceDisable => "The service stops for every person and machine that uses it.",
-            Self::ServiceEnable => {
-                "A service that a person turned off on purpose runs again, and its work can \
-                 load the machine or fill the disk."
-            }
-            Self::AuditRulesAdd => {
-                "A busy machine writes so many audit records that it slows down and its disk \
-                 fills."
-            }
-            Self::AccountLockEmpty => {
-                "A person or program that logs in to the account with the empty password can no \
-                 longer log in."
-            }
-            Self::AccountNologin => {
-                "A person or program that logs in as this account, or runs commands through its \
-                 shell, can no longer do so."
-            }
-            Self::LogfileRestrict => {
-                "A program that writes the log through its group, or reads it as another user, \
-                 can no longer do so."
-            }
-            Self::FirewallDefaultDrop => {
-                "A service whose port is not in the lists can no longer be reached from the \
-                 network."
-            }
-            Self::MountOptionAdd => {
-                "A program that starts files, setuid programs or devices from the mount point \
-                 fails."
-            }
+    /// The worst that the step with these words can do when it is wrong for the machine, one text for
+    /// the fix card. For a step type with a table it is that of the entry, and `None` when the words
+    /// are no entry.
+    pub fn worst_effect(self, words: &[&str]) -> Option<&'static str> {
+        match self.worst() {
+            Worst::OfEntry(table) => table.worst_effect(&words.join(" ")),
+            Worst::OfStep(text) => Some(text),
         }
     }
+
+    /// Where the worst effect of the step type stands. This is the one place that gives a step type
+    /// its table, so its entries and their texts come from the same one.
+    fn worst(self) -> Worst {
+        match self {
+            Self::SshDisablePasswordLogin => Worst::OfStep(
+                "A person or program that logs in over SSH with a password and has no key can no \
+                 longer log in.",
+            ),
+            Self::AccountLock => Worst::OfStep(
+                "A person or program that logs in as this account can no longer log in. Sessions \
+                 that are open stay open.",
+            ),
+            Self::FirewallRestrictPort => Worst::OfStep(
+                "A client outside the allowed addresses can no longer open a connection to the \
+                 port, so the service stops for it.",
+            ),
+            Self::SshdSet => Worst::OfEntry(SSHD_SETTINGS_TABLE),
+            Self::SysctlSet => Worst::OfEntry(SYSCTL_SETTINGS_TABLE),
+            Self::ConfigSet => Worst::OfEntry(CONFIG_SETTINGS_TABLE),
+            Self::SudoDefaultSet => Worst::OfEntry(SUDO_SETTINGS_TABLE),
+            Self::FileRestrict => Worst::OfEntry(PATHS_TABLE),
+            Self::GlobRestrict => Worst::OfEntry(GLOBS_TABLE),
+            Self::KmodDisable => Worst::OfEntry(MODULES_TABLE),
+            Self::ServiceDisable => Worst::OfEntry(UNITS_DISABLE_TABLE),
+            Self::ServiceEnable => Worst::OfEntry(UNITS_ENABLE_TABLE),
+            Self::AuditRulesAdd => Worst::OfEntry(AUDIT_RULESETS_TABLE),
+            Self::AccountLockEmpty => Worst::OfStep(
+                "A person or program that logs in to the account with the empty password can no \
+                 longer log in.",
+            ),
+            Self::AccountNologin => Worst::OfStep(
+                "A person or program that logs in as this account, or runs commands through its \
+                 shell, can no longer do so.",
+            ),
+            Self::LogfileRestrict => Worst::OfStep(
+                "A program that writes the log through its group, or reads it as another user, \
+                 can no longer do so.",
+            ),
+            Self::FirewallDefaultDrop => Worst::OfStep(
+                "A service whose port is not in the lists can no longer be reached from the \
+                 network.",
+            ),
+            Self::MountOptionAdd => Worst::OfEntry(MOUNTS_TABLE),
+        }
+    }
+}
+
+/// Where the worst effect of a step type stands.
+enum Worst {
+    /// In the closed table of the step type, one for each entry.
+    OfEntry(Table),
+    /// Here, one for the whole step type, which has no table.
+    OfStep(&'static str),
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::args::valid_unit_name;
+    use crate::tables::{
+        AUDIT_RULESETS, CONFIG_SETTINGS, GLOBS, MODULES, MOUNTS, PATHS, SSHD_SETTINGS,
+        SUDO_SETTINGS, SYSCTL_SETTINGS, UNITS_DISABLE, UNITS_ENABLE,
+    };
 
     #[test]
     fn the_lists_are_the_helpers_step_and_health_types() {
@@ -986,14 +967,30 @@ mod tests {
 
     #[test]
     fn every_step_has_a_card_text() {
+        let mut wrong = Vec::new();
         for step in StepType::ALL {
-            let text = step.worst_effect();
-            assert!(!text.is_empty(), "{step:?}");
-            assert!(text.ends_with('.'), "{step:?}: {text}");
-            assert!(
-                !text.contains("  ") && !text.contains('\n'),
-                "{step:?}: {text}"
-            );
+            // The text of a step type without a table does not depend on the words.
+            let entries = step.table().unwrap_or(&[""]);
+            for entry in entries {
+                let words: Vec<&str> = entry.split(' ').collect();
+                let text = step.worst_effect(&words).unwrap_or_default();
+                let sentence = text.ends_with('.') && !text.contains("  ") && !text.contains('\n');
+                // The rule of the macro `table!`, which holds only for the texts of a table.
+                let plain =
+                    step.table().is_none() || !text.contains('`') && text.split(' ').count() <= 25;
+                if !sentence || !plain {
+                    wrong.push(format!("{} {entry}: {text:?}", step.name()));
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "{}:\n{}", wrong.len(), wrong.join("\n"));
+
+        let routing = StepType::SysctlSet.worst_effect(&["net.ipv4.ip_forward-0"]);
+        assert!(routing.is_some_and(|text| text.contains("routing stops")));
+        let journal = StepType::ConfigSet.worst_effect(&["journald", "Storage-persistent"]);
+        assert!(journal.is_some_and(|text| text.starts_with("The journal is written to disk")));
+        for words in [&["net.ipv4.ip_forward-1"][..], &[]] {
+            assert_eq!(StepType::SysctlSet.worst_effect(words), None);
         }
     }
 }

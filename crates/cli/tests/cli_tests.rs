@@ -3253,7 +3253,7 @@ fn show_response(block: &str) -> String {
             "step": parsed.step.name(),
             "words": parsed.args,
             "health": health,
-            "worst_effect": parsed.step.worst_effect(),
+            "worst_effect": parsed.step.worst_effect(&words),
         },
         "not_after": "2026-12-23T00:26:40Z",
         "found_at": FOUND_AT,

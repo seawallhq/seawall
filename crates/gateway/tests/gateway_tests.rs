@@ -5181,7 +5181,7 @@ fn plan_show_gives_the_block_and_the_card() {
                 "step": "ssh_disable_password_login",
                 "words": [],
                 "health": ["ssh_reconnect"],
-                "worst_effect": StepType::SshDisablePasswordLogin.worst_effect(),
+                "worst_effect": StepType::SshDisablePasswordLogin.worst_effect(&[]),
             })
         );
         // It is the block of the fix_plan answer, and asking again gives the same block.

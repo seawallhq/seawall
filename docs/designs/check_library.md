@@ -325,7 +325,6 @@ The change that builds a part of this table deletes its row.
 | The target allow file | "Rules of the helper", rule 7 | not built yet |
 | The refusal `busy` for an object that another saved state holds | "Rules of the helper", rule 5 | not built yet |
 | The list form of `fix_approve`, the group run, and the plan request for more than one finding with its `advice` list | "Approver-signed plans", "Approving several plans" | not built yet |
-| The worst effect of a table entry on the fix card | "Approver-signed plans", "Step types" | not built yet |
 | The values behind the table names, except those of `paths` and `globs` that the facts read | "Step types" | not built yet |
 | A batch for the plan-time reads of the fix flow | "Batched reads" | not built yet |
 | The scope key `scan_exclude` | "The scan" | not built yet |
@@ -472,7 +471,9 @@ Only `config_value`, `pam_stack` and `limits` share one file for their reads, `c
 The executor and `crates/checks` use the same functions and tables and keep no copy.
 
 **One recipe for each fix.** `crates/protocol/src/recipe.rs` describes each step type that the helper performs as a `Recipe`: typed actions, with no program run and no file opened.
-`Recipe::new(step, words, plan_id, family)` gives a title, the effect in plain words, what to make sure of first, the reason for the fix, its worst effect, the rights that it needs, and these lists:
+`Recipe::new(step, words, plan_id, family)` gives a title, the effect in plain words, what to make sure of first, the reason for the fix, its worst effect, the rights that it needs, and these lists.
+The worst effect of a step type with a table is that of the table entry that the words name ("Step types", "Tables").
+The lists are:
 
 *   `before`: what must hold before anything changes.
 *   `first`: what the helper makes before it saves anything, also with a guard delay.
@@ -1992,6 +1993,8 @@ The area-file loader refuses it too, except `sshd_set`, `config_set` and `sudo_d
 A step type joins the list in the same change that implements it, with its recipe in `crates/protocol/src/recipe.rs` ("The Rust helper").
 
 **Tables.** `crates/protocol/src/tables.rs` holds the name of each table entry, with its worst effect as a doc comment.
+The macro `table!` turns that comment into the text that the program shows, so the source and the fix card cannot differ.
+An entry without a comment does not compile, and a test fails when a text is empty, holds Markdown or is longer than 25 words.
 An entry of `config_settings` and of `mounts` is a pair of words, so a pair that is not in the table, such as `var noexec`, is refused.
 `PATH_FILES` holds the paths of `paths` and `GLOB_PATTERNS` the patterns of `globs`, for each family, which `file_meta` and `glob_meta` read.
 `PATH_FILES` also holds `aide_db`, `at_allow`, `hosts_equiv`, `sendmail` and `shosts_equiv`, which a check reads and no step type changes.
@@ -1999,6 +2002,7 @@ For `aide_db`, the helper takes the path that `dailyaidecheck` uses: the first `
 Without such a line, it is the path of the table.
 The other values (maximum modes, owners, groups, unit names, configuration lines) come with the code that performs their step type.
 The fix card shows the worst effect of the entry that the plan names.
+`StepType::worst_effect` finds it with the words of the step, and gives one text for a step type without a table.
 The Fix column of [check_library_catalogue.md](check_library_catalogue.md) names every entry, and `crates/protocol/tests/tables_tests.rs` keeps the two equal.
 Examples:
 
@@ -2812,6 +2816,7 @@ The base design's table holds, with these changes:
 
 Every step type runs under the lock-out guard, with the boot-time reverse.
 The doc comments of `crates/protocol/src/tables.rs` give, per table entry, the worst effect of a signed change, such as `net.ipv4.ip_forward` to 0 stopping routing on a router.
+The approver reads the same text on the fix card, from the recipe whose checksum the block holds.
 
 The Rust helper removes shell parsing from root code.
 It adds a dependency surface: `rustix`, `sha2` and `ed25519-dalek` run as root in the fixes, and `seccompiler` in the SSH fix.
