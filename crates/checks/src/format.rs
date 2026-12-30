@@ -7,6 +7,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
+use advisories::releases::{Feed, RELEASES};
 use protocol::args::{valid_addresses, valid_check_id, valid_distribution};
 use protocol::facts::Fact;
 use protocol::release::release_of;
@@ -500,7 +501,13 @@ fn parse_check(area: &str, defaults: &RawDefaults, raw: RawCheck) -> Result<Chec
     let combine = raw.combine.as_deref();
     let (reads, combine, evaluator) = match raw.evaluator {
         Some(name) => {
-            let evaluator = parse_evaluator(&at, &name, raw.read.is_some(), combine.is_some())?;
+            let evaluator = parse_evaluator(
+                &at,
+                &name,
+                &distributions,
+                raw.read.is_some(),
+                combine.is_some(),
+            )?;
             // The evaluator joins its reads itself, so a `combine` of `[defaults]` has no effect.
             (Vec::new(), Combine::Any, Some(evaluator))
         }
@@ -568,6 +575,7 @@ fn parse_check(area: &str, defaults: &RawDefaults, raw: RawCheck) -> Result<Chec
 fn parse_evaluator(
     at: &At<'_>,
     name: &str,
+    distributions: &[String],
     has_read: bool,
     has_combine: bool,
 ) -> Result<Evaluator, FormatError> {
@@ -578,6 +586,20 @@ fn parse_evaluator(
         if is_there {
             return Err(refused(format!("a check with an evaluator takes no {key}")));
         }
+    }
+    // The data of an RPM release is by binary package. These evaluators look up a source of Debian,
+    // so every package would read as one without a fix.
+    let is_rpm = |distribution: &&String| {
+        RELEASES
+            .iter()
+            .any(|r| r.os_release == distribution.as_str() && r.feed == Feed::Rpm)
+    };
+    if evaluator.compares_packages()
+        && let Some(distribution) = distributions.iter().find(is_rpm)
+    {
+        return Err(refused(format!(
+            "{name} cannot compare the packages of {distribution:?}"
+        )));
     }
     Ok(evaluator)
 }

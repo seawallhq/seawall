@@ -53,6 +53,8 @@ Only the maintainer tool `seawall-data` of [crates/data-tool](../data-tool/READM
 *   [src/advisory_checks.rs](src/advisory_checks.rs): the evaluators that compare the installed packages with the security data, and the installed kernels with the running one.
     The caller gives the data of [crates/advisories](../advisories/README.md) as an `AdvisoryView`.
     "The index and the evaluators" and "The checks" of [docs/designs/check_library_advisories.md](../../docs/designs/check_library_advisories.md) give the rules.
+    A check is never clean when a package is half-installed.
+    The same holds when the lists of the distribution do not have a package, or when the data does not cover it.
     No built-in check uses an evaluator yet.
 *   [src/compare.rs](src/compare.rs): the comparisons of "Check format", and which of them fit the values of each fact and field.
     The loader refuses a comparison that can never match or never miss, so that a misspelled value cannot make a check always clean.

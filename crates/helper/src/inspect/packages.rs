@@ -1,17 +1,26 @@
-//! The reads of `package_version`, which runs `dpkg-query`, and of `package_versions`, which reads the
-//! files of dpkg.
+//! The reads of `package_version`, which runs `dpkg-query`, of `package_versions`, which reads the files of
+//! dpkg, and of `package_origins`, which compares them with the package lists of APT.
 
 use std::path::Path;
 
 use protocol::names;
-use protocol::parse::dpkg_status;
+use protocol::parse::{apt_lists, dpkg_status, os_release};
 use protocol::tables::Program;
 
-use super::{Budget, Cannot, Host, MAX_LISTED_FILES, exit_code, no_known_name};
+use super::{Budget, Cannot, Host, MAX_LISTED_FILES, exit_code, no_known_name, required};
+use crate::family::OS_RELEASE;
 
 /// The most bytes of the status file and the journal together. A real status file has about 900
 /// bytes for each package.
 const MAX_DPKG_BYTES: usize = 32 * 1024 * 1024;
+
+/// The most bytes of the package lists of the release and of the files that describe the archives
+/// together. Ubuntu 22.04 has about 216 MB.
+const MAX_LIST_BYTES: u64 = 1024 * 1024 * 1024;
+
+/// The most bytes of a file that describes an archive. It is held in memory, and the largest of a
+/// release of the distribution has about 300 KB.
+const MAX_RELEASE_BYTES: usize = 8 * 1024 * 1024;
 
 /// The format of `dpkg-query`, as the shell passes it in one word.
 pub(super) const DPKG_FORMAT: &str = "-f=${db:Status-Status} ${Version}\n";
@@ -51,6 +60,62 @@ pub(super) fn package_versions(host: &dyn Host) -> Result<String, Cannot> {
         .read(host, Path::new(status))?
         .map_err(|_| Cannot(format!("{status} is missing or unreadable")))?;
     Ok(dpkg_status::package_versions(&status, &journal)?)
+}
+
+/// Whether a package list of the release has each package of [`package_versions`]. It needs every list of
+/// the release: without one, a package of the distribution looks like one from another archive.
+pub(super) fn package_origins(host: &dyn Host) -> Result<String, Cannot> {
+    let folder = names::APT_LISTS
+        .get(host.family())
+        .ok_or_else(|| no_known_name("package_origins"))?;
+    let system = required(host, OS_RELEASE)?;
+    let codename = os_release::codename(&system)
+        .ok_or_else(|| Cannot(format!("{OS_RELEASE} has no codename of a release")))?;
+    let installed = package_versions(host)?;
+    let folder = Path::new(folder);
+    let unreadable = || Cannot(format!("{} cannot be read", folder.display()));
+    let gone = |_| {
+        Cannot(format!(
+            "a file of {} is gone or cannot be read",
+            folder.display()
+        ))
+    };
+    let names = match host.list_config(folder) {
+        Ok(names) => names,
+        Err(e) if e.is_missing() => Vec::new(),
+        Err(_) => return Err(unreadable()),
+    };
+    // A read of a list cannot stop early, so the size is asked first.
+    let mut left = MAX_LIST_BYTES;
+    let mut fits = |name: &str| {
+        let size = host.file_size(&folder.join(name)).map_err(gone)?;
+        let too_large = || Cannot::new("the package lists are too large");
+        left = left.checked_sub(size).ok_or_else(too_large)?;
+        Ok::<(), Cannot>(())
+    };
+    let mut archives = Vec::new();
+    for name in &names {
+        let Some(prefix) = apt_lists::release_prefix(name) else {
+            continue;
+        };
+        fits(name)?;
+        let bytes = host.read_config_max(&folder.join(name), MAX_RELEASE_BYTES);
+        let bytes = bytes.map_err(gone)?;
+        if bytes.len() > MAX_RELEASE_BYTES {
+            return Err(Cannot::new("the package lists are too large"));
+        }
+        let text = String::from_utf8_lossy(&bytes);
+        archives.push((prefix, apt_lists::is_of_release(&text, codename)));
+    }
+    let lists = apt_lists::lists(&names, &archives)?;
+    let mut origins = apt_lists::Origins::new(&installed);
+    for name in lists {
+        fits(name)?;
+        host.read_no_follow(&folder.join(name), &mut |piece| origins.read(piece))
+            .map_err(gone)?;
+        origins.end_of_list();
+    }
+    Ok(origins.value())
 }
 
 /// The texts of dpkg's journal in the order of their numbers, or `None` when a file is gone since
@@ -371,5 +436,134 @@ mod tests {
                 assert_eq!(value.unwrap_err(), "the value has an unexpected form");
             }
         }
+    }
+
+    const LISTS: &str = "/var/lib/apt/lists";
+    const MAIN: &str = "h_dists_trixie_main_binary-amd64_Packages";
+    const UPDATES: &str = "h_dists_trixie-updates_main_binary-amd64_Packages";
+    const BACKPORTS: &str = "h_dists_trixie-backports_main_binary-amd64_Packages";
+
+    fn list_path(name: &str) -> String {
+        format!("{LISTS}/{name}")
+    }
+
+    /// Debian 13 with the packages `a`, `b` and `c`, and one of them in the lists of each archive.
+    fn listed() -> Fake {
+        let status = ["a", "b", "c"].map(|name| package(name, "1", "installed", 0));
+        let mut names = Vec::new();
+        let mut fake = Fake::new()
+            .file(
+                OS_RELEASE,
+                "ID=debian\nVERSION_ID=\"13\"\nVERSION_CODENAME=trixie\n",
+            )
+            .file(DPKG_STATUS, &status.concat());
+        for (suite, origin, list, name) in [
+            ("trixie", "Debian", MAIN, "a"),
+            ("trixie-updates", "Debian", UPDATES, "b"),
+            ("trixie-backports", "Debian Backports", BACKPORTS, "c"),
+        ] {
+            let release = format!("h_dists_{suite}_InRelease");
+            fake = fake
+                .file(
+                    &list_path(&release),
+                    &format!("Origin: {origin}\nCodename: {suite}\n"),
+                )
+                .file(
+                    &list_path(list),
+                    &format!("Package: {name}\nVersion: 1\nArchitecture: all\n\n"),
+                );
+            names.extend([release, list.to_string()]);
+        }
+        let names: Vec<&str> = names.iter().map(String::as_str).collect();
+        fake.folder(LISTS, &names)
+    }
+
+    /// The fault: a missing or damaged list gives a value in place of an error, or a list of another
+    /// archive counts.
+    #[test]
+    fn package_origins_reads_the_lists_of_the_release() {
+        let read = |fake: &Fake| fake.read(Fact::PackageOrigins, None);
+        let fake = listed();
+        let value = "a all 1 distribution\nb all 1 distribution\nc all 1 other";
+        assert_eq!(read(&fake).unwrap(), value);
+        assert!(fake.ran.borrow().is_empty());
+        let backports = PathBuf::from(list_path(BACKPORTS));
+        assert!(!fake.read.borrow().contains(&backports));
+
+        // A list that is cut has fewer packages, and an index of patches is no list.
+        let cut = listed().file(
+            &list_path(MAIN),
+            "Package: a\nArchitecture: all\nVersion: 1",
+        );
+        assert_eq!(
+            read(&cut).unwrap(),
+            "a all 1 other\nb all 1 distribution\nc all 1 other"
+        );
+        let with = |name: String| {
+            let mut fake = listed().file(&list_path(&name), "x");
+            let names = fake.folders.get_mut(&PathBuf::from(LISTS)).unwrap();
+            names.push(name);
+            fake
+        };
+        assert_eq!(read(&with(format!("{MAIN}.diff_Index"))).unwrap(), value);
+
+        let without = |path: String| {
+            let mut fake = listed();
+            fake.files.remove(&PathBuf::from(path));
+            fake
+        };
+        let sized = |name: &str, size: u64| {
+            let mut fake = listed();
+            fake.sizes.insert(PathBuf::from(list_path(name)), size);
+            fake
+        };
+        let gone = "a file of /var/lib/apt/lists is gone or cannot be read";
+        let none = "there is no package list of the release";
+        let release = "h_dists_trixie_InRelease";
+        let other = "h_dists_trixie-security_main_binary-amd64_Packages.lz4";
+        let security = "h_dists_trixie-security_InRelease";
+        for (fake, why) in [
+            (without(list_path(MAIN)), gone),
+            (without(list_path(release)), gone),
+            (listed().denied(&list_path(MAIN)), gone),
+            (listed().denied(&list_path(release)), gone),
+            (listed().denied(LISTS), "/var/lib/apt/lists cannot be read"),
+            (listed().folder(LISTS, &[]), none),
+            (
+                listed().folder(LISTS, &[BACKPORTS, "h_dists_trixie-backports_InRelease"]),
+                none,
+            ),
+            (
+                with(other.to_string())
+                    .file(
+                        &list_path(security),
+                        "Origin: Debian\nCodename: trixie-security\n",
+                    )
+                    .folder(LISTS, &[release, MAIN, security, other]),
+                "a package list of the release is there only compressed",
+            ),
+            (
+                sized(MAIN, MAX_LIST_BYTES),
+                "the package lists are too large",
+            ),
+            (
+                listed().file(&list_path(release), &"x".repeat(MAX_RELEASE_BYTES + 1)),
+                "the package lists are too large",
+            ),
+            (
+                listed().file(OS_RELEASE, "ID=debian\nVERSION_ID=13\n"),
+                "/etc/os-release has no codename of a release",
+            ),
+            (
+                without(DPKG_STATUS.to_string()),
+                "/var/lib/dpkg/status is missing or unreadable",
+            ),
+        ] {
+            assert_eq!(read(&fake).unwrap_err(), why);
+        }
+        // A server that never fetched a list has no folder.
+        let mut fake = listed();
+        fake.folders.remove(&PathBuf::from(LISTS));
+        assert_eq!(read(&fake).unwrap_err(), none);
     }
 }

@@ -45,6 +45,10 @@ pub enum RunLineBody {
         reason: Option<String>,
         /// The keys of the items of a finding.
         items: Vec<String>,
+        /// The number of all items ([`CheckLine::item_count`]).
+        item_count: Option<u64>,
+        /// Whether a package has no answer ([`CheckLine::has_unanswered`]).
+        has_unanswered: bool,
         /// The id of the required check, for the reason `requirement_not_met`.
         requirement: Option<String>,
         /// Whether the check is outside the profile of its run (`REQUIREMENT_PROFILE`).
@@ -117,6 +121,10 @@ impl RunLine {
                 },
                 reason: text(&outputs["reason"]),
                 items: list("items").filter_map(|i| text(&i["key"])).collect(),
+                item_count: item_count(outputs),
+                // The writer adds the keys only when there is such a package.
+                has_unanswered: outputs.get("unanswered").is_some()
+                    || outputs.get("unanswered_count").is_some(),
                 requirement: text(&outputs["requirement"]),
                 outside_profile: outputs["profile"] == REQUIREMENT_PROFILE,
                 distribution: text(&outputs["os_release"])
@@ -160,6 +168,8 @@ impl RunLine {
             state,
             reason,
             items,
+            item_count,
+            has_unanswered,
             requirement,
             outside_profile,
             ..
@@ -179,14 +189,30 @@ impl RunLine {
             state,
             reason: reason.clone(),
             items: items.clone(),
+            item_count: *item_count,
+            has_unanswered: *has_unanswered,
             requirement: requirement.clone(),
             outside_profile: *outside_profile,
         })
     }
 }
 
+/// The number of all items of a finding with these `outputs`. A line that keeps all of them has no
+/// `item_count`, and so has every line of an earlier version. `None` for a count of another form, and for
+/// one below the number of the items that are there.
+fn item_count(outputs: &Value) -> Option<u64> {
+    let kept = outputs["items"].as_array().map_or(0, Vec::len) as u64;
+    match outputs.get("item_count") {
+        None => Some(kept),
+        Some(count) => count.as_u64().filter(|count| *count >= kept),
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeMap;
+
+    use checks::{Cover, Covers, counts_as_accepted};
     use serde_json::json;
 
     use super::*;
@@ -200,5 +226,43 @@ mod tests {
             panic!("{line:?}");
         };
         assert_eq!(distribution.as_deref(), Some("rocky 9"));
+    }
+
+    /// The faults: exceptions for the items that the line keeps accept a finding with more items, or one
+    /// beside a package without an answer.
+    #[test]
+    fn exceptions_by_item_accept_only_a_finding_whose_items_are_all_there() {
+        let keys: Vec<String> = (0..500).map(|n| format!("p{n}:amd64")).collect();
+        let items: Vec<Value> = keys.iter().map(|key| json!({ "key": key })).collect();
+        let accepted = |more: &[(&str, Value)], all: bool| {
+            let mut outputs = json!({ "check": "a", "reason": null, "items": items });
+            for (key, value) in more {
+                outputs[*key] = value.clone();
+            }
+            let state = Some("finding");
+            let line = RunLine::new("check", Some("web-1"), &outputs, state, String::new());
+            let mut covers = Covers::default();
+            let items = keys.iter().cloned().collect();
+            covers.insert("a", Cover { all, items });
+            let line = line.unwrap().check_line().unwrap();
+            counts_as_accepted(&line, &BTreeMap::new(), &covers)
+        };
+        for count in [json!(501), json!(499), json!("501"), json!(-1), Value::Null] {
+            let more = [("item_count", count)];
+            assert!(!accepted(&more, false), "{more:?}");
+            assert!(accepted(&more, true));
+        }
+        assert!(accepted(&[], false));
+        assert!(accepted(&[("item_count", json!(500))], false));
+        // A package without an answer can be a finding too.
+        let package = json!([{ "key": "a:amd64", "reason": "no_advisory_data" }]);
+        for more in [
+            &[("unanswered", package), ("unanswered_count", json!(1))][..],
+            &[("unanswered", Value::Null)],
+            &[("unanswered_count", json!(1))],
+        ] {
+            assert!(!accepted(more, false), "{more:?}");
+            assert!(accepted(more, true));
+        }
     }
 }

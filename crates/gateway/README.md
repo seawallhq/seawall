@@ -165,6 +165,7 @@ The step `feature-leak` of [scripts/check.sh](../../scripts/check.sh) fails when
     These follow from the limits of one check, so a new check does not change them.
     The file also has the limit of one request to the executor, with its reason.
     It has the times of the parts of a `fix_approve` and the limits of the connections of `ports_unchanged` too.
+    `result_bytes` gives the most bytes of one result, and the tests hold each check to the limit of a line with it.
     `valid_reason` gives the form of the reason of a decline.
     The command line takes its limits and that form from this file.
 *   [src/fix_flow.rs](src/fix_flow.rs): the plan table, the stop flag, the plan block with its nonce, the executor client, and the run of `fix_approve`, `fix_decline` and `fix_reverse`.
@@ -193,6 +194,7 @@ The step `feature-leak` of [scripts/check.sh](../../scripts/check.sh) fails when
     At start, the module gives the outcome lines, and the plans to keep in the plan table.
 *   [src/check_flow.rs](src/check_flow.rs): the reads and the evaluation of the checks on one target that passed the gate.
     A run of `check` or `retest` reads a target with one batch, and `fix_plan` reads each fact with its own call.
+    When a line leaves out items or has packages without an answer, `add_counts` writes their numbers into the line.
 *   [src/clock.rs](src/clock.rs): the clock of the gateway, the one place that reads the time of the tool's machine.
     It gives the time of plans and answers, and the day in UTC that the checks compare with.
     With the feature `test-faults`, it takes the time from `SEAWALL_TEST_NOW`.

@@ -538,7 +538,7 @@ fn a_kernel_for_which_the_feed_lists_no_fix_is_missing_until_it_has_an_entry() {
 }
 
 #[test]
-fn a_kernel_module_source_of_ubuntu_26_04_is_missing_until_it_has_an_entry() {
+fn a_kernel_module_source_of_ubuntu_is_missing_until_it_has_an_entry() {
     let other = ("alpha", "1.0-1", Free);
     let without = index("ubuntu-26.04", &[other]);
     for source in [
@@ -568,12 +568,11 @@ fn a_kernel_module_source_of_ubuntu_26_04_is_missing_until_it_has_an_entry() {
     for source in ["linux-main", "linux-main-modulesx", "linux-restricted"] {
         assert_eq!(fixes(&without, source, "7.0.0-1.1"), (vec![], vec![]));
     }
-    // The rule is for Ubuntu 26.04 only.
-    let noble = index("ubuntu-24.04", &[other]);
-    assert_eq!(
-        fixes(&noble, "linux-restricted-modules", "6.8.0-1.1"),
-        (vec![], vec![])
-    );
+    // The rule is for every release of Ubuntu.
+    for release in ["ubuntu-20.04", "ubuntu-22.04", "ubuntu-24.04"] {
+        let index = index(release, &[other]);
+        missing(&index, "linux-restricted-modules", "6.8.0-1.1");
+    }
 }
 
 // --- Versions of each release ----------------------------------------------------------------

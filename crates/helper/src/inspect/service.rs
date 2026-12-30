@@ -373,6 +373,10 @@ impl Host for CheckHost<'_> {
         self.own.read_no_follow(path, sink)
     }
 
+    fn file_size(&self, path: &Path) -> Result<u64, FsError> {
+        self.own.file_size(path)
+    }
+
     fn stat(&self, path: &Path) -> Result<Option<Meta>, FsError> {
         self.unchanged(path, true)?;
         or_ask(self.own.stat(path), |denied| {
@@ -452,6 +456,10 @@ impl Host for CheckHost<'_> {
 
     fn kernel_release(&self) -> String {
         self.own.kernel_release()
+    }
+
+    fn kernel_version(&self) -> String {
+        self.own.kernel_version()
     }
 }
 

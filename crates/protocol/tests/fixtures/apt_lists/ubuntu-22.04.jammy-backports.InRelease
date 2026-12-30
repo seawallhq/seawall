@@ -1,0 +1,17 @@
+-----BEGIN PGP SIGNED MESSAGE-----
+Hash: SHA512
+
+Origin: Ubuntu
+Label: Ubuntu
+Suite: jammy-backports
+Version: 22.04
+Codename: jammy
+Date: Wed, 30 Dec 2026 15:17:30 UTC
+Architectures: amd64 arm64 armhf i386 ppc64el riscv64 s390x
+Components: main restricted universe multiverse
+Description: Ubuntu Jammy Backports
+NotAutomatic: yes
+ButAutomaticUpgrades: yes
+MD5Sum:
+ 2f5a4328dd3e0a26a3e15425eac5a3a0         14244729 Contents-amd64
+ 945867ff64b2decbb13ec5363b6489c1           797166 Contents-amd64.gz

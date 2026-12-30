@@ -88,6 +88,7 @@ The helper runs the programs of the program table, reads the files and passes th
 *   [src/parse/mod.rs](src/parse/mod.rs): `ParseError` and the input model of a command's output.
     Each parser is a pure function over text or bytes: it runs no program, reads no file and asks no clock.
 *   [src/parse/os_release.rs](src/parse/os_release.rs): `os_release` from `/etc/os-release`.
+    Also the codename of the release, for `package_origins`.
 *   [src/parse/sshd.rs](src/parse/sshd.rs): the facts of the SSH server, from `sshd -T` and from the `Match` blocks of `sshd_config` and the files that its `Include` lines reach.
     For a keyword of `SECRET_KEYWORDS`, it gives `set` in place of the value.
     `host_keys` gives the paths of the host keys, whose metadata the helper then reads for `sshd_host_keys`.
@@ -110,6 +111,9 @@ The helper runs the programs of the program table, reads the files and passes th
 *   [src/parse/dpkg_status.rs](src/parse/dpkg_status.rs): `package_version` from `dpkg-query`.
     Also `package_versions` from the texts of `/var/lib/dpkg/status` and of dpkg's journal, whose files it applies in the order that the caller gives.
     Its module comment lists the rules of dpkg that it does not check, and the entries that it refuses and dpkg accepts.
+*   [src/parse/apt_lists.rs](src/parse/apt_lists.rs): `package_origins` from the package lists of apt, which the caller gives piece by piece.
+    It also says which lists belong to the release, by the `Release` file of their archive.
+*   [src/parse/kernel_version.rs](src/parse/kernel_version.rs): `kernel_version` from the two texts of `uname`.
 *   [src/parse/dpkg_info.rs](src/parse/dpkg_info.rs): the file lists, the checksum lists and the diversions of dpkg, and the output of `dpkg --verify`, for `scan`.
     It reads bytes, because a file can have any name.
 *   [src/parse/mountinfo.rs](src/parse/mountinfo.rs): the mounts of `/proc/<pid>/mountinfo`, for `scan`.

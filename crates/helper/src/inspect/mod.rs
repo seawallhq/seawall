@@ -53,6 +53,7 @@ mod grub_password;
 mod helper_checksum;
 mod kernel_cmdline;
 mod kernel_release;
+mod kernel_version;
 mod kmod;
 mod listening;
 mod listening_ports;
@@ -158,6 +159,8 @@ pub trait Host {
     /// Opens a regular file with no link on its path ([`fsops::open_no_follow`]) and hands its
     /// bytes to `sink` in pieces, to the end.
     fn read_no_follow(&self, path: &Path, sink: &mut dyn FnMut(&[u8])) -> Result<(), FsError>;
+    /// The size in bytes of a regular file with no link on its path.
+    fn file_size(&self, path: &Path) -> Result<u64, FsError>;
     /// The metadata of a path after links: [`fsops::stat_meta`].
     fn stat(&self, path: &Path) -> Result<Option<Meta>, FsError>;
     /// Whether a path that gave an error is in a folder that only root may enter. Root enters every
@@ -189,6 +192,8 @@ pub trait Host {
     fn lock_is_free(&self, path: &Path) -> Result<bool, FsError>;
     /// The release of the running kernel: [`fsops::kernel_release`].
     fn kernel_release(&self) -> String;
+    /// The version text of the running kernel: [`fsops::kernel_version`].
+    fn kernel_version(&self) -> String;
     /// The walk of the file systems without the excluded paths: [`scan::scan`]. Only the machine itself
     /// has one, because the check service asks the root service for it.
     fn scan(&self, _excluded: &[&str]) -> Result<String, Cannot> {
@@ -309,6 +314,10 @@ impl Host for RealHost {
         }
     }
 
+    fn file_size(&self, path: &Path) -> Result<u64, FsError> {
+        Ok(fsops::stamp(&fsops::open_no_follow(path)?)?.size)
+    }
+
     fn stat(&self, path: &Path) -> Result<Option<Meta>, FsError> {
         fsops::stat_meta(path)
     }
@@ -355,6 +364,10 @@ impl Host for RealHost {
 
     fn kernel_release(&self) -> String {
         fsops::kernel_release()
+    }
+
+    fn kernel_version(&self) -> String {
+        fsops::kernel_version()
     }
 
     fn scan(&self, excluded: &[&str]) -> Result<String, Cannot> {
@@ -474,6 +487,7 @@ fn read(host: &dyn Host, fact: Fact, arguments: &[&str]) -> Result<String, Canno
         Fact::HelperChecksum => helper_checksum::helper_checksum(host),
         Fact::KernelCmdline => kernel_cmdline::kernel_cmdline(host, arg),
         Fact::KernelRelease => kernel_release::kernel_release(host),
+        Fact::KernelVersion => kernel_version::kernel_version(host),
         Fact::Kmod => kmod::kmod(host, arg),
         Fact::Limits => files::hard_limit(host, arg),
         Fact::Listening => listening::listening(host, arg),
@@ -482,6 +496,7 @@ fn read(host: &dyn Host, fact: Fact, arguments: &[&str]) -> Result<String, Canno
         Fact::MountPersisted => mount::mount_persisted(host, arg),
         Fact::Nonce => nonce::nonce(host, arg),
         Fact::OsRelease => os_release::os_release(host),
+        Fact::PackageOrigins => packages::package_origins(host),
         Fact::PackageVersion => packages::package_version(host, arg),
         Fact::PackageVersions => packages::package_versions(host),
         Fact::PamStack => files::pam_stack(host, arg),
@@ -901,6 +916,12 @@ mod tests {
                 Fact::PackageVersions,
                 "",
                 unknown("package_versions"),
+            ),
+            (
+                RED_HAT,
+                Fact::PackageOrigins,
+                "",
+                unknown("package_origins"),
             ),
             (
                 RED_HAT,

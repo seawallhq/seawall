@@ -10,16 +10,17 @@
 //! from the largest single check.
 //!
 //! The size rule: a line holds the value of each read of its check at most once, and one result takes
-//! at most [`result_factor`] times the `max_output` of its fact. That factor covers the escaped
-//! value and the `items` of the finding. A value of the wrong form gives no items, and each of its
+//! at most [`result_bytes`], which is [`result_factor`] times the `max_output` of its fact for every
+//! fact but `package_origins`. That factor covers the escaped value, the `items` of the finding and the
+//! packages in `unanswered`. A value of the wrong form gives no items, and each of its
 //! bytes takes at most 6 bytes in JSON. The text of a failed read is cut to
 //! `gateway::read::MAX_DETAIL`. So 8 reads of facts of 256 KiB stay below [`MAX_LINE_BYTES`] for
 //! any helper, also a hostile one. The gateway writes only the start of a value over 16 KiB, so its own
 //! lines are smaller. The bounds count whole values, because the record can hold lines of an earlier
 //! version, which have them. A read with `module_line` adds the read of its PAM stack, and the
 //! loader takes at most 12 reads. The largest such line has 4 reads of 64 KiB and 8 of 256 KiB, at
-//! most 18 MiB. A fact of 4 MiB, which no check reads yet, could pass it when
-//! every byte of its value is escaped. The command line then refuses the response and ends.
+//! most 18 MiB. An evaluator reads `package_versions`, a fact of 4 MiB. Its value could pass the limit
+//! only when every byte of it is escaped, and the gateway writes only the start of such a value.
 //!
 //! [`EXECUTOR_SECONDS`] and [`SETTLE_SECONDS`] are no bounds of an answer. They are the limits of one
 //! request to the executor and of the steps after a failed apply.
@@ -130,12 +131,27 @@ pub fn result_factor(fact: Fact) -> u64 {
     }
 }
 
+/// The largest value that a record line holds whole. Of a longer one, it holds a start of this size.
+pub const WHOLE_VALUE_BYTES: usize = 16 * 1024;
+
+/// The most bytes of one result in an answer.
+///
+/// `package_origins` counts by its written start, each byte of which takes at most 6 bytes in JSON. No
+/// text of its value goes into an item or into `unanswered`, and no earlier version wrote the whole value.
+pub fn result_bytes(fact: Fact) -> u64 {
+    match fact {
+        Fact::PackageOrigins => WHOLE_VALUE_BYTES as u64 * 6,
+        _ => fact.max_output() as u64 * result_factor(fact),
+    }
+}
+
 /// The size of a page of `status` with results: the entries of its lines and the commas between
 /// them. An entry that is larger is a page of its own.
 pub const PAGE_BYTES: u64 = 4 * 1024 * 1024;
 
-/// The most bytes of the entry of one check line: one read of 4 MiB, the largest fact limit of the
-/// design, times its [`result_factor`] of 4, and 4 MiB of room.
+/// The most bytes of the entry of one check line: one read of `package_versions`, whose limit of
+/// 4 MiB is the largest one of the design, times its [`result_factor`] of 4, and 4 MiB of room for the
+/// other reads of the check, such as the start of `package_origins`.
 pub const MAX_LINE_BYTES: u64 = 20 * 1024 * 1024;
 
 /// The longest answer to `status` with results and to `fix_plan`. The longest one is that of a

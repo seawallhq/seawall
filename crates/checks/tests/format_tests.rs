@@ -688,10 +688,26 @@ fn area_evaluator() {
     let debian = "distributions = [\"debian 13\"]";
     let pro = "evaluator = \"ubuntu_pro_only\"";
     let reboot = "evaluator = \"kernel_reboot_pending\"";
-    let library = Library::parse_area("packages", &area(&format!("{debian}\n{reboot}"))).unwrap();
-    let reads = library.check("a-check").unwrap().needed_reads();
-    let facts: Vec<Fact> = reads.iter().map(|read| read.fact).collect();
-    assert_eq!(facts, [Fact::PackageVersions, Fact::KernelRelease]);
+    let below = "evaluator = \"advisories_below_fixed\"";
+    let packages = [Fact::PackageVersions, Fact::PackageOrigins];
+    for (evaluator, facts) in [
+        (
+            reboot,
+            vec![
+                Fact::PackageVersions,
+                Fact::KernelRelease,
+                Fact::KernelVersion,
+            ],
+        ),
+        (below, [&packages[..], &[Fact::KernelRelease]].concat()),
+        (pro, packages.to_vec()),
+    ] {
+        let text = area(&format!("{debian}\n{evaluator}"));
+        let library = Library::parse_area("packages", &text).unwrap();
+        let reads = library.check("a-check").unwrap().needed_reads();
+        let read: Vec<Fact> = reads.iter().map(|read| read.fact).collect();
+        assert_eq!(read, facts, "{evaluator}");
+    }
     let read = "read = [{ fact = \"package_versions\", finding_when = { any_line = { 6 = { \
                 not_equals = \"installed\" } } } }]";
     let kind = |keys: &str, key: &str| {
@@ -706,6 +722,16 @@ fn area_evaluator() {
     ] {
         let error = kind(&format!("{debian}\n{keys}"), "evaluator");
         assert!(matches!(error, FormatError::BadEvaluator(_)), "{keys}");
+    }
+    // The data of an RPM release is by binary package, so these two would answer wrongly there.
+    for distributions in ["[\"rocky 9\"]", "[\"debian 13\", \"rocky 9\"]"] {
+        let distributions = format!("distributions = {distributions}");
+        for evaluator in [below, pro] {
+            let error = kind(&format!("{distributions}\n{evaluator}"), "evaluator");
+            assert!(matches!(error, FormatError::BadEvaluator(_)), "{evaluator}");
+        }
+        let text = area(&format!("{distributions}\n{reboot}"));
+        assert!(Library::parse_area("packages", &text).is_ok());
     }
     let error = kind(
         &format!("distributions = [\"debian *\"]\n{pro}"),

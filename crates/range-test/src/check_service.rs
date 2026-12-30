@@ -181,6 +181,66 @@ fn without_rotated<'a>(lines: &[&'a [u8]], other: &[&[u8]]) -> Vec<&'a [u8]> {
     kept
 }
 
+/// The origins of the packages in the answers. An `apt-get update` between the two batches can change the
+/// lists, and with them the origin of a package.
+const ORIGINS: &str = "package_origins";
+const FROM_THE_LISTS: &[u8] = b" distribution";
+
+/// The lines without their origin. A value in which no package is in the lists stays whole, because
+/// an update never does that.
+fn without_origins<'a>(lines: &[&'a [u8]]) -> Vec<&'a [u8]> {
+    if !lines.iter().any(|line| line.ends_with(FROM_THE_LISTS)) {
+        return lines.to_vec();
+    }
+    let package = |line: &&'a [u8]| {
+        let end = line.iter().rposition(|byte| *byte == b' ');
+        &line[..end.unwrap_or(line.len())]
+    };
+    lines.iter().map(package).collect()
+}
+
+/// Checks that `kernel_version` is the version of the installed package of the running kernel, in the
+/// batch of the helper as root. Only a real kernel shows the text that the fact comes from.
+pub fn kernel_fits(lines: &[String], root: &[u8]) -> Result<(), String> {
+    let entries = parse_output(root).map_err(|e| format!("the batch of root: {e:?}"))?;
+    let value = |fact: Fact| {
+        let entry = lines.iter().zip(&entries).find(|(l, _)| *l == fact.name());
+        let entry = entry.filter(|(_, entry)| entry.status == EntryStatus::Ok);
+        let text = entry.map(|(_, entry)| String::from_utf8_lossy(entry.bytes).into_owned());
+        text.ok_or_else(|| format!("{}: no value", fact.name()))
+    };
+    let (release, version) = (value(Fact::KernelRelease)?, value(Fact::KernelVersion)?);
+    let names = [
+        format!("linux-image-{release}"),
+        format!("linux-image-unsigned-{release}"),
+        format!("linux-image-{release}-unsigned"),
+    ];
+    let packages = value(Fact::PackageVersions)?;
+    let own = packages.lines().find_map(|line| {
+        let fields: Vec<&str> = line.split(' ').collect();
+        let is_own = names.iter().any(|name| *name == fields[0]);
+        (is_own && fields.last() == Some(&"installed")).then(|| fields[2])
+    });
+    let own = own.ok_or_else(|| format!("no installed package of the kernel {release}"))?;
+    // Ubuntu rebuilds a signed image with `+<number>` at the end, and the kernel in it is the same.
+    let kernel = match own.rsplit_once('+') {
+        Some((kernel, rebuild))
+            if value(Fact::OsRelease)?.starts_with("ubuntu ")
+                && !rebuild.is_empty()
+                && rebuild.bytes().all(|c| c.is_ascii_digit()) =>
+        {
+            kernel
+        }
+        _ => own,
+    };
+    if version != kernel {
+        return Err(format!(
+            "kernel_version gives {version:?}, and the package of {release} is {own}"
+        ));
+    }
+    Ok(())
+}
+
 /// Compares the batch of the helper as root with the one through the check service. An error names the
 /// first line with another status or value.
 pub fn same_values(lines: &[String], root: &[u8], service: &[u8]) -> Result<(), String> {
@@ -208,6 +268,9 @@ pub fn same_values(lines: &[String], root: &[u8], service: &[u8]) -> Result<(), 
                 without_rotated(&values.0, &values.1),
                 without_rotated(&values.1, &values.0),
             );
+        }
+        if line == ORIGINS {
+            values = (without_origins(&values.0), without_origins(&values.1));
         }
         if root.status != service.status || (!failed && values.0 != values.1) {
             // A long value is cut, so the error shows the first line that differs.
@@ -620,6 +683,7 @@ pub mod linux {
     /// machines share the processors of the host, so the log shows how much of that is left.
     struct Timed {
         on: Machine,
+        is_default: bool,
         longest: Cell<(Duration, &'static str)>,
     }
 
@@ -655,6 +719,7 @@ pub mod linux {
         let on_each = machines.iter().map(async |machine| {
             let timed = Timed {
                 on: Machine::new(ctx, &machine.name)?,
+                is_default: machine.role == Role::Default,
                 longest: Cell::default(),
             };
             let result = on_one(&timed).await;
@@ -689,6 +754,10 @@ pub mod linux {
             let service = on
                 .script("the batch as seawall-read", AS_SERVICE, &[&batch])
                 .await?;
+            // The other machines can run a kernel that the range chose.
+            if number == 1 && on.is_default {
+                kernel_fits(&lines, root.as_bytes())?;
+            }
             match same_values(&lines, root.as_bytes(), service.as_bytes()) {
                 Ok(()) => break,
                 Err(e) => errors.push(format!("try {number}: {e}")),
@@ -887,6 +956,81 @@ mod tests {
             &[ACTIVE, OLD],
         ] {
             assert!(same(&root, service).is_err(), "{service:?}");
+        }
+    }
+
+    /// The output of a batch with these values, each complete.
+    fn output_of(values: &[&str]) -> Vec<u8> {
+        let mut out = Vec::new();
+        for (index, value) in (1..).zip(values) {
+            out.extend(protocol::batch::header(index, EntryStatus::Ok, value.len()).into_bytes());
+            out.extend(format!("{value}\n").into_bytes());
+        }
+        out
+    }
+
+    /// The fault: an `apt-get update` between the two batches fails the case, or the leave for it hides
+    /// a service that finds no package in the lists.
+    #[test]
+    fn only_the_origin_of_a_package_can_differ() {
+        let same = |root: &str, service: &str| {
+            let lines = [ORIGINS.to_string()];
+            same_values(&lines, &output_of(&[root]), &output_of(&[service]))
+        };
+        let root = "a amd64 1 distribution\nb all 2 distribution";
+        assert_eq!(same(root, "a amd64 1 distribution\nb all 2 other"), Ok(()));
+        for bad in [
+            "a amd64 1 other\nb all 2 other",
+            "a amd64 1 distribution\nb all 3 distribution",
+            "a amd64 1 distribution",
+        ] {
+            assert!(same(root, bad).is_err(), "{bad}");
+        }
+    }
+
+    /// The fault: a kernel whose text has another form gives a version that no package has.
+    #[test]
+    fn a_kernel_version_that_its_package_does_not_have_fails() {
+        let facts = [
+            Fact::OsRelease,
+            Fact::KernelRelease,
+            Fact::KernelVersion,
+            Fact::PackageVersions,
+        ];
+        let lines = facts.map(|fact| fact.name().to_string());
+        let fits = |system: &str, version: &str, package: &str| {
+            let package = format!("bash amd64 5 bash 5 installed\n{package}");
+            kernel_fits(
+                &lines,
+                &output_of(&[system, "6.8.0-1-generic", version, &package]),
+            )
+        };
+        let signed =
+            "linux-image-6.8.0-1-generic amd64 6.8.0-1.1+2 linux-signed 6.8.0-1.1+2 installed";
+        let ubuntu = "ubuntu 24.04";
+        assert_eq!(fits(ubuntu, "6.8.0-1.1", signed), Ok(()));
+        let unsigned =
+            "linux-image-unsigned-6.8.0-1-generic amd64 6.8.0-1.1 linux 6.8.0-1.1 installed";
+        assert_eq!(fits(ubuntu, "6.8.0-1.1", unsigned), Ok(()));
+        for (system, version, package) in [
+            (ubuntu, "unknown", signed),
+            (ubuntu, "6.8.0-1.2", signed),
+            ("debian 13", "6.8.0-1.1", signed),
+            (
+                ubuntu,
+                "6.8.0-1.1",
+                &signed.replace(" installed", " config-files"),
+            ),
+            (
+                ubuntu,
+                "6.8.0-1.1",
+                &signed.replace("-1-generic", "-2-generic"),
+            ),
+        ] {
+            assert!(
+                fits(system, version, package).is_err(),
+                "{system} {version}"
+            );
         }
     }
 

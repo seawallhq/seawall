@@ -189,6 +189,9 @@ pub(crate) struct Fake {
     /// Whether the lock of the write modes is free. `None` cannot be read.
     pub(crate) lock_free: Option<bool>,
     pub(crate) kernel_release: String,
+    pub(crate) kernel_version: String,
+    /// The size of a file when it is not that of its text.
+    pub(crate) sizes: HashMap<PathBuf, u64>,
 }
 
 impl Fake {
@@ -229,6 +232,8 @@ impl Fake {
             nonces: HashMap::new(),
             lock_free: Some(true),
             kernel_release: "6.8.0-155-generic".to_string(),
+            kernel_version: "#155-Ubuntu SMP".to_string(),
+            sizes: HashMap::new(),
         }
     }
 
@@ -582,12 +587,22 @@ impl Host for Fake {
     }
 
     fn read_no_follow(&self, path: &Path, sink: &mut dyn FnMut(&[u8])) -> Result<(), FsError> {
-        assert_eq!(path, Path::new(HELPER_PATH));
-        let bytes = self.helper.as_ref().ok_or(FsError::NotRegular)?;
+        let bytes = if path == Path::new(HELPER_PATH) {
+            self.helper.clone().ok_or(FsError::NotRegular)?
+        } else {
+            self.read_config(path)?.into_bytes()
+        };
         for piece in bytes.chunks(3) {
             sink(piece);
         }
         Ok(())
+    }
+
+    /// A denied file has a size here, so that a test reaches the read of it.
+    fn file_size(&self, path: &Path) -> Result<u64, FsError> {
+        let text = self.files.get(path).map(|text| text.len() as u64);
+        let size = self.sizes.get(path).copied().or(text);
+        size.ok_or_else(|| FsError::Io(io::ErrorKind::NotFound.into()))
     }
 
     fn stat(&self, path: &Path) -> Result<Option<Meta>, FsError> {
@@ -683,6 +698,10 @@ impl Host for Fake {
 
     fn kernel_release(&self) -> String {
         self.kernel_release.clone()
+    }
+
+    fn kernel_version(&self) -> String {
+        self.kernel_version.clone()
     }
 }
 

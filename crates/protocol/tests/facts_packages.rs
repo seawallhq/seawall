@@ -16,6 +16,7 @@ use common::{
 fn arguments() {
     takes_one_argument(Fact::PackageVersion, "openssh-server", "Libc6");
     takes_no_argument(Fact::PackageVersions);
+    takes_no_argument(Fact::PackageOrigins);
 }
 
 #[test]

@@ -1044,6 +1044,16 @@ fn the_parts_of_a_row_are_in_the_order_of_the_report() {
     let part = &row["parts"][0];
     assert_eq!(part["items"].as_array().unwrap().len(), 20);
     assert_eq!(part["more_items"], 10);
+
+    // The line leaves out an item, and the page still counts it.
+    let items: Vec<Value> = (0..500)
+        .map(|n| json!({"key": format!("item {n}")}))
+        .collect();
+    let mut line = result(&time(NOW), "retest", "s", "a", EMPTY, "finding");
+    line.outputs["items"] = json!(items);
+    line.outputs["item_count"] = json!(501);
+    record.add([run(&time(NOW), "retest", "s", "started", "", &["a"]), line]);
+    assert_eq!(record.row("a")["parts"][0]["more_items"], 481);
 }
 
 /// Four checks a day for 30 days stay on the lane, and 12 in an hour do not all.

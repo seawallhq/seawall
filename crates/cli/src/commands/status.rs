@@ -494,7 +494,7 @@ fn run_results(pages: &mut Pages, as_json: bool) -> Result<RunStatus, Outcome> {
 struct CheckState {
     state: String,
     reason: Option<String>,
-    /// The file and the line after the reason `cannot_tell`.
+    /// The words after the reason `cannot_tell`, such as the file and the line.
     place: Option<String>,
     seq: Value,
     time: Value,
@@ -1138,7 +1138,10 @@ mod tests {
             "cannot_tell".into(),
         );
         unknown["outputs"]["results"] = unknown_line;
-        let lines = [complete("r1", &both, &first), lines.to_vec(), vec![unknown]];
+        let mut kernel = checked(12, "web-1", "kernel", "check_failed", "cannot_tell".into());
+        kernel["outputs"]["results"] = serde_json::json!([{"fact": "kernel_release"}]);
+        let after = vec![unknown, kernel];
+        let lines = [complete("r1", &both, &first), lines.to_vec(), after];
         let o = outcome_of(&lines.concat());
         assert_eq!(
             o.lines,
@@ -1146,6 +1149,8 @@ mod tests {
                 "db-1 open-port clean",
                 "web-1 account-lock check_failed read_failed",
                 "web-1 accounts check_failed cannot_tell /etc/profile line 3",
+                "web-1 kernel check_failed cannot_tell \
+                 the running kernel has no installed package or no known version",
                 "web-1 open-port clean",
             ]
         );
@@ -1155,7 +1160,7 @@ mod tests {
         assert_eq!(json["error"], Value::Null);
         assert_eq!(json["fingerprint"], FP);
         assert_eq!(
-            json["checks"][3],
+            json["checks"][4],
             serde_json::json!({"target": "web-1", "check": "open-port", "state": "clean", "reason": null, "seq": 10, "time": "2026-12-18T00:00:10Z"})
         );
         assert_eq!(json["checks"][1]["reason"], "read_failed");

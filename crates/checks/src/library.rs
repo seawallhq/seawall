@@ -1168,13 +1168,31 @@ pub struct CheckLine {
     pub state: State,
     /// The reason of `check_failed` and `not_checked`.
     pub reason: Option<String>,
-    /// The keys of the items of a finding.
+    /// The keys of the items of a finding that the line keeps.
     pub items: Vec<String>,
+    /// The number of all items of the finding, also of those that the line leaves out. `None` when
+    /// the line gives a number that cannot be right.
+    pub item_count: Option<u64>,
+    /// Whether an installed package has no answer, so that the finding can lack an item.
+    pub has_unanswered: bool,
     /// For `requirement_not_met`: the id of the required check.
     pub requirement: Option<String>,
     /// Whether the check is outside the profile of its run and ran only because a check of the
     /// profile requires it.
     pub outside_profile: bool,
+}
+
+impl CheckLine {
+    /// The number of all items of the finding, and with no usable number that of the kept ones.
+    pub fn all_items(&self) -> u64 {
+        self.item_count.unwrap_or(self.items.len() as u64)
+    }
+
+    /// Whether `items` holds every item that the target has. Only then can exceptions by item accept the
+    /// finding.
+    fn keeps_every_item(&self) -> bool {
+        !self.has_unanswered && self.item_count == Some(self.items.len() as u64)
+    }
 }
 
 /// What an exception covers of one check's finding: every item, or the items listed.
@@ -1204,7 +1222,8 @@ impl Covers {
 }
 
 /// Whether a stored line counts as accepted, the rule of "Exit codes": `clean`; `finding`
-/// under a cover of every item, or of a check outside the profile; `not_checked` with `requirement_not_met` when the line of the
+/// under a cover of every item, or of a check outside the profile, or with no package without an answer
+/// and with items that are all there and all covered; `not_checked` with `requirement_not_met` when the line of the
 /// required check in `target_state` counts as accepted. Every other line does not. The chain
 /// of requirements is followed at most `target_state.len()` steps, so a cycle of stored lines
 /// ends `false`.
@@ -1221,7 +1240,8 @@ pub fn counts_as_accepted(
                 return line.outside_profile
                     || covers.get(&line.check).is_some_and(|cover| {
                         cover.all
-                            || (!line.items.is_empty()
+                            || (line.keeps_every_item()
+                                && !line.items.is_empty()
                                 && line.items.iter().all(|i| cover.items.contains(i)))
                     });
             }

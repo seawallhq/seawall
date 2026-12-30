@@ -20,6 +20,7 @@ mod grub_password;
 mod helper_checksum;
 mod kernel_cmdline;
 mod kernel_release;
+mod kernel_version;
 mod kmod;
 mod limits;
 mod listening;
@@ -131,6 +132,7 @@ pub fn all() -> Vec<FactCases> {
         helper_checksum::cases(),
         kernel_cmdline::cases(),
         kernel_release::cases(),
+        kernel_version::cases(),
         kmod::cases(),
         limits::cases(),
         listening::cases(),

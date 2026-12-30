@@ -23,9 +23,9 @@ use protocol::parse::nft_clear::is_clear;
 use protocol::parse::nft_input::{RuledPorts, UNSURE, firewall_input, seawall_tables};
 use protocol::parse::ss::{Listening, Owner, Socket, listening, sockets};
 use protocol::parse::{
-    ParseError, apparmor, approvers, apt_config, audit_rules, banner, cgroup, cmdline, dpkg_info,
-    dpkg_status, findmnt, fstab, grub, limits, login_shell, modprobe_d, mountinfo, nsswitch,
-    os_release, pam, passwd_shadow, shell_settings, sshd, sudoers, sysctl_d, systemd_cat,
+    ParseError, apparmor, approvers, apt_config, apt_lists, audit_rules, banner, cgroup, cmdline,
+    dpkg_info, dpkg_status, findmnt, fstab, grub, limits, login_shell, modprobe_d, mountinfo,
+    nsswitch, os_release, pam, passwd_shadow, shell_settings, sshd, sudoers, sysctl_d, systemd_cat,
     systemd_show, timedatectl,
 };
 use protocol::sums::Arch;
@@ -370,6 +370,39 @@ fn edited_package_status() {
             Ok(())
         },
     );
+}
+
+/// The value of `package_origins` for these installed packages and one list, in pieces of this size.
+fn package_origins(installed: &str, list: &str, piece: usize) -> Result<String, ParseError> {
+    let mut origins = apt_lists::Origins::new(installed);
+    list.as_bytes()
+        .chunks(piece)
+        .for_each(|piece| origins.read(piece));
+    origins.end_of_list();
+    Ok(origins.value())
+}
+
+/// An edited list never has a package that no list has.
+#[test]
+fn edited_apt_lists() {
+    let lists = texts("apt_lists", |name| name.ends_with(".Packages"));
+    let installed = "tzdata all 0-none tzdata 0-none installed\n\
+                     zz-none all 2026f-0+deb13u1 zz-none 1 installed";
+    let want = "tzdata all 0-none other\nzz-none all 2026f-0+deb13u1 other";
+    check(CASES, (edited(lists), 1..300_usize), |(list, piece)| {
+        let got = fact(Fact::PackageOrigins, &list, || {
+            package_origins(installed, &list, piece)
+        });
+        prop_assert_eq!(got.as_deref(), Ok(want), "{}", list);
+        Ok(())
+    });
+    let releases = texts("apt_lists", |name| name.ends_with(".InRelease"));
+    check(CASES, edited(releases), |text| {
+        let _ = read("is_of_release", &text, || {
+            apt_lists::is_of_release(&text, "trixie")
+        });
+        Ok(())
+    });
 }
 
 /// Each file goes to the reader in both forms.
@@ -2847,6 +2880,49 @@ fn every_installed_package_has_its_line() {
         } else {
             prop_assert_eq!(got, Ok(want.join("\n")), "{}", input);
         }
+        Ok(())
+    });
+}
+
+/// Each package that a list has is found, and one with another version is not.
+#[test]
+fn every_package_of_a_list_is_found() {
+    let package = (
+        "[a-z][a-z0-9+.-]{1,8}",
+        select(&["all", "amd64"][..]),
+        "([0-9]:)?[0-9][a-z0-9.+~]{0,8}",
+        any::<bool>(),
+        some_of(&[
+            "Source: a (1)",
+            "Description: a",
+            " Version: 1",
+            "Tag: a::b,",
+            " c::d",
+        ]),
+    );
+    let strategy = (vec(package, 1..LINES), 1..100_usize);
+    check(CASES, strategy, |(mut packages, piece)| {
+        packages.sort();
+        packages.dedup_by(|a, b| a.0 == b.0);
+        let (mut installed, mut want, mut list) = (Vec::new(), Vec::new(), String::new());
+        for (name, architecture, version, same, others) in &packages {
+            installed.push(format!(
+                "{name} {architecture} {version} {name} 1 installed"
+            ));
+            let (listed, origin) = match same {
+                true => (version.clone(), "distribution"),
+                false => (format!("{version}.1"), "other"),
+            };
+            want.push(format!("{name} {architecture} {version} {origin}"));
+            list += &format!("Package: {name}\n");
+            others.iter().for_each(|line| list += &format!("{line}\n"));
+            list += &format!("Architecture: {architecture}\nVersion: {listed}\n\n");
+        }
+        let installed = installed.join("\n");
+        let got = fact(Fact::PackageOrigins, &list, || {
+            package_origins(&installed, &list, piece)
+        });
+        prop_assert_eq!(got, Ok(want.join("\n")), "{}", list);
         Ok(())
     });
 }

@@ -1,0 +1,5 @@
+common 1
+own 2
+common { not_equals = "0" }
+own fits { equals = "unknown" }
+own refuses { equals = "unknow" }

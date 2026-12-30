@@ -80,7 +80,7 @@ Any other kernel without a fix gets two empty lists under its own name. On Ubunt
 
 **FIPS on Ubuntu 26.04.** The feed has no FIPS ecosystem for this release, so the answer for a FIPS version is `Missing`.
 
-**Kernel modules.** The feed does not list the sources `linux-main-modules*`, `linux-main-signed*`, `linux-restricted-modules*` and `linux-restricted-signatures*`. On Ubuntu 26.04, the answer for such a source is `Missing` while the data has no entry for it. On the older releases, the answer is two empty lists, which say nothing about the modules. Only a `-fips` source is `Missing` there.
+**Kernel modules.** The feed does not list the sources `linux-main-modules*`, `linux-main-signed*`, `linux-restricted-modules*` and `linux-restricted-signatures*`. On every Ubuntu release, the answer for such a source is `Missing` while the data has no entry for it.
 
 **Ubuntu Pro packages on Ubuntu 26.04.** The feed lists no Pro fix for 143 of the 321 sources in the archive `resolute-apps-security` (2026-12-23). An empty answer for them does not mean that Ubuntu Pro has no fix.
 

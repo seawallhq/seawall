@@ -417,7 +417,7 @@ pub fn entry(
         );
         count(&mut by_exposure, exposure, line.state);
         if line.state == State::Finding {
-            findings.push((rank(exposure), id, line.items.len()));
+            findings.push((rank(exposure), id, line.all_items()));
         }
     }
     findings.sort();
@@ -862,6 +862,21 @@ mod tests {
             targets[0]["findings"],
             json!([{ "check": "removed-check", "rank": 5, "items": 1 }])
         );
+    }
+
+    /// The items that a line leaves out count, and a count that cannot be right does not.
+    #[test]
+    fn a_finding_counts_the_items_that_its_line_leaves_out() {
+        let kept: Vec<Value> = (0..500)
+            .map(|n| json!({ "key": format!("p{n}"), "fields": [] }))
+            .collect();
+        for (count, want) in [(json!(501), 501), (json!("501"), 500)] {
+            let mut lines = complete("r1", "web-1", &[("removed-check", "finding")]);
+            lines[1]["outputs"]["items"] = json!(kept);
+            lines[1]["outputs"]["item_count"] = count;
+            let (targets, _) = report(&lines, &["web-1"]);
+            assert_eq!(targets[0]["findings"][0]["items"], want);
+        }
     }
 
     #[test]

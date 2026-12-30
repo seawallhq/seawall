@@ -291,6 +291,15 @@ pub fn kernel_release() -> String {
         .into_owned()
 }
 
+/// The version text of the running kernel, from the `uname` system call. Each invalid UTF-8 byte becomes
+/// U+FFFD.
+pub fn kernel_version() -> String {
+    rustix::system::uname()
+        .version()
+        .to_string_lossy()
+        .into_owned()
+}
+
 /// Opens a regular file for reading without following any link on its path: [`open_no_links`],
 /// then `fstat`. `helper_checksum` hashes the file that this opens.
 pub fn open_no_follow(path: &Path) -> Result<OwnedFd, FsError> {

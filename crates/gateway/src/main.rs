@@ -1561,6 +1561,7 @@ fn run_entry(line: &Value, fingerprint: &str) -> Value {
             entry[key] = value.clone();
         }
     }
+    check_flow::copy_counts(outputs, &mut entry);
     entry
 }
 
@@ -5465,12 +5466,12 @@ pub(crate) mod tests {
             short,
             json!({"fact": "package_version", "argument": "openssl", "status": "complete", "value": "3.0.0"})
         );
-        let exact = "x".repeat(check_flow::WHOLE_VALUE_BYTES);
+        let exact = "x".repeat(gateway::limits::WHOLE_VALUE_BYTES);
         assert_eq!(read_outputs(&key, Ok(&exact))["value"], exact);
         // A value over 16 KiB keeps its head, cut at a character boundary, its size and hash.
         let long = format!(
             "{}é{}",
-            "a".repeat(check_flow::WHOLE_VALUE_BYTES - 1),
+            "a".repeat(gateway::limits::WHOLE_VALUE_BYTES - 1),
             "b".repeat(10)
         );
         let outputs = read_outputs(&key, Ok(&long));
@@ -5478,7 +5479,7 @@ pub(crate) mod tests {
         assert_eq!(outputs["status"], "complete");
         assert_eq!(
             outputs["value_head"],
-            "a".repeat(check_flow::WHOLE_VALUE_BYTES - 1)
+            "a".repeat(gateway::limits::WHOLE_VALUE_BYTES - 1)
         );
         assert_eq!(outputs["bytes"], long.len());
         assert_eq!(outputs["sha256"], fix_flow::sha256_hex(long.as_bytes()));
@@ -5525,6 +5526,8 @@ pub(crate) mod tests {
                 state: checks::State::Finding,
                 reason: None,
                 items: vec!["guest".into()],
+                item_count: Some(1),
+                has_unanswered: false,
                 requirement: None,
                 outside_profile: false,
             })
