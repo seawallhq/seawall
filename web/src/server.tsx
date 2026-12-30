@@ -9,7 +9,7 @@ import { fixHash, placeBefore, problemHash } from "./places";
 import { Title } from "./servers";
 import { type Began, Stage, type ThinLane } from "./stage";
 import { fixes } from "./state";
-import { areaName, areaText, cleanText, count, head, LEFT, moment, momentOr, OLD_TIME, reasonOf, sinceSource, title, when, whyNot, WORD } from "./words";
+import { areaName, areaText, cleanText, count, head, LEFT, moment, momentOr, OLD_TIME, reasonOf, sinceSource, sinceText, title, when, whyNot, WORD } from "./words";
 
 const known = (of: ServerDetail) => (of.never || of.not_read_yet ? undefined : of);
 
@@ -25,8 +25,8 @@ function began(of: KnownServer): Began | undefined {
   const at = of.since?.time;
   if (at === null || at === undefined || of.left || of.clean_but_old) return undefined;
   const n = of.problems.length;
-  const what = of.word === "problem" && n > 0 ? count(n, "problem") : WORD[of.word];
-  return { text: `${what}, since ${moment(at)}`, at, high: of.word === "clean" };
+  const text = of.word === "problem" && n > 0 ? `${count(n, "problem")}, since ${moment(at)}` : sinceText(of.word, of, at);
+  return { text, at, high: of.word === "clean" };
 }
 
 function thin(of: KnownServer): readonly ThinLane[] {

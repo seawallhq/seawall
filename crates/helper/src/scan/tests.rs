@@ -589,7 +589,8 @@ fn a_mount_that_nobody_read_is_unread() {
     assert_eq!(tree.lines(&[]), ["unread /", "incomplete unreadable"]);
 }
 
-/// The fault: the names of many mounts pass their limits, or the count hides the others.
+/// The fault: the names of many mounts pass their limits, or the count hides the others. Or they take no
+/// room from the classes, and the answer is too long to be read.
 #[test]
 fn the_names_of_many_mounts_stay_within_their_limits() {
     // 64 lines, or 8,192 bytes: 18 lines of 443 and the short one.
@@ -600,7 +601,17 @@ fn the_names_of_many_mounts_stay_within_their_limits() {
             tree.mount(&format!("{i} 1 0:{i} / /{name}{i} rw - nfs4"));
         }
         tree.mount("90 1 0:90 / /b rw - nfs4");
-        let value = tree.scan(&[]);
+        // Classes that are full. `with` compares the length of the answer with its limit.
+        tree.limits.answer = 12_000;
+        let value = tree.with(&[], |walk| {
+            for i in 0..100 {
+                for folder in ["/usr/bin", "/usr/lib", "/var/log"] {
+                    let path = format!("{folder}/{i}");
+                    walk.classify(path.as_bytes(), &Meta::from_raw(0o100_666, 7, 0));
+                }
+            }
+        });
+        assert!(value.ends_with("\nincomplete output_limit"), "{value}");
         let (paths, count) = left_out(&value);
         assert_eq!(count, 81);
         // A short path still prints after a long one that finds no room.

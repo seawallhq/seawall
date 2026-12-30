@@ -391,6 +391,13 @@ export function standingWord(of: Standing): { readonly sign: Word | "hidden"; re
   }
 }
 
+/** The words on the big lane for a state since this time. A phone has no room for the names of the folders, so the text
+ * below the lane has them. */
+export function sinceText(word: Word, { without }: { readonly without?: string }, time: number): string {
+  const folders = word === "clean" && without !== undefined ? ", folders left out" : "";
+  return `${WORD[word]}${folders}, since ${moment(time)}`;
+}
+
 /** Looks in a row that said the same. */
 export function looksText(of: Looks): string {
   const { word, clean_but_old, checks } = of;

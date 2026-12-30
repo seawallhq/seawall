@@ -7,7 +7,7 @@ import { bundle } from "./bundle.mjs";
 import { details, saved } from "./serve.mjs";
 
 const MODULE = await bundle(
-  'export * from "./src/state"; export { session, start, onOpen } from "./src/session"; export { allCleanText, areaText, head, laneWords, looksText, moment, othersText, says, standingText, standingWord, when } from "./src/words"; export { changed, look, seen, wanted } from "./src/detail"; export { flush } from "solid-js";',
+  'export * from "./src/state"; export { session, start, onOpen } from "./src/session"; export { allCleanText, areaText, head, laneWords, looksText, moment, othersText, says, sinceText, standingText, standingWord, when } from "./src/words"; export { changed, look, seen, wanted } from "./src/detail"; export { flush } from "solid-js";',
 );
 let loads = 0;
 
@@ -257,6 +257,8 @@ test("a clean result says which folders the scan left out", async () => {
     ["some passed", tab.head({ ...app, count: { ...count, all: 12, clean: 11 } })[1], `11 of 12 checks passed, ${app_out}.`],
     ["the others passed", tab.head({ ...db, word: "check_failed" })[1], "Seawall found no problem in the others, without /srv/data."],
     ["a server whose check is old", tab.head(old)[1], "The last check found no problem, without /srv/data. It says nothing about now."],
+    ["the big lane", tab.sinceText("clean", app, app.since.time), /^Clean, folders left out, since .+$/],
+    ["the big lane of a failed check", tab.sinceText("check_failed", app, app.since.time), /^Check failed, since .+$/],
     ["an area", tab.areaText(files(app), true), `${files(app).clean} passed, ${app_out}`],
     ["a clean check", tab.standingText(standing), new RegExp(`^The last check did not find this problem, .+, ${app_out}\\.$`)],
     ["its word", tab.standingWord(standing).word, `Clean, ${app_out}`],

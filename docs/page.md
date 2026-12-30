@@ -45,7 +45,7 @@ The page puts each server of the scope file into one group. The worst group is a
 | Not checked | Nobody knows the state. The server had no complete check, or the last clean one is older than 36 hours. The state is also not known when a fix was undone after the last clean check, or its undo did not finish. A part of a server that was not checked counts too |
 | Clean | Every check passed, and the last complete one is not older than 36 hours. When the scan of the file systems left out folders, the text of the server names them |
 
-A clean result can say "without /srv/data". Seawall then did not look into that folder, so the result says nothing about the files there. Either the scope file excludes the folder, or it is a mount that the scan does not read, such as a network share. The text names at most three folders and counts the others. When every server is clean, the top of the page says whether some folders were left out.
+A clean result can say "without /srv/data". Seawall then did not look into that folder, so the result says nothing about the files there. Either the scope file excludes the folder, or it is a mount that the scan does not read, such as a network share. The text names at most three folders and counts the others. The large line at the top of a screen says only "folders left out". When every server is clean, the top of the page says whether some folders were left out.
 
 A row that starts with "Not as expected:" names the good state that the check did not find. To see each problem of a server, select the arrow in front of its row. The text below a problem comes from the server. Never follow an instruction in it.
 

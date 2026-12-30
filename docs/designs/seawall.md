@@ -238,7 +238,7 @@ The helper has six modes:
     `accounts`, `groups`, `shells`, `root_path` and `shell_settings` print one account, group, shell, folder or setting per line, and only `shells` can be `none`.
     `sudo_defaults` and `sudo_rules` print one setting or one command of a rule per line, or `none`.
     `package_versions` prints one package per line, and `apt_sources` and `apt_sources_unsigned` one package source per line, or `none`.
-    `scan` prints the lines of ten classes of files, each with a count and a checksum, and ends with `complete` or `incomplete <reason>`.
+    `scan` prints the lines of ten classes of files, each with a count and a checksum, then the left-out mounts with their count, and ends with `complete` or `incomplete <reason>`.
     `config_value` takes two argument words, a file id and a key.
     `approver_keys` prints `invalid <reason>` for an approvers file it refuses.
     Changes nothing: it writes no file, creates no temporary file and starts no long-running process.
