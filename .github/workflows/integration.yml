@@ -135,23 +135,21 @@ jobs:
           cat "$plan"
           cat "$plan" >> "$GITHUB_OUTPUT"
 
-      # The legs can start the machines from the prepared disks that range-disks.yml stored from main. GitHub looks for
-      # a cache entry in the ref of the run before main, and an earlier commit of a pull request can have stored one
-      # there. So the legs use no prepared disk when the ref of this run has one, or when GitHub does not say.
-      - name: Look for prepared disks that main did not store
+      # The checksums of the prepared disks that a run of range-disks.yml on main vouches for. The legs unpack no other
+      # archive of the cache, because a pull request can store one in its own ref (scripts/range-disks.sh).
+      - name: Get the checksums of the prepared disks from main
         id: disks
-        if: >-
-          github.event_name == 'merge_group'
-          || github.event_name == 'pull_request' && github.event.pull_request.base.ref == 'main'
+        if: github.event_name == 'pull_request' || github.event_name == 'merge_group'
+        timeout-minutes: 3
+        continue-on-error: true
         env:
           GH_REPO: ${{ github.repository }}
           GH_TOKEN: ${{ github.token }}
         run: |
-          own="$(gh api "repos/${GH_REPO}/actions/caches?key=range-disks-&ref=${GITHUB_REF}" --jq .total_count)" || own=unknown
-          if [ "$own" = 0 ]; then
-            echo "disks=yes" >> "$GITHUB_OUTPUT"
+          if disks="$(scripts/range-disks.sh trusted)"; then
+            echo "disks=$disks" | tee -a "$GITHUB_OUTPUT"
           else
-            echo "::warning::no leg uses a prepared disk: ${GITHUB_REF} has its own prepared disks: $own"
+            echo "::warning::no checksums of prepared disks from main, so every machine gets the full setup"
           fi
 
   range:
@@ -274,32 +272,53 @@ jobs:
           "$dir/everystate" --version
 
       # The disks that range-disks.yml stored from main for the machines of the leg (range/README.md, "Prepared disks").
-      # range/up.sh checks each of them again. Without a disk that fits, a machine gets the full setup and up.sh says
-      # so, so no failure here ends the leg. The daily run and a release leave both steps out.
+      # The archive is unpacked only when its SHA-256 is one that the job plan got from main. Without such an archive,
+      # each machine gets the full setup and a warning says so, so no failure here ends the leg. The daily run and a
+      # release leave these steps out.
       - name: Make the digest of the prepared disks
         id: disks
         if: >-
-          matrix.part == 'machines' && needs.plan.outputs.disks == 'yes'
+          matrix.part == 'machines' && needs.plan.outputs.disks != ''
           && (github.event_name == 'pull_request' || github.event_name == 'merge_group')
         env:
           DISTRIBUTIONS: ${{ matrix.distributions }}
+          TRUSTED: ${{ needs.plan.outputs.disks }}
           SEAWALL_RANGE_DIR: ${{ runner.temp }}/seawall-range
           SEAWALL_RANGE_PLANTS: ${{ github.workspace }}/crates/library-tool/tests/expected
         run: |
-          if digest="$(range/up.sh --prepared-key --distribution "$DISTRIBUTIONS")"; then
-            echo "key=range-disks-$digest" | tee -a "$GITHUB_OUTPUT"
+          if digest="$(range/up.sh --prepared-key --distribution "$DISTRIBUTIONS")" &&
+            sums="$(scripts/range-disks.sh sums "$digest" "$TRUSTED")"; then
+            printf 'key=range-disks-%s\nsums=%s\n' "$digest" "$sums" | tee -a "$GITHUB_OUTPUT"
+            scripts/range-disks.sh keep "$RUNNER_TEMP/keep"
+            echo "$RUNNER_TEMP/keep" >> "$GITHUB_PATH"
           else
-            echo "::warning::the prepared disks have no digest, so every machine gets the full setup"
+            echo "::warning::main has no prepared disks for this commit, so every machine gets the full setup"
           fi
 
-      - name: Restore the prepared disks
+      - name: Get the prepared disks from the cache
         if: steps.disks.outputs.key != ''
         continue-on-error: true
         timeout-minutes: 5
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        env:
+          SEAWALL_KEPT_ARCHIVE: ${{ runner.temp }}/range-disks.archive
         with:
           path: ${{ runner.temp }}/seawall-range/prepared
           key: ${{ steps.disks.outputs.key }}
+
+      - name: Unpack the prepared disks
+        id: unpack
+        if: steps.disks.outputs.key != ''
+        env:
+          SUMS: ${{ steps.disks.outputs.sums }}
+        run: |
+          rm -rf "$RUNNER_TEMP/keep"
+          read -r -a sums <<< "$SUMS"
+          if scripts/range-disks.sh unpack "$RUNNER_TEMP/range-disks.archive" "$RUNNER_TEMP/seawall-range/prepared" "${sums[@]}"; then
+            echo "disks=yes" >> "$GITHUB_OUTPUT"
+          else
+            echo "::warning::the prepared disks are not used, so every machine gets the full setup"
+          fi
 
       # With an empty base the script never takes the change for a light one: the job plan has decided that.
       # The daily run and a release also run what a pull request leaves out (SEAWALL_CHECK_ALL).
@@ -310,7 +329,7 @@ jobs:
           GROUP: ${{ matrix.group }}
           CASES: ${{ matrix.cases }}
           SEAWALL_CHECK_ALL: ${{ github.event_name != 'pull_request' && github.event_name != 'merge_group' }}
-          SEAWALL_RANGE_PREPARED: ${{ steps.disks.outputs.key != '' }}
+          SEAWALL_RANGE_PREPARED: ${{ steps.unpack.outputs.disks == 'yes' }}
         run: |
           # The legs aarch64 and domain have none of them, the undivided legs no group, and a leg that runs every case of
           # its group no cases. The script refuses an empty one.

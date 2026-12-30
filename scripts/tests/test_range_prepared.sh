@@ -608,6 +608,21 @@ same "range-disks: the distributions" \
 same "workflows that save a cache" "$(grep -rlE 'actions/cache(/save)?@' "$root/.github" | sed 's|.*/||' | tr '\n' ' ')" "range-disks.yml "
 same "both use one version of the cache action" \
   "$(printf '%s\n' "$disks" "$integration" | grep -oE 'actions/cache/[a-z]+@.*' | sed 's/.*@//' | sort -u | wc -l | tr -d ' ')" 1
+line "$integration" "          && (github.event_name == 'pull_request' || github.event_name == 'merge_group')"
+line "$integration" "          SEAWALL_RANGE_PREPARED: \${{ steps.unpack.outputs.disks == 'yes' }}"
+# The checksums come from the job plan, and the archive stays whole until its check.
+line "$integration" '      disks: ${{ steps.disks.outputs.disks }}'
+line "$integration" '          if disks="$(scripts/range-disks.sh trusted)"; then'
+line "$integration" '          TRUSTED: ${{ needs.plan.outputs.disks }}'
+line "$integration" '          SUMS: ${{ steps.disks.outputs.sums }}'
+same "integration: the order of the steps" \
+  "$(grep -oE '(range-disks\.sh [a-z]+|cache/restore|check-integration\.sh "")' <<<"$integration" | tr '\n' ';')" \
+  'range-disks.sh trusted;range-disks.sh sums;range-disks.sh keep;cache/restore;range-disks.sh unpack;check-integration.sh "";'
+same "every restore keeps the archive, except one that only looks" "$(printf '%s\n' "$disks" "$integration" |
+  grep -cE 'SEAWALL_KEPT_ARCHIVE:|lookup-only: true')" "$(printf '%s\n' "$disks" "$integration" | grep -c 'cache/restore@')"
+# Only the job plan may read the runs.
+same "integration: rights" "$(grep -cE '^ +actions: read$' <<<"$integration")" 1
+same "integration: other rights" "$(grep -E '^ +[a-z-]+: write|write-all' <<<"$integration")" ""
 
 [ "$failures" -eq 0 ] || exit 1
 echo "test_range_prepared: PASS"
