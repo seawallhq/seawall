@@ -641,6 +641,14 @@ line "$integration" '      disks: ${{ steps.disks.outputs.disks }}'
 line "$integration" '          if disks="$(scripts/range-disks.sh trusted)"; then'
 line "$integration" '          TRUSTED: ${{ needs.plan.outputs.disks }}'
 line "$integration" '          SUM: ${{ steps.disks.outputs.sum }}'
+# An entry has all machines of a pair of distributions. So a leg asks for the digest of its whole pair, also when it
+# starts only the planted machines, and both files have the same pairs.
+for name in disks integration; do
+  same "$name: the digest of the pair" "$(grep -c 'digest="$(range/up.sh --prepared-key --distribution "$DISTRIBUTIONS")"' <<<"${!name}")" 1
+done
+pairs="$(sed -n 's/^ *distributions: \([a-z0-9.,-]*\)$/\1/p' <<<"$disks" | sort)"
+same "the number of pairs" "$(grep -c , <<<"$pairs")" 2
+same "the pairs of the legs" "$(grep -o 'distributions: "[a-z0-9.,-]*,[a-z0-9.,-]*"' "$root/scripts/check-integration.sh" | cut -d'"' -f2 | sort)" "$pairs"
 # Without the folder on PATH, the tar of the system unpacks the archive before its check.
 for name in disks integration; do
   same "$name: the line after keep" "$(grep -A1 -F 'range-disks.sh keep "$RUNNER_TEMP/keep"' <<<"${!name}" | tail -n +2 | sed 's/^ *//')" \
