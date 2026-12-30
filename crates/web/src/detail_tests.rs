@@ -429,28 +429,45 @@ fn a_clean_result_says_what_its_scan_left_out() {
         assert_eq!(of(&record, server), same(text, "clean", areas));
     }
 
-    // Another order, or another snap, is the same for a person. The first folder or none at all is not.
+    // Another order, or another snap, is the same for a person. An excluded path, also of a snap, the first
+    // folder or none at all is not.
     for folders in [
         "/srv/old /srv/data",
-        "/srv/data /srv/old /snap/core/1",
-        "/srv/data /srv/old /snap/core/2",
-        "/snap/core/2",
-        "/snap/core/3",
+        "/srv/data /srv/old mounts /snap/core/1",
+        "/srv/data /srv/old mounts /snap/core/2",
+        "/srv/data /srv/old /snap/core/2 mounts /snap/core/2",
+        " mounts /snap/core/2",
+        " mounts /snap/core/3",
         "",
     ] {
         let scan = format!("scan {folders}");
         record.look(0, "app-01", true, &[(SCANNED, "clean", &[], &scan)]);
     }
-    let own = record.detail("app-01", Some(SCANNED)).unwrap();
+    let history_is = |record: &Record, want: &[String]| {
+        let own = record.detail("app-01", Some(SCANNED)).unwrap();
+        let both = (parts(&own), parts(&own["problem"]));
+        assert_eq!(both, (want.to_vec(), want.to_vec()));
+    };
     let want = [
         "1 -".to_string(),
         "2 without /snap/core/3".to_string(),
+        format!("1 {both}, /snap/core/2"),
         format!("5 {both}, /snap/core/2"),
         format!("2 {data}"),
     ];
-    assert_eq!(
-        (parts(&own), parts(&own["problem"])),
-        (want.to_vec(), want.to_vec())
+    history_is(&record, &want);
+
+    // The time between two looks is too long for one part, and each part names its own snap.
+    let mut record = Record::new(&["app-01"]);
+    for (hours, scan) in [
+        (60, "scan  mounts /snap/core/1"),
+        (1, "scan  mounts /snap/core/2"),
+    ] {
+        record.look(hours, "app-01", true, &[(SCANNED, "clean", &[], scan)]);
+    }
+    history_is(
+        &record,
+        &["1 without /snap/core/2", "1 without /snap/core/1"].map(str::to_string),
     );
 }
 

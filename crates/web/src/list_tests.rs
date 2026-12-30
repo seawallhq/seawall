@@ -1373,9 +1373,12 @@ fn few() -> Record {
     record
 }
 
-/// The results of a line whose scan left out these folders.
+/// The results of a line whose scan left out these folders: the excluded paths, and after ` mounts ` those that
+/// the scan named by itself.
 pub(crate) fn scan_without(folders: &str) -> Value {
-    json!([{"fact": "scan", "argument": folders, "scan": {"left_out": []}}])
+    let (excluded, mounts) = folders.split_once(" mounts ").unwrap_or((folders, ""));
+    let mounts: Vec<&str> = mounts.split_whitespace().collect();
+    json!([{"fact": "scan", "argument": excluded, "scan": {"left_out": mounts}}])
 }
 
 /// A line of a check in [`Record::look`]: the check, its state, its items, and the value of its read, or

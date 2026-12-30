@@ -14,16 +14,35 @@ const SHOWN: usize = 3;
 /// The most bytes of a folder that is shown: the longest excluded path of a scope file.
 const MAX_PATH: usize = 201;
 
-/// The places where containers and snap packages have their mounts. The paths below them change when a container
-/// is made again or a package is updated.
+/// Where the layers of a container, a running container and the revision of a snap are mounted. Such a path
+/// changes when the container is made again or the snap is updated. `*` is any name and `#` is a revision. A
+/// mount beside or below such a place, such as a volume, is none of them.
 const COME_AND_GO: [&str; 6] = [
-    "/run/containerd/",
-    "/snap/",
-    "/var/lib/containerd/",
-    "/var/lib/containers/",
-    "/var/lib/docker/",
-    "/var/lib/snapd/snap/",
+    "/run/containerd/io.containerd.runtime.v2.task/*/*/rootfs",
+    "/snap/*/#",
+    "/var/lib/containers/storage/overlay/*/merged",
+    "/var/lib/docker/overlay2/*/merged",
+    "/var/lib/docker/rootfs/overlayfs/*",
+    "/var/lib/snapd/snap/*/#",
 ];
+
+/// Whether the path is one of [`COME_AND_GO`].
+fn comes_and_goes(path: &str) -> bool {
+    // A snap from a file has an `x` before its number.
+    let revision = |name: &str| {
+        let number = name.strip_prefix('x').unwrap_or(name);
+        !number.is_empty() && number.bytes().all(|c| c.is_ascii_digit())
+    };
+    COME_AND_GO.iter().any(|place| {
+        let (place, path) = (place.split('/'), path.split('/'));
+        place.clone().count() == path.clone().count()
+            && place.zip(path).all(|(want, name)| match want {
+                "*" => true,
+                "#" => revision(name),
+                _ => name == want,
+            })
+    })
+}
 
 /// The folders that the scan behind a clean line left out: the excluded paths of the target, then the
 /// mounts that the scan did not look into.
@@ -31,6 +50,8 @@ const COME_AND_GO: [&str; 6] = [
 pub struct LeftOut {
     /// The folders that a text can show, each once.
     folders: Vec<String>,
+    /// Those of `folders` that a person excluded, also when they are mounts too.
+    excluded: BTreeSet<String>,
     /// The number of the others. The scan gives only their number, or their path is not one that a text
     /// can show.
     more: u64,
@@ -53,9 +74,13 @@ impl LeftOut {
             let excluded = excluded.filter(|path| !path.is_empty());
             let mounts = read["scan"]["left_out"].as_array().into_iter().flatten();
             let mounts = mounts.map(|path| path.as_str().unwrap_or_default());
-            for path in excluded.chain(mounts) {
+            let excluded = excluded.map(|path| (path, true));
+            for (path, by_a_person) in excluded.chain(mounts.map(|path| (path, false))) {
                 if can_show(path) {
                     all.add(path);
+                    if by_a_person {
+                        all.excluded.insert(path.to_string());
+                    }
                 } else {
                     all.more = all.more.saturating_add(1);
                 }
@@ -73,6 +98,7 @@ impl LeftOut {
         let mut all = Self::default();
         for line in lines {
             line.folders.iter().for_each(|path| all.add(path));
+            all.excluded.extend(line.excluded.iter().cloned());
             all.more = all.more.max(line.more);
         }
         all
@@ -90,11 +116,13 @@ impl LeftOut {
     }
 
     /// Whether a clean result with these folders means the same for a person as one with those of `other`. The
-    /// order of the mounts changes with a restart, and the mounts of containers and snap packages come and go.
+    /// order of the mounts changes with a restart, and the mounts of [`COME_AND_GO`] come and go. A path that a
+    /// person excluded always counts.
     pub fn means_the_same(&self, other: &Self) -> bool {
         let staying = |of: &Self| {
             let folders = of.folders.iter();
-            let folders = folders.filter(|path| !COME_AND_GO.iter().any(|at| path.starts_with(at)));
+            let folders =
+                folders.filter(|path| of.excluded.contains(*path) || !comes_and_goes(path));
             folders.cloned().collect::<BTreeSet<String>>()
         };
         self.is_empty() == other.is_empty()
@@ -143,6 +171,7 @@ impl LeftOut {
             folders: folders
                 .map(|path| path.map(str::to_string))
                 .collect::<Option<_>>()?,
+            excluded: BTreeSet::new(),
             more: answer.get("more")?.as_u64()?,
         };
         (read.folders.len() <= SHOWN && !read.is_empty()).then_some(read)
@@ -202,6 +231,68 @@ mod tests {
                 .answer()
                 .map(|answer| LeftOut::of_answer(&answer).unwrap());
             assert_eq!(told.and_then(|told| told.words()).as_deref(), words);
+        }
+    }
+
+    /// The faults: the history of a server has a new part although the result means the same, or none although a
+    /// person excluded a folder, or a volume or a network share is new.
+    #[test]
+    fn only_some_mounts_come_and_go() {
+        const LAYER: &str = "/var/lib/docker/overlay2/1/merged";
+        let one = |(argument, mounts, more): (&str, &str, u64)| {
+            let mounts: Vec<&str> = mounts.split_whitespace().collect();
+            let scan = json!({ "left_out": mounts, "left_out_more": more });
+            LeftOut::of(&json!([{ "fact": "scan", "argument": argument, "scan": scan }]))
+        };
+        let below = format!("{LAYER}/mnt");
+        for (old, new, same) in [
+            (("/a", "/m /n", 0), ("/a", "/n /m", 0), true),
+            // The place of each kind.
+            (
+                ("/a", "", 0),
+                (
+                    "/a",
+                    "/run/containerd/io.containerd.runtime.v2.task/k8s.io/1/rootfs",
+                    0,
+                ),
+                true,
+            ),
+            (("/a", "/snap/core/1", 0), ("/a", "/snap/core/x2", 0), true),
+            (
+                ("/a", "", 0),
+                ("/a", "/var/lib/containers/storage/overlay/1/merged", 0),
+                true,
+            ),
+            (("/a", "", 0), ("/a", LAYER, 0), true),
+            (
+                ("/a", "", 0),
+                ("/a", "/var/lib/docker/rootfs/overlayfs/1", 0),
+                true,
+            ),
+            (("/a", "", 0), ("/a", "/var/lib/snapd/snap/core/1", 0), true),
+            // A volume, and a share below a layer or in the folder of a snap.
+            (
+                ("/a", "", 0),
+                ("/a", "/var/lib/docker/volumes/1/_data", 0),
+                false,
+            ),
+            (("/a", "", 0), ("/a", &below, 0), false),
+            (("/a", "", 0), ("/a", "/snap/core/share", 0), false),
+            // A person excluded the place, also when it is a mount.
+            (("/a", "", 0), ("/a /snap/core/1", "", 0), false),
+            (
+                ("/a", "/snap/core/1", 0),
+                ("/a /snap/core/1", "/snap/core/1", 0),
+                false,
+            ),
+            // A rest that did not print.
+            (("/a", "", 0), ("/a", "", 1), false),
+            // Nothing was left out.
+            (("", "", 0), ("", "/snap/core/1", 0), false),
+        ] {
+            let (left, right) = (one(old), one(new));
+            assert_eq!(left.means_the_same(&right), same, "{old:?} {new:?}");
+            assert_eq!(right.means_the_same(&left), same, "{new:?} {old:?}");
         }
     }
 }

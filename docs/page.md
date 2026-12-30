@@ -116,7 +116,7 @@ Select the name of a server to open its own screen. From top to bottom, it shows
 *   The past of the server. With several problems or a failed check, each of them has a line of its own.
 *   The problems, each with the time since when it is there without a break. A fix that was kept counts as a break too. Select one to open it. If there is only one, its meaning and what you can do stand here too.
 *   "What Seawall does not know": the checks that failed or were not done, each with the reason. They never count as passed.
-*   "What happened here": the newest 20 changes, with the fixes that were kept or undone. A clean time also ends where the left-out folders change. Their order does not matter. The folders of containers and snap packages come and go. A change of these alone does not end the time. The text names the folders of the last check in that time.
+*   "What happened here": the newest 20 changes, with the fixes that were kept or undone. A clean time also ends where the left-out folders change. Their order does not matter. The mounts of running containers and of snap packages come and go. A change of these alone does not end the time. A folder that the scope file excludes always counts. The text names the folders of the last check in that time.
 *   "What Seawall looked at": the counts for each area.
 
 The top can say "Clean at the last check" while the list says "Not checked". A fix was then undone after that check, or its undo did not finish.
