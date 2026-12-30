@@ -9,8 +9,8 @@
 //! * A person stands only at a line that is their act, and never at a result.
 //! * Only the line of one check has a state.
 //! * The branch of a fix comes from the effect of its line in `plans.rs`.
-//! * In a broken record, a sentence tells what was done and not how a server or a domain is. A title is a
-//!   state too, so the id of the check stands in its place.
+//! * In a broken record, a sentence tells what was done and not how a server or a domain is, how a fix ended
+//!   or whether a value was read. A title is a state too, so the id of the check stands in its place.
 
 use std::collections::BTreeSet;
 
@@ -209,6 +209,15 @@ fn said(line: &Value, titles: &Titles, states: bool) -> Said {
             "run" => "A look at the domains started".to_string(),
             _ => "A change started".to_string(),
         }),
+        Kind::Outcome if !states && by_itself => {
+            act("looked for the end of the fix".into(), String::new())
+        }
+        Kind::Outcome if !states => Said::nobody(match action {
+            "apply" => "A result of the fix was recorded",
+            "reverse" => "A result of the undo was recorded",
+            "run" => "A result of the look at the domains was recorded",
+            _ => "A result of a change was recorded",
+        }),
         Kind::Outcome if by_itself => act(recovered(action, state).to_string(), String::new()),
         Kind::Outcome => Said::nobody(outcome(action, state, outputs)),
         Kind::Refusal => refusal(line, act),
@@ -250,7 +259,7 @@ fn said(line: &Value, titles: &Titles, states: bool) -> Said {
                 .filter_map(|part| part.as_str().map(safe))
                 .collect();
             let fact = of(Some(fact.join(", ")).filter(|fact| !fact.is_empty()));
-            Said::nobody(match outputs["status"].as_str() {
+            Said::nobody(match outputs["status"].as_str().filter(|_| states) {
                 // The records of the first versions have `ok`.
                 Some("complete" | "ok") => format!("A value was read{fact}"),
                 Some(_) => format!("A value could not be read{fact}"),
@@ -337,8 +346,11 @@ fn person(kind: Kind, line: &Value) -> Option<String> {
         | Kind::Exception
         | Kind::Control
         | Kind::Withdrawal
-        | Kind::Draft
-        | Kind::Refusal => true,
+        | Kind::Draft => true,
+        // The import at the start of a check has the caller of the check, who asked for no import.
+        Kind::Refusal => {
+            line["action"] != "import" || inputs["request"]["op"] == "advisories_import"
+        }
         Kind::Run => outputs["phase"] == "started",
         Kind::Check => line["action"] == "fix_plan" && outputs["plan"].is_object(),
         _ => false,
@@ -464,9 +476,14 @@ fn refusal(line: &Value, act: impl Fn(String, String) -> Said) -> Said {
         Some("discover" | "domain_daily") => "a look at the domains".to_string(),
         Some(other) => format!("\"{}\"", safe(other)),
     };
+    let alone = if line["action"] == "import" {
+        format!("New security data was refused{reason}")
+    } else {
+        format!("A request for {what} was refused{reason}")
+    };
     act(
         format!("asked for {what}, and it was refused{reason}"),
-        format!("A request for {what} was refused{reason}"),
+        alone,
     )
 }
 
@@ -564,6 +581,10 @@ mod tests {
         let check = |id: &str| json!({"check": id});
         let ran = json!({"apply": {"ok": true}});
         let none = json!({});
+        // An import has the same action for a person who asked for it and at the start of a check.
+        let import_for =
+            |op: &str| json!({"caller": {"uid": 1001, "user": "alice"}, "request": {"op": op}});
+        let refused = json!({"reason": "advisory_parse_failed"});
         #[rustfmt::skip]
         let rows = [
             ("blorp", "", "clean", &caller, &json!({"check": "ssh-password-login"}),
@@ -609,6 +630,10 @@ mod tests {
              "- | End of a check of 1 server | - | -"),
             ("refusal", "", "", &json!({"caller": {"uid": null, "user": null}}), &json!({"counted": 499, "reason": "no_role"}),
              "- | Seawall refused 499 more requests without a role (no_role) | - | -"),
+            ("refusal", "import", "", &import_for("check"), &refused,
+             "- | New security data was refused (advisory_parse_failed) | - | -"),
+            ("refusal", "import", "", &import_for("advisories_import"), &refused,
+             "alice | asked for new security data, and it was refused (advisory_parse_failed) | - | -"),
         ];
         for (kind, action, state, inputs, outputs, wanted) in rows {
             let line = json!({"kind": kind, "action": action, "state": state, "corr": "p1", "target": "web-1", "inputs": inputs, "outputs": outputs});
@@ -626,6 +651,17 @@ mod tests {
                     let id = outputs["check"].as_str();
                     let id = id.map(|id| format!(": {id}")).unwrap_or_default();
                     assert_eq!(text, format!("A check was recorded{id}"));
+                }
+                ("outcome", _) if inputs["op"] == "recover" => {
+                    assert_eq!(text, "looked for the end of the fix");
+                }
+                ("outcome", "apply") => assert_eq!(text, "A result of the fix was recorded"),
+                ("outcome", _) => assert_eq!(text, "A result of the undo was recorded"),
+                ("read", _) => {
+                    assert!(
+                        text.starts_with("The read of a value was recorded: "),
+                        "{text}"
+                    );
                 }
                 _ => {}
             }

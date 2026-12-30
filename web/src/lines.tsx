@@ -161,6 +161,32 @@ function Row(props: { of: Line; same: boolean }) {
 
 const dayOf = ({ time }: Line) => (time === null ? 0 : midnight(time));
 
+interface DayRun {
+  readonly key: string;
+  readonly at: number;
+  readonly lines: readonly Line[];
+}
+
+/** The lines in the order of the record, cut where the day changes. A day can come twice, because a clock can go
+ * back and a time can be missing. The key counts a day from the oldest line, so a new line leaves the other keys as
+ * they are, and the line in focus keeps the focus. */
+function runsOf(all: readonly Line[]): readonly DayRun[] {
+  const runs: { at: number; lines: Line[] }[] = [];
+  for (const line of all) {
+    const at = dayOf(line);
+    const run = runs.at(-1);
+    if (run?.at === at) run.lines.push(line);
+    else runs.push({ at, lines: [line] });
+  }
+  const seen = new Map<number, number>();
+  const keyed = runs.reverse().map(({ at, lines }) => {
+    const nth = (seen.get(at) ?? 0) + 1;
+    seen.set(at, nth);
+    return { key: `${at}:${nth}`, at, lines };
+  });
+  return keyed.reverse();
+}
+
 function DayHead(props: { at: number }) {
   const name = () => {
     const today = midnight(now());
@@ -255,7 +281,7 @@ function Bottom() {
 }
 
 function Lines() {
-  const days = createMemo(() => [...new Set(lines().map(dayOf))]);
+  const days = createMemo(() => runsOf(lines()));
   const same = (line: Line) => {
     const all = lines();
     const before = all[all.findIndex(({ seq }) => seq === line.seq) - 1];
@@ -264,11 +290,11 @@ function Lines() {
   return (
     <>
       <Top />
-      <For each={days()}>
-        {(at) => (
+      <For each={days()} keyed={(run) => run.key}>
+        {(run) => (
           <section>
-            <DayHead at={at} />
-            <For each={lines().filter((line) => dayOf(line) === at)} keyed={(line) => line.seq}>
+            <DayHead at={run().at} />
+            <For each={run().lines} keyed={(line) => line.seq}>
               {(line) => <Row of={line()} same={same(line())} />}
             </For>
           </section>
@@ -438,9 +464,9 @@ function Broken(props: { of: NonNullable<ReturnType<typeof broken>> }) {
         <Step title="See the damaged line" says="This checks the record without this page." command="seawall evidence verify" />
         <Step
           title="Stop Seawall and keep the damaged record"
-          says="Do not delete it. It can be evidence."
+          says="Do not delete it. It can be evidence. The time in the new name keeps it apart from an earlier one."
           command={
-            "sudo systemctl stop seawall-gatewayd.service\nsudo mv /var/lib/seawall/record \\\n  /var/lib/seawall/record-damaged"
+            "sudo systemctl stop seawall-gatewayd.service\nsudo mv /var/lib/seawall/record \\\n  /var/lib/seawall/record-damaged-$(date +%F-%H%M%S)"
           }
         />
         <Step
@@ -452,7 +478,12 @@ function Broken(props: { of: NonNullable<ReturnType<typeof broken>> }) {
         />
         <Step
           title="Start with a new record"
-          command={"sudo systemctl start seawall-gatewayd.service\nseawall check"}
+          command="sudo systemctl start seawall-gatewayd.service"
+        />
+        <Step
+          title="Check your servers again"
+          says={'The gateway needs some time to start. If the answer has "cannot connect", wait some seconds and run the command again.'}
+          command="seawall check"
         />
         <Step
           title="Start this page again"

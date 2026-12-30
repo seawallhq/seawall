@@ -2773,6 +2773,8 @@ The data is a library that reads the record itself, checks every line and folds 
     The page gets this text and never the fields of a line.
     A new kind does not compile without a sentence, and a kind that this version does not know says so.
     A person stands only at a line that is their act, and never at a result.
+    A refused import at the start of a check names nobody, because the caller asked for the check and not for the import.
+    For a broken record, a sentence does not say how a fix ended or whether a value was read.
     Only a line that names a check has a state.
     The branch of a fix comes from the effect of its line in `plans.rs`, so only a line that says `applied` gives a tick.
 *   `crates/web/src/advice.rs` (Create): splits the advice of the library into lines and loses no word.

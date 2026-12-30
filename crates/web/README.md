@@ -75,7 +75,7 @@ The thread that owns the record makes this answer too, and it needs no scope fil
 *   `last` is the last line that fits, with its whole fingerprint.
 *   `first` is the first line that can be shown. While `whole` is false, older lines are still unread, and no line before `first` is in an answer.
 *   `checked` is the time of the last read of everything. `taken_back` and `percent` are the ones of the list.
-*   `trouble` is the one of the list. For a broken record it has three more fields. `last_fit` is the last line that fits, and `percent` is how much is read. `before` says what is known of the lines before the break: `reading`, `read`, `none_fits` or `not_read`. With `read`, the answer still has `lines`, but none of them has a `state` or a `mark`. Their `text` gives the id of a check, and not what the check found.
+*   `trouble` is the one of the list. For a broken record it has three more fields. `last_fit` is the last line that fits, and `percent` is how much is read. `before` says what is known of the lines before the break: `reading`, `read`, `none_fits` or `not_read`. With `read`, the answer still has `lines`, but none of them has a `state` or a `mark`. Their `text` gives the id of a check, and not what the check found. They also do not say how a fix ended or whether a value was read.
 
 The page must not call the line `last_fit` proven. An edited line fits the line before it, and only the line after it shows the edit.
 

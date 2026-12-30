@@ -409,14 +409,28 @@ test("a broken record takes every state off the page", { skip }, async (t) => {
   assert.match(await page.locator(".cut-row").innerText(), /it can still be the changed one/);
   assert.equal(await page.locator(".rec .on-server .sign, .drawn .proof, .drawn [class^=b-]").count(), 0);
   assert.doesNotMatch(await page.locator("main").innerText(), /complete\b|all \d+ lines fit/i);
+  // K at the first line scrolls to the words above it.
+  await page.locator(".rec").first().focus();
+  await page.locator(".scroll").evaluate((scroll) => void (scroll.scrollTop = 50));
+  await page.keyboard.press("k");
+  assert.equal(await page.locator(".scroll").evaluate((scroll) => scroll.scrollTop), 0);
   // The steps stay when the person moves the folder away, as they say, and also for a record that lost a line.
-  for (const [next, step] of [[broken_not_now, "record-damaged"], [lost, "evidence verify"]]) {
+  // Without a line, J scrolls the steps, also on a phone, where the whole screen scrolls.
+  const without = [
+    [broken_not_now, "record-damaged", 1440, ".props"],
+    [lost, "evidence verify", 390, ".record"],
+  ];
+  for (const [next, step, width, area] of without) {
     server.lines(next);
     server.send(broken);
     await page.locator(".rec").first().waitFor({ state: "detached" });
     await page.locator(".cmd", { hasText: step }).waitFor();
     assert.equal(await page.locator(".rec").count(), 0);
+    await page.setViewportSize({ width, height: 400 });
+    await page.keyboard.press("j");
+    assert.ok((await page.locator(area).evaluate((area) => area.scrollTop)) > 0, `J in ${area}`);
   }
+  await page.setViewportSize({ width: 1440, height: 900 });
   server.lines(complete);
   server.send(answer);
   await page.locator(".state-word", { hasText: "Complete" }).waitFor();
@@ -571,6 +585,16 @@ test("the record", { skip }, async (t) => {
   server.lines(complete);
   await page.locator(".state-word", { hasText: "Complete" }).waitFor();
   await top.waitFor();
+  assert.deepEqual(faults, []);
+
+  // The clock of Seawall can go back over midnight, and a time can be missing. The lines keep the order of the record.
+  const stepped = [...lines];
+  stepped[1] = { ...lines[1], time: lines[1].time - 86_400 };
+  stepped[3] = { ...lines[3], time: null };
+  server.lines({ "": { ...complete[""], lines: stepped } });
+  server.send(answer);
+  await page.locator(".day", { hasText: "Time not known" }).waitFor();
+  assert.deepEqual(await numbers(), lines.map(({ seq }) => seq));
   assert.deepEqual(faults, []);
 
   // Without an answer about the record, nobody knows whether the lines still fit. The browser reports each refusal.

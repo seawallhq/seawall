@@ -172,9 +172,9 @@ To read every line again, select "Check the whole record again". The page shows 
 
 The page shows the lines before the break and nothing after it. Be careful with the last line that it shows. An edited line still fits the line before it, and only the next line shows the edit. So the last line can be the changed one.
 
-A line about a check gives only the name of the check. The page does not say what the check found.
+A line about a check gives only the name of the check. The page does not say what the check found, how a fix ended, or whether a value was read.
 
-The page also lists what to do, in order. Keep the damaged record, because it can be evidence. When you have a new record, start `seawall web` again, because the open page takes only the old one.
+The page also lists what to do, in order. Keep the damaged record, because it can be evidence. The command on the page gives its folder a new name with the time. When you have a new record, start `seawall web` again, because the open page takes only the old one.
 
 ## When the page shows no state
 

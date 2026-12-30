@@ -90,8 +90,10 @@ function step(by: 1 | -1): void {
   const links = [...document.querySelectorAll<HTMLElement>(".problems a, .rec, .more-lines a")];
   const at = links.indexOf(document.activeElement as HTMLElement);
   const next = links[at < 0 ? Math.max(links.findIndex((link) => link.matches(".rec.on")), 0) : at + by];
-  if (next) next.focus();
-  else document.querySelector(".screen")?.scrollBy(0, by * SCROLL);
+  if (next) return next.focus();
+  // The record scrolls its lines, or the steps beside them when it shows no line. On a phone, it scrolls as a whole.
+  const areas = `.screen, .record, .record ${links.length > 0 ? ".scroll" : ".props"}`;
+  for (const area of document.querySelectorAll(areas)) area.scrollBy(0, by * SCROLL);
 }
 
 /** Unfolds or folds the server of the selected row. */
