@@ -206,6 +206,10 @@ has "integration.yml, range" "$(job "$integration" range)" "          SEAWALL_CH
 [ "$(grep -c 'uses: actions/upload-artifact@' <<<"$integration")" = "$(grep -cx '          overwrite: true' <<<"$integration")" ] ||
   fail "integration.yml has an upload that a rerun of a failed leg cannot repeat"
 # The required check. GitHub takes a skipped one as passed, so it runs also after a failed leg.
+# A run of a pull request or of an entry of the merge queue ends the older one, which tests a commit that nobody
+# waits for. A daily run and a release are never ended.
+has "integration.yml" "$integration" \
+  "  cancel-in-progress: \${{ github.event_name == 'pull_request' || github.event_name == 'merge_group' }}"
 judge="$(job "$integration" integration)"
 has "integration.yml, integration" "$judge" "    if: always()"
 has "integration.yml, integration" "$judge" "    needs: [plan, range]"

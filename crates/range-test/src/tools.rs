@@ -808,12 +808,45 @@ pub fn same_file(a: &Path, b: &Path) -> Result<bool, String> {
     Ok(read(a)? == read(b)?)
 }
 
-/// The binaries of the build, in the bin folder of the scratch folder.
+/// The binaries of the build, in the bin folder of the scratch folder or of the folder of `--build`.
 pub struct Bins {
     pub dir: PathBuf,
 }
 
 impl Bins {
+    /// The binaries of a build in the folder.
+    pub fn of(folder: &Path) -> Bins {
+        Bins {
+            dir: folder.join("bin"),
+        }
+    }
+
+    /// The end of a build: each program is there, and the two gateways differ.
+    pub fn checked(self) -> Result<Bins, String> {
+        let [main, changed] = GATEWAYS.map(|name| self.gateway(name));
+        for program in [
+            &self.seawall(),
+            &self.executor(),
+            &self.copy_fetch(),
+            &self.setup(),
+            &self.fetch(),
+            &self.static_gateway(),
+            &main,
+            &changed,
+        ] {
+            if !program.is_file() {
+                return Err(format!("the build has no program {}", program.display()));
+            }
+        }
+        if same_file(&main, &changed)? {
+            let [main, changed] = GATEWAYS;
+            return Err(format!(
+                "the {main} build is the same binary as the {changed} build"
+            ));
+        }
+        Ok(self)
+    }
+
     pub fn seawall(&self) -> PathBuf {
         self.dir.join("seawall")
     }
@@ -857,6 +890,23 @@ pub struct BuildPlaces {
 }
 
 impl BuildPlaces {
+    /// The places of this tree.
+    pub fn of_the_tree() -> Result<BuildPlaces, String> {
+        let tree = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let tree = tree
+            .canonicalize()
+            .map_err(|e| format!("cannot find the tree {}: {e}", tree.display()))?;
+        let target_dir = std::env::var_os("CARGO_TARGET_DIR")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| tree.join("target"));
+        let cargo = std::env::var_os("CARGO").unwrap_or_else(|| OsString::from("cargo"));
+        Ok(BuildPlaces {
+            tree,
+            target_dir,
+            cargo,
+        })
+    }
+
     /// The build folder of the changed copies, inside the tree's build folder, so that their
     /// builds never replace a binary of the tree's own build.
     pub fn copies_dir(&self) -> PathBuf {
@@ -898,28 +948,27 @@ fn copy_out(target_dir: &Path, binary: &str, to: &Path) -> Result<(), String> {
 }
 
 /// The entries of the tree that its copies leave out, relative to the tree: `target`, `.git` and
-/// the build folder, when it lies inside the tree under another name. Both paths must exist, and
-/// `tree` must be canonical.
-fn copy_skips(tree: &Path, target_dir: &Path) -> Result<Vec<PathBuf>, String> {
+/// each of the folders that lies inside the tree under another name: the build folder and the folder
+/// that the copy goes to. Every path must exist, and `tree` must be canonical.
+fn copy_skips(tree: &Path, folders: &[&Path]) -> Result<Vec<PathBuf>, String> {
     let mut skip = vec![PathBuf::from("target"), PathBuf::from(".git")];
-    let target_dir = target_dir
-        .canonicalize()
-        .map_err(|e| format!("cannot find the build folder {}: {e}", target_dir.display()))?;
-    if let Ok(inside) = target_dir.strip_prefix(tree)
-        && !skip.iter().any(|s| s == inside)
-    {
-        skip.push(inside.to_path_buf());
+    for folder in folders {
+        let folder = folder
+            .canonicalize()
+            .map_err(|e| format!("cannot find the folder {}: {e}", folder.display()))?;
+        if let Ok(inside) = folder.strip_prefix(tree)
+            && !skip.iter().any(|s| s == inside)
+        {
+            skip.push(inside.to_path_buf());
+        }
     }
     Ok(skip)
 }
 
 /// The case `build`: the gateway, the executor, the command line, the package shelf, the feed program and the setup
-/// program of the tree, a static gateway, then the gateway of a copy with [`EDITS`], built in [`BuildPlaces::copies_dir`]. The two gateways must
-/// differ.
-pub fn build(places: &BuildPlaces, scratch: &Path) -> Result<Bins, String> {
-    let bins = Bins {
-        dir: scratch.join("bin"),
-    };
+/// program of the tree, a static gateway, then the gateway of a copy with [`EDITS`], built in [`BuildPlaces::copies_dir`]. The programs go to `bin/` of the folder. The two gateways must differ.
+pub fn build(places: &BuildPlaces, folder: &Path) -> Result<Bins, String> {
+    let bins = Bins::of(folder);
     std::fs::create_dir_all(&bins.dir)
         .map_err(|e| format!("cannot create {}: {e}", bins.dir.display()))?;
     cargo_build(
@@ -952,9 +1001,9 @@ pub fn build(places: &BuildPlaces, scratch: &Path) -> Result<Bins, String> {
     copy_out(&places.target_dir, "seawall", &bins.seawall())?;
     copy_out(&places.target_dir, "seawall-copy-fetch", &bins.copy_fetch())?;
     let copies = places.copies_dir();
-    let skip = copy_skips(&places.tree, &places.target_dir)?;
-    let [main, changed] = GATEWAYS;
-    let tree = scratch.join("tree-changed");
+    let skip = copy_skips(&places.tree, &[&places.target_dir, folder])?;
+    let [_, changed] = GATEWAYS;
+    let tree = folder.join("tree-changed");
     copy_tree(&places.tree, &tree, &skip)?;
     for edit in &EDITS {
         let path = tree.join(edit.file);
@@ -966,12 +1015,7 @@ pub fn build(places: &BuildPlaces, scratch: &Path) -> Result<Bins, String> {
     cargo_build(places, &tree, &copies, &["gateway"], None)?;
     copy_out(&copies, "seawall-gatewayd", &bins.gateway(changed))?;
     std::fs::remove_dir_all(&tree).map_err(|e| format!("cannot remove {}: {e}", tree.display()))?;
-    if same_file(&bins.gateway(main), &bins.gateway(changed))? {
-        return Err(format!(
-            "the {main} build is the same binary as the {changed} build"
-        ));
-    }
-    Ok(bins)
+    bins.checked()
 }
 
 /// A gateway of a case: the binary, the scope file, the record and whether it serves the fix
@@ -1044,17 +1088,10 @@ impl Ctx {
     /// The run's files, the machines file, the scratch folder with the keys copied in, and the
     /// two approvers files of the check cases.
     pub fn new(run: &Path, list: Option<&[Distribution]>) -> Result<Ctx, String> {
-        let tree = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-        let tree = tree
-            .canonicalize()
-            .map_err(|e| format!("cannot find the tree {}: {e}", tree.display()))?;
-        let target_dir = std::env::var_os("CARGO_TARGET_DIR")
-            .map(PathBuf::from)
-            .unwrap_or_else(|| tree.join("target"));
-        let cargo = std::env::var_os("CARGO").unwrap_or_else(|| OsString::from("cargo"));
+        let places = BuildPlaces::of_the_tree()?;
         let machines_file = std::env::var_os("SEAWALL_RANGE_MACHINES")
             .map(PathBuf::from)
-            .unwrap_or_else(|| tree.join("range/machines.toml"));
+            .unwrap_or_else(|| places.tree.join("range/machines.toml"));
         let text = std::fs::read_to_string(&machines_file).map_err(|e| {
             format!(
                 "cannot read the machines file {}: {e}",
@@ -1108,11 +1145,7 @@ impl Ctx {
             bins: None,
             scratch,
             run: run.to_path_buf(),
-            places: BuildPlaces {
-                tree,
-                target_dir,
-                cargo,
-            },
+            places,
             machines,
             chosen: chosen(list),
             scope_text,
@@ -1675,7 +1708,7 @@ mod tests {
         let dir = dir.canonicalize().unwrap();
         let tree = dir.join("tree");
         let skips = |target_dir: &str| -> Vec<String> {
-            copy_skips(&tree, &dir.join(target_dir))
+            copy_skips(&tree, &[&dir.join(target_dir)])
                 .unwrap()
                 .iter()
                 .map(|s| s.to_string_lossy().into_owned())
@@ -1690,7 +1723,39 @@ mod tests {
             ["target", ".git", "build"]
         );
         assert_eq!(skips("elsewhere"), ["target", ".git"]);
-        assert!(copy_skips(&tree, &dir.join("missing")).is_err());
+        assert!(copy_skips(&tree, &[&dir.join("missing")]).is_err());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_built_folder_has_every_program_and_two_gateways() {
+        let dir = std::env::temp_dir().join(format!("range-test-built-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("bin")).unwrap();
+        let [main, changed] = GATEWAYS;
+        let programs = [
+            "seawall",
+            "seawall-executord",
+            "seawall-copy-fetch",
+            "seawall-setup",
+            "seawall-fetch",
+            "gateway-static",
+            main,
+            changed,
+        ];
+        for program in programs {
+            std::fs::write(dir.join("bin").join(program), program).unwrap();
+        }
+        let check = || Bins::of(&dir).checked().map(|_| ());
+        assert_eq!(check(), Ok(()));
+        for program in programs {
+            let path = dir.join("bin").join(program);
+            std::fs::remove_file(&path).unwrap();
+            assert!(check().unwrap_err().contains("has no program"), "{program}");
+            std::fs::write(&path, program).unwrap();
+        }
+        std::fs::write(dir.join("bin").join(changed), main).unwrap();
+        assert!(check().unwrap_err().contains("the same binary"));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

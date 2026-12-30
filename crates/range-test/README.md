@@ -35,7 +35,8 @@ The other sections describe the machine suite.
 Run it on Linux, from the repository root, after `range/up.sh`, as the user that ran `range/up.sh`:
 
 ```sh
-cargo run --locked --release -p range-test -- --run <run folder> [--distribution <debian-13|ubuntu-24.04|debian-12|ubuntu-22.04>[,...]] [--case <name>] [--out <folder>] [--export <folder>] [--bless-expected]
+cargo run --locked --release -p range-test -- --run <run folder> [--distribution <debian-13|ubuntu-24.04|debian-12|ubuntu-22.04>[,...]] [--case <name> | --group <checks|restarts>] [--built <folder>] [--out <folder>] [--export <folder>] [--bless-expected]
+cargo run --locked --release -p range-test -- --build <folder>
 ```
 
 It needs `cargo`, `gcc`, `python3`, `tar` and `xz`, and no root.
@@ -65,7 +66,10 @@ Without `--case`, the program runs every case but `validation`, in this order:
 With `SEAWALL_CHECK_ALL=true` in the environment, `refused-forced` sends its whole list to every machine ("The case refused-forced" below).
 A run of every case leaves `copy-shelf` out and prints `skip copy-shelf` with the way to run it ("The case copy-shelf" below).
 
-`scripts/check-integration.sh` runs every case with `--export <dir>/fixes-record --out <dir>/signed-plans-record`, as [AGENTS.md](../../AGENTS.md) "The integration check" says.
+`scripts/check-integration.sh` builds the programs with `--build` while the machines start.
+Then it runs one group or every case.
+Except for the group `restarts`, it adds `--export <dir>/fixes-record --out <dir>/signed-plans-record --built <folder>`.
+[AGENTS.md](../../AGENTS.md) "The integration check" says when it runs which cases.
 
 The options:
 
@@ -74,6 +78,17 @@ The options:
     After `fix-closes`, it runs `reverse`, so that a run that passes leaves no fix applied.
     `verify-chain` checks the records of a run of every case, so `--case verify-chain` is a usage error.
     Only `--case validation` runs `validation`.
+*   `--group <checks|restarts>` runs one of the two groups of cases, in the order above.
+    `restarts` has `firewall-persist`, `firewall-reload`, `by-hand`, `way-in-cut` and `way-in-old`.
+    These cases need no gateway and only the planted machines, which `range/up.sh --planted` starts.
+    `checks` has every other case.
+    The option takes no `--case` or `--bless-expected`, and `restarts` takes no `--out`, `--export` or `--built`.
+*   `--build <folder>` builds the programs of the case `build` into `<folder>/bin/` and runs no case.
+    It takes no other option, and the folder must not exist yet.
+    It needs no range, so it can run while `range/up.sh` starts the machines.
+*   `--built <folder>` makes the case `build` take the programs of an earlier `--build` and build nothing.
+    The case then checks that each program is there and that the two gateways differ.
+    The option needs a run with the case `build`, and takes no `--bless-expected`.
 *   `--distribution <list>` limits every case to the machines of the listed distributions.
     The list has one or more of `debian-13`, `ubuntu-24.04`, `debian-12` and `ubuntu-22.04`, with commas between them, such as `debian-12,ubuntu-22.04`.
     The entry `debian-12` stands for the value `debian 12` of `distribution` in the machines file.
@@ -89,12 +104,12 @@ The options:
     The case creates the folder when it is missing, and starts the file empty.
 *   `--export <folder>` makes the case `verify-chain` copy the checked export of the fix cases' record to the folder.
     The folder must not exist yet, and its parent must exist.
-    The option takes no `--case`, because only a run of every case runs `verify-chain`.
+    The option takes no `--case`, because only a run of every case or of the group `checks` runs `verify-chain`.
 *   `--bless-expected` runs `build` and the check of each chosen default machine, and writes the expected files ("The expected files" below).
-    It takes no `--case`, `--export` or `--out`.
+    It takes no `--case`, `--group`, `--built`, `--export` or `--out`.
     It prints each path that it wrote.
 
-Without `--out` and `--export`, the program writes no file outside its scratch folder, the build folder and, with `--bless-expected`, `checks-library/expected/`.
+Without `--build`, `--out` and `--export`, the program writes no file outside its scratch folder, the build folder and, with `--bless-expected`, `checks-library/expected/`.
 
 Each case that passes prints `ok <case>`, and a skipped case `skip <case>: <reason>`.
 The first failure prints `FAIL <case>: <what differed>` and stops the run.
@@ -103,13 +118,14 @@ The items name the port of a finding, for example.
 The details hold the error of a failed read.
 After it come the last 20 lines of the output of the gateway and of the executor, when they wrote any.
 Then comes one line for each default machine of the chosen distributions, with the state of its apt jobs ("The apt jobs after a failure" below).
+A run of the group `restarts` leaves these lines out, because its range has no default machine.
 The last line is `range-test: PASS` or `range-test: FAIL <case>`.
 
 | Exit | Meaning |
 | --- | --- |
-| 0 | Every case passed |
-| 1 | A case failed, or the setup failed: `range-test: FAIL setup` |
-| 2 | A usage error. `--run` is missing, a flag is unknown, given twice or has no value, the case is unknown, the list of distributions has an empty, unknown or repeated entry, the case is `verify-chain`, `--bless-expected` comes with `--case`, `--export` or `--out`, `--export` comes with `--case`, the export folder exists, or its parent is not a folder. Or the run folder lacks a readable `scope.toml`, `read_key`, `write_key`, `approver_ed25519` or `approvers`. The program prints one line on standard error, then the usage line |
+| 0 | Every case passed, or `--build` made the programs |
+| 1 | A case failed, or the setup failed: `range-test: FAIL setup`. A failed `--build` prints `range-test: FAIL build: <why>` |
+| 2 | A usage error. `--run` is missing, a flag is unknown, given twice or has no value, the case is unknown, the list of distributions has an empty, unknown or repeated entry, the case is `verify-chain`, the group is unknown, two options do not go together as "The options" above says, the folder of `--export` or `--build` exists, or the parent of the export folder is not a folder. Or the run folder lacks a readable `scope.toml`, `read_key`, `write_key`, `approver_ed25519` or `approvers`. The program prints one line on standard error, then the usage line |
 | 64 | Not Linux, for the machine suite. The program prints `seawall-range-test: Linux only` on standard error |
 
 The setup reads the machines file: `SEAWALL_RANGE_MACHINES`, or else `range/machines.toml` of the tree, the file that `range/up.sh` read.
@@ -137,6 +153,7 @@ Each change must match exactly once, or the case fails before the build.
 The copy builds in `<build folder>/range-test-copies`, so that it never replaces a binary of the tree's own build.
 Each copied file gets a new modification time, so that Cargo builds the copy again.
 The two gateways must be different binaries.
+With `--build <folder>`, the folder takes the place of the scratch folder, and the programs stay in it.
 
 A case starts the gateway that it needs and stops the one before, with SIGTERM.
 A process that still runs 10 seconds later gets SIGKILL, and one line on standard error gives its process id.

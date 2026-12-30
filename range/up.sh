@@ -9,6 +9,9 @@
 #                                          machines file, such as debian-13 or
 #                                          debian-12,ubuntu-22.04. The first - of each is read as
 #                                          a blank.
+#   up.sh [--distribution <d>[,<d>...]] --planted
+#                                          start only the planted machines, of these distributions or of all,
+#                                          for seawall-range-test --group restarts
 #   up.sh --machine <name>                 start this one machine of the machines file, such as
 #                                          debian-default
 #   up.sh --drift                          start the default machines, each from the newest daily build of its
@@ -116,7 +119,7 @@ die() {
 }
 
 usage() {
-  echo "usage: up.sh [--distribution <d>[,<d>...] | --machine <name> | --drift | --variant <name> <run folder> | --variant-end <run folder>]" >&2
+  echo "usage: up.sh [[--distribution <d>[,<d>...]] [--planted] | --machine <name> | --drift | --variant <name> <run folder> | --variant-end <run folder>]" >&2
   exit 2
 }
 
@@ -128,15 +131,20 @@ some=""
 want_list=""
 want_dists=""
 want_machine=""
+planted=""
 drift=""
 variant=""
 run_arg=""
 case "${1:-}" in
   '') [ "$#" -eq 0 ] || usage ;;
   --distribution)
-    [ "$#" -eq 2 ] || usage
+    [ "$#" -eq 2 ] || { [ "$#" -eq 3 ] && [ "$3" = --planted ] && planted=yes; } || usage
     some=yes
     want_list=$2
+    ;;
+  --planted)
+    [ "$#" -eq 1 ] || usage
+    planted=yes
     ;;
   --machine)
     [ "$#" -eq 2 ] && [ -n "$2" ] || usage
@@ -386,14 +394,21 @@ variant_distributions() {
   ' "$plants_file"
 }
 
-# The machines of this start: every machine, the machines of the chosen distributions, the one chosen
+# in_start <distribution> <role>: whether a full start without --machine has the machines of that distribution
+# and role.
+in_start() {
+  [ -z "$drift" ] || [ "$2" = default ] || return 1
+  [ -z "$planted" ] || [ "$2" = planted ] || return 1
+  [ -z "$some" ] || printf '%s\n' "$want_dists" | grep -qxF -e "$1"
+}
+
+# The machines of this start: every machine, those of the chosen distributions or role, the one chosen
 # machine, the default machines for --drift, or the machines of the running range that a variant restarts.
 machines=""
 case "$mode" in
   all)
     for m in ${only:-$all_machines}; do
-      [ -z "$drift" ] || [ "$(get "$m" role)" = default ] || continue
-      if [ -z "$some" ] || printf '%s\n' "$want_dists" | grep -qxF -e "$(get "$m" distribution)"; then
+      if in_start "$(get "$m" distribution)" "$(get "$m" role)"; then
         machines="$machines $m"
       fi
     done

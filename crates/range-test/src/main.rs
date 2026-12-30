@@ -56,6 +56,10 @@
 //! *   `verify-chain`: the export of both records of the run and `scripts/verify_chain.py` on
 //!     each.
 //!
+//! `--group` runs one half of the cases: `checks` or `restarts` ([`Group`]). `--build <folder>` only makes the
+//! programs of the case `build`, and a run with `--built <folder>` takes them from there. So the integration
+//! check builds while its machines start.
+//!
 //! Only `--case validation` starts the case `validation`: two questions from the network before and
 //! after two fixes ([`validation`], [`question`]). It writes files, restarts its planted machines and
 //! puts them back through the admin channel.
@@ -153,6 +157,73 @@ const CASES: [&str; 31] = [
     "verify-chain",
 ];
 
+/// The cases of `--group restarts`: they restart a planted machine, reload its firewall or cut its way in.
+/// They need the planted machines only and no gateway.
+const RESTARTS: [&str; 5] = [
+    "firewall-persist",
+    "firewall-reload",
+    "by-hand",
+    "way-in-cut",
+    "way-in-old",
+];
+
+/// The cases of `--group checks`, which is every other case. The list is written out, so that a new case is in
+/// no group until somebody chooses one, and a test fails until then.
+const CHECKS: [&str; 26] = [
+    "build",
+    "full-check",
+    "clean-target",
+    "host-key",
+    "helper-checksum",
+    "helper-fails",
+    "detect",
+    "default-expected",
+    "one-call",
+    "time",
+    "check",
+    "fix-closes",
+    "reverse",
+    "decline",
+    "health-fails",
+    "guard-reverse",
+    "state-kinds",
+    "way-in",
+    "check-service",
+    "refused-forced",
+    "signed-plans",
+    "hardware-keys-only",
+    "copy-shelf",
+    "setup",
+    "feed-service",
+    "verify-chain",
+];
+
+/// The two halves of a run of every case, which the workflow `integration` runs on two runners.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Group {
+    Checks,
+    Restarts,
+}
+
+impl Group {
+    fn from_flag(name: &str) -> Result<Group, String> {
+        match name {
+            "checks" => Ok(Group::Checks),
+            "restarts" => Ok(Group::Restarts),
+            _ => Err(format!("--group is checks or restarts, not {name:?}")),
+        }
+    }
+
+    /// The cases of the group, in the order of [`CASES`].
+    fn cases(self) -> Vec<&'static str> {
+        let names: &[&str] = match self {
+            Group::Checks => &CHECKS,
+            Group::Restarts => &RESTARTS,
+        };
+        CASES.into_iter().filter(|c| names.contains(c)).collect()
+    }
+}
+
 /// The cases that are not in [`CASES`], so that only `--case` starts them. `validation` takes long, and
 /// a planted machine is a little different after its restart.
 const BY_NAME_ONLY: [&str; 1] = ["validation"];
@@ -204,7 +275,8 @@ fn left_out(case: &str, named: Option<&str>) -> Option<String> {
 }
 
 /// The usage line of a usage error.
-const USAGE: &str = "usage: seawall-range-test --run <run folder> [--distribution <debian-13|ubuntu-24.04|debian-12|ubuntu-22.04>[,...]] [--case <name>] [--out <folder>] [--export <folder>] [--bless-expected]";
+const USAGE: &str = "usage: seawall-range-test --run <run folder> [--distribution <debian-13|ubuntu-24.04|debian-12|ubuntu-22.04>[,...]] [--case <name> | --group <checks|restarts>] [--built <folder>] [--out <folder>] [--export <folder>] [--bless-expected]
+       seawall-range-test --build <folder>";
 
 /// The file of the case `signed-plans` in the `--out` folder: one line per helper call.
 const CALLS_FILE: &str = "signed-plans.jsonl";
@@ -233,6 +305,10 @@ struct Args {
     export: Option<PathBuf>,
     /// The distributions of `--distribution`, when given.
     distributions: Option<Vec<Distribution>>,
+    /// The group of `--group`, when given.
+    group: Option<Group>,
+    /// The folder of an earlier `--build`, whose programs the case `build` takes, when given.
+    built: Option<PathBuf>,
     /// `--bless-expected`: write the expected files instead of running the cases.
     bless: bool,
 }
@@ -244,6 +320,8 @@ fn parse_args(args: &[String]) -> Result<Args, String> {
     let mut out = None;
     let mut export = None;
     let mut distribution = None;
+    let mut group = None;
+    let mut built = None;
     let mut bless = false;
     let mut rest = args.iter();
     while let Some(flag) = rest.next() {
@@ -253,6 +331,8 @@ fn parse_args(args: &[String]) -> Result<Args, String> {
             "--out" => &mut out,
             "--export" => &mut export,
             "--distribution" => &mut distribution,
+            "--group" => &mut group,
+            "--built" => &mut built,
             "--bless-expected" => {
                 if bless {
                     return Err(format!("{flag} is given twice"));
@@ -276,8 +356,26 @@ fn parse_args(args: &[String]) -> Result<Args, String> {
     let distributions = distribution
         .map(|list| Distribution::from_list(&list))
         .transpose()?;
-    if bless && (case.is_some() || export.is_some() || out.is_some()) {
-        return Err("--bless-expected takes no --case, --export or --out".to_string());
+    let group = group.map(|name| Group::from_flag(&name)).transpose()?;
+    if bless
+        && (case.is_some()
+            || export.is_some()
+            || out.is_some()
+            || group.is_some()
+            || built.is_some())
+    {
+        return Err(
+            "--bless-expected takes no --case, --group, --built, --export or --out".to_string(),
+        );
+    }
+    if group.is_some() && case.is_some() {
+        return Err("--group takes no --case".to_string());
+    }
+    if group == Some(Group::Restarts) && (export.is_some() || out.is_some()) {
+        return Err(
+            "--group restarts takes no --export or --out: verify-chain and signed-plans are in the group checks"
+                .to_string(),
+        );
     }
     if export.is_some() && case.is_some() {
         return Err(
@@ -289,7 +387,7 @@ fn parse_args(args: &[String]) -> Result<Args, String> {
         vec!["build"]
     } else {
         match case {
-            None => CASES.to_vec(),
+            None => group.map_or_else(|| CASES.to_vec(), Group::cases),
             Some(name) if name == "verify-chain" => {
                 return Err(
                     "--case verify-chain is refused: it checks the records of a run of every case"
@@ -308,6 +406,9 @@ fn parse_args(args: &[String]) -> Result<Args, String> {
             },
         }
     };
+    if built.is_some() && !cases.contains(&"build") {
+        return Err("--built needs a run with the case build".to_string());
+    }
     Ok(Args {
         run: PathBuf::from(run),
         cases,
@@ -315,6 +416,8 @@ fn parse_args(args: &[String]) -> Result<Args, String> {
         out: out.map(PathBuf::from),
         export: export.map(PathBuf::from),
         distributions,
+        group,
+        built: built.map(PathBuf::from),
         bless,
     })
 }
@@ -324,10 +427,16 @@ fn parse_args(args: &[String]) -> Result<Args, String> {
 fn check_folders(args: &Args) -> Result<(), String> {
     check_run_folder(&args.run)?;
     if let Some(export) = &args.export {
-        if std::fs::symlink_metadata(export).is_ok() {
-            return Err(format!("the export folder {} exists", export.display()));
-        }
+        check_absent(export, "export")?;
         check_export_parent(export)?;
+    }
+    Ok(())
+}
+
+/// Checks that nothing has the path of a folder that the program makes itself.
+fn check_absent(folder: &Path, what: &str) -> Result<(), String> {
+    if std::fs::symlink_metadata(folder).is_ok() {
+        return Err(format!("the {what} folder {} exists", folder.display()));
     }
     Ok(())
 }
@@ -1014,11 +1123,12 @@ fn apt_jobs_line(machine: &str, read: &Result<[Vec<u8>; 2], String>) -> String {
     }
 }
 
-/// The form of a call: the machine suite, which is the default, the domain suite, the copies suite, or one
-/// request to the lookup service.
+/// The form of a call: the machine suite, which is the default, the programs of its case `build` alone, the
+/// domain suite, the copies suite, or one request to the lookup service.
 #[derive(Debug, PartialEq, Eq)]
 enum Form {
     Machines,
+    Build,
     Domain,
     Copies,
     LookupRequest,
@@ -1033,6 +1143,7 @@ fn form(args: &[String]) -> Form {
             // An unknown suite too: the domain suite refuses it.
             "--suite" => return Form::Domain,
             "--lookup-request" => return Form::LookupRequest,
+            "--build" => return Form::Build,
             "--bless-expected" => {}
             _ => {
                 rest.next();
@@ -1050,11 +1161,49 @@ fn lookup_socket(args: &[String]) -> Result<PathBuf, String> {
     }
 }
 
-/// The domain suite and `--lookup-request` run on every host, the two other suites on Linux only.
+/// The folder of `--build <folder>`, which takes no other argument. The folder must not exist.
+fn build_folder(args: &[String]) -> Result<PathBuf, String> {
+    match args {
+        [flag, folder] if flag == "--build" => {
+            let folder = PathBuf::from(folder);
+            check_absent(&folder, "build")?;
+            Ok(folder)
+        }
+        _ => Err("--build takes a folder and no other argument".to_string()),
+    }
+}
+
+/// `--build`: makes the programs of the case `build` in the folder, for a later run with `--built`.
+#[cfg(target_os = "linux")]
+fn build_only(args: &[String]) {
+    let folder = match build_folder(args) {
+        Ok(folder) => folder,
+        Err(e) => {
+            eprintln!("seawall-range-test: {e}");
+            eprintln!("{USAGE}");
+            std::process::exit(2);
+        }
+    };
+    let built = tools::BuildPlaces::of_the_tree().and_then(|places| tools::build(&places, &folder));
+    if let Err(e) = built {
+        println!("range-test: FAIL build: {e}");
+        std::process::exit(1);
+    }
+    println!("range-test: built {}", folder.display());
+}
+
+#[cfg(not(target_os = "linux"))]
+fn build_only(_: &[String]) {
+    eprintln!("seawall-range-test: Linux only");
+    std::process::exit(64);
+}
+
+/// The domain suite and `--lookup-request` run on every host, every other form on Linux only.
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let result = match form(&args) {
         Form::Machines => return machines(&args),
+        Form::Build => return build_only(&args),
         Form::Domain => domain::parse_args(&args).map(|args| domain::main(&args)),
         Form::Copies => copies::parse_args(&args).and_then(copies::main),
         Form::LookupRequest => lookup_socket(&args).map(|socket| domain::request::main(&socket)),
@@ -1110,8 +1259,11 @@ fn machines(args: &[String]) {
         for line in ctx.log_tails() {
             println!("{line}");
         }
-        for line in runtime.block_on(linux::apt_jobs(&ctx)) {
-            println!("{line}");
+        // The range of the group restarts has no default machine.
+        if args.group != Some(Group::Restarts) {
+            for line in runtime.block_on(linux::apt_jobs(&ctx)) {
+                println!("{line}");
+            }
         }
         // Stops the services and removes the scratch folder before the exit.
         drop(ctx);
@@ -1849,7 +2001,10 @@ mod linux {
         };
         match case {
             "build" => {
-                let bins = super::tools::build(&ctx.places, &ctx.scratch.path)?;
+                let bins = match &args.built {
+                    Some(folder) => super::tools::Bins::of(folder).checked()?,
+                    None => super::tools::build(&ctx.places, &ctx.scratch.path)?,
+                };
                 ctx.bins = Some(bins);
                 Ok(Outcome::Done)
             }
@@ -2118,6 +2273,8 @@ mod tests {
             Form::Domain
         );
         assert_eq!(form(&["--lookup-request", "/s"]), Form::LookupRequest);
+        assert_eq!(form(&["--build", "/b"]), Form::Build);
+        assert_eq!(form(&["--run", "/r", "--build", "/b"]), Form::Build);
         let socket = |args: &[&str]| {
             lookup_socket(&args.iter().map(ToString::to_string).collect::<Vec<_>>())
         };
@@ -2192,6 +2349,17 @@ mod tests {
         );
         let ok = parse_args(&strings(&["--run", "/r", "--distribution", "debian-13"])).unwrap();
         assert_eq!(ok.distributions, Some(vec![Distribution::Debian13]));
+        let ok = parse_args(&strings(&["--run", "/r", "--group", "restarts"])).unwrap();
+        assert_eq!(ok.cases, RESTARTS);
+        assert_eq!(ok.group, Some(Group::Restarts));
+        let all = "--run /r --group checks --built /b --export /e --out /o";
+        let ok = parse_args(&strings(&all.split(' ').collect::<Vec<_>>())).unwrap();
+        assert_eq!(ok.cases, CHECKS);
+        assert_eq!(ok.built, Some(PathBuf::from("/b")));
+        let ok = parse_args(&strings(&[
+            "--run", "/r", "--case", "check", "--built", "/b",
+        ]));
+        assert_eq!(ok.unwrap().cases, ["build", "check"]);
         let ok = parse_args(&strings(&["--run", "/r", "--bless-expected"])).unwrap();
         assert!(ok.bless);
         assert_eq!(ok.cases, vec!["build"]);
@@ -2245,9 +2413,69 @@ mod tests {
             &["--run", "/r", "--bless-expected", "--out", "/o"][..],
             &["--run", "/r", "--case", "verify-chain"][..],
             &["--run", "/r", "--export", "/e", "--case", "build"][..],
+            &["--run", "/r", "--group", "other"][..],
+            &["--run", "/r", "--group", "checks", "--case", "build"][..],
+            &["--run", "/r", "--group", "checks", "--bless-expected"][..],
+            &["--run", "/r", "--group", "restarts", "--export", "/e"][..],
+            &["--run", "/r", "--group", "restarts", "--out", "/o"][..],
+            &["--run", "/r", "--group", "restarts", "--built", "/b"][..],
+            &["--run", "/r", "--built", "/b", "--bless-expected"][..],
+            &["--run", "/r", "--built", "/b", "--case", "refused-forced"][..],
         ] {
             assert!(parse_args(&strings(bad)).is_err(), "{bad:?}");
         }
+    }
+
+    /// A new case joins one group, so that the two runners of a pull request together run every case, and a
+    /// group has what its cases need: the build, and the records that `verify-chain` checks.
+    #[test]
+    fn each_case_is_in_one_group() {
+        for case in CASES {
+            let groups = [&CHECKS[..], &RESTARTS[..]]
+                .concat()
+                .iter()
+                .filter(|c| **c == case)
+                .count();
+            assert_eq!(groups, 1, "{case}");
+        }
+        assert_eq!(CHECKS.len() + RESTARTS.len(), CASES.len());
+        for group in [Group::Checks, Group::Restarts] {
+            let cases = group.cases();
+            for case in &cases {
+                for need in needs(case).iter().chain(follows(case)) {
+                    assert!(cases.contains(need), "{case} {need}");
+                }
+            }
+        }
+        // `verify-chain` reads the record of every case with a gateway, and `conform` the calls of `signed-plans`.
+        let of_the_records = GATEWAY_CASES
+            .iter()
+            .filter(|c| !BY_NAME_ONLY.contains(c))
+            .chain(&["signed-plans", "verify-chain"]);
+        for case in of_the_records {
+            assert!(CHECKS.contains(case), "{case}");
+        }
+    }
+
+    #[test]
+    fn a_build_takes_a_new_folder_and_nothing_else() {
+        let dir = std::env::temp_dir().join(format!("range-test-build-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let folder = dir.to_string_lossy().into_owned();
+        assert_eq!(
+            build_folder(&strings(&["--build", &folder])),
+            Ok(dir.clone())
+        );
+        for bad in [
+            &["--build"][..],
+            &["--build", &folder, "--run", "/r"],
+            &["--run", "/r", "--build", &folder],
+        ] {
+            assert!(build_folder(&strings(bad)).is_err(), "{bad:?}");
+        }
+        std::fs::create_dir(&dir).unwrap();
+        assert!(build_folder(&strings(&["--build", &folder])).is_err());
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     /// The order of a run, and what `--case` runs before a case.

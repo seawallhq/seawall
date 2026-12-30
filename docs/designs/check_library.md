@@ -204,7 +204,7 @@ A part that relies on an assumption is built only after a run on the range check
     Ubuntu 24.04 keeps `/tmp` on the root file system.
     The default-machine expectations record what the images do.
 *   **A4.** A GitHub-hosted `ubuntu-26.04` runner for a public repository has 4 vCPUs and 16 GB of memory, enough for 6 range machines of 1 GiB.
-    Each leg of the `integration` workflow runs six machines of 1 GiB on such a runner.
+    A leg of the `integration` workflow runs at most six machines of 1 GiB on such a runner.
 *   **A5.** OpenSSH 9.6 and 10.0 accept a `-` prefix in `Ciphers`, `MACs` and `KexAlgorithms`.
 *   **A8.** `cvtsudoers -f sudoers` ships with `sudo` on both distributions and expands `@include` and `@includedir`.
     Runs on Debian 13 (sudo 1.9.16p2) and Ubuntu 24.04 (sudo 1.9.15p5) confirmed it.
@@ -2878,9 +2878,9 @@ It adds a dependency surface: `rustix`, `sha2` and `ed25519-dalek` run as root i
     It models `fix_settle` with a late copy, a crash, a restart and a second plan of the target, and `specs/Record.tla` checks that no plan is settled twice.
     A seeded config for each guard of the claim shows its violation.
 
-**In the `integration` workflow, before the range:** in the leg `newest`, `scripts/check-integration.sh` runs `cargo run --locked -p xtask -- helper-test --target aarch64-unknown-linux-musl`, with `qemu-aarch64` as the target runner and the binfmt entry of `qemu-user-binfmt` (`helper-test` in [crates/xtask/README.md](../../crates/xtask/README.md)), so the aarch64 helper runs its tests.
+**In the `integration` workflow, next to the range:** in the leg `aarch64`, `scripts/check-integration.sh` runs `cargo run --locked -p xtask -- helper-test --target aarch64-unknown-linux-musl`, with `qemu-aarch64` as the target runner and the binfmt entry of `qemu-user-binfmt` (`helper-test` in [crates/xtask/README.md](../../crates/xtask/README.md)), so the aarch64 helper runs its tests.
 
-**In the `integration` workflow, after the range:** the step `conform` of `scripts/check-integration.sh` converts the record of the fix cases of the range test with `seawall-record-trace` (`crates/record-trace`) and checks it against `specs/Record.tla` and `specs/FixFlow.tla` with `everystate conform`.
+**In the `integration` workflow, after the range:** in each leg with the fix cases, the step `conform` of `scripts/check-integration.sh` converts the record of the fix cases of the range test with `seawall-record-trace` (`crates/record-trace`) and checks it against `specs/Record.tla` and `specs/FixFlow.tla` with `everystate conform`.
 The `signed-plans` case sends its plans to the helper directly as `seawall-write`, not through the gateway, so it writes no record line.
 It writes one line per helper call to `<dir>/signed-plans-record/signed-plans.jsonl` instead, and the step converts those lines into one trace and checks it against `specs/SignedPlans.tla`.
 [docs/runs/signed-plans/](../runs/signed-plans/README.md) holds the record of a CI run of the range with signed approvals and the reason that each refused plan of `signed-plans` returned.
@@ -2891,7 +2891,8 @@ The machines of Debian 12 and Ubuntu 22.04, such as `debian12-planted` and `ubun
 Each has 1 GiB [Assumption A4].
 A plant that conflicts with another, such as "no time daemon runs" and "two time daemons run", goes into a named variant.
 
-The Rust test `seawall-range-test --run <run folder> [--distribution <d>] [--case <name>] [--out <folder>] [--export <folder>] [--bless-expected]` (crate `crates/range-test`) holds the range cases, so the range has one test program.
+The Rust test `seawall-range-test --run <run folder> [--distribution <d>] [--case <name> | --group <checks|restarts>] [--built <folder>] [--out <folder>] [--export <folder>] [--bless-expected]` (crate `crates/range-test`) holds the range cases, so the range has one test program.
+`seawall-range-test --build <folder>` makes only the programs of the case `build`, which a later run takes with `--built <folder>`.
 [crates/range-test/README.md](../../crates/range-test/README.md) gives each case.
 It talks to the gateway and the command line that it builds from the tree.
 The fix cases and `refused-forced` read each fact and `pending` through the helper's `inspect` as `seawall-read` over SSH, as the tool sees it, and `guard-reverse`, `firewall-persist`, `firewall-reload`, `state-kinds` and `by-hand` apply their steps as `seawall-write` over SSH.
@@ -2948,12 +2949,18 @@ After a failed case, the program also reads the state of the apt jobs of the `de
 `seawall-range-test` builds a second gateway with the feature.
 These two switches and the second gateway are not built yet.
 
-**CI size.** The `integration` workflow runs the machines in two legs of a matrix, with six machines each: `newest` with Debian 13 and Ubuntu 24.04, and `older` with Debian 12 and Ubuntu 22.04.
-The aarch64 tests of the helper run in `newest` only, and the domain range has a third leg, `domain`.
+**CI size.** On a pull request and in the merge queue, the `integration` workflow runs the machines in four legs of a matrix.
+`newest-checks` and `newest-restarts` have Debian 13 and Ubuntu 24.04, and `older-checks` and `older-restarts` have Debian 12 and Ubuntu 22.04.
+The two legs of a pair divide the cases into the groups `checks` and `restarts` of `seawall-range-test --group`.
+A leg of `checks` has six machines, and a leg of `restarts` has the two planted ones.
+The daily run and the run before a release have the legs `newest` and `older` instead, with every case in one order on six machines each.
+The aarch64 tests of the helper have a leg of their own, `aarch64`, and so has the domain range, `domain`.
 Each leg with machines passes its distributions as `--distribution` to `range/up.sh` and `seawall-range-test`.
 Twelve machines of 1 GiB in one job come near the 16 GB of the runner.
 Before the split into legs, one job with six machines, the domain range and the builds took 37 minutes in all.
-A passing leg with machines has since taken up to 49 minutes, and the limit of each leg is 60 minutes.
+Before the split of the cases into groups, a passing leg with machines took up to 49 minutes.
+The limit of a leg is 60 minutes, and 90 minutes for the undivided legs `newest` and `older`.
+The release builds of a leg run while its machines start.
 The legs run at the same time, so the wall time stays that of the slowest leg.
 A failed leg cancels the others.
 A final job named `integration` judges every leg, so `scripts/merge.sh` still waits for one name (AGENTS.md rule 8).
@@ -3078,6 +3085,7 @@ Ubuntu 26.04 LTS adds three machines.
     On Ubuntu, all suites share one mirror list, because `apt` 2.4 of Ubuntu 22.04 sometimes mixes up the downloads of two.
     `provision.sh` marks the start of each step on the serial console, and `up.sh` prints the seconds of each step.
 *   **Arguments of `up.sh`.** `--distribution <names>`, such as `debian-13` or `debian-12,ubuntu-22.04`, starts only the machines of those distributions.
+    `--planted`, alone or after `--distribution <names>`, starts only the planted machines.
     `--machine <name>`, such as `debian-default`, starts only that machine.
     `--variant <name> <run folder>` stops each running planted machine whose distribution has a plant of the variant in `range/plants.toml`, and starts it from a fresh overlay with the variant's plant script.
     `--variant-end <run folder>` restores the base plants the same way.
@@ -3300,7 +3308,7 @@ A part that is not in this list names its files in its section above.
 *   **`scripts/check.sh`**, by step name: `tools` (the presence and the version of each tool), `helper-sums-untracked`, `fmt` (`cargo fmt --all --check`), `helper-build`, `clippy` (`cargo clippy --workspace --all-targets --locked -- -D warnings`), `test` (`cargo test --workspace --locked`: the protocol parsers, tables and signatures, refused input, the helper's dependencies, the library, plants, evidence versions, gateway, executor, command line, and the companion documents' tests), `deny`, `gitleaks`, `shellcheck`, `docs` (`scripts/check_docs.py`), `runner`, `shell-tests`, `test-faults` ([check_library_profiles.md](check_library_profiles.md), "The test clock and the test-only switches"), `cli-check` ([models_local_operation.md](models_local_operation.md), "Reproducible release builds"), `test-ranges` and `feature-leak` ([domain_assessment.md](domain_assessment.md), "Test hooks"), `web` ([seawall.md](seawall.md), "Verification Plan"), and `release-check`.
     On a commit that already passed on the machine, it reuses the pass and runs only `tools`, `helper-sums-untracked`, `gitleaks` and `docs` (AGENTS.md, "Build and test").
     CI runs every step.
-*   **`integration` workflow:** the aarch64 helper tests under `qemu-aarch64`, `range/up.sh`, one call of `seawall-range-test --export <dir>/fixes-record --out <dir>/signed-plans-record`, the step `conform` on the record of the fix cases and the helper calls of `signed-plans`, and `range/down.sh`.
+*   **`integration` workflow:** the aarch64 helper tests under `qemu-aarch64`, `range/up.sh` with the release builds next to it, one call of `seawall-range-test --export <dir>/fixes-record --out <dir>/signed-plans-record` for each leg with the fix cases and of `seawall-range-test --group restarts` for each leg with the restarts, the step `conform` on the record of the fix cases and the helper calls of `signed-plans`, and `range/down.sh`.
     [docs/runs/signed-plans/](../runs/signed-plans/README.md) holds the record and the refusals of one such run.
 *   **Owner decisions:** CIS's answer (O5), and any lowered coverage target with its reason.
 *   **Weekly:** the drift job and the advisory feed job, each opening an issue on failure.

@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
-# Tests distributions_of of range/up.sh, which reads the list of --distribution. It takes the function
-# out of the script and runs it with sh, so it starts no virtual machine. Then it runs the whole script
-# with a bad list and with an unknown name for --machine, which must end with the usage before the checks of the
+# Tests distributions_of of range/up.sh, which reads the list of --distribution, and in_start, which chooses the
+# machines of a start. It takes the functions out of the script and runs them with sh, so it starts no virtual
+# machine. Then it runs the whole script
+# with a bad list, with a wrong word next to --planted and with an unknown name for --machine, which must end with the usage before the checks of the
 # host, and with a misspelled key of an image, which must end before the list is read.
 #
 # It also runs the loop of .github/workflows/copies.yml that leaves only the default machines, on a copy of range/.
@@ -73,6 +74,33 @@ refuses debian "no machine has the distribution debian"
 refuses debian-12,ubuntu-26.04 "no machine has the distribution ubuntu-26.04"
 refuses debian-1 "no machine has the distribution debian-1"
 refuses debian-12,ubuntu-22.04,debian-12 "the distribution debian-12 is given twice"
+
+# in_start: the machines of machines.toml that a start has.
+sed -n '/^in_start() {$/,/^}$/p' "$root/range/up.sh" >"$work/in_start.sh"
+[ "$(tail -n 1 "$work/in_start.sh")" = '}' ] || fail "range/up.sh has no function in_start"
+machines="$(sed -n -e 's/^name = "\(.*\)"$/\1/p' -e 's/^distribution = "\(.*\)"$/\1/p' -e 's/^role = "\(.*\)"$/\1/p' \
+  "$root/range/machines.toml" | paste -d '|' - - -)"
+# starts <planted> <distributions> <want>: the names of the machines, with a space between them.
+starts() {
+  local got
+  # shellcheck disable=SC2016
+  got="$(printf '%s\n' "$machines" | sh -euc '. "$1"; planted=$2; want_dists=$3; some=$3; drift=""
+    while IFS="|" read -r name distribution role; do
+      if in_start "$distribution" "$role"; then echo "$name"; fi
+    done' sh "$work/in_start.sh" "$1" "$2" 2>"$work/err" | paste -s -d ' ' -)"
+  [ "$got" = "$3" ] || fail "a start with planted='$1' of '$2' has '$got', not '$3'"
+}
+starts yes '' 'debian-planted ubuntu-planted debian12-planted ubuntu2204-planted'
+starts yes 'debian 12
+ubuntu 22.04' 'debian12-planted ubuntu2204-planted'
+
+# A wrong word next to --planted.
+for words in '--distribution debian-13 --plant' '--planted --distribution' '--distribution debian-13 --planted x'; do
+  rc=0
+  # shellcheck disable=SC2086
+  SEAWALL_RANGE_DIR="$work" sh "$root/range/up.sh" $words >"$work/out" 2>"$work/err" || rc=$?
+  [ "$rc" -eq 2 ] || fail "up.sh $words: exit $rc, not 2"
+done
 
 # The whole script: exit 2 with the usage, and nothing is made in the range folder.
 for list in '' debian-14 debian-12,debian-12; do
