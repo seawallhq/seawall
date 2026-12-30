@@ -488,9 +488,11 @@ Then comes the part itself:
     After each one, the script flushes the ruleset and reloads, then flushes it and restarts.
     The operator's table and the table of the plan must be there after both, and `seawall-firewall.service` must be `active`.
 
-`Reloads::plan` in [src/fixes.rs](src/fixes.rs) lists each phase with its rounds, and each fault.
+For each phase, the script reports what it counted: the commands that ended well and their verb, the processes that ran beside them until the end, and the address of the connections.
+`Reloads::plan` in [src/fixes.rs](src/fixes.rs) lists these values for each phase, and each fault.
 A case fails when its script reports another list.
-A unit test compares the lists with those of the script and with the full set, so that no round and no fault can get lost between the cases.
+Unit tests compare the lists with those of the script and with the full set, so that no round and no fault can get lost between the cases.
+One of them runs each part with [src/reload_fake.py](src/reload_fake.py), which takes the place of the commands and processes and compares what the script reports with what it does.
 
 On Ubuntu 22.04, `nft` sometimes cannot list a ruleset that changes, and `inspect` then exits 1.
 The script counts such a read as `no_value`, and it does not fail the case.

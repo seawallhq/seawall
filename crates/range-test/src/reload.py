@@ -10,8 +10,10 @@ whole time. A connection that gets through, a read of `allowed` and a command th
 script. No step is tried again. The part load-tables then goes through the failure cases. In some of them
 the table cannot load, and the port must be open and seawall-firewall.service failed.
 
-With --plan, it only prints what a run of the part must report: one line for each phase with its rounds,
-and one for each failure case. The range test compares these lines with a list of its own.
+With --plan, it only prints what a run of the part must report: one line for each phase with its rounds, its
+command and the processes beside it, and one for each failure case. A run reports what it counted: the
+commands that ended well, the processes that ran until the end and the address of the connections. The range
+test compares both with a list of its own.
 
 Each phase writes its counts to the result file, also while it runs. The last line of a run that
 passed is `end`. A run that failed has a last line that starts with `fail`.
@@ -79,9 +81,9 @@ LOADS = 2000
 READERS = 4
 REPORT_EVERY = 20
 
-# The phases of each part. `verb` goes to nftables.service, or is load-tables of the helper. With `burning`,
-# more busy loops than processors run beside the phase. Every part starts with the control, so each one shows
-# by itself that it can see a gap.
+# The phases of each part. Each round is one command: `verb` goes to nftables.service, or is load-tables of
+# the helper. With `burning`, more busy loops than processors run beside the phase. Every part starts with
+# the control, so each one shows by itself that it can see a gap.
 Phase = collections.namedtuple("Phase", "name rounds verb readers burning")
 PARTS = {
     "idle": (
@@ -112,10 +114,29 @@ FAULTS = (
 )
 
 
+def addresses(part):
+    """The address of the machine for the connections, and the two that they come from: in the control and
+    after it. The kernel remembers the connections that got through, see all(). So a part never uses the
+    addresses of another part that ran on this machine before."""
+    first = 8 * list(PARTS).index(part)
+    return tuple(f"{PREFIX}.{first + host}" for host in (1, 2, 3))
+
+
+def phase_line(name, rounds, verb, connecting, readers, burning, source):
+    """The start of the line of a phase."""
+    return (
+        f"{name} rounds={rounds} verb={verb} connecting={connecting} readers={readers} "
+        f"burning={burning} from={source}"
+    )
+
+
 def plan(part):
     """The start of each line that a run of the part reports for a phase, and the line of each failure case."""
-    lines = [f"control rounds={CONTROL_RELOADS}"]
-    lines += [f"{phase.name} rounds={phase.rounds}" for phase in PARTS[part]]
+    _, control, outside = addresses(part)
+    lines = [phase_line("control", CONTROL_RELOADS, "reload", 1, 0, "no", control)]
+    for phase in PARTS[part]:
+        burning = "yes" if phase.burning else "no"
+        lines.append(phase_line(phase.name, phase.rounds, phase.verb, 1, phase.readers, burning, outside))
     if part == FAULTS_PART:
         lines += [f"{name.replace('_', ' ')} ok" for name in FAULTS]
     return lines
@@ -164,6 +185,7 @@ def connect(stop, result, inside):
     resource.setrlimit(resource.RLIMIT_NOFILE, (most, most))
     poll = select.epoll()
     live = {}
+    sources = set()
     tried = through = 0
     while not os.path.exists(stop):
         client = socket.socket()
@@ -178,6 +200,7 @@ def connect(stop, result, inside):
             client.close()
             continue
         tried += 1
+        sources.add(client.getsockname()[0])
         live[client.fileno()] = (client, time.monotonic())
         poll.register(client.fileno(), select.EPOLLOUT)
         for number, _ in poll.poll(0):
@@ -193,7 +216,7 @@ def connect(stop, result, inside):
             poll.unregister(number)
             old.close()
         time.sleep(0.00005)
-    write(result, f"{tried} {through}")
+    write(result, f"{tried} {through} {','.join(sorted(sources)) or 'none'}")
 
 
 def listen(stop, result, _):
@@ -243,17 +266,21 @@ class Beside:
         time.sleep(1)
 
     def end(self):
-        """The counts of the phase, or a failure when a process ended early."""
+        """The processes of each kind that still run, the addresses that the connections came from, and the
+        counts of the phase. A process that exited with an error is a failure."""
         time.sleep(0.3)
+        running = collections.Counter(kind for kind, _, process in self.jobs if process.poll() is None)
+        sources = []
         write(self.stop, "")
         counts = {"connections": 0, "through": 0, "reads": 0, "allowed": 0, "no_value": 0}
         for kind, result, process in self.jobs:
             if process.wait(timeout=60) != 0:
                 raise Failed(f"the process {kind} exited {process.returncode}")
             if kind == "connect":
-                tried, through = map(int, read(result).split())
-                counts["connections"] += tried
-                counts["through"] += through
+                tried, through, source = read(result).split()
+                counts["connections"] += int(tried)
+                counts["through"] += int(through)
+                sources.append(source)
             elif kind == "listen":
                 reads, allowed, other, no_value = map(int, read(result).split())
                 counts["reads"] += reads
@@ -261,7 +288,7 @@ class Beside:
                 counts["no_value"] += no_value
                 if other:
                     raise Failed(f"{other} reads gave another value: {read(result + '.other')}")
-        return counts
+        return running, ",".join(sources) or "none", counts
 
     def kill(self):
         for _, _, process in self.jobs:
@@ -273,12 +300,9 @@ class Beside:
 class Case:
     def __init__(self, part, table, result):
         self.part = part
-        # The kernel remembers the connections that got through, see all(). So a part never uses the addresses
-        # of another part that ran on this machine before.
-        first = 8 * list(PARTS).index(part)
-        self.inside, self.outside_control, self.outside = (
-            f"{PREFIX}.{first + host}" for host in (1, 2, 3)
-        )
+        self.inside, self.outside_control, self.outside = addresses(part)
+        # How often each command of a phase ended well.
+        self.ran = collections.Counter()
         self.table = table
         self.result = result
         self.file = f"{TABLES}/{table}.nft"
@@ -298,16 +322,20 @@ class Case:
         # Without the reset, the start limit of systemd refuses a quick series of restarts.
         run("systemctl", "reset-failed", SERVICE)
         must("systemctl", verb, SERVICE)
+        self.ran[verb] += 1
 
     def step(self, verb):
         if verb == "load-tables":
             must(HELPER, "load-tables")
+            self.ran[verb] += 1
         else:
             self.service(verb)
 
     def phase(self, name, rounds, step, connecting=1, readers=0, burning=0, open_gap=False):
         """`rounds` times `step` with the processes beside it. With `open_gap`, a connection must get
-        through. Else none may, and no read may give `allowed`."""
+        through. Else none may, and no read may give `allowed`. The line of the phase has what ran, not
+        what the arguments ask for, so the range test sees a difference from its plan."""
+        before = self.ran.copy()
         beside = Beside(self.inside, connecting, readers, burning)
         start = time.monotonic()
         try:
@@ -315,11 +343,22 @@ class Case:
                 step()
                 if done % REPORT_EVERY == 0:
                     self.report(f"{name} rounds={done} of {rounds}", last=False)
-            counts = beside.end()
+            running, source, counts = beside.end()
         finally:
             beside.kill()
         shown = " ".join(f"{key}={value}" for key, value in counts.items())
-        self.report(f"{name} rounds={rounds} {shown} seconds={time.monotonic() - start:.0f}")
+        ran = self.ran - before
+        burns = running["burn"]
+        line = phase_line(
+            name,
+            sum(ran.values()),
+            "+".join(sorted(ran)) or "none",
+            running["connect"],
+            running["listen"],
+            "yes" if burns > len(os.sched_getaffinity(0)) else burns or "no",
+            source,
+        )
+        self.report(f"{line} {shown} seconds={time.monotonic() - start:.0f}")
         # Fewer tries than rounds would prove nothing.
         if connecting and counts["connections"] < rounds:
             raise Failed(f"{name}: too few connections to see a gap")

@@ -874,24 +874,26 @@ impl Reloads {
         }
     }
 
-    /// What the script must report on each machine, in order: the start of the line of each phase, with its
-    /// rounds, and the line of each fault. The script has the same list, so a round or a fault that is lost
-    /// there fails a test and the case. The control comes first in each case.
+    /// What the script must report on each machine, in order: the start of the line of each phase, and the
+    /// line of each fault. A phase has the number of commands that ended well and which command it was, the
+    /// processes that ran beside them until the end, and the address of the connections. The script counts
+    /// all of these, so a round, a process or a fault that is lost there fails the case. The control comes
+    /// first in each case. No address is in two cases, because the kernel remembers connections.
     pub fn plan(self) -> &'static [&'static str] {
         match self {
             Reloads::Idle => &[
-                "control rounds=20",
-                "idle reload rounds=300",
-                "idle restart rounds=40",
+                "control rounds=20 verb=reload connecting=1 readers=0 burning=no from=198.51.100.2",
+                "idle reload rounds=300 verb=reload connecting=1 readers=1 burning=no from=198.51.100.3",
+                "idle restart rounds=40 verb=restart connecting=1 readers=1 burning=no from=198.51.100.3",
             ],
             Reloads::Busy => &[
-                "control rounds=20",
-                "load reload rounds=300",
-                "load restart rounds=40",
+                "control rounds=20 verb=reload connecting=1 readers=0 burning=no from=198.51.100.10",
+                "load reload rounds=300 verb=reload connecting=1 readers=1 burning=yes from=198.51.100.11",
+                "load restart rounds=40 verb=restart connecting=1 readers=1 burning=yes from=198.51.100.11",
             ],
             Reloads::LoadTables => &[
-                "control rounds=20",
-                "load-tables rounds=2000",
+                "control rounds=20 verb=reload connecting=1 readers=0 burning=no from=198.51.100.18",
+                "load-tables rounds=2000 verb=load-tables connecting=1 readers=4 burning=no from=198.51.100.19",
                 "bad file ok",
                 "include ok",
                 "missing helper ok",
@@ -3464,20 +3466,32 @@ mod tests {
     #[test]
     fn the_reload_cases_hold_every_round_and_fault_once() {
         let mut all: Vec<&str> = Vec::new();
+        let mut addresses: Vec<&str> = Vec::new();
         for part in Reloads::ALL {
             let (control, rest) = part.plan().split_first().unwrap();
             // Each case shows by itself that it can see a gap.
-            assert_eq!(*control, "control rounds=20", "{part:?}");
+            let (control, from) = control.split_once(" from=").unwrap();
+            let want = "control rounds=20 verb=reload connecting=1 readers=0 burning=no";
+            assert_eq!(control, want, "{part:?}");
+            // An address that got through in a control can get through later with no gap.
+            let after = rest.iter().filter_map(|line| line.split_once(" from="));
+            let mut used: Vec<&str> = after.map(|(_, from)| from).collect();
+            used.dedup();
+            used.push(from);
+            for from in used {
+                assert!(!addresses.contains(&from), "{part:?} {from}");
+                addresses.push(from);
+            }
             all.extend(rest);
         }
         assert_eq!(
             all,
             [
-                "idle reload rounds=300",
-                "idle restart rounds=40",
-                "load reload rounds=300",
-                "load restart rounds=40",
-                "load-tables rounds=2000",
+                "idle reload rounds=300 verb=reload connecting=1 readers=1 burning=no from=198.51.100.3",
+                "idle restart rounds=40 verb=restart connecting=1 readers=1 burning=no from=198.51.100.3",
+                "load reload rounds=300 verb=reload connecting=1 readers=1 burning=yes from=198.51.100.11",
+                "load restart rounds=40 verb=restart connecting=1 readers=1 burning=yes from=198.51.100.11",
+                "load-tables rounds=2000 verb=load-tables connecting=1 readers=4 burning=no from=198.51.100.19",
                 "bad file ok",
                 "include ok",
                 "missing helper ok",
@@ -3511,7 +3525,35 @@ mod tests {
         }
     }
 
-    /// Fault: a script that ends well without one of its phases or faults passes.
+    /// Faults: the script leaves out rounds, the control, a fault or a process, or runs another command, and
+    /// reports the plan all the same. `reload_fake.py` runs each part and prints what the script said and what it
+    /// saw the script do.
+    #[test]
+    fn the_reload_script_does_what_it_reports() {
+        for part in Reloads::ALL {
+            let fake = include_str!("reload_fake.py");
+            let out = std::process::Command::new("python3")
+                .args(["-I", "-c", fake, RELOAD_SCRIPT, part.part()])
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{part:?}: {out:?}");
+            let text = String::from_utf8(out.stdout).unwrap();
+            let lines = |start: &str| -> Vec<String> {
+                let lines = text.lines().filter_map(|line| line.strip_prefix(start));
+                lines.map(str::to_string).collect()
+            };
+            assert_eq!(part.went_through(&lines("said ")), Ok(()), "{part:?}");
+            // The fake sees no names of phases.
+            let plan = part.plan().iter().map(|line| {
+                let at = line.find(" rounds=").map_or(0, |at| at + 1);
+                line[at..].to_string()
+            });
+            assert_eq!(lines("saw "), plan.collect::<Vec<_>>(), "{part:?}");
+        }
+    }
+
+    /// Fault: a script that ends well without one of its phases or faults passes, or one that counted something
+    /// else than the plan has.
     #[test]
     fn a_reload_case_misses_a_lost_phase_or_fault() {
         let reported = |plan: &[&str]| -> Vec<String> {
@@ -3533,14 +3575,16 @@ mod tests {
                 let mut twice = plan.to_vec();
                 twice.insert(at, lost);
                 assert!(part.went_through(&reported(&twice)).is_err(), "{lost}");
+                for word in lost.split(' ').filter(|word| word.contains('=')) {
+                    let (key, _) = word.split_once('=').unwrap();
+                    let other = lost.replace(word, &format!("{key}=1000"));
+                    let mut changed = plan.to_vec();
+                    changed[at] = &other;
+                    let error = part.went_through(&reported(&changed)).unwrap_err();
+                    assert!(error.contains(&other), "{error}");
+                }
             }
         }
-        let fewer = [
-            "control rounds=20",
-            "idle reload rounds=30",
-            "idle restart rounds=40",
-        ];
-        assert!(Reloads::Idle.went_through(&reported(&fewer)).is_err());
         let other = reported(Reloads::Busy.plan());
         assert!(Reloads::Idle.went_through(&other).is_err());
     }
