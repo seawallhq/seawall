@@ -599,7 +599,11 @@ pub fn attacks(output: &str) -> Result<Vec<&str>, String> {
 pub mod linux {
     //! The case on the range.
 
+    use std::cell::Cell;
+    use std::time::{Duration, Instant};
+
     use super::*;
+    use crate::fixes::all_of;
     use crate::tools::{Ctx, Outcome, Role};
     use crate::way_in::linux::Machine;
     use crate::with_put_back;
@@ -612,29 +616,79 @@ pub mod linux {
         "printf '%s\\n' \"$1\" | exec /usr/local/sbin/seawall-helper inspect batch";
     const AS_SERVICE: &str = "printf '%s\\n' \"$1\" | exec runuser -u seawall-read -- /usr/local/sbin/seawall-helper ask inspect batch";
 
-    /// `check-service` on each machine: the values, the refusals, the calls and the attack program. Each part
-    /// puts the machine back, also after a failure.
-    pub async fn check_service(ctx: &mut Ctx) -> Result<Outcome, String> {
-        for machine in ctx.of(&[Role::Default, Role::Clean, Role::Planted]) {
-            let on = Machine::new(ctx, &machine.name)?;
-            // An earlier run can have left something.
-            on.script(BACK_SCRIPT, &[]).await?;
-            let result = parts(&on).await;
-            let back = on.script(BACK_SCRIPT, &[]).await.map(|_| ());
-            with_put_back(result, back).map_err(|e| format!("{}: {e}", machine.name))?;
-            on.install_is_whole().await?;
+    /// One machine, with the time of its longest script. A script may run for 60 seconds, and the
+    /// machines share the processors of the host, so the log shows how much of that is left.
+    struct Timed {
+        on: Machine,
+        longest: Cell<(Duration, &'static str)>,
+    }
+
+    impl Timed {
+        /// [`Machine::script`], with the name of the script for the log.
+        async fn script(
+            &self,
+            name: &'static str,
+            script: &str,
+            words: &[&str],
+        ) -> Result<String, String> {
+            let start = Instant::now();
+            let result = self.on.script(script, words).await;
+            let took = start.elapsed();
+            if took > self.longest.get().0 {
+                self.longest.set((took, name));
+            }
+            result
         }
+
+        /// A line of the log.
+        fn say(&self, line: &str) {
+            println!("range-test: check-service: {}: {line}", self.on.name());
+        }
+    }
+
+    /// `check-service` on all machines at the same time: the values, the refusals, the calls and the
+    /// attack program. Each part puts the machine back, also after a failure. A failure on one machine
+    /// does not stop the others.
+    pub async fn check_service(ctx: &mut Ctx) -> Result<Outcome, String> {
+        let ctx = &*ctx;
+        let machines = ctx.of(&[Role::Default, Role::Clean, Role::Planted]);
+        let on_each = machines.iter().map(async |machine| {
+            let timed = Timed {
+                on: Machine::new(ctx, &machine.name)?,
+                longest: Cell::default(),
+            };
+            let result = on_one(&timed).await;
+            let (took, script) = timed.longest.get();
+            timed.say(&format!(
+                "the longest script took {} seconds ({script})",
+                took.as_secs()
+            ));
+            result.map_err(|e| timed.on.named(e))
+        });
+        all_of(on_each.collect()).await?;
         Ok(Outcome::Done)
     }
 
-    async fn parts(on: &Machine) -> Result<(), String> {
-        on.script(PLANT_SCRIPT, &[]).await?;
+    /// The case on one machine.
+    async fn on_one(on: &Timed) -> Result<(), String> {
+        // An earlier run can have left something.
+        on.script("back.sh", BACK_SCRIPT, &[]).await?;
+        let result = parts(on).await;
+        let back = on.script("back.sh", BACK_SCRIPT, &[]).await.map(drop);
+        with_put_back(result, back)?;
+        on.on.install_is_whole().await
+    }
+
+    async fn parts(on: &Timed) -> Result<(), String> {
+        on.script("plant.sh", PLANT_SCRIPT, &[]).await?;
         let lines = lines();
         let batch = lines.join("\n");
         let mut errors = Vec::new();
         for number in 1..=TRIES {
-            let root = on.script(AS_ROOT, &[&batch]).await?;
-            let service = on.script(AS_SERVICE, &[&batch]).await?;
+            let root = on.script("the batch as root", AS_ROOT, &[&batch]).await?;
+            let service = on
+                .script("the batch as seawall-read", AS_SERVICE, &[&batch])
+                .await?;
             match same_values(&lines, root.as_bytes(), service.as_bytes()) {
                 Ok(()) => break,
                 Err(e) => errors.push(format!("try {number}: {e}")),
@@ -645,19 +699,25 @@ pub mod linux {
             return Err(errors.join("; "));
         }
         // The walk of the whole machine is in the log, for a person who wants to see what it finds.
-        let scan = on.script(AS_ROOT, &["scan"]).await?;
-        println!("range-test: check-service: the scan:\n{scan}");
+        let scan = on.script("scan", AS_ROOT, &["scan"]).await?;
+        on.say("the scan:");
+        for line in scan.lines() {
+            on.say(line);
+        }
         let entries = parse_output(scan.as_bytes()).map_err(|e| format!("the scan: {e:?}"))?;
         let value = entries.first().map(|entry| entry.bytes).unwrap_or_default();
         whole_scan(&String::from_utf8_lossy(value))?;
-        on.script(BACK_SCRIPT, &[]).await?;
-        same_text(&on.script(REFUSALS_SCRIPT, &[CALL_SCRIPT]).await?, REFUSALS)?;
-        same_text(&on.script(SANDBOX_SCRIPT, &[CALL_SCRIPT]).await?, SANDBOX)?;
-        on.script(BACK_SCRIPT, &[]).await?;
-        same_text(&on.script(REACH_SCRIPT, &[REACH_PROGRAM]).await?, REACH)?;
+        on.script("back.sh", BACK_SCRIPT, &[]).await?;
+        let refusals = on.script("refusals.sh", REFUSALS_SCRIPT, &[CALL_SCRIPT]);
+        same_text(&refusals.await?, REFUSALS)?;
+        let sandbox = on.script("sandbox.sh", SANDBOX_SCRIPT, &[CALL_SCRIPT]);
+        same_text(&sandbox.await?, SANDBOX)?;
+        on.script("back.sh", BACK_SCRIPT, &[]).await?;
+        let reach = on.script("reach.sh", REACH_SCRIPT, &[REACH_PROGRAM]);
+        same_text(&reach.await?, REACH)?;
         let words = [PROBE_SCRIPT, CALLER_SCRIPT];
-        for line in attacks(&on.script(ATTACK_SCRIPT, &words).await?)? {
-            println!("range-test: check-service: {}: {line}", on.name());
+        for line in attacks(&on.script("attack.sh", ATTACK_SCRIPT, &words).await?)? {
+            on.say(line);
         }
         Ok(())
     }

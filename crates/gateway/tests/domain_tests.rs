@@ -5,6 +5,7 @@
 mod domain_gateway;
 
 use std::fs;
+use std::io::Write;
 use std::net::IpAddr;
 use std::path::Path;
 use std::thread;
@@ -17,8 +18,8 @@ use domain::lookup::{
     Refusal, Request, ResolveError, Response, SourceError, SourceState, Sources,
 };
 use domain_gateway::{
-    Gateway, NO_GROUP, PATIENCE, Question, Service, add, bad, daily, discover, good, group,
-    no_record, proof, prove, record_failed, refused, resolved, scope, texts,
+    Folder, Gateway, NO_GROUP, PATIENCE, Question, Service, add, bad, daily, discover, good, group,
+    no_record, proof, prove, record_failed, refused, resolved, scope, texts, whole_lines,
 };
 use evidence::{Event, Kind, State, VERSION, Writer};
 use serde_json::{Value, json};
@@ -872,6 +873,67 @@ fn a_proof_line_that_is_not_known_stops_the_start() {
     assert!(stderr.starts_with(expected), "{stderr}");
     assert_eq!(gateway.lines().len(), 2);
     gateway.verify();
+}
+
+/// A test reads the record while the gateway writes it, so the last line can lack its end.
+#[test]
+fn a_read_waits_for_the_end_of_a_line_only() {
+    const CUT: &str = "no line feed at the end";
+    let folder = Folder::new();
+    let mut writer = Writer::open(folder.path("record"), 1024 * 1024).expect("a record");
+    let event = Event {
+        version: VERSION,
+        installation: "test-install".into(),
+        time: "2026-12-23T09:00:00Z".into(),
+        corr: None,
+        kind: Kind::Control,
+        component: Some("gateway".into()),
+        target: None,
+        action: Some("resume".into()),
+        inputs: json!({}),
+        outputs: json!({}),
+        state: None,
+    };
+    writer.append(&event).expect("a line");
+    writer.append(&event).expect("a line");
+    drop(writer);
+    let file = folder.path("record").join("evidence-000001.jsonl");
+    let whole = fs::read(&file).expect("the file");
+    let (start, rest) = whole.split_at(whole.len() - 20);
+    let read = || evidence::read_all(folder.path("record"));
+
+    // The rest of the line comes after the first read.
+    fs::write(&file, start).expect("the file");
+    let mut reads = 0;
+    let lines = whole_lines(PATIENCE, || {
+        reads += 1;
+        let result = read();
+        if reads == 1 {
+            let error = result.as_ref().expect_err("a cut line").to_string();
+            assert!(error.ends_with(CUT), "{error}");
+            let file = fs::OpenOptions::new().append(true).open(&file);
+            file.and_then(|mut file| file.write_all(rest))
+                .expect("the rest");
+        }
+        result
+    });
+    assert_eq!(lines.expect("the whole record").len(), 2);
+
+    // The rest never comes.
+    fs::write(&file, start).expect("the file");
+    let cut = whole_lines(Duration::from_millis(50), read).expect_err("a cut line");
+    assert!(cut.to_string().ends_with(CUT), "{cut}");
+
+    // A whole line that is wrong stays wrong.
+    fs::write(&file, "{\n").expect("the file");
+    let mut reads = 0;
+    let wrong = whole_lines(PATIENCE, || {
+        reads += 1;
+        read()
+    });
+    let wrong = wrong.expect_err("a malformed line").to_string();
+    assert!(wrong.contains("malformed line: EOF"), "{wrong}");
+    assert_eq!(reads, 1);
 }
 
 /// The files of checks-library/ whose content decides the results of a `discover`.

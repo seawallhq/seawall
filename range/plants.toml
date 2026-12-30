@@ -2873,25 +2873,41 @@ values = [{ fact = "unit", argument = "tftpd-hpa.service", planted_value = "gene
 [[plant]]
 check = "service-web-proxy-off"
 distributions = ["debian 13"]
-planted = [{ action = "install_package", name = "squid", version = "6.13-2+deb13u4" }]
+planted = [
+  # Squid waits 30 seconds for its clients at each stop by default, and so would each restart of the machine.
+  { action = "write_file", path = "/etc/squid/conf.d/seawall-range.conf", content = "shutdown_lifetime 1 seconds\n", mode = "0644", owner = "root", group = "root" },
+  { action = "install_package", name = "squid", version = "6.13-2+deb13u4" },
+]
 values = [{ fact = "unit", argument = "squid.service", planted_value = "enabled active", clean_value = "not-found" }]
 
 [[plant]]
 check = "service-web-proxy-off"
 distributions = ["ubuntu 24.04"]
-planted = [{ action = "install_package", name = "squid", version = "6.14-0ubuntu0.24.04.5" }]
+planted = [
+  # Squid waits 30 seconds for its clients at each stop by default, and so would each restart of the machine.
+  { action = "write_file", path = "/etc/squid/conf.d/seawall-range.conf", content = "shutdown_lifetime 1 seconds\n", mode = "0644", owner = "root", group = "root" },
+  { action = "install_package", name = "squid", version = "6.14-0ubuntu0.24.04.5" },
+]
 values = [{ fact = "unit", argument = "squid.service", planted_value = "enabled active", clean_value = "not-found" }]
 
 [[plant]]
 check = "service-web-proxy-off"
 distributions = ["debian 12"]
-planted = [{ action = "install_package", name = "squid", version = "5.7-2+deb12u6" }]
+planted = [
+  # Squid waits 30 seconds for its clients at each stop by default, and so would each restart of the machine.
+  { action = "write_file", path = "/etc/squid/conf.d/seawall-range.conf", content = "shutdown_lifetime 1 seconds\n", mode = "0644", owner = "root", group = "root" },
+  { action = "install_package", name = "squid", version = "5.7-2+deb12u6" },
+]
 values = [{ fact = "unit", argument = "squid.service", planted_value = "enabled active", clean_value = "not-found" }]
 
 [[plant]]
 check = "service-web-proxy-off"
 distributions = ["ubuntu 22.04"]
-planted = [{ action = "install_package", name = "squid", version = "5.9-0ubuntu0.22.04.8" }]
+planted = [
+  # Squid waits 30 seconds for its clients at each stop by default, and so would each restart of the machine.
+  { action = "write_file", path = "/etc/squid/conf.d/seawall-range.conf", content = "shutdown_lifetime 1 seconds\n", mode = "0644", owner = "root", group = "root" },
+  { action = "install_package", name = "squid", version = "5.9-0ubuntu0.22.04.8" },
+]
 values = [{ fact = "unit", argument = "squid.service", planted_value = "enabled active", clean_value = "not-found" }]
 
 [[plant]]

@@ -1453,6 +1453,62 @@ pub mod linux {
     /// The pause between two reads while a machine restarts.
     const RESTART_POLL: Duration = Duration::from_secs(2);
 
+    /// How long the restart call may take on a connected agent. An agent that stops sends no answer.
+    const RESTART_CALL_LIMIT: Duration = Duration::from_secs(3);
+
+    /// How long one read of the boot id may take while a machine restarts, with its connect.
+    const BOOT_ID_LIMIT: Duration = Duration::from_secs(5);
+
+    /// Asks the machine to restart and gives up after the limit. The agent can stop before it answers.
+    pub(super) async fn call_restart(agent: &mut Agent, limit: Duration) {
+        let call = agent.exec("/usr/bin/systemctl", &["--no-block", "reboot"]);
+        let _ = tokio::time::timeout(limit, call).await;
+    }
+
+    /// The boot id of the machine, or an error after the limit.
+    pub(super) async fn boot_id_within(
+        socket: &Path,
+        machine: &str,
+        limit: Duration,
+    ) -> Result<String, String> {
+        tokio::time::timeout(limit, read_boot_id(socket, machine))
+            .await
+            .unwrap_or_else(|_| {
+                Err(format!(
+                    "{machine}: no boot id within {} seconds",
+                    limit.as_secs_f32()
+                ))
+            })
+    }
+
+    async fn read_boot_id(socket: &Path, machine: &str) -> Result<String, String> {
+        let args = ["/proc/sys/kernel/random/boot_id"];
+        let text = output_as_root(socket, machine, "/usr/bin/cat", &args).await?;
+        boot_id(&text).map_err(|e| format!("{machine}: {e}"))
+    }
+
+    /// The standard output of a program that must exit 0. It runs as root through the admin channel,
+    /// on a connection of its own.
+    async fn output_as_root(
+        socket: &Path,
+        machine: &str,
+        path: &str,
+        args: &[&str],
+    ) -> Result<Vec<u8>, String> {
+        let run = Agent::connect(socket, machine)
+            .await?
+            .exec(path, args)
+            .await?;
+        if run.exit != 0 {
+            return Err(format!(
+                "{machine}: {path} {args:?} exited {}: {}",
+                run.exit,
+                crate::tools::head(&run.stderr, 300)
+            ));
+        }
+        Ok(run.stdout)
+    }
+
     /// The check whose fact `firewall-persist` and `firewall-reload` read.
     const PORT_CHECK: &str = "management-port-public";
 
@@ -1564,16 +1620,7 @@ pub mod linux {
 
         /// [`Persist::exec`] of a program that must exit 0: its standard output.
         pub(crate) async fn root(&self, path: &str, args: &[&str]) -> Result<Vec<u8>, String> {
-            let run = self.exec(path, args).await?;
-            if run.exit != 0 {
-                return Err(format!(
-                    "{}: {path} {args:?} exited {}: {}",
-                    self.machine,
-                    run.exit,
-                    crate::tools::head(&run.stderr, 300)
-                ));
-            }
-            Ok(run.stdout)
+            output_as_root(&self.socket, self.machine, path, args).await
         }
 
         /// `systemctl <verb> <unit>` that must exit 0.
@@ -1780,24 +1827,19 @@ pub mod linux {
             Ok(())
         }
 
-        async fn boot_id(&self) -> Result<String, String> {
-            let text = self
-                .root("/usr/bin/cat", &["/proc/sys/kernel/random/boot_id"])
-                .await?;
-            boot_id(&text).map_err(|e| format!("{}: {e}", self.machine))
-        }
-
         /// Restarts the machine through the admin channel, and waits until its boot id differs
         /// and the planted listener is back, as `seawall-read` sees it over SSH.
         pub(crate) async fn restart(&self) -> Result<(), String> {
-            let before = self.boot_id().await?;
+            let before = read_boot_id(&self.socket, self.machine).await?;
             let start = Instant::now();
-            // The agent can stop before it answers. The new boot id tells whether this worked.
-            let _ = self
-                .exec("/usr/bin/systemctl", &["--no-block", "reboot"])
-                .await;
+            // The new boot id tells whether the call worked. The limit starts after the connect, so
+            // that it cannot end the call before the command was sent.
+            if let Ok(mut agent) = Agent::connect(&self.socket, self.machine).await {
+                call_restart(&mut agent, RESTART_CALL_LIMIT).await;
+            }
             loop {
-                let last = match self.boot_id().await {
+                let read = boot_id_within(&self.socket, self.machine, BOOT_ID_LIMIT);
+                let last = match read.await {
                     Ok(id) if id != before => match self.port().await {
                         Ok(fact) if shown(&fact).starts_with("non-local") => {
                             println!(
@@ -3227,6 +3269,51 @@ mod tests {
             assert!(error.contains(want), "{unit:?} {text:?}: {error}");
         }
         assert_eq!(so_far("a\nb\n"), "a; b");
+    }
+
+    /// An agent that goes silent, as on a machine that goes down, ends neither the restart call nor a
+    /// read of the boot id. Only their limits do. Linux only, as the admin channel is.
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn a_silent_agent_does_not_hold_a_restart() {
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+        use tokio::time::timeout;
+
+        const LIMIT: Duration = Duration::from_millis(200);
+        // Far above the limit, and far below what the agent client waits by itself.
+        const BOUND: Duration = Duration::from_secs(15);
+
+        let folder = crate::tools::Scratch::new().unwrap();
+        let agent = |name: &str, syncs: bool| {
+            let socket = folder.path.join(name);
+            let listener = tokio::net::UnixListener::bind(&socket).unwrap();
+            tokio::spawn(async move {
+                while let Ok((stream, _)) = listener.accept().await {
+                    let mut lines = BufReader::new(stream).lines();
+                    while let Ok(Some(line)) = lines.next_line().await {
+                        let command: Value = serde_json::from_str(&line).unwrap();
+                        let value = match command["execute"].as_str() {
+                            Some("guest-sync") if syncs => command["arguments"]["id"].clone(),
+                            Some("guest-exec") => json!({ "pid": 1 }),
+                            _ => continue,
+                        };
+                        let answer = format!("{}\n", json!({ "return": value }));
+                        let stream = lines.get_mut().get_mut();
+                        stream.write_all(answer.as_bytes()).await.unwrap();
+                    }
+                }
+            });
+            socket
+        };
+
+        let socket = agent("stops", true);
+        let mut connected = crate::agent::Agent::connect(&socket, "m").await.unwrap();
+        let call = timeout(BOUND, linux::call_restart(&mut connected, LIMIT)).await;
+        let socket = agent("silent", false);
+        let read = timeout(BOUND, linux::boot_id_within(&socket, "m", LIMIT)).await;
+        assert!(call.is_ok(), "the restart call waits for its answer");
+        let error = read.expect("the read ends").unwrap_err();
+        assert!(error.contains("no boot id within"), "{error}");
     }
 
     #[test]

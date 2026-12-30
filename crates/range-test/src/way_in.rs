@@ -209,7 +209,9 @@ pub mod linux {
     };
     use crate::agent::{Agent, Exec};
     use crate::fixes::linux::{GUARD_DEADLINE, Reader, VALID_FOR, now, planted};
-    use crate::fixes::{LOCK, REVERSIBLE, apply_words, guard_blocks, guard_ids, lists, shown};
+    use crate::fixes::{
+        LOCK, REVERSIBLE, all_of, apply_words, guard_blocks, guard_ids, lists, shown,
+    };
     use crate::linux::{Session, admin_socket, approver_key, load_key};
     use crate::tools::{Ctx, Outcome, Role};
     use crate::{
@@ -242,6 +244,15 @@ pub mod linux {
 
         pub fn name(&self) -> &str {
             &self.name
+        }
+
+        /// The error with the name of the machine at its start. Most errors have it already.
+        pub fn named(&self, error: String) -> String {
+            if error.starts_with(&self.name) {
+                error
+            } else {
+                format!("{}: {error}", self.name)
+            }
         }
 
         async fn exec(&self, path: &str, args: &[&str]) -> Result<Exec, String> {
@@ -388,39 +399,55 @@ pub mod linux {
     /// The unit that holds the lock of the helper while `way-in-cut` drops the connection.
     const HOLDER: &str = "seawall-range-lock.service";
 
-    /// `way-in-cut`: on each planted machine, `ssh_disable_password_login` with a guard delay of 30
-    /// seconds waits for the lock while its SSH connection breaks. The change is made all the same,
-    /// and then the timer of the machine reverses it. The record holds no line of this case.
+    /// `way-in-cut`: on all planted machines at the same time, `ssh_disable_password_login` with a guard
+    /// delay of 30 seconds waits for the lock while its SSH connection breaks. The change is made all the
+    /// same, and then the timer of the machine reverses it. A failure on one machine does not stop the
+    /// others. The record holds no line of this case.
     pub async fn way_in_cut(ctx: &mut Ctx) -> Result<Outcome, String> {
         let reader = Reader::new(ctx)?;
         let write_key = load_key(&ctx.run, Account::Write)?;
         let approver = approver_key(&ctx.run)?;
-        for (name, _) in planted(ctx) {
-            let on = Machine::new(ctx, &name)?;
-            on.root(
-                "/usr/bin/install",
-                &["-d", "-m", "0700", "/var/lib/seawall-target"],
-            )
-            .await?;
-            let args = [
-                "--quiet",
-                "--collect",
-                "--unit",
-                HOLDER,
-                "--property=RuntimeMaxSec=50",
-                "--property=UMask=0077",
-                "/usr/bin/flock",
-                LOCK,
-                "/usr/bin/sleep",
-                "50",
-            ];
-            on.root("/usr/bin/systemd-run", &args).await?;
-            let result = cut(&on, &reader, &write_key, &approver).await;
-            // The unit is gone after its stop in `cut`, so this only counts after an early failure.
-            on.exec("/usr/bin/systemctl", &["stop", HOLDER]).await?;
-            result?;
-        }
+        let ctx = &*ctx;
+        let machines = planted(ctx);
+        let on_each = machines.iter().map(async |(name, _)| {
+            let on = Machine::new(ctx, name)?;
+            cut_while_locked(&on, &reader, &write_key, &approver)
+                .await
+                .map_err(|e| on.named(e))
+        });
+        all_of(on_each.collect()).await?;
         Ok(Outcome::Done)
+    }
+
+    /// The case on one machine, with the start and the stop of [`HOLDER`].
+    async fn cut_while_locked(
+        on: &Machine,
+        reader: &Reader,
+        write_key: &Arc<PrivateKey>,
+        approver: &PrivateKey,
+    ) -> Result<(), String> {
+        on.root(
+            "/usr/bin/install",
+            &["-d", "-m", "0700", "/var/lib/seawall-target"],
+        )
+        .await?;
+        let args = [
+            "--quiet",
+            "--collect",
+            "--unit",
+            HOLDER,
+            "--property=RuntimeMaxSec=50",
+            "--property=UMask=0077",
+            "/usr/bin/flock",
+            LOCK,
+            "/usr/bin/sleep",
+            "50",
+        ];
+        on.root("/usr/bin/systemd-run", &args).await?;
+        let result = cut(on, reader, write_key, approver).await;
+        // The unit is gone after its stop in `cut`, so this only counts after an early failure.
+        let stopped = on.exec("/usr/bin/systemctl", &["stop", HOLDER]).await;
+        with_put_back(result, stopped.map(drop))
     }
 
     /// The case on one machine, whose lock [`HOLDER`] holds.

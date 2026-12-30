@@ -784,6 +784,10 @@ DEBIAN_FRONTEND=noninteractive apt-get -y -q --no-install-recommends -o DPkg::Lo
 apt-mark hold 'tftpd-hpa'
 
 # service-web-proxy-off
+mkdir -p '/etc/squid/conf.d'
+install -o 'root' -g 'root' -m '0644' /dev/null '/etc/squid/conf.d/seawall-range.conf'
+printf '%s' 'shutdown_lifetime 1 seconds
+' >'/etc/squid/conf.d/seawall-range.conf'
 DEBIAN_FRONTEND=noninteractive apt-get -y -q --no-install-recommends -o DPkg::Lock::Timeout=300 -o Acquire::Check-Valid-Until=false install 'squid=5.9-0ubuntu0.22.04.8'
 apt-mark hold 'squid'
 

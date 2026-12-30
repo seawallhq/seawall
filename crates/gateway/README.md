@@ -253,6 +253,8 @@ The step `feature-leak` of [scripts/check.sh](../../scripts/check.sh) fails when
     The integration tests, the unit tests of `src/main.rs`, `src/health.rs` and `src/read.rs`, and the unit tests of [crates/range-test](../range-test/README.md) share it.
     A test can change, hold or cut off a reply, or reset a connection, while a run checks a target.
     It can also name the user and give a command a script, so that the server streams lines as a probe does.
+*   [tests/support/whole_lines.rs](tests/support/whole_lines.rs): reads a record while a gateway writes it, and waits for the end of its last line.
+    The unit tests of `src/main.rs` use it too.
 *   [Cargo.toml](Cargo.toml): the crate, its binary `seawall-gatewayd` and the features `test-ranges` and `test-faults`.
     `test-ranges` turns on the test hooks of [crates/domain](../domain/README.md#the-feature-test-ranges).
 

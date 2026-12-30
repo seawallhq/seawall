@@ -108,6 +108,9 @@ mod signing;
 mod skip;
 mod startup;
 mod unchanged;
+#[cfg(test)]
+#[path = "../tests/support/whole_lines.rs"]
+mod whole_lines;
 
 use std::collections::{BTreeMap, HashMap};
 use std::fs::{self, File};
@@ -7271,7 +7274,7 @@ pub(crate) mod tests {
             gateway.count_closed();
         }
         let counted = || -> u64 {
-            let lines = lines(&gateway).into_iter();
+            let lines = lines_so_far(&gateway).into_iter();
             lines
                 .map(|line| line["outputs"]["counted"].as_u64().unwrap())
                 .sum()
@@ -7518,6 +7521,12 @@ pub(crate) mod tests {
         evidence::read_all(&gateway.config.record).unwrap()
     }
 
+    /// The same while the thread of the counts can be writing a line.
+    fn lines_so_far(gateway: &Gateway) -> Vec<Value> {
+        let read = || evidence::read_all(&gateway.config.record);
+        crate::whole_lines::whole_lines(Duration::from_secs(10), read).unwrap()
+    }
+
     #[test]
     fn two_users_without_a_role_leave_few_lines() {
         let (gateway, dir) = test_gateway("no-role");
@@ -7709,7 +7718,7 @@ pub(crate) mod tests {
         while peer.send(b"{}\n").get("fingerprint").is_some() {}
         let start = Instant::now();
         loop {
-            if let Some(line) = lines(&gateway).last()
+            if let Some(line) = lines_so_far(&gateway).last()
                 && line["outputs"].get("counted").is_some()
             {
                 assert_eq!(line["outputs"]["counted"], 1);
@@ -7845,7 +7854,7 @@ pub(crate) mod tests {
         fs::remove_file(record).unwrap();
         fs::rename(&saved, record).unwrap();
         // The first line is the one of the domain.
-        wait_until("no count line", || lines(&gateway).len() > 1);
+        wait_until("no count line", || lines_so_far(&gateway).len() > 1);
         assert_eq!(lines(&gateway)[1]["outputs"]["counted"], 1);
         fs::remove_dir_all(dir).unwrap();
     }
