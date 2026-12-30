@@ -212,32 +212,58 @@ A reader turns text or bytes of a server, such as the output of `nft`, into a va
 
 `scripts/check.sh` compares your branch and your working tree with `origin/main`. When no named path differs, it prints `SKIP shell-tests (<test>)`. The result stays a clean PASS. A change to the test itself, `scripts/check.sh`, `scripts/lib/`, `scripts/tests/lib/` or `.github/workflows/` always runs the test.
 
-To run every test in full, as the daily run does:
+To run every step and every test, as the merge queue does:
+
+```sh
+SEAWALL_CHECK_SELECT=false scripts/check.sh
+```
+
+To run some of these tests in their full size too, as the daily run does:
 
 ```sh
 SEAWALL_CHECK_ALL=true scripts/check.sh
 ```
+
+## A file that a crate reads
+
+`scripts/check.sh` runs only the Rust tests that your change can affect. It knows which crates depend on each other. The table `READS` in [crates/xtask/src/check_plan.rs](crates/xtask/src/check_plan.rs) names the files that a crate reads outside its own folder.
+
+When your crate reads a new file outside its folder, add the path to a row of the table:
+
+1.  When the product code or the build script reads the file, use the kind `Shipped`. A change to the file then runs the tests of the crate and of each crate that depends on it.
+2.  When only tests read the file, use the kind `Tests` with the names of the test programs. A test program is a file of `tests/` without `.rs`. The unit tests have the name of the library or of the program, with `_` for `-`. An empty list means every test of the crate.
+3.  End the path of a folder with `/`.
+4.  Run the test that compares the table with the code:
+
+    ```sh
+    cargo test --locked -p xtask each_file_that_a_crate_reads_has_a_rule
+    ```
+
+The test finds a path that stands in one string. It cannot find a path that the code puts together from parts, such as a loop over `crates/`. Add the row for such a path yourself. If it is missing, the pull request passes without the test, and the merge queue runs it.
+
+A changed file that no rule names runs everything. The output then has a line that starts with `check.sh: runs everything:`.
 
 ## Reuse of a pass
 
 After a clean PASS, `scripts/check.sh` stores the pass in the git folder of your clone. When you run the script again on the same commit, or push it, the script reuses the pass. It prints this line:
 
 ```text
-check.sh: reuses the pass of 2026-12-26T12:00:00Z, SEAWALL_CHECK_FRESH=true runs every step
+check.sh: reuses the pass of 2026-12-26T12:00:00Z, SEAWALL_CHECK_FRESH=true runs the checks again
 ```
 
 A reused pass runs only the tool check and the steps `helper-sums-untracked`, `gitleaks` and `docs`. These steps keep a secret or a private detail on your machine. The last line is the same `check.sh: PASS <sha>`. The results of the other steps can be up to 24 hours old. Some of them can change without a commit, because `deny`, for example, reads a database of advisories.
 
-The script runs every step in these cases:
+The script runs the checks again in these cases:
 
 *   The tree has a change or an untracked file. A file that Git ignores does not count, but `gitleaks` still reads it.
-*   The commit, its merge base with `origin/main`, `SEAWALL_CHECK_ALL`, the system or the version of a tool differs from the stored pass.
+*   The commit, its merge base with `origin/main`, the system or the version of a tool differs from the stored pass.
+*   You ask for another size of the run with `SEAWALL_CHECK_SELECT` or `SEAWALL_CHECK_ALL`. A pass of the default run never counts for a run of everything.
 *   The clone has no `origin/main`, or a tool prints no version.
 *   The pass is older than 24 hours, or the script cannot read it.
-*   A run with the same commit and the same values as the stored pass failed. That run removed the pass. A failed run with another `SEAWALL_CHECK_ALL` or with `CI` set leaves the pass. A failed run on a tree with a change leaves it too, and so does a run that ends with `check.sh: FAIL tools`.
-*   `CI` is set. CI and the merge queue run every step each time and store no pass.
+*   A run with the same commit and the same values as the stored pass failed. That run removed the pass of every size. A failed run with `CI` set leaves the pass. A failed run on a tree with a change leaves it too, and so does a run that ends with `check.sh: FAIL tools`.
+*   `CI` is set. A run in CI stores no pass.
 
-To run every step on a commit that already passed:
+To run the checks again on a commit that already passed:
 
 ```sh
 SEAWALL_CHECK_FRESH=true scripts/check.sh
