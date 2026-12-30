@@ -10,7 +10,7 @@
 //! The gateway can also read a list of facts with one connection and one `inspect batch` call,
 //! through `inspect_batch`. The input holds one `<fact> [<words>]` line per read, and the output
 //! holds one framed entry per read, as "Batched reads" of docs/designs/check_library.md says.
-//! The batch has an output limit from the facts' limits, a channel timeout of 120 seconds, or 300
+//! The batch has an output limit from the facts' limits, a channel timeout of 120 seconds, or 420
 //! with a `scan`, and the caller's deadline. A read that the deadline cut off is
 //! `ReadError::Deadline`. The entries that arrived whole before the batch ended, or before its
 //! channel closed with no exit status, keep their results. A helper from before `inspect batch`
@@ -27,13 +27,15 @@
 //! `/usr/local/sbin/seawall-helper ask $SSH_ORIGINAL_COMMAND`, so the command that this module sends
 //! holds only the helper's words, such as `inspect helper_checksum`. `ask` passes them to a socket
 //! that the account may open. It exits 4 (`protocol::EXIT_UNKNOWN`) when the answer was cut, which is
-//! `helper_failed` here: a part of an answer is never a value.
+//! `helper_failed` here: a part of an answer is never a value. In a batch, the entries that came
+//! through whole keep their results, as after a timeout.
 
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
 use checks::ReadKey;
+use protocol::EXIT_UNKNOWN;
 use protocol::batch::{self, EntryStatus};
 use protocol::facts::Fact;
 use russh::client;
@@ -50,6 +52,9 @@ pub const READ_USER: &str = "seawall-read";
 pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 /// How long one whole call may take, connect included.
 pub const CALL_TIMEOUT: Duration = Duration::from_secs(30);
+/// How long a single read of `scan` may take, connect included. The helper ends the scan after 240
+/// seconds.
+pub const SCAN_CALL_TIMEOUT: Duration = Duration::from_secs(270);
 /// How long `connect_again` waits before it tries a failed connection again.
 pub const RETRY_PAUSE: Duration = Duration::from_millis(250);
 /// The most bytes of stdout, and of stderr, that a call takes. It comes from crates/protocol.
@@ -58,8 +63,9 @@ pub use protocol::facts::MAX_OUTPUT;
 /// does not grow with `check_deadline_seconds`, so a target that hangs holds a run this long at
 /// most.
 pub const BATCH_TIMEOUT: Duration = Duration::from_secs(120);
-/// The channel timeout of a batch with a `scan`.
-pub const SCAN_BATCH_TIMEOUT: Duration = Duration::from_secs(300);
+/// The channel timeout of a batch with a `scan`. The helper ends such a batch after 400 seconds, and
+/// systemd ends its service after 440.
+pub const SCAN_BATCH_TIMEOUT: Duration = Duration::from_secs(420);
 /// The most bytes of stdout that a batch takes, whatever its reads.
 pub const MAX_BATCH_OUTPUT: usize = 24 * 1024 * 1024;
 /// The bytes of stdout that a batch allows for the header line of each entry. The longest header
@@ -499,6 +505,15 @@ async fn in_call<C>(
     result
 }
 
+/// How long a single read of this fact may take: `SCAN_CALL_TIMEOUT` for `scan`, else `CALL_TIMEOUT`.
+pub fn call_timeout(fact: &str) -> Duration {
+    if fact == Fact::Scan.name() {
+        SCAN_CALL_TIMEOUT
+    } else {
+        CALL_TIMEOUT
+    }
+}
+
 /// Runs `seawall-helper inspect <fact> [<argument>]` on the target as `seawall-read` and
 /// returns the value. The whole call ends after `limit`, connect included. A value whose exit
 /// status arrived before that is the result, also when the limit cuts off the close of the
@@ -520,7 +535,8 @@ pub async fn inspect(
             .await;
         fact_value(known, ran, limit)
     };
-    let connect = connect(target, READ_USER, key, CALL_TIMEOUT);
+    // The session waits as long as the call, so a slow read ends with its own limit.
+    let connect = connect(target, READ_USER, key, limit.max(CALL_TIMEOUT));
     in_call(limit, connect, read, Connection::disconnect).await
 }
 
@@ -534,7 +550,7 @@ const HELPER_PREFIX: &str = "seawall-helper: ";
 /// The channel timeout of a batch of these facts: `SCAN_BATCH_TIMEOUT` when one is `scan`, else
 /// `BATCH_TIMEOUT`.
 pub fn channel_timeout<'a>(facts: impl IntoIterator<Item = &'a str>) -> Duration {
-    if facts.into_iter().any(|fact| fact == "scan") {
+    if facts.into_iter().any(|fact| fact == Fact::Scan.name()) {
         SCAN_BATCH_TIMEOUT
     } else {
         BATCH_TIMEOUT
@@ -733,7 +749,8 @@ async fn read_each(
 /// Runs `inspect batch` with the input on a connected session and maps its output to one
 /// result per read. A channel that closes with no exit status before the batch's end, such as
 /// after a lost session, keeps the entries that arrived whole, and each other read is
-/// `Unreachable`.
+/// `Unreachable`. A helper that exits 4, because the service behind it ended, keeps them too, and each
+/// other read is `HelperFailed`.
 async fn batch_on(
     connection: &mut Connection,
     reads: &[ReadKey],
@@ -769,10 +786,16 @@ async fn batch_on(
                 Err(ReadError::HelperRefused(line))
             }
         }
-        Some(n) => Err(ReadError::HelperFailed(format!(
-            "the helper exited {n}: {}",
-            first_line(&stderr)
-        ))),
+        Some(n) => {
+            let failed =
+                ReadError::HelperFailed(format!("the helper exited {n}: {}", first_line(&stderr)));
+            // The service ended before its last frame, so each entry that came through is whole.
+            if n == EXIT_UNKNOWN.unsigned_abs() {
+                batch_results(reads, &stdout[..whole_entries(&stdout)], Some(failed))
+            } else {
+                Err(failed)
+            }
+        }
         None => {
             let missing =
                 ReadError::Unreachable("the channel closed before the read arrived".into());
@@ -791,7 +814,8 @@ async fn batch_on(
 /// per fact for a helper from before `inspect batch`. Then the entries that arrived whole keep
 /// their results, and each other read is `Deadline` when `deadline` passed, or `Unreachable`
 /// for the channel timeout. A channel that closes with no exit status before that end keeps the
-/// entries that arrived whole too, and each other read is `Unreachable`. A `deadline` that
+/// entries that arrived whole too, and each other read is `Unreachable`. So does a helper that exits 4,
+/// and each other read is `HelperFailed`. A `deadline` that
 /// passes before the sign-in fails the whole batch with `Deadline`.
 pub async fn inspect_batch(
     target: &Target,
@@ -854,6 +878,7 @@ mod tests {
             port,
             host_key: pin.clone(),
             profile: "baseline".into(),
+            scan_exclude: Vec::new(),
         }
     }
 
@@ -1502,6 +1527,7 @@ mod tests {
             port: 0,
             host_key: host.public_key().clone(),
             profile: "baseline".into(),
+            scan_exclude: Vec::new(),
         };
         let config = Arc::new(russh::server::Config {
             keys: vec![host],
@@ -1591,7 +1617,7 @@ mod tests {
             channel_timeout(["helper_checksum", "scan"]),
             SCAN_BATCH_TIMEOUT
         );
-        assert_eq!(SCAN_BATCH_TIMEOUT, Duration::from_secs(300));
+        assert_eq!(SCAN_BATCH_TIMEOUT, Duration::from_secs(420));
         assert_eq!(channel_timeout([]), BATCH_TIMEOUT);
     }
 

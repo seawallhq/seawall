@@ -328,7 +328,6 @@ The change that builds a part of this table deletes its row.
 | The worst effect of a table entry on the fix card | "Approver-signed plans", "Step types" | not built yet |
 | The values behind the table names, except those of `paths` and `globs` that the facts read | "Step types" | not built yet |
 | A batch for the plan-time reads of the fix flow | "Batched reads" | not built yet |
-| The scope key `scan_exclude` | "The scan" | not built yet |
 | The watch period | "Watch period" | not built yet |
 | The checks of the catalogue that "Overview" of [check_library_catalogue.md](check_library_catalogue.md) does not name as built, with their area files | "The areas" | not built yet |
 | A value of `shell_settings` that stays when an unknown line can change only another one, such as `TMOUT` before a line in root's `.bashrc` | "Facts" | not built yet |
@@ -969,8 +968,12 @@ So a previous helper never refuses a whole batch for an argument that a later he
 The helper then reads the facts in the given order and prints, for each, a header line `#seawall <index> <status> <length>` followed by `<length>` bytes and a line feed.
 The index counts from 1, as the line numbers do.
 The length is a decimal with no leading zero.
-The status is the single call's exit code (`0`, `1` or `64`), or `skipped` for an entry not started before the batch's deadline of 280 seconds.
-The deadline counts from the moment the input passed its checks, and an entry that has started runs to its end.
+The status is the single call's exit code (`0`, `1` or `64`), or `skipped` for an entry not started before its deadline.
+The deadline of the batch is 400 seconds, and that of an entry with a `scan` after it 120 seconds.
+So slow facts before a scan leave it the 240 seconds that it can take.
+The deadline counts from the moment the input passed its checks.
+An entry that has started runs to its end, but its calls to the other services of the reads end at the same deadline.
+The helper sends each entry before it starts the next one, so a finished entry is not lost when systemd ends the service in a later one.
 For status 0, the bytes are the value of a single `inspect` without its final line feed.
 For status 1 and 64, they are the single call's stderr line without its line feed.
 For 64, that is `seawall-helper: unknown fact`, or `seawall-helper:` and the reason `the path id is not valid`, `the glob id is not valid`, `the PAM service is not valid`, `the file id with its key is not valid`, `the boot parameter is not valid`, `the banner id is not valid`, `the APT key is not valid`, `the audit ruleset is not valid` or `the mount id is not valid`.
@@ -980,8 +983,12 @@ When stdout cannot be written, it stops with exit 1 and the stderr line `seawall
 `crates/protocol/src/batch.rs` also reads the whole output back, for the gateway.
 
 The gateway sends one batch per target and run: `helper_checksum` first, then every read of the run, fast facts before `scan`.
+The `scan` is always the last read, and it has the excluded paths of the target as its argument ("The scan").
 It checks the checksum line before it uses any other value, and treats a mismatch as the base design's gate refusal.
 `inspect_batch` in `crates/gateway/src/read.rs` keeps the entries that arrived before the deadline, the channel timeout or a channel that closed with no exit status.
+It also keeps the whole entries when the helper exits 4, because the service behind it ended before its last frame.
+Each other read then fails with `helper_failed`, and the gate stops the target when the entry of `helper_checksum` is missing.
+Any other exit code but 0 fails the whole batch.
 For a helper from before `inspect batch`, it reads each fact alone, within the same channel timeout and deadline.
 The gate of `scope_check` and the plan-time reads of the fix flow use one `inspect` call for each fact.
 A batch for the plan-time reads is not built yet.
@@ -992,7 +999,9 @@ The three readers and the root service of the reads leave two lines for each inn
 **Output limits.** Each fact has `Fact::max_output()` in `crates/protocol`, its line feed included: 4 MiB for `scan` and `package_versions`, 256 KiB for `accounts`, `groups`, `active_units`, `listening_ports`, `pam_stack` and `glob_meta`, and 64 KiB for every other fact.
 A value over the limit of its fact cannot be read: exit 1 alone, status 1 in a batch, with the reason `the value has an unexpected form`.
 `scan` never reaches its limit: it leaves out lines for the room of each class and ends with `incomplete output_limit` ("The scan").
-`crates/gateway/src/read.rs` replaces the base design's fixed 64 KiB limit and one-line rule with the batch's sum of limits, at most 24 MiB, accepts the multi-line forms of `crates/protocol`, and uses a channel timeout of 300 seconds for a batch with `scan` and 120 seconds for one without.
+`crates/gateway/src/read.rs` replaces the base design's fixed 64 KiB limit and one-line rule with the batch's sum of limits, at most 24 MiB, accepts the multi-line forms of `crates/protocol`, and uses a channel timeout of 420 seconds for a batch with `scan` and 120 seconds for one without.
+The limits of a batch with `scan` end in this order: the helper at 400 seconds, the gateway at 420, the check service at 440 (`RuntimeMaxSec=`), and the front, which waits for the answer, at 450.
+A single `inspect` call has 30 seconds, and one of `scan` 270.
 The 120 seconds are the limit of a full `strict` run without `scan` ("Changes to the gateway's check flow").
 They do not grow with `check_deadline_seconds`: that value bounds a whole target and can be an hour, and a target that hangs can then hold the run for all of it.
 The earlier of the timeout and the deadline ends the batch.
@@ -1943,18 +1952,53 @@ A folder whose name does not fit into the 64 MiB for the names that wait, and a 
 The fact cannot be read when `/etc/passwd`, `/etc/group`, the list of the mounts or the file lists of dpkg cannot be read, or when the file lists have more than 256 MiB.
 It cannot be read on a system outside the Debian family.
 
-**A late scan.** The root service gives a scan 240 seconds, and the check service waits for it until 280 seconds after the start of the batch.
-When the facts before the scan take more than 40 seconds and the walk needs its whole time, every line is lost and the fact cannot be read.
-It is never `clean` then.
+**A late scan.** The root service gives a scan 240 seconds, and the check service waits for it until 400 seconds after the start of the batch.
+The facts before the scan have 120 seconds together ("Batched reads"), so the scan has its whole time after them.
+One case remains: a program that the check service runs itself, such as `ss`, has no time limit.
+When it hangs, the facts after it and the scan are lost, and the gateway keeps the entries that arrived.
+A lost scan is a failed read, never `clean`.
 
-**Excluded paths.** The scope file gets `scan_exclude` per target, a list of 0 to 16 absolute paths, such as a large data volume.
-The gateway passes it as the `scan` argument, and the read line records it.
+**Excluded paths.** `scan_exclude` of a target in the scope file is a list of 0 to 16 absolute paths, such as a large data volume.
+`crates/gateway/src/scope.rs` checks it with the argument form of the fact, and the error names the target and the bad path or the number of paths.
+The gateway passes the paths as the `scan` argument, in the batch of a run and in the single read of `fix_plan`.
+The `read` line and the entry of the read in the `check` line record them as `argument`.
 The helper opens nothing in an excluded path, and a mount there has no line.
 `dpkg --verify` is the exception: it opens the files of a package with a setuid file wherever they are, also in an excluded path.
+When an excluded path is the link to a home folder in another place, the helper does not follow it.
+The files of that folder then get no `home_file` line.
 
-**States.** A check that reads `scan` is a `finding` when its class has a line, whether the scan was complete or not.
-It is `clean` only when the scan is `complete` and the class is empty.
-A class that is empty in an incomplete scan gives `not_checked` with `scan_incomplete`.
+A file that a run left out is not a solved finding.
+So a declined item gets no `not_changed_by_seawall` entry when its path is an excluded path of that run or below one.
+In a check of the class `home_file`, no declined item gets one while the target excludes a path, because the line does not say where a link leads.
+The other readers of the record, which are `report`, `status`, `retest` and the page, compare no items of two runs.
+They take the state of the check, and `clean` covers only the files outside the excluded paths.
+A check that `retest` runs because of an earlier finding stays in the re-test after such a `clean` line.
+
+**States.** A check reads one class of the scan, which `scan_class` of its area file names ("Check format").
+`ScanClass` in `crates/protocol/src/facts/scan.rs` reads the class from the value.
+The first case that holds gives the state:
+
+1.  A printed line meets the comparison: `finding`, whether the scan was complete or not.
+2.  The class is `unowned`, and the class `unresolved` has a line: `check_failed` with `owner_lookup_failed`.
+3.  The scan is `incomplete`, or `count` of the class is larger than the number of its printed lines: `not_checked` with `scan_incomplete`.
+4.  The comparison reads the state field of `setuid`, and a printed line has `unknown`: `not_checked` with `scan_incomplete`, because nobody compared that file with its package.
+5.  In every other case: `clean`.
+
+When another read of the check fails too, the reason of that read comes first.
+A finding can lack items when case 2, 3 or 4 also holds.
+The gateway then does not take an item that is missing from it for a solved one.
+
+**What a line says of the scan.** A line of the record keeps only the first 16 KiB of a value, so the end of the scan and the counts can be missing there.
+So the entry of the scan in `results` of a `check` line has the object `scan`:
+
+*   `class`: the class that the check reads.
+*   `end`: `complete`, or the reason `deadline`, `unreadable` or `output_limit`.
+*   `lines` and `count`: the number of printed lines of the class, and of all its lines.
+*   `unknown`, for `setuid` only: the number of printed lines with the state `unknown`.
+*   `unresolved`, for `unowned` only: the number of all lines of the class `unresolved`.
+
+A failed read has no such object.
+
 The range case `scan` requires `complete` on a machine with 200000 planted files.
 
 ### Step types
@@ -2382,6 +2426,9 @@ The keys:
     So `none` is a plain value of `config_value`, such as `Storage=none` of `coredump`.
     A read can also have `finding_when_by_distribution`, a table from distribution to comparison.
     Its keys are exact releases that the check lists, never patterns, and the rule on the major number holds for them too.
+    A read of `scan` needs `scan_class`, one of the classes of "The scan", and no other fact takes this key.
+    The comparison then reads only the lines of that class, and field 1 is the first field after the class word.
+    A read of `scan` has no `argument`, because the excluded paths belong to a target, and a check has at most one such read.
     `unset_is_by_distribution` is such a table too, from distribution to `finding` or `clean`, and beats `unset_is` on the releases that it names.
     Its keys follow the same rules.
     It serves `logging-forward-to-syslog`, because the built-in default of journald differs between releases.
@@ -2512,6 +2559,7 @@ That makes 22 comparisons.
 The comparison must fit the value form of its fact, which `crates/protocol` gives.
 The loader refuses, for example, `mode_exceeds` on `sshd_option`.
 It also refuses `not_empty` on `sshd_option`, because that comparison finds the value `unset`.
+A read of `scan` takes only `not_empty` and `any_line`, on the lines of its class, because a scan that is cut can prove a line and never that there is none.
 `any_line` and `no_line` fit the facts whose lines have fields, which `ValueForm::fields()` of `crates/protocol` gives.
 `duplicate_field` fits `accounts` and `groups`, whose lines can share a value.
 Each field number must exist, and each field comparison must fit its field.
@@ -2540,6 +2588,8 @@ For `package_versions`, the key is `<name>:<architecture>`, such as `libc6:amd64
 For `sudo_rules`, `apt_sources` and `apt_sources_unsigned`, the key is the whole line, because many rules share the file in field 1, and many sources the type.
 Equal lines of the two facts on package sources are one item.
 For `listening_ports`, whose field 1 is only the protocol, the key is `<protocol>/<port>`.
+For `scan`, the key is the path, the last field of the line, and the other fields are those of the item.
+This holds for `not_empty` too.
 A finding of `duplicate_field` has one item per shared value, with that value as its key and field 1 of each of its lines as its fields.
 `fix_plan` takes the key as its argument ([seawall.md](seawall.md)).
 
@@ -2657,10 +2707,12 @@ A read is complete or failed, and partial only when the helper cuts the entry of
 *   **One read per fact and argument**, shared by every check that needs it, written once as a read line.
 *   **A deadline per target.** `check_deadline_seconds` (default 900) bounds one target, connection included.
     When it passes, the gateway closes the channel, and every check whose reads did not all arrive is `check_failed` with `deadline`.
-    The batch's own deadline (280 seconds) and the channel timeout (300 seconds with `scan`, 120 without) keep a normal batch well inside it.
+    The batch's own deadline (400 seconds) and the channel timeout (420 seconds with `scan`, 120 without) keep a normal batch well inside it.
+    A `check_deadline_seconds` below 420 can end the batch before the scan does.
+    The scan is then a read that did not arrive, and the entries before it count.
 *   **Evidence rule.** A check is `clean` only when every read it needs arrived complete and, for a check that compares with advisory data, the data is fresh and has an answer for every installed package.
     `kernel-reboot-pending` needs no advisory data.
-    Partial evidence can still prove `finding`: a scan class with a line, one failing read of a multi-read check with `combine = "any"`, or with `first-and-any` the first read and one other read.
+    Partial evidence can still prove `finding`: a line of a scan class that meets the comparison, one failing read of a multi-read check with `combine = "any"`, or with `first-and-any` the first read and one other read.
     In `crates/checks`, a partial value proves a finding only through `has_line`, `any_line`, `duplicate_field` or `not_empty`, on its lines before the last, since the cut falls in the last line.
     With `module_line`, an argument on such a line of a partial stack also proves a finding of another comparison, such as `int_above`.
     Every other comparison on a partial value gives `check_failed`.
@@ -2676,6 +2728,7 @@ A read is complete or failed, and partial only when the helper cuts the entry of
     The output of each fact has a limit, so a line is at most 20 MiB.
     An answer to `status` or `fix_plan` is at most 25 MiB: the 12 reads of a check and its requirements, each of 256 KiB and at most 8 times that size in the JSON form, and 1 MiB.
     The size of a page and the size of a line do not depend on the number of checks or targets, and a run ends at the deadline of each target.
+    A finding of `scan` stays within the line too: its items hold each printed line of one class once, and `scan` prints at most 4 MiB, which JSON at most doubles.
     So a new check raises no size limit and no time limit.
     `crates/gateway/src/limits.rs` holds the limits, and a test in `crates/gateway/src/check_flow.rs` holds a library of 400 of the largest checks to them.
 *   **Current state.** The current state of a target is the set of its lines in its latest complete run with its profile, the `profile` key of the scope file or `baseline`.
@@ -2891,19 +2944,19 @@ The machines of Debian 12 and Ubuntu 22.04, such as `debian12-planted` and `ubun
 Each has 1 GiB [Assumption A4].
 A plant that conflicts with another, such as "no time daemon runs" and "two time daemons run", goes into a named variant.
 
-The Rust test `seawall-range-test --run <run folder> [--distribution <d>] [--case <name> | --group <checks|restarts>] [--built <folder>] [--out <folder>] [--export <folder>] [--bless-expected]` (crate `crates/range-test`) holds the range cases, so the range has one test program.
+The Rust test `seawall-range-test --run <run folder> [--distribution <d>] [--case <name> | --cases <name>[,...]] [--built <folder>] [--out <folder>] [--export <folder>] [--bless-expected]` (crate `crates/range-test`) holds the range cases, so the range has one test program.
 `seawall-range-test --build <folder>` makes only the programs of the case `build`, which a later run takes with `--built <folder>`.
 [crates/range-test/README.md](../../crates/range-test/README.md) gives each case.
 It talks to the gateway and the command line that it builds from the tree.
-The fix cases and `refused-forced` read each fact and `pending` through the helper's `inspect` as `seawall-read` over SSH, as the tool sees it, and `guard-reverse`, `firewall-persist`, `firewall-reload`, `state-kinds` and `by-hand` apply their steps as `seawall-write` over SSH.
-Only `helper-checksum`, `signed-plans`, `hardware-keys-only`, `one-call`, `time`, `firewall-persist`, `firewall-reload`, `state-kinds`, `by-hand`, `decline`, `way-in`, `way-in-cut`, `way-in-old`, `check-service`, `validation`, `setup` and `feed-service` use the admin channel of "Range formats", which exists only on range machines.
+The fix cases and `refused-forced` read each fact and `pending` through the helper's `inspect` as `seawall-read` over SSH, as the tool sees it, and `guard-reverse`, `firewall-persist`, `firewall-reads`, `firewall-reload-idle`, `firewall-reload-busy`, `firewall-load-tables`, `state-kinds` and `by-hand` apply their steps as `seawall-write` over SSH.
+Only `helper-checksum`, `signed-plans`, `hardware-keys-only`, `one-call`, `time`, `firewall-persist`, `firewall-reads`, `firewall-reload-idle`, `firewall-reload-busy`, `firewall-load-tables`, `state-kinds`, `by-hand`, `decline`, `way-in`, `way-in-cut`, `way-in-old`, `check-service`, `validation`, `setup` and `feed-service` use the admin channel of "Range formats", which exists only on range machines.
 `helper-checksum` changes the helper of its machine through it and puts the first file back.
-The next four and `state-kinds` read machine state through it, `hardware-keys-only` also changes the approvers file through it, `firewall-persist` reboots its machines, runs `systemctl` and replaces its table through it, and `firewall-reload`, the three cases of the way in and `check-service` run their scripts through it.
+The next four and `state-kinds` read machine state through it, `hardware-keys-only` also changes the approvers file through it, `firewall-persist` reboots its machines and runs `systemctl` through it, `firewall-reads` replaces its table through it, and `firewall-reload-idle`, `firewall-reload-busy`, `firewall-load-tables`, the three cases of the way in and `check-service` run their scripts through it.
 `by-hand` runs the printed commands through it, and reads and reboots its machines through it.
 `decline` runs the printed commands through it too.
 `validation` asks about its port, reads the SSH log, reboots its planted machines and puts them back through it.
 `setup` and `feed-service` send their files and run their scripts through it.
-After a failure, `firewall-persist` and `by-hand` also read the state of their machine through it.
+After a failure, `firewall-persist`, `firewall-reads` and `by-hand` also read the state of their machine through it.
 After a failed case, the program also reads the state of the apt jobs of the `default` machines through it.
 
 | Case | What passes | Status |
@@ -2919,8 +2972,11 @@ After a failed case, the program also reads the state of the apt jobs of the `de
 | `scan` | The planted setuid, world-writable, sticky, unowned and `DynamicUser` files give the right classes. 200000 planted files under `/srv` give `complete` within 240 seconds. An excluded path is not walked | not built yet |
 | `fix-<step type>` | For every step type, the base design's three included: the fix closes the finding. The reverse restores the fact and the SHA-256, mode, owner and inode of every object. A forced failure of each health type reverses it | not built yet |
 | `guard-reboot` | A signed `sysctl_set` of a `net.` key and a signed `firewall_default_drop` without the tool's port, each followed by a reboot inside the guard delay: after the boot, the change is reversed and the tool's port answers | not built yet |
-| `firewall-persist` | On each `planted` machine, a signed `firewall_restrict_port`: a reboot before `confirm` removes the rule. After `confirm`, the rule is in force after a reboot, after a start, a reload, a restart and a stop of `nftables.service`, in each of 2000 reads beside replacements of the table, and with a bad file beside its own. After `reverse` and a reboot, neither the table nor the file is left | built |
-| `firewall-reload` | On each `planted` machine, a confirmed `firewall_restrict_port`: no connection from an address outside the list gets through during 300 reloads and 40 restarts of `nftables.service`, first idle and then under load. No read of `listening` gives `allowed` beside them or beside 2,000 runs of `load-tables`. Without `00-seawall.conf`, connections must get through, so the case can see a gap. The operator's rules and the table load after each fault: a file with an error, a missing helper, a held lock, other drop-ins, a path of the operator and an `include` in a file outside `/etc`. With a table file or a table folder that its group can write, the table is missing after a reload, a restart, a stop and a start, the port is `allowed`, `seawall-firewall.service` is `failed` and the journal names the table, the port and the reason, while `nftables.service` does not fail. After the repair and a restart of the unit, the port is `restricted` with no reboot. With the drop-in from before, both services stay `active`, so the case can see the fault. When something deletes the table after a load, once or 5 times, it is loaded at the end and the unit is `active` | built |
+| `firewall-persist` | On each `planted` machine, a signed `firewall_restrict_port`: a reboot before `confirm` removes the rule. After `confirm`, the rule is in force after a reboot, after a start, a reload, a restart and a stop of `nftables.service`, and with a bad file beside its own. After `reverse` and a reboot, neither the table nor the file is left | built |
+| `firewall-reads` | On each `planted` machine, a confirmed `firewall_restrict_port`: the port is `restricted` in each of 2000 reads beside replacements of the table, and open after `reverse` | built |
+| `firewall-reload-idle` | On each `planted` machine, a confirmed `firewall_restrict_port`: no connection from an address outside the list gets through during 300 reloads and 40 restarts of `nftables.service`. No read of `listening` gives `allowed` beside them. Without `00-seawall.conf`, connections must get through, so the case can see a gap | built |
+| `firewall-reload-busy` | The same as `firewall-reload-idle`, under load | built |
+| `firewall-load-tables` | The same as `firewall-reload-idle`, with the same control, beside 2,000 runs of `load-tables` in place of the reloads and restarts. The operator's rules and the table load after each fault: a file with an error, a missing helper, a held lock, other drop-ins, a path of the operator and an `include` in a file outside `/etc`. With a table file or a table folder that its group can write, the table is missing after a reload, a restart, a stop and a start, the port is `allowed`, `seawall-firewall.service` is `failed` and the journal names the table, the port and the reason, while `nftables.service` does not fail. After the repair and a restart of the unit, the port is `restricted` with no reboot. With the drop-in from before, both services stay `active`, so the case can see the fault. When something deletes the table after a load, once or 5 times, it is loaded at the end and the unit is `active` | built |
 | `state-kinds` | On each `planted` machine: a block that is signed for one kind of fix is refused with `plan_mismatch` for the step of another kind, by `apply` and by `apply cancel`. A cancelled block of each kind is `used`. An applied plan of each kind has its state, its nonce and its name in the folders of its kind, with the owner and mode of each. `seawall-read`, `seawall-write` and `nobody` cannot open the lock. `pending` lists each plan until its reverse. The reverse of an account plan and of a firewall plan works also when the name of the plan is gone | built |
 | `by-hand` | On each `planted` machine, the three fixes of Seawall and then the commands of `seawall fix manual` for the same plans: the drop-in, the account, the rules and the facts are the same in both forms, after the change and after a reboot, and as before after each undo. The hand-made table is loaded after a start, a reload, a restart and a stop of `nftables.service`. The unconfirmed SSH and firewall commands are undone by their own timers. After the printed undo, no file of them is left | built |
 | `decline` | On each `planted` machine, for each of the three fixes of Seawall: a plan is declined, its approval with a valid signature is refused with `plan_not_pending`, and the printed commands make the change. The next check is `clean` and says that Seawall did not make the change. After a restart of the gateway, each approval is refused with `unknown_plan`, and the check still says it with the same time. The printed undo gives the facts from before | built |
@@ -2949,21 +3005,21 @@ After a failed case, the program also reads the state of the apt jobs of the `de
 `seawall-range-test` builds a second gateway with the feature.
 These two switches and the second gateway are not built yet.
 
-**CI size.** On a pull request and in the merge queue, the `integration` workflow runs the machines in up to four legs of a matrix.
-`newest-checks` and `newest-restarts` have Debian 13 and Ubuntu 24.04, and `older-checks` and `older-restarts` have Debian 12 and Ubuntu 22.04.
-The two legs of a pair divide the cases into the groups `checks` and `restarts` of `seawall-range-test --group`.
-A leg of `checks` has six machines, and a leg of `restarts` has the two planted ones.
+**CI size.** On a pull request and in the merge queue, the `integration` workflow runs the machines in up to eight legs of a matrix.
+The table `range_legs` in `scripts/check-integration.sh` divides the cases over four legs: `gateway`, `services`, `restarts` and `reload`.
+Each one runs twice: as `newest-<name>` with Debian 13 and Ubuntu 24.04, and as `older-<name>` with Debian 12 and Ubuntu 22.04.
+A leg of `gateway` or `services` has six machines, and one of `restarts` or `reload` has the two planted ones.
 The merge queue runs all of them, and a pull request only the parts of the cases that its change can affect ([seawall.md](seawall.md), "Test range").
-A leg of `checks` then gets the picked cases as `--cases`, in the order of the group.
+Each leg gets its picked cases as `--cases` of `seawall-range-test`, and builds only the programs that they use.
 The parts and their cases are a table in `scripts/check-integration.sh`.
 The daily run and the run before a release have the legs `newest` and `older` instead, with every case in one order on six machines each.
 The aarch64 tests of the helper have a leg of their own, `aarch64`, and so has the domain range, `domain`.
 Each leg with machines passes its distributions as `--distribution` to `range/up.sh` and `seawall-range-test`.
 Twelve machines of 1 GiB in one job come near the 16 GB of the runner.
 Before the split into legs, one job with six machines, the domain range and the builds took 37 minutes in all.
-Before the split of the cases into groups, a passing leg with machines took up to 49 minutes.
+Before the split of the cases, a passing leg with machines took up to 49 minutes.
 The limit of a leg is 60 minutes, and 90 minutes for the undivided legs `newest` and `older`.
-The release builds of a leg run while its machines start.
+The images download while the helper builds, and the release builds of a leg run while its machines start.
 The legs run at the same time, so the wall time stays that of the slowest leg.
 A failed leg cancels the others.
 A final job named `integration` judges every leg, so `scripts/merge.sh` still waits for one name (AGENTS.md rule 8).
@@ -2996,20 +3052,21 @@ Ubuntu 26.04 LTS adds three machines.
 *   **The admin channel.** The cases `signed-plans`, `hardware-keys-only`, `one-call`, `time` and `state-kinds` of `seawall-range-test` read machine state through the QEMU guest agent, so the SSH and sudo fixes cannot cut them off and the machines carry no extra account or sudo rule.
     `hardware-keys-only` also changes the approvers file through it.
     `helper-checksum` changes the helper of a clean machine through it and puts the first file back.
-    The cases `firewall-reload`, `way-in`, `way-in-cut`, `way-in-old` and `check-service` run their scripts through it.
-    `firewall-persist` reboots its machines, runs `systemctl` and replaces its table through it.
+    The cases `firewall-reload-idle`, `firewall-reload-busy`, `firewall-load-tables`, `way-in`, `way-in-cut`, `way-in-old` and `check-service` run their scripts through it.
+    `firewall-persist` reboots its machines and runs `systemctl` through it.
+    `firewall-reads` replaces its table through it.
     `by-hand` runs the commands of `seawall fix manual` through it, and reads and reboots its machines through it.
     `decline` runs those commands through it too.
     `validation` asks about its port, reads the SSH log, reboots its planted machines and puts them back through it.
     `setup` and `feed-service` send their files and run their scripts through it.
     The other cases read state over SSH.
     After a failed case, `seawall-range-test` also reads the state of `apt-daily-upgrade.service` and `unattended-upgrades.service` on the `default` machines through the agent, and prints it.
-    After a failure of `firewall-persist` or `by-hand`, it reads and prints the state of the machine of that case too.
+    After a failure of `firewall-persist`, `firewall-reads` or `by-hand`, it reads and prints the state of the machine of that case too.
     Its socket is `<run folder>/<machine>.qga` on the range host.
     `range/up.sh` adds a `virtio-serial` port `org.qemu.guest_agent.0`, and cloud-init installs `qemu-guest-agent` from the apt snapshot [Assumption A15].
     `crates/range-test/src/agent.rs` speaks the agent's JSON (`guest-exec`, `guest-exec-status`, `guest-file-open`, `guest-file-read`, `guest-file-write`, `guest-file-close`), after a `guest-sync` with a random id.
 *   **The QMP socket.** QEMU answers on `<run folder>/<machine>.qmp` of the range host, and `crates/range-test/src/qmp.rs` speaks its protocol.
-    After a failure, `firewall-persist` and `by-hand` read the state of their machine through it: whether the machine runs, the registers of its processors and the two values of the next point.
+    After a failure, `firewall-persist`, `firewall-reads` and `by-hand` read the state of their machine through it: whether the machine runs, the registers of its processors and the two values of the next point.
     It prints them and decides nothing from them.
     No case resets a machine or starts it again, so a machine that does not come back within 180 seconds of its restart fails the case.
 *   **The values that a reset clears.** OVMF of edk2-stable202511, which the CI runner has, reads two values in RAM at its start: the page count of a memory map at `0x812008` and the number of processors at `0x8120c0`.
@@ -3321,7 +3378,7 @@ A part that is not in this list names its files in its section above.
     By default, it runs only the steps and the Rust tests that the change can affect.
     A pull request does the same, but runs every step when the `integration` workflow runs every part of the range for the change.
     The merge queue runs every step, unless every step passed on the pull request with the same tree.
-*   **`integration` workflow:** the aarch64 helper tests under `qemu-aarch64`, `range/up.sh` with the release builds next to it, one call of `seawall-range-test --export <dir>/fixes-record --out <dir>/signed-plans-record` for each leg with the fix cases, with `--cases` when a pull request leaves some out, and of `seawall-range-test --group restarts` for each leg with the restarts, the step `conform` on the record of the fix cases and the helper calls of `signed-plans`, and `range/down.sh`.
+*   **`integration` workflow:** the aarch64 helper tests under `qemu-aarch64`, `range/up.sh` with the release builds next to it, one call of `seawall-range-test --export <dir>/fixes-record --out <dir>/signed-plans-record` for each leg with the fix cases, and of `seawall-range-test` without these two options for each other leg, with `--cases` in every divided leg, the step `conform` on the record of the fix cases and the helper calls of `signed-plans`, and `range/down.sh`.
     [docs/runs/signed-plans/](../runs/signed-plans/README.md) holds the record and the refusals of one such run.
 *   **Owner decisions:** CIS's answer (O5), and any lowered coverage target with its reason.
 *   **Weekly:** the drift job and the advisory feed job, each opening an issue on failure.

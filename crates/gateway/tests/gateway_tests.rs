@@ -8204,6 +8204,7 @@ fn batch_target(server: &SshServer, pin: &russh::keys::PublicKey) -> gateway::sc
         port: server.port,
         host_key: pin.clone(),
         profile: "baseline".into(),
+        scan_exclude: Vec::new(),
     }
 }
 
@@ -8593,17 +8594,39 @@ fn a_whole_refusal_or_failure_of_the_batch() {
     server.set_reply("inspect batch", failed);
     let error = batch(&server, &key, &batch_reads(), later(30)).unwrap_err();
     assert_eq!(error.reason(), "helper_failed");
+}
 
-    // A cut answer: the entries that came through whole are no result of the batch.
-    let header = protocol::batch::header(1, protocol::batch::EntryStatus::Ok, 5);
-    let cut = Reply {
-        exit: protocol::EXIT_UNKNOWN.try_into().unwrap(),
-        stdout: format!("{header}value\n"),
-        stderr: "seawall-helper: the answer is cut\n".into(),
-    };
-    server.set_reply("inspect batch", cut);
-    let error = batch(&server, &key, &batch_reads(), later(30)).unwrap_err();
-    assert_eq!(error.reason(), "helper_failed");
+/// systemd ends a slow scan with the service, and the answer is then cut. The entries that came through
+/// whole keep their results, and each other read says why it has none. A cut entry is never a value.
+#[test]
+fn a_batch_keeps_the_entries_that_arrived_before_the_service_ended() {
+    use protocol::batch::{EntryStatus, header};
+    let key = random_key();
+    let server = batch_server(&key);
+    let sum = helper_checksum();
+    let first = format!("{}{sum}\n", header(1, EntryStatus::Ok, sum.len()));
+    let second = header(2, EntryStatus::Ok, 8);
+    let detail = "the helper exited 4: seawall-helper: the answer is cut";
+    let failed = Err(ReadError::HelperFailed(detail.into()));
+    for (stdout, whole) in [
+        (format!("{first}{second}disabled\n"), 2),
+        (format!("{first}{second}disab"), 1),
+        // Without the checksum, the gate stops the target with this error.
+        (first[..20].to_string(), 0),
+        (String::new(), 0),
+    ] {
+        let cut = Reply {
+            exit: protocol::EXIT_UNKNOWN.try_into().unwrap(),
+            stdout,
+            stderr: "seawall-helper: the answer is cut\n".into(),
+        };
+        server.set_reply("inspect batch", cut);
+        let results = batch(&server, &key, &batch_reads(), later(30)).unwrap();
+        let mut expected = vec![Ok(sum.clone()), Ok("disabled".to_string())];
+        expected.truncate(whole);
+        expected.resize(batch_reads().len(), failed.clone());
+        assert_eq!(results, expected, "{whole}");
+    }
 }
 
 #[test]

@@ -98,6 +98,8 @@ pub enum ItemKey {
     Read,
     /// The first two fields with this character between them: field 1 alone is not one thing.
     FirstTwoFields(char),
+    /// The last field, such as the path of a line of `scan`. The other fields are those of the item.
+    LastField,
     /// The whole line: no field names it. Lines that are equal are one item.
     Line,
     /// The read, with all the lines that are found as one item.

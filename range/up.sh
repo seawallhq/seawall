@@ -11,7 +11,10 @@
 #                                          a blank.
 #   up.sh [--distribution <d>[,<d>...]] --planted
 #                                          start only the planted machines, of these distributions or of all,
-#                                          for seawall-range-test --group restarts
+#                                          for the cases of seawall-range-test that need no other
+#   up.sh --fetch [--distribution <d>[,<d>...]] [--planted]
+#                                          download the images that the same start without --fetch needs, and
+#                                          start nothing. It needs no helper
 #   up.sh --machine <name>                 start this one machine of the machines file, such as
 #                                          debian-default
 #   up.sh --drift                          start the default machines, each from the newest daily build of its
@@ -135,7 +138,7 @@ die() {
 }
 
 usage() {
-  echo "usage: up.sh [[--distribution <d>[,<d>...]] [--planted] | --machine <name> | --drift | --prepare [--distribution <d>[,<d>...]] | --prepared-key [--distribution <d>[,<d>...]] | --variant <name> <run folder> | --variant-end <run folder>]" >&2
+  echo "usage: up.sh [[--distribution <d>[,<d>...]] [--planted] | --fetch [--distribution <d>[,<d>...]] [--planted] | --machine <name> | --drift | --prepare [--distribution <d>[,<d>...]] | --prepared-key [--distribution <d>[,<d>...]] | --variant <name> <run folder> | --variant-end <run folder>]" >&2
   exit 2
 }
 
@@ -161,6 +164,15 @@ if [ -n "$prepare" ]; then
   shift
   case "$#:${1:-}" in
     0: | 2:--distribution) ;;
+    *) usage ;;
+  esac
+fi
+fetch=""
+if [ "${1:-}" = --fetch ]; then
+  fetch=yes
+  shift
+  case "${1:-}" in
+    '' | --distribution | --planted) ;;
     *) usage ;;
   esac
 fi
@@ -219,7 +231,8 @@ case "$prepared_var" in
   true | require) ;;
   *) die "SEAWALL_RANGE_PREPARED must be true, require or false: $prepared_var" ;;
 esac
-if [ "$mode" != all ] || [ -n "$drift" ] || [ -n "$prepare" ]; then
+# --fetch gets the image also for a prepared disk, which has only what differs from the image.
+if [ "$mode" != all ] || [ -n "$drift" ] || [ -n "$prepare$fetch" ]; then
   prepared_var=""
 elif [ -n "$prepared_var" ] && [ "${SEAWALL_CHECK_ALL:-}" = true ]; then
   [ "$prepared_var" != require ] || die "SEAWALL_RANGE_PREPARED=require does not go with SEAWALL_CHECK_ALL=true"
@@ -576,10 +589,10 @@ check_helper() {
 }
 
 # The helper: the binary that SEAWALL_RANGE_HELPER names, or else the amd64 build of this
-# tree, or for a variant the copy of the running range. A prepared disk gets none. The build is of
-# both architectures, because only that writes helper/SHA256SUMS.
+# tree, or for a variant the copy of the running range. A prepared disk and --fetch need none. The
+# build is of both architectures, because only that writes helper/SHA256SUMS.
 helper=""
-if [ -n "$prepare" ]; then
+if [ -n "$prepare$fetch" ]; then
   :
 elif [ "$mode" != all ]; then
   helper=$run/seawall-helper
@@ -598,7 +611,7 @@ else
     die "the helper build failed"
   helper=$repo/target/helper/seawall-helper-x86_64
 fi
-[ -n "$prepare" ] || check_helper "$helper"
+[ -n "$prepare$fetch" ] || check_helper "$helper"
 
 # small_file <url>: prints a small published file. A stalled call ends after 60 seconds.
 small_file() {
@@ -725,7 +738,7 @@ if [ "$prepare" = key ]; then
   exit 0
 fi
 
-if [ "$mode" = all ]; then
+if [ "$mode" = all ] && [ -z "$fetch" ]; then
   [ ! -e "$run" ] || die "$run exists from an earlier run, live or not: run range/down.sh first"
   [ ! -e "$run.lock" ] || die "$run.lock exists: another start may hold it, remove it only when no other start is running"
   for m in $machines; do
@@ -815,6 +828,8 @@ else
     [ -f "$(image_file "$image")" ] || die "the image file of image.$image is missing"
   done
 fi
+
+[ -z "$fetch" ] || exit 0
 
 # ---------------------------------------------------------------------------------------
 # 3. The run's keys and plant scripts. From the first change to the range on, any failure, HUP,

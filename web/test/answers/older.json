@@ -1,5 +1,6 @@
 {
   "all": true,
+  "fixes": {"answers":0,"older":0,"rows":[]},
   "names": ["app-01","db-01","web-01"],
   "now": 1798105260,
   "percent": 40,

@@ -11,8 +11,9 @@
 //! it.
 //!
 //! The library writes no file and starts no process. It has the socket of [`PageServer`], and it
-//! connects to the gateway: to see that it answers, and to ask `status` of a run that is open in the
-//! record. It sends no other request.
+//! connects to the gateway: to see that it answers, to ask `status` of a run that is open in the record,
+//! and to ask `plan_show` of a plan that waits, that started, or that is kept and open in a page. It sends
+//! no other request.
 //!
 //! See docs/designs/seawall.md, "11. `crates/web/`".
 
@@ -27,6 +28,9 @@ mod caller;
 mod detail;
 #[cfg(test)]
 mod detail_tests;
+mod fixes;
+#[cfg(test)]
+mod fixes_tests;
 mod fold;
 mod follow;
 mod gateway;

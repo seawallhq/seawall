@@ -13,6 +13,7 @@ use checks::{
 };
 
 use checks::tables::range_release;
+use protocol::facts::SCAN_CLASSES;
 
 use common::{
     RELEASES, TODAY,
@@ -1815,6 +1816,158 @@ fn evaluate_reads_that_the_helper_does_not_know() {
     );
 }
 
+/// A value of `scan` with these lines, sorted by class, and this last line. Each `count` line counts
+/// `more` lines of `cut` that did not print.
+fn scan_value(lines: &[&str], (cut, more): (&str, usize), last: &str) -> String {
+    let mut value = String::new();
+    for class in SCAN_CLASSES {
+        let own = lines.iter().filter(|l| l.split(' ').next() == Some(class));
+        let own: Vec<&&str> = own.collect();
+        for line in &own {
+            value += &format!("{line}\n");
+        }
+        let count = own.len() + if class == cut { more } else { 0 };
+        value += &format!("count {class} {count}\n");
+        value += &format!("sha256 {class} {}\n", "0a".repeat(32));
+    }
+    value + last
+}
+
+/// Only a complete scan that shows every line of the class, and that has an answer for each of them,
+/// gives `clean`. A line that arrived gives a finding in any case, and says when it can lack items.
+#[test]
+fn evaluate_scans() {
+    const MODIFIED: &str = "setuid 4755 root root passwd modified /usr/bin/a";
+    const VERIFIED: &str = "setuid 4755 root root passwd verified /usr/bin/b";
+    const UNKNOWN: &str = "setuid 4755 root root none unknown /usr/local/bin/c";
+    const UNOWNED: &str = "unowned 4243 4243 /srv/d";
+    const UNRESOLVED: &str = "unresolved 5000 5000 /srv/e";
+    const WRITABLE: &str = "world_writable 0666 root root /srv/f";
+    let state = ("setuid", "any_line = { 5 = { equals = \"modified\" } }");
+    let package = ("setuid", "any_line = { 4 = { equals = \"none\" } }");
+    let unowned = ("unowned", "not_empty = true");
+    let writable = ("world_writable", "not_empty = true");
+    let (none, whole, late) = (("", 0), "complete", "incomplete deadline");
+    let finding = |key: &str, fields: &[&str], failed| {
+        (State::Finding, None, vec![item(key, fields)], failed)
+    };
+    let modified = |failed| {
+        let fields = ["4755", "root", "root", "passwd", "modified"];
+        finding("/usr/bin/a", &fields, failed)
+    };
+    let four = |failed| finding("/srv/d", &["4243", "4243"], failed);
+    let clean = (State::Clean, None, Vec::new(), false);
+    let open = (
+        State::NotChecked,
+        Some("scan_incomplete"),
+        Vec::new(),
+        false,
+    );
+    let lookup = (
+        State::CheckFailed,
+        Some("owner_lookup_failed"),
+        Vec::new(),
+        false,
+    );
+    for ((class, condition), lines, cut, last, wanted) in [
+        (writable, &[][..], none, whole, clean.clone()),
+        (writable, &[], none, late, open.clone()),
+        (
+            writable,
+            &[WRITABLE],
+            none,
+            whole,
+            finding("/srv/f", &["0666", "root", "root"], false),
+        ),
+        (
+            writable,
+            &[WRITABLE],
+            none,
+            "incomplete output_limit",
+            finding("/srv/f", &["0666", "root", "root"], true),
+        ),
+        // The lines of another class say nothing about this one.
+        (
+            writable,
+            &[MODIFIED, UNRESOLVED],
+            ("setuid", 9),
+            whole,
+            clean.clone(),
+        ),
+        (unowned, &[], none, whole, clean.clone()),
+        (unowned, &[UNOWNED], none, whole, four(false)),
+        (unowned, &[UNRESOLVED], none, whole, lookup.clone()),
+        (unowned, &[UNRESOLVED], none, late, lookup.clone()),
+        // The lines of `unresolved` can all be among those that did not print.
+        (unowned, &[], ("unresolved", 1), whole, lookup),
+        (unowned, &[UNOWNED, UNRESOLVED], none, whole, four(true)),
+        (state, &[VERIFIED], none, whole, clean.clone()),
+        (state, &[VERIFIED], ("setuid", 1), whole, open.clone()),
+        (state, &[MODIFIED], none, whole, modified(false)),
+        (
+            state,
+            &[MODIFIED, VERIFIED],
+            ("setuid", 1),
+            whole,
+            modified(true),
+        ),
+        // A file that nobody compared can be a changed one.
+        (state, &[VERIFIED, UNKNOWN], none, whole, open),
+        (state, &[MODIFIED, UNKNOWN], none, whole, modified(true)),
+        // The package of such a file is known.
+        (
+            package,
+            &[UNKNOWN],
+            none,
+            whole,
+            finding(
+                "/usr/local/bin/c",
+                &["4755", "root", "root", "none", "unknown"],
+                false,
+            ),
+        ),
+        (package, &[VERIFIED], none, whole, clean),
+    ] {
+        let read = format!(
+            "{{ fact = \"scan\", scan_class = \"{class}\", finding_when = {{ {condition} }} }}"
+        );
+        let check = one_check(&ssh_check("c", "", &[&read]), "c");
+        let value = scan_value(lines, cut, last);
+        assert!(Fact::Scan.can_print(&value), "{value}");
+        let reads = [(key(Fact::Scan, &[]), complete(&value))];
+        let e = evaluate(&check, Some("debian 13"), &reads, &[]);
+        let got = (e.state, e.reason.as_deref(), e.items, e.read_failed);
+        assert_eq!(got, wanted, "{class} {condition}: {lines:?} {cut:?} {last}");
+    }
+}
+
+/// A read that failed wins over a scan that is not complete, and a finding of another read shows
+/// that the scan is missing.
+#[test]
+fn evaluate_a_scan_beside_another_read() {
+    let scan = "{ fact = \"scan\", scan_class = \"unread\", finding_when = { not_empty = true } }";
+    let check = one_check(&ssh_check("c", "", &[scan, PASSWORD]), "c");
+    let late = scan_value(&[], ("", 0), "incomplete deadline");
+    for (password, wanted) in [
+        (
+            complete("disabled"),
+            (State::NotChecked, Some("scan_incomplete"), false),
+        ),
+        (
+            failed("read_failed"),
+            (State::CheckFailed, Some("read_failed"), false),
+        ),
+        (complete("enabled"), (State::Finding, None, true)),
+    ] {
+        let reads = [
+            (key(Fact::Scan, &[]), complete(&late)),
+            (key(Fact::SshPasswordLogin, &[]), password),
+        ];
+        let e = evaluate(&check, Some("debian 13"), &reads, &[]);
+        assert_eq!((e.state, e.reason.as_deref(), e.read_failed), wanted);
+    }
+}
+
 /// The keys that an item of each built-in check can have.
 #[test]
 fn items_of_the_built_in_checks() {
@@ -1898,6 +2051,25 @@ fn items_of_a_line_with_fields() {
             assert!(!check.can_have_item(Some(key)), "{fact} {key:?}");
         }
         assert!(!check.can_have_item(None), "{fact}");
+    }
+}
+
+/// An item of `scan` has the path as its key: the last field of the line.
+#[test]
+fn items_of_a_scan() {
+    for (class, condition) in [
+        ("unowned", "not_empty = true"),
+        ("setuid", "any_line = { 4 = { equals = \"none\" } }"),
+    ] {
+        let read = format!(
+            "{{ fact = \"scan\", scan_class = \"{class}\", finding_when = {{ {condition} }} }}"
+        );
+        let check = one_check(&ssh_check("c", "", &[&read]), "c");
+        assert!(check.can_have_item(Some("/srv/a\\040b")), "{class}");
+        for key in ["4755", "a", "/a b", "scan", class, ""] {
+            assert!(!check.can_have_item(Some(key)), "{class} {key:?}");
+        }
+        assert!(!check.can_have_item(None), "{class}");
     }
 }
 

@@ -250,7 +250,8 @@ The helper has six modes:
     A fact's argument forms never change, and a new form needs a new fact name, so a previous helper that has `inspect batch` never refuses a whole batch for an argument that a later helper accepts.
     A helper from before `inspect batch` refuses the whole call with exit 64 and `seawall-helper: unknown fact`, and the caller then reads each fact with its own `inspect` call.
     The helper then reads the facts in order and prints, for each, a header line `#seawall <index> <status> <length>`, that many bytes and a line feed.
-    The status is `0`, `1` or `64`, as for a single `inspect`, or `skipped` for an entry not started within 280 seconds of the checks.
+    The status is `0`, `1` or `64`, as for a single `inspect`, or `skipped` for an entry not started within 400 seconds of the checks, or within 120 seconds when a `scan` comes after it.
+    The helper sends each entry before it starts the next one.
     The bytes are the value or the stderr line of a single `inspect`, without its line feed.
     It changes nothing, as `inspect` does.
     [check_library.md](check_library.md), "Batched reads", gives the reasons.
@@ -310,7 +311,7 @@ The service of the account fix runs as root, the one of the SSH fix as root with
     So the gateway takes a cut answer for `helper_failed` and the executor for `no_result`, never for a result.
 *   The service runs a whole request to its end, also when the connection breaks.
     It runs nothing for a request that is not whole after 10 seconds or is over a limit.
-*   systemd ends an instance after 5 minutes and takes at most 16 calls at a time on `check.sock`, 64 on each of the four sockets behind it and 8 on each fix socket.
+*   systemd ends an instance after 5 minutes, and one of the check service after 440 seconds, and takes at most 16 calls at a time on `check.sock`, 64 on each of the four sockets behind it and 8 on each fix socket.
     systemd counts a call until its service has ended, so the inner sockets need more room than the 16 calls that can run.
     No number of connections closes a socket for good (`TriggerLimitIntervalSec=0`).
 *   Each call leaves a `call` line and an `exit` line in the journal, with the uid and the words.
@@ -508,8 +509,8 @@ seawall-read -> check.sock -> seawall-check@       user seawall-check, no capabi
     A difference gives `sandbox_missing: <what>` and exit 1.
 *   An inner call uses the frames of the way in.
     An answer with no last frame makes the fact unreadable.
-    A call that reads a file or a folder gets at most 10 seconds, and every inner call ends with the 280 seconds of the batch.
-    So an `sshd` or an `nft` that hangs can use up the batch: its fact is then unreadable, and the facts after it are skipped.
+    A call that reads a file or a folder gets at most 10 seconds, and every inner call ends with the 400 seconds of the batch, or with 120 seconds when a `scan` comes after its fact.
+    So an `sshd` or an `nft` that hangs can use up that time: its fact is then unreadable, and the facts after it are skipped, except the `scan`.
     An answer has at most 4 MiB, and one of the firewall reader at most 64 MiB.
 *   `seawall-helper inspect` as root uses none of these services.
     The range case `check-service` compares its values with those of the check service, and runs an attack program in each service, also in those of the SSH fix and the firewall fix, against the table of [docs/threat-model.md](../threat-model.md).
@@ -871,6 +872,7 @@ A failed read is `check_failed` with the reason `read_failed`, a read that ended
 `boot-os-supported` adds two reasons of `check_failed`: `release_unknown` for a Debian or Ubuntu release that its table does not have, and `clock_too_early` when the day of the tool's machine is before the day on which the table was read.
 A read whose fact, or the id in its argument, the helper on the target does not know fails with `helper_too_old`.
 A check whose failed reads all have that reason, and that is not a finding, is `not_checked` with `helper_too_old`.
+So is a check whose `scan` is not whole, with `scan_incomplete` ([check_library.md](check_library.md), "The scan").
 A target whose `os_release` read failed, or gave a value of another form, has no known distribution: each check is `check_failed` with `no_distribution`.
 A check whose required check (`requires`) is not `clean` is `not_checked` with `requirement_not_met`.
 A finding has items: one for each account, port, package or unit of the finding.
@@ -1093,6 +1095,7 @@ The other built-in checks are in [check_library_catalogue.md](check_library_cata
 *   **Scope file.** The scope file is TOML of at most 1 MiB, with a list of `[[target]]` tables, an optional list of `[[domain]]` tables and no other key.
     [domain_assessment.md](domain_assessment.md), "Scope file", gives the rules of a `[[domain]]` table, and `domain_add`, `domain_prove`, `discover` and `domain_daily` read the domains.
     Each target has `name` (`^[a-z0-9][a-z0-9.-]{0,62}$`), `host` (a DNS name or an IP address), `port` (default 22) and `host_key`, one OpenSSH public key line of type `ssh-ed25519`.
+    The optional `scan_exclude` lists 0 to 16 absolute paths that the `scan` of the target leaves out ([check_library.md](check_library.md), "The scan").
     An unknown key, a duplicate name, a bad value or another host-key type makes the whole file invalid.
 *   **`scope_check`.** `{"op":"scope_check"}` checks every target of the scope file, one after the other in file order, and `{"op":"scope_check","target":"<name>"}` checks one.
     A `target` that is not a string is `malformed_request`.
@@ -1128,8 +1131,9 @@ The other built-in checks are in [check_library_catalogue.md](check_library_cata
         A line without the field does not say whether the target answered.
         A socket that cannot be reached makes the helper exit 1, which the record shows as `cannot_read` with the path of the socket.
         An answer that is cut makes it exit 4, which is `helper_failed`.
+        In a batch, the entries that came through whole keep their results.
         So is the exit 127 of the login shell when the helper is missing.
-        The state of a check adds its own reasons, given in "Check files": `read_failed`, `cannot_tell`, `deadline`, `unexpected_value`, `no_distribution`, `release_unknown` and `clock_too_early` for `check_failed`, and `requirement_not_met` and `helper_too_old` for `not_checked`.
+        The state of a check adds its own reasons, given in "Check files": `read_failed`, `cannot_tell`, `deadline`, `unexpected_value`, `no_distribution`, `release_unknown`, `clock_too_early` and, for a `scan`, `owner_lookup_failed` for `check_failed`, and `requirement_not_met`, `helper_too_old` and `scan_incomplete` for `not_checked`.
         A one-line value that the fact does not allow is `unexpected_value`, not `helper_failed`.
     *   When a record write fails, the response is `record_failed`, and the remaining targets are not checked.
 *   **`check`.** `{"op":"check"}` starts a run of the checks against every target of the scope file, one after the other in file order, and `{"op":"check","target":"<name>"}` against one.
@@ -1145,7 +1149,7 @@ The other built-in checks are in [check_library_catalogue.md](check_library_cata
         One key and one runtime serve the whole run, and the SSH calls run with no record lock held.
         A scope file with no target writes `started` and `complete` at once.
     *   Each target gets one connection and one `inspect batch` call ("The helper"), which ends at the target's deadline: `check_deadline_seconds` of the configuration file, 900 by default, from the start of the target.
-        The batch holds `helper_checksum`, then `os_release`, then each distinct read of the target's checks and of the checks they require, in check-id order and then read order.
+        The batch holds `helper_checksum`, then `os_release`, then each distinct read of the target's checks and of the checks they require, in check-id order and then read order, with the `scan` last.
         The gate decides from the first entry, with the function that `scope_check` uses, before any other value is used.
         When the host key and the helper checksum match, the gateway writes no line for the gate.
         A `host_key_mismatch` or a `helper_checksum_mismatch` writes the same `refusal` line as `scope_check`.
@@ -1170,6 +1174,7 @@ The other built-in checks are in [check_library_catalogue.md](check_library_cata
         `reads` holds the `seq` of the `read` lines of `os_release` and of the check's reads.
         `items` holds the items of a finding, and is empty for any other state.
         Each result is `{"fact":<fact>,"argument":<argument or null>,"value":<value or null>}`, one for each read of the check in read order.
+        The entry of a `scan` adds the object `scan`, which says whether the scan was whole ([check_library.md](check_library.md), "The scan").
         A value over 16 KiB has `value_head`, `bytes` and `sha256` in place of `value`, as on a `read` line.
         The state and the items come from the whole value.
         A failed read adds `read_reason`, the reason of the read, such as `cannot_read` or `deadline`, and `detail`, the first stderr line or the error text, cut at 4 KiB.
@@ -1184,7 +1189,8 @@ The other built-in checks are in [check_library_catalogue.md](check_library_cata
         Each remaining read of the target fails, with that reason as its `read_reason` and the detail "not tried after an unreachable read", "not tried after a refused sign-in" or "not tried after a host key mismatch".
         A cut-off at `os_release` keeps that detail, and every check is `check_failed` with `no_distribution`.
         After it, a check with a read not tried is `check_failed` with `read_failed`, unless another read is a finding.
-        `fix_plan` runs one check and the checks that it requires, which have at most 12 reads in total ([check_library.md](check_library.md), "Check format"), so it takes at most 14 calls and 420 seconds.
+        `fix_plan` runs one check and the checks that it requires, which have at most 12 reads in total ([check_library.md](check_library.md), "Check format"), so it takes at most 14 calls.
+        Each call has 30 seconds, and the one of `scan` 270, so all calls end within 660 seconds.
         Its check lines have no `profile` and no `reads`.
         `crates/gateway/src/limits.rs` holds this bound, the size of a page and the longest response line, and the command line uses them.
         They follow from the limits of one check, so a new check raises none of them, and a test holds the built-in library to them.
@@ -1540,6 +1546,7 @@ A hardware key there stops only the theft of the key.
     A `clean` line shows that.
     A `finding` line shows it for a missing item, and only when no read of the check failed, because a value that broke off can hide an item.
     A value that the check cannot use (`unexpected_value`) is a failed read too, also when the target sent it without an error, so `Evaluation::read_failed` of the library decides this and not the `read_reason` of the results.
+    Neither line shows it for a file that the `scan` left out ([check_library.md](check_library.md), "The scan").
     The host key of the target must be the one in the declined block.
     An `intent` line of the same step with the same first word on the target ends the `not_changed_by_seawall` entries of the finding, because Seawall can then have changed that setting.
     `declined_before` still gives the decline, because the `intent` line comes before the step, which can fail with nothing changed.
@@ -1784,13 +1791,13 @@ The range host gets the package lists of the dated snapshot once for all machine
 Each machine also has an admin channel: the QEMU guest agent, on a Unix socket of the range host, through which the cases `signed-plans`, `hardware-keys-only`, `one-call`, `time` and `state-kinds` of the Rust range test read machine state without SSH, so that no SSH or sudo fix cuts them off.
 `hardware-keys-only` also changes the approvers file through it.
 `helper-checksum` changes the helper of a clean machine through it and puts the first file back.
-The cases `firewall-reload`, `way-in`, `way-in-cut`, `way-in-old` and `check-service` run their scripts through it.
-`firewall-persist` restarts its machines, runs `systemctl` and changes a table through it.
+The cases `firewall-reload-idle`, `firewall-reload-busy`, `firewall-load-tables`, `way-in`, `way-in-cut`, `way-in-old` and `check-service` run their scripts through it.
+`firewall-persist` restarts its machines and runs `systemctl` through it, and `firewall-reads` changes a table through it.
 `by-hand` runs the commands of `seawall fix manual` through it, and reads and reboots its machines through it.
 `decline` runs those commands through it too.
 `validation` asks about its port, reads the SSH log, reboots its planted machines and puts them back through it.
 `setup` and `feed-service` send their files and run their scripts through it.
-After a failure, `firewall-persist` and `by-hand` also read the state of their machine through it.
+After a failure, `firewall-persist`, `firewall-reads` and `by-hand` also read the state of their machine through it.
 After a failed case, the range test also reads the state of the apt jobs of the `default` machines through it.
 The other cases read state over SSH, as the tool does.
 [range/README.md](../../range/README.md) describes the range host, the scripts and what is planted where.
@@ -1801,16 +1808,16 @@ The `integration` workflow, `.github/workflows/integration.yml`, adds that rule 
 A pull request runs only the parts of the range that its change can affect, and none for a change of the light paths of AGENTS.md.
 `xtask range-plan` picks the parts, and a file that no rule names picks every part but the domain range, which has a rule of its own.
 It runs on every pull request and in the merge queue, and not on `main`, because the merge queue tests the commit that `main` moves to.
-Four legs with virtual machines run at the same time, two with Debian 13 and Ubuntu 24.04 and two with Debian 12 and Ubuntu 22.04.
-Of each two, one runs the cases that restart a machine, reload its firewall or cut its way in, on the planted machines only, and the other runs every other case.
-So no case of one leg runs after a case of the other, and a fault that needs such an order shows only in the workflow `daily`.
+Eight legs with virtual machines run at the same time, four with Debian 13 and Ubuntu 24.04 and four with Debian 12 and Ubuntu 22.04.
+Each four divide the cases, and a leg whose cases need only the planted machines starts no other.
+So no case of one leg runs after a case of another, and a fault that needs such an order shows only in the workflow `daily`.
 Another leg runs the aarch64 tests of the helper, which need no virtual machine.
 One more leg runs the domain range, a set of containers that needs no virtual machine ([domain_assessment.md](domain_assessment.md), "Test range for domain assessment"), when a file changed that the domain range can read.
 A clean rebase of a pull request whose legs passed does not run them again.
 The merge queue runs every case on the merged tree.
 It takes the pass of the pull request instead only when every case ran there on exactly the same tree, less than 24 hours ago.
-The job `check` of the workflow `ci` follows the same rule.
-On a pull request, `check` asks for the plan of the range too, and runs every step when every part of the range runs.
+The workflow `ci` follows the same rule: its job `pass` looks for the pass of the pull request, and its job `check` accepts it.
+On a pull request, the jobs of `ci` ask for the plan of the range too, and run every step when every part of the range runs.
 So a change that needs every part can give the merge queue both passes.
 Without a merge queue, a pull request runs every leg.
 The last job, `integration`, reports for every pull request and every entry of the merge queue, and fails unless each leg of the plan ran and passed or the workflow has a reason to skip them.
@@ -2039,6 +2046,7 @@ Crate order, each depending only on those before it: `evidence`.
 *   `CONTRIBUTING.md` (Create): contribution terms.
 *   `deny.toml` (Create): allowed licenses.
 *   `.github/workflows/ci.yml` (Create): runs `scripts/check.sh` (build, unit tests and lint) on pull requests, in the merge queue and on pushes to `main`, on a GitHub-hosted runner, with sccache on the GitHub Actions cache.
+    On a pull request and in the merge queue, five jobs run one part of the steps each, and the job `check` fails when a step or a Rust test ran in no part or a test ran in two (`scripts/check-parts.sh`).
     A pull request runs only the steps and the Rust tests that the change can affect.
     When the change needs every part of the test range, the pull request runs everything, so that the merge queue can take its pass for both workflows.
     The merge queue runs everything that did not already pass on the same tree, and a push to `main` only compiles, to fill the cache.
@@ -2070,19 +2078,22 @@ Crate order, each depending only on those before it: `evidence`.
     `src/session.ts` is the page's half of the contract with the server.
     It exchanges the code in the address for a key, and asks for the user, the role and the list of servers.
     `src/state.ts` keeps the last answer and waits for news.
-    `src/detail.ts` keeps the answer about the one server or problem on the screen.
+    `src/detail.ts` keeps the answer about the one server, problem or fix on the screen.
     It drops an answer that comes too late, and shows no state while the list has a trouble.
     After an answer with a trouble, it asks again by itself, because the list can stay the same when the record is whole again.
     It also asks again after a minute, because a check gets old by the clock alone and the list can stay the same then too.
     `src/list.ts` keeps the selected row, the search, the filter and the place in the list in memory, so the way back ends on the same row.
     While the list has a trouble, the filter does not apply, because the rows that stay show their state.
     `src/keys.ts` holds the one table of keys, and no key changes a server.
-    `src/server.tsx` and `src/problem.tsx` are these two screens, with the addresses `#/server/<name>` and `#/problem/<name>/<check>`.
+    `src/fixes.tsx` is the list of fixes and the screen of one fix, with the addresses `#/fixes` and `#/fix/<plan id>`.
+    `src/panel.tsx` has its two panels, which say what an approver does in the terminal, and neither shows a command that approves.
+    `src/fixstage.ts` turns the state of a fix into shapes, as a pure function.
+    `src/server.tsx` and `src/problem.tsx` are the screens of one server and of one problem, with the addresses `#/server/<name>` and `#/problem/<name>/<check>`.
     `src/lane.ts` turns the past of a server into shapes, as a pure function.
     `src/record.ts` keeps the answer about the lines of the record, and drops the lines after two questions without an answer.
     `src/lines.tsx` is the screen of the record, with the address `#/record` for the newest lines and `#/record/<seq>` for the lines before that one.
     The page shows the commands for an export and an anchor as text to copy, and runs none.
-    The page computes no state, so a rule about a state is in Rust only.
+    The page computes no state, except that a waiting plan expires by the clock, so every other rule about a state is in Rust only.
     `test/serve.mjs` serves a build with saved answers and the content policy of the real server, for the tests and for a person.
 *   `crates/record-trace/` (Create): `seawall-record-trace`, a build-time program that converts the record of a run, and the helper calls of the `signed-plans` range case, into traces for `everystate conform`.
     It does not ship.
@@ -2264,7 +2275,7 @@ Crate order, each depending only on those before it: `evidence`.
     Another record at the path (an empty folder, an older copy, a foreign record): no operation writes to it, also not in the middle of a run or a fix, and the gateway goes on when the right folder is back.
     A last record file that cannot be written ends the start.
     The import of security data: the cases of [check_library_advisories.md](check_library_advisories.md), "Testing".
-    The batch read of `read.rs` against the test SSH server: values, limits, framing, the old-helper fallback and its channel timeout, the deadline, a channel open that the target never answers, the channel timeout and a channel that closes with no exit status.
+    The batch read of `read.rs` against the test SSH server: values, limits, framing, the old-helper fallback and its channel timeout, the deadline, a helper that exits 4 after whole entries, a channel open that the target never answers, the channel timeout and a channel that closes with no exit status.
     A command run whose channel open gets no answer is not started.
 
 #### 6. `crates/executor/`
@@ -2407,7 +2418,7 @@ Crate order, each depending only on those before it: `evidence`.
     *   `fix plan <target> <check> [<argument>]` sends `{"op":"fix_plan","target","check","argument"}`, with `argument` null when it is left out.
         A finding is one target, one check id and one argument, the three fields of `fix_plan`.
         Its argument is the `key` of an item of the finding in `seawall check --json`, left out when the key is the name of the fact.
-        The read has a timeout of 600 seconds: one check and the checks that it requires take at most 14 calls of 30 seconds, 420 seconds, and the rest is margin.
+        The read has a timeout of 720 seconds: one check and the checks that it requires take at most 13 calls of 30 seconds and a `scan` of 270 seconds, 660 seconds, and the rest is margin.
         An accepted response has a `fingerprint`, `lines` in the form of `check`, and `plan` with a string `plan_id`, `check`, `step` and `expires`, a string or null `argument`, `params` an array of strings, a bool `reachability_affecting`, `guard_delay` an integer or null, and `health` an array of objects with a string `health` and a string or null `argument`.
         The command makes the checks of `fix approve` on the plan block, which must also name the target of the command line.
         A block that fails one is `bad_response` or `recipe_mismatch`: the command prints the check lines and no fix card, and `detail` has the plan id, because the plan stays pending and keeps the target busy.
@@ -2688,7 +2699,7 @@ Crate order, each depending only on those before it: `evidence`.
 
 The page: the small server behind `seawall web`, and the data for it.
 The server shows who the person is, the role, and each server of the scope file with its state and its lane.
-It also shows one server or one problem with the line of the record behind each fact, and the lines of the record itself.
+It also shows one server, one problem or one fix with the line of the record behind each fact, the list of the fixes, and the lines of the record itself.
 The data is a library that reads the record itself, checks every line and folds the lines into states.
 `Source` has no thread, socket or timer of its own that outlives a call: its caller calls `Source::advance` again and again, with a pause of 500 ms when there is nothing to do.
 
@@ -2717,11 +2728,12 @@ The data is a library that reads the record itself, checks every line and folds 
         Several such processes together can still fill it, and the page then loads some seconds late.
         A longer queue only delays the drops.
     *   The routes.
-        The files of the page, `POST /api/session`, `GET /api/state`, `GET /api/server/<name>`, `GET /api/record`, `POST /api/record/check` and `POST /api/end`.
+        The files of the page, `POST /api/session`, `GET /api/state`, `GET /api/server/<name>`, `GET /api/fix/<plan id>`, `GET /api/record`, `POST /api/record/check` and `POST /api/end`.
         There is none for approve, undo, decline, stop or resume.
         `GET /api/state` gives the whole list, and `GET /api/state?since=<version>` waits up to 25 seconds and gives the servers that changed.
         `GET /api/server/<name>` gives one server, and `?check=<id>` adds one check on it.
         The name must be in the scope file, and the check in the library or in the record, or the answer is a 404.
+        `GET /api/fix/<plan id>` gives one fix, or a 404 when the record does not have the plan.
         `GET /api/record` gives the newest 100 lines of the record, and `?before=<seq>` the 100 lines before that one.
         `POST /api/record/check` reads the whole record again, and changes nothing in it.
         No other route and no other query exists.
@@ -2736,7 +2748,7 @@ The data is a library that reads the record itself, checks every line and folds 
     It gives a key of 256 random bits.
     The program keeps only the SHA-256 of both.
     There is one session, and it ends 8 hours after the last action of the person, 12 hours after its start, with `/api/end`, with a new code and with the program.
-    A request that waits for news, or asks about one server or the lines of the record, is no action, so an open tab does not make the session longer.
+    A request that waits for news, or asks about one server, one fix or the lines of the record, is no action, so an open tab does not make the session longer.
     A new check of the record is one, because only a person asks for it.
     The end of the session wakes the waiting requests, and they get a 403.
     A second use of a code ends the session and tells the terminal, also when the session has ended before.
@@ -2880,6 +2892,12 @@ The data is a library that reads the record itself, checks every line and folds 
         A value counts only when its `read` line is of the same run and the same server.
         A line without `reads`, such as one of a re-test, gives the values of its own `results`.
         An answer has at most 20 values, each with at most 40 lines and 2,000 characters.
+*   `crates/web/src/fixes.rs` (Create): the fixes of the list and the answer about one fix, as pure functions of the same input.
+    The record decides the state, and the gateway only confirms that a plan waits, that a fix runs, or that it still holds a kept fix.
+    A fix whose end is not in the record is never shown as kept or undone, also when the gateway knows the end.
+    The answer then says only what a person can still do.
+    The list always has each fix that waits, runs or has no known end, and the newest 100 others.
+    The fold holds no person, no result of a health check and no reason, so the answer names the lines to read again.
 *   `crates/web/src/record.rs` (Create): the answer with 100 lines of the record, their fingerprints, and whether the record is whole.
     While older lines are unread, the checked lines have a hole, so the answer goes back only to the first line of the newest part.
     With a trouble, no line has a state or a mark, because both say something about a server.
@@ -2899,15 +2917,15 @@ The data is a library that reads the record itself, checks every line and folds 
     A second function splits a value into lines first, with the limits of `detail.rs`.
 *   `crates/web/src/follow.rs` (Create): one thread that owns the `Source`, one that asks the gateway, and the list that both make.
     A request for the list reads only the finished list, so it never waits for the disk or the gateway.
-    A request about one server or the lines of the record, or for a new check, puts a question into a channel with 8 places and waits at most 5 seconds.
+    A request about one server, one fix or the lines of the record, or for a new check, puts a question into a channel with 8 places and waits at most 5 seconds.
     A question about the record needs no scope file, so a wrong scope file does not hide the lines.
     The first thread answers at most one question between two looks at the record, so questions never stop the following of the record.
     The list is made again at most 4 times a second when a line comes, and once a minute because a clean server gets old without a line.
     The scope file is read every 5 seconds.
     Each server keeps the version of its last change, and a version holds a random part of the start of the program, so a page from an earlier start gets the whole list.
     When the first thread has not looked for 30 seconds, the answer is a trouble and no state.
-*   `crates/web/src/gateway.rs` (Create): the two questions to the gateway.
-    Every 5 seconds the program connects without blocking and closes the connection.
+*   `crates/web/src/gateway.rs` (Create): the three questions to the gateway.
+    Every 5 seconds the program connects without blocking, asks about the plans and closes the connection.
     After two failures in a row, the page says that Seawall does not answer, with the time of the last success.
     A gateway that takes connections and never answers is not seen.
     When the record has a run without an end line, and the user has a role, the program asks `status` for that run.
@@ -2915,7 +2933,14 @@ The data is a library that reads the record itself, checks every line and folds 
     An ended run costs the gateway a read of the whole record, which can take longer than the 2 seconds that one look waits.
     The question then stays open, and a later look reads its answer, so the program never has two questions open.
     A question that is lost, because the connection closed or no answer came after 120 looks, is asked again after about a minute, and then after twice as long each time, up to an hour.
-    Without a role it does not ask, because the gateway writes a line for that refusal.
+    On the first connection of each look, it sends `plan_show` for the plans that wait or started, and for the kept fixes that a page has open.
+    It goes on with a kept fix while the gateway names an undo that the record does not have.
+    One look asks about at most 100 plans and takes at most 2 seconds for all of them.
+    The plans that started come first, then those that a page has open, and a plan that was not asked about has no answer.
+    The gateway and the record do not change at the same moment.
+    So three answers need a second look that says the same: that the gateway does not have the plan, that a started fix has an end, and that a kept fix has an undo.
+    After two looks without an answer, nothing is known about the plan.
+    Without a role it asks neither question, because the gateway writes a line for that refusal.
 *   `crates/web/src/plans.rs` (Create): the plans, with one state from the last line that sets one.
     A plan starts with its `check` line of `fix_plan`, or with its apply intent when that line is missing.
     An outcome with a state that the fold does not know for its action is unknown.
@@ -2932,6 +2957,7 @@ The data is a library that reads the record itself, checks every line and folds 
 *   `crates/web/src/list_tests.rs` (Create): the tests from record lines to the answer about the servers.
     They also write the saved answers in `web/test/answers/` and compare them, so the tests of the page begin at the record.
 *   `crates/web/src/detail_tests.rs` (Create): each case of a check on a server, and a walk over a whole answer that looks up the line of each fact in the record.
+*   `crates/web/src/fixes_tests.rs` (Create): each state of a fix with each answer of the gateway, and the saved answers about the fixes.
 *   `crates/web/tests/by_hand.rs` (Create): the time to check 1 GB, and the comparison with `report` on a record of the test range.
 
 The first states of a record of 1 GB must be there within 10 seconds on a machine with 8 cores.
@@ -2964,7 +2990,8 @@ When a quiet machine with 8 cores misses the limit, a saved point to start from 
     One test opens the built page in the installed Google Chrome, under the content policy of the real server.
     It fails when a text of a server becomes markup, a link or a request, when the policy refuses something, when 200 servers need more than 4,000 elements, when a change of one server draws another row, or when a broken record leaves a state on the page.
     It also walks through the list with keys only, and fails when a key does the wrong thing, when the focus is lost, or when one step of the selection changes more than 4 elements.
-    It opens the screens of one server, of one problem and of the record too.
+    It opens the screens of one server, of one problem, of the fixes and of the record too.
+    It fails when a screen of a fix shows a command that approves, or when an old state stays on the page after another program took the port.
     The step prints the SHA-256 of each file, so a person can compare a CI run on Linux with a build on macOS.
     Without Node.js or Chrome, `scripts/check.sh` fails before its first step.
 *   **Page server**: the tests of `crates/web` send each route a request with each wrong `Host`, `Origin`, `Sec-Fetch-Site`, code and key.

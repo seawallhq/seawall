@@ -2,7 +2,10 @@
 
 use std::collections::BTreeMap;
 use std::fs;
+use std::io::{BufRead, BufReader, Write};
+use std::os::unix::net::UnixListener;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -14,6 +17,7 @@ use protocol::plan_block::{format_utc, parse_utc};
 use serde_json::{Value, json};
 
 use crate::detail::{Needs, Question, detail};
+use crate::fixes_tests::every_state;
 use crate::fold::Fold;
 use crate::follow::{Ask, Follow, Paths, unix_now};
 use crate::list::{Hidden, List, Live, Progress, Silence, hidden, shown};
@@ -136,7 +140,7 @@ impl Record {
         shown(&self.view(whole), &self.scope, &library, live, now)
     }
 
-    fn view(&self, whole: bool) -> View<'_> {
+    pub(crate) fn view(&self, whole: bool) -> View<'_> {
         View {
             fold: &self.fold,
             whole,
@@ -1190,6 +1194,81 @@ fn the_list_follows_the_files() {
     );
 }
 
+/// The gateway is never asked about a kept fix that a page opened, so its undo command never comes. Or the
+/// fix stays kept in the page or in the list after the gateway undid it and could not write that.
+#[test]
+fn an_opened_kept_fix_gets_its_undo_command() {
+    let dir = TempDir::new();
+    let paths = Paths {
+        record: dir.record(),
+        scope: dir.0.join("scope.toml"),
+        socket: dir.0.join("socket"),
+    };
+    fs::create_dir(dir.record()).unwrap();
+    fs::write(&paths.scope, scope_text(&["a"])).unwrap();
+    let mut writer = Writer::open(dir.record(), 1 << 20).unwrap();
+    let id = "p0000000000000001";
+    let at = time(unix_now() - HOUR);
+    let line = |kind, state| event(&at, kind, "apply", id, Some("a"), json!({}), state);
+    append(
+        &mut writer,
+        &[
+            planned(&at, id, "a"),
+            line(Kind::Intent, None),
+            line(Kind::Outcome, Some(State::Applied)),
+        ],
+    );
+    let listener = UnixListener::bind(&paths.socket).unwrap();
+    let undone = Arc::new(AtomicBool::new(false));
+    let is_undone = Arc::clone(&undone);
+    // It ends with the test program.
+    thread::spawn(move || {
+        for stream in listener.incoming() {
+            let mut stream = stream.unwrap();
+            let lines = BufReader::new(stream.try_clone().unwrap()).lines();
+            for line in lines.map_while(Result::ok) {
+                let question: Value = serde_json::from_str(&line).unwrap();
+                let id = &question["plan_id"];
+                let undone = is_undone.load(Ordering::SeqCst);
+                let state = if undone { "reversed" } else { "applied" };
+                let answer = json!({"ok": true, "plan_id": id, "state": state});
+                let _ = writeln!(stream, "{answer}");
+            }
+        }
+    });
+    let follow = Follow::start(paths, || true);
+    let limit = Duration::from_secs(40);
+    let from = Instant::now();
+    let mut version = follow.all()["version"].as_str().unwrap().to_string();
+    for (key, wanted) in [("undo", "held"), ("state", "missed")] {
+        loop {
+            let answer = follow.ask(Ask::Fix(id.to_string()), limit).flatten();
+            let part = answer.map_or(Value::Null, |answer| answer[key].clone());
+            if part == wanted {
+                break;
+            }
+            assert!(from.elapsed() < limit, "{key}: {part}");
+            let news = follow.wait(&version, limit, || true).unwrap();
+            version = news["version"].as_str().unwrap().to_string();
+        }
+        undone.store(true, Ordering::SeqCst);
+    }
+    assert_eq!(follow.all()["fixes"]["rows"][0]["state"], "missed");
+}
+
+/// An open panel keeps a command that the gateway refuses, because the page hears of no change.
+#[test]
+fn a_new_answer_about_an_undo_is_news() {
+    let (record, live) = every_state();
+    let follow = Follow::of("t", record.list(&live));
+    let first = follow.all();
+    follow.publish(record.list(&Live {
+        changes: live.changes + 1,
+        ..live
+    }));
+    assert!(follow.has_news(first["version"].as_str().unwrap()));
+}
+
 // The saved answers that the tests of the page use.
 
 const NAMES: [&str; 14] = [
@@ -1532,7 +1611,7 @@ fn hostile() -> Record {
     record
 }
 
-const HOSTILE: [&str; 5] = [
+pub(crate) const HOSTILE: [&str; 5] = [
     "<img src=x onerror=\"document.title='owned'\"><script>document.title='owned'</script>",
     "javascript:document.title='owned' https://example.invalid/?k=1",
     "",
@@ -1825,7 +1904,7 @@ fn answers() -> BTreeMap<&'static str, Value> {
     let normal = Live::default();
     let silent = |since| Live {
         silence: Some(Silence { since }),
-        run: None,
+        ..Live::default()
     };
     let running = Live {
         silence: None,
@@ -1835,6 +1914,7 @@ fn answers() -> BTreeMap<&'static str, Value> {
             total: 4,
             checking: vec!["db-01".to_string()],
         }),
+        ..Live::default()
     };
 
     let mut clean = Record::new(&["app-01", "db-01", "mail-01", "web-01", "web-02"]);
@@ -1880,6 +1960,19 @@ fn answers() -> BTreeMap<&'static str, Value> {
     let mut hostile = answer(hostile_record.list(&normal));
     hostile["user"] = json!(crate::text::safe(HOSTILE[4]));
 
+    let (fixes, fixes_live) = every_state();
+    let fixes_details: Value = fixes
+        .fold
+        .plans()
+        .iter()
+        .map(|plan| {
+            (
+                plan.id.clone(),
+                fixes.fix_detail(&fixes_live, &plan.id).unwrap(),
+            )
+        })
+        .collect();
+
     let hidden = |trouble: &Trouble| {
         let read = (41, 100);
         answer(hidden(Some(&fleet.scope), Hidden::Record { trouble, read }))
@@ -1897,6 +1990,8 @@ fn answers() -> BTreeMap<&'static str, Value> {
         ("none", answer(Record::new(&[]).list(&normal))),
         ("cases", answer(cases.list(&normal))),
         ("cases-details", details(&cases, &CASES)),
+        ("fixes", answer(fixes.list(&fixes_live))),
+        ("fixes-details", fixes_details),
         ("reach", answer(reach.list(&normal))),
         (
             "older-details",

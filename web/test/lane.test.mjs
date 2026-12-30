@@ -1,13 +1,16 @@
-// The tests of src/lane.ts. Run them from web/, after npm ci: node --test test/lane.test.mjs
+// The tests of the drawings, src/lane.ts and src/fixstage.ts. Run them from web/, after npm ci:
+// node --test test/lane.test.mjs
 //
-// The lanes come from the answers of the program in test/answers/, so the test begins at the record.
+// The lanes and the fixes come from the answers of the program in test/answers/, so the test begins at the record.
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { bundle } from "./bundle.mjs";
-import { saved } from "./serve.mjs";
+import { details, saved } from "./serve.mjs";
 
-const { lane, RANGES, windowOf } = await import(await bundle('export * from "./src/lane";'));
+const { fixStage, lane, RANGES, undoneBy, windowOf } = await import(
+  await bundle('export * from "./src/lane"; export * from "./src/fixstage"; export { undoneBy } from "./src/fixwords";'),
+);
 
 const HOUR = 3600;
 const RANGE = Object.fromEntries(RANGES.map(({ label }, range) => [label, range]));
@@ -153,4 +156,40 @@ test("the words of a failure stand beside its bar, or nowhere", () => {
   for (const { name, data } of lanesOf(reach).filter(({ word }) => word !== "check_failed")) {
     assert.deepEqual(texts(data), [], name);
   }
+});
+
+test("an undone fix has the words and the turn of its last line, and not of an earlier undo", () => {
+  const all = details("fixes");
+  const [bySeawall, byPerson] = [all.p0000000000000003, all.p0000000000000004];
+  const found = (fix) => ({ ...fix, ended: { ...fix.ended, by: "found", who: null } });
+  const turn = (fix) => fixStage(fix, 1160).find(({ c }) => c?.startsWith("turn-point")).d;
+  assert.equal(undoneBy(bySeawall), "A health check did not pass, so Seawall undid the change.");
+  assert.equal(undoneBy(byPerson), "ben undid the change in the terminal.");
+  // Both undos began, and Seawall found later that the change was gone.
+  for (const fix of [bySeawall, byPerson]) {
+    assert.equal(undoneBy(found(fix)), "Seawall found later that the change is undone.");
+    assert.equal(turn(found(fix)), turn(byPerson));
+  }
+  assert.notEqual(turn(bySeawall), turn(byPerson));
+});
+
+test("the stage of a fix draws no way that the record does not prove", () => {
+  /** What each state can show: the clean color, a way up that was used, and the hatch for "nobody knows". */
+  const PROVEN = { kept: ["clean"], undone: ["used"], undoing: ["used"], undo_failed: ["used", "not known"] };
+  for (const state of ["unknown", "open", "maybe_runs", "missed", "maybe_waits", "not_applied"]) PROVEN[state] = ["not known"];
+  const seen = new Set();
+  for (const fix of Object.values(details("fixes"))) {
+    seen.add(fix.state);
+    for (const width of [340, 1160]) {
+      const has = (c) => fixStage(fix, width).some((shape) => shape.is === "path" && c.test(shape.c));
+      const shown = [
+        ["clean", has(/^(f[ei] ok|sure|knob ok|arrow ok)/)],
+        ["used", has(/^f[ei] try/)],
+        ["not known", has(/^void/)],
+      ];
+      const names = shown.filter(([, there]) => there).map(([name]) => name);
+      assert.deepEqual(names, PROVEN[fix.state] ?? [], `${fix.state}, ${width} pixels`);
+    }
+  }
+  assert.equal(seen.size, 16);
 });

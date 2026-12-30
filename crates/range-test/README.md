@@ -6,14 +6,15 @@ It builds the gateway, the executor, the command line, the package shelf, the fe
 It runs the checks and the fixes of the tool through them.
 It talks to the machines over SSH, with the keys and the pinned host keys of the run folder.
 The fix cases and `refused-forced` read each fact and `pending` as `seawall-read` over SSH.
-`guard-reverse`, `firewall-persist`, `firewall-reload`, `state-kinds` and `by-hand` apply their steps as `seawall-write`.
-Only `helper-checksum`, `signed-plans`, `hardware-keys-only`, `one-call`, `time`, `firewall-persist`, `firewall-reload`, `state-kinds`, `by-hand`, `decline`, `way-in`, `way-in-cut`, `way-in-old`, `check-service`, `validation`, `setup` and `feed-service` use the admin channel, the QEMU guest agent of each machine.
+`guard-reverse`, `firewall-persist`, `firewall-reads`, `firewall-reload-idle`, `firewall-reload-busy`, `firewall-load-tables`, `state-kinds` and `by-hand` apply their steps as `seawall-write`.
+Only `helper-checksum`, `signed-plans`, `hardware-keys-only`, `one-call`, `time`, `firewall-persist`, `firewall-reads`, `firewall-reload-idle`, `firewall-reload-busy`, `firewall-load-tables`, `state-kinds`, `by-hand`, `decline`, `way-in`, `way-in-cut`, `way-in-old`, `check-service`, `validation`, `setup` and `feed-service` use the admin channel, the QEMU guest agent of each machine.
 `helper-checksum` changes the helper of a clean machine through it and puts the first file back.
 The next four and `state-kinds` read machine state through it.
 `hardware-keys-only` also changes the approvers file through it.
-`firewall-persist` reboots its machines, runs `systemctl` and replaces a firewall table through it.
-After a failure, it also reads the state of its machine through it.
-`firewall-reload` starts its script through it.
+`firewall-persist` reboots its machines and runs `systemctl` through it.
+`firewall-reads` runs `systemctl` and replaces a firewall table through it.
+After a failure, both also read the state of their machine through it.
+`firewall-reload-idle`, `firewall-reload-busy` and `firewall-load-tables` start their script through it.
 `by-hand` runs the commands of `seawall fix manual` through it, and reads and reboots its machines through it.
 `decline` runs those commands through it too.
 The three cases of the way in run their scripts through it, as root or as one account.
@@ -35,16 +36,16 @@ The other sections describe the machine suite.
 Run it on Linux, from the repository root, after `range/up.sh`, as the user that ran `range/up.sh`:
 
 ```sh
-cargo run --locked --release -p range-test -- --run <run folder> [--distribution <debian-13|ubuntu-24.04|debian-12|ubuntu-22.04>[,...]] [--case <name> | [--group <checks|restarts>] [--cases <name>[,...]]] [--built <folder>] [--out <folder>] [--export <folder>] [--bless-expected]
-cargo run --locked --release -p range-test -- --build <folder>
+cargo run --locked --release -p range-test -- --run <run folder> [--distribution <debian-13|ubuntu-24.04|debian-12|ubuntu-22.04>[,...]] [--case <name> | --cases <name>[,...]] [--built <folder>] [--out <folder>] [--export <folder>] [--bless-expected]
+cargo run --locked --release -p range-test -- --build <folder> [--cases <name>[,...]]
 ```
 
 It needs `cargo`, `gcc`, `python3`, `tar` and `xz`, and no root.
 The run folder is `<dir>/run/` of `range/up.sh`.
 It must hold `scope.toml`, `read_key`, `write_key`, `approver_ed25519` and `approvers`.
-The cases `helper-checksum`, `one-call`, `time`, `firewall-persist`, `firewall-reload`, `state-kinds`, `by-hand`, `decline`, `way-in`, `way-in-cut`, `way-in-old`, `check-service`, `validation`, `signed-plans`, `hardware-keys-only`, `setup` and `feed-service` use the admin channel.
+The cases `helper-checksum`, `one-call`, `time`, `firewall-persist`, `firewall-reads`, `firewall-reload-idle`, `firewall-reload-busy`, `firewall-load-tables`, `state-kinds`, `by-hand`, `decline`, `way-in`, `way-in-cut`, `way-in-old`, `check-service`, `validation`, `signed-plans`, `hardware-keys-only`, `setup` and `feed-service` use the admin channel.
 They also need the socket `<machine>.qga` of their machine, and check it themselves.
-After a failure, `firewall-persist` and `by-hand` also read the socket `<machine>.qmp`, `<machine>.console-file` and the console file that it names.
+After a failure, `firewall-persist`, `firewall-reads` and `by-hand` also read the socket `<machine>.qmp`, `<machine>.console-file` and the console file that it names.
 When one of them is missing, the log says so.
 The test never writes to the run folder.
 
@@ -54,7 +55,7 @@ Without `--case`, the program runs every case but `validation`, in this order:
 2.  The check cases: `full-check`, `clean-target`, `host-key`, `helper-checksum`, `helper-fails` and `detect`
 3.  The cases of the default machines: `default-expected` and `one-call`
 4.  `time`
-5.  The fix cases: `check`, `fix-closes`, `reverse`, `decline`, `health-fails`, `guard-reverse`, `firewall-persist`, `firewall-reload`, `state-kinds` and `by-hand`
+5.  The fix cases: `check`, `fix-closes`, `reverse`, `decline`, `health-fails`, `guard-reverse`, `firewall-persist`, `firewall-reads`, `firewall-reload-idle`, `firewall-reload-busy`, `firewall-load-tables`, `state-kinds` and `by-hand`
 6.  The cases of the way in: `way-in`, `way-in-cut` and `way-in-old`
 7.  `check-service`
 8.  `refused-forced`, `signed-plans` and `hardware-keys-only`
@@ -63,12 +64,21 @@ Without `--case`, the program runs every case but `validation`, in this order:
 11. `feed-service`
 12. `verify-chain`
 
+Each case ends before the next one starts.
+Only a run with `--cases` that has both `setup` and `feed-service` runs these two at the same time.
+The legs of a pull request and of the merge queue get such a list.
+The daily run and the run before a release get none, so their cases run one at a time.
+The two share no machine: `setup` uses only the planted machines and `feed-service` only the clean ones.
+Neither one uses the gateway of the range host or a record of the run.
+Both run to their end, also when the other one fails, and the log has one `ok` or `FAIL` line for each.
+The last line names the first failed case in the order above.
+
 With `SEAWALL_CHECK_ALL=true` in the environment, `refused-forced` sends its whole list to every machine ("The case refused-forced" below).
 A run of every case leaves `copy-shelf` out and prints `skip copy-shelf` with the way to run it ("The case copy-shelf" below).
 
 `scripts/check-integration.sh` builds the programs with `--build` while the machines start.
-Then it runs one group, some cases of the group `checks` or every case.
-Except for the group `restarts`, it adds `--built <folder>`.
+Then it starts the built program itself, with every case or with the cases of one leg as `--cases`.
+When `build` runs, it adds `--built <folder>`.
 When `verify-chain` runs, it also adds `--export <dir>/fixes-record --out <dir>/signed-plans-record`.
 [AGENTS.md](../../AGENTS.md) "The integration check" says when it runs which cases.
 
@@ -79,14 +89,8 @@ The options:
     After `fix-closes`, it runs `reverse`, so that a run that passes leaves no fix applied.
     `verify-chain` checks the records of a run of every case, so `--case verify-chain` is a usage error.
     Only `--case validation` runs `validation`.
-*   `--group <checks|restarts>` runs one of the two groups of cases, in the order above.
-    `restarts` has `firewall-persist`, `firewall-reload`, `by-hand`, `way-in-cut` and `way-in-old`.
-    These cases need no gateway and only the planted machines, which `range/up.sh --planted` starts.
-    `checks` has every other case.
-    The option takes no `--case` or `--bless-expected`, and `restarts` takes no `--out`, `--export` or `--built`.
 *   `--cases <list>` runs the cases of the list.
     They run in the order above, whatever the order of the list.
-    With `--group`, every case of the list must be in the group.
     The list has names with commas between them, such as `build,setup`.
     It must hold every case that one of its cases needs, and `reverse` when it has `fix-closes`.
     `verify-chain` needs `signed-plans` and each case that uses a gateway, except `validation`.
@@ -94,10 +98,12 @@ The options:
     For each case that the list leaves out, the program first prints `range-test: left out: <case>`.
     The option takes no `--case` or `--bless-expected`.
 *   `--build <folder>` builds the programs of the case `build` into `<folder>/bin/` and runs no case.
+    With `--cases <list>`, it builds only the programs that these cases use.
+    `seawall-copy-fetch` is in each build, because no case of the integration check uses it.
     It takes no other option, and the folder must not exist yet.
     It needs no range, so it can run while `range/up.sh` starts the machines.
 *   `--built <folder>` makes the case `build` take the programs of an earlier `--build` and build nothing.
-    The case then checks that each program is there and that the two gateways differ.
+    The case then checks that each program that the cases use is there and that the two gateways differ.
     The option needs a run with the case `build`, and takes no `--bless-expected`.
 *   `--distribution <list>` limits every case to the machines of the listed distributions.
     The list has one or more of `debian-13`, `ubuntu-24.04`, `debian-12` and `ubuntu-22.04`, with commas between them, such as `debian-12,ubuntu-22.04`.
@@ -116,7 +122,7 @@ The options:
     The folder must not exist yet, and its parent must exist.
     The option needs a run with the case `verify-chain`.
 *   `--bless-expected` runs `build` and the check of each chosen default machine, and writes the expected files ("The expected files" below).
-    It takes no `--case`, `--group`, `--built`, `--export` or `--out`.
+    It takes no `--case`, `--cases`, `--built`, `--export` or `--out`.
     It prints each path that it wrote.
 
 Without `--build`, `--out` and `--export`, the program writes no file outside its scratch folder, the build folder and, with `--bless-expected`, `checks-library/expected/`.
@@ -128,14 +134,14 @@ The items name the port of a finding, for example.
 The details hold the error of a failed read.
 After it come the last 20 lines of the output of the gateway and of the executor, when they wrote any.
 Then comes one line for each default machine of the chosen distributions, with the state of its apt jobs ("The apt jobs after a failure" below).
-A run of the group `restarts` leaves these lines out, because its range has no default machine.
+A run on a range of `range/up.sh --planted` leaves these lines out, because the range has no default machine.
 The last line is `range-test: PASS` or `range-test: FAIL <case>`.
 
 | Exit | Meaning |
 | --- | --- |
 | 0 | Every case passed, or `--build` made the programs |
 | 1 | A case failed, or the setup failed: `range-test: FAIL setup`. A failed `--build` prints `range-test: FAIL build: <why>` |
-| 2 | A usage error. `--run` is missing, a flag is unknown, given twice or has no value, the case is unknown, a list of cases has an entry that it cannot have or lacks a case that it needs, the list of distributions has an empty, unknown or repeated entry, the case is `verify-chain`, the group is unknown, two options do not go together as "The options" above says, the folder of `--export` or `--build` exists, or the parent of the export folder is not a folder. Or the run folder lacks a readable `scope.toml`, `read_key`, `write_key`, `approver_ed25519` or `approvers`. The program prints one line on standard error, then the usage line |
+| 2 | A usage error. `--run` is missing, a flag is unknown, given twice or has no value, the case is unknown, a list of cases has an entry that it cannot have or lacks a case that it needs, the list of distributions has an empty, unknown or repeated entry, the case is `verify-chain`, two options do not go together as "The options" above says, the folder of `--export` or `--build` exists, or the parent of the export folder is not a folder. Or the run folder lacks a readable `scope.toml`, `read_key`, `write_key`, `approver_ed25519` or `approvers`. The program prints one line on standard error, then the usage line |
 | 64 | Not Linux, for the machine suite. The program prints `seawall-range-test: Linux only` on standard error |
 
 The setup reads the machines file: `SEAWALL_RANGE_MACHINES`, or else `range/machines.toml` of the tree, the file that `range/up.sh` read.
@@ -149,8 +155,10 @@ It copies the run's keys there with mode 0600, with the run's `approvers`.
 It writes an approvers file with no key for the check cases, and an empty revoked file.
 It also writes the configuration of the fix gateway: a guard delay of 120 seconds and a plan expiry of 3600 seconds.
 
-The case `build` runs `cargo build --release --locked -p gateway -p executor -p cli -p copy-fetch` on the tree, with `CARGO_TARGET_DIR` or else `target/` of the tree.
-Then it builds the gateway `gateway-changed` from a changed copy of the tree in the scratch folder.
+The case `build` runs `cargo build --release --locked` on the tree for each set of programs that the cases of the run use, with `CARGO_TARGET_DIR` or else `target/` of the tree.
+The sets are `copy-fetch` in every run, `setup` for the case `setup`, `fetch` and a static `gateway` for `feed-service`, and `gateway`, `executor` and `cli` for the cases with a gateway.
+When no case of the run uses a program, it builds all of them.
+For the cases with a gateway, it also builds the gateway `gateway-changed` from a changed copy of the tree in the scratch folder.
 The copy leaves out `target/`, `.git` and a `CARGO_TARGET_DIR` that lies inside the tree under another name.
 It has two changes, each for one case:
 
@@ -320,13 +328,21 @@ Each response of the command line must have a fingerprint.
 | `check` | `seawall check` on the planted machines | Exit 1. `ssh-password-login`, `default-account-unlocked` and `management-port-public` are `finding` on each planted machine |
 | `fix-closes` | For each of those three checks on each planted machine: `fix plan`, `fix approve`, then `seawall check --target` | `fix plan` exits 0 with a plan id for the check. The plan state is `applied`. The check exits 0 or 1, and the check is `clean` |
 | `reverse` | `fix reverse` of each of those plans | The plan state is `reversed`. The fact equals its value before the plan, and `pending` does not list the plan id |
-| `decline` | One planted machine after the other. For each of those checks: `fix plan`, `fix export` and a signature, then `fix_decline`, the signed `fix_approve`, the commands of `fix manual` as root, and `seawall check --target`. Then a restart of the gateway, each `fix_approve` again, one more check and the printed undo | The state is `declined`, and the approval is refused with `plan_not_pending`. `fix manual` prints the text whose SHA-256 the request had. The check is `clean`, and its entry has the plan in `not_changed_by_seawall`. After the restart, the approval is refused with `unknown_plan`, and the text output still says since when Seawall did not make the change. After the undo, each fact equals its value before the plan, and no file of the commands is left |
+| `decline` | For each of those checks on each planted machine: `fix plan`, `fix export` and a signature, then `fix_decline`, the signed `fix_approve`, the commands of `fix manual` as root, and `seawall check --target`. Then a restart of the gateway, each `fix_approve` again, one more check and the printed undo | The state is `declined`, and the approval is refused with `plan_not_pending`. `fix manual` prints the text whose SHA-256 the request had. The check is `clean`, and its entry has the plan in `not_changed_by_seawall`. After the restart, the approval is refused with `unknown_plan`, and the text output still says since when Seawall did not make the change. After the undo, each fact equals its value before the plan, and no file of the commands is left |
 | `health-fails` | With `gateway-changed`, `fix plan` and `fix approve` for each of those checks on each planted machine | `fix approve` exits 1. The plan state is `reversed`, and the one `ssh_reconnect` line failed with `timeout`. The fact equals its value before the plan, and `pending` does not list the plan id |
 | `guard-reverse` | On each planted machine, `ssh_disable_password_login`, `account_lock guest` and `firewall_restrict_port 8080 10.0.0.0/8`, applied as `seawall-write` with a guard delay of 30 seconds and no `confirm` | Each apply exits 0, and each fact changes. Within 120 seconds of the last apply, `pending` lists none of the plan ids, and each fact equals its value before the apply. Then root applies the firewall step with no service, and the same holds for it. The case reads `pending` every 5 seconds |
-| `firewall-persist` | On all planted machines at the same time, `firewall_restrict_port 8080 10.0.0.0/8`, applied as `seawall-write` with a guard delay of 600 seconds. First with a reboot before `confirm`, then with `confirm` and a reboot, then with `reverse` and a reboot | The port is open after the first reboot, `confirm` exits 1 and `reverse` exits 0. The port is restricted after the second reboot, after a start, a reload, a restart and a stop of `nftables.service`, and in each of 2000 reads while the table is replaced. After `reverse` and the third reboot, the port is open, and neither the table nor its files are left |
-| `firewall-reload` | On each planted machine, the same step, confirmed. Then [src/reload.py](src/reload.py) runs as root on all planted machines at the same time. It reloads and restarts `nftables.service` while it opens connections to port 8080 from an address outside the list. It then goes through the faults below | The script ends with success and `end` as the last line of its result file. No connection gets through and no read of `listening 8080` gives `allowed`. After `reverse`, the port is open and the table file is gone |
+| `firewall-persist` | On all planted machines at the same time, `firewall_restrict_port 8080 10.0.0.0/8`, applied as `seawall-write` with a guard delay of 600 seconds. First with a reboot before `confirm`, then with `confirm` and a reboot, then with `reverse` and a reboot | The port is open after the first reboot, `confirm` exits 1 and `reverse` exits 0. The port is restricted after the second reboot, after a start, a reload, a restart and a stop of `nftables.service`. After `reverse` and the third reboot, the port is open, and neither the table nor its files are left |
+| `firewall-reads` | On all planted machines at the same time, the same step, confirmed, with `nftables.service` stopped. Then 2000 reads of `listening 8080` while the table is replaced, and `reverse` | The port is open before the step and after `reverse`, and restricted in each of the 2000 reads. There are at least 500 replacements |
+| `firewall-reload-idle` | On each planted machine, the same step, confirmed. Then the part `idle` of [src/reload.py](src/reload.py) runs as root on all planted machines at the same time. It reloads `nftables.service` 300 times and restarts it 40 times while it opens connections to port 8080 from an address outside the list | The script ends with success and `end` as the last line of its result file, and the file has each phase and fault of the part once, with all its rounds. No connection gets through and no read of `listening 8080` gives `allowed`. After `reverse`, the port is open and the table file is gone |
+| `firewall-reload-busy` | The same with the part `busy`: the same reloads and restarts, with more busy loops than processors beside them | The same |
+| `firewall-load-tables` | The same with the part `load-tables`: 2,000 runs of `load-tables`, and then the faults below | The same |
 | `state-kinds` | On each planted machine, a signed block for each of the three steps of `guard-reverse`. First each block with the words of each other step, then `apply cancel` of each block. Then a new block for each step, applied as `seawall-write` with a guard delay of 600 seconds and reversed. The account plan and the firewall plan lose their names directly before the `reverse` | Each call with the words of another step exits 64 with `plan_mismatch`, and `inspect nonce` of the block prints `unused`. After `apply cancel`, it prints `used`. Each applied plan has its folders and files in the folders of its kind, with the expected owner, mode and type. `seawall-read`, `seawall-write` and `nobody` cannot open the lock file, and they see the names of the plans. `pending` lists each plan until its `reverse`, and each fact then equals its value before the apply |
 | `by-hand` | On each planted machine, at the same time. First the three steps of `guard-reverse`, applied and confirmed as `seawall-write`, then a reboot and `reverse`. Then the commands of `seawall fix manual` for the same plans, run as root through the admin channel, a start, a reload, a restart and a stop of `nftables.service`, a reboot and the printed undo. Last, the printed SSH and firewall commands with a guard delay of 30 seconds and no confirm step, and the printed undo after the timers | Each printed command answers as its text says. The drop-in, the shadow line of `guest`, the rules, the table file and the three facts are the same in both forms, after the change and after the reboot. The hand-made table is loaded after each command to `nftables.service`. After each undo, they are as before. Within 120 seconds, the timers undo both changes. After each printed undo, no file of the commands is left |
+
+`decline` runs the printed commands on all planted machines at the same time, and their undo too.
+The machines share the gateway and its record, so no request goes to the gateway while these commands run.
+The requests go out one after the other, first those of one machine and then those of the next.
+One restart of the gateway serves all machines.
 
 `decline` sends `fix_decline` and `fix_approve` on the socket of the gateway, because `seawall fix decline` needs a terminal.
 The user of the range has both roles, so the refusal of an operator is a case of the tests of `crates/gateway`.
@@ -413,7 +429,9 @@ The case then removes the drop-ins and the files.
 The case then starts, reloads, restarts and stops `nftables.service`.
 The table must be there after each one.
 
-With the service stopped, a script on the machine replaces the table with `nft -f` again and again.
+`firewall-reads` builds and signs its block as `firewall-persist` does, with the plan id `reads-<16 hexadecimal digits>`, and sets the same plants aside.
+It stops `nftables.service`, applies and confirms the step, and reboots no machine.
+A script on the machine then replaces the table with `nft -f` again and again.
 Beside it, the script runs `seawall-helper inspect listening 8080` as root, 100 times in each of 20 runs.
 Each replacement is one transaction, so the rule is always in force.
 A run starts no new read after 45 seconds and prints its counts so far.
@@ -423,8 +441,10 @@ Each read must succeed and find the port restricted.
 The case also fails with fewer than 2000 reads on a machine.
 It fails with fewer than 500 replacements too, because then the reads and the changes did not overlap enough.
 The log has the counts of each machine.
+The reads take longest on Debian 13.
+The likely reason is a listing of its `nft` 1.1.3 that has a table twice: the helper drops it, waits 200 ms and lists again.
 
-The third reboot tests a server with two firewall services that conflict.
+The third reboot of `firewall-persist` tests a server with two firewall services that conflict.
 The range does not install firewalld, so the unit `seawall-range-firewall.service` stands in for it.
 It has the `Conflicts=nftables.service` of `firewalld.service` and its order before the network, and runs only `/usr/bin/true`.
 It sets `DefaultDependencies=no`, because cloud-init starts the network before `sysinit.target`.
@@ -442,28 +462,38 @@ Without the mark, `load-tables` leaves the file out:
 
 The case also sends `load-tables` as `seawall-write`, which the helper refuses with `unknown mode`.
 
-`firewall-reload` uses the plan id `reload-<16 hexadecimal digits>`, and sets the same plants aside as `firewall-persist`.
+`firewall-reload-idle`, `firewall-reload-busy` and `firewall-load-tables` use the plan id `reload-<16 hexadecimal digits>`, and set the same plants aside as `firewall-persist`.
+They run one part each of the same script, need no other case, and can run on different machines.
 The guest agent ends a program after 60 seconds, so the script runs as the transient unit `seawall-range-reload.service`.
 systemd ends that unit after 15 minutes.
 The case looks at each unit every 5 seconds, and fails when one still runs after 17 minutes.
 The script writes its counts to a result file after each phase and every 20 rounds, and the case prints them.
 A failure names the machine, the state of the unit and the lines so far.
 
-The script makes a network namespace with the address `198.51.100.3`, and opens connections from there without a pause.
+The script makes a network namespace with an address of `198.51.100.0/24`, and opens connections from there without a pause.
 It tries no step a second time.
 It fails when a connection gets through, when a read beside the reloads gives `allowed` or when a command fails.
-Its phases are, in this order:
+Each part starts with the control:
 
-1.  A control: 20 reloads without `00-seawall.conf`.
+*   20 reloads without `00-seawall.conf`.
     At least one connection must get through, or the script cannot see a gap.
-    These connections come from `198.51.100.2`, because the table accepts packets of a connection that the kernel still knows.
-2.  300 reloads and 40 restarts, with a reader of `listening 8080` beside them.
-3.  The same with more busy loops than processors.
-4.  2,000 runs of `load-tables` with four readers beside them.
-5.  The faults.
+    These connections come from an address of their own, because the table accepts packets of a connection that the kernel still knows.
+    Each part has other addresses, for the same reason.
+
+Then comes the part itself:
+
+*   `idle`: 300 reloads and 40 restarts, with a reader of `listening 8080` beside them.
+*   `busy`: the same with more busy loops than processors.
+*   `load-tables`: 2,000 runs of `load-tables` with four readers beside them, and then the faults.
     The script first restarts `seawall-firewall.service`, which must be `active`.
     After each one, the script flushes the ruleset and reloads, then flushes it and restarts.
     The operator's table and the table of the plan must be there after both, and `seawall-firewall.service` must be `active`.
+
+For each phase, the script reports what it counted: the commands that ended well and their verb, the processes that ran beside them until the end, and the address of the connections.
+`Reloads::plan` in [src/fixes.rs](src/fixes.rs) lists these values for each phase, and each fault.
+A case fails when its script reports another list.
+Unit tests compare the lists with those of the script and with the full set, so that no round and no fault can get lost between the cases.
+One of them runs each part with [src/reload_fake.py](src/reload_fake.py), which takes the place of the commands and processes and compares what the script reports with what it does.
 
 On Ubuntu 22.04, `nft` sometimes cannot list a ruleset that changes, and `inspect` then exits 1.
 The script counts such a read as `no_value`, and it does not fail the case.
@@ -504,7 +534,9 @@ End every run with `range/down.sh`.
 [helper/install.md](../../helper/install.md), "The way in", describes the sockets that these cases test.
 Each step below runs through the admin channel, unless it names SSH.
 
-`way-in` runs on every machine of the chosen distributions:
+`way-in` runs on every machine of the chosen distributions.
+Steps 1 to 4 run on all machines at the same time.
+Step 5 then runs on one machine after the other, because the load of the other machines can make it slower than its 2 seconds:
 
 1.  The sockets are enabled and active, and each socket file has its owner, group and mode, as in step 7 of `helper/install.md`.
     `ask inspect approver_keys` gives a value.
@@ -1134,6 +1166,7 @@ On each machine, it checks these things in order:
 
 The case has 6 minutes on each machine.
 Step 9 gets the time that is left, and does not start when that is less than 90 seconds.
+Beside `setup`, the machine can be slower, so step 9 then always starts and gets at least 90 seconds.
 At its end, also after a failure, the case removes everything that it installed.
 The log has the seconds that each machine took.
 

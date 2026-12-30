@@ -321,6 +321,7 @@ It finds the other paths of a file too.
 That function kills a program that takes too long.
 The walk takes the root folder, the mounts, the clock and the programs as arguments, so the unit tests in `src/scan/tests.rs` need no root.
 [helper/install.md](../../helper/install.md), "The scan of the file systems", gives the lines and the limits.
+`ScanClass` in `crates/protocol/src/facts/scan.rs` reads the lines of one class back from the value, for the checks.
 
 `sysctl` reads one file of `/proc/sys`, and `sysctl_persisted` reads the files of the `sysctl.d` folders.
 Neither runs a program.
@@ -362,8 +363,12 @@ So does a line with an id that has the form of the fact's table and is not in it
 [helper/install.md](../../helper/install.md), "A batch of facts", lists the checks in their order.
 
 `inspect::batch_on` reads the entries in order, through the same `Host` as a single `inspect`.
-It writes each entry as soon as it is read: the header line `#seawall <index> <status> <length>`, the bytes and a line feed.
-It takes the clock as a function, so the unit tests reach the 280-second deadline with a fake clock.
+It writes each entry as soon as the fact is read: the header line `#seawall <index> <status> <length>`, the bytes and a line feed.
+It takes the clock as a function, so the unit tests reach its deadlines with a fake clock.
+An entry must start within 400 seconds, and one with a `scan` after it within 120 seconds.
+So slow facts leave the scan its time.
+`Host::set_limit` gives the same limit to the calls that the check service makes to the other services.
+`batch_on` flushes each entry, because systemd can end the service in a later one.
 The binary uses the real clock.
 A failed write, such as a closed pipe, stops the batch with exit 1 and the line `seawall-helper: cannot write batch`.
 

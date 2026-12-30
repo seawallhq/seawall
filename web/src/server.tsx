@@ -2,10 +2,13 @@ import { For, Show } from "@solidjs/web";
 import { createEffect } from "solid-js";
 import type { Area, Entry, KnownServer, ServerDetail } from "./detail";
 import { AdviceText, Fact, FixText, From, History, Term, TimeTerm } from "./facts";
+import { nextFix } from "./fixwords";
 import { Icon, Sign, type SignName } from "./icon";
-import { placeBefore, problemHash } from "./places";
+import { isApprover } from "./panel";
+import { fixHash, placeBefore, problemHash } from "./places";
 import { Title } from "./servers";
 import { type Began, Stage, type ThinLane } from "./stage";
+import { fixes } from "./state";
 import { areaName, count, head, LEFT, moment, momentOr, OLD_TIME, reasonOf, sinceSource, title, when, whyNot, WORD } from "./words";
 
 const known = (of: ServerDetail) => (of.never || of.not_read_yet ? undefined : of);
@@ -261,6 +264,8 @@ export function systemText(of: KnownServer): string {
 /** What the server has, and when Seawall looked. */
 function Side(props: { of: ServerDetail }) {
   const address = () => props.of.address;
+  /** An open fix comes before a problem. */
+  const next = () => nextFix(fixes().filter(({ server }) => server === props.of.name), isApprover());
   return (
     <aside class="props" aria-label="About this server">
       <dl>
@@ -301,10 +306,21 @@ function Side(props: { of: ServerDetail }) {
           )}
         </Show>
       </dl>
-      <Show when={known(props.of)?.problems[0]}>
-        {(first) => (
-          <a class="button" href={problemHash(props.of.name, first().check)}>
-            {known(props.of)!.problems.length > 1 ? "See what to do first" : "See what to do"}
+      <Show
+        when={next()}
+        fallback={
+          <Show when={known(props.of)?.problems[0]}>
+            {(first) => (
+              <a class="button" href={problemHash(props.of.name, first().check)}>
+                {known(props.of)!.problems.length > 1 ? "See what to do first" : "See what to do"}
+              </a>
+            )}
+          </Show>
+        }
+      >
+        {(next) => (
+          <a class="button" href={fixHash(next().id)}>
+            {next().text}
           </a>
         )}
       </Show>

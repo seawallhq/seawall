@@ -2,7 +2,7 @@
 
 This crate is the page of `seawall web`. It holds the server, which shows the page to the person who started it, and the library for its data. The library reads the record itself, checks every line, and follows the record while the gateway writes. It folds the lines into the states of servers, runs and plans. The crate implements "11. `crates/web/`" and "Following the record" of [docs/designs/seawall.md](../../docs/designs/seawall.md).
 
-The page shows the servers of the scope file with their states. One server, one problem and the lines of the record each have a screen. [docs/page.md](../../docs/page.md) is the guide for the person, and [docs/threat-model.md](../../docs/threat-model.md) says what protects the page.
+The page shows the servers of the scope file with their states. One server, one problem, the fixes, one fix and the lines of the record each have a screen. [docs/page.md](../../docs/page.md) is the guide for the person, and [docs/threat-model.md](../../docs/threat-model.md) says what protects the page.
 
 ## The files of the page
 
@@ -25,11 +25,13 @@ The build script takes the page from `web/dist/` into the program. `web/dist/SHA
 
 To show one server, ask `GET /api/server/<name>`. To show one check on it too, ask `GET /api/server/<name>?check=<id>`. "The answer about one server" describes the answer. Ask again when `version` of the list moves, with one question at a time and 2 seconds between two. After an answer with `trouble`, ask again after 2 seconds. Also ask again 1 minute after the last answer, because a check gets old without a new line. The list can stay the same in both cases. A 404 means that the scope file has no such server, or that neither the library nor the record has the check. A 503 means that the thread that reads the record did not answer in 5 seconds, or that 8 questions wait already.
 
+To show one fix, ask `GET /api/fix/<plan id>`. "The answer about one fix" describes the answer. The same rules hold as for one server. A 404 means that the record has no such plan.
+
 To show the lines of the record, ask `GET /api/record` for the newest 100, or `GET /api/record?before=<seq>` for the 100 before that line. "The answer about the record" describes the answer. The same rules hold as for one server: one question at a time, 2 seconds between two, and a 503 means no answer now. New lines come also without a new `version`, so ask for the newest ones every 5 seconds. Remove the lines after two questions without an answer.
 
 To read the whole record again, send `POST /api/record/check`. It answers 204 before the read is over, and the next answers say how far it is. A short read can end before the next question, so tell the person that it took place.
 
-A request with `since`, for one server or for lines of the record is no action of the person. So an open tab does not keep the session alive. A new check of the record is an action.
+A request with `since`, for one server, for one fix or for lines of the record is no action of the person. So an open tab does not keep the session alive. A new check of the record is an action.
 
 The content policy lets the page load only its own files. It refuses inline scripts, inline styles and `innerHTML` without a trusted type. The one trusted type policy that it allows has the name `seawall`.
 
@@ -43,6 +45,7 @@ The program computes every state, and the page only draws. Each time is in Unix 
 *   `whole` says whether the older lines are read, and `percent` how much of the record is read.
 *   `run` is the check that goes on, or null. It comes from `status` of the gateway, because a started run in the record does not prove that it still goes.
 *   `silence` is there while the gateway does not answer. Its `since` is the time of the last connection that worked, or null when none worked since the start.
+*   `fixes` has the fixes in `rows`, the newest first. They are always all there, also in an answer with only the changed servers. A fix that waits, runs or has no known end is always in it, and of the others the newest 100. `older` is the number of the rest. `answers` moves when the gateway says something new about a plan.
 *   `taken_back` is the number of a line that the gateway took back, or null.
 *   `trouble` stands in place of all of these except `names`. There is then no row, and the page must remove each state that it shows. Its `kind` is one of the four troubles in "Use the record", in lower case, or one of two more. `scope` means that the scope file cannot be read. `stopped` means that the thread that reads has not looked for 30 seconds.
 
@@ -67,11 +70,28 @@ The thread that owns the record makes this answer. It reads the lines of the val
 *   `history` has the newest 20 parts, and the number of the older ones. A clean part ends where the reverse of a kept fix begins, as in the lane.
 *   `trouble` stands in place of everything when a state cannot be shown, as in the list.
 
+### The answer about one fix
+
+The thread that owns the record makes this answer too. [web/src/detail.ts](../../web/src/detail.ts) has the type of each field. These rules hold:
+
+*   `state` comes from the record. The gateway only confirms that a plan still waits or that a started fix still runs. A plan that it did not confirm has the state `maybe_waits`. A started fix has `maybe_runs` until an answer is sure, and `open` when the program asked and nobody knows.
+*   An answer of the gateway counts only for the line of the record that it was asked about. After a new line, the program asks again at once. Only `running` still counts for the next step of the same fix.
+*   With `missed`, the gateway knows an end that the record does not have. The answer says what a person can still do, and never which end it is. `kept` in it says that the record has the fix as kept and misses its undo.
+*   `undo` says whether the gateway still takes `fix_reverse`: `held`, `lost` or `not_known`. It is null for a fix that nobody can undo that way now.
+*   For a fix with the state `unknown`, `first` says what comes before a `fix_settle`: `undo`, `repair` or `nothing`. It is `nothing` only after an undo that a person asked for.
+*   `by` in `ended` says who brought the last result: `person`, `seawall` or `found`. It comes from the line of that result. With `found`, Seawall looked for the end later, so an undo that began earlier can have changed nothing. Only `person` has a name in `who`.
+*   `reason` in `ended` says why Seawall found no end when it looked for it later. For a run that failed, it is the error of the executor and its detail. It can hold text of a server.
+*   `health` comes from the last run of the apply. A result that Seawall found later has no health checks.
+*   `before` is the last earlier fix for the same check with a known end, on any server. It is null when that fix was not undone.
+*   `asked`, `approved`, `declined`, `started`, `undo_started`, `ended` and each part of `health` have the `line` that they come from.
+*   With `unread`, the program cannot read the lines now. The state still counts.
+*   With `not_read_yet`, no line that was read has the plan, and older lines are still unread.
+
 ### The answer about the record
 
 The thread that owns the record makes this answer too, and it needs no scope file. [web/src/record.ts](../../web/src/record.ts) has the type of each field.
 
-*   `lines` has the newest line first. Each one has its `seq`, its `time`, a `text` and the first 16 characters of its `fingerprint`. `server`, `state` and the person `who` are null when the line does not have them. `mark` is the place of the line on the branch of a fix. `lines` is null when no line can be shown now.
+*   `lines` has the newest line first. Each one has its `seq`, its `time`, a `text` and the first 16 characters of its `fingerprint`. `server`, `state` and the person `who` are null when the line does not have them. `mark` is the place of the line on the branch of a fix, and `fix` is the plan id of that fix. `lines` is null when no line can be shown now.
 *   `last` is the last line that fits, with its whole fingerprint.
 *   `first` is the first line that can be shown. While `whole` is false, older lines are still unread, and no line before `first` is in an answer.
 *   `checked` is the time of the last read of everything. `taken_back` and `percent` are the ones of the list.
@@ -113,7 +133,7 @@ While `whole` is false, the view has only the newest files. A server with no com
 
 A run counts as old after 36 hours. A run whose time is more than 5 minutes after now also counts as old, because its time cannot be right. A clean server with an old run is Not checked.
 
-The record cannot say whether a started run still goes, whether a plan still waits, or what became of an approved plan. Ask the gateway, with `status` and `plan_show`.
+The record cannot say whether a started run still goes, whether a plan still waits, or what became of an approved plan. Ask the gateway, with `status` and `plan_show`. [src/gateway.rs](src/gateway.rs) does this for the page.
 
 ## Files
 
@@ -122,14 +142,15 @@ The record cannot say whether a started run still goes, whether a plan still wai
 *   [src/request.rs](src/request.rs): the reading of one request, with its limits and its deadline.
 *   [src/session.rs](src/session.rs): the code and the session.
 *   [src/caller.rs](src/caller.rs): the check of the user at the other end of a connection, on Linux.
-*   [src/follow.rs](src/follow.rs): the two threads that follow the record and ask the gateway, the current list, and the requests that wait for news. It also takes the questions about one server and about the record.
+*   [src/follow.rs](src/follow.rs): the two threads that follow the record and ask the gateway, the current list, and the requests that wait for news. It also takes the questions about one server, about one fix and about the record.
 *   [src/list.rs](src/list.rs): the answer about the servers, as a pure function of the states, the scope file and the time.
 *   [src/detail.rs](src/detail.rs): the answer about one server and one check, also as a pure function. It says which lines must be read again for the values.
+*   [src/fixes.rs](src/fixes.rs): the fixes of the list and the answer about one fix. `Shown::of` is the one place that brings the record and the gateway together.
 *   [src/record.rs](src/record.rs): the answer with a part of the lines of the record, and whether the record is whole.
 *   [src/sentence.rs](src/sentence.rs): one sentence for each line. A new kind of the record needs its sentence here.
 *   [src/advice.rs](src/advice.rs): splits an advice of the library into lines. Only an order without a choice gets numbers.
 *   [src/lane.rs](src/lane.rs): the lane of a server or of one check. Its function `joins` says when the time between two checks counts as known.
-*   [src/gateway.rs](src/gateway.rs): whether the gateway answers, and whether a check still runs.
+*   [src/gateway.rs](src/gateway.rs): whether the gateway answers, whether a check still runs, and what the gateway says about a plan.
 *   [src/text.rs](src/text.rs): makes a text of a server safe to show.
 *   [src/page.rs](src/page.rs), [src/page_list.rs](src/page_list.rs) and [build.rs](build.rs): the files of the page in the program.
 *   [src/source.rs](src/source.rs): the first load, the look for new lines, the troubles, and the lines before a break.
@@ -138,6 +159,7 @@ The record cannot say whether a started run still goes, whether a plan still wai
 *   [src/server_tests.rs](src/server_tests.rs): the server on a real socket.
 *   [src/list_tests.rs](src/list_tests.rs): from record lines to the answer. It also compares the saved answers of [web/test/answers/](../../web/test/answers/fleet.json).
 *   [src/detail_tests.rs](src/detail_tests.rs): each case of a check on a server, and the line of each fact.
+*   [src/fixes_tests.rs](src/fixes_tests.rs): each state of a fix, with each answer of the gateway, and the line of each fact.
 *   [tests/page/](tests/page/): the small page of these tests, which keeps the contract.
 *   [tests/source_tests.rs](tests/source_tests.rs): a record that changes while a source follows it, and the first load.
 *   [tests/fold_tests.rs](tests/fold_tests.rs): the states, the lanes and the plans.

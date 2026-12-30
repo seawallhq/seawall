@@ -8,7 +8,7 @@ Then it describes the operations `stop` and `resume`, and the recovery at start.
 Then it describes the commands that send these operations: `seawall fix plan`, `seawall fix approve`, `seawall fix decline`, `seawall fix reverse`, `seawall fix settle`, `seawall stop` and `seawall resume`.
 It describes `seawall fix manual`, which prints a fix as commands for a person.
 It also describes the operation `retest`, the command `seawall retest` that its timer runs, and `seawall uninstall`.
-It describes the command `seawall web`, which asks the gateway only whether a check still runs.
+It describes the command `seawall web`, which asks the gateway only whether a check still runs and what it knows about a plan.
 For the security data of the distributions, it describes the operations `advisories_import` and `advisories_status`, and their commands `seawall advisories import` and `seawall advisories status`.
 It also describes `seawall model statement`, which says what the programs of Seawall can send.
 The operations on check files, `draft_add`, `check_approve` and `check_withdraw`, have no command yet.
@@ -828,14 +828,17 @@ The `key` of an item is the argument to give, such as `guest` or `maxauthtries`.
 For `ssh-match-overrides`, the key is the keyword that a `Match` block sets again, such as `permitrootlogin`.
 When the key is the name of the fact, as `ssh_password_login` of `ssh-password-login`, leave the argument out.
 The key of a line of `listening_ports` is the protocol and the port, for example `tcp/8081`.
+The key of a line of `scan` is the path of the file.
 The text output of `seawall check` does not print the items.
 
 The command sends `{"op":"fix_plan","target":"<target>","check":"<check>","argument":"<argument>"}`, with `argument` null when it is left out, and reads one response line.
 The gateway refuses an unknown check id with `unknown_check`, and the command line does not check its form.
 The write has a timeout of 60 seconds.
-The read has a timeout of 600 seconds.
+The read has a timeout of 720 seconds.
 A check has at most 12 reads together with the checks that it requires.
-With the gate and `os_release`, that is at most 14 calls of 30 seconds, 420 seconds, so the timeout leaves room.
+With the gate and `os_release`, that is at most 14 calls.
+A call has 30 seconds, and the one of `scan` 270.
+So all calls end within 660 seconds, and the timeout leaves room.
 A response line over 25 MiB, line feed included, is `bad_response`.
 
 When the gateway makes a plan, the command prints the check lines of `lines` and then the fix card.
@@ -1837,12 +1840,15 @@ seawall web
 
 The command serves the page of Seawall on 127.0.0.1 to the user who runs it.
 The page shows the user, the role (`operator`, `approver` or none), and each server of the scope file with its state.
-It also shows the lines of the record, and whether the record is whole.
-The states and the lines come from the record, which the command reads itself.
+It also shows the fixes, the lines of the record, and whether the record is whole.
+The states, the fixes and the lines come from the record, which the command reads itself.
 Every user who can read the record and the scope file gets them, also without a role.
 The command connects to the gateway socket every 5 seconds, to see whether the gateway answers.
 If the record has a run without an end line, it also sends `status`, but only for a user with a role.
-It sends no other operation, so the page starts no check of a server and changes nothing.
+For such a user, it also sends `plan_show` for each plan that waits or started, and for a kept fix that the page has open.
+While the gateway names an undo that the record does not have, the command goes on with that kept fix.
+One look asks about at most 100 plans, first those that started, then those that the page has open, then the others.
+It sends no other operation, so the page starts no check of a server, approves and undoes no fix, and changes nothing.
 When a person asks for it, the command reads the whole record again.
 [page.md](page.md) is the guide for a person.
 
@@ -2178,7 +2184,7 @@ A scope file with no target gives `"targets":[]` and a fingerprint.
 | `check_failed` | `auth_refused` | The target refused the sign-in. The account of Seawall or its key line on the target is missing or wrong. |
 | `check_failed` | `cannot_read` | The helper exited 1. When it cannot reach its socket, the detail names the socket. |
 | `check_failed` | `helper_refused` | The helper exited 64 for a reason other than an unknown fact or id. A target that still has the key lines of an earlier version gives this for every call. |
-| `check_failed` | `helper_failed` | Any other exit, no exit status, output over the fact's limit, output that is not UTF-8, no value, or more than one line for a fact of one line. Exit 4 means that the answer was cut, and 127 that the helper is missing. The limit is 256 KiB for `listening_ports`, `active_units`, `glob_meta`, `pam_stack`, `accounts` and `groups`, 4 MiB for `package_versions` and `scan`, and 64 KiB for every other fact. |
+| `check_failed` | `helper_failed` | Any other exit, no exit status, output over the fact's limit, output that is not UTF-8, no value, or more than one line for a fact of one line. Exit 4 means that the answer was cut, for example because systemd ended the check service. In a batch, the facts that arrived before the cut keep their values, and only the others get this reason. Exit 127 means that the helper is missing. The limit is 256 KiB for `listening_ports`, `active_units`, `glob_meta`, `pam_stack`, `accounts` and `groups`, 4 MiB for `package_versions` and `scan`, and 64 KiB for every other fact. |
 
 The record line of a `helper_checksum_mismatch` refusal has kind `refusal` and `outputs` `{"reason":"helper_checksum_mismatch","expected":{"current":{"x86_64":"<hex>","aarch64":"<hex>"},"previous":{...}},"helper_arch":"none","helper_version":"none","installed":"<hex>"}`.
 `expected` holds the lines of `helper/SHA256SUMS` and `helper/SHA256SUMS.previous` by architecture, and `previous` is `{}` while that file has no line.
@@ -2294,6 +2300,7 @@ They name the declined findings that the line shows gone while Seawall did not c
 | `check_failed` | The check id | The state cannot be known. The reason says why. |
 | `not_checked` | The check id | A check that this check requires is not `clean`. The reason is `requirement_not_met`. |
 | `not_checked` | The check id | The helper on the target does not know a fact that the check reads, or an id in the fact's argument. No read failed for another reason, and the check is not a finding. The reason is `helper_too_old`. Do "Replace an earlier helper" in [helper/install.md](../helper/install.md) first, then install the current helper on the target. |
+| `not_checked` | The check id | The scan of the file systems shows no finding, and it did not see or does not show every file. The reason is `scan_incomplete`. In the object `scan` of the result, `end`, `lines`, `count` and `unknown` show the cause. |
 | `clean` | The check id | Every read of the check arrived whole, and the reads are not a finding. |
 
 A check that does not run on the release of the target writes no line.
@@ -2317,6 +2324,8 @@ The reasons of `check_failed` are:
     [helper/install.md](../helper/install.md), "The account and login files", lists the lines that the helper knows and these cases.
 *   `deadline`: a read passed its deadline, and no read is a finding.
 *   `unexpected_value`: the helper printed a value that the fact cannot print.
+*   `owner_lookup_failed`: the scan found files whose owner or group got no answer, and none whose owner or group does not exist.
+    Repair the source of the account names on the target, such as its directory service.
 *   `release_unknown`: `boot-os-supported` does not know the Debian or Ubuntu release of the target, such as one that is newer than the installed Seawall.
     Update Seawall.
 *   `clock_too_early`: the clock of the tool's machine is earlier than the day on which the dates of `boot-os-supported` were read.
@@ -2350,6 +2359,8 @@ For `sudo_rules`, `apt_sources` and `apt_sources_unsigned`, it is the whole line
 For `listening_ports`, the key is the protocol and the port, such as `tcp/8081`.
 Two services on one port give two items with the same key.
 The `fields` are all fields of the line.
+For `scan`, the key is the path of the file, also with `not_empty`.
+Its `fields` are the other fields of the line, without the path.
 For `pam_stack`, one item has the service as its key and each matching rule as a field.
 With `no_line`, no line matched, so the key is that of the read.
 For a `faillock` or `pwquality` setting that comes from the line of its PAM module, the field is the argument, such as `deny=100`.
@@ -2364,6 +2375,21 @@ The `results` of a check line hold one entry for each read of the check, in read
 
 A value over 16 KiB has `value_head`, its first 16 KiB, with `bytes` and `sha256` in place of `value`.
 The `items` still come from the whole value.
+
+The entry of a `scan` also has the object `scan`, unless the read failed:
+
+```json
+{"class":"setuid","end":"complete","lines":2000,"count":2140,"unknown":3}
+```
+
+It says whether the scan saw and shows every file.
+When it does not, a finding can lack files.
+[evidence-schema.md](evidence-schema.md), "The scan in a check line", explains each field.
+
+The `argument` of this entry holds the paths of `scan_exclude` of the target, separated by spaces, or null without the setting.
+The scan says nothing about the files in these paths, also when the check is `clean`.
+[install.md](install.md), "5. Write the scope file", describes the setting.
+
 A failed read adds two fields.
 `read_reason` is the reason of the read, such as `cannot_read`, `cannot_tell`, `deadline`, `unreachable`, `auth_refused`, `host_key_mismatch` or `helper_too_old`.
 `detail` is the first line of the helper's stderr or the error text, at most 4 KiB of it.
@@ -2384,11 +2410,17 @@ After `os_release`, a check with a read not tried is `check_failed` with `read_f
 
 In a run, each target has `check_deadline_seconds` of the configuration file, 900 by default, from its connection to its last read.
 A read that misses the deadline gets `deadline`.
-The batch also has a timeout of 120 seconds, and a read that misses it gets `unreachable`.
+The batch also has a timeout of 120 seconds, or 420 with a `scan`.
+A read that misses it gets `unreachable`.
+The `scan` is the last read of the batch.
+When 120 seconds have passed, the helper leaves out the other reads that are left and starts the `scan`.
+A read that it left out gets `deadline`.
+So slow reads do not take the time of the scan.
+A slow scan does not cost the other checks their results.
 These times do not depend on the number of checks.
 `fix_plan` runs one check and the checks that it requires.
 They have at most 12 reads in total.
-With the gate and `os_release`, `fix_plan` takes at most 14 calls of 30 seconds, 420 seconds.
+With the gate and `os_release`, `fix_plan` takes at most 14 calls and 660 seconds.
 
 Each record line of a run has component `gateway`, action `check` or `retest`, and the run's `corr`.
 A `run` line has kind `run`, no target, and `outputs` `{"phase":"<phase>","targets":["<name>"],"profiles":{"<name>":"<profile>"}}`.
@@ -2613,6 +2645,9 @@ The response is `{"ok":false,"error":"not_a_finding","lines":[...],"fingerprint"
 When the check ran, `lines` has the form of the `check` response.
 For a check of another distribution, `lines` holds the target line.
 When the gate stops the target, `lines` holds one response line of the gate, with state `refused` and the reason of the refusal.
+For a check that reads the `scan`, `not_a_finding` does not prove that the file is repaired.
+The path can be in `scan_exclude` of the target, or the scan did not see or show every file.
+The `argument` and the object `scan` of the result in `lines` tell the two cases apart.
 
 The gate of `fix_plan` is stricter than the gate of `check`.
 A target on the helper of the previous release gets no plan, because the executor applies a plan only with the current helper.

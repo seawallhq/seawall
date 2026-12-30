@@ -200,11 +200,12 @@ copies="$(grep -vE '^ *#' "$root/.github/workflows/copies.yml")"
 [ "$(permissions "$copies")" = "permissions: contents: read" ] ||
   fail "copies.yml has other permissions: $(permissions "$copies")"
 # The full run, of the daily run and of a release. Without it, both would leave out what a pull request does.
-has "ci.yml, check" "$(job "$ci" check)" "          SEAWALL_CHECK_ALL: \${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/') }}"
+parts="$(job "$ci" parts)"
+has "ci.yml, parts" "$parts" "          SEAWALL_CHECK_ALL: \${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/') }}"
 # Only a pull request asks for the size, so only a pull request selects, and the merge queue runs everything. A tag is a
 # push too, so the run that only compiles names the branch.
-has "ci.yml, check" "$(job "$ci" check)" "          SEAWALL_CHECK_SELECT: \${{ steps.size.outputs.select == 'true' }}"
-has "ci.yml, check" "$(job "$ci" check)" "          SEAWALL_CHECK_COMPILE_ONLY: \${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}"
+has "ci.yml, parts" "$parts" "          SEAWALL_CHECK_SELECT: \${{ steps.size.outputs.select == 'true' }}"
+has "ci.yml, parts" "$parts" "          SEAWALL_CHECK_COMPILE_ONLY: \${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}"
 integration="$(grep -vE '^ *#' "$root/.github/workflows/integration.yml")"
 has "integration.yml, range" "$(job "$integration" range)" "          SEAWALL_CHECK_ALL: \${{ github.event_name != 'pull_request' && github.event_name != 'merge_group' }}"
 [ "$(grep -c 'uses: actions/upload-artifact@' <<<"$integration")" = "$(grep -cx '          overwrite: true' <<<"$integration")" ] ||
@@ -227,11 +228,10 @@ want="$(printf 'permissions: %s\n' "contents: read" "contents: read actions: rea
 [ "$(permissions "$integration")" = "$want" ] || fail "integration.yml has other permissions: $(permissions "$integration")"
 # Only the merge queue takes a pass, and only a whole run of a pull request offers one.
 has "integration.yml, plan" "$(job "$integration" plan)" "          QUEUE_REF: \${{ github.event_name == 'merge_group' && github.ref || '' }}"
-check="$(job "$ci" check)"
-[ "$(after "$check" "Look for the pass of the pull request" | tr -d ' ')" = "id:pass" ] ||
-  fail "ci.yml, check has no step pass"
-[ "$(grep -A2 -- "- name: Look for the pass of the pull request" <<<"$check" | tail -n 1)" = \
-  "        if: github.event_name == 'merge_group'" ] || fail "ci.yml looks for a pass outside the merge queue"
+pass="$(job "$ci" pass)"
+has "ci.yml, pass" "$pass" "    if: github.event_name == 'merge_group'"
+[ "$(after "$pass" "Look for the pass of the pull request" | tr -d ' ')" = "id:pass" ] ||
+  fail "ci.yml, pass has no step pass"
 # step_of <job text> <step name>: the lines of one step.
 step_of() { printf '%s\n' "$1" | awk -v name="      - name: $2" '/^      - / { on = ($0 == name) } on'; }
 # variables <step text>: its variables, without those of sccache, which change no result.
@@ -241,21 +241,14 @@ variables() {
 }
 # The size comes from the plan of the workflow integration, so both must ask with the same variables. A step that
 # fails must not fail the job, which then runs everything.
-size="$(step_of "$check" "Choose the size of the check")"
+size="$(step_of "$parts" "Choose the size of the check")"
 has "ci.yml, the size of the check" "$size" "        id: size"
 has "ci.yml, the size of the check" "$size" "        if: github.event_name == 'pull_request'"
 has "ci.yml, the size of the check" "$size" "        continue-on-error: true"
 want="$(variables "$(step_of "$(job "$integration" plan)" "Choose the legs")" | grep -v '^ *QUEUE_REF:')"
 [ -n "$want" ] && [ "$(variables "$size")" = "$want" ] ||
   fail "ci.yml asks for the size of the check with other variables than integration.yml: $(variables "$size")"
-# Without a pass, no step is left out. Every step has the condition but these four: the checkout, the search for the
-# pass, and the two that run on a pull request only, which are the size and the last one.
-steps="$(grep -cE '^      - ' <<<"$check")"
-[ "$(grep -cxF "        if: steps.pass.outputs.run == ''" <<<"$check")" = "$((steps - 4))" ] ||
-  fail "ci.yml, check has a step with another condition than the pass"
-whole="$(job "$ci" whole)"
-has "ci.yml, whole" "$whole" "    needs: check"
-has "ci.yml, whole" "$whole" "    if: github.event_name == 'pull_request' && needs.check.outputs.every == 'yes'"
+# test_check_parts.sh checks the jobs parts, check and whole.
 has "release.yml, daily" "$(job "$release" daily)" "    uses: ./.github/workflows/daily.yml"
 for name in build build-macos; do
   text="$(job "$release" "$name")"

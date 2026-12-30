@@ -362,8 +362,8 @@ test("200 servers stay in the limit, and a change draws one row", { skip }, asyn
 });
 
 test("a broken record takes every state off the page", { skip }, async (t) => {
-  const answer = saved("cases");
-  const servers = details("cases");
+  const answer = { ...saved("cases"), fixes: saved("fixes").fixes };
+  const servers = { ...details("cases"), ...details("fixes") };
   // After a kept fix, a problem can begin at the end line of a run.
   servers["web-01"].problems[0].since.run_end = true;
   const { complete, broken: lines, broken_not_now, lost } = records();
@@ -372,7 +372,7 @@ test("a broken record takes every state off the page", { skip }, async (t) => {
   const broken = { ...saved("broken"), names: answer.names, all: false };
   await page.locator(".lane-place path").first().waitFor({ state: "attached" });
   // The screens of one server and of one problem lose their state too, and get it back.
-  const states = /\bclean\b|not as expected|not checked|check failed|problem|passed|accepts|\d\d:\d\d/i;
+  const states = /\bclean\b|not as expected|not checked|check failed|problem|passed|accepts|kept|undone|\d\d:\d\d/i;
   // Before that, a title that says the good state has a word before it, and each time has its own line.
   const screens = {
     "#/server/web-01": [
@@ -381,18 +381,21 @@ test("a broken record takes every state off the page", { skip }, async (t) => {
       /since \d+ Dec\s+run that ended at line 797, to line 3,829/,
     ],
     "#/problem/web-01/ssh-password-login": [/log-01 Since \d+ Dec, \d\d:41\. lines 38 to 3,172/],
+    "#/fixes": [],
+    "#/fix/p0000000000000001": [],
   };
+  const screen = page.locator(".two, .fixes .row").first();
   for (const [place, said] of Object.entries(screens)) {
     await page.evaluate((place) => void (location.hash = place), place);
-    await page.locator(".two").waitFor();
-    const text = await page.locator(".col").innerText();
+    await screen.waitFor();
+    const text = said.length > 0 ? await page.locator(".col").innerText() : "";
     for (const words of said) assert.ok(typeof words === "string" ? text.includes(words) : words.test(text), `${words} in ${text}`);
     server.send(broken);
     await page.locator(".strip.bad").waitFor();
     assert.doesNotMatch(await page.locator("main").innerText(), states, place);
-    assert.equal(await page.locator(".stage, .two, .seg").count(), 0, place);
+    assert.equal(await page.locator(".stage, .two, .seg, .fixes .row").count(), 0, place);
     server.send(answer);
-    await page.locator(".two").waitFor();
+    await screen.waitFor();
   }
   // The record itself shows the lines before the break, and none of them says how a server is.
   await page.evaluate(() => void (location.hash = "#/record"));
@@ -461,6 +464,174 @@ test("a broken record takes every state off the page", { skip }, async (t) => {
   assert.deepEqual(await page.locator(".row b").count(), answer.names.length);
   assert.equal(await page.locator(".row time").allTextContents().then((times) => times.join("")), "");
   assert.deepEqual(faults, []);
+});
+
+/** Goes to an address of the page, as a link does. */
+const goTo = (page, hash) => page.evaluate((hash) => void (location.hash = hash), hash);
+
+test("each fix says what a person can do, and never how to approve", { skip }, async (t) => {
+  const answer = saved("fixes");
+  const all = details("fixes");
+  // Nobody knows about the undo of the first one yet. The gateway knows another end of the next two, and an undo
+  // of the last three, which the record has as kept.
+  const more = [
+    { ...all.p0000000000000001, id: "p-not-known", undo: "not_known" },
+    { ...all.p000000000000000e, id: "p-missed-kept", missed: { kept: false, undo: true, settle: false } },
+    { ...all.p000000000000000e, id: "p-missed-gone", missed: { kept: false, undo: false, settle: false } },
+    ...[[false, false], [true, false], [true, true]].map(([undo, settle]) => ({
+      ...all.p0000000000000001, id: `p-undo-${undo}-${settle}`, state: "missed", group: "no_end", undo: null, missed: { kept: true, undo, settle },
+    })),
+  ];
+  for (const fix of more) all[fix.id] = fix;
+  const rows = [...answer.fixes.rows, ...more];
+  const { page, server, faults } = await open(t, { ...answer, fixes: { rows, older: 12 } }, all);
+  const press = async (...keys) => {
+    for (const key of keys) await page.keyboard.press(key);
+  };
+  const commands = () => page.locator(".fix .cmd pre").allTextContents();
+  const pending = "sudo /usr/local/sbin/seawall-helper inspect pending";
+  /** The commands on the screen, the key of the panel, and its commands. */
+  const expected = ({ id, server, state, in_scope, undo, missed }) => {
+    const reverse = `seawall fix reverse ${id}`;
+    const settle = `seawall fix settle ${server}`;
+    if (state === "unknown" || state === "open") return [in_scope ? [pending, reverse, settle] : [pending]];
+    const restart = "sudo systemctl restart seawall-gatewayd.service";
+    if (missed?.kept && !missed.undo) return [[`seawall check --target ${server}`]];
+    if (state === "missed") return [missed.settle ? [reverse, settle] : [missed.undo ? reverse : restart]];
+    if (state === "waiting") return [[], "a", []];
+    if (state === "undo_failed") return [[pending, reverse, restart], "u", [reverse]];
+    if (state !== "kept") return [[]];
+    const root = `sudo /usr/local/sbin/seawall-helper reverse ${id}`;
+    return [[], "u", { held: [reverse], lost: [root], not_known: [] }[undo]];
+  };
+  for (const { id } of rows) {
+    const of = all[id];
+    const name = `${id}, ${of.state}`;
+    await goTo(page, `#/fix/${id}`);
+    await page.locator(".fix .mono", { hasText: id }).first().waitFor();
+    const [own, key, inside] = expected(of);
+    assert.deepEqual(await commands(), own, name);
+    // The condition comes before each restart, and a person who repairs the record reads it too.
+    const text = await page.locator(".fix .col").innerText();
+    const condition = text.indexOf("Never restart the gateway while the record is missing or incomplete.");
+    const restart = text.indexOf("systemctl restart");
+    assert.equal(condition >= 0, restart >= 0 || of.state === "missed", name);
+    assert.ok(restart < 0 || condition < restart, name);
+    // A page never says that a fix stays when the gateway undid it, and never that a restart finds that undo.
+    if (of.missed?.kept) {
+      assert.match(text, /The record misses the undo[^]*A restart of the gateway does not write the undo/, name);
+      assert.doesNotMatch(await page.locator(".fix, .stage").allInnerTexts().then((all) => all.join()), /so it stays|It started/, name);
+    }
+    if (of.state === "undo_failed" || id === "p000000000000000d") assert.ok(text.includes(`Reason: ${of.ended.reason}`), name);
+    await press("a", "u");
+    assert.equal(await page.locator(".panel").count(), key ? 1 : 0, name);
+    if (key) {
+      const title = key === "a" ? "Approve in the terminal" : "Undo in the terminal";
+      assert.equal(await focused(page), "h2", name);
+      assert.equal(await page.locator(".panel h2").textContent(), title, name);
+      assert.deepEqual(await commands(), [...own, ...inside], name);
+    }
+    assert.doesNotMatch(await page.locator("body").innerText(), /fix approve/, name);
+    if (key) {
+      await press("Escape");
+      assert.equal(await page.locator(".panel").count(), 0, name);
+      assert.equal(await page.evaluate(() => document.activeElement.matches(".opens")), true, name);
+    }
+  }
+  const { reason } = all["p0000000000000005"].declined;
+  await goTo(page, "#/fix/p0000000000000005");
+  await page.locator(".col bdi", { hasText: reason }).waitFor();
+  assert.equal(await page.locator("main bdi *, main img, main script").count(), 0);
+
+  // The way back ends on the same row, and J goes on from there.
+  await press("Escape");
+  const inFocus = () => page.evaluate(() => document.activeElement.hash);
+  await page.waitForFunction(() => document.activeElement.matches(".fix-row"));
+  assert.equal(await inFocus(), "#/fix/p0000000000000005");
+  const links = await page.locator(".fix-row").evaluateAll((links) => links.map(({ hash }) => hash));
+  await press("j");
+  assert.equal(await inFocus(), links[links.indexOf("#/fix/p0000000000000005") + 1]);
+  // At the last fix, J scrolls to the words below it, and at the first one, K scrolls to the title above it.
+  await page.setViewportSize({ width: 1440, height: 400 });
+  const list = page.locator(".fixes");
+  for (const [key, place, by] of [["j", "last", -30], ["k", "first", 30]]) {
+    await page.locator(".fix-row")[place]().focus();
+    const before = await list.evaluate((list, by) => (list.scrollTop += by), by);
+    await press(key);
+    assert.equal((await list.evaluate((list) => list.scrollTop)) - before, -by, `${key} at the ${place} fix`);
+  }
+  await page.setViewportSize({ width: 1440, height: 900 });
+
+  // Without a role, the gateway is not asked, and the page does not say that it is.
+  server.send({ ...answer, role: null });
+  await goTo(page, "#/fix/p0000000000000016");
+  await page.locator(".col", { hasText: "Without a role, the page cannot ask the gateway." }).waitFor();
+  assert.doesNotMatch(await page.locator("main").innerText(), /page asks the gateway/);
+
+  // An operator reads who can undo a fix, and only when somebody can.
+  const kept = { ...all.p0000000000000001 };
+  all[kept.id] = kept;
+  const says = [
+    [{ undo: "held" }, "An approver can undo it in the terminal."],
+    [{ undo: "lost" }, "only root on log-01 can undo it"],
+    [{ undo: "not_known" }, "Nobody knows yet whether the undo command can work."],
+    [{ undo: "held", in_scope: false }, "is not in the scope file, so the gateway takes no command for it"],
+  ];
+  // On a narrow page, the text stands between what a person can do and the facts.
+  await page.setViewportSize({ width: 390, height: 844 });
+  for (const [changed, text] of says) {
+    Object.assign(kept, changed);
+    server.send({ ...answer, role: "operator", fixes: { rows: [kept], older: 0 } });
+    await goTo(page, `#/fix/${kept.id}`);
+    await page.locator(".decide", { hasText: text }).waitFor();
+    const tops = await page.locator(".decide, .fix .col, .fix dl").evaluateAll((parts) => parts.map((part) => part.getBoundingClientRect().top));
+    const [col, decide, facts] = tops;
+    assert.ok(decide < col && col < facts, `${tops}`);
+    await goTo(page, "#/fixes");
+  }
+  await page.setViewportSize({ width: 1440, height: 900 });
+  server.send(answer);
+
+  // News about an open panel: it stays with its button, and goes with it.
+  const fix = { ...kept, undo: "held", in_scope: true };
+  all[fix.id] = fix;
+  const news = (changed) => {
+    Object.assign(fix, changed);
+    server.send({ ...answer, fixes: { rows: answer.fixes.rows.map((row) => (row.id === fix.id ? { ...row, ...changed } : row)), older: 0 } });
+  };
+  await goTo(page, `#/fix/${fix.id}`);
+  await page.locator(".opens").waitFor();
+  await press("u", "Tab");
+  assert.equal(await page.evaluate(() => document.activeElement.ariaLabel), "Close");
+  news({ undo: "lost" });
+  await page.locator(".panel .cmd", { hasText: "seawall-helper reverse" }).waitFor();
+  assert.equal(await page.evaluate(() => document.activeElement.ariaLabel), "Close");
+  news({ state: "undone", group: "undone", undo: null });
+  await page.locator('.state-word[role="status"]', { hasText: "Undone" }).waitFor();
+  assert.deepEqual([await page.locator(".panel").count(), await focused(page)], [0, "h1"]);
+  assert.deepEqual(faults, []);
+});
+
+test("another program on the port gets no old state on the page", { skip }, async (t) => {
+  const answer = saved("fixes");
+  // It refuses the key, or it answers with a page of its own.
+  for (const [status, text] of [[403, "This session is over."], [200, "Seawall gives no answer"]]) {
+    for (const hash of ["#/fixes", "#/fix/p0000000000000001"]) {
+      const { page, server } = await open(t, answer, details("fixes"));
+      await goTo(page, hash);
+      if (hash === "#/fixes") await page.locator(".fix-row").first().waitFor();
+      else {
+        await page.locator(".opens").waitFor();
+        await page.keyboard.press("u");
+        await page.locator(".panel .cmd").waitFor();
+      }
+      server.takeOver(status);
+      await page.locator("main .empty", { hasText: text }).waitFor();
+      const name = `${status} on ${hash}`;
+      assert.equal(await page.locator(".row, .stage, .two, .panel, .cmd, .state-word").count(), 0, name);
+      assert.doesNotMatch(await page.locator("body").innerText(), /log-01|kept|undone|another program/i, name);
+    }
+  }
 });
 
 test("each server that Seawall cannot judge says why, and is not counted as clean", { skip }, async (t) => {

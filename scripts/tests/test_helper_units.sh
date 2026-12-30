@@ -422,7 +422,7 @@ bad_way_in() {
   local kind="$1" name="$2" file="$3" user=root group=seawall-write most=8 mode=0660 longest=300 limits=() about want got line
   case "$name" in
     check)
-      group=seawall-read most=16 about="the reads of seawall-read"
+      group=seawall-read most=16 longest=440 about="the reads of seawall-read"
       limits=(User=seawall-check Group=seawall-check CapabilityBoundingSet= AmbientCapabilities=
         "${shared_limits[@]}" DevicePolicy=closed "${late_limits[@]}"
         "SystemCallFilter=~open_by_handle_at $refused_groups syslog"
@@ -524,7 +524,7 @@ for change in fix-ssh:SocketGroup=seawall-write:SocketGroup=seawall-read \
   bad_way_in socket "$name" "$scratch/unit" >/dev/null || fail "bad_way_in takes $name with ${change#*:}"
 done
 for change in StandardOutput=journal:StandardOutput=socket StandardError=journal:StandardError=inherit \
-  RuntimeMaxSec=300:RuntimeMaxSec=infinity; do
+  RuntimeMaxSec=440:RuntimeMaxSec=infinity; do
   sed "s/^${change%%:*}\$/${change#*:}/" "$root/helper/seawall-check@.service" >"$scratch/unit"
   bad_way_in service check "$scratch/unit" >/dev/null || fail "bad_way_in takes a service with ${change#*:}"
 done
@@ -548,7 +548,12 @@ got="$(cd "$root" && grep -l "^User=seawall-fix-firewall\$" helper/*.service pac
 # The front waits longer than systemd lets a service run, so an answer is never given up too early.
 wait="$(sed -n 's/^.*const ANSWER_WAIT: Duration = Duration::from_secs(\([0-9]*\));$/\1/p' "$way_in")"
 [ -n "$wait" ] || fail "the helper has no ANSWER_WAIT in seconds"
-[ "$wait" -gt 300 ] || fail "ANSWER_WAIT of $wait seconds is not above RuntimeMaxSec=300"
+longest="$(sed -n 's/^RuntimeMaxSec=//p' "$root/helper/seawall-check@.service")"
+[ "$wait" -gt "$longest" ] || fail "ANSWER_WAIT of $wait seconds is not above RuntimeMaxSec=$longest"
+# The gateway gives up first, so it keeps the entries that arrived and gets no end without a last frame.
+batch="$(sed -n 's/^.*const SCAN_BATCH_TIMEOUT: Duration = Duration::from_secs(\([0-9]*\));$/\1/p' "$root/crates/gateway/src/read.rs")"
+[ "$longest" -gt "${batch:-$longest}" ] ||
+  fail "RuntimeMaxSec=$longest is not above the $batch seconds of a batch with a scan"
 # Else a guard can start a timer for a plan that the fix gave up.
 wait="$(sed -n 's/^.*const GUARD_WAIT: Duration = Duration::from_secs(\([0-9]*\));$/\1/p' "$way_in")"
 for name in guard-ssh guard-firewall; do

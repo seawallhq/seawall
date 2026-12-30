@@ -57,7 +57,7 @@ pub const SOCKET_DIR: &str = "/run/seawall-target";
 pub const HELLO_WAIT: Duration = Duration::from_secs(10);
 /// How long the front waits for the whole answer. It is longer than `RuntimeMaxSec=` of the services,
 /// so systemd ends a run that hangs before the front gives up.
-pub const ANSWER_WAIT: Duration = Duration::from_secs(310);
+pub const ANSWER_WAIT: Duration = Duration::from_secs(450);
 /// How long the service waits for the whole request.
 pub const REQUEST_WAIT: Duration = Duration::from_secs(10);
 

@@ -375,6 +375,8 @@ Only the `check` lines of the runs `check` and `retest` have these entries. The 
 
 In a run, the gateway adds an entry to a `clean` line. It also adds one to a `finding` line that does not have the item, when no read of the check failed. A read whose value the check cannot use counts as failed too. Its result then has a `value` and no `read_reason`.
 
+A file that the scan left out gets no entry, because nobody looked at it. Its path is in `argument` of the scan's result, or below a path there. For a check of the class `home_file`, no file gets an entry when `argument` names a path. That path can be the link to a home folder in another place. The scan does not follow the link, so it does not know that folder as a home folder.
+
 The host key of the target must be the one in the block of the declined plan. An `intent` line with action `apply` or `reverse` means that Seawall can have changed a setting. It ends the entries of that step on the target, for the same account or port.
 
 A line has at most 20 entries. `not_changed_by_seawall_more` then holds the number of the others. Both fields are missing when there is nothing to say. They change no state.
@@ -391,6 +393,27 @@ A line has no such field in three cases:
 
 `os_release` holds the full version that the target gives, such as `rocky 9.9`. On RHEL, Rocky Linux and AlmaLinux, the checks use the major release, here `rocky 9`.
 
+### The scan in a check line
+
+A check can read one class of the scan of the file systems, such as `setuid`. The entry of that read in `results` then has the object `scan`. It says whether the scan was whole, because the line keeps only the first 16 KiB of the value:
+
+```json
+{"class":"setuid","end":"complete","lines":2000,"count":2140,"unknown":3}
+```
+
+| Field | Meaning |
+| --- | --- |
+| `class` | The class that the check reads |
+| `end` | `complete`, or why the scan ended early or missed files: `deadline`, `unreadable` or `output_limit` |
+| `lines` | The number of lines of the class that the scan printed |
+| `count` | The number of all lines of the class. When it is larger than `lines`, the finding can lack files |
+| `unknown` | Only for `setuid`: the number of printed files that the scan did not compare with their packages |
+| `unresolved` | Only for `unowned`: the number of files whose owner or group got no answer |
+
+`argument` of the entry holds the paths that the scope file excludes, separated by spaces, or `null`. The `read` line of the scan has the same text. A failed read has no `scan`, and a line of an earlier gateway has none either. The format version stays 5, because the readers do not check `outputs`.
+
+[helper/install.md](../helper/install.md), "The scan of the file systems", explains the classes and the reasons.
+
 ## Reasons, version 2
 
 A line that gives a reason has it in `outputs.reason`. Version 2 brings the reasons in this table, beside the reasons of version 1, such as `helper_checksum_mismatch`. Lines of versions 3 to 5 use the same reasons. A reason can appear on more than one kind.
@@ -399,8 +422,8 @@ A line that gives a reason has it in `outputs.reason`. Version 2 brings the reas
 | --- | --- | --- |
 | `requirement_not_met` | `check` | `not_checked`: a check that this check requires is not `clean` on the target |
 | `no_checks_for_distribution` | `check` | `not_checked`: the target line. No check of the request ran on the target, or only checks that read nothing but the release did, such as `boot-os-supported` |
-| `scan_incomplete` | `check` | `not_checked`: the class is empty, but the scan did not complete |
-| `owner_lookup_failed` | `check` | `check_failed`: `getent` gave no answer for the owner of a file |
+| `scan_incomplete` | `check` | `not_checked`: the scan shows no finding, and it is not whole. It ended early, a class has more lines than the scan printed, or a setuid file was not compared with its package. The object `scan` of the result shows the cause |
+| `owner_lookup_failed` | `check` | `check_failed`: the scan shows no file without an owner. For at least one file, `getent` gave no answer for the owner or the group |
 | `deadline` | `check` | `check_failed`: the time for the target ran out before every read arrived |
 | `helper_too_old` | `check`, `refusal` | `not_checked` when the previous helper does not know a fact that the check reads, or an id in its argument, and no read failed for another reason. The refusal of `fix_plan` on a target with the previous helper |
 | `read_failed` | `check`, `refusal` | `check_failed`: a read failed or was partial. The refusal of `fix_approve` when the gateway failed to read the target before the step. `outputs.detail` holds the fact and the cause |

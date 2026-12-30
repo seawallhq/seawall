@@ -1,12 +1,14 @@
+import { FIX_WORDS, fixFor } from "./fixwords";
 import type { IconName, SignName } from "./icon";
 import { canFilter, goToSearch, hashOf, hasRange, MENU_KEY, onList, openLayer, openPeek } from "./keys";
 import { RANGES } from "./lane";
 import { ofRow, partsOf, selected } from "./list";
 import { changeMode, mode, otherMode } from "./mode";
-import { go, onRecord, PLACES, problemHash, RECORD, serverHash } from "./places";
+import { openPanel, PANEL_TITLES, panelOf, shownFix } from "./panel";
+import { fixHash, go, onRecord, PLACES, problemHash, RECORD, serverHash } from "./places";
 import { changeRange } from "./range";
 import { checkAgain } from "./record";
-import { row, shared } from "./state";
+import { fixes, row, shared } from "./state";
 import { says, title } from "./words";
 
 // What the command menu offers. Nothing of it changes a server.
@@ -25,6 +27,7 @@ export interface Command {
 
 const SERVERS = "Servers";
 export const PROBLEMS = "Problems";
+const FIXES = "Fixes";
 
 export function commands(): readonly Command[] {
   const all: Command[] = [];
@@ -36,6 +39,11 @@ export function commands(): readonly Command[] {
       { id: "open", group: server, title: `Open ${part ? title(part) : server}`, icon: "go", keys: ["↵"], run: () => go(hashOf(key)) },
       { id: "peek", group: server, title: "Peek", icon: "record", keys: ["Space"], run: openPeek },
     );
+  }
+  const panel = panelOf(shownFix());
+  if (panel) {
+    const keys = [panel === "approve" ? "A" : "U"];
+    all.push({ id: panel, group: "Do", title: PANEL_TITLES[panel], icon: "fixes", keys, run: () => void openPanel(panel) });
   }
   if (canFilter()) all.push({ id: "filter", group: "Do", title: "Filter the servers", icon: "filter", keys: ["F"], run: () => openLayer("filter") });
   if (onList()) all.push({ id: "search", group: "Do", title: "Search the servers", icon: "search", keys: ["/"], run: goToSearch });
@@ -67,10 +75,14 @@ export function commands(): readonly Command[] {
       all.push({ id: hash, group: PROBLEMS, title: title(part), more: name, sign: "problem", run: () => go(hash) });
     }
   }
+  for (const fix of fixes()) {
+    const more = `${fix.server}, ${FIX_WORDS[fix.state][0]}`;
+    all.push({ id: fixHash(fix.id), group: FIXES, title: fixFor(fix), more, icon: "fixes", run: () => go(fixHash(fix.id)) });
+  }
   return all;
 }
 
-/** Without a text, the menu shows this many servers, and no problem. */
+/** Without a text, the menu shows this many servers, and no problem or fix. */
 const FIRST_SERVERS = 7;
 const MOST = 60;
 
@@ -79,7 +91,7 @@ export function find(all: readonly Command[], text: string): readonly Command[] 
   const wanted = text.trim().toLowerCase();
   if (wanted === "") {
     let servers = 0;
-    return all.filter(({ group }) => group !== PROBLEMS && (group !== SERVERS || servers++ < FIRST_SERVERS));
+    return all.filter(({ group }) => group !== PROBLEMS && group !== FIXES && (group !== SERVERS || servers++ < FIRST_SERVERS));
   }
   const words = wanted.split(/\s+/);
   const rank = ({ title }: Command) => {
