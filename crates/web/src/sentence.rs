@@ -118,7 +118,9 @@ pub(crate) fn sentence(line: &Value, titles: &Titles, states: bool) -> Value {
         "text": said.what,
         "server": line["target"].as_str().map(safe),
         "state": state.map(|state| name(word_of(state))),
-        "mark": mark.and_then(|step| step.mark()),
+        "mark": mark.as_ref().and_then(PlanStep::mark),
+        // The fix that the line is about, when the record can have its plan.
+        "fix": mark.as_ref().and_then(PlanStep::fix),
     })
 }
 
@@ -358,15 +360,19 @@ fn person(kind: Kind, line: &Value) -> Option<String> {
     if !act {
         return None;
     }
-    let caller = &inputs["caller"];
     let named = |value: &Value| value.as_str().map(safe);
-    named(&caller["user"])
-        .or_else(|| Some(format!("user {}", caller["uid"].as_u64()?)))
-        .or_else(|| match kind {
-            Kind::Approval => named(&outputs["approver"]),
-            Kind::Exception => named(&inputs["by"]),
-            _ => None,
-        })
+    caller(inputs).or_else(|| match kind {
+        Kind::Approval => named(&outputs["approver"]),
+        Kind::Exception => named(&inputs["by"]),
+        _ => None,
+    })
+}
+
+/// The person who made the request of a line.
+pub(crate) fn caller(inputs: &Value) -> Option<String> {
+    let caller = &inputs["caller"];
+    let name = caller["user"].as_str().map(safe);
+    name.or_else(|| Some(format!("user {}", caller["uid"].as_u64()?)))
 }
 
 /// A `check` line that is no act of a person.

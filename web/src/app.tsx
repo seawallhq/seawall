@@ -1,13 +1,16 @@
 import { For, Show } from "@solidjs/web";
 import { createEffect, createMemo } from "solid-js";
-import { changed, look, PEEK_MS, seen, wanted } from "./detail";
-import { Icon, Keys, Sign } from "./icon";
+import { changed, look, PEEK_MS, seen, seenFix, wanted } from "./detail";
+import { Fix, Fixes, FixesLead } from "./fixes";
+import { FIX_WORDS, fixFor } from "./fixwords";
+import { Glyph, Icon, Keys, Sign } from "./icon";
 import { forgetLayer, layerLeft, MENU_KEY, onKey, onList, openLayer, waiting } from "./keys";
 import { Layers } from "./layers";
 import { RecordLead, RecordScreen, RecordState } from "./lines";
 import { peekLeft, setPeek } from "./list";
 import { changeMode, mode, otherMode } from "./mode";
-import { type Asked, onRecord, type Place, PLACES, place, RECORD, SERVERS, serverHash } from "./places";
+import { type Asked, FIXES, onRecord, type Place, PLACES, place, RECORD, SERVERS, serverHash } from "./places";
+import { shownFix, usePanel } from "./panel";
 import { Peek, peekHides } from "./peek";
 import { CheckTitle, Problem } from "./problem";
 import { lookAtRecord, recordChanged, wantedRecord } from "./record";
@@ -18,7 +21,7 @@ import { shared, version } from "./state";
 import { footText, NO_ANSWER, troubleText } from "./words";
 
 /** The person is on a screen that belongs to this place. */
-const below = (item: Place) => (item === SERVERS && place().of !== undefined) || (item === RECORD && place().before !== undefined);
+const below = (item: Place) => (item === SERVERS && place().of !== undefined) || (item === FIXES && place().fix !== undefined) || (item === RECORD && place().before !== undefined);
 
 function SideBar() {
   return (
@@ -144,10 +147,50 @@ function Crumb(props: { of: Asked }) {
   );
 }
 
+/** The same for a fix. The state is said when it changes. */
+function FixCrumb() {
+  return (
+    <>
+      <nav class="crumb" aria-label="Where you are">
+        <a class="back" href={FIXES.hash} aria-label={`Back to ${FIXES.title}`}>
+          <Icon name="back" />
+        </a>
+        <a href={FIXES.hash}>{FIXES.title}</a>
+        <i aria-hidden="true">/</i>
+        <Show when={shownFix()}>
+          {(fix) => (
+            <>
+              <bdi>{fix().server}</bdi>
+              <i aria-hidden="true">/</i>
+            </>
+          )}
+        </Show>
+      </nav>
+      <h1 class="small" tabindex="-1">
+        <Show when={shownFix()} fallback="Fix">
+          {(fix) => fixFor(fix())}
+        </Show>
+      </h1>
+      <p class="state-word" role="status">
+        <Show when={shownFix()}>
+          {(fix) => (
+            <>
+              <Glyph name={FIX_WORDS[fix().state][2]} />
+              {FIX_WORDS[fix().state][0]}
+            </>
+          )}
+        </Show>
+      </p>
+    </>
+  );
+}
+
 /** What stands below the header when no state can be shown. */
-function Nothing() {
+function Nothing(props: { fix?: boolean }) {
+  const now = () => (props.fix ? seenFix() : seen());
   const text = (): string => {
-    const now = seen();
+    const now = props.fix ? seenFix() : seen();
+    if (now.is === "shown") return "Older lines are still being read. No state yet.";
     if (now.is === "trouble") return troubleText(now.trouble)?.join(" ") ?? `Reading the record.`;
     if (now.is === "silent") return NO_ANSWER.silent;
     if (now.is === "hidden") return shared()?.trouble?.kind === "reading" ? "The record is being read." : "No state can be shown.";
@@ -155,13 +198,22 @@ function Nothing() {
   };
   return (
     <div class="empty" role="status">
-      <Show when={seen().is === "unknown"} fallback={<p>{text()}</p>}>
+      <Show when={now().is === "unknown"} fallback={<p>{text()}</p>}>
         <p>
           <b>{NO_ANSWER.unknown}</b>
         </p>
-        <p>
-          The scope file has no such server, or there is no such check. <a class="link" href={SERVERS.hash}>See all servers</a>
-        </p>
+        <Show
+          when={props.fix}
+          fallback={
+            <p>
+              The scope file has no such server, or there is no such check. <a class="link" href={SERVERS.hash}>See all servers</a>
+            </p>
+          }
+        >
+          <p>
+            The record has no such fix. <a class="link" href={FIXES.hash}>See all fixes</a>
+          </p>
+        </Show>
       </Show>
     </div>
   );
@@ -181,6 +233,18 @@ function Detail() {
             </Show>
           </div>
         )}
+      </Show>
+    </>
+  );
+}
+
+function FixScreen() {
+  return (
+    <>
+      <Patterns />
+      <Strips />
+      <Show when={shownFix()} fallback={<Nothing fix />}>
+        {(fix) => <Fix of={fix()} />}
       </Show>
     </>
   );
@@ -224,9 +288,13 @@ export function App() {
   const list = () => open() && place() === SERVERS;
   const record = () => open() && onRecord();
   const detail = () => (open() ? place().of : undefined);
-  createEffect(createMemo(wanted), (path) => void look(path, place().of ? 0 : PEEK_MS));
+  const allFixes = () => open() && place() === FIXES;
+  const fix = () => (open() ? place().fix : undefined);
+  const some = () => list() || record() || allFixes() || (detail() ?? fix()) !== undefined;
+  createEffect(createMemo(wanted), (path) => void look(path, place().of || place().fix ? 0 : PEEK_MS));
   createEffect(createMemo(wantedRecord), (path) => void lookAtRecord(path));
   createEffect(layerLeft, (left) => void (left && forgetLayer()));
+  usePanel();
   createEffect(peekLeft, (left) => void (left && setPeek(false)));
   createEffect(
     () => {},
@@ -269,8 +337,11 @@ export function App() {
       <SideBar />
       <main inert={peekHides()}>
         <header class="top" ref={header}>
-          <Show when={detail()} fallback={<h1 tabindex="-1">{place().title}</h1>}>
+          <Show when={detail()} fallback={<Show when={fix()} fallback={<h1 tabindex="-1">{place().title}</h1>}><FixCrumb /></Show>}>
             {(of) => <Crumb of={of()} />}
+          </Show>
+          <Show when={allFixes()}>
+            <FixesLead />
           </Show>
           <Show when={list()}>
             <Lead />
@@ -297,12 +368,19 @@ export function App() {
         <Show when={detail() && place().hash} keyed>
           <Detail />
         </Show>
+        <Show when={allFixes()}>
+          <Strips />
+          <Fixes />
+        </Show>
+        <Show when={fix() && place().hash} keyed>
+          <FixScreen />
+        </Show>
         {/* A new part of the record begins at its top too. */}
         <Show when={record() && place().hash} keyed>
           <RecordScreen />
         </Show>
-        <p class={["empty", { none: list() || record() || detail() !== undefined }]} role="status">
-          <span>{list() || record() || detail() ? "" : TEXTS[session().is]}</span>
+        <p class={["empty", { none: some() }]} role="status">
+          <span>{some() ? "" : TEXTS[session().is]}</span>
         </p>
       </main>
       <Peek />

@@ -3,7 +3,7 @@ import type { Mark, Piece, Word } from "./lane";
 import { ofRow, peeked } from "./list";
 import { type Asked, place } from "./places";
 import { get, session } from "./session";
-import { shared, type Trouble } from "./state";
+import { fixNow, type FixRow, shared, type Trouble } from "./state";
 
 // The detail of the server that the address names, and of the check on it. The page computes no state here
 // either. It drops what the program said as soon as nobody can say whether it still holds.
@@ -218,36 +218,88 @@ export type ServerDetail =
       };
     });
 
+interface Act extends Point {
+  readonly who: string | null;
+}
+
+/** One fix: its row, and what its lines say. */
+export interface FixDetail extends FixRow {
+  readonly not_read_yet?: undefined;
+  /** What the fix is about, such as the name of an account. */
+  readonly argument?: string | null;
+  readonly asked?: Act;
+  readonly approved?: Act;
+  readonly declined?: Act & { readonly reason: string | null };
+  readonly started?: Point;
+  readonly undo_started?: Act & { readonly by_person: boolean };
+  /** The last result, of the apply or of the undo. */
+  readonly ended?: Point & {
+    readonly action: string | null;
+    readonly reason: string | null;
+    /** Seawall found it later. */
+    readonly recovered: boolean;
+  };
+  readonly health: readonly (Source & {
+    readonly name: string | null;
+    readonly argument: string | null;
+    readonly item: string | null;
+    readonly passed: boolean;
+    readonly reason: string | null;
+  })[];
+  /** Whether the gateway still takes the undo, for a fix that can be there. */
+  readonly undo: "held" | "lost" | "not_known" | null;
+  /** The gateway knows an end that the record misses. It says which command can work, and never the end. */
+  readonly missed: { readonly undo: boolean; readonly settle: boolean } | null;
+  /** What comes before the settlement of an unknown end. */
+  readonly first?: "nothing" | "undo" | "repair";
+  /** The newest earlier fix for the same check that was undone. */
+  readonly before: { readonly id: string; readonly server: string; readonly time: number | null } | null;
+  /** The lines cannot be read now. */
+  readonly unread: boolean;
+}
+
 /** What the screen can show. `hidden`: the list says why. */
-export type Seen =
+export type Seen<T = ServerDetail> =
   | { readonly is: "hidden" | "waiting" | "unknown" | "silent" }
   | { readonly is: "trouble"; readonly trouble: Trouble }
-  | { readonly is: "shown"; readonly detail: ServerDetail };
+  | { readonly is: "shown"; readonly detail: T };
 
 /** The least time between two questions about one place. */
 const PAUSE_MS = 2000;
 /** The most time between them. A check gets old by the clock alone, and then the list can stay the same. */
 const CLOCK_MS = 60_000;
-const WAITING: Seen = { is: "waiting" };
+const WAITING: Seen<never> = { is: "waiting" };
 
-const [last, setLast] = createSignal<{ readonly of: string; readonly seen: Seen }>({ of: "", seen: WAITING });
+const [last, setLast] = createSignal<{ readonly of: string; readonly seen: Seen<unknown> }>({ of: "", seen: WAITING });
 
 const pathOf = ({ server, check }: Asked) => `/api/server/${server}${check === undefined ? "" : `?check=${check}`}`;
 
 /** The question of the place or of peek, or nothing while no state can be shown. */
 export function wanted(): string | undefined {
   const row = peeked();
-  const of = row === undefined ? place().of : ofRow(row);
+  const { of: own, fix } = place();
+  const of = row === undefined ? own : ofRow(row);
   const list = shared();
-  return of && list && !list.trouble && session().is === "open" ? pathOf(of) : undefined;
+  if (!list || list.trouble || session().is !== "open") return undefined;
+  return fix !== undefined ? `/api/fix/${fix}` : of && pathOf(of);
 }
 
 /** What the program says about the place now. An answer about another place is never shown. */
-export function seen(): Seen {
+function current(): Seen<unknown> {
   const path = wanted();
   if (path === undefined) return { is: "hidden" };
   const { of, seen } = last();
   return of === path ? seen : WAITING;
+}
+
+/** What it says about the server and the check of the place, or of peek. */
+export const seen = () => current() as Seen;
+
+/** What it says about the fix of the place. */
+export function seenFix(): Seen<FixDetail | { readonly not_read_yet: true }> {
+  const now = current() as ReturnType<typeof seenFix>;
+  if (now.is !== "shown" || now.detail.not_read_yet) return now;
+  return { is: "shown", detail: fixNow(now.detail) };
 }
 
 let stop = new AbortController();
@@ -279,7 +331,7 @@ export async function look(path: string | undefined, pause = 0): Promise<void> {
   }
   while (path !== undefined) {
     moved = false;
-    const answer = await get<ServerDetail | { readonly trouble: Trouble }>(path, own.signal);
+    const answer = await get<object | { readonly trouble: Trouble }>(path, own.signal);
     if (own.signal.aborted || answer === "over") return;
     lost = answer === "none" ? lost + 1 : 0;
     // The record can be whole again before the next list, which then has no other version.

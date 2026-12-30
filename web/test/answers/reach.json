@@ -1,5 +1,6 @@
 {
   "all": true,
+  "fixes": {"answers":0,"older":0,"rows":[{"check":"ssh-password-login","expires":1797771600,"group":"no_end","guard_delay":120,"id":"p-mail-03","in_scope":true,"problem":"SSH accepts passwords","server":"mail-03","state":"open","time":1798098060,"title":"SSH does not accept password logins"},{"check":"ssh-password-login","expires":1797771600,"group":"no_end","guard_delay":120,"id":"p-mail-02","in_scope":true,"problem":"SSH accepts passwords","server":"mail-02","state":"undo_failed","time":1798098060,"title":"SSH does not accept password logins"},{"check":"ssh-password-login","expires":1797771600,"group":"undone","guard_delay":120,"id":"p-mail-01","in_scope":true,"problem":"SSH accepts passwords","server":"mail-01","state":"undone","time":1798098060,"title":"SSH does not accept password logins"}]},
   "names": ["app-01","cache-01","db-01","mail-01","mail-02","mail-03","old-01","web-01"],
   "now": 1798105260,
   "percent": 100,

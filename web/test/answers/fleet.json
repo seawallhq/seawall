@@ -1,5 +1,6 @@
 {
   "all": true,
+  "fixes": {"answers":0,"older":0,"rows":[{"check":"ssh-password-login","expires":1797771600,"group":"kept","guard_delay":120,"id":"p-log-01","in_scope":true,"problem":"SSH accepts passwords","server":"log-01","state":"kept","time":1798104060,"title":"SSH does not accept password logins"},{"check":"ssh-password-login","expires":1797771600,"group":"kept","guard_delay":120,"id":"p-mail-01","in_scope":true,"problem":"SSH accepts passwords","server":"mail-01","state":"kept","time":1797997260,"title":"SSH does not accept password logins"},{"check":"ssh-password-login","expires":1797771600,"group":"undone","guard_delay":120,"id":"p-shop-01","in_scope":true,"problem":"SSH accepts passwords","server":"shop-01","state":"undone","time":1797925260,"title":"SSH does not accept password logins"}]},
   "names": ["app-01","app-02","backup-replica-7f9c2d-eu-west-1a.internal.example","cache-01","db-01","gap-01","log-01","mail-01","new-01","old-01","shop-01","vpn-01","web-01","web-02"],
   "now": 1798105260,
   "percent": 100,

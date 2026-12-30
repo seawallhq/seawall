@@ -5,6 +5,7 @@
 
 use std::collections::BTreeMap;
 
+use protocol::args::valid_plan_id;
 use serde_json::Value;
 
 use crate::fold::At;
@@ -163,6 +164,11 @@ impl PlanStep {
             effect,
             made,
         })
+    }
+
+    /// The id of the plan, or `None` for a refusal, which can name a plan that never was.
+    pub(crate) fn fix(&self) -> Option<&str> {
+        (self.line.kind != "refusal" && valid_plan_id(&self.id)).then_some(&*self.id)
     }
 
     /// The branch that the record draws at this line: `open` where a fix leaves, `on` while it runs,

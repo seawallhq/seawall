@@ -16,6 +16,7 @@ use std::time::Duration;
 use gateway::role::{APPROVERS_GROUP, OPERATORS_GROUP, Role, in_group, role_for};
 use nix::sys::socket::{Backlog, listen};
 use nix::unistd::{Uid, User};
+use protocol::args::valid_plan_id;
 use serde_json::{Value, json};
 
 use crate::caller;
@@ -94,6 +95,8 @@ pub(crate) enum Action {
     /// The detail of one server. Its path in the list of routes ends with `/`, and the name of the
     /// server follows. With `check`, it has the detail of that check too.
     Server,
+    /// The detail of one fix, for reading. Its plan id follows the path in the list of routes.
+    Fix,
     /// The newest lines of the record. With `before`, the lines before that one.
     Record,
     /// Reads the whole record again.
@@ -114,7 +117,7 @@ pub(crate) struct Route {
 /// may come: those need the terminal.
 ///
 /// Every request with a valid key counts as an action of the person and keeps the session alive, but
-/// not one with `since`, not one for a server and not one for lines of the record: the page sends
+/// not one with `since`, not one for a server or a fix and not one for lines of the record: the page sends
 /// those by itself.
 pub(crate) fn routes(page: &Page) -> Vec<Route> {
     let route = |method, path: &str, action| Route {
@@ -126,6 +129,7 @@ pub(crate) fn routes(page: &Page) -> Vec<Route> {
         route(Method::Post, SESSION_PATH, Action::Session),
         route(Method::Get, STATE_PATH, Action::State),
         route(Method::Get, SERVER_PATH, Action::Server),
+        route(Method::Get, FIX_PATH, Action::Fix),
         route(Method::Get, RECORD_PATH, Action::Record),
         route(Method::Post, "/api/record/check", Action::CheckRecord),
         route(Method::Post, "/api/end", Action::End),
@@ -143,6 +147,7 @@ pub(crate) fn routes(page: &Page) -> Vec<Route> {
 const SESSION_PATH: &str = "/api/session";
 const STATE_PATH: &str = "/api/state";
 const SERVER_PATH: &str = "/api/server/";
+const FIX_PATH: &str = "/api/fix/";
 const RECORD_PATH: &str = "/api/record";
 
 #[derive(Debug)]
@@ -406,7 +411,9 @@ fn answer(shared: &Shared, input: &mut Timed, twice: &mut bool) -> Result<Answer
         };
         let mut sessions = shared.sessions();
         let good = match asks {
-            Asks::Since(_) | Asks::Server(_) | Asks::Record(_) => sessions.alive(own_key, now()),
+            Asks::Since(_) | Asks::Server(_) | Asks::Fix(_) | Asks::Record(_) => {
+                sessions.alive(own_key, now())
+            }
             Asks::Nothing => sessions.action(own_key, now()),
         };
         if !good {
@@ -428,7 +435,9 @@ fn answer(shared: &Shared, input: &mut Timed, twice: &mut bool) -> Result<Answer
         Action::Session => Answer::json(&json!({"key": new_key.ok_or(NO)?})),
         Action::State => {
             let list = match asks {
-                Asks::Nothing | Asks::Server(_) | Asks::Record(_) => shared.follow.all(),
+                Asks::Nothing | Asks::Server(_) | Asks::Fix(_) | Asks::Record(_) => {
+                    shared.follow.all()
+                }
                 Asks::Since(since) => {
                     // A request with news waiting for it needs no place. So a page that is loaded
                     // again and again gets its news while the old connections still hold the places.
@@ -452,6 +461,12 @@ fn answer(shared: &Shared, input: &mut Timed, twice: &mut bool) -> Result<Answer
                 return Err(Fault::Status(404));
             };
             Answer::json(&ask(shared, own_key, Ask::Detail(question))?)
+        }
+        Action::Fix => {
+            let Asks::Fix(id) = asks else {
+                return Err(Fault::Status(404));
+            };
+            Answer::json(&ask(shared, own_key, Ask::Fix(id.to_string()))?)
         }
         Action::Record => {
             let Asks::Record(before) = asks else {
@@ -490,6 +505,8 @@ enum Asks<'a> {
     /// The news since this version.
     Since(&'a str),
     Server(Question),
+    /// The fix with this plan id.
+    Fix(&'a str),
     /// The lines of the record before this one, or the newest.
     Record(Option<u64>),
 }
@@ -517,6 +534,11 @@ fn split(target: &str) -> (&str, Asks<'_>) {
         && let Ok(before) = before.parse()
     {
         return (RECORD_PATH, Asks::Record(Some(before)));
+    }
+    if let Some(id) = target.strip_prefix(FIX_PATH)
+        && valid_plan_id(id)
+    {
+        return (FIX_PATH, Asks::Fix(id));
     }
     if let Some(rest) = target.strip_prefix(SERVER_PATH) {
         let (server, check) = match rest.split_once("?check=") {

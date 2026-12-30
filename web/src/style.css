@@ -2073,6 +2073,298 @@ h4 {
   flex: none;
 }
 
+/* The list of fixes. */
+.fixes {
+  --lane-px: 0px;
+  border-top: 1px solid var(--line);
+}
+.glyph {
+  flex: none;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2;
+  stroke-linejoin: round;
+  stroke-linecap: round;
+}
+.glyph .dashed {
+  stroke-dasharray: 3 2.4;
+  stroke-linecap: butt;
+}
+.g-clean {
+  stroke: var(--clean);
+}
+.g-dot {
+  fill: currentColor;
+  stroke: none;
+}
+.fix-row {
+  gap: 12px;
+  padding-left: 20px;
+}
+.fix-row::before {
+  inset: 0 8px;
+  border-radius: var(--radius);
+}
+.fix-row > .name {
+  width: 160px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.fix-row > .what {
+  color: var(--q);
+}
+.fix-row .fix-text {
+  color: var(--ink);
+}
+.row.fix-row:focus-visible {
+  outline: none;
+}
+.row.fix-row:focus-visible::before {
+  box-shadow: inset 0 0 0 2px var(--ink);
+}
+.after {
+  padding: 12px 20px;
+  color: var(--q);
+}
+
+/* One fix: the stage with its two ways, the text, and the facts or a panel. */
+.way {
+  position: relative;
+  min-height: var(--stage-height);
+}
+.caption {
+  position: absolute;
+  inset: 18px 24px auto;
+  display: flex;
+  align-items: center;
+  gap: 20px;
+}
+.caption b {
+  font-size: 15px;
+  line-height: 20px;
+}
+.caption div p {
+  color: var(--q);
+}
+.large {
+  flex: none;
+  font-size: 64px;
+  line-height: 64px;
+  font-weight: 500;
+  letter-spacing: -0.035em;
+}
+.large.dim {
+  color: var(--q);
+}
+.ge,
+.gi,
+.gb,
+.fe,
+.fi,
+.route,
+.ticks,
+.arrow,
+.ring,
+.knob-line,
+.not-taken {
+  fill: none;
+}
+.ge.ok {
+  stroke: var(--gok);
+}
+.ge.no {
+  stroke: var(--gno);
+}
+.gi.ok {
+  stroke: var(--giok);
+}
+.gi.no {
+  stroke: var(--gino);
+}
+[data-theme="dark"] .ge {
+  opacity: 0.75;
+}
+[data-theme="light"] .gb.ok,
+.fe.ok,
+.fi.ok {
+  stroke: var(--clean);
+}
+[data-theme="light"] .gb.no,
+.fe.no,
+.fi.no {
+  stroke: var(--problem);
+}
+.fe.try,
+.fi.try {
+  stroke: var(--ink);
+}
+[data-theme="light"] .fe {
+  stroke: var(--edge);
+}
+.w12 {
+  stroke-width: 12;
+}
+.w10 {
+  stroke-width: 10;
+}
+.w9 {
+  stroke-width: 9;
+}
+.w8 {
+  stroke-width: 8;
+}
+.w7 {
+  stroke-width: 7;
+}
+.w5 {
+  stroke-width: 5;
+}
+.w4 {
+  stroke-width: 4;
+}
+.ground {
+  fill: var(--problem);
+}
+.sure {
+  fill: var(--clean);
+}
+.not-taken {
+  stroke: var(--line2);
+  stroke-width: 2;
+  stroke-dasharray: 4 6;
+}
+.route {
+  stroke: var(--ink);
+  stroke-width: 3;
+}
+.route.dashed {
+  stroke-dasharray: 7 6;
+}
+.ticks,
+.ring {
+  stroke: var(--ink);
+  stroke-width: 1.5;
+}
+.turn-point,
+.arrow {
+  stroke: var(--ink);
+  stroke-width: 3;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.turn-point {
+  fill: var(--stage);
+}
+.idle {
+  stroke: var(--q);
+}
+.turn-point.ok,
+.knob.ok {
+  fill: var(--clean);
+  stroke: var(--on);
+}
+.arrow.ok {
+  stroke: var(--on);
+}
+.knob,
+.signed {
+  fill: var(--ink);
+  stroke: var(--stage);
+  stroke-width: 3;
+}
+.knob.ok {
+  fill: var(--clean);
+  stroke: var(--on);
+  stroke-width: 2;
+}
+.knob-line {
+  stroke: var(--stage);
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.knob-line.ok {
+  stroke: var(--on);
+}
+.way .t-time {
+  font: 400 12px "Geist Mono", monospace;
+  fill: var(--q);
+}
+.way .t-small {
+  font-size: 12px;
+  fill: var(--q);
+}
+.way .t-end {
+  font-size: 13px;
+  font-weight: 500;
+  fill: var(--ink);
+}
+.way .t-time.now {
+  font-weight: 500;
+  stroke: none;
+  fill: var(--ink);
+}
+.way .on-ground {
+  fill: var(--on);
+}
+.way .mid {
+  text-anchor: middle;
+}
+.two.wide {
+  grid-template-columns: minmax(0, 1fr) var(--peek-width);
+}
+.fix .by-hand {
+  margin-top: 16px;
+}
+.fix .by-hand p {
+  margin-top: 4px;
+}
+.fix .props > dl:not(:first-child) {
+  margin-top: 20px;
+}
+.note-text {
+  color: var(--q);
+}
+.note-text + .note-text,
+.opens + .note-text {
+  margin-top: 12px;
+}
+.note-text b {
+  color: var(--ink);
+}
+.opens {
+  width: 100%;
+  justify-content: space-between;
+  margin: 0;
+  padding: 0 8px 0 12px;
+}
+.button.quiet {
+  background: none;
+  color: var(--ink);
+  box-shadow: inset 0 0 0 1px var(--line2);
+}
+.button.quiet:hover {
+  background: var(--sel);
+}
+.panel header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin: -4px -8px 8px 0;
+}
+.panel h2 {
+  font-size: 15px;
+}
+.panel h2:focus-visible {
+  outline: none;
+}
+.panel h3 {
+  margin: 18px 0 0;
+}
+.panel p + p {
+  margin-top: 8px;
+}
+
 /* The words beside the counts go first, so that the person and the end of the session always have their place. */
 @media (max-width: 1340px) {
   .tb .keys,
@@ -2104,6 +2396,9 @@ h4 {
 @media (max-width: 1180px) {
   .two {
     grid-template-columns: minmax(0, 1fr) 240px;
+  }
+  .two.wide {
+    grid-template-columns: minmax(0, 1fr) 380px;
   }
   .areas {
     grid-template-columns: minmax(0, 1fr);
@@ -2472,6 +2767,58 @@ h4 {
   .props {
     border-left: 0;
     border-top: 1px solid var(--line);
+  }
+  /* What a person can do with a fix comes before its text. */
+  .two.fix {
+    display: flex;
+    flex-direction: column;
+  }
+  .fix .props {
+    order: -1;
+    padding-bottom: 20px;
+    border-top: 0;
+    border-bottom: 1px solid var(--line);
+  }
+  .caption {
+    inset: 14px 16px auto;
+    flex-wrap: wrap;
+    gap: 2px 14px;
+  }
+  .caption > div {
+    flex: 1 1 200px;
+  }
+  .caption b {
+    display: block;
+    font-size: 14px;
+    line-height: 18px;
+  }
+  .caption div p {
+    font-size: 13px;
+    line-height: 17px;
+  }
+  .large {
+    font-size: 48px;
+    line-height: 52px;
+  }
+  .row.fix-row {
+    height: auto;
+    min-height: var(--row-phone);
+    flex-wrap: wrap;
+    gap: 2px 10px;
+    padding-block: 8px;
+  }
+  .fix-row > .name {
+    flex: 1;
+    width: auto;
+  }
+  .fix-row > .what {
+    flex: 1 0 100%;
+    order: 1;
+    white-space: normal;
+  }
+  .panel .ib {
+    width: 44px;
+    height: 44px;
   }
   .problems a {
     min-height: 44px;

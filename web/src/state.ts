@@ -59,6 +59,45 @@ export type Trouble =
   | { readonly kind: "unreadable" | "scope"; readonly reason: string }
   | { readonly kind: "stopped" };
 
+/** What a fix is. The program decides it, and `fixwords.ts` has the words. */
+export type FixState =
+  | "waiting"
+  | "expired"
+  | "forgotten"
+  | "maybe_waits"
+  | "running"
+  | "undoing"
+  | "missed"
+  | "open"
+  | "unknown"
+  | "undo_failed"
+  | "kept"
+  | "undone"
+  | "not_applied"
+  | "declined"
+  | "not_made";
+/** The groups of the fixes, in the order of the list. */
+export const FIX_GROUPS = ["no_end", "runs", "waits", "not_known", "kept", "undone", "declined", "no_fix"] as const;
+export type FixGroup = (typeof FIX_GROUPS)[number];
+
+export interface FixRow {
+  /** The plan id. */
+  readonly id: string;
+  readonly server: string;
+  /** The scope file has the server. Without it, the server has no screen and the gateway takes no command for it. */
+  readonly in_scope: boolean;
+  readonly check: string;
+  /** The title of the check says the good state, and `problem` says what is wrong without the fix. */
+  readonly title: string | null;
+  readonly problem: string | null;
+  readonly state: FixState;
+  readonly group: FixGroup;
+  readonly time: number | null;
+  readonly expires: number | null;
+  /** The seconds after which the server undoes the fix by itself, or `null` without a timer. */
+  readonly guard_delay: number | null;
+}
+
 interface Shared {
   readonly names: readonly string[];
   readonly trouble?: Trouble;
@@ -67,6 +106,7 @@ interface Shared {
   readonly taken_back?: number | null;
   readonly run?: { readonly begun: number; readonly total: number; readonly checking: readonly string[] } | null;
   readonly silence?: { readonly since: number | null } | null;
+  readonly fixes?: { readonly rows: readonly FixRow[]; readonly older: number };
 }
 
 export interface Answer extends Person, Shared {
@@ -111,7 +151,32 @@ export function tick(): void {
   if (Math.floor(clock() / 60) !== Math.floor(now() / 60)) setNow(clock());
 }
 
+let expiry = 0;
+/** Moves the clock of the page at the moment when the next waiting fix expires. */
+function wakeAtExpiry(rows: readonly FixRow[], after = clock()): void {
+  clearTimeout(expiry);
+  const ends = rows.map(({ state, expires }) => (mayWait(state) ? (expires ?? 0) : 0)).filter((at) => at > after);
+  if (ends.length === 0) return;
+  const next = Math.min(...ends);
+  expiry = setTimeout(() => {
+    setNow(Math.max(clock(), next));
+    wakeAtExpiry(rows, next);
+  }, (next - clock()) * 1000);
+}
+
+const mayWait = (state: FixState) => state === "waiting" || state === "maybe_waits";
+
+/** The fix as it is now. A plan ends by the clock alone, and the next answer can be a minute away. */
+export function fixNow<T extends FixRow>(fix: T): T {
+  if (!mayWait(fix.state) || fix.expires === null || fix.expires > now()) return fix;
+  return { ...fix, state: "expired", group: "no_fix", time: fix.expires };
+}
+
+/** The fixes of the list, the newest first. */
+export const fixes = (): readonly FixRow[] => (shared()?.fixes?.rows ?? []).map(fixNow);
+
 function forget(): void {
+  clearTimeout(expiry);
   setCells(new Map());
   setShared(undefined);
 }
@@ -123,7 +188,7 @@ export function take(answer: Answer): void {
     if (drift > 2) offset = answer.now - performance.now() / 1000;
     if (Math.abs(clock() - now()) >= 60 || cells().size === 0) setNow(clock());
   }
-  const { names, trouble, whole, percent, taken_back, run, silence } = answer;
+  const { names, trouble, whole, percent, taken_back, run, silence, fixes } = answer;
   const old = cells();
   const changed = new Map(answer.servers.map((server) => [server.name, server]));
   const next = new Map<string, Cell>();
@@ -135,9 +200,10 @@ export function take(answer: Answer): void {
     const kept = own ?? (row && cell(row));
     if (kept && (row || !answer.all)) next.set(name, kept);
   }
-  setShared({ names, trouble, whole, percent, taken_back, run, silence });
+  setShared({ names, trouble, whole, percent, taken_back, run, silence, fixes });
   setVersion(answer.version);
   if (next.size !== old.size || [...next.keys()].some((name) => !old.has(name))) setCells(next);
+  wakeAtExpiry(fixes?.rows ?? []);
 }
 
 let turn = 0;

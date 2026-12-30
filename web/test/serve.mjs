@@ -58,7 +58,7 @@ export function many() {
   return { ...fleet, servers, names: servers.map((server) => server.name) };
 }
 
-/** Serves the page in `dist` with `answer`, the details of its servers, and `lines`: answers about a record by what
+/** Serves the page in `dist` with `answer`, the details of its servers and fixes, and `lines`: answers about a record by what
  * stands after `/api/record`. `send` gives the next answer to the page that waits for news. */
 export async function serve(dist, answer, servers = {}, lines = records().complete) {
   const headers = {
@@ -103,8 +103,9 @@ export async function serve(dist, answer, servers = {}, lines = records().comple
       response.end(part && JSON.stringify(part));
       return;
     }
-    if (pathname.startsWith("/api/server/")) {
-      const detail = servers[request.url.slice("/api/server/".length)];
+    const about = /^\/api\/(?:server|fix)\//.exec(pathname);
+    if (about) {
+      const detail = servers[request.url.slice(about[0].length)];
       response.writeHead(detail ? 200 : 404, { ...headers, "Content-Type": "application/json" });
       response.end(detail && JSON.stringify(detail));
       return;

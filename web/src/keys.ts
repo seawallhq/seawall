@@ -2,7 +2,8 @@ import { createSignal, flush } from "solid-js";
 import { clear, narrowed, ofRow, partsOf, peeked, rows, select, selected, setPeek, unfold } from "./list";
 import { RANGES } from "./lane";
 import { changeMode } from "./mode";
-import { go, type Place, PLACES, place, placeBefore, problemHash, RECORD, SERVERS, serverHash } from "./places";
+import { closePanel, openPanel, panel } from "./panel";
+import { FIXES, go, type Place, PLACES, place, placeBefore, problemHash, RECORD, SERVERS, serverHash } from "./places";
 import { changeRange } from "./range";
 import { focusRow, keepFocus, peekCovers } from "./servers";
 import { session } from "./session";
@@ -87,7 +88,7 @@ function step(by: 1 | -1): void {
     focusRow();
     return;
   }
-  const links = [...document.querySelectorAll<HTMLElement>(".problems a, .rec, .more-lines a")];
+  const links = [...document.querySelectorAll<HTMLElement>(".problems a, .fix-row, .rec, .more-lines a")];
   const at = links.indexOf(document.activeElement as HTMLElement);
   const next = links[at < 0 ? Math.max(links.findIndex((link) => link.matches(".rec.on")), 0) : at + by];
   if (next) return next.focus();
@@ -108,10 +109,14 @@ function turn(to: boolean): boolean {
   return true;
 }
 
-/** One step back: peek, then the search and the filter, then the screen. */
+/** One step back: peek or the panel of a fix, then the search and the filter, then the screen. */
 function back(): void {
   if (peeked() !== undefined) {
     closePeek();
+  } else if (panel() !== undefined) {
+    closePanel();
+  } else if (place().fix !== undefined) {
+    go(FIXES.hash);
   } else if (place() === SERVERS) {
     if (!narrowed()) return;
     clear();
@@ -195,6 +200,13 @@ export const KEYS: readonly { readonly name: string; readonly keys: readonly Key
         says: RANGES.map(({ long }) => long).join(", "),
         does: { 1: range(0), 2: range(1), 3: range(2) },
       },
+    ],
+  },
+  {
+    name: "One fix",
+    keys: [
+      { shows: ["A"], says: "Approve in the terminal", does: { a: () => openPanel("approve") } },
+      { shows: ["U"], says: "Undo in the terminal", does: { u: () => openPanel("undo") } },
     ],
   },
   {

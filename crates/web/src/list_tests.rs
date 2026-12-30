@@ -14,6 +14,7 @@ use protocol::plan_block::{format_utc, parse_utc};
 use serde_json::{Value, json};
 
 use crate::detail::{Needs, Question, detail};
+use crate::fixes_tests::every_state;
 use crate::fold::Fold;
 use crate::follow::{Ask, Follow, Paths, unix_now};
 use crate::list::{Hidden, List, Live, Progress, Silence, hidden, shown};
@@ -136,7 +137,7 @@ impl Record {
         shown(&self.view(whole), &self.scope, &library, live, now)
     }
 
-    fn view(&self, whole: bool) -> View<'_> {
+    pub(crate) fn view(&self, whole: bool) -> View<'_> {
         View {
             fold: &self.fold,
             whole,
@@ -1190,6 +1191,19 @@ fn the_list_follows_the_files() {
     );
 }
 
+/// An open panel keeps a command that the gateway refuses, because the page hears of no change.
+#[test]
+fn a_new_answer_about_an_undo_is_news() {
+    let (record, live) = every_state();
+    let follow = Follow::of("t", record.list(&live));
+    let first = follow.all();
+    follow.publish(record.list(&Live {
+        changes: live.changes + 1,
+        ..live
+    }));
+    assert!(follow.has_news(first["version"].as_str().unwrap()));
+}
+
 // The saved answers that the tests of the page use.
 
 const NAMES: [&str; 14] = [
@@ -1532,7 +1546,7 @@ fn hostile() -> Record {
     record
 }
 
-const HOSTILE: [&str; 5] = [
+pub(crate) const HOSTILE: [&str; 5] = [
     "<img src=x onerror=\"document.title='owned'\"><script>document.title='owned'</script>",
     "javascript:document.title='owned' https://example.invalid/?k=1",
     "",
@@ -1825,7 +1839,7 @@ fn answers() -> BTreeMap<&'static str, Value> {
     let normal = Live::default();
     let silent = |since| Live {
         silence: Some(Silence { since }),
-        run: None,
+        ..Live::default()
     };
     let running = Live {
         silence: None,
@@ -1835,6 +1849,7 @@ fn answers() -> BTreeMap<&'static str, Value> {
             total: 4,
             checking: vec!["db-01".to_string()],
         }),
+        ..Live::default()
     };
 
     let mut clean = Record::new(&["app-01", "db-01", "mail-01", "web-01", "web-02"]);
@@ -1880,6 +1895,19 @@ fn answers() -> BTreeMap<&'static str, Value> {
     let mut hostile = answer(hostile_record.list(&normal));
     hostile["user"] = json!(crate::text::safe(HOSTILE[4]));
 
+    let (fixes, fixes_live) = every_state();
+    let fixes_details: Value = fixes
+        .fold
+        .plans()
+        .iter()
+        .map(|plan| {
+            (
+                plan.id.clone(),
+                fixes.fix_detail(&fixes_live, &plan.id).unwrap(),
+            )
+        })
+        .collect();
+
     let hidden = |trouble: &Trouble| {
         let read = (41, 100);
         answer(hidden(Some(&fleet.scope), Hidden::Record { trouble, read }))
@@ -1897,6 +1925,8 @@ fn answers() -> BTreeMap<&'static str, Value> {
         ("none", answer(Record::new(&[]).list(&normal))),
         ("cases", answer(cases.list(&normal))),
         ("cases-details", details(&cases, &CASES)),
+        ("fixes", answer(fixes.list(&fixes_live))),
+        ("fixes-details", fixes_details),
         ("reach", answer(reach.list(&normal))),
         (
             "older-details",

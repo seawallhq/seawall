@@ -293,10 +293,13 @@ fn every_route_makes_every_check() {
     }
     let ended_key = running.new_key();
     let mut routes = routes(&page);
-    assert_eq!(routes.len(), 6 + 4);
+    assert_eq!(routes.len(), 7 + 4);
     for route in &mut routes {
         if matches!(route.action, Action::Server) {
             route.path += "web-01";
+        }
+        if matches!(route.action, Action::Fix) {
+            route.path += "p0123456789abcdef";
         }
     }
     routes.push(Route {
@@ -446,7 +449,7 @@ fn every_route_makes_every_check() {
                     "{state}"
                 );
             }
-            Action::Server => {
+            Action::Server | Action::Fix => {
                 assert_eq!(answer.status, 200);
                 assert!(answer.json()["trouble"].is_object());
                 assert_eq!(running.server.last_action(), before, "it is an action");
@@ -471,7 +474,18 @@ fn every_route_makes_every_check() {
     let key = running.new_key();
     for (method, path, key, status) in [
         (Method::Get, "/api/fix/approve", "", 403),
-        (Method::Get, "/api/fix/approve", &key[..], 404),
+        (Method::Post, "/api/fix/approve", &key[..], 405),
+        (Method::Post, "/api/fix/p0123456789abcdef", &key, 405),
+        (Method::Get, "/api/fix/p0123456789abcdef/approve", &key, 404),
+        (
+            Method::Post,
+            "/api/fix/p0123456789abcdef/approve",
+            &key,
+            404,
+        ),
+        (Method::Get, "/api/fix/", &key, 404),
+        (Method::Get, "/api/fix/0123", &key, 404),
+        (Method::Get, "/api/fix/p01?approve=1", &key, 404),
         (Method::Get, "/api/session", "", 403),
         (Method::Post, "/api/state", &key, 405),
         (Method::Get, "/api/state?", &key, 404),

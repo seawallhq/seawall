@@ -1,7 +1,7 @@
 import { For, Show } from "@solidjs/web";
 import { createEffect, createMemo, createSignal } from "solid-js";
 import { Lane } from "./drawing";
-import { lane, type LaneData, type Shape } from "./lane";
+import { lane, type LaneData, NARROW, type Shape } from "./lane";
 import { axis, laneView, nowAt } from "./range";
 import { clockTime } from "./words";
 
@@ -24,7 +24,6 @@ export interface ThinLane {
 /** With the place for the axis. */
 const BIG = 160;
 const THIN = 26;
-const NARROW = 620;
 const MOST_LETTERS = 67;
 
 const text = (c: string, x: number, y: number, text: string): Shape => ({ is: "text", c, x: Math.round(x * 100) / 100, y, text });
@@ -33,19 +32,25 @@ const short = (title: string) => {
   return letters.length > MOST_LETTERS ? `${letters.slice(0, MOST_LETTERS).join("")}…` : title;
 };
 
-export function Stage(props: { big: LaneData; began?: Began; thin: readonly ThinLane[] }) {
+/** The width of an element of the calling component, in pixels. It is 0 before the element is there. */
+export function widthOf(element: () => HTMLElement): () => number {
   const [width, setWidth] = createSignal(0);
-  let stage!: HTMLElement;
   createEffect(
     () => {},
     () => {
-      const measure = () => setWidth(stage.clientWidth);
+      const measure = () => setWidth(element().clientWidth);
       const sizes = new ResizeObserver(measure);
-      sizes.observe(stage);
+      sizes.observe(element());
       measure();
       return () => sizes.disconnect();
     },
   );
+  return width;
+}
+
+export function Stage(props: { big: LaneData; began?: Began; thin: readonly ThinLane[] }) {
+  let stage!: HTMLElement;
+  const width = widthOf(() => stage);
   const view = createMemo(() => laneView(width()));
   const narrow = () => width() < NARROW;
   const lines = createMemo(() => axis(view(), width() >= NARROW));
