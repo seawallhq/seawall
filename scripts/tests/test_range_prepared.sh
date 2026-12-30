@@ -3,7 +3,7 @@
 # what goes on the seed of each phase, the seal and the start in range/provision.sh, scripts/range-disks.sh and the workflows. It takes the
 # functions out of the scripts and runs them with sh and stub programs, so it starts no virtual machine.
 #
-# check.sh runs this test when one of these changes: scripts/range-disks.sh range/up.sh range/prepared.sh range/provision.sh range/package-lists.sh range/machines.toml helper/ .github/ crates/library-tool/tests/expected/
+# check.sh runs this test when one of these changes: scripts/range-disks.sh range/up.sh range/prepared.sh range/provision.sh range/package-lists.sh range/machines.toml helper/ .github/ crates/library-tool/tests/expected/ scripts/check-integration.sh
 # shellcheck disable=SC2016
 set -uo pipefail
 
