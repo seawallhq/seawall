@@ -72,7 +72,7 @@ const FIREWALL_READ: [&str; 23] = [
     "/proc/1/mountinfo",
 ];
 
-const FIREWALL_LIMITS: [&str; 22] = [
+const FIREWALL_LIMITS: [&str; 28] = [
     "User=seawall-fix-firewall",
     "Group=seawall-fix-firewall",
     "NoNewPrivileges=yes",
@@ -87,9 +87,18 @@ const FIREWALL_LIMITS: [&str; 22] = [
     "MemoryDenyWriteExecute=yes",
     "ProtectClock=yes",
     "SystemCallArchitectures=native",
+    "SystemCallFilter=@known",
     "SystemCallFilter=~open_by_handle_at name_to_handle_at @mount @debug @module @reboot @swap \
      @raw-io @clock @cpu-emulation @obsolete @keyring process_vm_readv process_vm_writev \
      pidfd_getfd kcmp sethostname setdomainname syslog",
+    // The groups of the SSH fix, in its order.
+    "SystemCallFilter=~kill tkill tgkill rt_sigqueueinfo rt_tgsigqueueinfo pidfd_send_signal",
+    "SystemCallFilter=~setpriority sched_setaffinity sched_setscheduler sched_setparam sched_setattr \
+     ioprio_set migrate_pages move_pages",
+    "SystemCallFilter=~io_uring_setup io_uring_enter io_uring_register",
+    "SystemCallFilter=~shmget shmat shmctl shmdt semget semop semtimedop semctl msgget msgsnd \
+     msgrcv msgctl",
+    "SystemCallFilter=~mq_open mq_unlink mq_timedsend mq_timedreceive mq_notify mq_getsetattr",
     "SystemCallErrorNumber=EPERM",
     "UMask=0077",
     "BindLogSockets=no",
@@ -290,6 +299,7 @@ fn the_firewall_fix_has_the_rights_of_its_recipe() {
             ("NoNewPrivileges=yes\n", ""),
             ("MountAPIVFS=no", "MountAPIVFS=yes"),
             (" process_vm_writev", ""),
+            (" pidfd_send_signal", ""),
             ("nftables\n", "nftables /etc/seawall-target/login\n"),
             ("/proc/1/mountinfo", "/proc"),
         ],
@@ -306,12 +316,17 @@ fn knows_every_call(unit: &str) -> bool {
     lines.next() == Some("@known") && lines.all(|calls| calls.starts_with('~'))
 }
 
-/// The faults: a call that only a newer kernel has passes the filter of the SSH fix or of its undo, or a
-/// line opens a call again that another one refuses.
+/// The faults: a call that only a newer kernel has passes the filter of the SSH fix, of the firewall fix
+/// or of an undo, or a line opens a call again that another one refuses.
 #[test]
-fn the_ssh_fix_refuses_a_call_that_systemd_does_not_know() {
+fn each_fix_with_limits_refuses_a_call_that_systemd_does_not_know() {
     const KNOWN: &str = "SystemCallFilter=@known\n";
-    for name in ["seawall-fix-ssh@.service", "seawall-undo-ssh@.service"] {
+    for name in [
+        "seawall-fix-ssh@.service",
+        "seawall-undo-ssh@.service",
+        "seawall-fix-firewall@.service",
+        "seawall-undo-firewall@.service",
+    ] {
         let text = unit(name);
         assert!(knows_every_call(&text), "{name}");
         let without = text.replacen(KNOWN, "", 1);

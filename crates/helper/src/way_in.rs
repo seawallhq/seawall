@@ -58,8 +58,13 @@ pub const HELLO_WAIT: Duration = Duration::from_secs(10);
 /// How long the front waits for the whole answer. It is longer than `RuntimeMaxSec=` of the services,
 /// so systemd ends a run that hangs before the front gives up.
 pub const ANSWER_WAIT: Duration = Duration::from_secs(450);
-/// How long the service waits for the whole request.
+/// How long a service waits for the whole request, except the one of the firewall fix
+/// ([`Service::request_wait`]).
 pub const REQUEST_WAIT: Duration = Duration::from_secs(10);
+/// How long the service of the firewall fix waits for it. It holds the lock of the tables in that time, and
+/// `load-ruleset` gives up after 10 seconds ([`crate::write::RULESET_LOCK_WAIT`]). The front has its whole
+/// input before it connects, so it needs far less.
+const FIREWALL_REQUEST_WAIT: Duration = Duration::from_secs(5);
 
 /// How long the runner waits for the whole answer of the guard to one call. It is longer than
 /// `RuntimeMaxSec=` of the guard. Else a slow guard starts a timer for a plan that the runner gave up.
@@ -133,6 +138,14 @@ impl Service {
         Self::GuardSsh,
         Self::GuardFirewall,
     ];
+
+    /// How long the service waits for the whole request.
+    pub const fn request_wait(self) -> Duration {
+        match self {
+            Self::Fix(Kind::Firewall) => FIREWALL_REQUEST_WAIT,
+            _ => REQUEST_WAIT,
+        }
+    }
 
     /// The word after `serve`, and the name of the socket file without `.sock`.
     pub const fn name(self) -> &'static str {

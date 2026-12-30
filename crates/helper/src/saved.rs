@@ -4,7 +4,7 @@
 //! [`crate::write`] makes the lock file in the state folder.
 //!
 //! The folder `<kind>/<plan id>` holds one line in each file: `step` with the step line,
-//! `signature` with the signed block's record, `status` and `expire` with the letter and the expiry
+//! `signature` with the signed block's record, `block` with the signed input of a firewall step as it came, `status` and `expire` with the letter and the expiry
 //! date of an account, and `table` with the name of a firewall table. `sshd_conf` is the copy of an
 //! earlier sshd drop-in, and the empty file `reverse-failed` marks a reverse that failed. The
 //! callers give names of files and never a path, except for the source of that copy.
@@ -20,8 +20,11 @@ use protocol::{EXIT_CANNOT, steps::StepType};
 
 use crate::fsops::{self, FsError};
 use crate::kind::Kind;
-use crate::signature::SIGNED_DIR;
+use crate::signature::{MAX_INPUT, SIGNED_DIR};
 use crate::write::{Failure, quit};
+
+/// The file of the signed input of a firewall step, the plan block and its signature.
+pub const BLOCK: &str = "block";
 
 /// The reason of a saved state that is not on the disk.
 const CANNOT_WRITE: &str = "cannot write the saved state";
@@ -271,8 +274,8 @@ impl Saved {
     }
 
     /// Writes the new file `name` of a saved state that [`Saved::begin`] started.
-    pub fn add(&self, name: &str, text: &str) -> Result<(), String> {
-        fsops::write_new(&self.temporary().join(name), text.as_bytes())
+    pub fn add(&self, name: &str, text: impl AsRef<[u8]>) -> Result<(), String> {
+        fsops::write_new(&self.temporary().join(name), text.as_ref())
             .map_err(|_| CANNOT_WRITE.to_string())
     }
 
@@ -416,6 +419,12 @@ impl Saved {
             return Err(format!("the step file of {plan} has more than one line"));
         }
         Ok(line)
+    }
+
+    /// The signed input that the `apply` of a firewall step kept, or `None` without a regular file that can
+    /// be read. At most one byte more than an input can have, so that a longer one is refused.
+    pub fn block(&self) -> Option<Vec<u8>> {
+        fsops::read_no_follow_max(&self.folder().join(BLOCK), MAX_INPUT).ok()
     }
 
     /// Checks the other files that the reverse of the step type needs, before it changes anything.
