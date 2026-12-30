@@ -19,7 +19,8 @@
 # that number, open_by_handle_at, stays refused and needs a capability that this service does not have.
 #
 # RuntimeMaxSec= ends a run that hangs. The answer then has no last frame, and the front says that the
-# result is unknown.
+# result is unknown. The value is above the 400 seconds of a batch with a scan, and below the time that
+# the front waits.
 #
 # The connection is standard input only. Standard output and standard error go to the journal, so no
 # stray text can reach the connection. "journalctl -u 'seawall-check@*'" shows each call.
@@ -33,7 +34,7 @@ ExecStart=/usr/local/sbin/seawall-helper serve check
 StandardInput=socket
 StandardOutput=journal
 StandardError=journal
-RuntimeMaxSec=300
+RuntimeMaxSec=440
 User=seawall-check
 Group=seawall-check
 CapabilityBoundingSet=

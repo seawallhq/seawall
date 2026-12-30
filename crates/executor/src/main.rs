@@ -1142,6 +1142,7 @@ mod tests {
             )
             .unwrap(),
             profile: "baseline".into(),
+            scan_exclude: Vec::new(),
         }
     }
 

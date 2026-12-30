@@ -545,7 +545,7 @@ fn quoted(values: &[String]) -> String {
 
 #[cfg(test)]
 #[path = "../tests/support/clock.rs"]
-mod clock;
+pub(crate) mod clock;
 
 #[cfg(test)]
 #[path = "../tests/support/closed_port.rs"]
@@ -608,6 +608,7 @@ mod tests {
             port,
             host_key: pin.clone(),
             profile: "baseline".into(),
+            scan_exclude: Vec::new(),
         }
     }
 

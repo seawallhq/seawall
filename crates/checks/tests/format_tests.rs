@@ -753,6 +753,98 @@ fn area_fact_and_argument() {
     assert!(matches!(error, FormatError::BadArgument(_)));
 }
 
+/// A read of `scan` names one class, compares the fields of that class only, and stands once in a
+/// check. The excluded paths belong to a target, so a check has none.
+#[test]
+fn area_scan_class() {
+    let old = PACKAGES_AREA.split_once("read = [").unwrap().1;
+    let old = old.trim_end().strip_suffix(']').unwrap();
+    let good = "{ fact = \"scan\", scan_class = \"setuid\", finding_when = { any_line = { 5 = { equals = \"modified\" } } } }";
+    let area = |read: &str| with(PACKAGES_AREA, old, read);
+    for read in [
+        good,
+        "{ fact = \"scan\", scan_class = \"unowned\", finding_when = { not_empty = true } }",
+        "{ fact = \"scan\", scan_class = \"home_file\", finding_when = { any_line = { 1 = { in = [\"rhosts\", \"shosts\"] } } } }",
+    ] {
+        let loaded = Library::parse_area("packages", &area(read));
+        assert!(loaded.is_ok(), "{read}: {}", loaded.unwrap_err());
+    }
+    let class = "scan_class = \"setuid\", ";
+    let state = "any_line = { 5 = { equals = \"modified\" } }";
+    type Kind = fn(&FormatError) -> bool;
+    let bad_class: Kind = |e| matches!(e, FormatError::BadScanClass(_));
+    let bad_comparison: Kind = |e| matches!(e, FormatError::BadComparison(_));
+    let bad_argument: Kind = |e| matches!(e, FormatError::BadArgument(_));
+    for (read, key, kind) in [
+        (with(good, class, ""), "read[0].scan_class", bad_class),
+        (
+            with(good, "setuid", "suid"),
+            "read[0].scan_class",
+            bad_class,
+        ),
+        (
+            with(
+                old,
+                "\"package_version\"",
+                "\"package_version\", scan_class = \"setuid\"",
+            ),
+            "read[0].scan_class",
+            bad_class,
+        ),
+        // `unowned` has three fields and `setuid` six, and its field 5 has no word `changed`.
+        (
+            with(good, "setuid", "unowned"),
+            "read[0].finding_when",
+            bad_comparison,
+        ),
+        (
+            with(good, "5 = ", "7 = "),
+            "read[0].finding_when",
+            bad_comparison,
+        ),
+        (
+            with(good, "modified", "changed"),
+            "read[0].finding_when",
+            bad_comparison,
+        ),
+        // The other comparisons read a whole value, or find that a line is absent.
+        (
+            with(good, state, "no_line = { 5 = { equals = \"verified\" } }"),
+            "read[0].finding_when",
+            bad_comparison,
+        ),
+        (
+            with(
+                good,
+                state,
+                "has_line = \"4755 root root passwd modified /a\"",
+            ),
+            "read[0].finding_when",
+            bad_comparison,
+        ),
+        (
+            with(good, class, &format!("{class}argument = \"/srv\", ")),
+            "read[0].argument",
+            bad_argument,
+        ),
+    ] {
+        let error = area_refused(
+            "packages",
+            &area(&read),
+            &["packages", "package-below-fixed", key],
+        );
+        assert!(kind(&error), "{read}: {error:?}");
+    }
+    let two = with(good, class, "scan_class = \"unread\", ");
+    let two = with(&two, state, "not_empty = true");
+    let error = area_refused(
+        "packages",
+        &area(&format!("{good}, {two}")),
+        &["packages", "package-below-fixed", "read"],
+    );
+    assert!(matches!(error, FormatError::BadReads(_)), "{error:?}");
+}
+
 /// The helper does not read a declared fact, so no check can.
 #[test]
 fn a_declared_fact_is_unknown() {

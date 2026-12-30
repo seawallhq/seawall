@@ -18,8 +18,11 @@
 //! lines are smaller. The bounds count whole values, because the record can hold lines of an earlier
 //! version, which have them. A read with `module_line` adds the read of its PAM stack, and the
 //! loader takes at most 12 reads. The largest such line has 4 reads of 64 KiB and 8 of 256 KiB, at
-//! most 18 MiB. A fact of 4 MiB, which no check reads yet, could pass it when
-//! every byte of its value is escaped. The command line then refuses the response and ends.
+//! most 18 MiB. A fact of 4 MiB could pass it when every byte of its value is escaped, and the command
+//! line would then refuse the response and end. The finding of a `scan` cannot: its line holds 16 KiB of
+//! the value, and its items hold each printed line of one class once. JSON needs at most two bytes for
+//! a byte of such a line, so the items take 8 MiB and the names of their keys. A check that requires
+//! another one runs only when that one is `clean`, so one answer has the items of one `scan`.
 //!
 //! [`EXECUTOR_SECONDS`] and [`SETTLE_SECONDS`] are no bounds of an answer. They are the limits of one
 //! request to the executor and of the steps after a failed apply.
@@ -29,10 +32,10 @@
 
 use protocol::facts::Fact;
 
-use crate::read::BATCH_CLOSE_GRACE;
+use crate::read::{BATCH_CLOSE_GRACE, SCAN_CALL_TIMEOUT};
 use crate::ssh::CLOSE_TIMEOUT;
 
-/// The seconds that one helper call takes at most.
+/// The seconds that one helper call takes at most, except a `scan`.
 pub const CALL_SECONDS: u64 = 30;
 
 /// The seconds that one request to the executor takes at most, from the connect to the last byte of
@@ -58,6 +61,10 @@ pub const FIX_SETTLE_SECONDS: u64 = 60 + SETTLE_SECONDS;
 /// The most helper calls of one `fix_plan`: the gate, `os_release` and the reads of one check and
 /// of all its requirements, which the library loader bounds.
 pub const FIX_PLAN_CALLS: u64 = 2 + checks::MAX_TOTAL_READS as u64;
+
+/// The seconds that the helper calls of one `fix_plan` take at most: one of them can be the `scan`,
+/// which has a longer limit than the others.
+pub const FIX_PLAN_SECONDS: u64 = (FIX_PLAN_CALLS - 1) * CALL_SECONDS + SCAN_CALL_TIMEOUT.as_secs();
 
 /// The seconds of the health check `ssh_reconnect`.
 pub const SSH_RECONNECT_SECONDS: u64 = 20;

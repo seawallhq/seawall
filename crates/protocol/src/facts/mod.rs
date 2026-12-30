@@ -51,7 +51,8 @@ pub use file_meta::FILE_TYPES;
 pub use forms::{ArgForm, Compares, FieldForm, ItemKey, ValueForm, escape};
 pub use nonce::NONCE_VALUES;
 pub use scan::{
-    HOME_KINDS, INCOMPLETE_REASONS, MAX_CLASS_LINES, NO_PACKAGE, PACKAGE_STATES, SCAN_CLASSES,
+    HOME_FILE, HOME_KINDS, INCOMPLETE_REASONS, MAX_CLASS_LINES, MAX_EXCLUDED, NO_PACKAGE,
+    PACKAGE_STATES, SCAN_CLASSES, SETUID_STATE_FIELD, ScanClass, scan_class_form,
 };
 
 pub(crate) use forms::{escape_with, valid_escaped, valid_escaped_with};

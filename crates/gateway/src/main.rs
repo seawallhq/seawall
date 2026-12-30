@@ -2608,7 +2608,7 @@ impl Gateway {
             Work::Profile(name) => self.library.profile(name).unwrap_or_default(),
             Work::Checks(ids) => ids.iter().filter_map(|id| self.library.check(id)).collect(),
         };
-        let reads = check_flow::batch_reads(&self.library, &checks);
+        let reads = check_flow::batch_reads(&self.library, &checks, &target.scan_exclude);
         let mut batch = vec![ReadKey {
             fact: Fact::HelperChecksum,
             words: Vec::new(),
@@ -3437,13 +3437,14 @@ impl<'a> Fix<'a> {
                 Arc::clone(key),
                 fact,
                 argument,
-                read::CALL_TIMEOUT,
+                read::call_timeout(fact),
             ))
         };
         let today = clock::today_utc().to_string();
         Ok(check_flow::run(
             &self.gateway.library,
             &[check],
+            &target.scan_exclude,
             read,
             &today,
         ))
@@ -4524,6 +4525,7 @@ pub(crate) mod tests {
     use russh::keys::ssh_key::LineEnding;
 
     use super::*;
+    use crate::health::clock;
     use crate::health::ssh_server::{Replies, Reply, SshServer, helper_checksum, random_key};
     use crate::places::Kind as PlaceKind;
 
@@ -4558,6 +4560,7 @@ pub(crate) mod tests {
             )
             .unwrap(),
             profile: "baseline".into(),
+            scan_exclude: Vec::new(),
         }
     }
 
@@ -6449,12 +6452,179 @@ pub(crate) mod tests {
         fs::remove_dir_all(dir).unwrap();
     }
 
+    const EXCLUDED: &str = "/srv/data /home/x";
+
+    /// A gateway whose library is that of `check_flow::tests::scan_area` with every file that everyone
+    /// can write, and its target `web-1`, which leaves out the [`EXCLUDED`] paths.
+    fn scanning_gateway(name: &str) -> (Arc<Gateway>, PathBuf, SshServer, scope::Target) {
+        let (mut gateway, dir, server) = settling_gateway(name, RECORD_FILE_BYTES);
+        let area = check_flow::tests::scan_area("world_writable", "not_empty = true");
+        let library = Library::parse_area("files", &area).unwrap();
+        Arc::get_mut(&mut gateway).unwrap().library = library;
+        server.set_reply("inspect os_release", Reply::value("debian 13"));
+        server.set_reply("inspect ssh_password_login", Reply::value("enabled"));
+        let line = ["world_writable 0666 root root /srv/f".to_string()];
+        let value = check_flow::tests::scan_value(&line, ("", 0), "complete");
+        for command in [format!("inspect scan {EXCLUDED}"), "inspect scan".into()] {
+            server.set_reply(&command, Reply::value(&value));
+        }
+        let target = scope::Target {
+            host: "127.0.0.1".into(),
+            port: server.port,
+            host_key: server.host_key.clone(),
+            scan_exclude: EXCLUDED.split(' ').map(str::to_string).collect(),
+            ..test_target()
+        };
+        (gateway, dir, server, target)
+    }
+
+    #[test]
+    fn a_check_leaves_out_the_excluded_paths_of_its_target_and_records_them() {
+        let (gateway, dir, server, target) = scanning_gateway("scan-paths");
+        let caller = Caller {
+            uid: 0,
+            user: None,
+            role: Some(Role::Operator),
+        };
+        let run = RunContext {
+            kind: RunKind::Check,
+            caller: &caller,
+            request: &json!({"op": "check"}),
+            corr: "r1",
+        };
+        let plain = scope::Target {
+            name: "web-2".into(),
+            scan_exclude: Vec::new(),
+            ..target.clone()
+        };
+        with_ssh(&gateway.config.read_key, |ssh| {
+            for target in [target, plain] {
+                let work = Work::Profile("strict".into());
+                let deadline = Instant::now() + Duration::from_secs(60);
+                assert!(gateway.check_target(&run, &RunTarget { target, work }, ssh, deadline));
+            }
+        });
+        // The setting of one target does not reach the other.
+        let input =
+            |scan: &str| format!("helper_checksum\nos_release\nssh_password_login\n{scan}\n");
+        let inputs = [input(&format!("scan {EXCLUDED}")), input("scan")];
+        assert_eq!(server.inputs(), inputs);
+        let record = &gateway.config.record;
+        evidence::verify_chain(record).unwrap();
+        let lines = evidence::read_all(record).unwrap();
+        for (target, argument) in [("web-1", json!(EXCLUDED)), ("web-2", Value::Null)] {
+            let of_scan = |kind: &str| {
+                let of = |line: &&Value| {
+                    let outputs = &line["outputs"];
+                    line["target"] == target
+                        && line["kind"] == kind
+                        && (outputs["fact"] == "scan" || outputs["check"] == "a-scan")
+                };
+                lines.iter().find(of).unwrap()
+            };
+            let (read, check) = (of_scan("read"), of_scan("check"));
+            assert_eq!(read["outputs"]["argument"], argument, "{target}");
+            let result = &check["outputs"]["results"][0];
+            assert_eq!(result["argument"], argument, "{target}");
+            assert_eq!(
+                result["scan"],
+                json!({"class": "world_writable", "end": "complete", "lines": 1, "count": 1})
+            );
+            assert_eq!(check["state"], "finding");
+            let reads = check["outputs"]["reads"].as_array().unwrap();
+            assert!(reads.contains(&read["seq"]), "{check}");
+        }
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// The batch ends during the scan. The check before it in the order of the ids is the one of the
+    /// scan, and the other one keeps its finding.
+    #[test]
+    fn a_scan_past_its_limit_costs_no_other_check_its_result() {
+        let (gateway, dir, server, target) = scanning_gateway("scan-late");
+        let library = &gateway.library;
+        let checks = library.profile("strict").unwrap();
+        let reads = check_flow::batch_reads(library, &checks, &target.scan_exclude);
+        assert_eq!(reads.len(), 3);
+        server.stall_batch_after(2);
+        const LIMIT: Duration = Duration::from_secs(20);
+        let results = with_ssh(&gateway.config.read_key, |ssh| {
+            let (key, runtime) = ssh.as_ref().unwrap();
+            runtime.block_on(async {
+                let deadline = Instant::now() + Duration::from_secs(600);
+                let key = Arc::clone(key);
+                let call = read::inspect_batch_within(&target, key, &reads, deadline, LIMIT);
+                let steps = async {
+                    let arrived = || server.batches_arrived() == 1;
+                    clock::wait_until("the entries did not arrive", arrived).await;
+                    clock::pass(LIMIT).await;
+                };
+                clock::beside(call, steps).await.unwrap()
+            })
+        });
+        let lines = check_flow::run_batch(library, &checks, None, &reads, results, "2026-12-22");
+        let states: Vec<_> = lines
+            .iter()
+            .map(|line| {
+                (
+                    line.check.as_deref().unwrap(),
+                    line.state,
+                    line.reason.as_deref(),
+                )
+            })
+            .collect();
+        let wanted = [
+            ("a-scan", "check_failed", Some("read_failed")),
+            ("b-ssh", "finding", None),
+        ];
+        assert_eq!(states, wanted);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// A scan takes up to 240 seconds, longer than any other single read. The plan of its finding is the
+    /// advice for the path.
+    #[test]
+    fn a_fix_plan_waits_for_a_slow_scan() {
+        let (gateway, dir, server, target) = scanning_gateway("scan-plan");
+        let caller = Caller {
+            uid: 0,
+            user: None,
+            role: Some(Role::Approver),
+        };
+        let request = json!({"op": "fix_plan"});
+        let fix = Fix::new(&gateway, &caller, "fix_plan", &request);
+        let check = gateway.library.check("a-scan").unwrap();
+        let scan = format!("inspect scan {EXCLUDED}");
+        server.hold_command(&scan);
+        let server = Arc::new(server);
+        let lines = with_ssh(&gateway.config.read_key, |ssh| {
+            let (_, runtime) = ssh.as_ref().unwrap();
+            let server = Arc::clone(&server);
+            runtime.spawn(async move {
+                let came = || server.commands().contains(&scan);
+                clock::wait_until("the scan did not come", came).await;
+                clock::pass(Duration::from_secs(245)).await;
+                server.release_command(&scan);
+            });
+            fix.gate_and_check("web-1", &target, check, ssh)
+        });
+        let lines = lines.unwrap_or_else(|response| panic!("{response}"));
+        assert_eq!(lines[0].reason, None, "{}", lines[0].outputs["results"][0]);
+        assert!(check_flow::fits(check, Some("/srv/f")));
+        let items = finding_items(check, &lines, Some("/srv/f"));
+        let response = fix.no_plan("web-1", check, lines, &items, NoPlan::HumanOnly);
+        assert_eq!(response["error"], "not_reversible");
+        assert_eq!(response["detail"], "/srv/f 0666 root root: Some advice.");
+        fs::remove_dir_all(dir).unwrap();
+    }
+
     /// The check line of a finding of `package-below-fixed`, as `check_flow::run` gives it.
     fn package_finding(library: &Library) -> (Vec<check_flow::Line>, FindingItem) {
         let check = library.check("package-below-fixed").unwrap();
         let lines = check_flow::run(
             library,
             &[check],
+            &[],
             |fact: &str, _: Option<&str>| {
                 Ok(match fact {
                     "os_release" => "debian 13".to_string(),

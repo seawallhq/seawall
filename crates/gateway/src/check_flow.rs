@@ -29,6 +29,7 @@ use serde_json::{Value, json};
 
 use gateway::read::ReadError;
 use gateway::run_line::REQUIREMENT_PROFILE;
+use protocol::facts::ScanClass;
 use protocol::release::release_of;
 
 use crate::fix_flow::sha256_hex;
@@ -220,19 +221,42 @@ fn os_release_key() -> ReadKey {
     }
 }
 
+/// The distinct reads of these checks, in check-id order and read order, with the `scan` last. A slow
+/// scan then costs no other read its time.
+fn reads_in_order<'a>(checks: impl IntoIterator<Item = &'a Check>) -> Vec<ReadKey> {
+    let mut by_id: Vec<&Check> = checks.into_iter().collect();
+    by_id.sort_by(|a, b| a.id().cmp(b.id()));
+    let mut reads: Vec<ReadKey> = Vec::new();
+    for key in by_id.iter().flat_map(|check| check.needed_reads()) {
+        if !reads.contains(&key) {
+            reads.push(key);
+        }
+    }
+    reads.sort_by_key(|key| key.fact == Fact::Scan);
+    reads
+}
+
+/// The read of a target for the read of a check: a `scan` gets the excluded paths of the target. A
+/// check cannot name such a path, so a run has one scan of a target at most.
+fn with_excluded(key: &ReadKey, exclude: &[String]) -> ReadKey {
+    let words = match key.fact {
+        Fact::Scan => exclude.to_vec(),
+        _ => key.words.clone(),
+    };
+    ReadKey { words, ..*key }
+}
+
 /// The reads of one batch for these checks and every check that they require: `os_release`
-/// first, then each distinct read in check-id order and read order, each once. The batch reads
+/// first, then each distinct read in the order of [`reads_in_order`], each once. `exclude` holds the
+/// paths that the `scan` of the target leaves out. The batch reads
 /// them all before the distribution is known, so it also holds the reads of the checks of another
 /// distribution.
-pub fn batch_reads(library: &Library, checks: &[&Check]) -> Vec<ReadKey> {
-    let mut by_id = requirement_order(library, checks);
-    by_id.sort_by(|a, b| a.id().cmp(b.id()));
+pub fn batch_reads(library: &Library, checks: &[&Check], exclude: &[String]) -> Vec<ReadKey> {
+    let order = requirement_order(library, checks);
     let mut reads = vec![os_release_key()];
-    for check in by_id {
-        for key in check.needed_reads() {
-            if !reads.contains(&key) {
-                reads.push(key);
-            }
+    for key in reads_in_order(order) {
+        if key != reads[0] {
+            reads.push(with_excluded(&key, exclude));
         }
     }
     reads
@@ -240,11 +264,18 @@ pub fn batch_reads(library: &Library, checks: &[&Check]) -> Vec<ReadKey> {
 
 /// Runs the checks on one target that passed the gate, with every check that they require. It
 /// reads `os_release` first, then each read of the checks that the target's distribution has,
-/// once. When `os_release` gives no distribution, it makes no further read. It gives the target
+/// once, with the `scan` last and without the paths of `exclude`. When `os_release` gives no
+/// distribution, it makes no further read. It gives the target
 /// line when the target gets one ([`gets_target_line`]), then one line for each check that is not
 /// `skipped`, in evaluation order. The lines have no `profile`. `today` is the day of the run in
 /// UTC, `YYYY-MM-DD`.
-pub fn run<R>(library: &Library, checks: &[&Check], read: R, today: &str) -> Vec<Line>
+pub fn run<R>(
+    library: &Library,
+    checks: &[&Check],
+    exclude: &[String],
+    read: R,
+    today: &str,
+) -> Vec<Line>
 where
     R: FnMut(&str, Option<&str>) -> Result<String, ReadError>,
 {
@@ -268,18 +299,10 @@ where
             detail: "not tried without a distribution".into(),
         });
     }
-    let mut by_id = order.clone();
-    by_id.sort_by(|a, b| a.id().cmp(b.id()));
-    for check in by_id {
-        // A check of another distribution writes no line, so its reads are not needed.
-        if let Some(d) = &distribution
-            && !check.runs_on(d)
-        {
-            continue;
-        }
-        for key in check.needed_reads() {
-            reader.read(&key);
-        }
+    // A check of another distribution writes no line, so its reads are not needed.
+    let runs = |check: &&Check| distribution.as_ref().is_none_or(|d| check.runs_on(d));
+    for key in reads_in_order(order.iter().copied().filter(runs)) {
+        reader.read(&with_excluded(&key, exclude));
     }
     evaluate(library, order, &reader.values, None, today)
 }
@@ -379,7 +402,31 @@ pub fn add_value(entry: &mut Value, value: &str) {
     }
 }
 
-/// Evaluates the checks in this order from the read values. `profile` is the profile of the run
+/// What a value of `scan` says of the class of a check: `class`, `end` (`complete`, or the reason why
+/// the scan ended early), the printed `lines` and the `count` of all lines, and for `setuid` the
+/// `unknown` lines or for `unowned` the `unresolved` ones. A line of the record holds only the start of
+/// a long value, so the value alone does not show them.
+fn scan_summary(value: &str, class: &str) -> Option<Value> {
+    let scan = ScanClass::read(value, class)?;
+    let mut summary = json!({
+        "class": class,
+        "end": scan.end,
+        "lines": scan.lines.len(),
+        "count": scan.count,
+    });
+    for (name, number) in [
+        ("unknown", scan.not_compared),
+        ("unresolved", scan.unresolved),
+    ] {
+        if let Some(number) = number {
+            summary[name] = json!(number);
+        }
+    }
+    Some(summary)
+}
+
+/// Evaluates the checks in this order from the read values, whose keys are the reads as the target
+/// got them ([`with_excluded`]). `profile` is the profile of the run
 /// and the ids of its checks, or `None` for lines with no `profile`. The target line comes first, so
 /// a run that ends between two lines never leaves a `clean` line alone on a target that was not
 /// checked. When checks of the whole library do not run on the distribution, each line has their
@@ -403,6 +450,9 @@ fn evaluate(
     let without_rule = distribution
         .as_deref()
         .map_or(0, |d| library.without_rule(d));
+    // The reads of the checks name no excluded path.
+    let scan = values.keys().find(|key| key.fact == Fact::Scan);
+    let exclude = scan.map_or(&[][..], |key| &key.words);
     let outcomes: BTreeMap<ReadKey, ReadOutcome> = values
         .iter()
         .map(|(key, value)| {
@@ -410,7 +460,7 @@ fn evaluate(
                 Ok(v) => ReadOutcome::Complete(v.clone()),
                 Err(failure) => failure.outcome(),
             };
-            (key.clone(), outcome)
+            (with_excluded(key, &[]), outcome)
         })
         .collect();
 
@@ -459,12 +509,21 @@ fn evaluate(
             state => state.as_str(),
         };
         let needed = check.needed_reads();
+        let needed: Vec<ReadKey> = needed.iter().map(|k| with_excluded(k, exclude)).collect();
         let results: Vec<Value> = needed
             .iter()
             .map(|key| {
                 let mut result = json!({ "fact": key.fact.name(), "argument": argument(key) });
                 match values.get(key) {
-                    Some(Ok(value)) => add_value(&mut result, value),
+                    Some(Ok(value)) => {
+                        add_value(&mut result, value);
+                        if key.fact == Fact::Scan
+                            && let Some(class) = check.scan_class()
+                            && let Some(summary) = scan_summary(value, class)
+                        {
+                            result["scan"] = summary;
+                        }
+                    }
                     Some(Err(failure)) => {
                         result["value"] = Value::Null;
                         result["read_reason"] = json!(failure.reason);
@@ -613,7 +672,9 @@ pub fn advice(check: &Check, items: &[&FindingItem]) -> String {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
+    use protocol::facts::{MAX_CLASS_LINES, SCAN_CLASSES};
+
     use super::*;
 
     use std::collections::HashMap;
@@ -664,7 +725,7 @@ mod tests {
     fn run_ids_on(library: &Library, ids: &[&str], fake: &mut Fake, today: &str) -> Vec<Line> {
         let checks: Vec<&Check> = ids.iter().map(|id| library.check(id).unwrap()).collect();
         let read = |f: &str, a: Option<&str>| fake.read(f, a);
-        run(library, &checks, read, today)
+        run(library, &checks, &[], read, today)
     }
 
     /// The checks that name exact releases and read no `sshd` fact, no fact of the account and login
@@ -1437,10 +1498,10 @@ read = [{ fact = "ssh_password_login", finding_when = { equals = "enabled" } }]
         // The order of the given checks does not matter, and a check given twice reads once.
         checks.reverse();
         checks.push(library.check("ssh-password-login").unwrap());
-        assert_eq!(words(&batch_reads(&library, &checks)), all_reads());
+        assert_eq!(words(&batch_reads(&library, &checks, &[])), all_reads());
         let one = [library.check("ssh-password-login").unwrap()];
         assert_eq!(
-            words(&batch_reads(&library, &one)),
+            words(&batch_reads(&library, &one, &[])),
             ["os_release", "ssh_password_login"]
         );
         // A required check outside the given checks adds its reads, and a read that two checks
@@ -1448,7 +1509,7 @@ read = [{ fact = "ssh_password_login", finding_when = { equals = "enabled" } }]
         let library = Library::parse_area("ssh", REQUIRES).unwrap();
         let needs = [library.check("needs-base").unwrap()];
         assert_eq!(
-            words(&batch_reads(&library, &needs)),
+            words(&batch_reads(&library, &needs, &[])),
             ["os_release", "ssh_password_login", "listening 8080"]
         );
     }
@@ -1476,7 +1537,7 @@ read = [{ fact = "ssh_password_login", finding_when = { equals = "enabled" } }]
         let library = library();
         let mut checks = library.profile("baseline").unwrap();
         checks.retain(|check| ALL.contains(&check.id()));
-        let reads = batch_reads(&library, &checks);
+        let reads = batch_reads(&library, &checks, &[]);
         let results = batch_results(
             &reads,
             &[
@@ -1548,7 +1609,7 @@ read = [{ fact = "ssh_password_login", finding_when = { equals = "enabled" } }]
     fn a_batch_run_of_another_distribution_gives_the_target_line_with_its_profile() {
         let library = library();
         let checks = library.profile("strict").unwrap();
-        let reads = batch_reads(&library, &checks);
+        let reads = batch_reads(&library, &checks, &[]);
         let results = batch_results(&reads, &[("os_release", Ok("debian 10"))]);
         let lines = run_batch(&library, &checks, Some("strict"), &reads, results, TODAY);
         assert_eq!(
@@ -1699,7 +1760,7 @@ read = [{ fact = "ssh_password_login", finding_when = { equals = "enabled" } }]
     fn a_required_check_outside_the_profile_is_marked_requirement() {
         let library = Library::parse_area("ssh", REQUIRES).unwrap();
         let checks = [library.check("needs-base").unwrap()];
-        let reads = batch_reads(&library, &checks);
+        let reads = batch_reads(&library, &checks, &[]);
         let results = batch_results(
             &reads,
             &[
@@ -1739,7 +1800,7 @@ read = [{ fact = "ssh_password_login", finding_when = { equals = "enabled" } }]
             checks.iter().map(|c| c.id()).collect::<Vec<_>>(),
             ["needs-base"]
         );
-        let reads = batch_reads(&library, &checks);
+        let reads = batch_reads(&library, &checks, &[]);
         assert_eq!(
             words(&reads),
             ["os_release", "ssh_password_login", "listening 8080"]
@@ -1793,7 +1854,7 @@ read = [{ fact = "ssh_password_login", finding_when = { equals = "enabled" } }]
 
         let library = library();
         let checks = library.profile("baseline").unwrap();
-        let reads = batch_reads(&library, &checks);
+        let reads = batch_reads(&library, &checks, &[]);
         let results = batch_results(&reads, &[("os_release", Ok("rocky 9.9"))]);
         let lines = run_batch(&library, &checks, Some("baseline"), &reads, results, TODAY);
         assert_eq!(
@@ -1828,7 +1889,7 @@ read = [{ fact = "ssh_password_login", finding_when = { equals = "enabled" } }]
         ] {
             for profile in ["baseline", "strict"] {
                 let checks = library.profile(profile).unwrap();
-                let reads = batch_reads(&library, &checks);
+                let reads = batch_reads(&library, &checks, &[]);
                 let results = batch_results(&reads, &[("os_release", os_release.clone())]);
                 let lines = run_batch(&library, &checks, Some(profile), &reads, results, TODAY);
                 let mut written: BTreeSet<&str> =
@@ -2375,7 +2436,7 @@ read = [
                 .map(size)
                 .sum();
             assert!(answer <= MAX_RESPONSE, "{id}: {answer}");
-            let calls = 1 + batch_reads(library, &[check]).len() as u64;
+            let calls = 1 + batch_reads(library, &[check], &[]).len() as u64;
             assert!(calls <= FIX_PLAN_CALLS, "{id}: {calls}");
         }
     }
@@ -2459,7 +2520,7 @@ read = [
         let longest = checks[0].needed_reads();
         let longest = longest.iter().map(|key| key.fact.max_output());
         assert_eq!(longest.sum::<usize>(), 8 * 256 * 1024);
-        let reads = batch_reads(&library, &checks);
+        let reads = batch_reads(&library, &checks, &[]);
         let max = usize::try_from(gateway::limits::MAX_LINE_BYTES).unwrap();
         let value = "\u{1}".repeat(Fact::ListeningPorts.max_output() - 1);
         let detail = "\u{1}".repeat(gateway::read::MAX_DETAIL);
@@ -2672,5 +2733,167 @@ read = [
         let bytes = bytes("service-failed-units", &longest, "- failed failed 0");
         let bound = max * gateway::limits::result_factor(Fact::ListeningPorts);
         assert!(bytes > bound, "{bytes} <= {bound}");
+    }
+
+    /// A value of `scan` with these lines, sorted by class, and this last line. The class `cut` has
+    /// `more` lines that did not print.
+    pub(crate) fn scan_value(lines: &[String], (cut, more): (&str, usize), last: &str) -> String {
+        let mut value = String::new();
+        for class in SCAN_CLASSES {
+            let own = lines.iter().filter(|l| l.split(' ').next() == Some(class));
+            let own: Vec<&String> = own.collect();
+            for line in &own {
+                value += &format!("{line}\n");
+            }
+            let count = own.len() + if class == cut { more } else { 0 };
+            value += &format!(
+                "count {class} {count}\nsha256 {class} {}\n",
+                "0a".repeat(32)
+            );
+        }
+        value + last
+    }
+
+    /// An area file with the check `a-scan` of this class and condition, and the check `b-ssh`, whose
+    /// read comes after the one of the scan in the order of the ids.
+    pub(crate) fn scan_area(class: &str, condition: &str) -> String {
+        let check = |id: &str, read: &str| {
+            format!(
+                "\n[[check]]\nid = \"{id}\"\ntitle = \"The files are right\"\nadvice = \"Some advice.\"\n\
+                 read = [{{ {read} }}]\n"
+            )
+        };
+        format!(
+            "[defaults]\narea = \"files\"\nclass = \"human-only\"\ndistributions = [\"debian 13\"]\n\
+             profiles = [\"strict\"]\nexposure = \"hardening\"\n{}{}",
+            check(
+                "a-scan",
+                &format!(
+                    "fact = \"scan\", scan_class = \"{class}\", finding_when = {{ {condition} }}"
+                )
+            ),
+            check(
+                "b-ssh",
+                "fact = \"ssh_password_login\", finding_when = { equals = \"enabled\" }"
+            ),
+        )
+    }
+
+    /// A line holds only the start of a long value, so the end of the scan and the counts of a class
+    /// can be missing there. The object `scan` says why a scan has no result and what its finding lacks.
+    #[test]
+    fn a_line_of_a_scan_says_whether_it_is_whole() {
+        let lines = |class: &str, count: usize, rest: &str| -> Vec<String> {
+            let line = |n| format!("{class} {rest} /srv/{n}{}", "x".repeat(100));
+            (0..count).map(line).collect()
+        };
+        let writable = lines("world_writable", 2000, "0666 root root");
+        let verified = lines("setuid", 200, "4755 root root passwd verified");
+        let unknown = [
+            verified.clone(),
+            lines("setuid", 3, "4755 a a none unknown"),
+        ]
+        .concat();
+        let unresolved = [lines("unowned", 1, "1 1"), lines("unresolved", 200, "2 2")].concat();
+        let state = "any_line = { 5 = { equals = \"modified\" } }";
+        let all = "not_empty = true";
+        let whole = ("", 0);
+        for (class, condition, value, wanted, scan) in [
+            (
+                "world_writable",
+                all,
+                scan_value(&writable, ("world_writable", 1), "incomplete output_limit"),
+                ("finding", None),
+                json!({"end": "output_limit", "lines": 2000, "count": 2001}),
+            ),
+            (
+                "unread",
+                all,
+                scan_value(&writable, whole, "incomplete deadline"),
+                ("not_checked", Some("scan_incomplete")),
+                json!({"end": "deadline", "lines": 0, "count": 0}),
+            ),
+            (
+                "setuid",
+                state,
+                scan_value(&verified, ("setuid", 1), "complete"),
+                ("not_checked", Some("scan_incomplete")),
+                json!({"end": "complete", "lines": 200, "count": 201, "unknown": 0}),
+            ),
+            (
+                "setuid",
+                state,
+                scan_value(&unknown, whole, "complete"),
+                ("not_checked", Some("scan_incomplete")),
+                json!({"end": "complete", "lines": 203, "count": 203, "unknown": 3}),
+            ),
+            (
+                "unowned",
+                all,
+                scan_value(&unresolved, whole, "complete"),
+                ("finding", None),
+                json!({"end": "complete", "lines": 1, "count": 1, "unresolved": 200}),
+            ),
+        ] {
+            assert!(value.len() > WHOLE_VALUE_BYTES);
+            let library = Library::parse_area("files", &scan_area(class, condition)).unwrap();
+            let mut fake = Fake::new(&[("os_release", Ok("debian 13")), ("scan", Ok(&value))]);
+            let line = run_ids(&library, &["a-scan"], &mut fake).remove(0);
+            assert_eq!((line.state, line.reason.as_deref()), wanted, "{class}");
+            let result = &line.outputs["results"][0];
+            assert!(result["value_head"].is_string(), "{class}");
+            let mut scan = scan;
+            scan["class"] = json!(class);
+            assert_eq!(result["scan"], scan);
+        }
+        // A read that failed says nothing of a class.
+        let library = Library::parse_area("files", &scan_area("unread", all)).unwrap();
+        let mut fake = Fake::new(&[("os_release", Ok("debian 13")), ("scan", Ok("complete"))]);
+        let line = run_ids(&library, &["a-scan"], &mut fake).remove(0);
+        assert_eq!(line.reason.as_deref(), Some("unexpected_value"));
+        assert!(line.outputs["results"][0].get("scan").is_none());
+    }
+
+    /// The scan comes last, so a slow one costs no other read its result, and it has the excluded
+    /// paths of the target.
+    #[test]
+    fn the_scan_is_the_last_read() {
+        let area = scan_area("unread", "not_empty = true");
+        let library = Library::parse_area("files", &area).unwrap();
+        let checks = library.profile("strict").unwrap();
+        let exclude = ["/srv/a".to_string(), "/srv/b".to_string()];
+        let wanted = ["os_release", "ssh_password_login", "scan /srv/a /srv/b"];
+        assert_eq!(words(&batch_reads(&library, &checks, &exclude)), wanted);
+        let mut fake = Fake::new(&[("os_release", Ok("debian 13"))]);
+        let read = |f: &str, a: Option<&str>| fake.read(f, a);
+        let lines = run(&library, &checks, &exclude, read, TODAY);
+        assert_eq!(fake.calls, wanted);
+        assert_eq!(lines[0].outputs["results"][0]["argument"], "/srv/a /srv/b");
+    }
+
+    /// The command line refuses a longer line and a longer answer. The longest finding of a scan has
+    /// 2000 lines that fill the value, with paths of double quotes, which take two bytes in JSON.
+    #[test]
+    fn the_largest_finding_of_a_scan_stays_within_the_limits() {
+        let start = |n: usize| format!("world_writable 0666 root root /{n:04}");
+        let rest = scan_value(&[], ("", 0), "complete").len();
+        let room = Fact::Scan.max_output() - 1 - rest;
+        let quotes = room / MAX_CLASS_LINES - start(0).len() - 1;
+        let lines = (0..MAX_CLASS_LINES).map(|n| start(n) + &"\"".repeat(quotes));
+        let value = scan_value(&lines.collect::<Vec<_>>(), ("", 0), "complete");
+        assert!(value.len() < Fact::Scan.max_output());
+        assert!(value.len() > Fact::Scan.max_output() - 8 * 1024);
+        let area = scan_area("world_writable", "not_empty = true");
+        let library = Library::parse_area("files", &area).unwrap();
+        let mut fake = Fake::new(&[("os_release", Ok("debian 13")), ("scan", Ok(&value))]);
+        let line = run_ids(&library, &["a-scan"], &mut fake).remove(0);
+        assert_eq!(line.items.len(), MAX_CLASS_LINES);
+        let bytes = line.entry("web-1", "fp").to_string().len() as u64;
+        assert!(bytes > 7 * 1024 * 1024, "{bytes}");
+        assert!(
+            bytes + 64 * 1024 <= gateway::limits::MAX_LINE_BYTES,
+            "{bytes}"
+        );
+        const { assert!(gateway::limits::MAX_LINE_BYTES < gateway::limits::MAX_RESPONSE) };
     }
 }

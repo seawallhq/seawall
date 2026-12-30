@@ -328,7 +328,6 @@ The change that builds a part of this table deletes its row.
 | The worst effect of a table entry on the fix card | "Approver-signed plans", "Step types" | not built yet |
 | The values behind the table names, except those of `paths` and `globs` that the facts read | "Step types" | not built yet |
 | A batch for the plan-time reads of the fix flow | "Batched reads" | not built yet |
-| The scope key `scan_exclude` | "The scan" | not built yet |
 | The watch period | "Watch period" | not built yet |
 | The checks of the catalogue that "Overview" of [check_library_catalogue.md](check_library_catalogue.md) does not name as built, with their area files | "The areas" | not built yet |
 | A value of `shell_settings` that stays when an unknown line can change only another one, such as `TMOUT` before a line in root's `.bashrc` | "Facts" | not built yet |
@@ -969,8 +968,12 @@ So a previous helper never refuses a whole batch for an argument that a later he
 The helper then reads the facts in the given order and prints, for each, a header line `#seawall <index> <status> <length>` followed by `<length>` bytes and a line feed.
 The index counts from 1, as the line numbers do.
 The length is a decimal with no leading zero.
-The status is the single call's exit code (`0`, `1` or `64`), or `skipped` for an entry not started before the batch's deadline of 280 seconds.
-The deadline counts from the moment the input passed its checks, and an entry that has started runs to its end.
+The status is the single call's exit code (`0`, `1` or `64`), or `skipped` for an entry not started before its deadline.
+The deadline of the batch is 400 seconds, and that of an entry with a `scan` after it 120 seconds.
+So slow facts before a scan leave it the 240 seconds that it can take.
+The deadline counts from the moment the input passed its checks.
+An entry that has started runs to its end, but its calls to the other services of the reads end at the same deadline.
+The helper sends each entry before it starts the next one, so a finished entry is not lost when systemd ends the service in a later one.
 For status 0, the bytes are the value of a single `inspect` without its final line feed.
 For status 1 and 64, they are the single call's stderr line without its line feed.
 For 64, that is `seawall-helper: unknown fact`, or `seawall-helper:` and the reason `the path id is not valid`, `the glob id is not valid`, `the PAM service is not valid`, `the file id with its key is not valid`, `the boot parameter is not valid`, `the banner id is not valid`, `the APT key is not valid`, `the audit ruleset is not valid` or `the mount id is not valid`.
@@ -980,8 +983,12 @@ When stdout cannot be written, it stops with exit 1 and the stderr line `seawall
 `crates/protocol/src/batch.rs` also reads the whole output back, for the gateway.
 
 The gateway sends one batch per target and run: `helper_checksum` first, then every read of the run, fast facts before `scan`.
+The `scan` is always the last read, and it has the excluded paths of the target as its argument ("The scan").
 It checks the checksum line before it uses any other value, and treats a mismatch as the base design's gate refusal.
 `inspect_batch` in `crates/gateway/src/read.rs` keeps the entries that arrived before the deadline, the channel timeout or a channel that closed with no exit status.
+It also keeps the whole entries when the helper exits 4, because the service behind it ended before its last frame.
+Each other read then fails with `helper_failed`, and the gate stops the target when the entry of `helper_checksum` is missing.
+Any other exit code but 0 fails the whole batch.
 For a helper from before `inspect batch`, it reads each fact alone, within the same channel timeout and deadline.
 The gate of `scope_check` and the plan-time reads of the fix flow use one `inspect` call for each fact.
 A batch for the plan-time reads is not built yet.
@@ -992,7 +999,9 @@ The three readers and the root service of the reads leave two lines for each inn
 **Output limits.** Each fact has `Fact::max_output()` in `crates/protocol`, its line feed included: 4 MiB for `scan` and `package_versions`, 256 KiB for `accounts`, `groups`, `active_units`, `listening_ports`, `pam_stack` and `glob_meta`, and 64 KiB for every other fact.
 A value over the limit of its fact cannot be read: exit 1 alone, status 1 in a batch, with the reason `the value has an unexpected form`.
 `scan` never reaches its limit: it leaves out lines for the room of each class and ends with `incomplete output_limit` ("The scan").
-`crates/gateway/src/read.rs` replaces the base design's fixed 64 KiB limit and one-line rule with the batch's sum of limits, at most 24 MiB, accepts the multi-line forms of `crates/protocol`, and uses a channel timeout of 300 seconds for a batch with `scan` and 120 seconds for one without.
+`crates/gateway/src/read.rs` replaces the base design's fixed 64 KiB limit and one-line rule with the batch's sum of limits, at most 24 MiB, accepts the multi-line forms of `crates/protocol`, and uses a channel timeout of 420 seconds for a batch with `scan` and 120 seconds for one without.
+The limits of a batch with `scan` end in this order: the helper at 400 seconds, the gateway at 420, the check service at 440 (`RuntimeMaxSec=`), and the front, which waits for the answer, at 450.
+A single `inspect` call has 30 seconds, and one of `scan` 270.
 The 120 seconds are the limit of a full `strict` run without `scan` ("Changes to the gateway's check flow").
 They do not grow with `check_deadline_seconds`: that value bounds a whole target and can be an hour, and a target that hangs can then hold the run for all of it.
 The earlier of the timeout and the deadline ends the batch.
@@ -1943,18 +1952,53 @@ A folder whose name does not fit into the 64 MiB for the names that wait, and a 
 The fact cannot be read when `/etc/passwd`, `/etc/group`, the list of the mounts or the file lists of dpkg cannot be read, or when the file lists have more than 256 MiB.
 It cannot be read on a system outside the Debian family.
 
-**A late scan.** The root service gives a scan 240 seconds, and the check service waits for it until 280 seconds after the start of the batch.
-When the facts before the scan take more than 40 seconds and the walk needs its whole time, every line is lost and the fact cannot be read.
-It is never `clean` then.
+**A late scan.** The root service gives a scan 240 seconds, and the check service waits for it until 400 seconds after the start of the batch.
+The facts before the scan have 120 seconds together ("Batched reads"), so the scan has its whole time after them.
+One case remains: a program that the check service runs itself, such as `ss`, has no time limit.
+When it hangs, the facts after it and the scan are lost, and the gateway keeps the entries that arrived.
+A lost scan is a failed read, never `clean`.
 
-**Excluded paths.** The scope file gets `scan_exclude` per target, a list of 0 to 16 absolute paths, such as a large data volume.
-The gateway passes it as the `scan` argument, and the read line records it.
+**Excluded paths.** `scan_exclude` of a target in the scope file is a list of 0 to 16 absolute paths, such as a large data volume.
+`crates/gateway/src/scope.rs` checks it with the argument form of the fact, and the error names the target and the bad path or the number of paths.
+The gateway passes the paths as the `scan` argument, in the batch of a run and in the single read of `fix_plan`.
+The `read` line and the entry of the read in the `check` line record them as `argument`.
 The helper opens nothing in an excluded path, and a mount there has no line.
 `dpkg --verify` is the exception: it opens the files of a package with a setuid file wherever they are, also in an excluded path.
+When an excluded path is the link to a home folder in another place, the helper does not follow it.
+The files of that folder then get no `home_file` line.
 
-**States.** A check that reads `scan` is a `finding` when its class has a line, whether the scan was complete or not.
-It is `clean` only when the scan is `complete` and the class is empty.
-A class that is empty in an incomplete scan gives `not_checked` with `scan_incomplete`.
+A file that a run left out is not a solved finding.
+So a declined item gets no `not_changed_by_seawall` entry when its path is an excluded path of that run or below one.
+In a check of the class `home_file`, no declined item gets one while the target excludes a path, because the line does not say where a link leads.
+The other readers of the record, which are `report`, `status`, `retest` and the page, compare no items of two runs.
+They take the state of the check, and `clean` covers only the files outside the excluded paths.
+A check that `retest` runs because of an earlier finding stays in the re-test after such a `clean` line.
+
+**States.** A check reads one class of the scan, which `scan_class` of its area file names ("Check format").
+`ScanClass` in `crates/protocol/src/facts/scan.rs` reads the class from the value.
+The first case that holds gives the state:
+
+1.  A printed line meets the comparison: `finding`, whether the scan was complete or not.
+2.  The class is `unowned`, and the class `unresolved` has a line: `check_failed` with `owner_lookup_failed`.
+3.  The scan is `incomplete`, or `count` of the class is larger than the number of its printed lines: `not_checked` with `scan_incomplete`.
+4.  The comparison reads the state field of `setuid`, and a printed line has `unknown`: `not_checked` with `scan_incomplete`, because nobody compared that file with its package.
+5.  In every other case: `clean`.
+
+When another read of the check fails too, the reason of that read comes first.
+A finding can lack items when case 2, 3 or 4 also holds.
+The gateway then does not take an item that is missing from it for a solved one.
+
+**What a line says of the scan.** A line of the record keeps only the first 16 KiB of a value, so the end of the scan and the counts can be missing there.
+So the entry of the scan in `results` of a `check` line has the object `scan`:
+
+*   `class`: the class that the check reads.
+*   `end`: `complete`, or the reason `deadline`, `unreadable` or `output_limit`.
+*   `lines` and `count`: the number of printed lines of the class, and of all its lines.
+*   `unknown`, for `setuid` only: the number of printed lines with the state `unknown`.
+*   `unresolved`, for `unowned` only: the number of all lines of the class `unresolved`.
+
+A failed read has no such object.
+
 The range case `scan` requires `complete` on a machine with 200000 planted files.
 
 ### Step types
@@ -2382,6 +2426,9 @@ The keys:
     So `none` is a plain value of `config_value`, such as `Storage=none` of `coredump`.
     A read can also have `finding_when_by_distribution`, a table from distribution to comparison.
     Its keys are exact releases that the check lists, never patterns, and the rule on the major number holds for them too.
+    A read of `scan` needs `scan_class`, one of the classes of "The scan", and no other fact takes this key.
+    The comparison then reads only the lines of that class, and field 1 is the first field after the class word.
+    A read of `scan` has no `argument`, because the excluded paths belong to a target, and a check has at most one such read.
     `unset_is_by_distribution` is such a table too, from distribution to `finding` or `clean`, and beats `unset_is` on the releases that it names.
     Its keys follow the same rules.
     It serves `logging-forward-to-syslog`, because the built-in default of journald differs between releases.
@@ -2512,6 +2559,7 @@ That makes 22 comparisons.
 The comparison must fit the value form of its fact, which `crates/protocol` gives.
 The loader refuses, for example, `mode_exceeds` on `sshd_option`.
 It also refuses `not_empty` on `sshd_option`, because that comparison finds the value `unset`.
+A read of `scan` takes only `not_empty` and `any_line`, on the lines of its class, because a scan that is cut can prove a line and never that there is none.
 `any_line` and `no_line` fit the facts whose lines have fields, which `ValueForm::fields()` of `crates/protocol` gives.
 `duplicate_field` fits `accounts` and `groups`, whose lines can share a value.
 Each field number must exist, and each field comparison must fit its field.
@@ -2540,6 +2588,8 @@ For `package_versions`, the key is `<name>:<architecture>`, such as `libc6:amd64
 For `sudo_rules`, `apt_sources` and `apt_sources_unsigned`, the key is the whole line, because many rules share the file in field 1, and many sources the type.
 Equal lines of the two facts on package sources are one item.
 For `listening_ports`, whose field 1 is only the protocol, the key is `<protocol>/<port>`.
+For `scan`, the key is the path, the last field of the line, and the other fields are those of the item.
+This holds for `not_empty` too.
 A finding of `duplicate_field` has one item per shared value, with that value as its key and field 1 of each of its lines as its fields.
 `fix_plan` takes the key as its argument ([seawall.md](seawall.md)).
 
@@ -2657,10 +2707,12 @@ A read is complete or failed, and partial only when the helper cuts the entry of
 *   **One read per fact and argument**, shared by every check that needs it, written once as a read line.
 *   **A deadline per target.** `check_deadline_seconds` (default 900) bounds one target, connection included.
     When it passes, the gateway closes the channel, and every check whose reads did not all arrive is `check_failed` with `deadline`.
-    The batch's own deadline (280 seconds) and the channel timeout (300 seconds with `scan`, 120 without) keep a normal batch well inside it.
+    The batch's own deadline (400 seconds) and the channel timeout (420 seconds with `scan`, 120 without) keep a normal batch well inside it.
+    A `check_deadline_seconds` below 420 can end the batch before the scan does.
+    The scan is then a read that did not arrive, and the entries before it count.
 *   **Evidence rule.** A check is `clean` only when every read it needs arrived complete and, for a check that compares with advisory data, the data is fresh and has an answer for every installed package.
     `kernel-reboot-pending` needs no advisory data.
-    Partial evidence can still prove `finding`: a scan class with a line, one failing read of a multi-read check with `combine = "any"`, or with `first-and-any` the first read and one other read.
+    Partial evidence can still prove `finding`: a line of a scan class that meets the comparison, one failing read of a multi-read check with `combine = "any"`, or with `first-and-any` the first read and one other read.
     In `crates/checks`, a partial value proves a finding only through `has_line`, `any_line`, `duplicate_field` or `not_empty`, on its lines before the last, since the cut falls in the last line.
     With `module_line`, an argument on such a line of a partial stack also proves a finding of another comparison, such as `int_above`.
     Every other comparison on a partial value gives `check_failed`.
@@ -2676,6 +2728,7 @@ A read is complete or failed, and partial only when the helper cuts the entry of
     The output of each fact has a limit, so a line is at most 20 MiB.
     An answer to `status` or `fix_plan` is at most 25 MiB: the 12 reads of a check and its requirements, each of 256 KiB and at most 8 times that size in the JSON form, and 1 MiB.
     The size of a page and the size of a line do not depend on the number of checks or targets, and a run ends at the deadline of each target.
+    A finding of `scan` stays within the line too: its items hold each printed line of one class once, and `scan` prints at most 4 MiB, which JSON at most doubles.
     So a new check raises no size limit and no time limit.
     `crates/gateway/src/limits.rs` holds the limits, and a test in `crates/gateway/src/check_flow.rs` holds a library of 400 of the largest checks to them.
 *   **Current state.** The current state of a target is the set of its lines in its latest complete run with its profile, the `profile` key of the scope file or `baseline`.

@@ -18,6 +18,7 @@ use std::collections::BTreeMap;
 
 use checks::Library;
 use evidence::{Event, State};
+use protocol::facts::{Fact, HOME_FILE};
 use protocol::plan_block::PlanBlock;
 use serde_json::{Value, json};
 
@@ -79,6 +80,30 @@ fn has_item(outputs: &Value, keys: &[String]) -> bool {
     items.into_iter().flatten().any(|item| {
         let key = item.get("key").and_then(Value::as_str);
         key.is_some_and(|key| keys.iter().any(|k| k == key))
+    })
+}
+
+/// Whether the scan of the line with these `outputs` left out the file with this key, so that nobody
+/// looked at it. That holds for a path that the target excludes and for each path below it.
+///
+/// An excluded path can also be the link to a home folder in another place. The scan does not follow it,
+/// so it does not know that folder as a home folder, and the line does not name the folder. After a scan
+/// of [`HOME_FILE`] with an excluded path, no missing file is known to be gone.
+fn left_out(outputs: &Value, key: &str) -> bool {
+    let reads = outputs.get("results").and_then(Value::as_array);
+    reads.into_iter().flatten().any(|read| {
+        if read["fact"] != Fact::Scan.name() || !key.starts_with('/') {
+            return false;
+        }
+        let Some(excluded) = read["argument"].as_str() else {
+            return false;
+        };
+        let of_homes = read.pointer("/scan/class").and_then(Value::as_str) == Some(HOME_FILE);
+        let within = |folder: &str| {
+            let rest = key.strip_prefix(folder);
+            rest.is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+        };
+        of_homes || excluded.split(' ').any(within)
     })
 }
 
@@ -177,8 +202,8 @@ impl Declines {
     /// A `clean` line shows it. A finding line shows it for an item that is missing, but not with
     /// `read_failed`, because a value that broke off or that the check cannot use can hide an item. The
     /// line itself does not say this of each value ([`check_flow::Line::read_failed`]). Any other state
-    /// shows nothing. After `MAX_MARKS` entries, `not_changed_by_seawall_more` has the number of the
-    /// others.
+    /// shows nothing. No line shows it for a file that the scan left out ([`left_out`]). After
+    /// `MAX_MARKS` entries, `not_changed_by_seawall_more` has the number of the others.
     pub fn add_marks(&self, event: &mut Event, host_key: &str, read_failed: bool) {
         let outputs = &event.outputs;
         let (Some(target), Some(check)) = (
@@ -199,10 +224,9 @@ impl Declines {
             finding.0 == target
                 && finding.1 == check
                 && declined.host_key == host_key
-                && declined
-                    .items
-                    .as_deref()
-                    .is_some_and(|keys| !has_item(outputs, keys))
+                && declined.items.as_deref().is_some_and(|keys| {
+                    !has_item(outputs, keys) && !keys.iter().any(|key| left_out(outputs, key))
+                })
         };
         let mut marks: Vec<Value> = self
             .0
@@ -374,6 +398,17 @@ mod tests {
         line
     }
 
+    /// The same line of a check that reads this class of the scan, which left out these paths.
+    fn scanned(mut line: Event, class: &str, excluded: &str) -> Event {
+        line.outputs["results"] = json!([{
+            "fact": "scan",
+            "argument": excluded,
+            "value": "",
+            "scan": { "class": class, "end": "complete", "lines": 0, "count": 0 },
+        }]);
+        line
+    }
+
     /// What the gateway does with a check line of the machine and its `read_failed`: the marks, then the
     /// fold. Gives the `plan_id`, the `item` and the `since` of each mark.
     fn checked(
@@ -419,6 +454,14 @@ mod tests {
             let mut lines = declined.to_vec();
             lines.push(plan_line(Kind::Intent, "apply", block));
             lines
+        };
+        const FILE: &str = "/srv/data/a/f";
+        let mut file = plan_line(Kind::Decline, "fix_decline", &guest);
+        file.outputs["argument"] = json!(FILE);
+        let file = vec![file];
+        let scan = |state, items: &[&str], class, excluded| {
+            let line = check_line(ACCOUNT, state, T1, items);
+            (scanned(line, class, excluded), false)
         };
         // A decline line of a shorter form gives no text and no error.
         let mut short = declined.to_vec();
@@ -505,6 +548,35 @@ mod tests {
                 short,
                 &host_a,
                 line(LOGIN, Clean, &[], false),
+                &[],
+            ),
+            (
+                "a scan that left out the folder of the file",
+                file.clone(),
+                &host_a,
+                scan(Clean, &[], "log_file", "/mnt/b /srv/data"),
+                &[],
+            ),
+            (
+                "a scan that left out the file itself",
+                file.clone(),
+                &host_a,
+                scan(Finding, &["/srv/g"], "log_file", FILE),
+                &[],
+            ),
+            (
+                "a scan that left out another folder with the same start",
+                file.clone(),
+                &host_a,
+                scan(Clean, &[], "log_file", "/srv/dat /srv/data/a/f/g"),
+                &[FILE],
+            ),
+            // The path can be the link to the home folder that holds the file.
+            (
+                "a scan of the home folders that left out a path",
+                file,
+                &host_a,
+                scan(Clean, &[], "home_file", "/home/x"),
                 &[],
             ),
         ] {
