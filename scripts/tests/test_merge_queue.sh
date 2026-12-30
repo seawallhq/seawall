@@ -4,6 +4,7 @@
 # repository whose origin is a local bare repository, so it needs neither GitHub nor the network. The fixture's
 # main has this tree's scripts/merge.sh and an integration workflow, so merge.sh runs its own copy and the
 # integration rule applies, with a passing run on every head.
+# check.sh runs this test when one of these changes: scripts/merge.sh
 set -uo pipefail
 
 root="$(git rev-parse --show-toplevel)"

@@ -4,6 +4,7 @@
 # has this tree's scripts/merge.sh and an integration workflow, so merge.sh runs its own copy and applies
 # the integration rule. Every case runs with --dry-run, and every other merge rule holds, so the integration check
 # alone decides the result.
+# check.sh runs this test when one of these changes: scripts/merge.sh
 set -uo pipefail
 
 root="$(git rev-parse --show-toplevel)"

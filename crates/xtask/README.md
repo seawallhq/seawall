@@ -4,13 +4,13 @@ This crate is the build tool of the workspace. The program `xtask` builds the st
 
 The command `web-build` builds the page of [web/](../../web/README.md).
 
-Two more commands serve the tests of the workspace. `test-run` finds a test that runs twice, and `test-lines` counts the lines of tests and of the product.
+Three more commands serve the tests of the workspace. `check-plan` says which steps and tests a change can affect. `test-run` finds a test that runs twice, and `test-lines` counts the lines of tests and of the product.
 
 For a release, `xtask` builds the command line `seawall` for Linux and macOS. It also writes the checksum file of a folder and compares two files.
 
 "Reproducible builds" in "The Rust helper" of [docs/designs/check_library.md](../../docs/designs/check_library.md) gives the flags of the helper. [docs/reproducible-builds.md](../../docs/reproducible-builds.md) tells a person how to rebuild the command line and compare it.
 
-`scripts/check.sh`, `range/up.sh`, `range/domain/up.sh`, `scripts/check-integration.sh` and `ci.yml` run `helper-build`, and `release.yml` runs `helper-build --check-release`. `scripts/check.sh` also runs `cli-check` for Linux amd64 and starts its test binaries through `test-run`, and `ci.yml` runs `test-lines` on a pull request. `scripts/check-integration.sh` also runs `helper-test` for aarch64. [helper/install.md](../../helper/install.md) tells a person to build and check the binaries with `helper-build`.
+`scripts/check.sh`, `range/up.sh`, `range/domain/up.sh`, `scripts/check-integration.sh` and `ci.yml` run `helper-build`, and `release.yml` runs `helper-build --check-release`. `scripts/check.sh` also runs `check-plan`, runs `cli-check` for Linux amd64 and starts its test binaries through `test-run`, and `ci.yml` runs `test-lines` on a pull request. `scripts/check-integration.sh` also runs `helper-test` for aarch64. [helper/install.md](../../helper/install.md) tells a person to build and check the binaries with `helper-build`.
 
 ## Commands
 
@@ -27,10 +27,11 @@ cargo run --locked -p xtask -- compare <file> <file>
 cargo run --locked -p xtask -- test-lines <base>
 ```
 
-Only `scripts/check.sh` calls `test-run`, as the runner of cargo:
+Only `scripts/check.sh` calls `check-plan`, and `test-run` as the runner of cargo:
 
 ```text
-xtask test-run <ledger> <refuse|skip> <test binary> [<argument of the test binary>...]
+xtask check-plan <file of the crates> <file of the changed files>
+xtask test-run <ledger> <refuse|skip> [--only <file>] <test binary> [<argument of the test binary>...]
 ```
 
 `<triple>` is `x86_64-unknown-linux-musl` or `aarch64-unknown-linux-musl`. `cli-build` and `cli-check` also take `aarch64-apple-darwin` and `x86_64-apple-darwin`, on macOS only. `rust-toolchain.toml` lists both Linux targets, so rustup installs them with the toolchain. When rustup has not added them yet, add them by hand:
@@ -102,6 +103,28 @@ On an `x86_64` Linux host, the packages `qemu-user` and `qemu-user-binfmt` give 
 
 `helper-test` runs on Linux only. On another host, it prints `xtask: helper-test runs on Linux only` and exits 1 before it starts `cargo`.
 
+### check-plan
+
+`check-plan` reads two files and prints which steps of `scripts/check.sh` a change can affect, and which test programs.
+
+*   The file of the crates has one line for each crate: its name, its folder and the workspace crates that it depends on. Tabs separate the three fields, and spaces separate the dependencies.
+*   The file of the changed files has one path on each line.
+
+The output has these lines:
+
+| Line | Meaning |
+| --- | --- |
+| `run <step>: <reason>` | The change can affect the step. |
+| `skip <step>: <reason>` | The change cannot affect the step. |
+| `program <crate>` | Run every test program of the crate. |
+| `program <crate>/<program>` | Run this test program. |
+| `everything: <reason>` | Run every step and every test. This line replaces the lines above. |
+| `plan complete` | The last line. Without it, `scripts/check.sh` runs everything. |
+
+A changed crate selects its own tests and those of each crate that depends on it. Build and dev dependencies count too. The table `READS` in [src/check_plan.rs](src/check_plan.rs) adds the files that a crate reads outside its folder. A `Shipped` row selects the dependent crates too, and a `Tests` row selects only the named test programs. A changed file that no rule names runs everything.
+
+[CONTRIBUTING.md](../../CONTRIBUTING.md#a-file-that-a-crate-reads) says how to add a row. The test `each_file_that_a_crate_reads_has_a_rule` fails when a row is missing.
+
 ### test-run
 
 Cargo starts each test binary through `test-run`, which lists the tests of the binary and compares them with the ledger, a file that one run of `scripts/check.sh` creates and deletes. It adds the new tests to the ledger. Then it replaces itself with the test binary, so cargo gets the exit code of the tests.
@@ -112,6 +135,8 @@ The mode says what happens to a test that the ledger already has:
 
 *   `refuse`: the binary does not start. `test-run` prints `xtask: <package> <binary> <test> runs twice` for each of the first 10 tests, then the number of the others.
 *   `skip`: the binary starts without these tests. It runs every test that the ledger does not have. In this mode, an argument for the test binary is a usage error.
+
+With `--only <file>`, `test-run` starts only the test programs that the file lists. Each line is a `<crate>` or a `<crate>/<program>`. For another program, it prints `left out: <package> <binary>, the change cannot affect it` and exits 0. It then adds no test to the ledger, but it creates a missing ledger.
 
 `test-run` refuses a doc test, because cargo gives its program no name to count by. Write a `#[test]` instead.
 
@@ -186,8 +211,8 @@ After a pass, it prints the same line as `cli-build`. It never writes `target/se
 | Code | When |
 | --- | --- |
 | 0 | The command succeeded. |
-| 1 | A `cargo` run failed, an output is missing, a source changed during the build, the running `xtask` was built from other sources, a file cannot be read, written or locked, a `--check-release` line differs, or `helper-test` runs off Linux. In `cli-build` and `cli-check`: zig is missing or has another version, a macOS target is built off macOS or without an SDK, a Linux program is not static, or a check of `cli-check` fails. `sums` refused the folder, or the files of `compare` differ. In `web-build`: `npm` or `node` is missing or failed, the two builds differ, or a file cannot be read, written or renamed. In `test-run`: a test runs twice, the program is a doc test, or the test list, the ledger or the binary cannot be used. In `test-lines`: `git` failed. |
-| 2 | A usage error: no subcommand, an unknown subcommand or option, a repeated option, a missing or unknown triple, a missing `--target`, a release name of another form, or a missing or extra path. In `test-run`: a missing argument, an unknown mode, or an argument for the test binary in the mode `skip`. In `test-lines`: no base, or more than one. |
+| 1 | A `cargo` run failed, an output is missing, a source changed during the build, the running `xtask` was built from other sources, a file cannot be read, written or locked, a `--check-release` line differs, or `helper-test` runs off Linux. In `cli-build` and `cli-check`: zig is missing or has another version, a macOS target is built off macOS or without an SDK, a Linux program is not static, or a check of `cli-check` fails. `sums` refused the folder, or the files of `compare` differ. In `web-build`: `npm` or `node` is missing or failed, the two builds differ, or a file cannot be read, written or renamed. In `test-run`: a test runs twice, the program is a doc test, or the test list, the ledger or the binary cannot be used. In `check-plan`: a file cannot be read, or a line of the crates has another form. In `test-lines`: `git` failed. |
+| 2 | A usage error: no subcommand, an unknown subcommand or option, a repeated option, a missing or unknown triple, a missing `--target`, a release name of another form, or a missing or extra path. In `test-run`: a missing argument, an unknown mode, `--only` without a file, or an argument for the test binary in the mode `skip`. In `test-lines`: no base, or more than one. |
 
 After `test-run` starts the test binary, the exit code is that of the binary.
 
@@ -318,6 +343,7 @@ The caller's rustc wrapper does not run in these builds. A shared cache such as 
 *   [src/lib.rs](src/lib.rs): the library, with the SHA-256 in hex form.
 *   [src/inputs.rs](src/inputs.rs): the inputs of the helper, their digest, and the verdict on `helper/SHA256SUMS`: fresh, missing or old.
 *   [src/main.rs](src/main.rs): the arguments, the build of the helper, what both builds share, and the rustc wrapper of the child `cargo`. The pure parts have unit tests in the same file, and the parts that run `cargo` and rustc stay thin.
+*   [src/check_plan.rs](src/check_plan.rs): `check-plan`, with the rules in tables. It is part of the library, so its test can use the reader of [src/inputs.rs](src/inputs.rs).
 *   [src/test_run.rs](src/test_run.rs): `test-run`.
 *   [src/test_lines.rs](src/test_lines.rs): `test-lines`.
 *   [src/web.rs](src/web.rs): the command `web-build`, with unit tests for the comparison, the copy and the rename.
@@ -333,4 +359,4 @@ Run the tests of this crate from the repository root:
 cargo test -p xtask --locked
 ```
 
-`scripts/tests/test_check_twice.sh` checks that `scripts/check.sh` uses `test-run`.
+`scripts/tests/test_check_twice.sh` checks that `scripts/check.sh` uses `test-run`, and `scripts/tests/test_check_select.sh` checks that it follows `check-plan`.

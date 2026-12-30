@@ -1,6 +1,6 @@
 //! `xtask test-run`: the runner that `scripts/check.sh` gives cargo for its test binaries. It
 //! writes each test into a ledger and starts the binary, so that no test runs twice in one run of
-//! `check.sh`.
+//! `check.sh`. With `--only`, it leaves out the binaries that a change cannot affect.
 
 use std::collections::HashSet;
 use std::fs;
@@ -25,6 +25,9 @@ pub enum Mode {
 pub struct TestRun {
     pub ledger: String,
     pub mode: Mode,
+    /// The file with the test programs that run, one on each line: `<package>` or
+    /// `<package>/<program>`. Without it, every program runs.
+    pub only: Option<String>,
     pub program: String,
     pub args: Vec<String>,
 }
@@ -32,8 +35,14 @@ pub struct TestRun {
 impl TestRun {
     /// Parses the arguments after the subcommand. The error is the reason of a usage error.
     pub fn parse(args: &[String]) -> Result<Self, String> {
-        let [ledger, mode, program, args @ ..] = args else {
-            return Err("test-run needs a ledger, a mode and a test binary".to_string());
+        let (ledger, mode, only, program, args) = match args {
+            [ledger, mode, option, only, program, args @ ..] if option == "--only" => {
+                (ledger, mode, Some(only.clone()), program, args)
+            }
+            [ledger, mode, program, args @ ..] if program != "--only" => {
+                (ledger, mode, None, program, args)
+            }
+            _ => return Err("test-run needs a ledger, a mode and a test binary".to_string()),
         };
         let mode = match mode.as_str() {
             "refuse" => Mode::Refuse,
@@ -47,13 +56,14 @@ impl TestRun {
         Ok(Self {
             ledger: ledger.clone(),
             mode,
+            only,
             program: program.clone(),
             args: args.to_vec(),
         })
     }
 
     /// Lists the tests of the binary, writes the new ones into the ledger and becomes the binary.
-    /// It returns only on a failure.
+    /// It returns only on a failure, or for a binary that `--only` leaves out.
     pub fn run(&self) -> Result<(), Failure> {
         let package = std::env::var("CARGO_PKG_NAME")
             .map_err(|_| fail("CARGO_PKG_NAME is not set: cargo starts test-run".to_string()))?;
@@ -63,7 +73,15 @@ impl TestRun {
             Err(err) => return Err(fail(format!("cannot read {}: {err}", self.ledger))),
         };
         let binary = binary_name(&self.program).map_err(fail)?;
-        let listed = self.list()?;
+        let only = match &self.only {
+            Some(path) => Some(
+                fs::read_to_string(path)
+                    .map_err(|err| fail(format!("cannot read {path}: {err}")))?,
+            ),
+            None => None,
+        };
+        let runs = is_selected(only.as_deref(), &package, binary);
+        let listed = if runs { self.list()? } else { Vec::new() };
         let plan = plan(&ledger, &package, binary, &listed, self.mode).map_err(fail)?;
         let write = |err| fail(format!("cannot write {}: {err}", self.ledger));
         fs::OpenOptions::new()
@@ -72,6 +90,11 @@ impl TestRun {
             .open(&self.ledger)
             .and_then(|mut file| file.write_all(plan.lines.as_bytes()))
             .map_err(write)?;
+        // The empty write above made the ledger, which shows check.sh that cargo used this runner.
+        if !runs {
+            println!("left out: {package} {binary}, the change cannot affect it");
+            return Ok(());
+        }
         let mut cmd = Command::new(&self.program);
         cmd.args(&self.args);
         if !plan.skip.is_empty() {
@@ -123,6 +146,16 @@ fn binary_name(program: &str) -> Result<&str, String> {
         .ok_or_else(|| {
             format!("{program} has no name to count its tests by: write a doc test as a #[test]")
         })
+}
+
+/// Whether a test program is among the lines of the file of `--only`.
+fn is_selected(only: Option<&str>, package: &str, binary: &str) -> bool {
+    only.is_none_or(|only| {
+        only.lines().any(|line| match line.split_once('/') {
+            Some(program) => program == (package, binary),
+            None => line == package,
+        })
+    })
 }
 
 /// What `test-run` does with one binary.
@@ -269,6 +302,37 @@ mod tests {
                 .map(|(lines, skip)| (lines.to_string(), skip.to_vec()))
                 .map_err(str::to_string);
             assert_eq!(got, want, "{ledger:?} {program} {listed:?} {mode:?}");
+        }
+    }
+
+    /// Fault: a program that is not selected runs, or a selected one is lost, in either mode.
+    #[test]
+    fn only_the_selected_programs_run() {
+        let lines = "whole\npkg/one\n";
+        let rows = [
+            (Some(lines), "whole", "any", true),
+            (Some(lines), "pkg", "one", true),
+            (Some(lines), "pkg", "one_more", false),
+            (Some(lines), "one", "one", false),
+            (Some(lines), "who", "le", false),
+            (Some(""), "whole", "any", false),
+            (None, "pkg", "two", true),
+        ];
+        for (only, package, binary, want) in rows {
+            assert_eq!(
+                is_selected(only, package, binary),
+                want,
+                "{only:?} {package} {binary}"
+            );
+        }
+        for mode in ["refuse", "skip"] {
+            let words = ["ledger", mode, "--only", "list", "bin"].map(str::to_string);
+            let run = TestRun::parse(&words).unwrap();
+            assert_eq!(
+                (run.only.as_deref(), run.program.as_str()),
+                (Some("list"), "bin")
+            );
+            assert!(TestRun::parse(&words[..4]).is_err());
         }
     }
 }

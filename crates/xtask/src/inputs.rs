@@ -156,7 +156,7 @@ pub fn verdict(root: &Path) -> Result<Verdict, String> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use std::path::PathBuf;
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -377,7 +377,7 @@ mod tests {
     /// The text without its items under `#[cfg(test)]`, and the names of the test modules among them
     /// that have a file of their own. An item ends at its closing brace, which rustfmt puts at the
     /// indentation of the attribute, or at a line that ends with `;` before any block.
-    fn shipped(text: &str) -> (String, Vec<String>) {
+    pub(crate) fn shipped(text: &str) -> (String, Vec<String>) {
         let (mut kept, mut modules) = (String::new(), Vec::new());
         let mut lines = text.lines();
         while let Some(line) = lines.next() {
@@ -404,7 +404,7 @@ mod tests {
     }
 
     /// Every Rust file below the folder.
-    fn rust_files(folder: &Path, found: &mut Vec<PathBuf>) {
+    pub(crate) fn rust_files(folder: &Path, found: &mut Vec<PathBuf>) {
         for entry in fs::read_dir(folder).unwrap() {
             let path = entry.unwrap().path();
             if path.is_dir() {

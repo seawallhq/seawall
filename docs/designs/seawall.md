@@ -2030,6 +2030,7 @@ Crate order, each depending only on those before it: `evidence`.
 *   `CONTRIBUTING.md` (Create): contribution terms.
 *   `deny.toml` (Create): allowed licenses.
 *   `.github/workflows/ci.yml` (Create): runs `scripts/check.sh` (build, unit tests and lint) on pull requests, in the merge queue and on pushes to `main`, on a GitHub-hosted runner, with sccache on the GitHub Actions cache.
+    A pull request runs only the steps and the Rust tests that the change can affect, the merge queue runs everything, and a push to `main` only compiles, to fill the cache.
     Its jobs `helper-build` and `helper-sums` build the helper on Linux and fail when that build is wrong or missing (`scripts/helper-sums.sh`).
     Its jobs `helper-build-macos` and `helper-compare` build it on macOS and fail when the checksums differ.
     A missing macOS build is shown as not compared, and a merge does not wait for it.
@@ -2932,6 +2933,7 @@ When a quiet machine with 8 cores misses the limit, a saved point to start from 
 
 *   **Build**: no step of its own.
     `cargo clippy --workspace --all-targets --locked` and `cargo test --workspace --locked` in `scripts/check.sh` build the code.
+    `xtask check-plan` selects which of the tests run for a change (AGENTS.md, "Build and test").
 *   **Unit tests**: `cargo test --workspace`.
 *   **Lint**: `cargo fmt --check`.
     `cargo clippy --workspace --all-targets -- -D warnings`.

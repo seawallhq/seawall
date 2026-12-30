@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Tests that scripts/check.sh connects cargo to the runner "xtask test-run", so that a test that runs
 # twice fails the run and no test is lost. The fault it finds: check.sh does not pass the runner on, or
-# passes the wrong mode, and a double run passes.
+# passes the wrong mode, and a double run passes. It also tests a run that only compiles, and a selected run.
 # The real check.sh and the real xtask run in a temporary repository. The stand-in cargo starts the runner
 # that check.sh sets on a stand-in test binary, whose test "shared" is in both builds and whose test
 # "feature_only" needs a feature. The other tools are stand-ins that return at once.
@@ -16,6 +16,8 @@ done < <(env | sed -n 's/^\(GIT_[A-Za-z0-9_]*\)=.*/\1/p')
 
 work="$(mktemp -d "${TMPDIR:-/tmp}/check-twice.XXXXXX")" || exit 1
 trap 'rm -rf "$work"' EXIT
+# The run that starts this test can have these set.
+unset SEAWALL_CHECK_ALL SEAWALL_CHECK_SELECT SEAWALL_CHECK_COMPILE_ONLY SEAWALL_CHECK_FRESH CI
 stand_ins="$work/stand-ins"
 mkdir -p "$stand_ins" "$work/tmp"
 
@@ -47,7 +49,11 @@ for word in "$@"; do
     --features) build=feature ;;
   esac
 done
+if [[ " $* " == *" check-plan "* ]] && [ -n "${PLAN:-}" ]; then
+  printf '%s\n' "$PLAN" "plan complete"
+fi
 [ -n "$test" ] || exit 0
+[[ " $* " != *" --no-run "* ]] || exit 0
 export CARGO_PKG_NAME=pkg BUILD="$build"
 binary="$(dirname "$0")/bin-0123456789abcdef"
 if [ "${#runner[@]}" -eq 0 ] || [ -n "${IGNORE_RUNNER:-}" ]; then
@@ -59,13 +65,13 @@ STAND_IN
 # The stand-in test binary. It writes "<build> <test>" to RAN for each test that it runs.
 cat >"$stand_ins/bin-0123456789abcdef" <<'STAND_IN'
 #!/usr/bin/env bash
-tests=(shared)
+tests=(${SHARED-shared})
 [ "$BUILD" = normal ] || tests+=(feature_only)
 if [ "${1:-}" = --list ]; then
-  printf '%s: test\n' "${tests[@]}"
+  [ "${#tests[@]}" -eq 0 ] || printf '%s: test\n' "${tests[@]}"
   exit 0
 fi
-for name in "${tests[@]}"; do
+for name in ${tests[@]+"${tests[@]}"}; do
   case " $* " in
     *" --skip $name "*) ;;
     *) echo "$BUILD $name" >>"$RAN" ;;
@@ -130,7 +136,7 @@ if [ -n "$(ls -A "$work/tmp")" ]; then
 fi
 
 # Run 2: a second plain cargo test, first in the step test, then after the step test-ranges.
-plant "  cargo test --workspace --locked || fail test" "  cargo test --locked -p pkg || fail test" after
+plant "    cargo test --workspace --locked || fail test" "    cargo test --locked -p pkg || fail test" after
 run_check
 if [ "$status" -eq 0 ] || [ "$last" != "check.sh: FAIL test" ] ||
   [[ "$output" != *"xtask: pkg bin shared runs twice"* ]]; then
@@ -151,6 +157,29 @@ run_check
 if [ "$status" -eq 0 ] || [ "$last" != "check.sh: FAIL test" ] ||
   [[ "$output" != *"no test was recorded"* ]]; then
   report "a cargo without the runner" "exit $status, last line '$last', want 'check.sh: FAIL test' for the empty ledger"
+fi
+
+unset IGNORE_RUNNER
+
+# Run 4: a run that only compiles. It starts no test and keeps the steps that always run.
+export SEAWALL_CHECK_COMPILE_ONLY=true
+run_check
+unset SEAWALL_CHECK_COMPILE_ONLY
+want="check.sh: COMPILED $(git -C "$repo" rev-parse HEAD)"
+want_steps="tools helper-sums-untracked gitleaks docs fmt helper-build clippy test test-faults test-ranges"
+steps="$(sed -n 's/^==> //p' <<<"$output" | paste -sd ' ' -)"
+if [ "$status" -ne 0 ] || [ "$last" != "$want" ] || [ -n "$ran" ] || [ "$steps" != "$want_steps" ]; then
+  report "a run that only compiles" "exit $status, last line '$last', want '$want', the steps: $steps, and these tests ran: $ran"
+fi
+
+# Run 5: a selected run whose one program has no test without its feature. The ledger stays empty.
+git -C "$repo" update-ref refs/remotes/origin/main HEAD
+echo changed >"$repo/changed"
+PLAN="$(printf 'run test: a test\nprogram pkg/bin')"
+export PLAN SHARED=""
+run_check
+if [ "$status" -ne 0 ] || [ "$ran" != "feature feature_only" ] || ! grep -qx "run test: a test" <<<"$output"; then
+  report "a selected program without a test" "exit $status, last line '$last', and these tests ran: $ran"
 fi
 
 if [ "$failures" -gt 0 ]; then

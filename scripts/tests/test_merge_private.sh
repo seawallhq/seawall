@@ -5,6 +5,7 @@
 # A stand-in gh answers for the pull request, and the fixture repositories have a local bare origin, so the test
 # needs neither GitHub nor the network. A case that must pass runs with --dry-run. A case that must refuse runs
 # without it, and gh pr merge must not be called.
+# check.sh runs this test when one of these changes: scripts/merge.sh
 set -uo pipefail
 
 root="$(cd "$(dirname "$0")/../.." && pwd)"

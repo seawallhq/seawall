@@ -8,6 +8,7 @@
 # files, so merge.sh runs its own copy. Every case runs with --dry-run, and every other merge rule holds, so the
 # gate-file rule alone decides the result. One case also tests the draft refusal: the stand-in gh reports the
 # pull request as a draft when IS_DRAFT is true.
+# check.sh runs this test when one of these changes: scripts/merge.sh
 set -uo pipefail
 
 root="$(git rev-parse --show-toplevel)"
