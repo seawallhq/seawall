@@ -1,6 +1,6 @@
 # web
 
-This folder holds the source of the page of Seawall. `seawall web` serves the page ([crates/web](../crates/web/README.md)). It shows the list of servers with their states and their lanes, one server, and one problem, in light and dark. The other places of the side bar are still empty.
+This folder holds the source of the page of Seawall. `seawall web` serves the page ([crates/web](../crates/web/README.md)). It shows the list of servers with their states and their lanes, one server, and one problem. It also shows the lines of the record. Each screen has a light and a dark mode. The places Fixes and Add a server are still empty.
 
 ## Build
 
@@ -78,6 +78,7 @@ A source is every file in `web/` except these:
 *   [src/session.ts](src/session.ts): the session. It keeps the contract that [crates/web](../crates/web/README.md) gives.
 *   [src/state.ts](src/state.ts): what the program said last about each server. It waits for news and computes no state.
 *   [src/detail.ts](src/detail.ts): what the program said last about the one server or problem on the screen. It asks again when the list changes, when an answer has no state, and after a minute. It drops an answer that comes too late.
+*   [src/record.ts](src/record.ts): what the program said last about the lines of the record on the screen. It also asks for a new check of all lines.
 *   [src/places.ts](src/places.ts): the addresses of the screens, and the way back.
 *   [src/list.ts](src/list.ts): what the person chose in the list, which stays while another screen is open.
 *   [src/keys.ts](src/keys.ts): the keys of the page. The list of all keys on the page shows the same table.
@@ -87,6 +88,8 @@ A source is every file in `web/` except these:
 *   [src/app.tsx](src/app.tsx): the frame: the side bar, the header, and the screen of the address.
 *   [src/servers.tsx](src/servers.tsx): the list of servers, with its header, its groups, its rows and its legend.
 *   [src/server.tsx](src/server.tsx) and [src/problem.tsx](src/problem.tsx): the screens of one server and of one problem. [src/facts.tsx](src/facts.tsx) has what both use, such as the line of a fact.
+*   [src/lines.tsx](src/lines.tsx): the screen of the record: its lines, whether it is whole, and what to do when it is broken.
+*   [src/copy.tsx](src/copy.tsx): a command or a fingerprint with its button "Copy".
 *   [src/stage.tsx](src/stage.tsx): the big lane at the top of these two screens, and the thin lanes below it.
 *   [src/range.ts](src/range.ts): the time range of all lanes, and their axis.
 *   [src/lane.ts](src/lane.ts): the pure function from the past of a server to shapes. [src/drawing.tsx](src/drawing.tsx) draws them.
@@ -101,7 +104,7 @@ A source is every file in `web/` except these:
 *   [test/browser.test.mjs](test/browser.test.mjs): the tests of the built page in Chrome, which [test/chrome.mjs](test/chrome.mjs) finds.
 *   [test/serve.mjs](test/serve.mjs): a stand-in for `seawall web`, with the content policy of the real server.
 *   [test/bundle.mjs](test/bundle.mjs): bundles a module of `src/` for a test in Node.
-*   [test/answers/](test/answers/fleet.json): saved answers of the program about made-up servers. A file `<name>-details.json` has the answers about one server or problem that belong to the list `<name>.json`. A test of [crates/web](../crates/web/README.md) writes them and compares them.
+*   [test/answers/](test/answers/fleet.json): saved answers of the program about made-up servers. A file `<name>-details.json` has the answers about one server or problem that belong to the list `<name>.json`. `record.json` has the answers about the record, one for each state that it can have. A test of [crates/web](../crates/web/README.md) writes them and compares them.
 
 ## Test
 
@@ -127,5 +130,11 @@ node test/serve.mjs dist fleet
 ```
 
 To open the screens of one server and of one problem, use `cases` in place of `fleet`. It has a server for each state. `reach` has servers that Seawall did not reach, and servers whose fix left after the last check.
+
+The record is complete there. To see it in another state, add a name from `record.json`:
+
+```sh
+node test/serve.mjs dist cases broken
+```
 
 The name `many` gives 200 servers, and each other name is a file in `test/answers/`. Remove `dist.new/` before you build into it again.

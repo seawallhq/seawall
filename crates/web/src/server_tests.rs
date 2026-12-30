@@ -293,7 +293,7 @@ fn every_route_makes_every_check() {
     }
     let ended_key = running.new_key();
     let mut routes = routes(&page);
-    assert_eq!(routes.len(), 4 + 4);
+    assert_eq!(routes.len(), 6 + 4);
     for route in &mut routes {
         if matches!(route.action, Action::Server) {
             route.path += "web-01";
@@ -309,6 +309,11 @@ fn every_route_makes_every_check() {
         method: Method::Get,
         path: "/api/state?since=other-1".to_string(),
         action: Action::State,
+    });
+    routes.push(Route {
+        method: Method::Get,
+        path: "/api/record?before=0000000000000101".to_string(),
+        action: Action::Record,
     });
 
     for Route {
@@ -446,6 +451,15 @@ fn every_route_makes_every_check() {
                 assert!(answer.json()["trouble"].is_object());
                 assert_eq!(running.server.last_action(), before, "it is an action");
             }
+            Action::Record => {
+                assert_eq!(answer.status, 200);
+                assert_eq!(answer.json()["trouble"]["kind"], "unreadable");
+                assert_eq!(running.server.last_action(), before, "it is an action");
+            }
+            Action::CheckRecord => {
+                assert_eq!((answer.status, answer.body.len()), (204, 0));
+                assert_ne!(running.server.last_action(), before, "it is no action");
+            }
             Action::End => {
                 assert_eq!(answer.status, 204);
                 assert_refused(&running, &right, "a second end");
@@ -476,6 +490,21 @@ fn every_route_makes_every_check() {
         (Method::Get, "/api/server/web-01?since=a", &key, 404),
         (Method::Get, "/api/server/web-01", "", 403),
         (Method::Post, "/api/server/web-01", &key, 405),
+        (Method::Get, "/api/record", "", 403),
+        (Method::Post, "/api/record", &key, 405),
+        (Method::Get, "/api/record/check", &key, 405),
+        (Method::Post, "/api/record/check", "", 403),
+        (Method::Post, "/api/record/check?before=1", &key, 404),
+        (Method::Get, "/api/record?before=", &key, 404),
+        (Method::Get, "/api/record?before=-1", &key, 404),
+        (
+            Method::Get,
+            "/api/record?before=12345678901234567",
+            &key,
+            404,
+        ),
+        (Method::Get, "/api/record?before=1&before=2", &key, 404),
+        (Method::Get, "/api/record?since=1", &key, 404),
         (Method::Get, "/?since=a", "", 404),
         (Method::Post, "/", "", 405),
         (Method::Get, "/index.html", "", 404),

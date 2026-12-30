@@ -3,8 +3,9 @@ import { canFilter, goToSearch, hashOf, hasRange, MENU_KEY, onList, openLayer, o
 import { RANGES } from "./lane";
 import { ofRow, partsOf, selected } from "./list";
 import { changeMode, mode, otherMode } from "./mode";
-import { go, PLACES, problemHash, serverHash } from "./places";
+import { go, onRecord, PLACES, problemHash, RECORD, serverHash } from "./places";
 import { changeRange } from "./range";
+import { checkAgain } from "./record";
 import { row, shared } from "./state";
 import { says, title } from "./words";
 
@@ -43,6 +44,12 @@ export function commands(): readonly Command[] {
       all.push({ id: `range-${i}`, group: "Do", title: `Show ${long}`, icon: "record", keys: [`${i + 1}`], run: () => changeRange(i) }),
     );
   }
+  // The person sees the result on the screen of the record.
+  const check = () => {
+    if (!onRecord()) go(RECORD.hash);
+    void checkAgain();
+  };
+  all.push({ id: "check-record", group: "Do", title: "Check the whole record again", icon: "again", run: check });
   all.push({ id: "mode", group: "Do", title: `Change to ${otherMode()}`, icon: mode() === "dark" ? "sun" : "moon", keys: ["T"], run: changeMode });
   for (const { hash, title, icon } of PLACES) {
     all.push({ id: hash, group: "Go to", title, icon, keys: ["G", title[0]!], run: () => go(hash) });

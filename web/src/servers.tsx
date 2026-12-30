@@ -20,7 +20,7 @@ import {
   toggleFilter,
   unfold,
 } from "./list";
-import { placeOf, problemHash, serverHash } from "./places";
+import { placeOf, problemHash, RECORD, serverHash } from "./places";
 import { axis, changeRange, laneView, moveTo, nowAt, range } from "./range";
 import { type Group, groups, now, type Part, row, shared } from "./state";
 import { checkedText, clockTime, day, laneWords, midnight, says, type TitleOf, titleParts, troubleText, when, WORD } from "./words";
@@ -206,7 +206,21 @@ export function Narrow(props: { onFilter: () => void }) {
   );
 }
 
+/** The newest line is gone. Nothing else shows that, so the note stays. */
+export function TakenBack(props: { line: number }) {
+  return (
+    <div class="strip note">
+      <p>
+        <b>Line {props.line.toLocaleString("en")} was the newest one of the record and is gone.</b> Seawall takes back its
+        newest line when the disk refuses it. A person who can write to the record can remove it too.
+      </p>
+    </div>
+  );
+}
+
 export function Strips() {
+  /** The record screen has the steps for these two. */
+  const steps = () => ["broken", "lost"].includes(shared()?.trouble?.kind ?? "");
   const trouble = createMemo(() => {
     const now = shared()?.trouble;
     return now && troubleText(now);
@@ -226,6 +240,11 @@ export function Strips() {
             <p>
               <b>{text()[0]}</b> <bdi>{text()[1]}</bdi>
             </p>
+            <Show when={steps()}>
+              <a class="link" href={RECORD.hash}>
+                See what to do
+              </a>
+            </Show>
           </div>
         )}
       </Show>
@@ -244,14 +263,7 @@ export function Strips() {
         </div>
       </Show>
       <Show when={!trouble() && shared()?.taken_back}>
-        {(line) => (
-          <div class="strip note">
-            <p>
-              <b>Line {line().toLocaleString("en")} was the newest one of the record and is gone.</b> Seawall takes back
-              its newest line when the disk refuses it. A person who can write to the record can remove it too.
-            </p>
-          </div>
-        )}
+        {(line) => <TakenBack line={line()} />}
       </Show>
     </>
   );

@@ -134,7 +134,7 @@ fn names(scope: &Scope) -> Vec<String> {
 }
 
 /// The whole percent of the record that is checked. It says 100 only when nothing is left.
-fn percent((checked, total): (u64, u64)) -> u64 {
+pub(crate) fn percent((checked, total): (u64, u64)) -> u64 {
     match total {
         0 => 0,
         _ => u64::try_from(u128::from(checked) * 100 / u128::from(total)).unwrap_or(100),

@@ -109,6 +109,18 @@ export const NO_ANSWER = {
   unknown: "Seawall does not know this address.",
 };
 
+/** Why no line of the record is shown. */
+export const NO_LINES = {
+  silent: "Seawall gives no answer about the record. The page asks again.",
+  empty: "No line is in the record yet.",
+  no_such: "The record has no line here.",
+  none_fits: "No line fits: the record is broken at its start.",
+  not_read: "Seawall did not read the lines before it. The record changed in the meantime.",
+  not_now: "The lines cannot be read now. The page asks again.",
+  lost: "No line is shown, because one that this page knew is gone.",
+  trouble: "No line can be shown.",
+};
+
 /** What stands beside the name of a server. */
 export function says(row: Row | undefined): string {
   if (row === undefined) return hiddenText(shared()?.trouble);
@@ -188,14 +200,16 @@ export function footText(): { readonly text: string; readonly sign: "clean" | "p
   const all = shared();
   const trouble = all?.trouble;
   if (trouble) {
-    const line = "line" in trouble ? trouble.line.toLocaleString("en") : "";
     switch (trouble.kind) {
       case "reading":
         return { text: `Reading: ${trouble.percent}%`, sign: "hidden" };
       case "broken":
-        return { text: `Record broken at ${line}`, sign: "problem" };
+        // Its line counts in one file, and beside the lines of the record it would name another one.
+        return { text: "Record broken", sign: "problem" };
       case "lost":
-        return { text: `Record without ${line}`, sign: "problem" };
+        return { text: `Record without ${trouble.line.toLocaleString("en")}`, sign: "problem" };
+      case "scope":
+        return { text: "Scope file not read", sign: "problem" };
       default:
         return { text: "Record not read", sign: "problem" };
     }

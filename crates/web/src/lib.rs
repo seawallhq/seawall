@@ -39,7 +39,9 @@ mod page;
 #[cfg(test)]
 mod page_list;
 mod plans;
+mod record;
 mod request;
+mod sentence;
 mod server;
 #[cfg(test)]
 mod server_tests;
@@ -55,4 +57,4 @@ pub use follow::Paths;
 pub use page::Page;
 pub use plans::{Plan, PlanLine, PlanState};
 pub use server::{PageServer, StartError};
-pub use source::{POLL, Source, Trouble, View};
+pub use source::{Before, Extent, POLL, Source, Trouble, View};

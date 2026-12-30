@@ -8,6 +8,8 @@ export interface Place {
   readonly icon: IconName;
   /** The server that the place is about, and the check on it. */
   readonly of?: Asked;
+  /** The lines of the record before this one. */
+  readonly before?: number;
 }
 
 export interface Asked {
@@ -17,19 +19,24 @@ export interface Asked {
 
 export const SERVERS: Place = { hash: "#/servers", title: "Servers", icon: "servers" };
 
+export const RECORD: Place = { hash: "#/record", title: "Record", icon: "record" };
+
 export const PLACES: readonly Place[] = [
   SERVERS,
   { hash: "#/fixes", title: "Fixes", icon: "fixes" },
-  { hash: "#/record", title: "Record", icon: "record" },
+  RECORD,
   { hash: "#/add", title: "Add a server", icon: "add" },
 ];
 
 export const serverHash = (server: string) => `#/server/${server}`;
 export const problemHash = (server: string, check: string) => `#/problem/${server}/${check}`;
+export const recordHash = (before: number) => `#/record/${before}`;
 
 /** The forms that the program takes. No other text of an address goes into a question. */
 const SERVER = /^#\/server\/([a-z0-9][a-z0-9.-]{0,62})$/;
 const PROBLEM = /^#\/problem\/([a-z0-9][a-z0-9.-]{0,62})\/([a-z0-9][a-z0-9.-]{0,63})$/;
+/** Fewer digits than the program takes, so that a number of the page is always exact. */
+const BEFORE = /^#\/record\/([1-9][0-9]{0,14})$/;
 
 /** The place of an address. An unknown one is Servers. */
 export function placeOf(hash: string): Place {
@@ -39,6 +46,8 @@ export function placeOf(hash: string): Place {
   if (on !== undefined && check !== undefined) {
     return { hash, title: `${check} on ${on}`, icon: "servers", of: { server: on, check } };
   }
+  const [, before] = BEFORE.exec(hash) ?? [];
+  if (before !== undefined) return { ...RECORD, hash, before: Number(before) };
   return PLACES.find((place) => place.hash === hash) ?? SERVERS;
 }
 
@@ -52,6 +61,9 @@ addEventListener("hashchange", () => {
 
 /** The place that the address names, and the one that the person came from. */
 export { place, placeBefore };
+
+/** The newest lines of the record, or older ones. */
+export const onRecord = () => place() === RECORD || place().before !== undefined;
 
 export function go(hash: string): void {
   location.hash = hash;

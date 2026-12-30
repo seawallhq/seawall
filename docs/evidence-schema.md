@@ -94,6 +94,8 @@ The kind of version 5 records this event:
 
 *   `decline`: an approver declined a pending plan. The plan can never run. "Fields of the version 5 lines" gives the fields.
 
+The page of `seawall web` shows one sentence for each line. A new kind needs its sentence in [crates/web/src/sentence.rs](../crates/web/src/sentence.rs), and a test compares the kinds there with the table above.
+
 ## Fields in outputs, version 2
 
 Version 2 adds no key to a line. Its new fields live in `outputs`, and lines of versions 3 to 5 have them too:

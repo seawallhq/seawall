@@ -162,6 +162,22 @@ export async function get<T extends object>(path: string, stop: AbortSignal): Pr
   return "over";
 }
 
+/** Asks for an action. `none`: no answer came, so nobody knows whether the program did it. */
+export async function post(path: string): Promise<"done" | "over" | "none"> {
+  if (key === null) return "over";
+  const own = newest;
+  try {
+    if (await ask("POST", path)) return "done";
+  } catch {
+    return own === newest ? "none" : "over";
+  }
+  if (own === newest) {
+    keep(null);
+    setSession({ is: "closed" });
+  }
+  return "over";
+}
+
 /** Says that the program does not answer. The key stays, because the session can still be open. */
 export function silent(): void {
   setSession({ is: "silent" });

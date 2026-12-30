@@ -1702,13 +1702,19 @@ A hardware key there stops only the theft of the key.
         That line before is settled from then on, and its loss is an alarm.
         So a person who can write to the record folder can remove one newest line and cause only a note.
         For this reason, new lines do not end the note.
-        It stays until the caller asks for a new check, and a later line that is taken back replaces it.
+        It stays as long as the reader runs, also after a new check of everything, because nothing else shows that loss.
+        A later line that is taken back replaces it.
         The gateway can also take back a line while the whole record is read, and its next line can go into a file that was read already.
         So when a line does not fit during that read, and the stamp of a file that was read before it is another one, the read begins again and gives no alarm.
     *   Reading a part again.
         The reader keeps a mark every 256 lines, with the place in the file and the fingerprint before it.
         A part is read from the mark before it to the mark after it, and both ends must match.
         So each line that it gives is the line that was checked, also when somebody chained the lines again.
+    *   Reading up to a break.
+        A reader that began with the newest files can meet a later break first.
+        So after a break, it reads the files from the first one on, stops at the first break, and keeps what fits before it.
+        A missing file, or an entry that is no regular file, is a break too.
+        The last line that fits is not proven: an edited line still fits the line before it, and only the line after it shows the edit.
     *   Limit.
         Newest lines that were cut before the reader started leave a whole chain, and only an anchor shows the loss.
 *   **Format document.** [docs/evidence-schema.md](../evidence-schema.md) gives the format for a reviewer who has only the record, and how to run `scripts/verify_chain.py`.
@@ -2056,6 +2062,9 @@ Crate order, each depending only on those before it: `evidence`.
     `src/keys.ts` holds the one table of keys, and no key changes a server.
     `src/server.tsx` and `src/problem.tsx` are these two screens, with the addresses `#/server/<name>` and `#/problem/<name>/<check>`.
     `src/lane.ts` turns the past of a server into shapes, as a pure function.
+    `src/record.ts` keeps the answer about the lines of the record, and drops the lines after two questions without an answer.
+    `src/lines.tsx` is the screen of the record, with the address `#/record` for the newest lines and `#/record/<seq>` for the lines before that one.
+    The page shows the commands for an export and an anchor as text to copy, and runs none.
     The page computes no state, so a rule about a state is in Rust only.
     `test/serve.mjs` serves a build with saved answers and the content policy of the real server, for the tests and for a person.
 *   `crates/record-trace/` (Create): `seawall-record-trace`, a build-time program that converts the record of a run, and the helper calls of the `signed-plans` range case, into traces for `everystate conform`.
@@ -2109,7 +2118,7 @@ Crate order, each depending only on those before it: `evidence`.
     `Writer::check` compares the open folder and file with the path and refuses a next record file that another program made, and `Writer::check_for_read` does it for a read ("Record", "One record").
 *   `crates/evidence/src/audit.rs` (Create): the check of a folder made for an auditor: the chain, the anchor, the file list and the stored content.
     [models_local_operation.md](models_local_operation.md), "Audit export", describes the folder.
-*   `crates/evidence/src/follow.rs` (Create): `Follower`, which checks files side by side, follows the record and reads a part of it again ("Record", "Following the record").
+*   `crates/evidence/src/follow.rs` (Create): `Follower`, which checks files side by side, follows the record, reads a part of it again and reads a broken record up to its first break ("Record", "Following the record").
 *   `crates/evidence/tests/follow_tests.rs` (Create): files side by side against `verify_chain` on the samples and on broken copies, and parts that are read again.
 *   `crates/evidence/tests/audit_tests.rs` (Create): writes the sample audit folder, and checks it and changed copies of it.
 *   `crates/evidence/tests/chain_tests.rs` (Create): cases: edited line, removed line, swapped lines, continuation across two files, another folder or file in the place of the record, and a next record file that another program made.
@@ -2661,7 +2670,7 @@ Crate order, each depending only on those before it: `evidence`.
 
 The page: the small server behind `seawall web`, and the data for it.
 The server shows who the person is, the role, and each server of the scope file with its state and its lane.
-It also shows one server or one problem with the line of the record behind each fact.
+It also shows one server or one problem with the line of the record behind each fact, and the lines of the record itself.
 The data is a library that reads the record itself, checks every line and folds the lines into states.
 `Source` has no thread, socket or timer of its own that outlives a call: its caller calls `Source::advance` again and again, with a pause of 500 ms when there is nothing to do.
 
@@ -2690,11 +2699,13 @@ The data is a library that reads the record itself, checks every line and folds 
         Several such processes together can still fill it, and the page then loads some seconds late.
         A longer queue only delays the drops.
     *   The routes.
-        The files of the page, `POST /api/session`, `GET /api/state`, `GET /api/server/<name>` and `POST /api/end`.
+        The files of the page, `POST /api/session`, `GET /api/state`, `GET /api/server/<name>`, `GET /api/record`, `POST /api/record/check` and `POST /api/end`.
         There is none for approve, undo, decline, stop or resume.
         `GET /api/state` gives the whole list, and `GET /api/state?since=<version>` waits up to 25 seconds and gives the servers that changed.
         `GET /api/server/<name>` gives one server, and `?check=<id>` adds one check on it.
         The name must be in the scope file, and the check in the library or in the record, or the answer is a 404.
+        `GET /api/record` gives the newest 100 lines of the record, and `?before=<seq>` the 100 lines before that one.
+        `POST /api/record/check` reads the whole record again, and changes nothing in it.
         No other route and no other query exists.
         At most 4 requests wait at a time, so they leave 12 of the 16 places, and one more gets a 503.
         A request that has news already needs no place to wait.
@@ -2707,7 +2718,8 @@ The data is a library that reads the record itself, checks every line and folds 
     It gives a key of 256 random bits.
     The program keeps only the SHA-256 of both.
     There is one session, and it ends 8 hours after the last action of the person, 12 hours after its start, with `/api/end`, with a new code and with the program.
-    A request that waits for news or asks about one server is no action, so an open tab does not make the session longer.
+    A request that waits for news, or asks about one server or the lines of the record, is no action, so an open tab does not make the session longer.
+    A new check of the record is one, because only a person asks for it.
     The end of the session wakes the waiting requests, and they get a 403.
     A second use of a code ends the session and tells the terminal, also when the session has ended before.
     The clock also runs while the machine sleeps.
@@ -2739,7 +2751,8 @@ The data is a library that reads the record itself, checks every line and folds 
         `Broken` names the file, the line and the reason.
         `Lost` means that the last known line is not in the record ("Following the record").
         Both stay until the caller asks for a new check with `check_again`.
-        `check_again` also clears the note of a line that was taken back, so it can clear one that nobody has seen yet.
+        `check_again` keeps the note of a line that was taken back, so no request to the page can remove it.
+        During a read of everything it changes nothing, so many requests cannot keep that read from its end.
         It keeps the last known line, so another record in the same folder stays `Lost`.
         To accept that record, such as a new one after a damaged folder was moved aside, the caller makes a new `Source`.
         Only a person decides that, because the new source knows no earlier line and cannot see a loss from before.
@@ -2752,6 +2765,12 @@ The data is a library that reads the record itself, checks every line and folds 
         So during the first load, the source looks for changes before it does the step again.
         When something that was checked changed, it begins again and compares no line of the new record with an old one.
         New lines of the gateway are added, and no work is lost.
+    *   The lines before a break.
+        After `Broken`, the next calls read the record up to its first break, and the trouble then names that one.
+        `Source::before` says how this read ended: some lines fit, none fits, or nobody knows, because no break was found, or a file changed or went away meanwhile.
+        `Source::record_lines` gives the lines that fit, and `Source::view` still gives no state.
+        From then on, only `check_again` ends the trouble.
+        An I/O error or a folder that was moved away removes only the lines, because a person who follows the steps for a broken record moves that folder.
     *   Values.
         The fold holds no value that was read on a server.
         `Source::lines` reads the lines of a part again and checks that they are the lines that the states come from.
@@ -2843,6 +2862,18 @@ The data is a library that reads the record itself, checks every line and folds 
         A value counts only when its `read` line is of the same run and the same server.
         A line without `reads`, such as one of a re-test, gives the values of its own `results`.
         An answer has at most 20 values, each with at most 40 lines and 2,000 characters.
+*   `crates/web/src/record.rs` (Create): the answer with 100 lines of the record, their fingerprints, and whether the record is whole.
+    While older lines are unread, the checked lines have a hole, so the answer goes back only to the first line of the newest part.
+    With a trouble, no line has a state or a mark, because both say something about a server.
+    Its sentence gives the id of a check in place of the title, because a title says how a server is.
+*   `crates/web/src/sentence.rs` (Create): one sentence for each line of the record.
+    The page gets this text and never the fields of a line.
+    A new kind does not compile without a sentence, and a kind that this version does not know says so.
+    A person stands only at a line that is their act, and never at a result.
+    A refused import at the start of a check names nobody, because the caller asked for the check and not for the import.
+    For a broken record, a sentence does not say how a fix ended or whether a value was read.
+    Only a line that names a check has a state.
+    The branch of a fix comes from the effect of its line in `plans.rs`, so only a line that says `applied` gives a tick.
 *   `crates/web/src/advice.rs` (Create): splits the advice of the library into lines and loses no word.
     Numbers stand only where the text itself gives an order and no choice, because a number before "Otherwise" makes a choice look like the next step.
 *   `crates/web/src/text.rs` (Create): one function that every text of a server, a reason or an error goes through.
@@ -2850,7 +2881,8 @@ The data is a library that reads the record itself, checks every line and folds 
     A second function splits a value into lines first, with the limits of `detail.rs`.
 *   `crates/web/src/follow.rs` (Create): one thread that owns the `Source`, one that asks the gateway, and the list that both make.
     A request for the list reads only the finished list, so it never waits for the disk or the gateway.
-    A request about one server puts a question into a channel with 8 places and waits at most 5 seconds.
+    A request about one server or the lines of the record, or for a new check, puts a question into a channel with 8 places and waits at most 5 seconds.
+    A question about the record needs no scope file, so a wrong scope file does not hide the lines.
     The first thread answers at most one question between two looks at the record, so questions never stop the following of the record.
     The list is made again at most 4 times a second when a line comes, and once a minute because a clean server gets old without a line.
     The scope file is read every 5 seconds.
@@ -2913,7 +2945,7 @@ When a quiet machine with 8 cores misses the limit, a saved point to start from 
     One test opens the built page in the installed Google Chrome, under the content policy of the real server.
     It fails when a text of a server becomes markup, a link or a request, when the policy refuses something, when 200 servers need more than 4,000 elements, when a change of one server draws another row, or when a broken record leaves a state on the page.
     It also walks through the list with keys only, and fails when a key does the wrong thing, when the focus is lost, or when one step of the selection changes more than 4 elements.
-    It opens the screens of one server and of one problem too.
+    It opens the screens of one server, of one problem and of the record too.
     The step prints the SHA-256 of each file, so a person can compare a CI run on Linux with a build on macOS.
     Without Node.js or Chrome, `scripts/check.sh` fails before its first step.
 *   **Page server**: the tests of `crates/web` send each route a request with each wrong `Host`, `Origin`, `Sec-Fetch-Site`, code and key.
