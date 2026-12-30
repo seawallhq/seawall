@@ -38,7 +38,7 @@ Run it on Linux, from the repository root, after `range/up.sh`, as the user that
 cargo run --locked --release -p range-test -- --run <run folder> [--distribution <debian-13|ubuntu-24.04|debian-12|ubuntu-22.04>[,...]] [--case <name>] [--out <folder>] [--export <folder>] [--bless-expected]
 ```
 
-It needs `cargo` and `python3`, and no root.
+It needs `cargo`, `gcc`, `python3`, `tar` and `xz`, and no root.
 The run folder is `<dir>/run/` of `range/up.sh`.
 It must hold `scope.toml`, `read_key`, `write_key`, `approver_ed25519` and `approvers`.
 The cases `helper-checksum`, `one-call`, `time`, `firewall-persist`, `firewall-reload`, `state-kinds`, `by-hand`, `decline`, `way-in`, `way-in-cut`, `way-in-old`, `check-service`, `validation`, `signed-plans`, `hardware-keys-only`, `setup` and `feed-service` use the admin channel.

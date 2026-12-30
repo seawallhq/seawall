@@ -297,7 +297,7 @@ The cases `signed-plans`, `hardware-keys-only`, `one-call` and `time` of `seawal
 *   It runs each fix of the tool on the planted machines, and its reverse.
 *   It sends refused inputs and signed plans to the helper of each machine.
 
-This run needs Linux, `cargo` and `python3`, and no root. It runs on the range host or on the CI runner, because the fix cases reach the planted machines on their own addresses. Run it as the user that ran `up.sh`, whom the run's `approvers` file names, from the repository root:
+This run needs Linux, `cargo`, `gcc`, `python3`, `tar` and `xz`, and no root. It runs on the range host or on the CI runner, because the fix cases reach the planted machines on their own addresses. Run it as the user that ran `up.sh`, whom the run's `approvers` file names, from the repository root:
 
 ```sh
 range/up.sh

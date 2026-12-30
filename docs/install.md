@@ -233,7 +233,7 @@ After the update, a certificate search no longer asks Cert Spotter, unless you [
     ```
 
 7.  Run `seawall scope check`. If it prints `helper_checksum_mismatch` for a target, install the new helper there as [helper/install.md](../helper/install.md) says.
-8.  If the machine has no daily download yet, do [step 10](#10-start-the-daily-download-of-security-data) of this guide. An older `/etc/seawall/config.toml` without the table `[advisories]` works, with the default sources.
+8.  Run `systemctl is-enabled seawall-fetch.timer`. If it does not print `enabled`, do [step 10](#10-start-the-daily-download-of-security-data) of this guide. An older `/etc/seawall/config.toml` without the table `[advisories]` works, with the default sources.
 
 The restarts start the new programs. systemd starts the executor before the gateway. At its start, the gateway asks the executor to use up the signed plans of unfinished fixes. Until its restart, a running lookup service keeps the program and the view of `/run` that it started with. The gateway gets the groups `seawall-lookup` and `seawall-feed` at its restart. It needs the first one to connect to the lookup service, and the second one to read the security data.
 
@@ -319,7 +319,9 @@ When a download fails, the data from before stays in use. A failure shows in thr
 
 Never run `seawall-fetch` as root. Such a run leaves files that the user `seawall-feed` cannot replace, and the daily run then fails.
 
-The service can write only to `/var/lib/seawall-feed`. If you set another `feed_dir` in `/etc/seawall/config.toml`, create that folder with the owner `seawall-feed`, the group `seawall-feed` and mode 0750. Then run `sudo systemctl edit seawall-fetch.service` and add these lines between the two comments at the top of the file:
+The service can write only to `/var/lib/seawall-feed`. If you want another folder, choose one that is not below `/home`, `/root`, `/run/user`, `/tmp`, `/var/tmp`, `/etc/seawall` or `/var/lib/seawall`. The units hide these places from the download or from the gateway, and `ReadWritePaths=` does not open them.
+
+Set the folder as `feed_dir` in `/etc/seawall/config.toml`, and create it with the owner `seawall-feed`, the group `seawall-feed` and mode 0750. Then run `sudo systemctl edit seawall-fetch.service` and add these lines between the two comments at the top of the file:
 
 ```ini
 [Service]

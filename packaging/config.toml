@@ -21,7 +21,8 @@ record_file_bytes = 16777216
 # Days after which the data of a release is stale (1 to 60).
 max_age_days = 7
 # The folder that seawall-fetch writes and the gateway reads. seawall-fetch.service can write only to
-# this one. Another folder needs a drop-in of that unit with ReadWritePaths=<folder>.
+# this one. Another folder needs a drop-in of that unit with ReadWritePaths=<folder>. It must not be below
+# /home, /root, /run/user, /tmp, /var/tmp, /etc/seawall or /var/lib/seawall, which the units hide.
 feed_dir = "/var/lib/seawall-feed"
 # One source for each release of your targets.
 sources = [
