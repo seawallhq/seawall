@@ -418,7 +418,10 @@ done
 
 pair=debian-12,ubuntu-22.04
 with_built="--built $tmp/range-dir/build.TOKEN"
-only_calls="${helper_call}up --distribution $pair;${range_test_call/"$with_built"/"$with_built --distribution $pair"};"
+# Each replacement is an assignment of its own, with a pattern that has no written "/". Inside double quotes, bash 3.2
+# keeps the quote marks of the replacement, and it ends a pattern at a written "/", even between quotes.
+only_call=${range_test_call/"$with_built"/"$with_built --distribution $pair"}
+only_calls="${helper_call}up --distribution $pair;$only_call;"
 only_after="${conform_calls}${signed_convert}${signed_conform}down ;"
 for run in first second; do
   expect "the distributions go to up.sh and the range test, $run run" "$base_sha" 0 "check-integration.sh: PASS range" \
@@ -434,7 +437,8 @@ ubuntu-22.04' 'Debian-12'; do
 done
 
 # The two groups. restarts needs no everystate.
-checks_call="${range_test_call/"--run $tmp/range-dir/run"/"--run $tmp/range-dir/run --group checks"}"
+with_run="--run $tmp/range-dir/run"
+checks_call=${range_test_call/"$with_run"/"$with_run --group checks"}
 expect "the group checks goes to the range test, on every machine" "$base_sha" 0 "check-integration.sh: PASS range" \
   "${helper_call}up ;$checks_call;$only_after" SEAWALL_INTEGRATION_PART=machines SEAWALL_INTEGRATION_GROUP=checks
 expect "the group restarts runs on the planted machines, without conform" "$base_sha" 0 "check-integration.sh: PASS range" \
@@ -444,8 +448,9 @@ cargo run --locked --release -p range-test -- --run $tmp/range-dir/run --group r
   STUB_FAIL=version
 # Some cases of the group checks. Without verify-chain, the run writes no record, so it needs no everystate either.
 some_run="cargo run --locked --release -p range-test -- --run $tmp/range-dir/run --group checks --cases"
+cases_call=${checks_call/"--group checks"/"--group checks --cases build,verify-chain"}
 expect "a list with the records runs conform" "$base_sha" 0 "check-integration.sh: PASS range" \
-  "${helper_call}up ;${checks_call/"--group checks"/"--group checks --cases build,verify-chain"};$only_after" \
+  "${helper_call}up ;$cases_call;$only_after" \
   SEAWALL_INTEGRATION_PART=machines SEAWALL_INTEGRATION_GROUP=checks SEAWALL_INTEGRATION_CASES=build,verify-chain
 expect "a list without the records runs no conform" "$base_sha" 0 "check-integration.sh: PASS range" \
   "${helper_call}up ;${build_calls%%;*};$some_run build,setup --built $tmp/range-dir/build.TOKEN in $work_root;down ;" \
@@ -632,7 +637,8 @@ result fail "a plan that does not say whether the domain leg runs" "$(needs '.pl
 result fail "a case in neither list" "$(needs "$some | left(map(if .part == \"helper\" then .cases -= [\"way-in\"] else . end))")"
 result fail "a case that ran and that the plan does not name" "$(needs "$some | .plan.outputs.cases = \"build\"")"
 result fail "a part in neither list" "$(needs "$some | left(map(select(.part != \"helper\")))")"
-result fail "a part in both lists" "$(needs "$some | left(. + [{part: \"setup\", cases: [\"setup\"], reason: \"x\"}])")"
+# The braces are in single quotes, because bash 3.2 splits braces with a comma here into words.
+result fail "a part in both lists" "$(needs "$some"' | left(. + [{part: "setup", cases: ["setup"], reason: "x"}])')"
 result fail "a part without a reason" "$(needs "$some | left(map(if .part == \"helper\" then .reason = \"\" else . end))")"
 result fail "a selected run that calls itself whole" "$(needs "$some | .plan.outputs.whole = \"yes\"")"
 result pass "a light change" "$(needs . no light skipped)"
