@@ -479,6 +479,7 @@ function Broken(props: { of: NonNullable<ReturnType<typeof broken>> }) {
         />
         <Step
           title="Start with a new record"
+          says='The gateway then knows nothing of the old record. If somebody stopped it with "seawall stop", it accepts fixes again, so stop it once more. It also loses the approved check files and the tokens of the domains.'
           command="sudo systemctl start seawall-gatewayd.service"
         />
         <Step

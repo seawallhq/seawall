@@ -6,8 +6,8 @@ use checks::Library;
 use evidence::{Event, Kind, State};
 use serde_json::{Value, json};
 
-use crate::fixes::{detail, questions, rows};
-use crate::gateway::Says;
+use crate::fixes::{about, detail, questions, rows};
+use crate::gateway::{About, Says, Why};
 use crate::list::Live;
 use crate::list_tests::{BAD, CLEAN, HOSTILE, HOUR, NOW, ROOT, Record, time};
 use crate::source::Trouble;
@@ -168,10 +168,18 @@ fn add(record: &mut Record, fix: &Fix, steps: Vec<Step>) {
     record.add(lines);
 }
 
-fn live(id: &str, says: Option<Says>) -> Live {
+/// The gateway answers the question that the record has now. The outer `None` says that no answer is sure
+/// yet. A plan without a question has an old answer.
+fn live(record: &Record, id: &str, said: Option<Option<Says>>) -> Live {
+    let mut plans = record.fold.plans().iter();
+    let old = About {
+        why: Why::Started,
+        line: 0,
+    };
+    let about = plans.find(|plan| plan.id == id).and_then(about);
     Live {
-        plans: says
-            .map(|says| (id.to_string(), says))
+        plans: said
+            .map(|says| (id.to_string(), (about.unwrap_or(old), says)))
             .into_iter()
             .collect(),
         ..Live::default()
@@ -211,7 +219,7 @@ fn the_record_and_the_gateway_give_the_state_of_a_fix() {
         &'static str,
         Vec<Step>,
         u64,
-        Option<Says>,
+        Option<Option<Says>>,
         &'static str,
         &'static str,
         Value,
@@ -222,7 +230,7 @@ fn the_record_and_the_gateway_give_the_state_of_a_fix() {
             "a waiting plan is not shown",
             waits(),
             5,
-            Some(Pending),
+            Some(Some(Pending)),
             "waiting",
             "waits",
             nothing(),
@@ -240,7 +248,7 @@ fn the_record_and_the_gateway_give_the_state_of_a_fix() {
             "a plan that the gateway forgot waits",
             waits(),
             5,
-            Some(Gone),
+            Some(Some(Gone)),
             "forgotten",
             "no_fix",
             nothing(),
@@ -249,7 +257,7 @@ fn the_record_and_the_gateway_give_the_state_of_a_fix() {
             "a plan that runs already waits",
             waits(),
             5,
-            Some(Running),
+            Some(Some(Running)),
             "maybe_waits",
             "not_known",
             nothing(),
@@ -258,7 +266,7 @@ fn the_record_and_the_gateway_give_the_state_of_a_fix() {
             "a plan waits after its expiry",
             waits(),
             60,
-            Some(Pending),
+            Some(Some(Pending)),
             "expired",
             "no_fix",
             nothing(),
@@ -267,7 +275,7 @@ fn the_record_and_the_gateway_give_the_state_of_a_fix() {
             "an approved plan that was never sent runs",
             vec![plan(), approve()],
             5,
-            Some(Pending),
+            Some(Some(Pending)),
             "waiting",
             "waits",
             nothing(),
@@ -276,7 +284,7 @@ fn the_record_and_the_gateway_give_the_state_of_a_fix() {
             "a fix that runs has no end",
             started(),
             5,
-            Some(Running),
+            Some(Some(Running)),
             "running",
             "runs",
             nothing(),
@@ -285,7 +293,7 @@ fn the_record_and_the_gateway_give_the_state_of_a_fix() {
             "a started fix waits",
             started(),
             5,
-            Some(Pending),
+            Some(Some(Pending)),
             "open",
             "no_end",
             nothing(),
@@ -294,16 +302,25 @@ fn the_record_and_the_gateway_give_the_state_of_a_fix() {
             "a started fix runs, and nobody said so",
             started(),
             5,
-            None,
+            Some(None),
             "open",
             "no_end",
+            nothing(),
+        ),
+        (
+            "a fix that started a moment ago has no known end, and nobody was asked yet",
+            started(),
+            5,
+            None,
+            "maybe_runs",
+            "not_known",
             nothing(),
         ),
         (
             "a started fix never ran",
             started(),
             5,
-            Some(Gone),
+            Some(Some(Gone)),
             "open",
             "no_end",
             nothing(),
@@ -312,7 +329,7 @@ fn the_record_and_the_gateway_give_the_state_of_a_fix() {
             "a started fix is kept by the word of the gateway",
             started(),
             5,
-            Some(Applied),
+            Some(Some(Applied)),
             "missed",
             "no_end",
             json!({"undo": null, "missed": {"undo": true, "settle": false}}),
@@ -321,7 +338,7 @@ fn the_record_and_the_gateway_give_the_state_of_a_fix() {
             "a settle has nothing to find",
             started(),
             5,
-            Some(Says::Reversed),
+            Some(Some(Says::Reversed)),
             "missed",
             "no_end",
             json!({"missed": {"undo": false, "settle": false}}),
@@ -330,7 +347,7 @@ fn the_record_and_the_gateway_give_the_state_of_a_fix() {
             "a settle that can help is not named",
             started(),
             5,
-            Some(Unknown),
+            Some(Some(Unknown)),
             "missed",
             "no_end",
             json!({"missed": {"undo": true, "settle": true}}),
@@ -339,7 +356,7 @@ fn the_record_and_the_gateway_give_the_state_of_a_fix() {
             "an undo that runs is a fix that runs",
             undoing(),
             5,
-            Some(Running),
+            Some(Some(Running)),
             "undoing",
             "runs",
             nothing(),
@@ -348,7 +365,7 @@ fn the_record_and_the_gateway_give_the_state_of_a_fix() {
             "a fix is kept while its undo runs",
             undoing(),
             5,
-            None,
+            Some(None),
             "open",
             "no_end",
             nothing(),
@@ -357,7 +374,7 @@ fn the_record_and_the_gateway_give_the_state_of_a_fix() {
             "a fix whose proof failed runs on",
             after(unproved()),
             5,
-            Some(Running),
+            Some(Some(Running)),
             "undoing",
             "runs",
             nothing(),
@@ -366,7 +383,7 @@ fn the_record_and_the_gateway_give_the_state_of_a_fix() {
             "an old answer hides the end of the record",
             kept(),
             5,
-            Some(Pending),
+            Some(Some(Pending)),
             "kept",
             "kept",
             json!({"undo": "not_known"}),
@@ -375,7 +392,7 @@ fn the_record_and_the_gateway_give_the_state_of_a_fix() {
             "an undo command works",
             kept(),
             5,
-            Some(Applied),
+            Some(Some(Applied)),
             "kept",
             "kept",
             json!({"undo": "held"}),
@@ -384,7 +401,7 @@ fn the_record_and_the_gateway_give_the_state_of_a_fix() {
             "a lost undo command works",
             kept(),
             5,
-            Some(Gone),
+            Some(Some(Gone)),
             "kept",
             "kept",
             json!({"undo": "lost"}),
@@ -393,7 +410,7 @@ fn the_record_and_the_gateway_give_the_state_of_a_fix() {
             "a failed undo is lost, because its plan has no block",
             failed_undo(),
             5,
-            Some(Gone),
+            Some(Some(Gone)),
             "undo_failed",
             "no_end",
             json!({"undo": "held"}),
@@ -452,7 +469,7 @@ fn the_record_and_the_gateway_give_the_state_of_a_fix() {
                 step(Kind::Refusal, "fix_plan", "", "fix_plan").with(json!({"reason": "stopped"})),
             ],
             5,
-            Some(Pending),
+            Some(Some(Pending)),
             "not_made",
             "no_fix",
             nothing(),
@@ -520,7 +537,8 @@ fn the_record_and_the_gateway_give_the_state_of_a_fix() {
         let mut record = Record::new(&["web-01"]);
         let fix = Fix::new(1, "web-01", NOW - minutes * MINUTE);
         add(&mut record, &fix, steps);
-        let answer = record.fix_detail(&live(&fix.id, says), &fix.id).unwrap();
+        let live = live(&record, &fix.id, says);
+        let answer = record.fix_detail(&live, &fix.id).unwrap();
         assert_eq!(
             (&answer["state"], &answer["group"]),
             (&json!(state), &json!(group)),
@@ -529,14 +547,94 @@ fn the_record_and_the_gateway_give_the_state_of_a_fix() {
         assert_has(&answer, &parts, fault);
         // The list says the same.
         let library = Library::built_in().unwrap();
-        let list = rows(
-            &record.view(true),
-            &record.scope,
-            &library,
-            &live(&fix.id, says),
-            NOW,
-        );
+        let list = rows(&record.view(true), &record.scope, &library, &live, NOW);
         assert_eq!(list["rows"][0]["state"], state, "{fault}");
+    }
+}
+
+/// Each row names the false state that an old answer gives for some seconds. The record goes on, and the
+/// gateway was not asked again.
+#[test]
+fn an_old_answer_says_nothing_about_a_new_step() {
+    use Says::{Applied, Pending, Running, Unknown};
+    let started = || vec![plan(), approve(), apply()];
+    let kept = || [started(), vec![applied()]].concat_steps();
+    let tried = || [kept(), vec![undo()]].concat_steps();
+    type Case = (
+        &'static str,
+        Vec<Step>,
+        Says,
+        Vec<Step>,
+        &'static str,
+        Value,
+    );
+    let cases: Vec<Case> = vec![
+        (
+            "the undo of a kept fix has an end that the record misses",
+            kept(),
+            Applied,
+            vec![undo()],
+            "maybe_runs",
+            json!({"missed": null, "undo": null}),
+        ),
+        (
+            "an approved plan still waits",
+            vec![plan()],
+            Pending,
+            vec![approve()],
+            "maybe_waits",
+            json!({}),
+        ),
+        (
+            "a fix that started has no known end",
+            vec![plan()],
+            Pending,
+            vec![approve(), apply()],
+            "maybe_runs",
+            json!({}),
+        ),
+        (
+            "the undo after a missed end is missed too",
+            started(),
+            Applied,
+            vec![undo()],
+            "maybe_runs",
+            json!({"missed": null}),
+        ),
+        (
+            "a second undo has the end of the first one",
+            tried(),
+            Unknown,
+            vec![undo_ended("unknown"), undo()],
+            "maybe_runs",
+            json!({"missed": null}),
+        ),
+        (
+            "nobody knows whether Seawall's own undo runs",
+            started(),
+            Running,
+            vec![unproved(), own_undo()],
+            "undoing",
+            json!({}),
+        ),
+        (
+            "the gateway said already that it can undo the fix",
+            started(),
+            Running,
+            vec![applied()],
+            "kept",
+            json!({"undo": "not_known"}),
+        ),
+    ];
+    for (fault, before, says, after, state, parts) in cases {
+        let fix = Fix::new(1, "web-01", NOW - 5 * MINUTE);
+        let mut record = Record::new(&["web-01"]);
+        add(&mut record, &fix, before);
+        let live = live(&record, &fix.id, Some(Some(says)));
+        add(&mut record, &fix, after);
+        let answer = record.fix_detail(&live, &fix.id).unwrap();
+        assert_eq!(answer["state"], state, "{fault}");
+        assert_has(&answer, &parts, fault);
     }
 }
 
@@ -555,7 +653,7 @@ fn a_fix_with_a_part_missing_says_so() {
         }}))],
     );
     let answer = record
-        .fix_detail(&live(&fix.id, Some(Says::Pending)), &fix.id)
+        .fix_detail(&live(&record, &fix.id, Some(Some(Says::Pending))), &fix.id)
         .unwrap();
     let parts = json!({"state": "maybe_waits", "in_scope": false, "title": null, "expires": null,
         "guard_delay": null});
@@ -715,7 +813,7 @@ pub(crate) fn every_state() -> (Record, Live) {
             (fix.guard_delay, fix.check) = (None, ROOT);
         }
         add(&mut record, &fix, steps);
-        says.extend(said.map(|said| (fix.id, said)));
+        says.insert(fix.id, said);
     };
     let started = || vec![plan(), approve(), apply()];
     let and = |mut steps: Vec<Step>, more: Vec<Step>| {
@@ -803,8 +901,16 @@ pub(crate) fn every_state() -> (Record, Live) {
         Some(Says::Running),
         and(started(), vec![unproved(), own_undo()]),
     );
+    // Its first line came a moment ago, so no answer is sure yet.
+    fix("cache-01", 4, None, started());
+    let plans = record.fold.plans();
+    let newest = plans.last().unwrap().id.clone();
+    let asked = plans
+        .iter()
+        .filter_map(|plan| Some((plan.id.clone(), (about(plan)?, says[&plan.id]))))
+        .filter(|(id, _)| *id != newest);
     let live = Live {
-        plans: says,
+        plans: asked.collect(),
         changes: 1,
         ..Live::default()
     };

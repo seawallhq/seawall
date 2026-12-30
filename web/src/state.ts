@@ -68,6 +68,7 @@ export type FixState =
   | "running"
   | "undoing"
   | "missed"
+  | "maybe_runs"
   | "open"
   | "unknown"
   | "undo_failed"

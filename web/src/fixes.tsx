@@ -184,13 +184,26 @@ function Do(props: { title: string; children: JSX.Element }) {
 const SettleCommand = (props: { server: string }) => (
   <>
     <Copy text={`seawall fix settle ${props.server}`} label="Find out how it ended" />
-    <p>It finds out how the fix ended. It never applies a fix, and it never undoes one.</p>
+    <p>
+      It looks for the end. It never applies a fix, and it never undoes one. If the end is still not known, its answer
+      says what to repair, or how long to wait.
+    </p>
   </>
+);
+
+/** The condition for each start of the gateway. A person reads it before the command. */
+const WholeRecord = () => (
+  <p>
+    <b>Never restart the gateway while the record is missing or incomplete.</b> It then starts without the lines that are
+    gone, and can forget that somebody stopped it. When the gateway cannot write a line, the journal of seawall-gatewayd
+    names the cause. "Requests and responses" in docs/agents.md says how to bring the record back.
+  </p>
 );
 
 /** A running gateway settles only an end that it calls unknown. A start of it looks for every other one. */
 const Restart = () => (
   <>
+    <WholeRecord />
     <p>
       First let the running fixes end, because a restart of the gateway interrupts them. It also drops every waiting
       plan, so ask for those again. After it, only root on the server can undo a fix that is kept now.
@@ -198,7 +211,7 @@ const Restart = () => (
     <Copy text="sudo systemctl restart seawall-gatewayd.service" label="Restart the gateway" />
     <p>
       Run it on the machine of Seawall. The gateway looks for the end when it starts, and writes what it finds into the
-      record.
+      record. If the end is still not known then, "Recovery at start" in docs/agents.md says what to repair.
     </p>
   </>
 );
@@ -226,6 +239,10 @@ function FindOut(props: { of: FixDetail }) {
           <p>
             "none": the server holds no saved state and no timer of a fix.{" "}
             {props.of.in_scope ? "Go on with the last step, which looks for the end." : "The end is still not known."}
+          </p>
+          <p>
+            An error: the server says nothing about its saved states. "A lost folder of the names" in helper/install.md
+            says how to repair it.
           </p>
           <p>
             <span class="mono">{props.of.id}</span> is listed: the server still holds its saved state, or only its name. The
@@ -276,6 +293,7 @@ function FindOut(props: { of: FixDetail }) {
 }
 
 function Missed(props: { of: FixDetail }) {
+  const restarts = () => props.of.in_scope && !props.of.missed?.undo && !props.of.missed?.settle;
   return (
     <>
       <h2>The record misses the end</h2>
@@ -284,9 +302,13 @@ function Missed(props: { of: FixDetail }) {
         says, so it does not say which end.
       </p>
       <p>
-        Find out why the gateway cannot write the record, such as a full disk, and repair that first. The gateway does
-        not write the missing end after the repair, so take the next step too.
+        Find out why the gateway cannot write the record, and repair that first. The disk can be full, or the record
+        folder can be another one than before. The gateway does not write the missing end after the repair, so take the
+        next step too.
       </p>
+      <Show when={!restarts()}>
+        <WholeRecord />
+      </Show>
       <Show when={props.of.in_scope} fallback={<PutBack server={props.of.server} />}>
         <Show when={props.of.missed?.undo}>
           <h3>After the repair: undo the fix</h3>
@@ -300,7 +322,7 @@ function Missed(props: { of: FixDetail }) {
           <h3>Or let Seawall find the end</h3>
           <SettleCommand server={props.of.server} />
         </Show>
-        <Show when={props.of.missed && !props.of.missed.undo && !props.of.missed.settle}>
+        <Show when={restarts()}>
           <h3>After the repair: restart the gateway</h3>
           <Restart />
         </Show>
@@ -347,6 +369,12 @@ function Text(props: { of: FixDetail }) {
           {state() === "running" ? "What happens on" : "The old settings come back on"} <bdi>{props.of.server}</bdi>
         </h2>
         <p class="say">You do not have to do anything. This page shows the end as soon as the record has it.</p>
+      </Show>
+      <Show when={state() === "maybe_runs"}>
+        <h2>Does it still run?</h2>
+        <p class="say">
+          You do not have to do anything now. The page asks the gateway, and the answer usually comes in a few seconds.
+        </p>
       </Show>
       <Show when={["unknown", "open", "undo_failed"].includes(state())}>
         <FindOut of={props.of} />

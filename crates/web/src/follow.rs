@@ -26,7 +26,7 @@ use serde_json::{Value, json};
 use crate::detail::{Question, detail};
 use crate::fixes;
 use crate::fold::Phase;
-use crate::gateway::{Gateway, PAUSE, Why};
+use crate::gateway::{About, Gateway, PAUSE};
 use crate::list::{Hidden, List, Live, hidden, shown, trouble};
 use crate::record::record;
 use crate::sentence::Titles;
@@ -114,6 +114,8 @@ pub(crate) struct Follow {
     live: Mutex<Live>,
     /// What to ask the gateway about.
     open: Mutex<Open>,
+    /// Says that the questions about the plans changed.
+    changed: SyncSender<()>,
 }
 
 /// What the record leaves open, so only the gateway knows more.
@@ -122,7 +124,7 @@ struct Open {
     /// The runs without an end line, the newest first.
     runs: Vec<String>,
     /// The plans, the most important first.
-    plans: Vec<(String, Why)>,
+    plans: Vec<(String, About)>,
 }
 
 /// No holder of these locks can panic between two parts of one change, so a poisoned lock holds a
@@ -132,9 +134,11 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 impl Follow {
-    /// The list, and where the questions for its thread come out.
-    fn new() -> (Follow, Receiver<Asked>) {
+    /// The list, with what its two threads receive: the questions, and the word that something is new.
+    fn new() -> (Follow, Receiver<Asked>, Receiver<()>) {
         let (questions, asked) = sync_channel(QUESTIONS);
+        // One word is enough for all changes that nobody looked at yet.
+        let (changed, changes) = sync_channel(1);
         let follow = Follow {
             questions,
             start: format!("{:08x}", rand::random::<u32>()),
@@ -147,8 +151,9 @@ impl Follow {
             news: Condvar::new(),
             live: Mutex::default(),
             open: Mutex::default(),
+            changed,
         };
-        (follow, asked)
+        (follow, asked, changes)
     }
 
     /// A list that no thread changes.
@@ -165,12 +170,12 @@ impl Follow {
     /// Starts the two threads. They end after the last use of the answer. `may_ask` says whether the
     /// gateway takes a question from this user.
     pub(crate) fn start(paths: Paths, may_ask: impl Fn() -> bool + Send + 'static) -> Arc<Follow> {
-        let (follow, asked) = Follow::new();
+        let (follow, asked, changes) = Follow::new();
         let follow = Arc::new(follow);
         let weak = Arc::downgrade(&follow);
         let gateway = Gateway::new(paths.socket.clone());
         // When a thread cannot start, the list gets old and says so, or shows no run.
-        let _ = thread::Builder::new().spawn(move || ask(&weak, gateway, may_ask));
+        let _ = thread::Builder::new().spawn(move || ask(&weak, gateway, may_ask, &changes));
         let weak = Arc::downgrade(&follow);
         let _ = thread::Builder::new().spawn(move || read(&weak, &paths, &asked));
         follow
@@ -301,15 +306,31 @@ fn reading<'a>(read: (u64, u64)) -> Hidden<'a> {
     }
 }
 
-/// The thread that looks at the gateway.
-fn ask(follow: &Weak<Follow>, mut gateway: Gateway, may_ask: impl Fn() -> bool) {
-    while let Some(follow) = follow.upgrade() {
+/// The thread that looks at the gateway. Between two looks, it asks only what is new about the plans.
+fn ask(
+    weak: &Weak<Follow>,
+    mut gateway: Gateway,
+    may_ask: impl Fn() -> bool,
+    changes: &Receiver<()>,
+) {
+    while let Some(follow) = weak.upgrade() {
         let open = lock(&follow.open).clone();
-        let may_ask = !(open.runs.is_empty() && open.plans.is_empty()) && may_ask();
-        let live = gateway.look(&open.runs, &open.plans, may_ask, unix_now());
+        let may = !(open.runs.is_empty() && open.plans.is_empty()) && may_ask();
+        let live = gateway.look(&open.runs, &open.plans, may, unix_now());
         *lock(&follow.live) = live;
         drop(follow);
-        thread::sleep(PAUSE);
+        let next = Instant::now() + PAUSE;
+        let left = || next.saturating_duration_since(Instant::now());
+        // It ends at once when the last use of the list is over, and so does the loop.
+        while !left().is_zero() && changes.recv_timeout(left()).is_ok() {
+            let Some(follow) = weak.upgrade() else {
+                return;
+            };
+            let plans = lock(&follow.open).plans.clone();
+            let (counts, changes) = gateway.ask_new(&plans, may_ask());
+            let mut live = lock(&follow.live);
+            (live.plans, live.changes) = (counts, changes);
+        }
     }
 }
 
@@ -512,7 +533,12 @@ impl Reader {
         let watched: Vec<String> = self.watched.iter().map(|(id, _)| id.clone()).collect();
         let now = unix_now();
         let plans = fixes::questions(&view, &watched, now);
-        *lock(&follow.open) = Open { runs: open, plans };
+        let new = Open { runs: open, plans };
+        let old = std::mem::replace(&mut *lock(&follow.open), new.clone());
+        if old.plans != new.plans {
+            // A word that still waits there is enough.
+            let _ = follow.changed.try_send(());
+        }
         shown(&view, scope, library, &live, now)
     }
 }
@@ -639,7 +665,7 @@ mod tests {
     /// A request for a detail hangs, or more questions wait than the channel has places.
     #[test]
     fn a_question_without_an_answer_ends() {
-        let (follow, asked) = Follow::new();
+        let (follow, asked, _changes) = Follow::new();
         let question = Ask::Record(None);
         for _ in 0..QUESTIONS {
             assert_eq!(follow.ask(question.clone(), Duration::from_millis(5)), None);

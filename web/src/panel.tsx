@@ -93,7 +93,10 @@ function Undo(props: { of: FixDetail }) {
             <bdi>{props.of.server}</bdi> gets its old settings back. The problem is open again after that.
           </p>
           <UndoCommand id={props.of.id} />
-          <p>A person in the group seawall-approvers runs it.</p>
+          <p>
+            A person in the group seawall-approvers runs it.
+            <Show when={props.of.state === "kept"}> The gateway refuses it while another fix waits or runs on this server.</Show>
+          </p>
         </Show>
       </Show>
       <Show when={props.of.undo === "lost"}>
@@ -113,8 +116,8 @@ function Undo(props: { of: FixDetail }) {
       </Show>
       <Show when={props.of.undo === "not_known"}>
         <p>
-          Nobody knows yet whether the undo command can work. The gateway has not said whether it still has this plan.
-          The page asks it again every few seconds.
+          Nobody knows yet whether the undo command can work. The gateway has not confirmed that it can still undo
+          this fix. The page asks it again every few seconds.
         </p>
       </Show>
     </>

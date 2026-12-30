@@ -74,7 +74,8 @@ The thread that owns the record makes this answer. It reads the lines of the val
 
 The thread that owns the record makes this answer too. [web/src/detail.ts](../../web/src/detail.ts) has the type of each field. These rules hold:
 
-*   `state` comes from the record. The gateway only confirms that a plan still waits or that a started fix still runs. A plan that it did not confirm has the state `maybe_waits`, and a started fix `open`.
+*   `state` comes from the record. The gateway only confirms that a plan still waits or that a started fix still runs. A plan that it did not confirm has the state `maybe_waits`. A started fix has `maybe_runs` until an answer is sure, and `open` when nobody knows.
+*   An answer of the gateway counts only for the line of the record that it was asked about. After a new line, the program asks again at once. Only `running` still counts for the next step of the same fix.
 *   With `missed`, the gateway knows an end that the record does not have. The answer says what a person can still do, and never which end it is.
 *   `undo` says whether the gateway still takes `fix_reverse`: `held`, `lost` or `not_known`. It is null for a fix that nobody can undo that way now.
 *   For a fix with the state `unknown`, `first` says what comes before a `fix_settle`: `undo`, `repair` or `nothing`. It is `nothing` only after an undo that a person asked for.

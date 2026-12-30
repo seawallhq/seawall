@@ -13,6 +13,7 @@ export const FIX_WORDS: Record<FixState, readonly [word: string, large: string, 
   running: ["Runs now", "Runs now", "running"],
   undoing: ["The undo runs now", "Undo runs", "running"],
   missed: ["The record misses its end", "Not known", "unknown"],
+  maybe_runs: ["Not known whether it runs", "Not known", "unknown"],
   open: ["Started, no end in the record", "Not known", "unknown"],
   unknown: ["Nobody knows the end", "Not known", "unknown"],
   undo_failed: ["The undo failed", "Undo failed", "unknown"],
@@ -53,7 +54,7 @@ export const fixFor = (of: FixRow) => `Fix for: ${of.problem ?? of.title ?? of.c
 /** What a row says beside its group. */
 export function rowText(of: FixRow): string {
   if (of.state === "waiting") return `until ${when(of.expires!)}`;
-  return ["no_end", "no_fix"].includes(of.group) || of.state === "undoing" ? FIX_WORDS[of.state][0] : "";
+  return ["no_end", "no_fix", "not_known"].includes(of.group) || of.state === "undoing" ? FIX_WORDS[of.state][0] : "";
 }
 
 /** A delay in words: "5 minutes". */
@@ -94,6 +95,8 @@ export function caption(of: FixDetail): readonly [string, string] {
       return [`Seawall changes ${server} now`, delay ? "Without a proof, the server goes back by itself." : "This fix has no timer. If a test does not pass, Seawall undoes the change."];
     case "undoing":
       return [`${server} goes back to its old settings`, "The undo has begun, and its end is not in the record yet."];
+    case "maybe_runs":
+      return [of.undo_started ? "The undo began, its end is not known yet" : "It started, its end is not known yet", "The page asks the gateway whether it still runs."];
     case "open":
       return ["It started, and its end is not in the record", "The gateway does not say that it still runs."];
     case "missed":

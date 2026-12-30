@@ -506,6 +506,12 @@ test("each fix says what a person can do, and never how to approve", { skip }, a
     await page.locator(".fix .mono", { hasText: id }).first().waitFor();
     const [own, key, inside] = expected(of);
     assert.deepEqual(await commands(), own, name);
+    // The condition comes before each restart, and a person who repairs the record reads it too.
+    const text = await page.locator(".fix .col").innerText();
+    const condition = text.indexOf("Never restart the gateway while the record is missing or incomplete.");
+    const restart = text.indexOf("systemctl restart");
+    assert.equal(condition >= 0, restart >= 0 || of.state === "missed", name);
+    assert.ok(restart < 0 || condition < restart, name);
     await press("a", "u");
     assert.equal(await page.locator(".panel").count(), key ? 1 : 0, name);
     if (key) {

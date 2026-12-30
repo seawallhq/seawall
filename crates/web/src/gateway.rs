@@ -47,6 +47,18 @@ pub(crate) enum Why {
     Kept,
 }
 
+/// A question about a plan, by what the record says about it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct About {
+    pub(crate) why: Why,
+    /// The `seq` of the last line that sets the state. After a new line, an old answer proves nothing.
+    pub(crate) line: u64,
+}
+
+/// What counts about the plans, by plan id: the question, and what the gateway says to it. `None` means
+/// that the program asked and nobody knows. A plan that is not here has no sure answer yet.
+pub(crate) type Counts = BTreeMap<String, (About, Option<Says>)>;
+
 /// What the gateway says about a plan.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Says {
@@ -94,11 +106,12 @@ impl Says {
     }
 }
 
-/// What the looks so far say about a plan.
-#[derive(Debug, Default)]
+/// What the looks so far say to one question about a plan.
+#[derive(Debug)]
 struct Known {
-    /// What counts, or `None` when nobody knows.
-    says: Option<Says>,
+    about: About,
+    /// What counts, as in [`Counts`]. The outer `None` means that no answer is sure yet.
+    says: Option<Option<Says>>,
     /// The answer of the last look, when it needs a second one.
     once: Option<Says>,
     /// Whether the last look had no answer.
@@ -106,22 +119,29 @@ struct Known {
 }
 
 impl Known {
+    fn new(about: About) -> Known {
+        Known {
+            about,
+            says: None,
+            once: None,
+            missed: false,
+        }
+    }
+
     /// Takes what one look brought. The outer `None` is a look without an answer, and the inner one is an
-    /// answer that says nothing about the plan.
-    fn take(&mut self, why: Why, answer: Option<Option<Says>>) {
+    /// answer that says nothing about the plan. A look that is not sure also ends what counted before.
+    fn take(&mut self, answer: Option<Option<Says>>) {
         let once = self.once.take();
         let missed = std::mem::replace(&mut self.missed, answer.is_none());
-        match answer {
-            None if missed => self.says = None,
-            None => {}
-            Some(Some(says)) if says.needs_two(why) => {
+        self.says = match answer {
+            None => missed.then_some(None),
+            Some(Some(says)) if says.needs_two(self.about.why) => {
                 self.once = Some(says);
-                if once.is_some_and(|once| once.is_end() == says.is_end()) {
-                    self.says = Some(says);
-                }
+                let agree = once.is_some_and(|once| once.is_end() == says.is_end());
+                agree.then_some(Some(says))
             }
-            Some(says) => self.says = says,
-        }
+            Some(says) => Some(says),
+        };
     }
 }
 
@@ -185,12 +205,12 @@ impl Gateway {
     pub(crate) fn look(
         &mut self,
         open: &[String],
-        plans: &[(String, Why)],
+        plans: &[(String, About)],
         may_ask: bool,
         now: u64,
     ) -> Live {
         let stream = self.connect();
-        let answers = self.answers_about(if may_ask { plans } else { &[] }, stream.as_ref().ok());
+        let answers = self.answers_about(plans, may_ask, stream.as_ref().ok());
         if stream.is_err() {
             self.failures += 1;
             let silent = self.failures >= FAILURES;
@@ -225,35 +245,76 @@ impl Gateway {
         }
     }
 
-    /// What counts about these plans after one more look, by plan id. It asks one plan after the other on
-    /// this one connection, and all of them together have one limit.
+    /// What counts about these plans after one more look. It asks one plan after the other on this one
+    /// connection, and all of them together have one limit. About a plan that it does not ask about,
+    /// nobody knows more.
     fn answers_about(
         &mut self,
-        plans: &[(String, Why)],
+        plans: &[(String, About)],
+        may_ask: bool,
         mut stream: Option<&UnixStream>,
-    ) -> BTreeMap<String, Says> {
+    ) -> Counts {
         let end = Instant::now() + self.limit;
+        let old = self.counts();
         let mut before = std::mem::take(&mut self.plans);
-        let counts = |plans: &BTreeMap<String, Known>| -> BTreeMap<String, Says> {
-            let known = plans.iter();
-            known
-                .filter_map(|(id, known)| Some((id.clone(), known.says?)))
-                .collect()
-        };
-        let old = counts(&before);
-        for (id, why) in plans.iter().take(MOST_PLANS) {
-            let answer = stream.and_then(|stream| show(stream, id, end).ok());
-            if answer.is_none() {
-                // The connection can still bring the answer to this question, so it takes no other one.
-                stream = None;
-            }
-            let mut known = before.remove(id).unwrap_or_default();
-            known.take(*why, answer.map(|answer| Says::of(id, &answer)));
+        for (index, (id, about)) in plans.iter().enumerate() {
+            let answer = if may_ask && index < MOST_PLANS {
+                let answer = stream.and_then(|stream| show(stream, id, end).ok());
+                if answer.is_none() {
+                    // The connection can still bring the answer to this question, so it takes no other one.
+                    stream = None;
+                }
+                answer.map(|answer| Says::of(id, &answer))
+            } else {
+                Some(None)
+            };
+            let known = before.remove(id).filter(|known| known.about == *about);
+            let mut known = known.unwrap_or_else(|| Known::new(*about));
+            known.take(answer);
             self.plans.insert(id.clone(), known);
         }
-        let new = counts(&self.plans);
+        let new = self.counts();
         self.changes += u64::from(old != new);
         new
+    }
+
+    /// Asks only the questions that no look had yet, so the page does not wait for the next look. Only an
+    /// answer that is sure at once counts. It is no look: the next one comes at its time and starts anew.
+    pub(crate) fn ask_new(&mut self, plans: &[(String, About)], may_ask: bool) -> (Counts, u64) {
+        let old = self.counts();
+        let new = plans.iter().take(MOST_PLANS).filter(|(id, about)| {
+            let known = self.plans.get(id);
+            known.is_none_or(|known| known.about != *about)
+        });
+        let new: Vec<&(String, About)> = new.collect();
+        if may_ask
+            && !new.is_empty()
+            && let Ok(stream) = self.connect()
+        {
+            let end = Instant::now() + self.limit;
+            for (id, about) in new {
+                let Ok(answer) = show(&stream, id, end) else {
+                    break;
+                };
+                if let Some(says) = Says::of(id, &answer)
+                    && !says.needs_two(about.why)
+                {
+                    let mut known = Known::new(*about);
+                    known.take(Some(Some(says)));
+                    self.plans.insert(id.clone(), known);
+                }
+            }
+        }
+        let new = self.counts();
+        self.changes += u64::from(old != new);
+        (new, self.changes)
+    }
+
+    fn counts(&self) -> Counts {
+        let known = self.plans.iter();
+        known
+            .filter_map(|(id, known)| Some((id.clone(), (known.about, known.says?))))
+            .collect()
     }
 
     /// The progress of the first of the open runs that the gateway calls running. It ends when the
@@ -583,18 +644,67 @@ mod tests {
         Hangs,
     }
 
+    /// A gateway that gives each connection the next replies, and the questions that it got. It ends with
+    /// the test program.
+    fn stand_in(
+        socket: &std::path::Path,
+        looks: Vec<Vec<Reply>>,
+    ) -> std::sync::mpsc::Receiver<String> {
+        let listener = UnixListener::bind(socket).unwrap();
+        let (asked, questions) = std::sync::mpsc::channel();
+        thread::spawn(move || {
+            let mut looks = looks.into_iter();
+            let mut held = Vec::new();
+            for stream in listener.incoming() {
+                let stream = stream.unwrap();
+                let mut replies = None;
+                let mut lines = BufReader::new(stream.try_clone().unwrap()).lines();
+                while let Some(Ok(line)) = lines.next() {
+                    let question: Value = serde_json::from_str(&line).unwrap();
+                    asked.send(line).unwrap();
+                    let replies = replies.get_or_insert_with(|| looks.next().unwrap().into_iter());
+                    let answer = match replies.next() {
+                        Some(Reply::Says(state)) => {
+                            let id = &question["plan_id"];
+                            json!({"ok": true, "plan_id": id, "state": state}).to_string()
+                        }
+                        Some(Reply::Other(answer)) => answer.to_string(),
+                        Some(Reply::Cut) => {
+                            (&stream).write_all(b"{\"ok\":true,").unwrap();
+                            break;
+                        }
+                        Some(Reply::Hangs) | None => {
+                            held.push(stream.try_clone().unwrap());
+                            break;
+                        }
+                    };
+                    (&stream)
+                        .write_all(format!("{answer}\n").as_bytes())
+                        .unwrap();
+                }
+            }
+        });
+        questions
+    }
+
+    const GONE: Reply = Reply::Other("{\"ok\":false,\"error\":\"unknown_plan\"}");
+    const PENDING: Reply = Reply::Says("pending");
+    const RUNNING: Reply = Reply::Says("running");
+    const APPLIED: Reply = Reply::Says("applied");
+
     /// Each row names what the page says about a plan after a bad answer. The two plans are asked on one
     /// connection, `p1` first, and each look has its own replies.
     #[test]
     fn only_a_sure_answer_about_a_plan_counts() {
         use Reply::{Cut, Hangs, Other};
         use Why::{Kept, Started, Waits};
-        const GONE: Reply = Other("{\"ok\":false,\"error\":\"unknown_plan\"}");
-        const PENDING: Reply = Reply::Says("pending");
-        const APPLIED: Reply = Reply::Says("applied");
         const REFUSED: Reply = Other("{\"ok\":false,\"error\":\"unknown_op\"}");
-        let waits = Some(Says::Pending);
-        type Look = (Vec<Reply>, [Option<Says>; 2]);
+        /// No answer is sure yet, or nobody knows.
+        const ASKING: Option<Option<Says>> = None;
+        const NOBODY: Option<Option<Says>> = Some(None);
+        let waits = Some(Some(Says::Pending));
+        let says = |says| Some(Some(says));
+        type Look = (Vec<Reply>, [Option<Option<Says>>; 2]);
         let cases: Vec<(&str, Why, Vec<Look>)> = vec![
             (
                 "an answer about another plan",
@@ -604,7 +714,7 @@ mod tests {
                         Other("{\"ok\":true,\"plan_id\":\"p2\",\"state\":\"pending\"}"),
                         PENDING,
                     ],
-                    [None, waits],
+                    [NOBODY, waits],
                 )],
             ),
             (
@@ -612,98 +722,60 @@ mod tests {
                 Waits,
                 vec![
                     (vec![PENDING, PENDING], [waits, waits]),
-                    (vec![REFUSED, PENDING], [None, waits]),
+                    (vec![REFUSED, PENDING], [NOBODY, waits]),
                 ],
             ),
             (
                 "a state that this version does not know",
                 Waits,
-                vec![(vec![Reply::Says("declining"), PENDING], [None, waits])],
+                vec![(vec![Reply::Says("declining"), PENDING], [NOBODY, waits])],
             ),
             (
-                "one look without an answer drops a state, or two keep it",
+                "a state stays without an answer, or one lost answer says that nobody knows",
                 Waits,
                 vec![
                     (vec![PENDING, PENDING], [waits, waits]),
-                    (vec![PENDING, Cut], [waits, waits]),
-                    (vec![PENDING, Hangs], [waits, None]),
-                    (vec![Hangs], [waits, None]),
-                    (vec![Cut], [None, None]),
+                    (vec![PENDING, Cut], [waits, ASKING]),
+                    (vec![PENDING, Hangs], [waits, NOBODY]),
+                    (vec![Hangs], [ASKING, NOBODY]),
+                    (vec![Cut], [NOBODY, NOBODY]),
                 ],
             ),
             (
-                "a plan that is new for the gateway is gone",
+                "a plan that is new for the gateway is gone, or one that a restart dropped still waits",
                 Waits,
                 vec![
-                    (vec![GONE, PENDING], [None, waits]),
-                    (vec![PENDING, GONE], [waits, waits]),
-                    (vec![PENDING, GONE], [waits, Some(Says::Gone)]),
+                    (vec![GONE, PENDING], [ASKING, waits]),
+                    (vec![PENDING, GONE], [waits, ASKING]),
+                    (vec![PENDING, GONE], [waits, says(Says::Gone)]),
                 ],
             ),
             (
-                "a line of the end that is on its way is missed",
+                "a line of the end that is on its way is missed, or a fix that ended still runs",
                 Started,
                 vec![
-                    (
-                        vec![Reply::Says("running"), APPLIED],
-                        [Some(Says::Running), None],
-                    ),
-                    (vec![APPLIED, GONE], [Some(Says::Running), None]),
-                    (vec![APPLIED, GONE], [Some(Says::Applied), Some(Says::Gone)]),
+                    (vec![RUNNING, APPLIED], [says(Says::Running), ASKING]),
+                    (vec![APPLIED, GONE], [ASKING, ASKING]),
+                    (vec![APPLIED, GONE], [says(Says::Applied), says(Says::Gone)]),
                 ],
             ),
             (
                 "an undo that works is not known",
                 Kept,
-                vec![(vec![APPLIED, GONE], [Some(Says::Applied), None])],
+                vec![(vec![APPLIED, GONE], [says(Says::Applied), ASKING])],
             ),
         ];
         for (name, why, looks) in cases {
             let dir = TempDir::new();
             let socket = dir.0.join("s");
-            let listener = UnixListener::bind(&socket).unwrap();
-            let (asked, questions) = std::sync::mpsc::channel();
             let (replies, wanted): (Vec<_>, Vec<_>) = looks.into_iter().unzip();
-            // It ends with the test program.
-            thread::spawn(move || {
-                let mut looks = replies.into_iter();
-                let mut held = Vec::new();
-                for stream in listener.incoming() {
-                    let stream = stream.unwrap();
-                    let mut replies = None;
-                    let mut lines = BufReader::new(stream.try_clone().unwrap()).lines();
-                    while let Some(Ok(line)) = lines.next() {
-                        let question: Value = serde_json::from_str(&line).unwrap();
-                        asked.send(line).unwrap();
-                        let replies =
-                            replies.get_or_insert_with(|| looks.next().unwrap().into_iter());
-                        let answer = match replies.next() {
-                            Some(Reply::Says(state)) => {
-                                let id = &question["plan_id"];
-                                json!({"ok": true, "plan_id": id, "state": state}).to_string()
-                            }
-                            Some(Reply::Other(answer)) => answer.to_string(),
-                            Some(Reply::Cut) => {
-                                (&stream).write_all(b"{\"ok\":true,").unwrap();
-                                break;
-                            }
-                            Some(Reply::Hangs) | None => {
-                                held.push(stream.try_clone().unwrap());
-                                break;
-                            }
-                        };
-                        (&stream)
-                            .write_all(format!("{answer}\n").as_bytes())
-                            .unwrap();
-                    }
-                }
-            });
+            let questions = stand_in(&socket, replies);
             let mut gateway = gateway(socket);
-            let plans = ["p1", "p2"].map(|id| (id.to_string(), why));
-            assert!(
-                gateway.look(&[], &plans, false, 1).plans.is_empty(),
-                "{name}"
-            );
+            let plans = ["p1", "p2"].map(|id| (id.to_string(), About { why, line: 1 }));
+            let counts =
+                |live: &Live| ["p1", "p2"].map(|id| live.plans.get(id).map(|(_, says)| *says));
+            let live = gateway.look(&[], &plans, false, 1);
+            assert_eq!(counts(&live), [NOBODY; 2], "{name}");
             assert!(
                 questions.try_recv().is_err(),
                 "{name}: asked without a role"
@@ -713,14 +785,58 @@ mod tests {
                 let live = gateway.look(&[], &plans, true, 2);
                 assert!(from.elapsed() < Duration::from_secs(20), "{name}");
                 assert_eq!(live.silence, None, "{name}");
-                let says = ["p1", "p2"].map(|id| live.plans.get(id).copied());
-                assert_eq!(says, wanted, "{name}, look {look}");
+                assert_eq!(counts(&live), wanted, "{name}, look {look}");
             }
             assert_eq!(
                 questions.try_recv().unwrap(),
                 "{\"op\":\"plan_show\",\"plan_id\":\"p1\"}"
             );
         }
+    }
+
+    /// The answer to the question about a kept fix says how its undo ended, or the end of the apply counts as
+    /// one look at the end of the undo. A question between two looks counts as a look, or is asked again.
+    #[test]
+    fn an_answer_counts_only_for_its_own_question() {
+        let dir = TempDir::new();
+        let socket = dir.0.join("s");
+        let questions = stand_in(
+            &socket,
+            vec![
+                vec![APPLIED],
+                vec![APPLIED],
+                vec![APPLIED],
+                vec![APPLIED],
+                vec![RUNNING],
+                vec![APPLIED],
+                vec![APPLIED],
+            ],
+        );
+        let mut gateway = gateway(socket);
+        let ask = |why, line| [("p1".to_string(), About { why, line })];
+        let counts = |counts: &Counts| counts.get("p1").copied();
+        let kept = ask(Why::Kept, 4);
+        let applied = Some(Says::Applied);
+        let look = |gateway: &mut Gateway, plans: &[(String, About)]| {
+            counts(&gateway.look(&[], plans, true, 1).plans)
+        };
+        assert_eq!(look(&mut gateway, &kept), Some((kept[0].1, applied)));
+        let undo = ask(Why::Started, 5);
+        assert_eq!(look(&mut gateway, &undo), None);
+        assert_eq!(look(&mut gateway, &undo), Some((undo[0].1, applied)));
+        let again = ask(Why::Started, 7);
+        assert_eq!(look(&mut gateway, &again), None);
+
+        let last = ask(Why::Started, 9);
+        let running = Some((last[0].1, Some(Says::Running)));
+        for _ in 0..2 {
+            assert_eq!(counts(&gateway.ask_new(&last, true).0), running);
+        }
+        let other = ask(Why::Started, 11);
+        assert_eq!(counts(&gateway.ask_new(&other, false).0), running);
+        assert_eq!(counts(&gateway.ask_new(&other, true).0), running);
+        assert_eq!(look(&mut gateway, &other), None);
+        assert_eq!(questions.try_iter().count(), 7);
     }
 
     /// One lost connect raises an alarm, or a stopped gateway raises none.

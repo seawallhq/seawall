@@ -1,8 +1,8 @@
 //! The fixes for the page: the rows of the list, and the detail of one fix.
 //!
 //! The record decides what a fix is, and the gateway only confirms it: whether a plan still waits,
-//! whether a started fix still runs, and whether it still holds a kept fix. [`Shown::of`] is the one
-//! place that brings the two together.
+//! whether a started fix still runs, and whether it still holds a kept fix. [`said`] takes only an answer
+//! that fits the record as it is now, and [`Shown::of`] is the one place that brings the two together.
 //!
 //! The fold holds no user, no result of a health check and no reason of an outcome. [`Needs`] names the
 //! lines that have them, and [`Needs::fill`] reads those again.
@@ -14,7 +14,7 @@ use gateway::scope::Scope;
 use protocol::plan_block::parse_utc;
 use serde_json::{Value, json};
 
-use crate::gateway::{Says, Why};
+use crate::gateway::{About, Says, Why};
 use crate::list::{Live, known_time};
 use crate::plans::{Plan, PlanLine, PlanState};
 use crate::sentence::caller;
@@ -38,6 +38,8 @@ pub(crate) enum Shown {
     Undoing,
     /// It started, and the gateway knows an end that the record does not have.
     Missed,
+    /// A step of it started, and the gateway has not said yet whether it still runs.
+    MaybeRuns,
     /// It started, and nobody knows whether it still runs.
     Open,
     /// The record says that the end is not known.
@@ -53,23 +55,24 @@ pub(crate) enum Shown {
 }
 
 impl Shown {
-    /// What a plan is at `now`, with what the gateway says about it.
-    fn of(plan: &Plan, says: Option<Says>, now: u64) -> Shown {
+    /// What a plan is at `now`, with what [`said`] gives about it.
+    fn of(plan: &Plan, said: Option<Option<Says>>, now: u64) -> Shown {
         match plan.state {
             PlanState::Planned | PlanState::Approved => {
                 let expires = parse_utc(&plan.expires).ok();
-                match says {
+                match said.flatten() {
                     _ if expires.is_some_and(|expires| expires <= now) => Shown::Expired,
                     Some(Says::Gone) => Shown::Forgotten,
                     Some(Says::Pending) if expires.is_some() => Shown::Waiting,
                     _ => Shown::MaybeWaits,
                 }
             }
-            PlanState::Applying | PlanState::ReverseDue | PlanState::Reversing => match says {
-                Some(Says::Running) if plan.state == PlanState::Applying => Shown::Running,
-                Some(Says::Running) => Shown::Undoing,
-                Some(says) if says.is_end() => Shown::Missed,
-                _ => Shown::Open,
+            PlanState::Applying | PlanState::ReverseDue | PlanState::Reversing => match said {
+                None => Shown::MaybeRuns,
+                Some(Some(Says::Running)) if plan.state == PlanState::Applying => Shown::Running,
+                Some(Some(Says::Running)) => Shown::Undoing,
+                Some(Some(says)) if says.is_end() => Shown::Missed,
+                Some(_) => Shown::Open,
             },
             PlanState::Unknown => Shown::Unknown,
             PlanState::ReverseFailed => Shown::UndoFailed,
@@ -92,6 +95,7 @@ impl Shown {
             Shown::Running => ("running", "runs"),
             Shown::Undoing => ("undoing", "runs"),
             Shown::Missed => ("missed", "no_end"),
+            Shown::MaybeRuns => ("maybe_runs", "not_known"),
             Shown::Open => ("open", "no_end"),
             Shown::Unknown => ("unknown", "no_end"),
             Shown::UndoFailed => ("undo_failed", "no_end"),
@@ -109,24 +113,44 @@ impl Shown {
     }
 }
 
+/// What only the gateway knows about a plan, or `None` when the record says it all.
+pub(crate) fn about(plan: &Plan) -> Option<About> {
+    let why = match plan.state {
+        PlanState::Planned | PlanState::Approved => Why::Waits,
+        PlanState::Applying | PlanState::ReverseDue | PlanState::Reversing => Why::Started,
+        PlanState::Applied => Why::Kept,
+        _ => return None,
+    };
+    let line = last(plan).map_or(0, |line| line.at.seq);
+    Some(About { why, line })
+}
+
+/// What the gateway says about the plan as it stands in the record now. The outer `None` means that no
+/// answer to this question is sure yet, and the inner one that nobody knows.
+fn said(plan: &Plan, live: &Live) -> Option<Option<Says>> {
+    let now = about(plan)?;
+    let (asked, says) = *live.plans.get(&plan.id)?;
+    // The next step of a fix that ran a moment ago runs. An end is only the end of its own step.
+    let runs = (now.why, asked.why, says) == (Why::Started, Why::Started, Some(Says::Running));
+    (runs || asked == now).then_some(says)
+}
+
 /// The plans that the program asks the gateway about, the most important first. `watched` are the plans
 /// that a page has open.
-pub(crate) fn questions(view: &View, watched: &[String], now: u64) -> Vec<(String, Why)> {
-    let why = |plan: &Plan| match plan.state {
-        PlanState::Planned | PlanState::Approved => {
-            let over = parse_utc(&plan.expires).is_ok_and(|expires| expires <= now);
-            (!over).then_some(Why::Waits)
-        }
-        PlanState::Applying | PlanState::ReverseDue | PlanState::Reversing => Some(Why::Started),
-        PlanState::Applied => watched.contains(&plan.id).then_some(Why::Kept),
-        _ => None,
+pub(crate) fn questions(view: &View, watched: &[String], now: u64) -> Vec<(String, About)> {
+    let wanted = |plan: &Plan, about: &About| match about.why {
+        Why::Waits => !parse_utc(&plan.expires).is_ok_and(|expires| expires <= now),
+        Why::Started => true,
+        Why::Kept => watched.contains(&plan.id),
     };
     let plans = view.fold.plans().iter().rev();
-    let mut questions: Vec<(String, Why)> = plans
-        .filter_map(|plan| Some((plan.id.clone(), why(plan)?)))
+    let mut questions: Vec<(String, About)> = plans
+        .filter_map(|plan| Some((plan, about(plan)?)))
+        .filter(|(plan, about)| wanted(plan, about))
+        .map(|(plan, about)| (plan.id.clone(), about))
         .collect();
     // A stable sort, so the newest stay first.
-    questions.sort_by_key(|(_, why)| *why == Why::Kept);
+    questions.sort_by_key(|(_, about)| about.why == Why::Kept);
     questions
 }
 
@@ -136,12 +160,7 @@ pub(crate) fn rows(view: &View, scope: &Scope, library: &Library, live: &Live, n
         .fold
         .plans()
         .iter()
-        .map(|plan| {
-            (
-                plan,
-                Shown::of(plan, live.plans.get(&plan.id).copied(), now),
-            )
-        })
+        .map(|plan| (plan, Shown::of(plan, said(plan, live), now)))
         .collect();
     plans.sort_by_key(|(plan, _)| Reverse(last(plan).map(|line| line.at.seq)));
     let mut ended = 0;
@@ -229,8 +248,8 @@ pub(crate) fn detail(
         return (!view.whole).then(|| (json!({"id": id, "not_read_yet": true}), Needs::default()));
     };
     let plan = &plans[index];
-    let says = live.plans.get(id).copied();
-    let shown = Shown::of(plan, says, now);
+    let said = said(plan, live);
+    let (shown, says) = (Shown::of(plan, said, now), said.flatten());
     let mut answer = row(plan, shown, scope, library, now);
     answer["now"] = json!(now);
     // Whether the gateway still takes `fix_reverse`. It keeps a failed undo and an unknown end over a

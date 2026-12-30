@@ -17,7 +17,7 @@ use crate::fold::{
     Answer, At, CLOCK_DIFFERENCE, Contact, Fold, Lanes, Moment, Server, Try, Word, age,
     silent_since,
 };
-use crate::gateway::Says;
+use crate::gateway::Counts;
 use crate::lane::{self, Event, Lane, LastFix, Left, Place, Point, lane};
 use crate::source::{Trouble, View};
 use crate::text::safe;
@@ -52,9 +52,8 @@ pub(crate) struct Silence {
 pub(crate) struct Live {
     pub(crate) silence: Option<Silence>,
     pub(crate) run: Option<Progress>,
-    /// What it says about the plans that the program asked about, by plan id. A plan that is not here is
-    /// not known.
-    pub(crate) plans: BTreeMap<String, Says>,
+    /// What it says about the plans that the program asked about.
+    pub(crate) plans: Counts,
     /// It moves with each change of `plans`.
     pub(crate) changes: u64,
 }

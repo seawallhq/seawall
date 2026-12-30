@@ -156,7 +156,7 @@ The list has these groups, in this order:
 | Nobody knows the end | The fix started, and the record does not say how it ended. A fix whose undo failed is here too, because the change can still be on the server |
 | Runs now | Seawall makes the change now, or undoes it |
 | Waits for you, or Waits for an approver | The gateway holds the plan, and nobody has approved or declined it |
-| Not known | The record has a plan, and the gateway did not confirm that it still waits |
+| Not known | The gateway has not confirmed that a plan still waits, or that a started fix still runs |
 | Kept | The change passed its tests and stays. Only the next check says whether the problem is gone |
 | Undone | The server has its old settings again |
 | Declined | An approver decided against the plan. Nothing changed |
@@ -189,15 +189,20 @@ Open the fix and follow the steps of the page in their order. Seawall allows no 
 
 1.  Run the first command on the server. It says which plans have a saved state there. A saved state holds the old settings of the server.
     *   `none` means that the server holds no saved state and no timer. This alone does not say how the fix ended.
+    *   An error says nothing about the saved states. "[A lost folder of the names](../helper/install.md#a-lost-folder-of-the-names)" says how to repair it.
     *   If the plan is in the answer, the change can be on the server. If the fix has a timer, look again after the time that the page gives. If the answer still has the plan, an approver undoes the fix.
 2.  If the page names a reason that stopped Seawall, repair it.
 3.  The last command, `seawall fix settle`, looks for the end and writes it into the record. It never applies a fix and never undoes one.
 
-After an undo that failed, the last command restarts the gateway. `seawall fix settle` does not take such a fix. A restart interrupts the fixes that run and drops every waiting plan. After it, only root on the server can undo a fix that was kept before.
+After an undo that failed, the last command restarts the gateway. `seawall fix settle` does not take such a fix.
 
-"The record misses its end" is another case. The gateway knows an end, and writing it into the record failed. Find out why, for example a full disk, and repair that first.
+Never restart the gateway while the record is missing or incomplete. The gateway then starts without the lines that are gone. It can forget that somebody stopped it, and accept fixes again. [agents.md](agents.md#requests-and-responses) says how to bring the record back.
 
-Then take the next step on the page, because the gateway does not write the missing end by itself. The step is an undo by an approver, `seawall fix settle` or a restart of the gateway.
+A restart also interrupts the fixes that run and drops every waiting plan. After a restart, only root on the server can undo a fix that was kept before.
+
+"The record misses its end" is another case. The gateway knows an end, and writing it into the record failed. The disk can be full, or the record folder can be another one than before. The journal of `seawall-gatewayd` names the cause.
+
+Repair the cause first. Then take the next step on the page, because the gateway does not write the missing end by itself. The step is an undo by an approver, `seawall fix settle` or a restart of the gateway.
 
 ## Find the line of a fact
 
@@ -232,7 +237,9 @@ The page shows the lines before the break and nothing after it. Be careful with 
 
 A line about a check gives only the name of the check. The page does not say what the check found, how a fix ended, or whether a value was read.
 
-The page also lists what to do, in order. Keep the damaged record, because it can be evidence. The command on the page gives its folder a new name with the time. When you have a new record, start `seawall web` again, because the open page takes only the old one.
+The page also lists what to do, in order. Keep the damaged record, because it can be evidence. The command on the page gives its folder a new name with the time.
+
+With a new record, the gateway forgets that somebody stopped it and accepts fixes again. If it must stay stopped, stop it once more. When you have a new record, start `seawall web` again, because the open page takes only the old one.
 
 ## When the page shows no state
 

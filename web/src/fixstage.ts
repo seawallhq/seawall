@@ -31,6 +31,7 @@ const DRAWINGS: Record<FixState, Drawing> = {
   not_made: "declined",
   not_applied: "not_applied",
   unknown: "unknown",
+  maybe_runs: "unknown",
   open: "unknown",
   missed: "unknown",
   undo_failed: "undo_failed",

@@ -176,7 +176,7 @@ test("an undone fix has the words and the turn of its last line, and not of an e
 test("the stage of a fix draws no way that the record does not prove", () => {
   /** What each state can show: the clean color, a way up that was used, and the hatch for "nobody knows". */
   const PROVEN = { kept: ["clean"], undone: ["used"], undoing: ["used"], undo_failed: ["used", "not known"] };
-  for (const state of ["unknown", "open", "missed", "maybe_waits", "not_applied"]) PROVEN[state] = ["not known"];
+  for (const state of ["unknown", "open", "maybe_runs", "missed", "maybe_waits", "not_applied"]) PROVEN[state] = ["not known"];
   const seen = new Set();
   for (const fix of Object.values(details("fixes"))) {
     seen.add(fix.state);
@@ -191,5 +191,5 @@ test("the stage of a fix draws no way that the record does not prove", () => {
       assert.deepEqual(names, PROVEN[fix.state] ?? [], `${fix.state}, ${width} pixels`);
     }
   }
-  assert.equal(seen.size, 15);
+  assert.equal(seen.size, 16);
 });
