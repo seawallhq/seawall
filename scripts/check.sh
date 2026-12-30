@@ -16,8 +16,9 @@
 # so, a selected run runs everything. The workspace is always built whole, because "-p" gives outside crates other
 # features. The steps tools, helper-sums-untracked, gitleaks, docs and fmt always run, before every long step.
 #
-# SEAWALL_CHECK_COMPILE_ONLY=true runs those steps, builds what the other steps would build and starts no test. The
-# last line is then "check.sh: COMPILED <sha>", which is no pass. ci.yml sets it on main, to fill the compile cache.
+# SEAWALL_CHECK_COMPILE_ONLY=true runs those steps, builds what helper-build, clippy, test, test-faults and test-ranges
+# build, and starts no test. The last line is then "check.sh: COMPILED <sha>", which is no pass. ci.yml sets it on
+# main, to fill the compile cache.
 #
 # A reused pass: a commit that passed on this machine is not checked in full again. The script then runs only the
 # steps that keep a secret or a private detail on the machine: helper-sums-untracked, gitleaks and docs. A result of

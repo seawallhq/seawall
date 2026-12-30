@@ -2,7 +2,7 @@
 # Tests which shell tests scripts/check.sh leaves out, and when it reuses its own pass. A test with the line "check.sh runs this test when one of
 # these changes: <paths>" runs only when such a path differs from the merge base with origin/main, or with
 # SEAWALL_CHECK_ALL=true. A second run of a commit that passed runs only the fast steps, and any doubt about the
-# stored pass gives a full run (CONTRIBUTING.md, "Reuse of a pass"). The real check.sh runs in a temporary repository without Rust code, with stand-ins for
+# stored pass runs the checks again (CONTRIBUTING.md, "Reuse of a pass"). The real check.sh runs in a temporary repository without Rust code, with stand-ins for
 # the other tools. Last, it checks that the line of each real test names the files that the test reads.
 set -uo pipefail
 
@@ -101,6 +101,8 @@ fi
 check "everything" runs SEAWALL_CHECK_SELECT=false
 check "the full size" runs SEAWALL_CHECK_ALL=true
 check "everything, again" reused SEAWALL_CHECK_SELECT=false
+rm -f "$pass"
+check "a selected run with only the passes of the other sizes" left-out
 check "a failed run of everything" "FAIL shell-tests (scripts/tests/test_always.sh)" SEAWALL_CHECK_SELECT=false \
   SEAWALL_CHECK_FRESH=true IN_RUN=false
 check "a selected run after a failed run of everything" left-out

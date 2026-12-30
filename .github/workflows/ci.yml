@@ -37,11 +37,12 @@
 #
 # The job caches Rust compile output in the GitHub Actions cache through sccache (the GHA backend). A run
 # can restore the caches of its own ref and of main, so the job also runs on each push to main: that run
-# writes the cache that every later pull request starts from. It builds everything and starts no test
-# (SEAWALL_CHECK_COMPILE_ONLY), because the merge queue tested the same commit. A cache miss or a cache failure
-# changes the time of the job only, never its result. sccache is the one tool here that is not checked against a
-# SHA-256 pin in this file: mozilla-actions/sccache-action checks the download against the .sha256 file
-# of the same sccache release.
+# writes the cache that every later pull request starts from. It builds the workspace and the two builds with test
+# features, and starts no test (SEAWALL_CHECK_COMPILE_ONLY), because the merge queue tested the same commit. It
+# leaves out the small builds of the shell tests, such as record-trace, so a pull request compiles those itself. A
+# cache miss or a cache failure changes the time of the job only, never its result. sccache is the one tool here
+# that is not checked against a SHA-256 pin in this file: mozilla-actions/sccache-action checks the download against
+# the .sha256 file of the same sccache release.
 #
 # This workflow is not the `integration` gate and not a gate file (AGENTS.md rule 8): scripts/merge.sh
 # does not wait for it before a merge. On the path of GitHub's merge queue, scripts/merge.sh reads the

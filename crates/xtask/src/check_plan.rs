@@ -754,6 +754,13 @@ mod tests {
                 &["crates/low/Cargo.toml"],
                 Err("crates/low/Cargo.toml changed"),
             ),
+            // Without their rows in EVERYTHING, the rules for scripts/ and crates/ select a part.
+            (&["scripts/check.sh"], Err("scripts/check.sh changed")),
+            (&["scripts/lib/a.sh"], Err("scripts/lib/a.sh changed")),
+            (
+                &["crates/xtask/src/a.rs"],
+                Err("crates/xtask/src/a.rs changed"),
+            ),
             (&[], Err("no file differs from the merge base")),
         ];
         for (files, want) in rows {
@@ -776,5 +783,22 @@ mod tests {
         // A graph that is cut off gives no plan.
         assert!(parse_crates("").is_err());
         assert!(parse_crates("mid\tcrates/mid\tlow\n").is_err());
+    }
+
+    /// Fault: a crate joins the step `test-ranges` and not `RANGE_CRATES`, so a change that selects
+    /// only the tests of that crate leaves the step out.
+    #[test]
+    fn the_range_crates_are_those_of_check_sh() {
+        let script = fs::read_to_string(root().join("scripts/check.sh")).unwrap();
+        let (_, list) = script.split_once("hook_crates=(").unwrap();
+        let (list, _) = list.split_once(')').unwrap();
+        let words: Vec<&str> = list.split_whitespace().collect();
+        let mut packages: Vec<&str> = words
+            .windows(2)
+            .filter(|pair| pair[0] == "-p")
+            .map(|pair| pair[1])
+            .collect();
+        packages.sort_unstable();
+        assert_eq!(packages, RANGE_CRATES);
     }
 }
