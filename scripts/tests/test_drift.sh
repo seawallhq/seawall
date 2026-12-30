@@ -26,7 +26,7 @@ same() { [ "$2" = "$3" ] || fail "$1: got '$2', not '$3'"; }
 # The parts of up.sh: the functions, the reader of the machines file, the choice of the machines, and the two places
 # that put the drift images in and get them.
 for name in die get_optional get check small_file published_sum build_id pin_drift image_file lists_name \
-  download_image fetch_image get_image; do
+  download_image fetch_image get_image in_start; do
   sed -n "/^$name() {\$/,/^}\$/p" "$up" >"$work/one.sh"
   [ "$(tail -n 1 "$work/one.sh")" = '}' ] || { fail "range/up.sh has no function $name"; exit 1; }
   cat "$work/one.sh" >>"$work/functions.sh"
@@ -181,7 +181,7 @@ has "no build file" "up.sh: the drift image debian is build unknown, checksum ${
 # The machines of --drift: the default ones.
 got="$(sh -c '
   set -eu
-  machines_file=$2 mode=all only="" some="" want_dists="" drift=yes
+  machines_file=$2 mode=all only="" some="" want_dists="" planted="" drift=yes
   . "$1/functions.sh"
   . "$1/read.sh"
   all_machines=$(printf "%s\n" "$conf" | awk "\$1 ~ /^machine\\./ && \$2 == \"name\" { print \$1 }")
