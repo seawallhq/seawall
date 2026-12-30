@@ -72,7 +72,9 @@ export function fixStage(of: StageOf, width: number): readonly Shape[] {
   const up = (to: number) => `M${signed} ${low}L${top} ${high}H${to}`;
   const flat = (from: number, to: number) => `M${from} ${low}H${to}`;
   const down = (from: number) => `M${from} ${high}l${rise} ${rise}`;
-  const hatch = (from: number, to: number) => path(zones, "void between", `M${from} ${high + 6}H${to}V${low - 6}H${from}z`);
+  /** Its left edge follows the way up, or it stands upright. */
+  const hatch = (from: number, to: number, slope = rise - 12) =>
+    path(zones, "void between", `M${from + slope} ${high + 6}H${to}V${low - 6}H${from}z`);
   /** The old state is the ground below the low way. */
   const under = low + wide / 2 + 4;
   const deep = FIX_STAGE_HEIGHT - under;
@@ -128,7 +130,7 @@ export function fixStage(of: StageOf, width: number): readonly Shape[] {
       empty("no", flat(signed, end));
       empty("no", down(turn));
       full("try", up(turn));
-      if (drawing === "undo_failed") hatch(turn + 14, end);
+      if (drawing === "undo_failed") hatch(turn + 14, end, 0);
       break;
     case "undone":
       empty("ok", up(at));

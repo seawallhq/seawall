@@ -1,6 +1,6 @@
 # Open the page
 
-You open the page in your browser, for yourself, with `seawall web`. It shows your servers, what is wrong with them, since when, and what you can do. It also shows the lines of the record, and whether the record is whole. It changes nothing. Check servers, and approve and undo fixes, in the terminal with the commands of [agents.md](agents.md).
+You open the page in your browser, for yourself, with `seawall web`. It shows your servers, what is wrong with them, since when, and what you can do. It also shows the fixes, the lines of the record, and whether the record is whole. It changes nothing. Check servers, and approve and undo fixes, in the terminal with the commands of [agents.md](agents.md).
 
 ## Start the page
 
@@ -86,14 +86,16 @@ One row of the list is always selected, and the keys for a row work on it. No ke
 
 | Key | What it does |
 | --- | --- |
-| J and K, or ↓ and ↑ | Select the next or the previous row. On the screen of a server, go to the next or the previous problem. On the screen of the record, go to the next or the previous line. If there is none, scroll the page |
-| Enter | Open the row. On a line of the record, open its server |
+| J and K, or ↓ and ↑ | Select the next or the previous row. On the screen of a server, go to the next or the previous problem. In the list of fixes, go to the next or the previous fix. On the screen of the record, go to the next or the previous line. If there is none, scroll the page |
+| Enter | Open the row. On a line of the record, open its fix or its server |
 | Space | Open or close peek, a short look at the row beside the list. While peek is open, J and K change the row that it shows |
 | → and ← | Show or hide the problems of a server |
 | Esc | Close what is open. If nothing is open, clear the search and the filter. On older lines of the record, go to the newest ones. On another screen, go back to the row that you came from |
 | / | Search. On another screen, open the command menu |
 | Cmd K or Ctrl K | Open the command menu. Type a server, a problem or an action, and press Enter |
 | F | Filter the list |
+| A | On a fix that waits for you, open "Approve in the terminal" |
+| U | On a fix that you can undo, open "Undo in the terminal" |
 | 1, 2 and 3 | Show 24 hours, 7 days or 30 days |
 | G, then S, F, R or A | Go to Servers, Fixes, Record or Add a server |
 | T | Change between light and dark |
@@ -121,6 +123,8 @@ The top can say "Clean at the last check" while the list says "Not checked". A f
 
 A server that was never checked shows what its first check looks at.
 
+The button at the side opens a fix that waits, runs or has no known end. If there is none, it opens the first problem.
+
 ## Read one problem
 
 The screen of a problem shows what it means and why it matters. Below that, it shows how Seawall knows, what you can do, and which other servers have it.
@@ -140,6 +144,54 @@ A title that starts with one of these words names the good state: `Not known:`, 
 *   The last complete check has no result for this check.
 *   The profile of the server does not have this check, or Seawall has no profile with that name.
 *   The page still reads the older lines of the record.
+
+## Read the fixes
+
+A fix is one change on one server, from its plan to its end. Select "Fixes" at the side to see them. The page cannot approve, decline or undo a fix. It only shows what you can do in the terminal.
+
+The list has these groups, in this order:
+
+| Group | Meaning |
+| --- | --- |
+| Nobody knows the end | The fix started, and the record does not say how it ended. A fix whose undo failed is here too, because the change can still be on the server |
+| Runs now | Seawall makes the change now, or undoes it |
+| Waits for you, or Waits for an approver | The gateway holds the plan, and nobody has approved or declined it |
+| Not known | The record has a plan, and the gateway did not confirm that it still waits |
+| Kept | The change passed its tests and stays. Only the next check says whether the problem is gone |
+| Undone | The server has its old settings again |
+| Declined | An approver decided against the plan. Nothing changed |
+| Ended without a fix | The plan expired, the gateway stopped before it finished the plan, or it no longer has the plan. A fix that is not applied is here too |
+
+The list has every fix of the first four groups, and the newest 100 of the others. The end of the list gives the number of the older ones.
+
+### Read one fix
+
+Select a fix to open it. The drawing at the top has two lines. The lower one is the server without the change, and the upper one is the server with it:
+
+*   The upper line is filled with the color of "Clean" only when the record says that the fix was kept.
+*   A hatched part means that nobody knows the state.
+*   If the fix has a timer, its time stands at the top. The server undoes the change by itself when no proof comes in that time. The drawing does not show how much of the time is over.
+
+The side shows who asked for the fix, who approved it and when it ran, each with its line of the record. For a fix that ran, the page also shows what Seawall tested after the change.
+
+An approver has a button in two cases:
+
+*   **Approve in the terminal.** The plan waits. The page does not show the command or the exact change yet. The terminal shows the whole plan before you sign it.
+*   **Undo in the terminal.** The fix was kept, or its undo failed. The page shows the command that undoes it.
+
+The gateway forgets a kept fix when it starts again. The page then shows a command for root on the server. That command does not go through the gateway, so the record does not learn of the undo. The fix stays "Kept" on the page, and the next check shows the problem again.
+
+### If nobody knows how a fix ended
+
+Open the fix and follow the steps of the page in their order. Seawall allows no other fix on this server until it knows the end.
+
+1.  Run the first command on the server. It says which plans have a saved state there. A saved state holds the old settings of the server.
+    *   `none` means that the server holds no saved state and no timer. This alone does not say how the fix ended.
+    *   If the plan is in the answer, the change can be on the server. If the fix has a timer, look again after the time that the page gives. If the answer still has the plan, an approver undoes the fix.
+2.  If the page names a reason that stopped Seawall, repair it.
+3.  The last command, `seawall fix settle`, looks for the end and writes it into the record. It never applies a fix and never undoes one.
+
+"The record misses its end" is another case. The gateway knows an end, and writing it into the record failed. Find out why, for example a full disk, and repair that first.
 
 ## Find the line of a fact
 
@@ -193,6 +245,8 @@ If a server is not in the scope file, its screen says "Seawall does not know thi
 ## Your role on the page
 
 The page looks for your user in the groups `seawall-operators` and `seawall-approvers`. If your gateway uses other group names, the page says that you have no role. The gateway still gives you your role, because it decides on each request by itself.
+
+Without a role on the page, Seawall does not ask the gateway about a plan. A plan that waits is then in the group "Not known", and a fix that runs is in "Nobody knows the end".
 
 ## Use a browser on another computer
 

@@ -73,6 +73,7 @@ export async function serve(dist, answer, servers = {}, lines = records().comple
   let now = answer;
   let record = lines;
   let checks = 0;
+  let other;
   const waiting = new Set();
   const give = (response) => {
     response.writeHead(200, { ...headers, "Content-Type": "application/json" });
@@ -80,6 +81,11 @@ export async function serve(dist, answer, servers = {}, lines = records().comple
   };
   const server = createServer((request, response) => {
     const { pathname, searchParams } = new URL(request.url, "http://127.0.0.1");
+    if (other !== undefined) {
+      response.writeHead(other, { "Content-Type": "text/html" });
+      response.end("<p>The page of another program</p>");
+      return;
+    }
     if (pathname === "/api/state") {
       if (searchParams.get("since") !== `saved-${turn}`) return give(response);
       waiting.add(response);
@@ -136,6 +142,11 @@ export async function serve(dist, answer, servers = {}, lines = records().comple
     /** The next answers about the record. Without one, the program is silent about it. */
     lines(next) {
       record = next;
+    },
+    /** The program ends, and another one gives this status on the same port. The port is never free in between. */
+    takeOver(status) {
+      other = status;
+      server.closeAllConnections();
     },
     /** How often the page asked for a new check of the record. */
     checks: () => checks,

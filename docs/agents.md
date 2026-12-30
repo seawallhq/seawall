@@ -8,7 +8,7 @@ Then it describes the operations `stop` and `resume`, and the recovery at start.
 Then it describes the commands that send these operations: `seawall fix plan`, `seawall fix approve`, `seawall fix decline`, `seawall fix reverse`, `seawall fix settle`, `seawall stop` and `seawall resume`.
 It describes `seawall fix manual`, which prints a fix as commands for a person.
 It also describes the operation `retest`, the command `seawall retest` that its timer runs, and `seawall uninstall`.
-It describes the command `seawall web`, which asks the gateway only whether a check still runs.
+It describes the command `seawall web`, which asks the gateway only whether a check still runs and what it knows about a plan.
 For the security data of the distributions, it describes the operations `advisories_import` and `advisories_status`, and their commands `seawall advisories import` and `seawall advisories status`.
 It also describes `seawall model statement`, which says what the programs of Seawall can send.
 The operations on check files, `draft_add`, `check_approve` and `check_withdraw`, have no command yet.
@@ -1837,12 +1837,14 @@ seawall web
 
 The command serves the page of Seawall on 127.0.0.1 to the user who runs it.
 The page shows the user, the role (`operator`, `approver` or none), and each server of the scope file with its state.
-It also shows the lines of the record, and whether the record is whole.
-The states and the lines come from the record, which the command reads itself.
+It also shows the fixes, the lines of the record, and whether the record is whole.
+The states, the fixes and the lines come from the record, which the command reads itself.
 Every user who can read the record and the scope file gets them, also without a role.
 The command connects to the gateway socket every 5 seconds, to see whether the gateway answers.
 If the record has a run without an end line, it also sends `status`, but only for a user with a role.
-It sends no other operation, so the page starts no check of a server and changes nothing.
+For such a user, it also sends `plan_show` for each plan that waits or started, and for a kept fix that the page has open.
+One look asks about at most 100 plans.
+It sends no other operation, so the page starts no check of a server, approves and undoes no fix, and changes nothing.
 When a person asks for it, the command reads the whole record again.
 [page.md](page.md) is the guide for a person.
 

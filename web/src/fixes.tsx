@@ -181,7 +181,12 @@ function Do(props: { title: string; children: JSX.Element }) {
   );
 }
 
-const SettleCommand = (props: { server: string }) => <Copy text={`seawall fix settle ${props.server}`} label="Find out how it ended" />;
+const SettleCommand = (props: { server: string }) => (
+  <>
+    <Copy text={`seawall fix settle ${props.server}`} label="Find out how it ended" />
+    <p>It finds out how the fix ended. It never applies a fix, and it never undoes one.</p>
+  </>
+);
 
 /** The steps for a fix whose end nobody knows. No step says which way the server went, before a command showed it. */
 function FindOut(props: { of: FixDetail }) {
@@ -199,15 +204,15 @@ function FindOut(props: { of: FixDetail }) {
         <Do title={`On ${props.of.server}: does it hold a saved state?`}>
           <Copy text="sudo /usr/local/sbin/seawall-helper inspect pending" label="The saved states on the server" />
           <p>
-            "none": the server holds no saved state of a fix.{" "}
-            {props.of.in_scope ? "Go on with the last step, which finds the end." : "The end is still not known."}
+            "none": the server holds no saved state and no timer of a fix.{" "}
+            {props.of.in_scope ? "Go on with the last step, which looks for the end." : "The end is still not known."}
           </p>
           <p>
-            <span class="mono">{props.of.id}</span> is listed: the server still holds its saved state. The fix can be there,
-            confirmed or not
+            <span class="mono">{props.of.id}</span> is listed: the server still holds its saved state, or only its name. The
+            fix can be there, confirmed or not.{" "}
             {props.of.guard_delay
-              ? `, or its timer can still undo it. Look once more after ${delayWords(props.of.guard_delay)}.`
-              : ". It has no timer, so do not wait for one."}
+              ? `Its timer can still undo it, so look once more after ${delayWords(props.of.guard_delay)}.`
+              : "It has no timer, so do not wait for one."}
           </p>
           <Show when={props.of.in_scope}>
             <p>
@@ -217,6 +222,7 @@ function FindOut(props: { of: FixDetail }) {
             </p>
             <Show when={!undoNext()}>
               <UndoCommand id={props.of.id} />
+              <p>When that changes nothing, go on with the last step.</p>
             </Show>
           </Show>
         </Do>
@@ -236,11 +242,10 @@ function FindOut(props: { of: FixDetail }) {
         </Show>
         <Show when={props.of.in_scope}>
           <Do title="Let Seawall find the end">
+            <Show when={props.of.first === "repair"}>
+              <p>Run it after that repair.</p>
+            </Show>
             <SettleCommand server={props.of.server} />
-            <p>
-              {props.of.first === "repair" ? "Run it after that repair. " : ""}It finds out how the fix ended, and changes
-              nothing on the server.
-            </p>
           </Do>
         </Show>
       </ol>
@@ -266,7 +271,6 @@ function Missed(props: { of: FixDetail }) {
         <Show when={props.of.missed?.settle}>
           <h3>Let Seawall find the end</h3>
           <SettleCommand server={props.of.server} />
-          <p>It finds out how the fix ended, and changes nothing on the server.</p>
         </Show>
       </Show>
     </>
@@ -310,7 +314,7 @@ function Text(props: { of: FixDetail }) {
           {state() === "running" ? "What happens on" : "The old settings come back on"} <bdi>{props.of.server}</bdi>
         </h2>
         <p class="say">Seawall writes the end into the record when it is over. This page then shows it.</p>
-        <Show when={props.of.guard_delay}>
+        <Show when={state() === "running" && props.of.guard_delay}>
           <p>If no proof comes, the server goes back by itself. You do not have to do anything.</p>
         </Show>
       </Show>

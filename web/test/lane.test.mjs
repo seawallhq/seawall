@@ -1,13 +1,14 @@
-// The tests of src/lane.ts. Run them from web/, after npm ci: node --test test/lane.test.mjs
+// The tests of the drawings, src/lane.ts and src/fixstage.ts. Run them from web/, after npm ci:
+// node --test test/lane.test.mjs
 //
-// The lanes come from the answers of the program in test/answers/, so the test begins at the record.
+// The lanes and the fixes come from the answers of the program in test/answers/, so the test begins at the record.
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { bundle } from "./bundle.mjs";
-import { saved } from "./serve.mjs";
+import { details, saved } from "./serve.mjs";
 
-const { lane, RANGES, windowOf } = await import(await bundle('export * from "./src/lane";'));
+const { fixStage, lane, RANGES, windowOf } = await import(await bundle('export * from "./src/lane"; export * from "./src/fixstage";'));
 
 const HOUR = 3600;
 const RANGE = Object.fromEntries(RANGES.map(({ label }, range) => [label, range]));
@@ -153,4 +154,25 @@ test("the words of a failure stand beside its bar, or nowhere", () => {
   for (const { name, data } of lanesOf(reach).filter(({ word }) => word !== "check_failed")) {
     assert.deepEqual(texts(data), [], name);
   }
+});
+
+test("the stage of a fix draws no way that the record does not prove", () => {
+  /** What each state can show: the clean color, a way up that was used, and the hatch for "nobody knows". */
+  const PROVEN = { kept: ["clean"], undone: ["used"], undoing: ["used"], undo_failed: ["used", "not known"] };
+  for (const state of ["unknown", "open", "missed", "maybe_waits", "not_applied"]) PROVEN[state] = ["not known"];
+  const seen = new Set();
+  for (const fix of Object.values(details("fixes"))) {
+    seen.add(fix.state);
+    for (const width of [340, 1160]) {
+      const has = (c) => fixStage(fix, width).some((shape) => shape.is === "path" && c.test(shape.c));
+      const shown = [
+        ["clean", has(/^(f[ei] ok|sure|knob ok|arrow ok)/)],
+        ["used", has(/^f[ei] try/)],
+        ["not known", has(/^void/)],
+      ];
+      const names = shown.filter(([, there]) => there).map(([name]) => name);
+      assert.deepEqual(names, PROVEN[fix.state] ?? [], `${fix.state}, ${width} pixels`);
+    }
+  }
+  assert.equal(seen.size, 15);
 });

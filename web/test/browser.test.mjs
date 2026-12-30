@@ -362,8 +362,8 @@ test("200 servers stay in the limit, and a change draws one row", { skip }, asyn
 });
 
 test("a broken record takes every state off the page", { skip }, async (t) => {
-  const answer = saved("cases");
-  const servers = details("cases");
+  const answer = { ...saved("cases"), fixes: saved("fixes").fixes };
+  const servers = { ...details("cases"), ...details("fixes") };
   // After a kept fix, a problem can begin at the end line of a run.
   servers["web-01"].problems[0].since.run_end = true;
   const { complete, broken: lines, broken_not_now, lost } = records();
@@ -372,7 +372,7 @@ test("a broken record takes every state off the page", { skip }, async (t) => {
   const broken = { ...saved("broken"), names: answer.names, all: false };
   await page.locator(".lane-place path").first().waitFor({ state: "attached" });
   // The screens of one server and of one problem lose their state too, and get it back.
-  const states = /\bclean\b|not as expected|not checked|check failed|problem|passed|accepts|\d\d:\d\d/i;
+  const states = /\bclean\b|not as expected|not checked|check failed|problem|passed|accepts|kept|undone|\d\d:\d\d/i;
   // Before that, a title that says the good state has a word before it, and each time has its own line.
   const screens = {
     "#/server/web-01": [
@@ -381,18 +381,21 @@ test("a broken record takes every state off the page", { skip }, async (t) => {
       /since \d+ Dec\s+run that ended at line 797, to line 3,829/,
     ],
     "#/problem/web-01/ssh-password-login": [/log-01 Since \d+ Dec, \d\d:41\. lines 38 to 3,172/],
+    "#/fixes": [],
+    "#/fix/p0000000000000001": [],
   };
+  const screen = page.locator(".two, .fixes .row").first();
   for (const [place, said] of Object.entries(screens)) {
     await page.evaluate((place) => void (location.hash = place), place);
-    await page.locator(".two").waitFor();
-    const text = await page.locator(".col").innerText();
+    await screen.waitFor();
+    const text = said.length > 0 ? await page.locator(".col").innerText() : "";
     for (const words of said) assert.ok(typeof words === "string" ? text.includes(words) : words.test(text), `${words} in ${text}`);
     server.send(broken);
     await page.locator(".strip.bad").waitFor();
     assert.doesNotMatch(await page.locator("main").innerText(), states, place);
-    assert.equal(await page.locator(".stage, .two, .seg").count(), 0, place);
+    assert.equal(await page.locator(".stage, .two, .seg, .fixes .row").count(), 0, place);
     server.send(answer);
-    await page.locator(".two").waitFor();
+    await screen.waitFor();
   }
   // The record itself shows the lines before the break, and none of them says how a server is.
   await page.evaluate(() => void (location.hash = "#/record"));
@@ -461,6 +464,111 @@ test("a broken record takes every state off the page", { skip }, async (t) => {
   assert.deepEqual(await page.locator(".row b").count(), answer.names.length);
   assert.equal(await page.locator(".row time").allTextContents().then((times) => times.join("")), "");
   assert.deepEqual(faults, []);
+});
+
+/** Goes to an address of the page, as a link does. */
+const goTo = (page, hash) => page.evaluate((hash) => void (location.hash = hash), hash);
+
+test("each fix says what a person can do, and never how to approve", { skip }, async (t) => {
+  const answer = saved("fixes");
+  const all = details("fixes");
+  // Nobody knows about the undo of the last one yet.
+  const id = "p-not-known";
+  all[id] = { ...all["p0000000000000001"], id, undo: "not_known" };
+  const rows = [...answer.fixes.rows, all[id]];
+  const { page, server, faults } = await open(t, { ...answer, fixes: { rows, older: 0 } }, all);
+  const press = async (...keys) => {
+    for (const key of keys) await page.keyboard.press(key);
+  };
+  const commands = () => page.locator(".fix .cmd pre").allTextContents();
+  const pending = "sudo /usr/local/sbin/seawall-helper inspect pending";
+  /** The commands on the screen, the key of the panel, and its commands. */
+  const expected = ({ id, server, state, in_scope, undo }) => {
+    const reverse = `seawall fix reverse ${id}`;
+    const settle = `seawall fix settle ${server}`;
+    if (state === "unknown" || state === "open") return [in_scope ? [pending, reverse, settle] : [pending]];
+    if (state === "missed") return [[reverse, settle]];
+    if (state === "waiting") return [[], "a", []];
+    if (state !== "kept" && state !== "undo_failed") return [[]];
+    const root = `sudo /usr/local/sbin/seawall-helper reverse ${id}`;
+    return [[], "u", { held: [reverse], lost: [root], not_known: [] }[undo]];
+  };
+  for (const { id } of rows) {
+    const of = all[id];
+    const name = `${id}, ${of.state}`;
+    await goTo(page, `#/fix/${id}`);
+    await page.locator(".fix .mono", { hasText: id }).first().waitFor();
+    const [own, key, inside] = expected(of);
+    assert.deepEqual(await commands(), own, name);
+    await press("a", "u");
+    assert.equal(await page.locator(".panel").count(), key ? 1 : 0, name);
+    if (key) {
+      const title = key === "a" ? "Approve in the terminal" : "Undo in the terminal";
+      assert.equal(await focused(page), "h2", name);
+      assert.equal(await page.locator(".panel h2").textContent(), title, name);
+      assert.deepEqual(await commands(), [...own, ...inside], name);
+    }
+    assert.doesNotMatch(await page.locator("body").innerText(), /fix approve/, name);
+    if (key) {
+      await press("Escape");
+      assert.equal(await page.locator(".panel").count(), 0, name);
+      assert.equal(await page.evaluate(() => document.activeElement.matches(".opens")), true, name);
+    }
+  }
+  const { reason } = all["p0000000000000005"].declined;
+  await goTo(page, "#/fix/p0000000000000005");
+  await page.locator(".col bdi", { hasText: reason }).waitFor();
+  assert.equal(await page.locator("main bdi *, main img, main script").count(), 0);
+
+  // The way back ends on the same row, and J goes on from there.
+  await press("Escape");
+  const inFocus = () => page.evaluate(() => document.activeElement.hash);
+  await page.waitForFunction(() => document.activeElement.matches(".fix-row"));
+  assert.equal(await inFocus(), "#/fix/p0000000000000005");
+  const links = await page.locator(".fix-row").evaluateAll((links) => links.map(({ hash }) => hash));
+  await press("j");
+  assert.equal(await inFocus(), links[links.indexOf("#/fix/p0000000000000005") + 1]);
+
+  // News about an open panel: it stays with its button, and goes with it.
+  const fix = { ...all["p0000000000000001"] };
+  all[fix.id] = fix;
+  const news = (changed) => {
+    Object.assign(fix, changed);
+    server.send({ ...answer, fixes: { rows: answer.fixes.rows.map((row) => (row.id === fix.id ? { ...row, ...changed } : row)), older: 0 } });
+  };
+  await goTo(page, `#/fix/${fix.id}`);
+  await page.locator(".opens").waitFor();
+  await press("u", "Tab");
+  assert.equal(await page.evaluate(() => document.activeElement.ariaLabel), "Close");
+  news({ undo: "lost" });
+  await page.locator(".panel .cmd", { hasText: "seawall-helper reverse" }).waitFor();
+  assert.equal(await page.evaluate(() => document.activeElement.ariaLabel), "Close");
+  news({ state: "undone", group: "undone", undo: null });
+  await page.locator('.state-word[role="status"]', { hasText: "Undone" }).waitFor();
+  assert.deepEqual([await page.locator(".panel").count(), await focused(page)], [0, "h1"]);
+  assert.deepEqual(faults, []);
+});
+
+test("another program on the port gets no old state on the page", { skip }, async (t) => {
+  const answer = saved("fixes");
+  // It refuses the key, or it answers with a page of its own.
+  for (const [status, text] of [[403, "This session is over."], [200, "Seawall gives no answer"]]) {
+    for (const hash of ["#/fixes", "#/fix/p0000000000000001"]) {
+      const { page, server } = await open(t, answer, details("fixes"));
+      await goTo(page, hash);
+      if (hash === "#/fixes") await page.locator(".fix-row").first().waitFor();
+      else {
+        await page.locator(".opens").waitFor();
+        await page.keyboard.press("u");
+        await page.locator(".panel .cmd").waitFor();
+      }
+      server.takeOver(status);
+      await page.locator("main .empty", { hasText: text }).waitFor();
+      const name = `${status} on ${hash}`;
+      assert.equal(await page.locator(".row, .stage, .two, .panel, .cmd, .state-word").count(), 0, name);
+      assert.doesNotMatch(await page.locator("body").innerText(), /log-01|kept|undone|another program/i, name);
+    }
+  }
 });
 
 test("each server that Seawall cannot judge says why, and is not counted as clean", { skip }, async (t) => {
