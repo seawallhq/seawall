@@ -354,7 +354,7 @@ On such a machine, skip the three steps that install the units and start a downl
         --from-file ubuntu-26.04=/srv/seawall-feeds/osv-all.tar.xz'
     ```
 
-    The `umask` lets the gateway read the new files.
+    The `umask` lets the gateway read the new files. This run does not have the limits of `seawall-fetch.service`. If an attacker takes over the program through a copied file, the program can read the scope file and connect to the gateway, which refuses its requests. The program cannot read a key or the record.
 
 4.  As an operator, run `seawall advisories import`, then `seawall advisories status`.
 

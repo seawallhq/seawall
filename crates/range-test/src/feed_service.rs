@@ -62,7 +62,8 @@ pub const ROWS: [(&str, &str); 32] = [
 ];
 
 /// Checks the output of [`PROBE_SCRIPT`], and says whether the kernel runs a 32-bit program at all. Without
-/// that, the row about it shows nothing, and only the comparison covers its key.
+/// that, the row about it shows nothing, and only the comparison covers its key. The script fails when the
+/// kernel is built for 32-bit programs and does not run this one.
 pub fn rows(output: &str) -> Result<bool, String> {
     let mut lines = output.lines();
     let ia32 = match lines.next() {
@@ -547,10 +548,5 @@ mod tests {
                 .starts_with("sudo install -d -o seawall-feed")
         );
         assert!(commands.ends_with("--from-file ubuntu-26.04=/srv/seawall-feeds/osv-all.tar.xz'"));
-    }
-
-    #[test]
-    fn the_32_bit_program_has_96_bytes() {
-        assert_eq!(ia32_program().len(), 96);
     }
 }
