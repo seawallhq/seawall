@@ -102,25 +102,44 @@ firewall_applied() {
   : >"/var/lib/seawall-pending/firewall/$plan"
   chown -R "$account:$account" "$state" "/var/lib/seawall-pending/firewall/$plan"
 }
-# gone <kind> <place>: the undo goes to its end. systemd does not wait for the service of the timer.
+# gone <kind> <place>: the undo goes to its end. systemd does not wait for the service of the timer. The name
+# goes after the state, and while it is there, a reverse of this plan id goes to the service of its kind.
 gone() {
   tries=0
-  while [ -e "/var/lib/seawall-target/$1/$plan" ]; do
+  while [ -e "/var/lib/seawall-target/$1/$plan" ] || [ -e "/var/lib/seawall-pending/$1/$plan" ]; do
     tries=$((tries + 1))
     [ "$tries" -le 60 ] || { echo "$1 $2 left the state"; exit 1; }
     sleep 0.5
   done
 }
+# ask_reverse: the front gives up when the service says nothing for 10 seconds. After 5 seconds, the console of
+# the machine gets what waits in the kernel, because nothing shows that later. systemd itself can be one of them.
+ask_reverse() {
+  {
+    sleep 5
+    {
+      echo "reach.sh: a reverse takes 5 seconds"
+      ps -eo pid,stat,wchan:30,args | awk '$2 ~ /^D/ || /seawall-helper|sd-executor/ { print substr($0, 1, 150) }'
+      grep -v -e el0 -e entry_SYSCALL /proc/1/stack || true
+      cat /proc/pressure/io || true
+    } 2>&1 | head -n 30 >/dev/console
+  } >/dev/null 2>&1 &
+  watcher=$!
+  code=0
+  runuser -u seawall-write -- /usr/local/sbin/seawall-helper ask reverse "$plan" || code=$?
+  kill "$watcher" 2>/dev/null || true
+  return "$code"
+}
 applied
 waiting
-runuser -u seawall-write -- /usr/local/sbin/seawall-helper ask reverse "$plan"
+ask_reverse
 gone ssh fix
 applied
 waiting
 systemctl start "seawall-undo-ssh@$plan.service"
 gone ssh undo
 firewall_applied
-runuser -u seawall-write -- /usr/local/sbin/seawall-helper ask reverse "$plan"
+ask_reverse
 gone firewall fix
 firewall_applied
 systemctl start "seawall-undo-firewall@$plan.service"

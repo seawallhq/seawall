@@ -926,6 +926,30 @@ mod tests {
         }
     }
 
+    /// The fault: `reach.sh` goes on while an undo still has its name, so the next reverse of the plan id
+    /// goes to the service of the other kind.
+    #[test]
+    fn the_wait_for_an_undo_ends_after_its_name_is_gone() {
+        let (_, rest) = REACH_SCRIPT.split_once("\ngone() {\n").unwrap();
+        let (body, _) = rest.split_once("\n}\n").unwrap();
+        let dir = std::env::temp_dir().join(format!("seawall-gone-{}", std::process::id()));
+        let name = dir.join("seawall-pending/ssh/p1");
+        std::fs::create_dir_all(name.parent().unwrap()).unwrap();
+        std::fs::write(&name, "").unwrap();
+        let body = body.replace("/var/lib", dir.to_str().unwrap());
+        let script =
+            format!("plan=p1\nsleep() {{ rm \"$0\"; }}\ngone() {{\n{body}\n}}\ngone ssh undo");
+        let out = std::process::Command::new("/bin/sh")
+            .args(["-c", &script])
+            .arg(&name)
+            .output()
+            .unwrap();
+        let left = name.exists();
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(out.status.success(), "{out:?}");
+        assert!(!left, "gone ended before the name was gone");
+    }
+
     /// The fault: a fact without a comparison, or a planted file whose value nothing reads.
     #[test]
     fn the_batch_has_every_fact() {
