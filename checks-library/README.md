@@ -616,7 +616,7 @@ The checks of [ssh.toml](ssh.toml) have their explanations. [explanation-missing
 
 ## Mapping files
 
-A mapping file lists every rule of one version of a benchmark, a DISA STIG or a CIS Benchmark, by its identifier. For each rule it gives a status, the checks that cover it and a note in Seawall's own words. It holds no text of the benchmark. The files go into the folder `checks-library/mapping/`. The library has no mapping file yet, so the folder does not exist.
+A mapping file lists every rule of one version of a benchmark, a DISA STIG or a CIS Benchmark, by its identifier. For each rule it gives a status, the checks that cover it and a note in Seawall's own words. It holds no text of the benchmark. The files are in the folder `checks-library/mapping/`. The library has one, [stig-ubuntu-24.04-v1r7.toml](mapping/stig-ubuntu-24.04-v1r7.toml), for the DISA STIG of Ubuntu 24.04. Each of its rules is still `unreviewed`.
 
 A check that no mapping lists can say why in its area file:
 
@@ -733,7 +733,7 @@ What the range plants on each machine is in [range/README.md](../range/README.md
 
 ## Test
 
-`crates/checks/tests/library_tests.rs` loads the area files of this folder and holds the checks of each profile. The files `crates/checks/tests/facts_*.rs` hold each check to its expected states. `crates/checks/tests/plant_tests.rs` evaluates each check on the values of its plant. `crates/checks/tests/mapping_tests.rs` compares the mapping files and `cis-pending.txt` with the checks. `crates/checks/tests/explanation_tests.rs` checks the wording of the explanations and the list of the missing ones. `crates/checks/tests/outside_library_tests.rs` checks the files of `outside/` against the design. `crates/checks/tests/nuclei_templates.rs` checks the nuclei template set. Run them from the repository root:
+`crates/checks/tests/library_tests.rs` loads the area files of this folder and holds the checks of each profile. The files `crates/checks/tests/facts_*.rs` hold each check to its expected states. `crates/checks/tests/plant_tests.rs` evaluates each check on the values of its plant. `crates/checks/tests/mapping_tests.rs` compares the mapping files and `cis-pending.txt` with the checks. It also compares the STIG rule numbers of the catalogue with the STIG mapping. `crates/checks/tests/explanation_tests.rs` checks the wording of the explanations and the list of the missing ones. `crates/checks/tests/outside_library_tests.rs` checks the files of `outside/` against the design. `crates/checks/tests/nuclei_templates.rs` checks the nuclei template set. Run them from the repository root:
 
 ```sh
 cargo test -p checks --locked

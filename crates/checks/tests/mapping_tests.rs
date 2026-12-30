@@ -4,7 +4,8 @@
 //! The rules run on the embedded mappings with the built-in library, and on the fixtures in
 //! tests/fixtures/mapping/. The trace rule, [`trace_problems`], runs on the fixtures only: it is not
 //! on yet for the built-in library. The list of the checks that wait for CIS, [`list_problems`], is
-//! compared with the ids of the rows of the catalogue. No test reads a benchmark number from there.
+//! compared with the ids of the rows of the catalogue. One test compares the STIG rule numbers of the
+//! catalogue with the mapping of the version that it names. No test reads a CIS number from there.
 
 use std::collections::BTreeSet;
 use std::fs;
@@ -1101,5 +1102,51 @@ fn the_built_in_mappings_hold() {
     assert_eq!(
         embedded, on_disk,
         "run cargo clean -p checks when the folder changed during a build"
+    );
+}
+
+/// The catalogue says which rules the checks serve and which rules no check names. So together it
+/// names every rule of the STIG version that its "How to read a row" gives, and no other one.
+#[test]
+fn the_catalogue_names_the_rules_of_its_stig() {
+    let path =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/designs/check_library_catalogue.md");
+    let text = fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+    let version = text
+        .lines()
+        .find_map(|line| line.strip_prefix("*   **STIG.** "))
+        .and_then(|line| line.split_once("Ubuntu 24.04 LTS STIG, "))
+        .and_then(|(_, rest)| rest.split_once(','))
+        .map(|(version, _)| version)
+        .expect("How to read a row gives the version of the STIG");
+
+    let mappings = mapping::built_in().unwrap_or_else(|e| panic!("{e}"));
+    let mapping = mappings
+        .iter()
+        .find(|m| {
+            matches!(m.publisher, Publisher::Stig { .. })
+                && m.distribution == "ubuntu 24.04"
+                && m.version == version
+        })
+        .unwrap_or_else(|| panic!("no built-in STIG mapping of ubuntu 24.04 has {version}"));
+    let in_mapping: BTreeSet<&str> = mapping.items.iter().map(|i| i.id.as_str()).collect();
+
+    let prefix = "UBTU-24-";
+    let in_catalogue: BTreeSet<&str> = text
+        .match_indices(prefix)
+        .map(|(start, _)| {
+            let id = &text[start..];
+            let end = id[prefix.len()..]
+                .find(|c: char| !c.is_ascii_alphanumeric())
+                .map_or(id.len(), |n| prefix.len() + n);
+            &id[..end]
+        })
+        .collect();
+
+    let differ: Vec<&&str> = in_mapping.symmetric_difference(&in_catalogue).collect();
+    assert!(
+        differ.is_empty(),
+        "only in one of {} and the catalogue: {differ:?}",
+        mapping.short
     );
 }
