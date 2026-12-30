@@ -139,7 +139,7 @@ gateway full-check clean-target host-key helper-checksum helper-fails detect def
 setup setup
 feed-service feed-service
 helper guard-reverse state-kinds way-in check-service refused-forced hardware-keys-only
-restarts firewall-persist firewall-reload by-hand way-in-cut way-in-old
+restarts firewall-persist firewall-reads firewall-reload-idle firewall-reload-busy firewall-load-tables by-hand way-in-cut way-in-old
 aarch64
 domain'
 # The cases of each part: end
