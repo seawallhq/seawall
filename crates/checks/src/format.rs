@@ -8,7 +8,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 use protocol::args::{valid_addresses, valid_check_id, valid_distribution};
-use protocol::facts::Fact;
+use protocol::facts::{Fact, ValueForm, scan_class_form};
 use protocol::release::release_of;
 use protocol::steps::StepType;
 use protocol::tables::{ACCOUNTS, NEVER_LOCKED, PAM_ARGUMENTS, PamArgument};
@@ -104,6 +104,9 @@ pub enum FormatError {
     /// `module_line` is on a read that no PAM module can set by an argument that the helper prints,
     /// or it is not a service of `pam_stack`.
     BadModuleLine(String),
+    /// `scan_class` is missing in a read of `scan`, stands in a read of another fact, or is not a class
+    /// of `scan`.
+    BadScanClass(String),
     /// `combine` is not `any`, `all` or `first-and-any`, or `first-and-any` has only one read.
     BadCombine(String),
     /// `retest` is not `findings` or `always`.
@@ -149,6 +152,7 @@ impl fmt::Display for FormatError {
             | Self::BadComparison(m)
             | Self::BadUnsetIs(m)
             | Self::BadModuleLine(m)
+            | Self::BadScanClass(m)
             | Self::BadCombine(m)
             | Self::BadRetest(m)
             | Self::BadRequires(m)
@@ -233,6 +237,7 @@ struct RawRead {
     finding_when: toml::Value,
     unset_is: Option<String>,
     module_line: Option<String>,
+    scan_class: Option<String>,
     finding_when_by_distribution: Option<toml::Table>,
     unset_is_by_distribution: Option<BTreeMap<String, String>>,
 }
@@ -594,10 +599,23 @@ fn parse_reads(
             format_args!("needs 1 to {MAX_READS} reads, not {}", raw.len()),
         )));
     }
-    raw.into_iter()
+    let reads = raw
+        .into_iter()
         .enumerate()
         .map(|(i, read)| parse_read(at, &format!("read[{i}]"), distributions, read))
-        .collect()
+        .collect::<Result<Vec<Read>, _>>()?;
+    // The record has one entry for the read, and that entry tells of one class.
+    if reads
+        .iter()
+        .filter(|read| read.scan_class.is_some())
+        .count()
+        > 1
+    {
+        return Err(FormatError::BadReads(
+            at.key("read", "a check reads scan at most once"),
+        ));
+    }
+    Ok(reads)
 }
 
 /// The explanation of a check: `problem`, `means` and `why` together, or none of the four keys. Each
@@ -693,10 +711,11 @@ fn parse_read(
     let argument_key = format!("{key}.argument");
     let words: Vec<String> = match raw.argument {
         None if fact.reads_alone() => Vec::new(),
-        Some(_) if fact.arguments().is_empty() => {
+        // The excluded paths belong to a target: `scan_exclude` of the scope file.
+        Some(_) if fact.arguments().is_empty() || fact == Fact::Scan => {
             return Err(FormatError::BadArgument(at.key(
                 &argument_key,
-                format_args!("{} takes no argument", fact.name()),
+                format_args!("{} takes no argument in a check", fact.name()),
             )));
         }
         None => {
@@ -716,10 +735,13 @@ fn parse_read(
             words.into_iter().map(str::to_string).collect()
         }
     };
+    let (scan_class, form) = parse_scan_class(at, key, fact, raw.scan_class)?;
     let comparison = |name: &str, value: &toml::Value| {
         let comparison =
             Comparison::parse(value).map_err(|e| FormatError::BadComparison(at.key(name, e)))?;
-        if !comparison.fits(fact.value_form()) {
+        // A scan that is cut can prove a line, never that there is none.
+        let fits_scan = matches!(comparison, Comparison::NotEmpty | Comparison::AnyLine(_));
+        if !comparison.fits(&form) || (scan_class.is_some() && !fits_scan) {
             return Err(FormatError::BadComparison(at.key(
                 name,
                 format_args!(
@@ -792,7 +814,29 @@ fn parse_read(
         unset_is_finding,
         unset_by_distribution,
         module_line,
+        scan_class,
     })
+}
+
+/// The class of a read of `scan`, which needs one, and the form of the values that the read compares.
+fn parse_scan_class(
+    at: &At<'_>,
+    key: &str,
+    fact: Fact,
+    class: Option<String>,
+) -> Result<(Option<String>, ValueForm), FormatError> {
+    let refused = |detail: String| {
+        let key = format!("{key}.scan_class");
+        Err(FormatError::BadScanClass(at.key(&key, detail)))
+    };
+    let form = class.as_deref().and_then(scan_class_form);
+    match (fact == Fact::Scan, class, form) {
+        (true, Some(class), Some(form)) => Ok((Some(class), form)),
+        (true, Some(class), None) => refused(format!("{class:?} is not a class of scan")),
+        (true, None, _) => refused("scan needs a class".to_string()),
+        (false, Some(_), _) => refused(format!("{} has no classes", fact.name())),
+        (false, None, _) => Ok((None, *fact.value_form())),
+    }
 }
 
 /// Whether an unset value is a finding: `finding` or `clean`, at `key`.

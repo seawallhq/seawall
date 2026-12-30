@@ -73,8 +73,10 @@ struct CheckHost<'a> {
     /// The machine as this account sees it.
     own: &'a dyn Host,
     ask: Ask<'a>,
-    /// When the last inner call must be over.
-    end: Instant,
+    /// The start of the call.
+    start: Instant,
+    /// How long after the start the inner calls of this fact must be over.
+    limit: Cell<Duration>,
     /// The closed folders of this fact, by their ids.
     folders: RefCell<HashMap<&'static str, Listing>>,
     /// The first reason of an inner service for this fact.
@@ -86,14 +88,16 @@ impl<'a> CheckHost<'a> {
         Self {
             own,
             ask,
-            end: own.instant() + Duration::from_secs(DEADLINE_SECONDS),
+            start: own.instant(),
+            limit: Cell::new(Duration::from_secs(DEADLINE_SECONDS)),
             folders: RefCell::new(HashMap::new()),
             trouble: RefCell::new(None),
         }
     }
 
     fn left(&self) -> Duration {
-        self.end.saturating_duration_since(self.own.instant())
+        let passed = self.own.instant().saturating_duration_since(self.start);
+        self.limit.get().saturating_sub(passed)
     }
 
     /// Asks the service that gives out a closed file or folder. The reason of a failure goes into the
@@ -262,6 +266,10 @@ impl Host for CheckHost<'_> {
                 Err(Cannot::new(why.strip_prefix(&start).unwrap_or(&why)))
             }
         })
+    }
+
+    fn set_limit(&self, limit: Duration) {
+        self.limit.set(limit);
     }
 
     fn trouble(&self) -> Option<String> {
@@ -457,6 +465,7 @@ impl Host for CheckHost<'_> {
 
 #[cfg(test)]
 mod tests {
+    use protocol::batch;
     use protocol::tables::ROOT_FACTS;
     use rustix::fs::FileType;
 
@@ -916,7 +925,7 @@ mod tests {
             Err("late".to_string())
         };
         let host = CheckHost::new(&own, &ask);
-        for passed in [0, 275, 400] {
+        for passed in [0, 395, 400] {
             own.clock.set(Duration::from_secs(passed));
             assert!(read(&host, Fact::Pending, "").is_err());
             for (fact, word) in [
@@ -933,5 +942,50 @@ mod tests {
             *waits.borrow(),
             [[all, 10, 10, all, all], [5; 5], [0; 5]].concat()
         );
+    }
+
+    /// The fault: a fact that hangs before a scan takes the time of the scan, and every check of a scan
+    /// is without a result. The inner service here uses all the time that it gets.
+    #[test]
+    fn a_fact_that_hangs_leaves_the_scan_its_time() {
+        const RULES: &str = "text";
+        let all = DEADLINE_SECONDS;
+        let firewall = || entry(Fact::FirewallInput, None);
+        let scan = || entry(Fact::Scan, Some("/srv"));
+        for (entries, waited, statuses) in [
+            // The scan can take 240 seconds, and the second fact did not start.
+            (
+                vec![firewall(), firewall(), scan()],
+                vec![(RULES, 120), ("inspect scan /srv", 280)],
+                "1 skipped 1",
+            ),
+            // A fact after the last scan has all the time of the batch, as in a batch without a scan.
+            (
+                vec![scan(), firewall()],
+                vec![("inspect scan /srv", all)],
+                "1 skipped",
+            ),
+            (
+                vec![firewall(), firewall()],
+                vec![(RULES, all)],
+                "1 skipped",
+            ),
+        ] {
+            let own = Fake::new();
+            let waits = RefCell::new(Vec::new());
+            let ask = |_: Service, words: &[&str], wait: Duration| {
+                waits.borrow_mut().push((words.join(" "), wait.as_secs()));
+                own.clock.set(own.clock.get() + wait);
+                Err("late".to_string())
+            };
+            let mut out = Vec::new();
+            let host = CheckHost::new(&own, &ask);
+            batch_on(&host, &entries, &mut out, || own.instant()).unwrap();
+            let got = batch::parse_output(&out).unwrap();
+            let got: Vec<&str> = got.iter().map(|entry| entry.status.word()).collect();
+            assert_eq!(got.join(" "), statuses);
+            let waited = waited.iter().map(|(call, s)| (call.to_string(), *s));
+            assert_eq!(*waits.borrow(), waited.collect::<Vec<_>>());
+        }
     }
 }

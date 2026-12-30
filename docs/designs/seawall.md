@@ -250,7 +250,8 @@ The helper has six modes:
     A fact's argument forms never change, and a new form needs a new fact name, so a previous helper that has `inspect batch` never refuses a whole batch for an argument that a later helper accepts.
     A helper from before `inspect batch` refuses the whole call with exit 64 and `seawall-helper: unknown fact`, and the caller then reads each fact with its own `inspect` call.
     The helper then reads the facts in order and prints, for each, a header line `#seawall <index> <status> <length>`, that many bytes and a line feed.
-    The status is `0`, `1` or `64`, as for a single `inspect`, or `skipped` for an entry not started within 280 seconds of the checks.
+    The status is `0`, `1` or `64`, as for a single `inspect`, or `skipped` for an entry not started within 400 seconds of the checks, or within 120 seconds when a `scan` comes after it.
+    The helper sends each entry before it starts the next one.
     The bytes are the value or the stderr line of a single `inspect`, without its line feed.
     It changes nothing, as `inspect` does.
     [check_library.md](check_library.md), "Batched reads", gives the reasons.
@@ -310,7 +311,7 @@ The service of the account fix runs as root, the one of the SSH fix as root with
     So the gateway takes a cut answer for `helper_failed` and the executor for `no_result`, never for a result.
 *   The service runs a whole request to its end, also when the connection breaks.
     It runs nothing for a request that is not whole after 10 seconds or is over a limit.
-*   systemd ends an instance after 5 minutes and takes at most 16 calls at a time on `check.sock`, 64 on each of the four sockets behind it and 8 on each fix socket.
+*   systemd ends an instance after 5 minutes, and one of the check service after 440 seconds, and takes at most 16 calls at a time on `check.sock`, 64 on each of the four sockets behind it and 8 on each fix socket.
     systemd counts a call until its service has ended, so the inner sockets need more room than the 16 calls that can run.
     No number of connections closes a socket for good (`TriggerLimitIntervalSec=0`).
 *   Each call leaves a `call` line and an `exit` line in the journal, with the uid and the words.
@@ -508,8 +509,8 @@ seawall-read -> check.sock -> seawall-check@       user seawall-check, no capabi
     A difference gives `sandbox_missing: <what>` and exit 1.
 *   An inner call uses the frames of the way in.
     An answer with no last frame makes the fact unreadable.
-    A call that reads a file or a folder gets at most 10 seconds, and every inner call ends with the 280 seconds of the batch.
-    So an `sshd` or an `nft` that hangs can use up the batch: its fact is then unreadable, and the facts after it are skipped.
+    A call that reads a file or a folder gets at most 10 seconds, and every inner call ends with the 400 seconds of the batch, or with 120 seconds when a `scan` comes after its fact.
+    So an `sshd` or an `nft` that hangs can use up that time: its fact is then unreadable, and the facts after it are skipped, except the `scan`.
     An answer has at most 4 MiB, and one of the firewall reader at most 64 MiB.
 *   `seawall-helper inspect` as root uses none of these services.
     The range case `check-service` compares its values with those of the check service, and runs an attack program in each service, also in those of the SSH fix and the firewall fix, against the table of [docs/threat-model.md](../threat-model.md).
@@ -871,6 +872,7 @@ A failed read is `check_failed` with the reason `read_failed`, a read that ended
 `boot-os-supported` adds two reasons of `check_failed`: `release_unknown` for a Debian or Ubuntu release that its table does not have, and `clock_too_early` when the day of the tool's machine is before the day on which the table was read.
 A read whose fact, or the id in its argument, the helper on the target does not know fails with `helper_too_old`.
 A check whose failed reads all have that reason, and that is not a finding, is `not_checked` with `helper_too_old`.
+So is a check whose `scan` is not whole, with `scan_incomplete` ([check_library.md](check_library.md), "The scan").
 A target whose `os_release` read failed, or gave a value of another form, has no known distribution: each check is `check_failed` with `no_distribution`.
 A check whose required check (`requires`) is not `clean` is `not_checked` with `requirement_not_met`.
 A finding has items: one for each account, port, package or unit of the finding.
@@ -1093,6 +1095,7 @@ The other built-in checks are in [check_library_catalogue.md](check_library_cata
 *   **Scope file.** The scope file is TOML of at most 1 MiB, with a list of `[[target]]` tables, an optional list of `[[domain]]` tables and no other key.
     [domain_assessment.md](domain_assessment.md), "Scope file", gives the rules of a `[[domain]]` table, and `domain_add`, `domain_prove`, `discover` and `domain_daily` read the domains.
     Each target has `name` (`^[a-z0-9][a-z0-9.-]{0,62}$`), `host` (a DNS name or an IP address), `port` (default 22) and `host_key`, one OpenSSH public key line of type `ssh-ed25519`.
+    The optional `scan_exclude` lists 0 to 16 absolute paths that the `scan` of the target leaves out ([check_library.md](check_library.md), "The scan").
     An unknown key, a duplicate name, a bad value or another host-key type makes the whole file invalid.
 *   **`scope_check`.** `{"op":"scope_check"}` checks every target of the scope file, one after the other in file order, and `{"op":"scope_check","target":"<name>"}` checks one.
     A `target` that is not a string is `malformed_request`.
@@ -1128,8 +1131,9 @@ The other built-in checks are in [check_library_catalogue.md](check_library_cata
         A line without the field does not say whether the target answered.
         A socket that cannot be reached makes the helper exit 1, which the record shows as `cannot_read` with the path of the socket.
         An answer that is cut makes it exit 4, which is `helper_failed`.
+        In a batch, the entries that came through whole keep their results.
         So is the exit 127 of the login shell when the helper is missing.
-        The state of a check adds its own reasons, given in "Check files": `read_failed`, `cannot_tell`, `deadline`, `unexpected_value`, `no_distribution`, `release_unknown` and `clock_too_early` for `check_failed`, and `requirement_not_met` and `helper_too_old` for `not_checked`.
+        The state of a check adds its own reasons, given in "Check files": `read_failed`, `cannot_tell`, `deadline`, `unexpected_value`, `no_distribution`, `release_unknown`, `clock_too_early` and, for a `scan`, `owner_lookup_failed` for `check_failed`, and `requirement_not_met`, `helper_too_old` and `scan_incomplete` for `not_checked`.
         A one-line value that the fact does not allow is `unexpected_value`, not `helper_failed`.
     *   When a record write fails, the response is `record_failed`, and the remaining targets are not checked.
 *   **`check`.** `{"op":"check"}` starts a run of the checks against every target of the scope file, one after the other in file order, and `{"op":"check","target":"<name>"}` against one.
@@ -1145,7 +1149,7 @@ The other built-in checks are in [check_library_catalogue.md](check_library_cata
         One key and one runtime serve the whole run, and the SSH calls run with no record lock held.
         A scope file with no target writes `started` and `complete` at once.
     *   Each target gets one connection and one `inspect batch` call ("The helper"), which ends at the target's deadline: `check_deadline_seconds` of the configuration file, 900 by default, from the start of the target.
-        The batch holds `helper_checksum`, then `os_release`, then each distinct read of the target's checks and of the checks they require, in check-id order and then read order.
+        The batch holds `helper_checksum`, then `os_release`, then each distinct read of the target's checks and of the checks they require, in check-id order and then read order, with the `scan` last.
         The gate decides from the first entry, with the function that `scope_check` uses, before any other value is used.
         When the host key and the helper checksum match, the gateway writes no line for the gate.
         A `host_key_mismatch` or a `helper_checksum_mismatch` writes the same `refusal` line as `scope_check`.
@@ -1170,6 +1174,7 @@ The other built-in checks are in [check_library_catalogue.md](check_library_cata
         `reads` holds the `seq` of the `read` lines of `os_release` and of the check's reads.
         `items` holds the items of a finding, and is empty for any other state.
         Each result is `{"fact":<fact>,"argument":<argument or null>,"value":<value or null>}`, one for each read of the check in read order.
+        The entry of a `scan` adds the object `scan`, which says whether the scan was whole ([check_library.md](check_library.md), "The scan").
         A value over 16 KiB has `value_head`, `bytes` and `sha256` in place of `value`, as on a `read` line.
         The state and the items come from the whole value.
         A failed read adds `read_reason`, the reason of the read, such as `cannot_read` or `deadline`, and `detail`, the first stderr line or the error text, cut at 4 KiB.
@@ -1184,7 +1189,8 @@ The other built-in checks are in [check_library_catalogue.md](check_library_cata
         Each remaining read of the target fails, with that reason as its `read_reason` and the detail "not tried after an unreachable read", "not tried after a refused sign-in" or "not tried after a host key mismatch".
         A cut-off at `os_release` keeps that detail, and every check is `check_failed` with `no_distribution`.
         After it, a check with a read not tried is `check_failed` with `read_failed`, unless another read is a finding.
-        `fix_plan` runs one check and the checks that it requires, which have at most 12 reads in total ([check_library.md](check_library.md), "Check format"), so it takes at most 14 calls and 420 seconds.
+        `fix_plan` runs one check and the checks that it requires, which have at most 12 reads in total ([check_library.md](check_library.md), "Check format"), so it takes at most 14 calls.
+        Each call has 30 seconds, and the one of `scan` 270, so all calls end within 660 seconds.
         Its check lines have no `profile` and no `reads`.
         `crates/gateway/src/limits.rs` holds this bound, the size of a page and the longest response line, and the command line uses them.
         They follow from the limits of one check, so a new check raises none of them, and a test holds the built-in library to them.
@@ -2262,7 +2268,7 @@ Crate order, each depending only on those before it: `evidence`.
     Another record at the path (an empty folder, an older copy, a foreign record): no operation writes to it, also not in the middle of a run or a fix, and the gateway goes on when the right folder is back.
     A last record file that cannot be written ends the start.
     The import of security data: the cases of [check_library_advisories.md](check_library_advisories.md), "Testing".
-    The batch read of `read.rs` against the test SSH server: values, limits, framing, the old-helper fallback and its channel timeout, the deadline, a channel open that the target never answers, the channel timeout and a channel that closes with no exit status.
+    The batch read of `read.rs` against the test SSH server: values, limits, framing, the old-helper fallback and its channel timeout, the deadline, a helper that exits 4 after whole entries, a channel open that the target never answers, the channel timeout and a channel that closes with no exit status.
     A command run whose channel open gets no answer is not started.
 
 #### 6. `crates/executor/`
@@ -2405,7 +2411,7 @@ Crate order, each depending only on those before it: `evidence`.
     *   `fix plan <target> <check> [<argument>]` sends `{"op":"fix_plan","target","check","argument"}`, with `argument` null when it is left out.
         A finding is one target, one check id and one argument, the three fields of `fix_plan`.
         Its argument is the `key` of an item of the finding in `seawall check --json`, left out when the key is the name of the fact.
-        The read has a timeout of 600 seconds: one check and the checks that it requires take at most 14 calls of 30 seconds, 420 seconds, and the rest is margin.
+        The read has a timeout of 720 seconds: one check and the checks that it requires take at most 13 calls of 30 seconds and a `scan` of 270 seconds, 660 seconds, and the rest is margin.
         An accepted response has a `fingerprint`, `lines` in the form of `check`, and `plan` with a string `plan_id`, `check`, `step` and `expires`, a string or null `argument`, `params` an array of strings, a bool `reachability_affecting`, `guard_delay` an integer or null, and `health` an array of objects with a string `health` and a string or null `argument`.
         The command makes the checks of `fix approve` on the plan block, which must also name the target of the command line.
         A block that fails one is `bad_response` or `recipe_mismatch`: the command prints the check lines and no fix card, and `detail` has the plan id, because the plan stays pending and keeps the target busy.

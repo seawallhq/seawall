@@ -132,6 +132,18 @@ host_key = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAA..."
 
 On the target, `cat /etc/ssh/ssh_host_ed25519_key.pub` prints its host key line. The design gives the rules of the file in "Processes on the tool's machine", under "Scope file".
 
+A target can also have `scan_exclude`, a list of at most 16 paths. The scan of its file systems leaves them out. No check of this version reads the scan yet. For example, add this line to a target:
+
+```toml
+scan_exclude = ["/srv/data", "/mnt/backup"]
+```
+
+Each path starts with `/` and does not end with it. It has only ASCII letters, digits, `.`, `_`, `/` and `-`, and no `..`. One bad path makes the whole file invalid, and the error names the target and the path. The record of each run shows the paths that the scan left out. Seawall reports nothing about the files in them.
+
+A scan can take 240 seconds, and the whole read of a target with a scan 420 seconds. The key `check_deadline_seconds` in `/etc/seawall/config.toml` limits the time of a target, 900 seconds by default. With a value below 420, the read can end before the scan does. The checks of the scan then fail with `deadline`. Raise the value, or leave out a large folder with `scan_exclude`.
+
+A program from before `scan_exclude` refuses a scope file that has it. Add it only after you have replaced [all five programs](#9-start-the-lookup-service). Before you install an older version, remove it from the file.
+
 The file can also hold up to five `[[domain]]` tables for domain assessment. The gateway operations `domain_add`, `domain_prove`, `discover` and `domain_daily` read them. `seawall discover <domain>` checks the mail and DNS settings of a domain in these tables and searches for its hosts. It needs a proof record in the DNS zone of the domain. The operation `domain_add` gives that record, and no command of `seawall` sends it yet ([agents.md](agents.md), "The domain_add operation"). When you check no domain, leave the tables out. The gateway checks them, and one bad table makes the whole file invalid. A gateway or an executor from before these tables refuses a file that has one, so replace all programs first. [docs/designs/domain_assessment.md](designs/domain_assessment.md), "Scope file", gives the rules.
 
 ## 6. Start the gateway

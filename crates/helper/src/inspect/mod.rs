@@ -20,7 +20,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime};
 
 use protocol::args::ArgError;
-use protocol::batch::{self, DEADLINE_SECONDS, EntryStatus, UNKNOWN_FACT};
+use protocol::batch::{self, BEFORE_SCAN_SECONDS, DEADLINE_SECONDS, EntryStatus, UNKNOWN_FACT};
 use protocol::facts::Fact;
 use protocol::parse::approvers::ApproversError;
 use protocol::parse::{FileMeta, ParseError, nft_clear};
@@ -117,6 +117,8 @@ pub trait Host {
     fn begin(&self, _fact: Fact, _arguments: &[&str]) -> Option<Result<String, Cannot>> {
         None
     }
+    /// Sets how long after the start of the batch the next entry can still ask another service.
+    fn set_limit(&self, _limit: Duration) {}
     /// Why another service gave no answer during the read of this fact, for the reason of the fact.
     fn trouble(&self) -> Option<String> {
         None
@@ -515,18 +517,35 @@ pub fn batch(entries: &[BatchEntry], out: &mut dyn Write) -> io::Result<()> {
 /// soon as it is read: the header line `#seawall <index> <status> <length>`, then the bytes and
 /// a line feed. The bytes are the value of a single `inspect` for status 0, and its stderr line
 /// for status 1 and for an unknown fact or an unknown id, status 64. All without their line feed.
-/// The deadline is [`DEADLINE_SECONDS`] after the first reading of `now`. An entry not started by
-/// then is `skipped`, whatever its fact. An entry that has started runs to its end. A failed write
-/// stops the batch.
+/// The deadline is [`DEADLINE_SECONDS`] after the first reading of `now`, and for an entry with a
+/// `scan` after it [`BEFORE_SCAN_SECONDS`]. An entry not started by then is `skipped`, whatever its
+/// fact. An entry that has started runs to its end, but its calls to other services end at the
+/// deadline. A failed write stops the batch. Each entry is flushed, because systemd can end the helper
+/// in a later one.
 pub fn batch_on(
     host: &dyn Host,
     entries: &[BatchEntry],
     out: &mut dyn Write,
     mut now: impl FnMut() -> Instant,
 ) -> io::Result<()> {
-    let deadline = now().checked_add(Duration::from_secs(DEADLINE_SECONDS));
+    let start = now();
+    let is_scan = |entry: &BatchEntry| {
+        matches!(
+            entry,
+            BatchEntry::Fact {
+                fact: Fact::Scan,
+                ..
+            }
+        )
+    };
+    let last_scan = entries.iter().rposition(is_scan);
     for (i, entry) in entries.iter().enumerate() {
-        let (status, bytes) = if deadline.is_some_and(|d| now() >= d) {
+        let limit = Duration::from_secs(match last_scan {
+            Some(scan) if i < scan => BEFORE_SCAN_SECONDS,
+            _ => DEADLINE_SECONDS,
+        });
+        host.set_limit(limit);
+        let (status, bytes) = if now().saturating_duration_since(start) >= limit {
             (EntryStatus::Skipped, String::new())
         } else {
             match entry {
@@ -547,6 +566,7 @@ pub fn batch_on(
         out.write_all(batch::header(i + 1, status, bytes.len()).as_bytes())?;
         out.write_all(bytes.as_bytes())?;
         out.write_all(b"\n")?;
+        out.flush()?;
     }
     Ok(())
 }
@@ -809,6 +829,9 @@ fn type_word(kind: FileType) -> &'static str {
 
 #[cfg(test)]
 mod tests {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
     use super::testing::*;
     use super::*;
     use crate::family::OS_RELEASE;
@@ -1644,6 +1667,48 @@ mod tests {
         fn flush(&mut self) -> io::Result<()> {
             Ok(())
         }
+    }
+
+    /// A writer that keeps what was flushed apart from what was only written.
+    #[derive(Default)]
+    struct Buffered {
+        waiting: Vec<u8>,
+        sent: Rc<RefCell<Vec<u8>>>,
+    }
+
+    impl Write for Buffered {
+        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+            self.waiting.extend_from_slice(buf);
+            Ok(buf.len())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            self.sent.borrow_mut().append(&mut self.waiting);
+            Ok(())
+        }
+    }
+
+    /// The fault: a finished entry waits in a buffer, and it is lost when systemd ends the helper in a
+    /// later entry.
+    #[test]
+    fn each_entry_leaves_the_helper_before_the_next_one_starts() {
+        let entries = [
+            entry(Fact::OsRelease, None),
+            BatchEntry::Unknown,
+            entry(Fact::OsRelease, None),
+        ];
+        let mut out = Buffered::default();
+        let sent = Rc::clone(&out.sent);
+        let mut at_start = Vec::new();
+        batch_on(&batch_host(), &entries, &mut out, || {
+            let sent = sent.borrow();
+            at_start.push(batch::parse_output(&sent).unwrap().len());
+            Instant::now()
+        })
+        .unwrap();
+        // The first reading of the clock starts the batch.
+        assert_eq!(at_start, [0, 0, 1, 2]);
+        assert_eq!(batch::parse_output(&sent.borrow()).unwrap().len(), 3);
     }
 
     #[test]

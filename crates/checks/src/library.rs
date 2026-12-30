@@ -9,7 +9,7 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use advisories::index::AdvisoryIndex;
 use protocol::args::{valid_distribution, valid_port};
-use protocol::facts::{Fact, ItemKey, ValueForm};
+use protocol::facts::{Fact, ItemKey, SETUID_STATE_FIELD, ScanClass, ValueForm, scan_class_form};
 use protocol::steps::{HealthType, IMPLEMENTED_STEPS, StepType};
 use protocol::tables::{ACCOUNTS, NEVER_LOCKED};
 
@@ -42,6 +42,15 @@ pub(crate) fn covers(list: &[String], distribution: &str) -> bool {
 /// The reason of a read whose fact is newer than the helper on the target, and of a check that such
 /// reads leave open.
 const HELPER_TOO_OLD: &str = "helper_too_old";
+
+/// The reason of a scan that shows no finding and that did not see, or does not show, every file.
+const SCAN_INCOMPLETE: &str = "scan_incomplete";
+
+/// The reason of a scan without a finding in which the owner or the group of a file got no answer.
+const OWNER_LOOKUP_FAILED: &str = "owner_lookup_failed";
+
+/// The reasons that make a check `not_checked`: nothing failed, but the target gave no whole answer.
+const NOT_CHECKED_REASONS: [&str; 2] = [HELPER_TOO_OLD, SCAN_INCOMPLETE];
 
 /// The module of the settings of `faillock`.
 pub(crate) const PAM_FAILLOCK: &str = "pam_faillock.so";
@@ -210,6 +219,16 @@ pub(crate) struct Read {
     pub(crate) unset_by_distribution: BTreeMap<String, bool>,
     /// For a setting of a PAM module: the rules of the module, whose arguments beat the file.
     pub(crate) module_line: Option<ModuleLine>,
+    /// For a read of `scan`: the class whose lines the comparison reads.
+    pub(crate) scan_class: Option<String>,
+}
+
+impl Read {
+    /// The form of the values that the comparison reads: that of the class for a read of `scan`.
+    fn form(&self) -> ValueForm {
+        let class = self.scan_class.as_deref().and_then(scan_class_form);
+        class.unwrap_or(*self.key.fact.value_form())
+    }
 }
 
 /// The rules of a PAM module that can set the key of a read of `config_value`: the key
@@ -419,7 +438,8 @@ pub enum State {
     Finding,
     /// The state cannot be known, for the reason of the evaluation.
     CheckFailed,
-    /// A required check is not `clean`, or the helper is from before a fact that the check reads.
+    /// A required check is not `clean`, the helper is from before a fact that the check reads, or a
+    /// scan without a finding is not whole.
     NotChecked,
     /// The check does not run on the target's distribution. It writes no line.
     Skipped,
@@ -445,7 +465,7 @@ pub struct Evaluation {
     /// The state.
     pub state: State,
     /// The reason of `check_failed` and `not_checked`, such as `read_failed`,
-    /// `requirement_not_met` or `helper_too_old`.
+    /// `requirement_not_met`, `helper_too_old` or `scan_incomplete`.
     pub reason: Option<String>,
     /// For `requirement_not_met`: the id of the required check.
     pub requirement: Option<String>,
@@ -694,6 +714,13 @@ impl Check {
         keys
     }
 
+    /// The class of the read of `scan` of the check, when it has one. A check has at most one such read.
+    pub fn scan_class(&self) -> Option<&str> {
+        self.reads
+            .iter()
+            .find_map(|read| read.scan_class.as_deref())
+    }
+
     /// The setting of the fix, for a check whose step type is `sshd_set`, `config_set` or
     /// `sudo_default_set`.
     pub fn setting(&self) -> Option<&str> {
@@ -727,7 +754,7 @@ impl Check {
                 None => read.key.words.is_empty(),
                 Some(k) => !read.key.words.is_empty() && read.key.item_key() == k,
             };
-            let form = read.key.fact.value_form();
+            let form = &read.form();
             let mut comparisons =
                 std::iter::once(&read.finding_when).chain(read.by_distribution.values());
             let unset_is_finding = read.unset_is_finding == Some(true)
@@ -747,9 +774,13 @@ impl Check {
                         ItemKey::FirstTwoFields(separator) => key
                             .and_then(|k| k.split_once(separator))
                             .is_some_and(|(a, b)| form.check_field(1, a) && form.check_field(2, b)),
+                        ItemKey::LastField => is_last_field(form, key),
                         ItemKey::Line => key.is_some_and(|k| is_line_key(form, k)),
                         ItemKey::Read | ItemKey::AllLines => of_the_read,
                     },
+                    Comparison::NotEmpty if form.item_key() == ItemKey::LastField => {
+                        is_last_field(form, key)
+                    }
                     _ => of_the_read,
                 })
         })
@@ -760,8 +791,9 @@ impl Check {
     /// check that is not `clean` makes it `not_checked` with `requirement_not_met`. Then each
     /// read gives a finding, `clean` or a failure, and `combine` joins them. `clean` needs every
     /// read complete. When the check is not a finding and every read that failed did so because the
-    /// helper is from before its fact or the id in its argument, the check is `not_checked` with
-    /// `helper_too_old`. Any other failed read is `check_failed` with that read's reason. An evaluator
+    /// helper is from before its fact or the id in its argument, or because a scan is not whole, the
+    /// check is `not_checked` with `helper_too_old` or `scan_incomplete`. Any other failed read is
+    /// `check_failed` with that read's reason. An evaluator
     /// takes the place of the reads and of `combine`. Without a finding and a failed read, a package
     /// that it has no answer for is `check_failed` with the reason of the first one.
     pub fn evaluate(&self, context: &Context<'_>) -> Evaluation {
@@ -805,13 +837,15 @@ impl Check {
             Some(evaluator) => evaluator.evaluate(distribution, context),
             None => self.outcome_of_reads(distribution, context),
         };
-        let first_failed = failed.iter().find(|reason| *reason != HELPER_TOO_OLD);
+        let first_failed = failed
+            .iter()
+            .find(|reason| !NOT_CHECKED_REASONS.contains(&reason.as_str()));
         let (state, reason) = if !items.is_empty() {
             (State::Finding, None)
         } else if let Some(reason) = first_failed {
             (State::CheckFailed, Some(reason.clone()))
-        } else if !failed.is_empty() {
-            (State::NotChecked, Some(HELPER_TOO_OLD.to_string()))
+        } else if let Some(reason) = failed.first() {
+            (State::NotChecked, Some(reason.clone()))
         } else if let Some(package) = unanswered.first() {
             (State::CheckFailed, Some(package.reason.clone()))
         } else {
@@ -924,6 +958,11 @@ impl Check {
     }
 }
 
+/// Whether `key` can be the last field of a line of this form.
+fn is_last_field(form: &ValueForm, key: Option<&str>) -> bool {
+    key.is_some_and(|key| form.check_field(form.fields().len(), key))
+}
+
 /// Whether `key` is one line of this form, the key of an `any_line` item of [`ItemKey::Line`].
 fn is_line_key(form: &ValueForm, key: &str) -> bool {
     key != "none" && !key.contains('\n') && form.check(key)
@@ -942,8 +981,7 @@ fn finding_items(
     if !matches!(comparison, Comparison::AnyLine(_)) {
         return Ok(items);
     }
-    let form = read.key.fact.value_form();
-    match form.item_key() {
+    match read.form().item_key() {
         ItemKey::FirstField => {}
         ItemKey::Read => {
             for item in &mut items {
@@ -956,6 +994,11 @@ fn finding_items(
                     return Err(Unexpected::Value);
                 };
                 item.key = format!("{first}{separator}{second}");
+            }
+        }
+        ItemKey::LastField => {
+            for item in &mut items {
+                item.key = item.fields.pop().ok_or(Unexpected::Value)?;
             }
         }
         ItemKey::Line => {
@@ -1123,6 +1166,52 @@ fn value_result(
     }
 }
 
+/// The result of a complete read of `scan` for one class. A printed line that meets the comparison is
+/// a finding, also in a scan that is cut. Without one, only a scan that shows every line of the class,
+/// with an answer for each file, is clean.
+fn scan_result(
+    read: &Read,
+    class: &str,
+    comparison: &Comparison,
+    value: &str,
+    today: &str,
+) -> ReadResult {
+    let Some(scan) = ScanClass::read(value, class) else {
+        return ReadResult::Failed(Unexpected::Value.reason().to_string());
+    };
+    // Each line of the class is an item of `not_empty`.
+    let every_line = Comparison::AnyLine(BTreeMap::new());
+    let comparison = match comparison {
+        Comparison::NotEmpty => &every_line,
+        other => other,
+    };
+    let mut items = Vec::new();
+    if !scan.lines.is_empty() {
+        match finding_items(read, comparison, &scan.lines.join("\n"), today) {
+            Ok(found) => items = found,
+            Err(unexpected) => return ReadResult::Failed(unexpected.reason().to_string()),
+        }
+    }
+    let no_answer = scan.unresolved.is_some_and(|count| count > 0);
+    // A file that nobody compared with its package can be a changed one.
+    let reads_state = matches!(comparison, Comparison::AnyLine(table)
+        if table.contains_key(&SETUID_STATE_FIELD));
+    let not_compared = reads_state && scan.not_compared.is_some_and(|count| count > 0);
+    let is_open = !scan.is_whole() || not_compared;
+    if !items.is_empty() {
+        ReadResult::Finding {
+            items,
+            failed: no_answer || is_open,
+        }
+    } else if no_answer {
+        ReadResult::Failed(OWNER_LOOKUP_FAILED.to_string())
+    } else if is_open {
+        ReadResult::Failed(SCAN_INCOMPLETE.to_string())
+    } else {
+        ReadResult::Clean
+    }
+}
+
 /// The result of the outcome of a read alone, without `module_line`.
 fn own_result(
     read: &Read,
@@ -1134,6 +1223,9 @@ fn own_result(
     match outcome {
         None => ReadResult::Failed("read_failed".to_string()),
         Some(ReadOutcome::Failed { reason, .. }) => ReadResult::Failed(reason.clone()),
+        Some(ReadOutcome::Complete(value)) if let Some(class) = &read.scan_class => {
+            scan_result(read, class, comparison, value, today)
+        }
         Some(ReadOutcome::Complete(value)) => value_result(read, comparison, unset, value, today),
         Some(ReadOutcome::Partial { value, reason }) => {
             // A partial value proves only a finding on a line that arrived whole: the last line
@@ -1472,6 +1564,7 @@ advice = "Change it."
             unset_is_finding: None,
             unset_by_distribution: BTreeMap::new(),
             module_line: None,
+            scan_class: None,
         }];
         assert!(check.can_have_item(Some("guest")));
         assert!(!check.can_have_item(Some("unlocked")));

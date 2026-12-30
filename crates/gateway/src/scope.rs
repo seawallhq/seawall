@@ -10,6 +10,7 @@
 //! port = 22
 //! host_key = "ssh-ed25519 AAAA... web-1"
 //! profile = "strict"
+//! scan_exclude = ["/srv/data"]
 //!
 //! [[domain]]
 //! name = "example.org"
@@ -19,7 +20,8 @@
 //!
 //! `port` defaults to 22 and `profile` to `baseline`. The file checks only the form of a
 //! profile name, the form of a target name. The gateway checks that the name is a profile of its
-//! library when it runs `check` or `scope_check`.
+//! library when it runs `check` or `scope_check`. `scan_exclude` is the list of the paths that the
+//! fact `scan` leaves out on this target, at most 16. Without it, the scan leaves out none.
 //!
 //! A `[[domain]]` table declares a domain, the operator's own public address ranges and extra DKIM
 //! selectors. docs/designs/domain_assessment.md, "Scope file", gives its rules. The range of the
@@ -41,6 +43,7 @@ use domain::decision::valid_domain;
 use domain::lookup;
 use domain::net::Policy;
 use domain::net::ipnet::IpNet;
+use protocol::args::ArgError;
 use protocol::facts::Fact;
 use protocol::parse::approvers::{HARDWARE_KEYS_ONLY, REASONS};
 use protocol::sshsig;
@@ -92,6 +95,8 @@ struct RawTarget {
     port: Option<i64>,
     host_key: String,
     profile: Option<String>,
+    #[serde(default)]
+    scan_exclude: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -121,6 +126,8 @@ pub struct Target {
     /// The name of the profile whose checks `check` runs on the target: the `profile` key, or
     /// `baseline`.
     pub profile: String,
+    /// The paths that `scan` leaves out on the target, in the form of its argument words.
+    pub scan_exclude: Vec<String>,
 }
 
 impl Target {
@@ -210,16 +217,35 @@ pub fn parse(text: &str) -> Result<Scope, String> {
                 return Err(format!("target {}: the profile {p:?} is not valid", t.name));
             }
         };
+        check_scan_exclude(&t.scan_exclude).map_err(|e| format!("target {}: {e}", t.name))?;
         targets.push(Target {
             name: t.name,
             host: t.host,
             port,
             host_key,
             profile,
+            scan_exclude: t.scan_exclude,
         });
     }
     let domains = check_domains(raw.domain)?;
     Ok(Scope { targets, domains })
+}
+
+/// Checks the excluded paths with the form that the helper takes, so no path of the file can make it
+/// refuse a whole batch.
+fn check_scan_exclude(paths: &[String]) -> Result<(), String> {
+    let words: Vec<&str> = paths.iter().map(String::as_str).collect();
+    Fact::Scan.check_arguments(&words).map_err(|e| match e {
+        ArgError::Count { expected, got } => {
+            format!("scan_exclude has {got} paths, over {expected}")
+        }
+        ArgError::Form { index } => {
+            format!(
+                "the path {:?} of scan_exclude is not valid",
+                words[index - 1]
+            )
+        }
+    })
 }
 
 fn check_domains(raw: Vec<RawDomain>) -> Result<Vec<Domain>, String> {
@@ -514,6 +540,24 @@ mod tests {
         // The file checks the form only: a name that no profile has is the gateway's refusal.
         let scope = parse(&target("web-1", "profile = \"custom-1\"")).unwrap();
         assert_eq!(scope.targets[0].profile, "custom-1");
+    }
+
+    #[test]
+    fn the_excluded_paths_of_a_target() {
+        let with = |paths: &[&str]| target("web-1", &format!("scan_exclude = {paths:?}"));
+        let of = |text: &str| parse(text).unwrap().targets.remove(0).scan_exclude;
+        assert!(of(&target("web-1", "")).is_empty());
+        assert!(of(&with(&[])).is_empty());
+        assert_eq!(of(&with(&["/srv/a", "/b"])), ["/srv/a", "/b"]);
+        assert_eq!(of(&with(&["/srv"; 16])).len(), 16);
+        // The message names the count or the bad path, because one bad path stops every target.
+        let error = parse(&with(&["/srv"; 17])).unwrap_err();
+        assert_eq!(error, "target web-1: scan_exclude has 17 paths, over 16");
+        for bad in ["srv", "/a/../b", "/srv/", "/a b", "/", ""] {
+            let error = parse(&with(&["/srv", bad])).unwrap_err();
+            let named = format!("target web-1: the path {bad:?} of scan_exclude is not valid");
+            assert_eq!(error, named);
+        }
     }
 
     #[test]

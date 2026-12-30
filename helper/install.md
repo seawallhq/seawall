@@ -859,10 +859,10 @@ Before it reads a request, the check service and the readers compare their own r
 The limits are:
 
 *   `check.sock` takes 16 calls at the same time, `files.sock`, `read-ssh.sock`, `read-firewall.sock`, `check-root.sock`, `guard-ssh.sock` and `guard-firewall.sock` 64 each, and each fix socket 8. systemd closes a connection over the limit.
-*   systemd ends a call after 5 minutes. A timer that guards a fix is not part of the call, so it still reverses the fix. A call of `seawall-guard-ssh@.service` or `seawall-guard-firewall@.service` ends after 25 seconds.
+*   systemd ends a call after 5 minutes, and a call of the check service after 440 seconds. A timer that guards a fix is not part of the call, so it still reverses the fix. A call of `seawall-guard-ssh@.service` or `seawall-guard-firewall@.service` ends after 25 seconds.
 *   The SSH fix and the firewall fix wait at most 30 seconds for each answer of their guard. With no answer about the timer, `apply` exits 1 and changes neither the SSH server nor the firewall.
-*   `ask` waits at most 10 seconds for a service to answer the connection, and 310 seconds for the result.
-*   The check service waits at most 10 seconds for each file or folder from the file reader and the SSH reader. It waits for `sshd -T`, for `nft` and for `seawall-check-root@.service` until 280 seconds after the start of the call.
+*   `ask` waits at most 10 seconds for a service to answer the connection, and 450 seconds for the result.
+*   The check service waits at most 10 seconds for each file or folder from the file reader and the SSH reader. It waits for `sshd -T`, for `nft` and for `seawall-check-root@.service` until 400 seconds after the start of the call. When a `scan` follows in the batch, it waits only until 120 seconds after the start.
 *   An answer of the firewall reader has at most 64 MiB, and one of the other services 4 MiB. With a larger answer, the fact exits 1. When only the JSON of the ruleset is larger, the ruleset counts as unclear, and the fact gives the values for an unclear ruleset.
 *   The service waits at most 10 seconds for the whole request. It takes at most 64 words, 8,192 bytes of words and 65,537 bytes of input.
 
@@ -1330,7 +1330,7 @@ A file that cannot be read ends the fact only when the login reads it. A folder,
 
 ### The scan of the file systems
 
-`scan` walks the local file systems once and lists the files that can weaken the server. No check reads it yet. The classes print in this order:
+`scan` walks the local file systems once and lists the files that can weaken the server. A check can read one class of it, but no check of this version does. The classes print in this order:
 
 | Line | A line for |
 | --- | --- |
@@ -1351,17 +1351,40 @@ The state of a setuid file is one of these:
 
 *   `verified`: the file has the checksum of its package.
 *   `modified`: the content of the file differs from its package.
-*   `unknown`: the scan did not compare the file. This happens when no package has the file, when its package has no checksum for it, when dpkg diverts it, and for the packages after the first 64.
+*   `unknown`: the scan did not compare the file.
+
+A file is `unknown` in these cases:
+
+*   Its package is `none`.
+*   Its package has no checksum for it, or dpkg diverts it.
+*   `dpkg --verify` failed or took longer than 60 seconds.
+*   The scan did not start `dpkg --verify`, because a file of the package is below a network mount and the call can hang.
+*   The scan already compared the files of 64 packages.
+
+The package is `none` for a file that no package has. Another mount can cover the path that a package lists, so that the file is only at a second path. The package is then `none` too, and the state is never `verified`. Before you take such a file for a foreign one, look for a mount over its first path.
+
+A check for changed files that finds none is `not_checked` while a setuid file has the state `unknown`. One setuid file of your own, such as a program in `/usr/local/bin`, is enough for that.
 
 The checksums come from the server itself. A person who is root there can change a file and its checksum, so `verified` does not prove that nobody broke in.
 
 The last line is `complete`, or `incomplete` with a reason:
 
-*   `deadline`: the scan did not end within 240 seconds. Leave out a large folder, such as `scan /srv/data`.
-*   `unreadable`: there is an `unread` line. Examples are a local disk with a file system that the scan does not know, a disk that another mount covers, an automount with nothing mounted on it, and a FUSE mount.
+*   `deadline`: the scan did not end within 240 seconds. Leave out a large folder, such as `scan /srv/data`. For the checks, add it to `scan_exclude` of the target in the scope file, as [docs/install.md](../docs/install.md) says in "5. Write the scope file".
+*   `unreadable`: there is an `unread` line.
 *   `output_limit`: a class had too many bytes, so some of its lines did not print.
 
-A class prints at most 2,000 lines. When it has more, the last line can still be `complete`, so compare the count with the lines.
+A class prints at most 2,000 lines. When it has more, the last line can still be `complete`, so compare the count with the lines. A check is never `clean` when a line of its class is missing.
+
+A path is `unread` in cases such as these:
+
+*   A local disk has a file system that the scan does not know.
+*   Another mount covers a disk.
+*   An automount has nothing mounted on it.
+*   A FUSE mount is at the path.
+*   A mount changed or ended during the scan.
+*   The other programs of the server see another mount at the path than the scan does.
+*   `/proc/1/mountinfo` cannot be read.
+*   The path has more than 4,095 bytes, or a folder has too many names for the memory of the scan.
 
 The scan reads mounts of the types `ext2`, `ext3`, `ext4`, `xfs`, `btrfs`, `f2fs`, `zfs`, `tmpfs` and `vfat`, and the root file system whatever its type is. It leaves out network file systems, such as NFS, and images, such as those of snap. They have no `unread` line. A FUSE mount outside `/proc` and `/sys`, such as a folder that `sshfs` mounts, has an `unread` line, because a user can hide local files below it.
 
@@ -1380,7 +1403,11 @@ The fact also exits 1 in these cases:
 *   `/etc/passwd`, `/etc/group` or the file lists of dpkg cannot be read, or one of them has an unexpected form.
 *   The file lists of dpkg have more than 256 MiB together.
 *   The system is not Debian or Ubuntu.
-*   The facts before it in a batch took more than 40 seconds, and the scan needs its full time. The reason then says that the answer is cut or that the service gave none.
+*   The service of the scan gave no whole answer within its time.
+
+In a batch, the facts before a scan have 120 seconds together, so the scan keeps its 240 seconds. When a program that the check service runs itself hangs, such as `ss`, the scan is still lost. systemd then ends the check service after 440 seconds, and the tool stops waiting after 420. The facts that were finished before keep their values.
+
+With the unit file of an earlier version, systemd ends the check service after 5 minutes. A slow scan is then lost, and its checks fail with `read_failed`. Install the new `seawall-check@.service` with step 4. "Replace an earlier helper" has that step too.
 
 ### The package facts
 
@@ -1630,7 +1657,7 @@ Then the helper reads the facts in the order of the lines. For each fact, it pri
 *   `<length>` is the number of bytes of the entry, before its closing line feed.
 *   For status `0`, the bytes are the value of the fact. For status `1` and `64`, they are the stderr line of a single `inspect`. Neither keeps its own line feed. For an unknown fact, they are `seawall-helper: unknown fact`. For an unknown id, they are `seawall-helper: <reason>`. The reason is `the path id is not valid`, `the glob id is not valid`, `the PAM service is not valid`, `the file id with its key is not valid`, `the boot parameter is not valid`, `the banner id is not valid`, `the APT key is not valid`, `the audit ruleset is not valid` or `the mount id is not valid`. A `skipped` entry has no bytes.
 
-A batch has 280 seconds, from the end of the input checks. An entry that has not started by then is `skipped`. An entry that has started runs to its end.
+A batch has 400 seconds, from the end of the input checks. The entries before a `scan` have only 120 seconds of them, so the scan keeps its time. An entry that has not started by then is `skipped`. An entry that has started runs to its end. The helper sends each entry before it starts the next one.
 
 The batch exits 0 when it printed every header. When stdout cannot be written, it stops, prints `seawall-helper: cannot write batch` on stderr and exits 1. Like `inspect`, it changes nothing on the target.
 

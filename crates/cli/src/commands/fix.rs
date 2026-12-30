@@ -43,10 +43,11 @@ const PLAN_HINT: &str = "The gateway can still be running the plan. The outcome 
                          record files";
 
 /// `fix plan`: the gate, `os_release` and the reads of one check with all its requirements take at
-/// most `FIX_PLAN_CALLS` calls of 30 seconds, 420 seconds, so 600 leaves room. The gateway crate
-/// gives the size. The library loader bounds the reads, so a new check changes neither.
+/// most `FIX_PLAN_CALLS` calls. One can be a `scan` of 270 seconds, and the others take 30 each. The
+/// gateway crate gives the sum, 660 seconds, and a minute is added. It also gives the size. The library
+/// loader bounds the reads, so a new check changes neither.
 const FIX_PLAN_LIMITS: Limits = Limits {
-    read_timeout: Duration::from_secs(600),
+    read_timeout: Duration::from_secs(gateway::limits::FIX_PLAN_SECONDS + 60),
     max_response: gateway::limits::MAX_RESPONSE,
     timeout_hint: REQUEST_HINT,
 };
@@ -956,8 +957,9 @@ mod tests {
     /// The limit is at least the longest `fix_plan`, plus a minute.
     #[test]
     fn the_plan_limit_covers_the_gateway() {
-        use gateway::limits::{CALL_SECONDS, FIX_PLAN_CALLS};
-        let longest = Duration::from_secs(FIX_PLAN_CALLS * CALL_SECONDS + 60);
+        use gateway::limits::FIX_PLAN_SECONDS;
+        assert_eq!(FIX_PLAN_SECONDS, 13 * 30 + 270);
+        let longest = Duration::from_secs(FIX_PLAN_SECONDS + 60);
         assert!(FIX_PLAN_LIMITS.read_timeout >= longest);
     }
 

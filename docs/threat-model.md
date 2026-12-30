@@ -60,7 +60,7 @@ From the operator to the target, each boundary limits what the part behind it ca
 
     Each service checks the words again and refuses a call that belongs to another socket.
 
-    systemd ends it after 5 minutes. The services for the SSH fix and the account fix run as root. The one for the firewall fix runs as `seawall-fix-firewall` with one capability.
+    systemd ends it after 5 minutes, and the check service after 440 seconds. The services for the SSH fix and the account fix run as root. The one for the firewall fix runs as `seawall-fix-firewall` with one capability.
 
     The check service runs as `seawall-check` with no right of root, and asks four inner services for the rest. Only `seawall-check` can connect to their sockets.
 
@@ -263,9 +263,10 @@ These limits stay:
 *   A flaw in the root service gives root. It takes one fact of a short list at a time, and only the check service can ask it.
 *   The scan of the file systems runs in the root service, and it meets names that any user of the server chose. It opens folders, and never a file that it finds. It follows a link only on the way to a home folder or to a file that `dpkg` opens. It prints paths, modes, owners and packages, and never the content of a file or the target of a link. `dpkg` opens the files of a package with a setuid file to compare them.
 *   A person with the read key can start scans. At most 64 run at the same time, each for at most 5 minutes with the lowest priority. A scan goes on when the check service stops waiting for it. So the limit is the 64 calls of the root service, although at most 16 check services run. The scans can still slow the server down.
-*   A user of the server can make many files. Some lines always keep their room: those of another class, of a setuid file of a package or of root, and of another kind of home file. Other lines of the same class can be left out, and the count of the class then shows that lines are missing. A user can also make a scan incomplete, for example with a very long path or with a FUSE mount. The scan does not see the files below a FUSE mount, so it reports the mount as unread. An incomplete scan never counts as clean.
+*   A user of the server can make many files. Some lines always keep their room: those of another class, of a setuid file of a package or of root, and of another kind of home file. Other lines of the same class can be left out, and the count of the class then shows that lines are missing. A user can also make a scan incomplete, for example with a very long path or with a FUSE mount. The scan does not see the files below a FUSE mount, so it reports the mount as unread. Neither an incomplete scan nor a class with missing lines counts as clean. A check without a finding is then `not_checked`. A finding can lack files, and the record says that the scan was cut.
 *   Root can mount a disk over a `tmpfs`, for example at `/tmp`. The files in the `tmpfs` then have no path in the mounts of process 1, and a `complete` scan does not name them. A container or a service with its own mounts can still have a path to them. A program that had one of them open can still use it. The files come back when root unmounts the disk before a restart.
-*   When the scan starts late in a call, the check service can stop waiting before the scan ends. The fact then fails, and it never counts as clean.
+*   The check service gives the facts before a scan 120 seconds. So slow facts do not take the time of the scan. A program that the check service runs itself has no time limit. When it hangs, the facts after it and the scan fail, and they never count as clean.
+*   A person who can write the scope file can leave out up to 16 paths of a target. Seawall then reports nothing about the files there. The record of each run names the paths.
 *   The check service, the readers, the two limited fixes and their undos compare their rights with those of their units. On a difference, they stop with `sandbox_missing`. The helper makes this check itself, so it finds a changed unit but not a changed helper.
 *   A mount that systemd did not make read-only does not stop the undo of the SSH fix. The undo writes that mount into its journal and goes on, because nothing starts an undo again.
 
