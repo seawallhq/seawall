@@ -31,7 +31,7 @@ const PARTS: [&str; 7] = [BUILD, GATEWAY, SETUP, FEED, HELPER, RESTARTS, AARCH64
 const NEED_BUILD: [&str; 3] = [GATEWAY, SETUP, FEED];
 
 /// A change of one of these runs everything. A path that ends in `/` is a folder.
-const EVERYTHING: [&str; 11] = [
+const EVERYTHING: [&str; 12] = [
     ".github/workflows/integration.yml",
     "Cargo.lock",
     "checks-library/",
@@ -43,6 +43,7 @@ const EVERYTHING: [&str; 11] = [
     "rust-toolchain.toml",
     "scripts/check-integration.sh",
     "scripts/lib/",
+    "scripts/range-disks.sh",
 ];
 
 /// The crates that the machines, the helper or every case are built from: the program of the helper, the
@@ -366,6 +367,7 @@ mod tests {
             (&["crates/library-tool/src/main.rs"], "everything"),
             (&["checks-library/ssh.toml"], "everything"),
             (&["range/up.sh"], "everything"),
+            (&["scripts/range-disks.sh"], "everything"),
             (&["web/src/app.tsx", "new-folder/file"], "everything"),
             (&["crates/new/src/lib.rs"], "everything"),
             (&[], "everything"),
