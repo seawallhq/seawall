@@ -433,8 +433,12 @@ done
 same "range-disks: the distributions" \
   "$(sed -n 's/^            distributions: //p' <<<"$disks" | tr ',' '\n' | sort | tr '\n' ' ')" \
   "$(sed -n 's/^distribution = "\(.*\)"$/\1/p' "$root/range/machines.toml" | tr ' ' - | sort -u | tr '\n' ' ')"
-# Only range-disks.yml saves disks.
+# Only range-disks.yml saves disks, and no leg takes one in the daily run or a release.
 same "workflows that save a cache" "$(grep -rlE 'actions/cache(/save)?@' "$root/.github" | sed 's|.*/||' | tr '\n' ' ')" "range-disks.yml "
+same "both use one version of the cache action" \
+  "$(printf '%s\n' "$disks" "$integration" | grep -oE 'actions/cache/[a-z]+@.*' | sed 's/.*@//' | sort -u | wc -l | tr -d ' ')" 1
+line "$integration" "          && (github.event_name == 'pull_request' || github.event_name == 'merge_group')"
+line "$integration" "          SEAWALL_RANGE_PREPARED: \${{ steps.disks.outputs.key != '' }}"
 
 [ "$failures" -eq 0 ] || exit 1
 echo "test_range_prepared: PASS"
