@@ -250,12 +250,31 @@ pub fn time(
     one_call(machine, calls)
 }
 
+/// The number of lines and bytes, line feeds included, that the run `corr` has in the text of a
+/// record. A line that is no JSON is an error, and so is a run without a line, so that no size is too
+/// small.
+pub fn size_of_run(record: &str, corr: &str) -> Result<(u64, u64), String> {
+    let (mut lines, mut bytes) = (0, 0);
+    for (index, line) in record.split_inclusive('\n').enumerate() {
+        let value: Value = serde_json::from_str(line)
+            .map_err(|e| format!("line {} of the record is no JSON: {e}", index + 1))?;
+        if value["corr"] == corr {
+            lines += 1;
+            bytes += line.len() as u64;
+        }
+    }
+    if lines == 0 {
+        return Err(format!("the record has no line of the run {corr}"));
+    }
+    Ok((lines, bytes))
+}
+
 #[cfg(target_os = "linux")]
 pub mod linux {
     //! The cases of the default machines on the range.
 
     use std::collections::BTreeMap;
-    use std::path::PathBuf;
+    use std::path::{Path, PathBuf};
     use std::time::{Duration, Instant};
 
     use checks::Library;
@@ -263,7 +282,7 @@ pub mod linux {
 
     use super::{
         CHECK_SOCKET, JOURNAL_WAIT, accepted, batch_lines, compare, file_of, new_calls, on_each,
-        parse, states_of, strict_checks, write,
+        parse, size_of_run, states_of, strict_checks, write,
     };
     use crate::agent::Agent;
     use crate::inspect::{DEBIAN_PLANTED, runs_on_debian_planted};
@@ -438,10 +457,25 @@ pub mod linux {
         Ok(Outcome::Done)
     }
 
+    /// The text of every file of a record, in order.
+    fn record_text(folder: &Path) -> Result<String, String> {
+        let failed = |e: std::io::Error| format!("cannot read {}: {e}", folder.display());
+        let mut files = Vec::new();
+        for entry in std::fs::read_dir(folder).map_err(failed)? {
+            let path = entry.map_err(failed)?.path();
+            if path.extension().is_some_and(|e| e == "jsonl") {
+                files.push(path);
+            }
+        }
+        files.sort();
+        let texts = files.iter().map(std::fs::read_to_string);
+        texts.collect::<Result<String, _>>().map_err(failed)
+    }
+
     /// `time`: a run of the profile `strict` on [`DEBIAN_PLANTED`] takes at most
     /// [`TIME_LIMIT`](super::TIME_LIMIT) and makes one connection to [`CHECK_SOCKET`]. The time is that
     /// of the whole command, which asks for the end of the run every 2 seconds, so the measure is
-    /// never too low.
+    /// never too low. It also prints how much the run added to the record.
     pub async fn time(ctx: &mut Ctx) -> Result<Outcome, String> {
         if !runs_on_debian_planted(&ctx.machines, &ctx.chosen)? {
             return Ok(ctx.skip(DEBIAN_PLANTED));
@@ -467,6 +501,14 @@ pub mod linux {
             elapsed.as_secs_f64()
         );
         super::time(&out, DEBIAN_PLANTED, &checks, elapsed, calls)?;
+        // `check` answers after the end of its run, so every line of the run is there.
+        let corr = out.get("corr").and_then(Value::as_str);
+        let corr = corr.ok_or("the answer of check has no corr")?;
+        let record = record_text(&ctx.path(Record::Inspect.file()))?;
+        let (lines, bytes) = size_of_run(&record, corr)?;
+        println!(
+            "range-test: time: the strict run of {DEBIAN_PLANTED} wrote {lines} lines, {bytes} bytes, to the record"
+        );
         Ok(Outcome::Done)
     }
 }
@@ -634,6 +676,25 @@ mod tests {
         lines[0]["state"] = json!("check_failed");
         assert!(error(&out(lines), fast, 1).contains("is check_failed"));
         assert!(time(&good, machine, &BTreeSet::new(), fast, 1).is_err());
+    }
+
+    #[test]
+    fn the_size_of_a_run() {
+        let ours = "{\"corr\":\"r1\",\"kind\":\"é\"}\n";
+        let other = "{\"corr\":\"r2\"}\n{\"corr\":null}\n";
+        let whole = format!("{ours}{other}{ours}");
+        let cut = format!("{ours}{{\"corr\":\"r1\"");
+        for (record, want) in [
+            (whole.as_str(), Ok((2, 2 * ours.len() as u64))),
+            (other, Err("the record has no line of the run r1")),
+            (cut.as_str(), Err("line 2 of the record is no JSON")),
+        ] {
+            match (size_of_run(record, "r1"), want) {
+                (Ok(got), Ok(want)) => assert_eq!(got, want),
+                (Err(got), Err(want)) => assert!(got.starts_with(want), "{got}"),
+                (got, want) => panic!("{got:?}, not {want:?}"),
+            }
+        }
     }
 
     /// The committed expected file of each distribution is what `--bless-expected` writes for its

@@ -242,9 +242,7 @@ fn sha256(bytes: &[u8]) -> String {
 /// Makes the folder `out` with one generation of these files. The link `current` comes last, so a
 /// reader never sees a part of the data. After an error, the folder is gone again.
 fn write(out: &Path, generation: &str, files: &[(String, Vec<u8>)]) -> Result<(), String> {
-    // It refuses every path that exists, so only the folder of this run is ever removed below.
-    fs::create_dir(out).map_err(|e| format!("the folder --out: {e}"))?;
-    let fill = || -> io::Result<()> {
+    crate::fill_new_folder(out, "the data", || -> io::Result<()> {
         let target = Path::new("generations").join(generation);
         let folder = out.join(&target);
         fs::create_dir_all(&folder)?;
@@ -252,10 +250,6 @@ fn write(out: &Path, generation: &str, files: &[(String, Vec<u8>)]) -> Result<()
             fs::write(folder.join(name), bytes)?;
         }
         symlink(&target, out.join("current"))
-    };
-    fill().map_err(|error| match fs::remove_dir_all(out) {
-        Ok(()) => format!("writing the data: {error}"),
-        Err(why) => format!("writing the data: {error}. The unfinished folder stays: {why}"),
     })
 }
 

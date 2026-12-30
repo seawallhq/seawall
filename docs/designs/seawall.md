@@ -2026,7 +2026,7 @@ Crate order, each depending only on those before it: `evidence`.
 `helper` (uses `protocol`).
 `setup` (uses `protocol`).
 `range-test` (uses `checks`, `domain`, `protocol` and `setup`).
-`library-tool` (uses `advisories`, `checks` and `protocol`).
+`library-tool` (uses `advisories`, `checks`, `evidence` and `protocol`).
 `fetch` (uses `advisories` and `protocol`).
 `record-trace` and `xtask` (use none).
 `generated-input` (uses none), which the tests of `protocol`, `advisories`, `checks`, `copy-rules`, `domain` and `lock-lab` use.

@@ -190,6 +190,8 @@ The test's own SSH calls go to the forwards on `127.0.0.1` of the run's `scope.t
 The cases write two records, each with its own gateways:
 
 *   The check cases, `default-expected`, `one-call` and `time` write `record-inspect` with the installation `test-inspect`.
+    `time` then reads that record and prints the lines and the bytes that its own run wrote, line feeds included.
+    It fails when it cannot read the record or finds no line of its run.
 *   The fix cases write `record-fixes` with the installation `test-fixes`.
 
 Every gateway takes the `config.toml` of the scratch folder with `--config`, so `check` uses the default check deadline of 900 seconds.
