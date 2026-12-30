@@ -101,7 +101,7 @@ scan_disk() {
   rm -f "$3"
   case "$found" in
     1) ;;
-    0) die "$1 holds a part of the host key of its setup, so it is not stored" ;;
+    0) die "$1 holds the machine id or a part of the host key of its setup, so it is not stored" ;;
     *) die "the scan of $1 for keys failed" ;;
   esac
 }
@@ -115,10 +115,13 @@ store_prepared() {
   key=$(prepared_key "$1" "$2") || die "the key of $name cannot be made"
   mkdir -p "$dir/prepared"
   rm -f "$stored.manifest" "$stored.qcow2" "$stored.disk2.qcow2"
-  # The host key of the setup was in a file of the machine, which deleted it. When it is not in the disk any more, a
-  # deleted file leaves nothing. The first line of the key is the same for every key of its type, so it is no pattern.
+  # The host key of the setup was in a file of each file system, which the seal deleted. When it is not in the disks any
+  # more, a deleted file leaves nothing. The machine wrote its id to the console. The first line of the key is the same for every key of its type, so it is no pattern.
   awk 'NR > 2 && !/-----/ && length($0) >= 16' "$run/$name.host_key" >"$run/$name.patterns"
   [ -s "$run/$name.patterns" ] || die "the host key of $name gives nothing to look for"
+  id=$(tr -d '\r' <"$(cat "$run/$name.console-file")" | sed -n 's/^seawall-range: machine id //p')
+  printf '%s\n' "$id" | grep -Eqx '[0-9a-f]{32}' && [ "${#id}" = 32 ] || die "$name did not write its machine id"
+  printf '%s\n' "$id" >>"$run/$name.patterns"
 
   # Only what differs from the image. The path of the image is relative, because the next host has another folder.
   qemu-img convert -O qcow2 -c -o compression_type=zstd -B "$base" -F qcow2 "$run/$name.qcow2" "$stored.qcow2" ||
@@ -134,5 +137,6 @@ store_prepared() {
     disk2_sum=$(sum_of "$stored.disk2.qcow2") || die "$stored.disk2.qcow2 cannot be read"
   fi
   printf 'key %s\ndisk %s\ndisk2 %s\n' "$key" "$disk_sum" "$disk2_sum" >"$stored.manifest"
+  # The size is that of the compressed files.
   echo "up.sh: $name is stored, $(du -ck "$stored".* | awk '$2 == "total" { print int($1 / 1024) }') MiB"
 }

@@ -464,27 +464,94 @@ settle() {
   esac
 }
 
-# key_files <root>: each file with a private key, outside the folders of the packages. The root is empty for the
-# machine itself.
-key_files() {
-  grep -rlaE -e '-----BEGIN ([A-Z0-9]+ )*PRIVATE KEY-----' "$1/etc" "$1/home" "$1/root" "$1/usr/local" "$1/var" \
-    2>/dev/null || true
+# filesystems: the mount point of each file system of the two disks, one a line. A file system that is mounted in
+# several places counts once, at the place that shows its root folder. Without such a place, or with a type that the
+# seal cannot clean, the script stops.
+filesystems() {
+  findmnt --real -rn -o MAJ:MIN,FSROOT,FSTYPE,SOURCE,TARGET | awk '
+    $4 !~ /^\/dev\// || $4 ~ /^\/dev\/loop/ { next }
+    $3 != "ext4" && $3 != "vfat" { print "provision.sh: the seal does not know the file system " $0 >"/dev/stderr"; bad = 1 }
+    { all[$1] = $0; n++ }
+    $2 == "/" && !($1 in root) { root[$1] = $5; print $5 }
+    END {
+      for (id in all) if (!(id in root)) { print "provision.sh: no mount shows the root of " all[id] >"/dev/stderr"; bad = 1 }
+      if (!n) { print "provision.sh: no file system of a disk is mounted" >"/dev/stderr"; bad = 1 }
+      exit bad
+    }'
 }
 
-# remove_ids <root>: removes the keys, the journal, the seeds of random numbers and the time stamps of the timers. The
-# part identity makes the keys of bind9 and of the package ssl-cert again. Samba and systemd make their own.
-remove_ids() {
-  rm -f "$1/var/lib/samba/private/secrets.tdb" "$1/etc/bind/rndc.key" "$1/etc/ssl/private/ssl-cert-snakeoil.key" \
-    "$1/etc/ssl/certs/ssl-cert-snakeoil.pem" "$1/var/lib/systemd/random-seed" "$1/var/lib/systemd/credential.secret"
-  # On an image, this is a link to /etc/machine-id or a copy of it.
-  [ -L "$1/var/lib/dbus/machine-id" ] || rm -f "$1/var/lib/dbus/machine-id"
-  # The journal is in a folder with the id of the machine as its name.
-  for folder in "$1/var/log/journal/"*; do
-    if printf '%s\n' "${folder##*/}" | grep -Eqx '[0-9a-f]{32}'; then rm -rf "$folder"; fi
+# search <grep argument>...: the names of the files that grep finds. No match is no fault, and any other failure is.
+search() {
+  found=0
+  grep -rla "$@" || found=$?
+  [ "$found" -le 1 ] || { echo "provision.sh: a search for keys and ids failed" >&2; return 1; }
+}
+
+# key_files <root>: each file with a private key in the file system, outside the folders of the packages.
+key_files() {
+  for entry in "$1"/* "$1"/.[!.]*; do
+    [ "$entry" != "$1/usr" ] || entry=$1/usr/local
+    if [ -L "$entry" ] || [ ! -e "$entry" ]; then continue; fi
+    search -E -e '-----BEGIN ([A-Z0-9]+ )*PRIVATE KEY-----' "$entry" || return 1
   done
-  # Without its time stamp, a timer waits for its next date, as at a first boot. With one that is days old, its job
-  # would start at once.
-  rm -f "$1/var/lib/systemd/timers/"*
+}
+
+# remove_ids <root>: removes the keys, the journal, the seeds of random numbers and the time stamps of the timers from
+# the whole file system. The second disk has a copy of /var in /mnt/seawall-disk2/var and further copies of its
+# folders, so the names count and not the place. The part identity makes the keys of bind9 and of the package ssl-cert
+# again. Samba and systemd make their own. Without its time stamp, a timer waits for its next date, as at a first boot.
+# With one that is days old, its job would start at once.
+remove_ids() {
+  find "$1" -xdev -type f \( -path '*/samba/private/secrets.tdb' -o -path '*/bind/rndc.key' \
+    -o -path '*/ssl/private/ssl-cert-snakeoil.key' -o -path '*/ssl/certs/ssl-cert-snakeoil.pem' \
+    -o -path '*/systemd/random-seed' -o -path '*/systemd/credential.secret' -o -path '*/systemd/timers/stamp-*' \
+    -o -path '*/dbus/machine-id' \) -exec rm -f {} +
+  # The journal is in a folder with the id of the machine as its name.
+  find "$1" -xdev -type d -path '*journal/*' | grep -E 'journal/[0-9a-f]{32}$' >"$stage/journals" || true
+  while read -r folder; do rm -rf "$folder"; done <"$stage/journals"
+  rm -f "$stage/journals"
+}
+
+# clean_filesystem <mount point> <id of the machine> <host key>: cleans one file system. A second mount of it shows
+# also the files below the mounts of other folders. The marker has the host key: the search must find it, and later
+# up.sh looks for its text in the stored disk. So each disk has a deleted file that must have left nothing.
+clean_filesystem() {
+  below=/run/seawall-range-below
+  mkdir -p "$below"
+  mount --bind "$1" "$below"
+  remove_ids "$below"
+  printf '%s\n' "$3" >"$below/seawall-range-marker"
+  sync "$below/seawall-range-marker"
+  key_files "$below" >"$stage/keys"
+  if ! grep -qxF "$below/seawall-range-marker" "$stage/keys"; then
+    echo "provision.sh: the search for private keys does not find the marker on $1" >&2
+    exit 1
+  fi
+  rm "$below/seawall-range-marker"
+  if grep -vxF "$below/seawall-range-marker" "$stage/keys"; then
+    echo "provision.sh: a prepared disk must not have the private keys above, on $1" >&2
+    exit 1
+  fi
+  # A log can name the id, such as a line of journald in /var/log/syslog. The file keeps its owner and its mode.
+  search -F -e "$2" "$below" >"$stage/ids"
+  while read -r file; do
+    echo "provision.sh: the seal replaces the id of the machine in $file"
+    sed "s/$2/00000000000000000000000000000000/g" "$file" >"$stage/without-id"
+    cat "$stage/without-id" >"$file"
+  done <"$stage/ids"
+  rm -f "$stage/keys" "$stage/ids" "$stage/without-id"
+  umount "$below"
+}
+
+# free_blocks <mount point>: gives the free blocks back to the host, so that the content of a deleted file is not in
+# the stored disk. The journal of ext4 keeps old names of files, so the kernel first writes zeros over it
+# (EXT4_IOC_CHECKPOINT with the flag ZEROOUT, from Linux 5.14 on).
+free_blocks() {
+  if [ "$(findmnt -n -o FSTYPE --target "$1")" = ext4 ]; then
+    python3 -c 'import fcntl, os, struct, sys
+fcntl.ioctl(os.open(sys.argv[1], os.O_RDONLY), 0x4004662B, struct.pack("I", 2))' "$1"
+  fi
+  fstrim -v "$1"
 }
 
 # unit <name> <type> <argument> <lines of [Unit]>: writes and enables a unit that runs this script at the next boot. It
@@ -515,38 +582,32 @@ seal() {
     echo "provision.sh: a prepared disk must not have the helper" >&2
     exit 1
   fi
-  record_modes >"$stage/modes"
-  # The search must find the host key, or it proves nothing below.
-  if ! key_files "" | grep -qxF "$host_key"; then
-    echo "provision.sh: the search for private keys does not find the host key" >&2
+  id=$(cat /etc/machine-id)
+  if ! printf '%s\n' "$id" | grep -Eqx '[0-9a-f]{32}'; then
+    echo "provision.sh: the machine has no id" >&2
     exit 1
   fi
+  # up.sh looks for this id in the stored disks.
+  printf '\nseawall-range: machine id %s\n' "$id" >/dev/ttyS0
+  record_modes >"$stage/modes"
+  umount "$seed"
+  mounts=$(filesystems)
 
-  # Each service writes its file again when it stops, so it stops first.
-  for service in smbd.service nmbd.service systemd-random-seed.service; do
+  # The journal goes back to the memory first, because journald writes a line with the id then. Each of these services
+  # writes its file again when it stops, so it stops before the file goes.
+  journalctl --relinquish-var
+  for service in smbd.service nmbd.service rsyslog.service systemd-random-seed.service; do
     if systemctl is-active --quiet "$service"; then systemctl stop "$service"; fi
   done
+  key=$(cat "$host_key")
   : >"$host_key"
   : >"$host_key.pub"
   # With an empty file, systemd makes a new id at the next boot and does not take that boot for the first one, which
   # would set every unit back to the default of the distribution.
   : >/etc/machine-id
-  journalctl --relinquish-var
   # The downloaded packages, which are installed.
   rm -f /var/cache/apt/archives/*.deb "$stage"/apt/cache/archives/*.deb
-  # A plant mounts the second disk at /var and copies the old folder there. The old one stays below the mount, where
-  # only a second mount of the root file system shows it.
-  below=/run/seawall-range-root
-  mkdir -p "$below"
-  mount --bind / "$below"
-  remove_ids ""
-  remove_ids "$below"
-  left=$(key_files ""; key_files "$below")
-  umount "$below"
-  if [ -n "$left" ]; then
-    echo "provision.sh: a prepared disk must not have a private key: $left" >&2
-    exit 1
-  fi
+  for mount in $mounts; do clean_filesystem "$mount" "$id" "$key"; done
 
   unit seawall-range-identity.service oneshot identity "After=local-fs.target
 Before=ssh.service named.service dovecot.service postfix.service nginx.service"
@@ -554,11 +615,8 @@ Before=ssh.service named.service dovecot.service postfix.service nginx.service"
   # boot, which waits for each unit.
   unit seawall-range-start.service exec start "Wants=network-online.target
 After=network-online.target seawall-range-identity.service"
-  umount "$seed"
-  # The free blocks go back to the host, so that no deleted file is in the stored disk. up.sh looks for the host key
-  # in the stored disk.
   sync
-  fstrim -a || true
+  for mount in $mounts; do free_blocks "$mount"; done
   sync
   echo "seawall-range: disk sealed" >/dev/ttyS0
   systemctl --no-block poweroff

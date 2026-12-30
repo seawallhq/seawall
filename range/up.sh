@@ -1119,6 +1119,7 @@ start_machine() {
   fi
   printf '%s\n' "$console" >"$run/$name.console-file"
   date +%s >"$run/$name.started"
+  printf '%s\n' "$phase" >"$run/$name.phase"
 
   setsid timeout -k 20 "$lifetime" "$qemu" \
     -name "seawall-range-$name" \
@@ -1221,6 +1222,14 @@ disk_mib() {
     END { print (mib == "" ? "-" : mib) }'
 }
 
+# say_phase <name>: for a failed start, says when the machine started from its prepared disk. Such a machine gets no
+# second try with the full setup: the disk passed every case before it was stored, so a start that fails can show a
+# fault of the change, and a new try would hide it.
+say_phase() {
+  [ "$(cat "$run/$1.phase" 2>/dev/null)" != start ] ||
+    echo "up.sh: $1 started from its prepared disk. SEAWALL_RANGE_PREPARED=false gives the full setup" >&2
+}
+
 # check_provision <name>: ends the start when the provision script of the machine failed.
 check_provision() {
   console=$(cat "$run/$1.console-file")
@@ -1229,6 +1238,7 @@ check_provision() {
     steps=${steps##*, }
     echo "up.sh: the last output of provision.sh on $1:" >&2
     provision_output "$console" >&2
+    say_phase "$1"
     die "$1: the provision script failed in the step ${steps%% *}, see ${console##*/} in $dir/logs/"
   fi
 }
@@ -1241,6 +1251,7 @@ late() {
     echo "up.sh: $name not ready, the slowest step is $(slowest_step "$steps"): $steps" >&2
     echo "up.sh: the last output of provision.sh on $name:" >&2
     provision_output "$(cat "$run/$name.console-file")" >&2
+    say_phase "$name"
   done
   die "not every machine was ready within $wait_s seconds"
 }

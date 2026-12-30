@@ -3101,7 +3101,8 @@ Ubuntu 26.04 LTS adds three machines.
     With `SEAWALL_RANGE_PREPARED=true`, a full start puts an overlay on it, and `provision.sh` sets again what a boot changes.
     A machine whose disk is missing, damaged or of another key gets the full setup, and `up.sh` says why.
     With `SEAWALL_CHECK_ALL=true`, as in the daily run and a release, every machine gets the full setup.
-    The workflow `range-disks` makes the disks from `main` alone, tests them and saves them in the cache of GitHub Actions.
+    The workflow `range-disks` makes the disks from `main` alone, runs every case on them and saves them in the cache of GitHub Actions.
+    The checksum of the archive is in the name of an artifact of that run, and a pull request uses no archive with another checksum.
     [range/README.md](../../range/README.md), "Prepared disks", describes the key, what a disk must not hold and what a start sets again.
 *   **Scratch scope files.** `seawall-range-test` writes a scratch scope file per case, so a case's profile or `scan_exclude` never changes another case.
 

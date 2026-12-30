@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # Tests the prepared disks of the range: their key, the checks before a start uses one, the scan before one is stored,
-# what goes on the seed of each phase, the seal of range/provision.sh, and the workflow range-disks.yml. It takes the
+# what goes on the seed of each phase, the seal and the start in range/provision.sh, scripts/range-disks.sh and the workflows. It takes the
 # functions out of the scripts and runs them with sh and stub programs, so it starts no virtual machine.
 #
-# check.sh runs this test when one of these changes: range/up.sh range/prepared.sh range/provision.sh range/package-lists.sh range/machines.toml helper/ .github/ crates/library-tool/tests/expected/
+# check.sh runs this test when one of these changes: scripts/range-disks.sh range/up.sh range/prepared.sh range/provision.sh range/package-lists.sh range/machines.toml helper/ .github/ crates/library-tool/tests/expected/
 # shellcheck disable=SC2016
 set -uo pipefail
 
@@ -197,7 +197,8 @@ grep -qF -- "-b $work/dir/prepared/m.disk2.qcow2" "$work/seed-start/qemu-img" ||
 
 # --- Store, scan and use -------------------------------------------------------------------------------------------
 
-# The stub convert copies the file before the last one. With SCAN=leak, the raw copy also has a line of the host key.
+# The stub convert copies the file before the last one. With SCAN=leak, the raw copy of the disk whose content has the word
+# LEAKS also has a line of the host key or the machine id.
 stub qemu-img <<'EOS'
 command=$1
 case "$*" in *"-O raw"*) raw=yes ;; *) raw="" ;; esac
@@ -205,27 +206,32 @@ case "$*" in *"-O raw"*) raw=yes ;; *) raw="" ;; esac
 [ -z "$raw" ] || [ "${SCAN:-}" != unreadable ] || exit 1
 while [ "$#" -gt 2 ]; do shift; done
 cp "$1" "$2"
-if [ -n "$raw" ] && [ "${SCAN:-}" = leak ]; then printf '\0\0%s\0' "$LEAK" >>"$2"; fi
+if [ -n "$raw" ] && [ "${SCAN:-}" = leak ] && grep -aq "$LEAKS" "$1"; then printf '\0\0%s\0' "$LEAK" >>"$2"; fi
 EOS
 ssh-keygen -q -t ed25519 -N '' -C m -f "$work/key" || exit 1
+id=0123456789abcdef0123456789abcdef
 store() {
   rm -rf "$work/dir/run" "$work/dir/prepared"
   mkdir -p "$work/dir/run"
   cp "$work/key" "$work/dir/run/m.host_key"
   printf 'disk one\0' >"$work/dir/run/m.qcow2"
   printf 'disk two\0' >"$work/dir/run/m.disk2.img"
+  printf '%s\n' "$work/dir/run/m.console" >"$work/dir/run/m.console-file"
+  printf 'boot\n\nseawall-range: machine id %s\r\n' "${CONSOLE_ID-$id}" >"$work/dir/run/m.console"
   run 'store_prepared machine.1 "$work/plants.sh"' >"$work/out"
 }
 fault() { run 'prepared_fault machine.1 "$work/plants.sh"'; }
 
 store || fail "a clean disk is not stored: $(cat "$work/out")"
 same "the fault of a stored disk" "$(fault)" ""
-for line in 3 4 5; do
-  LEAK="$(sed -n "${line}p" "$work/key")"
-  export LEAK
-  if SCAN=leak store; then fail "a disk with line $line of the host key is stored"; fi
-  [ ! -e "$work/dir/prepared/m.manifest" ] || fail "a disk with line $line of the host key has a manifest"
+for disk in one two; do
+  for leak in "$(sed -n 3p "$work/key")" "$(sed -n 4p "$work/key")" "$(sed -n 5p "$work/key")" "$id"; do
+    export LEAK="$leak" LEAKS="disk $disk"
+    if SCAN=leak store; then fail "disk $disk is stored with $leak"; fi
+    [ ! -e "$work/dir/prepared/m.manifest" ] || fail "disk $disk has a manifest with $leak"
+  done
 done
+if CONSOLE_ID=0123 store; then fail "a disk is stored without the id of its machine"; fi
 if SCAN=unreadable store; then fail "a disk that cannot be scanned is stored"; fi
 [ ! -e "$work/dir/prepared/m.manifest" ] || fail "a disk that cannot be scanned has a manifest"
 same "the scan with a failed grep" "$(
@@ -279,7 +285,7 @@ same "a damaged disk that must fit" "$(choose require)" \
   "up.sh: m has no prepared disk that fits: $work/dir/prepared/m.qcow2 is missing or damaged"
 
 # wait_sealed takes only a machine that sealed its disk and ended.
-take "$up" "$work/up-functions.sh" step_report slowest_step provision_output elapsed check_provision late
+take "$up" "$work/up-functions.sh" step_report slowest_step provision_output elapsed say_phase check_provision late
 # sealed <console text> <exit code of QEMU>
 sealed() {
   printf '%s\n' "$1" >"$work/console"
@@ -311,7 +317,8 @@ refuses "--prepared-key with a variant" 2 "usage: up.sh" "" "" --prepared-key --
 
 # --- provision.sh --------------------------------------------------------------------------------------------------
 
-take "$provision" "$work/provision-functions.sh" changed_modes runtime_lines key_files remove_ids unit seal
+take "$provision" "$work/provision-functions.sh" changed_modes runtime_lines filesystems search key_files remove_ids clean_filesystem \
+  free_blocks unit seal restart_rsyslog wait_restarts after_boot
 printf '%s\n' '00755 0 0 /var/log' '00600 0 4 /var/log/a b' '02755 0 0 /var/log/journal' '00644 0 0 /gone' >"$work/before"
 printf '%s\n' '00775 0 104 /var/log' '00600 0 4 /var/log/a b' '02755 0 0 /var/log/journal' '00644 0 0 /new' >"$work/now"
 same "the modes that a boot changed" "$(sh -c '. "$1"; changed_modes "$2" "$3"' sh "$work/provision-functions.sh" \
@@ -337,68 +344,228 @@ for script in "$expected"/*-planted.sh "$expected"/*-clean.sh "$expected"/*-defa
 done
 grep -q '^modprobe -- ' "$expected/debian-planted.sh" || fail "the test finds no modprobe in debian-planted.sh"
 
-# The seal, below a folder in place of the root folder. mount --bind shows a second copy.
-sed -E 's#(^|[ "=(>])/(etc|var|home|root|run|usr|dev)([/ ]|$)#\1$ROOT/\2\3#g' "$work/provision-functions.sh" |
-  sed -E 's#^(.*(key_files|remove_ids)) ""#\1 "$ROOT"#' >"$work/seal.sh"
+# The seal, on two folders in place of the two disks. The stub of mount moves a folder to the second mount point, and
+# umount moves it back.
+sed -E 's#(^|[ "=(>])/run/seawall-range-below#\1$BELOW#g; s#(^|[ "=(>])/(etc|var|home|root|run|usr|dev/ttyS0)([/ ]|$)#\1$ROOT/\2\3#g' \
+  "$work/provision-functions.sh" >"$work/seal.sh"
 # The seal removes files, so it runs only when no path of this host is left in it.
-if grep -vE '^ *#' "$work/seal.sh" | grep -E '(key_files|remove_ids) ""|(^|[ "=(>])/(etc|var|home|root|run|usr|dev)' ||
-  [ "$(grep -cE '(key_files|remove_ids) "\$ROOT"' "$work/seal.sh")" != 3 ]; then
+sed -E '/^ *#/d; /^    \$4 !~ /d; s#"?/dev/(stderr|null)"?##g' "$work/seal.sh" >"$work/paths" || exit 1
+if [ ! -s "$work/paths" ] || grep -E '(^|[ "=(>])/(etc|var|home|root|run|usr|dev|mnt)' "$work/paths"; then
   fail "the seal has a path outside the folder of the test"
   exit 1
 fi
-id=0123456789abcdef0123456789abcdef
-stub systemctl <<<'case "$1" in is-active) exit 1 ;; esac; echo "systemctl $*"'
-for tool in journalctl fstrim sync umount; do stub "$tool" </dev/null; done
-stub mount <<'EOS'
-cp -R "$BELOW/." "$ROOT/run/seawall-range-root"
+stub systemctl <<'EOS'
+case "$1" in
+  is-active) exit "${ACTIVE:-1}" ;;
+  show) echo 6 ;;
+  cat) exit 0 ;;
+esac
+echo "systemctl $*"
 EOS
-# seals <name>: seals a machine with the folder $work/<name>, and prints the exit code. BEFORE changes the folder.
+for tool in journalctl sync; do stub "$tool" <<<"echo \"$tool \$*\""; done
+stub python3 <<'EOS'
+case "$2" in *'0x4004662B, struct.pack("I", 2)'*) echo "clear $3" ;; esac
+EOS
+stub fstrim <<'EOS'
+echo "fstrim $*"
+[ "${TRIM:-}" != fails ]
+EOS
+stub findmnt <<'EOS'
+case "$*" in *--target*) if [ "$5" = "$EFI" ]; then echo vfat; else echo ext4; fi; exit ;; esac
+echo "8:1 / ext4 /dev/vda1 $ROOT"
+echo "8:32 /var ext4 /dev/vdc[/var] $ROOT/var"
+echo "8:32 ${DISK2_ROOT:-/} ext4 /dev/vdc $DISK2"
+echo "8:15 / vfat /dev/vda15 $EFI"
+echo "7:0 / squashfs /dev/loop0 /snap/core/1"
+echo "0:30 / tmpfs tmpfs $ROOT/tmp"
+[ -z "${MORE:-}" ] || echo "$MORE"
+EOS
+stub mount <<'EOS'
+[ "$1" = --bind ] || exit 1
+rmdir "$3" && mv "$2" "$3" && echo "$2" >"$3.from"
+EOS
+stub umount <<'EOS'
+[ "$1" = "$BELOW" ] || exit 0
+mv "$1" "$(cat "$1.from")"
+EOS
+# seals <name>: seals a machine with the folders $work/<name>/{root,disk2,efi}, and prints the exit code. BEFORE changes
+# them. On the second disk, var/log is below the mount of var_log, so the machine itself never shows it.
+ids=(var/lib/samba/private/secrets.tdb etc/bind/rndc.key etc/ssl/private/ssl-cert-snakeoil.key etc/ssl/certs/ssl-cert-snakeoil.pem
+  var/lib/systemd/random-seed var/lib/systemd/credential.secret var/lib/dbus/machine-id var/lib/systemd/timers/stamp-a.timer
+  "var/log/journal/$id/system.journal")
 seals() {
-  export ROOT="$work/$1" BELOW="$work/$1-below"
-  local folder
-  for folder in "$ROOT" "$BELOW"; do
-    mkdir -p "$folder/etc/ssh" "$folder/etc/systemd/system" "$folder/etc/bind" "$folder/etc/ssl/private" "$folder/home" \
-      "$folder/root" "$folder/usr/local/sbin" "$folder/var/log/journal/$id" "$folder/var/log/journal/seawall-range" \
-      "$folder/var/lib/systemd/timers" "$folder/var/lib/dbus" "$folder/run" "$folder/dev" "$folder/stage"
-    echo "$id" | tee "$folder/etc/machine-id" >"$folder/var/lib/dbus/machine-id"
-    echo seed | tee "$folder/var/lib/systemd/random-seed" "$folder/var/lib/systemd/timers/stamp-a.timer" \
-      "$folder/etc/bind/rndc.key" >"$folder/var/log/journal/$id/system.journal"
-    cat "$work/key" >"$folder/etc/ssl/private/ssl-cert-snakeoil.key"
+  export ROOT="$work/$1/root" DISK2="$work/$1/disk2" EFI="$work/$1/efi" BELOW="$work/$1/below"
+  local folder file
+  for folder in "$ROOT" "$DISK2"; do
+    for file in "${ids[@]}"; do
+      mkdir -p "$(dirname "$folder/$file")"
+      echo secret >"$folder/$file"
+    done
+    mkdir -p "$folder/var/log/journal/seawall-range" "$folder/usr/share"
+    # A package can have a key, such as one of its tests.
+    cp "$work/key" "$folder/usr/share/example"
   done
-  cat "$work/key" >"$ROOT/etc/ssh/ssh_host_ed25519_key"
+  rm -r "${DISK2:?}/usr"
+  mkdir -p "$DISK2/var_log/journal/$id" "$EFI" "$ROOT/etc/ssh" "$ROOT/etc/systemd/system" "$ROOT/home" "$ROOT/run" \
+    "$ROOT/usr/local/sbin" "$ROOT/dev" "$work/$1/stage"
+  echo journal >"$DISK2/var_log/journal/$id/user.journal"
+  echo "Runtime Journal (/run/log/journal/$id) is 4M" >"$DISK2/var_log/syslog"
+  echo "$id" >"$ROOT/etc/machine-id"
+  cp "$work/key" "$ROOT/etc/ssh/ssh_host_ed25519_key"
   echo public >"$ROOT/etc/ssh/ssh_host_ed25519_key.pub"
+  ln -s nowhere "$ROOT/vmlinuz"
   eval "${BEFORE:-}"
-  PATH="$work/bin:$PATH" sh -c 'set -eu; stage=$ROOT/stage seed=$ROOT/seed host_key=$ROOT/etc/ssh/ssh_host_ed25519_key
+  STAGE="$work/$1/stage" PATH="$work/bin:$PATH" sh -c 'set -eu; stage=$STAGE seed=$ROOT/seed host_key=$ROOT/etc/ssh/ssh_host_ed25519_key
     step() { :; }
     record_modes() { echo modes; }
     . "$1"; seal' sh "$work/seal.sh" >"$work/out" 2>&1
   echo $?
 }
-same "the seal" "$(seals good)" 0
-grep -q 'disk sealed' "$work/good/dev/ttyS0" || fail "the seal writes no mark: $(cat "$work/out")"
-grep -qxF 'systemctl --no-block poweroff' "$work/out" || fail "the machine does not shut down"
-# The stub of mount makes a second /etc/machine-id, which is the same file on a machine.
-rm "$work/good/run/seawall-range-root/etc/machine-id"
-! grep -rq "$id\|PRIVATE KEY" "$work/good" || fail "a sealed disk has a key or the id of the machine"
-for file in machine-id ssh/ssh_host_ed25519_key ssh/ssh_host_ed25519_key.pub; do
-  [ -f "$work/good/etc/$file" ] && [ ! -s "$work/good/etc/$file" ] || fail "/etc/$file is not empty"
+same "the seal" "$(ACTIVE=0 seals good)" 0
+grep -q 'disk sealed' "$work/good/root/dev/ttyS0" || fail "the seal writes no mark: $(cat "$work/out")"
+same "the last call" "$(tail -n 1 "$work/out")" 'systemctl --no-block poweroff'
+for service in smbd nmbd rsyslog systemd-random-seed; do
+  grep -qxF "systemctl stop $service.service" "$work/out" || fail "the seal does not stop $service"
 done
-for part in good good/run/seawall-range-root; do
-  for file in "var/log/journal/$id" var/lib/systemd/random-seed var/lib/systemd/timers/stamp-a.timer etc/bind/rndc.key; do
-    [ ! -e "$work/$part/$file" ] || fail "the seal leaves $part/$file"
-  done
-  [ -d "$work/$part/var/log/journal/seawall-range" ] || fail "the seal removes the planted folder of the journal"
+# The journal of ext4 is cleared and the free blocks go back, on each file system and after the last file went.
+same "the free blocks" "$(sed -n '/^systemctl enable seawall-range-start/,$p' "$work/out" | sed "s|$work/good/||" |
+  grep -E '^(clear|fstrim)' | tr '\n' ';')" "clear root;fstrim -v root;clear disk2;fstrim -v disk2;fstrim -v efi;"
+rm "$work/good/root/dev/ttyS0" "$work/good/root/usr/share/example"
+left="$(grep -rlE "$id|PRIVATE KEY" "$work/good/root" "$work/good/disk2" "$work/good/efi")"
+same "keys and ids on a sealed disk" "$left" ""
+same "names with the id on a sealed disk" "$(find "$work/good" -name "$id")" ""
+same "the log keeps its text" "$(cat "$work/good/disk2/var_log/syslog")" \
+  "Runtime Journal (/run/log/journal/00000000000000000000000000000000) is 4M"
+for file in machine-id ssh/ssh_host_ed25519_key ssh/ssh_host_ed25519_key.pub; do
+  [ -f "$work/good/root/etc/$file" ] && [ ! -s "$work/good/root/etc/$file" ] || fail "/etc/$file is not empty"
+done
+for disk in root disk2; do
+  for file in "${ids[@]}"; do [ ! -e "$work/good/$disk/$file" ] || fail "the seal leaves $file on $disk"; done
+  [ -d "$work/good/$disk/var/log/journal/seawall-range" ] || fail "the seal removes the planted folder of the journal"
 done
 for name in identity start; do
-  grep -q "provision.sh $name\$" "$work/good/etc/systemd/system/seawall-range-$name.service" || fail "no unit for $name"
+  grep -q "provision.sh $name\$" "$work/good/root/etc/systemd/system/seawall-range-$name.service" || fail "no unit for $name"
 done
-same "a private key that is left" "$(BEFORE='cp "$work/key" "$ROOT/home/id"' seals left)" 1
-same "a private key below a mount" "$(BEFORE='cp "$work/key" "$BELOW/var/id"' seals below)" 1
-same "a disk with the helper" "$(BEFORE='echo x >"$ROOT/usr/local/sbin/seawall-helper"' seals helper)" 1
-same "a search that finds nothing" "$(BEFORE=': >"$ROOT/etc/ssh/ssh_host_ed25519_key"' seals blind)" 1
-for name in left below helper blind; do
-  [ ! -s "$work/$name/dev/ttyS0" ] || fail "$name: the disk counts as sealed"
+# unsealed <name> <BEFORE> <part of the reason>: the seal fails and writes no mark.
+unsealed() {
+  same "$1: exit code" "$(BEFORE="$2" seals "$1")" 1
+  ! grep -rq 'disk sealed' "$work/$1" || fail "$1: the disk counts as sealed"
+  grep -qF -- "$3" "$work/out" || fail "$1: another reason: $(cat "$work/out")"
+}
+unsealed key-on-the-root 'cp "$work/key" "$ROOT/home/id"' /home/id
+unsealed key-of-the-machine 'cp "$work/key" "$ROOT/usr/local/id"' /usr/local/id
+unsealed key-below-a-mount 'mkdir -p "$DISK2/var/log/old"; cp "$work/key" "$DISK2/var/log/old/id"' /var/log/old/id
+unsealed key-at-boot 'cp "$work/key" "$EFI/id"' /below/id
+unsealed with-the-helper 'echo x >"$ROOT/usr/local/sbin/seawall-helper"' "must not have the helper"
+unsealed no-id ': >"$ROOT/etc/machine-id"' "has no id"
+TRIM=fails unsealed no-trim '' "fstrim -v"
+MORE="8:48 / xfs /dev/vdd /srv" unsealed unknown-type '' "does not know the file system"
+DISK2_ROOT=/var_log unsealed no-root '' "no mount shows the root"
+
+# The start does each thing that a boot loses, and installs the helper last.
+for function in settle install_keys clock install_helper restore_modes restart_rsyslog wait_restarts runtime_lines; do
+  echo "$function() { echo \"did $function\" >>\"\$DONE\"; }"
+done >"$work/did.sh"
+mkdir -p "$work/start"
+DONE="$work/done" ROOT="$work/start" PATH="$work/bin:$PATH" sh -c 'set -eu; stage=$ROOT seed=$ROOT/seed
+  step() { :; }
+  . "$1"; . "$2"; after_boot' sh "$work/seal.sh" "$work/did.sh" >"$work/out" 2>&1 || fail "the start fails: $(cat "$work/out")"
+same "the work of a start" "$(tr '\n' ';' <"$work/done")" \
+  "did settle;did install_keys;did runtime_lines;did restart_rsyslog;did wait_restarts;did restore_modes;did clock;did install_helper;"
+# With the real runtime_lines, the lines run.
+printf '%s\n' "modprobe -- 'rds'" "sysctl -q -w 'a.b'='1'" >"$work/start/seed"
+stub modprobe <<<'echo "modprobe $*"'
+stub sysctl <<<'echo "sysctl $*"'
+sed '/^runtime_lines/d' "$work/did.sh" >"$work/did-less.sh"
+sed 's#"$seed/plants.sh"#"$seed"#' "$work/seal.sh" >"$work/seal-start.sh"
+DONE="$work/done" ROOT="$work/start" PATH="$work/bin:$PATH" sh -c 'set -eu; stage=$ROOT seed=$ROOT/seed
+  step() { :; }
+  . "$1"; . "$2"; after_boot' sh "$work/seal-start.sh" "$work/did-less.sh" >"$work/out" 2>&1
+same "the runtime lines of a start" "$(grep -E '^(modprobe|sysctl)' "$work/out" | tr '\n' ';')" "modprobe -- rds;sysctl -q -w a.b=1;"
+# rsyslog starts without the drop-ins of the plants, which come back.
+export ROOT="$work/start"
+mkdir -p "$ROOT/etc/rsyslog.d"
+echo plant >"$ROOT/etc/rsyslog.d/zz-seawall-range-a.conf"
+stub systemctl <<<'[ "$1" != restart ] || ls "$ROOT/etc/rsyslog.d" | sed "s/^/seen /"; [ "$1" = cat ] || echo "systemctl $*"'
+same "rsyslog" "$(PATH="$work/bin:$PATH" sh -c 'set -eu; stage=$ROOT; . "$1"; restart_rsyslog' sh "$work/seal.sh")" \
+  "systemctl restart rsyslog.service"
+same "the settings of rsyslog" "$(cat "$ROOT/etc/rsyslog.d/zz-seawall-range-a.conf")" plant
+
+# --- scripts/range-disks.sh ----------------------------------------------------------------------------------------
+
+script="$root/scripts/range-disks.sh"
+a="$(printf 'a%.0s' $(seq 64))" b="$(printf 'b%.0s' $(seq 64))" c="$(printf 'c%.0s' $(seq 64))"
+history="$work/history"
+git init -q "$history"
+commit() { git -C "$history" -c user.name=t -c user.email=t@example.org commit -q --allow-empty -m "$1"; git -C "$history" rev-parse HEAD; }
+on_main="$(commit one)"
+git -C "$history" update-ref refs/remotes/origin/main HEAD
+elsewhere="$(commit two)"
+# The stub gh has the runs of the event push in RUNS and the artifacts of run <id> in the file artifacts-<id>.
+stub gh <<'EOS'
+case "$2" in
+  *"/runs?branch=main&status=success&event=push&"*) [ "$RUNS" != fails ] || exit 1; printf '%s' "$RUNS" ;;
+  *"/runs?branch=main&status=success&event="*) ;;
+  *"/actions/runs/"*) id=${2#*/actions/runs/}; cat "$ARTIFACTS/artifacts-${id%%/*}" ;;
+  *) exit 1 ;;
+esac
+EOS
+printf '%s\n' "range-disks-$a-$b" other "range-disks-$a-short" >"$work/artifacts-1"
+echo "range-disks-$a-$c" >"$work/artifacts-2"
+good=".github/workflows/range-disks.yml push main success o/r o/r"
+# trusted <lines of runs>
+trusted() { (cd "$history" && RUNS="$1" ARTIFACTS="$work" GH_REPO=o/r PATH="$work/bin:$PATH" bash "$script" trusted 2>/dev/null); }
+same "a run on main" "$(trusted "1 $on_main $good"$'\n')" "$a:$b"
+same "two runs on main" "$(trusted "1 $on_main $good"$'\n'"2 $on_main $good"$'\n'"1 $on_main $good"$'\n')" "$a:$b,$a:$c"
+# distrusts <name> <line of the run>: the run vouches for nothing, and the script fails.
+distrusts() {
+  local got
+  if got="$(trusted "$2"$'\n')"; then fail "$1 vouches for disks: $got"; fi
+  same "$1, with a run on main" "$(trusted "2 $on_main $good"$'\n'"$2"$'\n')" "$a:$c"
+}
+distrusts "a commit outside main" "1 $elsewhere $good"
+distrusts "another workflow" "1 $on_main ${good/range-disks.yml/other.yml}"
+distrusts "a pull request" "1 $on_main ${good/ push / pull_request }"
+distrusts "another branch" "1 $on_main ${good/ main / topic }"
+distrusts "a failed run" "1 $on_main ${good/success/failure}"
+distrusts "a branch main of a fork" "1 $on_main ${good% o/r} fork/r"
+if trusted fails; then fail "no answer of GitHub vouches for disks"; fi
+
+same "the checksums of a digest" "$(bash "$script" sums "$a" "$b:$a,$a:$b,$a:$c")" "$b $c"
+for list in "" "$b:$a" "$a:short"; do
+  if bash "$script" sums "$a" "$list" 2>/dev/null; then fail "the list '$list' has a checksum"; fi
 done
+
+# As actions/cache does it: the archive is kept, and only its checksum decides.
+export GITHUB_WORKSPACE="$work/ws/repo/repo" SEAWALL_KEPT_ARCHIVE="$work/kept.archive"
+folder="$work/ws/temp/prepared"
+mkdir -p "$GITHUB_WORKSPACE" "$folder"
+echo disk >"$folder/m.qcow2"
+printf 'key %s\ndisk %s\ndisk2 none\n' "$a" "$(sha256sum <"$folder/m.qcow2" | cut -d' ' -f1)" >"$folder/m.manifest"
+tar -cf "$work/plain" -P -C "$GITHUB_WORKSPACE" ../../temp/prepared
+zstd -q --long=30 "$work/plain" -o "$work/archive"
+archive_sum="$(sha256sum <"$work/archive" | cut -d' ' -f1)"
+bash "$script" keep "$work/keep"
+# keeps: calls tar like the action.
+keeps() {
+  cp "$work/archive" "$work/downloaded"
+  rm -rf "$folder"
+  PATH="$work/keep:$PATH" tar -xf "$work/downloaded" -P -C "$GITHUB_WORKSPACE" --use-compress-program unzstd
+}
+keeps || fail "the archive is not kept"
+[ ! -e "$folder" ] || fail "the archive is unpacked before its check"
+if bash "$script" unpack "$SEAWALL_KEPT_ARCHIVE" "$folder" "$b" 2>"$work/out"; then fail "an archive that main did not store is unpacked"; fi
+grep -q "which no run on main vouches for" "$work/out" || fail "no reason: $(cat "$work/out")"
+[ ! -e "$folder" ] || fail "an archive that main did not store leaves files"
+if bash "$script" unpack "$SEAWALL_KEPT_ARCHIVE" "$folder" "$archive_sum" 2>/dev/null; then fail "a missing archive counts"; fi
+keeps
+bash "$script" unpack "$SEAWALL_KEPT_ARCHIVE" "$folder" "$b" "$archive_sum" || fail "the archive of main is not unpacked"
+same "the content" "$(cat "$folder/m.qcow2" 2>&1)" disk
+bash "$script" sizes "$folder" >"$work/out" || fail "the sizes: $(cat "$work/out")"
+grep -q '^all disks: ' "$work/out" || fail "no sum of the sizes"
+echo x >>"$folder/m.qcow2"
+if bash "$script" sizes "$folder" >/dev/null 2>&1; then fail "a damaged disk passes the check after the save"; fi
+if PATH="$work/keep:$PATH" tar -tf "$work/archive" 2>/dev/null; then fail "tar of keep takes another call"; fi
 
 # --- The workflows -------------------------------------------------------------------------------------------------
 
@@ -420,14 +587,18 @@ line "$disks" '    shell: bash'
 same "range-disks: checkouts without the token" "$(grep -c 'persist-credentials: false' <<<"$disks")" \
   "$(grep -c 'uses: actions/checkout@' <<<"$disks")"
 same "actions without a pin" "$(printf '%s\n' "$disks" "$integration" | grep -E '^ *(- )?uses: actions/' | grep -Ev '@[0-9a-f]{40} # v')" ""
-same "range-disks: the order of the steps" "$(grep -oE '(up\.sh --prepare |check-integration\.sh ""|cache/save)' <<<"$disks" | tr '\n' ';')" \
-  'up.sh --prepare ;check-integration.sh "";cache/save;'
+same "range-disks: the order of the steps" "$(grep -oE '(up\.sh --prepare |check-integration\.sh ""|cache/save|cache/restore|range-disks\.sh (keep|unpack|sizes)|upload-artifact)' <<<"$disks" | tr '\n' ';')" \
+  'cache/restore;up.sh --prepare ;range-disks.sh sizes;check-integration.sh "";cache/save;range-disks.sh keep;cache/restore;range-disks.sh unpack;range-disks.sh sizes;upload-artifact;'
+# Every case runs before the save, so the job names no cases.
+same "range-disks: a choice of cases" "$(grep -E 'INTEGRATION_(CASES|GROUP)|CHECK_ALL' <<<"$disks")" ""
+line "$disks" '          fail-on-cache-miss: true'
+line "$disks" '          name: ${{ steps.record.outputs.name }}'
 limits="$(sed -n 's/^        timeout-minutes: //p' <<<"$disks")"
 same "range-disks: limits of the steps" "$(grep -c . <<<"$limits")" "$(grep -c '^      - ' <<<"$disks")"
 [ "$(awk '{ sum += $1 } END { print sum }' <<<"$limits")" -lt "$(sed -n 's/^    timeout-minutes: //p' <<<"$disks")" ] ||
   fail "range-disks: the steps take more minutes than the job has"
-for pin in RUSTUP_VERSION RUSTUP_SHA256; do
-  same "range-disks: $pin" "$(sed -n "s/^      $pin: //p" <<<"$disks")" "$(sed -n "s/^  $pin: //p" <<<"$integration")"
+for pin in RUSTUP_VERSION RUSTUP_SHA256 EVERYSTATE_VERSION EVERYSTATE_SHA256; do
+  same "range-disks: $pin" "$(sed -n "s/^      $pin: //p" <<<"$disks")" "$(sed -nE "s/^ +$pin: //p" <<<"$integration")"
 done
 # Every distribution is in one job.
 same "range-disks: the distributions" \
@@ -437,8 +608,6 @@ same "range-disks: the distributions" \
 same "workflows that save a cache" "$(grep -rlE 'actions/cache(/save)?@' "$root/.github" | sed 's|.*/||' | tr '\n' ' ')" "range-disks.yml "
 same "both use one version of the cache action" \
   "$(printf '%s\n' "$disks" "$integration" | grep -oE 'actions/cache/[a-z]+@.*' | sed 's/.*@//' | sort -u | wc -l | tr -d ' ')" 1
-line "$integration" "          && (github.event_name == 'pull_request' || github.event_name == 'merge_group')"
-line "$integration" "          SEAWALL_RANGE_PREPARED: \${{ steps.disks.outputs.key != '' }}"
 
 [ "$failures" -eq 0 ] || exit 1
 echo "test_range_prepared: PASS"
