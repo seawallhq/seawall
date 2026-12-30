@@ -2076,19 +2076,22 @@ Crate order, each depending only on those before it: `evidence`.
     `src/session.ts` is the page's half of the contract with the server.
     It exchanges the code in the address for a key, and asks for the user, the role and the list of servers.
     `src/state.ts` keeps the last answer and waits for news.
-    `src/detail.ts` keeps the answer about the one server or problem on the screen.
+    `src/detail.ts` keeps the answer about the one server, problem or fix on the screen.
     It drops an answer that comes too late, and shows no state while the list has a trouble.
     After an answer with a trouble, it asks again by itself, because the list can stay the same when the record is whole again.
     It also asks again after a minute, because a check gets old by the clock alone and the list can stay the same then too.
     `src/list.ts` keeps the selected row, the search, the filter and the place in the list in memory, so the way back ends on the same row.
     While the list has a trouble, the filter does not apply, because the rows that stay show their state.
     `src/keys.ts` holds the one table of keys, and no key changes a server.
-    `src/server.tsx` and `src/problem.tsx` are these two screens, with the addresses `#/server/<name>` and `#/problem/<name>/<check>`.
+    `src/fixes.tsx` is the list of fixes and the screen of one fix, with the addresses `#/fixes` and `#/fix/<plan id>`.
+    `src/panel.tsx` has its two panels, which say what an approver does in the terminal, and neither shows a command that approves.
+    `src/fixstage.ts` turns the state of a fix into shapes, as a pure function.
+    `src/server.tsx` and `src/problem.tsx` are the screens of one server and of one problem, with the addresses `#/server/<name>` and `#/problem/<name>/<check>`.
     `src/lane.ts` turns the past of a server into shapes, as a pure function.
     `src/record.ts` keeps the answer about the lines of the record, and drops the lines after two questions without an answer.
     `src/lines.tsx` is the screen of the record, with the address `#/record` for the newest lines and `#/record/<seq>` for the lines before that one.
     The page shows the commands for an export and an anchor as text to copy, and runs none.
-    The page computes no state, so a rule about a state is in Rust only.
+    The page computes no state, except that a waiting plan expires by the clock, so every other rule about a state is in Rust only.
     `test/serve.mjs` serves a build with saved answers and the content policy of the real server, for the tests and for a person.
 *   `crates/record-trace/` (Create): `seawall-record-trace`, a build-time program that converts the record of a run, and the helper calls of the `signed-plans` range case, into traces for `everystate conform`.
     It does not ship.
@@ -2693,7 +2696,7 @@ Crate order, each depending only on those before it: `evidence`.
 
 The page: the small server behind `seawall web`, and the data for it.
 The server shows who the person is, the role, and each server of the scope file with its state and its lane.
-It also shows one server or one problem with the line of the record behind each fact, and the lines of the record itself.
+It also shows one server, one problem or one fix with the line of the record behind each fact, the list of the fixes, and the lines of the record itself.
 The data is a library that reads the record itself, checks every line and folds the lines into states.
 `Source` has no thread, socket or timer of its own that outlives a call: its caller calls `Source::advance` again and again, with a pause of 500 ms when there is nothing to do.
 
@@ -2722,11 +2725,12 @@ The data is a library that reads the record itself, checks every line and folds 
         Several such processes together can still fill it, and the page then loads some seconds late.
         A longer queue only delays the drops.
     *   The routes.
-        The files of the page, `POST /api/session`, `GET /api/state`, `GET /api/server/<name>`, `GET /api/record`, `POST /api/record/check` and `POST /api/end`.
+        The files of the page, `POST /api/session`, `GET /api/state`, `GET /api/server/<name>`, `GET /api/fix/<plan id>`, `GET /api/record`, `POST /api/record/check` and `POST /api/end`.
         There is none for approve, undo, decline, stop or resume.
         `GET /api/state` gives the whole list, and `GET /api/state?since=<version>` waits up to 25 seconds and gives the servers that changed.
         `GET /api/server/<name>` gives one server, and `?check=<id>` adds one check on it.
         The name must be in the scope file, and the check in the library or in the record, or the answer is a 404.
+        `GET /api/fix/<plan id>` gives one fix, or a 404 when the record does not have the plan.
         `GET /api/record` gives the newest 100 lines of the record, and `?before=<seq>` the 100 lines before that one.
         `POST /api/record/check` reads the whole record again, and changes nothing in it.
         No other route and no other query exists.
@@ -2741,7 +2745,7 @@ The data is a library that reads the record itself, checks every line and folds 
     It gives a key of 256 random bits.
     The program keeps only the SHA-256 of both.
     There is one session, and it ends 8 hours after the last action of the person, 12 hours after its start, with `/api/end`, with a new code and with the program.
-    A request that waits for news, or asks about one server or the lines of the record, is no action, so an open tab does not make the session longer.
+    A request that waits for news, or asks about one server, one fix or the lines of the record, is no action, so an open tab does not make the session longer.
     A new check of the record is one, because only a person asks for it.
     The end of the session wakes the waiting requests, and they get a 403.
     A second use of a code ends the session and tells the terminal, also when the session has ended before.
@@ -2885,6 +2889,12 @@ The data is a library that reads the record itself, checks every line and folds 
         A value counts only when its `read` line is of the same run and the same server.
         A line without `reads`, such as one of a re-test, gives the values of its own `results`.
         An answer has at most 20 values, each with at most 40 lines and 2,000 characters.
+*   `crates/web/src/fixes.rs` (Create): the fixes of the list and the answer about one fix, as pure functions of the same input.
+    The record decides the state, and the gateway only confirms that a plan waits, that a fix runs, or that it still holds a kept fix.
+    A fix whose end is not in the record is never shown as kept or undone, also when the gateway knows the end.
+    The answer then says only what a person can still do.
+    The list always has each fix that waits, runs or has no known end, and the newest 100 others.
+    The fold holds no person, no result of a health check and no reason, so the answer names the lines to read again.
 *   `crates/web/src/record.rs` (Create): the answer with 100 lines of the record, their fingerprints, and whether the record is whole.
     While older lines are unread, the checked lines have a hole, so the answer goes back only to the first line of the newest part.
     With a trouble, no line has a state or a mark, because both say something about a server.
@@ -2904,15 +2914,15 @@ The data is a library that reads the record itself, checks every line and folds 
     A second function splits a value into lines first, with the limits of `detail.rs`.
 *   `crates/web/src/follow.rs` (Create): one thread that owns the `Source`, one that asks the gateway, and the list that both make.
     A request for the list reads only the finished list, so it never waits for the disk or the gateway.
-    A request about one server or the lines of the record, or for a new check, puts a question into a channel with 8 places and waits at most 5 seconds.
+    A request about one server, one fix or the lines of the record, or for a new check, puts a question into a channel with 8 places and waits at most 5 seconds.
     A question about the record needs no scope file, so a wrong scope file does not hide the lines.
     The first thread answers at most one question between two looks at the record, so questions never stop the following of the record.
     The list is made again at most 4 times a second when a line comes, and once a minute because a clean server gets old without a line.
     The scope file is read every 5 seconds.
     Each server keeps the version of its last change, and a version holds a random part of the start of the program, so a page from an earlier start gets the whole list.
     When the first thread has not looked for 30 seconds, the answer is a trouble and no state.
-*   `crates/web/src/gateway.rs` (Create): the two questions to the gateway.
-    Every 5 seconds the program connects without blocking and closes the connection.
+*   `crates/web/src/gateway.rs` (Create): the three questions to the gateway.
+    Every 5 seconds the program connects without blocking, asks about the plans and closes the connection.
     After two failures in a row, the page says that Seawall does not answer, with the time of the last success.
     A gateway that takes connections and never answers is not seen.
     When the record has a run without an end line, and the user has a role, the program asks `status` for that run.
@@ -2920,7 +2930,14 @@ The data is a library that reads the record itself, checks every line and folds 
     An ended run costs the gateway a read of the whole record, which can take longer than the 2 seconds that one look waits.
     The question then stays open, and a later look reads its answer, so the program never has two questions open.
     A question that is lost, because the connection closed or no answer came after 120 looks, is asked again after about a minute, and then after twice as long each time, up to an hour.
-    Without a role it does not ask, because the gateway writes a line for that refusal.
+    On the first connection of each look, it sends `plan_show` for the plans that wait or started, and for the kept fixes that a page has open.
+    It goes on with a kept fix while the gateway names an undo that the record does not have.
+    One look asks about at most 100 plans and takes at most 2 seconds for all of them.
+    The plans that started come first, then those that a page has open, and a plan that was not asked about has no answer.
+    The gateway and the record do not change at the same moment.
+    So three answers need a second look that says the same: that the gateway does not have the plan, that a started fix has an end, and that a kept fix has an undo.
+    After two looks without an answer, nothing is known about the plan.
+    Without a role it asks neither question, because the gateway writes a line for that refusal.
 *   `crates/web/src/plans.rs` (Create): the plans, with one state from the last line that sets one.
     A plan starts with its `check` line of `fix_plan`, or with its apply intent when that line is missing.
     An outcome with a state that the fold does not know for its action is unknown.
@@ -2937,6 +2954,7 @@ The data is a library that reads the record itself, checks every line and folds 
 *   `crates/web/src/list_tests.rs` (Create): the tests from record lines to the answer about the servers.
     They also write the saved answers in `web/test/answers/` and compare them, so the tests of the page begin at the record.
 *   `crates/web/src/detail_tests.rs` (Create): each case of a check on a server, and a walk over a whole answer that looks up the line of each fact in the record.
+*   `crates/web/src/fixes_tests.rs` (Create): each state of a fix with each answer of the gateway, and the saved answers about the fixes.
 *   `crates/web/tests/by_hand.rs` (Create): the time to check 1 GB, and the comparison with `report` on a record of the test range.
 
 The first states of a record of 1 GB must be there within 10 seconds on a machine with 8 cores.
@@ -2969,7 +2987,8 @@ When a quiet machine with 8 cores misses the limit, a saved point to start from 
     One test opens the built page in the installed Google Chrome, under the content policy of the real server.
     It fails when a text of a server becomes markup, a link or a request, when the policy refuses something, when 200 servers need more than 4,000 elements, when a change of one server draws another row, or when a broken record leaves a state on the page.
     It also walks through the list with keys only, and fails when a key does the wrong thing, when the focus is lost, or when one step of the selection changes more than 4 elements.
-    It opens the screens of one server, of one problem and of the record too.
+    It opens the screens of one server, of one problem, of the fixes and of the record too.
+    It fails when a screen of a fix shows a command that approves, or when an old state stays on the page after another program took the port.
     The step prints the SHA-256 of each file, so a person can compare a CI run on Linux with a build on macOS.
     Without Node.js or Chrome, `scripts/check.sh` fails before its first step.
 *   **Page server**: the tests of `crates/web` send each route a request with each wrong `Host`, `Origin`, `Sec-Fetch-Site`, code and key.

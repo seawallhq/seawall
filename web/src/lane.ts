@@ -4,6 +4,9 @@
 // range, the width or the minute changes. It decides nothing about a state: a piece says what the checks at
 // its ends said, or that nobody knows.
 
+/** A stage below this width has less in it. */
+export const NARROW = 620;
+
 export type Word = "problem" | "check_failed" | "not_checked" | "clean";
 
 export interface Piece {

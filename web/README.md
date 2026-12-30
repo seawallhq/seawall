@@ -1,6 +1,6 @@
 # web
 
-This folder holds the source of the page of Seawall. `seawall web` serves the page ([crates/web](../crates/web/README.md)). It shows the list of servers with their states and their lanes, one server, and one problem. It also shows the lines of the record. Each screen has a light and a dark mode. The places Fixes and Add a server are still empty.
+This folder holds the source of the page of Seawall. `seawall web` serves the page ([crates/web](../crates/web/README.md)). It shows the list of servers with their states and their lanes, one server, and one problem. It also shows the list of fixes, one fix, and the lines of the record. Each screen has a light and a dark mode. The place Add a server is still empty.
 
 ## Build
 
@@ -30,7 +30,7 @@ It also runs the tests and opens the page in the installed Google Chrome. Then i
 
 | Files | Limit |
 | --- | --- |
-| The script `app.js` | 160 KB |
+| The script `app.js` | 240 KB |
 | The style `app.css` | 50 KB |
 | The two fonts together | 140 KB |
 
@@ -76,8 +76,8 @@ A source is every file in `web/` except these:
 *   [index.html](index.html): the page that loads the script and the style.
 *   [src/](src/main.tsx): the code of the page in SolidJS 2, and its style.
 *   [src/session.ts](src/session.ts): the session. It keeps the contract that [crates/web](../crates/web/README.md) gives.
-*   [src/state.ts](src/state.ts): what the program said last about each server. It waits for news and computes no state.
-*   [src/detail.ts](src/detail.ts): what the program said last about the one server or problem on the screen. It asks again when the list changes, when an answer has no state, and after a minute. It drops an answer that comes too late.
+*   [src/state.ts](src/state.ts): what the program said last about each server and each fix. It waits for news. It computes no state, except that a waiting plan expires by the clock.
+*   [src/detail.ts](src/detail.ts): what the program said last about the one server, problem or fix on the screen. It asks again when the list changes, when an answer has no state, and after a minute. It drops an answer that comes too late.
 *   [src/record.ts](src/record.ts): what the program said last about the lines of the record on the screen. It also asks for a new check of all lines.
 *   [src/places.ts](src/places.ts): the addresses of the screens, and the way back.
 *   [src/list.ts](src/list.ts): what the person chose in the list, which stays while another screen is open.
@@ -88,6 +88,10 @@ A source is every file in `web/` except these:
 *   [src/app.tsx](src/app.tsx): the frame: the side bar, the header, and the screen of the address.
 *   [src/servers.tsx](src/servers.tsx): the list of servers, with its header, its groups, its rows and its legend.
 *   [src/server.tsx](src/server.tsx) and [src/problem.tsx](src/problem.tsx): the screens of one server and of one problem. [src/facts.tsx](src/facts.tsx) has what both use, such as the line of a fact.
+*   [src/fixes.tsx](src/fixes.tsx): the list of fixes, and the screen of one fix.
+*   [src/panel.tsx](src/panel.tsx): the two panels of a fix, which say what an approver does in the terminal. No panel shows a command that approves.
+*   [src/fixwords.ts](src/fixwords.ts): the words of the fixes.
+*   [src/fixstage.ts](src/fixstage.ts): the pure function from the state of a fix to the shapes of its drawing.
 *   [src/lines.tsx](src/lines.tsx): the screen of the record: its lines, whether it is whole, and what to do when it is broken.
 *   [src/copy.tsx](src/copy.tsx): a command or a fingerprint with its button "Copy".
 *   [src/stage.tsx](src/stage.tsx): the big lane at the top of these two screens, and the thin lanes below it.
@@ -100,11 +104,11 @@ A source is every file in `web/` except these:
 *   [test/build.test.mjs](test/build.test.mjs): the tests of the build. Each one plants a fault that the build must refuse, or checks the list and the colors.
 *   [test/session.test.mjs](test/session.test.mjs): the tests of the session, with a stand-in for the browser and the server.
 *   [test/state.test.mjs](test/state.test.mjs): the tests of the list and of one server, when servers change, leave, or lose their state.
-*   [test/lane.test.mjs](test/lane.test.mjs): the tests of the lanes, from the saved answers to shapes.
+*   [test/lane.test.mjs](test/lane.test.mjs): the tests of the lanes and of the drawing of a fix, from the saved answers to shapes.
 *   [test/browser.test.mjs](test/browser.test.mjs): the tests of the built page in Chrome, which [test/chrome.mjs](test/chrome.mjs) finds.
 *   [test/serve.mjs](test/serve.mjs): a stand-in for `seawall web`, with the content policy of the real server.
 *   [test/bundle.mjs](test/bundle.mjs): bundles a module of `src/` for a test in Node.
-*   [test/answers/](test/answers/fleet.json): saved answers of the program about made-up servers. A file `<name>-details.json` has the answers about one server or problem that belong to the list `<name>.json`. `record.json` has the answers about the record, one for each state that it can have. A test of [crates/web](../crates/web/README.md) writes them and compares them.
+*   [test/answers/](test/answers/fleet.json): saved answers of the program about made-up servers. A file `<name>-details.json` has the answers about one server, problem or fix that belong to the list `<name>.json`. `record.json` has the answers about the record, one for each state that it can have. A test of [crates/web](../crates/web/README.md) writes them and compares them.
 
 ## Test
 
@@ -129,7 +133,7 @@ To look at the page without a gateway and a record, serve a build with one of th
 node test/serve.mjs dist fleet
 ```
 
-To open the screens of one server and of one problem, use `cases` in place of `fleet`. It has a server for each state. `reach` has servers that Seawall did not reach, and servers whose fix left after the last check.
+To open the screens of one server and of one problem, use `cases` in place of `fleet`. It has a server for each state. `reach` has servers that Seawall did not reach, and servers whose fix left after the last check. `fixes` has a fix for each state that a fix can have.
 
 The record is complete there. To see it in another state, add a name from `record.json`:
 

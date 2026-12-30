@@ -7,7 +7,7 @@ import { bundle } from "./bundle.mjs";
 import { details, saved } from "./serve.mjs";
 
 const MODULE = await bundle(
-  'export * from "./src/state"; export { session, start, onOpen } from "./src/session"; export { head, laneWords, othersText, says } from "./src/words"; export { changed, look, seen, wanted } from "./src/detail"; export { flush } from "solid-js";',
+  'export * from "./src/state"; export { session, start, onOpen } from "./src/session"; export { head, laneWords, moment, othersText, says, when } from "./src/words"; export { changed, look, seen, wanted } from "./src/detail"; export { flush } from "solid-js";',
 );
 let loads = 0;
 
@@ -238,6 +238,46 @@ test("a server whose distribution has no checks shows a sentence and no code", a
   const { says } = await import(`${MODULE}#${loads++}`);
   const whole = { state: "not_checked", reason: "no_checks_for_distribution" };
   assert.equal(says({ name: "web-01", word: "not_checked", fix: null, parts: [], whole }), "Seawall has no checks for this distribution");
+});
+
+test("a waiting fix expires by the clock of the page alone", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const start = performance.now();
+  let passed = 0;
+  t.mock.method(performance, "now", () => start + passed);
+  const tab = await page(saved("fixes"));
+  const pass = (minutes) => {
+    passed += minutes * 60_000;
+    t.mock.timers.tick(minutes * 60_000);
+    tab.flush();
+  };
+  const waiting = () => tab.fixes().filter(({ group }) => group === "waits").map(({ server }) => server);
+  assert.deepEqual(waiting(), ["vpn-02", "mail-01"]);
+  // No answer comes. One plan has 30 minutes left, and the other one 35.
+  pass(30.5);
+  assert.deepEqual(waiting(), ["vpn-02"]);
+  const ended = tab.fixes().find(({ id }) => id === "p0000000000000012");
+  assert.deepEqual([ended.state, ended.group, ended.time], ["expired", "no_fix", ended.expires]);
+  pass(5);
+  assert.deepEqual(waiting(), []);
+});
+
+test("a time after the next midnight names its day", async () => {
+  const { moment, now, when } = await page(LIST);
+  const at = new Date(now() * 1000);
+  /** Midnight, so many days after today, and so many seconds more. */
+  const day = (days, seconds = 0) => new Date(at.getFullYear(), at.getMonth(), at.getDate() + days).getTime() / 1000 + seconds;
+  const cases = [
+    [day(-2), "22 Dec", "22 Dec, 00:00"],
+    [day(0, -60), "yesterday", "yesterday, 23:59"],
+    [day(0), "00:00", "today, 00:00"],
+    [day(1, -60), "23:59", "today, 23:59"],
+    [day(1), "tomorrow, 00:00", "tomorrow, 00:00"],
+    [day(2, -60), "tomorrow, 23:59", "tomorrow, 23:59"],
+    [day(2), "26 Dec, 00:00", "26 Dec, 00:00"],
+    [day(7), "31 Dec, 00:00", "31 Dec, 00:00"],
+  ];
+  for (const [time, short, long] of cases) assert.deepEqual([when(time), moment(time)], [short, long]);
 });
 
 test("a server that refuses the sign-in shows a sentence and no code", async () => {

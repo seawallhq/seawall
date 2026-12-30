@@ -18,6 +18,8 @@ export interface Line {
   readonly state: Word | null;
   /** Where the line stands on the branch of a fix. */
   readonly mark: "open" | "on" | "kept" | "undone" | null;
+  /** The plan id of the fix that the line is about. */
+  readonly fix: string | null;
   /** The first characters. */
   readonly fingerprint: string | null;
 }

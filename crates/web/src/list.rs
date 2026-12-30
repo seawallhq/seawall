@@ -12,10 +12,12 @@ use gateway::scope::{Scope, Target};
 use protocol::plan_block::parse_utc;
 use serde_json::{Value, json};
 
+use crate::fixes;
 use crate::fold::{
     Answer, At, CLOCK_DIFFERENCE, Contact, Fold, Lanes, Moment, Server, Try, Word, age,
     silent_since,
 };
+use crate::gateway::Counts;
 use crate::lane::{self, Event, Lane, LastFix, Left, Place, Point, lane};
 use crate::source::{Trouble, View};
 use crate::text::safe;
@@ -50,6 +52,10 @@ pub(crate) struct Silence {
 pub(crate) struct Live {
     pub(crate) silence: Option<Silence>,
     pub(crate) run: Option<Progress>,
+    /// What it says about the plans that the program asked about.
+    pub(crate) plans: Counts,
+    /// It moves with each change of `plans`.
+    pub(crate) changes: u64,
 }
 
 /// Why no state can be shown.
@@ -117,6 +123,7 @@ pub(crate) fn shown(view: &View, scope: &Scope, library: &Library, live: &Live, 
             "taken_back": view.taken_back,
             "run": run,
             "silence": silence,
+            "fixes": fixes::rows(view, scope, library, live, now),
         }),
         servers: scope
             .targets
