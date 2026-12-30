@@ -97,6 +97,7 @@ function didText(text: string, of: { readonly without?: string }): string {
   return left === undefined ? `${text}.` : `${text} and ${left}.`;
 }
 
+/** The row shows one line and cuts its end. So the age and the text about a fix come before the names of folders. */
 function main(row: Known): string {
   const { count: n, parts, whole } = row;
   const [first] = parts;
@@ -107,7 +108,7 @@ function main(row: Known): string {
   const only = !whole && n.problem + n.check_failed === 1 && first?.fix === row.fix;
   if (row.fix && only) return FIX[row.fix];
   if (row.fix && (row.word === "clean" || row.clean_but_old)) {
-    return row.without === undefined ? FIX[row.fix] : cleanText("Clean at the last check", row);
+    return row.without === undefined ? FIX[row.fix] : `${FIX[row.fix]}. ${cleanText("Clean at the last check", row)}`;
   }
   switch (row.word) {
     case "problem":
@@ -117,7 +118,10 @@ function main(row: Known): string {
       return first ? `${title(first)}${more(n.check_failed - 1)}` : "The check did not finish";
     case "not_checked":
       if (row.clean_but_old) {
-        if (row.clean_until !== null) return `${cleanText(`Clean on ${day(row.clean_until)}`, row)}. Not checked since.`;
+        if (row.clean_until !== null) {
+          const left = leftOut(row);
+          return `Clean on ${day(row.clean_until)}. Not checked since.${left === undefined ? "" : ` The scan ${left}.`}`;
+        }
         return row.checked === null ? "Nobody knows when it was checked" : `Not checked since ${day(row.checked)}`;
       }
       if (whole) return reasonOf(whole.reason);
@@ -165,7 +169,7 @@ export function says(row: Row | undefined): string {
   if (row.not_read_yet) return "Older lines are still being read. No state yet.";
   if (row.never) return "Never checked. Nobody knows.";
   const text = main(row);
-  return row.fix && !row.left && text !== FIX[row.fix] ? `${text}. ${FIX[row.fix]}` : text;
+  return row.fix && !row.left && !text.startsWith(FIX[row.fix]) ? `${text}. ${FIX[row.fix]}` : text;
 }
 
 function hiddenText(trouble: Trouble | undefined): string {

@@ -3,6 +3,7 @@
 mod support;
 
 use std::path::Path;
+use std::sync::Arc;
 
 use checks::Library;
 use evidence::{Event, Kind, State, Writer, ZERO_FINGERPRINT, read_chain};
@@ -56,6 +57,22 @@ fn retest(corr: &str, checks: &[(&str, &str)]) -> Vec<Event> {
     let line = |(check, state): &(&str, &str)| result(TIME, "retest", corr, "web-1", check, state);
     events.extend(checks.iter().map(line));
     events
+}
+
+/// The fault: each check keeps its own copy of the paths of a scan, so a run with other containers adds one
+/// for each check.
+#[test]
+fn the_checks_of_a_scan_share_its_left_out_folders() {
+    let mut fold = Fold::default();
+    let mut events = complete(TIME, "r1", "web-1", &[(LOGIN, "clean"), (ROOT, "clean")]);
+    for event in &mut events[1..3] {
+        event.outputs["results"] =
+            json!([{"fact": "scan", "argument": "/srv", "scan": {"left_out": []}}]);
+    }
+    lines(&events).iter().for_each(|line| fold.line(line));
+    let lanes = fold.lanes("web-1", "strict", &identity("web-1")).unwrap();
+    let of = |check: &str| &lanes.checks[check][0].left_out;
+    assert!(!of(LOGIN).is_empty() && Arc::ptr_eq(of(LOGIN), of(ROOT)));
 }
 
 /// F1. The fault that only this test finds: the page and `seawall report` differ.

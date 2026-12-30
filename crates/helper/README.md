@@ -374,8 +374,8 @@ It writes each entry as soon as the fact is read: the header line `#seawall <ind
 It takes the clock as a function, so the unit tests reach its deadlines with a fake clock.
 An entry must start within 120 seconds, and a `scan` or an entry after it within 400 seconds.
 So slow facts leave the scan its time.
-In a batch without a `scan`, a fact that hangs ends when the gateway stops waiting.
 `Host::set_limit` gives the same limit to the calls that the check service makes to the other services.
+A program that the check service runs itself, such as `ss`, has no limit: when it hangs, no later entry starts.
 `batch_on` flushes each entry, because systemd can end the service in a later one.
 The binary uses the real clock.
 A failed write, such as a closed pipe, stops the batch with exit 1 and the line `seawall-helper: cannot write batch`.

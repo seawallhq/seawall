@@ -2401,7 +2401,8 @@ When it does not, a finding can lack files.
 The `argument` of this entry holds the paths of `scan_exclude` of the target, separated by spaces, or null without the setting.
 `left_out` of `scan` holds the mounts that the scan did not look into, such as network file systems and images.
 The scan says nothing about the files in all these paths, also when the check is `clean`.
-It does not look into kernel file systems and `/dev` either, and it never names them.
+It does not look into kernel file systems either.
+It names one only outside its usual places, which are `/proc`, `/sys`, `/dev` and a few folders below `/run`.
 [install.md](install.md), "5. Write the scope file", describes the setting.
 
 A failed read adds two fields.

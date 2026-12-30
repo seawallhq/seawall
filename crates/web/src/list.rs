@@ -5,6 +5,7 @@
 //! leaves nothing here but the names.
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use checks::{CheckLine, LeftOut, Library, State};
 use gateway::report::rank;
@@ -229,7 +230,7 @@ impl<'a> Own<'a> {
                     run_time: time,
                     only: Some(check.to_string()),
                     run_end,
-                    left_out: span.left_out.clone(),
+                    left_out: Arc::clone(&span.left_out),
                 });
             };
             let at = |at: &At| (at.seq, seconds(&at.time));
@@ -520,7 +521,7 @@ fn point(moment: &Moment) -> Point {
         run_time: moment.run_time,
         only: moment.only.clone(),
         run_end: moment.complete,
-        left_out: moment.left_out.clone(),
+        left_out: Arc::clone(&moment.left_out),
     }
 }
 

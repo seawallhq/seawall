@@ -462,12 +462,13 @@ fn a_mount_that_nobody_read_is_unread() {
             nothing,
             nothing,
         ),
+        // It is no FUSE mount, so nobody but root put it there.
         (
             "fusectl",
             vec!["2 1 0:9 / /m rw - fusectl"],
             None,
             nothing,
-            nothing,
+            &["/m"],
         ),
         (
             "autofs",
@@ -539,8 +540,34 @@ fn a_mount_that_nobody_read_is_unread() {
             &["/m"],
         ),
         (
-            "kernel",
-            vec!["2 1 0:9 / /m rw - devtmpfs", "3 1 0:8 / /proc/x rw - newfs"],
+            "new type of the kernel",
+            vec!["2 1 0:9 / /proc/x rw - newfs"],
+            None,
+            nothing,
+            nothing,
+        ),
+        // Root can hide the files of a folder below one.
+        (
+            "kernel over an ordinary folder",
+            vec![
+                "2 1 0:9 / /m rw - proc",
+                "3 1 0:8 / /run/x rw - nsfs",
+                "4 1 0:7 / /run/netns/x rw - sysfs",
+            ],
+            None,
+            nothing,
+            &["/m", "/run/x", "/run/netns/x"],
+        ),
+        (
+            "kernel at the usual places",
+            vec![
+                "2 1 0:9 / /dev rw - devtmpfs",
+                "3 2 0:8 / /dev/hugepages rw - hugetlbfs",
+                "4 1 0:7 net:[1] /run/netns/x rw - nsfs",
+                "5 1 0:7 net:[2] /run/docker/netns/x rw - nsfs",
+                "6 1 0:7 mnt:[3] /run/snapd/ns/x.mnt rw - nsfs",
+                "7 1 0:6 / /run/rpc_pipefs rw - rpc_pipefs",
+            ],
             None,
             nothing,
             nothing,

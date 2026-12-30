@@ -20,8 +20,8 @@ const SAFE: [&[u8]; 5] = [b"proc", b"sysfs", b"devtmpfs", b"overlay", b"squashfs
 /// File systems of a block device that hold an image and no files of the target.
 const IMAGES: [&[u8]; 2] = [b"squashfs", b"iso9660"];
 
-/// File systems of the kernel, which hold no ordinary files, so the scan does not name them. Root can put an
-/// ordinary file into the `devtmpfs` at `/dev`. A `ramfs` is not here, because it can hold any file.
+/// File systems of the kernel. At its usual place, the scan does not name one. At any other place, it can hide
+/// an ordinary folder, and the scan names it. A `ramfs` is not here, because it can hold any file.
 const KERNEL: [&[u8]; 22] = [
     b"proc",
     b"sysfs",
@@ -51,8 +51,20 @@ const KERNEL: [&[u8]; 22] = [
 /// folder is among the first.
 const MANY: [&[u8]; 3] = [b"squashfs", b"iso9660", b"overlay"];
 
-/// Where systemd puts the credentials of a service, on a `ramfs` in its older versions.
-const CREDENTIALS: &[u8] = b"/run/credentials";
+/// Where systemd mounts the file systems of [`KERNEL`] on every server. Root can put an ordinary file into the
+/// `devtmpfs` at `/dev`.
+const USUAL: [&[u8]; 3] = [b"/proc", b"/sys", b"/dev"];
+
+/// The usual places of single types below `/run`: the network namespaces of `ip netns` and of Docker, the mount
+/// namespaces of snaps, the pipes of the NFS programs, and the credentials of a service, which older versions of
+/// systemd put on a `ramfs`.
+const USUAL_IN_RUN: [(&[u8], &[u8]); 5] = [
+    (b"nsfs", b"/run/netns"),
+    (b"nsfs", b"/run/docker/netns"),
+    (b"nsfs", b"/run/snapd/ns"),
+    (b"rpc_pipefs", b"/run/rpc_pipefs"),
+    (b"ramfs", b"/run/credentials"),
+];
 
 /// The path that stands for the mounts of process 1 when they cannot be read.
 const TARGET_LIST: &[u8] = b"/proc/1/mountinfo";
@@ -163,14 +175,20 @@ fn is_of_kernel(mount: &Mount) -> bool {
     of_kernel.iter().any(|f| is_within(&mount.folder, f))
 }
 
-/// Whether the scan names the mount when it leaves it out, because it can hold files of the target. A file
-/// system that nobody listed here is named.
-fn is_named(mount: &Mount) -> bool {
+/// Whether the mount is a file system of the kernel, or the credentials of a service, at its usual place.
+fn is_usual(mount: &Mount) -> bool {
     let kind = &mount.kind[..];
-    sort(mount) == Sort::LeftOut
-        && !KERNEL.contains(&kind)
-        && !is_of_kernel(mount)
-        && !(kind == b"ramfs" && is_within(&mount.folder, CREDENTIALS))
+    let is_at = |place: &[u8]| is_within(&mount.folder, place);
+    KERNEL.contains(&kind) && USUAL.iter().any(|place| is_at(place))
+        || USUAL_IN_RUN
+            .iter()
+            .any(|(of, place)| *of == kind && is_at(place))
+}
+
+/// Whether the scan names the mount when it leaves it out, because it can hold files of the target or hide a
+/// folder of it. A file system that nobody listed here is named.
+fn is_named(mount: &Mount) -> bool {
+    sort(mount) == Sort::LeftOut && !is_usual(mount) && !is_of_kernel(mount)
 }
 
 /// What the rules say about a mount, from its type, its device and its folder.
@@ -209,8 +227,7 @@ pub(super) struct Mounts {
     pub(super) walked: Vec<Vec<u8>>,
     /// The mount points that nobody read, each once.
     pub(super) unread: Vec<Vec<u8>>,
-    /// The mount points that are left out and can hold files of the target, each once. One below another
-    /// is not here.
+    /// The mount points that are left out and that the scan names, each once. One below another is not here.
     pub(super) left_out: Vec<Vec<u8>>,
     /// The paths that the walk of the folder above never looks up.
     pub(super) apart: HashSet<Vec<u8>>,

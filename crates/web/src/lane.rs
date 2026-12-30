@@ -5,6 +5,8 @@
 
 use std::collections::BTreeSet;
 
+use std::sync::Arc;
+
 use checks::LeftOut;
 use serde_json::{Value, json};
 
@@ -35,7 +37,7 @@ pub(crate) struct Point {
     /// Whether `seq` is the end line of a complete run, and not a line about the server alone.
     pub(crate) run_end: bool,
     /// For a clean word: what the scans left out. The lane does not show it, and the history does.
-    pub(crate) left_out: LeftOut,
+    pub(crate) left_out: Arc<LeftOut>,
 }
 
 /// A line of a fix that changes a lane.

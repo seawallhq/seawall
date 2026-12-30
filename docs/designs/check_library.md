@@ -981,10 +981,12 @@ The index counts from 1, as the line numbers do.
 The length is a decimal with no leading zero.
 The status is the single call's exit code (`0`, `1` or `64`), or `skipped` for an entry not started before its deadline.
 The deadline is 400 seconds for a `scan` and the entries after it, and 120 seconds for every other entry, also in a batch without a `scan`.
-So slow facts before a scan leave it the 240 seconds that it can take, and a fact that hangs in another batch does not keep its place for longer than the gateway waits.
+So slow facts before a scan leave it the 240 seconds that it can take.
 A single `inspect` has the same limits: 400 seconds for `scan` and 120 for any other fact.
 The deadline counts from the moment the input passed its checks.
 An entry that has started runs to its end, but its calls to the other services of the reads end at the same deadline.
+A program that the check service runs itself, such as `ss`, has no limit.
+When it hangs, no later entry starts, and systemd ends the service at `RuntimeMaxSec=`.
 The helper sends each entry before it starts the next one, so a finished entry is not lost when systemd ends the service in a later one.
 For status 0, the bytes are the value of a single `inspect` without its final line feed.
 For status 1 and 64, they are the single call's stderr line without its line feed.
@@ -1012,7 +1014,7 @@ The three readers and the root service of the reads leave two lines for each inn
 A value over the limit of its fact cannot be read: exit 1 alone, status 1 in a batch, with the reason `the value has an unexpected form`.
 `scan` never reaches its limit: it leaves out lines for the room of each class and ends with `incomplete output_limit` ("The scan").
 `crates/gateway/src/read.rs` replaces the base design's fixed 64 KiB limit and one-line rule with the batch's sum of limits, at most 24 MiB, accepts the multi-line forms of `crates/protocol`, and uses a channel timeout of 420 seconds for a batch with `scan` and 120 seconds for one without.
-The helper ends a batch without a `scan` at 120 seconds too.
+In a batch without a `scan`, the helper starts no entry after 120 seconds.
 The limits of a batch with `scan` end in this order: the helper at 400 seconds, the gateway at 420, the check service at 440 (`RuntimeMaxSec=`), and the front, which waits for the answer, at 450.
 A single `inspect` call has 30 seconds, and one of `scan` 270.
 The 120 seconds are the limit of a full `strict` run without `scan` ("Changes to the gateway's check flow").
@@ -1898,8 +1900,13 @@ The scan names these mounts in a section of their own after the last class:
     The section is always there.
     `left_out` is no class, so no check can read it with `scan_class`.
 *   A mount in an excluded path, and one below a named mount, is not named.
-*   Kernel file systems, such as `proc`, `sysfs`, `devtmpfs` and `cgroup2`, are never named, and nor is any mount at or below `/proc` or `/sys`.
-    The list is `KERNEL` in `crates/helper/src/scan/mounts.rs`, and a type that is on no list is named.
+*   A kernel file system, such as `proc`, `sysfs`, `devtmpfs` or `cgroup2`, has no name at its usual place.
+    At any other place it is named, because root can hide an ordinary folder below it.
+    The usual places are `/proc`, `/sys` and `/dev` with all folders below them.
+    Below `/run`, they are `/run/netns`, `/run/docker/netns` and `/run/snapd/ns` for `nsfs`, and `/run/rpc_pipefs` for `rpc_pipefs`.
+    The lists are `KERNEL`, `USUAL` and `USUAL_IN_RUN` in `crates/helper/src/scan/mounts.rs`.
+*   No other mount at or below `/proc` or `/sys` is named.
+    At every other place, a type that is on no list is named.
 *   A `ramfs` can hold ordinary files, so it is named, except at or below `/run/credentials`, where systemd puts credentials.
 *   `/dev` is a `devtmpfs`: the scan does not look into it and does not name it.
     So nobody hears of an ordinary file there.

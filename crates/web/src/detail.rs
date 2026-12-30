@@ -463,9 +463,9 @@ fn explained(library: &Library, id: &str) -> Option<Value> {
 }
 
 /// What happened to a server, or to one check on it, the newest first. Looks in a row that say the
-/// same are one part, by the rule of the lanes. Clean looks that left out other folders do not say the
-/// same. A kept fix that begins to leave ends a clean part, and
-/// it has no part of its own, because no line says that it is undone.
+/// same are one part, by the rule of the lanes. For clean looks, [`LeftOut::means_the_same`] decides whether
+/// their left-out folders say the same too. A kept fix that begins to leave ends a clean part, and it has no
+/// part of its own, because no line says that it is undone.
 fn history(own: &Own, points: &[Point], check: Option<&str>) -> Value {
     struct Stretch<'a> {
         first: &'a Point,

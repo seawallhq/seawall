@@ -46,7 +46,7 @@ fn comes_and_goes(path: &str) -> bool {
 
 /// The folders that the scan behind a clean line left out: the excluded paths of the target, then the
 /// mounts that the scan did not look into.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, PartialOrd, Ord)]
 pub struct LeftOut {
     /// The folders that a text can show, each once.
     folders: Vec<String>,

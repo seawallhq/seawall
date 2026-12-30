@@ -19,9 +19,11 @@ pub const MAX_BYTES: usize = 65_536;
 /// no entry after it: each entry not started by then gets [`EntryStatus::Skipped`].
 pub const DEADLINE_SECONDS: u64 = 400;
 
-/// The same limit for every other entry. It leaves a `scan` that follows the 240 seconds that it can
-/// take, however slow the facts before it are. In a batch without a `scan`, the gateway waits no longer
-/// than this, so a fact that hangs does not keep its place after that.
+/// The same limit for every other entry. An entry that has started runs to its end. Only its calls to the
+/// other services of the reads end at the limit. So slow facts leave a `scan` that follows the 240 seconds
+/// that it can take. A program that the check service runs itself has no limit: when it hangs, no later entry
+/// starts, also not the `scan`, and systemd ends the service. In a batch without a `scan`, the gateway waits
+/// no longer than this.
 pub const FACTS_SECONDS: u64 = 120;
 
 /// The fact word that starts a batch: `inspect batch`. A line of a batch cannot use it.

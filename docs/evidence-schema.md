@@ -439,7 +439,7 @@ A check can read one class of the scan of the file systems, such as `setuid`. Th
 | `count` | The number of all lines of the class. When it is larger than `lines`, the finding can lack files |
 | `unknown` | Only for `setuid`: the number of printed files that the scan did not compare with their packages |
 | `unresolved` | Only for `unowned`: the number of files whose owner or group got no answer |
-| `left_out` | The mounts that the scan did not look into, such as those of a network file system or of a snap. The list has at most 64 paths. It is `[]` when there is none. Kernel file systems and `/dev` are never in it |
+| `left_out` | The mounts that the scan did not look into, such as those of a network file system or of a snap. The list has at most 64 paths. It is `[]` when there is none. A kernel file system is in it only outside its usual places, which are `/proc`, `/sys`, `/dev` and a few folders below `/run` |
 | `left_out_more` | The number of the other mounts that the scan left out, only when it did not name all of them |
 
 `argument` of the entry holds the paths that the scope file excludes, separated by spaces, or `null`. The `read` line of the scan has the same text. A failed read has no `scan`, and a line of an earlier gateway has none either, or one without `left_out`. The format version stays 5, because the readers do not check `outputs`.
