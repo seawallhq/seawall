@@ -4,7 +4,7 @@ This crate is the build tool of the workspace. The program `xtask` builds the st
 
 The command `web-build` builds the page of [web/](../../web/README.md).
 
-Three more commands serve the tests of the workspace. `check-plan` says which steps and tests a change can affect. `test-run` finds a test that runs twice, and `test-lines` counts the lines of tests and of the product.
+Four more commands serve the tests. `check-plan` says which steps and tests a change can affect, and `range-plan` says which parts of the test range. `test-run` finds a test that runs twice, and `test-lines` counts the lines of tests and of the product.
 
 For a release, `xtask` builds the command line `seawall` for Linux and macOS. It also writes the checksum file of a folder and compares two files.
 
@@ -27,10 +27,11 @@ cargo run --locked -p xtask -- compare <file> <file>
 cargo run --locked -p xtask -- test-lines <base>
 ```
 
-Only `scripts/check.sh` calls `check-plan`, and `test-run` as the runner of cargo:
+Only `scripts/check.sh` calls `check-plan`, and `test-run` as the runner of cargo. Only `scripts/check-integration.sh` calls `range-plan`:
 
 ```text
 xtask check-plan <file of the crates> <file of the changed files>
+xtask range-plan <file of the crates> <file of the changed files>
 xtask test-run <ledger> <refuse|skip> [--only <file>] <test binary> [<argument of the test binary>...]
 ```
 
@@ -107,7 +108,7 @@ On an `x86_64` Linux host, the packages `qemu-user` and `qemu-user-binfmt` give 
 
 `check-plan` reads two files and prints which steps of `scripts/check.sh` a change can affect, and which test programs.
 
-*   The file of the crates has one line for each crate: its name, its folder and the workspace crates that it depends on. Tabs separate the three fields, and spaces separate the dependencies.
+*   The file of the crates has one line of four fields for each crate: its name, its folder, its dependencies in the workspace, and its dependencies without the dev dependencies. Tabs separate the fields, and spaces separate the dependencies. `crate_graph` in [scripts/lib/crates.sh](../../scripts/lib/crates.sh) prints it.
 *   The file of the changed files has one path on each line.
 
 The output has these lines:
@@ -121,9 +122,26 @@ The output has these lines:
 | `everything: <reason>` | Run every step and every test. This line replaces the lines above. |
 | `plan complete` | The last line. Without it, `scripts/check.sh` runs everything. |
 
-A changed crate selects its own tests and those of each crate that depends on it. Build and dev dependencies count too. The table `READS` in [src/check_plan.rs](src/check_plan.rs) adds the files that a crate reads outside its folder. A `Shipped` row selects the dependent crates too, and a `Tests` row selects only the named test programs. A changed file that no rule names runs everything.
+A changed crate selects its own tests and those of each crate that depends on it. Build and dev dependencies count too. The table `READS` in [src/check_plan.rs](src/check_plan.rs) adds the files that a crate reads outside its folder. A `Shipped` row selects the dependent crates too, and a `Tests` row selects only the named test programs. A changed file that no rule names runs everything. A Markdown file in the folder of a crate counts only when a row names it.
+
+The step `test-ranges` runs when a selected test program can use the feature `test-ranges`. The list `NO_RANGE_TESTS` names the programs that cannot use it. A test fails when the source of a listed program names the feature.
 
 [CONTRIBUTING.md](../../CONTRIBUTING.md#a-file-that-a-crate-reads) says how to add a row. The test `each_file_that_a_crate_reads_has_a_rule` fails when a row is missing.
+
+### range-plan
+
+`range-plan` reads the same two files as `check-plan` and prints which parts of the test range a change can affect. A part is a set of range cases that run together or not at all. [AGENTS.md](../../AGENTS.md), "The integration check", lists the parts.
+
+| Line | Meaning |
+| --- | --- |
+| `run <part>: <reason>` | The change can affect the part. |
+| `leave <part>: <reason>` | The change cannot affect the part. |
+| `everything: <reason>` | Run every part. This line replaces the lines above. |
+| `range plan complete` | The last line. Without it, `scripts/check-integration.sh` runs every part. |
+
+The rules are tables in [src/range_plan.rs](src/range_plan.rs). A part runs for a change of its programs and of each crate that they ship. Dev dependencies do not count, because the range runs no test of those crates. They count for the helper, because the part `aarch64` runs its tests. The table `READS` of `check-plan` gives the files that a crate reads outside its folder. A changed file that no rule names runs every part.
+
+The output has no line for the part `domain`, and none for the cases. `scripts/check-integration.sh` has the rule for `domain` and the table of the cases. The test `each_input_of_the_range_has_a_rule` fails when a file that the range reads has no rule.
 
 ### test-run
 
@@ -344,6 +362,7 @@ The caller's rustc wrapper does not run in these builds. A shared cache such as 
 *   [src/inputs.rs](src/inputs.rs): the inputs of the helper, their digest, and the verdict on `helper/SHA256SUMS`: fresh, missing or old.
 *   [src/main.rs](src/main.rs): the arguments, the build of the helper, what both builds share, and the rustc wrapper of the child `cargo`. The pure parts have unit tests in the same file, and the parts that run `cargo` and rustc stay thin.
 *   [src/check_plan.rs](src/check_plan.rs): `check-plan`, with the rules in tables. It is part of the library, so its test can use the reader of [src/inputs.rs](src/inputs.rs).
+*   [src/range_plan.rs](src/range_plan.rs): `range-plan`, with its rules in tables. It takes the crates and `READS` from `check_plan.rs`.
 *   [src/test_run.rs](src/test_run.rs): `test-run`.
 *   [src/test_lines.rs](src/test_lines.rs): `test-lines`.
 *   [src/web.rs](src/web.rs): the command `web-build`, with unit tests for the comparison, the copy and the rename.
@@ -359,4 +378,4 @@ Run the tests of this crate from the repository root:
 cargo test -p xtask --locked
 ```
 
-`scripts/tests/test_check_twice.sh` checks that `scripts/check.sh` uses `test-run`, and `scripts/tests/test_check_select.sh` checks that it follows `check-plan`.
+`scripts/tests/test_check_twice.sh` checks that `scripts/check.sh` uses `test-run`, and `scripts/tests/test_check_select.sh` checks that it follows `check-plan`. `scripts/tests/test_check_integration.sh` checks what `scripts/check-integration.sh` does with a `range-plan`.

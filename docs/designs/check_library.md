@@ -2949,10 +2949,13 @@ After a failed case, the program also reads the state of the apt jobs of the `de
 `seawall-range-test` builds a second gateway with the feature.
 These two switches and the second gateway are not built yet.
 
-**CI size.** On a pull request and in the merge queue, the `integration` workflow runs the machines in four legs of a matrix.
+**CI size.** On a pull request and in the merge queue, the `integration` workflow runs the machines in up to four legs of a matrix.
 `newest-checks` and `newest-restarts` have Debian 13 and Ubuntu 24.04, and `older-checks` and `older-restarts` have Debian 12 and Ubuntu 22.04.
 The two legs of a pair divide the cases into the groups `checks` and `restarts` of `seawall-range-test --group`.
 A leg of `checks` has six machines, and a leg of `restarts` has the two planted ones.
+The merge queue runs all of them, and a pull request only the parts of the cases that its change can affect ([seawall.md](seawall.md), "Test range").
+A leg of `checks` then gets the picked cases as `--cases`, in the order of the group.
+The parts and their cases are a table in `scripts/check-integration.sh`.
 The daily run and the run before a release have the legs `newest` and `older` instead, with every case in one order on six machines each.
 The aarch64 tests of the helper have a leg of their own, `aarch64`, and so has the domain range, `domain`.
 Each leg with machines passes its distributions as `--distribution` to `range/up.sh` and `seawall-range-test`.
@@ -3307,8 +3310,8 @@ A part that is not in this list names its files in its section above.
 *   **Build:** `cargo run --locked -p xtask -- helper-build`, then `cargo build --workspace --locked`.
 *   **`scripts/check.sh`**, by step name: `tools` (the presence and the version of each tool), `helper-sums-untracked`, `fmt` (`cargo fmt --all --check`), `helper-build`, `clippy` (`cargo clippy --workspace --all-targets --locked -- -D warnings`), `test` (`cargo test --workspace --locked`: the protocol parsers, tables and signatures, refused input, the helper's dependencies, the library, plants, evidence versions, gateway, executor, command line, and the companion documents' tests), `deny`, `gitleaks`, `shellcheck`, `docs` (`scripts/check_docs.py`), `runner`, `shell-tests`, `test-faults` ([check_library_profiles.md](check_library_profiles.md), "The test clock and the test-only switches"), `cli-check` ([models_local_operation.md](models_local_operation.md), "Reproducible release builds"), `test-ranges` and `feature-leak` ([domain_assessment.md](domain_assessment.md), "Test hooks"), `web` ([seawall.md](seawall.md), "Verification Plan"), and `release-check`.
     On a commit that already passed on the machine, it reuses the pass and runs only `tools`, `helper-sums-untracked`, `gitleaks` and `docs` (AGENTS.md, "Build and test").
-    By default and on a pull request, it runs only the steps and the Rust tests that the change can affect, and the merge queue runs every step.
-*   **`integration` workflow:** the aarch64 helper tests under `qemu-aarch64`, `range/up.sh` with the release builds next to it, one call of `seawall-range-test --export <dir>/fixes-record --out <dir>/signed-plans-record` for each leg with the fix cases and of `seawall-range-test --group restarts` for each leg with the restarts, the step `conform` on the record of the fix cases and the helper calls of `signed-plans`, and `range/down.sh`.
+    By default and on a pull request, it runs only the steps and the Rust tests that the change can affect, and the merge queue runs every step, unless every step passed on the pull request with the same tree.
+*   **`integration` workflow:** the aarch64 helper tests under `qemu-aarch64`, `range/up.sh` with the release builds next to it, one call of `seawall-range-test --export <dir>/fixes-record --out <dir>/signed-plans-record` for each leg with the fix cases, with `--cases` when a pull request leaves some out, and of `seawall-range-test --group restarts` for each leg with the restarts, the step `conform` on the record of the fix cases and the helper calls of `signed-plans`, and `range/down.sh`.
     [docs/runs/signed-plans/](../runs/signed-plans/README.md) holds the record and the refusals of one such run.
 *   **Owner decisions:** CIS's answer (O5), and any lowered coverage target with its reason.
 *   **Weekly:** the drift job and the advisory feed job, each opening an issue on failure.

@@ -9,7 +9,8 @@
 # Three sizes of a run:
 #   selected    only the steps and the Rust test programs that the changed files can affect. The default on a machine.
 #               With CI set, only SEAWALL_CHECK_SELECT=true asks for it, as ci.yml does for a pull request.
-#   everything  every step and every test: SEAWALL_CHECK_SELECT=false, the merge queue, and any doubt.
+#   everything  every step and every test: SEAWALL_CHECK_SELECT=false, the merge queue, and any doubt. The merge queue
+#               does not start the script when the pull request passed with everything on the same tree (ci.yml).
 #   full        everything, and the full size of a Rust test that reads the variable SEAWALL_CHECK_ALL, such as the
 #               stress test of crates/range-test: SEAWALL_CHECK_ALL=true, the daily run and a release.
 # "xtask check-plan" selects (crates/xtask/README.md). Without a merge base, without a whole plan, or when the plan says
@@ -19,6 +20,9 @@
 # SEAWALL_CHECK_COMPILE_ONLY=true runs those steps, builds what helper-build, clippy, test, test-faults and test-ranges
 # build, and starts no test. The last line is then "check.sh: COMPILED <sha>", which is no pass. ci.yml sets it on
 # main, to fill the compile cache.
+#
+# A run of everything that passes prints "check.sh: every step ran" before the last line. A selected run, a reused pass
+# and a run that only compiles never do.
 #
 # A reused pass: a commit that passed on this machine is not checked in full again. The script then runs only the
 # steps that keep a secret or a private detail on the machine: helper-sums-untracked, gitleaks and docs. A result of
@@ -367,11 +371,9 @@ fi
 # make_plan: sets plan to the output of xtask check-plan for the changed files. It fails when a command fails or when
 # the plan has no last line.
 make_plan() {
-  # shellcheck disable=SC2016 # $root is a variable of jq.
-  local query='.workspace_root as $root | .packages[]
-    | [.name, (.manifest_path | ltrimstr($root + "/") | rtrimstr("/Cargo.toml")),
-       ([.dependencies[] | select(.path) | .name] | unique | join(" "))] | @tsv'
-  cargo metadata --format-version 1 --locked --no-deps | jq -r "$query" >"$work_dir/crates" &&
+  # shellcheck source=/dev/null
+  . "$root/scripts/lib/crates.sh" &&
+    crate_graph >"$work_dir/crates" &&
     printf '%s\n' "$changed_files" >"$work_dir/files" &&
     plan="$(cargo run --locked -q -p xtask -- check-plan "$work_dir/crates" "$work_dir/files")" &&
     [ "${plan##*$'\n'}" = "plan complete" ]
@@ -576,4 +578,6 @@ if [ -n "$pass_file" ]; then
     echo "check.sh: the pass is not stored, because the common git folder cannot be written"
   fi
 fi
+# ci.yml reads this line: the merge queue can take the pass of a run that left nothing out.
+[ "$everything" != true ] || echo "check.sh: every step ran"
 echo "check.sh: PASS $result_sha"

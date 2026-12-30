@@ -81,7 +81,8 @@ STAND_IN
 chmod +x "$stand_ins"/*
 
 repo="$work/repo"
-mkdir -p "$repo/scripts"
+mkdir -p "$repo/scripts/lib"
+cp "$root/scripts/lib/crates.sh" "$repo/scripts/lib/crates.sh"
 printf 'raise SystemExit(0)\n' >"$repo/scripts/check_docs.py"
 printf '[workspace]\n' >"$repo/Cargo.toml"
 git -C "$repo" init -q -b main
@@ -171,6 +172,7 @@ steps="$(sed -n 's/^==> //p' <<<"$output" | paste -sd ' ' -)"
 if [ "$status" -ne 0 ] || [ "$last" != "$want" ] || [ -n "$ran" ] || [ "$steps" != "$want_steps" ]; then
   report "a run that only compiles" "exit $status, last line '$last', want '$want', the steps: $steps, and these tests ran: $ran"
 fi
+[[ "$output" != *"every step ran"* ]] || report "a run that only compiles" "it says that every step ran"
 
 # Run 5: a selected run whose one program has no test without its feature. The ledger stays empty.
 git -C "$repo" update-ref refs/remotes/origin/main HEAD

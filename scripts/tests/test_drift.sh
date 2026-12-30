@@ -331,7 +331,7 @@ for name in drift issue; do
 done
 for pin in RUSTUP_VERSION RUSTUP_SHA256; do
   same "workflow: $pin" "$(sed -n "s/^      $pin: //p" <<<"$workflow")" \
-    "$(sed -n "s/^      $pin: //p" "$root/.github/workflows/integration.yml")"
+    "$(sed -n "s/^  $pin: //p" "$root/.github/workflows/integration.yml")"
 done
 
 [ "$failures" -eq 0 ] || exit 1

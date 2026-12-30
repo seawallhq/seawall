@@ -1797,15 +1797,22 @@ The other cases read state over SSH, as the tool does.
 
 In CI, range tests run on GitHub-hosted Linux runners, which expose `/dev/kvm` ([GitHub changelog, 2024-04-02](https://github.blog/changelog/2024-04-02-github-actions-hardware-accelerated-android-virtualization-now-available/)).
 The job user can open `/dev/kvm` only after a udev rule grants access.
-The `integration` workflow, `.github/workflows/integration.yml`, adds that rule and runs `scripts/check-integration.sh`, which runs the range tests for every change outside the light paths of AGENTS.md.
+The `integration` workflow, `.github/workflows/integration.yml`, adds that rule and runs `scripts/check-integration.sh`, which runs the range tests.
+A pull request runs only the parts of the range that its change can affect, and none for a change of the light paths of AGENTS.md.
+`xtask range-plan` picks the parts, and a file that no rule names picks every part but the domain range, which has a rule of its own.
 It runs on every pull request and in the merge queue, and not on `main`, because the merge queue tests the commit that `main` moves to.
 Four legs with virtual machines run at the same time, two with Debian 13 and Ubuntu 24.04 and two with Debian 12 and Ubuntu 22.04.
 Of each two, one runs the cases that restart a machine, reload its firewall or cut its way in, on the planted machines only, and the other runs every other case.
 So no case of one leg runs after a case of the other, and a fault that needs such an order shows only in the workflow `daily`.
 Another leg runs the aarch64 tests of the helper, which need no virtual machine.
 One more leg runs the domain range, a set of containers that needs no virtual machine ([domain_assessment.md](domain_assessment.md), "Test range for domain assessment"), when a file changed that the domain range can read.
-A clean rebase of a pull request whose legs passed does not run them again, and the merge queue always runs them on the merged tree.
-The last job, `integration`, reports for every pull request and every entry of the merge queue, and fails unless each leg of the event ran and passed or the workflow has a reason to skip them.
+A clean rebase of a pull request whose legs passed does not run them again.
+The merge queue runs every case on the merged tree.
+It takes the pass of the pull request instead only when every case ran there on exactly the same tree, less than 24 hours ago.
+The job `check` of the workflow `ci` follows the same rule.
+Without a merge queue, a pull request runs every leg.
+The last job, `integration`, reports for every pull request and every entry of the merge queue, and fails unless each leg of the plan ran and passed or the workflow has a reason to skip them.
+It also fails when a case neither ran nor was left out with a reason.
 The workflow `daily` runs every test in full once a day and before a release, with all the range cases of two distributions in one order on the same machines.
 It also calls the workflow `copies`, `.github/workflows/copies.yml`, which prepares the tests of a copy of a server.
 The copy machine is not built yet, so a systemd unit with no work runs in its place.
@@ -2030,7 +2037,7 @@ Crate order, each depending only on those before it: `evidence`.
 *   `CONTRIBUTING.md` (Create): contribution terms.
 *   `deny.toml` (Create): allowed licenses.
 *   `.github/workflows/ci.yml` (Create): runs `scripts/check.sh` (build, unit tests and lint) on pull requests, in the merge queue and on pushes to `main`, on a GitHub-hosted runner, with sccache on the GitHub Actions cache.
-    A pull request runs only the steps and the Rust tests that the change can affect, the merge queue runs everything, and a push to `main` only compiles, to fill the cache.
+    A pull request runs only the steps and the Rust tests that the change can affect, the merge queue runs everything that did not already pass on the same tree, and a push to `main` only compiles, to fill the cache.
     Its jobs `helper-build` and `helper-sums` build the helper on Linux and fail when that build is wrong or missing (`scripts/helper-sums.sh`).
     Its jobs `helper-build-macos` and `helper-compare` build it on macOS and fail when the checksums differ.
     A missing macOS build is shown as not compared, and a merge does not wait for it.

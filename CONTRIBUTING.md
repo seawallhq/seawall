@@ -228,6 +228,8 @@ SEAWALL_CHECK_ALL=true scripts/check.sh
 
 `scripts/check.sh` runs only the Rust tests that your change can affect. It knows which crates depend on each other. The table `READS` in [crates/xtask/src/check_plan.rs](crates/xtask/src/check_plan.rs) names the files that a crate reads outside its own folder.
 
+A Markdown file in the folder of a crate counts only when a row names it.
+
 When your crate reads a new file outside its folder, add the path to a row of the table:
 
 1.  When the product code or the build script reads the file, use the kind `Shipped`. A change to the file then runs the tests of the crate and of each crate that depends on it.
@@ -242,6 +244,16 @@ When your crate reads a new file outside its folder, add the path to a row of th
 The test finds a path that stands in one string. It cannot find a path that the code puts together from parts, such as a loop over `crates/`. Add the row for such a path yourself. If it is missing, the pull request passes without the test, and the merge queue runs it.
 
 A changed file that no rule names runs everything. The output then has a line that starts with `check.sh: runs everything:`.
+
+The rules that pick the range cases of a pull request are in [crates/xtask/src/range_plan.rs](crates/xtask/src/range_plan.rs). When a range case, or a program that it uses, reads a new file, run the tests of these rules:
+
+```sh
+cargo test --locked -p xtask range_plan
+```
+
+The tests name each file without a rule.
+
+When you add a range case, add it to a part in the table `range_parts` of [scripts/check-integration.sh](scripts/check-integration.sh). That script is a gate file, so the owner must accept the change.
 
 ## Reuse of a pass
 

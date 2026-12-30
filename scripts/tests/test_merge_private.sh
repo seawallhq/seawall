@@ -58,6 +58,9 @@ case "$1 $2" in
       path: ".github/workflows/integration.yml", head_sha: $sha, status: "completed", conclusion: "success",
       run_started_at: "2026-12-01T10:00:00Z"}] else [] end) | {total_count: length, workflow_runs: .}'
     ;;
+  "api repos/o/real/actions/runs/1/jobs?"*)
+    echo '{"total_count":1,"jobs":[{"name":"every case passed on aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","status":"completed","conclusion":"success"}]}'
+    ;;
   "api graphql") echo '{"data":{"repository":{"mergeQueue":null}}}' ;;
   *)
     echo "stand-in gh: unexpected call: $*" >&2

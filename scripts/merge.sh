@@ -818,6 +818,8 @@ round_sha() {
 # back. Otherwise it sets carry_reason and fails.
 carry_lines=()
 carry_reason=""
+# The commit whose integration run counts: the head, or the old head that the carry ends at.
+counted="$head"
 carry() {
   local h="$head" hop rn n section rv_lines first ob oh nb nh nbase rd old_count new_count state
   local hops=()
@@ -935,6 +937,7 @@ carry() {
         for state in "${hops[@]}"; do
           carry_lines+=("integration: SUCCESS on $oh, carried across clean rebase $state")
         done
+        counted="$oh"
         return 0
         ;;
       none | unfinished | cancelled) h="$oh" ;;
@@ -950,6 +953,31 @@ carry() {
   done
   carry_reason="more than $carry_max clean rebases"
   return 1
+}
+
+# whole_run <sha>: whether the newest integration runs on a commit, one for each event, had every range case, or were
+# for a light change. The job passed of the workflow says so in its name. Prints nothing when each did, or
+# "<run id> <reason>" for one that did not, with "-" for an id that is not known.
+whole_run() {
+  local list ids id out
+  list="$(integration_runs "$1")"
+  if ! ids="$(jq -er 'group_by(.event) | map((map(.started) | max) as $newest | map(select(.started == $newest) | .id))
+    | add // [] | if length == 0 then error("no run") else .[] end' <<<"$list" 2>/dev/null)"; then
+    echo "- the integration runs on $1 cannot be read"
+    return
+  fi
+  while IFS= read -r id; do
+    if ! out="$(gh api "repos/$pr_repo/actions/runs/$id/jobs?filter=latest&per_page=100" --hostname "$pr_host" \
+      2>/dev/null </dev/null)"; then
+      echo "$id its jobs cannot be read"
+      return
+    fi
+    if ! jq -e '.total_count == (.jobs | length) and any(.jobs[]; .conclusion == "success"
+      and (.name | test("^(every case passed on [0-9a-f]{40}|no range: light)$")))' <<<"$out" >/dev/null 2>&1; then
+      echo "$id it does not say that every range case passed"
+      return
+    fi
+  done <<<"$ids"
 }
 
 # Once main has .github/workflows/integration.yml, the integration workflow must pass on the head commit, or on the old head of a chain of clean
@@ -1012,6 +1040,15 @@ fi
 rm -f "$gh_err"
 if ! queue="$(jq -er '.data.repository | if has("mergeQueue") then (if .mergeQueue == null then "none" else "queue" end) else error("no mergeQueue field") end' <<<"$queue_json" 2>/dev/null)"; then
   refuse_now "cannot tell whether main has a merge queue: unexpected answer $(tr '\n' ' ' <<<"$queue_json")"
+fi
+# On a pull request, the workflow integration can leave out the range cases that the change cannot affect, because the
+# merge queue runs all of them. Without a queue, nothing does, so the run that counts must have had them all. The
+# workflow asks for the queue too, so a new start of the run then runs everything.
+if [ "$queue" = "none" ] && git cat-file -e "$main_sha:.github/workflows/integration.yml" 2>/dev/null; then
+  not_whole="$(whole_run "$counted")"
+  if [ -n "$not_whole" ]; then
+    refuse_now "main has no merge queue, and the integration run ${not_whole%% *} on $counted does not count: ${not_whole#* }. Start it again with gh run rerun: without a queue, it runs every case"
+  fi
 fi
 # Without a queue, the direct squash merge needs no auto-merge, so the setting is read only on the queue path.
 if [ "$queue" = "queue" ]; then

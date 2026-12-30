@@ -2,9 +2,10 @@
 # test", describes it, and CONTRIBUTING.md, "Scheduled jobs", says how to start it by hand.
 #
 # A pull request leaves out the Rust tests, the shell tests and the whole steps of scripts/check.sh that its change
-# cannot affect, the full size of one stress test, the domain range when it cannot read a changed file, and most
-# cases of the range case refused-forced on the machines without plants. This run has them all, so a fault that only
-# they find shows within a day. A pull request also divides the cases of the machine range into two groups, each on
+# cannot affect, the parts of the range that it cannot affect, the full size of one stress test, and most of the
+# requests of the range case refused-forced on the machines without plants. The merge queue has every test and every
+# range case, but not the full sizes. This run has them all, so a fault that only they find shows within a day. It
+# never takes the pass of another run. A pull request also divides the cases of the machine range into two groups, each on
 # machines of its own. Here every case runs in one order on the same machines, so a fault that needs a case of the
 # other group before it shows here too.
 #

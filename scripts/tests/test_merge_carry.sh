@@ -76,11 +76,13 @@ case "$1 $2" in
       while read -r _ _ _ _ newest older last; do
         n=$((n + 1))
         [ "$(run_id "${file##*/}" "$n")" = "$id" ] || continue
-        jq -n --arg newest "$newest" --arg older "$older" --arg last "$last" '
+        whole="$(cat "$GH_STATE/whole-${file##*/}" 2>/dev/null || echo "every case passed on aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")"
+        jq -n --arg newest "$newest" --arg older "$older" --arg last "$last" --arg whole "$whole" '
           [["range (newest)", $newest], ["range (older)", $older], ["integration", $last]]
           | map(select(.[1] != "" and .[1] != "-") | {name: .[0],
               status: (if .[1] == "null" then "in_progress" else "completed" end),
               conclusion: (if .[1] == "null" then null else .[1] end)})
+          | . + [{name: $whole, status: "completed", conclusion: "success"}]
           | {total_count: length, jobs: .}'
         exit 0
       done <"$file"
@@ -299,7 +301,9 @@ new_fixture
 rebase
 name="the head's own run passed"
 set_checks "[$(entry SUCCESS "$late")]"
+set_run "${heads[1]}" "pull_request completed success $late"
 run_merge
+rm "$GH_STATE/runs/${heads[1]}"
 expect_pass
 expect_line "integration: SUCCESS on ${heads[1]}"
 grep -q 'carried across' <<<"$out" && fail "a carried line for a head with its own run"
@@ -562,6 +566,14 @@ run_merge
 expect_pass
 [ "$(grep -c 'carried across' <<<"$out")" = 10 ] || fail "not ten carried lines: $out"
 expect_line "integration: SUCCESS on ${heads[0]}, carried across clean rebase ${heads[0]}..$(rebased 1)"
+# Without a merge queue, the run that the carry ends at counts only with every range case (merge.sh, whole_run).
+name="a carried run that left out cases"
+echo passed >"$GH_STATE/whole-${heads[0]}"
+run_merge
+if [ "$code" -ne 1 ] || ! grep -q "main has no merge queue, and the integration run [0-9]* on ${heads[0]} does not count" <<<"$out"; then
+  fail "exit $code, want the refusal of a selected run: $out"
+fi
+rm "$GH_STATE/whole-${heads[0]}"
 name="a chain of 11 clean rebases"
 git -C "$work" push -q -f origin "${heads[11]}:refs/heads/task/t-1"
 echo "${heads[11]}" >"$GH_STATE/head"

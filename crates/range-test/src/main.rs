@@ -56,7 +56,9 @@
 //! *   `verify-chain`: the export of both records of the run and `scripts/verify_chain.py` on
 //!     each.
 //!
-//! `--group` runs one half of the cases: `checks` or `restarts` ([`Group`]). `--build <folder>` only makes the
+//! `--group` runs one half of the cases: `checks` or `restarts` ([`Group`]). `--cases` runs the cases of a list, for
+//! a change that cannot affect the others, and prints one line for each case that it leaves out.
+//! `--build <folder>` only makes the
 //! programs of the case `build`, and a run with `--built <folder>` takes them from there. So the integration
 //! check builds while its machines start.
 //!
@@ -267,6 +269,33 @@ fn follows(case: &str) -> &'static [&'static str] {
     }
 }
 
+/// The cases of the list of `--cases`, out of those of the group, in the order of [`CASES`]. The list must hold every
+/// case that one of its cases needs or that must follow it. `verify-chain` checks the records of the cases with a
+/// gateway, and the step `conform` after it reads the calls of `signed-plans`.
+fn chosen(list: &str, of: &[&'static str]) -> Result<Vec<&'static str>, String> {
+    let names: Vec<&str> = list.split(',').collect();
+    for (i, name) in names.iter().enumerate() {
+        if *name == "copy-shelf" {
+            return Err("--cases takes no copy-shelf: only --case copy-shelf runs it".to_string());
+        }
+        if !of.contains(name) {
+            return Err(format!(
+                "--cases has {name:?}, which is no case of this run"
+            ));
+        }
+        if names[..i].contains(name) {
+            return Err(format!("--cases has {name} twice"));
+        }
+        let records = GATEWAY_CASES.iter().chain(&["signed-plans"]);
+        let records = records.filter(|c| *name == "verify-chain" && !BY_NAME_ONLY.contains(c));
+        let mut with = needs(name).iter().chain(follows(name)).chain(records);
+        if let Some(missing) = with.find(|c| !names.contains(c)) {
+            return Err(format!("--cases has {name} without {missing}"));
+        }
+    }
+    Ok(of.iter().copied().filter(|c| names.contains(c)).collect())
+}
+
 /// Why the run leaves the case out, or `None` when it runs it. `copy-shelf` depends on the speed of
 /// public archives, so only `--case copy-shelf` runs it, and `.github/workflows/copies.yml` has a job for it.
 fn left_out(case: &str, named: Option<&str>) -> Option<String> {
@@ -275,7 +304,7 @@ fn left_out(case: &str, named: Option<&str>) -> Option<String> {
 }
 
 /// The usage line of a usage error.
-const USAGE: &str = "usage: seawall-range-test --run <run folder> [--distribution <debian-13|ubuntu-24.04|debian-12|ubuntu-22.04>[,...]] [--case <name> | --group <checks|restarts>] [--built <folder>] [--out <folder>] [--export <folder>] [--bless-expected]
+const USAGE: &str = "usage: seawall-range-test --run <run folder> [--distribution <debian-13|ubuntu-24.04|debian-12|ubuntu-22.04>[,...]] [--case <name> | [--group <checks|restarts>] [--cases <name>[,...]]] [--built <folder>] [--out <folder>] [--export <folder>] [--bless-expected]
        seawall-range-test --build <folder>";
 
 /// The file of the case `signed-plans` in the `--out` folder: one line per helper call.
@@ -297,6 +326,8 @@ struct Args {
     run: PathBuf,
     /// The cases to run, in order.
     cases: Vec<&'static str>,
+    /// The cases that `--cases` leaves out.
+    left: Vec<&'static str>,
     /// The case of `--case`, when given.
     named: Option<&'static str>,
     /// The folder of the call lines of `signed-plans`, when given.
@@ -317,6 +348,7 @@ struct Args {
 fn parse_args(args: &[String]) -> Result<Args, String> {
     let mut run = None;
     let mut case = None;
+    let mut list = None;
     let mut out = None;
     let mut export = None;
     let mut distribution = None;
@@ -328,6 +360,7 @@ fn parse_args(args: &[String]) -> Result<Args, String> {
         let slot = match flag.as_str() {
             "--run" => &mut run,
             "--case" => &mut case,
+            "--cases" => &mut list,
             "--out" => &mut out,
             "--export" => &mut export,
             "--distribution" => &mut distribution,
@@ -359,17 +392,22 @@ fn parse_args(args: &[String]) -> Result<Args, String> {
     let group = group.map(|name| Group::from_flag(&name)).transpose()?;
     if bless
         && (case.is_some()
+            || list.is_some()
             || export.is_some()
             || out.is_some()
             || group.is_some()
             || built.is_some())
     {
         return Err(
-            "--bless-expected takes no --case, --group, --built, --export or --out".to_string(),
+            "--bless-expected takes no --case, --cases, --group, --built, --export or --out"
+                .to_string(),
         );
     }
     if group.is_some() && case.is_some() {
         return Err("--group takes no --case".to_string());
+    }
+    if list.is_some() && case.is_some() {
+        return Err("--cases takes no --case".to_string());
     }
     if group == Some(Group::Restarts) && (export.is_some() || out.is_some()) {
         return Err(
@@ -383,11 +421,22 @@ fn parse_args(args: &[String]) -> Result<Args, String> {
         );
     }
     let mut named = None;
+    let mut left = Vec::new();
     let cases = if bless {
         vec!["build"]
     } else {
         match case {
-            None => group.map_or_else(|| CASES.to_vec(), Group::cases),
+            None => {
+                let all = group.map_or_else(|| CASES.to_vec(), Group::cases);
+                match &list {
+                    None => all,
+                    Some(list) => {
+                        let some = chosen(list, &all)?;
+                        left.extend(all.iter().filter(|c| !some.contains(c)));
+                        some
+                    }
+                }
+            }
             Some(name) if name == "verify-chain" => {
                 return Err(
                     "--case verify-chain is refused: it checks the records of a run of every case"
@@ -406,12 +455,16 @@ fn parse_args(args: &[String]) -> Result<Args, String> {
             },
         }
     };
+    if export.is_some() && !cases.contains(&"verify-chain") {
+        return Err("--export needs a run with the case verify-chain".to_string());
+    }
     if built.is_some() && !cases.contains(&"build") {
         return Err("--built needs a run with the case build".to_string());
     }
     Ok(Args {
         run: PathBuf::from(run),
         cases,
+        left,
         named,
         out: out.map(PathBuf::from),
         export: export.map(PathBuf::from),
@@ -1270,6 +1323,9 @@ fn machines(args: &[String]) {
         println!("range-test: FAIL {case}");
         std::process::exit(1);
     };
+    for case in &args.left {
+        println!("range-test: left out: {case}");
+    }
     for case in &args.cases {
         if let Some(why) = left_out(case, args.named) {
             println!("skip {case}: {why}");
@@ -2360,6 +2416,12 @@ mod tests {
             "--run", "/r", "--case", "check", "--built", "/b",
         ]));
         assert_eq!(ok.unwrap().cases, ["build", "check"]);
+        // In the order of the program, whatever the order of the list is, with every other case of the group named.
+        let some = "--run /r --group checks --built /b --cases way-in,setup,build";
+        let ok = parse_args(&strings(&some.split(' ').collect::<Vec<_>>())).unwrap();
+        assert_eq!(ok.cases, ["build", "way-in", "setup"]);
+        assert_eq!(ok.left.len(), CHECKS.len() - 3);
+        assert!(ok.left.contains(&"verify-chain") && !ok.left.contains(&"by-hand"));
         let ok = parse_args(&strings(&["--run", "/r", "--bless-expected"])).unwrap();
         assert!(ok.bless);
         assert_eq!(ok.cases, vec!["build"]);
@@ -2420,6 +2482,18 @@ mod tests {
             &["--run", "/r", "--group", "restarts", "--out", "/o"][..],
             &["--run", "/r", "--group", "restarts", "--built", "/b"][..],
             &["--run", "/r", "--built", "/b", "--bless-expected"][..],
+            &["--run", "/r", "--cases", ""][..],
+            &["--run", "/r", "--cases", "build,other"][..],
+            &["--run", "/r", "--cases", "build,build"][..],
+            &["--run", "/r", "--cases", "build,copy-shelf"][..],
+            &["--run", "/r", "--cases", "build", "--case", "build"][..],
+            &["--run", "/r", "--cases", "build", "--bless-expected"][..],
+            &["--run", "/r", "--cases", "build", "--export", "/e"][..],
+            // A case of the other group, and a list without what a case needs, what follows it or what it reads.
+            &["--run", "/r", "--group", "checks", "--cases", "by-hand"][..],
+            &["--run", "/r", "--cases", "setup"][..],
+            &["--run", "/r", "--cases", "build,fix-closes"][..],
+            &["--run", "/r", "--cases", "build,verify-chain"][..],
             &["--run", "/r", "--built", "/b", "--case", "refused-forced"][..],
         ] {
             assert!(parse_args(&strings(bad)).is_err(), "{bad:?}");
@@ -2455,6 +2529,39 @@ mod tests {
         for case in of_the_records {
             assert!(CHECKS.contains(case), "{case}");
         }
+    }
+
+    /// Faults: a new case is in no part, so that a pull request leaves it out without a word, or the cases of a part
+    /// need one that the part, or the case `build`, does not have. The cases of a part stand in the order of the
+    /// program, so that the table reads as the run goes.
+    #[test]
+    fn every_case_is_in_one_part() {
+        let script = include_str!("../../../scripts/check-integration.sh");
+        let (_, table) = script.split_once("\nrange_parts='").unwrap();
+        let (table, _) = table.split_once('\'').unwrap();
+        let mut seen = Vec::new();
+        for line in table.lines() {
+            let (part, cases) = line.split_once(' ').unwrap_or((line, ""));
+            if cases.is_empty() {
+                assert!(["aarch64", "domain"].contains(&part), "{part} has no case");
+                continue;
+            }
+            seen.extend(cases.split(' '));
+            let group = match part {
+                "restarts" => Group::Restarts,
+                _ => Group::Checks,
+            };
+            let list = match part {
+                "build" | "restarts" => cases.to_string(),
+                _ => format!("build {cases}"),
+            };
+            let got = chosen(&list.replace(' ', ","), &group.cases()).unwrap();
+            assert_eq!(got.join(" "), list, "{part}");
+        }
+        let mut want: Vec<&str> = CASES.into_iter().filter(|c| *c != "copy-shelf").collect();
+        want.sort_unstable();
+        seen.sort_unstable();
+        assert_eq!(seen, want);
     }
 
     #[test]

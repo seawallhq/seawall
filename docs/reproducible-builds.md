@@ -84,7 +84,7 @@ cargo run --locked -p xtask -- helper-build
 cargo run --locked -p xtask -- cli-check --target TARGET --release v0.0.0
 ```
 
-`cli-check` fails when the two programs differ, or when one holds a path of your machine. When the program runs on your machine, `cli-check` also starts it and checks the release name. After a pass, it prints the same line as `cli-build` with that name. `scripts/check.sh` runs this command for Linux amd64.
+`cli-check` fails when the two programs differ, or when one holds a path of your machine. When the program runs on your machine, `cli-check` also starts it and checks the release name. After a pass, it prints the same line as `cli-build` with that name. `scripts/check.sh` runs this command for Linux amd64 when your change can affect the program.
 
 The page of `seawall web` is in both programs when `web/dist/` holds it. Without `web/dist/`, it is in neither.
 
