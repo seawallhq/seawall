@@ -2365,6 +2365,8 @@ For `pam_stack`, one item has the service as its key and each matching rule as a
 With `no_line`, no line matched, so the key is that of the read.
 For a `faillock` or `pwquality` setting that comes from the line of its PAM module, the field is the argument, such as `deny=100`.
 With `has_line`, the key is the whole line, and `fields` is `[]`.
+With `duplicate_field`, the key is the value that several lines share, such as the user id `1000`.
+The `fields` are the first field of each of these lines, such as the names of the accounts.
 Any other state has `"items":[]`.
 
 The `results` of a check line hold one entry for each read of the check, in read order:

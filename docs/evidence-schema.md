@@ -129,7 +129,7 @@ A refused import writes a `refusal` line with `action` `import`. Its `target` is
 
 ### The reads in a check line
 
-The `results` of a check line hold one entry for each read of the check, in read order. This section is about the checks of a target. "Lines of domain assessment" gives the form for a domain. This example has one read that worked and one that failed:
+The `results` of a check line hold one entry for each read of the check, in read order. This section is about the lines that hold the result of one check on a target. The target line, with the reason `no_checks_for_distribution`, has `check` `null`, `checks` 0 and no `class`, `items` or `results`. "Gate lines" below gives the form of the lines of the gate. "Lines of domain assessment" gives the form for a domain. This example has one read that worked and one that failed:
 
 ```json
 [{"argument":"faillock deny","fact":"config_value","value":"10"},{"argument":"common-auth","detail":"the helper printed no reason","fact":"pam_stack","read_reason":"cannot_read","value":null}]
@@ -140,7 +140,7 @@ The `results` of a check line hold one entry for each read of the check, in read
 | `fact` | The name of the fact |
 | `argument` | The words of the argument with one space between them, or `null` for a read without one |
 | `value` | The text that the helper printed, or `null` for a failed read. A value over 16 KiB has `value_head`, `bytes` and `sha256` instead, as in a `read` line |
-| `read_reason` | Only for a failed read: the reason. The `read` line has it in `status` |
+| `read_reason` | Only for a failed read: the reason. In a run of `check`, the `read` line has it in `status`. A `retest` or a `fix_plan` writes no `read` line |
 | `detail` | Only for a failed read: the text of the error, at most 4 KiB |
 
 An entry has no `status`. The table in [helper/install.md](../helper/install.md#the-facts), "The facts", gives the form of the value for each fact.
@@ -148,12 +148,12 @@ An entry has no `status`. The table in [helper/install.md](../helper/install.md#
 Two kinds of check have more in `results`:
 
 *   Some settings of `faillock` and `pwquality` can also stand on the line of their PAM module. A check that compares both places has an entry of `pam_stack` too, after the one of the setting.
-*   The entry of a scan has the object `scan`, which "The scan in a check line" describes.
+*   The entry of a scan has the object `scan`, unless the read failed. "The scan in a check line" describes it.
 
 The `outputs` of the line also have these fields:
 
 *   `check` and `class`: the id and the class of the check.
-*   `items`: one entry for each item of a finding, with `key` and `fields`. For any other state, the list is empty. [agents.md](agents.md), "The check operation", gives the key for each fact.
+*   `items`: one entry for each item of a finding, with `key` and `fields`. For any other state, the list is empty. [agents.md](agents.md), "The check operation", gives the key and the fields.
 *   `os_release`: the release of the target. After a failed read, it is `null`, and `os_release_reason` and `os_release_detail` say why.
 *   `requirement`: the id of the required check that is not `clean`. Only a line with the reason `requirement_not_met` has it.
 
