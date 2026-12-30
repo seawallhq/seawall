@@ -459,6 +459,17 @@ unsealed key-at-boot 'cp "$work/key" "$EFI/id"' /below/id
 unsealed with-the-helper 'echo x >"$ROOT/usr/local/sbin/seawall-helper"' "must not have the helper"
 unsealed no-id ': >"$ROOT/etc/machine-id"' "has no id"
 TRIM=fails unsealed no-trim '' "fstrim -v"
+# A search that breaks off proves nothing. The stub fails only for the id, and then only for the private keys.
+for name in id key; do
+  text="$id"
+  [ "$name" = id ] || text='PRIVATE KEY'
+  stub grep <<EOS
+case "\$1:\$*" in -rla:*"$text"*) PATH=/usr/bin:/bin grep "\$@"; exit 2 ;; esac
+PATH=/usr/bin:/bin exec grep "\$@"
+EOS
+  unsealed "broken-search-$name" '' "a search for keys and ids failed"
+  rm "$work/bin/grep"
+done
 MORE="8:48 / xfs /dev/vdd /srv" unsealed unknown-type '' "does not know the file system"
 DISK2_ROOT=/var_log unsealed no-root '' "no mount shows the root"
 
@@ -510,18 +521,18 @@ case "$2" in
   *) exit 1 ;;
 esac
 EOS
-printf '%s\n' "range-disks-$a-$b" other "range-disks-$a-short" >"$work/artifacts-1"
-echo "range-disks-$a-$c" >"$work/artifacts-2"
+printf '%s\n' "range-disks-$a-7-1-$b" other "range-disks-$a-7-1-short" "range-disks-$a-$b" >"$work/artifacts-1"
+echo "range-disks-$a-8-2-$c" >"$work/artifacts-2"
 good=".github/workflows/range-disks.yml push main success o/r o/r"
 # trusted <lines of runs>
 trusted() { (cd "$history" && RUNS="$1" ARTIFACTS="$work" GH_REPO=o/r PATH="$work/bin:$PATH" bash "$script" trusted 2>/dev/null); }
-same "a run on main" "$(trusted "1 $on_main $good"$'\n')" "$a:$b"
-same "two runs on main" "$(trusted "1 $on_main $good"$'\n'"2 $on_main $good"$'\n'"1 $on_main $good"$'\n')" "$a:$b,$a:$c"
+same "a run on main" "$(trusted "1 $on_main $good"$'\n')" "$a:7-1:$b"
+same "two runs on main, the newest first" "$(trusted "1 $on_main $good"$'\n'"2 $on_main $good"$'\n'"1 $on_main $good"$'\n')" "$a:8-2:$c,$a:7-1:$b"
 # distrusts <name> <line of the run>: the run vouches for nothing, and the script fails.
 distrusts() {
   local got
   if got="$(trusted "$2"$'\n')"; then fail "$1 vouches for disks: $got"; fi
-  same "$1, with a run on main" "$(trusted "2 $on_main $good"$'\n'"$2"$'\n')" "$a:$c"
+  same "$1, with a run on main" "$(trusted "2 $on_main $good"$'\n'"$2"$'\n')" "$a:8-2:$c"
 }
 distrusts "a commit outside main" "1 $elsewhere $good"
 distrusts "another workflow" "1 $on_main ${good/range-disks.yml/other.yml}"
@@ -531,9 +542,9 @@ distrusts "a failed run" "1 $on_main ${good/success/failure}"
 distrusts "a branch main of a fork" "1 $on_main ${good% o/r} fork/r"
 if trusted fails; then fail "no answer of GitHub vouches for disks"; fi
 
-same "the checksums of a digest" "$(bash "$script" sums "$a" "$b:$a,$a:$b,$a:$c")" "$b $c"
-for list in "" "$b:$a" "$a:short"; do
-  if bash "$script" sums "$a" "$list" 2>/dev/null; then fail "the list '$list' has a checksum"; fi
+same "the newest record of a digest" "$(bash "$script" record "$a" "$b:9-1:$a,$a:8-2:$c,$a:7-1:$b")" "8-2 $c"
+for list in "" "$b:7-1:$a" "$a:7-1:short" "$a:$b"; do
+  if bash "$script" record "$a" "$list" 2>/dev/null; then fail "the list '$list' has a record"; fi
 done
 
 # As actions/cache does it: the archive is kept, and only its checksum decides.
@@ -543,7 +554,11 @@ mkdir -p "$GITHUB_WORKSPACE" "$folder"
 echo disk >"$folder/m.qcow2"
 printf 'key %s\ndisk %s\ndisk2 none\n' "$a" "$(sha256sum <"$folder/m.qcow2" | cut -d' ' -f1)" >"$folder/m.manifest"
 tar -cf "$work/plain" -P -C "$GITHUB_WORKSPACE" ../../temp/prepared
-zstd -q --long=30 "$work/plain" -o "$work/archive"
+gzip -c "$work/plain" >"$work/archive"
+# gzip in place of zstd, which is no tool of check.sh.
+stub zstd <<<'[ "$*" = "-d --long=30" ] && exec gzip -d -c'
+# unpacks <checksum>
+unpacks() { PATH="$work/bin:$PATH" bash "$script" unpack "$SEAWALL_KEPT_ARCHIVE" "$folder" "$1"; }
 archive_sum="$(sha256sum <"$work/archive" | cut -d' ' -f1)"
 bash "$script" keep "$work/keep"
 # keeps: calls tar like the action.
@@ -554,12 +569,12 @@ keeps() {
 }
 keeps || fail "the archive is not kept"
 [ ! -e "$folder" ] || fail "the archive is unpacked before its check"
-if bash "$script" unpack "$SEAWALL_KEPT_ARCHIVE" "$folder" "$b" 2>"$work/out"; then fail "an archive that main did not store is unpacked"; fi
-grep -q "which no run on main vouches for" "$work/out" || fail "no reason: $(cat "$work/out")"
+if unpacks "$b" 2>"$work/out"; then fail "an archive that main did not store is unpacked"; fi
+grep -q "for which main vouches" "$work/out" || fail "no reason: $(cat "$work/out")"
 [ ! -e "$folder" ] || fail "an archive that main did not store leaves files"
-if bash "$script" unpack "$SEAWALL_KEPT_ARCHIVE" "$folder" "$archive_sum" 2>/dev/null; then fail "a missing archive counts"; fi
+if unpacks "$archive_sum" 2>/dev/null; then fail "a missing archive counts"; fi
 keeps
-bash "$script" unpack "$SEAWALL_KEPT_ARCHIVE" "$folder" "$b" "$archive_sum" || fail "the archive of main is not unpacked"
+unpacks "$archive_sum" || fail "the archive of main is not unpacked"
 same "the content" "$(cat "$folder/m.qcow2" 2>&1)" disk
 bash "$script" sizes "$folder" >"$work/out" || fail "the sizes: $(cat "$work/out")"
 grep -q '^all disks: ' "$work/out" || fail "no sum of the sizes"
@@ -578,8 +593,9 @@ same "range-disks: triggers" "$(block on)" '  push:
   schedule:
     - cron: "23 5 * * *"
   workflow_dispatch:'
-same "range-disks: rights" "$(grep -A2 'permissions:' <<<"$disks" | grep -v '^$')" $'permissions:\n  contents: read'
-same "range-disks: tokens" "$(grep -E 'GH_TOKEN|github\.token|secrets\.' <<<"$disks")" ""
+same "range-disks: rights" "$(block permissions)" $'  contents: read\n  actions: read'
+same "range-disks: blocks of rights" "$(grep -c 'permissions:' <<<"$disks")" 1
+same "range-disks: tokens" "$(grep -E 'GH_TOKEN|github\.token|secrets\.' <<<"$disks")" '          GH_TOKEN: ${{ github.token }}'
 line "$disks" "    if: github.ref == 'refs/heads/main'"
 line "$disks" '          SEAWALL_RANGE_PREPARED: require'
 line "$disks" '    shell: bash'
@@ -587,11 +603,21 @@ line "$disks" '    shell: bash'
 same "range-disks: checkouts without the token" "$(grep -c 'persist-credentials: false' <<<"$disks")" \
   "$(grep -c 'uses: actions/checkout@' <<<"$disks")"
 same "actions without a pin" "$(printf '%s\n' "$disks" "$integration" | grep -E '^ *(- )?uses: actions/' | grep -Ev '@[0-9a-f]{40} # v')" ""
-same "range-disks: the order of the steps" "$(grep -oE '(up\.sh --prepare |check-integration\.sh ""|cache/save|cache/restore|range-disks\.sh (keep|unpack|sizes)|upload-artifact)' <<<"$disks" | tr '\n' ';')" \
-  'cache/restore;up.sh --prepare ;range-disks.sh sizes;check-integration.sh "";cache/save;range-disks.sh keep;cache/restore;range-disks.sh unpack;range-disks.sh sizes;upload-artifact;'
+same "range-disks: the order of the steps" "$(grep -oE '(up\.sh --prepare |check-integration\.sh ""|cache/save|cache/restore|range-disks\.sh (trusted|record|keep|unpack|sizes)|upload-artifact)' <<<"$disks" | tr '\n' ';')" \
+  'range-disks.sh trusted;range-disks.sh record;cache/restore;up.sh --prepare ;range-disks.sh sizes;check-integration.sh "";cache/save;range-disks.sh keep;cache/restore;range-disks.sh unpack;range-disks.sh sizes;upload-artifact;'
 # Every case runs before the save, so the job names no cases.
 same "range-disks: a choice of cases" "$(grep -E 'INTEGRATION_(CASES|GROUP)|CHECK_ALL' <<<"$disks")" ""
 line "$disks" '          fail-on-cache-miss: true'
+# Only disks with a record of an earlier run are not tested again. Each step of the setup and the test has the same
+# condition, and the entry of this run has its number.
+line "$disks" "        if: steps.tested.outputs.entry != ''"
+same "range-disks: the entries" "$(grep -E '^          key: ' <<<"$disks" | sed 's/.*digest }}-//' | tr '\n' ';')" \
+  '${{ steps.tested.outputs.entry }};${{ github.run_id }}-${{ github.run_attempt }};${{ steps.entry.outputs.entry }};'
+line "$disks" "          ENTRY: \${{ steps.cache.outputs.cache-hit == 'true' && steps.tested.outputs.entry || format('{0}-{1}', github.run_id, github.run_attempt) }}"
+line "$disks" "          TESTED: \${{ steps.cache.outputs.cache-hit == 'true' && steps.tested.outputs.sum || '' }}"
+line "$disks" '          scripts/range-disks.sh unpack "$archive" "$RUNNER_TEMP/seawall-range/prepared" "${TESTED:-$sum}"'
+line "$disks" '          [ -n "$TESTED" ] || cat "$RUNNER_TEMP"/seawall-range/prepared/*.manifest | cmp - "$RUNNER_TEMP/tested"'
+same "range-disks: the steps without tested disks" "$(grep -c "^        if: steps.cache.outputs.cache-hit != 'true'\$" <<<"$disks")" 6
 line "$disks" '          name: ${{ steps.record.outputs.name }}'
 limits="$(sed -n 's/^        timeout-minutes: //p' <<<"$disks")"
 same "range-disks: limits of the steps" "$(grep -c . <<<"$limits")" "$(grep -c '^      - ' <<<"$disks")"
@@ -614,10 +640,15 @@ line "$integration" "          SEAWALL_RANGE_PREPARED: \${{ steps.unpack.outputs
 line "$integration" '      disks: ${{ steps.disks.outputs.disks }}'
 line "$integration" '          if disks="$(scripts/range-disks.sh trusted)"; then'
 line "$integration" '          TRUSTED: ${{ needs.plan.outputs.disks }}'
-line "$integration" '          SUMS: ${{ steps.disks.outputs.sums }}'
+line "$integration" '          SUM: ${{ steps.disks.outputs.sum }}'
+# Without the folder on PATH, the tar of the system unpacks the archive before its check.
+for name in disks integration; do
+  same "$name: the line after keep" "$(grep -A1 -F 'range-disks.sh keep "$RUNNER_TEMP/keep"' <<<"${!name}" | tail -n +2 | sed 's/^ *//')" \
+    'echo "$RUNNER_TEMP/keep" >> "$GITHUB_PATH"'
+done
 same "integration: the order of the steps" \
   "$(grep -oE '(range-disks\.sh [a-z]+|cache/restore|check-integration\.sh "")' <<<"$integration" | tr '\n' ';')" \
-  'range-disks.sh trusted;range-disks.sh sums;range-disks.sh keep;cache/restore;range-disks.sh unpack;check-integration.sh "";'
+  'range-disks.sh trusted;range-disks.sh record;range-disks.sh keep;cache/restore;range-disks.sh unpack;check-integration.sh "";'
 same "every restore keeps the archive, except one that only looks" "$(printf '%s\n' "$disks" "$integration" |
   grep -cE 'SEAWALL_KEPT_ARCHIVE:|lookup-only: true')" "$(printf '%s\n' "$disks" "$integration" | grep -c 'cache/restore@')"
 # Only the job plan may read the runs.

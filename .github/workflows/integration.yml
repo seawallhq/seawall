@@ -287,8 +287,8 @@ jobs:
           SEAWALL_RANGE_PLANTS: ${{ github.workspace }}/crates/library-tool/tests/expected
         run: |
           if digest="$(range/up.sh --prepared-key --distribution "$DISTRIBUTIONS")" &&
-            sums="$(scripts/range-disks.sh sums "$digest" "$TRUSTED")"; then
-            printf 'key=range-disks-%s\nsums=%s\n' "$digest" "$sums" | tee -a "$GITHUB_OUTPUT"
+            record="$(scripts/range-disks.sh record "$digest" "$TRUSTED")"; then
+            printf 'key=range-disks-%s-%s\nsum=%s\n' "$digest" "${record% *}" "${record#* }" | tee -a "$GITHUB_OUTPUT"
             scripts/range-disks.sh keep "$RUNNER_TEMP/keep"
             echo "$RUNNER_TEMP/keep" >> "$GITHUB_PATH"
           else
@@ -310,11 +310,10 @@ jobs:
         id: unpack
         if: steps.disks.outputs.key != ''
         env:
-          SUMS: ${{ steps.disks.outputs.sums }}
+          SUM: ${{ steps.disks.outputs.sum }}
         run: |
           rm -rf "$RUNNER_TEMP/keep"
-          read -r -a sums <<< "$SUMS"
-          if scripts/range-disks.sh unpack "$RUNNER_TEMP/range-disks.archive" "$RUNNER_TEMP/seawall-range/prepared" "${sums[@]}"; then
+          if scripts/range-disks.sh unpack "$RUNNER_TEMP/range-disks.archive" "$RUNNER_TEMP/seawall-range/prepared" "$SUM"; then
             echo "disks=yes" >> "$GITHUB_OUTPUT"
           else
             echo "::warning::the prepared disks are not used, so every machine gets the full setup"
