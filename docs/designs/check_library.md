@@ -829,7 +829,8 @@ The plan id `signed` names the nonce folder of each kind: `apply`, `confirm` and
 **Confirm and reverse** get no signature in their call.
 `confirm` of a firewall fix checks the file `block` of the saved state, because the account `seawall-fix-firewall` can write that state.
 It makes the checks of the table except the clock, the guard delay, the recipe and the nonce, and exits 1 when one fails.
-So a key that a person removed from the target cannot keep a firewall fix, and the timer undoes it.
+So a key that a person removed from the target cannot keep a firewall fix.
+The timer undoes the fix, or `reverse` does when an earlier `confirm` already stopped the timer.
 `reverse` and the undo of the timer check no signature, because a revoked key must not stop an undo.
 `confirm` and `reverse` act only on a saved state that a signed `apply` created, so their worst effect is to keep a change that an approver signed, or to undo it, which reopens a finding.
 The base design's threat model already gives the executor that power through the guard.

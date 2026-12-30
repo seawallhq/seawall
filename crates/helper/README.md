@@ -442,6 +442,7 @@ That of a firewall step also gets the file `block`, the signed input as it came.
 It also checks the host key, the approver's key and the signature.
 It leaves out the clock, because a `confirm` can come after `not-after`.
 When a check fails, `confirm` exits 1 and changes nothing.
+Its reason says when the plan has the marker `reverse-failed`, and when systemd shows no loaded timer that undoes the step.
 So a false saved state in the folders of `seawall-fix-firewall` confirms no other fix.
 `reverse` and `undo` need no block, because a revoked key must not stop an undo.
 The plan id `signed` names the nonce folder of each kind, so the write modes refuse it with exit 1, and `pending` does not list it.
@@ -653,7 +654,7 @@ So `nft -f` on the file itself replaces the table in one transaction.
 *   [src/reader.rs](src/reader.rs): the file reader, the files of the SSH reader, and the form of their answers.
 *   [src/program_reader.rs](src/program_reader.rs): the program runs of the SSH reader and the firewall reader, and the form of their answers.
 *   [src/sandbox.rs](src/sandbox.rs): the check of a service's own rights at its start.
-*   [src/filter.rs](src/filter.rs): the filter of the SSH fix on the arguments of system calls, with their numbers for each architecture.
+*   [src/filter.rs](src/filter.rs): the filter on the arguments of system calls for the SSH fix, the firewall fix and their undos, with the numbers of the calls for each architecture.
     An architecture that it does not know is an error, and a call of another one ends the process.
     After it sets the filter, it tries three of the calls.
     A unit test runs the program of each architecture in a small interpreter.

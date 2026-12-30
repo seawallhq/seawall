@@ -42,7 +42,7 @@
 //! anything else ([`FirstLock`]), because their filter refuses every later one.
 //!
 //! No run takes the first lock while it holds the second, so no two runs wait for each other.
-//! `apply cancel` takes neither lock. Both files are opened for reading, which also works on a
+//! `apply cancel` needs neither lock. Both files are opened for reading, which also works on a
 //! read-only file system, so the three modes ask for that themselves ([`writable`]).
 //!
 //! `undo` is a `reverse` that knows from its name that the timer started it ([`undo`]), so what this
@@ -941,7 +941,20 @@ fn write_mode_plan<'a>(
     {
         let none = no_applied_step(plan_id);
         let what = "the saved state of the firewall kind does not count";
-        return quit(EXIT_CANNOT, format!("{none}, and {what}: {why}"));
+        let mut reason = format!("{none}, and {what}: {why}");
+        // The exit code stays, because the account can make up this marker too.
+        if plan.saved.reverse_failed() {
+            reason.push_str(&format!(
+                ". A reverse of {plan_id} failed, so the target can be changed"
+            ));
+        }
+        // A `confirm` that was cut off can have stopped the timer, and then nothing undoes the step.
+        if !runner::timer_loaded(target, &plan.timer).unwrap_or(false) {
+            reason.push_str(
+                ". systemd shows no loaded timer for it, so only reverse is sure to undo the step",
+            );
+        }
+        return quit(EXIT_CANNOT, reason);
     }
     if plans.is_empty() {
         let mut reasons = vec![no_applied_step(plan_id)];
@@ -1023,8 +1036,9 @@ fn saved_step(plan: &Plan<'_>) -> Result<Step, String> {
 /// A failed `confirm` leaves no `reverse-failed` marker, so it can be sent again.
 ///
 /// A saved state of the firewall kind counts only with the block that an approver signed ([`approved`]). So
-/// after the key of that approver is gone from the approvers file, `confirm` exits 1 and the timer undoes
-/// the fix.
+/// after the key of that approver is gone from the approvers file, `confirm` exits 1, also for a plan whose
+/// `reverse` failed. A timer that is loaded then undoes the fix. Without one, such as after a `confirm` that
+/// was cut off behind the stop of the timer, only a `reverse` does. The reason names both cases.
 pub fn confirm(target: &dyn Target, plan_id: &str) -> Result<(), Failure> {
     let mode = write_mode_plan(target, Ending::Confirm, plan_id)?;
     // One timer guards both, and nothing tells which of the two it was made for.
@@ -4604,6 +4618,10 @@ mod tests {
         Fake::new(name).fact("listening 22", &["non-local firewall=restricted"])
     }
 
+    /// The end of the reason of a `confirm` that refuses a firewall state when no timer is loaded.
+    const NO_TIMER: &str =
+        ". systemd shows no loaded timer for it, so only reverse is sure to undo the step";
+
     /// A machine with the step applied under a guard and its table loaded.
     fn guarded(name: &str) -> Fake {
         Fake::new(name)
@@ -8053,13 +8071,22 @@ mod tests {
                 // One of the firewall kind counts only with a block that an approver signed for its step.
                 let refused = if kind == Kind::Firewall {
                     let what = "the saved state of the firewall kind does not count";
-                    fail(1, &format!("no applied step for p1, and {what}: {reason}"))
+                    fail(
+                        1,
+                        &format!("no applied step for p1, and {what}: {reason}{NO_TIMER}"),
+                    )
                 } else {
                     fail(2, &reason)
                 };
                 assert_eq!(confirm(&fake, P), refused);
                 assert_eq!(machine(&fake), before);
-                assert!(fake.calls().is_empty());
+                let looks = [LOAD_UNDO_TIMER];
+                let looks = if kind == Kind::Firewall {
+                    &looks[..]
+                } else {
+                    &[]
+                };
+                assert_eq!(fake.calls(), looks);
                 assert_eq!(reverse(&fake, P), fail(2, &reason));
                 assert!(fake.saved().join("reverse-failed").exists());
                 assert_eq!(fake.listed(), [kind]);
@@ -8176,7 +8203,8 @@ mod tests {
     }
 
     /// The fault: the timer has undone an SSH fix, and a saved state that the account of the firewall fix
-    /// made up for its plan id lets the late `confirm` exit 0, so Seawall shows the fix as applied.
+    /// made up for its plan id lets the late `confirm` exit 0, so Seawall shows the fix as applied. Two
+    /// more: a refused `confirm` hides that no timer guards the step, or that a `reverse` failed.
     #[test]
     fn a_false_firewall_state_confirms_no_other_fix() {
         let (args, _) = firewall_block();
@@ -8188,18 +8216,28 @@ mod tests {
         };
         let by = |plan: &str, key| testing::input(&testing::with_recipe(block(plan)), key);
         let refused = |why: &str| format!("its signed block is refused: {why}");
-        for (made_up, failed, why) in [
-            (None, false, "it has no signed block".to_string()),
-            (None, true, "it has no signed block".to_string()),
-            (Some(signed(Some(300))), false, refused("plan_mismatch")),
+        let none = "it has no signed block";
+        let failed = ". A reverse of p1 failed, so the target can be changed";
+        for (made_up, marked, timer, why) in [
+            (None, false, "not-found", format!("{none}{NO_TIMER}")),
+            (None, false, "loaded", none.to_string()),
+            (None, true, "not-found", format!("{none}{failed}{NO_TIMER}")),
+            (
+                Some(signed(Some(300))),
+                false,
+                "loaded",
+                refused("plan_mismatch"),
+            ),
             (
                 Some(by("p2", testing::APPROVER)),
                 false,
+                "loaded",
                 refused("plan_mismatch"),
             ),
             (
                 Some(by(P, testing::APPROVER + 1)),
                 false,
+                "loaded",
                 refused("key_unknown"),
             ),
         ] {
@@ -8208,13 +8246,16 @@ mod tests {
                 .reply(LIST, &[LOADED]);
             assert_eq!(apply_ssh(&fake, Some(300)), Ok(()));
             assert_eq!(undo(&fake, Kind::Ssh, P), Ok(()));
-            let fake = fake.with_saved(&FW_SAVED).with_tables(&[]);
+            let fake = fake
+                .with_saved(&FW_SAVED)
+                .with_tables(&[])
+                .reply(LOAD_UNDO_TIMER, &[(0, timer)]);
             let folder = fake.kind(Kind::Firewall).join(P);
             std::fs::remove_file(folder.join("block")).unwrap();
             if let Some(made_up) = made_up {
                 std::fs::write(folder.join("block"), made_up).unwrap();
             }
-            if failed {
+            if marked {
                 std::fs::write(folder.join("reverse-failed"), "").unwrap();
             }
             fake.calls.borrow_mut().clear();
@@ -8222,7 +8263,7 @@ mod tests {
                 "no applied step for p1, and the saved state of the firewall kind does not count: {why}"
             );
             assert_eq!(confirm(&fake, P), fail(1, &reason));
-            assert!(fake.calls().is_empty(), "{why}");
+            assert_eq!(fake.calls(), [LOAD_UNDO_TIMER], "{why}");
         }
     }
 

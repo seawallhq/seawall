@@ -275,7 +275,8 @@ The helper has six modes:
     The precondition of the step type, which can run `getent passwd` or `nft list tables`, comes last ([check_library.md](check_library.md), "Approver-signed plans", "The helper").
 *   `apply cancel <step type> <parameters> <plan id> [<guard delay>]`: uses up a signed plan, so that no `apply` of it can run later.
     It reads the signed plan on standard input and makes the same checks as `apply`, except the comparison of the recipe, then claims its nonce.
-    It takes neither lock, runs no program and changes no setting, saved state or timer.
+    It needs neither lock, runs no program and changes no setting, saved state or timer.
+    The services of the SSH fix and the firewall fix still wait for their locks before they read it, at most 60 seconds.
     The gateway asks for it after an `apply` that failed or gave no answer ("Processes on the tool's machine", `fix_approve`), and at its start ("Record", "Unfinished actions").
     It is a form of `apply`, not a mode of its own, so the socket of its step type takes it too.
 *   `confirm <plan id>`: cancels the scheduled reverse.
@@ -563,6 +564,7 @@ Exit codes:
 *   1: for `inspect`, the helper cannot read the fact: a command failed or printed an unexpected form.
     The helper never prints a guessed value.
     For `apply`, `confirm` and `reverse`, the mode failed and the target is as before: nothing changed, or the helper restored the saved state.
+    One exception is a `confirm` that does not accept the signed block of a firewall fix: it changed nothing, but the step can still be there, also after a failed `reverse`.
     One line on stderr gives the reason.
 *   2: for `apply`, `confirm` and `reverse`, the mode failed and the target can be changed.
     The saved state stays for a later `reverse`.
@@ -596,7 +598,11 @@ They refuse a saved state whose step has another kind than its folder, with exit
 Beside a saved state of the kind `ssh` or `account`, one of the kind `firewall` with the same plan id does not count, and it stays.
 Alone, it counts for `confirm` only when its file `block` passes the checks of a signed plan, without the clock and the guard delay.
 Otherwise `confirm` exits 1 with `no applied step for <plan id>` and the reason, and changes nothing.
-So `confirm` of a firewall fix fails after a person removed the approver's key from the target, and the timer undoes the fix.
+So `confirm` of a firewall fix fails after a person removed the approver's key from the target, added the line `hardware-keys-only` for a plan that a key file signed, or made new host keys.
+A timer that is loaded then undoes the fix.
+After an earlier `confirm` that was cut off behind the stop of the timer, only `reverse` does.
+The reason says when systemd shows no loaded timer, and when the plan has the marker `reverse-failed`.
+The exit code stays 1 with that marker, because the account of the firewall fix can make it up.
 `reverse` and `undo` need no block, because a revoked key must not stop an undo.
 Only a fault or a person can put one plan id in the other two kinds.
 `confirm` then exits 2 and leaves the timer armed, and `reverse` handles each kind on its own and gives every reason.
@@ -689,7 +695,7 @@ The restore of a failed step does the same.
 
 A reverse that exits 2, and an `apply` that exits 2 because the restore of a failed step failed, leave the marker file `reverse-failed` in the saved state.
 The write of the marker is best-effort, so its absence does not prove that no reverse failed.
-`confirm` exits 2 on a plan whose saved state holds the marker, and it leaves the units as they are, so a timer that is still loaded still runs its reverse.
+`confirm` exits 2 on a plan whose saved state holds the marker, or 1 when it does not accept the signed block of a firewall fix, and it leaves the units as they are, so a timer that is still loaded still runs its reverse.
 A later `reverse` that succeeds removes the saved state with the marker.
 
 After the firewall step, `apply` reads `listening <port>` and accepts `non-local firewall=restricted` or `non-local firewall=blocked`, because both mean that no address outside the list can open a connection to the port.

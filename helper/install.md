@@ -258,7 +258,7 @@ If you install the new helper first, each old plan stays as it is on the target.
 *   A version that kept all state in one folder: the new helper does not find the saved state. An old timer reverses nothing. `confirm` and `reverse` exit 1 with `no applied step for <plan id>`. To repair this, do "Go back to an earlier helper" below, then start again at step 2.
 *   A version with the three folders: the new helper reads the saved state there. The timer and `reverse` still work, and so does `confirm` of an account plan.
 
-    A later `confirm` can fail for the other two kinds. For an SSH plan, `confirm` does not know the timer that the old helper started. It exits 0 and does not stop the timer, which later undoes the confirmed fix. For a firewall plan, `confirm` exits 1, because the old helper did not save the signed block of the plan. The timer then undoes the fix. So reverse such a plan and make a new one.
+    A later `confirm` can fail for the other two kinds. For an SSH plan, `confirm` does not know the timer that the old helper started. It exits 0 and does not stop the timer, which later undoes the confirmed fix. For a firewall plan, `confirm` exits 1, because the old helper did not save the signed block of the plan. The timer then undoes the fix, if an earlier `confirm` did not stop it. So reverse such a plan and make a new one.
 
     A firewall plan that nobody confirmed can also lack the folder `/etc/seawall-target/nftables/`. An earlier `apply` with a guard delay did not make it.
 
@@ -537,11 +537,11 @@ The file must follow these rules:
 *   At most 64 key lines. No key id and no key appears twice.
 *   The file is a regular file, not a link, owned by root and writable by root only.
 
-A file that is missing or breaks a rule is invalid. `apply` then refuses every plan with `approvers_file_invalid`. `confirm` and `reverse` still work.
+A file that is missing or breaks a rule is invalid. `apply` then refuses every plan with `approvers_file_invalid`, and `confirm` refuses each firewall fix. `reverse` and every other `confirm` still work.
 
 ### Take hardware keys only
 
-A target can refuse every key of the file type. Install the helper of this version first (step 3), because an older helper refuses a file with the new line. Then put the line `hardware-keys-only` first in your file `approvers`, and keep only the lines of hardware keys:
+A target can refuse every key of the file type. Install the helper of this version first (step 3), because an older helper refuses a file with the new line. Confirm or reverse each firewall fix that waits for its `confirm`. After this change, the target refuses the signature of a key file, also for such a fix. Then put the line `hardware-keys-only` first in your file `approvers`, and keep only the lines of hardware keys:
 
 ```text
 hardware-keys-only
@@ -572,7 +572,7 @@ sudo -u seawall-read /usr/local/sbin/seawall-helper ask inspect approver_keys
 
 It prints `<key id> <SHA256 fingerprint>` for each key, `none` when the file has no key line, or `invalid <reason>`. On a target that takes hardware keys only, the first line is `hardware-keys-only`. When such a target has no key yet, the value is `none`.
 
-To change an approver's key, add the line of the new key on every target, sign with the new key, then remove the line of the old key. Both keys work in between.
+To change an approver's key, add the line of the new key on every target, sign with the new key, then remove the line of the old key. Both keys work in between. Before you remove the old line, confirm or reverse each firewall fix that the old key signed and that waits for its `confirm`.
 
 When an approver's key is lost or stolen, remove its line on every target first. A plan that the key signed stays valid until its `not-after` time, at most 7 days and 5 minutes ahead. Until then, anyone who also holds the tool's write key can apply it. `inspect approver_keys` shows whether a target still has the key. Then add the fingerprint to `/etc/seawall/approvers-revoked` on the tool's machine. `seawall scope check` then prints `key_revoked` for each target that still holds the key.
 
@@ -2144,7 +2144,9 @@ The test range has virtual machines of Debian 12 and Ubuntu 22.04. On Debian 11 
 
 The limits on Debian 11 and Ubuntu 20.04 are:
 
-*   The firewall fix does not work there, and it leaves the firewall as it was. On Debian 11, the service answers `sandbox_missing`. On Ubuntu 20.04, it cannot start for the reason of the next item. Seawall plans no firewall fix for these releases, because no check for it runs on them.
+*   The service of the firewall fix does not work there, and it leaves the firewall as it was. On Debian 11, it answers `sandbox_missing`. On Ubuntu 20.04, it cannot start for the reason of the next item. The undo timer of a firewall fix starts a service with the same limits, so it cannot undo anything on either release.
+
+    So never apply a firewall fix by hand on Debian 11 or Ubuntu 20.04. An `apply` by hand as root does not use the service, so it can close a port that nothing opens again. If such a fix is there, run `/usr/local/sbin/seawall-helper reverse <plan id>` as root, which does not use the service either. Seawall plans no firewall fix for these releases, because no check for it runs on them.
 *   The service of the SSH fix has not run on either release. On Ubuntu 20.04 it cannot work, because systemd 245 does not know `@known`, the first group of its filter. The service then ends before it reads a request and changes nothing. The undo timer of an SSH fix cannot undo anything there either.
 
     So never apply an SSH fix by hand on Ubuntu 20.04. If one is there, run `/usr/local/sbin/seawall-helper reverse <plan id>` as root, which does not use the service. Seawall plans no SSH fix for these releases, because no check for it runs on them.
@@ -2202,10 +2204,18 @@ The limits on Debian 11 and Ubuntu 20.04 are:
     ```
 
     The service of that name comes from step 4 and runs `seawall-helper undo firewall <plan id>`, or `undo ssh` for an SSH plan. This mode does what `reverse` does, for a plan of that kind only and with the limits of the unit. The way in refuses it to both accounts.
-*   `confirm` of a firewall fix checks the file `block` before the rest of the saved state. The block must name this plan and this step, and a key of the approvers file must have signed it. The `not-after` time does not count here. When the check fails, `confirm` exits 1 with `no applied step for <plan id>` and the reason, and changes nothing. So do not remove the key of an approver from `/etc/seawall-target/approvers` while a firewall fix waits for its `confirm`. If you do, the timer undoes the fix. `reverse` and the undo need no block.
+*   `confirm` of a firewall fix checks the file `block` before the rest of the saved state. The block must name this plan and this step, and a key of the approvers file must have signed it. The `not-after` time does not count here. When the check fails, `confirm` exits 1 with `no applied step for <plan id>` and the reason, and changes nothing. `reverse` and the undo need no block.
+
+    Three changes on the target make the check fail for a fix that is there. So confirm or reverse each waiting firewall fix before you make one of them:
+
+    *   You remove the key of the approver from `/etc/seawall-target/approvers`, or the file becomes invalid.
+    *   You add the line `hardware-keys-only` to that file, and a key file signed the plan.
+    *   You make new SSH host keys.
+
+    After a failed check, a timer that is loaded undoes the fix. An earlier `confirm` that was cut off can have stopped the timer. The reason then says that systemd shows no loaded timer. Only `reverse` is sure to undo the step then. The reason also says when a `reverse` of the plan failed. The target can then be changed, although `confirm` exits 1. Run `/usr/local/sbin/seawall-helper reverse <plan id>` as root in both cases.
 *   `confirm` takes its locks first. A `confirm` that gets the lock after a waiting reverse of the timer exits 1, because the reverse ran. A manual `reverse` also stops the timer and the service of its plan id, after it restored the state. That ends a waiting reverse of the timer. When `reverse` cannot stop one of them, it exits 2, and its reason says that the state is restored. Run `reverse` again then.
 *   A limit of time, a kill or a power loss can cut off a `reverse`. The change is then still there or half undone, and the saved state and the name in `pending` stay. When the plan still had its timer, the timer is still armed, and it restores the state after a cut without a restart. A plan of `account_lock` without a guard delay, a confirmed plan and a plan whose timer ran before have no timer. Then run `seawall fix reverse <plan id>` again, or `/usr/local/sbin/seawall-helper reverse <plan id>` as root on the target. A second `reverse` is safe, because it sets the same saved state.
-*   The same can cut off a `confirm`. Before it stopped the timer, the timer reverses the step. After that, the step stays and nothing guards it. The saved state and the name in `pending` stay. To keep the step, run `/usr/local/sbin/seawall-helper confirm <plan id>` as root on the target. To undo it, run `seawall fix reverse <plan id>`, or `seawall-helper reverse <plan id>` as root on the target.
+*   The same can cut off a `confirm`. Before it stopped the timer, the timer reverses the step. After that, the step stays and nothing guards it. The saved state and the name in `pending` stay. To keep the step, run `/usr/local/sbin/seawall-helper confirm <plan id>` as root on the target. For a firewall fix whose signed block the target no longer accepts, this exits 1, and you can only undo the step. To undo it, run `seawall fix reverse <plan id>`, or `seawall-helper reverse <plan id>` as root on the target.
 *   A broken SSH connection does not stop a run on the target. An `apply` then ends with no `confirm`, and its timer reverses the step. `account_lock` from Seawall has no timer, so the account can stay locked. Look at the account, and run `reverse` when it must not stay locked.
 *   For `firewall_restrict_port`, `confirm` writes the table file, then the mark `stopping-timer`, and only then it stops the timer. After the stop, it writes the mark `confirmed`. When it cannot write the table file or the first mark, it exits 2 and leaves the timer running. It does the same when the unit or the drop-in `seawall.conf` is missing, or when a mount is in the way, as "Install the firewall boot unit" says. The target then reverses the step by itself. When the timer still runs after the stop, `confirm` removes the mark and the table file and exits 2. If a removal fails too, the reason names the file that is left. The reverse of the timer or a manual `reverse` then removes it. You can send `confirm` again after each of these failures.
 *   When `confirm` stopped the timer and cannot write `confirmed`, it still stops the service and then exits 2. The mark holds `stopping-timer`, so the table loads at a reboot. Send `confirm` again.
@@ -2226,7 +2236,7 @@ The limits on Debian 11 and Ubuntu 20.04 are:
     ```
 
 *   A transient timer does not survive a reboot. After a reboot inside the guard delay, the saved state stays and `pending` lists the plan id. The step stays too, except the table of `firewall_restrict_port`. That table is gone, unless a `confirm` had passed all its checks before the reboot. When the table is gone, `confirm` fails for that plan, and `reverse` clears its saved state.
-*   When a reverse exits 2, or `apply` exits 2, the helper leaves the file `reverse-failed` in the saved state. It leaves none when it cannot write there. `confirm` then exits 2 and leaves the timer and the service as they are. A later `reverse` that succeeds removes the saved state with the file.
+*   When a reverse exits 2, or `apply` exits 2, the helper leaves the file `reverse-failed` in the saved state. It leaves none when it cannot write there. `confirm` then exits 2 and leaves the timer and the service as they are. For a firewall fix whose signed block it does not accept, it exits 1, and its reason says that a `reverse` failed. A later `reverse` that succeeds removes the saved state with the file.
 
 To list the applied steps and reverse one by hand, run as root:
 
@@ -2238,8 +2248,8 @@ To list the applied steps and reverse one by hand, run as root:
 The exit code of `apply`, `confirm` and `reverse` tells the result:
 
 *   0: the mode succeeded. It prints nothing.
-*   1: the mode failed and the target is as before: nothing changed, or the helper restored the saved state. `confirm` and `reverse` also exit 1 for a plan id with no saved state. `confirm` also does so for a firewall fix whose signed block it does not accept. `confirm` also exits 1 when the table of a `firewall_restrict_port` step is not loaded. It exits 2 for that when it removes a table file that no `confirm` has confirmed.
-*   2: the mode failed and the target can be changed. The saved state stays for a later `reverse`. `reverse` also exits 2 when it reversed the plan in one kind and failed in another. `confirm` also exits 2 after a failed reverse of the plan, or after an `apply` of it that exited 2. It exits 2 too when it cannot make a firewall step last.
+*   1: the mode failed and the target is as before: nothing changed, or the helper restored the saved state. `confirm` and `reverse` also exit 1 for a plan id with no saved state. `confirm` also does so for a firewall fix whose signed block it does not accept or whose step file it cannot read. This `confirm` changed nothing, but the step can still be there, and an earlier `reverse` can have failed. `confirm` also exits 1 when the table of a `firewall_restrict_port` step is not loaded. It exits 2 for that when it removes a table file that no `confirm` has confirmed.
+*   2: the mode failed and the target can be changed. The saved state stays for a later `reverse`. `reverse` also exits 2 when it reversed the plan in one kind and failed in another. `confirm` also exits 2 after a failed reverse of the plan, or after an `apply` of it that exited 2, except for the firewall fix that exit code 1 names. It exits 2 too when it cannot make a firewall step last.
 *   3: `apply` only. Another run of the helper holds the plan id or its nonce. The plan id already has a saved state or a scheduled reverse. Or this run did not get its locks, and another run had claimed the nonce of the plan. This run changed nothing, but the other run can change the target. A copy of the same signed plan that reached the helper first is one such run.
 *   4: only over SSH, when the answer was cut. The mode can have run, or can still run. Run `inspect pending`, and read the points on a `reverse` and a `confirm` that are cut off above.
 *   64: the helper refused the input, as for `inspect`, or `apply` or `apply cancel` refused a signed plan ("A signed plan").
