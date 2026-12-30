@@ -617,6 +617,7 @@ fn an_item_of_sudo_rules_has_the_whole_line_as_its_key() {
         reason: None,
         items: items.to_vec(),
         item_count: Some(items.len() as u64),
+        has_unanswered: false,
         requirement: None,
         outside_profile: false,
     };

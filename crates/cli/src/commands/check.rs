@@ -260,6 +260,11 @@ pub(crate) fn check_line(item: &Value) -> String {
     let shown = &packages[..packages.len().min(MOST_PACKAGES)];
     for package in shown {
         let (key, reason) = (str_of(package.get("key")), str_of(package.get("reason")));
+        // The key has ASCII characters only.
+        let key = match key.get(..MOST_OF_A_KEY) {
+            Some(start) if start.len() < key.len() => format!("{start}..."),
+            _ => key.to_string(),
+        };
         text.push_str(&format!("\n  {key}: no answer, {reason}"));
     }
     let all = item.get(UNANSWERED_COUNT).and_then(Value::as_u64);
@@ -289,6 +294,8 @@ const UNANSWERED: &str = "unanswered";
 const UNANSWERED_COUNT: &str = "unanswered_count";
 /// The most packages under one check line.
 const MOST_PACKAGES: usize = 20;
+/// The most characters of the name of a package. The status file of the target sets no limit on it.
+const MOST_OF_A_KEY: usize = 200;
 
 /// Whether the counts of a check line and its packages without an answer have their form, so that no
 /// text of theirs can change what a terminal shows. A line without the fields lacks nothing.
@@ -298,7 +305,9 @@ fn counts_have_form(item: &Map<String, Value>) -> bool {
     };
     let package = |package: &Value| {
         let key = str_of(package.get("key"));
-        !key.is_empty() && valid_reason(key) && word(str_of(package.get("reason")))
+        // The fact escapes every other character.
+        let shown = key.bytes().all(|c| c.is_ascii_graphic());
+        !key.is_empty() && shown && word(str_of(package.get("reason")))
     };
     let packages = match (item.get(UNANSWERED), item.get(UNANSWERED_COUNT)) {
         (None, None) => true,
@@ -499,6 +508,15 @@ mod tests {
         assert_eq!(
             text(500, 700),
             format!("{twenty}\n  And 680 more without an answer.")
+        );
+        // The name of a package in the status file has no limit on its length.
+        let mut long = entry(1, 1.into());
+        long["unanswered"][0]["key"] = format!("{}:amd64", "p".repeat(601)).into();
+        assert_eq!(check_check_item(&long), Ok(()));
+        let start = "p".repeat(200);
+        assert_eq!(
+            check_line(&long),
+            format!("{head}\n  {start}...: no answer, no_advisory_data")
         );
 
         let whole = serde_json::json!({

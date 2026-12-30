@@ -215,6 +215,7 @@ pub fn line(
         reason: reason.map(str::to_string),
         items: items.iter().map(|i| i.to_string()).collect(),
         item_count: Some(items.len() as u64),
+        has_unanswered: false,
         requirement: requirement.map(str::to_string),
         outside_profile: false,
     }

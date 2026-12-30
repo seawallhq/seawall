@@ -558,6 +558,7 @@ fn problem(own: &Own, check: &str, fold: &Fold, scope: &Scope) -> Value {
         reason: None,
         items: Vec::new(),
         item_count: Some(0),
+        has_unanswered: false,
         requirement: None,
         outside_profile: false,
     };

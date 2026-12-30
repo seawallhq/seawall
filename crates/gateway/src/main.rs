@@ -5527,6 +5527,7 @@ pub(crate) mod tests {
                 reason: None,
                 items: vec!["guest".into()],
                 item_count: Some(1),
+                has_unanswered: false,
                 requirement: None,
                 outside_profile: false,
             })

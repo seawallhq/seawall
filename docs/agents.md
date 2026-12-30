@@ -413,6 +413,7 @@ The text output has these lines, in this order:
     The states and reasons are in "The check operation".
     When the check has no answer for a package, one more line follows.
     It starts with two spaces and is `<package>: no answer, <reason>`.
+    When `<package>` has more than 200 characters, `...` stands in place of the rest.
     After 20 packages, `And <n> more without an answer.` gives the number of the others.
     When a declined finding is gone and Seawall did not change it, one more line follows the line of the check.
     It starts with two spaces and is `Clean since the check at <time>. Seawall did not make this change.`

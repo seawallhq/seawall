@@ -559,7 +559,8 @@ On each machine:
     The planted `seawall-range-restart.service` restarts every second, so the case compares only its name.
     journald can archive a journal file between the two batches, so the case leaves out an archived file that only one answer names.
     An `apt-get update` can change the package lists between the two batches, so the case leaves out the origin of each package.
-    Both answers must still have a package that comes from the distribution.
+    When no package of an answer comes from the distribution, the case keeps the origins of that answer.
+    So the case fails when only one of the answers has a package that comes from the distribution.
     On each `default` machine, `kernel_version` must be the version of the installed package of the running kernel.
     When all 3 comparisons fail, the error gives the first difference of each.
     The batch asks for a `scan` without the folders whose files change all the time, such as `/var`.

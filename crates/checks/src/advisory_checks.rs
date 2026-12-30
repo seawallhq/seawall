@@ -3,8 +3,8 @@
 //!
 //! "The index and the evaluators" and "The checks" of docs/designs/check_library_advisories.md give
 //! the rules. An evaluator never answers for what it could not compare: a failed read, and a package
-//! that is not in the lists of the distribution or that the data has no answer for, goes into its
-//! [`Outcome`], and the check is then not `clean`.
+//! that is not in the lists of the distribution, that is half-installed or that the data has no answer
+//! for, goes into its [`Outcome`], and the check is then not `clean`.
 
 use std::collections::{HashMap, HashSet};
 
@@ -30,16 +30,33 @@ const UNEXPECTED_VALUE: &str = "unexpected_value";
 /// The mark of the running kernel, the last field of its item.
 const RUNNING: &str = "running";
 
-/// An installed package: a line of `package_versions` with the state `installed`.
+/// The states in which the files of the version in the line are on the disk. Every other state is one
+/// without an answer.
+const ON_THE_DISK: [&str; 5] = [
+    "installed",
+    "unpacked",
+    "half-configured",
+    "triggers-awaited",
+    "triggers-pending",
+];
+
+/// A package with files on the disk: a line of `package_versions`.
 struct Package<'a> {
     name: &'a str,
     architecture: &'a str,
     version: &'a str,
     source: &'a str,
     source_version: &'a str,
+    state: &'a str,
 }
 
 impl Package<'_> {
+    /// Whether the version says which files are on the disk. In a half-installed package, they can be
+    /// those of another version, or only a part.
+    fn has_its_files(&self) -> bool {
+        ON_THE_DISK.contains(&self.state)
+    }
+
     /// The key of an item: an exception for one architecture never covers another one.
     fn key(&self) -> String {
         format!("{}:{}", self.name, self.architecture)
@@ -80,25 +97,26 @@ fn value<'a>(context: &Context<'a>, fact: Fact) -> Value<'a> {
     Value { text, failed }
 }
 
-/// The installed packages of a value of `package_versions`. A package in another state is left out.
-fn installed(value: &str) -> impl Iterator<Item = Package<'_>> {
+/// The packages of a value of `package_versions`. It has no package without files on the disk, or with
+/// its configuration files only.
+fn listed(value: &str) -> impl Iterator<Item = Package<'_>> {
     value.split('\n').filter_map(|line| {
         let mut fields = line.split(' ');
-        let package = Package {
+        Some(Package {
             name: fields.next()?,
             architecture: fields.next()?,
             version: fields.next()?,
             source: fields.next()?,
             source_version: fields.next()?,
-        };
-        (fields.next()? == "installed").then_some(package)
+            state: fields.next()?,
+        })
     })
 }
 
 /// Two fields of a line.
 type Pair<'a> = (&'a str, &'a str);
 
-/// Which installed packages the lists of the distribution have, by the value of `package_origins`.
+/// Which packages the lists of the distribution have, by the value of `package_origins`.
 struct Origins<'a> {
     /// The version and the origin of each package, by name and architecture. `None` without a value.
     lines: Option<HashMap<Pair<'a>, Pair<'a>>>,
@@ -163,7 +181,7 @@ fn usable_index<'a>(
     Ok((index, view.index.release()))
 }
 
-/// Compares each installed package with the fixes that `list` takes. With the value of
+/// Compares each package on the disk with the fixes that `list` takes. With the value of
 /// `kernel_release`, each item says whether it is the running kernel, and that item comes first, so
 /// that the limit never drops it.
 fn compare(
@@ -193,8 +211,9 @@ fn compare(
         .extend(failed.into_iter().flatten().map(str::to_string));
     let origins = Origins::new(&origins);
     let mut others = Vec::new();
-    for package in packages.text.into_iter().flat_map(installed) {
+    for package in packages.text.into_iter().flat_map(listed) {
         let fixes = match fixes_of(&package, index, release, &list) {
+            _ if !package.has_its_files() => Err(NO_ADVISORY_DATA),
             Ok(fixes) if fixes.is_empty() && origins.is_uncovered(&package) => {
                 Err(NO_ADVISORY_DATA)
             }
@@ -366,7 +385,7 @@ fn kernel_in<'a>(distribution: &str, version: &'a str) -> &'a str {
     }
 }
 
-/// `kernel_reboot_pending`: an installed kernel of the flavour of the running one with a higher
+/// `kernel_reboot_pending`: a kernel on the disk of the flavour of the running one with a higher
 /// version than the running one. The package of the running kernel counts too, because an upgrade can
 /// keep its name. It reads no advisory data, so old data does not hide a waiting reboot.
 pub(crate) fn kernel_reboot_pending(distribution: &str, context: &Context<'_>) -> Outcome {
@@ -382,13 +401,13 @@ pub(crate) fn kernel_reboot_pending(distribution: &str, context: &Context<'_>) -
         return outcome;
     };
     // The kernels of the flavour with their release. A meta package is none.
-    let kernels: Vec<(&str, Package<'_>)> = installed(lines)
+    let kernels: Vec<(&str, Package<'_>)> = listed(lines)
         .filter_map(|package| Some((image_release(package.name)?, package)))
         .filter(|(release, _)| is_kernel_release(release) && flavour(release) == flavour(running))
         .collect();
     let comparable: Vec<&(&str, Package<'_>)> = kernels
         .iter()
-        .filter(|(_, package)| valid_debian_version(package.version))
+        .filter(|(_, package)| package.has_its_files() && valid_debian_version(package.version))
         .collect();
     let order = |a: &str, b: &str| {
         compare_debian_versions(kernel_in(distribution, a), kernel_in(distribution, b))

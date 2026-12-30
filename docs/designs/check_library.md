@@ -2703,7 +2703,7 @@ A line counts as accepted when it is:
 
 *   `clean`;
 *   `finding` with an exception that covers every one of its items ([check_library_profiles.md](check_library_profiles.md)).
-    When the line leaves out an item, only an exception for the whole check does that;
+    When the line leaves out an item or has a package without an answer, only an exception for the whole check does that;
 *   `finding` of a required check outside the profile, whose line has the profile `requirement`, because the profile leaves that check out on purpose;
 *   `not_checked` with `requirement_not_met`, when the required check itself counts as accepted.
 

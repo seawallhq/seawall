@@ -201,10 +201,16 @@ fn unanswered(e: &Evaluation) -> Vec<(&str, &str)> {
 // --- The comparison with the data ------------------------------------------------------------
 
 /// `alpha` has a free fix and a higher subscription fix, `beta` only a subscription fix, and `gamma`
-/// is below its fix on one architecture only. `delta` is below its fix and not fully installed.
+/// is below its fix on one architecture only. `delta` is below its fix in each state that has the files
+/// of a known version on the disk. The fault: a state that is not `installed` hides it.
 #[test]
 fn packages_below_a_fix() {
-    for (distribution, subscription) in [(DEBIAN_13, DebianElts), (UBUNTU_24, UbuntuPro)] {
+    for (distribution, subscription, state) in [
+        (DEBIAN_13, DebianElts, "unpacked"),
+        (DEBIAN_13, DebianElts, "half-configured"),
+        (UBUNTU_24, UbuntuPro, "triggers-awaited"),
+        (UBUNTU_24, UbuntuPro, "triggers-pending"),
+    ] {
         let index = index(
             distribution,
             &[
@@ -216,10 +222,11 @@ fn packages_below_a_fix() {
                 ("delta", "4.0-3", subscription),
             ],
         );
+        let delta = format!("delta amd64 4.0-1 delta 4.0-1 {state}");
         let lines = [
             "alpha amd64 1.0-1 alpha 1.0-1 installed",
             "beta amd64 2.0-1 beta 2.0-1 installed",
-            "delta amd64 4.0-1 delta 4.0-1 unpacked",
+            &delta,
             // The binary version differs from the source version, which is the one that counts.
             "gamma amd64 1:9.0 gamma-source 3.0-2 installed",
             "gamma i386 1:9.0 gamma-source 3.0-1 installed",
@@ -229,6 +236,10 @@ fn packages_below_a_fix() {
             item(
                 "alpha:amd64",
                 &["amd64", "1.0-1", "alpha", "1.0-1", "1.0-3", id, "-"],
+            ),
+            item(
+                "delta:amd64",
+                &["amd64", "4.0-1", "delta", "4.0-1", "4.0-2", id, "-"],
             ),
             item(
                 "gamma:i386",
@@ -244,6 +255,10 @@ fn packages_below_a_fix() {
             item(
                 "beta:amd64",
                 &["amd64", "2.0-1", "beta", "2.0-1", "2.0-2", id],
+            ),
+            item(
+                "delta:amd64",
+                &["amd64", "4.0-1", "delta", "4.0-1", "4.0-3", id],
             ),
         ];
         finding(&run(PRO, &index, &lines, DEBIAN_KERNEL), &pro);
@@ -462,6 +477,13 @@ fn a_package_without_an_answer_is_reported_and_never_clean() {
         assert_eq!((e.state, e.item_count), (State::Finding, 1), "{e:?}");
         assert_eq!(unanswered(&e), [missing]);
         assert!(e.read_failed);
+        // The files of a half-installed package can be of any version, also when dpkg names one.
+        for version in ["1.0-1", "1.0-9", "-"] {
+            let half = format!("alpha amd64 {version} alpha {version} half-installed");
+            let e = run(evaluator, &ubuntu, &[&half], "6.8.0-155-generic");
+            check_failed(&e, "no_advisory_data");
+            assert_eq!(unanswered(&e), [("alpha:amd64", "no_advisory_data")]);
+        }
     }
 
     // The data says nothing about a backport that sorts above its fixes.
@@ -693,19 +715,23 @@ fn a_newer_installed_kernel_of_the_flavour_waits_for_a_reboot() {
         let running = newer.replace("unsigned-", "").replace("-unsigned", "");
         let e = state(distribution, &running, &[(running.as_str(), newer_version)]);
         clean(&e);
-        // A newer one that is not fully installed cannot start.
-        let not_installed = format!("{newer_version}0 unpacked");
+        // The files of a newer one can be on the disk before it is fully installed. Those of a
+        // half-installed one have no known version.
         let flavour = if distribution == UBUNTU_24 {
             "generic"
         } else {
             "cloud-amd64"
         };
         let other = format!("7.0.0-1-{flavour}");
-        clean(&state(
-            distribution,
-            &running,
-            &[(running.as_str(), newer_version), (&other, &not_installed)],
-        ));
+        let beside = |in_state: &str| {
+            let own = format!("{newer_version} triggers-pending");
+            let other_version = format!("{newer_version}0 {in_state}");
+            let packages = [(running.as_str(), own.as_str()), (&other, &other_version)];
+            state(distribution, &running, &packages)
+        };
+        let e = beside("unpacked");
+        assert_eq!((e.state, e.item_count), (State::Finding, 1), "{e:?}");
+        check_failed(&beside("half-installed"), "unexpected_value");
     }
 
     // A kernel of another flavour, and a meta package, also one that looks like a kernel.

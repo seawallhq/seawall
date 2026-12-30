@@ -1411,7 +1411,7 @@ The fact does not check every rule of dpkg. It can print a line for an entry tha
 
 A line of `package_origins` is, for example, `bash arm64 5.2.15-2+b10 distribution`. If a package list of the release has exactly this name, architecture and version, the origin is `distribution`. The lists of the updates, of the security updates and of Ubuntu Pro belong to the release. Every other package is `other`, such as one from backports.
 
-The lists have only the newest version of each package. After `apt-get update`, an older installed package is `other` until you upgrade it. A package on hold stays `other`, and so does one that a phased update of Ubuntu holds back.
+Each list has only its newest version of a package. The list of the release itself counts too, so its version stays `distribution` when the updates have a newer one. After `apt-get update`, an installed version that no list of the release has any more is `other` until you upgrade the package. This can happen to a package on hold, and to one that a phased update of Ubuntu holds back.
 
 The fact exits 1 in these cases:
 

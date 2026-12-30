@@ -1173,6 +1173,8 @@ pub struct CheckLine {
     /// The number of all items of the finding, also of those that the line leaves out. `None` when
     /// the line gives a number that cannot be right.
     pub item_count: Option<u64>,
+    /// Whether an installed package has no answer, so that the finding can lack an item.
+    pub has_unanswered: bool,
     /// For `requirement_not_met`: the id of the required check.
     pub requirement: Option<String>,
     /// Whether the check is outside the profile of its run and ran only because a check of the
@@ -1186,9 +1188,10 @@ impl CheckLine {
         self.item_count.unwrap_or(self.items.len() as u64)
     }
 
-    /// Whether `items` holds every item of the finding. Only then can exceptions by item accept it.
+    /// Whether `items` holds every item that the target has. Only then can exceptions by item accept the
+    /// finding.
     fn keeps_every_item(&self) -> bool {
-        self.item_count == Some(self.items.len() as u64)
+        !self.has_unanswered && self.item_count == Some(self.items.len() as u64)
     }
 }
 
@@ -1219,8 +1222,8 @@ impl Covers {
 }
 
 /// Whether a stored line counts as accepted, the rule of "Exit codes": `clean`; `finding`
-/// under a cover of every item, or of a check outside the profile, or whose items are all there and
-/// all covered; `not_checked` with `requirement_not_met` when the line of the
+/// under a cover of every item, or of a check outside the profile, or with no package without an answer
+/// and with items that are all there and all covered; `not_checked` with `requirement_not_met` when the line of the
 /// required check in `target_state` counts as accepted. Every other line does not. The chain
 /// of requirements is followed at most `target_state.len()` steps, so a cycle of stored lines
 /// ends `false`.
