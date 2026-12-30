@@ -32,7 +32,7 @@ Only `scripts/check.sh` calls `check-plan`, and `test-run` as the runner of carg
 ```text
 xtask check-plan <file of the crates> <file of the changed files>
 xtask range-plan <file of the crates> <file of the changed files>
-xtask test-run <ledger> <refuse|skip> [--only <file>] <test binary> [<argument of the test binary>...]
+xtask test-run <ledger> <refuse|skip> [--only <file>] [--part <part>] <test binary> [<argument of the test binary>...]
 ```
 
 `<triple>` is `x86_64-unknown-linux-musl` or `aarch64-unknown-linux-musl`. `cli-build` and `cli-check` also take `aarch64-apple-darwin` and `x86_64-apple-darwin`, on macOS only. `rust-toolchain.toml` lists both Linux targets, so rustup installs them with the toolchain. When rustup has not added them yet, add them by hand:
@@ -156,6 +156,8 @@ The mode says what happens to a test that the ledger already has:
 
 With `--only <file>`, `test-run` starts only the test programs that the file lists. Each line is a `<crate>` or a `<crate>/<program>`. For another program, it prints `left out: <package> <binary>, the change cannot affect it` and exits 0. It then adds no test to the ledger, but it creates a missing ledger.
 
+With `--part <part>`, `test-run` starts only the test programs of one part of a divided run: `tests-1`, `tests-2` or `tests-3`. The table `PARTS` in [src/test_run.rs](src/test_run.rs) names the crates of a part, and every other crate is in `tests-2`. For a program that it does not start, `test-run` lists the tests all the same, and writes each into the ledger with a fourth field. The field is the part that runs the test, or `left-out` when `--only` leaves the program out. A test with a fourth field counts as known in both modes. So the steps `test-faults` and `test-ranges` leave out a test that another part runs. `scripts/check-parts.sh` compares the ledgers of the three parts.
+
 `test-run` refuses a doc test, because cargo gives its program no name to count by. Write a `#[test]` instead.
 
 ### test-lines
@@ -230,7 +232,7 @@ After a pass, it prints the same line as `cli-build`. It never writes `target/se
 | --- | --- |
 | 0 | The command succeeded. |
 | 1 | A `cargo` run failed, an output is missing, a source changed during the build, the running `xtask` was built from other sources, a file cannot be read, written or locked, a `--check-release` line differs, or `helper-test` runs off Linux. In `cli-build` and `cli-check`: zig is missing or has another version, a macOS target is built off macOS or without an SDK, a Linux program is not static, or a check of `cli-check` fails. `sums` refused the folder, or the files of `compare` differ. In `web-build`: `npm` or `node` is missing or failed, the two builds differ, or a file cannot be read, written or renamed. In `test-run`: a test runs twice, the program is a doc test, or the test list, the ledger or the binary cannot be used. In `check-plan`: a file cannot be read, or a line of the crates has another form. In `test-lines`: `git` failed. |
-| 2 | A usage error: no subcommand, an unknown subcommand or option, a repeated option, a missing or unknown triple, a missing `--target`, a release name of another form, or a missing or extra path. In `test-run`: a missing argument, an unknown mode, `--only` without a file, or an argument for the test binary in the mode `skip`. In `test-lines`: no base, or more than one. |
+| 2 | A usage error: no subcommand, an unknown subcommand or option, a repeated option, a missing or unknown triple, a missing `--target`, a release name of another form, or a missing or extra path. In `test-run`: a missing argument, an unknown mode, an unknown part, `--only` without a file, or an argument for the test binary in the mode `skip`. In `test-lines`: no base, or more than one. |
 
 After `test-run` starts the test binary, the exit code is that of the binary.
 
@@ -378,4 +380,4 @@ Run the tests of this crate from the repository root:
 cargo test -p xtask --locked
 ```
 
-`scripts/tests/test_check_twice.sh` checks that `scripts/check.sh` uses `test-run`, and `scripts/tests/test_check_select.sh` checks that it follows `check-plan`. `scripts/tests/test_check_integration.sh` checks what `scripts/check-integration.sh` does with a `range-plan`.
+`scripts/tests/test_check_twice.sh` checks that `scripts/check.sh` uses `test-run`, `scripts/tests/test_check_parts.sh` checks a divided run, and `scripts/tests/test_check_select.sh` checks that it follows `check-plan`. `scripts/tests/test_check_integration.sh` checks what `scripts/check-integration.sh` does with a `range-plan`.

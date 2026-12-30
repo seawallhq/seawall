@@ -34,7 +34,7 @@ const USAGE: &str = "usage: xtask helper-build [--target <triple>] [--check-rele
        xtask web-build [--check]
        xtask check-plan <file of the crates> <file of the changed files>
        xtask range-plan <file of the crates> <file of the changed files>
-       xtask test-run <ledger> <refuse|skip> [--only <file>] <test binary> [<argument of the test binary>...]
+       xtask test-run <ledger> <refuse|skip> [--only <file>] [--part <part>] <test binary> [<argument of the test binary>...]
        xtask test-lines <base>
        xtask cli-build --target <triple> [--release <name>]
        xtask cli-check --target <triple> [--release <name>]
@@ -1325,6 +1325,7 @@ mod tests {
                 ledger: "ledger".to_string(),
                 mode: test_run::Mode::Refuse,
                 only: None,
+                part: None,
                 program: "bin".to_string(),
                 args: args(&["--quiet"]),
             }))

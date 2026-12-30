@@ -36,9 +36,11 @@ pub fn repo() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
 }
 
-/// The built-in library.
+/// The built-in library, which a test program parses once.
 pub fn built_in() -> Library {
-    Library::built_in().unwrap_or_else(|e| panic!("{e}"))
+    static LIBRARY: std::sync::LazyLock<Library> =
+        std::sync::LazyLock::new(|| Library::built_in().unwrap_or_else(|e| panic!("{e}")));
+    LIBRARY.clone()
 }
 
 /// A check of the built-in library.
