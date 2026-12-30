@@ -1,0 +1,60 @@
+# seawall-undo-ssh@.service: the undo of an SSH fix that nobody confirmed.
+# The timer seawall-undo-ssh@<plan id>.timer starts it. seawall-guard-ssh@.service makes that timer for
+# each fix with an undo timer. Installed as /etc/systemd/system/seawall-undo-ssh@.service, root:root,
+# mode 0644. Nobody enables or starts it by hand. helper/install.md has the steps.
+#
+# It has the limits of seawall-fix-ssh@.service, which says why each one is here. A test compares the two
+# files. A mount that systemd did not make read-only stops the fix, but not this undo. The undo writes it into
+# the journal.
+#
+# There is no RuntimeMaxSec=, because nothing starts an undo again. It waits for the lock of another run
+# for as long as that takes. After that, the helper ends its wait for sshd after 120 seconds.
+#
+# "journalctl -u 'seawall-undo-ssh@*'" shows why an undo failed. The saved state then stays, and
+# "seawall-helper reverse <plan id>" as root undoes the fix.
+
+[Unit]
+Description=Seawall: the undo of the SSH fix %i
+CollectMode=inactive-or-failed
+
+[Service]
+ExecStart=/usr/local/sbin/seawall-helper undo ssh %i
+StandardInput=null
+StandardOutput=journal
+StandardError=journal
+CapabilityBoundingSet=CAP_BLOCK_SUSPEND
+AmbientCapabilities=CAP_BLOCK_SUSPEND
+NoNewPrivileges=yes
+ProtectSystem=strict
+MountFlags=private
+TemporaryFileSystem=/run:ro /run/sshd:ro,mode=0755 /proc:ro /var/lib/seawall-target:ro
+BindReadOnlyPaths=/proc/self
+BindReadOnlyPaths=-/run/seawall-target/guard-ssh.sock
+BindReadOnlyPaths=-/run/systemd/resolve/resolv.conf -/run/systemd/resolve/stub-resolv.conf
+BindReadOnlyPaths=-/var/lib/seawall-target/.lock
+BindPaths=-/var/lib/seawall-target/ssh -/var/lib/seawall-pending/ssh
+BindPaths=-/etc/ssh/sshd_config.d
+ReadOnlyPaths=-/dev/mqueue -/home -/root /sys
+InaccessiblePaths=-/etc/shadow -/etc/shadow- -/etc/gshadow -/etc/gshadow- -/var/backups/shadow.bak -/var/backups/gshadow.bak
+InaccessiblePaths=-/etc/security/opasswd -/etc/sudoers -/etc/sudoers.d -/etc/ssl/private -/root/.ssh -/boot/grub/grub.cfg
+InaccessiblePaths=-/etc/pki/tls/private -/boot/grub2/grub.cfg -/boot/grub2/user.cfg
+InaccessiblePaths=-/etc/seawall-target/nftables -/dev/shm -/dev/pts -/dev/hugepages
+PrivateTmp=yes
+PrivateDevices=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+RestrictNamespaces=yes
+RestrictRealtime=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+ProtectClock=yes
+SystemCallArchitectures=native
+SystemCallFilter=@known
+SystemCallFilter=~open_by_handle_at name_to_handle_at @mount @debug @module @reboot @swap @raw-io @clock @cpu-emulation @obsolete @keyring process_vm_readv process_vm_writev pidfd_getfd kcmp sethostname setdomainname syslog
+SystemCallFilter=~kill tkill tgkill rt_sigqueueinfo rt_tgsigqueueinfo pidfd_send_signal
+SystemCallFilter=~setpriority sched_setaffinity sched_setscheduler sched_setparam sched_setattr ioprio_set migrate_pages move_pages
+SystemCallFilter=~io_uring_setup io_uring_enter io_uring_register
+SystemCallFilter=~shmget shmat shmctl shmdt semget semop semtimedop semctl msgget msgsnd msgrcv msgctl
+SystemCallFilter=~mq_open mq_unlink mq_timedsend mq_timedreceive mq_notify mq_getsetattr
+SystemCallErrorNumber=EPERM
+UMask=0077
+BindLogSockets=no

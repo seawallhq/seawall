@@ -26,18 +26,27 @@ child, terminal = pty.fork()
 if child == 0:
     os.execv("./seawall-setup", ["./seawall-setup", setup_file])
 
-seen = ""
+seen = b""
+
+
+def lines(data, errors="strict"):
+    """The text of bytes from the terminal, which ends each line with two bytes."""
+    return data.decode(errors=errors).replace("\r\n", "\n")
 
 
 def fail(why):
-    sys.exit(f"{why}. The program printed:\n{seen}")
+    printed = lines(seen, "replace")
+    sys.exit(f"{why}. The program printed:\n{printed}")
 
 
 def read_to(ends):
-    """The text up to the next question, or to the end of the program."""
+    """The text up to the next question, or to the end of the program.
+
+    A read can end inside a line end or inside a character. So the bytes become text only as a whole.
+    """
     global seen
-    text = ""
-    while not text.endswith(ends):
+    got = b""
+    while not got.endswith(tuple(end.encode() for end in ends)):
         ready, _, _ = select.select([terminal], [], [], max(0, DEADLINE - time.monotonic()))
         if not ready:
             fail("no question and no end in time")
@@ -47,10 +56,9 @@ def read_to(ends):
             data = b""
         if not data:
             break
-        new = data.decode().replace("\r\n", "\n")
-        text += new
-        seen += new
-    return text
+        got += data
+        seen += data
+    return lines(got)
 
 
 def answer(word):

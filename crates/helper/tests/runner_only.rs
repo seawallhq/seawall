@@ -37,7 +37,7 @@ const GUARDED_IN_HELPER: [&str; 2] = ["run", "inspect"];
 
 /// The methods of `Target` and the functions of `run` that start a program or read a fact. They are
 /// guarded in the helper after a `::`, and after a `.` when a call follows.
-const STARTERS: [&str; 8] = [
+const STARTERS: [&str; 10] = [
     "capture",
     "status",
     "status_with_input",
@@ -45,6 +45,8 @@ const STARTERS: [&str; 8] = [
     "run_with_input",
     "run_with_stderr",
     "run_within",
+    "run_or_leave",
+    "run_this_or_leave",
     "read_fact",
 ];
 
@@ -80,7 +82,7 @@ const SHARED_WRITERS: [&str; 2] = ["remove_file", "sync_dir"];
 const MODE_WRITERS: [&str; 2] = ["open_lock", "private_umask"];
 
 /// The functions of `fsops` that change nothing. They are free.
-const READS: [&str; 45] = [
+const READS: [&str; 50] = [
     "check_owned_dir",
     "entry_at_mount",
     "exists",
@@ -89,6 +91,7 @@ const READS: [&str; 45] = [
     "glob",
     "glob_existing",
     "has_entry",
+    "has_sign",
     "is_dir_no_follow",
     "is_directory",
     "is_executable",
@@ -104,6 +107,7 @@ const READS: [&str; 45] = [
     "list_owned_dir",
     "list_parts",
     "lock",
+    "lock_behind_signs",
     "lock_is_free",
     "lock_within",
     "look_no_links",
@@ -113,18 +117,21 @@ const READS: [&str; 45] = [
     "mount_list",
     "null_stdin",
     "open_no_follow",
+    "put_sign",
     "read_config",
     "read_config_max",
     "read_link",
     "read_no_follow_max",
     "read_owned_file",
     "read_self_cgroup",
+    "read_self_mounts",
     "read_target_mounts",
     "read_text",
     "read_with_meta",
     "resolve",
     "stamp",
     "stat_meta",
+    "take_sign_away",
     "temporary_name",
 ];
 
@@ -136,7 +143,26 @@ const ALLOWED: &[(&str, &[&str], &[&str])] = &[
     (
         "helper/src/fsops.rs",
         &["process"],
-        &["rustix :: process :: umask"],
+        &[
+            "rustix :: process :: umask",
+            // The sign of a run that waits for the lock.
+            "rustix :: process :: Flock :: from",
+            "rustix :: process :: FlockType",
+            "rustix :: process :: fcntl_getlk",
+        ],
+    ),
+    // The filter of the SSH fix tries three calls on its own process, which it then may not make.
+    (
+        "helper/src/filter.rs",
+        &["fs", "process", "rustix"],
+        &[
+            "use rustix :: fs :: FlockOperation",
+            "use rustix :: io :: Errno",
+            "use rustix :: process :: {",
+            "std :: fs :: File :: open",
+            "rustix :: fs :: flock",
+            "rustix :: fs :: fcntl_lock",
+        ],
     ),
     ("helper/src/fsops.rs", &TARGET_WRITERS, &["*"]),
     ("helper/src/fsops.rs", &STATE_WRITERS, &["*"]),
@@ -166,7 +192,11 @@ const ALLOWED: &[(&str, &[&str], &[&str])] = &[
         &["inspect"],
         &[
             "inspect :: { self , Host , PENDING_DIR , RealHost , STATE_DIR }",
-            "{ inspect :: run_on ( & self . host , fact",
+            // The facts with no limit of time. The two reads of the SSH configuration are not here, because
+            // they can wait for ever, and this process has the lock.
+            "match self . time_for ( fact ) { None = > inspect :: run_on ( & self . host , fact",
+            // The look, in a process of its own that has no lock.
+            "pub fn look ( ) - > Result < ( ) , String > { inspect :: ssh_config_in_sight ( & RealHost :: limited ( ) )",
         ],
     ),
     // The two readers, each with one fixed program.
@@ -243,6 +273,8 @@ const ALLOWED: &[(&str, &[&str], &[&str])] = &[
         &[
             "crate :: run :: { self , Output , RunError }",
             "run :: run ( program , args , self . family ( ) )",
+            // The same start of sshd, which ends after a time in a fix.
+            "run :: run_or_leave ( Program :: Sshd , args , self . family ( ) , limit )",
             "run :: run_with_stderr ( program , args , self . family ( ) )",
             "run :: run_through ( program , args , input , self . family ( ) )",
             "run :: run_within ( program , args , family , time , MAX_ANSWER )",
@@ -253,6 +285,11 @@ const ALLOWED: &[(&str, &[&str], &[&str])] = &[
         "helper/src/inspect/mod.rs",
         &["run_within"],
         &["run :: run_within ( program , args , family , time , MAX_ANSWER )"],
+    ),
+    (
+        "helper/src/inspect/mod.rs",
+        &["run_or_leave"],
+        &["run :: run_or_leave ( Program :: Sshd , args , self . family ( ) , limit )"],
     ),
     // The walk names its programs and starts them through the function that `inspect` gives it.
     ("helper/src/scan.rs", &["Program"], &["*"]),

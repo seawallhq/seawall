@@ -739,6 +739,16 @@ fn test_args(target: Target, workspace: &Path) -> Vec<OsString> {
     .map(OsString::from)
     .collect();
     args.extend(target_dir_args(workspace));
+    if target == Target::Aarch64 {
+        // QEMU answers ENOSYS to the system call seccomp, with which this test sets the filter. The run for
+        // x86_64 has the test, and another test checks the numbers of both architectures.
+        let words = [
+            "--",
+            "--skip",
+            "filter::tests::a_program_inherits_the_filter",
+        ];
+        args.extend(words.map(OsString::from));
+    }
     args
 }
 
@@ -1860,6 +1870,11 @@ mod tests {
         .map(|a| os(a))
         .collect();
         assert_eq!(test_args(Target::X86_64, ws), test);
+        let mut emulated = test;
+        emulated[7] = os(A);
+        let skipped = "filter::tests::a_program_inherits_the_filter";
+        emulated.extend(["--", "--skip", skipped].map(os));
+        assert_eq!(test_args(Target::Aarch64, ws), emulated);
     }
 
     fn both() -> Vec<(Target, String)> {

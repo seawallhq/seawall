@@ -3,7 +3,8 @@
 //! call as the shell helper does, in its order and with its reasons. [`parse_batch`] checks the
 //! standard input of `inspect batch`, a list of facts. On Linux, [`inspect`] reads the helper's
 //! facts, alone or as a batch, and [`write`] runs `apply`, `confirm` and `reverse` of the 3 step
-//! types, `undo` for the timer of the firewall fix, `apply cancel`, `load-tables` and `load-ruleset`. [`signature`] checks the signed plan
+//! types, `undo` for the timers of the SSH fix and the firewall fix, `apply cancel`, `load-tables` and
+//! `load-ruleset`. [`signature`] checks the signed plan
 //! block that `apply` and `apply cancel` read on their standard input, and keeps the nonces of the
 //! used blocks.
 //!
@@ -20,19 +21,24 @@ use protocol::args::{
 };
 use protocol::batch::{self, BATCH, BatchError, MAX_BYTES, UNKNOWN_FACT};
 use protocol::facts::Fact;
-use protocol::recipe;
 use protocol::steps::StepType;
 use protocol::tables::{ACCOUNTS, NEVER_LOCKED};
+
+use crate::kind::Kind;
 
 #[cfg(target_os = "linux")]
 mod family;
 #[cfg(target_os = "linux")]
 mod files;
 #[cfg(target_os = "linux")]
+pub mod filter;
+#[cfg(target_os = "linux")]
 pub mod fsops;
 #[cfg(target_os = "linux")]
 pub mod inspect;
 pub mod kind;
+#[cfg(target_os = "linux")]
+mod mounts;
 #[cfg(target_os = "linux")]
 pub mod program_reader;
 #[cfg(target_os = "linux")]
@@ -121,15 +127,18 @@ pub enum Command {
         /// The plan id.
         plan_id: String,
     },
-    /// `undo firewall <plan id>`: the `reverse` that the undo timer of the firewall fix starts, in the
-    /// service `seawall-undo-firewall@<plan id>.service`. No service behind a socket runs this mode.
+    /// `undo ssh <plan id>` or `undo firewall <plan id>`: the `reverse` that the undo timer of such a fix
+    /// starts, in the service `seawall-undo-<kind>@<plan id>.service`. No service behind a socket runs this
+    /// mode.
     Undo {
+        /// The kind of the fix.
+        kind: Kind,
         /// The plan id.
         plan_id: String,
     },
-    /// A verb of the guard, only from the firewall fix and its undo service: one fixed call of systemd
-    /// ([`way_in::guard_call`]).
-    Guard(recipe::Call),
+    /// A verb of a guard, only from the fix of its kind and the undo service of that fix: one fixed call
+    /// of systemd ([`way_in::guard_call`]).
+    Guard(way_in::Guarded),
     /// `read <path>`, only from the check service to the file reader or the SSH reader: a file of the
     /// closed list of that reader (`reader::List`).
     Read {
@@ -183,10 +192,15 @@ pub fn parse_args(words: &[&str]) -> Result<Command, Refusal> {
             plan_id: one_plan_id(mode, rest)?,
         }),
         "undo" => match rest {
+            ["ssh", rest @ ..] => Ok(Command::Undo {
+                kind: Kind::Ssh,
+                plan_id: one_plan_id("undo ssh", rest)?,
+            }),
             ["firewall", rest @ ..] => Ok(Command::Undo {
+                kind: Kind::Firewall,
                 plan_id: one_plan_id("undo firewall", rest)?,
             }),
-            _ => Err(Refusal::new("undo takes firewall and one plan id")),
+            _ => Err(Refusal::new("undo takes ssh or firewall, and one plan id")),
         },
         "load-tables" => {
             if !rest.is_empty() {

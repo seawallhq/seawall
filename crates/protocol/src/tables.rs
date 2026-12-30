@@ -73,7 +73,7 @@ pub const PARTS: [(&str, &[&str]); 7] = [
     ("read-files", &["files", "read-ssh"]),
     ("read-firewall", &["read-firewall"]),
     ("read-as-root", &["check-root"]),
-    ("fix-ssh", &["fix-ssh"]),
+    ("fix-ssh", &["fix-ssh", "guard-ssh"]),
     ("fix-account", &["fix-account"]),
     ("fix-firewall", &["fix-firewall", "guard-firewall"]),
 ];

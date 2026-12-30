@@ -31,8 +31,10 @@ use rustix::fs::FileType;
 use crate::family;
 use crate::files;
 use crate::fsops::{self, FsError, Kind, Loops, Meta};
+use crate::mounts::Mounts;
 use crate::rpmdb::{self, Part, Stamp};
 use crate::run::{self, Output, RunError};
+use crate::sandbox::SSH_HIDDEN;
 use crate::scan;
 use crate::signature::{self, APPROVERS_FILE};
 use crate::tries::{self, PAUSE, RETRY_TIME, TRIES};
@@ -194,11 +196,19 @@ pub trait Host {
     }
 }
 
+/// Whether the service of the SSH fix sees every file that the configuration of the SSH server can name in
+/// an `Include` line. The reason names the line that it cannot follow.
+pub(crate) fn ssh_config_in_sight(host: &dyn Host) -> Result<(), String> {
+    sshd::in_sight(host, &Mounts::of_this_process()?, &SSH_HIDDEN)
+}
+
 /// The machine the helper runs on, for one call of the helper.
 pub(crate) struct RealHost {
     retry_time: Cell<Duration>,
     /// The answer of the first [`Host::family`].
     family: OnceCell<Option<Family>>,
+    /// The longest time of a run of `sshd`, for a host with one.
+    pub(crate) sshd_wait: Option<Duration>,
 }
 
 impl RealHost {
@@ -206,10 +216,11 @@ impl RealHost {
         Self {
             retry_time: Cell::new(RETRY_TIME),
             family: OnceCell::new(),
+            sshd_wait: None,
         }
     }
 
-    /// The machine as the service of the firewall fix or of its undo sees it.
+    /// The machine as a fix service with limits or the service of its undo sees it.
     pub(crate) fn limited() -> Self {
         Self {
             family: OnceCell::from(family::of_the_limited_service()),
@@ -224,7 +235,12 @@ impl Host for RealHost {
     }
 
     fn run(&self, program: Program, args: &[&str]) -> Result<Output, RunError> {
-        run::run(program, args, self.family())
+        match (program, self.sshd_wait) {
+            (Program::Sshd, Some(limit)) => {
+                run::run_or_leave(Program::Sshd, args, self.family(), limit)
+            }
+            _ => run::run(program, args, self.family()),
+        }
     }
 
     fn run_with_stderr(

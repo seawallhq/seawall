@@ -223,7 +223,8 @@ fn undo_helper() -> String {
          {NFTABLES_DROP_INS}/seawall.conf; do\n  \
          if [ -e \"$file\" ]; then keep=\"$file is there\"; fi\n\
          done\n\
-         timers=$(systemctl list-timers --all --no-legend 'seawall-reverse-*') || \
+         timers=$(systemctl list-timers --all --no-legend 'seawall-reverse-*' \
+         'seawall-undo-ssh@*' 'seawall-undo-firewall@*') || \
          keep=\"systemctl list-timers failed\"\n\
          if [ -n \"$timers\" ]; then keep=\"an undo timer of a fix waits\"; fi\n\
          if [ -e /var/lib/seawall-pending ]; then\n  \

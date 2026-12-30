@@ -578,6 +578,17 @@ fn the_undo_keeps_what_is_not_its_own() {
         ("/var/lib/seawall-pending/ssh/plan-1", "plan", true),
         ("/timers", "echo a timer", true),
         ("/timers", "exit 1", true),
+        // systemd lists only the timers whose names the command asks for.
+        (
+            "/timers",
+            "case \"$*\" in *seawall-undo-ssh@*) echo a timer ;; esac",
+            true,
+        ),
+        (
+            "/timers",
+            "case \"$*\" in *seawall-undo-firewall@*) echo a timer ;; esac",
+            true,
+        ),
     ];
     let keeps = |(path, text, helper_stays): (&str, &str, bool)| {
         let fake = Fake::new();

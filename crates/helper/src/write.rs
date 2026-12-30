@@ -1,5 +1,5 @@
-//! `apply`, `confirm` and `reverse` of the helper's 3 step types, `undo` for the timer of the firewall
-//! fix, `load-tables` and `load-ruleset`. The first three work as `apply`, `confirm`,
+//! `apply`, `confirm` and `reverse` of the helper's 3 step types, `undo` for the timers of the SSH fix
+//! and the firewall fix, `load-tables` and `load-ruleset`. The first three work as `apply`, `confirm`,
 //! `reverse` and the functions that they call in `helper/seawall-helper` do them: the same order
 //! of checks and effects, the same saved state, lock, reverse timer, `reverse-failed` marker,
 //! reasons and exit codes.
@@ -168,6 +168,10 @@ enum LockWait {
     /// `apply`, `confirm` and every other `reverse`: [`Target::lock_wait`] from this moment on, for
     /// both locks together.
     Mode(Instant),
+    /// The service of the SSH fix, which has read no request yet: the same time, and it goes behind every
+    /// other run. A client that connects and sends nothing holds the lock for the time of a request, so
+    /// without this such clients could keep an undo out again and again.
+    NothingRead(Instant),
 }
 
 /// Takes an exclusive lock on `fd`, the open file `path`. A run whose wait ends exits
@@ -183,6 +187,9 @@ fn wait_for_lock(
         LockWait::Timer => fsops::lock(fd).map(|()| true),
         LockWait::Mode(start) => {
             fsops::lock_within(fd, target.lock_wait().saturating_sub(start.elapsed()))
+        }
+        LockWait::NothingRead(start) => {
+            fsops::lock_behind_signs(fd, target.lock_wait().saturating_sub(start.elapsed()))
         }
     };
     match locked {
@@ -216,12 +223,51 @@ fn writable(dir: &Path, code: i32) -> Result<(), Failure> {
 /// Takes the first lock ([`lock_path`]), so that a reverse started by the timer and a confirm or a
 /// manual reverse never run at the same time: the shell's `take_lock`. The caller keeps the
 /// descriptor, and with it the lock, until it returns to `main`, which exits.
-fn take_lock(target: &dyn Target, wait: LockWait) -> Result<OwnedFd, Failure> {
+///
+/// `None` when this process holds the lock already. One that asked for it in vain does not ask again.
+fn take_lock(target: &dyn Target, wait: LockWait) -> Result<Option<OwnedFd>, Failure> {
+    match target.first_lock() {
+        None => new_lock(target, wait).map(Some),
+        Some(FirstLock(asked)) => asked.as_ref().map(|_| None).map_err(Failure::clone),
+    }
+}
+
+/// The first lock of a process that takes it before it reads a request, or why it did not get it. The
+/// SSH fix and its undo do so, because their filter then refuses every lock ([`crate::filter`]).
+///
+/// The process keeps the lock until it ends, also when it refuses the request.
+pub struct FirstLock(Result<OwnedFd, Failure>);
+
+impl FirstLock {
+    /// Asks for the lock of `target`. With `timer`, the wait has no limit, because nothing starts an undo
+    /// again.
+    pub fn take(target: &dyn Target, timer: bool) -> Self {
+        let wait = if timer {
+            LockWait::Timer
+        } else {
+            LockWait::NothingRead(Instant::now())
+        };
+        Self(new_lock(target, wait))
+    }
+}
+
+/// Opens the file of the first lock and waits for the lock. Every run that has its whole request puts a sign on
+/// the file for the time of the wait, so the service of the SSH fix goes behind it. No other place of
+/// the helper opens and closes this file during the wait, which would take the sign away.
+fn new_lock(target: &dyn Target, wait: LockWait) -> Result<OwnedFd, Failure> {
     let path = lock_path(target);
     let Ok(fd) = fsops::open_lock(&path) else {
         return quit(EXIT_CANNOT, format!("cannot open {}", path.display()));
     };
-    wait_for_lock(target, &fd, &path, wait)?;
+    let sign = !matches!(wait, LockWait::NothingRead(_));
+    if sign {
+        fsops::put_sign(&fd);
+    }
+    let held = wait_for_lock(target, &fd, &path, wait);
+    if sign {
+        fsops::take_sign_away(&fd);
+    }
+    held?;
     Ok(fd)
 }
 
@@ -461,10 +507,11 @@ fn restore(plan: &Plan<'_>, step: &Step) -> Result<(), String> {
 /// `apply cancel <step type> <parameter>... <plan id> [<guard delay>]`: uses up the signed block of
 /// `input`, so that no `apply` of it can change the target later. It makes the checks of [`apply`]
 /// on the block, except the comparison of the recipe, and claims its nonce. A plan that `apply`
-/// refused with `recipe_mismatch` can so end before its expiry. It takes no lock and waits for none,
-/// because the claim changes nothing on the target and `O_EXCL` decides between this run and an
-/// `apply` of the same block. It runs no program and touches no saved state, no timer and no old
-/// nonce file.
+/// refused with `recipe_mismatch` can so end before its expiry. It needs no lock, because the claim
+/// changes nothing on the target and `O_EXCL` decides between this run and an `apply` of the same
+/// block. The service of the SSH fix takes the first lock before it reads any request, so there a
+/// cancel can start up to 60 seconds later ([`FirstLock`]). It runs no program and touches no saved
+/// state, no timer and no old nonce file.
 pub fn cancel(
     target: &dyn Target,
     step: StepType,
@@ -567,16 +614,16 @@ pub fn apply(
                 }
             }
         });
-    // Two kinds cannot share a plan id, because `reverse` and the timer of the SSH and account fixes undo
-    // it in every kind. A firewall fix sees only the names of the waiting plans of the other two. An SSH or
-    // account fix does not look at the firewall kind, whose folders belong to another account.
-    let in_use = |plan: &Plan| {
-        let own = plan.saved.kind() == step.kind;
-        match (step.kind, plan.saved.kind()) {
-            (Kind::Ssh | Kind::Account, Kind::Firewall) => false,
-            (Kind::Firewall, _) if !own => plan.saved.is_in_use() || plan.saved.may_have_name(),
-            _ => plan.saved.is_in_use(),
+    // Two kinds cannot share a plan id, because a `reverse` by hand and the timer of the account fix undo
+    // it in every kind. The service of an SSH or firewall fix sees only the names of the waiting plans of
+    // the other kinds. An SSH or account fix does not look at the firewall kind, whose folders belong to
+    // another account.
+    let in_use = |plan: &Plan| match (step.kind, plan.saved.kind()) {
+        (Kind::Ssh | Kind::Account, Kind::Firewall) => false,
+        (Kind::Ssh, Kind::Account) | (Kind::Firewall, Kind::Ssh | Kind::Account) => {
+            plan.saved.is_in_use() || plan.saved.may_have_name()
         }
+        _ => plan.saved.is_in_use(),
     };
     if Plan::of_each_kind(target, &id).iter().any(in_use) {
         return quit(
@@ -615,6 +662,12 @@ pub fn apply(
     retry_time.set(retry_time.get().saturating_sub(RESTORE_TIME));
     let recipe = &step.recipe;
     if let Err(why) = plan.perform(&recipe.before) {
+        return quit(EXIT_CANNOT, why);
+    }
+    // Only `apply` accepts a configuration. An undo puts the earlier one back and must not stop here.
+    if step.kind == Kind::Ssh
+        && let Err(why) = target.ssh_config_in_sight()
+    {
         return quit(EXIT_CANNOT, why);
     }
     // The table folder comes before the saved state. So each saved state that this helper makes has a
@@ -685,7 +738,8 @@ pub fn apply(
 enum Ending {
     Confirm,
     Reverse,
-    Undo,
+    /// The [`undo`] of a fix of this kind.
+    Undo(Kind),
 }
 
 /// What `confirm`, `reverse` and `undo` hold after their first checks.
@@ -698,8 +752,8 @@ struct WriteMode<'a> {
     timer_run: bool,
     /// The wait that is left for the second lock.
     wait: LockWait,
-    /// The first lock.
-    _lock: OwnedFd,
+    /// The first lock, unless the process took it before.
+    _lock: Option<OwnedFd>,
 }
 
 /// The reason of a plan with no saved state in any kind.
@@ -713,7 +767,7 @@ fn no_applied_step(plan_id: &str) -> String {
 /// A plan with no saved state exits 1. A `reverse` then also clears the name that a run which was
 /// cut off left for `pending`, or says why the name stays ([`Saved::clear_stale_name`]). With no
 /// state folder there is no lock, so nothing is created and every name stays. `confirm` clears
-/// nothing. `undo` is a `reverse` of the firewall kind alone, the only one that its service can write.
+/// nothing. `undo` is a `reverse` of one kind alone, the only one that its service can write.
 fn write_mode_plan<'a>(
     target: &'a dyn Target,
     ending: Ending,
@@ -724,13 +778,13 @@ fn write_mode_plan<'a>(
     }
     let id = plan_of(plan_id)?;
     let reverse = ending != Ending::Confirm;
-    let mut timer_run = ending == Ending::Undo;
+    let mut timer_run = matches!(ending, Ending::Undo(_));
     let plans = || match ending {
-        Ending::Undo => vec![Plan::new(target, Kind::Firewall, &id)],
+        Ending::Undo(kind) => vec![Plan::new(target, kind, &id)],
         Ending::Confirm | Ending::Reverse => Plan::of_each_kind(target, &id).into(),
     };
-    // The reverse that the timer of an SSH or account fix starts runs in the control group of its
-    // transient service. The timer of a firewall fix starts `undo`, which needs no such look. A
+    // The reverse that the timer of an account fix starts runs in the control group of its transient
+    // service. The timer of the other two starts `undo`, which needs no such look. A
     // reverse over SSH runs in an instance of a fix service, whose name starts with seawall-fix-, and
     // the account that asked for it chooses no part of that name but its own uid. A host with the
     // legacy or hybrid hierarchy lists one line per hierarchy, so any line that ends in the service
@@ -758,8 +812,8 @@ fn write_mode_plan<'a>(
         return quit(EXIT_CANNOT, reasons.join(", and "));
     }
     // The timer runs the helper as the main process of the service, so its PID tells that run
-    // also when the control group check above does not. The guard of the firewall fix does not answer
-    // this, and no timer starts a `reverse` there.
+    // also when the control group check above does not. A guard does not answer this, and no timer starts
+    // a `reverse` in a service with a guard.
     if !timer_run
         && ending == Ending::Reverse
         && runner::main_pid(target, &transient) == std::process::id().to_string()
@@ -970,7 +1024,7 @@ fn keep_and_stop_timer(plan: &Plan<'_>, step: &Step) -> Result<(), Failure> {
 /// `reverse <plan id>`: restores the prior state from the saved state, stops the timer and its service,
 /// then removes the saved state. So a run that is cut off, by the time limit of its service or a kill,
 /// leaves the timer that the plan still had, or the restored state. A plan with no timer keeps its
-/// saved state, and a second `reverse` restores it. When the timer of an SSH or account fix runs this,
+/// saved state, and a second `reverse` restores it. When the timer of an account fix runs this,
 /// the reason goes to the journal of `seawall-reverse-<plan id>.service`.
 ///
 /// When a plan id has a saved state in two kinds, each one is reversed, and a failure of one does not
@@ -980,11 +1034,11 @@ pub fn reverse(target: &dyn Target, plan_id: &str) -> Result<(), Failure> {
     take_back(write_mode_plan(target, Ending::Reverse, plan_id)?)
 }
 
-/// `undo firewall <plan id>`: the [`reverse`] of a firewall fix that its undo timer starts, in the
-/// service `seawall-undo-firewall@<plan id>.service`, whose journal gets the reason. Nothing starts it
-/// again, so it waits for the locks with no limit. It never stops its own service.
-pub fn undo(target: &dyn Target, plan_id: &str) -> Result<(), Failure> {
-    take_back(write_mode_plan(target, Ending::Undo, plan_id)?)
+/// `undo ssh <plan id>` or `undo firewall <plan id>`: the [`reverse`] of a fix of this kind that its undo
+/// timer starts, in the service `seawall-undo-<kind>@<plan id>.service`, whose journal gets the reason.
+/// Nothing starts it again, so it waits for the locks with no limit. It never stops its own service.
+pub fn undo(target: &dyn Target, kind: Kind, plan_id: &str) -> Result<(), Failure> {
+    take_back(write_mode_plan(target, Ending::Undo(kind), plan_id)?)
 }
 
 /// Reverses each plan of the mode.
@@ -1461,6 +1515,9 @@ mod tests {
     /// What happens on the machine when a program is called.
     type Hook = fn(&Fake);
 
+    /// Whether the answer of a guard to a call comes back.
+    type Answers = fn(&recipe::Call) -> bool;
+
     /// A machine in a temporary folder with a fake program runner. A program with no reply exits
     /// 0 and prints nothing. A program with several replies gives them in order, the last one
     /// again and again.
@@ -1473,10 +1530,11 @@ mod tests {
         cgroup: Option<String>,
         /// In a service with a guard: whether the answer of the guard to a call comes back. The call has
         /// its effect all the same.
-        guard: Option<fn(&recipe::Call) -> bool>,
+        guard: Option<(Kind, Answers)>,
         /// Whether the guard makes the next call.
         asked: Cell<bool>,
         wait: Duration,
+        first_lock: Option<FirstLock>,
         load_wait: Duration,
         ruleset_wait: Duration,
         /// The pauses that the helper asked for. None of them takes time.
@@ -1488,6 +1546,8 @@ mod tests {
         /// The time that is left for new tries of the listings.
         retry_time: Cell<Duration>,
         mounts: Option<String>,
+        /// Why the service cannot see a file of the SSH configuration.
+        out_of_sight: Option<String>,
         hosts: Vec<Vec<u8>>,
         approvers: Result<Vec<u8>, ApproversError>,
         now: u64,
@@ -1498,6 +1558,7 @@ mod tests {
         /// The machine behind the programs, for [`calls_and_files_are_those_of_the_old_list`].
         live: RefCell<Option<Live>>,
         family: Option<Family>,
+        owner: (u32, u32),
     }
 
     /// A machine whose accounts, tables and units answer as the calls before left them, and which
@@ -1643,6 +1704,7 @@ mod tests {
                 guard: None,
                 asked: Cell::new(false),
                 wait: Duration::from_millis(300),
+                first_lock: None,
                 load_wait: Duration::from_millis(300),
                 ruleset_wait: Duration::from_millis(300),
                 pauses: RefCell::new(Vec::new()),
@@ -1650,6 +1712,7 @@ mod tests {
                 clock: Cell::new(Instant::now()),
                 retry_time: Cell::new(RETRY_TIME),
                 mounts: Some(mounts(&["/", "/proc", "/var"])),
+                out_of_sight: None,
                 hosts: vec![testing::host_key_file(testing::HOST)],
                 approvers: Ok(testing::approvers("alice", testing::APPROVER)),
                 now: testing::NOW,
@@ -1657,6 +1720,10 @@ mod tests {
                 hooks: RefCell::new(HashMap::new()),
                 live: RefCell::new(None),
                 family: Some(Family::Debian),
+                owner: (
+                    rustix::process::getuid().as_raw(),
+                    rustix::process::getgid().as_raw(),
+                ),
             }
         }
 
@@ -1977,10 +2044,7 @@ mod tests {
         }
 
         fn owner(&self, _: Kind) -> (u32, u32) {
-            (
-                rustix::process::getuid().as_raw(),
-                rustix::process::getgid().as_raw(),
-            )
+            self.owner
         }
 
         fn read_fact(&self, fact: Fact, argument: Option<&str>) -> String {
@@ -2011,8 +2075,8 @@ mod tests {
         }
 
         fn ask_guard(&self, call: &recipe::Call) -> Option<Result<Output, String>> {
-            self.guard.map(|answers| {
-                way_in::guard_words(call).ok_or("the guard has no such call")?;
+            self.guard.map(|(kind, answers)| {
+                way_in::guard_words(kind, call).ok_or("the guard has no such call")?;
                 let words = call.words();
                 let words: Vec<&str> = words.iter().map(String::as_str).collect();
                 self.asked.set(true);
@@ -2026,8 +2090,16 @@ mod tests {
             self.mounts.clone()
         }
 
+        fn ssh_config_in_sight(&self) -> Result<(), String> {
+            self.out_of_sight.clone().map_or(Ok(()), Err)
+        }
+
         fn lock_wait(&self) -> Duration {
             self.wait
+        }
+
+        fn first_lock(&self) -> Option<&FirstLock> {
+            self.first_lock.as_ref()
         }
 
         fn load_lock_wait(&self) -> Duration {
@@ -2151,12 +2223,18 @@ mod tests {
         )
     }
     const LOAD_TIMER: &str = "systemctl show -p LoadState --value seawall-reverse-p1.timer";
-    const LOAD_SERVICE: &str = "systemctl show -p LoadState --value seawall-reverse-p1.service";
     const MAIN_PID: &str = "systemctl show -p MainPID --value seawall-reverse-p1.service";
     const SYSTEMD_RUN: &str = "systemd-run --unit=seawall-reverse-p1 --on-active=300s \
         --timer-property=AccuracySec=1s --timer-property=RemainAfterElapse=no --collect \
         /usr/local/sbin/seawall-helper reverse p1";
-    /// The same calls for the firewall fix, whose undo is an installed service.
+    /// The same calls for the SSH fix, whose undo is an installed service.
+    const STOP_SSH_TIMER: &str = "systemctl stop seawall-undo-ssh@p1.timer";
+    const STOP_SSH: &str = "systemctl stop seawall-undo-ssh@p1.service";
+    const LOAD_SSH_TIMER: &str = "systemctl show -p LoadState --value seawall-undo-ssh@p1.timer";
+    const LOAD_SSH: &str = "systemctl show -p LoadState --value seawall-undo-ssh@p1.service";
+    const SSH_RUN: &str = "systemd-run --unit=seawall-undo-ssh@p1.service --on-active=300s \
+        --timer-property=AccuracySec=1s --timer-property=RemainAfterElapse=no --collect";
+    /// The same calls for the firewall fix.
     const STOP_UNDO_TIMER: &str = "systemctl stop seawall-undo-firewall@p1.timer";
     const STOP_UNDO: &str = "systemctl stop seawall-undo-firewall@p1.service";
     const LOAD_UNDO_TIMER: &str =
@@ -2169,16 +2247,23 @@ mod tests {
     fn timer_calls(kind: Kind) -> [&'static str; 2] {
         match kind {
             Kind::Firewall => [STOP_UNDO_TIMER, LOAD_UNDO_TIMER],
-            Kind::Ssh | Kind::Account => [STOP_TIMER, LOAD_TIMER],
+            Kind::Ssh => [STOP_SSH_TIMER, LOAD_SSH_TIMER],
+            Kind::Account => [STOP_TIMER, LOAD_TIMER],
         }
     }
 
     const TIMER_CGROUP: &str = "0::/system.slice/seawall-reverse-p1.service\n";
 
+    fn undo_firewall(target: &dyn Target, plan_id: &str) -> Result<(), Failure> {
+        undo(target, Kind::Firewall, plan_id)
+    }
+
     /// The undo that the timer of the plan starts.
     fn by_the_timer(fake: &mut Fake) -> Result<(), Failure> {
-        if fsops::exists_or_link(&fake.kind(Kind::Firewall).join(P)) {
-            return undo(fake, P);
+        for kind in [Kind::Ssh, Kind::Firewall] {
+            if fsops::exists_or_link(&fake.kind(kind).join(P)) {
+                return undo(fake, kind, P);
+            }
         }
         fake.cgroup = Some(TIMER_CGROUP.to_string());
         reverse(fake, P)
@@ -2190,6 +2275,23 @@ mod tests {
 
     // --- apply ----------------------------------------------------------------------------------
 
+    /// The faults: a fix is accepted for a configuration that the service sees only in part, or its undo
+    /// stops there.
+    #[test]
+    fn an_include_out_of_sight_stops_an_apply_and_no_undo() {
+        let why = "sshd reads a place that the service cannot see";
+        let mut fake = Fake::new("ssh-sight").fact("ssh_password_login", &["disabled"]);
+        fake.out_of_sight = Some(why.to_string());
+        assert_eq!(apply_ssh(&fake, Some(300)), fail(1, why));
+        assert_eq!(fake.calls(), [LOAD_SSH_TIMER]);
+        assert!(!fake.saved().exists() && !fake.drop_in().exists());
+        fake.out_of_sight = None;
+        assert_eq!(apply_ssh(&fake, Some(300)), Ok(()));
+        fake.out_of_sight = Some(why.to_string());
+        assert_eq!(undo(&fake, Kind::Ssh, "p1"), Ok(()));
+        assert!(!fake.drop_in().exists());
+    }
+
     #[test]
     fn apply_ssh_saves_then_schedules_then_steps() {
         let fake = Fake::new("ssh-ok").fact("ssh_password_login", &["disabled"]);
@@ -2197,8 +2299,8 @@ mod tests {
         assert_eq!(
             fake.calls(),
             [
-                LOAD_TIMER.to_string(),
-                format!("{SYSTEMD_RUN} [saved=true]"),
+                LOAD_SSH_TIMER.to_string(),
+                format!("{SSH_RUN} [saved=true]"),
                 "sshd -t".to_string(),
                 "fact ssh_password_login".to_string(),
                 "systemctl try-reload-or-restart ssh.service".to_string(),
@@ -2268,6 +2370,26 @@ mod tests {
         assert!(!fake.tmp().exists());
     }
 
+    /// The fault: an `apply` that its timer cannot undo. The service of the undo cannot give a file to
+    /// another account, so the drop-in of one would not come back.
+    #[test]
+    fn a_drop_in_of_another_owner_is_not_kept() {
+        let mut fake = Fake::new("ssh-owner");
+        std::fs::write(fake.drop_in(), YES).unwrap();
+        let (uid, gid) = fake.owner;
+        let action = Action::Keep(recipe::Keep::DropIn);
+        let id = PlanId::new(P).unwrap();
+        for owner in [(uid + 1, gid), (uid, gid + 1)] {
+            fake.owner = owner;
+            let plan = Plan::new(&fake, Kind::Ssh, &id);
+            let why = format!(
+                "{} does not belong to root:root, so the undo could not put it back",
+                fake.drop_in().display()
+            );
+            assert_eq!(plan.perform(std::slice::from_ref(&action)), Err(why));
+        }
+    }
+
     #[test]
     fn a_failed_ssh_step_is_restored() {
         let fake = Fake::new("ssh-restore").reply("sshd -t", &[(1, ""), (0, "")]);
@@ -2294,7 +2416,7 @@ mod tests {
             [
                 "sshd -t",
                 "systemctl try-reload-or-restart ssh.service",
-                "systemctl stop seawall-reverse-p1.timer",
+                "systemctl stop seawall-undo-ssh@p1.timer",
             ]
         );
     }
@@ -2626,8 +2748,8 @@ mod tests {
     fn a_stuck_timer_after_a_restore_keeps_the_saved_state() {
         let fake = Fake::new("stuck")
             .reply("sshd -t", &[(1, "")])
-            .reply("systemctl stop seawall-reverse-p1.timer", &[(1, "")])
-            .reply(LOAD_TIMER, &[(0, ""), (0, "loaded")]);
+            .reply("systemctl stop seawall-undo-ssh@p1.timer", &[(1, "")])
+            .reply(LOAD_SSH_TIMER, &[(0, ""), (0, "loaded")]);
         assert_eq!(
             apply_ssh(&fake, Some(300)),
             fail(
@@ -2638,8 +2760,8 @@ mod tests {
         );
         let fake = Fake::new("stuck-timer")
             .reply("sshd -t", &[(1, ""), (0, "")])
-            .reply("systemctl stop seawall-reverse-p1.timer", &[(1, "")])
-            .reply(LOAD_TIMER, &[(0, ""), (0, "loaded")]);
+            .reply("systemctl stop seawall-undo-ssh@p1.timer", &[(1, "")])
+            .reply(LOAD_SSH_TIMER, &[(0, ""), (0, "loaded")]);
         assert_eq!(
             apply_ssh(&fake, Some(300)),
             fail(
@@ -2674,7 +2796,7 @@ mod tests {
             ]
         );
         assert!(!fake.saved().exists());
-        let fake = Fake::new("systemd-run-missing").missing(SYSTEMD_RUN);
+        let fake = Fake::new("systemd-run-missing").missing(SSH_RUN);
         assert_eq!(
             apply_ssh(&fake, Some(300)),
             fail(1, "systemd-run failed, so the step did not run")
@@ -2696,12 +2818,12 @@ mod tests {
             apply_ssh(&fake, None),
             fail(3, "plan p1 already has a saved state")
         );
-        let fake = Fake::new("timer").reply(LOAD_TIMER, &[(0, "loaded")]);
+        let fake = Fake::new("timer").reply(LOAD_SSH_TIMER, &[(0, "loaded")]);
         assert_eq!(
             apply_ssh(&fake, None),
             fail(3, "plan p1 already has a scheduled reverse")
         );
-        let fake = Fake::new("show").reply(LOAD_TIMER, &[(1, "")]);
+        let fake = Fake::new("show").reply(LOAD_SSH_TIMER, &[(1, "")]);
         assert_eq!(apply_ssh(&fake, None), fail(1, "systemctl show failed"));
         let fake = Fake::new("dropin-dir");
         std::fs::remove_dir(fake.root.join("sshd_config.d")).unwrap();
@@ -2859,6 +2981,7 @@ mod tests {
                 }
                 let command = match guard {
                     Some(_) if command.starts_with("nft") => UNDO_RUN,
+                    Some(_) if command.starts_with("sshd") => SSH_RUN,
                     Some(_) => SYSTEMD_RUN,
                     None => command,
                 };
@@ -3447,6 +3570,192 @@ mod tests {
         assert_eq!(confirm(&fake, P), fail(1, "no applied step for p1"));
     }
 
+    /// The fault: the service of the SSH fix, whose filter refuses every new lock, asks for one more. Its
+    /// own lock keeps every other run out, also one of the same process.
+    #[test]
+    fn a_mode_uses_the_lock_that_its_process_took_first() {
+        let mut fake = Fake::new("lock-first").fact("ssh_password_login", &["disabled"]);
+        std::fs::create_dir(fake.state()).unwrap();
+        let path = lock_path(&fake);
+        fake.first_lock = Some(FirstLock::take(&fake, false));
+        assert_eq!(fsops::lock_is_free(&path).ok(), Some(false));
+        assert_eq!(apply_ssh(&fake, Some(300)), Ok(()));
+        assert_eq!(undo(&fake, Kind::Ssh, P), Ok(()));
+        // The lock lasts longer than the mode.
+        assert_eq!(fsops::lock_is_free(&path).ok(), Some(false));
+        fake.first_lock = None;
+        // A program that another test starts at this moment has a copy of the descriptor for a short time.
+        let next = fsops::open_lock(&path).unwrap();
+        assert!(fsops::lock_within(&next, Duration::from_secs(20)).unwrap());
+    }
+
+    /// The fault: a service that did not get the lock changes something, asks again, or leaves the plan
+    /// usable. A `cancel` needs no lock, so it must still work.
+    #[test]
+    fn a_process_without_its_first_lock_only_uses_plans_up() {
+        let mut fake = Fake::new("lock-first-held");
+        std::fs::create_dir(fake.state()).unwrap();
+        let path = lock_path(&fake);
+        let held = hold(&path);
+        fake.first_lock = Some(FirstLock::take(&fake, false));
+        drop(held);
+        let held = fail(1, &lock_reason(&path));
+        assert_eq!(confirm(&fake, P), held);
+        assert_eq!(reverse(&fake, P), held);
+        let step = StepType::SshDisablePasswordLogin;
+        let input = signed(Some(300));
+        assert_eq!(cancel(&fake, step, &[], P, Some(300), &input), Ok(()));
+        assert!(nonce_file(&fake).exists());
+        std::fs::remove_file(nonce_file(&fake)).unwrap();
+        assert_eq!(apply(&fake, step, &[], P, Some(300), &input), held);
+        assert!(nonce_file(&fake).exists());
+        assert!(!fake.saved().exists());
+    }
+
+    /// The variable that makes [`silent_clients_let_one_wait_pass_at_most`] one of the other processes, and
+    /// the folder of the lock file. A process does not see its own sign, so the test needs others.
+    const PART: &str = "SEAWALL_TEST_LOCK_PART";
+    const FOLDER: &str = "SEAWALL_TEST_LOCK_FOLDER";
+
+    /// Starts this test again as another process with one part.
+    fn other(part: &str, folder: &Path) -> std::process::Child {
+        std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "write::tests::silent_clients_let_one_wait_pass_at_most",
+            ])
+            .env(PART, part)
+            .env(FOLDER, folder)
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::null())
+            .spawn()
+            .unwrap()
+    }
+
+    /// What another process does until its standard input ends or its part is over.
+    fn play(part: &str, folder: &Path) {
+        let path = folder.join(".lock");
+        let fd = fsops::open_lock(&path).unwrap();
+        let long = Duration::from_secs(60);
+        let count = || {
+            let mut file = std::fs::OpenOptions::new();
+            let file = file.append(true).create(true).open(folder.join("holds"));
+            let mut file = file.unwrap();
+            std::io::Write::write_all(&mut file, b"x").unwrap();
+        };
+        // A test that failed leaves no process for long.
+        let start = Instant::now();
+        let over = || folder.join("over").exists() || start.elapsed() >= long;
+        match part {
+            // Connects again and again and sends nothing.
+            "client" => {
+                while !over() {
+                    if fsops::lock_behind_signs(&fd, Duration::from_millis(200)).unwrap() {
+                        count();
+                        std::thread::sleep(Duration::from_millis(10));
+                        rustix::fs::flock(&fd, rustix::fs::FlockOperation::Unlock).unwrap();
+                    }
+                }
+            }
+            // Holds the lock until some time after it sees a sign, and looks whether the sign goes away.
+            "holder" => {
+                assert!(fsops::lock_within(&fd, long).unwrap());
+                count();
+                while !fsops::has_sign(&fd) {
+                    assert!(start.elapsed() < Duration::from_secs(20), "no sign");
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                std::thread::sleep(Duration::from_millis(400));
+                rustix::fs::flock(&fd, rustix::fs::FlockOperation::Unlock).unwrap();
+                while !over() {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                assert!(!fsops::has_sign(&fd));
+                assert!(!fsops::lock_within(&fd, Duration::ZERO).unwrap());
+            }
+            _ => {
+                fsops::put_sign(&fd);
+                count();
+                let _ = std::io::Read::read(&mut std::io::stdin(), &mut [0]);
+            }
+        }
+    }
+
+    /// The fault: clients that connect to the socket of the SSH fix and send nothing keep an undo out. After
+    /// an undo has put its sign, at most the one client that holds the lock already goes before it. Also a
+    /// sign that a run does not put, that stays, or that makes a service wait for ever, and a wrong choice of the
+    /// wait for the service or for its undo.
+    #[test]
+    fn silent_clients_let_one_wait_pass_at_most() {
+        if let (Ok(part), Some(folder)) = (std::env::var(PART), std::env::var_os(FOLDER)) {
+            return play(&part, Path::new(&folder));
+        }
+        let mut fake = Fake::new("lock-signs");
+        fake.wait = Duration::from_secs(60);
+        let folder = fake.state();
+        std::fs::create_dir(&folder).unwrap();
+        let path = lock_path(&fake);
+        let holds = || std::fs::read(folder.join("holds")).map_or(0, |x| x.len());
+        let until = |many: usize| {
+            while holds() < many {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        };
+        let clean = || {
+            let _ = std::fs::remove_file(folder.join("holds"));
+            let _ = std::fs::remove_file(folder.join("over"));
+        };
+        let end = |mut others: Vec<std::process::Child>| {
+            std::fs::write(folder.join("over"), "").unwrap();
+            for other in &mut others {
+                assert!(other.wait().unwrap().success());
+            }
+            clean();
+        };
+
+        let clients: Vec<_> = (0..4).map(|_| other("client", &folder)).collect();
+        until(4);
+        for _ in 0..20 {
+            let fd = fsops::open_lock(&path).unwrap();
+            fsops::put_sign(&fd);
+            let before = holds();
+            fsops::lock(&fd).unwrap();
+            let more = holds() - before;
+            assert!(more <= 1, "{more} clients came first");
+            fsops::take_sign_away(&fd);
+            drop(fd);
+            until(before + more + 1);
+        }
+        end(clients);
+
+        // An undo and every other run that has its request put a sign for the time of their wait. The wait of an
+        // undo has no limit.
+        for undo in [true, false] {
+            let holder = other("holder", &folder);
+            until(1);
+            let held = if undo {
+                fake.wait = Duration::from_millis(50);
+                FirstLock::take(&fake, true).0
+            } else {
+                fake.wait = Duration::from_secs(60);
+                new_lock(&fake, LockWait::Mode(Instant::now()))
+            };
+            let held = held.unwrap();
+            end(vec![holder]);
+            drop(held);
+        }
+
+        // A service that has read nothing goes behind a sign, and its wait still ends. Two signs do not wait
+        // for each other.
+        let signer = other("signer", &folder);
+        until(1);
+        fake.wait = Duration::from_millis(300);
+        assert!(FirstLock::take(&fake, false).0.is_err());
+        fake.wait = Duration::from_secs(20);
+        assert!(new_lock(&fake, LockWait::Mode(Instant::now())).is_ok());
+        end(vec![signer]);
+    }
+
     #[test]
     fn confirm_and_reverse_end_the_lock_wait_with_exit_1() {
         let fake = Fake::new("lock-modes").with_saved(&[("step", &format!("{SSH}\n"))]);
@@ -3501,8 +3810,8 @@ mod tests {
         assert_eq!(
             fake.calls(),
             [
-                "systemctl stop seawall-reverse-p1.timer",
-                "systemctl stop seawall-reverse-p1.service",
+                "systemctl stop seawall-undo-ssh@p1.timer",
+                "systemctl stop seawall-undo-ssh@p1.service",
             ]
         );
         assert!(fake.saved().join("step").exists());
@@ -3527,16 +3836,16 @@ mod tests {
         assert!(fake.calls().is_empty());
         let fake = Fake::new("confirm-timer")
             .with_saved(&[("step", "ssh_disable_password_login\n")])
-            .reply("systemctl stop seawall-reverse-p1.timer", &[(1, "")])
-            .reply(LOAD_TIMER, &[(0, "loaded")]);
+            .reply("systemctl stop seawall-undo-ssh@p1.timer", &[(1, "")])
+            .reply(LOAD_SSH_TIMER, &[(0, "loaded")]);
         assert_eq!(
             confirm(&fake, P),
             fail(2, "cannot stop the reverse timer of p1")
         );
         let fake = Fake::new("confirm-service")
             .with_saved(&[("step", "ssh_disable_password_login\n")])
-            .reply("systemctl stop seawall-reverse-p1.service", &[(1, "")])
-            .reply(LOAD_SERVICE, &[(1, "")]);
+            .reply("systemctl stop seawall-undo-ssh@p1.service", &[(1, "")])
+            .reply(LOAD_SSH, &[(1, "")]);
         assert_eq!(
             confirm(&fake, P),
             fail(2, "cannot stop the reverse service of p1")
@@ -3544,8 +3853,8 @@ mod tests {
         // A unit that is not loaded counts as stopped.
         let fake = Fake::new("confirm-gone")
             .with_saved(&[("step", "ssh_disable_password_login\n")])
-            .reply("systemctl stop seawall-reverse-p1.timer", &[(5, "")])
-            .reply(LOAD_TIMER, &[(0, "not-found")]);
+            .reply("systemctl stop seawall-undo-ssh@p1.timer", &[(5, "")])
+            .reply(LOAD_SSH_TIMER, &[(0, "not-found")]);
         assert_eq!(confirm(&fake, P), Ok(()));
     }
 
@@ -3564,8 +3873,8 @@ mod tests {
                 MAIN_PID,
                 "sshd -t",
                 "systemctl try-reload-or-restart ssh.service",
-                "systemctl stop seawall-reverse-p1.timer",
-                "systemctl stop seawall-reverse-p1.service",
+                "systemctl stop seawall-undo-ssh@p1.timer",
+                "systemctl stop seawall-undo-ssh@p1.service",
             ]
         );
     }
@@ -3653,8 +3962,7 @@ mod tests {
 
     #[test]
     fn the_timers_own_run_does_not_stop_its_service() {
-        let mut fake =
-            Fake::new("timer-cgroup").with_saved(&[("step", "ssh_disable_password_login\n")]);
+        let mut fake = undo_machine("account", true);
         fake.cgroup = Some(
             "12:pids:/system.slice/seawall-reverse-p1.service\n\
              0::/system.slice/seawall-reverse-p1.service\n"
@@ -3667,8 +3975,7 @@ mod tests {
         assert!(!calls.contains(&"systemctl stop seawall-reverse-p1.service".to_string()));
 
         // Another plan's service, or a name that only starts the same, is not this plan's.
-        let mut fake =
-            Fake::new("timer-other").with_saved(&[("step", "ssh_disable_password_login\n")]);
+        let mut fake = undo_machine("account", true);
         fake.cgroup = Some("0::/system.slice/seawall-reverse-p10.service\n".to_string());
         assert_eq!(reverse(&fake, P), Ok(()));
         assert!(
@@ -3678,9 +3985,7 @@ mod tests {
 
         // The PID of the service's main process tells the run when the control group does not.
         let pid = std::process::id().to_string();
-        let fake = Fake::new("timer-pid")
-            .with_saved(&[("step", "ssh_disable_password_login\n")])
-            .reply(MAIN_PID, &[(0, &pid)]);
+        let fake = undo_machine("account", true).reply(MAIN_PID, &[(0, &pid)]);
         assert_eq!(reverse(&fake, P), Ok(()));
         assert!(
             !fake
@@ -3688,25 +3993,31 @@ mod tests {
                 .contains(&"systemctl stop seawall-reverse-p1.service".to_string())
         );
 
-        // The mode tells the run of the firewall fix. It stops its timer, and ends neither its own
+        // The mode tells the run of the other two kinds. It stops its timer, and ends neither its own
         // service nor a plan of another kind.
-        let fake = undo_machine("firewall", true);
-        assert_eq!(undo(&fake, P), Ok(()));
-        assert!(fake.called(STOP_UNDO_TIMER) && !fake.called(STOP_UNDO));
-        assert_undone(&fake, "firewall", "undo");
-        let fake = undo_machine("ssh-copy", true);
-        assert_eq!(undo(&fake, P), fail(1, "no applied step for p1"));
-        assert!(fake.calls().is_empty() && fake.saved().exists());
+        for (kind, timer, service) in [
+            (Kind::Ssh, STOP_SSH_TIMER, STOP_SSH),
+            (Kind::Firewall, STOP_UNDO_TIMER, STOP_UNDO),
+        ] {
+            let fake = undo_machine(undo_name(kind), true);
+            assert_eq!(undo(&fake, kind, P), Ok(()));
+            assert!(fake.called(timer) && !fake.called(service), "{kind:?}");
+            assert_undone(&fake, undo_name(kind), "undo");
+            for other in Kind::ALL.into_iter().filter(|other| *other != kind) {
+                let fake = undo_machine(undo_name(other), true);
+                assert_eq!(undo(&fake, kind, P), fail(1, "no applied step for p1"));
+                assert!(fake.calls().is_empty() && fake.saved().exists());
+            }
+        }
     }
 
     /// The faults: a firewall fix in its service calls systemd itself, which it cannot reach, or it
     /// changes the rules although no answer says that the undo timer runs.
     #[test]
     fn a_fix_with_a_guard_never_changes_the_rules_without_a_timer() {
-        type Answers = fn(&recipe::Call) -> bool;
         let machine = |answers: Answers| {
             let mut fake = fw("guard");
-            fake.guard = Some(answers);
+            fake.guard = Some((Kind::Firewall, answers));
             fake
         };
         // Every mode works through the guard, and a call that goes past it panics.
@@ -3719,7 +4030,7 @@ mod tests {
         let fake = applied();
         assert_eq!(confirm(&fake, P), Ok(()));
         assert!(fake.called(STOP_UNDO_TIMER) && fake.called(STOP_UNDO));
-        for end in [reverse, undo] {
+        for end in [reverse, undo_firewall] {
             let fake = applied().reply(LIST, &[(0, "")]);
             assert_eq!(end(&fake, P), Ok(()));
             assert!(fake.called(DELETE) && !fake.saved().exists());
@@ -3736,6 +4047,41 @@ mod tests {
         let fake = machine(|_| false);
         assert_eq!(apply_fw(&fake, Some(300)), fail(1, "systemctl show failed"));
         assert!(!fake.called("nft -f -") && !fake.saved().exists());
+    }
+
+    /// The faults: an SSH fix in its service reloads the server past its guard, or a reload that the guard
+    /// refuses loses the way back.
+    #[test]
+    fn a_reload_that_the_guard_refuses_keeps_the_way_back() {
+        let no_reload: Answers = |call| !matches!(call, recipe::Call::ReloadSsh(_));
+        let failed = "systemctl try-reload-or-restart ssh.service failed";
+        let machine = |applied: bool, answers: Answers| {
+            let mut fake = undo_machine("ssh-copy", applied);
+            fake.guard = Some((Kind::Ssh, answers));
+            fake.fact("ssh_password_login", &["disabled"])
+        };
+        // One reload that fails: the earlier file is back, and the server reads it.
+        let fake = machine(false, |_| true).reply(RELOAD, &[(1, ""), (0, "")]);
+        let why = format!("{failed}. The state is restored");
+        assert_eq!(apply_ssh(&fake, Some(300)), fail(1, &why));
+        assert_eq!(text(&fake.drop_in()), YES);
+        assert_eq!(fake.calls().iter().filter(|c| *c == RELOAD).count(), 2);
+        assert!(fake.called(STOP_SSH_TIMER) && !fake.saved().exists());
+        // No reload is answered. The timer and the saved state stay.
+        let fake = machine(false, no_reload);
+        let why = format!("{failed}, and the restore failed: {failed}. The saved state stays");
+        assert_eq!(apply_ssh(&fake, Some(300)), fail(2, &why));
+        assert_eq!(text(&fake.drop_in()), YES);
+        assert!(guard_stays(&fake) && fake.saved().join("step").exists());
+        let mut fake = machine(true, no_reload);
+        let why = format!("{failed}. The saved state stays");
+        assert_eq!(undo(&fake, Kind::Ssh, P), fail(2, &why));
+        assert_eq!(text(&fake.drop_in()), YES);
+        assert!(guard_stays(&fake) && fake.saved().join("reverse-failed").exists());
+        fake.guard = Some((Kind::Ssh, |_| true));
+        assert_eq!(reverse(&fake, P), Ok(()));
+        assert_undone(&fake, "ssh-copy", "second");
+        assert!(!fake.saved().exists());
     }
 
     #[test]
@@ -3841,8 +4187,8 @@ mod tests {
     fn reverse_reasons_after_the_checks() {
         let fake = Fake::new("rev-timer")
             .with_saved(&[("step", "ssh_disable_password_login\n")])
-            .reply("systemctl stop seawall-reverse-p1.timer", &[(1, "")])
-            .reply(LOAD_TIMER, &[(0, "loaded")]);
+            .reply("systemctl stop seawall-undo-ssh@p1.timer", &[(1, "")])
+            .reply(LOAD_SSH_TIMER, &[(0, "loaded")]);
         assert_eq!(
             reverse(&fake, P),
             fail(
@@ -3852,8 +4198,8 @@ mod tests {
         );
         let fake = Fake::new("rev-service")
             .with_saved(&[("step", "ssh_disable_password_login\n")])
-            .reply("systemctl stop seawall-reverse-p1.service", &[(1, "")])
-            .reply(LOAD_SERVICE, &[(0, "loaded")]);
+            .reply("systemctl stop seawall-undo-ssh@p1.service", &[(1, "")])
+            .reply(LOAD_SSH, &[(0, "loaded")]);
         assert_eq!(
             reverse(&fake, P),
             fail(
@@ -4440,8 +4786,8 @@ mod tests {
         // Another step type has no file to name.
         let fake = Fake::new("stop-service-ssh")
             .with_saved(&[("step", "ssh_disable_password_login\n")])
-            .reply(STOP_SERVICE, &[(1, "")])
-            .reply(LOAD_SERVICE, &[(0, "loaded")]);
+            .reply(STOP_SSH, &[(1, "")])
+            .reply(LOAD_SSH, &[(0, "loaded")]);
         assert_eq!(
             confirm(&fake, P),
             fail(2, "cannot stop the reverse service of p1")
@@ -4592,10 +4938,10 @@ mod tests {
         ];
         for (kind, restore) in restores {
             // The kill at the stop of the timer comes right after the restore, before the stop acts.
-            let stop = if kind == "firewall" {
-                STOP_UNDO_TIMER
-            } else {
-                STOP_TIMER
+            let stop = match kind {
+                "firewall" => STOP_UNDO_TIMER,
+                "account" => STOP_TIMER,
+                _ => STOP_SSH_TIMER,
             };
             for command in restore.iter().chain(&[stop]) {
                 for again in [by_the_timer, |fake: &mut Fake| reverse(fake, P)] {
@@ -4604,7 +4950,9 @@ mod tests {
                     assert_eq!(fake.calls().last().unwrap(), command, "{why}");
                     assert_eq!(fake.called(stop), *command == stop, "{why}");
                     assert!(
-                        !fake.called(STOP_SERVICE) && !fake.called(STOP_UNDO),
+                        ![STOP_SSH, STOP_SERVICE, STOP_UNDO]
+                            .map(|c| fake.called(c))
+                            .contains(&true),
                         "{why}"
                     );
                     assert!(fake.saved().join("step").exists(), "{why}");
@@ -4625,10 +4973,10 @@ mod tests {
     #[test]
     fn a_confirm_that_is_killed_can_be_ended_both_ways() {
         for kind in ["ssh-copy", "account", "firewall"] {
-            let stops = if kind == "firewall" {
-                [STOP_UNDO_TIMER, STOP_UNDO]
-            } else {
-                [STOP_TIMER, STOP_SERVICE]
+            let stops = match kind {
+                "firewall" => [STOP_UNDO_TIMER, STOP_UNDO],
+                "account" => [STOP_TIMER, STOP_SERVICE],
+                _ => [STOP_SSH_TIMER, STOP_SSH],
             };
             for command in stops {
                 let why = format!("{kind} {command}");
@@ -5186,16 +5534,19 @@ mod tests {
 
     #[test]
     fn the_other_steps_never_touch_the_table_folder() {
-        for (i, step) in ["ssh_disable_password_login\n", "account_lock admin\n"]
-            .into_iter()
-            .enumerate()
+        for (i, (step, stops)) in [
+            ("ssh_disable_password_login\n", [STOP_SSH_TIMER, STOP_SSH]),
+            ("account_lock admin\n", [STOP_TIMER, STOP_SERVICE]),
+        ]
+        .into_iter()
+        .enumerate()
         {
             let fake = Fake::new(&format!("other-{i}"))
                 .with_saved(&[("step", step), ("status", "L\n")])
                 .reply("passwd -S admin", &[(0, PASSWD_L)])
                 .with_tables(&[("seawall-p1.nft", "x")]);
             assert_eq!(confirm(&fake, P), Ok(()));
-            assert_eq!(fake.calls(), [STOP_TIMER, STOP_SERVICE]);
+            assert_eq!(fake.calls(), stops);
             assert_eq!(reverse(&fake, P), Ok(()));
             assert_eq!(text(&fake.table_file()), "x");
             assert!(!fake.tables_lock().exists());
@@ -5277,7 +5628,7 @@ mod tests {
             if marked {
                 fake = fake.with_marks(&[P]);
             }
-            let end = if timer { undo } else { reverse };
+            let end = if timer { undo_firewall } else { reverse };
             chmod(&fake.tables(), 0o555);
             let file = fake.table_file().display().to_string();
             let reason = if marked {
@@ -5342,7 +5693,7 @@ mod tests {
             for timer in [false, true] {
                 let name = format!("rev-place-{i}-{timer}");
                 let fake = kept(&name, Some(CONFIRMED)).reply(LIST, &[(0, "")]);
-                let end = if timer { undo } else { reverse };
+                let end = if timer { undo_firewall } else { reverse };
                 let aside = fake.root.join("aside");
                 std::fs::rename(fake.tables(), &aside).unwrap();
                 place(&fake);
@@ -6219,7 +6570,7 @@ mod tests {
             std::thread::sleep(Duration::from_millis(300));
             drop(held);
         });
-        assert_eq!(undo(&fake, P), Ok(()));
+        assert_eq!(undo(&fake, Kind::Firewall, P), Ok(()));
         holder.join().unwrap();
         assert_eq!(entries(&fake.tables()), 0);
     }
@@ -6410,8 +6761,8 @@ mod tests {
         assert_eq!(
             fake.calls(),
             [
-                LOAD_TIMER.to_string(),
-                format!("{SYSTEMD_RUN} [saved=true]"),
+                LOAD_SSH_TIMER.to_string(),
+                format!("{SSH_RUN} [saved=true]"),
                 "sshd -t".to_string(),
                 "fact ssh_password_login".to_string(),
                 "systemctl try-reload-or-restart ssh.service".to_string(),
@@ -6650,10 +7001,10 @@ mod tests {
             (
                 Fake::new("used-show")
                     .fact("ssh_password_login", &["disabled"])
-                    .reply(LOAD_TIMER, &[(1, "")]),
+                    .reply(LOAD_SSH_TIMER, &[(1, "")]),
                 &ssh,
                 "systemctl show failed",
-                |f| set(f, LOAD_TIMER, 0, "not-found"),
+                |f| set(f, LOAD_SSH_TIMER, 0, "not-found"),
             ),
             (no_folder, &ssh, &folder, |f| {
                 std::fs::create_dir(f.drop_in_dir()).unwrap();
@@ -6752,7 +7103,7 @@ mod tests {
                 if name == "held-saved" {
                     fake = fake.with_saved(&[("step", &format!("{SSH}\n"))]);
                 } else {
-                    fake = fake.reply(LOAD_TIMER, &[(0, "loaded")]);
+                    fake = fake.reply(LOAD_SSH_TIMER, &[(0, "loaded")]);
                 }
                 if expired {
                     fake.ticks.borrow_mut().push_back(testing::NOW);
@@ -6798,7 +7149,7 @@ mod tests {
             apply_signed(&fake, Some(300), &input),
             fail(64, "refused: plan_replayed")
         );
-        assert!(fake.calls().iter().all(|c| c == LOAD_TIMER));
+        assert!(fake.calls().iter().all(|c| c == LOAD_SSH_TIMER));
         assert!(!fake.drop_in().exists());
     }
 
@@ -6814,7 +7165,7 @@ mod tests {
                 let reason = format!("cannot sync {}", nonce_file(&fake).display());
                 assert_eq!(result, fail(1, &reason), "{fail_at} {end}");
                 // Nothing is changed or prepared: only the state of the timer was read.
-                assert_eq!(fake.calls(), [LOAD_TIMER], "{fail_at} {end}");
+                assert_eq!(fake.calls(), [LOAD_SSH_TIMER], "{fail_at} {end}");
                 assert!(!fake.saved().exists());
                 assert!(!fake.drop_in().exists());
                 // The block is used all the same.
@@ -6849,7 +7200,7 @@ mod tests {
         fsops::sync_log::full_disk(false);
         let reason = format!("cannot write {}", nonce_file(&fake).display());
         assert_eq!(result, fail(1, &reason));
-        assert_eq!(fake.calls(), [LOAD_TIMER]);
+        assert_eq!(fake.calls(), [LOAD_SSH_TIMER]);
         assert!(!fake.saved().exists());
         assert_eq!(text(&nonce_file(&fake)), "");
         assert_eq!(
@@ -7065,7 +7416,7 @@ mod tests {
             apply_signed(&fake, Some(300), &input),
             fail(64, "refused: plan_replayed")
         );
-        assert_eq!(fake.calls(), [LOAD_TIMER]);
+        assert_eq!(fake.calls(), [LOAD_SSH_TIMER]);
         assert!(!fake.saved().exists());
         assert!(!fake.drop_in().exists());
     }
@@ -7086,7 +7437,7 @@ mod tests {
     fn a_cancel_of_a_plan_that_is_in_place_touches_only_the_nonce() {
         let fake = Fake::new("cancel-placed")
             .with_saved(&[("step", &format!("{SSH}\n"))])
-            .reply(LOAD_TIMER, &[(0, "loaded")]);
+            .reply(LOAD_SSH_TIMER, &[(0, "loaded")]);
         std::fs::create_dir(fake.signed()).unwrap();
         let old = signature::nonce_text(testing::NOW - KEEP - 1);
         std::fs::write(fake.signed().join("old"), old).unwrap();
@@ -7392,6 +7743,40 @@ mod tests {
             assert_eq!(apply_kind(&fake, Kind::Firewall), in_use(), "{name:?}");
             assert!(fake.calls().is_empty());
         }
+    }
+
+    /// The service of the SSH fix sees the names of every kind, and the saved states of its own kind only.
+    /// The faults: it takes the plan id of an account plan, stops because another kind has no folder,
+    /// goes on without its own folder of the names, or clears the name of a plan that it cannot see.
+    #[test]
+    fn the_ssh_service_leaves_the_plans_of_the_other_kinds_alone() {
+        // The unit binds the folder of the saved states of its own kind, so it is there.
+        let service = || {
+            let fake = step_machine(Kind::Ssh);
+            std::fs::create_dir_all(fake.kind(Kind::Ssh)).unwrap();
+            fake
+        };
+        let fake = service().with_name(Kind::Account);
+        let used = fail(3, "plan p1 already has a saved state");
+        assert_eq!(apply_kind(&fake, Kind::Ssh), used);
+        assert!(!fake.called(RELOAD) && fake.listed() == [Kind::Account]);
+
+        let fake = service();
+        assert_eq!(apply_kind(&fake, Kind::Ssh), Ok(()));
+        assert!(!fake.pending().join("account").exists());
+
+        let fake = service();
+        std::fs::create_dir(fake.kind(Kind::Ssh).join("p2")).unwrap();
+        let why = apply_kind(&fake, Kind::Ssh).unwrap_err();
+        assert_eq!(why.code, 1);
+        assert!(why.reason.contains("pending/ssh is missing"), "{why:?}");
+        assert!(!fake.called("sshd -t"));
+
+        let fake = service().with_name(Kind::Account);
+        let why = reverse(&fake, P).unwrap_err();
+        assert_eq!(why.code, 1);
+        assert!(why.reason.starts_with("no applied step for p1, and "));
+        assert_eq!(fake.listed(), [Kind::Account]);
     }
 
     /// A saved state in the folder of another kind is a fault: nothing acts on its step.
@@ -8081,7 +8466,7 @@ mod tests {
 # The runs of reverse have a later order: the restore comes before the stop of the timer.\n\
 # So have the runs of apply of the firewall step: the table folder comes before the saved state.\n\
 # The undo of the firewall step tries the delete of its table again, and has reasons of its own.\n\
-# Its timer has units of its own, and starts the installed service of the undo.\n\
+# The timers of the SSH and firewall steps have units of their own, and start an installed service.\n\
 # A load gives nft no text that no recipe writes, so the empty table file has a reason of its own.\n\
 # The test calls_and_files_are_those_of_the_old_list of src/write.rs compares the helper with it.\n\
 # A sync shows as \"sync <path>\", the temporary folder as <root>. A fault shows what comes after it.\n";
@@ -8377,12 +8762,8 @@ mod tests {
         list.run(
             "ssh, the step never ran: reverse of the timer",
             true,
-            || {
-                let mut fake = live("P", "").with_private_saved(&[("step", &ssh)]);
-                fake.cgroup = Some(TIMER_CGROUP.to_string());
-                fake
-            },
-            |f| reverse(f, P),
+            || live("P", "").with_private_saved(&[("step", &ssh)]),
+            |f| undo(f, Kind::Ssh, P),
         );
     }
 
@@ -8483,7 +8864,7 @@ mod tests {
             "firewall, the step never ran: reverse of the timer",
             true,
             || live("P", "").with_private_saved(&FW_SAVED).with_tables(&[]),
-            |f| undo(f, P),
+            |f| undo(f, Kind::Firewall, P),
         );
         for (name, file, mark) in [
             ("a confirmed file", file_text(), Some(CONFIRMED)),

@@ -374,6 +374,40 @@ mod tests {
         );
     }
 
+    /// The fault: a read ends between the two bytes of a line end, and `undo-0.sh` keeps a carriage return.
+    /// The stand-in of the program waits there, and inside a character of two bytes.
+    #[test]
+    fn a_read_that_ends_anywhere_changes_no_command() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let program = r#"#!/bin/sh
+stty -opost
+printf 'Install? [no]: '
+read -r word
+printf '\r\n# UNDO\r\nif true; then echo caf\303'
+sleep 1
+printf '\251; fi\r'
+sleep 1
+printf '\n# END\r\nInstall? [no]: '
+read -r word
+"#;
+        let folder = std::env::temp_dir().join(format!("range-test-drive-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let path = folder.join("seawall-setup");
+        std::fs::write(&path, program).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let run = std::process::Command::new("python3")
+            .args(["-I", "-c", DRIVE_SCRIPT, "program"])
+            .arg(&folder)
+            .args(["a.setup", "none"])
+            .output()
+            .unwrap();
+        let undo = std::fs::read_to_string(folder.join("undo-0.sh"));
+        std::fs::remove_dir_all(&folder).unwrap();
+        assert!(run.status.success(), "{run:?}");
+        assert_eq!(undo.unwrap(), "if true; then echo caf\u{e9}; fi\n");
+    }
+
     /// Without them, the case would only find out on the range.
     #[test]
     fn the_uninstall_commands_are_found() {

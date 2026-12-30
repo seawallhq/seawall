@@ -305,6 +305,9 @@ pub enum UndoTimer {
     /// `seawall-reverse-<plan id>`, whose service systemd makes with the timer and which runs the helper
     /// as root with no other limit.
     Transient(PlanId),
+    /// `seawall-undo-ssh@<plan id>`, whose service is the installed unit
+    /// `helper/seawall-undo-ssh@.service` with the limits of the SSH fix.
+    Ssh(PlanId),
     /// `seawall-undo-firewall@<plan id>`, whose service is the installed unit
     /// `helper/seawall-undo-firewall@.service` with the limits of the firewall fix.
     Firewall(PlanId),
@@ -313,7 +316,7 @@ pub enum UndoTimer {
 impl UndoTimer {
     /// The plan.
     pub fn plan(&self) -> &PlanId {
-        let (Self::Transient(plan) | Self::Firewall(plan)) = self;
+        let (Self::Transient(plan) | Self::Ssh(plan) | Self::Firewall(plan)) = self;
         plan
     }
 
@@ -322,6 +325,7 @@ impl UndoTimer {
         let end = guard.word();
         match self {
             Self::Transient(plan) => format!("seawall-reverse-{plan}.{end}"),
+            Self::Ssh(plan) => format!("seawall-undo-ssh@{plan}.{end}"),
             Self::Firewall(plan) => format!("seawall-undo-firewall@{plan}.{end}"),
         }
     }
@@ -412,7 +416,9 @@ impl Call {
                         format!("seawall-reverse-{plan}"),
                         vec![HELPER_PATH, "reverse", plan.as_str()],
                     ),
-                    UndoTimer::Firewall(_) => (timer.unit(Guard::Service), Vec::new()),
+                    UndoTimer::Ssh(_) | UndoTimer::Firewall(_) => {
+                        (timer.unit(Guard::Service), Vec::new())
+                    }
                 };
                 let mut all: Vec<String> = words(&[
                     &format!("--unit={unit}"),
@@ -738,15 +744,17 @@ impl Action {
 
 /// The rights that a fix needs, beside its saved state and its undo timer.
 ///
-/// The unit of the firewall fix grants exactly these rights, and `crates/helper/tests/units.rs` compares
-/// the two. Nothing limits the other fixes yet: each runs as full root, so it can do more than its folders
-/// and capabilities say. [`Rights::today`] tells the person which of the two holds.
+/// The units of the SSH fix and the firewall fix grant exactly these rights, and
+/// `crates/helper/tests/units.rs` compares the two. Nothing limits the account fix yet: it runs as full
+/// root, so it can do more than its folders and capabilities say. [`Rights::today`] tells the person which
+/// of the two holds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Rights {
     /// The folders in which the fix writes, makes or removes a file or a folder.
     pub folders: &'static [&'static str],
-    /// The capabilities that the fix needs. A fix with no service of its own also needs the user id of
-    /// root.
+    /// The capabilities that the fix has. The SSH fix and the account fix also have the user id of root.
+    /// The SSH fix needs none, and has one that lets it do nothing here: the kernel then lets no process
+    /// with fewer or other capabilities look into its service.
     pub capabilities: &'static [&'static str],
     /// What somebody who controls the fix can do, in one sentence.
     pub sentence: &'static str,
@@ -754,7 +762,12 @@ pub struct Rights {
     pub today: &'static str,
 }
 
-/// [`Rights::today`] of a fix whose service has limits.
+/// [`Rights::today`] of a fix whose service has limits and the user id of root.
+const ROOT_SERVICE: &str = "On the server, a service with the user id of root holds this fix to these \
+                            folders and capabilities, beside its saved state and its undo timer, but \
+                            the fix stays as strong as root.";
+
+/// [`Rights::today`] of a fix whose service has limits and an account of its own.
 const OWN_SERVICE: &str = "On the server, a service with an account of its own holds this fix to these \
                            folders and capabilities, beside its saved state and its undo timer.";
 
@@ -901,10 +914,10 @@ impl Recipe {
             worst_effect: StepType::SshDisablePasswordLogin.worst_effect(),
             rights: Rights {
                 folders: &[DROP_IN_DIR],
-                capabilities: &[],
+                capabilities: &["CAP_BLOCK_SUSPEND"],
                 sentence: "This fix is as strong as root, because who writes the configuration of \
                            the SSH server can let anyone log in as root.",
-                today: NO_LIMIT,
+                today: ROOT_SERVICE,
             },
             before: vec![Action::Check(Check::DropInFolder)],
             first: Vec::new(),
@@ -1042,8 +1055,9 @@ impl Recipe {
     /// The undo timer of the plan.
     pub fn undo_timer(&self, plan: &PlanId) -> UndoTimer {
         match &self.subject {
+            Subject::Ssh(_) => UndoTimer::Ssh(plan.clone()),
+            Subject::Account(_) => UndoTimer::Transient(plan.clone()),
             Subject::Table(_) => UndoTimer::Firewall(plan.clone()),
-            Subject::Ssh(_) | Subject::Account(_) => UndoTimer::Transient(plan.clone()),
         }
     }
 

@@ -2176,7 +2176,8 @@ pub mod linux {
         }
 
         /// Applies one plan of each kind, checks what each one keeps, and reverses them one by one.
-        /// `pending` lists a plan until its own reverse.
+        /// `pending` lists a plan until its own reverse. The account plan and the firewall plan lose
+        /// their names just before it.
         async fn applies_each_kind(&self, approver: &PrivateKey) -> Result<(), String> {
             let host_key = host_key_fingerprint(&self.target.host_key);
             let blocks = kind_blocks(self.machine, &host_key, now()? + VALID_FOR);
@@ -2201,6 +2202,14 @@ pub mod linux {
                             later.plan_id
                         ));
                     }
+                }
+                if KIND_FOLDERS[at] != "ssh" {
+                    // With no name, the call must reach the one service that sees every kind.
+                    let name = format!(
+                        "/var/lib/seawall-pending/{}/{}",
+                        KIND_FOLDERS[at], block.plan_id
+                    );
+                    self.root("/usr/bin/rm", &[&name]).await?;
                 }
                 self.done(&format!("reverse {}", block.plan_id), None)
                     .await?;

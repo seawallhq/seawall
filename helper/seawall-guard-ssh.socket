@@ -1,0 +1,26 @@
+# seawall-guard-ssh.socket: the way in of the SSH fix and of its undo to systemd.
+# Installed as /etc/systemd/system/seawall-guard-ssh.socket, root:root, mode 0644, and enabled.
+# helper/install.md has the steps.
+#
+# Only root connects here. The SSH fix and its undo have the user id of root, and see this socket in their
+# sandbox.
+#
+# seawall-check.socket says why MaxConnections= and TriggerLimitIntervalSec=0 are here. A fix that finds
+# this socket closed changes nothing. An undo puts the earlier file back first, and then fails to reload
+# the SSH server.
+
+[Unit]
+Description=Seawall: the way in for the undo timers of the SSH fixes
+
+[Socket]
+ListenStream=/run/seawall-target/guard-ssh.sock
+SocketUser=root
+SocketGroup=root
+SocketMode=0600
+DirectoryMode=0755
+Accept=yes
+MaxConnections=64
+TriggerLimitIntervalSec=0
+
+[Install]
+WantedBy=sockets.target

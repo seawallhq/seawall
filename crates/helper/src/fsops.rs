@@ -1256,6 +1256,12 @@ pub fn read_target_mounts() -> Result<String, FsError> {
     Ok(String::from_utf8_lossy(&bytes).into_owned())
 }
 
+/// The text of `/proc/self/mountinfo`: the mounts that this process sees.
+pub fn read_self_mounts() -> Result<String, FsError> {
+    let bytes = std::fs::read("/proc/self/mountinfo")?;
+    Ok(String::from_utf8_lossy(&bytes).into_owned())
+}
+
 /// The temporary name of the file `name`, in the same folder: `.<name>.new`.
 pub fn temporary_name(name: &str) -> String {
     format!(".{name}.new")
@@ -1484,10 +1490,44 @@ pub fn lock(fd: &OwnedFd) -> Result<(), FsError> {
 /// Tries the exclusive lock on `fd` every 100 ms for `wait`: the shell's `flock -w 60 9`.
 /// `Ok(false)` when another descriptor held it the whole time.
 pub fn lock_within(fd: &OwnedFd, wait: Duration) -> Result<bool, FsError> {
+    lock_when(fd, wait, || true)
+}
+
+/// [`lock_within`] for a process that others go before: it gives the lock back at once when it finds the
+/// sign of another process ([`put_sign`]), and tries again.
+pub fn lock_behind_signs(fd: &OwnedFd, wait: Duration) -> Result<bool, FsError> {
+    lock_when(fd, wait, || !has_sign(fd))
+}
+
+/// Puts a sign on the open lock file `fd`: this process waits for the lock and goes before those of
+/// [`lock_behind_signs`]. The queue of the kernel alone does not give that, because a process that asks
+/// at the right moment gets a free lock before the one that the kernel wakes.
+///
+/// The sign is a shared lock of `fcntl`, which has nothing to do with the lock of `flock`. Many processes
+/// can have one, and none waits for it. It goes away with [`take_sign_away`], and also when the process
+/// closes any descriptor of the file. A sign that cannot be put is no error: the wait can then be longer.
+pub fn put_sign(fd: &OwnedFd) {
+    let _ = rustix::fs::fcntl_lock(fd, FlockOperation::NonBlockingLockShared);
+}
+
+/// Takes the sign of this process away.
+pub fn take_sign_away(fd: &OwnedFd) {
+    let _ = rustix::fs::fcntl_lock(fd, FlockOperation::NonBlockingUnlock);
+}
+
+/// Whether another process has a sign on the lock file. One that cannot be asked has none.
+pub fn has_sign(fd: &OwnedFd) -> bool {
+    let whole = rustix::process::Flock::from(rustix::process::FlockType::WriteLock);
+    rustix::process::fcntl_getlk(fd, &whole).is_ok_and(|other| other.is_some())
+}
+
+/// Tries the exclusive lock on `fd` every 100 ms for `wait`, and gives it back when `may_keep` says so.
+fn lock_when(fd: &OwnedFd, wait: Duration, may_keep: impl Fn() -> bool) -> Result<bool, FsError> {
     let start = Instant::now();
     loop {
         match rustix::fs::flock(fd, FlockOperation::NonBlockingLockExclusive) {
-            Ok(()) => return Ok(true),
+            Ok(()) if may_keep() => return Ok(true),
+            Ok(()) => rustix::fs::flock(fd, FlockOperation::Unlock)?,
             Err(rustix::io::Errno::WOULDBLOCK | rustix::io::Errno::INTR) => {}
             Err(e) => return Err(e.into()),
         }

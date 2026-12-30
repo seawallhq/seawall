@@ -9,8 +9,10 @@
 //! shell's `exec >/dev/null 2>/dev/null` of `enter_write_mode` does: [`status`] and
 //! [`run_with_input`].
 //!
-//! Only [`run_within`] ends a program after a time. The walk of `scan` uses it, because a program there
-//! can hang on a mount whose server is gone.
+//! Two kinds of runs have a limit of time. [`run_within`] kills the program and gives it [`END_WAIT`] to
+//! end. The walk of `scan` uses it, because a program there can hang on a mount whose server is gone.
+//! [`run_or_leave`] and [`run_this_or_leave`] return at the limit. The SSH fix uses them: its filter
+//! refuses the signal, and its waits must fit into the time of its service.
 
 use std::fmt;
 use std::io::{self, Read, Write};
@@ -24,6 +26,14 @@ use protocol::tables::Program;
 
 /// The `PATH` of every program, the shell helper's.
 pub const PATH: &str = "/usr/sbin:/usr/bin:/sbin:/bin";
+
+/// The file of this program, also when another one is at its path by now. In the service of the SSH
+/// fix, `/proc` has only the folder of the main process. A child of it then opens the link of the
+/// main process, which goes to the same program.
+const THIS_PROGRAM: &str = "/proc/self/exe";
+
+/// The time between two looks at a program with a time limit.
+const PAUSE: Duration = Duration::from_millis(10);
 
 /// What a program printed and how it ended.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -112,6 +122,59 @@ pub fn status(
         .status()
         .map_err(RunError)?;
     Ok(status.code())
+}
+
+/// [`run`], for at most `limit`. Then the program gets a signal to end, and the result is an error at once.
+/// The filter of the SSH fix refuses that signal. systemd ends the program there, at the end of the service.
+/// With no time left, the program does not start.
+pub fn run_or_leave(
+    program: Program,
+    args: &[&str],
+    family: Option<Family>,
+    limit: Duration,
+) -> Result<Output, RunError> {
+    if limit.is_zero() {
+        return Err(RunError(io::ErrorKind::TimedOut.into()));
+    }
+    leave_after(command(program, args, family)?, limit).map_err(RunError)
+}
+
+/// Runs this helper once more with `args`, for at most `limit`, for a read that can wait for a server on the
+/// network. The kernel cannot always end such a wait, also not with SIGKILL. A thread that waits there keeps the
+/// files of its process open, and with them the lock of the helper. The other process has none of them, so
+/// the lock is free as soon as this process ends, however it ends.
+pub fn run_this_or_leave(args: &[&str], limit: Duration) -> Result<Output, RunError> {
+    leave_after(prepared(THIS_PROGRAM, args), limit).map_err(RunError)
+}
+
+fn leave_after(mut command: Command, limit: Duration) -> io::Result<Output> {
+    let start = Instant::now();
+    let mut child = command
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()?;
+    let mut stdout = child.stdout.take().ok_or(io::ErrorKind::BrokenPipe)?;
+    // A thread reads, so a full pipe does not stop the program. Nothing waits for a thread that is late.
+    let (send, read) = channel();
+    thread::Builder::new().spawn(move || {
+        let mut bytes = Vec::new();
+        let _ = send.send(stdout.read_to_end(&mut bytes).map(|_| bytes));
+    })?;
+    loop {
+        if let Some(status) = child.try_wait()? {
+            let left = limit.saturating_sub(start.elapsed());
+            let bytes = read
+                .recv_timeout(left)
+                .map_err(|_| io::ErrorKind::TimedOut)??;
+            return Ok(Output::new(status.code(), bytes));
+        }
+        if start.elapsed() >= limit {
+            let _ = child.kill();
+            return Err(io::ErrorKind::TimedOut.into());
+        }
+        thread::sleep(PAUSE);
+    }
 }
 
 /// Runs `program` with `args` and writes `input` to its standard input, as the shell's
@@ -284,14 +347,20 @@ fn command(program: Program, args: &[&str], family: Option<Family>) -> Result<Co
         let why = format!("this system has no known path for {}", program.name());
         RunError(io::Error::new(io::ErrorKind::NotFound, why))
     };
-    let mut command = Command::new(program.path().get(family).ok_or_else(missing)?);
+    let path = program.path().get(family).ok_or_else(missing)?;
+    Ok(prepared(path, args))
+}
+
+/// The command of the program at `path`, with the environment and the folder that [`command`] names.
+fn prepared(path: &str, args: &[&str]) -> Command {
+    let mut command = Command::new(path);
     command
         .args(args)
         .current_dir("/")
         .env_clear()
         .env("PATH", PATH)
         .env("LC_ALL", "C");
-    Ok(command)
+    command
 }
 
 #[cfg(test)]
@@ -299,6 +368,7 @@ mod tests {
     use std::path::Path;
 
     use super::*;
+    use crate::fsops;
 
     #[test]
     fn the_output_keeps_its_bytes_without_trailing_newlines() {
@@ -391,6 +461,62 @@ mod tests {
             }
         }
         assert!(!ends(&mut Held, short).unwrap());
+    }
+
+    /// The fault: a program that waits for a server holds the undo, and its lock, for ever.
+    #[test]
+    fn a_program_with_a_limit_does_not_hold_the_helper() {
+        let shell = |script: &str| {
+            let mut command = Command::new("/bin/sh");
+            command.args(["-c", script]);
+            command
+        };
+        let why = leave_after(
+            shell("while :; do sleep 1; done"),
+            Duration::from_millis(50),
+        );
+        assert_eq!(why.unwrap_err().kind(), io::ErrorKind::TimedOut);
+        // The limit of a program that ends is wide, so a slow machine does not fail the test. The input is
+        // empty, and the output is more than a pipe holds.
+        let wide = Duration::from_secs(300);
+        let script = "cat; head -c 200000 /dev/zero | tr '\\0' x; exit 3";
+        let ended = leave_after(shell(script), wide).unwrap();
+        assert_eq!((ended.code, ended.stdout.len()), (Some(3), 200_000));
+    }
+
+    /// The fault: a program that never ends keeps the lock of the helper after the helper has ended.
+    #[test]
+    fn a_program_that_stays_does_not_hold_the_lock() {
+        let folder = std::env::temp_dir().join(format!("helper-stays-{}", std::process::id()));
+        std::fs::create_dir(&folder).unwrap();
+        let path = |name: &str| folder.join(name);
+        let lock = fsops::open_lock(&path("lock")).unwrap();
+        fsops::lock(&lock).unwrap();
+        let mut command = Command::new("/bin/sh");
+        let script = ": >started; while [ ! -e end ]; do sleep 0.05; done";
+        command.args(["-c", script]).current_dir(&folder);
+        let stays = thread::spawn(move || leave_after(command, Duration::from_secs(300)));
+        while !path("started").exists() && !stays.is_finished() {
+            thread::sleep(PAUSE);
+        }
+        assert!(!fsops::lock_is_free(&path("lock")).unwrap());
+        // The end of the helper closes its files.
+        drop(lock);
+        // The lock can outlive the close: a program that another test starts holds a copy of the
+        // descriptor until its `exec`.
+        let start = Instant::now();
+        let is_free = || fsops::lock_is_free(&path("lock")).unwrap();
+        let mut free = is_free();
+        while !free && start.elapsed() < Duration::from_secs(30) {
+            thread::sleep(PAUSE);
+            free = is_free();
+        }
+        let still_there = !stays.is_finished();
+        std::fs::write(path("end"), "").unwrap();
+        let ended = stays.join().unwrap();
+        std::fs::remove_dir_all(&folder).unwrap();
+        assert!(free && still_there);
+        assert!(ended.unwrap().success());
     }
 
     /// `getent` is in `libc-bin`, on every Debian and Ubuntu system.

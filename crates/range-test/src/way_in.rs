@@ -40,6 +40,8 @@ enabled
 enabled
 enabled
 enabled
+enabled
+active
 active
 active
 active
@@ -56,6 +58,7 @@ active
 /run/seawall-target/fix-firewall.sock root seawall-write 660
 /run/seawall-target/fix-ssh.sock root seawall-write 660
 /run/seawall-target/guard-firewall.sock seawall-fix-firewall root 600
+/run/seawall-target/guard-ssh.sock root root 600
 /run/seawall-target/read-firewall.sock root seawall-check 660
 /run/seawall-target/read-ssh.sock root seawall-check 660
 ";
@@ -161,13 +164,19 @@ pub fn killed(output: &str) -> Result<(), String> {
     match lines.as_slice() {
         ["RuntimeMaxUSec=5min", "exit 4", said]
             if said.starts_with(
-                "seawall-helper: the answer of /run/seawall-target/fix-ssh.sock is cut, so the result is unknown: ",
+                "seawall-helper: the answer of /run/seawall-target/fix-account.sock is cut, so the result is unknown: ",
             ) =>
         {
             Ok(())
         }
         _ => Err(format!("a killed service gave {output:?}")),
     }
+}
+
+/// The unread bytes of all connections in the output of `ss -Hx`.
+pub fn unread_bytes(sockets: &str) -> u64 {
+    let unread = |line: &str| line.split_whitespace().nth(2)?.parse::<u64>().ok();
+    sockets.lines().filter_map(unread).sum()
 }
 
 /// The most seconds that the 300 connections may take. A slower run does not reach the trigger limit,
@@ -196,6 +205,7 @@ pub mod linux {
     use super::{
         BACK_SCRIPT, BURST_SCRIPT, INNER, INNER_SCRIPT, KEYS_SCRIPT, KILLED_SCRIPT, LOOK,
         LOOK_SCRIPT, OLD_REASON, OLD_RULE, OLD_SCRIPT, burst, keys_of_root, killed, reaches,
+        unread_bytes,
     };
     use crate::agent::{Agent, Exec};
     use crate::fixes::linux::{GUARD_DEADLINE, Reader, VALID_FOR, now, planted};
@@ -228,6 +238,10 @@ pub mod linux {
                 name: name.to_string(),
                 socket: admin_socket(&ctx.run, name)?,
             })
+        }
+
+        pub fn name(&self) -> &str {
+            &self.name
         }
 
         async fn exec(&self, path: &str, args: &[&str]) -> Result<Exec, String> {
@@ -368,6 +382,9 @@ pub mod linux {
         Ok(Outcome::Done)
     }
 
+    /// The socket of the SSH fixes.
+    const FIX_SOCKET: &str = "/run/seawall-target/fix-ssh.sock";
+
     /// The unit that holds the lock of the helper while `way-in-cut` drops the connection.
     const HOLDER: &str = "seawall-range-lock.service";
 
@@ -440,9 +457,9 @@ pub mod linux {
                 on.name,
                 out.map(|o| (o.exit, shown(&o.stderr)))
             )),
-            started = the_call_runs(on, &command) => started,
+            started = the_call_waits(on) => started,
         };
-        // The connection goes while the service waits for the lock.
+        // The connection goes while the service waits for the lock, before it reads the call.
         session.disconnect().await;
         started?;
         on.root("/usr/bin/systemctl", &["stop", HOLDER]).await?;
@@ -474,20 +491,23 @@ pub mod linux {
         Ok(())
     }
 
-    /// Waits for the journal line of the call, which its service writes before it runs it.
-    async fn the_call_runs(on: &Machine, command: &str) -> Result<(), String> {
-        let uid = on.root("/usr/bin/id", &["-u", "seawall-write"]).await?;
-        let line = format!("call fix-ssh uid={} {command}", uid.trim_end());
+    /// Waits until the whole call is in the socket of the SSH fix. The service takes the lock before it reads
+    /// the call, so its journal has no line yet. The bytes of the call wait in the socket, and their number
+    /// stays the same when the front has sent them all.
+    async fn the_call_waits(on: &Machine) -> Result<(), String> {
         let start = Instant::now();
+        let mut before = 0;
         loop {
-            let args = ["-q", "-o", "cat", "-u", "seawall-fix-ssh@*"];
-            // Before the first call, it knows no such unit and exits 1 with no line.
-            let journal = on.exec("/usr/bin/journalctl", &args).await?.stdout;
-            if String::from_utf8_lossy(&journal).lines().any(|l| l == line) {
+            // The columns are the type, the state, the unread bytes, the unsent bytes and the address.
+            let args = ["-Hxn", "state", "connected", "src", FIX_SOCKET];
+            let sockets = on.root("/usr/bin/ss", &args).await?;
+            let unread = unread_bytes(&sockets);
+            if unread > 0 && unread == before {
                 return Ok(());
             }
+            before = unread;
             if start.elapsed() >= APPEAR_DEADLINE {
-                return Err(format!("{}: no line {line:?} in the journal", on.name));
+                return Err(format!("{}: no call waits: {sockets:?}", on.name));
             }
             tokio::time::sleep(POLL).await;
         }
@@ -608,7 +628,7 @@ mod tests {
 
     #[test]
     fn what_a_killed_service_must_give() {
-        let said = "seawall-helper: the answer of /run/seawall-target/fix-ssh.sock is cut, so the result is unknown: it has no last frame";
+        let said = "seawall-helper: the answer of /run/seawall-target/fix-account.sock is cut, so the result is unknown: it has no last frame";
         assert_eq!(
             killed(&format!("RuntimeMaxUSec=5min\nexit 4\n{said}\n")),
             Ok(())
@@ -623,6 +643,19 @@ mod tests {
         ] {
             assert!(killed(&bad).is_err(), "{bad:?}");
         }
+    }
+
+    /// The fault: a connection with no call yet passes as one that waits, so the case breaks it too early.
+    #[test]
+    fn a_call_waits_when_its_bytes_are_unread() {
+        let line = |unread| {
+            format!(
+                "u_str ESTAB {unread}    0      /run/seawall-target/fix-ssh.sock 322108 * 323226\n"
+            )
+        };
+        assert_eq!(unread_bytes(&line(684)), 684);
+        assert_eq!(unread_bytes(&line(0)), 0);
+        assert_eq!(unread_bytes(""), 0);
     }
 
     #[test]

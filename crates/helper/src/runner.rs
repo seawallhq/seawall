@@ -15,8 +15,10 @@
 use std::cell::Cell;
 use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
+use std::thread;
 use std::time::{Duration, Instant};
 
+use protocol::EXIT_CANNOT;
 use protocol::facts::Fact;
 use protocol::parse::approvers::ApproversError;
 use protocol::parse::passwd_shadow::Letter;
@@ -36,8 +38,30 @@ use crate::sandbox;
 use crate::saved::Saved;
 use crate::signature::{RealSigEnv, SigEnv};
 use crate::tries;
-use crate::way_in;
-use crate::write::{LOAD_LOCK_WAIT, LOCK_WAIT, RULESET_LOCK_WAIT};
+use crate::way_in::{self, Guarded};
+use crate::write::{FirstLock, LOAD_LOCK_WAIT, LOCK_WAIT, RULESET_LOCK_WAIT};
+
+/// The longest time of a run of `sshd` in an undo by the timer or in a run by hand, which no service ends. A
+/// lookup on the way to an `Include` can wait for a server on the network, and a host name in the
+/// configuration for a DNS server.
+const SSHD_WAIT: Duration = Duration::from_secs(120);
+/// The same in a fix service, whose `RuntimeMaxSec=` is 300 seconds. An `apply` that fails must put the
+/// earlier file back and reload the SSH server in that time. Its longest waits, in seconds:
+///
+/// | Wait | Each | Runs | Sum |
+/// | --- | --- | --- | --- |
+/// | The first lock ([`LOCK_WAIT`]) | 60 | 1 | 60 |
+/// | The request ([`way_in::REQUEST_WAIT`]) | 10 | 1 | 10 |
+/// | The guard ([`way_in::GUARD_WAIT`]): the state of the timer, its start, and two reloads | 30 | 4 | 120 |
+/// | The look at the `Include` lines before the change ([`LOOK_WAIT`]) | 15 | 1 | 15 |
+/// | `sshd -t`, the read of the setting with `sshd -T`, and `sshd -t` on the earlier file | 25 | 3 | 75 |
+/// | Together | | | 280 |
+///
+/// After that, only the stop of the timer is left. When the service ends there, the timer undoes the plan
+/// once more, which changes nothing.
+const SSHD_WAIT_IN_A_FIX: Duration = Duration::from_secs(25);
+/// The longest time of the look at the `Include` lines, which runs in a process of its own ([`LOOK`]).
+const LOOK_WAIT: Duration = Duration::from_secs(15);
 
 /// What the write modes need from the machine, the checks of a signed plan included.
 pub trait Target: SigEnv {
@@ -85,8 +109,13 @@ pub trait Target: SigEnv {
     fn ask_guard(&self, call: &Call) -> Option<Result<Output, String>>;
     /// The text of `/proc/1/mountinfo`, or `None` when it cannot be read.
     fn mounts(&self) -> Option<String>;
+    /// Whether this process sees every file that the configuration of the SSH server names. Only the
+    /// service of the SSH fix has places that it cannot see.
+    fn ssh_config_in_sight(&self) -> Result<(), String>;
     /// The longest wait for the locks of a mode, the timer's own reverse left out, [`LOCK_WAIT`].
     fn lock_wait(&self) -> Duration;
+    /// The first lock, when this process asked for it before the write mode ([`FirstLock`]).
+    fn first_lock(&self) -> Option<&FirstLock>;
     /// The longest wait of `load-tables` for its lock, [`LOAD_LOCK_WAIT`].
     fn load_lock_wait(&self) -> Duration;
     /// The longest wait of `load-ruleset` for its lock, [`RULESET_LOCK_WAIT`].
@@ -104,23 +133,45 @@ pub trait Target: SigEnv {
 pub struct RealTarget {
     /// The machine of the facts. The reads and the listings share its time for new tries.
     host: RealHost,
-    /// Whether this process runs in the service of the firewall fix or of its undo, which cannot reach
-    /// systemd.
-    limited: bool,
+    /// The kind of the fix when this process runs in a fix service with limits or in the service of its
+    /// undo, which cannot reach systemd.
+    limited: Option<Kind>,
+    /// The first lock, when this process had to take it before it read a request.
+    first_lock: Option<FirstLock>,
 }
 
 impl RealTarget {
     /// The machine for a process that can do everything that root can, or for one in a service that has
-    /// a guard.
-    pub fn new(limited: bool) -> Self {
+    /// the guard of this kind.
+    pub fn new(limited: Option<Kind>) -> Self {
         Self {
-            host: if limited {
-                RealHost::limited()
-            } else {
-                RealHost::new()
-            },
+            host: host_with(limited, SSHD_WAIT),
             limited,
+            first_lock: None,
         }
+    }
+
+    /// The same machine, for a fix service, which systemd ends after a time.
+    pub fn in_a_fix(limited: Option<Kind>) -> Self {
+        let mut target = Self::new(limited);
+        target.host.sshd_wait = Some(SSHD_WAIT_IN_A_FIX);
+        target
+    }
+
+    /// The longest time of the read of a fact, or `None` for a read with no limit. The read of the setting
+    /// runs `sshd -T` and then reads the files of the configuration itself. Both together have the time of
+    /// one run of `sshd`.
+    fn time_for(&self, fact: Fact) -> Option<Duration> {
+        match fact {
+            Fact::SshPasswordLogin => self.host.sshd_wait,
+            _ => None,
+        }
+    }
+
+    /// The same machine, for a process that asked for the first lock already.
+    pub fn with_first_lock(mut self, lock: FirstLock) -> Self {
+        self.first_lock = Some(lock);
+        self
     }
 }
 
@@ -144,7 +195,7 @@ impl Target for RealTarget {
     }
 
     fn capture(&self, program: Program, args: &[&str]) -> Result<Output, RunError> {
-        run::run(program, args, self.family())
+        self.host.run(program, args)
     }
 
     fn run_with_stderr(
@@ -156,7 +207,10 @@ impl Target for RealTarget {
     }
 
     fn status(&self, program: Program, args: &[&str]) -> Result<Option<i32>, RunError> {
-        run::status(program, args, self.family())
+        match program {
+            Program::Sshd => self.host.run(program, args).map(|output| output.code),
+            _ => run::status(program, args, self.family()),
+        }
     }
 
     fn status_with_input(
@@ -196,7 +250,16 @@ impl Target for RealTarget {
     }
 
     fn read_fact(&self, fact: Fact, argument: Option<&str>) -> String {
-        inspect::run_on(&self.host, fact, argument.as_slice()).unwrap_or_default()
+        let value = match self.time_for(fact) {
+            None => inspect::run_on(&self.host, fact, argument.as_slice()).ok(),
+            Some(limit) => {
+                let mut words = vec!["inspect", fact.name()];
+                words.extend(argument);
+                let read = run::run_this_or_leave(&words, limit).ok();
+                read.filter(Output::success).map(|value| value.text())
+            }
+        };
+        value.unwrap_or_default()
     }
 
     fn self_cgroup(&self) -> Option<String> {
@@ -207,16 +270,27 @@ impl Target for RealTarget {
         fsops::read_target_mounts().ok()
     }
 
+    fn ssh_config_in_sight(&self) -> Result<(), String> {
+        match self.limited {
+            Some(Kind::Ssh) => judge_look(run::run_this_or_leave(&[LOOK], LOOK_WAIT)),
+            _ => Ok(()),
+        }
+    }
+
     fn ask_guard(&self, call: &Call) -> Option<Result<Output, String>> {
-        self.limited.then(|| {
+        self.limited.map(|kind| {
             let sockets = Path::new(way_in::SOCKET_DIR);
-            let (code, stdout) = way_in::ask_guard(sockets, call, way_in::GUARD_WAIT)?;
+            let (code, stdout) = way_in::ask_guard(sockets, kind, call, way_in::GUARD_WAIT)?;
             Ok(Output::new(Some(code), stdout))
         })
     }
 
     fn lock_wait(&self) -> Duration {
         LOCK_WAIT
+    }
+
+    fn first_lock(&self) -> Option<&FirstLock> {
+        self.first_lock.as_ref()
     }
 
     fn load_lock_wait(&self) -> Duration {
@@ -228,7 +302,7 @@ impl Target for RealTarget {
     }
 
     fn pause(&self, time: Duration) {
-        std::thread::sleep(time);
+        thread::sleep(time);
     }
 
     fn instant(&self) -> Instant {
@@ -240,11 +314,52 @@ impl Target for RealTarget {
     }
 }
 
-/// Runs a call of the guard ([`way_in::guard_call`]), as root with every right.
-pub fn run_for_guard(call: &Call) -> Result<Output, RunError> {
+/// The machine of the facts, with the longest time of a run of `sshd`.
+fn host_with(limited: Option<Kind>, sshd_wait: Duration) -> RealHost {
+    let mut host = if limited.is_some() {
+        RealHost::limited()
+    } else {
+        RealHost::new()
+    };
+    host.sshd_wait = Some(sshd_wait);
+    host
+}
+
+/// The mode of the helper with which an `apply` in the service of the SSH fix looks at the `Include` lines. Only
+/// the helper itself uses it.
+pub const LOOK: &str = "look";
+
+/// Does the work of [`LOOK`], in the process that [`Target::ssh_config_in_sight`] starts.
+pub fn look() -> Result<(), String> {
+    inspect::ssh_config_in_sight(&RealHost::limited())
+}
+
+/// The result of a run of [`LOOK`], which exits 0, or prints its reason and exits 1.
+fn judge_look(run: Result<Output, RunError>) -> Result<(), String> {
+    let why = match run {
+        Ok(output) if output.success() => return Ok(()),
+        Ok(output) if output.code == Some(EXIT_CANNOT) && !output.stdout.is_empty() => {
+            return Err(output.text());
+        }
+        Ok(_) => "the look failed".to_string(),
+        Err(RunError(e)) if e.kind() == std::io::ErrorKind::TimedOut => {
+            format!("no answer in {} seconds", LOOK_WAIT.as_secs())
+        }
+        Err(e) => format!("the look did not start: {e}"),
+    };
+    Err(format!(
+        "the Include lines of sshd cannot be followed: {why}"
+    ))
+}
+
+/// Does what a service asked its guard for ([`way_in::guard_call`]), as root with every right. The guard
+/// tells the family from the same file as that service, so both take the same name of a unit.
+pub fn run_for_guard(asked: &Guarded) -> Result<Output, RunError> {
+    let family = family::of_the_limited_service();
+    let call = asked.call(family);
     let words = call.words();
     let words: Vec<&str> = words.iter().map(String::as_str).collect();
-    run::run(call.program(), &words, family::of_this_system())
+    run::run(call.program(), &words, family)
 }
 
 /// The result of a call of systemd that goes through a guard, or `None` for a call that this process
@@ -615,6 +730,16 @@ fn keep(target: &dyn Target, saved: &Saved, what: &Keep) -> Result<(), String> {
             if fsops::is_link(&path) || !fsops::is_file(&path) {
                 return Err(format!("{} is not a regular file", path.display()));
             }
+            // The undo of the timer cannot give a file to another account, so it could not put this one
+            // back.
+            let (uid, gid) = owner_of(target, Folder::DropIns);
+            let meta = fsops::lstat_meta(&path).ok().flatten();
+            if meta.is_none_or(|meta| (meta.uid, meta.gid) != (uid, gid)) {
+                return Err(format!(
+                    "{} does not belong to root:root, so the undo could not put it back",
+                    path.display()
+                ));
+            }
             saved
                 .copy_drop_in(&path)
                 .map_err(|_| format!("cp of {} failed", path.display()))
@@ -690,4 +815,93 @@ fn put_back(target: &dyn Target, saved: &Saved, place: &Place) -> Result<Option<
             path.display()
         )
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use protocol::recipe::{Prior, Recipe};
+    use protocol::steps::StepType;
+
+    use super::*;
+
+    /// The longest wait of one action of an SSH fix.
+    fn wait_of(action: &Action) -> Duration {
+        match action {
+            Action::Run(call, _) if call.program() == Program::Sshd => SSHD_WAIT_IN_A_FIX,
+            Action::Run(..) | Action::StartTimer(..) => way_in::GUARD_WAIT,
+            Action::Check(Check::PasswordLoginOff) => SSHD_WAIT_IN_A_FIX,
+            Action::Write(..) | Action::PutBack(_) => Duration::ZERO,
+            other => panic!("the wait of {other:?} is not known"),
+        }
+    }
+
+    /// The fault: systemd ends a failed `apply` before it has put the earlier file back.
+    #[test]
+    fn the_waits_of_an_ssh_fix_fit_into_the_time_of_its_service() {
+        let unit = include_str!("../../../helper/seawall-fix-ssh@.service");
+        let limit = unit
+            .lines()
+            .find_map(|line| line.strip_prefix("RuntimeMaxSec="));
+        let limit = Duration::from_secs(limit.unwrap().parse().unwrap());
+        let recipe =
+            Recipe::new(StepType::SshDisablePasswordLogin, &[], "p1", Family::Debian).unwrap();
+        // The look at the Include lines, the state of the timer and its start come first. Then every action
+        // of the step runs, and those of its undo.
+        let first = LOCK_WAIT + way_in::REQUEST_WAIT + LOOK_WAIT + way_in::GUARD_WAIT * 2;
+        let undo = recipe.undo(&Prior::default()).actions;
+        let step: Duration = recipe.change.iter().chain(&undo).map(wait_of).sum();
+        assert_eq!(first + step, Duration::from_secs(280));
+        assert!(first + step + Duration::from_secs(15) <= limit);
+    }
+
+    /// The fault: `sshd -T` waits with no limit, because it goes through the host of the facts.
+    #[test]
+    fn each_target_limits_sshd() {
+        for limited in [None, Some(Kind::Ssh)] {
+            let wait = |target: RealTarget| target.host.sshd_wait;
+            assert_eq!(wait(RealTarget::new(limited)), Some(SSHD_WAIT));
+            assert_eq!(
+                wait(RealTarget::in_a_fix(limited)),
+                Some(SSHD_WAIT_IN_A_FIX)
+            );
+        }
+        let target = RealTarget::in_a_fix(None);
+        let time = target.time_for(Fact::SshPasswordLogin);
+        assert_eq!(time, Some(SSHD_WAIT_IN_A_FIX));
+        assert_eq!(target.time_for(Fact::Listening), None);
+    }
+
+    /// The fault: a call starts `sshd` beside its limit. With no time left, `sshd` does not start, and the
+    /// result says so. A start beside the limit gives the end of `sshd`, or that there is none.
+    #[test]
+    fn no_call_starts_sshd_beside_its_limit() {
+        let mut target = RealTarget::new(None);
+        target.host.sshd_wait = Some(Duration::ZERO);
+        let late = |why: RunError| why.0.kind() == std::io::ErrorKind::TimedOut;
+        let status = target.status(Program::Sshd, &["-t"]);
+        assert!(late(status.unwrap_err()));
+        assert!(late(target.capture(Program::Sshd, &["-T"]).unwrap_err()));
+        assert!(late(target.host.run(Program::Sshd, &["-T"]).unwrap_err()));
+        let other = target.capture(Program::Getent, &["passwd", "root"]);
+        assert!(other.unwrap().success());
+    }
+
+    /// The fault: `apply` goes on after a look that gave no result.
+    #[test]
+    fn only_a_look_that_ends_well_lets_apply_go_on() {
+        let ended = |code, text: &str| judge_look(Ok(Output::new(code, text.into())));
+        let failed = |kind: std::io::ErrorKind| judge_look(Err(RunError(kind.into())));
+        let cannot = |why: &str| {
+            let start = "the Include lines of sshd cannot be followed: ";
+            Err(format!("{start}{why}"))
+        };
+        assert_eq!(ended(Some(0), ""), Ok(()));
+        assert_eq!(ended(Some(1), "why\n"), Err("why".to_string()));
+        for (code, text) in [(Some(1), ""), (Some(64), "why"), (None, "why")] {
+            assert_eq!(ended(code, text), cannot("the look failed"));
+        }
+        let late = failed(std::io::ErrorKind::TimedOut);
+        assert_eq!(late, cannot("no answer in 15 seconds"));
+        assert!(failed(std::io::ErrorKind::NotFound).is_err());
+    }
 }

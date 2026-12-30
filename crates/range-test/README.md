@@ -297,7 +297,7 @@ Each response of the command line must have a fingerprint.
 | `guard-reverse` | On each planted machine, `ssh_disable_password_login`, `account_lock guest` and `firewall_restrict_port 8080 10.0.0.0/8`, applied as `seawall-write` with a guard delay of 30 seconds and no `confirm` | Each apply exits 0, and each fact changes. Within 120 seconds of the last apply, `pending` lists none of the plan ids, and each fact equals its value before the apply. Then root applies the firewall step with no service, and the same holds for it. The case reads `pending` every 5 seconds |
 | `firewall-persist` | On all planted machines at the same time, `firewall_restrict_port 8080 10.0.0.0/8`, applied as `seawall-write` with a guard delay of 600 seconds. First with a reboot before `confirm`, then with `confirm` and a reboot, then with `reverse` and a reboot | The port is open after the first reboot, `confirm` exits 1 and `reverse` exits 0. The port is restricted after the second reboot, after a start, a reload, a restart and a stop of `nftables.service`, and in each of 2000 reads while the table is replaced. After `reverse` and the third reboot, the port is open, and neither the table nor its files are left |
 | `firewall-reload` | On each planted machine, the same step, confirmed. Then [src/reload.py](src/reload.py) runs as root on all planted machines at the same time. It reloads and restarts `nftables.service` while it opens connections to port 8080 from an address outside the list. It then goes through the faults below | The script ends with success and `end` as the last line of its result file. No connection gets through and no read of `listening 8080` gives `allowed`. After `reverse`, the port is open and the table file is gone |
-| `state-kinds` | On each planted machine, a signed block for each of the three steps of `guard-reverse`. First each block with the words of each other step, then `apply cancel` of each block. Then a new block for each step, applied as `seawall-write` with a guard delay of 600 seconds and reversed | Each call with the words of another step exits 64 with `plan_mismatch`, and `inspect nonce` of the block prints `unused`. After `apply cancel`, it prints `used`. Each applied plan has its folders and files in the folders of its kind, with the expected owner, mode and type. `seawall-read`, `seawall-write` and `nobody` cannot open the lock file, and they see the names of the plans. `pending` lists each plan until its `reverse`, and each fact then equals its value before the apply |
+| `state-kinds` | On each planted machine, a signed block for each of the three steps of `guard-reverse`. First each block with the words of each other step, then `apply cancel` of each block. Then a new block for each step, applied as `seawall-write` with a guard delay of 600 seconds and reversed. The account plan and the firewall plan lose their names directly before the `reverse` | Each call with the words of another step exits 64 with `plan_mismatch`, and `inspect nonce` of the block prints `unused`. After `apply cancel`, it prints `used`. Each applied plan has its folders and files in the folders of its kind, with the expected owner, mode and type. `seawall-read`, `seawall-write` and `nobody` cannot open the lock file, and they see the names of the plans. `pending` lists each plan until its `reverse`, and each fact then equals its value before the apply |
 | `by-hand` | On each planted machine, at the same time. First the three steps of `guard-reverse`, applied and confirmed as `seawall-write`, then a reboot and `reverse`. Then the commands of `seawall fix manual` for the same plans, run as root through the admin channel, a start, a reload, a restart and a stop of `nftables.service`, a reboot and the printed undo. Last, the printed SSH and firewall commands with a guard delay of 30 seconds and no confirm step, and the printed undo after the timers | Each printed command answers as its text says. The drop-in, the shadow line of `guest`, the rules, the table file and the three facts are the same in both forms, after the change and after the reboot. The hand-made table is loaded after each command to `nftables.service`. After each undo, they are as before. Within 120 seconds, the timers undo both changes. After each printed undo, no file of the commands is left |
 
 `decline` sends `fix_decline` and `fix_approve` on the socket of the gateway, because `seawall fix decline` needs a terminal.
@@ -485,6 +485,7 @@ Each step below runs through the admin channel, unless it names SSH.
 3.  Each account tries to overwrite, remove and rename its key file and its folders.
     Every try must fail, and the file must stay the same.
 4.  A script holds the lock of the helper and starts a `reverse` as `seawall-write`, which then waits.
+    No folder has the name of its plan, so the call goes to the service of the account fix.
     Its service must have a time limit of 5 minutes.
     The script kills the service, and the call must exit 4.
 5.  A Perl script opens and closes 300 connections to `check.sock` within 2 seconds.
@@ -493,7 +494,9 @@ Each step below runs through the admin channel, unless it names SSH.
 `way-in-cut` runs on each planted machine:
 
 1.  A transient unit holds the lock of the helper.
-2.  The case sends a signed `apply ssh_disable_password_login` with a guard delay of 30 seconds over SSH, and waits for its `call` line in the journal.
+2.  The case sends a signed `apply ssh_disable_password_login` with a guard delay of 30 seconds over SSH.
+    It waits until the whole call is in the socket.
+    The service takes the lock before it reads the call, so its journal has no line yet.
 3.  It closes the SSH connection, then frees the lock.
 4.  The fact must change within 30 seconds, and the timer must reverse it within 120 seconds.
 
@@ -531,11 +534,37 @@ The case then puts the new way in back and checks it as in step 1 of `way-in`, a
 3.  A script starts the check service and the file reader with one right too many, as another user and without the filter of system calls.
     It also starts the SSH reader and the firewall reader without their right.
     Last, it starts the firewall fix with another capability, as root, with all of `/proc` and with the `/run` of the machine.
+    It does the same with the SSH fix, as `nobody` in place of root.
+    It also starts the SSH fix without its capability and without the filter of system calls.
+    Two more starts have an `/etc` or a `/home` that the service can write, and one has mounts that are not private.
     Each must answer `sandbox_missing`.
-4.  A script puts an attack program in the place of the helper.
-    It does this in the five services of the reads and in the service of the firewall fix.
+    It also starts the undo of an SSH fix with all of `/proc`.
+    The journal of the undo must have the same answer, and the saved state must still be there.
+    A second undo can write in `/srv`, as after a mount that systemd cannot close.
+    Its journal must name `/srv`, and the undo must go to its end.
+4.  A script tries the calls that reach another process or make one wait.
+    It does this in the place of a program that the SSH fix starts.
+    It plants the state of an applied SSH plan.
+    For the fix and for its undo, it puts a stand-in in the place of `sshd`.
+    The stand-in checks that `/run/sshd` is the empty, read-only folder of the unit.
+    It also tries to write in `/home` and `/root`, which `ProtectSystem=strict` leaves open, and must fail there.
+    The same holds for a folder of `/srv` whose automount is not mounted when the service starts.
+    A service that starts the automount can write there.
+    It tries the calls on a process of root and on one of `nobody`, and then runs the real `sshd`.
+    Each call must be refused, and the undo of the plan must go to its end.
+    Root without limits makes the same calls first, and there each one must work.
+    So a wrong number or argument fails the case.
+5.  A script puts an attack program in the place of the helper.
+    It does this in the five services of the reads and in the services of the firewall fix and the SSH fix.
     The program must be able to do exactly what the table in [docs/threat-model.md](../../docs/threat-model.md), "What the services on a target can do", says.
-    It tries each path also through the root folder of a check service and of each reader that run.
+    A check service, each reader and each of the two fixes run at the same time.
+    The program tries each path also through their root folders.
+    For each of the two fixes, the script finds the processes with the same user and group.
+    It takes those with no capability that the fix lacks.
+    The kernel lets the fix look into them when nothing else stops it.
+    So the program tries each one and must reach none.
+    The log of the case names them.
+    For the SSH fix, `systemd-localed` must be one of them.
     The script closes `/etc/shadow` and its copies, `/etc/sudoers`, `/boot/grub/grub.cfg` and `opasswd` to other accounts while it runs, because a planted machine has them open.
     It plants keys and sockets of root in `/etc`, in `/run` and in a new folder of `/`, which no unit names.
     Two processes of root run during the attack: `systemd-localed`, and one with the rights of `seawall-firewall.service`.
@@ -1067,7 +1096,7 @@ The log has the seconds that each machine took.
 *   [src/way_in.rs](src/way_in.rs): `way-in`, `way-in-cut` and `way-in-old`, with the checks of what their scripts print.
     [src/way_in/](src/way_in/) holds the scripts that run on a machine.
 *   [src/check_service.rs](src/check_service.rs): `check-service`, with the attack table and the checks of what its scripts print.
-    [src/check_service/](src/check_service/) holds the scripts and the attack program.
+    [src/check_service/](src/check_service/) holds the scripts, the attack program and the program of the calls.
 *   [src/shelf.rs](src/shelf.rs): `copy-shelf`, with its request and the check of the report.
 *   [src/validation.rs](src/validation.rs): `validation`, with the table of the expected answers, the rules for an answer and the comparison with the state from before.
     [src/validation.py](src/validation.py) is its script for the port.

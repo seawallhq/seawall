@@ -11,6 +11,8 @@
 //!
 //! `ask <word>...` and `serve <service>` are the two halves of the way in from an SSH key
 //! ([`helper::way_in`]). `ask` exits as the mode behind the socket does, or 4 when the answer was cut.
+//! The helper starts itself with `look` to follow the `Include` lines of the SSH server. This mode
+//! exits 0, or prints its reason on stdout and exits 1.
 //! A call that comes through the sudo rule of an earlier version is refused before its words are read.
 //! Off Linux, it prints one line and exits 64.
 
@@ -20,6 +22,7 @@ use std::process::ExitCode;
 
 #[cfg(target_os = "linux")]
 mod linux {
+    use std::cell::OnceCell;
     use std::io::{self, Read, Write};
     use std::os::fd::AsFd;
     use std::os::unix::net::UnixStream;
@@ -30,9 +33,11 @@ mod linux {
     use helper::reader::{self, List};
     use helper::runner;
     use helper::signature::{MAX_INPUT, Reason};
-    use helper::way_in::{self, Front, Service, fail};
-    use helper::write::{self, Failure, RealTarget};
-    use helper::{Command, Refusal, fsops, parse_args, parse_batch, read_batch, words_from_os};
+    use helper::way_in::{self, Front, Guarded, Service, fail};
+    use helper::write::{self, Failure, FirstLock, RealTarget};
+    use helper::{
+        Command, Refusal, filter, fsops, parse_args, parse_batch, read_batch, words_from_os,
+    };
     use helper::{program_reader, sandbox};
     use protocol::{EXIT_CANNOT, EXIT_OK, EXIT_REFUSED};
 
@@ -66,11 +71,10 @@ mod linux {
     /// Runs a command and gives its exit code: for a direct call with the streams of the process, and
     /// for `serve` with those of the connection. A write that fails, such as EPIPE on a closed stdout,
     /// is an exit code and never a panic, which ends the helper on SIGABRT under panic = "abort".
-    /// `limited` is whether this process is in the sandbox of the firewall fix ([`sandbox::check`]), where
-    /// a write mode reaches systemd through the guard only.
+    /// `target` is the machine as this process can reach it ([`machine`]).
     fn perform(
         reads: Reads,
-        limited: bool,
+        target: &RealTarget,
         command: &Command,
         input: &mut dyn Read,
         out: &mut dyn Write,
@@ -78,7 +82,6 @@ mod linux {
     ) -> i32 {
         // A write mode prints nothing on stdout. A failure prints its one line, and a failed write of
         // that line still exits with the mode's code.
-        let target = RealTarget::new(limited);
         let result = match command {
             Command::Inspect { fact, arguments } => {
                 let value = match reads {
@@ -124,26 +127,26 @@ mod linux {
             Command::RunProgram(call) => {
                 return copied(program_reader::answer(*call), "", out, err);
             }
-            Command::Guard(call) => return guard(call, out, err),
+            Command::Guard(asked) => return guard(asked, out, err),
             Command::Apply {
                 step,
                 words,
                 plan_id,
                 delay,
             } => signed_input(input)
-                .and_then(|input| write::apply(&target, *step, words, plan_id, *delay, &input)),
+                .and_then(|input| write::apply(target, *step, words, plan_id, *delay, &input)),
             Command::Cancel {
                 step,
                 words,
                 plan_id,
                 delay,
             } => signed_input(input)
-                .and_then(|input| write::cancel(&target, *step, words, plan_id, *delay, &input)),
-            Command::Confirm { plan_id } => write::confirm(&target, plan_id),
-            Command::Reverse { plan_id } => write::reverse(&target, plan_id),
-            Command::Undo { plan_id } => write::undo(&target, plan_id),
-            Command::LoadTables => write::load_tables(&target),
-            Command::LoadRuleset { file } => write::load_ruleset(&target, file.as_deref()),
+                .and_then(|input| write::cancel(target, *step, words, plan_id, *delay, &input)),
+            Command::Confirm { plan_id } => write::confirm(target, plan_id),
+            Command::Reverse { plan_id } => write::reverse(target, plan_id),
+            Command::Undo { kind, plan_id } => write::undo(target, *kind, plan_id),
+            Command::LoadTables => write::load_tables(target),
+            Command::LoadRuleset { file } => write::load_ruleset(target, file.as_deref()),
         };
         match result {
             Ok(()) => EXIT_OK,
@@ -151,10 +154,31 @@ mod linux {
         }
     }
 
-    /// Makes a call of the guard, and gives the output and the exit code of the program. A line on `err`
+    /// The machine for the write modes. `limited` is the kind of the fix when this process is in the
+    /// sandbox of one ([`sandbox::check`]), where a write mode reaches systemd through the guard only.
+    ///
+    /// The SSH fix has the user id of root. So it takes the first lock and then sets the filter that refuses
+    /// every other one, before it reads a request. Without the lock it still sets the filter and goes
+    /// on: a `cancel` needs no lock, and every other mode gives the reason. `timer` is for the undo, which
+    /// waits with no limit and which no service ends.
+    fn machine(limited: Option<Kind>, timer: bool) -> Result<RealTarget, String> {
+        let target = if timer {
+            RealTarget::new(limited)
+        } else {
+            RealTarget::in_a_fix(limited)
+        };
+        if limited != Some(Kind::Ssh) {
+            return Ok(target);
+        }
+        let lock = FirstLock::take(&target, timer);
+        filter::set().map_err(|what| format!("sandbox_missing: {what}"))?;
+        Ok(target.with_first_lock(lock))
+    }
+
+    /// Makes the call that a service asked its guard for, and gives the output and the exit code of the program. A line on `err`
     /// says that there is no result of the program.
-    fn guard(call: &protocol::recipe::Call, out: &mut dyn Write, err: &mut dyn Write) -> i32 {
-        let result = runner::run_for_guard(call).map_err(|e| e.to_string());
+    fn guard(asked: &Guarded, out: &mut dyn Write, err: &mut dyn Write) -> i32 {
+        let result = runner::run_for_guard(asked).map_err(|e| e.to_string());
         let ended = result.and_then(|output| {
             let code = output.code.ok_or("a signal ended the program")?;
             let written = out.write_all(&output.stdout).and_then(|()| out.flush());
@@ -199,7 +223,7 @@ mod linux {
             Ok(fd) => UnixStream::from(fd),
             Err(e) => return fail(err, EXIT_CANNOT, &format!("no connection: {e}")),
         };
-        // In the sandbox of the firewall fix, `/proc/self` is this process, also for its programs. `nft`
+        // In the sandbox of a fix, `/proc/self` is this process, also for its programs. `nft`
         // 1.0.9 looks at the type of `/dev/stdin` before it reads its input, and refuses a socket there.
         if let Err(e) = fsops::null_stdin() {
             return fail(err, EXIT_CANNOT, &format!("no standard input: {e}"));
@@ -214,14 +238,18 @@ mod linux {
             Service::Check => Reads::Check,
             _ => List::of(service).map_or(Reads::Root, Reads::List),
         };
-        let limited = service == Service::Fix(Kind::Firewall);
+        let target = OnceCell::new();
         way_in::serve(
             service,
             uid,
             way_in::REQUEST_WAIT,
             &stream,
             err,
-            &mut |command, input, out, err| perform(reads, limited, command, input, out, err),
+            &mut || machine(service.limited(), false).map(|made| drop(target.set(made))),
+            &mut |command, input, out, err| match target.get() {
+                Some(target) => perform(reads, target, command, input, out, err),
+                None => fail(err, EXIT_CANNOT, "the service is not ready"),
+            },
         );
         EXIT_OK
     }
@@ -244,21 +272,39 @@ mod linux {
                     hello: way_in::HELLO_WAIT,
                     answer: way_in::ANSWER_WAIT,
                 };
+                let target = RealTarget::new(None);
                 let local: way_in::Run = &mut |command, input, out, err| {
-                    perform(Reads::Root, false, command, input, out, err)
+                    perform(Reads::Root, &target, command, input, out, err)
                 };
                 way_in::ask(&front, words, &mut input, &mut out, err, local)
             }
             Some((&"serve", words)) => serve(words, err),
+            Some((&runner::LOOK, [])) => match runner::look() {
+                Ok(()) => EXIT_OK,
+                Err(why) => {
+                    let _ = writeln!(out, "{why}").and_then(|()| out.flush());
+                    EXIT_CANNOT
+                }
+            },
             _ => match parse_args(&words) {
-                // The undo runs with the limits of the firewall fix, also when somebody calls it.
-                Ok(command @ Command::Undo { .. }) => {
-                    match sandbox::check(Service::Fix(Kind::Firewall)) {
-                        Ok(()) => perform(Reads::Root, true, &command, &mut input, &mut out, err),
+                // The undo runs with the limits of the fix of its kind, also when somebody calls it.
+                Ok(command @ Command::Undo { kind, .. }) => {
+                    let ready = sandbox::check_undo(kind).map(|open| {
+                        if let Some(line) = open {
+                            let _ = writeln!(err, "{}{line}", helper::PREFIX);
+                        }
+                    });
+                    match ready.and_then(|()| machine(Some(kind), true)) {
+                        Ok(target) => {
+                            perform(Reads::Root, &target, &command, &mut input, &mut out, err)
+                        }
                         Err(reason) => fail(err, EXIT_CANNOT, &reason),
                     }
                 }
-                Ok(command) => perform(Reads::Root, false, &command, &mut input, &mut out, err),
+                Ok(command) => {
+                    let target = RealTarget::new(None);
+                    perform(Reads::Root, &target, &command, &mut input, &mut out, err)
+                }
                 Err(Refusal(reason)) => fail(err, EXIT_REFUSED, &reason),
             },
         }

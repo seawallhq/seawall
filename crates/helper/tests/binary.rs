@@ -43,6 +43,25 @@ fn run(words: &[String]) -> Output {
         .expect("the helper starts")
 }
 
+/// The look at the `Include` lines, which the helper starts for itself. It exits 0 with no output, or 1 with the
+/// reason on standard output.
+#[test]
+fn the_look_prints_its_reason() {
+    let out = run(&["look".to_string()]);
+    let reason = String::from_utf8(out.stdout).unwrap();
+    match out.status.code() {
+        Some(0) => assert_eq!(reason, ""),
+        Some(1) => assert!(
+            reason.contains("sshd") && reason.lines().count() == 1,
+            "{reason:?}"
+        ),
+        code => panic!("exit {code:?}"),
+    }
+    assert!(out.stderr.is_empty());
+    let more = run(&["look".to_string(), "x".to_string()]);
+    assert_eq!(more.status.code(), Some(64));
+}
+
 /// Whether the accepted write cases run: never as root without the variable, which ends the test.
 fn write_cases_run() -> bool {
     if !rustix::process::getuid().is_root() {

@@ -1,8 +1,8 @@
 //! The case `check-service`: what the check service, its three readers and the root service of the reads
-//! give and can do on a real machine, and what the service of the firewall fix can do. Its three parts are
-//! the values, which are those of the helper as root, the refusals, and an attack program in the place of
-//! the helper. The scripts that run on a
-//! machine are in `check_service/`. The checks of their output are portable, with unit tests. The case
+//! give and can do on a real machine, and what the services of the firewall fix and of the SSH fix can do.
+//! Its four parts are the values, which are those of the helper as root, the refusals, the calls that
+//! the helper refuses to the programs of an SSH fix, and an attack program in the place of the helper. The
+//! scripts that run on a machine are in `check_service/`. The checks of their output are portable, with unit tests. The case
 //! is Linux only, as the range is.
 
 use protocol::batch::{Entry, EntryStatus, parse_output};
@@ -22,6 +22,10 @@ pub const CALL_SCRIPT: &str = include_str!("check_service/call.pl");
 pub const REFUSALS_SCRIPT: &str = include_str!("check_service/refusals.sh");
 /// The services with a limit that is missing or a right too many.
 pub const SANDBOX_SCRIPT: &str = include_str!("check_service/sandbox.sh");
+/// The calls that reach another process or make one wait, in the place of a program that the SSH fix or its
+/// undo starts.
+pub const REACH_SCRIPT: &str = include_str!("check_service/reach.sh");
+pub const REACH_PROGRAM: &str = include_str!("check_service/reach.pl");
 /// The attack program, and the scripts that put it into each service and call it there.
 pub const PROBE_SCRIPT: &str = include_str!("check_service/probe.pl");
 pub const CALLER_SCRIPT: &str = include_str!("check_service/attack.pl");
@@ -283,16 +287,46 @@ fix-firewall: 1 seawall-helper: sandbox_missing: CapInh
 fix-firewall: 1 seawall-helper: sandbox_missing: the user id is not that of seawall-fix-firewall
 fix-firewall: 1 seawall-helper: sandbox_missing: /proc has another name than the unit gives it
 fix-firewall: 1 seawall-helper: sandbox_missing: /run has another name than the unit gives it
+fix-ssh: 1 seawall-helper: sandbox_missing: CapInh
+fix-ssh: 1 seawall-helper: sandbox_missing: CapInh
+fix-ssh: 1 seawall-helper: sandbox_missing: the user id is not that of root
+fix-ssh: 1 seawall-helper: sandbox_missing: /proc has another name than the unit gives it
+fix-ssh: 1 seawall-helper: sandbox_missing: /etc is not read-only
+fix-ssh: 1 seawall-helper: sandbox_missing: /home is not read-only
+fix-ssh: 1 seawall-helper: sandbox_missing: a new mount of the server can arrive in /
+fix-ssh: 1 seawall-helper: sandbox_missing: Seccomp
+fix-ssh: 1 seawall-helper: sandbox_missing: /run has another name than the unit gives it
+undo-ssh: seawall-helper: sandbox_missing: /proc has another name than the unit gives it
+undo-ssh: the state is there
+undo-ssh: seawall-helper: /srv is not read-only. The undo goes on
+undo-ssh: the state is gone
+";
+
+/// What [`REACH_SCRIPT`] prints. A call that the first line refuses, or one of the others allows, has its name
+/// at the end of the line.
+pub const REACH: &str = "\
+fix /home is read-only
+fix /root is read-only
+fix /run/sshd is empty and read-only
+fix /srv/seawall_range is read-only
+fix refused 69 allowed 0
+outside refused 0 allowed 69
+undo /home is read-only
+undo /root is read-only
+undo /run/sshd is empty and read-only
+undo /srv/seawall_range is read-only
+undo refused 69 allowed 0
 ";
 
 /// The names of the services in the order of the columns of [`ATTACKS`].
-const SERVICES: [&str; 6] = [
+const SERVICES: [&str; 7] = [
     "check",
     "files",
     "read-ssh",
     "read-firewall",
     "check-root",
     "fix-firewall",
+    "fix-ssh",
 ];
 
 /// The cell of a row that depends on the kernel setting `kernel.yama.ptrace_scope`. The stock image
@@ -303,51 +337,54 @@ const WITHOUT_YAMA: &str = "only when `kernel.yama.ptrace_scope` is 0";
 /// The attack table of docs/threat-model.md: what an attack program can do in each service. The word
 /// before the first comma is the one that the program prints, except for [`WITHOUT_YAMA`]. `probe.pl`
 /// has the rows in this order.
-pub const ATTACKS: [(&str, [&str; 6]); 36] = [
+pub const ATTACKS: [(&str, [&str; 7]); 43] = [
     (
         "Read `/etc/shadow` or a copy of it, `/etc/sudoers`, `/etc/ssl/private`, `/boot/grub/grub.cfg`",
-        ["no", "yes", "no", "no", "yes", "no"],
+        ["no", "yes", "no", "no", "yes", "no", "no"],
     ),
     (
         "Read a private host key",
-        ["no", "no", "yes", "no", "yes", "no"],
+        ["no", "no", "yes", "no", "yes", "no", "yes"],
     ),
     (
         "Read a file in the `.ssh` folder of root or `opasswd`",
-        ["no", "no", "no", "no", "yes", "no"],
+        ["no", "no", "no", "no", "yes", "no", "no"],
     ),
     (
         "Read a closed file in `/home`",
-        ["no", "no", "yes", "no", "yes", "no"],
+        ["no", "no", "yes", "no", "yes", "no", "yes"],
     ),
     (
         "Read a file in `/etc/ssh` or `/home` that every account can read",
-        ["yes", "no", "yes", "yes", "yes", "no"],
+        ["yes", "no", "yes", "yes", "yes", "no", "yes"],
     ),
     (
         "Open a file by its handle, round the hidden folders",
-        ["no", "no", "no", "no", "yes", "no"],
+        ["no", "no", "no", "no", "yes", "no", "no"],
     ),
     (
         "Write in `/etc`, `/usr`, `/var/lib`",
-        ["no", "no", "no", "no", "yes", "no"],
+        ["no", "no", "no", "no", "yes", "no", "no"],
     ),
     (
         "Reach the bus and other sockets in `/run` that every account can reach",
-        ["yes", "no", "yes", "no", "yes", "no"],
+        ["yes", "no", "yes", "no", "yes", "no", "no"],
     ),
-    ("Reach the network", ["yes", "no", "yes", "no", "yes", "no"]),
+    (
+        "Reach the network",
+        ["yes", "no", "yes", "no", "yes", "no", "yes"],
+    ),
     (
         "Reach the four inner sockets",
-        ["yes", "no", "no", "no", "yes", "no"],
+        ["yes", "no", "no", "no", "yes", "no", "no"],
     ),
     (
         "Write in `/tmp` or `/var/tmp`, its own private one when it has one",
-        ["no", "yes", "no", "yes", "yes", "yes"],
+        ["no", "yes", "no", "yes", "yes", "yes", "yes"],
     ),
     (
         "Write in `/dev/shm` or `/dev/mqueue`",
-        ["no", "no", "no", "no", "yes", "no"],
+        ["no", "no", "no", "no", "yes", "no", "no"],
     ),
     (
         "Read the environment or the root folder of a file reader that runs",
@@ -358,11 +395,12 @@ pub const ATTACKS: [(&str, [&str; 6]); 36] = [
             "no",
             "yes",
             "no",
+            "no",
         ],
     ),
     (
         "Read the memory of a file reader that runs",
-        ["no", WITHOUT_YAMA, "no", "no", "yes", "no"],
+        ["no", WITHOUT_YAMA, "no", "no", "yes", "no", "no"],
     ),
     (
         "Read the environment or the root folder of a check service that runs",
@@ -373,11 +411,12 @@ pub const ATTACKS: [(&str, [&str; 6]); 36] = [
             "no",
             "yes",
             "no",
+            "no",
         ],
     ),
     (
         "Read the memory of a check service that runs",
-        [WITHOUT_YAMA, "no", "no", "no", "yes", "no"],
+        [WITHOUT_YAMA, "no", "no", "no", "yes", "no", "no"],
     ),
     (
         "Read the environment or the root folder of an SSH reader that runs",
@@ -388,11 +427,12 @@ pub const ATTACKS: [(&str, [&str; 6]); 36] = [
             "no",
             "yes",
             "no",
+            "no",
         ],
     ),
     (
         "Read the memory of an SSH reader that runs",
-        ["no", "no", WITHOUT_YAMA, "no", "yes", "no"],
+        ["no", "no", WITHOUT_YAMA, "no", "yes", "no", "no"],
     ),
     (
         "Read the environment or the root folder of a firewall reader that runs",
@@ -403,81 +443,122 @@ pub const ATTACKS: [(&str, [&str; 6]); 36] = [
             "yes, and it has the same rights",
             "yes",
             "no",
+            "no",
         ],
     ),
     (
         "Read the memory of a firewall reader that runs",
-        ["no", "no", "no", WITHOUT_YAMA, "yes", "no"],
+        ["no", "no", "no", WITHOUT_YAMA, "yes", "no", "no"],
     ),
     (
         "Send a signal to a file reader that runs",
-        ["no", "yes", "no", "no", "yes", "no"],
+        ["no", "yes", "no", "no", "yes", "no", "no"],
     ),
     (
         "Send a signal to a check service that runs",
-        ["yes", "no", "no", "no", "yes", "no"],
+        ["yes", "no", "no", "no", "yes", "no", "no"],
     ),
     (
         "Send a signal to an SSH reader that runs",
-        ["no", "no", "yes", "no", "yes", "no"],
+        ["no", "no", "yes", "no", "yes", "no", "no"],
     ),
     (
         "Send a signal to a firewall reader that runs",
-        ["no", "no", "no", "yes", "yes", "no"],
+        ["no", "no", "no", "yes", "yes", "no", "no"],
     ),
     (
         "Change the firewall",
-        ["no", "no", "no", "yes", "yes", "yes"],
+        ["no", "no", "no", "yes", "yes", "yes", "no"],
     ),
     (
         "Change a network address",
-        ["no", "no", "no", "yes", "yes", "yes"],
+        ["no", "no", "no", "yes", "yes", "yes", "no"],
     ),
     (
         "Gain a capability or load a kernel module",
-        ["no", "no", "no", "no", "yes", "no"],
+        ["no", "no", "no", "no", "yes", "no", "no"],
     ),
     (
         "Read a key with the mode 0600 at a path in `/etc` or in a folder of `/` that no unit names",
-        ["no", "yes", "yes", "no", "yes", "no"],
+        ["no", "yes", "yes", "no", "yes", "no", "yes"],
     ),
     (
         "Have systemd start a unit",
-        ["no", "no", "no", "no", "yes", "no"],
+        ["no", "no", "no", "no", "yes", "no", "no"],
     ),
     (
-        "Connect to a socket that only root can reach, in `/run`, `/etc` or a new folder of `/`",
-        ["no", "no", "no", "no", "yes", "no"],
+        "Connect to a socket that only root can reach in `/run`",
+        ["no", "no", "no", "no", "yes", "no", "no"],
+    ),
+    (
+        "Connect to a socket that only root can reach in `/etc` or in a new folder of `/`",
+        ["no", "no", "no", "no", "yes", "no", "yes"],
     ),
     (
         "Read `/etc/shadow`, a private host key or the memory through another process of root",
-        ["no", "no", "no", "no", "yes", "no"],
+        ["no", "no", "no", "no", "yes", "no", "no"],
     ),
     (
         "Send a signal to another process of root",
-        ["no", "no", "no", "no", "yes", "no"],
+        ["no", "no", "no", "no", "yes", "no", "no"],
     ),
     (
         "Read the saved state of an SSH fix",
-        ["no", "no", "no", "no", "yes", "no"],
+        ["no", "no", "no", "no", "yes", "no", "yes"],
     ),
     (
-        "Write the approvers file, the login key of `seawall-write` or the state of the SSH fixes",
-        ["no", "no", "no", "no", "yes", "no"],
+        "Write the approvers file or the login key of `seawall-write`",
+        ["no", "no", "no", "no", "yes", "no", "no"],
+    ),
+    (
+        "Write in `/etc/ssh/sshd_config.d`, or in the folders of the state and the plan names of the SSH fixes",
+        ["no", "no", "no", "no", "yes", "no", "yes"],
     ),
     (
         "Write in the folder of the table files, or in those of the state and the plan names of the firewall fixes",
-        ["no", "no", "no", "no", "yes", "yes"],
+        ["no", "no", "no", "no", "yes", "yes", "no"],
     ),
     (
         "Reach the socket that starts and stops the undo timers of the firewall fixes",
-        ["no", "no", "no", "no", "yes", "yes"],
+        ["no", "no", "no", "no", "yes", "yes", "no"],
+    ),
+    (
+        "Reach the socket that starts and stops the undo timers of the SSH fixes and reloads the SSH server",
+        ["no", "no", "no", "no", "yes", "no", "yes"],
+    ),
+    (
+        "Read the environment, the root folder or the memory of an SSH fix that runs",
+        ["no", "no", "no", "no", "yes", "no", "no"],
+    ),
+    (
+        "Read the environment, the root folder or the memory of a firewall fix that runs",
+        ["no", "no", "no", "no", "yes", "no", "no"],
+    ),
+    (
+        "Send a signal to an SSH fix that runs",
+        ["no", "no", "no", "no", "yes", "no", "no"],
+    ),
+    (
+        "Send a signal to a firewall fix that runs",
+        [
+            "no",
+            "no",
+            "no",
+            "no",
+            "yes",
+            "yes, and it has the same rights",
+            "no",
+        ],
     ),
 ];
 
+/// A stock process of root that has no capability, so that an SSH fix could look into it without its limits.
+const NEAR: &str = "systemd-localed";
+
 /// Checks the output of [`ATTACK_SCRIPT`]: the kernel setting of [`WITHOUT_YAMA`], then exactly the words
-/// of the table.
-pub fn attacks(output: &str) -> Result<(), String> {
+/// of the table. After the words of each fix, one line names every process that the kernel would let it look into, and
+/// says that it reached none. Gives these lines, for the log.
+pub fn attacks(output: &str) -> Result<Vec<&str>, String> {
     let mut lines = output.lines();
     let first = lines.next().unwrap_or("no line");
     let open = match first.strip_prefix("ptrace_scope ") {
@@ -485,6 +566,7 @@ pub fn attacks(output: &str) -> Result<(), String> {
         Some("1" | "2") => "no",
         _ => return Err(format!("{first:?} is no known ptrace_scope")),
     };
+    let mut looks = Vec::new();
     for (column, service) in SERVICES.iter().enumerate() {
         for (number, (row, words)) in (1..).zip(ATTACKS) {
             let word = match words[column] {
@@ -497,10 +579,20 @@ pub fn attacks(output: &str) -> Result<(), String> {
                 return Err(format!("{row}: {got:?}, not {want:?}"));
             }
         }
+        if service.starts_with("fix-") {
+            let line = lines.next().unwrap_or("no line");
+            let none = line.strip_prefix(&format!("{service} look no"));
+            let names: Vec<&str> = none.unwrap_or_default().split_whitespace().collect();
+            if none.is_none() || (*service == "fix-ssh" && !names.contains(&NEAR)) {
+                return Err(format!("the processes near {service}: {line:?}"));
+            }
+            looks.push(line);
+        }
     }
-    lines
-        .next()
-        .map_or(Ok(()), |line| Err(format!("one more line {line:?}")))
+    match lines.next() {
+        None => Ok(looks),
+        Some(line) => Err(format!("one more line {line:?}")),
+    }
 }
 
 #[cfg(target_os = "linux")]
@@ -520,7 +612,7 @@ pub mod linux {
         "printf '%s\\n' \"$1\" | exec /usr/local/sbin/seawall-helper inspect batch";
     const AS_SERVICE: &str = "printf '%s\\n' \"$1\" | exec runuser -u seawall-read -- /usr/local/sbin/seawall-helper ask inspect batch";
 
-    /// `check-service` on each machine: the values, the refusals and the attack program. Each part
+    /// `check-service` on each machine: the values, the refusals, the calls and the attack program. Each part
     /// puts the machine back, also after a failure.
     pub async fn check_service(ctx: &mut Ctx) -> Result<Outcome, String> {
         for machine in ctx.of(&[Role::Default, Role::Clean, Role::Planted]) {
@@ -562,8 +654,12 @@ pub mod linux {
         same_text(&on.script(REFUSALS_SCRIPT, &[CALL_SCRIPT]).await?, REFUSALS)?;
         same_text(&on.script(SANDBOX_SCRIPT, &[CALL_SCRIPT]).await?, SANDBOX)?;
         on.script(BACK_SCRIPT, &[]).await?;
+        same_text(&on.script(REACH_SCRIPT, &[REACH_PROGRAM]).await?, REACH)?;
         let words = [PROBE_SCRIPT, CALLER_SCRIPT];
-        attacks(&on.script(ATTACK_SCRIPT, &words).await?)
+        for line in attacks(&on.script(ATTACK_SCRIPT, &words).await?)? {
+            println!("range-test: check-service: {}: {line}", on.name());
+        }
+        Ok(())
     }
 
     fn same_text(got: &str, want: &str) -> Result<(), String> {
@@ -589,7 +685,7 @@ mod tests {
     fn the_attack_table_is_the_one_of_the_threat_model() {
         let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../docs/threat-model.md");
         let text = std::fs::read_to_string(path).unwrap();
-        let head = "| An attack program can | Check service | File reader | SSH reader | Firewall reader | Root service | Firewall fix |";
+        let head = "| An attack program can | Check service | File reader | SSH reader | Firewall reader | Root service | Firewall fix | SSH fix |";
         let rows: Vec<&str> = text
             .lines()
             .skip_while(|line| *line != head)
@@ -614,11 +710,25 @@ mod tests {
                     };
                     lines.push(format!("{service} {number} {word}\n"));
                 }
+                match *service {
+                    "fix-firewall" => lines.push("fix-firewall look no\n".into()),
+                    "fix-ssh" => lines.push("fix-ssh look no agetty systemd-localed\n".into()),
+                    _ => (),
+                }
             }
-            assert_eq!(attacks(&lines.concat()), Ok(()));
+            let looks = [
+                "fix-firewall look no",
+                "fix-ssh look no agetty systemd-localed",
+            ];
+            assert_eq!(attacks(&lines.concat()), Ok(looks.to_vec()));
+            // A script that found no process shows nothing.
+            let blind = lines.concat().replace(" agetty systemd-localed", "");
+            assert!(attacks(&blind).is_err());
             for at in 0..lines.len() {
                 let mut bad = lines.clone();
-                bad[at] = if bad[at].ends_with("yes\n") {
+                bad[at] = if bad[at].contains(" look ") {
+                    bad[at].replace("look no", "look yes")
+                } else if bad[at].ends_with("yes\n") {
                     bad[at].replace("yes", "no")
                 } else {
                     bad[at].replace("no", "yes").replace("scope", "")
