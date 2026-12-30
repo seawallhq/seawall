@@ -201,6 +201,10 @@ copies="$(grep -vE '^ *#' "$root/.github/workflows/copies.yml")"
   fail "copies.yml has other permissions: $(permissions "$copies")"
 # The full run, of the daily run and of a release. Without it, both would leave out what a pull request does.
 has "ci.yml, check" "$(job "$ci" check)" "          SEAWALL_CHECK_ALL: \${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/') }}"
+# Only a pull request selects, so the merge queue runs everything. A tag is a push too, so the run that only compiles
+# names the branch.
+has "ci.yml, check" "$(job "$ci" check)" "          SEAWALL_CHECK_SELECT: \${{ github.event_name == 'pull_request' }}"
+has "ci.yml, check" "$(job "$ci" check)" "          SEAWALL_CHECK_COMPILE_ONLY: \${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}"
 integration="$(grep -vE '^ *#' "$root/.github/workflows/integration.yml")"
 has "integration.yml, range" "$(job "$integration" range)" "          SEAWALL_CHECK_ALL: \${{ github.event_name != 'pull_request' && github.event_name != 'merge_group' }}"
 [ "$(grep -c 'uses: actions/upload-artifact@' <<<"$integration")" = "$(grep -cx '          overwrite: true' <<<"$integration")" ] ||

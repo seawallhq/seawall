@@ -1,11 +1,12 @@
-# ci: runs scripts/check.sh (build, unit tests and lint) on every pull request, in the merge queue and on
-# each push to main. It also builds the static helper on Linux and on macOS and compares the two.
+# ci: runs scripts/check.sh (build, unit tests and lint) on every pull request and in the merge queue. On a pull
+# request, the script runs only what the change can affect (SEAWALL_CHECK_SELECT), and in the merge queue it runs
+# every test. On each push to main it only compiles (see below). The workflow also builds the static helper on
+# Linux and on macOS and compares the two.
 #
 # daily.yml calls this workflow every day and for a release, with the input without-macos. The two jobs that need
 # or compare a macOS build then do not run: a missing macOS machine is normal, and a called workflow has one result
 # for all its jobs. The push run on main compares the two systems for each merge, and release.yml makes its own
-# comparison. scripts/check.sh then runs everything, also the tests that it leaves out when nothing they test
-# changed (SEAWALL_CHECK_ALL).
+# comparison. scripts/check.sh then runs everything, with some tests in a larger size (SEAWALL_CHECK_ALL).
 #
 # Four jobs stand in for a checksum in Git, because helper/SHA256SUMS is a build output. "helper-build" and
 # "helper-build-macos" build both architectures, each on its system.
@@ -36,8 +37,9 @@
 #
 # The job caches Rust compile output in the GitHub Actions cache through sccache (the GHA backend). A run
 # can restore the caches of its own ref and of main, so the job also runs on each push to main: that run
-# writes the cache that every later pull request starts from. A cache miss or a cache failure changes the
-# time of the job only, never its result. sccache is the one tool here that is not checked against a
+# writes the cache that every later pull request starts from. It builds everything and starts no test
+# (SEAWALL_CHECK_COMPILE_ONLY), because the merge queue tested the same commit. A cache miss or a cache failure
+# changes the time of the job only, never its result. sccache is the one tool here that is not checked against a
 # SHA-256 pin in this file: mozilla-actions/sccache-action checks the download against the .sha256 file
 # of the same sccache release.
 #
@@ -253,7 +255,8 @@ jobs:
           npm audit signatures
 
       # Only a clean PASS counts: a result with -dirty or tool-skips= fails the job, so a tool that failed
-      # to install cannot pass as a tool skip.
+      # to install cannot pass as a tool skip. A push to main ends with COMPILED in place of PASS, and no other run
+      # may. A tag is a push too, so the condition names the branch.
       # Only this step and the next one use sccache, so the install steps never call it.
       # SCCACHE_IGNORE_SERVER_IO_ERROR=1 compiles locally when the sccache server cannot start or answer.
       - name: Run scripts/check.sh
@@ -263,6 +266,8 @@ jobs:
           CARGO_INCREMENTAL: "0"
           SCCACHE_IGNORE_SERVER_IO_ERROR: "1"
           SEAWALL_CHECK_ALL: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/') }}
+          SEAWALL_CHECK_SELECT: ${{ github.event_name == 'pull_request' }}
+          SEAWALL_CHECK_COMPILE_ONLY: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
         run: |
           python3 --version
           log="${RUNNER_TEMP}/check.log"
@@ -273,13 +278,15 @@ jobs:
           if [ "$status" -ne 0 ]; then
             exit "$status"
           fi
+          want=PASS
+          [ "$SEAWALL_CHECK_COMPILE_ONLY" != true ] || want=COMPILED
           last="$(tail -n 1 "$log")"
           case "$last" in
             *-dirty* | *tool-skips=*)
-              echo "::error::scripts/check.sh did not end with a clean PASS: $last"
+              echo "::error::scripts/check.sh did not end with a clean $want: $last"
               exit 1
               ;;
-            "check.sh: PASS "*) ;;
+            "check.sh: $want "*) ;;
             *)
               echo "::error::unexpected last line of scripts/check.sh: $last"
               exit 1

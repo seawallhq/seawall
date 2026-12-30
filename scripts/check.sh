@@ -1,25 +1,36 @@
 #!/usr/bin/env bash
-# Checks its tools, then runs every local check in order and stops at the first failure.
+# Checks its tools, then runs the local checks in order and stops at the first failure.
 # The last line is "check.sh: PASS <sha>" or "check.sh: FAIL <step>".
 # On PASS, <sha> gets "-dirty" when the tree had uncommitted changes when the run started.
 # scripts/merge.sh accepts only a clean PASS line for the PR head.
 # A missing tool, or one of the wrong version, gives "check.sh: FAIL tools" before the first step.
-# A step the project does not have yet prints SKIP and does not change the result line.
+# A step that is left out prints SKIP with the reason and does not change the result line.
+#
+# Three sizes of a run:
+#   selected    only the steps and the Rust test programs that the changed files can affect. The default on a machine.
+#               With CI set, only SEAWALL_CHECK_SELECT=true asks for it, as ci.yml does for a pull request.
+#   everything  every step and every test: SEAWALL_CHECK_SELECT=false, the merge queue, and any doubt.
+#   full        everything, and the full size of a Rust test that reads the variable SEAWALL_CHECK_ALL, such as the
+#               stress test of crates/range-test: SEAWALL_CHECK_ALL=true, the daily run and a release.
+# "xtask check-plan" selects (crates/xtask/README.md). Without a merge base, without a whole plan, or when the plan says
+# so, a selected run runs everything. The workspace is always built whole, because "-p" gives outside crates other
+# features. The steps tools, helper-sums-untracked, gitleaks, docs and fmt always run, before every long step.
+#
+# SEAWALL_CHECK_COMPILE_ONLY=true runs those steps, builds what the other steps would build and starts no test. The
+# last line is then "check.sh: COMPILED <sha>", which is no pass. ci.yml sets it on main, to fill the compile cache.
 #
 # A reused pass: a commit that passed on this machine is not checked in full again. The script then runs only the
 # steps that keep a secret or a private detail on the machine: helper-sums-untracked, gitleaks and docs. A result of
 # another step sends nothing off the machine. It can be up to 24 hours old, and some of it can change without a
 # commit, such as the advisories that deny reads. The last line is the same. The pass is a file in the common git
-# folder. Its key holds HEAD, the merge base with origin/main, SEAWALL_CHECK_ALL, the system and the version of each
-# tool. The pass does not count for a tree with a change or an untracked file, for another key, after 24 hours, when
-# the file has another form, or when a part of the key is unknown. A failed run removes the pass of its key.
-# SEAWALL_CHECK_FRESH=true runs every step. CI and the merge queue always run every step: with CI set, the script
-# neither reuses a pass nor stores one.
+# folder. Its key holds HEAD, the merge base with origin/main, the size that was asked for, the system and the version
+# of each tool. So the pass of a selected run never counts for a run of everything, also when it ran everything after a
+# doubt. The pass does not count for a tree with a change or an untracked file, for another key, after 24 hours, when
+# the file has another form, or when a part of the key is unknown. A failed run removes the passes of all three sizes.
+# SEAWALL_CHECK_FRESH=true reuses no pass. With CI set, the script neither reuses a pass nor stores one.
 #
 # A shell test with the line "# check.sh runs this test when one of these changes: <paths>" is left out when none of
-# them differs from the merge base with origin/main. SEAWALL_CHECK_ALL=true runs every test, and the full size of a
-# Rust test that reads the variable, such as the stress test of crates/range-test. The daily run and a release set it
-# (.github/workflows/daily.yml).
+# them differs from the merge base with origin/main. A run of everything runs it.
 set -uo pipefail
 
 root="$(git rev-parse --show-toplevel)" || exit 1
@@ -46,26 +57,47 @@ changed_since_main() {
   git -c core.quotePath=false diff --no-renames --name-only "$merge_base" &&
     git -c core.quotePath=false ls-files --others --exclude-standard
 }
-# Without an answer, every test runs.
-changed_files=""
-if [ "${SEAWALL_CHECK_ALL:-}" != true ]; then
-  changed_files="$(changed_since_main)" || SEAWALL_CHECK_ALL=true
+
+# The size that was asked for.
+size=everything
+if [ "${SEAWALL_CHECK_ALL:-}" = true ]; then
+  size=full
+elif [ "${SEAWALL_CHECK_SELECT:-}" = true ] || { [ -z "${CI+set}" ] && [ -z "${SEAWALL_CHECK_SELECT:-}" ]; }; then
+  size=selected
 fi
 export SEAWALL_CHECK_ALL="${SEAWALL_CHECK_ALL:-}"
+compile_only="${SEAWALL_CHECK_COMPILE_ONLY:-}"
 
-# The stored pass of this run: its folder, its key and its file. They are empty when the run has no key.
+# run_all <reason>: this run leaves nothing out.
+everything=""
+run_all() {
+  everything=true
+  echo "check.sh: runs everything: $1"
+}
+changed_files=""
+if [ "$compile_only" = true ]; then
+  everything=true
+elif [ "$size" != selected ]; then
+  run_all "the size is $size"
+elif ! changed_files="$(changed_since_main)"; then
+  run_all "the files that differ from origin/main are not known"
+fi
+
+# The stored pass of this run: its folder, its key and its file, and the files of all three sizes. They are empty
+# when the run has no key.
 pass_store=""
 pass_key=""
 pass_file=""
+pass_files=()
 
-# drop_pass: removes the stored pass of this key. A store that is no folder holds no pass.
-drop_pass() {
+# drop_passes <file>...: removes stored passes. A store that is no folder holds no pass.
+drop_passes() {
   [ -n "$pass_file" ] && [ -d "$pass_store" ] || return 0
-  rm -f "$pass_file"
+  rm -f "$@"
 }
 
 fail() {
-  drop_pass ||
+  [ -z "$pass_file" ] || drop_passes "${pass_files[@]}" ||
     echo "check.sh: cannot remove the stored pass of this commit, remove the folder seawall-check of the common git folder" >&2
   echo "check.sh: FAIL $1"
   exit 1
@@ -75,9 +107,29 @@ step() {
   echo "==> $1"
 }
 
-# skip <step> <reason>: the project does not have this step yet.
+# skip <step> <reason>: this run leaves the step out.
 skip() {
   echo "SKIP $1: $2"
+}
+
+# The output of xtask check-plan, empty when there is none.
+plan=""
+
+# wants <step>: whether this run has the step. Otherwise it prints why not. A step without a line in the plan runs.
+wants() {
+  local reason
+  if [ "$compile_only" = true ]; then
+    case "$1" in
+      helper-build | clippy | test | test-faults | test-ranges) return 0 ;;
+    esac
+    skip "$1" "this run only compiles"
+    return 1
+  fi
+  [ "$everything" != true ] || return 0
+  reason="$(sed -n "s/^skip $1: //p" <<<"$plan")"
+  [ -n "$reason" ] || return 0
+  skip "$1" "$reason"
+  return 1
 }
 
 # The tools of every step of this tree, all checked before the first step. A version is needed only where the
@@ -180,19 +232,54 @@ check_tools() {
 step tools
 check_tools || fail tools
 
-# find_key: sets the key of this run and its file in the store. It fails when a part of the key is unknown, and in CI.
-# Then the run neither reads, removes nor stores a pass.
+# No test runs twice in one run of this script. The function cargo gives each cargo test below a runner,
+# xtask test-run, which starts every test binary (crates/xtask/README.md). The runner writes each test into a
+# ledger. For a test that is there already, the mode refuse fails the step, and the mode skip starts the binary
+# without the test. In a selected run, the runner leaves out the programs that are not on the list of the plan. In a
+# run that only compiles, no program starts. The function sees only the calls of this script, so do not write
+# "command cargo test" here, and do not call cargo test in a script that this one starts. It stands after the tool
+# check, which looks for the real cargo. The step test sets xtask, ledger and host.
+only=()
+test_mode=refuse
+cargo() {
+  local word words=() is_test="" runner
+  for word in "$@"; do
+    words+=("$word")
+    case "$is_test$word" in
+      --) is_test=no ;;
+      test | t)
+        is_test=yes
+        [ "$compile_only" != true ] || words+=(--no-run)
+        ;;
+    esac
+  done
+  if [ "$is_test" = yes ]; then
+    runner="'$xtask','test-run','$ledger','$test_mode'"
+    [ "${#only[@]}" -eq 0 ] || runner+=",'${only[0]}','${only[1]}'"
+    command cargo --config "target.$host.runner=[$runner]" "${words[@]}"
+  else
+    command cargo "$@"
+  fi
+}
+
+# find_key: sets the key of this run and its file in the store. It fails when a part of the key is unknown, in CI and
+# for a run that only compiles. Then the run neither reads, removes nor stores a pass.
 find_key() {
-  local common system key
-  [ -z "${CI+set}" ] && [ "$result_sha" = "$sha" ] && [ -n "$merge_base" ] && [ "$versions_known" = true ] || return 1
+  local common system key one own="" files=()
+  [ "$compile_only" != true ] && [ -z "${CI+set}" ] && [ "$result_sha" = "$sha" ] && [ -n "$merge_base" ] && [ "$versions_known" = true ] || return 1
   system="$(uname -srm 2>/dev/null)" && [ -n "$system" ] || return 1
   common="$(git rev-parse --path-format=absolute --git-common-dir)" && [ -n "$common" ] || return 1
-  key="$(printf '%s\n' "check.sh pass 1" "HEAD $sha" "merge base $merge_base" "SEAWALL_CHECK_ALL $SEAWALL_CHECK_ALL" \
-    "system $system" "$tool_versions" | git hash-object --stdin)" || return 1
-  [[ "$key" =~ ^[0-9a-f]+$ ]] || return 1
+  for one in selected everything full; do
+    key="$(printf '%s\n' "check.sh pass 2" "HEAD $sha" "merge base $merge_base" "size $one" \
+      "system $system" "$tool_versions" | git hash-object --stdin)" || return 1
+    [[ "$key" =~ ^[0-9a-f]+$ ]] || return 1
+    files+=("$common/seawall-check/$key")
+    [ "$one" != "$size" ] || own="$key"
+  done
   pass_store="$common/seawall-check"
-  pass_key="$key"
-  pass_file="$pass_store/$key"
+  pass_key="$own"
+  pass_file="$pass_store/$own"
+  pass_files=("${files[@]}")
 }
 
 # read_pass: sets pass_time when the store has a pass of this key that counts.
@@ -201,7 +288,7 @@ read_pass() {
   [ -f "$pass_file" ] || return 1
   # The dot keeps the last line end, so a file that was cut off by one byte does not count.
   text="$(cat "$pass_file" 2>/dev/null && echo .)" || return 1
-  form="^check\.sh pass 1"$'\n'"key $pass_key"$'\n'"passed ([1-9][0-9]{0,11}) ([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z)"$'\n'"\.$"
+  form="^check\.sh pass 2"$'\n'"key $pass_key"$'\n'"passed ([1-9][0-9]{0,11}) ([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z)"$'\n'"\.$"
   [[ "$text" =~ $form ]] || return 1
   pass_time="${BASH_REMATCH[2]}"
   now="$(date +%s)" || return 1
@@ -214,7 +301,7 @@ write_pass() {
   local now new
   now="$(date -u '+%s %Y-%m-%dT%H:%M:%SZ')" && mkdir -p "$pass_store" && new="$(mktemp "$pass_store/new.XXXXXX")" ||
     return 1
-  if ! printf 'check.sh pass 1\nkey %s\npassed %s\n' "$pass_key" "$now" >"$new" || ! mv -f "$new" "$pass_file"; then
+  if ! printf 'check.sh pass 2\nkey %s\npassed %s\n' "$pass_key" "$now" >"$new" || ! mv -f "$new" "$pass_file"; then
     rm -f "$new"
     return 1
   fi
@@ -254,91 +341,112 @@ check_docs() {
 
 if find_key; then
   if [ "${SEAWALL_CHECK_FRESH:-}" != true ] && read_pass; then
-    echo "check.sh: reuses the pass of $pass_time, SEAWALL_CHECK_FRESH=true runs every step"
+    echo "check.sh: reuses the pass of $pass_time, SEAWALL_CHECK_FRESH=true runs the checks again"
     check_helper_sums
     check_gitleaks
     check_docs
     echo "check.sh: PASS $result_sha"
     exit 0
   fi
-  # A run that fails or is killed must not leave an older pass.
-  drop_pass || fail pass-store
+  # A run that fails or is killed must not leave an older pass of its size.
+  drop_passes "$pass_file" || fail pass-store
 fi
 
 check_helper_sums
+check_gitleaks
+check_docs
 
 if [ -f Cargo.toml ]; then
   step fmt
   cargo fmt --all --check || fail fmt
+  work_dir="$(mktemp -d "${TMPDIR:-/tmp}/check-run.XXXXXX")" || fail plan
+  trap 'rm -rf "$work_dir"' EXIT
+fi
+
+# make_plan: sets plan to the output of xtask check-plan for the changed files. It fails when a command fails or when
+# the plan has no last line.
+make_plan() {
+  # shellcheck disable=SC2016 # $root is a variable of jq.
+  local query='.workspace_root as $root | .packages[]
+    | [.name, (.manifest_path | ltrimstr($root + "/") | rtrimstr("/Cargo.toml")),
+       ([.dependencies[] | select(.path) | .name] | unique | join(" "))] | @tsv'
+  cargo metadata --format-version 1 --locked --no-deps | jq -r "$query" >"$work_dir/crates" &&
+    printf '%s\n' "$changed_files" >"$work_dir/files" &&
+    plan="$(cargo run --locked -q -p xtask -- check-plan "$work_dir/crates" "$work_dir/files")" &&
+    [ "${plan##*$'\n'}" = "plan complete" ]
+}
+
+# A tree without Cargo.toml has no crates and no plan: its steps run when their files are there, and each shell test
+# follows its own line of paths.
+if [ "$everything" != true ] && [ -f Cargo.toml ]; then
+  step plan
+  if ! make_plan; then
+    run_all "xtask check-plan gave no whole plan"
+  elif [[ "$plan" == "everything: "* ]]; then
+    plan="${plan%%$'\n'*}"
+    run_all "${plan#everything: }"
+  else
+    sed -n 's/^program //p' <<<"$plan" >"$work_dir/only" || fail plan
+    only=(--only "$work_dir/only")
+    grep '^run ' <<<"$plan"
+    echo "check.sh: runs the Rust tests of: $(paste -sd ' ' "$work_dir/only")"
+  fi
+fi
+
+if [ -f Cargo.toml ]; then
   # The static helper of crates/helper for both musl targets, and its sums, which the gateway, the command
   # line, the executor and the range test embed. So it comes before every step that compiles them.
-  step helper-build
-  cargo run --locked -p xtask -- helper-build || fail helper-build
-  step clippy
-  cargo clippy --workspace --all-targets --locked -- -D warnings || fail clippy
-  step test
-  # No test runs twice in one run of this script. The function cargo gives each cargo test below a
-  # runner, xtask test-run, which starts every test binary (crates/xtask/README.md). The runner
-  # writes each test into a ledger. For a test that is there already, the mode refuse fails the
-  # step, and the mode skip starts the binary without the test.
-  # The function sees only the calls of this script, so do not write "command cargo test" here, and
-  # do not call cargo test in a script that this one starts.
-  ledger_dir="$(mktemp -d "${TMPDIR:-/tmp}/check-tests.XXXXXX")" || fail test
-  trap 'rm -rf "$ledger_dir"' EXIT
-  ledger="$ledger_dir/ledger"
-  host="$(rustc -vV | sed -n 's/^host: //p')"
-  [ -n "$host" ] || fail test
-  # Cargo names the program that it built, because its output folder depends on the environment and on
-  # the configuration files of cargo.
-  xtask="$(cargo build --locked -p xtask --message-format=json-render-diagnostics |
-    sed -n 's/.*"executable":"\([^"]*\)".*/\1/p')" || fail test
-  [ -x "$xtask" ] || fail test
-  test_mode=refuse
-  cargo() {
-    local word
-    for word in "$@"; do
-      case "$word" in
-        --) break ;;
-        test | t)
-          command cargo --config "target.$host.runner=['$xtask','test-run','$ledger','$test_mode']" "$@"
-          return
-          ;;
-      esac
-    done
-    command cargo "$@"
-  }
-  cargo test --workspace --locked || fail test
-  if [ ! -s "$ledger" ]; then
-    echo "test: no test was recorded, so cargo did not use the runner xtask test-run" >&2
-    fail test
+  if wants helper-build; then
+    step helper-build
+    cargo run --locked -p xtask -- helper-build || fail helper-build
   fi
-  if [ -f deny.toml ]; then
+  if wants clippy; then
+    step clippy
+    cargo clippy --workspace --all-targets --locked -- -D warnings || fail clippy
+  fi
+  if wants test; then
+    step test
+    ledger="$work_dir/ledger"
+    host="$(rustc -vV | sed -n 's/^host: //p')"
+    [ -n "$host" ] || fail test
+    # Cargo names the program that it built, because its output folder depends on the environment and on
+    # the configuration files of cargo.
+    xtask="$(cargo build --locked -p xtask --message-format=json-render-diagnostics |
+      sed -n 's/.*"executable":"\([^"]*\)".*/\1/p')" || fail test
+    [ -x "$xtask" ] || fail test
+    cargo test --workspace --locked || fail test
+    # A selected program can have no test without its feature, so only a run of everything needs a line.
+    if [ "$compile_only" != true ] &&
+      { [ ! -e "$ledger" ] || { [ "$everything" = true ] && [ ! -s "$ledger" ]; }; }; then
+      echo "test: no test was recorded, so cargo did not use the runner xtask test-run" >&2
+      fail test
+    fi
+  fi
+  if [ ! -f deny.toml ]; then
+    skip deny "no deny.toml yet"
+  elif wants deny; then
     step deny
     cargo deny check || fail deny
-  else
-    skip deny "no deny.toml yet"
   fi
 else
   skip rust "no Cargo.toml yet"
 fi
 
-check_gitleaks
-
-step shellcheck
-shell_files=()
-while IFS= read -r f; do
-  [ -f "$f" ] && shell_files+=("$f")
-done < <(git ls-files --cached --others --exclude-standard '*.sh' '.githooks/*')
-if [ "${#shell_files[@]}" -gt 0 ]; then
-  shellcheck "${shell_files[@]}" || fail shellcheck
+if wants shellcheck; then
+  step shellcheck
+  shell_files=()
+  while IFS= read -r f; do
+    [ -f "$f" ] && shell_files+=("$f")
+  done < <(git ls-files --cached --others --exclude-standard '*.sh' '.githooks/*')
+  if [ "${#shell_files[@]}" -gt 0 ]; then
+    shellcheck "${shell_files[@]}" || fail shellcheck
+  fi
 fi
-
-check_docs
 
 # The TLA+ specs of specs/, with the pinned everystate (docs/dependencies.md): each main config
 # must check clean and each seeded config must find its violation, as specs/suite.json lists. A tree
 # without specs/suite.json, such as the temporary repositories of the shell tests, has no specs to check.
-if [ -f specs/suite.json ]; then
+if [ -f specs/suite.json ] && wants specs; then
   step specs
   specs_logs="$(mktemp -d "${TMPDIR:-/tmp}/check-specs.XXXXXX")" || fail specs
   everystate test --no-history --format human --out "$specs_logs" specs/suite.json
@@ -347,7 +455,6 @@ if [ -f specs/suite.json ]; then
   [ "$specs_rc" -eq 0 ] || fail specs
 fi
 
-step shell-tests
 # is_left_out <test>: whether the test has the line with its paths and none of them changed. A path that ends in /
 # is a folder. The test itself, this script, the shared shell files and the workflows always count. A path that does
 # not exist fails the step, because a rename would otherwise turn the test off.
@@ -363,7 +470,7 @@ is_left_out() {
       fail "shell-tests ($test)"
     fi
   done
-  [ "$SEAWALL_CHECK_ALL" != true ] || return 1
+  [ "$everything" != true ] || return 1
   paths+=("$test" scripts/check.sh scripts/tests/lib/ scripts/lib/ .github/workflows/)
   while IFS= read -r file; do
     for path in "${paths[@]}"; do
@@ -374,27 +481,30 @@ is_left_out() {
     done
   done <<<"$changed_files"
 }
-for test in scripts/tests/*.sh; do
-  [ -e "$test" ] || continue
-  if is_left_out "$test"; then
-    skip "shell-tests ($test)" "nothing that it tests changed"
-    continue
-  fi
-  bash "$test" || fail "shell-tests ($test)"
-done
+if wants shell-tests; then
+  step shell-tests
+  for test in scripts/tests/*.sh; do
+    [ -e "$test" ] || continue
+    if is_left_out "$test"; then
+      skip "shell-tests ($test)" "nothing that it tests changed"
+      continue
+    fi
+    bash "$test" || fail "shell-tests ($test)"
+  done
+fi
 
 # The test-only switches of the gateway sit behind the Cargo feature test-faults
 # (docs/designs/check_library_profiles.md, "The test clock and the test-only switches"). The steps
 # above build without it. This one checks the gateway with it, and without test-ranges. The step test
 # ran the tests that both builds have, so the mode skip leaves them out here.
-if [ -f Cargo.toml ]; then
+if [ ! -f Cargo.toml ]; then
+  skip test-faults "no Cargo.toml"
+elif wants test-faults; then
   step test-faults
   cargo clippy --locked --all-targets -p gateway --features gateway/test-faults -- -D warnings || fail test-faults
   test_mode=skip
   cargo test --locked -p gateway --features gateway/test-faults || fail test-faults
   test_mode=refuse
-else
-  skip test-faults "no Cargo.toml"
 fi
 
 # The command line for Linux amd64, built in two folders with different paths and compared
@@ -403,7 +513,7 @@ fi
 # checks that it prints the name.
 if [ ! -f Cargo.toml ]; then
   skip cli-check "no Cargo.toml"
-else
+elif wants cli-check; then
   step cli-check
   cargo run --locked -p xtask -- cli-check --target x86_64-unknown-linux-musl --release v0.0.0 ||
     fail cli-check
@@ -413,7 +523,9 @@ fi
 # (docs/designs/domain_assessment.md, "Test hooks"). The steps above build without it. This one
 # checks the crates that have the feature with it. The step test ran the tests that both builds
 # have, so the mode skip leaves them out here. Every later cargo test refuses a known test again.
-if [ -f Cargo.toml ]; then
+if [ ! -f Cargo.toml ]; then
+  skip test-ranges "no Cargo.toml"
+elif wants test-ranges; then
   step test-ranges
   hook_crates=(-p domain -p https -p lookup -p gateway -p cli -p range-stubs
     --features "domain/test-ranges,https/test-ranges,lookup/test-ranges,gateway/test-ranges,cli/test-ranges,range-stubs/test-ranges")
@@ -421,8 +533,6 @@ if [ -f Cargo.toml ]; then
   test_mode=skip
   cargo test --locked "${hook_crates[@]}" || fail test-ranges
   test_mode=refuse
-else
-  skip test-ranges "no Cargo.toml"
 fi
 
 # No manifest may turn test-ranges or test-faults on, so a normal build never has the hooks: no
@@ -430,7 +540,7 @@ fi
 # output for both, because jq -e judges only the last output.
 if [ ! -f Cargo.toml ]; then
   skip feature-leak "no Cargo.toml"
-else
+elif wants feature-leak; then
   step feature-leak
   cargo metadata --format-version 1 --locked --no-deps | jq -e '
     ["test-ranges", "test-faults"] as $hooks
@@ -447,9 +557,14 @@ fi
 # another folder that must give the same bytes (web/README.md). It is the only step that needs Node.
 if [ ! -f web/package.json ]; then
   skip web "no web/package.json"
-else
+elif wants web; then
   step web
   cargo run --locked -p xtask -- web-build --check || fail web
+fi
+
+if [ "$compile_only" = true ]; then
+  echo "check.sh: COMPILED $result_sha"
+  exit 0
 fi
 
 # A pass counts only for the commit and the tree that every step read.

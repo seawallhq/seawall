@@ -12,7 +12,7 @@ while IFS= read -r var; do
   unset "$var"
 done < <(env | sed -n 's/^\(GIT_[A-Za-z0-9_]*\)=.*/\1/p')
 # The run that starts this test can have these set.
-unset SEAWALL_CHECK_ALL SEAWALL_CHECK_FRESH CI
+unset SEAWALL_CHECK_ALL SEAWALL_CHECK_SELECT SEAWALL_CHECK_COMPILE_ONLY SEAWALL_CHECK_FRESH CI
 export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_AUTHOR_NAME=test GIT_AUTHOR_EMAIL=test@example.com \
   GIT_COMMITTER_NAME=test GIT_COMMITTER_EMAIL=test@example.com
 
@@ -56,7 +56,7 @@ git add -A && git commit -qm base && git update-ref refs/remotes/origin/main HEA
 
 failures=0
 # check <name> <want> [<env assignment>...]: runs check.sh, sets out, then puts the repository back. <want> is runs
-# or left-out for a full run with or without the test "sometimes", reused, or "FAIL <step>".
+# or left-out for a run with or without the test "sometimes", reused, or "FAIL <step>".
 check() {
   local name=$1 want=$2 last head got=left-out
   shift 2
@@ -65,7 +65,7 @@ check() {
   last="$(tail -n 1 <<<"$out")"
   if [[ "$last" != "check.sh: PASS "* ]]; then
     got="${last#check.sh: }"
-  elif grep -qE '^check\.sh: reuses the pass of 20[0-9TZ:-]+, SEAWALL_CHECK_FRESH=true runs every step$' <<<"$out" &&
+  elif grep -qE '^check\.sh: reuses the pass of 20[0-9TZ:-]+, SEAWALL_CHECK_FRESH=true runs the checks again$' <<<"$out" &&
     [ "$last" = "check.sh: PASS $head" ] && ! grep -q "^RAN " <<<"$out"; then
     got=reused
   elif grep -qx "RAN sometimes" <<<"$out"; then
@@ -90,14 +90,27 @@ stored=("$store"/*)
 pass="${stored[0]}"
 check "a second run" reused
 # The store holds nothing about the machine or its user.
-if [ "$(sed -E 's/^passed [0-9]+ 20[0-9-]+T[0-9:]+Z$/passed <time>/' "$pass")" != "check.sh pass 1
+if [ "$(sed -E 's/^passed [0-9]+ 20[0-9-]+T[0-9:]+Z$/passed <time>/' "$pass")" != "check.sh pass 2
 key ${pass##*/}
 passed <time>" ]; then
   echo "FAIL check on change: the stored pass has another form:"
   sed 's/^/  | /' "$pass"
   failures=$((failures + 1))
 fi
-check "everything" runs SEAWALL_CHECK_ALL=true
+# Each size has a pass of its own, and no size takes the pass of another one.
+check "everything" runs SEAWALL_CHECK_SELECT=false
+check "the full size" runs SEAWALL_CHECK_ALL=true
+check "everything, again" reused SEAWALL_CHECK_SELECT=false
+check "a failed run of everything" "FAIL shell-tests (scripts/tests/test_always.sh)" SEAWALL_CHECK_SELECT=false \
+  SEAWALL_CHECK_FRESH=true IN_RUN=false
+check "a selected run after a failed run of everything" left-out
+# A run that only compiles tells nothing about the tests.
+check "a run that only compiles" "COMPILED $base" SEAWALL_CHECK_COMPILE_ONLY=true SEAWALL_CHECK_FRESH=true
+if grep -q -e "^RAN " -e "check.sh: PASS" <<<"$out"; then
+  echo "FAIL check on change: a run that only compiles ran a test or printed a pass"
+  failures=$((failures + 1))
+fi
+check "a selected run after one that only compiles" reused
 echo x >>other.txt && git commit -qam change && other="$(git rev-parse HEAD)"
 check "a change of another file" left-out
 git update-ref refs/remotes/origin/main "$other" && git reset -q --hard "$other"
@@ -105,7 +118,9 @@ check "another merge base" left-out
 git update-ref refs/remotes/origin/main "$base" && git reset -q --hard "$base"
 
 # Each row below starts with a stored pass of the first commit.
-check "CI is set" left-out CI=true
+check "CI is set" runs CI=true
+check "CI asks for a selection" left-out CI=true SEAWALL_CHECK_SELECT=true
+check "SEAWALL_CHECK_SELECT has another value" runs SEAWALL_CHECK_SELECT=yes
 check "SEAWALL_CHECK_FRESH" left-out SEAWALL_CHECK_FRESH=true
 check "another tool version" left-out STAND_IN_VERSION=2.0
 check "a tool without a version" left-out STAND_IN_VERSION=
@@ -117,7 +132,7 @@ check "a run that leaves an untracked file" left-out SEAWALL_CHECK_FRESH=true IN
 check "the run after an untracked file" left-out
 check "a commit during the run" left-out SEAWALL_CHECK_FRESH=true IN_RUN="git commit -q --allow-empty -m new"
 check "the run after a commit during the run" left-out
-printf 'check.sh pass 1\nkey %s\n' "${pass##*/}" >"$pass"
+printf 'check.sh pass 2\nkey %s\n' "${pass##*/}" >"$pass"
 check "a cut-off store file" left-out
 # set_age <seconds>: gives the stored pass this age.
 set_age() {

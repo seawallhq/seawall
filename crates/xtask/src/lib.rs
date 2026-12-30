@@ -3,9 +3,13 @@
 //!
 //! The build script of `crates/gateway` uses it to refuse old sums. `crates/protocol` cannot hold
 //! it, because the helper links that crate.
+//!
+//! `check_plan` is here and not in the program, so that its test shares the reader of Rust files with
+//! the tests of `inputs`.
 
 #![forbid(unsafe_code)]
 
+pub mod check_plan;
 pub mod inputs;
 
 use sha2::{Digest, Sha256};

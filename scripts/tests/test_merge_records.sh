@@ -3,6 +3,7 @@
 # request body and the record comments. It uses a stand-in gh (scripts/tests/lib/pr_records.sh answers the
 # comments and the permissions) and a fixture repository whose origin is a local bare repository, so it needs
 # neither GitHub nor the network. Every case runs with --dry-run on records that pass, changed by the case.
+# check.sh runs this test when one of these changes: scripts/merge.sh
 set -uo pipefail
 
 root="$(git rev-parse --show-toplevel)"
