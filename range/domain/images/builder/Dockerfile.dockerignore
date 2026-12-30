@@ -1,10 +1,12 @@
 # Only the sources that the build reads, and rust-toolchain.toml, which the build script of the gateway
-# reads as an input of the helper. range/ stays out, and with it range/local.env.
+# reads as an input of the helper. The range test takes in docs/install.md. range/ stays out, and with it
+# range/local.env.
 *
 !Cargo.toml
 !Cargo.lock
 !checks-library
 !crates
+!docs/install.md
 !helper
 !packaging
 !rust-toolchain.toml

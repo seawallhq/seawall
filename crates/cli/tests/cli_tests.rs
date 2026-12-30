@@ -5729,7 +5729,8 @@ fn advisories_bad_response() {
 /// The stub `groupdel` removes the group from `etc/group`. The stub `systemctl` copies the file
 /// `$STUB_LATER` over `$STUB_RECORD` when it stops the gateway, as if the gateway had appended lines
 /// until then. When it stops the download, it writes a file to the feed folder, as a run that still goes
-/// on can. The stub `chown` changes nothing.
+/// on can. It refuses `reset-failed`, as systemd does for a unit that is not loaded. The stub `chown`
+/// changes nothing.
 const STUB: &str = r#"#!/bin/sh
 name=$(basename "$0")
 printf '%s' "$name" >> "$STUB_LOG"
@@ -5756,6 +5757,10 @@ case "$name" in
     if [ "$*" = "stop seawall-fetch.service" ]; then
       feed=$(dirname "$0")/../root/var/lib/seawall-feed
       mkdir -p "$feed" && echo x > "$feed/download.new"
+    fi
+    if [ "$1" = reset-failed ]; then
+      echo "Unit $2 not loaded." >&2
+      exit 1
     fi
     ;;
 esac
@@ -6007,6 +6012,7 @@ fn uninstall_removes_each_item_and_a_second_run_removes_nothing() {
         [
             "systemctl disable --now seawall-fetch.timer",
             "systemctl stop seawall-fetch.service",
+            "systemctl reset-failed seawall-fetch.service",
             "systemctl disable --now seawall-retest.timer",
             "systemctl disable --now seawall-gatewayd.service",
             "systemctl disable --now seawall-lookupd.service",

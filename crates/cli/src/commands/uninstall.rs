@@ -10,9 +10,10 @@
 //!     not settled, and the target names. A record or a scope file that cannot be read is named in
 //!     the output and does not stop the run.
 //! 2.  It stops the timer of the download and a download that is running, so none writes its folder
-//!     again. Then `systemctl disable --now` each of the retest timer, the gateway, the lookup service
-//!     and the executor whose unit file exists, and `systemctl stop seawall-retest.service`, so a retest
-//!     that is running keeps no process of `seawall-retest` for `userdel`.
+//!     again. It clears the failed state of the download, which systemd lists until the next start of
+//!     the machine. Then `systemctl disable --now` each of the retest timer, the gateway, the lookup
+//!     service and the executor whose unit file exists, and `systemctl stop seawall-retest.service`, so
+//!     a retest that is running keeps no process of `seawall-retest` for `userdel`.
 //! 3.  It removes, when they exist: the seven unit files (then `systemctl daemon-reload`),
 //!     `/etc/seawall/`, the two files of the probe key, `/var/lib/seawall/keys/`, the two folders of
 //!     the security data, which is public, `/etc/sysusers.d/seawall.conf`, the five users (`userdel`),
@@ -404,6 +405,8 @@ impl Removal<'_> {
         };
         systemctl(&["disable", "--now"], "seawall-fetch.timer")?;
         systemctl(&["stop"], "seawall-fetch.service")?;
+        // systemd refuses this for a unit that it has not loaded, such as one that is not failed.
+        let _ = systemctl(&["reset-failed"], "seawall-fetch.service");
         for unit in ENABLED_UNITS {
             systemctl(&["disable", "--now"], unit)?;
         }

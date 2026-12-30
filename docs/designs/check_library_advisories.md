@@ -660,5 +660,5 @@ Not built yet:
 ### Verification Plan
 
 *   **`scripts/check.sh`**: the steps `test` (the tests of "Testing" with the rest of `cargo test --workspace --locked`) and `deny` (`cargo deny check` on the new dependencies).
-*   **Range**: `packages`, `detect`, `default-expected` and the ported cases of `seawall-range-test`.
+*   **Range**: `feed-service`, `packages`, `detect`, `default-expected` and the ported cases of `seawall-range-test`.
 *   **Weekly**: `advisory-feeds.yml`, on the live feeds.

@@ -430,7 +430,8 @@ mod tests {
     }
 
     /// `scripts/check-integration.sh` starts no domain leg for a change of the paths on its list. So
-    /// the image of the domain range must compile no crate of the list and take in no file of it.
+    /// the image of the domain range must compile no crate of the list and take in no file of it. And
+    /// `Dockerfile.dockerignore` must leave each file that the image takes in in its build context.
     #[test]
     fn the_domain_image_reads_nothing_of_the_list() {
         let root = fs::canonicalize(Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")).unwrap();
@@ -447,6 +448,13 @@ mod tests {
         assert!(list.contains(&root.join("crates/executor")), "{list:?}");
         assert!(list.iter().all(|folder| folder.is_dir()), "{list:?}");
         let listed = |path: &Path| list.iter().any(|folder| path.starts_with(folder));
+
+        let ignore = read("range/domain/images/builder/Dockerfile.dockerignore");
+        let context: Vec<PathBuf> = ignore
+            .lines()
+            .filter_map(|line| line.strip_prefix('!'))
+            .map(|kept| root.join(kept))
+            .collect();
 
         let build = read("range/domain/images/builder/Dockerfile");
         let words: Vec<&str> = build.split_whitespace().collect();
@@ -505,6 +513,12 @@ mod tests {
                         assert!(
                             !listed(&path),
                             "{} takes in {}",
+                            file.display(),
+                            path.display()
+                        );
+                        assert!(
+                            context.iter().any(|kept| path.starts_with(kept)),
+                            "{} takes in {}, which is not in the build context",
                             file.display(),
                             path.display()
                         );

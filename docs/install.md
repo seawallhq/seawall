@@ -314,7 +314,7 @@ The gateway takes the data into use at its next start or before its next run of 
 When a download fails, the data from before stays in use. A failure shows in three places:
 
 *   `systemctl status seawall-fetch.service` shows `failed` until the next good run.
-*   `journalctl -u seawall-fetch.service` has a line for each release that failed, with the reason.
+*   `sudo journalctl -u seawall-fetch.service` has a line for each release that failed, with the reason.
 *   When the data of a release is older than `max_age_days`, `seawall advisories status` shows the release as `stale` and exits 1. The default is 7 days. A release that never had data is `missing`.
 
 Never run `seawall-fetch` as root. Such a run leaves files that the user `seawall-feed` cannot replace, and the daily run then fails.
