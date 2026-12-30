@@ -24,6 +24,11 @@
 //! a byte of such a line, so the items take 8 MiB and the names of their keys. A check that requires
 //! another one runs only when that one is `clean`, so one answer has the items of one `scan`.
 //!
+//! The left-out folders of a `scan` change none of these bounds. The parser of the fact takes at most 64
+//! mounts in 8 KiB, so they add at most 16 KiB in JSON to a line. An answer to `report` names at most 3
+//! folders of at most 201 bytes for each clean check, about 1.3 KiB, so no helper can push it over the
+//! limit of the command line.
+//!
 //! [`EXECUTOR_SECONDS`] and [`SETTLE_SECONDS`] are no bounds of an answer. They are the limits of one
 //! request to the executor and of the steps after a failed apply.
 //!

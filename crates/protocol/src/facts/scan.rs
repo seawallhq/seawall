@@ -12,6 +12,16 @@ pub const MAX_EXCLUDED: usize = 16;
 /// The most lines that `scan` prints for a class.
 pub const MAX_CLASS_LINES: usize = 2000;
 
+/// The most mounts that `scan` names in its section [`LEFT_OUT`].
+pub const MAX_LEFT_OUT: usize = 64;
+
+/// The most bytes of the lines of these mounts, line feeds included.
+pub const MAX_LEFT_OUT_BYTES: usize = 8 * 1024;
+
+/// The word of the section with the mounts that the scan left out. It is no class, so no check can read
+/// it as one.
+pub const LEFT_OUT: &str = "left_out";
+
 /// The classes of `scan`, in the order in which the helper prints them.
 pub const SCAN_CLASSES: [&str; 10] = [
     SETUID,
@@ -49,7 +59,10 @@ pub const COMPLETE: &str = "complete";
 pub const HOME_KINDS: [&str; 5] = ["netrc", "rhosts", "shosts", "forward", "dotfile_writable"];
 
 /// Why a scan is not `complete`. The first one that holds is the one that prints.
-pub const INCOMPLETE_REASONS: [&str; 3] = ["deadline", "unreadable", "output_limit"];
+pub const INCOMPLETE_REASONS: [&str; 3] = ["deadline", "unreadable", OUTPUT_LIMIT];
+
+/// The scan read everything, and a line of a class did not print because of its bytes.
+const OUTPUT_LIMIT: &str = "output_limit";
 
 /// The word for a setuid file that no package has.
 pub const NO_PACKAGE: &str = "none";
@@ -62,7 +75,9 @@ const NOT_COMPARED: &str = "unknown";
 
 /// `scan [<excluded path>...]`: for each class of [`SCAN_CLASSES`], in that order, at most
 /// [`MAX_CLASS_LINES`] lines, then `count <class> <lines>` and `sha256 <class> <hex>` over every line of
-/// the class, the ones that do not print too. The last line is `complete` or `incomplete <reason>`.
+/// the class, the ones that do not print too. Then come at most [`MAX_LEFT_OUT`] lines
+/// `left_out <path>` with at most [`MAX_LEFT_OUT_BYTES`] bytes, and `count left_out <mounts>`: the
+/// mounts that the scan did not look into. The last line is `complete` or `incomplete <reason>`.
 ///
 /// The lines of the classes have different fields, so the form names none. [`scan_class_form`] gives
 /// those of one class.
@@ -121,6 +136,10 @@ pub struct ScanClass<'a> {
     pub not_compared: Option<usize>,
     /// For [`UNOWNED`]: the number of all [`UNRESOLVED`] lines.
     pub unresolved: Option<usize>,
+    /// The mounts that the scan left out, for every class the same ones: those that printed.
+    pub left_out: Vec<&'a str>,
+    /// The number of the other left-out mounts, which did not print.
+    pub left_out_more: usize,
 }
 
 impl<'a> ScanClass<'a> {
@@ -134,8 +153,11 @@ impl<'a> ScanClass<'a> {
             let count = value.lines().find_map(|line| after(line, "count", class));
             count?.parse().ok()
         };
-        let of_class = |line: &'a str| line.strip_prefix(class)?.strip_prefix(' ');
-        let lines: Vec<&str> = value.lines().filter_map(of_class).collect();
+        let of = |word: &str| -> Vec<&'a str> {
+            let rest = |line: &'a str| line.strip_prefix(word)?.strip_prefix(' ');
+            value.lines().filter_map(rest).collect()
+        };
+        let (lines, left_out) = (of(class), of(LEFT_OUT));
         let state =
             |line: &&&str| line.split(' ').nth(SETUID_STATE_FIELD - 1) == Some(NOT_COMPARED);
         let last = value.lines().next_back()?;
@@ -147,13 +169,16 @@ impl<'a> ScanClass<'a> {
                 true => Some(count_of(UNRESOLVED)?),
                 false => None,
             },
+            left_out_more: count_of(LEFT_OUT)?.saturating_sub(left_out.len()),
+            left_out,
             lines,
         })
     }
 
-    /// Whether the scan read everything and each line of the class printed.
+    /// Whether the scan read everything and each line of the class printed. Another class can have run
+    /// out of space.
     pub fn is_whole(&self) -> bool {
-        self.end == COMPLETE && self.count == self.lines.len()
+        [COMPLETE, OUTPUT_LIMIT].contains(&self.end) && self.count == self.lines.len()
     }
 }
 
@@ -192,13 +217,27 @@ fn valid_scan(value: &str) -> bool {
             }
             printed += 1;
         }
-        let count = lines.next().and_then(|line| after(line, "count", class));
+        let counted = counts(lines.next(), class, printed);
         let sum = lines.next().and_then(|line| after(line, "sha256", class));
-        let counted =
-            count.is_some_and(|n| valid_count(n) && n.parse::<usize>().is_ok_and(|n| n >= printed));
         if printed > MAX_CLASS_LINES || !counted || !sum.is_some_and(valid_sha256) {
             return false;
         }
+    }
+    let (mut printed, mut bytes) = (0, 0);
+    let of_section = |line: &&str| {
+        line.split_once(' ')
+            .is_some_and(|(word, _)| word == LEFT_OUT)
+    };
+    while let Some(line) = lines.next_if(of_section) {
+        if split_fields(&[PATH], &line[LEFT_OUT.len() + 1..]).is_none() {
+            return false;
+        }
+        printed += 1;
+        bytes += line.len() + 1;
+    }
+    let counted = counts(lines.next(), LEFT_OUT, printed);
+    if printed > MAX_LEFT_OUT || bytes > MAX_LEFT_OUT_BYTES || !counted {
+        return false;
     }
     let last = lines.next().is_some_and(|line| {
         line == COMPLETE
@@ -207,6 +246,12 @@ fn valid_scan(value: &str) -> bool {
                 .is_some_and(|reason| INCOMPLETE_REASONS.contains(&reason))
     });
     last && lines.next().is_none()
+}
+
+/// Whether the line is `count <class> <n>` with at least the number of the printed lines.
+fn counts(line: Option<&str>, class: &str, printed: usize) -> bool {
+    let count = line.and_then(|line| after(line, "count", class));
+    count.is_some_and(|n| valid_count(n) && n.parse::<usize>().is_ok_and(|n| n >= printed))
 }
 
 /// The text after `<word> <class> `.

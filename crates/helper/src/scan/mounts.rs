@@ -20,6 +20,40 @@ const SAFE: [&[u8]; 5] = [b"proc", b"sysfs", b"devtmpfs", b"overlay", b"squashfs
 /// File systems of a block device that hold an image and no files of the target.
 const IMAGES: [&[u8]; 2] = [b"squashfs", b"iso9660"];
 
+/// File systems of the kernel, which hold no ordinary files, so the scan does not name them. Root can put an
+/// ordinary file into the `devtmpfs` at `/dev`. A `ramfs` is not here, because it can hold any file.
+const KERNEL: [&[u8]; 22] = [
+    b"proc",
+    b"sysfs",
+    b"devtmpfs",
+    b"devpts",
+    b"mqueue",
+    b"hugetlbfs",
+    b"cgroup",
+    b"cgroup2",
+    b"securityfs",
+    b"debugfs",
+    b"tracefs",
+    b"configfs",
+    b"fusectl",
+    b"pstore",
+    b"bpf",
+    b"efivarfs",
+    b"binfmt_misc",
+    b"selinuxfs",
+    b"rpc_pipefs",
+    b"nfsd",
+    b"nsfs",
+    b"autofs",
+];
+
+/// File systems of which snaps and containers bring many. The scan names them last, so that a network
+/// folder is among the first.
+const MANY: [&[u8]; 3] = [b"squashfs", b"iso9660", b"overlay"];
+
+/// Where systemd puts the credentials of a service, on a `ramfs` in its older versions.
+const CREDENTIALS: &[u8] = b"/run/credentials";
+
 /// The path that stands for the mounts of process 1 when they cannot be read.
 const TARGET_LIST: &[u8] = b"/proc/1/mountinfo";
 
@@ -123,6 +157,22 @@ impl List {
     }
 }
 
+/// Whether the mount is below a folder that holds only file systems of the kernel.
+fn is_of_kernel(mount: &Mount) -> bool {
+    let of_kernel = [&b"/proc"[..], b"/sys"];
+    of_kernel.iter().any(|f| is_within(&mount.folder, f))
+}
+
+/// Whether the scan names the mount when it leaves it out, because it can hold files of the target. A file
+/// system that nobody listed here is named.
+fn is_named(mount: &Mount) -> bool {
+    let kind = &mount.kind[..];
+    sort(mount) == Sort::LeftOut
+        && !KERNEL.contains(&kind)
+        && !is_of_kernel(mount)
+        && !(kind == b"ramfs" && is_within(&mount.folder, CREDENTIALS))
+}
+
 /// What the rules say about a mount, from its type, its device and its folder.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Sort {
@@ -138,8 +188,7 @@ enum Sort {
 
 fn sort(mount: &Mount) -> Sort {
     let kind = &mount.kind[..];
-    let of_kernel = [&b"/proc"[..], b"/sys"];
-    let of_kernel = of_kernel.iter().any(|f| is_within(&mount.folder, f));
+    let of_kernel = is_of_kernel(mount);
     if WALKED.contains(&kind) {
         Sort::Walked
     } else if kind == b"autofs" && !of_kernel
@@ -160,6 +209,9 @@ pub(super) struct Mounts {
     pub(super) walked: Vec<Vec<u8>>,
     /// The mount points that nobody read, each once.
     pub(super) unread: Vec<Vec<u8>>,
+    /// The mount points that are left out and can hold files of the target, each once. One below another
+    /// is not here.
+    pub(super) left_out: Vec<Vec<u8>>,
     /// The paths that the walk of the folder above never looks up.
     pub(super) apart: HashSet<Vec<u8>>,
 }
@@ -185,6 +237,7 @@ impl Mounts {
             own,
             walked: vec![b"/".to_vec()],
             unread: Vec::new(),
+            left_out: Vec::new(),
             apart: HashSet::new(),
         };
         if target.is_none() {
@@ -201,9 +254,15 @@ impl Mounts {
             .filter(|folder| seen.insert(folder.clone()))
             .filter(|folder| !excluded.iter().any(|e| is_within(folder, e)))
             .collect();
+        let mut named: Vec<(bool, Vec<u8>)> = Vec::new();
         for point in points {
-            found.add(point, target.as_ref());
+            named.extend(found.add(&point, target.as_ref()).map(|many| (many, point)));
         }
+        let folders: HashSet<&[u8]> = named.iter().map(|(_, point)| &point[..]).collect();
+        let is_below = |point: &[u8]| steps(point).any(|f| f != point && folders.contains(f));
+        let mut first: Vec<_> = named.iter().filter(|(_, p)| !is_below(p)).collect();
+        first.sort_by_key(|(many, _)| *many);
+        found.left_out = first.into_iter().map(|(_, point)| point.clone()).collect();
         // The two processes can have another root too.
         if let Some(target) = &target
             && target.shown(b"/") != found.own.shown(b"/")
@@ -282,20 +341,26 @@ impl Mounts {
         points.filter(|point| !is_same(point)).collect()
     }
 
-    fn add(&mut self, point: Vec<u8>, target: Option<&List>) {
-        let shown = self.own.shown(&point);
+    /// Puts the mount point on its list. For one that the scan names as left out, the answer says whether its
+    /// file system is one of [`MANY`].
+    fn add(&mut self, point: &[u8], target: Option<&List>) -> Option<bool> {
+        let named = |mount: &Mount| {
+            (mount.folder == point && is_named(mount)).then(|| MANY.contains(&&mount.kind[..]))
+        };
+        let shown = self.own.shown(point);
         if let Some(target) = target
-            && target.shown(&point) != shown
+            && target.shown(point) != shown
         {
-            let there = target.top(&point);
+            let there = target.top(point);
             // The walk opens `/` whatever its type.
             if sort(there) != Sort::LeftOut || there.folder == b"/" {
-                self.unread.push(point.clone());
+                self.unread.push(point.to_vec());
             }
-            self.apart.insert(point);
-            return;
+            self.apart.insert(point.to_vec());
+            return named(there);
         }
-        let top = self.own.top(&point);
+        let top = self.own.top(point);
+        let named = named(top);
         let visible = top.folder == point;
         // The files of a mount below another one, unless both show the same ones. The files of a covered
         // `tmpfs` do not count when the walk reads what the path shows: they have no path in the mounts of
@@ -313,18 +378,19 @@ impl Mounts {
                 && !(reads && mount.kind == b"tmpfs")
                 && !(visible && is_same(mount, top))
         });
-        let passes = self.passes(&point);
+        let passes = self.passes(point);
         match sort(top) {
-            Sort::Walked if visible && passes => self.walked.push(point.clone()),
-            Sort::Walked | Sort::Unread if visible => self.unread.push(point.clone()),
+            Sort::Walked if visible && passes => self.walked.push(point.to_vec()),
+            Sort::Walked | Sort::Unread if visible => self.unread.push(point.to_vec()),
             _ => {}
         }
-        if covered && self.unread.last() != Some(&point) {
-            self.unread.push(point.clone());
+        if covered && self.unread.last().is_none_or(|last| last != point) {
+            self.unread.push(point.to_vec());
         }
         if visible {
-            self.apart.insert(point);
+            self.apart.insert(point.to_vec());
         }
+        named
     }
 
     /// The path guard: whether a look at the path cannot start an automount or wait for a server. Each

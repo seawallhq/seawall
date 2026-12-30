@@ -133,7 +133,7 @@ To look at the page without a gateway and a record, serve a build with one of th
 node test/serve.mjs dist fleet
 ```
 
-To open the screens of one server and of one problem, use `cases` in place of `fleet`. It has a server for each state. `reach` has servers that Seawall did not reach, and servers whose fix left after the last check. `fixes` has a fix for each state that a fix can have.
+To open the screens of one server and of one problem, use `cases` in place of `fleet`. It has a server for each state. `reach` has servers that Seawall did not reach, and servers whose fix left after the last check. `fixes` has a fix for each state that a fix can have. `left-out` has servers whose scans left out folders.
 
 The record is complete there. To see it in another state, add a name from `record.json`:
 

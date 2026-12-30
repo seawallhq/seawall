@@ -185,12 +185,23 @@ impl Drop for Tree {
     }
 }
 
-/// The lines without the counts and the checksums.
+/// The lines of the classes without the counts and the checksums, and the last line.
 fn lines(value: &str) -> Vec<String> {
     let lines = value.lines().map(str::to_string);
     lines
-        .filter(|l| !l.starts_with("count ") && !l.starts_with("sha256 "))
+        .filter(|l| {
+            !["count ", "sha256 ", "left_out "]
+                .iter()
+                .any(|w| l.starts_with(w))
+        })
         .collect()
+}
+
+/// The mounts that the value names as left out, and the number of all of them.
+fn left_out(value: &str) -> (Vec<&str>, usize) {
+    let of = |start| value.lines().filter_map(move |l| l.strip_prefix(start));
+    let count = of("count left_out ").next().unwrap().parse().unwrap();
+    (of("left_out ").collect(), count)
 }
 
 #[test]
@@ -317,7 +328,8 @@ fn a_link_to_a_folder_is_not_followed() {
 }
 
 /// The fault: a mount that nobody looked into, or that hides files from the helper, gives `complete`, or a
-/// harmless mount makes every scan incomplete.
+/// harmless mount makes every scan incomplete. Or the scan does not name a mount that it left out, or
+/// names one of the kernel.
 #[test]
 fn a_mount_that_nobody_read_is_unread() {
     let list = |lines: &[&str]| {
@@ -326,19 +338,21 @@ fn a_mount_that_nobody_read_is_unread() {
     };
     let nothing: &[&str] = &[];
     let disk = "2 1 8:2 / /m rw - ext4";
-    for (name, own, target, unread) in [
-        ("listed", vec![disk], None, nothing),
+    for (name, own, target, unread, named) in [
+        ("listed", vec![disk], None, nothing, nothing),
         (
             "missing",
             vec!["2 1 8:2 / /none rw - xfs"],
             None,
             &["/none"],
+            nothing,
         ),
         (
             "covered",
             vec![disk, "3 2 0:9 / /m rw - tmpfs"],
             None,
             &["/m"],
+            nothing,
         ),
         // The `tmpfs` of Debian 13 at `/tmp` below a disk.
         (
@@ -346,11 +360,13 @@ fn a_mount_that_nobody_read_is_unread() {
             vec!["2 1 0:9 / /m rw - tmpfs", "3 2 8:2 / /m rw - ext4"],
             None,
             nothing,
+            nothing,
         ),
         (
             "tmpfs below a covered folder",
             vec!["2 1 0:9 / /m/n rw - tmpfs", "3 1 8:2 / /m rw - ext4"],
             None,
+            nothing,
             nothing,
         ),
         (
@@ -358,11 +374,13 @@ fn a_mount_that_nobody_read_is_unread() {
             vec!["2 1 8:3 / /m/n rw - ext4", "3 1 8:2 / /m rw - ext4"],
             None,
             &["/m/n"],
+            nothing,
         ),
         (
             "tmpfs covered by a server",
             vec!["2 1 0:9 / /m rw - tmpfs", "3 2 0:8 / /m rw - nfs4"],
             None,
+            &["/m"],
             &["/m"],
         ),
         (
@@ -370,23 +388,27 @@ fn a_mount_that_nobody_read_is_unread() {
             vec![disk, "3 2 8:2 / /m rw - ext4"],
             None,
             nothing,
+            nothing,
         ),
         (
             "covered by itself with other owners",
             vec![disk, "3 2 8:2 / /m rw,idmapped - ext4"],
             None,
             &["/m"],
+            nothing,
         ),
         (
             "other owners",
             vec![disk],
             Some(vec!["2 1 8:2 / /m rw,idmapped - ext4"]),
             &["/m"],
+            nothing,
         ),
         (
             "on itself",
             vec!["2 1 8:1 /m /m rw - ext4"],
             Some(vec![]),
+            nothing,
             nothing,
         ),
         (
@@ -394,36 +416,71 @@ fn a_mount_that_nobody_read_is_unread() {
             vec!["2 1 0:9 / /m rw - tmpfs"],
             Some(vec![]),
             &["/m"],
+            nothing,
         ),
-        ("only target", vec![], Some(vec![disk]), &["/m"]),
+        ("only target", vec![], Some(vec![disk]), &["/m"], nothing),
         (
             "a server of the target",
             vec![],
             Some(vec!["2 1 0:9 / /m rw - nfs4"]),
             nothing,
+            &["/m"],
         ),
         (
             "other device",
             vec![disk],
             Some(vec!["2 1 8:3 / /m rw - ext4"]),
             &["/m"],
+            nothing,
         ),
-        ("server", vec!["2 1 0:9 / /m rw - nfs4"], None, nothing),
+        (
+            "server",
+            vec!["2 1 0:9 / /m rw - nfs4"],
+            None,
+            nothing,
+            &["/m"],
+        ),
         // An account that is not root can put one on a folder of its own.
-        ("fuse", vec!["2 1 0:9 / /m rw - fuse.a"], None, &["/m"]),
-        ("no name", vec!["2 1 0:9 / /m rw - fuse"], None, &["/m"]),
+        (
+            "fuse",
+            vec!["2 1 0:9 / /m rw - fuse.a"],
+            None,
+            &["/m"],
+            nothing,
+        ),
+        (
+            "no name",
+            vec!["2 1 0:9 / /m rw - fuse"],
+            None,
+            &["/m"],
+            nothing,
+        ),
         (
             "fuse of a container",
             vec!["2 1 0:9 /proc/cpuinfo /proc/cpuinfo rw - fuse.lxcfs"],
             None,
             nothing,
+            nothing,
         ),
-        ("fusectl", vec!["2 1 0:9 / /m rw - fusectl"], None, nothing),
-        ("autofs", vec!["2 1 0:9 / /m rw - autofs"], None, &["/m"]),
+        (
+            "fusectl",
+            vec!["2 1 0:9 / /m rw - fusectl"],
+            None,
+            nothing,
+            nothing,
+        ),
+        (
+            "autofs",
+            vec!["2 1 0:9 / /m rw - autofs"],
+            None,
+            &["/m"],
+            nothing,
+        ),
         (
             "used autofs",
             vec!["2 1 0:9 / /m rw - autofs", "3 2 8:2 / /m rw - ext4"],
             None,
+            nothing,
             nothing,
         ),
         (
@@ -431,20 +488,72 @@ fn a_mount_that_nobody_read_is_unread() {
             vec!["2 1 0:9 / /proc/sys/fs/binfmt_misc rw - autofs"],
             None,
             nothing,
+            nothing,
         ),
-        ("local disk", vec!["2 1 8:2 / /m rw - ntfs3"], None, &["/m"]),
+        (
+            "local disk",
+            vec!["2 1 8:2 / /m rw - ntfs3"],
+            None,
+            &["/m"],
+            nothing,
+        ),
         (
             "bcachefs",
             vec!["2 1 0:9 / /m rw - bcachefs"],
             None,
             &["/m"],
+            nothing,
         ),
-        ("image", vec!["2 1 7:1 / /m rw - squashfs"], None, nothing),
+        (
+            "image",
+            vec!["2 1 7:1 / /m rw - squashfs"],
+            None,
+            nothing,
+            &["/m"],
+        ),
         (
             "below a server",
             vec!["2 1 0:9 / /m rw - nfs4", "3 2 8:2 / /m/n rw - ext4"],
             None,
             &["/m/n"],
+            &["/m"],
+        ),
+        // A mount below a named one has no name of its own, and a snap comes after a network folder.
+        (
+            "the order",
+            vec![
+                "2 1 7:1 / /snap/a rw - squashfs",
+                "3 1 0:7 / /c rw - overlay",
+                "4 1 0:9 / /m rw - cifs",
+                "5 4 0:8 / /m/n rw - nfs4",
+            ],
+            None,
+            nothing,
+            &["/m", "/snap/a", "/c"],
+        ),
+        (
+            "unknown",
+            vec!["2 1 0:9 / /m rw - newfs"],
+            None,
+            nothing,
+            &["/m"],
+        ),
+        (
+            "kernel",
+            vec!["2 1 0:9 / /m rw - devtmpfs", "3 1 0:8 / /proc/x rw - newfs"],
+            None,
+            nothing,
+            nothing,
+        ),
+        (
+            "credentials",
+            vec![
+                "2 1 0:9 / /run/credentials/a.service rw - ramfs",
+                "3 1 0:8 / /srv/cache rw - ramfs",
+            ],
+            None,
+            nothing,
+            &["/srv/cache"],
         ),
     ] {
         let mut tree = Tree::new();
@@ -460,10 +569,13 @@ fn a_mount_that_nobody_read_is_unread() {
             }
             .to_string(),
         );
-        assert_eq!(tree.lines(&[]), want, "{name}");
-        // An excluded path has no line.
-        let excluded = tree.lines(&["/m", "/none"]);
-        assert_eq!(excluded, ["complete"], "{name}");
+        let value = tree.scan(&[]);
+        assert_eq!(lines(&value), want, "{name}");
+        assert_eq!(left_out(&value), (named.to_vec(), named.len()), "{name}");
+        // An excluded path has no line and no name.
+        let value = tree.scan(&["/m", "/none"]);
+        assert_eq!(lines(&value), ["complete"], "{name}");
+        assert!(!left_out(&value).0.contains(&"/m"), "{name}");
     }
     for target in [None, Some("x".to_string())] {
         let mut tree = Tree::new();
@@ -475,6 +587,27 @@ fn a_mount_that_nobody_read_is_unread() {
     let mut tree = Tree::new();
     tree.target = Some(ROOT_MOUNT.replace("8:1", "8:9"));
     assert_eq!(tree.lines(&[]), ["unread /", "incomplete unreadable"]);
+}
+
+/// The fault: the names of many mounts pass their limits, or the count hides the others.
+#[test]
+fn the_names_of_many_mounts_stay_within_their_limits() {
+    // 64 lines, or 8,192 bytes: 18 lines of 443 and the short one.
+    for (length, printed) in [(1, 64), (430, 18)] {
+        let mut tree = Tree::new();
+        for i in 10..90 {
+            let name = "a".repeat(length);
+            tree.mount(&format!("{i} 1 0:{i} / /{name}{i} rw - nfs4"));
+        }
+        tree.mount("90 1 0:90 / /b rw - nfs4");
+        let value = tree.scan(&[]);
+        let (paths, count) = left_out(&value);
+        assert_eq!(count, 81);
+        // A short path still prints after a long one that finds no room.
+        let short = usize::from(length > 1);
+        assert_eq!(paths.len(), printed + short, "{length}");
+        assert_eq!(paths.contains(&"/b"), length > 1);
+    }
 }
 
 /// The fault: a mount that ends during the walk makes the scan incomplete.

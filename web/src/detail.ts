@@ -71,6 +71,8 @@ export interface Standing extends Source {
     | "old"
     | "clean";
   readonly time?: number | null;
+  /** For a line that was clean, what its scan left out: "without /srv/data". */
+  readonly without?: string;
   readonly old?: boolean;
   readonly reason?: string | null;
   readonly requirement?: Entry["requirement"];
@@ -98,6 +100,8 @@ export interface Looks {
   readonly word: Word;
   readonly clean_but_old: boolean;
   readonly checks: number;
+  /** What the scans of its clean checks left out: "without /srv/data". */
+  readonly without?: string;
   readonly first: Point;
   readonly last: Point;
 }
@@ -140,7 +144,8 @@ export interface Others {
   readonly problem: Group<OtherServer>;
   readonly not_known: Group<OtherServer>;
   readonly not_in_profile: Source & { readonly count: number };
-  readonly clean: Source & { readonly count: number };
+  /** `with_left_out`: how many of them have a scan that left out folders. */
+  readonly clean: Source & { readonly count: number; readonly with_left_out: number };
 }
 
 export interface CheckDetail extends Lane {
@@ -166,6 +171,8 @@ export interface Area extends Source {
   readonly check_failed: number;
   readonly not_checked: number;
   readonly clean: number;
+  /** What the scans of its clean checks left out: "without /srv/data". */
+  readonly without?: string;
 }
 
 export interface Whole extends Point {
@@ -195,6 +202,8 @@ export interface KnownServer extends Base, Lane {
   readonly tried: Whole | null;
   readonly system: Source & { readonly text?: string | null; readonly reason?: string | null; readonly unread?: true };
   readonly count: Source & Readonly<Record<Word | "all", number>>;
+  /** What the scans of its clean checks left out: "without /srv/data". */
+  readonly without?: string;
   readonly problems: readonly Problem[];
   readonly not_known: {
     readonly failed: readonly Problem[];

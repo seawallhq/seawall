@@ -17,6 +17,7 @@ use crate::Class;
 use crate::compare::{Comparison, PAM_MODULE_FIELD, Unexpected, base_name, whole_number};
 use crate::evaluators::{Evaluator, Outcome};
 use crate::format::{self, FormatError};
+use crate::left_out::LeftOut;
 use crate::profile::CustomProfile;
 
 /// The area files that build.rs embeds: the name of the area and the text of its file.
@@ -1267,6 +1268,8 @@ pub struct CheckLine {
     /// Whether the check is outside the profile of its run and ran only because a check of the
     /// profile requires it.
     pub outside_profile: bool,
+    /// For `clean`: what the scan of the check left out. Empty for any other state.
+    pub left_out: LeftOut,
 }
 
 /// What an exception covers of one check's finding: every item, or the items listed.

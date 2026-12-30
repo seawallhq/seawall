@@ -2,14 +2,14 @@
 //! record.
 //!
 //! The fold holds names, states, reasons, the keys of the items of findings, ids, `seq` and times.
-//! It holds no value that was read on a server: [`crate::Source::lines`] reads those again from the
-//! record.
+//! With the folders that the scan of a clean check left out, the keys are all that it holds of what was
+//! read on a server: [`crate::Source::lines`] reads the values again from the record.
 //!
 //! See docs/designs/seawall.md, "11. `crates/web/`".
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use checks::{CheckLine, Covers, Library, State, counts_as_accepted};
+use checks::{CheckLine, Covers, LeftOut, Library, State, counts_as_accepted};
 use gateway::report::{self, Action, Current, Lines, Scanner, StepBody, TargetLine, Whole};
 use protocol::plan_block::parse_utc;
 use serde_json::Value;
@@ -219,6 +219,8 @@ pub struct Moment {
     pub only: Option<String>,
     /// The run, by the `seq` of its `started` line.
     pub run: u64,
+    /// For a server that was clean: what the scans of its checks left out.
+    pub left_out: LeftOut,
 }
 
 /// A stretch of lines of one check that say the same.
@@ -237,6 +239,8 @@ pub struct Span {
     /// The lines of re-tests after the first line, in the order of the record. No [`Moment`] says
     /// which check a re-test looked at.
     pub retests: Vec<At>,
+    /// For `clean`: what the scan of the check left out. Clean lines with other folders do not say the same.
+    pub left_out: LeftOut,
     /// The run of the last line, by the `seq` of its `started` line.
     run: u64,
     /// The runs that ended the span, by the `seq` of their `started` lines. The target line comes
@@ -278,6 +282,7 @@ enum ChangeBody {
         check: String,
         state: State,
         reason: Option<String>,
+        left_out: LeftOut,
         retest: bool,
     },
     /// A gate line or a target line. It ends the spans of all checks but `others`, which have a
@@ -306,6 +311,7 @@ impl Change {
                 check: line.check.clone(),
                 state: line.state,
                 reason: line.reason.clone(),
+                left_out: line.left_out.clone(),
                 retest: action == Action::Retest,
             },
             TargetLine::Whole(whole) => ChangeBody::Whole {
@@ -325,12 +331,14 @@ impl Lanes {
                 check,
                 state,
                 reason,
+                left_out,
                 retest,
             } => {
                 let spans = self.checks.entry(check.clone()).or_default();
                 if let Some(span) = spans.last_mut()
                     && span.state == *state
                     && span.reason == *reason
+                    && span.left_out == *left_out
                     && span.ended.iter().all(|run| *run == change.run)
                 {
                     span.last = change.at.clone();
@@ -347,6 +355,7 @@ impl Lanes {
                     first: change.at.clone(),
                     last: change.at.clone(),
                     retests: Vec::new(),
+                    left_out: left_out.clone(),
                     run: change.run,
                     ended: BTreeSet::new(),
                 });
@@ -684,6 +693,10 @@ impl Fold {
             _ => None,
         };
         drop(bad);
+        let left_out = match server.word == Word::Clean || server.clean_but_old {
+            true => LeftOut::together(server.lines.of_profile().map(|(_, line)| &line.left_out)),
+            false => LeftOut::default(),
+        };
         let moment = Moment {
             seq: at.seq,
             time,
@@ -693,6 +706,7 @@ impl Fold {
             complete,
             only,
             run,
+            left_out,
         };
         let key = (name.to_string(), machine.to_string(), profile.to_string());
         let moments = self.moments.entry(key).or_default();

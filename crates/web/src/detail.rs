@@ -1,13 +1,13 @@
 //! The detail of one server, and of one check on it.
 //!
 //! [`detail`] is a pure function of the states of the record. Each fact in the answer has `line`, the
-//! `seq` of its line in the record, or `from`: `scope`, `library`, `both` or `none`. The fold holds no
-//! value that was read on a server, so [`Needs`] says which lines have them, and [`Needs::fill`] puts
-//! them in.
+//! `seq` of its line in the record, or `from`: `scope`, `library`, `both` or `none`. Of what was
+//! read on a server, the fold holds only the keys of the items and the left-out folders, so [`Needs`] says
+//! which lines have the values, and [`Needs::fill`] puts them in.
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use checks::{CheckLine, Library, State};
+use checks::{CheckLine, LeftOut, Library, State};
 use gateway::report::Whole;
 use gateway::scope::{Scope, Target};
 use serde_json::{Value, json};
@@ -15,7 +15,7 @@ use serde_json::{Value, json};
 use crate::advice;
 use crate::fold::{CLOCK_DIFFERENCE, Fold, Server, Word, age};
 use crate::lane::{self, Lane, Left, Place, Point, What, joins};
-use crate::list::{Own, RANGE, fix, known_time, place};
+use crate::list::{Own, RANGE, fix, known_time, place, without};
 use crate::source::{Trouble, View};
 use crate::text::{lines, safe};
 
@@ -213,15 +213,16 @@ fn standing(own: &Own, check: &str) -> (Group, Value) {
     if let Some(whole) = whole_line(own, server) {
         return unknown("whole", whole);
     }
-    if line.is_none() {
+    let Some(line) = line else {
         return unknown("no_line", with(none(), json!({"run": last_run(own)})));
-    }
+    };
     if let Some(left) = own.left(check) {
         return unknown(
             "left",
             with(state, json!({"left": left_of(Some(left), own.now)})),
         );
     }
+    let state = without(state, &line.left_out);
     if state["old"] != false {
         return unknown("old", state);
     }
@@ -302,7 +303,7 @@ fn own_server(own: &Own) -> Value {
         "lane": pieces,
         "marks": marks,
     });
-    with(base, more)
+    with(base, without(more, &own.left_out(server, |_| true)))
 }
 
 /// The first and the last line that a count is made of.
@@ -422,7 +423,9 @@ fn areas(own: &Own, server: &Server) -> Vec<Value> {
                 "not_checked": count(Word::NotChecked),
                 "clean": count(Word::Clean),
             });
-            (sign, with(row, ends(lines.iter().map(|(_, seq)| seq))))
+            let left_out = own.left_out(server, |check| area_of(own.library, check) == area);
+            let row = with(row, ends(lines.iter().map(|(_, seq)| seq)));
+            (sign, without(row, &left_out))
         })
         .collect();
     // A stable sort, so equal ones stay in the order of their names.
@@ -460,7 +463,8 @@ fn explained(library: &Library, id: &str) -> Option<Value> {
 }
 
 /// What happened to a server, or to one check on it, the newest first. Looks in a row that say the
-/// same are one part, by the rule of the lanes. So a kept fix that begins to leave ends a clean part, and
+/// same are one part, by the rule of the lanes. Clean looks that left out other folders do not say the
+/// same. A kept fix that begins to leave ends a clean part, and
 /// it has no part of its own, because no line says that it is undone.
 fn history(own: &Own, points: &[Point], check: Option<&str>) -> Value {
     struct Stretch<'a> {
@@ -514,6 +518,7 @@ fn history(own: &Own, points: &[Point], check: Option<&str>) -> Value {
         }
         if let Some(Part::Looks(stretch)) = parts.last_mut()
             && stretch.last.clean_but_old == point.clean_but_old
+            && stretch.last.left_out == point.left_out
             && !(left && point.word == Word::Clean)
             && let (Some(_), Some(time)) = (seen(stretch.last), seen(point))
             && joins(stretch.last.word, stretch.last.run_time, point.word, time)
@@ -536,13 +541,16 @@ fn history(own: &Own, points: &[Point], check: Option<&str>) -> Value {
     let parts: Vec<Value> = parts
         .map(|part| match part {
             Part::Fix(event) => event.clone(),
-            Part::Looks(stretch) => json!({
-                "word": lane::name(stretch.last.word),
-                "clean_but_old": stretch.last.clean_but_old,
-                "checks": stretch.checks,
-                "first": line(stretch.first),
-                "last": line(stretch.last),
-            }),
+            Part::Looks(stretch) => {
+                let looks = json!({
+                    "word": lane::name(stretch.last.word),
+                    "clean_but_old": stretch.last.clean_but_old,
+                    "checks": stretch.checks,
+                    "first": line(stretch.first),
+                    "last": line(stretch.last),
+                });
+                without(looks, &stretch.last.left_out)
+            }
         })
         .collect();
     json!({"parts": parts, "older": older})
@@ -559,6 +567,7 @@ fn problem(own: &Own, check: &str, fold: &Fold, scope: &Scope) -> Value {
         items: Vec::new(),
         requirement: None,
         outside_profile: false,
+        left_out: LeftOut::default(),
     };
     let line = line_of(own, check);
     let since = line.map_or(lane.since, |line| own.part_since(line, &lane));
@@ -584,6 +593,7 @@ fn others(own: &Own, check: &str, fold: &Fold, scope: &Scope) -> Value {
     let mut not_known = Vec::new();
     let mut not_in_profile = 0;
     let mut clean: Vec<u64> = Vec::new();
+    let mut clean_with_left_out = 0;
     let mut targets: Vec<&Target> = scope.targets.iter().collect();
     targets.retain(|target| target.name != own.target.name);
     targets.sort_by_key(|target| &target.name);
@@ -602,7 +612,10 @@ fn others(own: &Own, check: &str, fold: &Fold, scope: &Scope) -> Value {
             }
             Group::NotKnown => not_known.push(with(name, state)),
             Group::NotInProfile => not_in_profile += 1,
-            Group::Clean => clean.extend(seq_of(&other, check)),
+            Group::Clean => {
+                clean_with_left_out += usize::from(state["without"].is_string());
+                clean.extend(seq_of(&other, check));
+            }
         }
     }
     let group = |mut servers: Vec<Value>| {
@@ -615,7 +628,10 @@ fn others(own: &Own, check: &str, fold: &Fold, scope: &Scope) -> Value {
         "problem": group(problem),
         "not_known": group(not_known),
         "not_in_profile": {"count": not_in_profile, "from": "both"},
-        "clean": with(json!({"count": clean.len()}), ends(clean.iter())),
+        "clean": with(
+            json!({"count": clean.len(), "with_left_out": clean_with_left_out}),
+            ends(clean.iter()),
+        ),
     })
 }
 

@@ -1,0 +1,19 @@
+{
+  "all": true,
+  "names": ["app-01","db-01","old-01","web-01"],
+  "now": 1798105260,
+  "percent": 100,
+  "role": "approver",
+  "run": null,
+  "servers": [
+    {"checked":1798101660,"clean_but_old":false,"clean_until":null,"count":{"all":325,"check_failed":0,"clean":325,"not_checked":0,"problem":0},"fix":null,"lane":[{"checks":[1797885660,1797928860,1798015260,1798101660],"from":1797885660,"kind":"known","to":1798101660,"word":"clean"},{"from":1798101660,"kind":"since","to":null,"word":"clean"}],"left":null,"line":716,"looked":1798101660,"marks":[],"name":"app-01","no_answer_since":null,"old":false,"parts":[],"since":1797885660,"whole":null,"without":"without /srv/data, /srv/old","word":"clean"},
+    {"checked":1798101660,"clean_but_old":false,"clean_until":null,"count":{"all":325,"check_failed":0,"clean":324,"not_checked":0,"problem":1},"fix":null,"lane":[{"checks":[1797885660,1797928860,1798015260,1798101660],"from":1797885660,"kind":"known","to":1798101660,"word":"problem"},{"from":1798101660,"kind":"since","to":null,"word":"problem"}],"left":null,"line":1045,"looked":1798101660,"marks":[],"name":"db-01","no_answer_since":null,"old":false,"parts":[{"check":"ssh-password-login","fix":null,"items":["password"],"lane":[{"checks":[1797885660,1797928860,1798015260,1798101660],"from":1797885660,"kind":"known","to":1798101660,"word":"problem"},{"from":1798101660,"kind":"since","to":null,"word":"problem"}],"line":720,"marks":[],"more_items":0,"plain":true,"reason":null,"since":1797885660,"title":"SSH accepts passwords","word":"problem"}],"since":1797885660,"whole":null,"without":"without /srv/data","word":"problem"},
+    {"checked":1797928860,"clean_but_old":true,"clean_until":1797928860,"count":{"all":325,"check_failed":0,"clean":325,"not_checked":0,"problem":0},"fix":null,"lane":[{"checks":[1797885660,1797928860],"from":1797885660,"kind":"known","to":1797928860,"word":"clean"},{"from":1797928860,"kind":"since","to":1798058460,"word":"clean"},{"from":1798058460,"kind":"gap","to":null}],"left":null,"line":365,"looked":1797928860,"marks":[],"name":"old-01","no_answer_since":null,"old":true,"parts":[],"since":1797885660,"whole":null,"without":"without /srv/data","word":"not_checked"},
+    {"checked":1798101660,"clean_but_old":false,"clean_until":null,"count":{"all":325,"check_failed":0,"clean":325,"not_checked":0,"problem":0},"fix":null,"lane":[{"checks":[1797885660,1797928860,1798015260,1798101660],"from":1797885660,"kind":"known","to":1798101660,"word":"clean"},{"from":1798101660,"kind":"since","to":null,"word":"clean"}],"left":null,"line":1373,"looked":1798101660,"marks":[],"name":"web-01","no_answer_since":null,"old":false,"parts":[],"since":1797885660,"whole":null,"word":"clean"}
+  ],
+  "silence": null,
+  "taken_back": null,
+  "user": "anna",
+  "version": "saved-1",
+  "whole": true
+}

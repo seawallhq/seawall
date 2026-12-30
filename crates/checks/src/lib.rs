@@ -24,6 +24,8 @@
 //! with the checks that cover them. build.rs embeds the mapping files of checks-library/mapping/, and
 //! [`mapping::built_in`] loads them. A check that no mapping lists can say why with [`Refs`].
 //!
+//! [`LeftOut`] has the words for the folders that a scan left out, for every place that shows `clean`.
+//!
 //! [`draft`] renders packages and their fixed versions into an area file that a person can read and
 //! approve. [`osv`] takes them from an advisory record in the OSV format.
 //!
@@ -41,6 +43,7 @@ mod compare;
 pub mod draft;
 mod evaluators;
 mod format;
+mod left_out;
 pub mod library;
 pub mod mapping;
 pub mod nuclei;
@@ -52,6 +55,7 @@ pub mod tables;
 
 pub use compare::{Comparison, Unexpected};
 pub use format::{FormatError, MAX_TOTAL_READS, valid_id};
+pub use left_out::LeftOut;
 pub use library::{
     AdvisoryView, Check, CheckLine, Context, Cover, Covers, Evaluation, Explanation, FindingItem,
     HealthSpec, Library, NoPlan, PlanInputs, PlanSpec, ReadKey, ReadOutcome, Refs,

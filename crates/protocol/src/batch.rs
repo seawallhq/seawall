@@ -15,13 +15,14 @@ pub const MAX_LINES: usize = 512;
 /// The most bytes of a batch.
 pub const MAX_BYTES: usize = 65_536;
 
-/// The seconds from the moment the input passed its checks after which the helper starts no
-/// further entry: each entry not started by then gets [`EntryStatus::Skipped`].
+/// The seconds from the moment the input passed its checks after which the helper starts no `scan` and
+/// no entry after it: each entry not started by then gets [`EntryStatus::Skipped`].
 pub const DEADLINE_SECONDS: u64 = 400;
 
-/// The same limit for an entry with a `scan` after it. It leaves the scan the 240 seconds that it can
-/// take, however slow the facts before it are.
-pub const BEFORE_SCAN_SECONDS: u64 = 120;
+/// The same limit for every other entry. It leaves a `scan` that follows the 240 seconds that it can
+/// take, however slow the facts before it are. In a batch without a `scan`, the gateway waits no longer
+/// than this, so a fact that hangs does not keep its place after that.
+pub const FACTS_SECONDS: u64 = 120;
 
 /// The fact word that starts a batch: `inspect batch`. A line of a batch cannot use it.
 pub const BATCH: &str = "batch";

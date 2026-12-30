@@ -2703,7 +2703,9 @@ impl Gateway {
     /// has no gate line, and not every check line and target line of its profile, or in a re-test of
     /// the checks of its `started` line, on its distribution (`check_flow::has_every_line`).
     /// `no_checks` of a target is the state and the reason of its target line, or null, and
-    /// `checks_without_rule` the number of its lines, absent when they have none. A target
+    /// `checks_without_rule` the number of its lines, absent when they have none.
+    /// `clean_with_left_out` is the number of its clean checks whose scan left out folders, absent when
+    /// it is 0. A target
     /// gets its first line after its whole batch, so one that was cut off during the batch is
     /// `not_run`.
     fn status(&self, corr: &str, target: Option<&str>, mut page: Option<&mut Page>) -> Value {
@@ -2793,6 +2795,7 @@ impl Gateway {
             let mut no_checks = Value::Null;
             let mut target_distribution = None;
             let mut without_rule = None;
+            let mut clean_with_left_out = 0u64;
             for line in &own {
                 let RunLineBody::Result {
                     subject,
@@ -2800,11 +2803,13 @@ impl Gateway {
                     reason,
                     distribution,
                     checks_without_rule,
+                    left_out,
                     ..
                 } = &line.body
                 else {
                     continue;
                 };
+                clean_with_left_out += u64::from(!left_out.is_empty());
                 if let Some(n) = counts.get_mut(state.as_str()) {
                     *n += 1;
                 }
@@ -2863,6 +2868,9 @@ impl Gateway {
             });
             if let Some(number) = without_rule {
                 entry["checks_without_rule"] = json!(number);
+            }
+            if clean_with_left_out > 0 {
+                entry["clean_with_left_out"] = json!(clean_with_left_out);
             }
             targets.push(entry);
         }
@@ -5531,6 +5539,7 @@ pub(crate) mod tests {
                 items: vec!["guest".into()],
                 requirement: None,
                 outside_profile: false,
+                left_out: checks::LeftOut::default(),
             })
         );
         assert_eq!(
@@ -6427,6 +6436,12 @@ pub(crate) mod tests {
         let line = run_line_of(&finding, "fp".into()).unwrap();
         assert!(format!("{line:?}").len() < 1024);
         assert_eq!(line.check_line().unwrap().items, ["guest"]);
+        let clean = Entry {
+            outputs: json!({"check": "b", "reason": null, "items": [],
+                "results": [{"fact": "scan", "argument": "/srv/data", "scan": {}}]}),
+            state: Some(State::Clean),
+            ..finding
+        };
 
         gateway.lock_runs().push(ActiveRun {
             kind: RunKind::Check,
@@ -6435,6 +6450,7 @@ pub(crate) mod tests {
             stop: false,
             lines: vec![
                 run_line_of(&run_entry_of("started"), "first".into()).unwrap(),
+                run_line_of(&clean, "second".into()).unwrap(),
                 line,
             ],
         });
@@ -6447,6 +6463,7 @@ pub(crate) mod tests {
         assert_eq!(answer["targets"][0]["progress"], "checking");
         assert_eq!(answer["targets"][0]["profile"], "baseline");
         assert_eq!(answer["targets"][0]["counts"]["finding"], 1);
+        assert_eq!(answer["targets"][0]["clean_with_left_out"], 1);
         // The results come from the record, which has no line of the run.
         let results = gateway.status("r1", Some("web-1"), Some(&mut Page::new(0, 1024)));
         assert_eq!(results["error"], "unknown_run", "{results}");
@@ -6529,7 +6546,7 @@ pub(crate) mod tests {
             assert_eq!(result["argument"], argument, "{target}");
             assert_eq!(
                 result["scan"],
-                json!({"class": "world_writable", "end": "complete", "lines": 1, "count": 1})
+                json!({"class": "world_writable", "end": "complete", "lines": 1, "count": 1, "left_out": []})
             );
             assert_eq!(check["state"], "finding");
             let reads = check["outputs"]["reads"].as_array().unwrap();

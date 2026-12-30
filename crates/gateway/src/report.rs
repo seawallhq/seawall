@@ -57,8 +57,8 @@ pub enum Action {
     Retest,
 }
 
-/// The part of a `run`, `check` or `refusal` line of a run that the rule needs. It holds no value
-/// that was read on the target.
+/// The part of a `run`, `check` or `refusal` line of a run that the rule needs. Of the values
+/// that were read on the target, it holds only the keys of the items and the left-out folders.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Step {
     /// The operation of the run.
@@ -403,6 +403,7 @@ pub fn entry(
     let mut by_area = Counts::new();
     let mut by_exposure = Counts::new();
     let mut findings = Vec::new();
+    let mut left_out = Vec::new();
     for (id, line) in &lines.checks {
         accepted &= counts_as_accepted(line, &lines.checks, &Covers::default());
         if line.outside_profile {
@@ -418,6 +419,10 @@ pub fn entry(
         count(&mut by_exposure, exposure, line.state);
         if line.state == State::Finding {
             findings.push((rank(exposure), id, line.items.len()));
+        }
+        if let Some(mut without) = line.left_out.answer() {
+            without["check"] = json!(id);
+            left_out.push(without);
         }
     }
     findings.sort();
@@ -437,6 +442,10 @@ pub fn entry(
     });
     if let Some(number) = lines.checks_without_rule {
         entry["checks_without_rule"] = json!(number);
+    }
+    // A clean check whose scan left out folders does not read like one of the whole server.
+    if !left_out.is_empty() {
+        entry["left_out"] = Value::Array(left_out);
     }
     (entry, accepted)
 }
@@ -812,6 +821,21 @@ mod tests {
         lines[1]["outputs"]["checks_without_rule"] = json!(3);
         let (targets, exit) = report(&lines, &["web-1"]);
         assert_eq!(targets[0]["checks_without_rule"], 3);
+        assert_eq!(exit, 0);
+    }
+
+    /// The fault: one helper with a full section makes the answer so large that no target is shown.
+    #[test]
+    fn a_clean_check_names_a_few_of_its_left_out_folders() {
+        let mounts: Vec<String> = (0..64).map(|n| format!("/m{n}")).collect();
+        let mut lines = complete("r1", "web-1", &[(LOGIN, "clean"), (PACKAGE, "clean")]);
+        lines[1]["outputs"]["results"] =
+            json!([{ "fact": "scan", "argument": null, "scan": { "left_out": mounts } }]);
+        let (targets, exit) = report(&lines, &["web-1"]);
+        assert_eq!(
+            targets[0]["left_out"],
+            json!([{ "check": LOGIN, "folders": ["/m0", "/m1", "/m2"], "more": 61 }])
+        );
         assert_eq!(exit, 0);
     }
 
