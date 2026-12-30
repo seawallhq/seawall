@@ -86,14 +86,15 @@ case "$1 $2" in
     ;;
   "api repos/$PR_REPO/actions/runs/"*"/jobs?filter=latest&per_page=100")
     # JOBS: one line "<run id> <status> <conclusion> <job name>" for each job, or ERROR, or SHORT for a list
-    # that lacks a job.
+    # that lacks a job. WHOLE is the name of one more job of each run, which passed, or empty for none.
     if [ "$JOBS" = ERROR ]; then
       echo "HTTP 502: Bad Gateway" >&2
       exit 1
     fi
     id="${2%/jobs*}"
-    jq -nR --arg id "${id##*/}" --arg jobs "$JOBS" '[inputs | select(. != "" and . != "SHORT") | split(" ") | select(.[0] == $id)
+    jq -nR --arg id "${id##*/}" --arg jobs "$JOBS" --arg whole "$WHOLE" '[inputs | select(. != "" and . != "SHORT") | split(" ") | select(.[0] == $id)
       | {status: .[1], conclusion: (if .[2] == "null" then null else .[2] end), name: (.[3:] | join(" "))}]
+      | . + if $whole == "" then [] else [{status: "completed", conclusion: "success", name: $whole}] end
       | {total_count: (length + if $jobs == "SHORT" then 1 else 0 end), jobs: .}' <<<"$JOBS"
     ;;
   "api repos/$PR_REPO/actions/runs/"*)
@@ -152,6 +153,9 @@ failures=0
 # The runs on the head and their jobs, as the stand-in gh reads them.
 runs=""
 jobs=""
+# The job that says which cases the run had (merge.sh, whole_run).
+every="every case passed on aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+whole="$every"
 # The pull request's repository. One case sets another one, as in a clone whose default repository differs.
 pr_repo=o/real
 # expect <name> <checks> <want>: want is PASS, or the state that the refusal must name.
@@ -159,7 +163,7 @@ expect() {
   local name="$1" checks="$2" want="$3" output status
   : >"$tmp/gh.log"
   output="$(cd "$work" && PATH="$bin:$PATH" HEAD_SHA="$head" CHECKS="$checks" GH_LOG="$tmp/gh.log" PR_REPO="$pr_repo" \
-    RUNS="$runs" JOBS="$jobs" \
+    RUNS="$runs" JOBS="$jobs" WHOLE="$whole" \
     bash scripts/merge.sh --dry-run 1 2>&1)"
   status=$?
   if [ "$want" = PASS ]; then
@@ -176,6 +180,7 @@ expect() {
   fi
 }
 
+runs="1 pull_request completed success $late"
 expect "one success" "[$(entry SUCCESS "$late")]" PASS
 expect "success, then a newer failure" "[$(entry SUCCESS "$early"),$(entry FAILURE "$late")]" FAILURE
 expect "failure, then a newer success" "[$(entry FAILURE "$early"),$(entry SUCCESS "$late")]" PASS
@@ -281,6 +286,38 @@ runs="$run_1
 expect "an older run with a failed leg" "$success" PASS
 runs=ERROR
 expect "the runs on the head cannot be read" "$success" "unreadable (gh api: HTTP 500: Server Error)"
+
+# Without a merge queue, a run that left out range cases does not count, because nothing runs them later.
+# refuses_selected <name>: merge.sh refuses the passing run, and says how to get a run of every case.
+refuses_selected() {
+  local output status
+  output="$(cd "$work" && PATH="$bin:$PATH" HEAD_SHA="$head" CHECKS="$success" GH_LOG="$tmp/gh.log" PR_REPO="$pr_repo" \
+    RUNS="$runs" JOBS="$jobs" WHOLE="$whole" bash scripts/merge.sh --dry-run 1 2>&1)"
+  status=$?
+  if [ "$status" -ne 1 ] || ! grep -q "main has no merge queue, and the integration run .* does not count: .*gh run rerun" <<<"$output"; then
+    echo "FAIL merge integration ($1): exit $status, want the refusal of a selected run: $output"
+    failures=$((failures + 1))
+  fi
+}
+runs="$run_1"
+jobs="$(legs 1 "$ok")"
+whole="no range: light"
+expect "no queue, a light change" "$success" PASS
+for whole in "" "passed" "every case passed on main" "x $every" "$every x" "no range: carried"; do
+  refuses_selected "no queue, the job '$whole'"
+done
+whole="$every"
+jobs=ERROR
+refuses_selected "no queue, the jobs cannot be read"
+jobs=SHORT
+refuses_selected "no queue, a list that lacks a job"
+whole=""
+jobs="1 completed failure $every"
+refuses_selected "no queue, the job did not pass"
+jobs="1 completed success $every"
+runs="$run_1
+2 push completed success $early"
+refuses_selected "no queue, only one of two events had every case"
 
 [ "$failures" -eq 0 ] || exit 1
 echo "test_merge_integration: ok"

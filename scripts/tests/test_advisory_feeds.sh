@@ -547,7 +547,8 @@ done
 for pin in RUSTUP_VERSION RUSTUP_SHA256; do
   value="$(sed -n "s/^      $pin: //p" "$workflow")"
   for other in "$integration" "$release"; do
-    [ -n "$value" ] && [ "$value" = "$(sed -n "s/^      $pin: //p" "$other")" ] ||
+    # In integration.yml, the pin is that of the whole workflow.
+    [ -n "$value" ] && [ "$value" = "$(sed -nE "s/^(  |      )$pin: //p" "$other")" ] ||
       problem "workflow rustup" "$pin differs from ${other##*/}"
   done
   for name in copies shelf; do

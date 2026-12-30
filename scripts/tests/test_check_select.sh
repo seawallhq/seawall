@@ -66,8 +66,9 @@ chmod +x "$bin"/*
 
 repo="$work/repo"
 git init -q -b main "$repo" && cd "$repo" || exit 1
-mkdir -p scripts/tests specs web
+mkdir -p scripts/tests scripts/lib specs web
 cp "$root/scripts/check.sh" scripts/check.sh
+cp "$root/scripts/lib/crates.sh" scripts/lib/crates.sh
 printf 'raise SystemExit(0)\n' >scripts/check_docs.py
 printf '[workspace]\n' >Cargo.toml
 echo '{}' | tee specs/suite.json >web/package.json
@@ -88,7 +89,7 @@ everything="$rust deny shellcheck specs shell-tests test-faults cli-check test-r
 # case_of <file> <steps> <programs that must run> [<env assignment>...]: runs check.sh with this one changed file, or
 # with none, and compares the steps after the ones that always run.
 case_of() {
-  local file=$1 want=$2 programs=$3 steps program
+  local file=$1 want=$2 programs=$3 steps program got
   shift 3
   name="${file:-no file}${1:+, $*}"
   if [ -n "$file" ]; then
@@ -106,6 +107,11 @@ case_of() {
   if [ "$want" = "$everything" ] && { [ -e "$ONLY" ] || ! grep -q "^check.sh: runs everything: " <<<"$out"; }; then
     report "the run leaves out a program, or does not say why it runs everything"
   fi
+  # ci.yml takes this line for a run of everything, and the merge queue then takes the pass (AGENTS.md, "What a run
+  # leaves out").
+  got=no
+  [ "$(tail -n 2 <<<"$out" | head -n 1)" != "check.sh: every step ran" ] || got=yes
+  [ "$got" = "$([ "$want" = "$everything" ] && echo yes || echo no)" ] || report "it says that every step ran: $got"
   git reset -q --hard "$base" && git clean -qfd || exit 1
 }
 
@@ -116,6 +122,10 @@ case_of checks-library/ssh.toml "$gate" "checks gateway cli web"
 case_of crates/gateway/src/health.rs "$gate" "gateway cli protocol/names_tests xtask/xtask"
 case_of web/src/app.tsx "shell-tests web" ""
 case_of range/domain/zones/range.test.zone "$rust shell-tests test-ranges" range-stubs/range_files_tests
+# A crate with no range test, the text of a crate, which no build reads, and a text that a test does read.
+case_of crates/record-trace/src/main.rs "$rust shell-tests" record-trace
+case_of crates/gateway/README.md shell-tests ""
+case_of checks-library/README.md "$gate" checks
 case_of new-folder/file "$everything" ""
 case_of "" "$everything" ""
 for broken in metadata plan last-line; do
@@ -138,7 +148,7 @@ for file in sys.stdin.read().split():
 name="the files that web/ reads"
 out="$outside"
 [ -n "$outside" ] || report "no script names a file outside web/, so the search is broken"
-printf 'one\tcrates/one\t\n' >"$work/crates"
+printf 'one\tcrates/one\t\t\n' >"$work/crates"
 while IFS= read -r file; do
   echo "$file" >"$work/files"
   out="$("$XTASK" check-plan "$work/crates" "$work/files")"

@@ -708,7 +708,7 @@ A template is one of a known flaw when one of these is true:
 *   It is in a folder `cves`, `cnvd` or `vulnerabilities`.
 *   Its file name starts with `CVE-` or `CNVD-`.
 
-A test holds the committed set to these rules in each run of `scripts/check.sh`. It downloads no template.
+A test holds the committed set to these rules. `scripts/check.sh` runs it when your change can affect it. It downloads no template.
 
 ### Review a template
 

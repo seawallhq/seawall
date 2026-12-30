@@ -42,9 +42,19 @@ const WEB_SERVER: &str = "crates/web/src/server.rs";
 /// The crates of the step `test-ranges`, as `hook_crates` of `scripts/check.sh` names them.
 const RANGE_CRATES: [&str; 6] = ["cli", "domain", "gateway", "https", "lookup", "range-stubs"];
 
+/// The test programs of these crates that `READS` selects alone and that do not use the feature
+/// `test-ranges`, so a change that selects only them leaves the step out. A program that is missing
+/// here starts the step, which costs time and hides nothing.
+const NO_RANGE_TESTS: [&str; 4] = [
+    "domain/ct_tests",
+    "domain/generated_tests",
+    "domain/policy_use",
+    "range-stubs/stub_ct_tests",
+];
+
 /// How a crate reads files outside its folder.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Kind {
+pub(crate) enum Kind {
     /// The product code or the build script. The crate is affected, and each crate that depends on it.
     Shipped,
     /// Only these test programs, or every test of the crate when the list is empty. A crate that
@@ -59,7 +69,7 @@ const SCRIPT: &str = "crates/cli/tests/support/script.rs";
 /// What a crate reads outside its folder: the crate, how, and the paths. A path that ends in `/` is
 /// a folder. `CONTRIBUTING.md`, "A file that a crate reads", says how to add a row.
 #[rustfmt::skip]
-const READS: &[(&str, Kind, &[&str])] = &[
+pub(crate) const READS: &[(&str, Kind, &[&str])] = &[
     ("advisories", Tests(&["releases_tests"]), &["docs/designs/check_library_advisories.md"]),
     ("checks", Shipped, &["checks-library/"]),
     ("checks", Tests(&[]), &["crates/protocol/tests/fixtures/"]),
@@ -125,6 +135,7 @@ const READS: &[(&str, Kind, &[&str])] = &[
         "crates/record-trace/tests/fixtures/", "docs/install.md", "docs/threat-model.md", "helper/", "packaging/",
         "range/domain/", "range/machines.toml", "range/plants.toml", "scripts/verify_chain.py",
     ]),
+    ("range-test", Tests(&["seawall_range_test"]), &["scripts/check-integration.sh"]),
     ("record-trace", Tests(&["seawall_record_trace"]), &[
         "docs/runs/fixes/", "specs/Record.conform.cfg", "specs/SignedPlans.conform.cfg",
     ]),
@@ -134,39 +145,45 @@ const READS: &[(&str, Kind, &[&str])] = &[
     // The digest of the helper's sources, which the build script of the gateway takes.
     ("xtask", Shipped, &["crates/helper/", "crates/protocol/", "helper/SHA256SUMS.release"]),
     ("xtask", Tests(&["cc_wrapper"]), &[SCRIPT]),
-    // The tests of inputs.rs and of this file read the source of every crate.
-    ("xtask", Tests(&["xtask"]), &["crates/", "range/domain/images/builder/", "scripts/check-integration.sh"]),
+    // The tests of inputs.rs, of range_plan.rs and of this file read the source of every crate.
+    ("xtask", Tests(&["xtask"]), &[
+        "crates/", "range/domain/images/builder/", "range/up.sh", "scripts/check-integration.sh",
+    ]),
 ];
 
 /// A crate of the workspace.
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct Crate {
+pub(crate) struct Crate {
     /// Relative to the root of the repository, with `/` at its end.
-    folder: String,
+    pub(crate) folder: String,
     /// The crates of the workspace that it depends on, of every kind.
-    dependencies: Vec<String>,
+    pub(crate) dependencies: Vec<String>,
+    /// Those of them that are no dev dependency, so that its programs hold them.
+    pub(crate) shipped: Vec<String>,
 }
 
-type Crates = BTreeMap<String, Crate>;
+pub(crate) type Crates = BTreeMap<String, Crate>;
 
-/// Reads the lines `<name>\t<folder>\t<dependency> <dependency>...`.
-fn parse_crates(text: &str) -> Result<Crates, String> {
+/// Reads the lines of `crate_graph` in `scripts/lib/crates.sh`: the name, the folder, the
+/// dependencies of every kind and those that are no dev dependency.
+pub(crate) fn parse_crates(text: &str) -> Result<Crates, String> {
     let mut crates = Crates::new();
     for line in text.lines() {
         let fields: Vec<&str> = line.split('\t').collect();
-        let [name, folder, dependencies] = fields[..] else {
-            return Err(format!("a crate line without 3 fields: {line}"));
+        let [name, folder, dependencies, shipped] = fields[..] else {
+            return Err(format!("a crate line without 4 fields: {line}"));
         };
         if name.is_empty() || folder.is_empty() || folder.starts_with('/') {
             return Err(format!("a crate line without a name or a folder: {line}"));
         }
+        let names = |field: &str| {
+            let names = field.split(' ').filter(|d| !d.is_empty());
+            names.map(str::to_string).collect()
+        };
         let found = Crate {
             folder: format!("{folder}/"),
-            dependencies: dependencies
-                .split(' ')
-                .filter(|d| !d.is_empty())
-                .map(str::to_string)
-                .collect(),
+            dependencies: names(dependencies),
+            shipped: names(shipped),
         };
         if crates.insert(name.to_string(), found).is_some() {
             return Err(format!("two crates have the name {name}"));
@@ -174,7 +191,7 @@ fn parse_crates(text: &str) -> Result<Crates, String> {
     }
     let unknown = crates
         .values()
-        .flat_map(|c| &c.dependencies)
+        .flat_map(|c| c.dependencies.iter().chain(&c.shipped))
         .find(|d| !crates.contains_key(*d));
     match unknown {
         _ if crates.is_empty() => Err("no crates".to_string()),
@@ -184,14 +201,18 @@ fn parse_crates(text: &str) -> Result<Crates, String> {
 }
 
 /// Whether a path of a rule, a file or a folder with `/` at its end, covers a file.
-fn covers(rule: &str, file: &str) -> bool {
+pub(crate) fn covers(rule: &str, file: &str) -> bool {
     file == rule || (rule.ends_with('/') && file.starts_with(rule))
 }
 
-/// Whether a change of the file runs everything by a rule. A manifest changes the graph of the crates.
-fn gives_everything(file: &str) -> bool {
+/// Whether the file is a manifest. A change of one changes the graph of the crates.
+pub(crate) fn is_manifest(file: &str) -> bool {
     file.rsplit('/').next() == Some("Cargo.toml")
-        || EVERYTHING.iter().any(|rule| covers(rule, file))
+}
+
+/// Whether a change of the file runs everything by a rule.
+fn gives_everything(file: &str) -> bool {
+    is_manifest(file) || EVERYTHING.iter().any(|rule| covers(rule, file))
 }
 
 /// What a change runs.
@@ -217,16 +238,23 @@ fn plan(crates: &Crates, reads: &[(&str, Kind, &[&str])], files: &[&str]) -> Pla
     let mut affected: BTreeSet<&str> = BTreeSet::new();
     let mut programs: BTreeSet<String> = BTreeSet::new();
     for &file in files {
-        if gives_everything(file) {
+        // No code reads the Markdown of a crate, so only a rule with the name of the file counts for it.
+        let is_text = file.starts_with("crates/") && file.ends_with(".md");
+        if gives_everything(file) && !is_text {
             return Plan::Everything(format!("{file} changed"));
         }
         let mut known = file.ends_with(".md") || ALWAYS_READ.iter().any(|rule| covers(rule, file));
         if let Some((name, _)) = crates.iter().find(|(_, c)| covers(&c.folder, file)) {
-            affected.insert(name);
+            if !is_text {
+                affected.insert(name);
+            }
             known = true;
         }
         for (name, kind, paths) in reads {
-            if !paths.iter().any(|rule| covers(rule, file)) {
+            if !paths
+                .iter()
+                .any(|rule| covers(rule, file) && (!is_text || *rule == file))
+            {
                 continue;
             }
             // A rule for all of crates/ says nothing about a folder that is no crate.
@@ -327,7 +355,10 @@ fn plan(crates: &Crates, reads: &[(&str, Kind, &[&str])], files: &[&str]) -> Pla
         (
             "test-ranges",
             when(
-                RANGE_CRATES.iter().any(|name| has_tests(name)),
+                programs.iter().any(|p| {
+                    RANGE_CRATES.contains(&p.split('/').next().unwrap_or(p))
+                        && !NO_RANGE_TESTS.contains(&p.as_str())
+                }),
                 "a test of a crate with test-ranges can change",
                 "no test of a crate with test-ranges can change",
             ),
@@ -360,31 +391,38 @@ fn text(plan: &Plan) -> String {
     out + LAST_LINE + "\n"
 }
 
-/// The plan for the two files that `scripts/check.sh` writes: the crates and the changed files.
-pub fn check_plan(crates: &Path, files: &Path) -> Result<String, String> {
+/// The two files that a script writes for a plan: the crates and the changed files.
+pub(crate) fn read_input(crates: &Path, files: &Path) -> Result<(Crates, Vec<String>), String> {
     let read = |path: &Path| {
         fs::read_to_string(path).map_err(|e| format!("cannot read {}: {e}", path.display()))
     };
     let crates = parse_crates(&read(crates)?)?;
     let files = read(files)?;
-    let files: Vec<&str> = files.lines().filter(|file| !file.is_empty()).collect();
+    let files = files.lines().filter(|file| !file.is_empty());
+    Ok((crates, files.map(str::to_string).collect()))
+}
+
+/// The plan for the two files that `scripts/check.sh` writes.
+pub fn check_plan(crates: &Path, files: &Path) -> Result<String, String> {
+    let (crates, files) = read_input(crates, files)?;
+    let files: Vec<&str> = files.iter().map(String::as_str).collect();
     Ok(text(&plan(&crates, READS, &files)))
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::inputs::tests::{rust_files, shipped};
     use std::path::PathBuf;
     use std::process::Command;
 
-    fn root() -> PathBuf {
+    pub(crate) fn root() -> PathBuf {
         fs::canonicalize(Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")).unwrap()
     }
 
     /// The string literals of Rust source, each with the text of its line before it. Comments and
     /// character literals are left out.
-    fn strings(text: &str) -> Vec<(String, String)> {
+    pub(crate) fn strings(text: &str) -> Vec<(String, String)> {
         let bytes = text.as_bytes();
         let (mut found, mut i, mut line) = (Vec::new(), 0, 0);
         while i < bytes.len() {
@@ -431,7 +469,7 @@ mod tests {
 
     /// The text without its tests, as `shipped` gives it, also for `#[cfg(all(test, ...))]` and for a
     /// module with a visibility.
-    fn product(text: &str) -> (String, Vec<String>) {
+    pub(crate) fn product(text: &str) -> (String, Vec<String>) {
         let lines = text.lines().map(|line| {
             let item = line.trim_start();
             let indent = &line[..line.len() - item.len()];
@@ -457,8 +495,9 @@ mod tests {
     ];
 
     /// Files that sort paths and read none of them.
-    const SORT_PATHS: [&str; 2] = [
+    const SORT_PATHS: [&str; 3] = [
         "crates/xtask/src/check_plan.rs",
+        "crates/xtask/src/range_plan.rs",
         "crates/xtask/src/test_lines.rs",
     ];
 
@@ -479,7 +518,7 @@ mod tests {
 
     /// What a string names, seen from one of the folders: a file of Git, or the start of the paths of
     /// some, such as a folder or a name that the code puts together.
-    fn named(text: &str, folders: &[&str], tracked: &BTreeSet<String>) -> Vec<String> {
+    pub(crate) fn named(text: &str, folders: &[&str], tracked: &BTreeSet<String>) -> Vec<String> {
         let some_start_with = |start: &str| {
             let next = tracked.range(start.to_string()..).next();
             next.is_some_and(|file| file.starts_with(start))
@@ -523,14 +562,10 @@ mod tests {
         found
     }
 
-    /// Fault: a crate reads a file outside its folder that no rule names, so a change of that file
-    /// leaves a test out. A path that code puts together from parts is not seen, such as a loop over
-    /// the folders of all crates. The merge queue runs everything and covers that.
-    #[test]
-    fn each_file_that_a_crate_reads_has_a_rule() {
-        let root = root();
+    /// The files of Git.
+    pub(crate) fn tracked(root: &Path) -> BTreeSet<String> {
         let mut git = Command::new("git");
-        git.args(["ls-files", "-z"]).current_dir(&root);
+        git.args(["ls-files", "-z"]).current_dir(root);
         // Inside the pre-push hook, these variables point at another place.
         for (name, _) in std::env::vars_os() {
             if name.to_string_lossy().starts_with("GIT_") {
@@ -539,12 +574,18 @@ mod tests {
         }
         let out = git.output().unwrap();
         assert!(out.status.success());
-        let tracked: BTreeSet<String> = String::from_utf8(out.stdout)
-            .unwrap()
-            .split('\0')
-            .filter(|f| !f.is_empty())
-            .map(str::to_string)
-            .collect();
+        let files = String::from_utf8(out.stdout).unwrap();
+        let files = files.split('\0').filter(|f| !f.is_empty());
+        files.map(str::to_string).collect()
+    }
+
+    /// Fault: a crate reads a file outside its folder that no rule names, so a change of that file
+    /// leaves a test out. A path that code puts together from parts is not seen, such as a loop over
+    /// the folders of all crates. The merge queue runs everything and covers that.
+    #[test]
+    fn each_file_that_a_crate_reads_has_a_rule() {
+        let root = root();
+        let tracked = tracked(&root);
         let mut wrong = BTreeSet::new();
         for (name, _, paths) in READS {
             for path in *paths {
@@ -714,14 +755,16 @@ mod tests {
     #[test]
     fn a_change_reaches_the_crates_that_can_see_it() {
         let crates = parse_crates(
-            "low\tcrates/low\t\nmid\tcrates/mid\tlow\ngateway\tcrates/gateway\tmid\ncli\tcrates/cli\tgateway\n\
-             alone\tcrates/alone\t\n",
+            "low\tcrates/low\t\t\nmid\tcrates/mid\tlow\t\ngateway\tcrates/gateway\tmid\tmid\n\
+             cli\tcrates/cli\tgateway\tgateway\nalone\tcrates/alone\t\t\ndomain\tcrates/domain\t\t\n",
         )
         .unwrap();
         let reads: &[(&str, Kind, &[&str])] = &[
             ("mid", Shipped, &["data/"]),
             ("mid", Tests(&["one", "two"]), &["docs/a.md", "crates/"]),
-            ("mid", Tests(&[]), &["docs/b.md"]),
+            ("mid", Tests(&[]), &["docs/b.md", "crates/alone/named.md"]),
+            ("domain", Tests(&["policy_use"]), &["docs/c.md"]),
+            ("domain", Tests(&["dns_tests"]), &["docs/d.md"]),
         ];
         // The changed files, then the steps that run with the programs, or the reason for everything.
         type Row<'a> = (&'a [&'a str], Result<(&'a str, &'a str), &'a str>);
@@ -740,6 +783,18 @@ mod tests {
             (&["docs/a.md"], Ok((rust, "mid/one mid/two"))),
             (&["docs/a.md", "docs/b.md"], Ok((rust, "mid"))),
             (&["README.md"], Ok(("", ""))),
+            // The Markdown of a crate, which only a rule with its name reads.
+            (
+                &["crates/low/README.md", "crates/xtask/README.md"],
+                Ok(("", "")),
+            ),
+            (&["crates/alone/named.md"], Ok((rust, "mid"))),
+            // A single program of a crate with test-ranges, without the feature and with it.
+            (&["docs/c.md"], Ok((rust, "domain/policy_use"))),
+            (
+                &["docs/d.md"],
+                Ok(("helper-build clippy test test-ranges", "domain/dns_tests")),
+            ),
             (&["range/a.sh", "specs/b"], Ok(("shellcheck specs", ""))),
             (&["web/src/a.ts"], Ok(("web", ""))),
             (
@@ -782,7 +837,40 @@ mod tests {
         }
         // A graph that is cut off gives no plan.
         assert!(parse_crates("").is_err());
-        assert!(parse_crates("mid\tcrates/mid\tlow\n").is_err());
+        assert!(parse_crates("mid\tcrates/mid\tlow\t\n").is_err());
+    }
+
+    /// Fault: a program of `NO_RANGE_TESTS` starts to use the feature, so a change that selects only
+    /// that program leaves its tests with the feature out.
+    #[test]
+    fn the_programs_without_range_tests_do_not_name_the_feature() {
+        for program in NO_RANGE_TESTS {
+            let (krate, name) = program.split_once('/').unwrap();
+            let mut files = vec![root().join(format!("crates/{krate}/tests/{name}.rs"))];
+            let mut next = 0;
+            while let Some(file) = files.get(next).cloned() {
+                next += 1;
+                let text = fs::read_to_string(&file).unwrap();
+                assert!(!text.contains("test-ranges"), "{program}: {file:?}");
+                let folder = file.parent().unwrap();
+                let mut path = None;
+                for line in text.lines().map(str::trim) {
+                    if let Some(at) = line.strip_prefix("#[path = \"") {
+                        path = at.strip_suffix("\"]").map(|at| folder.join(at));
+                    } else if let Some(module) = line
+                        .strip_prefix("mod ")
+                        .and_then(|line| line.strip_suffix(';'))
+                    {
+                        let one = folder.join(format!("{module}.rs"));
+                        let named = path.take().unwrap_or_else(|| match one.is_file() {
+                            true => one,
+                            false => folder.join(module).join("mod.rs"),
+                        });
+                        files.push(named);
+                    }
+                }
+            }
+        }
     }
 
     /// Fault: a crate joins the step `test-ranges` and not `RANGE_CRATES`, so a change that selects

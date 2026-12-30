@@ -7,31 +7,60 @@
 # Usage: scripts/check-integration.sh <base sha>
 #        scripts/check-integration.sh --plan
 #        scripts/check-integration.sh --result
+#        scripts/check-integration.sh --whole-pass <integration.yml|ci.yml>
 #
-# The two modes are the first and the last job of the workflow. Neither starts anything.
+# The first two modes are the first and the last job of the workflow. None of the three starts a machine or a
+# container.
 #
-# --plan says which legs the workflow runs. It reads EVENT_NAME, BASE_SHA, BASE_REF, HEAD_SHA, BEFORE_SHA,
-# GH_REPO and GH_TOKEN, and prints four lines, run=<yes or no>, reason=<text>, domain=<yes or no>, which says
-# whether the leg domain is one of them, and legs=<JSON list for the matrix>. Everything else goes to standard error. run=no has one of two reasons: "light", for a light change as
-# step 1 below says, and "carried <old head>", when a pull request was rebased cleanly on main and the legs passed
-# on the head before the push. "carried_head" below has the conditions, and any error there means that the range
-# runs. The merge queue never carries. For pull_request and merge_group, the cases of the machine range run in two
-# groups, each on a runner of its own: newest-checks, newest-restarts, older-checks and older-restarts. Every other
-# event gets newest and older, which run every case in one order on the same machines. A chosen leg without an entry
-# for the matrix is an error.
+# --plan says which legs the workflow runs, and which cases. It reads EVENT_NAME, BASE_SHA, BASE_REF, HEAD_SHA,
+# BEFORE_SHA, QUEUE_REF, GH_REPO and GH_TOKEN. It prints these lines, and everything else goes to standard error:
+#   run     yes or no, whether a leg runs
+#   reason  why
+#   domain  yes or no, whether the leg domain is one of them
+#   parts   every, or the comma-separated list of the parts that run. range_parts below has the parts and their cases
+#   cases   the cases of these parts, as a comma-separated list
+#   left    a JSON list of the parts that do not run, each with its cases and the reason
+#   tree    the tree of HEAD
+#   whole   yes when every case runs, in all legs
+#   legs    a JSON list for the matrix
+# A chosen leg without an entry for the matrix is an error. When no leg runs, the list legs still has every leg that
+# parts needs, or all of them, because the matrix is read also when the job is skipped.
+#
+# On a pull request, the plan asks these questions in order:
+#   1. Is every changed file on a light path, as step 1 below says? Then no leg runs, with the reason "light".
+#   2. Has main GitHub's merge queue? The queue runs every case, so without one, or when GitHub does not say, the
+#      pull request runs every leg and carries nothing. So a rerun of a run turns a selected one into a whole one.
+#   3. Which parts can the change affect? "xtask range-plan" (crates/xtask/README.md) answers. This script asks it
+#      only when the change leaves the rules themselves alone (changes_the_rules below). A plan that fails, is cut off
+#      or names an unknown part gives every part. The leg domain has its own list, in spares_domain. When no part is
+#      left, no leg runs, with the reason "nothing".
+#   4. Did these parts pass on the head before a clean rebase? Then no leg runs, with the reason "carried <old head>".
+#      carried_head below has the conditions, and any error there means that the legs run.
+#
+# In the merge queue, every case runs, whatever the change is. Only the pass of a whole run of the pull request on
+# exactly the same tree counts instead, with the reason "whole run <run id> on <tree>".
+#
+# For pull_request and merge_group, the cases of the machine range run in two groups, each on a runner of its own:
+# newest-checks, newest-restarts, older-checks and older-restarts. Every other event gets newest and older, which run
+# every case in one order on the same machines.
 #
 # --result says whether the job integration passes, which is the required check. NEEDS is the JSON of the needs
-# context, with the jobs plan and range, and EVENT_NAME the event. It passes when every leg passed and the list of
-# legs is the whole list of the event, or when the plan gave one of the two reasons and the legs were skipped.
-# Everything else fails: a failed, cancelled or abandoned job, a skip without a reason, a leg that the list lacks,
-# and a value that is missing. The last line is "check-integration.sh: PASS result" or
-# "check-integration.sh: FAIL result".
+# context, with the jobs plan, range and passed, and EVENT_NAME the event. It passes when the parts that ran and the
+# parts that were left out are together all parts and all cases of range_parts, once each, each part that was left out
+# has a reason, the list of legs is the one that these parts need, and every leg passed. It also passes when the legs
+# were skipped for one of the reasons above, in the event that the reason belongs to. Everything else fails: a failed,
+# cancelled or abandoned job, a skip without a reason, a leg or a case that is missing, and a missing value. The last
+# line is "check-integration.sh: PASS result" or "check-integration.sh: FAIL result".
+#
+# --whole-pass <workflow file> says whether an entry of the merge queue can take the pass of its pull request. It reads
+# QUEUE_REF, the branch of the entry, GH_REPO and GH_TOKEN. It prints "whole run <run id> on <tree>" and exits 0, or
+# prints the reason to standard error and exits 1. whole_pass below has the conditions. ci.yml calls it too.
 #
 # With a base, the script runs the check itself, in two steps.
 #
 # Step 1 lists the files that changed from the merge base of <base sha> and HEAD to HEAD. When
-# every one is on a light path (any *.md file, docs/ and .claude/), the change cannot touch the
-# range, so the script prints "check-integration.sh: PASS light" and exits 0. A renamed file
+# every one is on a light path (any *.md file, docs/ and .claude/, but not the files that is_light names), the change
+# cannot touch the range, so the script prints "check-integration.sh: PASS light" and exits 0. A renamed file
 # counts as the deletion of its old path and the addition of its new path. A missing base, an
 # all-zero base (the push of a new branch) or a failed git command counts as heavy.
 #
@@ -47,6 +76,10 @@
 # SEAWALL_INTEGRATION_GROUP names the cases of the machine range: checks or restarts, the groups of
 # seawall-range-test --group. Unset, every case runs. Any other value, also an empty one, is "FAIL setup". The group
 # restarts starts the planted machines only (range/up.sh --planted), writes no record and runs no conform.
+#
+# SEAWALL_INTEGRATION_CASES names the cases of the group checks that run, as a comma-separated list. The script passes
+# it as --cases to seawall-range-test. Unset, every case of the group runs. A value of another form, or one without the
+# group checks, is "FAIL setup". Without the case verify-chain, the run writes no record and runs no conform.
 #
 # Step 2 first runs the tests of the helper for aarch64-unknown-linux-musl under qemu-aarch64:
 # cargo run --locked -p xtask -- helper-test --target aarch64-unknown-linux-musl, from the
@@ -85,7 +118,7 @@
 # <dir>/domain/run/compose.env does. The script makes the token, and each up.sh writes it there
 # (SEAWALL_RANGE_OWNER and SEAWALL_DOMAIN_OWNER).
 #
-# With the part machines and any group but restarts, an everystate that is missing or not the pinned
+# With the part machines and the step conform, an everystate that is missing or not the pinned
 # version (docs/dependencies.md) also fails setup, before the range starts. On a failure it prints
 # the last 50 lines of each console log of the run, the logs of a variant start
 # (<machine>.<variant>.console) among them: from <dir>/logs/ after down.sh, which empties that
@@ -97,31 +130,87 @@
 # domain (with the case), build, up, range-test, conform, down and interrupted.
 set -uo pipefail
 
+# The parts of the range, one on each line: the name, then its cases, in the order of the range test. The cases of a
+# part run together or not at all. aarch64 and domain are legs of their own. The rules that pick the parts are in
+# crates/xtask/src/range_plan.rs. Tests there and in crates/range-test/src/main.rs compare both sides with this table.
+# The cases of each part: begin
+range_parts='build build
+gateway full-check clean-target host-key helper-checksum helper-fails detect default-expected one-call time check fix-closes reverse decline health-fails signed-plans verify-chain
+setup setup
+feed-service feed-service
+helper guard-reverse state-kinds way-in check-service refused-forced hardware-keys-only
+restarts firewall-persist firewall-reload by-hand way-in-cut way-in-old
+aarch64
+domain'
+# The cases of each part: end
+
+# For jq: the table, and the legs that parts need. Each leg has the list of its cases, which is empty when every case
+# of its group runs.
+# shellcheck disable=SC2016 # The variables are those of jq.
+range_jq='
+  ($table | split("\n") | map(split(" ") | {part: .[0], cases: .[1:]})) as $all
+  | def names: $all | map(.part);
+    def cases_of($parts): [$all[] | select(.part | IN($parts[])) | .cases[]];
+    def in_checks: IN("build", "gateway", "setup", "feed-service", "helper");
+    def divided_legs($parts):
+      ($parts | map(select(in_checks))) as $checks
+      | (if ($checks | length) == (names | map(select(in_checks)) | length) then ""
+         else cases_of($checks) | join(",") end) as $cases
+      | (if $checks == [] then [] else ["newest-checks", "older-checks"] | map({leg: ., cases: $cases}) end)
+        + (if $parts | any(. == "restarts") then ["newest-restarts", "older-restarts"] | map({leg: ., cases: ""}) else [] end)
+        + ($parts | map(select(IN("aarch64", "domain")) | {leg: ., cases: ""}));
+    def undivided_legs: ["newest", "older", "aarch64", "domain"] | map({leg: ., cases: ""});
+  '
+
 # ---------------------------------------------------------------------------------------
-# --result: the required check, from the results of the two jobs before it.
+# --result: the required check, from the results of the jobs before it.
 
 if [ "${1:-}" = --result ]; then
-  verdict=$(jq -r --arg event "${EVENT_NAME:-}" '
-    # The legs of the event, or null when the event or the plan does not say which.
-    (.plan.outputs.domain // "" | tostring) as $domain
-    | (if $event == "" or ($domain | IN("yes", "no") | not) then null
-       elif $event | IN("pull_request", "merge_group") then
-         ["newest-checks", "newest-restarts", "older-checks", "older-restarts", "aarch64"]
-         + (if $domain == "yes" then ["domain"] else [] end)
-       else ["newest", "older", "aarch64", "domain"] end) as $want
-    | (.plan.outputs.legs // "" | tostring | try (fromjson | map(.leg)) catch null) as $legs
-    | ($want != null and $legs != null and ($legs | sort) == ($want | sort)) as $whole
-    | (.plan.result // "missing" | tostring) as $plan
-    | (.range.result // "missing" | tostring) as $range
-    | (.plan.outputs.run // "" | tostring) as $run
-    | (.plan.outputs.reason // "" | tostring) as $reason
-    | (if $plan != "success" then "FAIL"
-       elif $run == "yes" and $range == "success" and $whole then "PASS"
-       elif $run == "no" and $range == "skipped" and ($reason | test("^(light|carried [0-9a-f]{40})$")) then "PASS"
-       else "FAIL" end)
-      + " plan: " + $plan + ", run: " + ($run | tojson) + ", reason: " + ($reason | tojson) + ", range: " + $range
-      + ", event: " + ($event | tojson) + ", legs: " + ($legs | tojson)
-      + (if $whole or $run != "yes" then "" else ", which is not the list " + ($want | tojson) end)' \
+  verdict=$(jq -r --arg event "${EVENT_NAME:-}" --arg table "$range_parts" "$range_jq"'
+    def text($value): $value // "" | tostring;
+    # list($value): the JSON list in an output, or null.
+    def list($value): text($value) | try (fromjson | if type == "array" then . else null end) catch null;
+    text(.plan.result) as $plan | text(.range.result) as $range | text(.passed.result) as $passed
+    | .plan.outputs as $out
+    | text($out.run) as $run | text($out.reason) as $reason | text($out.tree) as $tree
+    | text($out.parts) as $picked | text($out.whole) as $whole
+    | ($event | IN("pull_request", "merge_group")) as $divided
+    | list($out.legs) as $legs | list($out.left) as $left
+    | (if $picked == "every" then names else $picked | split(",") end) as $parts
+    # Every part and every case of the table is in one of the two lists, once.
+    | ($left != null
+        and ($parts + ($left | map(.part)) | sort) == (names | sort)
+        and (text($out.cases) | split(",") | sort) == (cases_of($parts) | sort)
+        and all($left[]; . as $one | (.reason | type) == "string" and (.reason | test("[^ ]"))
+          and .cases == cases_of([$one.part]))) as $complete
+    | (text($out.domain) == (if $parts | any(. == "domain") then "yes" else "no" end)) as $domain_fits
+    | (if $event == "" then null elif $divided then divided_legs($parts) else undivided_legs end) as $want
+    | ($want != null and $legs != null
+        and ($legs | map({leg, cases}) | sort) == ($want | sort)) as $legs_fit
+    | (if $plan != "success" then "the job plan did not pass"
+       elif $passed != "success" then "the job passed did not pass"
+       elif $run == "yes" then
+         if $range != "success" then "a leg did not pass"
+         elif $complete | not then "a part or a case is in neither list, in both, or without a reason"
+         elif $domain_fits | not then "the plan does not say whether the leg domain runs"
+         elif $legs_fit | not then "the legs are not those of the plan: \($want | tojson)"
+         elif $event != "pull_request" and $picked != "every" then "only a pull request leaves a part out"
+         elif $whole != (if $picked == "every" then "yes" else "no" end) then "the plan is wrong about a whole run"
+         else null end
+       elif $run != "no" or $range != "skipped" then "the legs were skipped without a reason"
+       elif $whole != "no" then "the plan is wrong about a whole run"
+       elif $event == "merge_group" then
+         if $reason | test("^whole run [0-9]+ on [0-9a-f]{40}$") and endswith(" on " + $tree) then null
+         else "this is no reason to skip in the merge queue" end
+       elif $event != "pull_request" then "only a pull request and the merge queue skip the legs"
+       elif $reason == "light" then null
+       elif $reason == "nothing" and $picked == "" and $complete then null
+       elif ($reason | test("^carried [0-9a-f]{40}$")) and $complete then null
+       else "this is no reason to skip" end) as $why
+    | (if $why == null then "PASS" else "FAIL \($why)," end)
+      + " plan: \($plan), run: \($run | tojson), reason: \($reason | tojson), range: \($range), passed: \($passed)"
+      + ", event: \($event | tojson), parts: \($picked | tojson), left out: \($left | tojson)"
+      + ", legs: \($legs | tojson)"' \
     <<<"${NEEDS:-}" 2>/dev/null) || verdict=""
   echo "check-integration.sh: ${verdict:-FAIL the needs context cannot be read}"
   if [[ $verdict == "PASS "* ]]; then
@@ -139,12 +228,64 @@ root=$(cd "$(dirname "$0")/.." && pwd) || exit 1
 clear_git_repo_env || { echo "check-integration.sh: FAIL git-env"; exit 1; }
 cd "$root" || exit 1
 
+# whole_pass <integration.yml|ci.yml>: prints "whole run <run id> on <tree>" when the newest pull request run of the
+# workflow on the head of the pull request ran everything and passed, on exactly the tree of HEAD, less than 24 hours
+# ago. Anything else fails, with the reason on standard error, and the caller then runs everything.
+whole_pass() {
+  local ref=${QUEUE_REF:-} name tree number head runs id jobs
+  # no_pass <reason>
+  no_pass() {
+    echo "check-integration.sh: no whole pass: $1" >&2
+    return 1
+  }
+  case "$1" in
+    integration.yml) name="every case passed on" ;;
+    ci.yml) name="every step passed on" ;;
+    *) no_pass "no rule for the workflow $1" || return 1 ;;
+  esac
+  # An entry of the queue knows its pull request only by the name of its branch.
+  [[ ${ref#refs/heads/} =~ ^gh-readonly-queue/main/pr-([1-9][0-9]*)-[0-9a-f]{40}$ ]] ||
+    no_pass "not a branch of the merge queue: '$ref'" || return 1
+  number=${BASH_REMATCH[1]}
+  tree=$(git rev-parse 'HEAD^{tree}') || no_pass "the tree of HEAD cannot be read" || return 1
+  head=$(gh api "repos/${GH_REPO:-}/git/ref/pull/$number/head" | jq -er '.object.sha | select(test("^[0-9a-f]{40}$"))') ||
+    no_pass "the head of pull request $number cannot be read" || return 1
+  runs=$(gh api "repos/$GH_REPO/actions/workflows/$1/runs?head_sha=$head&event=pull_request&per_page=100") ||
+    no_pass "the runs on $head cannot be read" || return 1
+  # The newest run, also when it has not ended. created_at is the time of the first attempt, so no job is older than it.
+  # The run of ci.yml has macOS jobs, for which no merge waits, so there the jobs below decide and not the run.
+  id=$(jq -er --arg workflow "$1" --arg sha "$head" '
+    if .total_count != (.workflow_runs | length) then error("not every run") else . end
+    | [.workflow_runs[] | select(.path == ".github/workflows/" + $workflow and .head_sha == $sha
+      and .event == "pull_request")]
+    | (map(.run_started_at) | max) as $newest | map(select(.run_started_at == $newest))
+    | if length != 1 then error("not one newest run") else .[0] end
+    | (now - (.created_at | fromdateiso8601)) as $age
+    | if $age < 0 or $age >= 86400 then error("too old") else . end
+    | if $workflow == "ci.yml" or (.status == "completed" and .conclusion == "success") then .id
+      else error("not passed") end' <<<"$runs") ||
+    no_pass "the newest run of $1 on $head is no pass of the last 24 hours" || return 1
+  jobs=$(gh api "repos/$GH_REPO/actions/runs/$id/jobs?filter=latest&per_page=100") ||
+    no_pass "the jobs of run $id cannot be read" || return 1
+  jq -e --arg workflow "$1" --arg name "$name" --arg tree "$tree" '
+    .total_count == (.jobs | length)
+    and ([.jobs[] | select(.conclusion == "success") | .name | select(startswith($name))] == ["\($name) \($tree)"])
+    and ($workflow != "ci.yml" or ([.jobs[] | select(.name == "check") | .conclusion] == ["success"]))' \
+    <<<"$jobs" >/dev/null || no_pass "run $id did not run everything on the tree $tree" || return 1
+  echo "whole run $id on $tree"
+}
+
+if [ "${1:-}" = --whole-pass ]; then
+  whole_pass "${2:-}"
+  exit
+fi
+
 planning=0
 base=${1:-}
 if [ "$base" = --plan ]; then
   planning=1
   base=${BASE_SHA:-}
-  # Only the four lines of the plan go to the real standard output.
+  # Only the lines of the plan go to the real standard output.
   exec 3>&1 1>&2
 fi
 
@@ -163,9 +304,31 @@ changed_files() {
   git diff --no-renames --name-only "$merge_base" HEAD
 }
 
-is_light() {
+# is_prose <path>: a file that is no code.
+is_prose() {
   case "$1" in
     *.md | docs/* | .claude/*) return 0 ;;
+  esac
+  return 1
+}
+
+# is_light <path>: whether no part of the range reads the file. A test in crates/xtask/src/range_plan.rs compares the
+# files between the two marker lines with the rules there.
+is_light() {
+  case "$1" in
+    # Not light, because the range reads them: begin
+    docs/install.md | docs/designs/check_library.md) return 1 ;;
+    # Not light, because the range reads them: end
+  esac
+  is_prose "$1"
+}
+
+# changes_the_rules <path>: whether the file can change which parts are picked. The program that picks them is built
+# from the change itself, so for such a change this script picks every part and does not ask it.
+changes_the_rules() {
+  case "$1" in
+    .github/workflows/integration.yml | scripts/check-integration.sh | scripts/lib/* | crates/xtask/*) return 0 ;;
+    Cargo.toml | Cargo.lock | rust-toolchain.toml | .cargo/*) return 0 ;;
   esac
   return 1
 }
@@ -176,7 +339,7 @@ is_light() {
 # the image compiles one of them. scripts/tests/test_check_integration.sh checks that each file that the domain suite
 # opens when it runs starts the leg, such as scripts/verify_chain.py.
 spares_domain() {
-  ! is_light "$1" || return 0
+  ! is_prose "$1" || return 0
   case "$1" in
     scripts/check-integration.sh | scripts/lib/* | scripts/verify_chain.py | range/domain/*) return 1 ;;
     # The domain leg cannot read these: begin
@@ -190,6 +353,8 @@ spares_domain() {
 
 light=0
 needs_domain=1
+# The first changed file that can change the rules, or another reason to pick every part.
+every_reason=""
 if files=$(changed_files); then
   light=1
   needs_domain=0
@@ -203,9 +368,13 @@ if files=$(changed_files); then
       echo "check-integration.sh: the domain range runs: $f"
       needs_domain=1
     fi
+    if [ -z "$every_reason" ] && changes_the_rules "$f"; then
+      every_reason="$f changed"
+    fi
   done <<<"$files"
 else
   echo "check-integration.sh: heavy: no changed files from base '$base'"
+  every_reason="the changed files are not known"
 fi
 
 # The patterns of scripts/rebase-clean.sh, copied as in scripts/merge.sh. scripts/tests/test_merge_carry.sh checks
@@ -213,9 +382,12 @@ fi
 PAIR_RE='^ *([0-9]+|-): +[0-9a-f-]+ [<>] '
 CHANGED_RE='^ {4}[-+]([-+]| ## )'
 
-# carried_head <leg>...: whether the pass of the head before the push counts for this head. It follows one
-# push only: a run that was light or carried itself has no leg that passed.
+# carried_head <parts> <leg>...: whether the pass of the head before the push counts for this head, which needs these
+# parts. It follows one push only: a run that was light or carried itself has no leg that passed. The job passed of the
+# old run names the parts that ran there.
 carried_head() {
+  local parts=$1
+  shift
   local before=${BEFORE_SHA:-} head=${HEAD_SHA:-} old_base new_base old_count new_count diff runs id jobs leg
   # no_carry <reason>
   no_carry() {
@@ -258,37 +430,97 @@ carried_head() {
       and any(.jobs[]; .name == $name and .conclusion == "success")' <<<"$jobs" >/dev/null ||
       no_carry "run $id has no leg $leg that passed" || return 1
   done
+  jq -e --arg parts "$parts" '[.jobs[] | select(.conclusion == "success") | .name
+      | capture("^(?:(?<every>every case)|parts (?<parts>[a-z0-9,-]+)) passed on [0-9a-f]{40}$")]
+    | length == 1 and (.[0] | .every != null or ($parts | split(",")) - (.parts | split(",")) == [])' \
+    <<<"$jobs" >/dev/null || no_carry "run $id did not run each of the parts $parts" || return 1
   echo "check-integration.sh: carried from run $id on $before"
 }
 
+# has_queue: whether main has GitHub's merge queue, which runs every case. The rules of a branch are public. A pull
+# request on another branch never gets to the queue.
+has_queue() {
+  local rules
+  [ "${BASE_REF:-}" = main ] && rules=$(gh api "repos/${GH_REPO:-}/rules/branches/main?per_page=100") &&
+    jq -e 'type == "array" and any(.[]; .type == "merge_queue")' <<<"$rules" >/dev/null
+}
+
+# range_plan: the output of xtask range-plan for the changed files. It fails when a command fails or when the plan has
+# no last line. The program is code of the pull request, so it does not get the token.
+range_plan() (
+  unset GH_TOKEN
+  # shellcheck source=/dev/null
+  . "$root/scripts/lib/crates.sh" || exit 1
+  work=$(mktemp -d "${TMPDIR:-/tmp}/range-plan.XXXXXX") || exit 1
+  trap 'rm -rf "$work"' EXIT
+  crate_graph >"$work/crates" && printf '%s\n' "$files" >"$work/files" &&
+    out=$(cargo run --locked -q -p xtask -- range-plan "$work/crates" "$work/files") &&
+    [ "${out##*$'\n'}" = "range plan complete" ] && printf '%s\n' "$out"
+)
+
+# left_parts <plan>: the parts that the plan leaves out, as the JSON of the output left, without the leg domain. It
+# fails when the plan does not have each part once, or has another line.
+left_parts() {
+  # shellcheck disable=SC2016 # The variables are those of jq.
+  jq -nc --arg table "$range_parts" --arg plan "$1" "$range_jq"'
+    ($plan | rtrimstr("range plan complete") | split("\n") | map(select(. != "")
+      | if test("^(run|leave) [a-z0-9-]+: .") then capture("^(?<verdict>run|leave) (?<part>[a-z0-9-]+): (?<reason>.+)$")
+        else error("another line") end)) as $lines
+    | if ($lines | map(.part) | sort) != (names - ["domain"] | sort) then error("not every part once") else . end
+    | [$lines[] | select(.verdict == "leave") | {part, cases: cases_of([.part]), reason}]'
+}
+
 if [ "$planning" = 1 ]; then
+  tree=$(git rev-parse 'HEAD^{tree}') || exit 1
   run=yes
   reason=heavy
-  domain=no
-  names=(newest-checks newest-restarts older-checks older-restarts aarch64)
+  # The parts that are left out. Every other part of the table runs.
+  left='[]'
+  divided=true
+  carries=0
   case "${EVENT_NAME:-}" in
-    pull_request | merge_group)
-      # A light change runs no leg, so its list only has to be valid.
-      if [ "$needs_domain" = 1 ] || [ "$light" = 1 ]; then
-        domain=yes
-        names+=(domain)
-      fi
+    pull_request)
       if [ "$light" = 1 ]; then
         run=no
         reason=light
-      elif carried_head "${names[@]}"; then
+      elif ! has_queue; then
+        echo "check-integration.sh: every leg runs, because main has no merge queue or GitHub did not say"
+      else
+        carries=1
+        if [ -z "$every_reason" ]; then
+          if ! plan=$(range_plan); then
+            every_reason="xtask range-plan gave no whole plan"
+          elif [[ $plan == "everything: "* ]]; then
+            plan=${plan%%$'\n'*}
+            every_reason=${plan#everything: }
+          elif ! left=$(left_parts "$plan"); then
+            left='[]'
+            every_reason="the plan of xtask range-plan cannot be read"
+          else
+            printf '%s\n' "$plan"
+          fi
+        fi
+        [ -z "$every_reason" ] || echo "check-integration.sh: every part runs, but domain has its own rule: $every_reason"
+        if [ "$needs_domain" = 0 ]; then
+          left=$(jq -c '. + [{part: "domain", cases: [], reason: "no changed file is one that it reads"}]' <<<"$left") || exit 1
+        fi
+      fi
+      ;;
+    merge_group)
+      if pass=$(whole_pass integration.yml); then
         run=no
-        reason="carried $BEFORE_SHA"
+        reason=$pass
       fi
       ;;
     *)
-      domain=yes
-      names=(newest older aarch64 domain)
+      divided=false
       reason="every leg, for the event ${EVENT_NAME:-}"
       ;;
   esac
-  # The undivided legs run every case one after the other, so they get more minutes.
-  legs=$(jq -nc '
+  # The undivided legs run every case one after the other, so they get more minutes. A run without a part prints every
+  # leg, because the matrix must have an entry also when the job is skipped.
+  # shellcheck disable=SC2016 # The variables are those of jq.
+  chosen=$(jq -nc --arg table "$range_parts" --argjson left "$left" --argjson divided "$divided" "$range_jq"'
     {part: "machines", distributions: "debian-13,ubuntu-24.04", minutes: 60} as $newest
     | {part: "machines", distributions: "debian-12,ubuntu-22.04", minutes: 60} as $older
     | {distributions: "", group: "", minutes: 60} as $no_machine
@@ -301,10 +533,36 @@ if [ "$planning" = 1 ]; then
       $older + {leg: "older", group: "", suffix: "-older", minutes: 90},
       $no_machine + {leg: "aarch64", part: "aarch64", suffix: "-aarch64"},
       $no_machine + {leg: "domain", part: "domain", suffix: "-domain"}
-    ] | map(select(.leg | IN($ARGS.positional[])))
-    | if length == ($ARGS.positional | length) then . else error("a leg has no entry for the matrix") end' \
-    --args "${names[@]}") || exit 1
-  printf 'run=%s\nreason=%s\ndomain=%s\nlegs=%s\n' "$run" "$reason" "$domain" "$legs" >&3
+    ] as $entries
+    | (names - ($left | map(.part))) as $parts
+    | (if $divided | not then undivided_legs elif $parts == [] then divided_legs(names) else divided_legs($parts) end) as $legs
+    | {
+        parts: (if $left == [] then "every" else $parts | join(",") end),
+        cases: (cases_of($parts) | join(",")),
+        domain: (if $parts | any(. == "domain") then "yes" else "no" end),
+        names: ($legs | map(.leg)),
+        legs: [$entries[] | . as $entry | $legs[] | select(.leg == $entry.leg) | $entry + {cases}]
+      }
+    | if (.legs | length) == (.names | length) then . else error("a leg has no entry for the matrix") end') || exit 1
+  parts=$(jq -r .parts <<<"$chosen") && cases=$(jq -r .cases <<<"$chosen") && domain=$(jq -r .domain <<<"$chosen") &&
+    legs=$(jq -c .legs <<<"$chosen") || exit 1
+  if [ "$carries" = 1 ]; then
+    names=()
+    while IFS= read -r leg; do names+=("$leg"); done < <(jq -r '.names[]' <<<"$chosen")
+    all_parts=$parts
+    [ "$parts" != every ] || all_parts=$(cut -d ' ' -f 1 <<<"$range_parts" | paste -sd , -)
+    if [ -z "$parts" ]; then
+      run=no
+      reason=nothing
+    elif carried_head "$all_parts" "${names[@]}"; then
+      run=no
+      reason="carried $BEFORE_SHA"
+    fi
+  fi
+  whole=no
+  [ "$run" != yes ] || [ "$parts" != every ] || whole=yes
+  printf '%s=%s\n' run "$run" reason "$reason" domain "$domain" parts "$parts" cases "$cases" left "$left" \
+    tree "$tree" whole "$whole" legs "$legs" >&3
   exit 0
 fi
 
@@ -378,6 +636,21 @@ if [ -n "${SEAWALL_INTEGRATION_GROUP+set}" ]; then
   group=(--group "$SEAWALL_INTEGRATION_GROUP")
 fi
 
+# The arguments that name the cases, for seawall-range-test, and whether the run writes the records that the step
+# conform reads. The case verify-chain exports them.
+cases=()
+records=1
+[ "${#planted[@]}" = 0 ] || records=0
+if [ -n "${SEAWALL_INTEGRATION_CASES+set}" ]; then
+  if ! [[ $SEAWALL_INTEGRATION_CASES =~ ^[a-z0-9-]+(,[a-z0-9-]+)*$ ]] || [ "${SEAWALL_INTEGRATION_GROUP:-}" != checks ]; then
+    echo "check-integration.sh: SEAWALL_INTEGRATION_CASES is not a list of cases of the group checks: $SEAWALL_INTEGRATION_CASES" >&2
+    echo "check-integration.sh: FAIL setup"
+    exit 1
+  fi
+  cases=(--cases "$SEAWALL_INTEGRATION_CASES")
+  [[ ,$SEAWALL_INTEGRATION_CASES, == *,verify-chain,* ]] || records=0
+fi
+
 # free <folder> <script>: whether the run folder does not exist. An existing one can hold a live range.
 free() {
   [ -e "$1" ] || [ -L "$1" ] || return 0
@@ -389,7 +662,7 @@ if ! free "$dir/run" range/down.sh || ! free "$dir/domain/run" "range/domain/dow
   exit 1
 fi
 
-if [ "$machines_part" = 1 ] && [ "${#planted[@]}" = 0 ]; then
+if [ "$machines_part" = 1 ] && [ "$records" = 1 ]; then
   # The conform step needs the pinned everystate. Checked before the range starts, so that no
   # range runs for nothing.
   everystate_version="everystate 0.4.14"
@@ -434,8 +707,8 @@ builds() {
     nice -n 19 cargo build --locked --release -p range-test
     return
   fi
-  nice -n 19 cargo run --locked --release -p range-test -- --build "$build_dir" &&
-    nice -n 19 cargo build --locked --release -p record-trace
+  nice -n 19 cargo run --locked --release -p range-test -- --build "$build_dir" || return 1
+  [ "$records" = 0 ] || nice -n 19 cargo build --locked --release -p record-trace
 }
 
 # signal_builds <signal>: sends it to the process group of the builds. Signal 0 only asks whether it is there.
@@ -567,12 +840,13 @@ print_build_log
 # The range cases, in the order of crates/range-test/README.md. The export folder must not exist.
 range_args=(--run "$dir/run")
 [ "${#group[@]}" = 0 ] || range_args+=("${group[@]}")
-[ "${#planted[@]}" != 0 ] ||
-  range_args+=(--export "$dir/fixes-record" --out "$dir/signed-plans-record" --built "$build_dir")
+[ "${#cases[@]}" = 0 ] || range_args+=("${cases[@]}")
+[ "$records" = 0 ] || range_args+=(--export "$dir/fixes-record" --out "$dir/signed-plans-record")
+[ "${#planted[@]}" != 0 ] || range_args+=(--built "$build_dir")
 [ "${#only[@]}" = 0 ] || range_args+=("${only[@]}")
 cargo run --locked --release -p range-test -- "${range_args[@]}" || { failed=range-test; exit 1; }
-# The group restarts has no gateway case and no signed plan, so it left no record to check.
-[ "${#planted[@]}" = 0 ] || exit 0
+# Without the cases that write them, there is no record to check.
+[ "$records" = 1 ] || exit 0
 
 # The conformance check (step label conform): seawall-record-trace (crates/record-trace) writes
 # two traces for each plan of <dir>/fixes-record, the record of the fix cases, and everystate conform checks one against

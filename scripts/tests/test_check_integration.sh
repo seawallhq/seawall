@@ -29,8 +29,10 @@
 # up.sh. The light and heavy cases run once more with GIT_DIR set to another repository, as inside
 # a git hook.
 # Then come a table for --result, one row for each way in which the legs or the plan can end, and one for --plan,
-# in a repository of its own with an origin and a stand-in gh. Together, the legs of a plan have every machine and
-# every group.
+# in a repository of its own with an origin, a stand-in gh and a stand-in xtask. The rules of the real xtask have their
+# tests in crates/xtask/src/range_plan.rs. Together, the legs of a plan have every machine and every group. Last comes a
+# table for --whole-pass, one row for each condition of the pass that the merge queue takes.
+# shellcheck disable=SC2016 # The variables in single quotes are those of jq and of the stand-ins.
 set -uo pipefail
 
 root="$(cd "$(dirname "$0")/../.." && pwd)" || exit 1
@@ -439,6 +441,20 @@ expect "the group restarts runs on the planted machines, without conform" "$base
 cargo run --locked --release -p range-test -- --run $tmp/range-dir/run --group restarts --distribution $pair in $work_root;down ;" \
   SEAWALL_INTEGRATION_PART=machines SEAWALL_INTEGRATION_DISTRIBUTIONS=$pair SEAWALL_INTEGRATION_GROUP=restarts \
   STUB_FAIL=version
+# Some cases of the group checks. Without verify-chain, the run writes no record, so it needs no everystate either.
+some_run="cargo run --locked --release -p range-test -- --run $tmp/range-dir/run --group checks --cases"
+expect "a list with the records runs conform" "$base_sha" 0 "check-integration.sh: PASS range" \
+  "${helper_call}up ;${checks_call/"--group checks"/"--group checks --cases build,verify-chain"};$only_after" \
+  SEAWALL_INTEGRATION_PART=machines SEAWALL_INTEGRATION_GROUP=checks SEAWALL_INTEGRATION_CASES=build,verify-chain
+expect "a list without the records runs no conform" "$base_sha" 0 "check-integration.sh: PASS range" \
+  "${helper_call}up ;${build_calls%%;*};$some_run build,setup --built $tmp/range-dir/build.TOKEN in $work_root;down ;" \
+  SEAWALL_INTEGRATION_PART=machines SEAWALL_INTEGRATION_GROUP=checks SEAWALL_INTEGRATION_CASES=build,setup STUB_FAIL=version
+for bad in '' 'build,' 'build setup'; do
+  expect "the cases '$bad' fail setup and call nothing" "$base_sha" 1 "check-integration.sh: FAIL setup" "" \
+    SEAWALL_INTEGRATION_GROUP=checks SEAWALL_INTEGRATION_CASES="$bad"
+done
+expect "cases of another group fail setup and call nothing" "$base_sha" 1 "check-integration.sh: FAIL setup" "" \
+  SEAWALL_INTEGRATION_GROUP=restarts SEAWALL_INTEGRATION_CASES=by-hand
 for bad in '' every checks,restarts; do
   expect "the group '$bad' fails setup and calls nothing" "$base_sha" 1 "check-integration.sh: FAIL setup" "" \
     SEAWALL_INTEGRATION_GROUP="$bad"
@@ -553,14 +569,31 @@ expect "heavy with GIT_DIR set to another repository" "$base_sha" 0 "check-integ
 
 divided=newest-checks,newest-restarts,older-checks,older-restarts,aarch64
 undivided=newest,older,aarch64,domain
-# needs <plan result> <run> <reason> <range result> [<legs> [<domain>]]: the legs are a comma-separated list, or a
-# text that is no list of names when it starts with a colon.
+# The table of the script.
+range_parts="$(sed -n "/^range_parts='/,/'\$/p" "$root/scripts/check-integration.sh" | sed "s/^range_parts='//; s/'\$//")"
+every_part="$(cut -d ' ' -f 1 <<<"$range_parts" | paste -sd , -)"
+if [[ $every_part != build,gateway,*,aarch64,domain ]]; then
+  echo "FAIL: the table of the parts cannot be read: $every_part"
+  exit 1
+fi
+old=0123456789abcdef0123456789abcdef01234567
+# needs <filter> [<run> <reason> [<range result>]]: the needs context of a pull request run of everything, changed by a jq
+# filter. The filter can call pick(<parts>), which gives the outputs of a plan of these parts with the right lists.
 needs() {
-  jq -nc --arg p "$1" --arg run "$2" --arg reason "$3" --arg r "$4" --arg legs "${5-$divided,domain}" \
-    --arg domain "${6-yes}" '
-    (if $legs | startswith(":") then $legs[1:] else ($legs | split(",") | map({leg: .}) | tojson) end) as $list
-    | {plan: {result: $p, outputs: {run: $run, reason: $reason, domain: $domain, legs: $list}},
-       range: {result: $r, outputs: {}}}'
+  jq -nc --arg run "${2-yes}" --arg reason "${3-heavy}" --arg r "${4-success}" --arg table "$range_parts" --arg tree "$old" \
+    --arg divided "$divided" --arg undivided "$undivided" '
+    ($table | split("\n") | map(split(" ") | {part: .[0], cases: .[1:]})) as $all
+    | def legs($names; $cases): $names | split(",") | map({leg: ., cases: (if endswith("-checks") then $cases else "" end)}) | tojson;
+      def pick($some; $legs; $cases): .plan.outputs += {
+        parts: ($some | join(",")), cases: ([$all[] | select(.part | IN($some[])) | .cases[]] | join(",")),
+        left: ([$all[] | select(.part | IN($some[]) | not) | . + {reason: "not read"}] | tojson),
+        domain: (if $some | any(. == "domain") then "yes" else "no" end), whole: "no", legs: legs($legs; $cases)};
+      def left(f): .plan.outputs.left |= (fromjson | f | tojson);
+    {plan: {result: "success", outputs: {run: $run, reason: $reason, tree: $tree}}, range: {result: $r, outputs: {}},
+      passed: {result: "success", outputs: {}}}
+    | pick($all | map(.part); $divided + ",domain"; "") | .plan.outputs.parts = "every"
+    | .plan.outputs.whole = (if $run == "yes" then "yes" else "no" end)
+    | '"$1"
 }
 # result <pass|fail> <name> <needs> [<event>]
 result() {
@@ -568,34 +601,56 @@ result() {
   out="$(cd "$work" && EVENT_NAME="${4-pull_request}" NEEDS="$3" bash scripts/check-integration.sh --result 2>&1)" || rc=$?
   last="check-integration.sh: PASS result"
   [ "$want" = pass ] || last="check-integration.sh: FAIL result"
-  if [ "$([ "$rc" = 0 ] && echo pass || echo fail)" = "$want" ] && [ "$(tail -n 1 <<<"$out")" = "$last" ]; then
+  if [ -n "$3" ] && [ "$([ "$rc" = 0 ] && echo pass || echo fail)" = "$want" ] && [ "$(tail -n 1 <<<"$out")" = "$last" ]; then
     echo "ok: the result of $name is $want"
   else
     echo "FAIL: the result of $name: exit $rc, want $want: $out"
     failures=$((failures + 1))
   fi
 }
-old=0123456789abcdef0123456789abcdef01234567
-result pass "legs that passed" "$(needs success yes heavy success)"
-result pass "legs without the domain range" "$(needs success yes heavy success "$divided" no)" merge_group
-result pass "the undivided legs of a schedule" "$(needs success yes "every leg" success "$undivided")" schedule
-result fail "a list without one leg" "$(needs success yes heavy success "${divided/older-restarts,/},domain")"
-result fail "an empty list of legs" "$(needs success yes heavy success ":[]")"
-result fail "a list of legs that is not JSON" "$(needs success yes heavy success ":newest")"
-result fail "a list without the domain leg that the plan needs" "$(needs success yes heavy success "$divided")"
-result fail "the divided legs for a schedule" "$(needs success yes "every leg" success)" schedule
-result fail "a missing event" "$(needs success yes heavy success)" ""
-result fail "a plan that does not say whether the domain leg runs" "$(needs success yes heavy success "$divided" "")"
-result pass "a light change" "$(needs success no light skipped)"
-result pass "a carried head" "$(needs success no "carried $old" skipped)"
-result fail "a failed leg" "$(needs success yes heavy failure)"
-result fail "a cancelled leg" "$(needs success yes heavy cancelled)"
-result fail "legs that were skipped without a reason" "$(needs success yes heavy skipped)"
-result fail "a plan with an unknown reason to skip" "$(needs success no "carried main" skipped)"
-result fail "a failed plan" "$(needs failure "" "" skipped)"
-result fail "a cancelled plan" "$(needs cancelled no light skipped)"
-result fail "an abandoned leg" "$(needs success yes heavy abandoned)"
-result fail "no plan output" "$(needs success "" "" success)"
+# A plan of three parts, and the one of a change of range/up.sh, which the leg domain cannot read.
+some='pick(["build", "setup", "aarch64"]; "newest-checks,older-checks,aarch64"; "build,setup")'
+no_domain='pick($all | map(.part) - ["domain"]; $divided; "")'
+nothing='pick([]; $divided + ",domain"; "")'
+result pass "legs that passed" "$(needs .)"
+result pass "every leg in the merge queue" "$(needs .)" merge_group
+result pass "the undivided legs of a schedule" "$(needs '.plan.outputs.legs = legs($undivided; "")' yes "every leg")" schedule
+result pass "a selected run" "$(needs "$some")"
+result pass "every part but the domain range" "$(needs "$no_domain")"
+result fail "a selected run in the merge queue" "$(needs "$some")" merge_group
+result fail "a list without one leg" "$(needs '.plan.outputs.legs = legs($divided | sub("older-restarts,"; "") + ",domain"; "")')"
+result fail "a selected run without a leg that it planned" "$(needs "$some | .plan.outputs.legs = legs(\"newest-checks,aarch64\"; \"build,setup\")")"
+result fail "a leg that has fewer cases than the plan" "$(needs "$some | .plan.outputs.legs = legs(\"newest-checks,older-checks,aarch64\"; \"build\")")"
+result fail "an empty list of legs" "$(needs '.plan.outputs.legs = "[]"')"
+result fail "a list of legs that is not JSON" "$(needs '.plan.outputs.legs = "newest"')"
+result fail "a list without the domain leg that the plan needs" "$(needs '.plan.outputs.legs = legs($divided; "")')"
+result fail "the divided legs for a schedule" "$(needs . yes "every leg")" schedule
+result fail "a missing event" "$(needs .)" ""
+result fail "a plan that does not say whether the domain leg runs" "$(needs '.plan.outputs.domain = ""')"
+# The two lists of the plan. The script compares them with its own table, so a case that the plan forgets fails.
+result fail "a case in neither list" "$(needs "$some | left(map(if .part == \"helper\" then .cases -= [\"way-in\"] else . end))")"
+result fail "a case that ran and that the plan does not name" "$(needs "$some | .plan.outputs.cases = \"build\"")"
+result fail "a part in neither list" "$(needs "$some | left(map(select(.part != \"helper\")))")"
+result fail "a part in both lists" "$(needs "$some | left(. + [{part: \"setup\", cases: [\"setup\"], reason: \"x\"}])")"
+result fail "a part without a reason" "$(needs "$some | left(map(if .part == \"helper\" then .reason = \"\" else . end))")"
+result fail "a selected run that calls itself whole" "$(needs "$some | .plan.outputs.whole = \"yes\"")"
+result pass "a light change" "$(needs . no light skipped)"
+result fail "a light change in the merge queue" "$(needs . no light skipped)" merge_group
+result pass "a carried head" "$(needs "$some" no "carried $old" skipped)"
+result pass "a change that no part reads" "$(needs "$nothing" no nothing skipped)"
+result fail "no legs, although the plan picked a part" "$(needs "$some" no nothing skipped)"
+result pass "a whole run of the pull request in the merge queue" "$(needs . no "whole run 7 on $old" skipped)" merge_group
+result fail "a whole run on another tree" "$(needs . no "whole run 7 on ${old/0/1}" skipped)" merge_group
+result fail "a whole run as the reason on a pull request" "$(needs . no "whole run 7 on $old" skipped)"
+result fail "a failed leg" "$(needs . yes heavy failure)"
+result fail "a cancelled leg" "$(needs . yes heavy cancelled)"
+result fail "legs that were skipped without a reason" "$(needs . yes heavy skipped)"
+result fail "a plan with an unknown reason to skip" "$(needs . no "carried main" skipped)"
+result fail "a failed plan" "$(needs '.plan = {result: "failure", outputs: {}} | .passed.result = "skipped"' "" "" skipped)"
+result fail "a cancelled plan" "$(needs '.plan.result = "cancelled"' no light skipped)"
+result fail "an abandoned leg" "$(needs . yes heavy abandoned)"
+result fail "a job passed that did not run" "$(needs '.passed.result = "skipped"')"
+result fail "no plan output" "$(needs '.plan.outputs = {}')"
 result fail "NEEDS that is not JSON" "not json"
 
 # ---------------------------------------------------------------------------------------
@@ -605,7 +660,7 @@ seed="$tmp/seed"
 git init -q -b main "$seed" || exit 1
 mkdir -p "$seed/scripts/lib" "$seed/.github/workflows" "$seed/src"
 cp "$root/scripts/check-integration.sh" "$seed/scripts/check-integration.sh"
-cp "$root/scripts/lib/git-env.sh" "$seed/scripts/lib/git-env.sh"
+cp "$root/scripts/lib/git-env.sh" "$root/scripts/lib/crates.sh" "$seed/scripts/lib/"
 echo "name: integration" >"$seed/.github/workflows/integration.yml"
 seq 1 9 >"$seed/src/a.rs"
 git -C "$seed" add -A && git -C "$seed" commit -qm base || exit 1
@@ -620,7 +675,8 @@ git clone -q "$tmp/plan-origin.git" "$planned" || exit 1
 
 mkdir -p "$tmp/plan-bin"
 # RUN is "<status> <conclusion>" of the run on the old head, none, or error. JOBS is error or a list of
-# "<leg>:<conclusion>".
+# "<leg>:<conclusion>". PASSED is the name of the job passed of that run. QUEUE is yes, no, error or text: the rules of
+# main.
 cat >"$tmp/plan-bin/gh" <<'STAND_IN'
 #!/usr/bin/env bash
 echo "$*" >>"$GH_LOG"
@@ -635,14 +691,47 @@ case "$2" in
     ;;
   "repos/o/real/actions/runs/7/jobs?filter=latest&per_page=100")
     [ "$JOBS" != error ] || { echo "HTTP 500" >&2; exit 1; }
-    jq -n --arg jobs "$JOBS" '[$jobs | split(" ")[] | split(":")
-      | {name: "range (\(.[0]))", status: "completed", conclusion: .[1]}] + [{name: "integration", conclusion: "success"}]
+    jq -n --arg jobs "$JOBS" --arg passed "$PASSED" '[$jobs | split(" ")[] | split(":")
+      | {name: "range (\(.[0]))", status: "completed", conclusion: .[1]}] + [{name: "integration", conclusion: "success"},
+        {name: $passed, conclusion: "success"}]
       | {total_count: length, jobs: .}'
+    ;;
+  "repos/o/real/rules/branches/main?per_page=100")
+    case "$QUEUE" in
+      yes) echo '[{"type":"required_status_checks"},{"type":"merge_queue"}]' ;;
+      no) echo '[{"type":"required_status_checks"}]' ;;
+      text) echo '{"message":"merge_queue"}' ;;
+      *) echo "HTTP 500" >&2; exit 1 ;;
+    esac
     ;;
   *) echo "stand-in gh: unexpected call: $*" >&2; exit 1 ;;
 esac
 STAND_IN
-chmod +x "$tmp/plan-bin/gh"
+# The stand-in xtask. PICKED is the list of the parts that it picks, every, or a word for a broken program: fails, cut
+# (no last line), short (a part is missing) or unknown (a part that the script does not know). TOKEN_SEEN is made when
+# the program could read the token.
+cat >"$tmp/plan-bin/cargo" <<'STAND_IN'
+#!/usr/bin/env bash
+[ -z "${GH_TOKEN:-}" ] || : >"$TOKEN_SEEN"
+if [ "$1" = metadata ]; then
+  echo '{"workspace_root":"/r","packages":[]}'
+  exit 0
+fi
+[[ "$*" == "run --locked -q -p xtask -- range-plan "* ]] || { echo "stand-in cargo: unexpected call: $*" >&2; exit 1; }
+echo asked >>"$GH_LOG"
+[ "$PICKED" != fails ] || exit 1
+if [ "$PICKED" = every ]; then
+  echo "everything: x changed"
+else
+  for part in build gateway setup feed-service helper restarts aarch64; do
+    [ "$PICKED:$part" != short:helper ] || continue
+    if [[ ",$PICKED," == *",$part,"* ]]; then echo "run $part: x changed"; else echo "leave $part: not read"; fi
+  done
+  [ "$PICKED" != unknown ] || echo "leave new-part: not read"
+fi
+[ "$PICKED" = cut ] || echo "range plan complete"
+STAND_IN
+chmod +x "$tmp/plan-bin/gh" "$tmp/plan-bin/cargo"
 
 # commit_on <start> <file>...: a commit that adds a line to each file, and its sha.
 commit_on() {
@@ -657,21 +746,33 @@ commit_on() {
   git -C "$planned" rev-parse HEAD
 }
 # plan <name> <want run> <want reason> <want legs> <head> [<env assignment> ...]: the event is a push to a pull
-# request on main_2 unless an assignment says otherwise. The checkout is the head.
+# request on main_2 unless an assignment says otherwise. The checkout is the head. The parts that must be picked are
+# in $want_parts, which is every part of the wanted legs unless a row sets it.
 all_passed="newest-checks:success newest-restarts:success older-checks:success older-restarts:success aarch64:success domain:success"
+want_parts=""
 plan() {
-  local name=$1 want head=$5 out rc=0
-  want="$(printf 'run=%s\nreason=%s\ndomain=%s\nlegs=%s' "$2" "$3" "$([[ ,$4, == *,domain,* ]] && echo yes || echo no)" "$4")"
+  local name=$1 want head=$5 out rc=0 parts=$want_parts whole=no text
+  if [ -z "$parts" ]; then
+    parts=every
+    [[ ,$4, == *,domain,* ]] || parts=${every_part%,domain}
+  fi
+  [ "$2 $parts" != "yes every" ] || whole=yes
+  want="$(printf 'run=%s\nreason=%s\ndomain=%s\nparts=%s\ntree=%s\nwhole=%s\nlegs=%s' "$2" "$3" \
+    "$([[ ,$parts, == *,domain,* || $parts == every ]] && echo yes || echo no)" "${parts#none}" \
+    "$(git -C "$planned" rev-parse "$head^{tree}")" "$whole" "$4")"
+  want_parts=""
   shift 5
   : >"$tmp/gh.log"
   git -C "$planned" checkout -q --detach "$head" || exit 1
-  out="$(cd "$planned" && env PATH="$tmp/plan-bin:$PATH" GH_LOG="$tmp/gh.log" GH_REPO=o/real GH_TOKEN=x \
+  out="$(cd "$planned" && env PATH="$tmp/plan-bin:$PATH" GH_LOG="$tmp/gh.log" GH_REPO=o/real GH_TOKEN=x TOKEN_SEEN="$tmp/token" \
     EVENT_NAME=pull_request BASE_REF=main BASE_SHA="$main_2" HEAD_SHA="$head" BEFORE_SHA="$before" \
-    RUN="completed success" JOBS="$all_passed" "$@" bash scripts/check-integration.sh --plan 2>"$tmp/plan.err")" || rc=$?
+    RUN="completed success" JOBS="$all_passed" PASSED="every case passed on $old" QUEUE=yes PICKED=every "$@" \
+    bash scripts/check-integration.sh --plan 2>"$tmp/plan.err")" || rc=$?
   sed -n 's/^legs=//p' <<<"$out" >"$tmp/legs"
-  # The legs by name. whole_range reads the rest of each entry.
-  out="$(sed -n '/^legs=/!p' <<<"$out"
-    printf 'legs=%s' "$(sed -n 's/^legs=//p' <<<"$out" | jq -r 'map(.leg) | join(",")' 2>/dev/null)")"
+  text=$out
+  # The legs by name. whole_range reads the rest of each entry. --result judges the lists.
+  out="$(grep -vE '^(cases|left|legs)=' <<<"$text"
+    printf 'legs=%s' "$(jq -r 'map(.leg) | join(",")' "$tmp/legs" 2>/dev/null)")"
   if [ "$rc" = 0 ] && [ "$out" = "$want" ]; then
     echo "ok: the plan of $name"
   else
@@ -680,6 +781,12 @@ plan() {
     sed 's/^/  | /' "$tmp/plan.err"
     failures=$((failures + 1))
   fi
+  # What --plan prints, --result takes, with the same event.
+  result pass "the plan of $name" "$(jq -nR --arg text "$text" '($text | split("\n")
+      | map(capture("^(?<key>[a-z]+)=(?<value>.*)$")) | from_entries) as $out
+    | {plan: {result: "success", outputs: $out}, range: {result: (if $out.run == "yes" then "success" else "skipped" end)},
+       passed: {result: "success"}}')" "$(printf '%s\n' "$@" | sed -n 's/^EVENT_NAME=//p' | grep . || echo pull_request)" >"$tmp/result"
+  grep -v '^ok: ' "$tmp/result"
 }
 every=$divided,domain
 before="$(commit_on "$main_1" src/new.rs)"
@@ -693,7 +800,15 @@ plan "a gh error on the jobs" yes heavy "$every" "$head" JOBS=error
 plan "an old run without a leg that the new head needs" yes heavy "$every" "$head" JOBS="${all_passed/ domain:success/}"
 plan "an old run in which one group of one pair did not pass" yes heavy "$every" "$head" \
   JOBS="${all_passed/older-restarts:success/older-restarts:failure}"
-plan "an old run that was light" yes heavy "$every" "$head" JOBS="${all_passed//success/skipped}"
+plan "an old run that was light" yes heavy "$every" "$head" JOBS="${all_passed//success/skipped}" PASSED="no range: light"
+# The parts of the old run. A run of fewer parts can have the same legs.
+checks_and_domain=newest-checks,older-checks,domain
+want_parts=build,setup,domain
+plan "an old run with more parts" no "carried $before" "$checks_and_domain" "$head" PICKED=build,setup \
+  PASSED="parts build,setup,aarch64,domain passed on $old"
+want_parts=build,setup,domain
+plan "an old run with fewer parts" yes heavy "$checks_and_domain" "$head" PICKED=build,setup \
+  PASSED="parts build,feed-service,domain passed on $old"
 plan "a pull request on another base than main" yes heavy "$every" "$head" BASE_REF=other
 plan "the merge queue" yes heavy "$every" "$head" EVENT_NAME=merge_group
 plan "an old head that cannot be fetched" yes heavy "$every" "$head" BEFORE_SHA=1234567890abcdef1234567890abcdef12345678
@@ -749,11 +864,38 @@ whole_range() {
     failures=$((failures + 1))
   fi
 }
+plan "the legs of a pull request" yes heavy "$every" "$head"
 whole_range pull_request "checks restarts" 60
 plan "a schedule" yes "every leg, for the event schedule" "$undivided" "$main_2" EVENT_NAME=schedule BASE_SHA= HEAD_SHA= BEFORE_SHA=
 whole_range schedule every 90
 plan "a light change" no light "$every" "$(commit_on "$main_2" docs/a.txt README.md)" BEFORE_SHA=
-plan "a light change in the merge queue" no light "$every" "$(commit_on "$main_2" README.md)" EVENT_NAME=merge_group
+plan "a light change in the merge queue" yes heavy "$every" "$(commit_on "$main_2" README.md)" EVENT_NAME=merge_group
+want_parts=build,feed-service
+plan "docs/install.md, which a case reads" yes heavy newest-checks,older-checks "$(commit_on "$main_2" docs/install.md)" \
+  BEFORE_SHA= PICKED=build,feed-service
+want_parts=none
+plan "a change that no part reads" no nothing "$every" "$(commit_on "$main_2" scripts/x.sh)" BEFORE_SHA= PICKED=none
+if [ -e "$tmp/token" ]; then
+  echo "FAIL: the program that picks the parts got the token"
+  failures=$((failures + 1))
+fi
+for broken in fails cut short unknown; do
+  plan "a program that picks the parts and is broken: $broken" yes heavy "$divided" \
+    "$(commit_on "$main_2" scripts/x.sh)" BEFORE_SHA= PICKED="$broken"
+done
+# Without the merge queue, nothing runs what a pull request leaves out.
+for queue in no error text; do
+  plan "a rebase when the answer about the merge queue is $queue" yes heavy "$every" "$(commit_on "$main_2" scripts/x.sh)" \
+    QUEUE="$queue" PICKED=build
+done
+# The program is built from the change, so it does not judge a change of its own rules.
+for file in crates/xtask/src/a.rs Cargo.toml rust-toolchain.toml .cargo/config.toml; do
+  plan "a change of $file" yes heavy "$every" "$(commit_on "$main_2" "$file")" BEFORE_SHA= PICKED=build
+  if grep -qx asked "$tmp/gh.log"; then
+    echo "FAIL: a change of $file asked the program that it changes"
+    failures=$((failures + 1))
+  fi
+done
 plan "a base that is missing" yes heavy "$every" "$(commit_on "$main_2" scripts/x.sh)" BASE_SHA= BEFORE_SHA=
 # The files of the repository that the domain suite opens when it runs: its scripts and the verifier of the record.
 suite_files="$(sed -n 's/.*repo\.join("\([^"]*\)").*/\1/p' "$root/crates/range-test/src/domain/mod.rs")"
@@ -767,6 +909,73 @@ done
 for file in scripts/check.sh range/up.sh specs/a.tla crates/executor/src/a.rs; do
   plan "a change of $file, which the domain range cannot read" yes heavy "$divided" "$(commit_on "$main_2" "$file")" BEFORE_SHA=
 done
+
+# ---------------------------------------------------------------------------------------
+# --whole-pass: the pass of the pull request for the merge queue. The stand-in gh gives the files of $tmp/pass.
+mkdir -p "$tmp/pass" "$tmp/pass-bin"
+cat >"$tmp/pass-bin/gh" <<'STAND_IN'
+#!/usr/bin/env bash
+case "$2" in
+  repos/o/real/git/ref/pull/12/head) file=head ;;
+  "repos/o/real/actions/workflows/$WORKFLOW/runs?head_sha=$old&event=pull_request&per_page=100") file=runs ;;
+  "repos/o/real/actions/runs/7/jobs?filter=latest&per_page=100") file=jobs ;;
+  *) echo "stand-in gh: unexpected call: $*" >&2; exit 1 ;;
+esac
+jq -e 'if . == "error" then error else . end' "$PASS/$file"
+STAND_IN
+chmod +x "$tmp/pass-bin/gh"
+queue_tree="$(git -C "$planned" rev-parse 'HEAD^{tree}')"
+# whole_pass <pass|none> <name> <workflow> [<filter> [<branch>]]: the filter changes {head, runs, jobs}, which else are
+# those of a pass. .run and .jobs are short for the one run and the list of the jobs.
+whole_pass() {
+  local want=$1 name="$2, $3" out rc=0 file kind="every case passed on" expected=""
+  [ "$3" != ci.yml ] || kind="every step passed on"
+  jq -nc --arg old "$old" --arg tree "$queue_tree" --arg kind "$kind" --arg workflow "$3" '
+    def ago($seconds): now - $seconds | floor | todate;
+    def job($name; $end): {name: $name, conclusion: $end};
+    {head: {object: {sha: $old}}, jobs: [job($kind + " " + $tree; "success"), job("check"; "success"), job("range (domain)"; "success")],
+     run: {id: 7, path: ".github/workflows/\($workflow)", head_sha: $old, event: "pull_request", status: "completed",
+       conclusion: "success", created_at: ago(86000), run_started_at: ago(4000)}, more: [], hidden: 0}
+    | '"${4:-.}"' | . as $all | {head, runs: ([.run] + .more | {total_count: length, workflow_runs: .}),
+      jobs: (if .jobs == "error" then "error" else {total_count: (.jobs | length + $all.hidden), jobs: .jobs} end)}' >"$tmp/pass/all" || { echo "FAIL: the row $name has a wrong filter"; failures=$((failures + 1)); return; }
+  for file in head runs jobs; do jq ".$file" "$tmp/pass/all" >"$tmp/pass/$file"; done
+  out="$(cd "$planned" && env PATH="$tmp/pass-bin:$PATH" PASS="$tmp/pass" WORKFLOW="$3" old="$old" GH_REPO=o/real GH_TOKEN=x \
+    QUEUE_REF="${5-refs/heads/gh-readonly-queue/main/pr-12-$old}" \
+    bash scripts/check-integration.sh --whole-pass "$3" 2>"$tmp/pass/err")" || rc=$?
+  [ "$want" != pass ] || expected="whole run 7 on $queue_tree"
+  if [ "$out" = "$expected" ] && [ "$([ "$rc" = 0 ] && echo pass || echo none)" = "$want" ] &&
+    { [ "$want" = pass ] || grep -q '^check-integration.sh: no whole pass: ' "$tmp/pass/err"; }; then
+    echo "ok: the whole pass of $name is $want"
+  else
+    echo "FAIL: the whole pass of $name: exit $rc, want $want, got '$out': $(cat "$tmp/pass/err")"
+    failures=$((failures + 1))
+  fi
+}
+for workflow in integration.yml ci.yml; do
+  whole_pass pass "a whole run on the same tree" "$workflow"
+  whole_pass none "a whole run on another tree" "$workflow" '.jobs[0].name |= sub("[0-9a-f]{40}$"; $old)'
+  whole_pass none "a run of 24 hours ago with a new attempt" "$workflow" '.run.created_at = ago(86400)'
+  whole_pass none "a newer run that has not ended" "$workflow" \
+    '.more = [.run + {id: 8, status: "in_progress", conclusion: null, run_started_at: ago(10)}]'
+  whole_pass none "two newest runs" "$workflow" '.more = [.run + {id: 8}]'
+  whole_pass none "a list that lacks a job" "$workflow" '.hidden = 1'
+  whole_pass none "a run without the named job" "$workflow" '.jobs |= .[1:]'
+  whole_pass none "a named job that did not pass" "$workflow" '.jobs[0].conclusion = "failure"'
+  whole_pass none "two named jobs" "$workflow" '.jobs += [job($kind + " " + $old; "success")]'
+  whole_pass none "a head that cannot be read" "$workflow" '.head = "error"'
+  whole_pass none "runs that cannot be read" "$workflow" '.run = "error"'
+  whole_pass none "jobs that cannot be read" "$workflow" '.jobs = "error"'
+  whole_pass none "a branch that is not of the queue" "$workflow" . refs/heads/main
+done
+whole_pass none "a failed run" integration.yml '.run.conclusion = "failure"'
+for name in "parts build,gateway passed on" "no range: light" "no range: carried"; do
+  whole_pass none "a run with the job '$name'" integration.yml ".jobs[0].name = \"$name \" + \$tree"
+done
+# No merge waits for the macOS jobs, so the end of the run does not count.
+whole_pass pass "a run whose macOS job waits" ci.yml '.run += {status: "queued", conclusion: null}'
+whole_pass pass "a run whose macOS job was cancelled" ci.yml '.run.conclusion = "cancelled"'
+whole_pass none "a run whose job check failed" ci.yml '.jobs[1].conclusion = "failure"'
+whole_pass none "a workflow without a rule" other.yml
 
 if [ "$failures" -ne 0 ]; then
   echo "test_check_integration.sh: $failures case(s) failed"

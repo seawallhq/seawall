@@ -216,7 +216,30 @@ has "integration.yml" "$integration" \
   "  cancel-in-progress: \${{ github.event_name == 'pull_request' || github.event_name == 'merge_group' }}"
 judge="$(job "$integration" integration)"
 has "integration.yml, integration" "$judge" "    if: always()"
-has "integration.yml, integration" "$judge" "    needs: [plan, range]"
+has "integration.yml, integration" "$judge" "    needs: [plan, range, passed]"
+# The name of the job passed is what the merge queue and scripts/merge.sh take for a pass, so it needs the legs.
+passed="$(job "$integration" passed)"
+has "integration.yml, passed" "$passed" "    needs: [plan, range]"
+[ "$(sed -n '/^    if: >-$/,/^    needs:/p' <<<"$passed" | sed '1d;$d' | tr -s ' ' | tr -d '\n')" = \
+  " always() && needs.plan.result == 'success' && (needs.range.result == 'success' || needs.range.result == 'skipped' && needs.plan.outputs.run == 'no')" ] ||
+  fail "integration.yml, passed: it can run without the legs"
+want="$(printf 'permissions: %s\n' "contents: read" "contents: read actions: read")"
+[ "$(permissions "$integration")" = "$want" ] || fail "integration.yml has other permissions: $(permissions "$integration")"
+# Only the merge queue takes a pass, and only a whole run of a pull request offers one.
+has "integration.yml, plan" "$(job "$integration" plan)" "          QUEUE_REF: \${{ github.event_name == 'merge_group' && github.ref || '' }}"
+check="$(job "$ci" check)"
+[ "$(after "$check" "Look for the pass of the pull request" | tr -d ' ')" = "id:pass" ] ||
+  fail "ci.yml, check has no step pass"
+[ "$(grep -A2 -- "- name: Look for the pass of the pull request" <<<"$check" | tail -n 1)" = \
+  "        if: github.event_name == 'merge_group'" ] || fail "ci.yml looks for a pass outside the merge queue"
+# Without a pass, no step is left out. Every step after the two first ones has the condition, or is the last one,
+# which runs on a pull request only.
+steps="$(grep -cE '^      - ' <<<"$check")"
+[ "$(grep -cxF "        if: steps.pass.outputs.run == ''" <<<"$check")" = "$((steps - 3))" ] ||
+  fail "ci.yml, check has a step with another condition than the pass"
+whole="$(job "$ci" whole)"
+has "ci.yml, whole" "$whole" "    needs: check"
+has "ci.yml, whole" "$whole" "    if: github.event_name == 'pull_request' && needs.check.outputs.every == 'yes'"
 has "release.yml, daily" "$(job "$release" daily)" "    uses: ./.github/workflows/daily.yml"
 for name in build build-macos; do
   text="$(job "$release" "$name")"

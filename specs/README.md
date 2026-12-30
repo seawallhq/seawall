@@ -1,6 +1,6 @@
 # specs
 
-This folder holds TLA+ models of the parts of Seawall whose correctness depends on the order of events. A model checker tries every order and every failure point of a small model. Unit tests and single range runs do not. `scripts/check.sh` checks the models when a file of this folder changed, and the merge queue checks them each time. The integration job checks a real range run against all three. It checks the record of the fix range test against FixFlow and Record. It checks the helper calls of the `signed-plans` range case against SignedPlans.
+This folder holds TLA+ models of the parts of Seawall whose correctness depends on the order of events. A model checker tries every order and every failure point of a small model. Unit tests and single range runs do not. `scripts/check.sh` checks the models when a file of this folder changed. Before a change gets to `main`, the models must pass on its exact files. When the integration check runs the fix cases, it also checks that run against all three. FixFlow and Record check the record of the fix range test, and SignedPlans checks the helper calls of the `signed-plans` range case.
 
 The models follow the code and the design. When the model checker finds that the code and the design disagree, the finding goes to a follow-up task. The model keeps the behavior of the code and names the finding under "Model findings" below.
 

@@ -33,6 +33,7 @@ const USAGE: &str = "usage: xtask helper-build [--target <triple>] [--check-rele
        xtask helper-test --target <triple>
        xtask web-build [--check]
        xtask check-plan <file of the crates> <file of the changed files>
+       xtask range-plan <file of the crates> <file of the changed files>
        xtask test-run <ledger> <refuse|skip> [--only <file>] <test binary> [<argument of the test binary>...]
        xtask test-lines <base>
        xtask cli-build --target <triple> [--release <name>]
@@ -86,7 +87,9 @@ enum Cmd {
     HelperTest {
         target: Target,
     },
-    CheckPlan {
+    Plan {
+        /// `range-plan` instead of `check-plan`.
+        range: bool,
         crates: PathBuf,
         files: PathBuf,
     },
@@ -134,11 +137,12 @@ fn parse_args(args: &[String]) -> Result<Cmd, String> {
             };
         }
         "cli-build" | "cli-check" => return parse_cli_args(sub, rest),
-        "check-plan" => {
+        "check-plan" | "range-plan" => {
             let [crates, files] = paths_only(rest)?[..] else {
-                return Err("check-plan needs two files".to_string());
+                return Err(format!("{sub} needs two files"));
             };
-            return Ok(Cmd::CheckPlan {
+            return Ok(Cmd::Plan {
+                range: sub == "range-plan",
                 crates: crates.into(),
                 files: files.into(),
             });
@@ -960,7 +964,7 @@ fn copy_mode(from: &Path, to: &Path) -> Result<(), Failure> {
 /// The inputs below `crates/xtask`, as this program was compiled from them. The build settings,
 /// such as `SCHEME`, are part of the program, and a run can wait for the lock long after cargo
 /// compiled it.
-const SOURCES: [(&str, &[u8]); 12] = [
+const SOURCES: [(&str, &[u8]); 13] = [
     ("crates/xtask/Cargo.toml", include_bytes!("../Cargo.toml")),
     (NO_COMMENT_LD, include_bytes!("../no-comment.ld")),
     (
@@ -972,6 +976,10 @@ const SOURCES: [(&str, &[u8]); 12] = [
     ("crates/xtask/src/inputs.rs", include_bytes!("inputs.rs")),
     ("crates/xtask/src/lib.rs", include_bytes!("lib.rs")),
     ("crates/xtask/src/main.rs", include_bytes!("main.rs")),
+    (
+        "crates/xtask/src/range_plan.rs",
+        include_bytes!("range_plan.rs"),
+    ),
     (
         "crates/xtask/src/test_lines.rs",
         include_bytes!("test_lines.rs"),
@@ -1177,8 +1185,16 @@ fn main() -> ExitCode {
             check_release,
         }) => helper_build(target, check_release),
         Ok(Cmd::HelperTest { target }) => helper_test(target),
-        Ok(Cmd::CheckPlan { crates, files }) => {
-            match xtask::check_plan::check_plan(&crates, &files) {
+        Ok(Cmd::Plan {
+            range,
+            crates,
+            files,
+        }) => {
+            let plan = match range {
+                true => xtask::range_plan::range_plan,
+                false => xtask::check_plan::check_plan,
+            };
+            match plan(&crates, &files) {
                 Ok(plan) => {
                     print!("{plan}");
                     Ok(())

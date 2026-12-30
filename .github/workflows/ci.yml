@@ -1,7 +1,8 @@
 # ci: runs scripts/check.sh (build, unit tests and lint) on every pull request and in the merge queue. On a pull
 # request, the script runs only what the change can affect (SEAWALL_CHECK_SELECT), and in the merge queue it runs
-# every test. On each push to main it only compiles (see below). The workflow also builds the static helper on
-# Linux and on macOS and compares the two.
+# every test. The one exception: when the pull request ran every step on exactly the same tree less than 24 hours ago
+# and passed, the queue takes that pass (scripts/check-integration.sh --whole-pass). On each push to main it only
+# compiles (see below). The workflow also builds the static helper on Linux and on macOS and compares the two.
 #
 # daily.yml calls this workflow every day and for a release, with the input without-macos. The two jobs that need
 # or compare a macOS build then do not run: a missing macOS machine is normal, and a called workflow has one result
@@ -31,6 +32,9 @@
 # at a pinned version first, so that CI uses the same versions as a laptop whatever the image ships. One
 # step then checks that the npm registry signed the packages of the page. Then the job calls the script, so
 # every check of the script also runs on a laptop.
+#
+# The job "whole" does nothing but carry a name, "every step passed on <tree>". It runs after a pull request run in which
+# the script left nothing out, and the merge queue looks for it.
 #
 # On a pull request, a last step shows the lines of tests and of the product before and after the change,
 # as a job summary and a notice. It is information only and never fails the job.
@@ -80,6 +84,10 @@ jobs:
     runs-on: ubuntu-26.04
     # A cold Rust build with no cache, plus the tool installs. A cold sccache cache only adds its writes.
     timeout-minutes: 45
+    outputs:
+      # yes when scripts/check.sh ran every step and passed, and the tree that it checked.
+      every: ${{ steps.check.outputs.every }}
+      tree: ${{ steps.check.outputs.tree }}
     env:
       RUSTUP_VERSION: 1.29.3
       RUSTUP_SHA256: b1c8cb14e30889e7e2999e6b69e62d9e9b9ffc0f4df8180564d306d9680e6c55
@@ -109,10 +117,26 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
+      # The later steps run only without a pass. The job itself then still succeeds, because it is a required check, and
+      # scripts/merge.sh reads it on the merge commit.
+      - name: Look for the pass of the pull request
+        id: pass
+        if: github.event_name == 'merge_group'
+        env:
+          QUEUE_REF: ${{ github.ref }}
+          GH_REPO: ${{ github.repository }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if run="$(scripts/check-integration.sh --whole-pass ci.yml)"; then
+            echo "scripts/check.sh does not run, its pass is the $run" | tee -a "$GITHUB_STEP_SUMMARY"
+            echo "run=$run" >> "$GITHUB_OUTPUT"
+          fi
+
       # cc and libc6-dev link the Rust build.
       # These are packages of the image's distribution, not version pins. When the image has them, the
       # step installs nothing.
       - name: Install system packages
+        if: steps.pass.outputs.run == ''
         run: |
           packages=()
           command -v cc >/dev/null 2>&1 || packages+=(build-essential)
@@ -124,10 +148,12 @@ jobs:
           fi
 
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        if: steps.pass.outputs.run == ''
         with:
           python-version: 3.15.3
 
       - name: Install Rust
+        if: steps.pass.outputs.run == ''
         run: |
           dir="${RUNNER_TEMP}/rustup"
           mkdir -p "$dir"
@@ -142,6 +168,7 @@ jobs:
           "${HOME}/.cargo/bin/rustc" --version
 
       - name: Install cargo-deny
+        if: steps.pass.outputs.run == ''
         run: |
           dir="${RUNNER_TEMP}/cargo-deny"
           name="cargo-deny-${CARGO_DENY_VERSION}-x86_64-unknown-linux-musl"
@@ -154,6 +181,7 @@ jobs:
           "$dir/$name/cargo-deny" --version
 
       - name: Install gitleaks
+        if: steps.pass.outputs.run == ''
         run: |
           dir="${RUNNER_TEMP}/gitleaks"
           archive="gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
@@ -166,6 +194,7 @@ jobs:
           "$dir/gitleaks" version
 
       - name: Install shellcheck
+        if: steps.pass.outputs.run == ''
         run: |
           dir="${RUNNER_TEMP}/shellcheck"
           archive="shellcheck-v${SHELLCHECK_VERSION}.linux.x86_64.tar.gz"
@@ -178,6 +207,7 @@ jobs:
           "$dir/shellcheck-v${SHELLCHECK_VERSION}/shellcheck" --version
 
       - name: Install jq
+        if: steps.pass.outputs.run == ''
         run: |
           dir="${RUNNER_TEMP}/jq"
           mkdir -p "$dir"
@@ -193,6 +223,7 @@ jobs:
       # publishes: gh api repos/mattzcarey/everystate/releases/tags/v0.4.14
       #   --jq '.assets[] | select(.name=="everystate-linux-x64.tar.gz") | .digest'
       - name: Install everystate
+        if: steps.pass.outputs.run == ''
         run: |
           dir="${RUNNER_TEMP}/everystate"
           archive="everystate-linux-x64.tar.gz"
@@ -206,6 +237,7 @@ jobs:
 
       # Builds and tests the page of web/ in the step web of scripts/check.sh.
       - name: Install Node.js
+        if: steps.pass.outputs.run == ''
         run: |
           dir="${RUNNER_TEMP}/node"
           name="node-v${NODE_VERSION}-linux-x64"
@@ -220,6 +252,7 @@ jobs:
       # https://ziglang.org/download/community-mirrors/. That page asks for a random order, which spreads the
       # load, and for the parameter "source". Every source must deliver the bytes of ZIG_SHA256.
       - name: Install zig
+        if: steps.pass.outputs.run == ''
         run: |
           dir="${RUNNER_TEMP}/zig"
           name="zig-x86_64-linux-${ZIG_VERSION}"
@@ -243,6 +276,7 @@ jobs:
       # Puts sccache on PATH and exports ACTIONS_RESULTS_URL and ACTIONS_RUNTIME_TOKEN, which the GHA
       # backend of sccache needs and which a run: step does not get by itself.
       - name: Install sccache
+        if: steps.pass.outputs.run == ''
         uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
         with:
           version: v0.21.0
@@ -250,6 +284,7 @@ jobs:
       # The lock file already pins the SHA-512 of each package. This checks that the registry signed each
       # one, before scripts/check.sh runs any of them. The install runs no script of a package.
       - name: Check the signatures of the npm packages
+        if: steps.pass.outputs.run == ''
         working-directory: web
         run: |
           npm ci --ignore-scripts --no-audit --no-fund
@@ -261,6 +296,8 @@ jobs:
       # Only this step and the next one use sccache, so the install steps never call it.
       # SCCACHE_IGNORE_SERVER_IO_ERROR=1 compiles locally when the sccache server cannot start or answer.
       - name: Run scripts/check.sh
+        id: check
+        if: steps.pass.outputs.run == ''
         env:
           SCCACHE_GHA_ENABLED: "true"
           RUSTC_WRAPPER: sccache
@@ -293,6 +330,9 @@ jobs:
               exit 1
               ;;
           esac
+          if [ "$(tail -n 2 "$log" | head -n 1)" = "check.sh: every step ran" ]; then
+            printf 'every=yes\ntree=%s\n' "$(git rev-parse 'HEAD^{tree}')" >> "$GITHUB_OUTPUT"
+          fi
 
       # Information only. The checkout of a pull request is its merge commit, so HEAD^1 is the base. The
       # environment is the one of the check step, so cargo builds nothing again.
@@ -310,6 +350,16 @@ jobs:
           printf '%s\n' "$table" >> "$GITHUB_STEP_SUMMARY"
           notice="$(printf '%s\n' "$table" | awk -F ' *[|] *' 'NR > 2 { printf "%s%s: %s to %s (%s)", sep, $2, $3, $4, $5; sep = ", " }')"
           echo "::notice title=Lines of tests and of the product::$notice"
+
+  # Its name tells the merge queue that every step of scripts/check.sh passed on this tree.
+  whole:
+    name: every step passed on ${{ needs.check.outputs.tree }}
+    needs: check
+    if: github.event_name == 'pull_request' && needs.check.outputs.every == 'yes'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    steps:
+      - run: echo "scripts/check.sh left nothing out"
 
   helper-build:
     name: helper-build (linux)

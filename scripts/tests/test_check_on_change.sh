@@ -79,6 +79,11 @@ check() {
     printf '%s\n' "$out" | sed 's/^/  | /'
     failures=$((failures + 1))
   fi
+  # The merge queue would take a pass with this line for a run of every step.
+  if [[ "$got" =~ ^(reused|left-out|COMPILED.*)$ ]] && grep -q "every step ran" <<<"$out"; then
+    echo "FAIL check on change ($name): it says that every step ran"
+    failures=$((failures + 1))
+  fi
   git reset -q --hard refs/remotes/origin/main 2>/dev/null || git reset -q --hard "$base" || exit 1
   git clean -qfd
 }

@@ -47,6 +47,7 @@ git -C "$work" push -q origin main || exit 1
 #                 failure, cancelled, busy (not finished), none or fail. Each read takes the first line, and the
 #                 last line stays. Without the file, the run passed.
 #   head_run      failure or cancelled: how the run of integration.yml on the head ends after gh pr merge
+#   selected      with this file, the run on the head left out range cases
 #   disable_auto  fail: gh pr merge --disable-auto fails
 # Every call goes to GH_STATE/log.
 bin="$tmp/bin"
@@ -172,8 +173,11 @@ case "$1 $2" in
     ;;
   # The jobs of a cancelled run: its job integration fails, and no leg does.
   "api repos/o/real/actions/runs/1/jobs?"*)
-    echo '{"total_count":2,"jobs":[{"name":"range (newest)","status":"completed","conclusion":"cancelled"},
-      {"name":"integration","status":"completed","conclusion":"failure"}]}'
+    whole="every case passed on aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    [ ! -f "$GH_STATE/selected" ] || whole=passed
+    echo '{"total_count":3,"jobs":[{"name":"range (newest)","status":"completed","conclusion":"cancelled"},
+      {"name":"integration","status":"completed","conclusion":"failure"},
+      {"name":"'"$whole"'","status":"completed","conclusion":"success"}]}'
     ;;
   "api repos/o/real/actions/runs/3/jobs?"*)
     echo '{"total_count":1,"jobs":[{"name":"integration","status":"in_progress","conclusion":null}]}'
@@ -285,6 +289,23 @@ run 0 "no queue" 1
 }
 logged "no queue" yes "^pr merge 1 --squash --match-head-commit $head --delete-branch=false$"
 logged "no queue" no "isInMergeQueue"
+
+# A run that left out range cases counts only with a queue, which runs every case itself.
+for args in 1 "--dry-run 1"; do
+  start_case
+  echo no >"$state/queue"
+  : >"$state/selected"
+  # shellcheck disable=SC2086 # two arguments
+  run 1 "no queue, a selected run, $args" $args
+  has "no queue, a selected run, $args" "main has no merge queue, and the integration run 1 on $head does not count"
+  logged "no queue, a selected run, $args" no "^pr merge"
+done
+start_case
+echo yes >"$state/queue"
+: >"$state/selected"
+printf 'merged\n' >"$state/polls"
+merged_as same
+run 0 "queue, a selected run" 1
 
 start_case
 echo yes >"$state/queue"

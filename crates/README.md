@@ -41,6 +41,6 @@ Run every test of the workspace from the repository root:
 cargo test --workspace --locked
 ```
 
-`scripts/check.sh` builds every test of this command, with `cargo fmt` and `cargo clippy` before it. By default, it runs only the tests that your change can affect ([xtask](xtask/README.md#check-plan)). [xtask](xtask/README.md#test-run) makes sure that no test runs twice.
+`scripts/check.sh` builds every test of this command, with `cargo fmt` and `cargo clippy` before it. By default, it runs only the tests that your change can affect ([xtask](xtask/README.md#check-plan)). `SEAWALL_CHECK_SELECT=false` runs all of them. [xtask](xtask/README.md#test-run) makes sure that no test runs twice.
 
 Its step `test-faults` runs clippy on `gateway` with the feature `test-faults`, and the tests that only this build has. Its step `test-ranges` then builds `domain`, `https`, `lookup`, `gateway`, `cli` and `range-stubs` with the feature `test-ranges`. It runs clippy on them and the tests that only this build has.
