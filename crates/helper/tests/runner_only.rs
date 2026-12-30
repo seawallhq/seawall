@@ -37,7 +37,7 @@ const GUARDED_IN_HELPER: [&str; 2] = ["run", "inspect"];
 
 /// The methods of `Target` and the functions of `run` that start a program or read a fact. They are
 /// guarded in the helper after a `::`, and after a `.` when a call follows.
-const STARTERS: [&str; 8] = [
+const STARTERS: [&str; 10] = [
     "capture",
     "status",
     "status_with_input",
@@ -45,6 +45,8 @@ const STARTERS: [&str; 8] = [
     "run_with_input",
     "run_with_stderr",
     "run_within",
+    "run_or_leave",
+    "run_this_or_leave",
     "read_fact",
 ];
 
@@ -283,6 +285,11 @@ const ALLOWED: &[(&str, &[&str], &[&str])] = &[
         "helper/src/inspect/mod.rs",
         &["run_within"],
         &["run :: run_within ( program , args , family , time , MAX_ANSWER )"],
+    ),
+    (
+        "helper/src/inspect/mod.rs",
+        &["run_or_leave"],
+        &["run :: run_or_leave ( Program :: Sshd , args , self . family ( ) , limit )"],
     ),
     // The walk names its programs and starts them through the function that `inspect` gives it.
     ("helper/src/scan.rs", &["Program"], &["*"]),

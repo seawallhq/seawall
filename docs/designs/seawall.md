@@ -229,7 +229,7 @@ It keeps the modes, arguments and exit codes of the shell script it replaced, ad
 `look` is not in it either.
 The helper starts itself with this mode to follow the `Include` lines of the SSH server.
 The mode prints its reason on standard output.
-It has six modes:
+The helper has six modes:
 
 *   `inspect <fact> [<argument>...]`: prints one fact from a fixed list on one line, except the facts with several lines.
     `parts`, `pending`, `approver_keys`, `sshd_match_keywords`, `listening_ports` and `seawall_tables` print one part, plan id, key, keyword, socket or table per line, or `none`.

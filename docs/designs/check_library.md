@@ -1650,7 +1650,7 @@ When the table stays, the reason says that Seawall's rules are still loaded and 
 When the last listing failed, the reason says that they can still be loaded, with the same command.
 The 5 seconds are below the shortest guard delay, 30 seconds, and below the shortest wait for the lock of the table files, the 10 seconds of `load-ruleset`.
 A build of the helper fails when the constants do not keep this.
-The 5 seconds limit when a new try starts, and not how long it runs, because no program of the helper has a time limit.
+The 5 seconds limit when a new try starts, and not how long it runs, because no run of `nft` has a time limit.
 They also leave out the first try of each listing and the other work under the lock, so a slow run can still hold the lock longer than `load-ruleset` waits.
 After the last try, the mode fails with the exit code of a listing that failed once.
 The listing after a load in `load-tables` has no such tries, because that mode has its own ("The firewall boot unit").

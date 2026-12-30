@@ -9,8 +9,10 @@
 //! shell's `exec >/dev/null 2>/dev/null` of `enter_write_mode` does: [`status`] and
 //! [`run_with_input`].
 //!
-//! Only [`run_within`] ends a program after a time. The walk of `scan` uses it, because a program there
-//! can hang on a mount whose server is gone.
+//! Two kinds of runs have a limit of time. [`run_within`] kills the program and gives it [`END_WAIT`] to
+//! end. The walk of `scan` uses it, because a program there can hang on a mount whose server is gone.
+//! [`run_or_leave`] and [`run_this_or_leave`] return at the limit. The SSH fix uses them: its filter
+//! refuses the signal, and its waits must fit into the time of its service.
 
 use std::fmt;
 use std::io::{self, Read, Write};
