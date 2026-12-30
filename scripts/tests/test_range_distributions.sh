@@ -94,8 +94,9 @@ starts yes '' 'debian-planted ubuntu-planted debian12-planted ubuntu2204-planted
 starts yes 'debian 12
 ubuntu 22.04' 'debian12-planted ubuntu2204-planted'
 
-# A wrong word next to --planted.
-for words in '--distribution debian-13 --plant' '--planted --distribution' '--distribution debian-13 --planted x'; do
+# A wrong word next to --planted, and a form that --fetch does not go with.
+for words in '--distribution debian-13 --plant' '--planted --distribution' '--distribution debian-13 --planted x' \
+  '--fetch --fetch' '--fetch --drift' '--fetch --machine debian-default' '--fetch --planted x' '--planted --fetch'; do
   rc=0
   # shellcheck disable=SC2086
   SEAWALL_RANGE_DIR="$work" sh "$root/range/up.sh" $words >"$work/out" 2>"$work/err" || rc=$?
