@@ -73,13 +73,22 @@ if [ "${1:-}" = --fetch ]; then
   shift
   echo "fetch $*" >"$STUB_CALLS.fetch"
   echo "output of a download"
-  echo "$$" >"$STUB_CALLS.build-pid"
+  echo "$$" >"$STUB_CALLS.fetch-pid"
   : >"$STUB_CALLS.fetch-began"
-  [ "${STUB_FETCH:-}" != runs ] || for _ in $(seq 1 300); do sleep 0.1; done
+  . "$STUB_WAIT"
+  case "${STUB_FETCH:-}" in
+    slow | signals) wait_for "$STUB_CALLS.builds-began" ;;
+  esac
+  [ "${STUB_FETCH:-}" != signals ] || kill -TERM "$PPID"
+  case "${STUB_FETCH:-}" in
+    runs | signals) for _ in $(seq 1 300); do sleep 0.1; done ;;
+  esac
+  : >"$STUB_CALLS.fetch-ended"
   [ "${STUB_FETCH:-}" != fails ] || exit 1
   exit 0
 fi
 echo "up $*" >>"$STUB_CALLS"
+[ -e "$STUB_CALLS.fetch-ended" ] || { echo "up.sh runs next to its download, or the download never ended" >&2; exit 1; }
 [ "${SEAWALL_RANGE_HELPER:-}" = "$PWD/target/helper/seawall-helper-x86_64" ] || { echo "up.sh would build the helper" >&2; exit 1; }
 : >"$STUB_CALLS.up-began"
 . "$STUB_WAIT"
@@ -140,9 +149,10 @@ chmod +x "$work/range/up.sh" "$work/range/down.sh" "$work/range/domain/down.sh"
 mkdir -p "$tmp/bin"
 # The builds in the background write their calls to a log of their own, because up.sh runs at the same time. The
 # range test, which comes after them, copies that log into the main one. STUB_FAIL=helper-build and STUB_FAIL=build
-# fail the two builds. STUB_BUILD=runs makes the build go on until a signal ends it, STUB_BUILD=ignores until KILL
+# fail the two builds, and STUB_FAIL=programs only the call --build of the range test. STUB_BUILD=runs makes the build go on until a signal ends it, STUB_BUILD=ignores until KILL
 # does, and STUB_BUILD=signals makes it send TERM to the script after up.sh has ended, and go on. STUB_FETCH=fails fails
-# up.sh --fetch, and STUB_FETCH=runs makes it go on until a signal ends it.
+# up.sh --fetch, and STUB_FETCH=runs makes it go on until a signal ends it. STUB_FETCH=slow makes it wait for the start
+# of the builds, and STUB_FETCH=signals makes it then send TERM to the script and go on.
 # The build of the range test makes a stand-in of it, which calls this one with the word range-test.
 cat >"$tmp/bin/cargo" <<'EOF'
 #!/usr/bin/env bash
@@ -165,6 +175,7 @@ case "$*" in
       for _ in $(seq 1 300); do sleep 0.1; done
     fi
     [ "${STUB_FAIL:-}" != build ] || exit 1
+    case "${STUB_FAIL:-}:$*" in programs:"range-test --build "*) exit 1 ;; esac
     case "$*" in
       "range-test --build "*) mkdir -p "$3/bin" ;;
       *" -p range-test")
@@ -292,7 +303,7 @@ expect() {
   rm -rf "$tmp"/calls* "$work/target"
   : >"$tmp/calls"
   out="$(cd "$work" && env PATH="$tmp/bin:$PATH" STUB_CALLS="$tmp/calls" STUB_WAIT="$tmp/wait.sh" SEAWALL_RANGE_DIR="$tmp/range-dir" \
-    CARGO_TARGET_DIR="" "$@" bash scripts/check-integration.sh "$base" 2>&1)" || rc=$?
+    CARGO_TARGET_DIR="" GITHUB_EVENT_NAME="" "$@" bash scripts/check-integration.sh "$base" 2>&1)" || rc=$?
   # The token of the run is another one each time.
   calls="$(sed -E 's/build\.[0-9a-f]{32}/build.TOKEN/g' "$tmp/calls" | tr '\n' ';')"
   if [ -n "$(find "$tmp/range-dir" -maxdepth 1 -name 'build.*' ! -name 'build.other*' 2>/dev/null)" ]; then
@@ -494,21 +505,40 @@ for bad in '' 'build,' 'build setup' other build,other domain; do
     SEAWALL_INTEGRATION_CASES="$bad"
 done
 
+# A leg of a pull request or of the queue has both lists, because the plan of these events gives them. An undivided leg
+# is of another event.
+for event in pull_request merge_group; do
+  for lost in SEAWALL_INTEGRATION_CASES=way-in SEAWALL_INTEGRATION_DISTRIBUTIONS=$pair; do
+    expect "a leg of $event with $lost only fails setup and calls nothing" "$base_sha" 1 "check-integration.sh: FAIL setup" "" \
+      SEAWALL_INTEGRATION_PART=machines GITHUB_EVENT_NAME=$event "$lost"
+  done
+  expect "the leg domain of $event has no list" "$base_sha" 0 "check-integration.sh: PASS range" "$domain_call" \
+    SEAWALL_INTEGRATION_PART=domain GITHUB_EVENT_NAME=$event
+  expect "a leg of $event with both lists runs" "$base_sha" 0 "check-integration.sh: PASS range" \
+    "${helper_call}up --distribution $pair;${build_range_test}$some_run way-in --distribution $pair in $work_root;down ;" \
+    SEAWALL_INTEGRATION_PART=machines SEAWALL_INTEGRATION_DISTRIBUTIONS=$pair SEAWALL_INTEGRATION_CASES=way-in \
+    GITHUB_EVENT_NAME=$event
+done
+expect "an undivided leg of a daily run has no cases" "$base_sha" 0 "check-integration.sh: PASS range" "$only_calls$only_after" \
+  SEAWALL_INTEGRATION_PART=machines SEAWALL_INTEGRATION_DISTRIBUTIONS=$pair GITHUB_EVENT_NAME=schedule
+
 # The builds next to the start of the machines.
 machines_only=SEAWALL_INTEGRATION_PART=machines
-# build_ended <name> [<yes|no>]: the build of the last case is gone. With the second word, it also checks whether
-# the build still ran when down.sh was called.
+# build_ended <name> [<yes|no>]: the jobs of the last case, the download and the build, are gone. With the second word,
+# it also checks whether the build still ran when down.sh was called.
 build_ended() {
-  local at_down=no
+  local at_down=no pid
   [ ! -e "$tmp/calls.build-at-down" ] || at_down=yes
   if [ "$at_down" != "${2:-$at_down}" ]; then
     echo "FAIL: $1: the build ran at the call of down.sh: $at_down, want $2"
     failures=$((failures + 1))
   fi
-  if kill -0 "$(cat "$tmp/calls.build-pid")" 2>/dev/null; then
-    echo "FAIL: $1: the build still runs"
-    failures=$((failures + 1))
-  fi
+  for pid in "$tmp/calls.fetch-pid" "$tmp/calls.build-pid"; do
+    if [ -e "$pid" ] && kill -0 "$(cat "$pid")" 2>/dev/null; then
+      echo "FAIL: $1: the job of ${pid##*.} still runs"
+      failures=$((failures + 1))
+    fi
+  done
 }
 expect "a failed helper-build starts no machine and stops the download" "$base_sha" 1 "check-integration.sh: FAIL build" \
   "$helper_call" $machines_only STUB_FAIL=helper-build STUB_FETCH=runs
@@ -516,6 +546,18 @@ build_ended "a failed helper-build"
 expect "a failed download leaves the images to up.sh" "$base_sha" 0 "check-integration.sh: PASS range" \
   "${helper_call}up ;$after_up" $machines_only STUB_FETCH=fails
 printed "the output of a failed download" "output of a download"
+expect "the builds start before a slow download ends, and up.sh after it" "$base_sha" 0 "check-integration.sh: PASS range" \
+  "${helper_call}up ;$after_up" $machines_only STUB_FETCH=slow
+expect "a signal during the wait for the download stops both jobs" "$base_sha" 1 "check-integration.sh: FAIL interrupted" \
+  "$helper_call" $machines_only STUB_FETCH=signals STUB_BUILD=ignores
+if [ ! -e "$tmp/calls.fetch-pid" ] || [ ! -e "$tmp/calls.build-pid" ]; then
+  echo "FAIL: the signal during the wait for the download came before both jobs ran"
+  failures=$((failures + 1))
+fi
+build_ended "a signal during the wait for the download"
+printed "the output of a download that was stopped" "output of a download"
+expect "a failed build of the programs runs no range test" "$base_sha" 1 "check-integration.sh: FAIL build" \
+  "${helper_call}up ;down ;" $machines_only STUB_FAIL=programs
 expect "a failed build runs no range test" "$base_sha" 1 "check-integration.sh: FAIL build" "${helper_call}up ;down ;" \
   $machines_only STUB_FAIL=build
 printed "the output of a failed build" "output of a build"
@@ -1040,6 +1082,50 @@ size "a change that needs some parts" selected "$heavy" PICKED=build
 size "a light change" selected "$(commit_on "$main_2" README.md)"
 size "a script that fails after its answer" everything "$heavy" ANSWER=whole=no ANSWER_EXIT=1
 size "a script that does not say" everything "$heavy" ANSWER=run=yes
+
+# ---------------------------------------------------------------------------------------
+# The step "Run scripts/check-integration.sh" of integration.yml, which hands the entry of the matrix to the script. Its
+# variables are read from the workflow, and the script is a stand-in that prints what it got.
+awk '
+  /^      - / { step = ($0 == "      - name: Run scripts/check-integration.sh"); part = ""; next }
+  step && $0 == "        env:" { part = "env"; next }
+  step && $0 == "        run: |" { part = "run"; next }
+  step && part != "" && /^          / { print substr($0, 11) >(out "." part) }
+' out="$tmp/leg" "$root/.github/workflows/integration.yml"
+mkdir -p "$tmp/leg/scripts"
+cat >"$tmp/leg/scripts/check-integration.sh" <<'EOF'
+#!/usr/bin/env bash
+echo "part=${SEAWALL_INTEGRATION_PART-unset} distributions=${SEAWALL_INTEGRATION_DISTRIBUTIONS-unset} cases=${SEAWALL_INTEGRATION_CASES-unset}" >"$GOT"
+echo "check-integration.sh: PASS range"
+EOF
+chmod +x "$tmp/leg/scripts/check-integration.sh"
+# leg <part> <distributions> <cases> <want>: the step for this entry of the matrix.
+leg() {
+  local line name value got
+  local -a settings=()
+  while IFS= read -r line; do
+    name=${line%%: *}
+    value=${line#*: }
+    case "$value" in
+      '${{ matrix.part }}') settings+=("$name=$1") ;;
+      '${{ matrix.distributions }}') settings+=("$name=$2") ;;
+      '${{ matrix.cases }}') settings+=("$name=$3") ;;
+    esac
+  done <"$tmp/leg.env"
+  rm -f "$tmp/leg.got"
+  (cd "$tmp/leg" && env DISTRIBUTIONS= CASES= RUNNER_TEMP="$tmp/leg" GOT="$tmp/leg.got" ${settings[@]+"${settings[@]}"} \
+    bash --noprofile --norc -eo pipefail "$tmp/leg.run") >"$tmp/leg.log" 2>&1 || cat "$tmp/leg.log"
+  got="$(cat "$tmp/leg.got" 2>/dev/null)"
+  if [ "$got" = "$4" ]; then
+    echo "ok: the workflow gives the script $4"
+  else
+    echo "FAIL: the workflow gives the script '$got', not '$4'"
+    failures=$((failures + 1))
+  fi
+}
+leg machines debian-12,debian-13 build,setup "part=machines distributions=debian-12,debian-13 cases=build,setup"
+leg machines debian-12,debian-13 "" "part=machines distributions=debian-12,debian-13 cases=unset"
+leg domain "" "" "part=domain distributions=unset cases=unset"
 
 # ---------------------------------------------------------------------------------------
 # --whole-pass: the pass of the pull request for the merge queue. The stand-in gh gives the files of $tmp/pass.

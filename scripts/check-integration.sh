@@ -77,7 +77,9 @@
 #
 # SEAWALL_INTEGRATION_CASES names the cases of the machine range that run, as a comma-separated list. The script passes
 # it as --cases to seawall-range-test. Unset, every case runs. A value of another form, or a name that is not in the
-# table range_parts, is "FAIL setup". The list decides three more things:
+# table range_parts, is "FAIL setup". In a workflow run of a pull request or of the merge queue (GITHUB_EVENT_NAME, which
+# the runner sets), the plan gives each leg of the machine range its distributions and its cases, so there a machine
+# range without one of the two lists is "FAIL setup" too. The list of the cases decides three more things:
 #   *  Without the case verify-chain, the run writes no record and runs no conform.
 #   *  Without the case build, the run builds no program of Seawall. With it, it builds those that the cases use.
 #   *  When every case of the list is in a leg of the table range_legs with the word planted, only the planted machines
@@ -94,14 +96,17 @@
 # line, or "domain" without that line, and no virtual machine starts.
 #
 # Then step 2 runs the machine range. It builds the helper and gives it to range/up.sh (SEAWALL_RANGE_HELPER), so
-# that nothing writes helper/SHA256SUMS while the gateway build reads it. Next to this build, range/up.sh --fetch
-# downloads the images and the package lists. A failed download is no failure yet: range/up.sh tries again. While
-# range/up.sh starts the machines, the release builds run in the background: the range test, the programs of its case
-# build (seawall-range-test --build) and seawall-record-trace. Both jobs in the background have the lowest priority and
-# a process group of their own. The builds write to <dir>/build.<token>/, and both jobs to <dir>/build.<token>.log,
-# where the token is that of this run. The log is printed when a job has ended. A failed build ends the run before the
-# range test, once range/up.sh has ended. After a failed start or a signal, the trap stops the job. It removes both at
-# the end.
+# that nothing writes helper/SHA256SUMS while the gateway build reads it. Two jobs run in the background, each in a
+# process group of its own. The first is range/up.sh --fetch, which downloads the images and starts next to the build of
+# the helper. The second is the release builds, with the lowest priority: the range test, the programs of its case build
+# (seawall-range-test --build) and seawall-record-trace. They start when the helper is there and do not wait for the
+# download. range/up.sh does, and then starts the machines next to the builds. A failed download is no failure yet:
+# range/up.sh tries again. The package lists are left to range/up.sh, so that their time limit counts once.
+#
+# The builds write to <dir>/build.<token>/ and <dir>/build.<token>.log, and the download to
+# <dir>/build.<token>.fetch.log, where the token is that of this run. A log is printed when its job has ended. A failed
+# build ends the run before the range test, once range/up.sh has ended. After a failed start or a signal, the trap stops
+# the jobs. It removes the folder and the logs at the end.
 #
 # The script starts the built range test itself and not with cargo run. cargo run gives its CARGO_PKG_ variables to the
 # program, and the builds that the program starts then compile ring again, as does the next build of the range test.
@@ -634,6 +639,17 @@ elif ! read_parts "$part"; then
   exit 1
 fi
 
+# A leg that lost a list on its way from the plan would run every case, or every distribution, beside the other legs.
+case "$machines_part:${GITHUB_EVENT_NAME:-}" in
+  1:pull_request | 1:merge_group)
+    if [ -z "${SEAWALL_INTEGRATION_DISTRIBUTIONS+set}" ] || [ -z "${SEAWALL_INTEGRATION_CASES+set}" ]; then
+      echo "check-integration.sh: a leg of the machine range got no SEAWALL_INTEGRATION_DISTRIBUTIONS or no SEAWALL_INTEGRATION_CASES, and the event is $GITHUB_EVENT_NAME" >&2
+      echo "check-integration.sh: FAIL setup"
+      exit 1
+    fi
+    ;;
+esac
+
 # The arguments that name the distributions, for range/up.sh and seawall-range-test.
 only=()
 if [ -n "${SEAWALL_INTEGRATION_DISTRIBUTIONS+set}" ]; then
@@ -716,37 +732,43 @@ failed=""
 domain_began=0
 up_called=0
 
-# The one job in the background: the download of the images, and after it the builds. job_state is none, running or
-# ended. The number of its process group is $!, because the script starts the second one when the first has ended.
+# The two jobs in the background: the download of the images, and the builds. The number of the process group of the
+# last one is $!, and fetch_job is that of the download until it has ended. job_state is none before the first job,
+# running, and ended after both.
 build_dir=$dir/build.$owner
-job_log=$build_dir.log
+build_log=$build_dir.log
+fetch_log=$build_dir.fetch.log
+fetch_job=""
 job_state=none
 # The range test that builds makes. The script starts it without cargo, as the head of this file says.
 range_test=${CARGO_TARGET_DIR:-$root/target}/release/seawall-range-test
 
-# in_background <command> [<argument>...]: starts the job.
+# in_background <log> <command> [<argument>...]: starts a job.
 in_background() {
+  local log=$1
+  shift
   job_state=running
   # Under set -m, the job gets a process group of its own, so that the trap can end it with its children.
   set -m
-  "$@" >"$job_log" 2>&1 </dev/null &
+  "$@" >"$log" 2>&1 </dev/null &
   set +m
 }
 
-# job_ended: waits for the job, prints its output and returns its exit code. A signal ends the wait, and its trap then
-# ends the script.
-job_ended() {
+# fetch_ended and builds_ended: each waits for its job, prints the output and returns the exit code. A signal ends the
+# wait, and its trap then ends the script.
+fetch_ended() {
+  local rc=0
+  wait "$fetch_job" || rc=$?
+  fetch_job=""
+  print_log "$fetch_log"
+  return "$rc"
+}
+builds_ended() {
   local rc=0
   wait "$!" || rc=$?
   job_state=ended
-  print_job_log
+  print_log "$build_log"
   return "$rc"
-}
-
-# fetch: the images and the package lists of the machines, for range/up.sh.
-# shellcheck disable=SC2329 # in_background calls it
-fetch() {
-  nice -n 19 "$root/range/up.sh" --fetch ${only[@]+"${only[@]}"} ${planted[@]+"${planted[@]}"}
 }
 
 # builds: the release builds of the machine range, for the cases of this run.
@@ -757,38 +779,42 @@ builds() {
   [ "$records" = 0 ] || nice -n 19 cargo build --locked --release -p record-trace
 }
 
-# signal_job <signal>: sends it to the process group of the job. Signal 0 only asks whether it is there.
+# signal_jobs <signal>: sends it to the process group of each job, and fails when there is none. Signal 0 only asks.
 # shellcheck disable=SC2329 # the EXIT trap calls it
-signal_job() {
-  local job
+signal_jobs() {
+  local last job rc=1
   # bash 3.2 takes an unset $! for an error, also with a default. A signal can come before the start of the job.
   set +u
-  job=$!
+  last=$!
   set -u
-  [ -n "$job" ] && kill "-$1" -- "-$job" 2>/dev/null
+  for job in "$fetch_job" "$last"; do
+    [ -z "$job" ] || ! kill "-$1" -- "-$job" 2>/dev/null || rc=0
+  done
+  return "$rc"
 }
 
-# job_gone: waits at most 5 seconds for the end of the process group.
+# jobs_gone: waits at most 5 seconds for the end of the process groups.
 # shellcheck disable=SC2329 # the EXIT trap calls it
-job_gone() {
+jobs_gone() {
   local tries=50
-  while signal_job 0; do
+  while signal_jobs 0; do
     [ "$tries" -gt 0 ] || return 1
     tries=$((tries - 1))
     sleep 0.1
   done
 }
 
-print_job_log() {
-  [ ! -f "$job_log" ] || { echo "==> the output of the job in the background"; cat "$job_log"; }
+# print_log <log>
+print_log() {
+  [ ! -f "$1" ] || { echo "==> the output of a job in the background, ${1##*/}"; cat "$1"; }
 }
 
 # shellcheck disable=SC2329 # the EXIT trap calls it
 finish() {
   local down_ok=1 f logs
   trap - EXIT HUP INT TERM
-  # Before the scripts below, so that the job does not slow them.
-  [ "$job_state" != running ] || signal_job TERM
+  # Before the scripts below, so that the jobs do not slow them.
+  [ "$job_state" != running ] || signal_jobs TERM
   # The range test stops its own range. This is for one that a kill of the range test left. A range of
   # someone else has another token or none.
   if grep -qxF "SEAWALL_DOMAIN_OWNER=$owner" "$dir/domain/run/compose.env" 2>/dev/null; then
@@ -799,11 +825,12 @@ finish() {
     "$root/range/down.sh" || { down_ok=0; failed=${failed:-down}; }
   fi
   if [ "$job_state" = running ]; then
-    job_gone || { signal_job KILL; job_gone; } ||
-      echo "check-integration.sh: the job in the background still runs after KILL" >&2
-    print_job_log
+    jobs_gone || { signal_jobs KILL; jobs_gone; } ||
+      echo "check-integration.sh: a job in the background still runs after KILL" >&2
+    [ -z "$fetch_job" ] || print_log "$fetch_log"
+    print_log "$build_log"
   fi
-  rm -rf "$build_dir" "$job_log"
+  rm -rf "$build_dir" "$build_log" "$fetch_log"
   if [ -n "$failed" ]; then
     if [ "$down_ok" = 1 ]; then
       logs=$dir/logs
@@ -859,22 +886,25 @@ fi
 [ "$machines_part" = 1 ] || exit 0
 
 mkdir -p "$dir" || { failed=setup; exit 1; }
-in_background fetch
+# At the normal priority, as the download of range/up.sh itself has.
+in_background "$fetch_log" "$root/range/up.sh" --fetch ${only[@]+"${only[@]}"} ${planted[@]+"${planted[@]}"}
+fetch_job=$!
 # In the foreground, because it writes helper/SHA256SUMS, which the gateway build reads.
 cargo run --locked -p xtask -- helper-build || { failed=build; exit 1; }
 export SEAWALL_RANGE_HELPER=$root/target/helper/seawall-helper-x86_64
-job_ended || echo "check-integration.sh: the download failed, range/up.sh tries again" >&2
 
 free "$dir/run" range/down.sh || { failed=setup; exit 1; }
 # The logs of an earlier run would pass for the logs of this one when up.sh fails before it
 # starts a machine. The same holds for the record of the fix cases and the calls of the case
 # signed-plans of an earlier run.
 rm -rf "$dir/logs" "$dir/fixes-record" "$dir/signed-plans-record"
-in_background builds
+in_background "$build_log" builds
+# After the start of the builds, so that a slow download does not hold them.
+fetch_ended || echo "check-integration.sh: the download failed, range/up.sh tries again" >&2
 up_called=1
 # The + form: bash before 4.4 takes an empty array for an unset variable.
 "$root/range/up.sh" ${only[@]+"${only[@]}"} ${planted[@]+"${planted[@]}"} || { failed=up; exit 1; }
-job_ended || { failed=build; exit 1; }
+builds_ended || { failed=build; exit 1; }
 
 # The range cases, in the order of crates/range-test/README.md. The export folder must not exist.
 range_args=(--run "$dir/run")

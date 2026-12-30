@@ -206,7 +206,7 @@ The rows of the table `range_legs` are the legs. To move a case to another leg, 
 
 *   Each case is in one leg. Only `build` is in several, because each leg builds the programs that its own cases use.
 *   `verify-chain` checks the records of every case with a gateway, and the step `conform` reads the calls of `signed-plans`. So all of them are in one leg. So are `check`, `fix-closes` and `reverse`.
-*   A row with the word `planted` starts the planted machines only, so it has only cases that use no other.
+*   A row with the word `planted` starts the planted machines only, so it has only cases that use no other. A test reads that from the source of the case, so a new case needs no more entry for it.
 *   A run has at most ten legs, with `aarch64` and `domain`, because the account has 20 jobs at the same time and `ci.yml` needs some of them.
 
 The slowest leg sets the time of the run, so keep the times of the legs about equal.
@@ -243,7 +243,7 @@ The domain range is the containers of [range/domain/](range/domain/README.md), i
 
 `SEAWALL_INTEGRATION_DISTRIBUTIONS` names the distributions of the machine range, as a comma-separated list such as `debian-12,ubuntu-22.04`. The script passes it as `--distribution` to `range/up.sh` and to `seawall-range-test`. Unset, the range has every machine. A value that does not match `[a-z0-9.,-]+` is `FAIL setup`.
 
-`SEAWALL_INTEGRATION_CASES` names the cases of the machine range that run, as a comma-separated list, and the script passes it as `--cases` to `seawall-range-test`. Unset, every case runs. A value of another form, or with a name that is not in the table `range_parts`, is `FAIL setup`. The list decides three more things:
+`SEAWALL_INTEGRATION_CASES` names the cases of the machine range that run, as a comma-separated list, and the script passes it as `--cases` to `seawall-range-test`. Unset, every case runs. A value of another form, or with a name that is not in the table `range_parts`, is `FAIL setup`. In a workflow run of a pull request or of the merge queue, the plan gives each leg of the machine range its distributions and its cases. There, a machine range without one of the two lists is `FAIL setup` too, because it runs again what the other legs run. The script knows the event from `GITHUB_EVENT_NAME`, which the runner sets. The list of the cases decides three more things:
 
 *   Without the case `verify-chain`, the run writes no record, so the script leaves out `--export`, `--out` and the step `conform`.
 *   Without the case `build`, the script builds the range test only and leaves out `--built`.
@@ -252,12 +252,12 @@ The domain range is the containers of [range/domain/](range/domain/README.md), i
 The builds:
 
 *   The script first runs `cargo run --locked -p xtask -- helper-build`. It gives the helper to `range/up.sh` in `SEAWALL_RANGE_HELPER`, so that nothing writes `helper/SHA256SUMS` while the build of the gateway reads it.
-*   Next to `helper-build`, `range/up.sh --fetch` downloads the images and the package lists of the machines that start. When it fails, the run goes on, and `range/up.sh` tries the downloads again.
-*   While `range/up.sh` starts the machines, the release builds run in the background with the lowest priority: the range test, the programs of its case `build` that the cases use (`seawall-range-test --build <dir>/build.<token>`) and `seawall-record-trace`.
+*   Next to `helper-build`, `range/up.sh --fetch` downloads the images of the machines that start. When it fails, the run goes on, and `range/up.sh` tries the download again. `range/up.sh` alone gets the package lists, so that their time limit counts once.
+*   When the helper is there, the release builds start in the background with the lowest priority. They do not wait for the download. `range/up.sh` does, and then starts the machines next to the builds. The builds are the range test, the programs of its case `build` that the cases use (`seawall-range-test --build <dir>/build.<token>`) and `seawall-record-trace`.
 *   The script starts the built range test itself. `cargo run` gives the program variables with which its own builds, and the next build of the range test, compile `ring` again.
-*   The output of the download and of the builds goes to `<dir>/build.<token>.log`, and the script prints it when each has ended. The token is that of the run, so no run reads or removes the builds of another.
+*   The output of the builds goes to `<dir>/build.<token>.log` and that of the download to `<dir>/build.<token>.fetch.log`. The script prints each when its job has ended. The token is that of the run, so no run reads or removes the builds of another.
 *   A failed `helper-build` or a failed build is `FAIL build`, and no case runs. A failed build is seen once `range/up.sh` has ended. A failed start is `FAIL up`, also when a build failed as well.
-*   After a failed start or a signal, the trap stops the download or the builds: TERM first, and KILL after 5 seconds. At its end, each run removes its folder `<dir>/build.<token>` and its log. A run that got KILL leaves both, and no later run removes them, because it cannot know whether they are in use. When no run is live in `<dir>`, remove `<dir>/build.*` by hand.
+*   After a failed start or a signal, the trap stops the download and the builds: TERM first, and KILL after 5 seconds. At its end, each run removes its folder `<dir>/build.<token>` and its logs. A run that got KILL leaves them, and no later run removes them, because it cannot know whether they are in use. When no run is live in `<dir>`, remove `<dir>/build.*` by hand.
 
 The script never touches a range that another run started:
 
