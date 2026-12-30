@@ -22,7 +22,9 @@ trap 'rm -rf "$work"' EXIT
 XTASK="$(cd "$root" && cargo build --locked -q -p xtask --message-format=json-render-diagnostics |
   sed -n 's/.*"executable":"\([^"]*\)".*/\1/p')" || exit 1
 RAN="$work/ran"
-export XTASK RAN
+# The order of cargo fetch and the shell test.
+CALLS="$work/calls"
+export XTASK RAN CALLS
 
 bin="$work/bin"
 mkdir "$bin"
@@ -49,6 +51,7 @@ case " $* " in
   *" --version "*) echo 1.0 ;;
   *" metadata "*) echo '{"workspace_root":"/","packages":[]}' ;;
   *" check-plan "*) printf '%s\n' "${PLAN:-}" "plan complete" ;;
+  *" fetch "*) echo "cargo $*" >>"$CALLS" ;;
   *" build "*) printf '{"executable":"%s"}\n' "$XTASK" ;;
   *" test "*)
     crates="checks gateway helper protocol"
@@ -91,6 +94,7 @@ echo '{}' | tee specs/suite.json >web/package.json
 : >deny.toml
 # A shell test can run check.sh again, so it must not see the variables of the part.
 cat >scripts/tests/test_env.sh <<'EOF'
+echo "shell test" >>"$CALLS"
 ! env | grep -E '^SEAWALL_CHECK_(PART|RECORD)='
 EOF
 git add -A && git commit -qm base && git update-ref refs/remotes/origin/main HEAD || exit 1
@@ -118,6 +122,7 @@ run_parts() {
   local folder=$1 part
   shift
   : >"$RAN"
+  : >"$CALLS"
   : >"$work/steps"
   for part in $check_parts; do
     run_check SEAWALL_CHECK_PART="$part" SEAWALL_CHECK_RECORD="$folder/check-part-$part" "$@"
@@ -178,6 +183,9 @@ grep -vxE 'helper-build|test' "$work/steps" | sort | diff <(grep -vxE 'helper-bu
 for step in helper-build test; do
   grep -qx "$step" "$work/steps" || fail "no part runs the step $step"
 done
+# test_gateway_sums.sh runs cargo without the network, and in the part shell no step before it gets the packages.
+[ "$(cat "$CALLS")" = "cargo fetch --locked
+shell test" ] || fail "want one cargo fetch before the shell tests, got: $(cat "$CALLS")"
 judge "every part" every "$work/every"
 judge "every part, in the merge queue" every "$work/every" EVENT_NAME=merge_group \
   NEEDS='{"pass":{"result":"success","outputs":{"run":""}},"parts":{"result":"success"}}'
@@ -267,7 +275,7 @@ judge "no event" "EVENT_NAME is not set" "$work/every" EVENT_NAME=
 judge "no parts" "the result of the parts is unknown" "$work/every" NEEDS='{"pass":{"result":"skipped"}}'
 judge "a daily run" part "$work/none" EVENT_NAME=schedule
 judge "a push to main" part "$work/none" EVENT_NAME=push
-judge "a pull request without a record" "the part tests-1 has no record" "$work/none"
+judge "a pull request without a record" "rerun all jobs, not only the failed ones" "$work/none"
 whole="whole run 7 on $(git rev-parse 'HEAD^{tree}')"
 judge "the pass of the pull request" part "$work/none" EVENT_NAME=merge_group NEEDS="$(needs success skipped "$whole")"
 judge "a pass on another tree" "the pass of the pull request is not one on the tree" "$work/none" EVENT_NAME=merge_group \
@@ -302,6 +310,8 @@ has parts "          SEAWALL_CHECK_RECORD: \${{ runner.temp }}/check-part"
 has parts "          path: \${{ runner.temp }}/check-part/"
 has parts "          name: check-part-\${{ matrix.part }}"
 has parts "          overwrite: true"
+# A rerun of the failed jobs needs the records of the parts that passed before.
+has parts "          retention-days: 7"
 has parts "      SCCACHE_GHA_RW_MODE: \${{ github.event_name == 'merge_group' && 'READ_ONLY' || 'READ_WRITE' }}"
 # GitHub takes a skipped required check as passed.
 has check "    if: always()"

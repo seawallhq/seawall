@@ -94,7 +94,8 @@ tested=()
 untested=" "
 for part in $check_parts; do
   folder="$records/check-part-$part"
-  is_record "$folder/steps" || fail "the part $part has no record of its steps"
+  is_record "$folder/steps" ||
+    fail "the part $part has no record of its steps. GitHub keeps a record for 7 days: rerun all jobs, not only the failed ones"
   lines=()
   # The last read of a file without a line end fails, and that line then counts too.
   while IFS= read -r line || [ -n "$line" ]; do

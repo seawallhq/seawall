@@ -122,7 +122,7 @@ The parts of a run:
 *   Each part checks only the tools that its steps need.
 *   Each part with Rust tests builds the tests of the whole workspace, because `-p` changes the features of outside crates. `PARTS` in `crates/xtask/src/test_run.rs` says which part runs the tests of a crate. Each of the three parts lists the tests of every crate, also those that another part runs.
 *   The last line of a part that passed is `check.sh: PART <part> PASS <sha>`. It is no PASS and never counts for a push or a merge. A part neither reuses nor stores a pass, and never prints `check.sh: every step ran`.
-*   With `SEAWALL_CHECK_RECORD=<folder>`, a part that passed writes its steps and its list of tests to that folder. `ci.yml` uploads them as the artifact `check-part-<part>`.
+*   With `SEAWALL_CHECK_RECORD=<folder>`, a part that passed writes its steps and its list of tests to that folder. `ci.yml` uploads them as the artifact `check-part-<part>`, which GitHub keeps for 7 days. After that, a rerun of the failed jobs fails, and only a rerun of all jobs helps.
 *   The job `check` is the required check and always runs. It runs `scripts/check-parts.sh`, which fails when a part failed, was cancelled, was skipped without a pass of the pull request, or did not run. It also fails when a record is missing or is of another commit, when a step is missing, and when a Rust test ran in no part or in two. A selected run can leave steps and tests out, and its records name them.
 *   The records come from jobs that ran code of the pull request, so the script prints only names of the exact form.
 *   In the merge queue, the job `pass` looks for the pass of the pull request. With one, no part runs, and `check` passes.
@@ -159,7 +159,7 @@ When to run the checks in a task:
 
 The range tests of the design start virtual machines, which need hardware virtualization, and the containers of the domain range, which need Docker. So they cannot run in `scripts/check.sh`. The workflow `.github/workflows/integration.yml` (workflow `integration`, jobs `plan`, `range`, `passed` and `integration`) runs them. A pull request runs only the cases that its change can affect. The merge queue, the daily run and a release run every case. The workflow has no run on `main`, because the merge queue tests the commit that `main` moves to. `daily.yml` calls it every day and for a release. It runs on the GitHub-hosted runner `ubuntu-26.04`, as "Test range" in the design says, and never on a self-hosted runner. CI never reaches the owner's homelab: the job starts its own range on the runner. Every job has a read-only token and no secrets.
 
-The job `plan` runs `scripts/check-integration.sh --plan`. It has `actions: read` as well, to read earlier runs. It fails when a leg that it chose has no entry for the matrix. The job `check` of `ci.yml` runs the same command, with `contents: read` only, and reads `whole` ("What a run leaves out" above). The script prints these outputs:
+The job `plan` runs `scripts/check-integration.sh --plan`. It has `actions: read` as well, to read earlier runs. It fails when a leg that it chose has no entry for the matrix. On a pull request, each job of `parts` in `ci.yml` runs the same command, with `contents: read` only, and reads `whole` ("What a run leaves out" above). The script prints these outputs:
 
 | Output | What it says |
 | --- | --- |
@@ -202,7 +202,7 @@ The plan carries the pass of the old head when all of these hold:
 
 A whole pass:
 
-In the merge queue, every case runs, also for a light change. `check` runs every step there. Each of the two takes the pass of the pull request instead when `scripts/check-integration.sh --whole-pass <workflow file>` finds that all of these hold. After any error, everything runs.
+In the merge queue, every case runs, also for a light change. The parts of `ci.yml` run every step there. Each of the two workflows takes the pass of the pull request instead when `scripts/check-integration.sh --whole-pass <workflow file>` finds that all of these hold. The job `plan` of `integration.yml` and the job `pass` of `ci.yml` run this command, and the jobs `integration` and `check` accept its answer. After any error of the search, everything runs.
 
 *   The newest pull request run of the same workflow on the head of the pull request passed. For `ci.yml`, its jobs `check` and `whole` passed, because no merge waits for its macOS jobs.
 *   Nothing was left out: the run has the job `every case passed on <tree>`, or `every step passed on <tree>` for `ci.yml`. A selected, a light and a carried run have no such job. When a change needs every part of the range, its pull request runs everything in both workflows, so both can have it.

@@ -380,7 +380,8 @@ jobs:
               ;;
           esac
 
-      # A rerun of this job uploads under the same name again.
+      # A rerun of the failed jobs, perhaps days later, still needs the records of the parts that passed. After their
+      # 7 days, only a rerun of all jobs helps. A rerun of this job uploads under the same name again.
       - name: Upload the record of the part
         if: matrix.part != 'all'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -389,7 +390,7 @@ jobs:
           path: ${{ runner.temp }}/check-part/
           if-no-files-found: error
           overwrite: true
-          retention-days: 1
+          retention-days: 7
 
       # Information only. The checkout of a pull request is its merge commit, so HEAD^1 is the base. The
       # environment is the one of the check step, so cargo builds nothing again.

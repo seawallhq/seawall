@@ -1809,7 +1809,7 @@ One more leg runs the domain range, a set of containers that needs no virtual ma
 A clean rebase of a pull request whose legs passed does not run them again.
 The merge queue runs every case on the merged tree.
 It takes the pass of the pull request instead only when every case ran there on exactly the same tree, less than 24 hours ago.
-The job `check` of the workflow `ci` follows the same rule.
+The workflow `ci` follows the same rule: its job `pass` looks for the pass of the pull request, and its job `check` accepts it.
 On a pull request, the jobs of `ci` ask for the plan of the range too, and run every step when every part of the range runs.
 So a change that needs every part can give the merge queue both passes.
 Without a merge queue, a pull request runs every leg.
