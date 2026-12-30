@@ -1,0 +1,1566 @@
+benchmark = "Canonical Ubuntu 24.04 LTS STIG"
+short = "stig-ubuntu-24.04-v1r7"
+version = "V1R7"
+distribution = "ubuntu 24.04"
+source_url = "https://dl.dod.cyber.mil/wp-content/uploads/stigs/zip/U_CAN_Ubuntu_24-04_LTS_V1R7_STIG.zip"
+source_sha256 = "e267647a86aeab2667ffcb975fa7ffc6935ad91dcc234dbf8ffad9510898efe8"
+
+[[item]]
+id = "UBTU-24-100010"
+vuln_id = "V-270645"
+rule_id = "SV-270645r1268251_rule"
+severity = "CAT III"
+cci = ["CCI-000366"]
+status = "unreviewed"
+
+[[item]]
+id = "UBTU-24-100020"
+vuln_id = "V-270646"
+rule_id = "SV-270646r1268251_rule"
+severity = "CAT III"
+cci = ["CCI-000366"]
+status = "unreviewed"
+
+[[item]]
+id = "UBTU-24-100030"
+vuln_id = "V-270647"
+rule_id = "SV-270647r1261506_rule"
+severity = "CAT I"
+cci = ["CCI-000197"]
+status = "unreviewed"
+
+[[item]]
+id = "UBTU-24-100040"
+vuln_id = "V-270648"
+rule_id = "SV-270648r1066433_rule"
+severity = "CAT I"
+cci = ["CCI-000381"]
+status = "unreviewed"
+
+[[item]]
+id = "UBTU-24-100100"
+vuln_id = "V-270649"
+rule_id = "SV-270649r1067136_rule"
+severity = "CAT II"
+cci = ["CCI-002696"]
+status = "unreviewed"
+
+[[item]]
+id = "UBTU-24-100110"
+vuln_id = "V-270650"
+rule_id = "SV-270650r1155241_rule"
+severity = "CAT II"
+cci = ["CCI-002696"]
+status = "unreviewed"
+
+[[item]]
+id = "UBTU-24-100120"
+vuln_id = "V-270651"
+rule_id = "SV-270651r1068395_rule"
+severity = "CAT II"
+cci = ["CCI-002699"]
+status = "unreviewed"
+
+[[item]]
+id = "UBTU-24-100130"
+vuln_id = "V-270652"
+rule_id = "SV-270652r1067138_rule"
+severity = "CAT II"
+cci = ["CCI-002702", "CCI-001744"]
+status = "unreviewed"
+
+[[item]]
+id = "UBTU-24-100200"
+vuln_id = "V-270653"
+rule_id = "SV-270653r1067141_rule"
+severity = "CAT II"
+cci = ["CCI-001665"]
+status = "unreviewed"
+
+[[item]]
+id = "UBTU-24-100300"
+vuln_id = "V-270654"
+rule_id = "SV-270654r1268238_rule"
+severity = "CAT II"
+cci = ["CCI-002314"]
+status = "unreviewed"
+
+[[item]]
+id = "UBTU-24-100310"
+vuln_id = "V-270655"
+rule_id = "SV-270655r1268238_rule"
+severity = "CAT II"
+cci = ["CCI-002314"]
+status = "unreviewed"
+
+[[item]]
+id = "UBTU-24-100400"
+vuln_id = "V-270656"
+rule_id = "SV-270656r1067148_rule"
+severity = "CAT II"
+cci = ["CCI-003938", "CCI-001914", "CCI-000169", "CCI-000172", "CCI-000135", "CCI-000130", "CCI-000131", "CCI-000132", "CCI-000133", "CCI-000134", "CCI-000154", "CCI-000158", "CCI-001876", "CCI-001875", "CCI-001877", "CCI-001878", "CCI-001879", "CCI-001880", "CCI-001881", "CCI-001882"]
+status = "unreviewed"
+
+[[item]]
+id = "UBTU-24-100410"
+vuln_id = "V-270657"
+rule_id = "SV-270657r1261509_rule"
+severity = "CAT II"
+cci = ["CCI-003938", "CCI-001914", "CCI-000169", "CCI-000172", "CCI-000135", "CCI-000130", "CCI-000131", "CCI-000132", "CCI-000133", "CCI-000134", "CCI-000154", "CCI-000158", "CCI-001876", "CCI-001875", "CCI-001877", "CCI-001878", "CCI-001879", "CCI-001880", "CCI-001881", "CCI-001882"]
+status = "unreviewed"
+
+[[item]]
+id = "UBTU-24-100450"
+vuln_id = "V-270658"
+rule_id = "SV-270658r1067151_rule"
+severity = "CAT III"
+cci = ["CCI-001851"]
+status = "unreviewed"
+
+[[item]]
+id = "UBTU-24-100500"
+vuln_id = "V-270659"
+rule_id = "SV-270659r1066466_rule"
+severity = "CAT II"
+cci = ["CCI-002165", "CCI-001764", "CCI-001774"]
+status = "unreviewed"
+
+[[item]]
+id = "UBTU-24-100510"
+vuln_id = "V-270660"
+rule_id = "SV-270660r1066469_rule"
+severity = "CAT II"
+cci = ["CCI-001764", "CCI-002235", "CCI-001774"]
+status = "unreviewed"
+
+[[item]]
+id = "UBTU-24-100600"
+vuln_id = "V-270661"
+rule_id = "SV-270661r1067175_rule"
+severity = "CAT II"
+cci = ["CCI-000366"]
+status = "unreviewed"
+
+[[item]]
+id = "UBTU-24-100650"
+vuln_id = "V-270662"
+rule_id = "SV-270662r1261510_rule"
+severity = "CAT II"
+cci = ["CCI-004046", "CCI-004047", "CCI-000765", "CCI-000766"]
+status = "unreviewed"
+
+[[item]]
+id = "UBTU-24-100660"
+vuln_id = "V-270663"
+rule_id = "SV-270663r1261511_rule"
+severity = "CAT II"
+cci = ["CCI-004046", "CCI-004047", "CCI-000765", "CCI-000766"]
+status = "unreviewed"
+
+[[item]]
+id = "UBTU-24-100700"
+vuln_id = "V-270664"
+rule_id = "SV-270664r1268251_rule"
+severity = "CAT III"
+cci = ["CCI-000366"]
+status = "unreviewed"
+
+[[item]]
+id = "UBTU-24-100800"
+vuln_id = "V-270665"
+rule_id = "SV-270665r1067133_rule"
+severity = "CAT I"
+cci = ["CCI-002418", "CCI-002420", "CCI-002422"]
+status = "unreviewed"
+
+[[item]]
+id = "UBTU-24-100810"
+vuln_id = "V-270666"
+rule_id = "SV-270666r1066487_rule"
+severity = "CAT I"
+cci = ["CCI-002418", "CCI-002420", "CCI-002422"]
+status = "unreviewed"
+
+[[item]]
+id = "UBTU-24-100820"
+vuln_id = "V-270667"
+rule_id = "SV-270667r1268222_rule"
+severity = "CAT II"
+cci = ["CCI-000068", "CCI-003123", "CCI-002421"]
+status = "unreviewed"
+
+[[item]]
+id = "UBTU-24-100830"
+vuln_id = "V-270668"
+rule_id = "SV-270668r1268237_rule"
+severity = "CAT II"
+cci = ["CCI-001453", "CCI-002890", "CCI-002421"]
+status = "unreviewed"
+
+[[item]]
+id = "UBTU-24-100840"
+vuln_id = "V-270669"
+rule_id = "SV-270669r1268222_rule"
+severity = "CAT II"
+cci = ["CCI-000068"]
+status = "unreviewed"
+
+[[item]]
+id = "UBTU-24-100850"
+vuln_id = "V-270670"
+rule_id = "SV-270670r1268237_rule"
+severity = "CAT II"
+cci = ["CCI-001453"]
+status = "unreviewed"
+
+[[item]]
+id = "UBTU-24-100860"
+vuln_id = "V-270671"
+rule_id = "SV-270671r1268237_rule"
+severity = "CAT II"
+cci = ["CCI-001453"]
+status = "unreviewed"
+
+[[item]]
+id = "UBTU-24-100900"
+vuln_id = "V-270672"
+rule_id = "SV-270672r1268243_rule"
+severity = "CAT II"
+cci = ["CCI-001953"]
+status = "unreviewed"
+
+[[item]]
+id = "UBTU-24-100910"
+vuln_id = "V-270673"
+rule_id = "SV-270673r1268243_rule"
+severity = "CAT II"
+cci = ["CCI-001953"]
+status = "unreviewed"
+
+[[item]]
+id = "UBTU-24-101000"
+vuln_id = "V-270674"
+rule_id = "SV-270674r1067167_rule"
+severity = "CAT II"
+cci = ["CCI-000060", "CCI-000057"]
+status = "unreviewed"
+
+[[item]]
+id = "UBTU-24-102000"
+vuln_id = "V-270675"
+rule_id = "SV-270675r1268226_rule"
+severity = "CAT I"
+cci = ["CCI-000213"]
+status = "unreviewed"
+
+[[item]]
+id = "UBTU-24-102010"
+vuln_id = "V-270676"
+rule_id = "SV-270676r1155245_rule"
+severity = "CAT II"
+cci = ["CCI-001464"]
+status = "unreviewed"
+
+[[item]]
+id = "UBTU-24-200000"
+vuln_id = "V-270677"
+rule_id = "SV-270677r1101774_rule"
+severity = "CAT III"
+cci = ["CCI-000054"]
+status = "unreviewed"
+
+[[item]]
+id = "UBTU-24-200020"
+vuln_id = "V-270678"
+rule_id = "SV-270678r1101791_rule"
+severity = "CAT II"
+cci = ["CCI-000057"]
+status = "unreviewed"
+
+[[item]]
+id = "UBTU-24-200040"
+vuln_id = "V-270679"
+rule_id = "SV-270679r1107295_rule"
+severity = "CAT II"
+cci = ["CCI-000056"]
+status = "unreviewed"
+
+[[item]]
+id = "UBTU-24-200060"
+vuln_id = "V-270680"
+rule_id = "SV-270680r1066529_rule"
+severity = "CAT II"
+cci = ["CCI-002361"]
+status = "unreviewed"
+
+[[item]]
+id = "UBTU-24-200090"
+vuln_id = "V-270681"
+rule_id = "SV-270681r1268219_rule"
+severity = "CAT II"
+cci = ["CCI-000067"]
+status = "unreviewed"
+
+[[item]]
+id = "UBTU-24-200250"
+vuln_id = "V-270682"
+rule_id = "SV-270682r1268212_rule"
+severity = "CAT II"
+cci = ["CCI-000016", "CCI-001682"]
+status = "unreviewed"
+
+[[item]]
+id = "UBTU-24-200260"
+vuln_id = "V-270683"
+rule_id = "SV-270683r1261521_rule"
+severity = "CAT II"
+cci = ["CCI-003627", "CCI-003628"]
+status = "unreviewed"
+
+[[item]]
+id = "UBTU-24-200280"
+vuln_id = "V-270684"
+rule_id = "SV-270684r1066541_rule"
+severity = "CAT II"
+cci = ["CCI-000018", "CCI-001403", "CCI-001404", "CCI-001405", "CCI-002130", "CCI-000172"]
+status = "unreviewed"
+
+[[item]]
+id = "UBTU-24-200290"
+vuln_id = "V-270685"
+rule_id = "SV-270685r1066544_rule"
+severity = "CAT II"
+cci = ["CCI-000018", "CCI-001403", "CCI-001404", "CCI-001405", "CCI-002130", "CCI-000172"]
+status = "unreviewed"
+
+[[item]]
+id = "UBTU-24-200300"
+vuln_id = "V-270686"
+rule_id = "SV-270686r1066547_rule"
+severity = "CAT II"
+cci = ["CCI-000018", "CCI-001403", "CCI-001404", "CCI-001405", "CCI-002130", "CCI-000172"]
+status = "unreviewed"
+
+[[item]]
+id = "UBTU-24-200310"
+vuln_id = "V-270687"
+rule_id = "SV-270687r1066550_rule"
+severity = "CAT II"
+cci = ["CCI-000018", "CCI-001403", "CCI-001404", "CCI-001405", "CCI-002130", "CCI-000172"]
+status = "unreviewed"
+
+[[item]]
+id = "UBTU-24-200320"
+vuln_id = "V-270688"
+rule_id = "SV-270688r1066553_rule"
+severity = "CAT II"
+cci = ["CCI-000018", "CCI-001403", "CCI-001404", "CCI-001405", "CCI-002130", "CCI-000172"]
+status = "unreviewed"
+
+[[item]]
+id = "UBTU-24-200580"
+vuln_id = "V-270689"
+rule_id = "SV-270689r1066556_rule"
+severity = "CAT II"
+cci = ["CCI-002233", "CCI-002234", "CCI-004188"]
+status = "unreviewed"
+
+[[item]]
+id = "UBTU-24-200610"
+vuln_id = "V-270690"
+rule_id = "SV-270690r1067126_rule"
+severity = "CAT III"
+cci = ["CCI-000044", "CCI-002238"]
+status = "unreviewed"
+
+[[item]]
+id = "UBTU-24-200640"
+vuln_id = "V-270691"
+rule_id = "SV-270691r1268215_rule"
+severity = "CAT II"
+cci = ["CCI-000048", "CCI-001384", "CCI-001385", "CCI-001386", "CCI-001387", "CCI-001388"]
+status = "unreviewed"
+
+[[item]]
+id = "UBTU-24-200650"
+vuln_id = "V-270692"
+rule_id = "SV-270692r1268215_rule"
+severity = "CAT II"
+cci = ["CCI-000048"]
+status = "unreviewed"
+
+[[item]]
+id = "UBTU-24-200660"
+vuln_id = "V-270693"
+rule_id = "SV-270693r1268215_rule"
+severity = "CAT II"
+cci = ["CCI-000048"]
+status = "unreviewed"
+
+[[item]]
+id = "UBTU-24-300001"
+vuln_id = "V-270695"
+rule_id = "SV-270695r1268241_rule"
+severity = "CAT III"
+cci = ["CCI-003992"]
+status = "unreviewed"
+
+[[item]]
+id = "UBTU-24-300006"
+vuln_id = "V-270696"
+rule_id = "SV-270696r1107306_rule"
+severity = "CAT II"
+cci = ["CCI-001499"]
+status = "unreviewed"
+
+[[item]]
+id = "UBTU-24-300007"
+vuln_id = "V-270697"
+rule_id = "SV-270697r1107308_rule"
+severity = "CAT II"
+cci = ["CCI-001499"]
+status = "unreviewed"
+
+[[item]]
+id = "UBTU-24-300008"
+vuln_id = "V-270698"
+rule_id = "SV-270698r1101751_rule"
+severity = "CAT II"
+cci = ["CCI-001499"]
+status = "unreviewed"
+
+[[item]]
+id = "UBTU-24-300009"
+vuln_id = "V-270699"
+rule_id = "SV-270699r1107310_rule"
+severity = "CAT II"
+cci = ["CCI-001499"]
+status = "unreviewed"
+
+[[item]]
+id = "UBTU-24-300010"
+vuln_id = "V-270700"
+rule_id = "SV-270700r1066589_rule"
+severity = "CAT II"
+cci = ["CCI-001499"]
+status = "unreviewed"
+
+[[item]]
+id = "UBTU-24-300011"
+vuln_id = "V-270701"
+rule_id = "SV-270701r1066592_rule"
+severity = "CAT II"
+cci = ["CCI-001499"]
+status = "unreviewed"
+
+[[item]]
+id = "UBTU-24-300012"
+vuln_id = "V-270702"
+rule_id = "SV-270702r1066595_rule"
+severity = "CAT II"
+cci = ["CCI-001499"]
+status = "unreviewed"
+
+[[item]]
+id = "UBTU-24-300013"
+vuln_id = "V-270703"
+rule_id = "SV-270703r1066598_rule"
+severity = "CAT II"
+cci = ["CCI-001499"]
+status = "unreviewed"
+
+[[item]]
+id = "UBTU-24-300014"
+vuln_id = "V-270704"
+rule_id = "SV-270704r1066601_rule"
+severity = "CAT II"
+cci = ["CCI-004061"]
+status = "unreviewed"
+
+[[item]]
+id = "UBTU-24-300016"
+vuln_id = "V-270705"
+rule_id = "SV-270705r1066604_rule"
+severity = "CAT II"
+cci = ["CCI-000366"]
+status = "unreviewed"
+
+[[item]]
+id = "UBTU-24-300017"
+vuln_id = "V-270706"
+rule_id = "SV-270706r1068361_rule"
+severity = "CAT III"
+cci = ["CCI-000366"]
+status = "unreviewed"
+
+[[item]]
+id = "UBTU-24-300021"
+vuln_id = "V-270707"
+rule_id = "SV-270707r1268251_rule"
+severity = "CAT II"
+cci = ["CCI-000366"]
+status = "unreviewed"
+
+[[item]]
+id = "UBTU-24-300022"
+vuln_id = "V-270708"
+rule_id = "SV-270708r1268251_rule"
+severity = "CAT I"
+cci = ["CCI-000366"]
+status = "unreviewed"
+
+[[item]]
+id = "UBTU-24-300023"
+vuln_id = "V-270709"
+rule_id = "SV-270709r1268251_rule"
+severity = "CAT II"
+cci = ["CCI-000366"]
+status = "unreviewed"
+
+[[item]]
+id = "UBTU-24-300025"
+vuln_id = "V-270711"
+rule_id = "SV-270711r1268251_rule"
+severity = "CAT I"
+cci = ["CCI-000366"]
+status = "unreviewed"
+
+[[item]]
+id = "UBTU-24-300026"
+vuln_id = "V-270712"
+rule_id = "SV-270712r1268251_rule"
+severity = "CAT I"
+cci = ["CCI-000366"]
+status = "unreviewed"
+
+[[item]]
+id = "UBTU-24-300027"
+vuln_id = "V-270713"
+rule_id = "SV-270713r1268251_rule"
+severity = "CAT I"
+cci = ["CCI-000366"]
+status = "unreviewed"
+
+[[item]]
+id = "UBTU-24-300028"
+vuln_id = "V-270714"
+rule_id = "SV-270714r1268251_rule"
+severity = "CAT I"
+cci = ["CCI-000366"]
+status = "unreviewed"
+
+[[item]]
+id = "UBTU-24-300029"
+vuln_id = "V-270715"
+rule_id = "SV-270715r1268251_rule"
+severity = "CAT II"
+cci = ["CCI-000366"]
+status = "unreviewed"
+
+[[item]]
+id = "UBTU-24-300030"
+vuln_id = "V-270716"
+rule_id = "SV-270716r1066637_rule"
+severity = "CAT II"
+cci = ["CCI-000366"]
+status = "unreviewed"
+
+[[item]]
+id = "UBTU-24-300031"
+vuln_id = "V-270717"
+rule_id = "SV-270717r1208700_rule"
+severity = "CAT I"
+cci = ["CCI-000366"]
+status = "unreviewed"
+
+[[item]]
+id = "UBTU-24-300039"
+vuln_id = "V-270718"
+rule_id = "SV-270718r1134811_rule"
+severity = "CAT II"
+cci = ["CCI-003959", "CCI-001958"]
+status = "unreviewed"
+
+[[item]]
+id = "UBTU-24-300041"
+vuln_id = "V-270719"
+rule_id = "SV-270719r1067172_rule"
+severity = "CAT II"
+cci = ["CCI-000382"]
+status = "unreviewed"
+
+[[item]]
+id = "UBTU-24-400000"
+vuln_id = "V-270720"
+rule_id = "SV-270720r1066649_rule"
+severity = "CAT II"
+cci = ["CCI-000764", "CCI-000804"]
+status = "unreviewed"
+
+[[item]]
+id = "UBTU-24-400020"
+vuln_id = "V-270721"
+rule_id = "SV-270721r1268228_rule"
+severity = "CAT II"
+cci = ["CCI-000765", "CCI-000766"]
+status = "unreviewed"
+
+[[item]]
+id = "UBTU-24-400030"
+vuln_id = "V-270722"
+rule_id = "SV-270722r1268228_rule"
+severity = "CAT II"
+cci = ["CCI-000765", "CCI-000766"]
+status = "unreviewed"
+
+[[item]]
+id = "UBTU-24-400060"
+vuln_id = "V-270723"
+rule_id = "SV-270723r1268244_rule"
+severity = "CAT II"
+cci = ["CCI-001954"]
+status = "unreviewed"
+
+[[item]]
+id = "UBTU-24-400110"
+vuln_id = "V-270724"
+rule_id = "SV-270724r1066661_rule"
+severity = "CAT II"
+cci = ["CCI-004045"]
+status = "unreviewed"
+
+[[item]]
+id = "UBTU-24-400220"
+vuln_id = "V-270725"
+rule_id = "SV-270725r1101789_rule"
+severity = "CAT II"
+cci = ["CCI-004062"]
+status = "unreviewed"
+
+[[item]]
+id = "UBTU-24-400260"
+vuln_id = "V-270726"
+rule_id = "SV-270726r1066667_rule"
+severity = "CAT II"
+cci = ["CCI-004065", "CCI-004066"]
+status = "unreviewed"
+
+[[item]]
+id = "UBTU-24-400270"
+vuln_id = "V-270727"
+rule_id = "SV-270727r1066670_rule"
+severity = "CAT II"
+cci = ["CCI-004065", "CCI-004066"]
+status = "unreviewed"
+
+[[item]]
+id = "UBTU-24-400280"
+vuln_id = "V-270728"
+rule_id = "SV-270728r1066673_rule"
+severity = "CAT II"
+cci = ["CCI-004065", "CCI-004066"]
+status = "unreviewed"
+
+[[item]]
+id = "UBTU-24-400290"
+vuln_id = "V-270729"
+rule_id = "SV-270729r1066676_rule"
+severity = "CAT II"
+cci = ["CCI-004065", "CCI-004066"]
+status = "unreviewed"
+
+[[item]]
+id = "UBTU-24-400300"
+vuln_id = "V-270730"
+rule_id = "SV-270730r1066679_rule"
+severity = "CAT II"
+cci = ["CCI-004065", "CCI-004066"]
+status = "unreviewed"
+
+[[item]]
+id = "UBTU-24-400310"
+vuln_id = "V-270731"
+rule_id = "SV-270731r1273634_rule"
+severity = "CAT II"
+cci = ["CCI-004066"]
+status = "unreviewed"
+
+[[item]]
+id = "UBTU-24-400320"
+vuln_id = "V-270732"
+rule_id = "SV-270732r1066685_rule"
+severity = "CAT II"
+cci = ["CCI-004065", "CCI-004066"]
+status = "unreviewed"
+
+[[item]]
+id = "UBTU-24-400330"
+vuln_id = "V-270733"
+rule_id = "SV-270733r1066688_rule"
+severity = "CAT II"
+cci = ["CCI-004065", "CCI-004066"]
+status = "unreviewed"
+
+[[item]]
+id = "UBTU-24-400340"
+vuln_id = "V-270734"
+rule_id = "SV-270734r1155240_rule"
+severity = "CAT III"
+cci = ["CCI-002007"]
+status = "unreviewed"
+
+[[item]]
+id = "UBTU-24-400360"
+vuln_id = "V-270735"
+rule_id = "SV-270735r1066694_rule"
+severity = "CAT II"
+cci = ["CCI-000185", "CCI-004909"]
+status = "unreviewed"
+
+[[item]]
+id = "UBTU-24-400370"
+vuln_id = "V-270736"
+rule_id = "SV-270736r1066697_rule"
+severity = "CAT I"
+cci = ["CCI-000187"]
+status = "unreviewed"
+
+[[item]]
+id = "UBTU-24-400375"
+vuln_id = "V-270737"
+rule_id = "SV-270737r1067178_rule"
+severity = "CAT II"
+cci = ["CCI-000185", "CCI-004909"]
+status = "unreviewed"
+
+[[item]]
+id = "UBTU-24-400380"
+vuln_id = "V-270738"
+rule_id = "SV-270738r1066703_rule"
+severity = "CAT II"
+cci = ["CCI-004068"]
+status = "unreviewed"
+
+[[item]]
+id = "UBTU-24-400400"
+vuln_id = "V-270739"
+rule_id = "SV-270739r1268232_rule"
+severity = "CAT II"
+cci = ["CCI-000803"]
+status = "unreviewed"
+
+[[item]]
+id = "UBTU-24-500010"
+vuln_id = "V-270740"
+rule_id = "SV-270740r1066709_rule"
+severity = "CAT II"
+cci = ["CCI-002884", "CCI-000172"]
+status = "unreviewed"
+
+[[item]]
+id = "UBTU-24-500050"
+vuln_id = "V-270741"
+rule_id = "SV-270741r1066712_rule"
+severity = "CAT II"
+cci = ["CCI-000877"]
+status = "unreviewed"
+
+[[item]]
+id = "UBTU-24-600000"
+vuln_id = "V-270742"
+rule_id = "SV-270742r1066715_rule"
+severity = "CAT II"
+cci = ["CCI-001133"]
+status = "unreviewed"
+
+[[item]]
+id = "UBTU-24-600010"
+vuln_id = "V-270743"
+rule_id = "SV-270743r1208702_rule"
+severity = "CAT II"
+cci = ["CCI-001133"]
+status = "unreviewed"
+
+[[item]]
+id = "UBTU-24-600030"
+vuln_id = "V-270744"
+rule_id = "SV-270744r1137699_rule"
+severity = "CAT I"
+cci = ["CCI-002450"]
+status = "unreviewed"
+
+[[item]]
+id = "UBTU-24-600060"
+vuln_id = "V-270745"
+rule_id = "SV-270745r1268247_rule"
+severity = "CAT II"
+cci = ["CCI-002470"]
+status = "unreviewed"
+
+[[item]]
+id = "UBTU-24-600070"
+vuln_id = "V-270746"
+rule_id = "SV-270746r1155242_rule"
+severity = "CAT II"
+cci = ["CCI-001190"]
+status = "unreviewed"
+
+[[item]]
+id = "UBTU-24-600090"
+vuln_id = "V-270747"
+rule_id = "SV-270747r1261473_rule"
+severity = "CAT I"
+cci = ["CCI-001199", "CCI-002475", "CCI-002476", "CCI-004910"]
+status = "unreviewed"
+
+[[item]]
+id = "UBTU-24-600130"
+vuln_id = "V-270748"
+rule_id = "SV-270748r1066733_rule"
+severity = "CAT I"
+cci = ["CCI-001084"]
+status = "unreviewed"
+
+[[item]]
+id = "UBTU-24-600140"
+vuln_id = "V-270749"
+rule_id = "SV-270749r1268233_rule"
+severity = "CAT III"
+cci = ["CCI-001090"]
+status = "unreviewed"
+
+[[item]]
+id = "UBTU-24-600150"
+vuln_id = "V-270750"
+rule_id = "SV-270750r1268233_rule"
+severity = "CAT II"
+cci = ["CCI-001090"]
+status = "unreviewed"
+
+[[item]]
+id = "UBTU-24-600160"
+vuln_id = "V-270751"
+rule_id = "SV-270751r1261540_rule"
+severity = "CAT III"
+cci = ["CCI-004922", "CCI-004923"]
+status = "unreviewed"
+
+[[item]]
+id = "UBTU-24-600180"
+vuln_id = "V-270752"
+rule_id = "SV-270752r1068365_rule"
+severity = "CAT III"
+cci = ["CCI-004926"]
+status = "unreviewed"
+
+[[item]]
+id = "UBTU-24-600190"
+vuln_id = "V-270753"
+rule_id = "SV-270753r1066748_rule"
+severity = "CAT II"
+cci = ["CCI-001095"]
+status = "unreviewed"
+
+[[item]]
+id = "UBTU-24-600200"
+vuln_id = "V-270754"
+rule_id = "SV-270754r1066751_rule"
+severity = "CAT II"
+cci = ["CCI-002385"]
+status = "unreviewed"
+
+[[item]]
+id = "UBTU-24-600230"
+vuln_id = "V-270755"
+rule_id = "SV-270755r1268254_rule"
+severity = "CAT II"
+cci = ["CCI-002418"]
+status = "unreviewed"
+
+[[item]]
+id = "UBTU-24-700010"
+vuln_id = "V-270756"
+rule_id = "SV-270756r1134814_rule"
+severity = "CAT II"
+cci = ["CCI-001312"]
+status = "unreviewed"
+
+[[item]]
+id = "UBTU-24-700020"
+vuln_id = "V-270757"
+rule_id = "SV-270757r1261493_rule"
+severity = "CAT II"
+cci = ["CCI-001312"]
+status = "unreviewed"
+
+[[item]]
+id = "UBTU-24-700030"
+vuln_id = "V-270758"
+rule_id = "SV-270758r1066763_rule"
+severity = "CAT II"
+cci = ["CCI-001312"]
+status = "unreviewed"
+
+[[item]]
+id = "UBTU-24-700040"
+vuln_id = "V-270759"
+rule_id = "SV-270759r1068367_rule"
+severity = "CAT II"
+cci = ["CCI-001314"]
+status = "unreviewed"
+
+[[item]]
+id = "UBTU-24-700050"
+vuln_id = "V-270760"
+rule_id = "SV-270760r1066769_rule"
+severity = "CAT II"
+cci = ["CCI-001314"]
+status = "unreviewed"
+
+[[item]]
+id = "UBTU-24-700060"
+vuln_id = "V-270761"
+rule_id = "SV-270761r1261495_rule"
+severity = "CAT II"
+cci = ["CCI-001314"]
+status = "unreviewed"
+
+[[item]]
+id = "UBTU-24-700070"
+vuln_id = "V-270762"
+rule_id = "SV-270762r1184076_rule"
+severity = "CAT II"
+cci = ["CCI-001314"]
+status = "unreviewed"
+
+[[item]]
+id = "UBTU-24-700080"
+vuln_id = "V-270763"
+rule_id = "SV-270763r1261497_rule"
+severity = "CAT II"
+cci = ["CCI-001314"]
+status = "unreviewed"
+
+[[item]]
+id = "UBTU-24-700090"
+vuln_id = "V-270764"
+rule_id = "SV-270764r1261499_rule"
+severity = "CAT II"
+cci = ["CCI-001314"]
+status = "unreviewed"
+
+[[item]]
+id = "UBTU-24-700100"
+vuln_id = "V-270765"
+rule_id = "SV-270765r1066784_rule"
+severity = "CAT II"
+cci = ["CCI-001314"]
+status = "unreviewed"
+
+[[item]]
+id = "UBTU-24-700110"
+vuln_id = "V-270766"
+rule_id = "SV-270766r1066787_rule"
+severity = "CAT II"
+cci = ["CCI-001314"]
+status = "unreviewed"
+
+[[item]]
+id = "UBTU-24-700120"
+vuln_id = "V-270767"
+rule_id = "SV-270767r1066790_rule"
+severity = "CAT II"
+cci = ["CCI-001314"]
+status = "unreviewed"
+
+[[item]]
+id = "UBTU-24-700130"
+vuln_id = "V-270768"
+rule_id = "SV-270768r1066793_rule"
+severity = "CAT II"
+cci = ["CCI-001314"]
+status = "unreviewed"
+
+[[item]]
+id = "UBTU-24-700140"
+vuln_id = "V-270769"
+rule_id = "SV-270769r1066796_rule"
+severity = "CAT II"
+cci = ["CCI-001314"]
+status = "unreviewed"
+
+[[item]]
+id = "UBTU-24-700150"
+vuln_id = "V-270770"
+rule_id = "SV-270770r1066799_rule"
+severity = "CAT II"
+cci = ["CCI-001314"]
+status = "unreviewed"
+
+[[item]]
+id = "UBTU-24-700300"
+vuln_id = "V-270771"
+rule_id = "SV-270771r1066802_rule"
+severity = "CAT II"
+cci = ["CCI-002824"]
+status = "unreviewed"
+
+[[item]]
+id = "UBTU-24-700310"
+vuln_id = "V-270772"
+rule_id = "SV-270772r1066805_rule"
+severity = "CAT II"
+cci = ["CCI-002824"]
+status = "unreviewed"
+
+[[item]]
+id = "UBTU-24-700320"
+vuln_id = "V-270773"
+rule_id = "SV-270773r1066808_rule"
+severity = "CAT II"
+cci = ["CCI-002617"]
+status = "unreviewed"
+
+[[item]]
+id = "UBTU-24-900040"
+vuln_id = "V-270775"
+rule_id = "SV-270775r1068369_rule"
+severity = "CAT II"
+cci = ["CCI-000171"]
+status = "unreviewed"
+
+[[item]]
+id = "UBTU-24-900050"
+vuln_id = "V-270776"
+rule_id = "SV-270776r1066817_rule"
+severity = "CAT II"
+cci = ["CCI-000171"]
+status = "unreviewed"
+
+[[item]]
+id = "UBTU-24-900060"
+vuln_id = "V-270777"
+rule_id = "SV-270777r1066820_rule"
+severity = "CAT II"
+cci = ["CCI-000171"]
+status = "unreviewed"
+
+[[item]]
+id = "UBTU-24-900070"
+vuln_id = "V-270778"
+rule_id = "SV-270778r1066823_rule"
+severity = "CAT II"
+cci = ["CCI-000172"]
+status = "unreviewed"
+
+[[item]]
+id = "UBTU-24-900080"
+vuln_id = "V-270779"
+rule_id = "SV-270779r1066826_rule"
+severity = "CAT II"
+cci = ["CCI-000172"]
+status = "unreviewed"
+
+[[item]]
+id = "UBTU-24-900090"
+vuln_id = "V-270780"
+rule_id = "SV-270780r1066829_rule"
+severity = "CAT II"
+cci = ["CCI-000172"]
+status = "unreviewed"
+
+[[item]]
+id = "UBTU-24-900100"
+vuln_id = "V-270781"
+rule_id = "SV-270781r1066832_rule"
+severity = "CAT II"
+cci = ["CCI-000172"]
+status = "unreviewed"
+
+[[item]]
+id = "UBTU-24-900110"
+vuln_id = "V-270782"
+rule_id = "SV-270782r1066835_rule"
+severity = "CAT II"
+cci = ["CCI-000172"]
+status = "unreviewed"
+
+[[item]]
+id = "UBTU-24-900120"
+vuln_id = "V-270783"
+rule_id = "SV-270783r1066838_rule"
+severity = "CAT II"
+cci = ["CCI-000172"]
+status = "unreviewed"
+
+[[item]]
+id = "UBTU-24-900130"
+vuln_id = "V-270784"
+rule_id = "SV-270784r1068371_rule"
+severity = "CAT II"
+cci = ["CCI-000172"]
+status = "unreviewed"
+
+[[item]]
+id = "UBTU-24-900140"
+vuln_id = "V-270785"
+rule_id = "SV-270785r1068373_rule"
+severity = "CAT II"
+cci = ["CCI-000172"]
+status = "unreviewed"
+
+[[item]]
+id = "UBTU-24-900150"
+vuln_id = "V-270786"
+rule_id = "SV-270786r1068375_rule"
+severity = "CAT II"
+cci = ["CCI-000172"]
+status = "unreviewed"
+
+[[item]]
+id = "UBTU-24-900160"
+vuln_id = "V-270787"
+rule_id = "SV-270787r1068378_rule"
+severity = "CAT II"
+cci = ["CCI-000172"]
+status = "unreviewed"
+
+[[item]]
+id = "UBTU-24-900170"
+vuln_id = "V-270788"
+rule_id = "SV-270788r1066853_rule"
+severity = "CAT II"
+cci = ["CCI-000172"]
+status = "unreviewed"
+
+[[item]]
+id = "UBTU-24-900180"
+vuln_id = "V-270789"
+rule_id = "SV-270789r1066856_rule"
+severity = "CAT II"
+cci = ["CCI-000172"]
+status = "unreviewed"
+
+[[item]]
+id = "UBTU-24-900190"
+vuln_id = "V-270790"
+rule_id = "SV-270790r1068380_rule"
+severity = "CAT II"
+cci = ["CCI-000172"]
+status = "unreviewed"
+
+[[item]]
+id = "UBTU-24-900200"
+vuln_id = "V-270791"
+rule_id = "SV-270791r1066862_rule"
+severity = "CAT II"
+cci = ["CCI-000172"]
+status = "unreviewed"
+
+[[item]]
+id = "UBTU-24-900210"
+vuln_id = "V-270792"
+rule_id = "SV-270792r1066865_rule"
+severity = "CAT II"
+cci = ["CCI-000172"]
+status = "unreviewed"
+
+[[item]]
+id = "UBTU-24-900220"
+vuln_id = "V-270793"
+rule_id = "SV-270793r1066868_rule"
+severity = "CAT II"
+cci = ["CCI-000172"]
+status = "unreviewed"
+
+[[item]]
+id = "UBTU-24-900230"
+vuln_id = "V-270794"
+rule_id = "SV-270794r1066871_rule"
+severity = "CAT II"
+cci = ["CCI-000172"]
+status = "unreviewed"
+
+[[item]]
+id = "UBTU-24-900240"
+vuln_id = "V-270795"
+rule_id = "SV-270795r1066874_rule"
+severity = "CAT II"
+cci = ["CCI-000172"]
+status = "unreviewed"
+
+[[item]]
+id = "UBTU-24-900250"
+vuln_id = "V-270796"
+rule_id = "SV-270796r1066877_rule"
+severity = "CAT II"
+cci = ["CCI-000172"]
+status = "unreviewed"
+
+[[item]]
+id = "UBTU-24-900260"
+vuln_id = "V-270797"
+rule_id = "SV-270797r1066880_rule"
+severity = "CAT II"
+cci = ["CCI-000172"]
+status = "unreviewed"
+
+[[item]]
+id = "UBTU-24-900270"
+vuln_id = "V-270798"
+rule_id = "SV-270798r1068382_rule"
+severity = "CAT II"
+cci = ["CCI-000172"]
+status = "unreviewed"
+
+[[item]]
+id = "UBTU-24-900280"
+vuln_id = "V-270799"
+rule_id = "SV-270799r1066886_rule"
+severity = "CAT II"
+cci = ["CCI-000172"]
+status = "unreviewed"
+
+[[item]]
+id = "UBTU-24-900290"
+vuln_id = "V-270800"
+rule_id = "SV-270800r1066889_rule"
+severity = "CAT II"
+cci = ["CCI-000172"]
+status = "unreviewed"
+
+[[item]]
+id = "UBTU-24-900300"
+vuln_id = "V-270801"
+rule_id = "SV-270801r1066892_rule"
+severity = "CAT II"
+cci = ["CCI-000172"]
+status = "unreviewed"
+
+[[item]]
+id = "UBTU-24-900310"
+vuln_id = "V-270802"
+rule_id = "SV-270802r1066895_rule"
+severity = "CAT II"
+cci = ["CCI-000172"]
+status = "unreviewed"
+
+[[item]]
+id = "UBTU-24-900320"
+vuln_id = "V-270803"
+rule_id = "SV-270803r1066898_rule"
+severity = "CAT II"
+cci = ["CCI-000172"]
+status = "unreviewed"
+
+[[item]]
+id = "UBTU-24-900330"
+vuln_id = "V-270804"
+rule_id = "SV-270804r1066901_rule"
+severity = "CAT II"
+cci = ["CCI-000172"]
+status = "unreviewed"
+
+[[item]]
+id = "UBTU-24-900340"
+vuln_id = "V-270805"
+rule_id = "SV-270805r1068384_rule"
+severity = "CAT II"
+cci = ["CCI-000172"]
+status = "unreviewed"
+
+[[item]]
+id = "UBTU-24-900350"
+vuln_id = "V-270806"
+rule_id = "SV-270806r1068386_rule"
+severity = "CAT II"
+cci = ["CCI-000172"]
+status = "unreviewed"
+
+[[item]]
+id = "UBTU-24-900510"
+vuln_id = "V-270807"
+rule_id = "SV-270807r1066910_rule"
+severity = "CAT II"
+cci = ["CCI-000172"]
+status = "unreviewed"
+
+[[item]]
+id = "UBTU-24-900520"
+vuln_id = "V-270808"
+rule_id = "SV-270808r1067100_rule"
+severity = "CAT II"
+cci = ["CCI-000172"]
+status = "unreviewed"
+
+[[item]]
+id = "UBTU-24-900540"
+vuln_id = "V-270809"
+rule_id = "SV-270809r1068388_rule"
+severity = "CAT II"
+cci = ["CCI-000172"]
+status = "unreviewed"
+
+[[item]]
+id = "UBTU-24-900590"
+vuln_id = "V-270810"
+rule_id = "SV-270810r1066919_rule"
+severity = "CAT II"
+cci = ["CCI-000172"]
+status = "unreviewed"
+
+[[item]]
+id = "UBTU-24-900600"
+vuln_id = "V-270811"
+rule_id = "SV-270811r1066922_rule"
+severity = "CAT II"
+cci = ["CCI-000172"]
+status = "unreviewed"
+
+[[item]]
+id = "UBTU-24-900610"
+vuln_id = "V-270812"
+rule_id = "SV-270812r1066925_rule"
+severity = "CAT II"
+cci = ["CCI-000172"]
+status = "unreviewed"
+
+[[item]]
+id = "UBTU-24-900730"
+vuln_id = "V-270813"
+rule_id = "SV-270813r1066928_rule"
+severity = "CAT II"
+cci = ["CCI-000172"]
+status = "unreviewed"
+
+[[item]]
+id = "UBTU-24-900740"
+vuln_id = "V-270814"
+rule_id = "SV-270814r1066931_rule"
+severity = "CAT II"
+cci = ["CCI-000172"]
+status = "unreviewed"
+
+[[item]]
+id = "UBTU-24-900750"
+vuln_id = "V-270815"
+rule_id = "SV-270815r1066934_rule"
+severity = "CAT II"
+cci = ["CCI-000172"]
+status = "unreviewed"
+
+[[item]]
+id = "UBTU-24-900920"
+vuln_id = "V-270816"
+rule_id = "SV-270816r1066937_rule"
+severity = "CAT III"
+cci = ["CCI-001849"]
+status = "unreviewed"
+
+[[item]]
+id = "UBTU-24-900950"
+vuln_id = "V-270817"
+rule_id = "SV-270817r1066940_rule"
+severity = "CAT III"
+cci = ["CCI-001851"]
+status = "unreviewed"
+
+[[item]]
+id = "UBTU-24-900960"
+vuln_id = "V-270818"
+rule_id = "SV-270818r1066943_rule"
+severity = "CAT III"
+cci = ["CCI-001855"]
+status = "unreviewed"
+
+[[item]]
+id = "UBTU-24-900980"
+vuln_id = "V-270819"
+rule_id = "SV-270819r1068390_rule"
+severity = "CAT III"
+cci = ["CCI-000139"]
+status = "unreviewed"
+
+[[item]]
+id = "UBTU-24-901220"
+vuln_id = "V-270820"
+rule_id = "SV-270820r1066949_rule"
+severity = "CAT III"
+cci = ["CCI-001890"]
+status = "unreviewed"
+
+[[item]]
+id = "UBTU-24-901230"
+vuln_id = "V-270821"
+rule_id = "SV-270821r1134818_rule"
+severity = "CAT II"
+cci = ["CCI-001494", "CCI-001493"]
+status = "unreviewed"
+
+[[item]]
+id = "UBTU-24-901240"
+vuln_id = "V-270822"
+rule_id = "SV-270822r1134821_rule"
+severity = "CAT II"
+cci = ["CCI-001494", "CCI-001493"]
+status = "unreviewed"
+
+[[item]]
+id = "UBTU-24-901250"
+vuln_id = "V-270823"
+rule_id = "SV-270823r1134824_rule"
+severity = "CAT II"
+cci = ["CCI-001494", "CCI-001493"]
+status = "unreviewed"
+
+[[item]]
+id = "UBTU-24-901260"
+vuln_id = "V-270824"
+rule_id = "SV-270824r1066961_rule"
+severity = "CAT II"
+cci = ["CCI-001495"]
+status = "unreviewed"
+
+[[item]]
+id = "UBTU-24-901270"
+vuln_id = "V-270825"
+rule_id = "SV-270825r1066964_rule"
+severity = "CAT II"
+cci = ["CCI-001495"]
+status = "unreviewed"
+
+[[item]]
+id = "UBTU-24-901280"
+vuln_id = "V-270826"
+rule_id = "SV-270826r1066967_rule"
+severity = "CAT II"
+cci = ["CCI-001495"]
+status = "unreviewed"
+
+[[item]]
+id = "UBTU-24-901300"
+vuln_id = "V-270827"
+rule_id = "SV-270827r1066970_rule"
+severity = "CAT II"
+cci = ["CCI-000162", "CCI-000163"]
+status = "unreviewed"
+
+[[item]]
+id = "UBTU-24-901310"
+vuln_id = "V-270828"
+rule_id = "SV-270828r1066973_rule"
+severity = "CAT II"
+cci = ["CCI-000162", "CCI-000163", "CCI-000164"]
+status = "unreviewed"
+
+[[item]]
+id = "UBTU-24-901350"
+vuln_id = "V-270829"
+rule_id = "SV-270829r1066976_rule"
+severity = "CAT II"
+cci = ["CCI-000162", "CCI-000163", "CCI-000164"]
+status = "unreviewed"
+
+[[item]]
+id = "UBTU-24-901380"
+vuln_id = "V-270830"
+rule_id = "SV-270830r1068397_rule"
+severity = "CAT II"
+cci = ["CCI-000164"]
+status = "unreviewed"
+
+[[item]]
+id = "UBTU-24-909890"
+vuln_id = "V-270831"
+rule_id = "SV-270831r1261485_rule"
+severity = "CAT II"
+cci = ["CCI-001496"]
+status = "unreviewed"
+
+[[item]]
+id = "UBTU-24-909000"
+vuln_id = "V-270832"
+rule_id = "SV-270832r1261488_rule"
+severity = "CAT II"
+cci = ["CCI-000163"]
+status = "unreviewed"
+
+[[item]]
+id = "UBTU-24-300020"
+vuln_id = "V-274868"
+rule_id = "SV-274868r1268251_rule"
+severity = "CAT II"
+cci = ["CCI-000366"]
+status = "unreviewed"
+
+[[item]]
+id = "UBTU-24-300019"
+vuln_id = "V-274869"
+rule_id = "SV-274869r1107312_rule"
+severity = "CAT II"
+cci = ["CCI-002038", "CCI-004895"]
+status = "unreviewed"
+
+[[item]]
+id = "UBTU-24-200270"
+vuln_id = "V-274870"
+rule_id = "SV-274870r1261490_rule"
+severity = "CAT II"
+cci = ["CCI-000172"]
+status = "unreviewed"
+
+[[item]]
+id = "UBTU-24-200043"
+vuln_id = "V-274871"
+rule_id = "SV-274871r1107302_rule"
+severity = "CAT II"
+cci = ["CCI-000060"]
+status = "unreviewed"
+
+[[item]]
+id = "UBTU-24-200041"
+vuln_id = "V-274872"
+rule_id = "SV-274872r1107297_rule"
+severity = "CAT II"
+cci = ["CCI-000778", "CCI-001958"]
+status = "unreviewed"
+
+[[item]]
+id = "UBTU-24-200042"
+vuln_id = "V-274873"
+rule_id = "SV-274873r1107300_rule"
+severity = "CAT II"
+cci = ["CCI-000056", "CCI-000057", "CCI-000058"]
+status = "unreviewed"
+
+[[item]]
+id = "UBTU-24-700400"
+vuln_id = "V-278917"
+rule_id = "SV-278917r1268251_rule"
+severity = "CAT I"
+cci = ["CCI-000366"]
+status = "unreviewed"
+
+[[item]]
+id = "UBTU-24-100050"
+vuln_id = "V-279938"
+rule_id = "SV-279938r1261502_rule"
+severity = "CAT I"
+cci = ["CCI-000381"]
+status = "unreviewed"
+
+[[item]]
+id = "UBTU-24-900315"
+vuln_id = "V-288818"
+rule_id = "SV-288818r1261479_rule"
+severity = "CAT II"
+cci = ["CCI-000172"]
+status = "unreviewed"
+
+[[item]]
+id = "UBTU-24-101100"
+vuln_id = "V-288819"
+rule_id = "SV-288819r1261505_rule"
+severity = "CAT II"
+cci = ["CCI-002696"]
+status = "unreviewed"
