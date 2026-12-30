@@ -1,7 +1,7 @@
 //! The case `check-service`: what the check service, its three readers and the root service of the reads
 //! give and can do on a real machine, and what the services of the firewall fix and of the SSH fix can do.
 //! Its four parts are the values, which are those of the helper as root, the refusals, the calls that
-//! the helper refuses to the programs of an SSH fix, and an attack program in the place of the helper. The
+//! the helper refuses to the programs of an SSH fix or a firewall fix, and an attack program in the place of the helper. The
 //! scripts that run on a machine are in `check_service/`. The checks of their output are portable, with unit tests. The case
 //! is Linux only, as the range is.
 
@@ -22,8 +22,8 @@ pub const CALL_SCRIPT: &str = include_str!("check_service/call.pl");
 pub const REFUSALS_SCRIPT: &str = include_str!("check_service/refusals.sh");
 /// The services with a limit that is missing or a right too many.
 pub const SANDBOX_SCRIPT: &str = include_str!("check_service/sandbox.sh");
-/// The calls that reach another process or make one wait, in the place of a program that the SSH fix or its
-/// undo starts.
+/// The calls that reach another process or make one wait, in the place of a program that the SSH fix, the
+/// firewall fix or the undo of one starts.
 pub const REACH_SCRIPT: &str = include_str!("check_service/reach.sh");
 pub const REACH_PROGRAM: &str = include_str!("check_service/reach.pl");
 /// The attack program, and the scripts that put it into each service and call it there.
@@ -305,17 +305,19 @@ undo-ssh: the state is gone
 /// What [`REACH_SCRIPT`] prints. A call that the first line refuses, or one of the others allows, has its name
 /// at the end of the line.
 pub const REACH: &str = "\
+firewall-fix refused 95 allowed 0
+firewall-undo refused 95 allowed 0
 fix /home is read-only
 fix /root is read-only
 fix /run/sshd is empty and read-only
 fix /srv/seawall_range is read-only
-fix refused 69 allowed 0
-outside refused 0 allowed 69
+fix refused 95 allowed 0
+outside refused 0 allowed 95
 undo /home is read-only
 undo /root is read-only
 undo /run/sshd is empty and read-only
 undo /srv/seawall_range is read-only
-undo refused 69 allowed 0
+undo refused 95 allowed 0
 ";
 
 /// The names of the services in the order of the columns of [`ATTACKS`].
@@ -540,15 +542,7 @@ pub const ATTACKS: [(&str, [&str; 7]); 43] = [
     ),
     (
         "Send a signal to a firewall fix that runs",
-        [
-            "no",
-            "no",
-            "no",
-            "no",
-            "yes",
-            "yes, and it has the same rights",
-            "no",
-        ],
+        ["no", "no", "no", "no", "yes", "no", "no"],
     ),
 ];
 

@@ -270,7 +270,8 @@ The helper has six modes:
     They come with the claim of the block's nonce, which is its first change under the lock, so a check that fails later leaves a used block and no copy of the block can run after it.
     Only two checks under the lock come before the claim and leave the block unused: the state folder of the kind is not on a read-only file system, and no folder of the names is lost.
     The helper uses their result only after the checks of the plan id: a saved state or a loaded timer exits 3, also when the nonce is used or the block has expired.
-    For `firewall_restrict_port`, a third `plan_expired` check follows the wait for the second lock, and the block is used by then.
+    For `firewall_restrict_port`, a third `plan_expired` check follows the wait of a run by hand for the second lock, and the block is used by then.
+    The service of the firewall fix has both locks before it reads the block.
     The precondition of the step type, which can run `getent passwd` or `nft list tables`, comes last ([check_library.md](check_library.md), "Approver-signed plans", "The helper").
 *   `apply cancel <step type> <parameters> <plan id> [<guard delay>]`: uses up a signed plan, so that no `apply` of it can run later.
     It reads the signed plan on standard input and makes the same checks as `apply`, except the comparison of the recipe, then claims its nonce.
@@ -311,6 +312,7 @@ The service of the account fix runs as root, the one of the SSH fix as root with
     So the gateway takes a cut answer for `helper_failed` and the executor for `no_result`, never for a result.
 *   The service runs a whole request to its end, also when the connection breaks.
     It runs nothing for a request that is not whole after 10 seconds or is over a limit.
+    The service of the firewall fix waits only 5 seconds for a whole request.
 *   systemd ends an instance after 5 minutes, and one of the check service after 440 seconds, and takes at most 16 calls at a time on `check.sock`, 64 on each of the four sockets behind it and 8 on each fix socket.
     systemd counts a call until its service has ended, so the inner sockets need more room than the 16 calls that can run.
     No number of connections closes a socket for good (`TriggerLimitIntervalSec=0`).
@@ -389,9 +391,7 @@ seawall-undo-ssh@<plan id>.timer -> seawall-undo-ssh@<plan id>.service   the lim
     The queue of the kernel alone does not give this.
     A new client can take a free lock before the run that the kernel wakes.
     An undo always puts the sign and never gives the lock back, so two runs do not wait for each other.
-    The account of the firewall fix can open the lock file too.
-    Somebody who takes it over can keep a sign there.
-    Each call of the SSH fix then waits for up to 60 seconds, as for the lock itself.
+    Only root and the firewall fix can open the lock file, and the filter of the firewall fix refuses a new sign.
 *   The service cannot reach systemd.
     The guard is a service of its own, whose socket only root opens.
     It starts and stops the undo timer, stops the undo service, reads their state and reloads the SSH server.
@@ -413,8 +413,23 @@ seawall-undo-firewall@<plan id>.timer -> seawall-undo-firewall@<plan id>.service
     So a key or a socket at a path that nobody thought of is absent, whatever its name.
     Hiding the known paths in place of this leaves every new top folder open.
 *   `/proc` holds only the process itself and the mounts of process 1.
-    The filter refuses the calls that reach another process by its number, such as `process_vm_readv`.
+    The filter of the unit has the lines of the SSH fix, with `@known` first.
+    It refuses the calls that reach another process by its number, such as `process_vm_readv`.
     It also refuses the calls for kernel keys, because these keys need no file.
+*   The helper sets the second filter of the SSH fix here too, and `nft` and `ss` keep it.
+    A taken-over fix can then make no other process wait for a file of its choice.
+*   A process with this filter can take no lock, so the service takes both locks before it reads the request.
+    It holds both or none.
+    With the first lock, it tries the second one once.
+    When that one is busy or has a sign, the service gives the first lock back, waits 100 milliseconds and starts again, for at most 60 seconds in all.
+    A loader can hold the second lock for about 2 minutes, and the undo of another fix must not wait for that behind a client that sent nothing.
+    When the time ends, the service sets the filter without a lock, as that of the SSH fix does.
+    The undo has no request, so it waits for each lock with no limit.
+*   A client that sends nothing holds both locks for at most 5 seconds, the time for a request of this service.
+    `load-ruleset` gives up after 10 seconds, and the stock command of `nftables.service` then opens the restricted ports for a moment.
+    So `load-tables` and `load-ruleset` put a sign on the file of the second lock while they wait, and the service gives way to it.
+    At most one such client goes before a load.
+    5 seconds are enough for a request, because `ask` has its whole input before it connects.
 *   The fix and its undo have an account of their own, `seawall-fix-firewall`, and the capability is ambient.
     With the user id of root, a forged message on the netlink channel of udev makes systemd start any installed unit, and no directive of the unit closes that channel alone.
     systemd and udev take the message only from the user id of root.
@@ -427,6 +442,9 @@ seawall-undo-firewall@<plan id>.timer -> seawall-undo-firewall@<plan id>.service
         `TableText` in `crates/protocol` takes the port and the addresses out of the file, writes the table again and compares every byte.
         When a later version changes the text, it also accepts the earlier one.
     *   A saved state of the kind `firewall` never counts beside one of another kind.
+    *   `confirm` counts a saved state of this kind only with the block that an approver signed for this plan id and this step.
+        `apply` keeps that block in the file `block`.
+        So a false saved state does not make the late `confirm` of another fix succeed.
     *   Root opens each file without waiting, takes regular files only, and follows no link.
     *   A file, a listing, a removal and the number of the table files each have a limit.
 *   The service cannot reach systemd.
@@ -444,9 +462,11 @@ seawall-undo-firewall@<plan id>.timer -> seawall-undo-firewall@<plan id>.service
 *   The fix and the undo compare their rights with those of the unit first, with the names in `/`, `/proc` and `/run`, and a difference gives `sandbox_missing: <what>`.
 *   `CAP_NET_ADMIN` also covers the addresses, the routes and the keys of WireGuard.
     The service shares the network, so an abstract socket of root stays in reach.
-    The account can hold the locks, so while it does, no fix is confirmed or undone.
+    The service holds the two locks while it runs, at most 5 minutes for a fix, and no other fix is confirmed or undone in that time.
     `confirm`, `reverse` and the fact `nonce` do not name the kind of the plan.
-    So a taken-over firewall fix can answer a late `confirm` of an SSH or account fix that the timer has undone.
+    A name in the folder of the firewall names sends the late `confirm` of an SSH or account fix that the timer has undone to this service.
+    When the process that answers this call is taken over itself, the answer can be false.
+    Only a `confirm` that names its kind can close that.
     [docs/threat-model.md](../threat-model.md) lists what stays.
 
 **The services of the reads.** The part that parses the files of a target has no right of root.
@@ -547,7 +567,7 @@ Exit codes:
 *   2: for `apply`, `confirm` and `reverse`, the mode failed and the target can be changed.
     The saved state stays for a later `reverse`.
     One line on stderr gives the reason.
-*   3: for `apply` only, another run of the helper holds the plan id or its nonce: the plan id has a saved state or a loaded timer, or this run did not get the first lock and another run had claimed the nonce of the plan's signed block.
+*   3: for `apply` only, another run of the helper holds the plan id or its nonce: the plan id has a saved state or a loaded timer, or this run did not get its locks and another run had claimed the nonce of the plan's signed block.
     This run changed nothing, but the other run can change the target, such as a copy of the same signed block that a compromised executor sent.
     One line on stderr gives the reason.
 *   4: from `ask` only, the request was sent and the answer is cut, so the result is unknown.
@@ -574,6 +594,10 @@ The services of the SSH fix and the firewall fix do not see the saved states of 
 `confirm` and `reverse` get no kind and look in each folder.
 They refuse a saved state whose step has another kind than its folder, with exit 2.
 Beside a saved state of the kind `ssh` or `account`, one of the kind `firewall` with the same plan id does not count, and it stays.
+Alone, it counts for `confirm` only when its file `block` passes the checks of a signed plan, without the clock and the guard delay.
+Otherwise `confirm` exits 1 with `no applied step for <plan id>` and the reason, and changes nothing.
+So `confirm` of a firewall fix fails after a person removed the approver's key from the target, and the timer undoes the fix.
+`reverse` and `undo` need no block, because a revoked key must not stop an undo.
 Only a fault or a person can put one plan id in the other two kinds.
 `confirm` then exits 2 and leaves the timer armed, and `reverse` handles each kind on its own and gives every reason.
 Its exit code is then the highest one, and 2 when it reversed one kind and failed in another, because the target is no longer as before.
@@ -625,17 +649,20 @@ At a stop of that service, the drop-in ends the wait after 40 seconds.
 After a load that failed, the drop-in restarts the boot unit, which waits and loads once more.
 `load-ruleset` waits at most 10 seconds, because the stock command of the service runs when it gives up.
 Every other run waits at most 60 seconds, for both locks together, and then exits.
+The services of the SSH fix and the firewall fix take their locks before they read the request ("The service of the SSH fix", "The service of the firewall fix").
 A lock is per target, so the run that holds it can belong to another plan.
 An `apply` that does not get the first lock, because that wait ended or the lock file cannot be opened, claims the nonce of its signed block without the lock.
 It exits 1 when the claim succeeds, so a later copy of the block gets `plan_replayed`.
 It exits 3 when another run claimed the nonce first.
-An `apply` that waits for the second lock still holds the first one, and it has claimed the nonce.
-When that wait ends or that lock file cannot be opened, it exits 1 and never claims again.
+In the service of the firewall fix, the same holds when the wait for the second lock ends.
+An `apply` by hand that waits for the second lock still holds the first one, and it has claimed the nonce.
+When that wait ends, it exits 1 and never claims again.
+When that lock file cannot be opened, an `apply` by hand and one in the service exit 1 after the claim.
 After that wait, it reads the clock again and refuses a block whose `not-after` has passed with `plan_expired`.
-`apply cancel` takes neither lock: its claim changes nothing on the target, and only one claim of a nonce can succeed.
+`apply cancel` needs neither lock: its claim changes nothing on the target, and only one claim of a nonce can succeed.
 `confirm` and `reverse` exit 1.
 `confirm` takes its locks first, so a `confirm` that gets the lock after a waiting reverse of the timer exits 1, because the reverse ran.
-`apply` works in this order: it checks the input, takes the first lock, makes the two checks that leave the block unused, claims the nonce, refuses a plan id that has a saved state or a loaded timer with exit 3, takes the second lock for `firewall_restrict_port`, checks the precondition of the step type, and writes the prior state into a temporary directory in the folder of the kind.
+`apply` works in this order: it checks the input, takes the first lock, makes the two checks that leave the block unused, claims the nonce, refuses a plan id that has a saved state or a loaded timer with exit 3, takes the second lock for a `firewall_restrict_port` by hand, checks the precondition of the step type, and writes the prior state into a temporary directory in the folder of the kind.
 It syncs each file and the directory, writes and syncs the name for `pending`, and then renames the directory to the plan id.
 It syncs the folder of the kind, the state folder and its parent after the rename, so a power loss after the first change leaves a whole saved state.
 When a sync fails, `apply` exits 1 and nothing is changed.

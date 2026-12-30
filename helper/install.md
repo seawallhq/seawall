@@ -258,9 +258,9 @@ If you install the new helper first, each old plan stays as it is on the target.
 *   A version that kept all state in one folder: the new helper does not find the saved state. An old timer reverses nothing. `confirm` and `reverse` exit 1 with `no applied step for <plan id>`. To repair this, do "Go back to an earlier helper" below, then start again at step 2.
 *   A version with the three folders: the new helper reads the saved state there. The timer and `reverse` still work, and so does `confirm` of an account plan.
 
-    An SSH plan can fail in one way and a firewall plan in two. First, `confirm` of both kinds does not know the timer that the old helper started. It exits 0 and does not stop the timer, which later undoes the confirmed fix. So reverse such a plan and make a new one.
+    A later `confirm` can fail for the other two kinds. For an SSH plan, `confirm` does not know the timer that the old helper started. It exits 0 and does not stop the timer, which later undoes the confirmed fix. For a firewall plan, `confirm` exits 1, because the old helper did not save the signed block of the plan. The timer then undoes the fix. So reverse such a plan and make a new one.
 
-    Second, a firewall plan that nobody confirmed can lack the folder `/etc/seawall-target/nftables/`. An earlier `apply` with a guard delay did not make it.
+    A firewall plan that nobody confirmed can also lack the folder `/etc/seawall-target/nftables/`. An earlier `apply` with a guard delay did not make it.
 
     A `reverse` of that plan, by the timer or by hand, deletes the table, keeps the saved state and exits 2. To finish the plan, make the empty folder and run `reverse` again. The commands are in "The saved states, the lock and the timers".
 
@@ -776,16 +776,25 @@ It cannot reach systemd, so it asks `seawall-guard-firewall@.service`. That serv
 
 The timer of a firewall fix starts `seawall-undo-firewall@<plan id>.service`. This service has the limits of the fix. It has no limit of time, because no timer starts it again.
 
+Both units refuse the system calls that the units of the SSH fix refuse. The helper also sets the filter of its own that the SSH fix has. So the service cannot signal, slow or look into another process, and it cannot lock a file that others need. `nft` and `ss` keep the filter.
+
+A process with this filter can take no lock. So the service takes both locks of the helper first, then sets the filter, and only then reads the request. "The saved states, the lock and the timers" describes the two locks. This has three effects:
+
+*   While another run holds one of the locks, a cancel of a signed firewall plan waits too. So does a request that the service refuses. Each waits at most 60 seconds. When the wait ends without the locks, the cancel still works.
+*   While the second lock is busy, the service gives the first one back between its tries. So the undo of another fix does not wait behind it.
+*   A client that connects and sends nothing holds both locks for at most 5 seconds. An undo, `load-tables` and `load-ruleset` put a sign on the lock file while they wait. A service that finds the sign gives its locks back and tries again later. So such clients delay each of them by at most one of these waits.
+
+An update can bring an `nft` that needs a system call that the filter refuses. The fix or its undo then fails. Run `/usr/local/sbin/seawall-helper reverse <plan id>` as root, which has no such filter.
+
 These rights stay:
 
 *   `CAP_NET_ADMIN` covers more than the rules of the firewall. The service can also change the network addresses and the routes, and read the private keys of WireGuard.
 *   The service shares the network of the server. A program of root that listens on an abstract socket, which has no file, can still be reached.
 *   Somebody who takes over the service can leave a table of the form that the fix writes, for any port and any addresses. The next boot loads it. Root loads no table file with another text.
-*   They can hold the two lock files. No other fix can then be confirmed or undone, and no table is loaded. A fix that waits for its `confirm` is undone when the lock is free.
-*   They can keep the sign of a waiting run on the first lock file. Each call of the SSH fix then waits for up to 60 seconds, as it does for the lock itself. When the wait ends, the call exits 1, but a cancel still works.
+*   They can hold the two locks of the helper while the service runs, at most 5 minutes for a fix. No other fix can then be confirmed or undone, and no table is loaded. A fix that waits for its `confirm` is undone when the lock is free.
 *   They can put names into `/var/lib/seawall-pending/firewall`, so `pending` can list a plan that is not there. With a false saved state, they can make a firewall `apply` with that plan id fail.
 *   They can make the facts `pending` and `nonce` fail for every kind of fix. A plan whose `apply` got no answer then stays open until you repair the folder.
-*   Today, they can make a late `confirm` look right. This needs an SSH or account fix that its timer has already undone. The `confirm` then exits 0, and Seawall shows the fix as applied. The server itself is not changed, and the next check shows the finding again.
+*   They can make a late `confirm` look right in one case. This needs an SSH or account fix that its timer has already undone, and the name of its plan in `/var/lib/seawall-pending/firewall`. The `confirm` then goes to the service of the firewall fix. When they control the process that answers it, it can exit 0, and Seawall shows the fix as applied. The server itself is not changed, and the next check shows the finding again. A false saved state alone gives exit 1.
 *   They can fill the file system that holds the three folders.
 *   It can read `/usr`, except `/usr/local`. Do not put a secret there.
 
@@ -864,7 +873,7 @@ The limits are:
 *   `ask` waits at most 10 seconds for a service to answer the connection, and 450 seconds for the result.
 *   The check service waits at most 10 seconds for each file or folder from the file reader and the SSH reader. It waits for `sshd -T`, for `nft` and for `seawall-check-root@.service` until 400 seconds after the start of the call. When a `scan` follows in the batch, it waits only until 120 seconds after the start.
 *   An answer of the firewall reader has at most 64 MiB, and one of the other services 4 MiB. With a larger answer, the fact exits 1. When only the JSON of the ruleset is larger, the ruleset counts as unclear, and the fact gives the values for an unclear ruleset.
-*   The service waits at most 10 seconds for the whole request. It takes at most 64 words, 8,192 bytes of words and 65,537 bytes of input.
+*   Each service waits at most 10 seconds for the whole request. The service of the firewall fix waits at most 5 seconds. It takes at most 64 words, 8,192 bytes of words and 65,537 bytes of input.
 
 Two failures belong to the way in:
 
@@ -1749,13 +1758,13 @@ Before it changes anything, `apply` checks the signed plan in this order. It ref
 | `recipe_mismatch` | The recipe of this helper for the step is not the one that the approver signed. Install the helper of the release that the tool uses, then make a new plan |
 | `plan_replayed` | The block's nonce was used before |
 
-`plan_replayed` comes last, under the first lock. The wait for the lock can last up to 60 seconds, so `apply` reads the clock again there. A plan whose `not-after` passed during the wait gets `plan_expired`. For `firewall_restrict_port`, `apply` reads the clock once more when it has the second lock, and the plan is used by then. A plan id that has a saved state or a timer exits 3 instead of both. The list of exit codes in "The saved states, the lock and the timers" says why.
+`plan_replayed` comes last, under the first lock. The wait for the lock can last up to 60 seconds, so `apply` reads the clock again there. A plan whose `not-after` passed during the wait gets `plan_expired`. An `apply firewall_restrict_port` by hand reads the clock once more when it has the second lock. The plan is used by then. The service of the firewall fix has both locks before it reads the plan. A plan id that has a saved state or a timer exits 3 instead of both. The list of exit codes in "The saved states, the lock and the timers" says why.
 
 Under the first lock, `apply` starts with two checks. The state folder of the kind must not be on a read-only file system, and no folder of the names can be lost. When one of these checks fails, `apply` exits 1 and the plan is not used. Then `apply` creates the nonce file `/var/lib/seawall-target/<kind>/signed/<nonce>` and writes it to the disk. After that, it checks the plan id and the precondition of the step type, and only then changes anything else. So a signed plan runs at most once. This holds also when one of these later checks or the step fails, or the target loses power. After such an `apply`, repair the cause and make a new plan, because this one is used.
 
-When the file cannot reach the disk, such as on a full disk, `apply` exits 1 and changes nothing. The reason is `cannot write` or `cannot sync` with the path, and the plan is used too. When the helper cannot create the file, the reason is `cannot create` with the path, and the plan is not used. A refusal before the lock leaves no nonce file, and the same signed plan can come again. An `apply` that does not get the first lock creates the nonce file too, so a later copy gets `plan_replayed`.
+When the file cannot reach the disk, such as on a full disk, `apply` exits 1 and changes nothing. The reason is `cannot write` or `cannot sync` with the path, and the plan is used too. When the helper cannot create the file, the reason is `cannot create` with the path, and the plan is not used. A refusal before the lock leaves no nonce file, and the same signed plan can come again. An `apply` that does not get its locks creates the nonce file too, so a later copy gets `plan_replayed`.
 
-`apply cancel` uses up a signed plan and changes nothing else on the target. It takes the words and the standard input of the `apply` of that plan, makes the same checks except the comparison of the recipe, and creates the nonce file. So it never gives `recipe_mismatch`. It takes neither lock. The gateway asks for it through the executor after an `apply` that failed or gave no answer. It also asks at its start, for the plans that the record leaves open, and for `seawall fix settle`. It does not ask for a plan whose key is revoked. Exit 0 means that the plan was not used before. A used plan exits 64 with `plan_replayed`, and a plan that fails another check exits 64 with the reason of the table. A nonce file that the helper cannot create or write gives exit 1. It uses the same socket as the `apply`.
+`apply cancel` uses up a signed plan and changes nothing else on the target. It takes the words and the standard input of the `apply` of that plan, makes the same checks except the comparison of the recipe, and creates the nonce file. So it never gives `recipe_mismatch`. It needs neither lock. But the services of the SSH fix and of the firewall fix wait for their locks before they read it. The gateway asks for it through the executor after an `apply` that failed or gave no answer. It also asks at its start, for the plans that the record leaves open, and for `seawall fix settle`. It does not ask for a plan whose key is revoked. Exit 0 means that the plan was not used before. A used plan exits 64 with `plan_replayed`, and a plan that fails another check exits 64 with the reason of the table. A nonce file that the helper cannot create or write gives exit 1. It uses the same socket as the `apply`.
 
 ## The firewall boot unit
 
@@ -2135,7 +2144,7 @@ The test range has virtual machines of Debian 12 and Ubuntu 22.04. On Debian 11 
 
 The limits on Debian 11 and Ubuntu 20.04 are:
 
-*   The firewall fix does not work there, and it leaves the firewall as it was. On Debian 11, the service answers `sandbox_missing`. On Ubuntu 20.04, `nft` 0.9.3 loads no rules inside the service. `apply` sees that the table is missing and exits 1. Seawall plans no firewall fix for these releases, because no check for it runs on them.
+*   The firewall fix does not work there, and it leaves the firewall as it was. On Debian 11, the service answers `sandbox_missing`. On Ubuntu 20.04, it cannot start for the reason of the next item. Seawall plans no firewall fix for these releases, because no check for it runs on them.
 *   The service of the SSH fix has not run on either release. On Ubuntu 20.04 it cannot work, because systemd 245 does not know `@known`, the first group of its filter. The service then ends before it reads a request and changes nothing. The undo timer of an SSH fix cannot undo anything there either.
 
     So never apply an SSH fix by hand on Ubuntu 20.04. If one is there, run `/usr/local/sbin/seawall-helper reverse <plan id>` as root, which does not use the service. Seawall plans no SSH fix for these releases, because no check for it runs on them.
@@ -2155,7 +2164,7 @@ The limits on Debian 11 and Ubuntu 20.04 are:
     A saved state of the kind `firewall` never counts beside one of another kind with the same plan id. This limits a fault in the code of one kind. The units of the SSH fix and of the firewall fix also limit a helper that somebody took over. "The service of the SSH fix" and "The service of the firewall fix" list the limits.
 
     The service of the account fix has no such limit. The SSH fix and the account fix stay as strong as root.
-*   `apply` saves the prior state in `/var/lib/seawall-target/<kind>/<plan id>/` before it changes anything. The directory has mode 0700. It belongs to root, and for the kind `firewall` to `seawall-fix-firewall`. The whole saved state is on the disk before the first change, so `reverse` still works after a power loss. `reverse` removes it when the restored state is on the disk, and `confirm` keeps it. When a power loss cuts `reverse` off and `pending` still lists the plan id, run `reverse` again. If the saved state is gone already, that `reverse` exits 1 and clears the name. It clears no name while the folder of the kind is missing, because a missing mount can hide the saved state. After a signed plan, it also holds the file `signature`, with the lines `nonce <nonce>`, `key <key id>` and `block-sha256 <SHA-256 of the block>`.
+*   `apply` saves the prior state in `/var/lib/seawall-target/<kind>/<plan id>/` before it changes anything. The directory has mode 0700. It belongs to root, and for the kind `firewall` to `seawall-fix-firewall`. The whole saved state is on the disk before the first change, so `reverse` still works after a power loss. `reverse` removes it when the restored state is on the disk, and `confirm` keeps it. When a power loss cuts `reverse` off and `pending` still lists the plan id, run `reverse` again. If the saved state is gone already, that `reverse` exits 1 and clears the name. It clears no name while the folder of the kind is missing, because a missing mount can hide the saved state. After a signed plan, it also holds the file `signature`, with the lines `nonce <nonce>`, `key <key id>` and `block-sha256 <SHA-256 of the block>`. For the kind `firewall`, it also holds the file `block`, with the signed plan as `apply` got it.
 *   The folder `/var/lib/seawall-pending/<kind>/` holds an empty file for each saved state, with the plan id as its name. `pending` reads these names and not the saved states. The folders have mode 0755, so every account on the target can read the plan ids. The timers show the same ids.
 
     `apply` makes this folder before the state folder of the kind. For the SSH fix and the firewall fix, step 4 makes both.
@@ -2168,11 +2177,11 @@ The limits on Debian 11 and Ubuntu 20.04 are:
 *   The folder `/var/lib/seawall-target/<kind>/signed/` holds one file for each nonce of a signed plan that `apply` or `apply cancel` used, with the line `not-after <time>`. `apply` removes the files of its kind whose `not-after` passed more than a day ago. The plan id `signed` is reserved for this folder: `apply`, `confirm` and `reverse` refuse it with exit 1, and `pending` does not list it.
 *   `apply`, `confirm` and `reverse` take a lock on `/var/lib/seawall-target/.lock`, which is common to every kind. For `firewall_restrict_port`, they then take a second lock on `/etc/seawall-target/.lock`. Both files belong to root, and only `seawall-fix-firewall` can also open them, to read. `load-tables` and `load-ruleset` take only the second one, so they need nothing in `/var`.
 
-    A reverse that the timer starts waits for each lock with no time limit. The service of an SSH fix takes the first lock before it reads its request ("The service of the SSH fix"). `load-tables` waits at most 5 minutes, `load-ruleset` at most 10 seconds, and every other run at most 60 seconds for both locks together.
+    A reverse that the timer starts waits for each lock with no time limit. The service of an SSH fix takes the first lock before it reads its request. The service of a firewall fix takes both ("The service of the SSH fix", "The service of the firewall fix"). `load-tables` waits at most 5 minutes, `load-ruleset` at most 10 seconds, and every other run at most 60 seconds for both locks together.
 
-    An `apply` whose wait for the first lock ends, or that cannot open that lock file, claims the nonce of its plan without the lock. It exits 1 then, or 3 when another run claimed the nonce first.
+    An `apply` whose wait for the first lock ends, or that cannot open that lock file, claims the nonce of its plan without the lock. It exits 1 then, or 3 when another run claimed the nonce first. In the service of the firewall fix, the same holds when the wait for the second lock ends.
 
-    An `apply` that waits for the second lock claimed the nonce before that wait, so it exits 1 when the wait ends. `confirm` and `reverse` exit 1. `load-tables` and `load-ruleset` load nothing and exit 1.
+    An `apply` by hand that waits for the second lock claimed the nonce before that wait, so it exits 1 when the wait ends. `confirm` and `reverse` exit 1. `load-tables` and `load-ruleset` load nothing and exit 1.
 
     `load-ruleset` holds the lock while `nft` reads your ruleset file, for at most about 2 minutes. If the wait of a `confirm` or a `reverse` ends during that time, send it again.
 *   `/var/lib/seawall-target` must not be on NFS. The helper opens the lock files for reading only, and NFS gives no exclusive lock on such a file. Each write mode then exits 1 with `cannot take the lock` and the path.
@@ -2193,6 +2202,7 @@ The limits on Debian 11 and Ubuntu 20.04 are:
     ```
 
     The service of that name comes from step 4 and runs `seawall-helper undo firewall <plan id>`, or `undo ssh` for an SSH plan. This mode does what `reverse` does, for a plan of that kind only and with the limits of the unit. The way in refuses it to both accounts.
+*   `confirm` of a firewall fix checks the file `block` before the rest of the saved state. The block must name this plan and this step, and a key of the approvers file must have signed it. The `not-after` time does not count here. When the check fails, `confirm` exits 1 with `no applied step for <plan id>` and the reason, and changes nothing. So do not remove the key of an approver from `/etc/seawall-target/approvers` while a firewall fix waits for its `confirm`. If you do, the timer undoes the fix. `reverse` and the undo need no block.
 *   `confirm` takes its locks first. A `confirm` that gets the lock after a waiting reverse of the timer exits 1, because the reverse ran. A manual `reverse` also stops the timer and the service of its plan id, after it restored the state. That ends a waiting reverse of the timer. When `reverse` cannot stop one of them, it exits 2, and its reason says that the state is restored. Run `reverse` again then.
 *   A limit of time, a kill or a power loss can cut off a `reverse`. The change is then still there or half undone, and the saved state and the name in `pending` stay. When the plan still had its timer, the timer is still armed, and it restores the state after a cut without a restart. A plan of `account_lock` without a guard delay, a confirmed plan and a plan whose timer ran before have no timer. Then run `seawall fix reverse <plan id>` again, or `/usr/local/sbin/seawall-helper reverse <plan id>` as root on the target. A second `reverse` is safe, because it sets the same saved state.
 *   The same can cut off a `confirm`. Before it stopped the timer, the timer reverses the step. After that, the step stays and nothing guards it. The saved state and the name in `pending` stay. To keep the step, run `/usr/local/sbin/seawall-helper confirm <plan id>` as root on the target. To undo it, run `seawall fix reverse <plan id>`, or `seawall-helper reverse <plan id>` as root on the target.
@@ -2228,9 +2238,9 @@ To list the applied steps and reverse one by hand, run as root:
 The exit code of `apply`, `confirm` and `reverse` tells the result:
 
 *   0: the mode succeeded. It prints nothing.
-*   1: the mode failed and the target is as before: nothing changed, or the helper restored the saved state. `confirm` and `reverse` also exit 1 for a plan id with no saved state. `confirm` also exits 1 when the table of a `firewall_restrict_port` step is not loaded. It exits 2 for that when it removes a table file that no `confirm` has confirmed.
+*   1: the mode failed and the target is as before: nothing changed, or the helper restored the saved state. `confirm` and `reverse` also exit 1 for a plan id with no saved state. `confirm` also does so for a firewall fix whose signed block it does not accept. `confirm` also exits 1 when the table of a `firewall_restrict_port` step is not loaded. It exits 2 for that when it removes a table file that no `confirm` has confirmed.
 *   2: the mode failed and the target can be changed. The saved state stays for a later `reverse`. `reverse` also exits 2 when it reversed the plan in one kind and failed in another. `confirm` also exits 2 after a failed reverse of the plan, or after an `apply` of it that exited 2. It exits 2 too when it cannot make a firewall step last.
-*   3: `apply` only. Another run of the helper holds the plan id or its nonce. The plan id already has a saved state or a scheduled reverse. Or this run did not get the first lock, and another run had claimed the nonce of the plan. This run changed nothing, but the other run can change the target. A copy of the same signed plan that reached the helper first is one such run.
+*   3: `apply` only. Another run of the helper holds the plan id or its nonce. The plan id already has a saved state or a scheduled reverse. Or this run did not get its locks, and another run had claimed the nonce of the plan. This run changed nothing, but the other run can change the target. A copy of the same signed plan that reached the helper first is one such run.
 *   4: only over SSH, when the answer was cut. The mode can have run, or can still run. Run `inspect pending`, and read the points on a `reverse` and a `confirm` that are cut off above.
 *   64: the helper refused the input, as for `inspect`, or `apply` or `apply cancel` refused a signed plan ("A signed plan").
 

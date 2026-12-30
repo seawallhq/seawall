@@ -582,14 +582,15 @@ On each machine:
     A second undo can write in `/srv`, as after a mount that systemd cannot close.
     Its journal must name `/srv`, and the undo must go to its end.
 4.  A script tries the calls that reach another process or make one wait.
-    It does this in the place of a program that the SSH fix starts.
-    It plants the state of an applied SSH plan.
-    For the fix and for its undo, it puts a stand-in in the place of `sshd`.
-    The stand-in checks that `/run/sshd` is the empty, read-only folder of the unit.
+    It does this in the place of a program that the SSH fix or the firewall fix starts.
+    It plants the state of an applied SSH plan, and later that of an applied firewall plan.
+    For each fix and for its undo, it puts a stand-in in the place of `sshd` or `nft`.
+    The stand-in for `sshd` checks that `/run/sshd` is the empty, read-only folder of the unit.
     It also tries to write in `/home` and `/root`, which `ProtectSystem=strict` leaves open, and must fail there.
     The same holds for a folder of `/srv` whose automount is not mounted when the service starts.
     A service that starts the automount can write there.
-    It tries the calls on a process of root and on one of `nobody`, and then runs the real `sshd`.
+    Each stand-in tries the calls on a process of root, on one of `nobody` and on one of `seawall-fix-firewall`.
+    It then runs the real program.
     Each call must be refused, and the undo of the plan must go to its end.
     Root without limits makes the same calls first, and there each one must work.
     So a wrong number or argument fails the case.

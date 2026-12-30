@@ -1,14 +1,19 @@
-//! The filter on the arguments of system calls, for the service of the SSH fix and that of its undo.
+//! The filter on the arguments of system calls, for the services of the SSH fix, of the firewall fix and of
+//! their undo.
 //!
-//! Both run with the user id of root. So the checks of the kernel let them send a signal to a process
-//! outside the service, change its limits, or make it wait for a lock. `SystemCallFilter=` of the units
-//! closes the calls that nothing there needs. It cannot look at an argument, and `fcntl`, `ioctl`,
+//! Those of the SSH fix run with the user id of root. So the checks of the kernel let them send a signal to
+//! a process outside the service, change its limits, or make it wait for a lock. Those of the firewall fix
+//! have an account of their own, but it can open files of root, and a lock on one makes root wait too.
+//! `SystemCallFilter=` of the units closes the calls that nothing there needs. It cannot look at an argument, and `fcntl`, `ioctl`,
 //! `prlimit64` and `prctl` have uses that every program needs. This filter allows those uses by name and
 //! refuses every other one with `EPERM`, so a command that a later kernel adds is refused too.
 //!
 //! It holds for this process and every program that it starts, and nothing takes it away. It also
-//! refuses `flock`, so the helper takes its own lock first (`write::FirstLock`). It must be
+//! refuses `flock`, so the helper takes its own locks first (`write::FirstLock`). It must be
 //! there before the process reads a request.
+//!
+//! The lists were measured for `sshd`, `nft` and `ss`, with their libraries. `nft` and `ss` need no more than
+//! `F_SETFL` of `fcntl`, `PR_CAPBSET_READ` of `prctl` and `prlimit64` on themselves.
 //!
 //! A call through another architecture ends the process, because its numbers mean other calls.
 

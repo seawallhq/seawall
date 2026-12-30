@@ -18,9 +18,18 @@
 # /usr/local, except for the helper. A folder of Seawall that is missing stays missing, and the helper
 # then gives a reason and changes nothing.
 #
-# /proc has only this process and the mounts of the machine. The end of SystemCallFilter= closes the
-# calls that reach another process by its number, and @keyring those of the kernel keys, which need no
-# file.
+# /proc has only this process and the mounts of the machine. The filter closes the calls that reach
+# another process by its number, and @keyring closes those of the kernel keys, which need no file.
+#
+# The filter is that of seawall-fix-ssh@.service, whose comment says why each line is here. It starts with
+# @known, every call that the systemd of this server knows, so a call that only a newer kernel has is
+# refused. This line must be the first one. The lowest version with @known is systemd 247. An older one
+# then allows almost no call, so the service cannot run there.
+#
+# The helper adds the second filter of the SSH fix, before it reads the request, and nft and ss keep it.
+# That one refuses every new lock on a file. So the helper takes both locks first, its own and the one of
+# the table files, and a call waits for them before the request is read, at most 60 seconds. A client that
+# then sends nothing holds both locks for at most 5 seconds.
 #
 # ReadOnlyPaths= and InaccessiblePaths= need the "+", because their paths are below the new root.
 # BindLogSockets=no keeps the sockets of the journal of systemd 257 out. Older versions log that they do
@@ -31,7 +40,7 @@
 # timer. The timer starts seawall-undo-firewall@.service, which has the same limits. A test compares the
 # two files.
 #
-# RuntimeMaxSec= ends a run that hangs, so that it gives the lock back. The timer of the change is not
+# RuntimeMaxSec= ends a run that hangs, so that it gives the locks back. The timer of the change is not
 # in this unit, so it still reverses a change that nobody confirmed.
 #
 # The connection is standard input only. Standard output and standard error go to the journal, so no
@@ -72,7 +81,13 @@ LockPersonality=yes
 MemoryDenyWriteExecute=yes
 ProtectClock=yes
 SystemCallArchitectures=native
+SystemCallFilter=@known
 SystemCallFilter=~open_by_handle_at name_to_handle_at @mount @debug @module @reboot @swap @raw-io @clock @cpu-emulation @obsolete @keyring process_vm_readv process_vm_writev pidfd_getfd kcmp sethostname setdomainname syslog
+SystemCallFilter=~kill tkill tgkill rt_sigqueueinfo rt_tgsigqueueinfo pidfd_send_signal
+SystemCallFilter=~setpriority sched_setaffinity sched_setscheduler sched_setparam sched_setattr ioprio_set migrate_pages move_pages
+SystemCallFilter=~io_uring_setup io_uring_enter io_uring_register
+SystemCallFilter=~shmget shmat shmctl shmdt semget semop semtimedop semctl msgget msgsnd msgrcv msgctl
+SystemCallFilter=~mq_open mq_unlink mq_timedsend mq_timedreceive mq_notify mq_getsetattr
 SystemCallErrorNumber=EPERM
 UMask=0077
 BindLogSockets=no

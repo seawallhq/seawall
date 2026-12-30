@@ -114,7 +114,7 @@ pub trait Target: SigEnv {
     fn ssh_config_in_sight(&self) -> Result<(), String>;
     /// The longest wait for the locks of a mode, the timer's own reverse left out, [`LOCK_WAIT`].
     fn lock_wait(&self) -> Duration;
-    /// The first lock, when this process asked for it before the write mode ([`FirstLock`]).
+    /// The locks, when this process asked for them before the write mode ([`FirstLock`]).
     fn first_lock(&self) -> Option<&FirstLock>;
     /// The longest wait of `load-tables` for its lock, [`LOAD_LOCK_WAIT`].
     fn load_lock_wait(&self) -> Duration;
@@ -136,7 +136,7 @@ pub struct RealTarget {
     /// The kind of the fix when this process runs in a fix service with limits or in the service of its
     /// undo, which cannot reach systemd.
     limited: Option<Kind>,
-    /// The first lock, when this process had to take it before it read a request.
+    /// The locks, when this process had to take them before it read a request.
     first_lock: Option<FirstLock>,
 }
 
@@ -168,7 +168,7 @@ impl RealTarget {
         }
     }
 
-    /// The same machine, for a process that asked for the first lock already.
+    /// The same machine, for a process that asked for its locks already.
     pub fn with_first_lock(mut self, lock: FirstLock) -> Self {
         self.first_lock = Some(lock);
         self
@@ -748,11 +748,11 @@ fn keep(target: &dyn Target, saved: &Saved, what: &Keep) -> Result<(), String> {
             let letter =
                 letter(target, account).ok_or("passwd -S failed or printed an unexpected form")?;
             let expiry = expiry(target, account).ok_or("cannot read the expiry date")?;
-            saved.add("status", &format!("{}\n", recipe::letter_word(letter)))?;
+            saved.add("status", format!("{}\n", recipe::letter_word(letter)))?;
             // An empty line for never.
-            saved.add("expire", &format!("{}\n", expiry.as_str()))
+            saved.add("expire", format!("{}\n", expiry.as_str()))
         }
-        Keep::Table(table) => saved.add("table", &format!("{table}\n")),
+        Keep::Table(table) => saved.add("table", format!("{table}\n")),
     }
 }
 

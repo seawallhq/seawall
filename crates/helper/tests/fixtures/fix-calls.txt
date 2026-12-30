@@ -4,6 +4,7 @@
 # The undo of the firewall step tries the delete of its table again, and has reasons of its own.
 # The timers of the SSH and firewall steps have units of their own, and start an installed service.
 # A load gives nft no text that no recipe writes, so the empty table file has a reason of its own.
+# The saved state of the firewall step also has its signed block, whose text is not here.
 # The test calls_and_files_are_those_of_the_old_list of src/write.rs compares the helper with it.
 # A sync shows as "sync <path>", the temporary folder as <root>. A fault shows what comes after it.
 
@@ -3306,6 +3307,7 @@ run: firewall, port 1 for 10.0.0.0/8,192.0.2.1, guard None: apply
     0700 state/firewall/p1/
     0700 state/firewall/signed/
     0600 state/firewall/signed/<nonce>
+    0600 state/firewall/p1/block
     0600 state/firewall/p1/signature
     0600 state/firewall/p1/step "firewall_restrict_port 1 10.0.0.0/8,192.0.2.1\n"
     0600 state/firewall/p1/table "seawall-p1\n"
@@ -3407,6 +3409,7 @@ run: firewall, port 1 for 10.0.0.0/8,192.0.2.1, guard Some(300): apply
     0700 state/firewall/p1/
     0700 state/firewall/signed/
     0600 state/firewall/signed/<nonce>
+    0600 state/firewall/p1/block
     0600 state/firewall/p1/signature
     0600 state/firewall/p1/step "firewall_restrict_port 1 10.0.0.0/8,192.0.2.1\n"
     0600 state/firewall/p1/table "seawall-p1\n"
@@ -3507,6 +3510,7 @@ run: firewall, port 1 for 2001:db8::/32, guard None: apply
     0700 state/firewall/p1/
     0700 state/firewall/signed/
     0600 state/firewall/signed/<nonce>
+    0600 state/firewall/p1/block
     0600 state/firewall/p1/signature
     0600 state/firewall/p1/step "firewall_restrict_port 1 2001:db8::/32\n"
     0600 state/firewall/p1/table "seawall-p1\n"
@@ -3597,6 +3601,7 @@ run: firewall, port 1 for 2001:db8::/32, guard Some(300): apply
     0700 state/firewall/p1/
     0700 state/firewall/signed/
     0600 state/firewall/signed/<nonce>
+    0600 state/firewall/p1/block
     0600 state/firewall/p1/signature
     0600 state/firewall/p1/step "firewall_restrict_port 1 2001:db8::/32\n"
     0600 state/firewall/p1/table "seawall-p1\n"
@@ -3697,6 +3702,7 @@ run: firewall, port 1 for 2001:db8::/32,192.0.2.1, guard None: apply
     0700 state/firewall/p1/
     0700 state/firewall/signed/
     0600 state/firewall/signed/<nonce>
+    0600 state/firewall/p1/block
     0600 state/firewall/p1/signature
     0600 state/firewall/p1/step "firewall_restrict_port 1 2001:db8::/32,192.0.2.1\n"
     0600 state/firewall/p1/table "seawall-p1\n"
@@ -3787,6 +3793,7 @@ run: firewall, port 1 for 2001:db8::/32,192.0.2.1, guard Some(300): apply
     0700 state/firewall/p1/
     0700 state/firewall/signed/
     0600 state/firewall/signed/<nonce>
+    0600 state/firewall/p1/block
     0600 state/firewall/p1/signature
     0600 state/firewall/p1/step "firewall_restrict_port 1 2001:db8::/32,192.0.2.1\n"
     0600 state/firewall/p1/table "seawall-p1\n"
@@ -3887,6 +3894,7 @@ run: firewall, port 22 for 10.0.0.0/8,192.0.2.1, guard None: apply
     0700 state/firewall/p1/
     0700 state/firewall/signed/
     0600 state/firewall/signed/<nonce>
+    0600 state/firewall/p1/block
     0600 state/firewall/p1/signature
     0600 state/firewall/p1/step "firewall_restrict_port 22 10.0.0.0/8,192.0.2.1\n"
     0600 state/firewall/p1/table "seawall-p1\n"
@@ -3977,6 +3985,7 @@ run: firewall, port 22 for 10.0.0.0/8,192.0.2.1, guard Some(300): apply
     0700 state/firewall/p1/
     0700 state/firewall/signed/
     0600 state/firewall/signed/<nonce>
+    0600 state/firewall/p1/block
     0600 state/firewall/p1/signature
     0600 state/firewall/p1/step "firewall_restrict_port 22 10.0.0.0/8,192.0.2.1\n"
     0600 state/firewall/p1/table "seawall-p1\n"
@@ -4077,6 +4086,7 @@ run: firewall, port 22 for 2001:db8::/32, guard None: apply
     0700 state/firewall/p1/
     0700 state/firewall/signed/
     0600 state/firewall/signed/<nonce>
+    0600 state/firewall/p1/block
     0600 state/firewall/p1/signature
     0600 state/firewall/p1/step "firewall_restrict_port 22 2001:db8::/32\n"
     0600 state/firewall/p1/table "seawall-p1\n"
@@ -4167,6 +4177,7 @@ run: firewall, port 22 for 2001:db8::/32, guard Some(300): apply
     0700 state/firewall/p1/
     0700 state/firewall/signed/
     0600 state/firewall/signed/<nonce>
+    0600 state/firewall/p1/block
     0600 state/firewall/p1/signature
     0600 state/firewall/p1/step "firewall_restrict_port 22 2001:db8::/32\n"
     0600 state/firewall/p1/table "seawall-p1\n"
@@ -4267,6 +4278,7 @@ run: firewall, port 22 for 2001:db8::/32,192.0.2.1, guard None: apply
     0700 state/firewall/p1/
     0700 state/firewall/signed/
     0600 state/firewall/signed/<nonce>
+    0600 state/firewall/p1/block
     0600 state/firewall/p1/signature
     0600 state/firewall/p1/step "firewall_restrict_port 22 2001:db8::/32,192.0.2.1\n"
     0600 state/firewall/p1/table "seawall-p1\n"
@@ -4353,40 +4365,43 @@ fault: sync 12, <root>/state/firewall/.p1.new/<file>, fails
 fault: sync 13, <root>/state/firewall/.p1.new/<file>, fails
   exit 1: cannot write the saved state
   files 32
-fault: sync 14, <root>/state/firewall/.p1.new, fails
+fault: sync 14, <root>/state/firewall/.p1.new/<file>, fails
   exit 1: cannot write the saved state
   files 32
-fault: sync 15, <root>/pending/firewall/p1, fails
+fault: sync 15, <root>/state/firewall/.p1.new, fails
+  exit 1: cannot write the saved state
+  files 32
+fault: sync 16, <root>/pending/firewall/p1, fails
   sync <root>/state/firewall
   sync <root>/pending/firewall
   exit 1: cannot sync <root>/pending/firewall/p1
   files 32
-fault: sync 16, <root>/pending/firewall, fails
+fault: sync 17, <root>/pending/firewall, fails
   sync <root>/state/firewall
   sync <root>/pending/firewall
   exit 1: cannot sync <root>/pending/firewall/p1
   files 32
-fault: sync 17, <root>/pending, fails
+fault: sync 18, <root>/pending, fails
   sync <root>/state/firewall
   sync <root>/pending/firewall
   exit 1: cannot sync <root>/pending/firewall/p1
   files 32
-fault: sync 18, <root>/, fails
+fault: sync 19, <root>/, fails
   sync <root>/state/firewall
   sync <root>/pending/firewall
   exit 1: cannot sync <root>/pending/firewall/p1
   files 32
-fault: sync 19, <root>/state/firewall, fails
+fault: sync 20, <root>/state/firewall, fails
   sync <root>/state/firewall
   sync <root>/pending/firewall
   exit 1: cannot write the saved state
   files 32
-fault: sync 20, <root>/state, fails
+fault: sync 21, <root>/state, fails
   sync <root>/state/firewall
   sync <root>/pending/firewall
   exit 1: cannot write the saved state
   files 32
-fault: sync 21, <root>/, fails
+fault: sync 22, <root>/, fails
   sync <root>/state/firewall
   sync <root>/pending/firewall
   exit 1: cannot write the saved state
@@ -4436,7 +4451,7 @@ fault: call 9, systemctl show -p DropInPaths --value nftables.service, exits 1 o
   sync <root>/pending/firewall
   exit 1: the drop-in /etc/systemd/system/nftables.service.d/seawall.conf is not loaded, so a start or reload of nftables.service would remove the table. The state is restored
   files 32
-fault: sync 22, <root>/nftables, fails
+fault: sync 23, <root>/nftables, fails
   sync <root>/nftables
   sync <root>/nftables
   nft delete table inet seawall-p1
@@ -4445,7 +4460,7 @@ fault: sync 22, <root>/nftables, fails
   sync <root>/pending/firewall
   exit 1: <root>/nftables cannot be synced: I/O error (os error 5). The state is restored
   files 32
-fault: sync 23, <root>/, fails
+fault: sync 24, <root>/, fails
   sync <root>/nftables
   sync <root>/nftables
   nft delete table inet seawall-p1
@@ -4454,7 +4469,7 @@ fault: sync 23, <root>/, fails
   sync <root>/pending/firewall
   exit 1: <root>/nftables cannot be synced: I/O error (os error 5). The state is restored
   files 32
-fault: sync 24, <root>/nftables/<new>, fails
+fault: sync 25, <root>/nftables/<new>, fails
   sync <root>/nftables
   sync <root>/nftables
   nft delete table inet seawall-p1
@@ -4463,7 +4478,7 @@ fault: sync 24, <root>/nftables/<new>, fails
   sync <root>/pending/firewall
   exit 1: cannot write <root>/nftables/seawall-p1.nft. The state is restored
   files 32
-fault: sync 25, <root>/nftables, fails
+fault: sync 26, <root>/nftables, fails
   sync <root>/nftables
   sync <root>/nftables
   nft delete table inet seawall-p1
@@ -4472,7 +4487,7 @@ fault: sync 25, <root>/nftables, fails
   sync <root>/pending/firewall
   exit 1: cannot write <root>/nftables/seawall-p1.nft. The state is restored
   files 32
-fault: sync 26, <root>/nftables/<new>, fails
+fault: sync 27, <root>/nftables/<new>, fails
   sync <root>/nftables
   sync <root>/nftables
   nft delete table inet seawall-p1
@@ -4481,7 +4496,7 @@ fault: sync 26, <root>/nftables/<new>, fails
   sync <root>/pending/firewall
   exit 1: cannot write <root>/nftables/seawall-p1.mark. The state is restored
   files 32
-fault: sync 27, <root>/nftables, fails
+fault: sync 28, <root>/nftables, fails
   sync <root>/nftables
   sync <root>/nftables
   nft delete table inet seawall-p1
@@ -4623,6 +4638,7 @@ fault: sync 1, <root>/nftables, fails
     0700 state/firewall/p1/
     0700 state/firewall/signed/
     0600 state/firewall/signed/<nonce>
+    0600 state/firewall/p1/block
     0600 state/firewall/p1/reverse-failed ""
     0600 state/firewall/p1/signature
     0600 state/firewall/p1/step "firewall_restrict_port 22 2001:db8::/32,192.0.2.1\n"
@@ -4726,6 +4742,7 @@ run: firewall, port 22 for 2001:db8::/32,192.0.2.1, guard Some(300): apply
     0700 state/firewall/p1/
     0700 state/firewall/signed/
     0600 state/firewall/signed/<nonce>
+    0600 state/firewall/p1/block
     0600 state/firewall/p1/signature
     0600 state/firewall/p1/step "firewall_restrict_port 22 2001:db8::/32,192.0.2.1\n"
     0600 state/firewall/p1/table "seawall-p1\n"
@@ -4787,40 +4804,43 @@ fault: sync 12, <root>/state/firewall/.p1.new/<file>, fails
 fault: sync 13, <root>/state/firewall/.p1.new/<file>, fails
   exit 1: cannot write the saved state
   files 32
-fault: sync 14, <root>/state/firewall/.p1.new, fails
+fault: sync 14, <root>/state/firewall/.p1.new/<file>, fails
   exit 1: cannot write the saved state
   files 32
-fault: sync 15, <root>/pending/firewall/p1, fails
+fault: sync 15, <root>/state/firewall/.p1.new, fails
+  exit 1: cannot write the saved state
+  files 32
+fault: sync 16, <root>/pending/firewall/p1, fails
   sync <root>/state/firewall
   sync <root>/pending/firewall
   exit 1: cannot sync <root>/pending/firewall/p1
   files 32
-fault: sync 16, <root>/pending/firewall, fails
+fault: sync 17, <root>/pending/firewall, fails
   sync <root>/state/firewall
   sync <root>/pending/firewall
   exit 1: cannot sync <root>/pending/firewall/p1
   files 32
-fault: sync 17, <root>/pending, fails
+fault: sync 18, <root>/pending, fails
   sync <root>/state/firewall
   sync <root>/pending/firewall
   exit 1: cannot sync <root>/pending/firewall/p1
   files 32
-fault: sync 18, <root>/, fails
+fault: sync 19, <root>/, fails
   sync <root>/state/firewall
   sync <root>/pending/firewall
   exit 1: cannot sync <root>/pending/firewall/p1
   files 32
-fault: sync 19, <root>/state/firewall, fails
+fault: sync 20, <root>/state/firewall, fails
   sync <root>/state/firewall
   sync <root>/pending/firewall
   exit 1: cannot write the saved state
   files 32
-fault: sync 20, <root>/state, fails
+fault: sync 21, <root>/state, fails
   sync <root>/state/firewall
   sync <root>/pending/firewall
   exit 1: cannot write the saved state
   files 32
-fault: sync 21, <root>/, fails
+fault: sync 22, <root>/, fails
   sync <root>/state/firewall
   sync <root>/pending/firewall
   exit 1: cannot write the saved state
@@ -4939,6 +4959,7 @@ fault: sync 7, <root>/nftables/<new>, fails
     0700 state/firewall/p1/
     0700 state/firewall/signed/
     0600 state/firewall/signed/<nonce>
+    0600 state/firewall/p1/block
     0600 state/firewall/p1/signature
     0600 state/firewall/p1/step "firewall_restrict_port 22 2001:db8::/32,192.0.2.1\n"
     0600 state/firewall/p1/table "seawall-p1\n"
@@ -5140,6 +5161,7 @@ run: firewall, port 65535 for 10.0.0.0/8,192.0.2.1, guard None: apply
     0700 state/firewall/p1/
     0700 state/firewall/signed/
     0600 state/firewall/signed/<nonce>
+    0600 state/firewall/p1/block
     0600 state/firewall/p1/signature
     0600 state/firewall/p1/step "firewall_restrict_port 65535 10.0.0.0/8,192.0.2.1\n"
     0600 state/firewall/p1/table "seawall-p1\n"
@@ -5230,6 +5252,7 @@ run: firewall, port 65535 for 10.0.0.0/8,192.0.2.1, guard Some(300): apply
     0700 state/firewall/p1/
     0700 state/firewall/signed/
     0600 state/firewall/signed/<nonce>
+    0600 state/firewall/p1/block
     0600 state/firewall/p1/signature
     0600 state/firewall/p1/step "firewall_restrict_port 65535 10.0.0.0/8,192.0.2.1\n"
     0600 state/firewall/p1/table "seawall-p1\n"
@@ -5330,6 +5353,7 @@ run: firewall, port 65535 for 2001:db8::/32, guard None: apply
     0700 state/firewall/p1/
     0700 state/firewall/signed/
     0600 state/firewall/signed/<nonce>
+    0600 state/firewall/p1/block
     0600 state/firewall/p1/signature
     0600 state/firewall/p1/step "firewall_restrict_port 65535 2001:db8::/32\n"
     0600 state/firewall/p1/table "seawall-p1\n"
@@ -5420,6 +5444,7 @@ run: firewall, port 65535 for 2001:db8::/32, guard Some(300): apply
     0700 state/firewall/p1/
     0700 state/firewall/signed/
     0600 state/firewall/signed/<nonce>
+    0600 state/firewall/p1/block
     0600 state/firewall/p1/signature
     0600 state/firewall/p1/step "firewall_restrict_port 65535 2001:db8::/32\n"
     0600 state/firewall/p1/table "seawall-p1\n"
@@ -5520,6 +5545,7 @@ run: firewall, port 65535 for 2001:db8::/32,192.0.2.1, guard None: apply
     0700 state/firewall/p1/
     0700 state/firewall/signed/
     0600 state/firewall/signed/<nonce>
+    0600 state/firewall/p1/block
     0600 state/firewall/p1/signature
     0600 state/firewall/p1/step "firewall_restrict_port 65535 2001:db8::/32,192.0.2.1\n"
     0600 state/firewall/p1/table "seawall-p1\n"
@@ -5610,6 +5636,7 @@ run: firewall, port 65535 for 2001:db8::/32,192.0.2.1, guard Some(300): apply
     0700 state/firewall/p1/
     0700 state/firewall/signed/
     0600 state/firewall/signed/<nonce>
+    0600 state/firewall/p1/block
     0600 state/firewall/p1/signature
     0600 state/firewall/p1/step "firewall_restrict_port 65535 2001:db8::/32,192.0.2.1\n"
     0600 state/firewall/p1/table "seawall-p1\n"
@@ -5697,6 +5724,7 @@ fault: sync 1, <root>/nftables, fails
     0600 state/.lock ""
     0700 state/firewall/
     0700 state/firewall/p1/
+    0600 state/firewall/p1/block
     0600 state/firewall/p1/reverse-failed ""
     0600 state/firewall/p1/step "firewall_restrict_port 22 10.0.0.1\n"
     0600 state/firewall/p1/table "seawall-p1\n"

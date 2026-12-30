@@ -38,6 +38,9 @@
 //!    for `firewall_restrict_port` only, before their first look at a table file. `load-tables` and
 //!    `load-ruleset` take only this one. It keeps a load apart from the three modes.
 //!
+//! The services of the SSH fix and the firewall fix, and those of their undo, take their locks before
+//! anything else ([`FirstLock`]), because their filter refuses every later one.
+//!
 //! No run takes the first lock while it holds the second, so no two runs wait for each other.
 //! `apply cancel` takes neither lock. Both files are opened for reading, which also works on a
 //! read-only file system, so the three modes ask for that themselves ([`writable`]).
@@ -48,8 +51,9 @@
 //! `apply` first checks the signed plan block of its standard input, when one comes
 //! ([`crate::signature`]), and compares the checksum of its own recipe with the one in the block. The
 //! recipe is that of the system's family, and a system whose family is not known is refused there.
-//! Then it claims the block's nonce as its first change under the first lock, before it waits for
-//! the second. Only two checks under that lock come before the claim and leave the block unused:
+//! Then it claims the block's nonce as its first change under the first lock. A run by hand as root
+//! waits for the second lock after that. The service of the firewall fix has both locks before it reads
+//! the block, so there the nonce is unused during both waits. Only two checks under that lock come before the claim and leave the block unused:
 //! the folder of the kind is not read-only ([`writable`]), and no folder of the names is lost
 //! ([`Folders::names_are_there`]). A check that fails later leaves a used block. `apply cancel`
 //! makes the same checks of the block, except the comparison of the recipe, and claims the nonce,
@@ -76,7 +80,7 @@ use crate::fsops;
 use crate::inspect::LOCK_FILE;
 use crate::kind::Kind;
 use crate::runner;
-use crate::saved::{Folders, Saved};
+use crate::saved::{BLOCK, Folders, Saved};
 use crate::signature::{self, Call, ClaimError, Reason, SIGNED_DIR};
 use crate::tries::RESTORE_TIME;
 use crate::{Refusal, check_step};
@@ -103,6 +107,8 @@ const LOAD_TIME: Duration = Duration::from_secs(5);
 /// The longest wait of `apply`, `confirm` and a `reverse` that the timer did not start, for both of
 /// their locks together. The executor ends its call 30 seconds later.
 pub const LOCK_WAIT: Duration = Duration::from_secs(60);
+/// The pause of the service of the firewall fix before it asks for both locks again ([`FirstLock`]).
+const LOCK_PAUSE: Duration = Duration::from_millis(100);
 /// The longest wait of `load-tables` for its lock. A port can be open until the load, and a run that
 /// gives up leaves the boot unit failed, so it outlasts a slow run of another mode. It has an end,
 /// because `nftables.service` waits for the load. `TimeoutStartSec=` of the boot unit, and the limit
@@ -168,9 +174,9 @@ enum LockWait {
     /// `apply`, `confirm` and every other `reverse`: [`Target::lock_wait`] from this moment on, for
     /// both locks together.
     Mode(Instant),
-    /// The service of the SSH fix, which has read no request yet: the same time, and it goes behind every
-    /// other run. A client that connects and sends nothing holds the lock for the time of a request, so
-    /// without this such clients could keep an undo out again and again.
+    /// The service of the SSH fix or of the firewall fix, which has read no request yet: the same time, and
+    /// it goes behind every other run. A client that connects and sends nothing holds the locks for the time
+    /// of a request, so without this such clients could keep an undo out again and again.
     NothingRead(Instant),
 }
 
@@ -182,7 +188,6 @@ fn wait_for_lock(
     path: &Path,
     wait: LockWait,
 ) -> Result<(), Failure> {
-    let shown = path.display();
     let locked = match wait {
         LockWait::Timer => fsops::lock(fd).map(|()| true),
         LockWait::Mode(start) => {
@@ -194,13 +199,27 @@ fn wait_for_lock(
     };
     match locked {
         Ok(true) => Ok(()),
-        Ok(false) => quit(
-            EXIT_CANNOT,
-            format!(
-                "another run of the helper held {shown} until the 60 seconds of the wait ended"
-            ),
+        Ok(false) => Err(still_held(path)),
+        Err(_) => Err(lock_fails(path)),
+    }
+}
+
+/// The failure of a wait for the lock file `path` that ended.
+fn still_held(path: &Path) -> Failure {
+    let shown = path.display();
+    Failure {
+        code: EXIT_CANNOT,
+        reason: format!(
+            "another run of the helper held {shown} until the 60 seconds of the wait ended"
         ),
-        Err(_) => quit(EXIT_CANNOT, format!("cannot take the lock {shown}")),
+    }
+}
+
+/// The failure of a lock file `path` that takes no lock.
+fn lock_fails(path: &Path) -> Failure {
+    Failure {
+        code: EXIT_CANNOT,
+        reason: format!("cannot take the lock {}", path.display()),
     }
 }
 
@@ -228,32 +247,93 @@ fn writable(dir: &Path, code: i32) -> Result<(), Failure> {
 fn take_lock(target: &dyn Target, wait: LockWait) -> Result<Option<OwnedFd>, Failure> {
     match target.first_lock() {
         None => new_lock(target, wait).map(Some),
-        Some(FirstLock(asked)) => asked.as_ref().map(|_| None).map_err(Failure::clone),
+        Some(asked) => asked.first.as_ref().map(|_| None).map_err(Failure::clone),
     }
 }
 
-/// The first lock of a process that takes it before it reads a request, or why it did not get it. The
-/// SSH fix and its undo do so, because their filter then refuses every lock ([`crate::filter`]).
+/// The locks of a process that takes them before it reads a request, or why it did not get them. The SSH
+/// fix, the firewall fix and their undo do so, because their filter then refuses every lock
+/// ([`crate::filter`]).
 ///
-/// The process keeps the lock until it ends, also when it refuses the request.
-pub struct FirstLock(Result<OwnedFd, Failure>);
+/// The process keeps the locks until it ends, also when it refuses the request.
+pub struct FirstLock {
+    /// The first lock. For the service of the firewall fix it is also the failure of a wait for the lock of
+    /// the tables: that service holds both locks or none.
+    first: Result<OwnedFd, Failure>,
+    /// The lock of the tables, for the firewall fix that has the first lock.
+    tables: Option<Result<OwnedFd, NoTablesLock>>,
+}
+
+/// Why a process that has the first lock has no lock of the tables.
+enum NoTablesLock {
+    /// The file cannot be opened. Each mode has its own exit code for that.
+    NotOpened,
+    /// The lock failed, such as on NFS.
+    Failed(Failure),
+}
 
 impl FirstLock {
-    /// Asks for the lock of `target`. With `timer`, the wait has no limit, because nothing starts an undo
-    /// again.
-    pub fn take(target: &dyn Target, timer: bool) -> Self {
+    /// Asks for the first lock of `target`, and then for the lock of the tables when `kind` is the one of
+    /// the firewall fix. With `timer`, no wait has a limit, because nothing starts an undo again.
+    ///
+    /// Without `timer`, both waits together have the time of [`LockWait::NothingRead`]. A loader can hold the
+    /// lock of the tables for minutes, and an undo of another fix must not wait for that behind a client
+    /// that sent nothing. So the service gives the first lock back after each try in vain.
+    pub fn take(target: &dyn Target, kind: Kind, timer: bool) -> Self {
+        let start = Instant::now();
         let wait = if timer {
             LockWait::Timer
         } else {
-            LockWait::NothingRead(Instant::now())
+            LockWait::NothingRead(start)
         };
-        Self(new_lock(target, wait))
+        loop {
+            let first = match new_lock(target, wait) {
+                Ok(fd) if kind == Kind::Firewall => fd,
+                first => {
+                    return Self {
+                        first,
+                        tables: None,
+                    };
+                }
+            };
+            let path = tables_lock_path(target);
+            let tables = match fsops::open_lock(&path) {
+                Err(_) => Err(NoTablesLock::NotOpened),
+                Ok(fd) => {
+                    let locked = if timer {
+                        fsops::lock(&fd).map(|()| true)
+                    } else {
+                        // One try. A loader that waits has a sign there, and goes before this service.
+                        fsops::lock_behind_signs(&fd, Duration::ZERO)
+                    };
+                    match locked {
+                        Ok(true) => Ok(fd),
+                        Ok(false) => {
+                            drop(first);
+                            if start.elapsed() < target.lock_wait() {
+                                std::thread::sleep(LOCK_PAUSE);
+                                continue;
+                            }
+                            return Self {
+                                first: Err(still_held(&path)),
+                                tables: None,
+                            };
+                        }
+                        Err(_) => Err(NoTablesLock::Failed(lock_fails(&path))),
+                    }
+                }
+            };
+            return Self {
+                first: Ok(first),
+                tables: Some(tables),
+            };
+        }
     }
 }
 
 /// Opens the file of the first lock and waits for the lock. Every run that has its whole request puts a sign on
-/// the file for the time of the wait, so the service of the SSH fix goes behind it. No other place of
-/// the helper opens and closes this file during the wait, which would take the sign away.
+/// the file for the time of the wait, so the services of the SSH fix and the firewall fix go behind it. No
+/// other place of the helper opens and closes this file during the wait, which would take the sign away.
 fn new_lock(target: &dyn Target, wait: LockWait) -> Result<OwnedFd, Failure> {
     let path = lock_path(target);
     let Ok(fd) = fsops::open_lock(&path) else {
@@ -275,14 +355,23 @@ fn new_lock(target: &dyn Target, wait: LockWait) -> Result<OwnedFd, Failure> {
 /// the file when it is missing. A file that cannot be opened, or a table folder that is read-only,
 /// exits `cannot_code`. The service of the firewall fix can write that folder and not its parent, so the
 /// parent is asked only when the folder is not there.
+///
+/// `None` when this process holds the lock already. One that asked for it in vain does not ask again.
 fn take_tables_lock(
     target: &dyn Target,
     wait: LockWait,
     cannot_code: i32,
-) -> Result<OwnedFd, Failure> {
+) -> Result<Option<OwnedFd>, Failure> {
     let path = tables_lock_path(target);
-    let Ok(fd) = fsops::open_lock(&path) else {
-        return quit(cannot_code, format!("cannot open {}", path.display()));
+    let cannot_open = || quit(cannot_code, format!("cannot open {}", path.display()));
+    let early = target.first_lock().and_then(|asked| asked.tables.as_ref());
+    let opened = match early {
+        Some(Err(NoTablesLock::NotOpened)) => return cannot_open(),
+        Some(_) => None,
+        None => match fsops::open_lock(&path) {
+            Ok(fd) => Some(fd),
+            Err(_) => return cannot_open(),
+        },
     };
     let tables = target.tables_dir();
     let dir = if fsops::is_dir_no_follow(&tables) {
@@ -291,20 +380,26 @@ fn take_tables_lock(
         tables.parent()
     };
     dir.map_or(Ok(()), |dir| writable(dir, cannot_code))?;
-    wait_for_lock(target, &fd, &path, wait)?;
-    Ok(fd)
+    if let Some(Err(NoTablesLock::Failed(failure))) = early {
+        return Err(failure.clone());
+    }
+    if let Some(fd) = &opened {
+        wait_for_lock(target, fd, &path, wait)?;
+    }
+    Ok(opened)
 }
 
 /// An `apply` that did not get the first lock, for the `reason` of [`take_lock`]: the lock file
-/// cannot be opened, or the 60-second wait ended. The lock is per target, so its holder can be a run
-/// of another plan. Only a run that claimed this block's nonce can apply this plan's step, so this
+/// cannot be opened, or the 60-second wait ended. In the service of the firewall fix, that is also the
+/// wait for the second lock, which comes before the request ([`FirstLock`]). The lock is per target, so
+/// its holder can be a run of another plan. Only a run that claimed this block's nonce can apply this plan's step, so this
 /// run ends by claiming the nonce, without the lock (`O_EXCL` decides between two runs). A claim that
 /// succeeds exits 1: no run applied the step, and a later copy of the block gets `plan_replayed`.
 /// A nonce that another run claimed exits [`EXIT_IN_USE`]: that run can apply the step. An unsigned
 /// plan has no nonce and exits 1.
 ///
-/// Never for the second lock: the run has claimed the nonce itself by then, and a second claim would
-/// take its own nonce for the one of another run.
+/// Never for a second lock that `apply` itself waits for, as a run by hand does: the run has claimed the
+/// nonce by then, and a second claim would take its own nonce for the one of another run.
 fn no_lock(kind_dir: &Path, signed: Option<&signature::Signed>, reason: String) -> Failure {
     let cannot = |reason| Failure {
         code: EXIT_CANNOT,
@@ -509,8 +604,8 @@ fn restore(plan: &Plan<'_>, step: &Step) -> Result<(), String> {
 /// on the block, except the comparison of the recipe, and claims its nonce. A plan that `apply`
 /// refused with `recipe_mismatch` can so end before its expiry. It needs no lock, because the claim
 /// changes nothing on the target and `O_EXCL` decides between this run and an `apply` of the same
-/// block. The service of the SSH fix takes the first lock before it reads any request, so there a
-/// cancel can start up to 60 seconds later ([`FirstLock`]). It runs no program and touches no saved
+/// block. The services of the SSH fix and the firewall fix take their locks before they read any request, so
+/// there a cancel can start up to 60 seconds later ([`FirstLock`]). It runs no program and touches no saved
 /// state, no timer and no old nonce file.
 pub fn cancel(
     target: &dyn Target,
@@ -542,7 +637,8 @@ pub fn cancel(
 /// with the signed one, saves the prior state, schedules the reverse timer when a guard delay is
 /// given, then runs the step. A step that fails is restored at once. A signed block's nonce is
 /// claimed as the first change under the first lock, so every check after it that fails leaves a
-/// used block. The saved state records the signature in its file `signature`.
+/// used block. The saved state records the signature in its file `signature`. That of a firewall fix also
+/// keeps the signed input in its file `block`, for [`confirm`].
 pub fn apply(
     target: &dyn Target,
     step: StepType,
@@ -645,13 +741,13 @@ pub fn apply(
 
     let _tables_lock = if step.is_firewall() {
         let lock = take_tables_lock(target, wait, EXIT_CANNOT)?;
-        // This wait can outlast the block's `not-after` too. The nonce stays used.
+        // The wait of a run by hand can outlast the block's `not-after` too. The nonce stays used.
         if let Some(signed) = &signed
             && target.now() > signed.block.not_after
         {
             return refused(Reason::PlanExpired);
         }
-        Some(lock)
+        lock
     } else {
         None
     };
@@ -682,9 +778,13 @@ pub fn apply(
     // on the disk before the change starts.
     plan.saved.begin()?;
     let saved = (|| {
-        plan.saved.add("step", &format!("{}\n", step.line))?;
+        plan.saved.add("step", format!("{}\n", step.line))?;
         if let Some(signed) = &signed {
-            plan.saved.add("signature", &signed.record())?;
+            plan.saved.add("signature", signed.record())?;
+            // The account of the firewall fix owns this folder, so a `confirm` needs more than its word.
+            if step.is_firewall() {
+                plan.saved.add(BLOCK, input)?;
+            }
         }
         plan.perform(&recipe.save)?;
         plan.saved.finish()
@@ -833,6 +933,16 @@ fn write_mode_plan<'a>(
     if plans.iter().any(of_root) {
         plans.retain(of_root);
     }
+    // Before every other look at the saved state, which the account of the firewall fix can have made up. An
+    // undo needs no block: a key that was removed must not stop it.
+    if ending == Ending::Confirm
+        && let Some(plan) = plans.iter().find(|plan| !of_root(plan))
+        && let Err(why) = approved(plan)
+    {
+        let none = no_applied_step(plan_id);
+        let what = "the saved state of the firewall kind does not count";
+        return quit(EXIT_CANNOT, format!("{none}, and {what}: {why}"));
+    }
     if plans.is_empty() {
         let mut reasons = vec![no_applied_step(plan_id)];
         if reverse {
@@ -850,6 +960,17 @@ fn write_mode_plan<'a>(
         wait,
         _lock: lock,
     })
+}
+
+/// Whether an approver signed the step of this saved state for this plan id, else the reason. No approver
+/// signs a firewall step with the plan id of an SSH or account fix, so a saved state that the account of the
+/// firewall fix made up for one does not pass.
+fn approved(plan: &Plan<'_>) -> Result<(), String> {
+    let step = saved_step(plan)?;
+    let words: Vec<String> = step.line.split(' ').skip(1).map(str::to_string).collect();
+    let block = plan.saved.block().ok_or("it has no signed block")?;
+    signature::check_saved(&block, plan.id.as_str(), step.step, &words, plan.target)
+        .map_err(|reason| format!("its signed block is refused: {}", reason.name()))
 }
 
 /// The step of a saved state, read and checked again. The words are checked one by one, the line
@@ -900,6 +1021,10 @@ fn saved_step(plan: &Plan<'_>) -> Result<Step, String> {
 ///   counts as a timer that is gone. If it still runs, its reverse removes what stays.
 ///
 /// A failed `confirm` leaves no `reverse-failed` marker, so it can be sent again.
+///
+/// A saved state of the firewall kind counts only with the block that an approver signed ([`approved`]). So
+/// after the key of that approver is gone from the approvers file, `confirm` exits 1 and the timer undoes
+/// the fix.
 pub fn confirm(target: &dyn Target, plan_id: &str) -> Result<(), Failure> {
     let mode = write_mode_plan(target, Ending::Confirm, plan_id)?;
     // One timer guards both, and nothing tells which of the two it was made for.
@@ -929,7 +1054,7 @@ pub fn confirm(target: &dyn Target, plan_id: &str) -> Result<(), Failure> {
     };
     let firewall = step.is_firewall();
     let _tables_lock = if firewall {
-        Some(take_tables_lock(target, mode.wait, EXIT_CHANGED)?)
+        take_tables_lock(target, mode.wait, EXIT_CHANGED)?
     } else {
         None
     };
@@ -1076,7 +1201,7 @@ fn reverse_kind(plan: &Plan<'_>, timer_run: bool, wait: LockWait) -> Result<(), 
     let _tables_lock = if step.is_firewall() {
         match take_tables_lock(target, wait, EXIT_CHANGED) {
             Err(failure) if failure.code == EXIT_CANNOT && !timer_run => return Err(failure),
-            lock => lock.ok(),
+            lock => lock.ok().flatten(),
         }
     } else {
         None
@@ -1119,7 +1244,9 @@ fn reverse_kind(plan: &Plan<'_>, timer_run: bool, wait: LockWait) -> Result<(), 
     Ok(())
 }
 
-/// Takes the lock of the table files for a load, waiting for `wait`, which `shown_wait` names.
+/// Takes the lock of the table files for a load, waiting for `wait`, which `shown_wait` names. It puts a
+/// sign on the file for the time of the wait. So at most one client that connected to the service of the
+/// firewall fix and sends nothing goes before it.
 ///
 /// A load makes no lock file, because the root file system can be read-only at boot. Every mode that
 /// writes a table file or a mark makes the lock file first, so without a lock file there is nothing
@@ -1133,7 +1260,10 @@ fn lock_to_load(
     let shown = path.display();
     match fsops::open_no_follow(&path) {
         Ok(fd) => {
-            if !matches!(fsops::lock_within(&fd, wait), Ok(true)) {
+            fsops::put_sign(&fd);
+            let held = fsops::lock_within(&fd, wait);
+            fsops::take_sign_away(&fd);
+            if !matches!(held, Ok(true)) {
                 return quit(
                     EXIT_CANNOT,
                     format!(
@@ -1937,6 +2067,10 @@ mod tests {
             std::fs::create_dir_all(&saved).unwrap();
             for (name, text) in files {
                 std::fs::write(saved.join(name), text).unwrap();
+            }
+            // An apply of the firewall kind also keeps the signed block of its step.
+            if kind == Kind::Firewall && files.contains(&FW_SAVED[0]) {
+                std::fs::write(saved.join("block"), firewall_block().1).unwrap();
             }
             self.with_name(kind)
         }
@@ -2869,7 +3003,7 @@ mod tests {
         [
             (ssh, apply_ssh, CLAIM, 3),
             (account, apply_account, CLAIM, 4),
-            (firewall, apply_fw, CLAIM + TABLES, 3),
+            (firewall, apply_fw, CLAIM + TABLES, 4),
         ]
     }
 
@@ -2998,15 +3132,15 @@ mod tests {
 
     #[test]
     fn a_saved_state_that_cannot_reach_the_disk_stops_the_apply() {
-        for fail_at in CLAIM..CLAIM + TABLES + 3 + PLACE {
+        for fail_at in CLAIM..CLAIM + TABLES + 4 + PLACE {
             for (fake, apply, save, files) in each_step("no-disk") {
                 // The files with their folder, the name, and the folders of the saved state.
                 if fail_at >= save + files + PLACE {
                     continue;
                 }
                 let kind = match files {
-                    4 => Kind::Account,
-                    _ if fake.drop_in().exists() => Kind::Ssh,
+                    3 => Kind::Ssh,
+                    _ if save == CLAIM => Kind::Account,
                     _ => Kind::Firewall,
                 };
                 let of_the_name = save + files + 1..save + files + 5;
@@ -3458,7 +3592,7 @@ mod tests {
             (copy, vec!["sshd_conf", "step"], "sshd_config.d"),
             (none, vec!["step"], "sshd_config.d"),
             (account, vec!["expire", "status", "step"], "accounts"),
-            (firewall, vec!["step", "table"], "nftables"),
+            (firewall, vec!["block", "step", "table"], "nftables"),
         ]
     }
 
@@ -3577,7 +3711,7 @@ mod tests {
         let mut fake = Fake::new("lock-first").fact("ssh_password_login", &["disabled"]);
         std::fs::create_dir(fake.state()).unwrap();
         let path = lock_path(&fake);
-        fake.first_lock = Some(FirstLock::take(&fake, false));
+        fake.first_lock = Some(FirstLock::take(&fake, Kind::Ssh, false));
         assert_eq!(fsops::lock_is_free(&path).ok(), Some(false));
         assert_eq!(apply_ssh(&fake, Some(300)), Ok(()));
         assert_eq!(undo(&fake, Kind::Ssh, P), Ok(()));
@@ -3589,27 +3723,81 @@ mod tests {
         assert!(fsops::lock_within(&next, Duration::from_secs(20)).unwrap());
     }
 
-    /// The fault: a service that did not get the lock changes something, asks again, or leaves the plan
-    /// usable. A `cancel` needs no lock, so it must still work.
+    /// The fault: a mode of the firewall fix asks for the lock of the tables after the filter, which refuses
+    /// it. The process holds both locks already, so a mode that asks again here waits for its own process.
+    #[test]
+    fn a_firewall_process_takes_both_locks_first() {
+        for timer in [false, true] {
+            let mut fake = fw("locks-first").reply(LIST, &[(0, ""), LOADED, (0, "")]);
+            std::fs::create_dir(fake.state()).unwrap();
+            let paths = [lock_path(&fake), tables_lock_path(&fake)];
+            let free = || paths.each_ref().map(|path| fsops::lock_is_free(path).ok());
+            fake.first_lock = Some(FirstLock::take(&fake, Kind::Firewall, timer));
+            assert_eq!(free(), [Some(false); 2]);
+            assert_eq!(apply_fw_block(&fake), Ok(()));
+            assert_eq!(confirm(&fake, P), Ok(()));
+            assert_eq!(undo(&fake, Kind::Firewall, P), Ok(()));
+            assert_eq!(free(), [Some(false); 2]);
+        }
+    }
+
+    /// The fault: a service that did not get its locks changes something, asks again, keeps the one that it
+    /// got, or leaves the plan usable. A `cancel` needs no lock, so it must still work.
     #[test]
     fn a_process_without_its_first_lock_only_uses_plans_up() {
-        let mut fake = Fake::new("lock-first-held");
+        type Path = fn(&dyn Target) -> PathBuf;
+        for (kind, path) in [
+            (Kind::Ssh, lock_path as Path),
+            (Kind::Firewall, lock_path),
+            (Kind::Firewall, tables_lock_path),
+        ] {
+            let mut fake = Fake::new("lock-first-held");
+            std::fs::create_dir(fake.state()).unwrap();
+            let path = path(&fake);
+            let held = hold(&path);
+            fake.first_lock = Some(FirstLock::take(&fake, kind, false));
+            drop(held);
+            for path in [lock_path(&fake), tables_lock_path(&fake)] {
+                let next = fsops::open_lock(&path).unwrap();
+                assert!(fsops::lock_within(&next, Duration::from_secs(20)).unwrap());
+            }
+            let held = fail(1, &lock_reason(&path));
+            assert_eq!(confirm(&fake, P), held);
+            assert_eq!(reverse(&fake, P), held);
+            let (step, args) = call_of(kind);
+            let input = match kind {
+                Kind::Firewall => firewall_block().1,
+                _ => signed(Some(300)),
+            };
+            assert_eq!(cancel(&fake, step, &args, P, Some(300), &input), Ok(()));
+            assert!(nonce_file(&fake).exists());
+            std::fs::remove_file(nonce_file(&fake)).unwrap();
+            assert_eq!(apply(&fake, step, &args, P, Some(300), &input), held);
+            assert!(nonce_file(&fake).exists());
+            assert!(!fake.saved().exists());
+        }
+    }
+
+    /// The fault: a service of the firewall fix keeps the first lock while it waits for the one of the
+    /// tables, so an undo of another fix waits behind a loader and a client that sent nothing.
+    #[test]
+    fn a_service_that_waits_for_the_tables_leaves_the_first_lock_free() {
+        let mut fake = Fake::new("locks-both-or-none");
+        fake.wait = Duration::from_secs(60);
         std::fs::create_dir(fake.state()).unwrap();
-        let path = lock_path(&fake);
-        let held = hold(&path);
-        fake.first_lock = Some(FirstLock::take(&fake, false));
-        drop(held);
-        let held = fail(1, &lock_reason(&path));
-        assert_eq!(confirm(&fake, P), held);
-        assert_eq!(reverse(&fake, P), held);
-        let step = StepType::SshDisablePasswordLogin;
-        let input = signed(Some(300));
-        assert_eq!(cancel(&fake, step, &[], P, Some(300), &input), Ok(()));
-        assert!(nonce_file(&fake).exists());
-        std::fs::remove_file(nonce_file(&fake)).unwrap();
-        assert_eq!(apply(&fake, step, &[], P, Some(300), &input), held);
-        assert!(nonce_file(&fake).exists());
-        assert!(!fake.saved().exists());
+        let (first, loader) = (lock_path(&fake), hold(&fake.tables_lock()));
+        let undo = std::thread::spawn(move || {
+            // The service has tried by now.
+            std::thread::sleep(Duration::from_millis(300));
+            let fd = fsops::open_lock(&first).unwrap();
+            let got = fsops::lock_within(&fd, Duration::from_secs(5)).unwrap();
+            drop(loader);
+            got
+        });
+        let locks = FirstLock::take(&fake, Kind::Firewall, false);
+        assert!(undo.join().unwrap());
+        // The service gets both in the end.
+        assert!(locks.first.is_ok() && matches!(locks.tables, Some(Ok(_))));
     }
 
     /// The variable that makes [`silent_clients_let_one_wait_pass_at_most`] one of the other processes, and
@@ -3735,7 +3923,7 @@ mod tests {
             until(1);
             let held = if undo {
                 fake.wait = Duration::from_millis(50);
-                FirstLock::take(&fake, true).0
+                FirstLock::take(&fake, Kind::Ssh, true).first
             } else {
                 fake.wait = Duration::from_secs(60);
                 new_lock(&fake, LockWait::Mode(Instant::now()))
@@ -3750,10 +3938,48 @@ mod tests {
         let signer = other("signer", &folder);
         until(1);
         fake.wait = Duration::from_millis(300);
-        assert!(FirstLock::take(&fake, false).0.is_err());
+        assert!(FirstLock::take(&fake, Kind::Ssh, false).first.is_err());
         fake.wait = Duration::from_secs(20);
         assert!(new_lock(&fake, LockWait::Mode(Instant::now())).is_ok());
         end(vec![signer]);
+    }
+
+    /// The fault: clients that connect to the socket of the firewall fix and send nothing keep a loader out
+    /// until its wait ends, and the stock command then opens every restricted port for a moment. A loader
+    /// puts no sign, or the service does not go behind it. An undo reads no request, so it goes behind none.
+    #[test]
+    fn a_loader_goes_before_a_service_that_has_read_nothing() {
+        let mut fake = Fake::new("lock-signs-load");
+        std::fs::create_dir(fake.state()).unwrap();
+        let folder = fake.root.clone();
+        let started = |part: &str| {
+            let other = other(part, &folder);
+            while !folder.join("holds").exists() {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            other
+        };
+        let end = |mut other: std::process::Child| {
+            std::fs::write(folder.join("over"), "").unwrap();
+            assert!(other.wait().unwrap().success());
+            std::fs::remove_file(folder.join("holds")).unwrap();
+            std::fs::remove_file(folder.join("over")).unwrap();
+        };
+
+        // This process sees no sign: it stops when the loader puts none or keeps it.
+        let holder = started("holder");
+        let held = lock_to_load(&fake, Duration::from_secs(60), "").unwrap();
+        end(holder);
+        drop(held);
+
+        let signer = started("signer");
+        let service = FirstLock::take(&fake, Kind::Firewall, false);
+        let reason = lock_reason(&fake.tables_lock());
+        assert_eq!(service.first.unwrap_err(), fail(1, &reason).unwrap_err());
+        fake.wait = Duration::ZERO;
+        let undo = FirstLock::take(&fake, Kind::Firewall, true);
+        assert!(undo.first.is_ok() && matches!(undo.tables, Some(Ok(_))));
+        end(signer);
     }
 
     #[test]
@@ -5522,8 +5748,7 @@ mod tests {
         );
         assert!(fake.calls().is_empty());
         no_marker(&fake);
-        let fake = Fake::new("confirm-broken")
-            .with_saved(&[("step", "firewall_restrict_port 0 10.0.0.1\n")]);
+        let fake = Fake::new("confirm-broken").with_saved(&[("step", "account_lock  admin\n")]);
         assert_eq!(
             confirm(&fake, P),
             fail(2, "the step file of p1 breaks the input rules")
@@ -6497,6 +6722,9 @@ mod tests {
     fn load_ruleset_waits_for_the_lock_of_the_tables() {
         // The operator's own rules are missing while a start waits.
         assert!(RULESET_LOCK_WAIT < LOCK_WAIT);
+        // A client that sends nothing can hold the lock for the time of a request before the load.
+        let request = way_in::Service::Fix(Kind::Firewall).request_wait();
+        assert!(request < RULESET_LOCK_WAIT);
         let mut fake = with_plans("ruleset-lock", &["a"]);
         // Another mode's wait does not count.
         fake.wait = Duration::from_secs(60);
@@ -6620,6 +6848,31 @@ mod tests {
             assert_eq!(reverse(&fake, P), Ok(()));
             assert_eq!(entries(&fake.tables()), 0);
             assert!(!fake.saved().exists());
+        }
+
+        // The same for a process that asked early. The file is good again after that, so a mode that asks
+        // once more does not fail.
+        let early = |fake: Fake, timer: bool| {
+            let _ = std::fs::create_dir(fake.state());
+            let (mut fake, reason) = blocked(fake);
+            fake.first_lock = Some(FirstLock::take(&fake, Kind::Firewall, timer));
+            std::fs::remove_file(fake.tables_lock()).unwrap();
+            (fake, reason)
+        };
+        let (fake, reason) = early(fw("no-lock-early"), false);
+        assert_eq!(apply_fw_block(&fake), fail(1, &reason));
+        let (fake, reason) = early(kept("no-lock-early-modes", None), false);
+        assert_eq!(confirm(&fake, P), fail(2, &reason));
+        for timer in [false, true] {
+            let undone = kept("no-lock-early-undo", None).reply(LIST, &[(0, "")]);
+            let (fake, _) = early(undone, timer);
+            let result = if timer {
+                undo(&fake, Kind::Firewall, P)
+            } else {
+                reverse(&fake, P)
+            };
+            assert_eq!(result, Ok(()));
+            assert!(!fake.saved().exists() && !fake.tables_lock().exists());
         }
     }
 
@@ -7797,7 +8050,14 @@ mod tests {
                     kind.folder()
                 );
                 let before = machine(&fake);
-                assert_eq!(confirm(&fake, P), fail(2, &reason));
+                // One of the firewall kind counts only with a block that an approver signed for its step.
+                let refused = if kind == Kind::Firewall {
+                    let what = "the saved state of the firewall kind does not count";
+                    fail(1, &format!("no applied step for p1, and {what}: {reason}"))
+                } else {
+                    fail(2, &reason)
+                };
+                assert_eq!(confirm(&fake, P), refused);
                 assert_eq!(machine(&fake), before);
                 assert!(fake.calls().is_empty());
                 assert_eq!(reverse(&fake, P), fail(2, &reason));
@@ -7913,6 +8173,69 @@ mod tests {
                 fail(2, "the saved state of p1 has no step file")
             );
         }
+    }
+
+    /// The fault: the timer has undone an SSH fix, and a saved state that the account of the firewall fix
+    /// made up for its plan id lets the late `confirm` exit 0, so Seawall shows the fix as applied.
+    #[test]
+    fn a_false_firewall_state_confirms_no_other_fix() {
+        let (args, _) = firewall_block();
+        let block = |plan: &str| protocol::plan_block::PlanBlock {
+            step: StepType::FirewallRestrictPort,
+            args: args.clone(),
+            plan_id: plan.to_string(),
+            ..testing::block(Some(300))
+        };
+        let by = |plan: &str, key| testing::input(&testing::with_recipe(block(plan)), key);
+        let refused = |why: &str| format!("its signed block is refused: {why}");
+        for (made_up, failed, why) in [
+            (None, false, "it has no signed block".to_string()),
+            (None, true, "it has no signed block".to_string()),
+            (Some(signed(Some(300))), false, refused("plan_mismatch")),
+            (
+                Some(by("p2", testing::APPROVER)),
+                false,
+                refused("plan_mismatch"),
+            ),
+            (
+                Some(by(P, testing::APPROVER + 1)),
+                false,
+                refused("key_unknown"),
+            ),
+        ] {
+            let fake = Fake::new("false-state")
+                .fact("ssh_password_login", &["disabled"])
+                .reply(LIST, &[LOADED]);
+            assert_eq!(apply_ssh(&fake, Some(300)), Ok(()));
+            assert_eq!(undo(&fake, Kind::Ssh, P), Ok(()));
+            let fake = fake.with_saved(&FW_SAVED).with_tables(&[]);
+            let folder = fake.kind(Kind::Firewall).join(P);
+            std::fs::remove_file(folder.join("block")).unwrap();
+            if let Some(made_up) = made_up {
+                std::fs::write(folder.join("block"), made_up).unwrap();
+            }
+            if failed {
+                std::fs::write(folder.join("reverse-failed"), "").unwrap();
+            }
+            fake.calls.borrow_mut().clear();
+            let reason = format!(
+                "no applied step for p1, and the saved state of the firewall kind does not count: {why}"
+            );
+            assert_eq!(confirm(&fake, P), fail(1, &reason));
+            assert!(fake.calls().is_empty(), "{why}");
+        }
+    }
+
+    /// The fault: `confirm` checks the block as `apply` does, with the clock, so the timer undoes a good fix
+    /// that was applied shortly before the block expired.
+    #[test]
+    fn a_firewall_fix_is_confirmed_after_its_block_expired() {
+        let mut fake = fw("late-confirm");
+        assert_eq!(apply_fw_block(&fake), Ok(()));
+        fake.now = testing::block(Some(300)).not_after + 1;
+        let fake = fake.reply(LIST, &[LOADED]);
+        assert_eq!(confirm(&fake, P), Ok(()));
+        assert_eq!(fake.mark_text().as_deref(), Some(CONFIRMED));
     }
 
     // --- the names of the waiting plans ---------------------------------------------------------
@@ -8468,6 +8791,7 @@ mod tests {
 # The undo of the firewall step tries the delete of its table again, and has reasons of its own.\n\
 # The timers of the SSH and firewall steps have units of their own, and start an installed service.\n\
 # A load gives nft no text that no recipe writes, so the empty table file has a reason of its own.\n\
+# The saved state of the firewall step also has its signed block, whose text is not here.\n\
 # The test calls_and_files_are_those_of_the_old_list of src/write.rs compares the helper with it.\n\
 # A sync shows as \"sync <path>\", the temporary folder as <root>. A fault shows what comes after it.\n";
 
@@ -8560,7 +8884,7 @@ mod tests {
         }
 
         /// Every folder and file with its mode, and the text of each file. The nonce file has no
-        /// name and no text here, and the file `signature` no text.
+        /// name and no text here, and the files `signature` and `block` no text.
         fn left(&self) -> String {
             let mut out = String::new();
             let mut folders = vec![self.root.clone()];
@@ -8578,7 +8902,7 @@ mod tests {
                         folders.push(path);
                     } else if let Some((dir, _)) = name.rsplit_once("/signed/") {
                         writeln!(out, "    {mode:04o} {dir}/signed/<nonce>").unwrap();
-                    } else if name.ends_with("/signature") {
+                    } else if name.ends_with("/signature") || name.ends_with("/block") {
                         writeln!(out, "    {mode:04o} {name}").unwrap();
                     } else {
                         writeln!(out, "    {mode:04o} {name} {:?}", text(&path)).unwrap();

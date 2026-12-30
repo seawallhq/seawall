@@ -47,33 +47,39 @@ An earlier version used `sudo` as its way in.
 The helper refuses such a call from one of the two accounts with exit 64, before it reads the words.
 [helper/install.md](../../helper/install.md), "The way in", gives the sockets, the limits and the journal lines.
 
-## How the SSH fix keeps off other processes
+## How the two fixes keep off other processes
 
 The service of the SSH fix runs as root with one capability, and sees no other process and no socket of systemd.
-[helper/install.md](../../helper/install.md), "The service of the SSH fix", lists its rights.
+The service of the firewall fix has an account of its own with one capability, and sees no socket of systemd either.
+[helper/install.md](../../helper/install.md), "The service of the SSH fix" and "The service of the firewall fix", lists their rights.
 
-*   Its unit refuses the system calls that can only signal, slow or look into another process.
-    It also refuses a call that the systemd of the server does not know, with `@known` as its first line.
+*   Their units refuse the system calls that can only signal, slow or look into another process.
+    `@known` is the first line of their filter, so they also refuse a call that the systemd of the server does not know.
     `fcntl`, `ioctl`, `prlimit` and `prctl` can reach another process with one of their arguments.
-    `src/filter.rs` allows only the arguments of these four that `sshd` and the helper need, and refuses every `flock`.
+    `src/filter.rs` allows only the arguments of these four that `sshd`, `nft`, `ss` and the helper need, and refuses every `flock`.
     So it also refuses a command that a later kernel adds.
-    When a new version of `sshd` needs one more command, add it to the list there.
+    When a new version of one of these programs needs one more command, add it to the list there.
     It builds that filter with `seccompiler`, because the crate has no unsafe code.
-*   `src/main.rs` takes the first lock, sets the filter and only then lets `serve fix-ssh` read the request.
+*   `src/main.rs` takes the locks, sets the filter and only then lets `serve fix-ssh` or `serve fix-firewall` read the request.
+    The SSH fix needs the first lock, and the firewall fix also needs the second one, of the table files.
     A client controls none of the input before that point.
-    `undo ssh` does the same before it changes anything.
-*   `FirstLock` in `src/write.rs` carries the lock, or the reason why there is none, to the mode that needs it.
+    `undo ssh` and `undo firewall` do the same before they change anything.
+*   `FirstLock` in `src/write.rs` carries the locks, or the reason why one is missing, to the mode that needs them.
+    `serve fix-firewall` holds both locks or none.
+    When the second lock is busy, it gives the first one back, waits 100 milliseconds and tries again.
+    It does this for at most 60 seconds.
+    So the undo of another fix does not wait behind it.
 *   A run that has its whole request puts a sign on the lock file while it waits.
     The sign is a shared lock of `fcntl`.
-    A service of the SSH fix that got the lock and finds the sign gives the lock back.
+    A service of one of the two fixes that got the lock and finds the sign gives the lock back.
     The queue of the kernel does not give this order.
     A new client can take a free lock before the run that the kernel wakes.
-    An undo always puts the sign, also that of an SSH fix, and never gives the lock back.
+    An undo always puts the sign, also that of an SSH or firewall fix, and never gives the lock back.
+    `load-tables` and `load-ruleset` put a sign on the file of the second lock.
+*   `Service::request_wait` in `src/way_in.rs` gives the firewall fix 5 seconds for a whole request, and each other service 10.
+    `load-ruleset` waits only 10 seconds for the second lock, so a client that sends nothing must end before that.
 
 ## How the two fixes reach systemd
-
-The service of the firewall fix has an account of its own with one capability, and sees no socket of systemd either.
-[helper/install.md](../../helper/install.md), "The service of the firewall fix", lists its rights.
 
 *   `serve fix-ssh` and `serve fix-firewall` compare their rights with those of their unit in `src/sandbox.rs`, before they read a request.
 *   `src/main.rs` tells `RealTarget` in `src/runner.rs` that the process runs in one of these services.
@@ -407,25 +413,37 @@ So a power loss after a change does not let the block run again.
 When the file cannot be written or a sync fails, `apply` exits 1 with nothing changed, and the block is used.
 It uses the result of the claim only after the checks of the plan id.
 So a saved state or a loaded timer still exits 3.
-For `firewall_restrict_port`, it then waits for the second lock, with the first one held.
-When that wait ends or that lock file cannot be opened, it exits 1 and never claims again.
+For `firewall_restrict_port`, a run by hand then waits for the second lock, with the first one held.
+When that wait ends, it exits 1 and never claims again.
 After that wait, it reads the clock again and refuses an expired block with `plan_expired`.
+The service of the firewall fix has the second lock already.
+When that lock file cannot be opened, both exit 1 here.
 The block is used in each of these cases.
 `apply` removes the nonce files of its kind whose `not-after` passed more than a day ago.
 
 So a signed block runs at most once, also when a check under the lock or its step fails.
 A refusal before the lock leaves no nonce file, so the same block can come again.
-An `apply` that does not get the first lock claims the nonce too, so a later copy of the block gets `plan_replayed`.
+An `apply` that does not get the first lock claims the nonce too.
+So does one in the service of the firewall fix whose wait for the second lock ends.
+So a later copy of the block gets `plan_replayed`.
 
 `apply cancel` makes the same checks, except the comparison of the recipe, and claims the nonce with the same function.
 It carries out no recipe, so it can use up a plan that `apply` refused with `recipe_mismatch`.
-It takes neither lock, because a claim changes nothing and `O_EXCL` lets only one claim succeed.
+It needs neither lock, because a claim changes nothing and `O_EXCL` lets only one claim succeed.
 It exits 0, 1 or 64.
 The fact `nonce` looks for the nonce file in the folder of each kind first and reads the first lock after it, through `has_entry` and `lock_is_free` of `src/fsops.rs`.
 A run that changes the target claims under the lock and holds it to its end.
 So `used` means that this run has ended.
 
 The saved state of a signed `apply` gets the file `signature` with the lines `nonce <nonce>`, `key <key id>` and `block-sha256 <hex>`.
+That of a firewall step also gets the file `block`, the signed input as it came.
+`confirm` of a firewall step passes this file to `check_saved` in `src/signature.rs`, before the rest of the saved state.
+`check_saved` makes the checks of `apply` on the form, the plan id, the step and its words.
+It also checks the host key, the approver's key and the signature.
+It leaves out the clock, because a `confirm` can come after `not-after`.
+When a check fails, `confirm` exits 1 and changes nothing.
+So a false saved state in the folders of `seawall-fix-firewall` confirms no other fix.
+`reverse` and `undo` need no block, because a revoked key must not stop an undo.
 The plan id `signed` names the nonce folder of each kind, so the write modes refuse it with exit 1, and `pending` does not list it.
 
 ## How it changes a target
@@ -519,6 +537,7 @@ The helper does not read, move or report the state that an earlier version left 
 *   `load-tables` waits at most 5 minutes for its lock, and `load-ruleset` at most 10 seconds.
     The run of an undo timer waits with no limit, and every other run at most 60 seconds for both locks together.
     The service of the SSH fix takes the first lock before it reads the request.
+    The service of the firewall fix takes both before that, and its undo waits for both before it changes anything.
     An `apply` that does not get the first lock claims the nonce of its block without it and exits 1.
     That is an `apply` whose wait ended or whose lock file cannot be opened.
     It exits 3 when another run claimed the nonce first.
