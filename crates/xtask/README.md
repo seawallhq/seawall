@@ -53,7 +53,7 @@ cargo build --locked -p helper --bin seawall-helper --profile helper --target x8
 
 The profile `helper` of the root `Cargo.toml` inherits `release` and sets `opt-level = "z"`, `lto = true`, `codegen-units = 1`, `panic = "abort"`, `strip = true` and `debug = false`.
 
-`helper-build` copies each output to `target/helper/seawall-helper-x86_64` or `target/helper/seawall-helper-aarch64`. Cargo also uses `target/helper/` for the helper profile's build scripts, so that folder holds other files too. For each built target, `helper-build` prints its line on standard output, in `sha256sum` form:
+`helper-build` first removes the program that an older build left in the output folder of each target. So a target that cargo did not build is an error. Then it copies each output to `target/helper/seawall-helper-x86_64` or `target/helper/seawall-helper-aarch64`. Cargo also uses `target/helper/` for the helper profile's build scripts, so that folder holds other files too. For each built target, `helper-build` prints its line on standard output, in `sha256sum` form:
 
 ```text example
 <64 lower-case hex>  seawall-helper-x86_64

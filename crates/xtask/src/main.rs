@@ -931,20 +931,27 @@ impl Ctx {
         run_cargo(&self.cargo, &self.workspace, &self.env, args, extra)
     }
 
-    /// Builds the targets and returns the hash of each, in the same order.
+    /// The program that cargo builds for one target.
+    fn output(&self, target: Target) -> PathBuf {
+        let dir = self.workspace.join("target").join(target.triple());
+        dir.join("helper").join("seawall-helper")
+    }
+
+    /// Builds the targets and returns the hash of each, in the same order. The programs of an older
+    /// build go first, so a target that cargo does not build fails the copy.
     fn build(&self, targets: &[Target]) -> Result<Vec<(Target, String)>, Failure> {
+        for target in targets {
+            let old = self.output(*target);
+            files::remove_if_there(&old)
+                .map_err(|err| fail(format!("cannot remove {}: {err}", old.display())))?;
+        }
         self.cargo(&build_args(targets, &self.workspace), None)?;
         targets.iter().map(|t| Ok((*t, self.copy(*t)?))).collect()
     }
 
     /// Copies the output of one target to `target/helper/` and returns its hash.
     fn copy(&self, target: Target) -> Result<String, Failure> {
-        let built = self
-            .workspace
-            .join("target")
-            .join(target.triple())
-            .join("helper")
-            .join("seawall-helper");
+        let built = self.output(target);
         let bytes = fs::read(&built)
             .map_err(|err| fail(format!("cannot read {}: {err}", built.display())))?;
         let out_dir = self.workspace.join("target").join("helper");
@@ -1900,7 +1907,7 @@ mod tests {
                 .collect()
         };
         assert_eq!(build_args(&[Target::Aarch64], ws), build(&["--target", A]));
-        // One call for both. A target that is missing here would leave the program of an older build in its place.
+        // One call for both.
         assert_eq!(
             build_args(&Target::ALL, ws),
             build(&["--target", X, "--target", A])
@@ -1926,6 +1933,55 @@ mod tests {
         let skipped = "filter::tests::a_program_inherits_the_filter";
         emulated.extend(["--", "--skip", skipped].map(os));
         assert_eq!(test_args(Target::Aarch64, ws), emulated);
+    }
+
+    /// Fault: helper-build takes the program of an older build for one that cargo did not build.
+    #[test]
+    fn copies_no_program_of_an_older_build() {
+        let tmp = TempDir::new();
+        let cargo = tmp.0.join("cargo");
+        let ctx = Ctx {
+            workspace: tmp.0.join("w s"),
+            cargo: cargo.clone().into_os_string(),
+            env: ChildEnv {
+                remove: Vec::new(),
+                set: Vec::new(),
+            },
+        };
+        fs::create_dir(&ctx.workspace).unwrap();
+        // A stand-in for cargo that writes the text for each target of its arguments, but not for `left_out`.
+        let build = |text: &str, left_out: &str| {
+            script::write_script(
+                &cargo,
+                &format!(
+                    "#!/bin/sh\nwhile [ $# -gt 0 ]; do\n\
+                     if [ \"$1\" = --target ] && [ \"$2\" != '{left_out}' ]; then\n\
+                     mkdir -p \"target/$2/helper\" && echo {text} >\"target/$2/helper/seawall-helper\" || exit 1\n\
+                     fi\nshift\ndone\n"
+                ),
+            );
+            ctx.build(&Target::ALL)
+        };
+        let all = |text: &str| {
+            Target::ALL
+                .map(|t| (t, sha256_hex(text.as_bytes())))
+                .to_vec()
+        };
+        // The first build finds nothing to remove.
+        assert_eq!(build("old", "").unwrap(), all("old\n"));
+        assert_eq!(build("new", "").unwrap(), all("new\n"));
+        for target in Target::ALL {
+            build("old", "").unwrap();
+            let err = build("new", target.triple()).unwrap_err();
+            let start = format!("cannot read {}: ", ctx.output(target).display());
+            assert!(err.reason.starts_with(&start), "{}", err.reason);
+        }
+        // Only a missing program is no error.
+        let output = ctx.output(Target::Aarch64);
+        fs::create_dir_all(&output).unwrap();
+        let err = build("new", "").unwrap_err();
+        let start = format!("cannot remove {}: ", output.display());
+        assert!(err.reason.starts_with(&start), "{}", err.reason);
     }
 
     fn both() -> Vec<(Target, String)> {
