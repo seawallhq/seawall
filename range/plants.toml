@@ -2375,9 +2375,10 @@ values = [
 
 [[plant]]
 check = "logging-rsyslog-active"
-# This plant comes before service-inetd-off, because inetutils-inetd of Debian 12 needs a system log
-# daemon. Without rsyslog, apt installs inetutils-syslogd, which replaces /dev/log. A later install of
-# rsyslog then removes that package and the socket with it, and no program can log until a reboot.
+# rsyslog must be in the same apt call as inetutils-inetd, which needs a system log daemon on Debian 12.
+# Without rsyslog in the call, apt installs inetutils-syslogd, which replaces /dev/log. A later install of
+# rsyslog then removes that package and the socket with it, and no program can log until a reboot. The
+# plant also stands before service-inetd-off, so that the order holds if one of the two gets a call of its own.
 distributions = ["debian 12"]
 planted = [
   { action = "install_package", name = "rsyslog", version = "8.2302.0-1+deb12u2" },
