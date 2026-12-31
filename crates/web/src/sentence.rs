@@ -15,7 +15,7 @@
 use std::collections::BTreeSet;
 
 use checks::outside::OutsideLibrary;
-use checks::{Library, State};
+use checks::{LeftOut, Library, State};
 use evidence::Kind;
 use protocol::plan_block::parse_utc;
 use serde_json::{Value, json};
@@ -381,7 +381,13 @@ fn check(line: &Value, titles: &Titles) -> String {
     let reason = outputs["reason"].as_str();
     let state = check_state(line);
     if let (Some(id), Some(state)) = (outputs["check"].as_str(), state) {
-        return titles.result(id, state, outputs);
+        let result = titles.result(id, state, outputs);
+        // The title says the good state, and it does not hold for a folder that nobody looked into.
+        let left_out = LeftOut::of(&outputs["results"]);
+        return match left_out.words().filter(|_| state == State::Clean) {
+            Some(words) => format!("{result} (clean, {words})"),
+            None => result,
+        };
     }
     let compared = state == Some(State::Clean) && outputs["helper_checksum"].is_string();
     match (outputs["helper_version"].as_str(), reason) {
@@ -603,6 +609,9 @@ mod tests {
             ("check", "check", "check_failed", &caller, &json!({"reason": "new\u{202E}reason"}),
              "- | The check did not finish: new‹U+202E›reason | - | -"),
             ("check", "check", "clean", &caller, &check("x-new"), "- | The check x-new passed | clean | -"),
+            ("check", "retest", "clean", &caller, &json!({"check": "x-new",
+                "results": [{"fact": "scan", "argument": "/srv/data", "scan": {}}]}),
+             "- | The check x-new passed (clean, without /srv/data) | clean | -"),
             ("check", "check", "clean", &caller, &check("ssh-password-login"),
              "- | SSH does not accept password logins | clean | -"),
             ("check", "check", "check_failed", &caller, &check("ssh-password-login"),

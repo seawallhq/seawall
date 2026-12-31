@@ -700,7 +700,12 @@ pub mod linux {
         }
         let entries = parse_output(scan.as_bytes()).map_err(|e| format!("the scan: {e:?}"))?;
         let value = entries.first().map(|entry| entry.bytes).unwrap_or_default();
-        whole_scan(&String::from_utf8_lossy(value))?;
+        let value = String::from_utf8_lossy(value);
+        whole_scan(&value)?;
+        // The mounts of a real machine are in it, and the gateway takes only this form.
+        if !Fact::Scan.can_print(&value) {
+            return Err("scan: the value is not of the form of the fact".into());
+        }
         on.script("back.sh", BACK_SCRIPT, &[]).await?;
         let refusals = on.script("refusals.sh", REFUSALS_SCRIPT, &[CALL_SCRIPT]);
         same_text(&refusals.await?, REFUSALS)?;

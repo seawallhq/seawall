@@ -1830,7 +1830,7 @@ fn scan_value(lines: &[&str], (cut, more): (&str, usize), last: &str) -> String 
         value += &format!("count {class} {count}\n");
         value += &format!("sha256 {class} {}\n", "0a".repeat(32));
     }
-    value + last
+    value + "count left_out 0\n" + last
 }
 
 /// Only a complete scan that shows every line of the class, and that has an answer for each of them,
@@ -1882,9 +1882,17 @@ fn evaluate_scans() {
         (
             writable,
             &[WRITABLE],
-            none,
+            ("world_writable", 9),
             "incomplete output_limit",
             finding("/srv/f", &["0666", "root", "root"], true),
+        ),
+        // Another class ran out of space, and this one shows all its lines.
+        (
+            writable,
+            &[MODIFIED],
+            ("setuid", 9),
+            "incomplete output_limit",
+            clean.clone(),
         ),
         // The lines of another class say nothing about this one.
         (

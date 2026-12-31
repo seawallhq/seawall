@@ -1,9 +1,10 @@
 //! One record line of a run, as `status`, `report` and the page read it: what the line is about, its
-//! state and the keys of its items, and no value that was read on the target.
+//! state, the keys of its items and the folders that its scan left out, and no other value that was read
+//! on the target.
 //!
 //! See docs/designs/check_library.md, "Changes to the gateway's check flow".
 
-use checks::{CheckLine, Fact};
+use checks::{CheckLine, Fact, LeftOut};
 use protocol::release::release_of;
 use serde_json::Value;
 
@@ -49,6 +50,8 @@ pub enum RunLineBody {
         requirement: Option<String>,
         /// Whether the check is outside the profile of its run (`REQUIREMENT_PROFILE`).
         outside_profile: bool,
+        /// What the scan of a clean check left out.
+        left_out: LeftOut,
         /// The target's distribution, as the checks name it ([`release_of`]), or `None` when the
         /// line gives none.
         distribution: Option<String>,
@@ -119,6 +122,10 @@ impl RunLine {
                 items: list("items").filter_map(|i| text(&i["key"])).collect(),
                 requirement: text(&outputs["requirement"]),
                 outside_profile: outputs["profile"] == REQUIREMENT_PROFILE,
+                left_out: match state {
+                    Some("clean") => LeftOut::of(&outputs["results"]),
+                    _ => LeftOut::default(),
+                },
                 distribution: text(&outputs["os_release"])
                     .filter(|value| Fact::OsRelease.can_print(value))
                     .map(|value| release_of(&value).to_owned()),
@@ -162,6 +169,7 @@ impl RunLine {
             items,
             requirement,
             outside_profile,
+            left_out,
             ..
         } = &self.body
         else {
@@ -181,6 +189,7 @@ impl RunLine {
             items: items.clone(),
             requirement: requirement.clone(),
             outside_profile: *outside_profile,
+            left_out: left_out.clone(),
         })
     }
 }

@@ -13,7 +13,7 @@ use std::path::Path;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use checks::{Fact, Library};
+use checks::{Fact, LeftOut, Library};
 use serde_json::{Map, Value};
 
 use crate::commands::check::{cannot_tell_place, check_check_item, check_line};
@@ -46,6 +46,10 @@ const MAX_TARGET_LINES: u64 = 10_000;
 /// The key of the number of checks that have no rule for the release of a target, in the lines of the
 /// record and in the answers of the gateway.
 pub(crate) const WITHOUT_RULE: &str = "checks_without_rule";
+
+/// The key of the number of clean checks of a target whose scan left out folders, in the answer to
+/// `status` of a run.
+const CLEAN_WITH_LEFT_OUT: &str = "clean_with_left_out";
 
 /// How long the command line reads the pages of `targets` targets before it gives up: one hour,
 /// plus one request at its read timeout for each target.
@@ -338,7 +342,7 @@ pub(crate) fn parse_run_status(line: &[u8]) -> Result<RunStatus, String> {
 
 /// Checks the form of an accepted answer to `status` of a run: a string `corr` and `state`,
 /// `exit` 0 or 1, a `targets` array of objects with a string `target` and `progress` and, when
-/// there, a number `checks_without_rule`, and, when there, a `lines` array of entries in the form of
+/// there, the numbers `checks_without_rule` and `clean_with_left_out`, and, when there, a `lines` array of entries in the form of
 /// a `check` answer.
 fn check_run_status(map: Map<String, Value>) -> Result<RunStatus, String> {
     if !map.get("corr").is_some_and(Value::is_string)
@@ -358,8 +362,10 @@ fn check_run_status(map: Map<String, Value>) -> Result<RunStatus, String> {
         {
             return Err("a target of the run has no string target or progress".into());
         }
-        if item.get(WITHOUT_RULE).is_some_and(|n| !n.is_u64()) {
-            return Err(format!("a target of the run has no valid {WITHOUT_RULE}"));
+        for key in [WITHOUT_RULE, CLEAN_WITH_LEFT_OUT] {
+            if item.get(key).is_some_and(|n| !n.is_u64()) {
+                return Err(format!("a target of the run has no valid {key}"));
+            }
         }
     }
     if let Some(lines) = map.get("lines") {
@@ -418,12 +424,19 @@ pub(crate) fn without_rule_text(target: &str, number: u64) -> String {
     format!("{target} {checks} no rule for this release")
 }
 
-/// The text lines of a target of a run: [`target_text`], then [`without_rule_text`] when the target
-/// has a number.
+/// The text line of a target with clean checks whose scan left out folders.
+fn left_out_text(target: &str, number: u64) -> String {
+    format!("{target} {number} of the clean checks left out folders")
+}
+
+/// The text lines of a target of a run: [`target_text`], then [`without_rule_text`] and
+/// [`left_out_text`], each when the target has its number.
 pub(crate) fn target_lines(item: &Value) -> Vec<String> {
-    let number = item.get(WITHOUT_RULE).and_then(Value::as_u64);
-    let without_rule = number.map(|n| without_rule_text(str_of(item.get("target")), n));
-    [Some(target_text(item)), without_rule]
+    let name = str_of(item.get("target"));
+    let number = |key: &str| item.get(key).and_then(Value::as_u64);
+    let without_rule = number(WITHOUT_RULE).map(|n| without_rule_text(name, n));
+    let left_out = number(CLEAN_WITH_LEFT_OUT).map(|n| left_out_text(name, n));
+    [Some(target_text(item)), without_rule, left_out]
         .into_iter()
         .flatten()
         .collect()
@@ -496,6 +509,8 @@ struct CheckState {
     reason: Option<String>,
     /// The file and the line after the reason `cannot_tell`.
     place: Option<String>,
+    /// What the scan of a clean check left out.
+    left_out: LeftOut,
     seq: Value,
     time: Value,
 }
@@ -508,6 +523,7 @@ impl CheckState {
             state: "not_checked".to_string(),
             reason: Some(reason.to_string()),
             place: None,
+            left_out: LeftOut::default(),
             seq: Value::Null,
             time: Value::Null,
         }
@@ -659,6 +675,10 @@ impl Latest {
                 state: state.to_string(),
                 reason: reason.map(str::to_string),
                 place: place.map(str::to_string),
+                left_out: match state {
+                    "clean" => LeftOut::of(&outputs["results"]),
+                    _ => LeftOut::default(),
+                },
                 seq: line.get("seq").cloned().unwrap_or(Value::Null),
                 time: line.get("time").cloned().unwrap_or(Value::Null),
             },
@@ -697,7 +717,8 @@ impl Latest {
     /// The outcome: one line per pair and per target with no full check, exit 0 when every one is
     /// `clean`. Before the first line of a target stands its number of checks with no rule for its
     /// release, when it has one, and the JSON has these numbers by target. The JSON of a target line
-    /// has `check` null, as in `check --json`. With the target
+    /// has `check` null, as in `check --json`. A clean check whose scan left out folders names them, and
+    /// stays clean. With the target
     /// names of the scope file, the lines of any other target do not count for the exit code. With
     /// the reason why the file cannot be read, every line counts, and the outcome gives the reason.
     fn outcome(
@@ -725,7 +746,8 @@ impl Latest {
             }
             let counts = scope.as_ref().is_none_or(|scope| scope.contains(&target));
             all_clean &= !counts || entry.state == "clean";
-            let text = format!("{target} {check} {}", entry.state);
+            let left_out = entry.left_out.after_clean();
+            let text = format!("{target} {check} {}{left_out}", entry.state);
             let words = [Some(text), entry.reason.clone(), entry.place];
             lines.push(words.into_iter().flatten().collect::<Vec<_>>().join(" "));
             let mut item = Map::new();
@@ -739,6 +761,9 @@ impl Latest {
             );
             item.insert("seq".into(), entry.seq);
             item.insert("time".into(), entry.time);
+            if let Some(left_out) = entry.left_out.answer() {
+                item.insert("left_out".into(), left_out);
+            }
             checks.push(Value::Object(item));
         }
         if let Some(detail) = &scope_error {
@@ -1179,6 +1204,41 @@ mod tests {
         assert_eq!(o.code, 1);
     }
 
+    /// A clean line names the folders that its scan left out, and a later line replaces them with its state.
+    #[test]
+    fn a_clean_line_names_the_folders_that_its_scan_left_out() {
+        let line = |state: &str, scan: Value| {
+            let mut line = checked(1, "web-1", "a", state, Value::Null);
+            line["outputs"]["results"] =
+                serde_json::json!([{"fact": "scan", "argument": "/srv/data", "scan": scan}]);
+            line
+        };
+        // An earlier version recorded no mounts.
+        let old = line("clean", serde_json::json!({"class": "setuid"}));
+        let scan = serde_json::json!({"left_out": ["/net"], "left_out_more": 2});
+        let new = line("clean", scan.clone());
+        let plain = checked(2, "web-1", "a", "clean", Value::Null);
+        for (lines, text, left_out) in [
+            (
+                vec![old],
+                "web-1 a clean, without /srv/data",
+                serde_json::json!({"folders": ["/srv/data"], "more": 0}),
+            ),
+            (
+                vec![new.clone()],
+                "web-1 a clean, without /srv/data, /net and 2 more",
+                serde_json::json!({"folders": ["/srv/data", "/net"], "more": 2}),
+            ),
+            (vec![new, plain], "web-1 a clean", Value::Null),
+            (vec![line("finding", scan)], "web-1 a finding", Value::Null),
+        ] {
+            let o = outcome_of(&complete("r1", &["web-1"], &lines));
+            assert_eq!(o.lines, [text]);
+            assert_eq!(o.code, u8::from(text.ends_with("finding")));
+            assert_eq!(o.json["checks"][0]["left_out"], left_out);
+        }
+    }
+
     #[test]
     fn status_counts_the_target_line_until_a_check_line_replaces_it() {
         let mut latest = built_in();
@@ -1304,6 +1364,15 @@ mod tests {
             ),
             "db-1 strict partial clean=2 finding=1 check_failed=0 not_checked=0"
         );
+        let left_out = serde_json::json!({"target": "web-1", "profile": "strict", "progress": "waiting",
+            "clean_with_left_out": 3});
+        assert_eq!(
+            target_lines(&left_out),
+            [
+                "web-1 strict waiting",
+                "web-1 3 of the clean checks left out folders"
+            ]
+        );
         let counts = "old-1 baseline clean=0 finding=1 check_failed=0 not_checked=1";
         for (no_checks, reason) in [
             (
@@ -1390,6 +1459,10 @@ mod tests {
             ok.replace(
                 r#""progress":"checking""#,
                 r#""progress":"checking","checks_without_rule":"256""#,
+            ),
+            ok.replace(
+                r#""progress":"checking""#,
+                r#""progress":"checking","clean_with_left_out":"3""#,
             ),
             ok.replace(
                 r#""fingerprint""#,

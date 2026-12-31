@@ -402,10 +402,13 @@ The text output has these lines, in this order:
     When checks of the library have no rule for the release of the target, one more line follows: `<target> <n> checks of the library have no rule for this release`.
     For one check, it is `<target> 1 check of the library has no rule for this release`.
     The number counts the whole library, whatever the profile is, and changes no exit code.
+    When the scan of clean checks left out folders, one more line follows: `<target> <n> of the clean checks left out folders`.
     A target that the gate stopped has `<target> <profile> <state> <reason>` instead.
     A target that has no line when the run ends has `<target> <profile> not_run`.
     When an interrupted run left out some lines of a target, `partial` comes before its counts: `<target> <profile> partial clean=<n> ...`.
 *   One line for each entry of the results, target after target: `<target> <check> <state>` or `<target> <check> <state> <reason>`.
+    When the scan of a clean check left out folders, the line names them: `<target> <check> clean, without /srv/data`.
+    It names at most three folders and gives the number of the others, such as `without /a, /b, /c and 4 more`.
     After `cannot_tell`, the line ends with the file and the line on the target.
     A gate entry has no check id, and neither has the target line of "The check operation".
     Their line has `-` in its place.
@@ -485,6 +488,7 @@ After `cannot_tell`, the line ends with the file and the line on the target.
 When checks of the library have no rule for the release of a target, `<target> <n> checks of the library have no rule for this release` stands before the lines of the target.
 For one check, it is `<target> 1 check of the library has no rule for this release`.
 The number comes from the newest `check` or `retest` line that gives the release.
+A clean check whose scan left out folders names them, as in the output of `seawall check`.
 A target that the scope file does not hold gets no such line.
 The last line is the last fingerprint of the record, or 64 zeros for an empty record.
 
@@ -513,6 +517,9 @@ Both are null for `no_complete_run` and `not_in_scope`, because no record line s
 `check` is null for the target line, for `no_complete_run` and for `not_in_scope`, which the text output shows with `-`.
 `scope_error` is the reason why the command cannot read the scope file, or null.
 When a target has a number of checks with no rule for its release, the object also has `checks_without_rule`, such as `{"web-1":256}`.
+When the scan of a clean check left out folders, its entry also has `left_out`, such as `{"folders":["/srv/data"],"more":0}`.
+`folders` has at most three paths, and `more` is the number of the others.
+The `state` stays `clean`, so tell a person about these folders too.
 A record that does not verify gives this form, with no `checks`:
 
 ```json
@@ -577,6 +584,7 @@ The text output has these lines for each target, in this order:
     For one check, it is `<target> 1 check of the library has no rule for this release`.
 *   One line for each finding, by rank and then check id: `<target> <check> rank=<n> items=<n>`.
     "The report operation" gives the ranks.
+*   One line for each clean check whose scan left out folders: `<target> <check> clean, without /srv/data`.
 *   One line for each exposure, by rank: `<target> exposure <exposure> clean=<n> finding=<n> check_failed=<n> not_checked=<n>`.
 *   One line for each area, by name: `<target> area <area> clean=<n> finding=<n> check_failed=<n> not_checked=<n>`.
 
@@ -2289,6 +2297,8 @@ A check that another check names in `requires` runs too, before the check that r
 
 An entry of a check line can also have `not_changed_by_seawall` and `not_changed_by_seawall_more`.
 They name the declined findings that the line shows gone while Seawall did not change them.
+A file that the scan left out gets no such entry.
+A file whose folder moved to a network mount behind a link can still get one, although it is not gone.
 [evidence-schema.md](evidence-schema.md), "Declined findings in check lines", gives their form.
 
 | State | `check` | Meaning |
@@ -2381,7 +2391,7 @@ The `items` still come from the whole value.
 The entry of a `scan` also has the object `scan`, unless the read failed:
 
 ```json
-{"class":"setuid","end":"complete","lines":2000,"count":2140,"unknown":3}
+{"class":"setuid","end":"complete","lines":2000,"count":2140,"unknown":3,"left_out":["/mnt/share"]}
 ```
 
 It says whether the scan saw and shows every file.
@@ -2389,7 +2399,12 @@ When it does not, a finding can lack files.
 [evidence-schema.md](evidence-schema.md), "The scan in a check line", explains each field.
 
 The `argument` of this entry holds the paths of `scan_exclude` of the target, separated by spaces, or null without the setting.
-The scan says nothing about the files in these paths, also when the check is `clean`.
+`left_out` of `scan` holds the mounts that the scan did not look into, such as network file systems and images.
+The scan says nothing about the files in all these paths, also when the check is `clean`.
+It does not look into kernel file systems either.
+It names one only outside its usual places, which are `/proc`, `/sys`, `/dev` and a few folders below `/run`.
+A folder that the scan reads, such as `/dev/shm`, is not one of them.
+In a container of LXC, LXD, Incus or `systemd-nspawn`, other folders are usual places too, such as `/dev/pts`.
 [install.md](install.md), "5. Write the scope file", describes the setting.
 
 A failed read adds two fields.
@@ -2475,6 +2490,7 @@ It reads an ended run, and the results of a target, from the record.
 | `gate` | The state and reason of the target's gate line, or null |
 | `no_checks` | The state and reason of the target line, `not_checked` with `no_checks_for_distribution`, or null. A gateway of an earlier version does not send the field. |
 | `checks_without_rule` | The number of checks of the library that have no rule for the release of the target. The field is missing when no line of the target has it: the number is 0, the release is not known, or an earlier gateway wrote the lines. |
+| `clean_with_left_out` | The number of the target's clean checks whose scan left out folders. The field is missing when it is 0. The results name the folders. |
 | `fingerprint` | The last fingerprint of the record. For a run that goes, it is the fingerprint of the run's last line. |
 
 With `results`, the answer also has `target`, `lines`, `from` and `next`.
@@ -2530,6 +2546,7 @@ When one differs, or the line has no `hosts`, no complete run counts for the tar
 | `time` | The time of the run's `complete` line. Null when no complete run counts for the target. |
 | `no_checks` | Null for a target that the checks cover. Otherwise `{"state":"<state>","reason":"<reason>"}`: `refused` or `check_failed` with the reason of the gate line, `not_checked` with `no_checks_for_distribution`, or `not_checked` with `no_complete_run`. With `no_checks_for_distribution`, the counts and `findings` can still hold `boot-os-supported`. |
 | `checks_without_rule` | As in the answer to `status`, for the lines of the run |
+| `left_out` | One entry for each clean check of the profile whose scan left out folders: `{"check":"<id>","folders":["/srv/data"],"more":<n>}`. `folders` has at most three paths, and `more` is the number of the others. The field is missing when there is no such check. |
 | `by_area`, `by_exposure` | The check lines by state, for each area and each exposure that has a line. A line with the profile `requirement` is not in them. |
 | `findings` | The checks of the profile whose state is `finding`, by rank and then check id. `items` is the number of items of the finding. |
 | `exit` | 0 when every check line of the listed targets counts as accepted, by "Exit codes" in [designs/check_library.md](designs/check_library.md). A target with `no_checks` gives 1. |
@@ -2648,8 +2665,8 @@ When the check ran, `lines` has the form of the `check` response.
 For a check of another distribution, `lines` holds the target line.
 When the gate stops the target, `lines` holds one response line of the gate, with state `refused` and the reason of the refusal.
 For a check that reads the `scan`, `not_a_finding` does not prove that the file is repaired.
-The path can be in `scan_exclude` of the target, or the scan did not see or show every file.
-The `argument` and the object `scan` of the result in `lines` tell the two cases apart.
+The path can be in `scan_exclude` of the target or below a mount that the scan did not look into, or the scan did not see or show every file.
+The `argument` and the object `scan` of the result in `lines` tell these cases apart.
 
 The gate of `fix_plan` is stricter than the gate of `check`.
 A target on the helper of the previous release gets no plan, because the executor applies a plan only with the current helper.

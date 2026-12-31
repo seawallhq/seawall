@@ -7,7 +7,7 @@ import { bundle } from "./bundle.mjs";
 import { details, saved } from "./serve.mjs";
 
 const MODULE = await bundle(
-  'export * from "./src/state"; export { session, start, onOpen } from "./src/session"; export { head, laneWords, moment, othersText, says, when } from "./src/words"; export { changed, look, seen, wanted } from "./src/detail"; export { flush } from "solid-js";',
+  'export * from "./src/state"; export { session, start, onOpen } from "./src/session"; export { allCleanText, areaText, head, laneWords, looksText, moment, othersText, says, sinceText, standingText, standingWord, when } from "./src/words"; export { changed, look, seen, wanted } from "./src/detail"; export { flush } from "solid-js";',
 );
 let loads = 0;
 
@@ -223,7 +223,7 @@ test("a line for the whole server hides no problem in the title", async () => {
 
 test("only a clean check of every other server says that no other one has the problem", async () => {
   const { othersText } = await import(`${MODULE}#${loads++}`);
-  const others = (all, problem, clean) => ({ all, problem: { count: problem }, clean: { count: clean } });
+  const others = (all, problem, clean) => ({ all, problem: { count: problem }, clean: { count: clean, with_left_out: 0 } });
   const cases = [
     ["all are clean", others(3, 0, 3), "No other server has this problem."],
     // It is not known, or its profile does not have the check.
@@ -232,6 +232,55 @@ test("only a clean check of every other server says that no other one has the pr
     ["one has it", others(3, 1, 2), undefined],
   ];
   for (const [name, of, text] of cases) assert.equal(othersText(of), text, name);
+});
+
+test("a clean result says which folders the scan left out", async () => {
+  const tab = await page(saved("left-out"));
+  const of = details("left-out");
+  const [app, db, old] = ["app-01", "db-01", "old-01"].map((name) => of[name]);
+  const { others } = of["web-01?check=files-journalctl"].problem;
+  const { standing } = of["app-01?check=files-journalctl"].problem;
+  const files = (server) => server.areas.find(({ area }) => area === "files");
+  const row = (name, more) => tab.says({ ...tab.row(name), ...more });
+  const app_out = "without /srv/data, /srv/old";
+  const { count } = app;
+  const cases = [
+    ["a row", row("app-01"), `All ${count.all} checks passed, ${app_out}`],
+    [
+      "a row with a check that is not needed",
+      row("app-01", { count: { ...count, all: 12, clean: 11 } }),
+      `11 checks passed, 1 not needed here, ${app_out}`,
+    ],
+    ["a row whose check is old", row("old-01"), /^Clean on \d+ Dec\. Not checked since\. The scan left out \/srv\/data\.$/],
+    ["a row with a kept fix", row("app-01", { fix: "kept" }), `Fix kept, not checked since. Clean at the last check, ${app_out}`],
+    ["a clean server", tab.head(app)[1], `All ${count.all} checks passed, ${app_out}.`],
+    ["some passed", tab.head({ ...app, count: { ...count, all: 12, clean: 11 } })[1], `11 of 12 checks passed, ${app_out}.`],
+    ["the others passed", tab.head({ ...db, word: "check_failed" })[1], "Seawall found no problem in the others and left out /srv/data."],
+    ["a server whose check is old", tab.head(old)[1], "The last check found no problem and left out /srv/data. It says nothing about now."],
+    ["the big lane", tab.sinceText("clean", app, app.since.time), /^Clean, folders left out, since .+$/],
+    ["the big lane of a failed check", tab.sinceText("check_failed", app, app.since.time), /^Check failed, since .+$/],
+    ["an area", tab.areaText(files(app), true), `${files(app).clean} passed, ${app_out}`],
+    ["a clean check", tab.standingText(standing), /^The last check, .+, \d\d:\d\d, did not find this problem\. It left out \/srv\/data, \/srv\/old\.$/],
+    ["its word", tab.standingWord(standing).word, `Clean, ${app_out}`],
+    [
+      "an old clean check",
+      tab.standingText(others.not_known.servers[0]),
+      /^The check of .+ did not find this problem and left out \/srv\/data\. Not checked since\.$/,
+    ],
+    ["other servers", tab.othersText({ ...others, all: 2 }), "Seawall knows no other server with this problem."],
+    ["the past", app.history.parts.map(tab.looksText).join("; "), `Clean, ${app_out}, 2 checks in a row; Clean, without /srv/data, 2 checks in a row`],
+    [
+      "a look after an old check",
+      tab.looksText({ ...app.history.parts[1], clean_but_old: true, checks: 1 }),
+      "Clean, without /srv/data, but the last complete check was old",
+    ],
+    ["the top of the list", tab.allCleanText([tab.row("app-01"), tab.row("web-01")]), /, some folders were left out$/],
+    ["the top without such a scan", tab.allCleanText([tab.row("web-01")]), /^No problem found in the (last checks|checks of today)$/],
+  ];
+  for (const [name, text, want] of cases) {
+    if (typeof want === "string") assert.equal(text, want, name);
+    else assert.match(text, want, name);
+  }
 });
 
 test("a server whose distribution has no checks shows a sentence and no code", async () => {

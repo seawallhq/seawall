@@ -5,7 +5,9 @@ use protocol::plan_block::parse_utc;
 use serde_json::{Value, json};
 
 use crate::fold::Fold;
-use crate::list_tests::{BAD, CLEAN, FAILED, HOUR, NOW, ROOT, Record, ago, time};
+use crate::list_tests::{
+    BAD, CLEAN, FAILED, HOUR, NOW, ROOT, Record, SCANNED, ago, left_out, scan_without, time,
+};
 use crate::source::Trouble;
 use crate::support::{LOGIN, event, result, run, whole};
 
@@ -355,6 +357,118 @@ fn history(own: &Value) -> Vec<String> {
         None => format!("{} {}", part["word"].as_str().unwrap(), part["checks"]),
     });
     words.collect()
+}
+
+/// Fault: a clean result with left-out folders reads like one without, on the page of a server that has a
+/// problem too, in the line of a re-test, or where the folders changed. Or the history has a new part although
+/// the folders mean the same for a person.
+#[test]
+fn a_clean_result_says_what_its_scan_left_out() {
+    let mut record = left_out();
+    let without = |of: &Value| of["without"].as_str().unwrap_or("-").to_string();
+    let of = |record: &Record, server: &str| {
+        let own = record.detail(server, Some(SCANNED)).unwrap();
+        let standing = &own["problem"]["standing"];
+        let areas = own["areas"].as_array().unwrap().iter();
+        let areas: Vec<_> = areas
+            .filter(|area| area["without"].is_string())
+            .map(|area| area["area"].as_str().unwrap())
+            .collect();
+        [
+            without(&record.row(server)),
+            without(&own),
+            format!(
+                "{} {}",
+                standing["case"].as_str().unwrap(),
+                without(standing)
+            ),
+            areas.join(" "),
+        ]
+    };
+    let same = |text: &str, case: &str, areas: &str| {
+        [text, text, &format!("{case} {text}"), areas].map(str::to_string)
+    };
+    let data = "without /srv/data";
+    let both = "without /srv/data, /srv/old";
+    assert_eq!(of(&record, "app-01"), same(both, "clean", "files"));
+    assert_eq!(of(&record, "db-01"), same(data, "clean", "files"));
+    assert_eq!(of(&record, "old-01"), same(data, "old", "files"));
+    assert_eq!(of(&record, "web-01"), same("-", "clean", ""));
+
+    let parts = |own: &Value| -> Vec<String> {
+        let parts = own["history"]["parts"].as_array().unwrap().iter();
+        parts
+            .map(|part| format!("{} {}", part["checks"], without(part)))
+            .collect()
+    };
+    let own = record.detail("app-01", Some(SCANNED)).unwrap();
+    let want = [format!("2 {both}"), format!("2 {data}")];
+    assert_eq!(
+        (parts(&own), parts(&own["problem"])),
+        (want.to_vec(), want.to_vec())
+    );
+
+    let others = &record.detail("web-01", Some(SCANNED)).unwrap()["problem"]["others"];
+    let clean = &others["clean"];
+    assert_eq!(
+        (&clean["count"], &clean["with_left_out"]),
+        (&json!(2), &json!(2))
+    );
+    assert_eq!(without(&others["not_known"]["servers"][0]), data);
+
+    // The line of a re-test takes the place of the older one, with its folders.
+    for (server, folders, text) in [("db-01", "", "-"), ("web-01", "/net", "without /net")] {
+        let mut line = result(&ago(0), "retest", "t", server, SCANNED, "clean");
+        line.outputs["results"] = scan_without(folders);
+        record.add([
+            run(&ago(0), "retest", "t", "started", "", &[server]),
+            line,
+            run(&ago(0), "retest", "t", "complete", "", &[server]),
+        ]);
+        let areas = if folders.is_empty() { "" } else { "files" };
+        assert_eq!(of(&record, server), same(text, "clean", areas));
+    }
+
+    // Another order, or another snap, is the same for a person. An excluded path, also of a snap, the first
+    // folder or none at all is not.
+    for folders in [
+        "/srv/old /srv/data",
+        "/srv/data /srv/old mounts /snap/core/1",
+        "/srv/data /srv/old mounts /snap/core/2",
+        "/srv/data /srv/old /snap/core/2 mounts /snap/core/2",
+        " mounts /snap/core/2",
+        " mounts /snap/core/3",
+        "",
+    ] {
+        let scan = format!("scan {folders}");
+        record.look(0, "app-01", true, &[(SCANNED, "clean", &[], &scan)]);
+    }
+    let history_is = |record: &Record, want: &[String]| {
+        let own = record.detail("app-01", Some(SCANNED)).unwrap();
+        let both = (parts(&own), parts(&own["problem"]));
+        assert_eq!(both, (want.to_vec(), want.to_vec()));
+    };
+    let want = [
+        "1 -".to_string(),
+        "2 without /snap/core/3".to_string(),
+        format!("1 {both}, /snap/core/2"),
+        format!("5 {both}, /snap/core/2"),
+        format!("2 {data}"),
+    ];
+    history_is(&record, &want);
+
+    // The time between two looks is too long for one part, and each part names its own snap.
+    let mut record = Record::new(&["app-01"]);
+    for (hours, scan) in [
+        (60, "scan  mounts /snap/core/1"),
+        (1, "scan  mounts /snap/core/2"),
+    ] {
+        record.look(hours, "app-01", true, &[(SCANNED, "clean", &[], scan)]);
+    }
+    history_is(
+        &record,
+        &["1 without /snap/core/2", "1 without /snap/core/1"].map(str::to_string),
+    );
 }
 
 /// A `read` line of the run `r`.

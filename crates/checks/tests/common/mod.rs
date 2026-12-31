@@ -22,8 +22,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use checks::{
-    Check, CheckLine, Comparison, Context, Cover, Evaluation, Fact, FindingItem, Library, ReadKey,
-    ReadOutcome, RequirementState, State, Unexpected, library,
+    Check, CheckLine, Comparison, Context, Cover, Evaluation, Fact, FindingItem, LeftOut, Library,
+    ReadKey, ReadOutcome, RequirementState, State, Unexpected, library,
 };
 
 /// The day of an evaluation that does not read the day.
@@ -216,6 +216,7 @@ pub fn line(
         items: items.iter().map(|i| i.to_string()).collect(),
         requirement: requirement.map(str::to_string),
         outside_profile: false,
+        left_out: LeftOut::default(),
     }
 }
 

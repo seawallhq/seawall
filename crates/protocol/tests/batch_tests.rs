@@ -2,8 +2,8 @@
 //! refusal of the input at its edge, and the round trip of the header framing for every status.
 
 use protocol::batch::{
-    BEFORE_SCAN_SECONDS, BatchError, DEADLINE_SECONDS, EntryStatus, FramingError, MAX_BYTES,
-    MAX_LINES, check_input, header, line_reason, parse_output, split_lines, words,
+    BatchError, DEADLINE_SECONDS, EntryStatus, FACTS_SECONDS, FramingError, MAX_BYTES, MAX_LINES,
+    check_input, header, line_reason, parse_output, split_lines, words,
 };
 
 fn lines(n: usize) -> Vec<u8> {
@@ -14,7 +14,7 @@ fn lines(n: usize) -> Vec<u8> {
 fn the_limits() {
     assert_eq!(MAX_LINES, 512);
     assert_eq!(MAX_BYTES, 65_536);
-    assert_eq!((DEADLINE_SECONDS, BEFORE_SCAN_SECONDS), (400, 120));
+    assert_eq!((DEADLINE_SECONDS, FACTS_SECONDS), (400, 120));
 }
 
 #[test]

@@ -22,7 +22,7 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::{Duration, Instant, SystemTime};
 
-use protocol::batch::DEADLINE_SECONDS;
+use protocol::batch::{DEADLINE_SECONDS, FACTS_SECONDS};
 use protocol::facts::Fact;
 use protocol::parse::approvers::ApproversError;
 use protocol::release::Family;
@@ -50,7 +50,19 @@ const MAX_LINKS: usize = 8;
 /// Reads the fact in the check service.
 pub fn run<T: AsRef<str>>(fact: Fact, arguments: &[T]) -> Result<String, Cannot> {
     let own = RealHost::new();
-    run_on(&CheckHost::new(&own, &ask), fact, arguments)
+    run_single(&CheckHost::new(&own, &ask), fact, arguments)
+}
+
+/// Reads one fact outside a batch. Only a `scan` gets the longer time.
+fn run_single<T: AsRef<str>>(
+    host: &CheckHost,
+    fact: Fact,
+    arguments: &[T],
+) -> Result<String, Cannot> {
+    if fact == Fact::Scan {
+        host.set_limit(Duration::from_secs(DEADLINE_SECONDS));
+    }
+    run_on(host, fact, arguments)
 }
 
 /// Reads each entry of a checked batch in the check service, as [`super::batch`] does.
@@ -89,7 +101,7 @@ impl<'a> CheckHost<'a> {
             own,
             ask,
             start: own.instant(),
-            limit: Cell::new(Duration::from_secs(DEADLINE_SECONDS)),
+            limit: Cell::new(Duration::from_secs(FACTS_SECONDS)),
             folders: RefCell::new(HashMap::new()),
             trouble: RefCell::new(None),
         }
@@ -925,7 +937,7 @@ mod tests {
             Err("late".to_string())
         };
         let host = CheckHost::new(&own, &ask);
-        for passed in [0, 395, 400] {
+        for passed in [0, 115, 120] {
             own.clock.set(Duration::from_secs(passed));
             assert!(read(&host, Fact::Pending, "").is_err());
             for (fact, word) in [
@@ -937,11 +949,15 @@ mod tests {
                 assert!(read(&host, fact, word).is_err());
             }
         }
-        let all = DEADLINE_SECONDS;
+        let all = FACTS_SECONDS;
         assert_eq!(
             *waits.borrow(),
             [[all, 10, 10, all, all], [5; 5], [0; 5]].concat()
         );
+        // A single `scan` has more time.
+        own.clock.set(Duration::ZERO);
+        assert!(run_single(&host, Fact::Scan, &["/srv"]).is_err());
+        assert_eq!(waits.borrow().last(), Some(&DEADLINE_SECONDS));
     }
 
     /// The fault: a fact that hangs before a scan takes the time of the scan, and every check of a scan
@@ -959,15 +975,16 @@ mod tests {
                 vec![(RULES, 120), ("inspect scan /srv", 280)],
                 "1 skipped 1",
             ),
-            // A fact after the last scan has all the time of the batch, as in a batch without a scan.
+            // A fact after the last scan has all the time of the batch.
             (
                 vec![scan(), firewall()],
                 vec![("inspect scan /srv", all)],
                 "1 skipped",
             ),
+            // Without a scan, nobody waits longer.
             (
                 vec![firewall(), firewall()],
-                vec![(RULES, all)],
+                vec![(RULES, 120)],
                 "1 skipped",
             ),
         ] {

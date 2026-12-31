@@ -203,7 +203,7 @@ fn scan_with(
         homes: HashSet::new(),
         home_folder: None,
         relied: HashSet::new(),
-        answer: Answer::new(machine.limits.answer),
+        answer: Answer::new(machine.limits.answer, &mounts.left_out),
     };
     go(&mut walk);
     let late = walk.time.is_over();

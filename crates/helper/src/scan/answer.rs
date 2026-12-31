@@ -3,7 +3,9 @@
 //! A user can make many files. So each class has room of its own, and within `setuid` and `home_file` the
 //! lines that a user can add have only a part of it.
 
-use protocol::facts::{HOME_KINDS, MAX_CLASS_LINES, SCAN_CLASSES};
+use protocol::facts::{
+    HOME_KINDS, LEFT_OUT, MAX_CLASS_LINES, MAX_LEFT_OUT, MAX_LEFT_OUT_BYTES, SCAN_CLASSES, escape,
+};
 use sha2::{Digest, Sha256};
 
 /// A part of the lines of a class: at most the room of the class divided by the number.
@@ -53,6 +55,8 @@ struct Class {
 /// The answer of a scan while the walk goes on.
 pub(super) struct Answer {
     classes: Vec<Class>,
+    /// The section with the mounts that the walk leaves out.
+    left_out: String,
     /// The most lines and bytes of a class.
     room: Size,
     /// A line did not print because of its bytes.
@@ -60,13 +64,15 @@ pub(super) struct Answer {
 }
 
 impl Answer {
-    /// An answer of at most `bytes` bytes, with its last line feed.
-    pub(super) fn new(bytes: usize) -> Self {
+    /// An answer of at most `bytes` bytes, with its last line feed. `left_out` has the mounts that the walk
+    /// leaves out.
+    pub(super) fn new(bytes: usize, left_out: &[Vec<u8>]) -> Self {
+        let left_out = section(left_out);
         let fixed: usize = SCAN_CLASSES
             .map(|class| end_of(class, u32::MAX, "").len() + 64)
             .iter()
             .sum();
-        let left = bytes.saturating_sub(fixed + "incomplete output_limit\n".len());
+        let left = bytes.saturating_sub(fixed + left_out.len() + "incomplete output_limit\n".len());
         let room = Size {
             lines: MAX_CLASS_LINES,
             bytes: left / SCAN_CLASSES.len(),
@@ -81,6 +87,7 @@ impl Answer {
         };
         Self {
             classes: SCAN_CLASSES.map(class).into(),
+            left_out,
             room,
             cut: false,
         }
@@ -152,8 +159,22 @@ impl Answer {
             text += &class.text;
             text += &end_of(class.name, class.count, &hex(&class.sum.finalize()));
         }
-        text + last
+        text + &self.left_out + last
     }
+}
+
+/// The lines of the left-out mounts, and the line that counts them all. A path that finds no room does not
+/// print, and it counts.
+fn section(paths: &[Vec<u8>]) -> String {
+    let (mut text, mut printed) = (String::new(), 0);
+    for path in paths {
+        let line = format!("{LEFT_OUT} {}\n", escape(path));
+        if printed < MAX_LEFT_OUT && text.len() + line.len() <= MAX_LEFT_OUT_BYTES {
+            text += &line;
+            printed += 1;
+        }
+    }
+    text + &format!("count {LEFT_OUT} {}\n", paths.len())
 }
 
 /// The two lines after the lines of a class.

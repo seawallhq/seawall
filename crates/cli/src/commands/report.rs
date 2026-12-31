@@ -4,6 +4,7 @@
 use std::path::Path;
 use std::time::Duration;
 
+use checks::LeftOut;
 use serde_json::{Map, Value};
 
 use crate::commands::status::{WITHOUT_RULE, without_rule_text};
@@ -69,7 +70,8 @@ fn check_form(map: &Map<String, Value>) -> Result<(), String> {
 /// Checks one target: a string `target`, a string or null `profile`, `corr` and `time`,
 /// `no_checks` null or an object with a string `state`, the counts of `by_area` and
 /// `by_exposure`, `findings` with a string `check` and the numbers `rank` and `items`, and, when
-/// there, the number `checks_without_rule`.
+/// there, the number `checks_without_rule` and the list `left_out`, each entry with a string `check` and
+/// the form of [`LeftOut::answer`].
 fn check_target(item: &Value) -> Result<(), String> {
     let bad = |what: &str| Err(format!("a target of the report has no valid {what}"));
     let Some(map) = item.as_object() else {
@@ -112,6 +114,16 @@ fn check_target(item: &Value) -> Result<(), String> {
     if map.get(WITHOUT_RULE).is_some_and(|n| !n.is_u64()) {
         return bad(WITHOUT_RULE);
     }
+    let of_left_out = |entry: &Value| {
+        entry.get("check").is_some_and(Value::is_string) && LeftOut::of_answer(entry).is_some()
+    };
+    let valid = |list: &Value| {
+        list.as_array()
+            .is_some_and(|list| list.iter().all(of_left_out))
+    };
+    if !map.get("left_out").is_none_or(valid) {
+        return bad("left_out");
+    }
     Ok(())
 }
 
@@ -127,7 +139,7 @@ fn counts_text<'a>(groups: impl Iterator<Item = &'a Value> + Clone) -> String {
 }
 
 /// The text lines of one target: the target line, the number of checks with no rule for its release
-/// when it has one, its findings, its exposures by rank and its areas by name.
+/// when it has one, its findings, its clean checks whose scan left out folders, its exposures by rank and its areas by name.
 fn lines_of(item: &Value) -> Vec<String> {
     let name = str_of(item.get("target"));
     let or_dash = |key: &str| item[key].as_str().unwrap_or("-");
@@ -152,6 +164,13 @@ fn lines_of(item: &Value) -> Vec<String> {
             str_of(finding.get("check")),
             finding["rank"],
             finding["items"]
+        ));
+    }
+    for entry in item["left_out"].as_array().into_iter().flatten() {
+        let left_out = LeftOut::of_answer(entry).unwrap_or_default().after_clean();
+        lines.push(format!(
+            "{name} {} clean{left_out}",
+            str_of(entry.get("check"))
         ));
     }
     let mut exposures = groups("by_exposure");
@@ -234,6 +253,19 @@ mod tests {
     }
 
     #[test]
+    fn the_clean_checks_with_left_out_folders_follow_the_findings() {
+        let mut item = answer()["targets"][0].clone();
+        let without = lines_of(&item);
+        item["left_out"] = json!([{"check": "a", "folders": ["/srv/data"], "more": 2}]);
+        let mut lines = lines_of(&item);
+        assert_eq!(
+            lines.remove(2),
+            "web-1 a clean, without /srv/data and 2 more"
+        );
+        assert_eq!(lines, without);
+    }
+
+    #[test]
     fn the_form_of_an_answer() {
         let form = |answer: &Value| check_form(answer.as_object().unwrap());
         assert_eq!(form(&answer()), Ok(()));
@@ -257,6 +289,16 @@ mod tests {
             ("findings", json!({})),
             ("findings", json!([{"check": "a", "rank": 1}])),
             (WITHOUT_RULE, json!("256")),
+            ("left_out", json!({})),
+            ("left_out", json!([{"folders": ["/a"], "more": 0}])),
+            (
+                "left_out",
+                json!([{"check": "a", "folders": ["/a\u{1b}[2J"], "more": 0}]),
+            ),
+            (
+                "left_out",
+                json!([{"check": "a", "folders": ["/a", "/b", "/c", "/d"], "more": 0}]),
+            ),
         ] {
             let mut bad = answer();
             bad["targets"][0][key] = value;

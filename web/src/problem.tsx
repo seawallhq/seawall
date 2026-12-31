@@ -7,7 +7,7 @@ import { problemHash, serverHash } from "./places";
 import { NO_EXPLANATION } from "./server";
 import { Title } from "./servers";
 import { type Began, Stage } from "./stage";
-import { count, moment, momentOr, othersText, sinceSource, standingSource, standingText, standingWord, type TitleOf, WORD } from "./words";
+import { count, moment, momentOr, othersText, sinceSource, sinceText, standingSource, standingText, standingWord, type TitleOf } from "./words";
 
 /** The title of the check. The title in the library says the good state, so without a fresh line that says so,
  * a word stands before it. */
@@ -34,7 +34,7 @@ function began(of: CheckDetail): Began | undefined {
     case "check_failed":
     case "not_checked":
     case "clean":
-      return { text: `${WORD[of.standing.case]}, since ${moment(at)}`, at, high: of.standing.case === "clean" };
+      return { text: sinceText(of.standing.case, of.standing, at), at, high: of.standing.case === "clean" };
     default:
       return undefined;
   }

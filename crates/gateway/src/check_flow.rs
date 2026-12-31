@@ -404,8 +404,9 @@ pub fn add_value(entry: &mut Value, value: &str) {
 
 /// What a value of `scan` says of the class of a check: `class`, `end` (`complete`, or the reason why
 /// the scan ended early), the printed `lines` and the `count` of all lines, and for `setuid` the
-/// `unknown` lines or for `unowned` the `unresolved` ones. A line of the record holds only the start of
-/// a long value, so the value alone does not show them.
+/// `unknown` lines or for `unowned` the `unresolved` ones. `left_out` has the mounts that the scan did not
+/// look into, and `left_out_more` the number of those that it does not name. A line of the record holds
+/// only the start of a long value, so the value alone does not show them.
 fn scan_summary(value: &str, class: &str) -> Option<Value> {
     let scan = ScanClass::read(value, class)?;
     let mut summary = json!({
@@ -413,10 +414,15 @@ fn scan_summary(value: &str, class: &str) -> Option<Value> {
         "end": scan.end,
         "lines": scan.lines.len(),
         "count": scan.count,
+        "left_out": scan.left_out,
     });
     for (name, number) in [
         ("unknown", scan.not_compared),
         ("unresolved", scan.unresolved),
+        (
+            "left_out_more",
+            Some(scan.left_out_more).filter(|more| *more > 0),
+        ),
     ] {
         if let Some(number) = number {
             summary[name] = json!(number);
@@ -673,7 +679,7 @@ pub fn advice(check: &Check, items: &[&FindingItem]) -> String {
 
 #[cfg(test)]
 pub(crate) mod tests {
-    use protocol::facts::{MAX_CLASS_LINES, SCAN_CLASSES};
+    use protocol::facts::{MAX_CLASS_LINES, MAX_LEFT_OUT, MAX_LEFT_OUT_BYTES, SCAN_CLASSES};
 
     use super::*;
 
@@ -2751,7 +2757,17 @@ read = [
                 "0a".repeat(32)
             );
         }
-        value + last
+        value + "count left_out 0\n" + last
+    }
+
+    /// The value with this section of the left-out mounts.
+    fn with_left_out(value: &str, paths: &[String], count: usize) -> String {
+        let lines: String = paths.iter().map(|p| format!("left_out {p}\n")).collect();
+        value.replacen(
+            "count left_out 0\n",
+            &format!("{lines}count left_out {count}\n"),
+            1,
+        )
     }
 
     /// An area file with the check `a-scan` of this class and condition, and the check `b-ssh`, whose
@@ -2804,35 +2820,40 @@ read = [
                 all,
                 scan_value(&writable, ("world_writable", 1), "incomplete output_limit"),
                 ("finding", None),
-                json!({"end": "output_limit", "lines": 2000, "count": 2001}),
+                json!({"end": "output_limit", "lines": 2000, "count": 2001, "left_out": []}),
             ),
             (
                 "unread",
                 all,
                 scan_value(&writable, whole, "incomplete deadline"),
                 ("not_checked", Some("scan_incomplete")),
-                json!({"end": "deadline", "lines": 0, "count": 0}),
+                json!({"end": "deadline", "lines": 0, "count": 0, "left_out": []}),
             ),
             (
                 "setuid",
                 state,
                 scan_value(&verified, ("setuid", 1), "complete"),
                 ("not_checked", Some("scan_incomplete")),
-                json!({"end": "complete", "lines": 200, "count": 201, "unknown": 0}),
+                json!({"end": "complete", "lines": 200, "count": 201, "unknown": 0, "left_out": []}),
             ),
             (
                 "setuid",
                 state,
                 scan_value(&unknown, whole, "complete"),
                 ("not_checked", Some("scan_incomplete")),
-                json!({"end": "complete", "lines": 203, "count": 203, "unknown": 3}),
+                json!({"end": "complete", "lines": 203, "count": 203, "unknown": 3, "left_out": []}),
             ),
             (
                 "unowned",
                 all,
-                scan_value(&unresolved, whole, "complete"),
+                with_left_out(
+                    &scan_value(&unresolved, whole, "complete"),
+                    &["/mnt/a".to_string()],
+                    3,
+                ),
                 ("finding", None),
-                json!({"end": "complete", "lines": 1, "count": 1, "unresolved": 200}),
+                json!({"end": "complete", "lines": 1, "count": 1, "unresolved": 200,
+                    "left_out": ["/mnt/a"], "left_out_more": 2}),
             ),
         ] {
             assert!(value.len() > WHOLE_VALUE_BYTES);
@@ -2876,11 +2897,15 @@ read = [
     #[test]
     fn the_largest_finding_of_a_scan_stays_within_the_limits() {
         let start = |n: usize| format!("world_writable 0666 root root /{n:04}");
-        let rest = scan_value(&[], ("", 0), "complete").len();
+        // The section takes its space from the classes, and its paths are in the line too.
+        let bytes = MAX_LEFT_OUT_BYTES / MAX_LEFT_OUT;
+        let mounts = vec![format!("/{}", "\"".repeat(bytes - 11)); MAX_LEFT_OUT];
+        let full = |value: &str| with_left_out(value, &mounts, 9999);
+        let rest = full(&scan_value(&[], ("", 0), "complete")).len();
         let room = Fact::Scan.max_output() - 1 - rest;
         let quotes = room / MAX_CLASS_LINES - start(0).len() - 1;
         let lines = (0..MAX_CLASS_LINES).map(|n| start(n) + &"\"".repeat(quotes));
-        let value = scan_value(&lines.collect::<Vec<_>>(), ("", 0), "complete");
+        let value = full(&scan_value(&lines.collect::<Vec<_>>(), ("", 0), "complete"));
         assert!(value.len() < Fact::Scan.max_output());
         assert!(value.len() > Fact::Scan.max_output() - 8 * 1024);
         let area = scan_area("world_writable", "not_empty = true");

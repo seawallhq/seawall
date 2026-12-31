@@ -23,7 +23,7 @@ import {
 import { placeOf, problemHash, RECORD, serverHash } from "./places";
 import { axis, changeRange, laneView, moveTo, nowAt, range } from "./range";
 import { type Group, groups, now, type Part, row, shared } from "./state";
-import { checkedText, clockTime, day, laneWords, midnight, says, type TitleOf, titleParts, troubleText, when, WORD } from "./words";
+import { allCleanText, checkedText, clockTime, day, laneWords, midnight, says, type TitleOf, titleParts, troubleText, when, WORD } from "./words";
 
 /** A lane is drawn when it is this near to the part that can be seen. */
 const NEAR = "200px 0px";
@@ -110,9 +110,7 @@ export function Lead() {
       return `${shown.toLocaleString("en")} of ${all.names.length.toLocaleString("en")} shown`;
     }
     if (sizeOf("clean") < all.names.length) return undefined;
-    const today = midnight(now());
-    const all_today = all.names.every((name) => (row(name) as { checked?: number | null } | undefined)?.checked! >= today);
-    return `No problem found in the ${all_today ? "checks of today" : "last checks"}`;
+    return allCleanText(all.names.map(row));
   });
   const counts = createMemo(() =>
     COUNTS.map(({ words, of }) => ({ words, of, n: of.reduce((sum, word) => sum + sizeOf(word), 0) })).filter(({ n }) => n > 0),

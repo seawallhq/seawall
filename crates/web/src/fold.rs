@@ -2,14 +2,15 @@
 //! record.
 //!
 //! The fold holds names, states, reasons, the keys of the items of findings, ids, `seq` and times.
-//! It holds no value that was read on a server: [`crate::Source::lines`] reads those again from the
-//! record.
+//! With the folders that the scan of a clean check left out, the keys are all that it holds of what was
+//! read on a server: [`crate::Source::lines`] reads the values again from the record.
 //!
 //! See docs/designs/seawall.md, "11. `crates/web/`".
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
-use checks::{CheckLine, Covers, Library, State, counts_as_accepted};
+use checks::{CheckLine, Covers, LeftOut, Library, State, counts_as_accepted};
 use gateway::report::{self, Action, Current, Lines, Scanner, StepBody, TargetLine, Whole};
 use protocol::plan_block::parse_utc;
 use serde_json::Value;
@@ -219,6 +220,8 @@ pub struct Moment {
     pub only: Option<String>,
     /// The run, by the `seq` of its `started` line.
     pub run: u64,
+    /// For a server that was clean: what the scans of its checks left out.
+    pub left_out: Arc<LeftOut>,
 }
 
 /// A stretch of lines of one check that say the same.
@@ -237,6 +240,9 @@ pub struct Span {
     /// The lines of re-tests after the first line, in the order of the record. No [`Moment`] says
     /// which check a re-test looked at.
     pub retests: Vec<At>,
+    /// For `clean`: what the scan of the check left out. Clean lines with other folders are in two spans, also when
+    /// the history joins them.
+    pub left_out: Arc<LeftOut>,
     /// The run of the last line, by the `seq` of its `started` line.
     run: u64,
     /// The runs that ended the span, by the `seq` of their `started` lines. The target line comes
@@ -278,6 +284,7 @@ enum ChangeBody {
         check: String,
         state: State,
         reason: Option<String>,
+        left_out: Arc<LeftOut>,
         retest: bool,
     },
     /// A gate line or a target line. It ends the spans of all checks but `others`, which have a
@@ -291,6 +298,22 @@ enum ChangeBody {
     Complete { others: BTreeSet<String> },
 }
 
+/// The values of [`LeftOut`] in the lanes and the moments, each once. The checks of a run share one scan, so
+/// without this, a run with other containers adds the same list of paths for each check.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct Shared(BTreeSet<Arc<LeftOut>>);
+
+impl Shared {
+    fn take(&mut self, left_out: &LeftOut) -> Arc<LeftOut> {
+        if let Some(known) = self.0.get(left_out) {
+            return Arc::clone(known);
+        }
+        let new = Arc::new(left_out.clone());
+        self.0.insert(Arc::clone(&new));
+        new
+    }
+}
+
 impl Change {
     /// The change of a line of a run of this action. `others` are the checks that have a line in the same run, as
     /// far as they are known.
@@ -300,12 +323,14 @@ impl Change {
         action: Action,
         line: &TargetLine,
         others: &BTreeSet<String>,
+        shared: &mut Shared,
     ) -> Change {
         let body = match line {
             TargetLine::Check(line) => ChangeBody::Check {
                 check: line.check.clone(),
                 state: line.state,
                 reason: line.reason.clone(),
+                left_out: shared.take(&line.left_out),
                 retest: action == Action::Retest,
             },
             TargetLine::Whole(whole) => ChangeBody::Whole {
@@ -325,12 +350,14 @@ impl Lanes {
                 check,
                 state,
                 reason,
+                left_out,
                 retest,
             } => {
                 let spans = self.checks.entry(check.clone()).or_default();
                 if let Some(span) = spans.last_mut()
                     && span.state == *state
                     && span.reason == *reason
+                    && span.left_out == *left_out
                     && span.ended.iter().all(|run| *run == change.run)
                 {
                     span.last = change.at.clone();
@@ -347,6 +374,7 @@ impl Lanes {
                     first: change.at.clone(),
                     last: change.at.clone(),
                     retests: Vec::new(),
+                    left_out: Arc::clone(left_out),
                     run: change.run,
                     ended: BTreeSet::new(),
                 });
@@ -461,6 +489,7 @@ pub struct Fold {
     retests: BTreeMap<(String, String, String), (u64, CheckLine)>,
     /// The changes by all re-tests, by server name and machine, in the order of `seq`.
     retest_changes: BTreeMap<(String, String), Vec<Change>>,
+    shared: Shared,
     /// By server name, machine and profile.
     lanes: BTreeMap<(String, String, String), Lanes>,
     /// By server name, machine and profile, in the order of `seq`.
@@ -481,6 +510,7 @@ impl Default for Fold {
             scanner: Scanner::default(),
             retests: BTreeMap::new(),
             retest_changes: BTreeMap::new(),
+            shared: Shared::default(),
             lanes: BTreeMap::new(),
             moments: BTreeMap::new(),
             runs: Vec::new(),
@@ -630,7 +660,14 @@ impl Fold {
             let key = (name.to_string(), machine.clone(), line.check.clone());
             self.retests.insert(key, (at.seq, line.clone()));
         }
-        let change = Change::of(at, run, Action::Retest, line, &BTreeSet::new());
+        let change = Change::of(
+            at,
+            run,
+            Action::Retest,
+            line,
+            &BTreeSet::new(),
+            &mut self.shared,
+        );
         // A run of `check` that is open can still get older lines into its lanes when it ends.
         if let Some(open) = &mut self.open_check
             && let Some(target) = open.targets.get_mut(name)
@@ -684,6 +721,10 @@ impl Fold {
             _ => None,
         };
         drop(bad);
+        let left_out = match server.word == Word::Clean || server.clean_but_old {
+            true => LeftOut::together(server.lines.of_profile().map(|(_, line)| &line.left_out)),
+            false => LeftOut::default(),
+        };
         let moment = Moment {
             seq: at.seq,
             time,
@@ -693,6 +734,7 @@ impl Fold {
             complete,
             only,
             run,
+            left_out: self.shared.take(&left_out),
         };
         let key = (name.to_string(), machine.to_string(), profile.to_string());
         let moments = self.moments.entry(key).or_default();
@@ -732,7 +774,10 @@ impl Fold {
             let mut changes: Vec<Change> = target
                 .lines
                 .into_iter()
-                .map(|(at, line)| Change::of(at, open.started, Action::Check, &line, &others))
+                .map(|(at, line)| {
+                    let shared = &mut self.shared;
+                    Change::of(at, open.started, Action::Check, &line, &others, shared)
+                })
                 .collect();
             if !has_whole {
                 changes.push(Change {
