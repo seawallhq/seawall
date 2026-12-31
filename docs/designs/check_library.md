@@ -1210,7 +1210,7 @@ How `config_value` reads a file:
     So does a pattern with a character class such as `[[:alpha:]]`.
     A pattern that `sshd` and the C library read in two ways exits 1 in every include, also in one of `sshd_config`.
     `sshd` has a matcher of its own: `[^a]` is a set of `^` and `a` there, and any character except `a` in the C library.
-    The other sets are one with `[.` or `[=`, one with a range to a class, and one with `[:alnum:]` or an unknown class.
+    Other such sets have `[.` or `[=`, a range to a class, `[:alnum:]` or an unknown class.
     A `\` anywhere has the same result, and so does a `[` that begins no whole set and has a `]` after it.
 
 How `pam_stack` reads a service: the helper looks for a service, an `include` and a `substack` in `/etc/pam.d`, then in `/usr/lib/pam.d`, and for an `@include` in `/etc/pam.d` only, as `libpam` does.

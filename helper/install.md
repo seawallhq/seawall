@@ -876,7 +876,7 @@ These parts behave in another way:
 *   For a home folder, `accounts` does not exit 1. The line of that account has `not-mounted` in place of the mode.
 *   The facts that `sshd -T` gives exit 1 when an `Include`, `HostKey` or `HostCertificate` line goes there. They also exit 1 when the server has such an automount and the helper cannot follow every line. An automount below `/proc` or `/sys` does not count.
 *   `seawall-read-ssh@.service` hides `/boot`. So these facts also exit 1 when one of these lines goes to `/boot`, with or without an automount. As root, `seawall-helper inspect` reads the file there.
-*   systemd starts an automount at `/home` itself, and waits for the mount, before the helper runs in `seawall-check@.service`, `seawall-read-ssh@.service` or `seawall-read-firewall@.service`. When the mount takes longer than 10 seconds, the call fails with `no answer in 10 seconds`. An automount below `/home` has no such effect.
+*   systemd starts an automount at `/home` itself, and waits for the mount, before the helper runs in `seawall-check@.service`, `seawall-read-ssh@.service` or `seawall-read-firewall@.service`. When the mount takes longer than 10 seconds, the call fails with `no answer in 10 seconds`. The systemd of Ubuntu 22.04 does not do this. An automount below `/home` has no such effect.
 *   `modprobe`, `apt-config` and the other programs of `seawall-check-root@.service` can start an automount and wait for it.
 
 The value of `accounts` has one more difference. For a home folder inside a folder that the check service cannot open, it has `closed` in place of the mode. The checks `accounts-home-owner-mode` and `accounts-home-exists` do not report such an account, also when its home folder is absent.

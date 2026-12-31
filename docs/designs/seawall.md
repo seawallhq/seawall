@@ -547,7 +547,8 @@ seawall-read -> check.sock -> seawall-check@       user seawall-check, no capabi
     So the SSH reader, and the helper as root, first follow every `Include`, `HostKey` and `HostCertificate` line.
     When one goes behind such an automount, `sshd -T` does not run.
     The unit of the SSH reader hides `/boot`, so a line that goes there has the same result in that service.
-    The unit names the folder and no file in it, because systemd starts an automount at `/boot` when it hides a file there.
+    The unit names the folder and no file in it.
+    To hide a file there, systemd starts an automount at `/boot` and waits for the mount.
     When the look cannot follow every line, one such automount outside `/proc` and `/sys` is enough.
 *   An inner call uses the frames of the way in.
     An answer with no last frame makes the fact unreadable.
