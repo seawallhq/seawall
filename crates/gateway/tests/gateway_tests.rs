@@ -29,7 +29,7 @@ use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, mpsc};
+use std::sync::{Arc, LazyLock, Mutex, mpsc};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -1262,10 +1262,16 @@ fn clean_exit() -> u64 {
     u64::from(release_state("debian 13") != "clean")
 }
 
+/// The built-in library, which this program parses once. No test can change it.
+fn library() -> &'static checks::Library {
+    static LIBRARY: LazyLock<checks::Library> =
+        LazyLock::new(|| checks::Library::built_in().unwrap());
+    &LIBRARY
+}
+
 /// The ids of the built-in checks of a profile, in id order, and the reads of each.
 fn profile_checks(profile: &str) -> Vec<(String, Vec<ReadKey>)> {
-    checks::Library::built_in()
-        .unwrap()
+    library()
         .profile(profile)
         .unwrap()
         .iter()
@@ -1287,7 +1293,7 @@ fn profile_of_line(line: &Value) -> &'static str {
 /// The ids of the built-in checks of a profile in the order of their lines: id order, with a
 /// required check before the first check that requires it.
 fn line_order(profile: &str) -> Vec<String> {
-    let library = checks::Library::built_in().unwrap();
+    let library = library();
     let mut order: Vec<String> = Vec::new();
     for check in library.profile(profile).unwrap() {
         for id in check
@@ -1323,9 +1329,9 @@ fn has_own_state(id: &str) -> bool {
 /// values on Debian 13, from `range/plants.toml`. Checks that share a read have the same clean
 /// value there.
 fn clean_reads() -> BTreeMap<String, String> {
-    let library = checks::Library::built_in().unwrap();
+    let library = library();
     let text = include_str!("../../../range/plants.toml");
-    let plants = checks::plants::Plants::parse(text, &library).unwrap();
+    let plants = checks::plants::Plants::parse(text, library).unwrap();
     let mut reads = BTreeMap::new();
     for value in plants
         .plants()
@@ -1636,7 +1642,7 @@ fn check_lines(gw: &Gateway, response: &Value) -> Vec<Value> {
 /// checks of `states` have those states, [`RELEASE_CHECK`] has its state of today, and every other
 /// check is `clean`.
 fn assert_check_lines(lines: &[Value], states: &[(&str, &str)]) {
-    let library = checks::Library::built_in().unwrap();
+    let library = library();
     let checks = line_order(lines[0]["outputs"]["profile"].as_str().unwrap());
     assert_eq!(lines.len(), checks.len());
     for (id, _) in states {
@@ -1855,7 +1861,7 @@ fn check_when_the_helper_cannot_read_a_fact() {
 fn a_helper_that_does_not_know_a_fact_leaves_the_checks_of_the_fact_open() {
     let key = random_key();
     let server = one_finding_server(&key);
-    let library = checks::Library::built_in().unwrap();
+    let library = library();
     for words in clean_reads().into_keys() {
         server.set_reply(&format!("inspect {words}"), unknown_fact());
     }
@@ -1936,7 +1942,7 @@ fn assert_fingerprint(value: &Value) {
 /// The number of checks of the library that do not list this release, counted from their lists.
 fn without_rule(release: &str) -> usize {
     let every = format!("{} *", release.split_once(' ').unwrap().0);
-    let library = checks::Library::built_in().unwrap();
+    let library = library();
     let checks = library.profile("strict").unwrap().into_iter();
     checks
         .filter(|c| {
@@ -4590,7 +4596,7 @@ fn fix_plan_of_a_human_only_finding() {
     let mut client = gw.connect();
     let response = client.send(ADVICE);
     let fingerprint = refused(&response, "not_reversible");
-    let library = checks::Library::built_in().unwrap();
+    let library = library();
     let advice = library.check("package-below-fixed").unwrap().advice();
     let detail = format!("libde265-0 1.0.11-1: {advice}");
     assert_eq!(response["detail"], detail.as_str(), "{response}");
@@ -4658,7 +4664,7 @@ fn plan_of(check: &str, argument: Option<&str>) -> String {
 fn fix_plan_of_the_sudo_checks_is_not_available_yet() {
     let (gw, server) = fix_gateway(NO_GROUP, &primary_group(), "enabled");
     let mut client = gw.connect();
-    let library = checks::Library::built_in().unwrap();
+    let library = library();
     for (check, argument, read, value, item) in [
         (
             "sudo-timestamp-timeout",
@@ -4699,7 +4705,7 @@ fn fix_plan_of_a_fix_that_is_not_available_yet() {
     server.set_reply("inspect sshd_option permitrootlogin", Reply::value("yes"));
     let mut client = gw.connect();
     let request = plan_of("ssh-root-login-off", Some("permitrootlogin"));
-    let library = checks::Library::built_in().unwrap();
+    let library = library();
     let advice = library.check("ssh-root-login-off").unwrap().advice();
     let detail = format!("permitrootlogin yes: {advice}");
     // No reservation is left: the second request is not target_busy.
@@ -4772,7 +4778,7 @@ fn fix_plan_of_a_service_is_not_available_yet() {
     let mut client = gw.connect();
     let response = client.send(&plan_of("service-avahi-off", Some("avahi-daemon.service")));
     refused(&response, "fix_not_yet_available");
-    let library = checks::Library::built_in().unwrap();
+    let library = library();
     let advice = library.check("service-avahi-off").unwrap().advice();
     let detail = format!("avahi-daemon.service enabled active: {advice}");
     assert_eq!(response["detail"], detail.as_str(), "{response}");
@@ -4809,7 +4815,7 @@ fn fix_plan_of_a_match_override_takes_the_keyword() {
     }
     assert_eq!(server.connections(), 0);
 
-    let library = checks::Library::built_in().unwrap();
+    let library = library();
     let advice = library.check("ssh-match-overrides").unwrap().advice();
     for keyword in ["permitrootlogin", "x11forwarding"] {
         let response = client.send(&plan_of("ssh-match-overrides", Some(keyword)));
@@ -4846,7 +4852,7 @@ fn fix_plan_of_a_step_that_is_not_performed_yet() {
     let mut client = gw.connect();
     let request =
         r#"{"op":"fix_plan","target":"web-1","check":"firewall-default-drop","argument":"none"}"#;
-    let library = checks::Library::built_in().unwrap();
+    let library = library();
     let advice = library.check("firewall-default-drop").unwrap().advice();
     let detail = format!("none none accept no no: {advice}");
     // Asked twice: the same answer and new lines, and never target_busy.
@@ -4900,7 +4906,7 @@ fn fix_plan_of_a_step_that_is_not_performed_yet() {
 #[test]
 fn fix_plan_of_listening_sockets() {
     let (gw, server) = fix_gateway(NO_GROUP, &primary_group(), "disabled");
-    let library = checks::Library::built_in().unwrap();
+    let library = library();
     let advice = library
         .check("firewall-unexpected-listener")
         .unwrap()
