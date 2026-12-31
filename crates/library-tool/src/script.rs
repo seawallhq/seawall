@@ -1211,6 +1211,8 @@ groupadd() { echo "$2:x:1001:" >>"$ROOT/etc/group"; }
     /// comes after the last setting of sshd.
     #[test]
     fn a_reload_comes_after_the_last_change() {
+        let ssh = protocol::names::ssh(protocol::release::Family::Debian).service;
+        let reload = format!("systemctl try-reload-or-restart -- '{ssh}'\n");
         with_plants(|plants| {
             every_script(plants, |name, _, _, body| {
                 let (_, commands) = body.split_once("\n# ").unwrap();
@@ -1229,9 +1231,7 @@ groupadd() { echo "$2:x:1001:" >>"$ROOT/etc/group"; }
                         changed = true;
                     }
                 }
-                let reload = commands
-                    .find("systemctl try-reload-or-restart -- 'ssh.service'\n")
-                    .unwrap();
+                let reload = commands.find(&reload).unwrap();
                 for setting in commands.match_indices(">'/etc/ssh/sshd_config.d/") {
                     let path = commands[setting.0 + 2..].split('\'').next().unwrap();
                     // The plant of the modes writes a file with a comment only, and reloads nothing.
