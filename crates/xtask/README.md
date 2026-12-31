@@ -4,7 +4,7 @@ This crate is the build tool of the workspace. The program `xtask` builds the st
 
 The command `web-build` builds the page of [web/](../../web/README.md).
 
-Four more commands serve the tests. `check-plan` says which steps and tests a change can affect, and `range-plan` says which parts of the test range. `test-run` finds a test that runs twice, and `test-lines` counts the lines of tests and of the product.
+Five more commands serve the tests. `check-plan` says which steps and tests a change can affect, and `range-plan` says which parts of the test range. `range-digest` makes the digest of what a leg of the range uses. `test-run` finds a test that runs twice, and `test-lines` counts the lines of tests and of the product.
 
 For a release, `xtask` builds the command line `seawall` for Linux and macOS. It also writes the checksum file of a folder and compares two files.
 
@@ -27,11 +27,12 @@ cargo run --locked -p xtask -- compare <file> <file>
 cargo run --locked -p xtask -- test-lines <base>
 ```
 
-Only `scripts/check.sh` calls `check-plan`, and `test-run` as the runner of cargo. Only `scripts/check-integration.sh` calls `range-plan`:
+Only `scripts/check.sh` calls `check-plan`, and `test-run` as the runner of cargo. Only `scripts/check-integration.sh` calls `range-plan`, and only `scripts/range-record.sh` calls `range-digest`:
 
 ```text
 xtask check-plan <file of the crates> <file of the changed files>
 xtask range-plan <file of the crates> <file of the changed files>
+xtask range-digest <part> <cases> <file of the crates> <file of the tree> <file of the facts>
 xtask test-run <ledger> <refuse|skip> [--only <file>] [--part <part>] <test binary> [<argument of the test binary>...]
 ```
 
@@ -143,6 +144,28 @@ The rules are tables in [src/range_plan.rs](src/range_plan.rs). A part runs for 
 
 The output has no line for the part `domain`, and none for the cases. `scripts/check-integration.sh` has the rule for `domain` and the table of the cases. The test `each_input_of_the_range_has_a_rule` fails when a file that the range reads has no rule.
 
+### range-digest
+
+`range-digest` prints the inputs of one leg of the workflow `integration`, one on each line, and last `digest <SHA-256 of the lines before>`. It serves the record of a leg, and nothing decides with it whether a leg runs ([AGENTS.md](../../AGENTS.md), "The record of a leg").
+
+| Argument | Meaning |
+| --- | --- |
+| `<part>` | `machines`, `aarch64` or `domain` |
+| `<cases>` | The cases of a leg with machines, with a comma between them. Empty for every case, and for the other two parts |
+| `<file of the crates>` | The same file as for `range-plan` |
+| `<file of the tree>` | The output of `git ls-tree -r HEAD`. For `domain`, `scripts/range-record.sh` first removes the files that the domain range cannot read |
+| `<file of the facts>` | What is not in the commit, such as the version of the runner image. The lines go into the output as they are |
+
+Each file of the tree counts, unless a rule leaves it out:
+
+*   The rules of `range-plan` leave out the files that none of the parts of the leg reads. A file that no rule names counts for every leg.
+*   The table `NEVER` in [src/range_digest.rs](src/range_digest.rs) names the scripts and the workflows that no leg starts. A new script or workflow counts until you add it there.
+*   The table `MODULES` names the modules of the range test that serve one part, or no leg with machines. Every other module counts for each leg with machines.
+*   In a leg with machines, the bytes of the two built helpers stand for `crates/helper/src/`. `range-digest` fails when `helper/SHA256SUMS` is missing or old.
+*   The leg `aarch64` leaves out `range/`, `checks-library/` and the crates that the helper and `xtask` do not depend on. The manifest of every crate counts.
+
+The test `no_leg_uses_what_the_rules_leave_out` fails when a script of the range names a file of `NEVER`, or when another module of the range test uses one of `MODULES`.
+
 ### test-run
 
 Cargo starts each test binary through `test-run`, which lists the tests of the binary and compares them with the ledger, a file that one run of `scripts/check.sh` creates and deletes. It adds the new tests to the ledger. Then it replaces itself with the test binary, so cargo gets the exit code of the tests.
@@ -231,7 +254,7 @@ After a pass, it prints the same line as `cli-build`. It never writes `target/se
 | Code | When |
 | --- | --- |
 | 0 | The command succeeded. |
-| 1 | A `cargo` run failed, an output is missing, a source changed during the build, the running `xtask` was built from other sources, a file cannot be read, written or locked, a `--check-release` line differs, or `helper-test` runs off Linux. In `cli-build` and `cli-check`: zig is missing or has another version, a macOS target is built off macOS or without an SDK, a Linux program is not static, or a check of `cli-check` fails. `sums` refused the folder, or the files of `compare` differ. In `web-build`: `npm` or `node` is missing or failed, the two builds differ, or a file cannot be read, written or renamed. In `test-run`: a test runs twice, the program is a doc test, or the test list, the ledger or the binary cannot be used. In `check-plan`: a file cannot be read, or a line of the crates has another form. In `test-lines`: `git` failed. |
+| 1 | A `cargo` run failed, an output is missing, a source changed during the build, the running `xtask` was built from other sources, a file cannot be read, written or locked, a `--check-release` line differs, or `helper-test` runs off Linux. In `cli-build` and `cli-check`: zig is missing or has another version, a macOS target is built off macOS or without an SDK, a Linux program is not static, or a check of `cli-check` fails. `sums` refused the folder, or the files of `compare` differ. In `web-build`: `npm` or `node` is missing or failed, the two builds differ, or a file cannot be read, written or renamed. In `test-run`: a test runs twice, the program is a doc test, or the test list, the ledger or the binary cannot be used. In `check-plan`: a file cannot be read, or a line of the crates has another form. In `range-digest`: the same, or a case is unknown, the facts are empty, or the helper is missing or old. In `test-lines`: `git` failed. |
 | 2 | A usage error: no subcommand, an unknown subcommand or option, a repeated option, a missing or unknown triple, a missing `--target`, a release name of another form, or a missing or extra path. In `test-run`: a missing argument, an unknown mode, an unknown part, `--only` without a file, or an argument for the test binary in the mode `skip`. In `test-lines`: no base, or more than one. |
 
 After `test-run` starts the test binary, the exit code is that of the binary.
@@ -365,6 +388,7 @@ The caller's rustc wrapper does not run in these builds. A shared cache such as 
 *   [src/main.rs](src/main.rs): the arguments, the build of the helper, what both builds share, and the rustc wrapper of the child `cargo`. The pure parts have unit tests in the same file, and the parts that run `cargo` and rustc stay thin.
 *   [src/check_plan.rs](src/check_plan.rs): `check-plan`, with the rules in tables. It is part of the library, so its test can use the reader of [src/inputs.rs](src/inputs.rs).
 *   [src/range_plan.rs](src/range_plan.rs): `range-plan`, with its rules in tables. It takes the crates and `READS` from `check_plan.rs`.
+*   [src/range_digest.rs](src/range_digest.rs): `range-digest`, with the rules for the files that no leg reads.
 *   [src/test_run.rs](src/test_run.rs): `test-run`.
 *   [src/test_lines.rs](src/test_lines.rs): `test-lines`.
 *   [src/web.rs](src/web.rs): the command `web-build`, with unit tests for the comparison, the copy and the rename.

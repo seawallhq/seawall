@@ -34,6 +34,7 @@ const USAGE: &str = "usage: xtask helper-build [--target <triple>] [--check-rele
        xtask web-build [--check]
        xtask check-plan <file of the crates> <file of the changed files>
        xtask range-plan <file of the crates> <file of the changed files>
+       xtask range-digest <part> <cases> <file of the crates> <file of the tree> <file of the facts>
        xtask test-run <ledger> <refuse|skip> [--only <file>] [--part <part>] <test binary> [<argument of the test binary>...]
        xtask test-lines <base>
        xtask cli-build --target <triple> [--release <name>]
@@ -93,6 +94,12 @@ enum Cmd {
         crates: PathBuf,
         files: PathBuf,
     },
+    RangeDigest {
+        part: String,
+        cases: String,
+        /// The files of the crates, the tree and the facts.
+        files: [PathBuf; 3],
+    },
     TestRun(TestRun),
     TestLines {
         base: String,
@@ -145,6 +152,16 @@ fn parse_args(args: &[String]) -> Result<Cmd, String> {
                 range: sub == "range-plan",
                 crates: crates.into(),
                 files: files.into(),
+            });
+        }
+        "range-digest" => {
+            let [part, cases, crates, tree, facts] = rest else {
+                return Err("range-digest needs a part, its cases and three files".to_string());
+            };
+            return Ok(Cmd::RangeDigest {
+                part: part.clone(),
+                cases: cases.clone(),
+                files: [crates, tree, facts].map(PathBuf::from),
             });
         }
         "sums" => {
@@ -964,7 +981,7 @@ fn copy_mode(from: &Path, to: &Path) -> Result<(), Failure> {
 /// The inputs below `crates/xtask`, as this program was compiled from them. The build settings,
 /// such as `SCHEME`, are part of the program, and a run can wait for the lock long after cargo
 /// compiled it.
-const SOURCES: [(&str, &[u8]); 13] = [
+const SOURCES: [(&str, &[u8]); 14] = [
     ("crates/xtask/Cargo.toml", include_bytes!("../Cargo.toml")),
     (NO_COMMENT_LD, include_bytes!("../no-comment.ld")),
     (
@@ -976,6 +993,10 @@ const SOURCES: [(&str, &[u8]); 13] = [
     ("crates/xtask/src/inputs.rs", include_bytes!("inputs.rs")),
     ("crates/xtask/src/lib.rs", include_bytes!("lib.rs")),
     ("crates/xtask/src/main.rs", include_bytes!("main.rs")),
+    (
+        "crates/xtask/src/range_digest.rs",
+        include_bytes!("range_digest.rs"),
+    ),
     (
         "crates/xtask/src/range_plan.rs",
         include_bytes!("range_plan.rs"),
@@ -1202,6 +1223,20 @@ fn main() -> ExitCode {
                 Err(reason) => Err(fail(reason)),
             }
         }
+        Ok(Cmd::RangeDigest {
+            part,
+            cases,
+            files: [crates, tree, facts],
+        }) => {
+            let root = Path::new(".");
+            match xtask::range_digest::range_digest(root, &part, &cases, &crates, &tree, &facts) {
+                Ok(text) => {
+                    print!("{text}");
+                    Ok(())
+                }
+                Err(reason) => Err(fail(reason)),
+            }
+        }
         Ok(Cmd::TestRun(run)) => run.run(),
         Ok(Cmd::TestLines { base }) => match test_lines::table(&base) {
             Ok(table) => {
@@ -1403,6 +1438,10 @@ mod tests {
                 "test-run skip takes no argument for the test binary",
             ),
             (&["test-lines"], "test-lines needs one base commit"),
+            (
+                &["range-digest", "machines", "", "crates", "tree"],
+                "range-digest needs a part, its cases and three files",
+            ),
         ];
         for (words, reason) in cases {
             assert_eq!(
