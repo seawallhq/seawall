@@ -132,7 +132,7 @@ $first
 -device
 $second"
 drive='-drive
-if=none,id=disk2,format=raw,file=<case>/run/m.disk2.img
+if=none,id=disk2,format=raw,file=<case>/run/m.disk2.img,cache=unsafe
 -device
 virtio-blk-pci,drive=disk2,serial=seawall-disk2'
 

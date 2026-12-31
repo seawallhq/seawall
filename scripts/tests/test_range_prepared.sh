@@ -163,6 +163,10 @@ seed() {
 }
 for phase in full prepare start; do seed "$phase"; done
 names() { awk '{ print $1 }' "$work/seed-$1/files" | LC_ALL=C sort | tr '\n' ' '; }
+# No disk of a machine outlives it, so QEMU does not wait for the disk of the host.
+for phase in full prepare start; do
+  same "phase $phase: the disks with cache=unsafe" "$(grep -cE '^(if=virtio|if=none,id=disk2),format=[a-z0-9]+,file=[^,]*/run/m\.(qcow2|disk2\.img),cache=unsafe(,discard=unmap,detect-zeroes=unmap)?$' "$work/seed-$phase/args")" 2
+done
 same "the seed of a full start" "$(names full)" "meta-data plants.sh seawall-helper user-data "
 same "the seed of a prepared disk" "$(names prepare)" "host_key host_key.pub meta-data plants.sh user-data "
 same "the seed of a start from it" "$(names start)" \
@@ -325,12 +329,15 @@ same "the modes that a boot changed" "$(sh -c '. "$1"; changed_modes "$2" "$3"' 
   "$work/before" "$work/now")" '00755 0 0 /var/log'
 
 # Each command of a plant script is on one of two lists: a boot keeps its result, or runtime_lines runs it again. A
-# new form fails here, and then somebody decides. Functions and quoted texts of several lines are left out.
-keeps="^(set -eu|umask 022|mkdir -p |install -o |printf |chmod |rm -f |if \\[ -s |apt-mark |DEBIAN_FRONTEND=|entries=|awk |cat \"\\\$entries\" >|useradd |groupadd |passwd -d |second_disk |systemctl (daemon-reload|unmask|enable|disable|mask|try-reload-or-restart)( |\$))"
+# new form fails here, and then somebody decides. Functions and quoted texts of several lines are left out. The marks
+# and the checks of the plants, must_* and check_plants with its list, change nothing.
+keeps="^(set -eu|umask 022|mkdir -p |install -o |printf |chmod |rm -f |if \\[ -s |apt-mark |DEBIAN_FRONTEND=|entries=|awk |cat \"\\\$entries\" >|lost=0\$|step |read_packages\$|must_[a-z_]+( |\$)|check_plants |useradd |groupadd |passwd -d |second_disk |systemctl (daemon-reload|unmask|enable|disable|mask|try-reload-or-restart)( |\$))"
 for script in "$expected"/*-planted.sh "$expected"/*-clean.sh "$expected"/*-default.sh; do
   awk '
     function quotes(s) { return gsub(/\047/, "", s) }
     skip { if ($0 == "}") skip = 0; next }
+    list { if ($0 == "PLANTS") list = 0; next }
+    /^check_plants <<.PLANTS.$/ { list = 1 }
     open { if (quotes($0) % 2) open = 0; next }
     /^[a-z_0-9]+\(\) \{$/ { skip = 1; next }
     /^#/ || /^$/ { next }
