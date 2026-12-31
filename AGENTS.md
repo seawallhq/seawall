@@ -232,7 +232,7 @@ A leg `newest-...` or `newest` has Debian 13 and Ubuntu 24.04, and a leg `older-
 The rows of the table `range_legs` are the legs. To move a case to another leg, move its name there. A new case needs its name in `CASES` of `crates/range-test/src/main.rs`, in `range_parts` and in `range_legs`. These rules hold, and tests fail without them:
 
 *   Each case is in one leg. Only `build` is in several, because each leg builds the programs that its own cases use.
-*   `verify-chain` checks the records of every case with a gateway, and the step `conform` reads the calls of `signed-plans`. So all of them are in one leg. So are `check`, `fix-closes` and `reverse`.
+*   `verify-chain` checks the records of every case with a gateway, and the step `conform` reads the calls of `signed-plans`. So all of them are in one leg. So are `fix-closes` and `reverse`.
 *   A row with the word `planted` starts the planted machines only, so it has only cases that use no other. A test reads that from the source of the case, so a new case needs no more entry for it.
 *   A run has at most ten legs, with `aarch64` and `domain`, because the account has 20 jobs at the same time and `ci.yml` needs some of them.
 

@@ -1,10 +1,9 @@
 //! The default machines: the expected file `checks-library/expected/<distribution>.toml`, the
-//! case `default-expected`, which compares every check on each `default` machine with it, the
-//! case `one-call`, which counts the calls of one check run, and `--bless-expected`,
-//! which writes the expected files from a range run. The case `time`, which limits a strict run of
-//! the planted machine, is here too, because it counts the calls in the same way. The
-//! file format, the comparison, the count and the limit are portable, with unit tests. The cases
-//! are Linux only, as the range is.
+//! case `default-expected`, which compares every check on each `default` machine with it and counts
+//! the calls of the check run, and `--bless-expected`, which writes the expected files from a range
+//! run. The timed check of `fix-closes`, which limits a strict run of the planted machine, is here too,
+//! because it counts the calls in the same way. The file format, the comparison, the count and the
+//! limit are portable, with unit tests. The cases are Linux only, as the range is.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
@@ -138,13 +137,13 @@ pub fn compare(
 
 /// Runs `one` on every machine, also after an error. The error has one line per machine that failed,
 /// `<machine>: <error>`, so that a difference on one machine never hides those of the others.
-pub fn on_each(
+pub async fn on_each(
     machines: &[(Distribution, String)],
-    mut one: impl FnMut(Distribution, &str) -> Result<(), String>,
+    mut one: impl AsyncFnMut(Distribution, &str) -> Result<(), String>,
 ) -> Result<(), String> {
     let mut errors = Vec::new();
     for (distribution, machine) in machines {
-        if let Err(e) = one(*distribution, machine) {
+        if let Err(e) = one(*distribution, machine).await {
             errors.push(format!("{machine}: {e}"));
         }
     }
@@ -155,10 +154,22 @@ pub fn on_each(
     }
 }
 
+/// The errors of two checks of one answer, with `between` between them, so that the first hides nothing of the second.
+pub fn both(
+    first: Result<(), String>,
+    second: Result<(), String>,
+    between: &str,
+) -> Result<(), String> {
+    match (first, second) {
+        (Err(a), Err(b)) => Err(format!("{a}{between}{b}")),
+        (first, second) => first.and(second),
+    }
+}
+
 /// The socket that takes the calls of a check run.
 pub const CHECK_SOCKET: &str = "seawall-check.socket";
 
-/// How long `one-call` reads the journal again while the lines of the call are not all there.
+/// How long `default-expected` reads the journal again while the lines of the call are not all there.
 pub const JOURNAL_WAIT: Duration = Duration::from_secs(10);
 
 /// The number of connections that a socket has accepted, from the output of
@@ -196,13 +207,29 @@ pub fn new_calls(journal: &[u8], skip: usize) -> Vec<String> {
 }
 
 /// One check run of a machine makes exactly one call.
-pub fn one_call(machine: &str, calls: u64) -> Result<(), String> {
+pub fn one_call(calls: u64) -> Result<(), String> {
     if calls != 1 {
         return Err(format!(
-            "{machine}: one check run made {calls} connections to {CHECK_SOCKET}, not 1"
+            "one check run made {calls} connections to {CHECK_SOCKET}, not 1"
         ));
     }
     Ok(())
+}
+
+/// Whether the journal has the lines of the one call, `want`, and no other new line. `false` means that a line can still
+/// come, because the `exit` line can be later than the answer. After [`JOURNAL_WAIT`], a missing line is an error.
+pub fn call_is_logged(
+    got: &[String],
+    want: &[String; 2],
+    waited: Duration,
+) -> Result<bool, String> {
+    if got == want {
+        return Ok(true);
+    }
+    if got.len() >= want.len() || waited >= JOURNAL_WAIT {
+        return Err(format!("the journal of the call is {got:?}, not {want:?}"));
+    }
+    Ok(false)
 }
 
 /// The longest that a strict run of one machine can take.
@@ -219,7 +246,7 @@ pub fn strict_checks(library: &Library, distribution: Distribution) -> BTreeSet<
         .collect()
 }
 
-/// `time`: the run took at most [`TIME_LIMIT`], made one call and checked everything: each of
+/// The timed check of `fix-closes`: the run took at most [`TIME_LIMIT`], made one call and checked everything: each of
 /// `checks` has a line that is not `check_failed`. A target that the gate stopped would pass as
 /// fast otherwise.
 pub fn time(
@@ -247,7 +274,7 @@ pub fn time(
             TIME_LIMIT.as_secs()
         ));
     }
-    one_call(machine, calls)
+    one_call(calls).map_err(|e| format!("{machine}: {e}"))
 }
 
 #[cfg(target_os = "linux")]
@@ -262,11 +289,11 @@ pub mod linux {
     use serde_json::Value;
 
     use super::{
-        CHECK_SOCKET, JOURNAL_WAIT, accepted, batch_lines, compare, file_of, new_calls, on_each,
-        parse, states_of, strict_checks, write,
+        CHECK_SOCKET, accepted, batch_lines, both, call_is_logged, compare, file_of, new_calls,
+        on_each, parse, states_of, strict_checks, write,
     };
     use crate::agent::Agent;
-    use crate::inspect::{DEBIAN_PLANTED, runs_on_debian_planted};
+    use crate::inspect::DEBIAN_PLANTED;
     use crate::linux::admin_socket;
     use crate::tools::{Ctx, Distribution, GatewaySpec, Outcome, Record, Role};
 
@@ -324,17 +351,27 @@ pub mod linux {
     }
 
     /// `default-expected`: every check on each chosen default machine has the state of
-    /// `checks-library/expected/<distribution>.toml`. The error names every machine that differs.
-    pub fn default_expected(ctx: &mut Ctx) -> Result<Outcome, String> {
+    /// `checks-library/expected/<distribution>.toml`, and the check run makes one call of the helper
+    /// ([`BeforeCall`]). The error names every machine that differs.
+    pub async fn default_expected(ctx: &mut Ctx) -> Result<Outcome, String> {
         let machines = default_gateway(ctx, "default-expected")?;
-        on_each(&machines, |distribution, machine| {
+        let ctx = &*ctx;
+        on_each(&machines, async |distribution, machine| {
             let file = file_of(distribution);
             let path = ctx.places.tree.join(&file);
             let text = std::fs::read_to_string(&path)
                 .map_err(|e| format!("cannot read {}: {e}", path.display()))?;
             let want = parse(&text).map_err(|e| format!("{file}: {e}"))?;
-            compare(&file, &want, &check_states(ctx, machine)?)
-        })?;
+            // An admin channel that fails must not hide a state that differs, so its error waits.
+            let before = BeforeCall::read(ctx, machine).await;
+            let compared = compare(&file, &want, &check_states(ctx, machine)?);
+            let called = match before {
+                Ok(before) => before.one_call(machine).await,
+                Err(e) => Err(e),
+            };
+            both(compared, called, "; ")
+        })
+        .await?;
         Ok(Outcome::Done)
     }
 
@@ -407,54 +444,55 @@ pub mod linux {
         Agent::connect(&admin_socket(&ctx.run, machine)?, machine).await
     }
 
-    /// `one-call`: one `seawall check --target` of each chosen default machine makes exactly one
-    /// connection to [`CHECK_SOCKET`]. Its instance writes one `call` line with the uid of
-    /// `seawall-read` and the words, and one `exit` line. The `exit` line can come after the answer,
-    /// so the journal is read until both are there.
-    pub async fn one_call(ctx: &mut Ctx) -> Result<Outcome, String> {
-        let machines = default_gateway(ctx, "one-call")?;
-        for (_, machine) in machines {
-            let mut agent = agent_of(ctx, &machine).await?;
-            let uid = root(&mut agent, &machine, "/usr/bin/id", &["-u", "seawall-read"]).await?;
+    /// What a default machine says before the check run of `default-expected`.
+    struct BeforeCall {
+        agent: Agent,
+        /// The two lines that the call must write.
+        want: [String; 2],
+        /// The number of the lines that the journal already has.
+        old: usize,
+        connections: u64,
+    }
+
+    impl BeforeCall {
+        async fn read(ctx: &Ctx, machine: &str) -> Result<BeforeCall, String> {
+            let mut agent = agent_of(ctx, machine).await?;
+            let uid = root(&mut agent, machine, "/usr/bin/id", &["-u", "seawall-read"]).await?;
             let want = batch_lines(String::from_utf8_lossy(&uid).trim_end());
-            let old = new_calls(&journal(&mut agent, &machine).await?, 0).len();
-            let check = || check_states(ctx, &machine);
-            let (_, calls) = count_calls(&mut agent, &machine, check).await?;
-            super::one_call(&machine, calls)?;
+            let old = new_calls(&journal(&mut agent, machine).await?, 0).len();
+            let connections = connections(&mut agent, machine).await?;
+            Ok(BeforeCall {
+                agent,
+                want,
+                old,
+                connections,
+            })
+        }
+
+        /// The check run since [`BeforeCall::read`] made exactly one connection to [`CHECK_SOCKET`]. Its
+        /// instance wrote one `call` line with the uid of `seawall-read` and the words, and one `exit`
+        /// line. The `exit` line can come after the answer, so the journal is read until both are there.
+        async fn one_call(mut self, machine: &str) -> Result<(), String> {
+            let after = connections(&mut self.agent, machine).await?;
+            super::one_call(after.saturating_sub(self.connections))?;
             let start = Instant::now();
             loop {
-                let got = new_calls(&journal(&mut agent, &machine).await?, old);
-                if got == want {
-                    break;
-                }
-                if got.len() >= want.len() || start.elapsed() >= JOURNAL_WAIT {
-                    return Err(format!(
-                        "{machine}: the journal of the call is {got:?}, not {want:?}"
-                    ));
+                let got = new_calls(&journal(&mut self.agent, machine).await?, self.old);
+                if call_is_logged(&got, &self.want, start.elapsed())? {
+                    return Ok(());
                 }
                 tokio::time::sleep(Duration::from_millis(500)).await;
             }
         }
-        Ok(Outcome::Done)
     }
 
-    /// `time`: a run of the profile `strict` on [`DEBIAN_PLANTED`] takes at most
-    /// [`TIME_LIMIT`](super::TIME_LIMIT) and makes one connection to [`CHECK_SOCKET`]. The time is that
+    /// The timed check of `fix-closes`: a run of the profile `strict` on [`DEBIAN_PLANTED`] takes at
+    /// most [`TIME_LIMIT`](super::TIME_LIMIT) and makes one connection to [`CHECK_SOCKET`]. The time is that
     /// of the whole command, which asks for the end of the run every 2 seconds, so the measure is
-    /// never too low.
-    pub async fn time(ctx: &mut Ctx) -> Result<Outcome, String> {
-        if !runs_on_debian_planted(&ctx.machines, &ctx.chosen)? {
-            return Ok(ctx.skip(DEBIAN_PLANTED));
-        }
+    /// never too low. The gateway of the case must run. Returns the JSON of the check.
+    pub async fn timed_check(ctx: &Ctx) -> Result<Value, String> {
         let library = Library::built_in().map_err(|e| format!("the library: {e:?}"))?;
         let checks = strict_checks(&library, Distribution::Debian13);
-        let host = ctx.target_host.clone();
-        let scope = ctx.write_scope("time", &[(DEBIAN_PLANTED, &host)])?;
-        ctx.gateway(GatewaySpec {
-            gateway: "gateway-main",
-            scope,
-            record: Record::Inspect,
-        })?;
         let run = || {
             let start = Instant::now();
             let out = check_machine(ctx, DEBIAN_PLANTED, &["--profile", "strict"])?;
@@ -463,11 +501,11 @@ pub mod linux {
         let mut agent = agent_of(ctx, DEBIAN_PLANTED).await?;
         let ((out, elapsed), calls) = count_calls(&mut agent, DEBIAN_PLANTED, run).await?;
         println!(
-            "range-test: time: the strict run of {DEBIAN_PLANTED} took {:.1} seconds, with {calls} calls",
+            "range-test: fix-closes: the strict run of {DEBIAN_PLANTED} took {:.1} seconds, with {calls} calls",
             elapsed.as_secs_f64()
         );
         super::time(&out, DEBIAN_PLANTED, &checks, elapsed, calls)?;
-        Ok(Outcome::Done)
+        Ok(out)
     }
 }
 
@@ -528,17 +566,18 @@ mod tests {
         );
     }
 
-    #[test]
-    fn every_machine_that_differs_is_named() {
+    #[tokio::test]
+    async fn every_machine_that_differs_is_named() {
         let machines = [
             (Distribution::Debian13, "debian-default".to_string()),
             (Distribution::Debian12, "debian12-default".to_string()),
             (Distribution::Ubuntu2404, "ubuntu-default".to_string()),
         ];
-        let got = on_each(&machines, |distribution, _| match distribution {
+        let got = on_each(&machines, async |distribution, _| match distribution {
             Distribution::Debian12 => Ok(()),
             other => Err(format!("a: clean in {}, finding in the run", other.flag())),
-        });
+        })
+        .await;
         assert_eq!(
             got.unwrap_err(),
             "debian-default: a: clean in debian-13, finding in the run\nubuntu-default: a: clean in ubuntu-24.04, finding in the run"
@@ -597,6 +636,58 @@ mod tests {
         assert_eq!(new[2..], ["refused check uid=0 the request is cut"]);
         assert_eq!(new_calls(journal, 0).len(), 5);
         assert!(new_calls(b"", 0).is_empty());
+    }
+
+    /// Faults: a check run that made no call or two passes, and so does one whose journal lacks a line, has a line too
+    /// many or names another account, other words or another exit code.
+    #[test]
+    fn one_check_run_is_one_logged_call() {
+        assert_eq!(one_call(1), Ok(()));
+        for calls in [0, 2] {
+            let error = one_call(calls).unwrap_err();
+            assert!(
+                error.contains(&format!("made {calls} connections")),
+                "{error}"
+            );
+        }
+        let want = batch_lines("997");
+        let [call, exit] = want.clone();
+        let (early, late) = (Duration::ZERO, JOURNAL_WAIT);
+        for waited in [early, late] {
+            assert_eq!(call_is_logged(&want, &want, waited), Ok(true));
+        }
+        for short in [
+            vec![],
+            vec![call.clone()],
+            vec!["refused check uid=0 x".to_string()],
+        ] {
+            assert_eq!(call_is_logged(&short, &want, early), Ok(false), "{short:?}");
+            assert!(call_is_logged(&short, &want, late).is_err(), "{short:?}");
+        }
+        for wrong in [
+            vec![exit.clone(), call.clone()],
+            vec![call.clone(), call.clone()],
+            vec![call.clone(), exit.clone(), call.clone()],
+            vec![call.clone(), "exit check uid=997 4".to_string()],
+            vec![
+                "call check uid=997 inspect pending".to_string(),
+                exit.clone(),
+            ],
+            batch_lines("0").to_vec(),
+        ] {
+            let error = call_is_logged(&wrong, &want, early).unwrap_err();
+            assert!(error.contains("the journal of the call is"), "{error}");
+        }
+    }
+
+    /// Fault: the first of two errors hides the second, or an error of one side passes.
+    #[test]
+    fn two_errors_are_both_named() {
+        let error = |e: &str| Err(e.to_string());
+        assert_eq!(both(Ok(()), Ok(()), "; "), Ok(()));
+        assert_eq!(both(error("a"), Ok(()), "; "), error("a"));
+        assert_eq!(both(Ok(()), error("b"), "; "), error("b"));
+        assert_eq!(both(error("a"), error("b"), "; "), error("a; b"));
     }
 
     #[test]

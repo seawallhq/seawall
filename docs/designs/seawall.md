@@ -1788,7 +1788,7 @@ Each needs its own address because all of them forward port 8080.
 QEMU holds the forwarded socket on the host, so the host completes the TCP handshake whatever the guest's firewall does: the range never sees a real `tcp_connect` failure, and the unit tests of the health checks cover `connect_failed` and `timeout`.
 The machines boot official cloud images and are provisioned with cloud-init.
 The range host gets the package lists of the dated snapshot once for all machines of a release, and each machine gets the packages that they name from the distribution's normal archive first, so a slow snapshot archive holds up a start less ([check_library.md](check_library.md), "Range formats").
-Each machine also has an admin channel: the QEMU guest agent, on a Unix socket of the range host, through which the cases `signed-plans`, `hardware-keys-only`, `one-call`, `time` and `state-kinds` of the Rust range test read machine state without SSH, so that no SSH or sudo fix cuts them off.
+Each machine also has an admin channel: the QEMU guest agent, on a Unix socket of the range host, through which the cases `signed-plans`, `hardware-keys-only`, `default-expected`, `fix-closes` and `state-kinds` of the Rust range test read machine state without SSH, so that no SSH or sudo fix cuts them off.
 `hardware-keys-only` also changes the approvers file through it.
 `helper-checksum` changes the helper of a clean machine through it and puts the first file back.
 The cases `firewall-reload-idle`, `firewall-reload-busy`, `firewall-load-tables`, `way-in`, `way-in-cut`, `way-in-old` and `check-service` run their scripts through it.

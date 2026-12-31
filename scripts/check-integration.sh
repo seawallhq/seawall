@@ -147,7 +147,7 @@ set -uo pipefail
 # crates/xtask/src/range_plan.rs. Tests there and in crates/range-test/src/main.rs compare both sides with this table.
 # The cases of each part: begin
 range_parts='build build
-gateway full-check clean-target host-key helper-checksum helper-fails detect default-expected one-call time check fix-closes reverse decline health-fails signed-plans verify-chain
+gateway full-check clean-target host-key helper-checksum helper-fails default-expected fix-closes reverse decline health-fails signed-plans verify-chain
 setup setup
 feed-service feed-service
 helper guard-reverse state-kinds way-in check-service refused-forced hardware-keys-only
@@ -166,7 +166,7 @@ domain'
 #   *  A leg with the word planted has only cases that use no other machine.
 # Keep the times of the legs about equal, because the slowest one sets the time of the run.
 # The cases of each leg: begin
-range_legs='gateway every build full-check clean-target host-key helper-checksum helper-fails detect default-expected one-call time check fix-closes reverse decline health-fails signed-plans verify-chain
+range_legs='gateway every build full-check clean-target host-key helper-checksum helper-fails default-expected fix-closes reverse decline health-fails signed-plans verify-chain
 services every build guard-reverse way-in check-service refused-forced hardware-keys-only setup feed-service
 restarts planted firewall-persist firewall-reload-idle state-kinds by-hand way-in-cut way-in-old
 reload planted firewall-reads firewall-reload-busy firewall-load-tables'
