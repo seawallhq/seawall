@@ -741,6 +741,18 @@ fn build_args(targets: &[Target], workspace: &Path) -> Vec<OsString> {
     args
 }
 
+/// The tests of `crates/helper/tests/runner_only.rs`. They read only source text, so their result is the same on each
+/// target. They run in the step `test` of `scripts/check.sh`, and `helper-test` leaves them out for aarch64, where QEMU
+/// makes them slow.
+const SOURCE_TESTS: [&str; 6] = [
+    "only_the_runner_starts_a_program_or_changes_a_file",
+    "a_side_door_is_refused",
+    "a_program_start_after_a_string_or_a_comment_is_refused",
+    "a_comment_a_string_and_a_test_module_may_name_everything",
+    "a_test_file_is_read_when_its_mod_line_loses_the_attribute",
+    "every_function_of_fsops_is_in_a_list",
+];
+
 /// The arguments of `cargo test` for one target.
 fn test_args(target: Target, workspace: &Path) -> Vec<OsString> {
     let mut args: Vec<OsString> = [
@@ -760,12 +772,17 @@ fn test_args(target: Target, workspace: &Path) -> Vec<OsString> {
     if target == Target::Aarch64 {
         // QEMU answers ENOSYS to the system call seccomp, with which this test sets the filter. The run for
         // x86_64 has the test, and another test checks the numbers of both architectures.
-        let words = [
-            "--",
-            "--skip",
-            "filter::tests::a_program_inherits_the_filter",
-        ];
-        args.extend(words.map(OsString::from));
+        args.extend(
+            [
+                "--",
+                "--skip",
+                "filter::tests::a_program_inherits_the_filter",
+            ]
+            .map(OsString::from),
+        );
+        for test in SOURCE_TESTS {
+            args.extend(["--skip", test].map(OsString::from));
+        }
     }
     args
 }
@@ -1932,6 +1949,9 @@ mod tests {
         emulated[7] = os(A);
         let skipped = "filter::tests::a_program_inherits_the_filter";
         emulated.extend(["--", "--skip", skipped].map(os));
+        for name in SOURCE_TESTS {
+            emulated.extend(["--skip", name].map(os));
+        }
         assert_eq!(test_args(Target::Aarch64, ws), emulated);
     }
 
@@ -1982,6 +2002,53 @@ mod tests {
         let err = build("new", "").unwrap_err();
         let start = format!("cannot remove {}: ", output.display());
         assert!(err.reason.starts_with(&start), "{}", err.reason);
+    }
+
+    /// Faults: the aarch64 run leaves out a test of another file, because `--skip` takes each test whose name has the
+    /// word. Or the list differs from `runner_only.rs`, or a test there depends on the target.
+    #[test]
+    fn the_tests_left_out_for_aarch64_read_only_source_text() {
+        let helper = Path::new(env!("CARGO_MANIFEST_DIR")).join("../helper");
+        let mut folders = vec![helper.clone()];
+        let mut own = String::new();
+        let mut seen = 0;
+        while let Some(folder) = folders.pop() {
+            for entry in fs::read_dir(folder).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    folders.push(path);
+                } else if path == helper.join("tests/runner_only.rs") {
+                    own = fs::read_to_string(&path).unwrap();
+                } else if path.extension().is_some_and(|e| e == "rs") {
+                    seen += 1;
+                    let text = fs::read_to_string(&path).unwrap();
+                    for name in SOURCE_TESTS {
+                        assert!(!text.contains(name), "{} has {name}", path.display());
+                    }
+                }
+            }
+        }
+        assert!(seen > 20, "{seen}");
+        let tests: Vec<&str> = own
+            .split("\n#[test]\nfn ")
+            .skip(1)
+            .map(|rest| rest.split('(').next().unwrap())
+            .collect();
+        assert_eq!(tests, SOURCE_TESTS);
+        assert_eq!(own.matches("#[test]").count(), tests.len());
+        let words = [
+            "target_arch",
+            "target_pointer_width",
+            "target_endian",
+            "asm!",
+            "Command::new(\"",
+            "helper::",
+        ];
+        // A faulty source in a string of the file can name a program, such as `/bin/true`. The quote mark there has a
+        // backslash before it, so the word with the plain quote mark finds only a start by the tests themselves.
+        for word in words {
+            assert!(!own.contains(word), "{word}");
+        }
     }
 
     fn both() -> Vec<(Target, String)> {

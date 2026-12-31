@@ -1,5 +1,5 @@
-//! The check cases: `full-check`, `clean-target`, `host-key`, `helper-checksum`, `helper-fails` and
-//! `detect`. They run the checks of the gateway, read-only, against the planted and clean machines, and
+//! The check cases: `full-check`, `clean-target`, `host-key`, `helper-checksum` and `helper-fails`.
+//! They run the checks of the gateway, read-only, against the planted and clean machines, and
 //! check the JSON of `seawall --json check`. `full-check` also runs `seawall check` in its text
 //! form: the `corr` comes first, and the exit status is the run's. The assertions are portable
 //! functions over the JSON and the text, with unit tests. The cases are Linux only, as the range
@@ -812,12 +812,12 @@ pub fn helper_fails(out: &Value, machine: &str, distribution: Distribution) -> R
     Ok(())
 }
 
-/// The machine of `helper-fails` and `time`. `range/provision.sh` leaves `seawall-range-broken`
+/// The machine of `helper-fails` and of the timed run of `fix-closes`. `range/provision.sh` leaves `seawall-range-broken`
 /// half-installed on it.
 pub const DEBIAN_PLANTED: &str = "debian-planted";
 
-/// Whether `helper-fails` and `time` run. They are skipped only when Debian 13 is not one of the
-/// chosen distributions. With Debian 13 chosen, a machines file without its [`DEBIAN_PLANTED`] is
+/// Whether `helper-fails` and the timed run of `fix-closes` run. They are left out only when Debian 13 is not one of
+/// the chosen distributions. With Debian 13 chosen, a machines file without its [`DEBIAN_PLANTED`] is
 /// an error.
 pub fn runs_on_debian_planted(
     machines: &[Machine],
@@ -840,7 +840,7 @@ pub fn runs_on_debian_planted(
     }
 }
 
-/// What `detect` expects of the machines of one distribution, from `range/plants.toml`.
+/// What [`detect`] expects of the machines of one distribution, from `range/plants.toml`.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Expected {
     /// The checks that the base plants plant: `finding` on the planted machine and `clean` on
@@ -887,7 +887,7 @@ pub fn expected_of(
     })
 }
 
-/// One machine of `detect`.
+/// One machine of [`detect`].
 pub struct Detected<'a> {
     pub machine: &'a str,
     /// Whether the machine is the planted one of its distribution, or the clean one.
@@ -895,8 +895,8 @@ pub struct Detected<'a> {
     pub expected: &'a Expected,
 }
 
-/// `detect`: each machine has exactly one line for each check of its expectation and no other
-/// line. A planted check is `finding` on the planted machine and `clean` on the clean one, with
+/// The rules of `range/plants.toml` for the answer of `full-check`: each machine has exactly one line for each
+/// check of its expectation and no other line. A planted check is `finding` on the planted machine and `clean` on the clean one, with
 /// no reason. The state of a check that the range cannot plant is not looked at.
 pub fn detect(out: &Value, machines: &[Detected]) -> Result<(), String> {
     response_ok(out)?;
@@ -961,6 +961,47 @@ pub fn detect(out: &Value, machines: &[Detected]) -> Result<(), String> {
     Ok(())
 }
 
+/// `full-check`: judges one answer of `seawall check` by both sources of what a machine must show, the lists of
+/// this file ([`full_check`]) and `range/plants.toml` ([`detect`]). The error has what each of the two found. Each
+/// chosen distribution must have a planted and a clean machine, so that no distribution is left out.
+pub fn judge_full_check(
+    out: &Value,
+    plants: &Plants,
+    library: &Library,
+    chosen: &[Distribution],
+    planted: &[(&str, Distribution)],
+    clean: &[(&str, Distribution)],
+) -> Result<(), String> {
+    let mut expected = Vec::new();
+    for distribution in chosen {
+        for (role, machines) in [("planted", planted), ("clean", clean)] {
+            if !machines.iter().any(|(_, d)| d == distribution) {
+                return Err(format!(
+                    "the machines file has no {role} machine of {}",
+                    distribution.flag()
+                ));
+            }
+        }
+        let states = expected_of(plants, library, distribution.machines_value())?;
+        expected.push((*distribution, states));
+    }
+    let mut machines = Vec::new();
+    for (list, planted) in [(planted, true), (clean, false)] {
+        for (machine, distribution) in list {
+            let Some((_, expected)) = expected.iter().find(|(d, _)| d == distribution) else {
+                return Err(format!("{machine} is of no chosen distribution"));
+            };
+            machines.push(Detected {
+                machine,
+                planted,
+                expected,
+            });
+        }
+    }
+    let by_plants = detect(out, &machines).map_err(|e| format!("by range/plants.toml: {e}"));
+    crate::expected::both(full_check(out, planted, clean), by_plants, "\n")
+}
+
 #[cfg(target_os = "linux")]
 pub mod linux {
     //! The check cases on the range.
@@ -972,7 +1013,7 @@ pub mod linux {
     use crate::agent::Agent;
     use crate::linux::admin_socket;
     use crate::tools::{
-        Ctx, Distribution, GatewaySpec, Outcome, Record, Role, head, machine_of, swap_host_key,
+        Ctx, Distribution, GatewaySpec, Outcome, Record, Role, head, swap_host_key,
     };
     use crate::with_put_back;
 
@@ -981,8 +1022,9 @@ pub mod linux {
     }
 
     /// `full-check`: `seawall check` of the planted and clean machines of the chosen
-    /// distributions exits 1, with the states of [`full_check`](super::full_check).
-    /// A second run in the text form prints its `corr` first, then the same states, and exits
+    /// distributions exits 1, with the states of [`judge_full_check`](super::judge_full_check).
+    /// It names the profile `strict`. A second run takes the default profile of the range, which must be the same.
+    /// That run is in the text form. It prints its `corr` first, then the same states, and exits
     /// with the `exit` that `status --run <corr>` gives. The case prints that text and its times,
     /// and does not check the times.
     pub fn full_check(ctx: &mut Ctx) -> Result<Outcome, String> {
@@ -1004,11 +1046,16 @@ pub mod linux {
             scope,
             record: Record::Inspect,
         })?;
-        let out = ctx.seawall(&["check"])?;
+        let library = Library::built_in().map_err(|e| e.to_string())?;
+        let path = ctx.places.tree.join("range/plants.toml");
+        let text = std::fs::read_to_string(&path)
+            .map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+        let plants = Plants::parse(&text, &library)
+            .map_err(|e| format!("range/plants.toml: {}", e.message()))?;
+        let out = ctx.seawall(&["check", "--profile", "strict"])?;
         out.expect_exit(&[1])?;
         let (planted, clean) = (borrowed(&planted), borrowed(&clean));
-        super::full_check(&out.json, &planted, &clean)?;
-        let library = Library::built_in().map_err(|e| e.to_string())?;
+        super::judge_full_check(&out.json, &plants, &library, &ctx.chosen, &planted, &clean)?;
 
         let call = ctx.seawall_text(&["check"])?;
         call.out.expect_exit(&[1])?;
@@ -1187,54 +1234,6 @@ if [ -e "$2" ]; then /usr/bin/mv -f "$2" "$1"; fi
         let out = ctx.seawall(&["check", "--target", DEBIAN_PLANTED])?;
         out.expect_exit(&[1])?;
         super::helper_fails(&out.json, DEBIAN_PLANTED, Distribution::Debian13)?;
-        Ok(Outcome::Done)
-    }
-
-    /// `detect`: `seawall check --profile strict` of the planted and the clean machine of each
-    /// chosen distribution exits 1, with the states that `range/plants.toml` gives.
-    pub fn detect(ctx: &mut Ctx) -> Result<Outcome, String> {
-        let library = Library::built_in().map_err(|e| format!("the library: {e:?}"))?;
-        let path = ctx.places.tree.join("range/plants.toml");
-        let text = std::fs::read_to_string(&path)
-            .map_err(|e| format!("cannot read {}: {e}", path.display()))?;
-        let plants = Plants::parse(&text, &library)
-            .map_err(|e| format!("range/plants.toml: {}", e.message()))?;
-        let mut expected = Vec::new();
-        for d in &ctx.chosen {
-            let name = |role: Role| {
-                machine_of(&ctx.machines, role, *d)
-                    .map(|m| m.name.clone())
-                    .ok_or_else(|| {
-                        format!("the machines file has no {role:?} machine of {}", d.flag())
-                    })
-            };
-            let states = super::expected_of(&plants, &library, d.machines_value())?;
-            expected.push((name(Role::Planted)?, name(Role::Clean)?, states));
-        }
-        let machines: Vec<super::Detected> = expected
-            .iter()
-            .flat_map(|(planted, clean, expected)| {
-                [(planted, true), (clean, false)].map(|(machine, planted)| super::Detected {
-                    machine,
-                    planted,
-                    expected,
-                })
-            })
-            .collect();
-        let host = ctx.target_host.clone();
-        let picks: Vec<(&str, &str)> = machines
-            .iter()
-            .map(|m| (m.machine, host.as_str()))
-            .collect();
-        let scope = ctx.write_scope("detect", &picks)?;
-        ctx.gateway(GatewaySpec {
-            gateway: "gateway-main",
-            scope,
-            record: Record::Inspect,
-        })?;
-        let out = ctx.seawall(&["check", "--profile", "strict"])?;
-        out.expect_exit(&[1])?;
-        super::detect(&out.json, &machines)?;
         Ok(Outcome::Done)
     }
 }
@@ -1890,6 +1889,151 @@ mod tests {
         let mut lines = good();
         lines[0]["fingerprint"] = Value::Null;
         assert!(error(lines).contains("no fingerprint"));
+    }
+
+    /// Fault: `full-check` passes an answer that breaks a rule of `range/plants.toml`. Each answer here is wrong in one
+    /// rule of [`detect`]. The call that the case makes must refuse it, and name that rule.
+    #[test]
+    fn full_check_refuses_what_the_plants_refuse() {
+        let library = Library::built_in().unwrap();
+        let text = include_str!("../../../range/plants.toml");
+        let plants = Plants::parse(text, &library).unwrap();
+        let (debian, ubuntu) = (Distribution::Debian13, Distribution::Ubuntu2404);
+        let chosen = [debian, ubuntu];
+        let planted = [("debian-planted", debian), ("ubuntu-planted", ubuntu)];
+        let clean = [("debian-clean", debian), ("ubuntu-clean", ubuntu)];
+        let judge = |out: &Value, plants: &Plants| {
+            judge_full_check(out, plants, &library, &chosen, &planted, &clean)
+        };
+        let good = || full(&planted.map(|(m, _)| m), &clean.map(|(m, _)| m));
+        assert_eq!(judge(&response(good()), &plants), Ok(()));
+
+        let key = |lines: &[Value], target: &str, check: &str| {
+            let mut all = lines.iter();
+            all.position(|l| l["target"] == target && l["check"] == check)
+                .unwrap()
+        };
+        let refused = |rule: &str, edit: &dyn Fn(&mut Vec<Value>)| {
+            let mut lines = good();
+            edit(&mut lines);
+            let error = judge(&response(lines), &plants).unwrap_err();
+            let (_, by_plants) = error
+                .split_once("by range/plants.toml: ")
+                .unwrap_or_else(|| panic!("{rule}: only the lists of the file refuse it: {error}"));
+            assert!(by_plants.contains(rule), "{rule}: {error}");
+        };
+        // A planted check that is no finding. The three of the fix cases too, in each state and on each machine.
+        for r in &crate::fixes::REVERSIBLE {
+            for (machine, _) in planted {
+                for state in ["clean", "check_failed", "not_checked"] {
+                    refused(&format!("{machine} {} is", r.check), &|lines| {
+                        let at = key(lines, machine, r.check);
+                        lines[at]["state"] = json!(state);
+                    });
+                }
+                refused(&format!("no line for {machine} {}", r.check), &|lines| {
+                    lines.remove(key(lines, machine, r.check));
+                });
+            }
+        }
+        refused("ubuntu-clean ssh-password-login is", &|lines| {
+            let at = key(lines, "ubuntu-clean", "ssh-password-login");
+            lines[at]["state"] = json!("finding");
+        });
+        refused("read_failed", &|lines| {
+            lines[1]["reason"] = json!("read_failed")
+        });
+        refused("no line for ubuntu-clean time-synchronised", &|lines| {
+            lines.pop();
+        });
+        // Also for a check that the range does not plant.
+        refused(
+            &format!("no line for debian-clean {}", NOT_PLANTED[0]),
+            &|lines| {
+                lines.remove(key(lines, "debian-clean", NOT_PLANTED[0]));
+            },
+        );
+        refused("a second line", &|lines| lines.push(lines[0].clone()));
+        refused("new-check, which has no plant", &|lines| {
+            lines.push(line("debian-clean", "new-check", "clean", None));
+        });
+        refused("an unexpected line", &|lines| {
+            lines.push(line("debian-default", CHECKS[0], "clean", None));
+        });
+        refused("an unexpected line", &|lines| {
+            lines[0]["check"] = Value::Null
+        });
+        refused("no fingerprint", &|lines| {
+            lines[0]["fingerprint"] = Value::Null
+        });
+        for (key, value) in [("ok", json!(false)), ("fingerprint", Value::Null)] {
+            let mut out = response(good());
+            out[key] = value;
+            let error = judge(&out, &plants).unwrap_err();
+            assert!(error.contains("by range/plants.toml: "), "{key}: {error}");
+        }
+
+        // The message names a requirement that is not met.
+        let expected = committed("debian 13");
+        let mut pairs = expected.requires.iter();
+        let (check, requirement) = pairs
+            .find_map(|(check, all)| Some((check, all.first()?)))
+            .unwrap();
+        let hint = format!("its requirement {requirement} is not clean");
+        refused(&hint, &|lines| {
+            let at = key(lines, "debian-planted", requirement);
+            lines[at]["state"] = json!("finding");
+            let at = key(lines, "debian-planted", check);
+            lines[at]["state"] = json!("not_checked");
+            lines[at]["reason"] = json!("requirement_not_met");
+        });
+
+        // The lists of this file decide too. The plants say nothing about the state of a check that only a variant plants.
+        let mut lines = good();
+        let at = key(&lines, "debian-planted", VARIANT_ONLY[0]);
+        lines[at]["state"] = json!("finding");
+        let error = judge(&response(lines), &plants).unwrap_err();
+        assert!(!error.contains("by range/plants.toml"), "{error}");
+
+        // The file of the plants decides too, and not only the lists of this file.
+        let mut fewer = String::new();
+        for entry in text.split_inclusive("\n[[plant]]\n") {
+            if !entry.starts_with("check = \"ssh-password-login\"\n") {
+                fewer.push_str(entry);
+            }
+        }
+        assert_ne!(fewer, text);
+        let fewer = Plants::parse(&fewer, &library).unwrap();
+        let error = judge(&response(good()), &fewer).unwrap_err();
+        assert!(
+            error.contains("ssh-password-login, which has no plant"),
+            "{error}"
+        );
+
+        // Every chosen distribution has a machine of each role.
+        let ubuntu_only = [clean[1]];
+        for (planted, clean, want) in [
+            (
+                &planted[..],
+                &ubuntu_only[..],
+                "no clean machine of debian-13",
+            ),
+            (
+                &planted[..1],
+                &clean[..],
+                "no planted machine of ubuntu-24.04",
+            ),
+        ] {
+            let error = judge_full_check(
+                &response(good()),
+                &plants,
+                &library,
+                &chosen,
+                planted,
+                clean,
+            );
+            assert!(error.unwrap_err().contains(want), "{want}");
+        }
     }
 
     #[test]

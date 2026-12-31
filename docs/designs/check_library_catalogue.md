@@ -16,7 +16,7 @@ The owner's target is about 280 checks. This catalogue has 342: 226 with a rever
 *   **Profiles.** `baseline, strict` or `strict`, by the core document's membership rule.
 *   **Fix.** The step type and its table key, or "Advice only" and the reason that no reversible step is safe.
 *   **STIG.** The rule ids of the DISA Canonical Ubuntu 24.04 LTS STIG, V1R7, that the check serves.
-*   **Range.** What the `planted` machines of the range plant and what the `clean` machines hold, for the range test's `detect` case. `not_on_range` names a check that the range cannot plant without breaking the image or the network.
+*   **Range.** What the `planted` machines of the range plant and what the `clean` machines hold, for the range test's `full-check` case. `not_on_range` names a check that the range cannot plant without breaking the image or the network.
 
 ## Sources
 

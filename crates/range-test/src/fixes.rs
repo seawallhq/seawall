@@ -1,4 +1,4 @@
-//! The fix cases: `check`, `fix-closes`, `reverse`, `decline`, `health-fails`, `guard-reverse`,
+//! The fix cases: `fix-closes`, `reverse`, `decline`, `health-fails`, `guard-reverse`,
 //! `firewall-persist`, `firewall-reads`, the three cases of [`Reloads`], `state-kinds` and `by-hand`.
 //! They plan, approve and reverse the fixes of the three checks of [`REVERSIBLE`] on the planted machines, through the gateway and the executor of the tree, and
 //! read each fact as `seawall-read` over SSH, as the tool sees it. The assertions on the JSON and
@@ -998,6 +998,9 @@ pub mod linux {
     };
     use crate::agent::{Agent, Exec};
     use crate::console;
+    use crate::expected::ToTime;
+    use crate::expected::linux::timed_check;
+    use crate::inspect::runs_on_debian_planted;
     use crate::linux::{
         Output, Session, admin_socket, approver_key, inspect, load_key, read_scope,
     };
@@ -1115,31 +1118,16 @@ pub mod linux {
         Ok(out.json)
     }
 
-    /// `check`: `seawall check` of the planted machines gives `finding` for each reversible check.
-    pub fn check(ctx: &mut Ctx) -> Result<Outcome, String> {
-        let spec = fix_spec(ctx, "gateway-main")?;
-        ctx.gateway(spec)?;
-        let out = ctx.seawall(&["check"])?;
-        out.expect_exit(&[1])?;
-        crate::inspect::has_fingerprint(&out.json)?;
-        for (machine, _) in planted(ctx) {
-            for r in &REVERSIBLE {
-                let state = line_state(&out.json, &machine, r.check)?;
-                if state != "finding" {
-                    return Err(format!("{machine} {} is {state}, not finding", r.check));
-                }
-            }
-        }
-        Ok(Outcome::Done)
-    }
-
     /// `fix-closes`: for each reversible check and planted machine, `fix plan` and `fix approve`
     /// end `applied`, and `seawall check --target` gives `clean` for that check. The plans stay
-    /// applied for `reverse`.
+    /// applied for `reverse`. The first of these checks on `debian-planted` is also the timed one
+    /// ([`timed_check`]), when Debian 13 is a chosen distribution. `fix plan` refuses a check that is no
+    /// finding, so the case fails when a planted machine lacks one of the three findings.
     pub async fn fix_closes(ctx: &mut Ctx) -> Result<Outcome, String> {
         let spec = fix_spec(ctx, "gateway-main")?;
         ctx.gateway(spec)?;
         let reader = Reader::new(ctx)?;
+        let mut to_time = ToTime(runs_on_debian_planted(&ctx.machines, &ctx.chosen)?);
         for (machine, _) in planted(ctx) {
             for r in &REVERSIBLE {
                 let prior = reader.fact(&machine, r.check).await?;
@@ -1148,10 +1136,15 @@ pub mod linux {
                 ended(&out, &plan_id, "applied")?;
                 ctx.applied
                     .insert((machine.clone(), r.check.to_string()), (plan_id, prior));
-                // The other checks can still give findings, so the check exits 0 or 1.
-                let out = ctx.seawall(&["check", "--target", &machine])?;
-                out.expect_exit(&[0, 1])?;
-                let state = line_state(&out.json, &machine, r.check)?;
+                let out = if to_time.takes(&machine) {
+                    timed_check(ctx).await?
+                } else {
+                    // The other checks can still give findings, so the check exits 0 or 1.
+                    let out = ctx.seawall(&["check", "--target", &machine])?;
+                    out.expect_exit(&[0, 1])?;
+                    out.json
+                };
+                let state = line_state(&out, &machine, r.check)?;
                 if state != "clean" {
                     return Err(format!(
                         "{machine} {} is {state} after its fix, not clean",
@@ -1160,7 +1153,7 @@ pub mod linux {
                 }
             }
         }
-        Ok(Outcome::Done)
+        to_time.is_over().map(|()| Outcome::Done)
     }
 
     /// `reverse`: `fix reverse` of each plan of `fix-closes` ends `reversed`, the fact equals its
@@ -2909,6 +2902,9 @@ mod tests {
         let out = json!({"ok": true, "plan": {"check": "management-port-public", "plan_id": "p-1"}, "fingerprint": FP});
         assert_eq!(plan_id_of(&out, "management-port-public").unwrap(), "p-1");
         assert!(plan_id_of(&out, "ssh-password-login").is_err());
+        // Fault: `fix-closes` goes on although the planted machine has no finding to close.
+        let clean = json!({"ok": false, "error": "not_a_finding", "lines": [{"target": "a", "check": "management-port-public", "state": "clean"}], "fingerprint": FP});
+        assert!(plan_id_of(&clean, "management-port-public").is_err());
         let mut bad = out.clone();
         bad["plan"]["plan_id"] = json!("1-p");
         assert!(plan_id_of(&bad, "management-port-public").is_err());

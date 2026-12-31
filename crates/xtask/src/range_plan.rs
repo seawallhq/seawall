@@ -57,7 +57,8 @@ const ONE_PART: [(&str, &str); 2] = [("range-test", "domain"), ("range-test", "s
 
 /// The programs of each part. The part runs for a change of one of them, or of a crate that one ships.
 const PROGRAMS: [(&str, &[&str]); 5] = [
-    // Only this case compiles it. The programs of the other parts pick this part too.
+    // No case of a leg uses it. `scripts/check-integration.sh` compiles it in one leg with the case, which every part
+    // with a program picks.
     (BUILD, &["copy-fetch"]),
     (GATEWAY, &["gateway", "executor", "cli", "record-trace"]),
     (SETUP, &["setup"]),
@@ -485,14 +486,18 @@ mod tests {
             assert!(names.contains("xtask"), "{script}: {names:?}");
             for name in names {
                 // What builds a machine serves every part.
-                let part = if script == "range/up.sh" {
-                    RESTARTS
-                } else {
-                    GATEWAY
+                let part = match (script, name) {
+                    ("range/up.sh", _) => RESTARTS,
+                    // Built in a leg that has the case build.
+                    (_, "copy-fetch") => BUILD,
+                    _ => GATEWAY,
                 };
                 needs(script, part, &source(name));
             }
         }
+        // Fault: no leg of a pull request compiles the package shelf for a release any more.
+        let script = read("scripts/check-integration.sh");
+        assert!(script.contains("cargo build --locked --release -p copy-fetch"));
 
         // The rows of `READS`, which its own test keeps right.
         let mut unruled = Vec::new();

@@ -7,7 +7,7 @@
 //! keys of the run folder. The fix cases and `refused-forced` read each fact and `pending` as
 //! `seawall-read` over SSH, and `guard-reverse`, the firewall cases,
 //! `state-kinds` and `by-hand` apply their steps as `seawall-write`. Only `helper-checksum`, `signed-plans`,
-//! `hardware-keys-only`, `one-call`, `time`, the firewall cases, `state-kinds`,
+//! `hardware-keys-only`, `default-expected`, `fix-closes`, the firewall cases, `state-kinds`,
 //! `by-hand`, `decline`, `check-service`, `validation`, `setup`, `feed-service` and the three cases of [`way_in`] use the admin channel,
 //! the QEMU guest agent of [`agent`].
 //! `helper-checksum` changes the helper of a clean machine through it and puts the first file back. The next
@@ -20,11 +20,10 @@
 //! `firewall-persist` does. `decline` runs them through it too. After a failed case, the program also reads the state of the apt jobs of the
 //! default machines through that channel. The cases, in the order of [`CASES`]:
 //!
-//! *   `build`, then the check cases `full-check`, `clean-target`, `host-key`, `helper-checksum`,
-//!     `helper-fails` and `detect` ([`inspect`]).
-//! *   `default-expected` and `one-call` on the default machines, and `time` on the planted Debian
-//!     machine ([`expected`]).
-//! *   The fix cases `check`, `fix-closes`, `reverse`, `decline`, `health-fails`,
+//! *   `build`, then the check cases `full-check`, `clean-target`, `host-key`, `helper-checksum` and
+//!     `helper-fails` ([`inspect`]).
+//! *   `default-expected` on the default machines ([`expected`]).
+//! *   The fix cases `fix-closes`, `reverse`, `decline`, `health-fails`,
 //!     `guard-reverse`, `firewall-persist`, `firewall-reads`, `firewall-reload-idle`,
 //!     `firewall-reload-busy`, `firewall-load-tables`, `state-kinds` and `by-hand` ([`fixes`]).
 //! *   `way-in`, `way-in-cut` and `way-in-old`: the sockets of the way in, a connection that breaks,
@@ -128,18 +127,14 @@ use tools::{Distribution, Role};
 mod cases;
 
 /// The cases of the program, in the order that a run without `--case` runs them.
-const CASES: [&str; 34] = [
+const CASES: [&str; 30] = [
     "build",
     "full-check",
     "clean-target",
     "host-key",
     "helper-checksum",
     "helper-fails",
-    "detect",
     "default-expected",
-    "one-call",
-    "time",
-    "check",
     "fix-closes",
     "reverse",
     "decline",
@@ -170,17 +165,13 @@ const CASES: [&str; 34] = [
 const BY_NAME_ONLY: [&str; 1] = ["validation"];
 
 /// The cases that use a gateway of the build, so that `--case` runs `build` first.
-const GATEWAY_CASES: [&str; 15] = [
+const GATEWAY_CASES: [&str; 11] = [
     "full-check",
     "clean-target",
     "host-key",
     "helper-checksum",
     "helper-fails",
-    "detect",
     "default-expected",
-    "one-call",
-    "time",
-    "check",
     "fix-closes",
     "reverse",
     "decline",
@@ -191,7 +182,7 @@ const GATEWAY_CASES: [&str; 15] = [
 /// The cases that `--case <case>` runs before the case itself, in order.
 fn needs(case: &str) -> &'static [&'static str] {
     match case {
-        "reverse" => &["build", "check", "fix-closes"],
+        "reverse" => &["build", "fix-closes"],
         "copy-shelf" | "setup" | "feed-service" => &["build"],
         c if GATEWAY_CASES.contains(&c) => &["build"],
         _ => &[],
@@ -2067,11 +2058,7 @@ mod linux {
             "host-key" => inspect::linux::host_key(ctx),
             "helper-checksum" => inspect::linux::helper_checksum(ctx).await,
             "helper-fails" => inspect::linux::helper_fails(ctx),
-            "detect" => inspect::linux::detect(ctx),
-            "default-expected" => exp::linux::default_expected(ctx),
-            "one-call" => exp::linux::one_call(ctx).await,
-            "time" => exp::linux::time(ctx).await,
-            "check" => fixes::linux::check(ctx),
+            "default-expected" => exp::linux::default_expected(ctx).await,
             "fix-closes" => fixes::linux::fix_closes(ctx).await,
             "reverse" => fixes::linux::reverse(ctx).await,
             "decline" => fixes::linux::decline(ctx).await,
@@ -2322,7 +2309,7 @@ mod tests {
     fn the_form_of_a_call() {
         let form = |args: &[&str]| form(&args.iter().map(ToString::to_string).collect::<Vec<_>>());
         assert_eq!(form(&[]), Form::Machines);
-        assert_eq!(form(&["--run", "/r", "--case", "check"]), Form::Machines);
+        assert_eq!(form(&["--run", "/r", "--case", "setup"]), Form::Machines);
         assert_eq!(form(&["--run", "--suite"]), Form::Machines);
         assert_eq!(form(&["--run", "/r", "--suite", "domain"]), Form::Domain);
         assert_eq!(
@@ -2411,9 +2398,9 @@ mod tests {
         assert_eq!(ok.cases, CASES);
         assert_eq!(ok.built, Some(PathBuf::from("/b")));
         let ok = parse_args(&strings(&[
-            "--run", "/r", "--case", "check", "--built", "/b",
+            "--run", "/r", "--case", "host-key", "--built", "/b",
         ]));
-        assert_eq!(ok.unwrap().cases, ["build", "check"]);
+        assert_eq!(ok.unwrap().cases, ["build", "host-key"]);
         // In the order of the program, whatever the order of the list is, with every other case named.
         let some = "--run /r --built /b --cases way-in,setup,build";
         let ok = parse_args(&strings(&some.split(' ').collect::<Vec<_>>())).unwrap();
@@ -2612,6 +2599,33 @@ mod tests {
                 .any(uses)
     }
 
+    /// Fault: a case loses a check that it makes beside its own. The cases are Linux only, so this reads their text.
+    #[test]
+    fn a_case_makes_the_checks_that_it_holds() {
+        let functions = functions();
+        for (file, name, call) in [
+            ("inspect", "full_check", "judge_full_check("),
+            ("expected", "default_expected", "with_calls("),
+            ("expected", "default_expected", "made_one_call("),
+            ("expected", "made_one_call", "connections("),
+            ("expected", "made_one_call", "one_call("),
+            ("expected", "made_one_call", "call_is_logged("),
+            ("fixes", "fix_closes", "takes("),
+            ("fixes", "fix_closes", "timed_check("),
+            ("fixes", "fix_closes", "is_over("),
+            ("expected", "timed_check", "count_calls("),
+            ("expected", "timed_check", "time("),
+        ] {
+            // The first line of a function has its own name, which is no call.
+            assert_ne!(call.trim_end_matches('('), name);
+            let mut of_case = functions
+                .iter()
+                .filter(|f| f.file == file && f.name == name);
+            let made = of_case.any(|f| f.uses.iter().any(|u| u == call));
+            assert!(made, "{file}: {name} makes no call of {call}");
+        }
+    }
+
     /// Every case that a run without `--case` runs, sorted.
     fn every_case() -> Vec<&'static str> {
         let mut cases: Vec<&str> = CASES
@@ -2631,7 +2645,7 @@ mod tests {
         let functions = functions();
         for case in [
             "full-check",
-            "one-call",
+            "default-expected",
             "way-in",
             "check-service",
             "feed-service",
@@ -2782,8 +2796,8 @@ mod tests {
             assert_eq!(failure, want);
         }
         let skipped = vec![Ok(tools::Outcome::Skip("no machine".to_string()))];
-        let want = (vec!["skip time: no machine".to_string()], None);
-        assert_eq!(verdicts(&["time"], skipped), want);
+        let want = (vec!["skip helper-fails: no machine".to_string()], None);
+        assert_eq!(verdicts(&["helper-fails"], skipped), want);
     }
 
     #[test]
@@ -2825,11 +2839,7 @@ mod tests {
                 "host-key",
                 "helper-checksum",
                 "helper-fails",
-                "detect",
                 "default-expected",
-                "one-call",
-                "time",
-                "check",
                 "fix-closes",
                 "reverse",
                 "decline",
@@ -2881,10 +2891,7 @@ mod tests {
         assert_eq!(cases_of("validation"), ["build", "validation"]);
         // A passing run of `--case fix-closes` leaves no fix applied.
         assert_eq!(cases_of("fix-closes"), ["build", "fix-closes", "reverse"]);
-        assert_eq!(
-            cases_of("reverse"),
-            ["build", "check", "fix-closes", "reverse"]
-        );
+        assert_eq!(cases_of("reverse"), ["build", "fix-closes", "reverse"]);
         for case in [
             "guard-reverse",
             "firewall-persist",
@@ -2917,8 +2924,8 @@ mod tests {
         // `signed-plans` needs `guest` unlocked, which the fix cases leave so.
         let at = |name: &str| CASES.iter().position(|c| *c == name).unwrap();
         assert!(at("health-fails") < at("signed-plans") && at("reverse") < at("signed-plans"));
-        // `detect` and `time` need the planted machines as provisioned, before a fix case.
-        assert!(at("detect") < at("check") && at("time") < at("check"));
+        // `full-check` and `helper-fails` need the planted machines as provisioned, before a fix case.
+        assert!(at("full-check") < at("fix-closes") && at("helper-fails") < at("fix-closes"));
     }
 
     #[test]

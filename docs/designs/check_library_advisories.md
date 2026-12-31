@@ -570,7 +570,7 @@ Every item but the range is built, and of the range only the case `feed-service`
 *   Range, in `seawall-range-test`:
     *   `feed-service`, which is built: on the `clean` machine of each distribution, the packaged download with every limit of its unit, the read by the gateway, a failed run, the timer, the offline commands of docs/install.md and one run on the real feeds. The result of that last run is printed and fails nothing, because a public server decides it.
     *   `packages`: `seawall-library advisories-fixture`, which is built, writes the fixture generation to `<run>/feed`. Each case starts the range gateway with a scratch configuration whose `[advisories]` table has `feed_dir = "<run>/feed"` and a fresh `--advisories-dir`. The planted packages are results with their advisory ids on both distributions, and `clean` on the `clean` machines. `--data-time` eight days back gives `advisory_data_stale`, and `--empty` gives `no_advisory_data`. The planted machine boots `boot_kernel_old` of its image table through the `boot_kernel` plant and gives `kernel-reboot-pending` and a `running` result. `security-source-missing` and `package-state-incomplete` have plants. `ubuntu-pro-fix-available` is `not_on_range` and has an index fixture in `advisory_checks_tests.rs`.
-    *   `detect` and `default-expected` cover the five package checks, with the fixture generation.
+    *   `full-check` and `default-expected` cover the five package checks, with the fixture generation.
     *   The ported cases `full-check`, `clean-target` and `helper-fails` of the check range test run with the fixture generation, and expect the new results of `package-below-fixed`. `helper-fails` keeps the `dpkg-unreadable` variant.
     *   `plant_tests.rs` evaluates an evaluator check on its plant's `values` with an index of the same fixture data from `range/machines.toml`. The code of the fixture is private to the program `seawall-library`, so the change that adds this test first moves the function to a crate that both can use.
     *   The drift job uses no advisory data, as every range case today, so its expectations do not change with the day's advisories. Once the range cases read the fixture generation, the drift job reads it too (not built yet).
@@ -660,5 +660,5 @@ Not built yet:
 ### Verification Plan
 
 *   **`scripts/check.sh`**: the steps `test` (the tests of "Testing" with the rest of `cargo test --workspace --locked`) and `deny` (`cargo deny check` on the new dependencies).
-*   **Range**: `feed-service`, `packages`, `detect`, `default-expected` and the ported cases of `seawall-range-test`.
+*   **Range**: `feed-service`, `packages`, `full-check`, `default-expected` and the ported cases of `seawall-range-test`.
 *   **Weekly**: `advisory-feeds.yml`, on the live feeds.

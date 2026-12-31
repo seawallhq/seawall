@@ -2681,6 +2681,7 @@ The catalogue holds the row of each check.
     It runs `range/up.sh --drift`, which boots the newest daily build of each cloud image with the current distribution archive as the `default` machines only, and `seawall-range-test --case default-expected`.
     A daily build shows a change before a release build has it.
     The case compares every machine before it fails, so a difference on one release does not hide those of the others.
+    The case also fails when a check run does not make exactly one call of the helper with its two journal lines, or when the admin channel fails.
     A difference or another failure fails the job, and on `main` the job `issue` then opens or updates one GitHub issue titled "Distribution drift" that names the checks, so a maintainer is notified.
     The job `issue` has `contents: read` and `issues: write`, and runs only `scripts/drift.sh` of its own checkout, so the job that boots downloaded images has no write token.
     The advisory feed workflow has the same two parts ([check_library_advisories.md](check_library_advisories.md), "Testing"), and both share the issue function of `scripts/lib/issue.sh`.
@@ -2757,7 +2758,7 @@ A read is complete or failed, and partial only when the helper cuts the entry of
     It also runs every check with `retest = "always"` on every target, in the same pass.
     A re-test is a run with the action `retest`: it has a `corr`, one batch per target, a deadline per target and results in pages.
     It can go beside a run of `check`.
-*   **Time and load.** A full `strict` run of one range target without `scan` takes at most 120 seconds and makes one connection to `seawall-check.socket`, as the range case `time` checks.
+*   **Time and load.** A full `strict` run of one range target without `scan` takes at most 120 seconds and makes one connection to `seawall-check.socket`, as the range case `fix-closes` checks.
 
 ### Exit codes
 
@@ -2964,7 +2965,7 @@ The Rust test `seawall-range-test --run <run folder> [--distribution <d>] [--cas
 [crates/range-test/README.md](../../crates/range-test/README.md) gives each case.
 It talks to the gateway and the command line that it builds from the tree.
 The fix cases and `refused-forced` read each fact and `pending` through the helper's `inspect` as `seawall-read` over SSH, as the tool sees it, and `guard-reverse`, `firewall-persist`, `firewall-reads`, `firewall-reload-idle`, `firewall-reload-busy`, `firewall-load-tables`, `state-kinds` and `by-hand` apply their steps as `seawall-write` over SSH.
-Only `helper-checksum`, `signed-plans`, `hardware-keys-only`, `one-call`, `time`, `firewall-persist`, `firewall-reads`, `firewall-reload-idle`, `firewall-reload-busy`, `firewall-load-tables`, `state-kinds`, `by-hand`, `decline`, `way-in`, `way-in-cut`, `way-in-old`, `check-service`, `validation`, `setup` and `feed-service` use the admin channel of "Range formats", which exists only on range machines.
+Only `helper-checksum`, `signed-plans`, `hardware-keys-only`, `default-expected`, `fix-closes`, `firewall-persist`, `firewall-reads`, `firewall-reload-idle`, `firewall-reload-busy`, `firewall-load-tables`, `state-kinds`, `by-hand`, `decline`, `way-in`, `way-in-cut`, `way-in-old`, `check-service`, `validation`, `setup` and `feed-service` use the admin channel of "Range formats", which exists only on range machines.
 `helper-checksum` changes the helper of its machine through it and puts the first file back.
 The next four and `state-kinds` read machine state through it, `hardware-keys-only` also changes the approvers file through it, `firewall-persist` reboots its machines and runs `systemctl` through it, `firewall-reads` replaces its table through it, and `firewall-reload-idle`, `firewall-reload-busy`, `firewall-load-tables`, the three cases of the way in and `check-service` run their scripts through it.
 `by-hand` runs the printed commands through it, and reads and reboots its machines through it.
@@ -2979,11 +2980,10 @@ After a failed case, the program also reads the state of the apt jobs of the `de
 | `signed-plans` | On `debian-planted`: a plan signed with the range's test approver key applies. An unsigned plan, a plan with changed arguments, a plan past its `not-after`, the same signed plan sent again after its reverse, a plan signed by a key that is not enrolled, and a plan for another target's host key are each refused with exit 64 and their reason, and the SHA-256, mode, owner and inode of the step's object are unchanged | built |
 | `hardware-keys-only` | On the machine of `signed-plans`, with the line `hardware-keys-only` and an emulated hardware key in the approvers file: a plan signed by the range's key file is refused with `key_unknown`, and with `approvers_file_invalid` when the file also lists that key. A plan signed by the emulated hardware key applies and reverses. The case puts the first approvers file back | built |
 | The cases of the former check and fix range tests | As in "Verification Plan" of [docs/designs/seawall.md](seawall.md), with signed approvals: each fix approval and each direct guarded `apply` is signed with the range's approver key. A fix approval goes through `fix export` and `fix approve --signatures`, because the range has no terminal and its key has no passphrase | built |
-| `default-expected` | Every check on each `default` machine has its expected state | built |
-| `one-call` | One check of a `default` machine makes exactly one connection to `seawall-check.socket`, and its journal gets the `call` line and the `exit` line of that call | built |
-| `detect` | Every check that does not read `scan` is `finding` on the `planted` machine and `clean` on the `clean` machine of each distribution it lists, with the expected states from `range/plants.toml`. A check that `range/plants.toml` marks `not_on_range` has one line in any state | built |
-| `detect` on the variants | Each check that a variant plants has the expected state of the variant | not built yet |
-| `time` | A full `strict` run of `debian-planted` without `scan` takes at most 120 seconds and makes exactly one connection to `seawall-check.socket`. While no check of the library reads `scan`, the case runs the whole profile | built |
+| `default-expected` | Every check on each `default` machine has its expected state. The check run makes exactly one connection to `seawall-check.socket`, and the journal of the machine gets the `call` line and the `exit` line of that call | built |
+| `full-check` | Every check that does not read `scan` is `finding` on the `planted` machine and `clean` on the `clean` machine of each distribution it lists, with the expected states from `range/plants.toml`. A check that `range/plants.toml` marks `not_on_range` has one line in any state | built |
+| `full-check` on the variants | Each check that a variant plants has the expected state of the variant | not built yet |
+| `fix-closes`, the timed check | A full `strict` run of `debian-planted` without `scan`, after the first fix of the machine, takes at most 120 seconds and makes exactly one connection to `seawall-check.socket`. While no check of the library reads `scan`, the case runs the whole profile | built |
 | `scan` | The planted setuid, world-writable, sticky, unowned and `DynamicUser` files give the right classes. 200000 planted files under `/srv` give `complete` within 240 seconds. An excluded path is not walked | not built yet |
 | `fix-<step type>` | For every step type, the base design's three included: the fix closes the finding. The reverse restores the fact and the SHA-256, mode, owner and inode of every object. A forced failure of each health type reverses it | not built yet |
 | `guard-reboot` | A signed `sysctl_set` of a `net.` key and a signed `firewall_default_drop` without the tool's port, each followed by a reboot inside the guard delay: after the boot, the change is reversed and the tool's port answers | not built yet |
@@ -3064,7 +3064,7 @@ Ubuntu 26.04 LTS adds three machines.
     The header of the expectations file lists these differences from the stock image.
     `clean` and `planted`: the base design's provisioning, then the plant script.
     The half-installed `seawall-range-broken` entry is on `debian-planted`, after its plant script, so a clean machine stays clean for the package checks.
-*   **The admin channel.** The cases `signed-plans`, `hardware-keys-only`, `one-call`, `time` and `state-kinds` of `seawall-range-test` read machine state through the QEMU guest agent, so the SSH and sudo fixes cannot cut them off and the machines carry no extra account or sudo rule.
+*   **The admin channel.** The cases `signed-plans`, `hardware-keys-only`, `default-expected`, `fix-closes` and `state-kinds` of `seawall-range-test` read machine state through the QEMU guest agent, so the SSH and sudo fixes cannot cut them off and the machines carry no extra account or sudo rule.
     `hardware-keys-only` also changes the approvers file through it.
     `helper-checksum` changes the helper of a clean machine through it and puts the first file back.
     The cases `firewall-reload-idle`, `firewall-reload-busy`, `firewall-load-tables`, `way-in`, `way-in-cut`, `way-in-old` and `check-service` run their scripts through it.

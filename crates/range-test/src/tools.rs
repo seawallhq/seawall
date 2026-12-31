@@ -824,7 +824,10 @@ impl Bins {
     /// The end of a build: each of the programs is there, and the two gateways differ.
     pub fn checked(self, programs: Programs) -> Result<Bins, String> {
         let [main, changed] = GATEWAYS.map(|name| self.gateway(name));
-        let mut want = vec![self.copy_fetch()];
+        let mut want = Vec::new();
+        if programs.copy {
+            want.push(self.copy_fetch());
+        }
         if programs.host {
             want.extend([
                 self.seawall(),
@@ -883,8 +886,8 @@ impl Bins {
     }
 }
 
-/// The programs that a build makes. The program of `copy-shelf` is in each build, because no case of the integration
-/// check uses it, and so its build is all that a change of it gets.
+/// The programs that a build makes. No case of the integration check uses the program of `copy-shelf`, so
+/// `scripts/check-integration.sh` compiles it in one leg of a pull request itself.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Programs {
     /// The command line, the executor and the two gateways, which run on the range host.
@@ -893,6 +896,8 @@ pub struct Programs {
     pub setup: bool,
     /// The feed program and the static gateway of `feed-service`.
     pub feed: bool,
+    /// The package shelf of `copy-shelf`.
+    pub copy: bool,
 }
 
 impl Programs {
@@ -902,14 +907,16 @@ impl Programs {
             host: cases.iter().any(|c| crate::GATEWAY_CASES.contains(c)),
             setup: cases.contains(&"setup"),
             feed: cases.contains(&"feed-service"),
+            copy: cases.contains(&"copy-shelf"),
         };
-        if programs.host || programs.setup || programs.feed {
+        if programs.host || programs.setup || programs.feed || programs.copy {
             return programs;
         }
         Programs {
             host: true,
             setup: true,
             feed: true,
+            copy: true,
         }
     }
 }
@@ -1002,7 +1009,7 @@ fn copy_skips(tree: &Path, folders: &[&Path]) -> Result<Vec<PathBuf>, String> {
     Ok(skip)
 }
 
-/// The case `build`: the package shelf, and of the other [`Programs`] those that the run uses: the gateway, the
+/// The case `build`: those of the [`Programs`] that the run uses: the package shelf, the gateway, the
 /// executor and the command line of the tree, the setup program, the feed program and a static gateway, and last the
 /// gateway of a copy with [`EDITS`], built in [`BuildPlaces::copies_dir`]. The programs go to `bin/` of the folder. The
 /// two gateways must differ. Each call of cargo gets the same packages in every run that has them, so a program never
@@ -1014,8 +1021,10 @@ pub fn build(places: &BuildPlaces, folder: &Path, programs: Programs) -> Result<
     let (tree, target_dir) = (&places.tree, &places.target_dir);
     let static_dir = target_dir.join(STATIC_TARGET);
     let target = Some(STATIC_TARGET);
-    cargo_build(places, tree, target_dir, &["copy-fetch"], None)?;
-    copy_out(target_dir, "seawall-copy-fetch", &bins.copy_fetch())?;
+    if programs.copy {
+        cargo_build(places, tree, target_dir, &["copy-fetch"], None)?;
+        copy_out(target_dir, "seawall-copy-fetch", &bins.copy_fetch())?;
+    }
     if programs.setup {
         // A build of its own, so that the setup program gets no feature of a crate that only the gateway asks for.
         cargo_build(places, tree, target_dir, &["setup"], target)?;
@@ -1074,7 +1083,7 @@ pub struct GatewaySpec {
 /// The two records of a run.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Record {
-    /// The check cases, `default-expected`, `one-call` and `time`: installation `test-inspect`.
+    /// The check cases and `default-expected`: installation `test-inspect`.
     Inspect,
     /// The fix cases: installation `test-fixes`.
     Fixes,
@@ -1791,6 +1800,9 @@ mod tests {
             std::fs::write(dir.join("bin").join(program), program).unwrap();
         }
         let every = Programs::of(&[]);
+        // Faults: a run of every case, or a build for no named case, leaves a program out.
+        assert_eq!(Programs::of(&crate::CASES), every);
+        assert_eq!(Programs::of(&["build"]), every);
         let check = || Bins::of(&dir).checked(every).map(|_| ());
         assert_eq!(check(), Ok(()));
         for program in programs {
@@ -1804,6 +1816,8 @@ mod tests {
             ("setup", "seawall-fetch", "seawall-setup"),
             ("feed-service", main, "gateway-static"),
             ("full-check", "seawall-setup", "seawall-executord"),
+            ("setup", "seawall-copy-fetch", "seawall-setup"),
+            ("copy-shelf", "seawall-setup", "seawall-copy-fetch"),
         ] {
             let check = || {
                 let programs = Programs::of(&["build", "way-in", case]);

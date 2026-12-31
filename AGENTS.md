@@ -232,7 +232,7 @@ A leg `newest-...` or `newest` has Debian 13 and Ubuntu 24.04, and a leg `older-
 The rows of the table `range_legs` are the legs. To move a case to another leg, move its name there. A new case needs its name in `CASES` of `crates/range-test/src/main.rs`, in `range_parts` and in `range_legs`. These rules hold, and tests fail without them:
 
 *   Each case is in one leg. Only `build` is in several, because each leg builds the programs that its own cases use.
-*   `verify-chain` checks the records of every case with a gateway, and the step `conform` reads the calls of `signed-plans`. So all of them are in one leg. So are `check`, `fix-closes` and `reverse`.
+*   `verify-chain` checks the records of every case with a gateway, and the step `conform` reads the calls of `signed-plans`. So all of them are in one leg. So are `fix-closes` and `reverse`.
 *   A row with the word `planted` starts the planted machines only, so it has only cases that use no other. A test reads that from the source of the case, so a new case needs no more entry for it.
 *   A run has at most ten legs, with `aarch64` and `domain`, because the account has 20 jobs at the same time and `ci.yml` needs some of them.
 
@@ -276,11 +276,13 @@ The domain range is the containers of [range/domain/](range/domain/README.md), i
 *   Without the case `build`, the script builds the range test only and leaves out `--built`.
 *   When every case of the list is in a leg with the word `planted`, `range/up.sh` gets `--planted` and starts the planted machines only.
 
+`SEAWALL_INTEGRATION_COPY_FETCH=yes` adds a release build of `seawall-copy-fetch`, which no case of a leg uses. The plan gives it to the last leg with the case `build`, so a leg does not compile the program for nothing. A leg with no other case than `build` compiles every program anyway. Unset or empty, it adds nothing, and any other value is `FAIL setup`.
+
 The builds:
 
 *   The script first runs `cargo run --locked -p xtask -- helper-build`. It gives the helper to `range/up.sh` in `SEAWALL_RANGE_HELPER`, so that nothing writes `helper/SHA256SUMS` while the build of the gateway reads it.
 *   Next to `helper-build`, `range/up.sh --fetch` downloads the images of the machines that start. When it fails, the run goes on, and `range/up.sh` tries the download again. `range/up.sh` alone gets the package lists, so that their time limit counts once.
-*   When the helper is there, the release builds start in the background with the lowest priority. They do not wait for the download. `range/up.sh` does, and then starts the machines next to the builds. The builds are the range test, the programs of its case `build` that the cases use (`seawall-range-test --build <dir>/build.<token>`) and `seawall-record-trace`.
+*   When the helper is there, the release builds start in the background with the lowest priority. They do not wait for the download. `range/up.sh` does, and then starts the machines next to the builds. The builds are the range test, the programs of its case `build` that the cases use (`seawall-range-test --build <dir>/build.<token>`), `seawall-copy-fetch` in one leg and `seawall-record-trace`.
 *   The script starts the built range test itself. `cargo run` gives the program variables with which its own builds, and the next build of the range test, compile `ring` again.
 *   The output of the builds goes to `<dir>/build.<token>.log` and that of the download to `<dir>/build.<token>.fetch.log`. The script prints each when its job has ended. The token is that of the run, so no run reads or removes the builds of another.
 *   A failed `helper-build` or a failed build is `FAIL build`, and no case runs. A failed build is seen once `range/up.sh` has ended. A failed start is `FAIL up`, also when a build failed as well.
