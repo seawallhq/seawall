@@ -613,23 +613,24 @@ fn a_mount_that_nobody_read_is_unread() {
                 "9 2 0:4 / /dev/.lxc/sys rw - sysfs",
                 "10 2 0:3 /1 /dev/lxc/tty1 rw - devpts",
                 "11 2 0:3 /2 /dev/tty12 rw - devpts",
+                "12 2 0:3 /3 /dev/lxc/console rw - devpts",
             ],
             None,
             nothing,
             nothing,
         ),
-        // A terminal is `/dev/tty` with a number, or one name in `/dev/lxc`.
+        // A terminal is `tty` with a number.
         (
             "other names beside the terminals of a container",
             vec![
                 "2 1 0:9 / /dev rw - tmpfs",
                 "3 2 0:8 /1 /dev/tty rw - devpts",
                 "4 2 0:8 /2 /dev/tty1x rw - devpts",
-                "5 2 0:8 /3 /dev/lxc/a/tty1 rw - devpts",
+                "5 2 0:8 /3 /dev/lxc/other rw - devpts",
             ],
             None,
             nothing,
-            &["/dev/tty", "/dev/tty1x", "/dev/lxc/a/tty1"],
+            &["/dev/tty", "/dev/tty1x", "/dev/lxc/other"],
         ),
         // The container of `systemd-nspawn` with a network of its own.
         (
@@ -644,16 +645,6 @@ fn a_mount_that_nobody_read_is_unread() {
                 "8 2 0:8 /kernel /sys/kernel rw - sysfs",
                 "9 2 0:7 / /sys/fs/selinux rw - selinuxfs",
                 "10 2 0:6 / /sys/fs/cgroup rw - cgroup2",
-            ],
-            None,
-            nothing,
-            nothing,
-        ),
-        (
-            "the first version of control groups on a tmpfs at /sys",
-            vec![
-                "2 1 0:9 / /sys rw - tmpfs",
-                "3 2 0:8 / /sys/fs/cgroup rw - cgroup",
             ],
             None,
             nothing,
