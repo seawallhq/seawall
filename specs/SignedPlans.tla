@@ -263,4 +263,22 @@ RevokedKeyStops == ~gwBad
 \* one that the approver signed.
 OnlySignedRecipeApplies == ~otherRan
 
+-----------------------------------------------------------------------------
+\* The state that the model checker compares (VIEW in the configs, but not in
+\* the conform config). It leaves out only what no step and no invariant reads:
+\*  - gwRevoked, when both guards that read the revoked keys afresh are on.
+\*    Then Approve and Recover write it and never read it,
+\*  - msg of an idle slot. TakeLock and Claim need a slot that is not idle,
+\*    and Start writes msg before the slot leaves idle,
+\*  - which applies are in applied. Claim only adds to the set, and only
+\*    OnlyValidPlansApply reads it: the view keeps the value of the invariant.
+\*    The invariant stays false once it is false. The ok of a new apply comes
+\*    from used, not from applied.
+\* A step or an invariant that reads one of these needs it here first.
+View == <<clock, revoked,
+          IF ReadRevokedEachApprove /\ RecoveryReadsRevoked THEN {} ELSE gwRevoked,
+          signedBy, seen, gwBad, pc,
+          [s \in Slots |-> IF pc[s] = "idle" THEN Idle ELSE msg[s]],
+          lock, nonces, used, OnlyValidPlansApply, runs, otherRan>>
+
 =============================================================================

@@ -570,7 +570,7 @@ fi
 
 # The shell tests that take longest, the longest first. They start first, so that none of them runs alone at the end. A
 # test that is not in this list starts after them. scripts/tests/test_check_parallel.sh checks that each name exists.
-slow_tests="test_range_prepared test_record_conform test_merge_carry test_check_integration test_range_domain test_range_start"
+slow_tests="test_range_prepared test_record_conform test_specs_reductions test_merge_carry test_check_integration test_range_domain test_range_start"
 slow_tests+=" test_check_parallel test_gateway_sums test_merge_queue test_check_gitleaks test_merge_integration test_merge_private"
 slow_tests+=" test_rebase_clean test_merge_gate test_merge_records"
 
