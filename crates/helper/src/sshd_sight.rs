@@ -26,7 +26,8 @@ pub(crate) fn every_file(mounts: &Mounts) -> Result<(), String> {
     every_file_from(SSHD_CONFIG, mounts, &[])
 }
 
-/// [`every_file`] in the service of the SSH reader. A place in the folder that its unit hides is refused too.
+/// [`every_file`] in the service of the SSH reader. A place in the folder that its unit hides is refused too, and
+/// so is every configuration that the look cannot follow to its end.
 pub(crate) fn every_file_of_the_reader(mounts: &Mounts) -> Result<(), String> {
     every_file_from(SSHD_CONFIG, mounts, &[READER_HIDDEN])
 }
@@ -71,9 +72,14 @@ pub(crate) fn every_file_from(main: &str, mounts: &Mounts, hidden: &[&str]) -> R
             }
             let text = fsops::read_config(&path);
             seen.insert(path);
-            let Ok(text) = text else {
-                whole = false;
-                continue;
+            let text = match text {
+                Ok(text) => text,
+                // A link to nothing. The look at the pattern has judged the place that it goes to.
+                Err(e) if e.is_missing() => continue,
+                Err(_) => {
+                    whole = false;
+                    continue;
+                }
             };
             let opened = sshd::opened(&text);
             whole &= opened.whole;
@@ -90,13 +96,17 @@ pub(crate) fn every_file_from(main: &str, mounts: &Mounts, hidden: &[&str]) -> R
             patterns.extend(new.filter(|pattern| known.insert(pattern.clone())));
         }
     }
-    match mounts.idle_automount() {
-        Some(point) if !whole => Err(format!(
-            "the configuration of sshd cannot be followed to its end, and {point:?} is {}",
-            FsError::NotMounted
-        )),
-        _ => Ok(()),
+    if whole {
+        return Ok(());
     }
+    let place = match (mounts.idle_automount(), hidden) {
+        (Some(point), _) => format!("{point:?} is {}", FsError::NotMounted),
+        (None, [folder, ..]) => format!("the service hides {folder:?}"),
+        (None, []) => return Ok(()),
+    };
+    Err(format!(
+        "the configuration of sshd cannot be followed to its end, and {place}"
+    ))
 }
 
 #[cfg(test)]
@@ -178,6 +188,21 @@ mod tests {
             let why = hidden(text, &["/x"]).unwrap_err();
             assert!(why.ends_with("in a folder that the service hides"), "{why}");
             assert_eq!(hidden(text, &[]), Ok(()));
+        }
+        // Any line that the look cannot follow can go to the hidden folder.
+        for text in ["Include DIR/[^x]*.conf\n", "Include \"/x y/a.conf\"\n"] {
+            let text = text.replace("DIR", dir.to_str().unwrap());
+            let why = hidden(&text, &["/x"]).unwrap_err();
+            assert!(why.ends_with("and the service hides \"/x\""), "{why}");
+            assert_eq!(hidden(&text, &[]), Ok(()));
+        }
+        // A link to nothing has no lines. A link to the hidden folder is out of sight.
+        let link = dir.join("link.conf");
+        for (to, clean) in [("/none/a.conf", true), ("/x/a.conf", false)] {
+            std::os::unix::fs::symlink(to, &link).unwrap();
+            let text = format!("Include {}/link*\n", dir.display());
+            assert_eq!(hidden(&text, &["/x"]).is_ok(), clean, "{to}");
+            std::fs::remove_file(&link).unwrap();
         }
         // A file that includes itself.
         assert_eq!(look("Include DIR/main\n", "", "/x"), Ok(()));

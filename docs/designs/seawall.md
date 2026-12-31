@@ -551,6 +551,7 @@ seawall-read -> check.sock -> seawall-check@       user seawall-check, no capabi
     The unit names the folder and no file in it.
     To hide a file there, systemd starts an automount at `/boot` and waits for the mount.
     When the look cannot follow every line, one such automount outside `/proc` and `/sys` is enough.
+    In the service of the SSH reader, `sshd -T` then never runs, because a line can go to `/boot`.
 *   An inner call uses the frames of the way in.
     An answer with no last frame makes the fact unreadable.
     A call that reads a file or a folder gets at most 10 seconds, and every inner call ends with the 400 seconds of the batch, or with 120 seconds when a `scan` comes after its fact.

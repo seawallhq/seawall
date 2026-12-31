@@ -148,6 +148,7 @@ So `RealHost` in `src/inspect/mod.rs` and the readers in `src/reader.rs` ask `sr
 *   `src/sshd_sight.rs` looks at each `Include`, `HostKey` and `HostCertificate` line before `sshd -T` runs.
     An SSH fix takes the same look before its first write, in its service and by hand.
     In the SSH reader, a line that goes to `/boot` counts too, because its unit hides that folder.
+    So `sshd -T` does not run there when the look cannot follow every line.
 *   `fsops::glob_existing` gives `FsError::Pattern` for a pattern that `sshd` and the C library can read in two ways.
     A new read must not take that as a pattern without a match.
 *   The list of the mounts is read once for each process.

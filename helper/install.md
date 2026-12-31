@@ -710,7 +710,7 @@ These limits stay:
 
 *   `apply` does not see a mount that somebody makes over a folder of the SSH configuration while the service runs.
 *   `confirm`, `reverse` and the undo do not follow the `Include` lines, so that they can always put the earlier file back.
-*   `sshd` in the service does not find a `HostKey` file that is out of sight. When it finds no other host key, `sshd -t` fails and `apply` puts the earlier file back.
+*   `sshd` in the service does not find a `HostKey` file in a folder that the unit replaces, such as `/run`. When it finds no other host key, `sshd -t` fails and `apply` puts the earlier file back.
 *   `sshd` can wait for a server on the network. The configuration can name a folder of that server or a host name.
 
     In the service of the fix, `sshd -t` gets at most 25 seconds. The read of the setting with `sshd -T` and the files gets 25 seconds too. The undo waits at most 120 seconds for `sshd -t`. After that, the step counts as failed.
@@ -875,7 +875,7 @@ These parts behave in another way:
 
 *   For a home folder, `accounts` does not exit 1. The line of that account has `not-mounted` in place of the mode.
 *   The facts that `sshd -T` gives exit 1 when an `Include`, `HostKey` or `HostCertificate` line goes there. They also exit 1 when the server has such an automount and the helper cannot follow every line. An automount below `/proc` or `/sys` does not count.
-*   `seawall-read-ssh@.service` hides `/boot`. So these facts also exit 1 when one of these lines goes to `/boot`, with or without an automount. As root, `seawall-helper inspect` reads the file there.
+*   `seawall-read-ssh@.service` hides `/boot`. So these facts also exit 1 when one of these lines goes to `/boot`, with or without an automount. They exit 1 too when the helper cannot follow every line, for example a path in quotes with a blank in it. The reason then says that the service hides `/boot`. As root, `seawall-helper inspect` reads the file there.
 *   systemd can start an automount at `/root` or `/run/user` itself, and wait for the mount, before the helper runs. When the mount takes longer than 10 seconds, the call fails with `no answer in 10 seconds`. An automount at `/home` has no such effect.
 *   `modprobe`, `apt-config` and the other programs of `seawall-check-root@.service` can start an automount and wait for it.
 
