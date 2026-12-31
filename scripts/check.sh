@@ -494,28 +494,85 @@ else
   skip rust "no Cargo.toml yet"
 fi
 
+# check_shell_files: runs shellcheck on shell_files, in four groups at a time. It fails when a group has a finding, and
+# when shellcheck does not start or is killed. A finding in a file that another file reads with "." can show in each
+# group. shellcheck reports SC1091 for a file that is read and is not in the same call. So each group gets all of those
+# files. The option -x would also hide SC1091, but for a file outside the repository too. When the pattern below misses a
+# file, SC1091 fails the step.
+check_shell_files() {
+  local sourced size file group i logs count=0 bad=0
+  local shared=() files=() group_of=() load=(0 0 0 0) jobs=()
+  sourced=" $(grep -hoE '(source=|(^|[[:space:];&|(])(\.|source)[[:space:]]+)[^[:space:];&|)]+' "${shell_files[@]}" |
+    sed -E "s/[\"']//g; s|.*[/=[:space:]]||" | sort -u | tr '\n' ' ') "
+  # The largest file first, each to the group with the fewest bytes.
+  while read -r size file; do
+    [ "$file" != total ] || continue
+    count=$((count + 1))
+    if [[ "$sourced" == *" ${file##*/} "* ]]; then
+      shared+=("$file")
+      continue
+    fi
+    group=0
+    for i in 1 2 3; do
+      [ "${load[i]}" -ge "${load[group]}" ] || group=$i
+    done
+    load[group]=$((load[group] + size))
+    files+=("$file")
+    group_of+=("$group")
+  done < <(wc -c "${shell_files[@]}" | sort -rn)
+  if [ "$count" -ne "${#shell_files[@]}" ]; then
+    echo "shellcheck: $count of ${#shell_files[@]} files are in a group" >&2
+    return 1
+  fi
+  logs="$(mktemp -d "${TMPDIR:-/tmp}/check-shellcheck.XXXXXX")" || return 1
+  for group in 0 1 2 3; do
+    (
+      own=()
+      for ((i = 0; i < ${#files[@]}; i++)); do
+        [ "${group_of[i]}" != "$group" ] || own+=("${files[i]}")
+      done
+      [ "${#own[@]}" -gt 0 ] || [ "$group" = 0 ] || exit 0
+      # The + form: bash before 4.4 takes an empty array for an unset variable.
+      shellcheck ${own[@]+"${own[@]}"} ${shared[@]+"${shared[@]}"}
+    ) >"$logs/$group" 2>&1 </dev/null &
+    jobs+=("$!")
+  done
+  for group in 0 1 2 3; do
+    wait "${jobs[group]}" || bad=1
+    cat "$logs/$group"
+  done
+  rm -rf "$logs"
+  return "$bad"
+}
+
 if wants shellcheck; then
   step shellcheck
   shell_files=()
   while IFS= read -r f; do
     [ -f "$f" ] && shell_files+=("$f")
   done < <(git ls-files --cached --others --exclude-standard '*.sh' '.githooks/*')
-  if [ "${#shell_files[@]}" -gt 0 ]; then
-    shellcheck "${shell_files[@]}" || fail shellcheck
-  fi
+  [ "${#shell_files[@]}" -eq 0 ] || check_shell_files || fail shellcheck
 fi
 
 # The TLA+ specs of specs/, with the pinned everystate (docs/dependencies.md): each main config
 # must check clean and each seeded config must find its violation, as specs/suite.json lists. A tree
 # without specs/suite.json, such as the temporary repositories of the shell tests, has no specs to check.
+# They run in the pool below, beside the shell tests. pool has the order of the starts, and results that of the output.
+pool=()
+results=()
+pool_slots=4
 if [ -f specs/suite.json ] && wants specs; then
   step specs
-  specs_logs="$(mktemp -d "${TMPDIR:-/tmp}/check-specs.XXXXXX")" || fail specs
-  everystate test --no-history --format human --out "$specs_logs" specs/suite.json
-  specs_rc=$?
-  rm -rf "$specs_logs"
-  [ "$specs_rc" -eq 0 ] || fail specs
+  pool+=(specs)
+  results+=(specs)
+  pool_slots=5
 fi
+
+# The shell tests that take longest, the longest first. They start first, so that none of them runs alone at the end. A
+# test that is not in this list starts after them. scripts/tests/test_check_parallel.sh checks that each name exists.
+slow_tests="test_range_prepared test_record_conform test_merge_carry test_check_integration test_range_domain test_range_start"
+slow_tests+=" test_check_parallel test_gateway_sums test_merge_queue test_check_gitleaks test_merge_integration test_merge_private"
+slow_tests+=" test_rebase_clean test_merge_gate test_merge_records"
 
 # is_left_out <test>: whether the test has the line with its paths and none of them changed. A path that ends in /
 # is a folder. The test itself, this script, the shared shell files and the workflows always count. A path that does
@@ -562,35 +619,60 @@ elif wants shell-tests; then
     fi
     shell_tests+=("$test")
   done
-  if [ "${#shell_tests[@]}" -gt 0 ]; then
-    shell_logs="$(mktemp -d "${TMPDIR:-/tmp}/check-shell.XXXXXX")" || fail shell-tests
-    # Four tests run at a time. Each writes its output and its exit code to files, so that no two outputs mix. After a
-    # failure, the running tests end and no other test starts.
-    # shellcheck disable=SC2016 # The inner bash expands these variables.
-    printf '%s\0' "${shell_tests[@]}" | xargs -0 -n 1 -P 4 bash -c '
-      [ ! -e "$1/failed" ] || exit 0
-      log="$1/$(basename "$2")"
-      bash "$2" >"$log.log" 2>&1 </dev/null
-      status=$?
-      echo "$status" >"$log.status"
-      [ "$status" -eq 0 ] || : >"$1/failed"' check-shell "$shell_logs"
-    failed_test=""
-    unfinished_test=""
-    for test in "${shell_tests[@]}"; do
-      log="$shell_logs/$(basename "$test")"
-      [ ! -f "$log.log" ] || cat "$log.log"
-      # A test without a status did not end, or never started after a failure of another one.
-      status="$(cat "$log.status" 2>/dev/null)" || status=""
-      case "$status" in
-        0) ;;
-        "") unfinished_test="${unfinished_test:-$test}" ;;
-        *) failed_test="${failed_test:-$test}" ;;
-      esac
-    done
-    rm -rf "$shell_logs"
-    failed_test="${failed_test:-$unfinished_test}"
-    [ -z "$failed_test" ] || fail "shell-tests ($failed_test)"
-  fi
+  results+=(${shell_tests[@]+"${shell_tests[@]}"})
+  # The place of a name in slow_tests is its rank. Every other test has the length of the whole list, so it comes last.
+  while read -r _ test; do
+    pool+=("$test")
+  done < <(for test in ${shell_tests[@]+"${shell_tests[@]}"}; do
+    name="${test##*/}"
+    before=" $slow_tests "
+    before="${before%% "${name%.sh}" *}"
+    printf '%d %s\n' "${#before}" "$test"
+  done | sort -k1,1n -k2)
+fi
+
+# The pool: the specs and four shell tests at a time. Each one writes its output and its exit code to files, so that no
+# two outputs mix. When one ends, a line gives its seconds. After a failure, the running ones end and no other one starts.
+# The specs use every core, so they run at a lower priority, because some shell tests have time limits.
+if [ "${#results[@]}" -gt 0 ]; then
+  pool_logs="$(mktemp -d "${TMPDIR:-/tmp}/check-pool.XXXXXX")" || fail shell-tests
+  # shellcheck disable=SC2016 # The inner bash expands these variables.
+  printf '%s\0' ${pool[@]+"${pool[@]}"} | xargs -0 -n 1 -P "$pool_slots" bash -c '
+    [ ! -e "$1/failed" ] || exit 0
+    log="$1/$(basename "$2")"
+    if [ "$2" = specs ]; then
+      nice -n 5 everystate test --no-history --format human --out "$1/specs" specs/suite.json
+    else
+      bash "$2"
+    fi >"$log.log" 2>&1 </dev/null
+    status=$?
+    echo "$status" >"$log.status"
+    [ "$status" -eq 0 ] || : >"$1/failed"
+    echo "check.sh: $SECONDS s, exit $status: $2"' check-pool "$pool_logs"
+  failed_test=""
+  unfinished_test=""
+  # Each step that this run has must have a result here, also one that never got into the pool.
+  for test in "${results[@]}"; do
+    log="$pool_logs/$(basename "$test")"
+    if [ -f "$log.log" ]; then
+      echo "--- $test"
+      cat "$log.log"
+    fi
+    # A test without a status did not end, or never started after a failure of another one.
+    status="$(cat "$log.status" 2>/dev/null)" || status=""
+    case "$status" in
+      0) ;;
+      "") unfinished_test="${unfinished_test:-$test}" ;;
+      *) failed_test="${failed_test:-$test}" ;;
+    esac
+  done
+  rm -rf "$pool_logs"
+  failed_test="${failed_test:-$unfinished_test}"
+  case "$failed_test" in
+    "") ;;
+    specs) fail specs ;;
+    *) fail "shell-tests ($failed_test)" ;;
+  esac
 fi
 
 # The test-only switches of the gateway sit behind the Cargo feature test-faults
