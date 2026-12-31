@@ -2403,6 +2403,7 @@ The `argument` of this entry holds the paths of `scan_exclude` of the target, se
 The scan says nothing about the files in all these paths, also when the check is `clean`.
 It does not look into kernel file systems either.
 It names one only outside its usual places, which are `/proc`, `/sys`, `/dev` and a few folders below `/run`.
+A folder that the scan reads, such as `/dev/shm`, is not one of them.
 [install.md](install.md), "5. Write the scope file", describes the setting.
 
 A failed read adds two fields.

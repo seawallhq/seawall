@@ -51,19 +51,37 @@ const KERNEL: [&[u8]; 22] = [
 /// folder is among the first.
 const MANY: [&[u8]; 3] = [b"squashfs", b"iso9660", b"overlay"];
 
-/// Where systemd mounts the file systems of [`KERNEL`] on every server. Root can put an ordinary file into the
-/// `devtmpfs` at `/dev`.
+/// Where systemd mounts the file systems of [`KERNEL`] on every server. The scan names none of them there or
+/// below, unless one stands on a file system that the scan reads, such as the `tmpfs` at `/dev/shm`. Root can put
+/// an ordinary file into the `devtmpfs` at `/dev`.
 const USUAL: [&[u8]; 3] = [b"/proc", b"/sys", b"/dev"];
 
-/// The usual places of single types below `/run`: the network namespaces of `ip netns` and of Docker, the mount
-/// namespaces of snaps, the pipes of the NFS programs, and the credentials of a service, which older versions of
-/// systemd put on a `ramfs`.
-const USUAL_IN_RUN: [(&[u8], &[u8]); 5] = [
-    (b"nsfs", b"/run/netns"),
-    (b"nsfs", b"/run/docker/netns"),
-    (b"nsfs", b"/run/snapd/ns"),
+/// The usual places of single types on a file system that the scan reads. `*` is any name. They are the network
+/// namespaces of `ip netns` and of Docker, the mount namespaces of snaps, the pipes of the NFS programs, and the
+/// credentials of a service, which older versions of systemd put on a `ramfs`. With the first version of control
+/// groups, `/sys/fs/cgroup` is a `tmpfs`. In a container, `/dev` is one, with the devices of the host in it.
+const USUAL_ON_READ: [(&[u8], &[u8]); 21] = [
+    (b"nsfs", b"/run/netns/*"),
+    (b"nsfs", b"/run/docker/netns/*"),
+    (b"nsfs", b"/run/snapd/ns/*"),
     (b"rpc_pipefs", b"/run/rpc_pipefs"),
-    (b"ramfs", b"/run/credentials"),
+    (b"ramfs", b"/run/credentials/*"),
+    (b"cgroup", b"/sys/fs/cgroup/*"),
+    (b"cgroup2", b"/sys/fs/cgroup/*"),
+    (b"devpts", b"/dev/pts"),
+    (b"devpts", b"/dev/ptmx"),
+    (b"devpts", b"/dev/console"),
+    (b"mqueue", b"/dev/mqueue"),
+    (b"hugetlbfs", b"/dev/hugepages"),
+    (b"devtmpfs", b"/dev/full"),
+    (b"devtmpfs", b"/dev/null"),
+    (b"devtmpfs", b"/dev/random"),
+    (b"devtmpfs", b"/dev/tty"),
+    (b"devtmpfs", b"/dev/urandom"),
+    (b"devtmpfs", b"/dev/zero"),
+    (b"devtmpfs", b"/dev/fuse"),
+    (b"devtmpfs", b"/dev/net/tun"),
+    (b"devtmpfs", b"/dev/zfs"),
 ];
 
 /// The path that stands for the mounts of process 1 when they cannot be read.
@@ -153,6 +171,13 @@ impl List {
         &self.mounts[way[way.len() - 1]]
     }
 
+    /// The mount of the folder that the top mount of the path covers. Mounts of one folder on each other count as
+    /// one. For the mount of `/`, it is that mount.
+    fn below(&self, path: &[u8]) -> &Mount {
+        let way = self.way(path);
+        &self.mounts[way[way.len().saturating_sub(2)]]
+    }
+
     /// The place of the path, which says what the path shows. The ids of the mounts say nothing: a mount
     /// of a path on itself shows the same files.
     fn shown(&self, path: &[u8]) -> Place {
@@ -175,20 +200,34 @@ fn is_of_kernel(mount: &Mount) -> bool {
     of_kernel.iter().any(|f| is_within(&mount.folder, f))
 }
 
-/// Whether the mount is a file system of the kernel, or the credentials of a service, at its usual place.
-fn is_usual(mount: &Mount) -> bool {
-    let kind = &mount.kind[..];
-    let is_at = |place: &[u8]| is_within(&mount.folder, place);
-    KERNEL.contains(&kind) && USUAL.iter().any(|place| is_at(place))
-        || USUAL_IN_RUN
+/// Whether the mount is one of [`USUAL_ON_READ`].
+fn is_usual_on_read(mount: &Mount) -> bool {
+    USUAL_ON_READ.iter().any(|(kind, place)| {
+        let is_there = match place.strip_suffix(b"*") {
+            Some(above) => {
+                let name = mount.folder.strip_prefix(above);
+                name.is_some_and(|name| !name.contains(&b'/'))
+            }
+            None => mount.folder == *place,
+        };
+        mount.kind == *kind && is_there
+    })
+}
+
+/// Whether the mount can hide nothing that the scan reads: it is at one of [`USUAL`], or below one and on another
+/// file system that the scan does not read. `on` is the mount of the folder that it covers.
+fn is_usual(mount: &Mount, on: &Mount) -> bool {
+    let is_read = sort(on) == Sort::Walked || on.folder == b"/";
+    (KERNEL.contains(&&mount.kind[..]) || is_of_kernel(mount))
+        && USUAL
             .iter()
-            .any(|(of, place)| *of == kind && is_at(place))
+            .any(|place| mount.folder == *place || is_within(&mount.folder, place) && !is_read)
 }
 
 /// Whether the scan names the mount when it leaves it out, because it can hold files of the target or hide a
-/// folder of it. A file system that nobody listed here is named.
-fn is_named(mount: &Mount) -> bool {
-    sort(mount) == Sort::LeftOut && !is_usual(mount) && !is_of_kernel(mount)
+/// folder of it. A file system that nobody listed here is named. `on` is the mount of the folder that it covers.
+fn is_named(mount: &Mount, on: &Mount) -> bool {
+    sort(mount) == Sort::LeftOut && !is_usual(mount, on) && !is_usual_on_read(mount)
 }
 
 /// What the rules say about a mount, from its type, its device and its folder.
@@ -361,8 +400,10 @@ impl Mounts {
     /// Puts the mount point on its list. For one that the scan names as left out, the answer says whether its
     /// file system is one of [`MANY`].
     fn add(&mut self, point: &[u8], target: Option<&List>) -> Option<bool> {
-        let named = |mount: &Mount| {
-            (mount.folder == point && is_named(mount)).then(|| MANY.contains(&&mount.kind[..]))
+        let named = |list: &List| {
+            let mount = list.top(point);
+            (mount.folder == point && is_named(mount, list.below(point)))
+                .then(|| MANY.contains(&&mount.kind[..]))
         };
         let shown = self.own.shown(point);
         if let Some(target) = target
@@ -374,10 +415,10 @@ impl Mounts {
                 self.unread.push(point.to_vec());
             }
             self.apart.insert(point.to_vec());
-            return named(there);
+            return named(target);
         }
         let top = self.own.top(point);
-        let named = named(top);
+        let named = named(&self.own);
         let visible = top.folder == point;
         // The files of a mount below another one, unless both show the same ones. The files of a covered
         // `tmpfs` do not count when the walk reads what the path shows: they have no path in the mounts of

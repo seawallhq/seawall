@@ -1902,12 +1902,16 @@ The scan names these mounts in a section of their own after the last class:
 *   A mount in an excluded path, and one below a named mount, is not named.
 *   A kernel file system, such as `proc`, `sysfs`, `devtmpfs` or `cgroup2`, has no name at its usual place.
     At any other place it is named, because root can hide an ordinary folder below it.
-    The usual places are `/proc`, `/sys` and `/dev` with all folders below them.
-    Below `/run`, they are `/run/netns`, `/run/docker/netns` and `/run/snapd/ns` for `nsfs`, and `/run/rpc_pipefs` for `rpc_pipefs`.
-    The lists are `KERNEL`, `USUAL` and `USUAL_IN_RUN` in `crates/helper/src/scan/mounts.rs`.
-*   No other mount at or below `/proc` or `/sys` is named.
+    The usual places are `/proc`, `/sys` and `/dev`, and the folders below them that the scan does not read.
+    The scan reads a `tmpfs` there, such as `/dev/shm`, so it names a kernel file system in one.
+*   Some folders on a file system that the scan reads are usual places too, each for its own type.
+    Below `/run`, they are each name directly in `/run/netns`, `/run/docker/netns` and `/run/snapd/ns` for `nsfs`, and `/run/rpc_pipefs` for `rpc_pipefs`.
+    With the first version of control groups, `/sys/fs/cgroup` is a `tmpfs`, and each name directly in it is usual for `cgroup` and `cgroup2`.
+    In a container, `/dev` is a `tmpfs`, and the devices that LXC and LXD mount there are usual, such as `/dev/pts` and `/dev/null`.
+    The lists are `KERNEL`, `USUAL` and `USUAL_ON_READ` in `crates/helper/src/scan/mounts.rs`.
+*   Another mount at or below `/proc` or `/sys` is named only on a file system that the scan reads.
     At every other place, a type that is on no list is named.
-*   A `ramfs` can hold ordinary files, so it is named, except at or below `/run/credentials`, where systemd puts credentials.
+*   A `ramfs` can hold ordinary files, so it is named, except directly in `/run/credentials`, where systemd puts credentials.
 *   `/dev` is a `devtmpfs`: the scan does not look into it and does not name it.
     So nobody hears of an ordinary file there.
 *   `squashfs`, `iso9660` and `overlay` come last, because snaps and containers bring many of them, and the first few names are the ones that a person reads.

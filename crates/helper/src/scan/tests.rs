@@ -457,7 +457,10 @@ fn a_mount_that_nobody_read_is_unread() {
         ),
         (
             "fuse of a container",
-            vec!["2 1 0:9 /proc/cpuinfo /proc/cpuinfo rw - fuse.lxcfs"],
+            vec![
+                "2 1 0:8 / /proc rw - proc",
+                "3 2 0:9 /proc/cpuinfo /proc/cpuinfo rw - fuse.lxcfs",
+            ],
             None,
             nothing,
             nothing,
@@ -486,7 +489,11 @@ fn a_mount_that_nobody_read_is_unread() {
         ),
         (
             "autofs of the kernel",
-            vec!["2 1 0:9 / /proc/sys/fs/binfmt_misc rw - autofs"],
+            vec![
+                "2 1 0:8 / /proc rw - proc",
+                "3 2 0:9 / /proc/sys/fs/binfmt_misc rw - autofs",
+                "4 3 0:7 / /proc/sys/fs/binfmt_misc rw - binfmt_misc",
+            ],
             None,
             nothing,
             nothing,
@@ -541,7 +548,7 @@ fn a_mount_that_nobody_read_is_unread() {
         ),
         (
             "new type of the kernel",
-            vec!["2 1 0:9 / /proc/x rw - newfs"],
+            vec!["2 1 0:8 / /proc rw - proc", "3 2 0:9 / /proc/x rw - newfs"],
             None,
             nothing,
             nothing,
@@ -553,10 +560,27 @@ fn a_mount_that_nobody_read_is_unread() {
                 "2 1 0:9 / /m rw - proc",
                 "3 1 0:8 / /run/x rw - nsfs",
                 "4 1 0:7 / /run/netns/x rw - sysfs",
+                "5 1 0:8 / /run/netns/a/b rw - nsfs",
             ],
             None,
             nothing,
-            &["/m", "/run/x", "/run/netns/x"],
+            &["/m", "/run/x", "/run/netns/x", "/run/netns/a/b"],
+        ),
+        // The scan reads the `tmpfs`, so a mount in it hides files, also with a second one on it.
+        (
+            "kernel over a folder that is read below a usual place",
+            vec![
+                "2 1 0:9 / /dev rw - devtmpfs",
+                "3 2 0:8 / /dev/shm rw - tmpfs",
+                "4 3 0:7 / /dev/shm/x rw - proc",
+                "5 4 0:7 / /dev/shm/x rw - proc",
+                "6 1 0:6 / /sys rw - sysfs",
+                "7 6 0:5 / /sys/fs/cgroup rw - tmpfs",
+                "8 7 0:4 / /sys/fs/cgroup/x rw - nfs4",
+            ],
+            None,
+            nothing,
+            &["/dev/shm/x", "/sys/fs/cgroup/x"],
         ),
         (
             "kernel at the usual places",
@@ -567,6 +591,24 @@ fn a_mount_that_nobody_read_is_unread() {
                 "5 1 0:7 net:[2] /run/docker/netns/x rw - nsfs",
                 "6 1 0:7 mnt:[3] /run/snapd/ns/x.mnt rw - nsfs",
                 "7 1 0:6 / /run/rpc_pipefs rw - rpc_pipefs",
+                "8 1 0:5 / /sys rw - sysfs",
+                "9 8 0:4 / /sys/fs/cgroup rw - tmpfs",
+                "10 9 0:3 / /sys/fs/cgroup/pids rw - cgroup",
+                "11 9 0:2 / /sys/fs/cgroup/unified rw - cgroup2",
+            ],
+            None,
+            nothing,
+            nothing,
+        ),
+        (
+            "kernel at the usual places of a container",
+            vec![
+                "2 1 0:9 / /dev rw - tmpfs",
+                "3 2 0:8 / /dev/pts rw - devpts",
+                "4 2 0:8 /0 /dev/console rw - devpts",
+                "5 2 0:7 / /dev/mqueue rw - mqueue",
+                "6 2 0:6 /null /dev/null rw - devtmpfs",
+                "7 2 0:6 /net/tun /dev/net/tun rw - devtmpfs",
             ],
             None,
             nothing,
@@ -584,7 +626,9 @@ fn a_mount_that_nobody_read_is_unread() {
         ),
     ] {
         let mut tree = Tree::new();
-        tree.folder("/m/n", 0o755);
+        for folder in ["/m/n", "/dev/shm", "/sys/fs/cgroup"] {
+            tree.folder(folder, 0o755);
+        }
         tree.own = list(&own);
         tree.target = Some(list(&target.unwrap_or(own)));
         let mut want: Vec<String> = unread.iter().map(|path| format!("unread {path}")).collect();
