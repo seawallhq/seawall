@@ -2627,7 +2627,7 @@ mod tests {
     /// Faults: a new case is in no leg or in two, so that a run of everything leaves it out or runs it twice. A leg
     /// lacks a case that one of its cases needs. A leg without `build` has a case that uses a program, or a leg with
     /// it has none. A leg that starts the planted machines only has a case that uses another one. Only `build` is in
-    /// several legs, because each leg builds its own programs.
+    /// several legs, because each of these legs needs the programs.
     #[test]
     fn every_case_is_in_one_leg() {
         let functions = functions();

@@ -3,8 +3,9 @@
 # result (scripts/range-programs.sh).
 #
 # No event tells a job that an artifact of another job is there, and asking the API needs a right that the legs do not
-# have. A download by a pattern needs none, and it passes when nothing matches. So the action looks 48 times, in about
-# 16 minutes, and leaves out the rest once every set is there. It gives no token, no run and no repository, so
+# have. A download by a pattern needs none, and it passes when nothing matches. So the action looks 90 times, in about
+# 30 minutes, and leaves out the rest once every set is there. That is the 20 minutes of the job programs and 10 more,
+# because that job can wait for a free runner while the leg runs already. It gives no token, no run and no repository, so
 # only artifacts of this run can come. Those of an earlier attempt of the run count, so a rerun of only the failed legs
 # finds the programs at once.
 name: range-programs
@@ -19,6 +20,34 @@ inputs:
 runs:
   using: composite
   steps:
+    - uses: ./.github/actions/range-programs/looks
+      with:
+        sets: ${{ inputs.sets }}
+        folder: ${{ inputs.folder }}
+    - uses: ./.github/actions/range-programs/looks
+      with:
+        sets: ${{ inputs.sets }}
+        folder: ${{ inputs.folder }}
+    - uses: ./.github/actions/range-programs/looks
+      with:
+        sets: ${{ inputs.sets }}
+        folder: ${{ inputs.folder }}
+    - uses: ./.github/actions/range-programs/looks
+      with:
+        sets: ${{ inputs.sets }}
+        folder: ${{ inputs.folder }}
+    - uses: ./.github/actions/range-programs/looks
+      with:
+        sets: ${{ inputs.sets }}
+        folder: ${{ inputs.folder }}
+    - uses: ./.github/actions/range-programs/looks
+      with:
+        sets: ${{ inputs.sets }}
+        folder: ${{ inputs.folder }}
+    - uses: ./.github/actions/range-programs/looks
+      with:
+        sets: ${{ inputs.sets }}
+        folder: ${{ inputs.folder }}
     - uses: ./.github/actions/range-programs/looks
       with:
         sets: ${{ inputs.sets }}

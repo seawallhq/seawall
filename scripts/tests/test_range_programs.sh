@@ -96,14 +96,23 @@ check "programs that come late" "$(follow runner,machines 20 "runner host machin
 check "programs that come after the last but one look" "$(follow runner "$total" runner)" "$total arrived ended"
 check "a set that is never built" "$(follow runner,host 3 runner)" "$total ended"
 
-# The waits. Fault: the download ends before a slow build does, or after the leg gave up.
+# The waits. Faults: the download ends while the job programs can still pass, although that job waited 10 minutes for a
+# free runner. The leg gives up before the download does, or reaches its own time limit first and says nothing. Each look
+# can take 3 seconds beside its pause, and the machines of a leg 15 minutes.
 pause="$(sed -n 's/^ *pause=${SEAWALL_PROGRAMS_PAUSE:-\([0-9]*\)}$/\1/p' "$script")"
 wait="$(sed -n 's/^programs_wait=\([0-9]*\)$/\1/p' "$root/scripts/check-integration.sh")"
 window=$((total * pause))
-if [ "$window" -ge 900 ] && [ "$window" -lt "$wait" ]; then
-  echo "ok: the looks take $window seconds, and the leg waits $wait"
+# job <name>: the lines of a job of the workflow.
+job() { awk -v job="  $1:" '/^  [a-z]/ { on = ($0 == job) } on' "$workflow"; }
+build="$(job programs | sed -n 's/^    timeout-minutes: \([0-9]*\)$/\1/p')"
+# The minutes of a leg with cases. The last 4 are for its record.
+leg="$(sed -n 's/^ .*pair\.pair.*, minutes: \([0-9]*\)}\]$/\1/p' "$root/scripts/check-integration.sh")"
+limits="the job programs has $build minutes, the looks take $window seconds, the leg waits $wait and has $leg minutes"
+if [ "$window" -ge $(((build + 10) * 60)) ] && [ "$wait" -gt $((window + total * 3)) ] &&
+  [ $((wait + 900)) -le $(((leg - 4) * 60)) ]; then
+  echo "ok: $limits"
 else
-  echo "FAIL: the looks take $window seconds, and the leg waits $wait"
+  echo "FAIL: $limits"
   failures=$((failures + 1))
 fi
 
@@ -112,14 +121,22 @@ code="$(cat "$action" "$looks" | grep -v '^ *#')"
 check "no token, run or repository for the download" "$(grep -cE 'github-token|run-id|repository|artifact-ids|digest-mismatch|secrets|continue-on-error' <<<"$code")" 0
 pins="$(cat "$looks" "$root/.github/workflows/ci.yml" | sed -n 's/^ *uses: \(actions\/download-artifact@.*\)$/\1/p' | sort -u | wc -l | tr -d ' ')"
 check "one version of the download everywhere" "$pins" 1
-# job <name>: the lines of a job of the workflow.
-job() { awk -v job="  $1:" '/^  [a-z]/ { on = ($0 == job) } on' "$workflow"; }
 check "no rights of its own for the job programs or a leg" "$({ job programs; job range; } | grep -cE '^ *(permissions|actions|contents|id-token):')" 0
 check "the leg takes no earlier look at the job programs" "$(job range | grep -c '^    needs: plan$')" 1
 check "the job programs is not allowed to fail" "$(job programs | grep -c continue-on-error)" 0
 for line in '        background: true' '        uses: ./.github/actions/range-programs' '          sets: ${{ matrix.programs }}'; do
   check "a leg has the line '$line'" "$(job range | grep -cxF -- "$line")" 1
 done
+# Fault: a download that failed never says so, and the leg waits for its whole limit.
+check "the action says the end also after a failed download" \
+  "$(grep -A1 -xF '    - name: Say that no program comes any more' "$action" | tail -n 1)" "      if: always()"
+check "the end is the last step of the action" "$(grep -E '^    - ' "$action" | tail -n 1)" "    - name: Say that no program comes any more"
+# Fault: a download that hangs holds the leg until its time limit. The step after the script ends it, by its id.
+check "the download has the id programs" "$(job range | grep -A1 -xF '      - name: Download the programs of the leg' | tail -n 1)" "        id: programs"
+check "the step after the script ends the download" \
+  "$(job range | awk '/^      - / { if (on) print; on = ($0 == "      - name: Run scripts/check-integration.sh") }')" \
+  "      - name: End the download of the programs"
+check "it names the download" "$(job range | grep -A1 -xF '      - name: End the download of the programs' | tail -n 1)" "        cancel: programs"
 for name in passed integration; do
   check "the job $name waits for the job programs" "$(job "$name" | grep -cE '^    needs: \[plan, programs, range')" 1
 done

@@ -171,8 +171,8 @@ domain'
 
 # The legs of the machine range, one on each line: the name, the machines that it starts (every or planted), then its
 # cases, in the order of the range test. Each case is in one leg. Only build is in each leg whose cases use a program of
-# Seawall, because a leg builds its own programs. To move a case, move its name. These rules hold for a leg, and tests
-# in crates/range-test/src/main.rs check them:
+# Seawall, because each of these legs needs the programs. To move a case, move its name. These rules hold for a leg, and
+# tests in crates/range-test/src/main.rs check them:
 #   *  verify-chain checks the records of every case with a gateway, and conform reads the calls of signed-plans. So all
 #      of them are in one leg.
 #   *  A case is in the leg of each case that it needs, and fix-closes in that of reverse.
@@ -803,8 +803,9 @@ fetch_job=""
 job_state=none
 # The range test that builds makes. The script starts it without cargo, as the head of this file says.
 range_test=${CARGO_TARGET_DIR:-$root/target}/release/seawall-range-test
-# The seconds that a leg with ready machines waits for its programs. The download gives up earlier.
-programs_wait=1500
+# The seconds that a leg with ready machines waits for its programs. The download gives up earlier, after about 30
+# minutes, so this limit is for a download that hangs. It ends before the time limit of the leg does.
+programs_wait=2400
 record_trace=(cargo run --locked --release -p record-trace --)
 if [ -n "$program_sets" ]; then
   range_test=$build_dir/bin/seawall-range-test

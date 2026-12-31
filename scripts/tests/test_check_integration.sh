@@ -93,11 +93,11 @@ echo "up $*" >>"$STUB_CALLS"
 : >"$STUB_CALLS.up-began"
 . "$STUB_WAIT"
 # With the programs of other jobs, no build runs. STUB_PROGRAMS says how their download ends, after up.sh: arrives, or
-# ends without them. The word before is for files that are there from the start.
+# ends without them, STUB_PROGRAMS_AFTER seconds later, 1 without it.
 if [ -z "${SEAWALL_INTEGRATION_PROGRAMS:-}" ]; then
   wait_for "$STUB_CALLS.builds-began"
 elif [ -n "${STUB_PROGRAMS:-}" ]; then
-  (sleep 1; [ "$STUB_PROGRAMS" != arrives ] || : >"$SEAWALL_INTEGRATION_PROGRAMS_DIR/arrived"; : >"$SEAWALL_INTEGRATION_PROGRAMS_DIR/ended") >/dev/null 2>&1 &
+  (sleep "${STUB_PROGRAMS_AFTER:-1}"; [ "$STUB_PROGRAMS" != arrives ] || : >"$SEAWALL_INTEGRATION_PROGRAMS_DIR/arrived"; : >"$SEAWALL_INTEGRATION_PROGRAMS_DIR/ended") >/dev/null 2>&1 &
 fi
 run=$SEAWALL_RANGE_DIR/run
 if [ "${STUB_OTHER:-}" = up-machines ]; then
@@ -539,6 +539,18 @@ if ! grep -q "the programs runner of this run did not come to $got" "$tmp/out"; 
   echo "FAIL: a leg does not say which programs did not come"
   failures=$((failures + 1))
 fi
+# Fault: a download that hangs, so that neither file comes, holds the leg for ever. The script has a limit of 2 seconds
+# here. The stand-in ends the download after 30, so that this test ends without a limit too.
+rm -rf "$tmp/hangs" && mkdir -p "$tmp/hangs" || exit 1
+sed 's/^programs_wait=[0-9]*$/programs_wait=2/' "$root/scripts/check-integration.sh" >"$work/scripts/check-integration.sh"
+expect "a download that hangs fails the run" "$base_sha" 1 "check-integration.sh: FAIL build" "${helper_call}up ;down ;" \
+  SEAWALL_INTEGRATION_PART=machines SEAWALL_INTEGRATION_CASES=by-hand,way-in SEAWALL_INTEGRATION_PROGRAMS=runner \
+  SEAWALL_INTEGRATION_PROGRAMS_DIR="$tmp/hangs" GITHUB_RUN_ID=77 STUB_PROGRAMS=ends STUB_PROGRAMS_AFTER=30
+if [ -e "$tmp/hangs/ended" ]; then
+  echo "FAIL: a leg waits for a download that hangs, longer than its limit"
+  failures=$((failures + 1))
+fi
+cp "$root/scripts/check-integration.sh" "$work/scripts/check-integration.sh"
 for bad in host 'runner,' runner,runner runner,machines,host 'runner host' yes; do
   expect "the sets of programs '$bad' fail setup and call nothing" "$base_sha" 1 "check-integration.sh: FAIL setup" "" \
     SEAWALL_INTEGRATION_PART=machines SEAWALL_INTEGRATION_PROGRAMS="$bad" SEAWALL_INTEGRATION_PROGRAMS_DIR="$got"

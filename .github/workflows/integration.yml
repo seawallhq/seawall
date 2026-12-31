@@ -391,6 +391,7 @@ jobs:
       # Next to the script below, which starts the machines meanwhile and then waits for the programs. The job programs
       # builds them now. The undivided legs have no such set and build their programs themselves.
       - name: Download the programs of the leg
+        id: programs
         if: matrix.programs != ''
         background: true
         uses: ./.github/actions/range-programs
@@ -429,6 +430,11 @@ jobs:
               ;;
           esac
           exit "$status"
+
+      # A download that hangs would hold the leg until its time limit. This step always runs. It changes nothing when the
+      # download has ended or was left out.
+      - name: End the download of the programs
+        cancel: programs
 
       # The record of the fix cases of seawall-range-test, which its case verify-chain copies to
       # <dir>/fixes-record. A rerun of a failed leg uploads under the same name again, here and below.
