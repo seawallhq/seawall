@@ -313,7 +313,7 @@ fn every_spelling_of_no_login_shell() {
             lists += 1;
         }
     }
-    assert_eq!(lists, 7);
+    assert_eq!(lists, 9);
 
     let finding = |name: &str| (State::Finding, vec![name.to_string()]);
     let clean = (State::Clean, vec![]);
@@ -357,6 +357,39 @@ fn every_spelling_of_no_login_shell() {
     }
     let id = "accounts-nologin-not-in-shells";
     assert_eq!(state_of_value(id, Fact::Shells, "none"), clean);
+}
+
+/// The faults: a home folder behind an automount that is not mounted counts as a wrong one or as a right one,
+/// or it hides the wrong one of another account.
+#[test]
+fn a_home_that_is_not_mounted_is_neither_a_finding_nor_clean() {
+    let line = |name: &str, shell: &str, home: &str| {
+        format!("{name} 1000 1000 {shell} set 1 365 7 30 -1 no yes {home}")
+    };
+    let idle = line("ann", "/bin/sh", "not-mounted no -");
+    for (id, bad) in [
+        ("accounts-home-exists", "absent no -"),
+        ("accounts-home-owner-mode", "0777 no yes"),
+    ] {
+        let state = |lines: &[&String]| {
+            let value = lines.iter().map(|l| l.as_str()).collect::<Vec<_>>();
+            let reads = [(key(Fact::Accounts, &[]), &*value.join("\n"))];
+            state_of(&get(&built_in(), id), "debian 13", &reads)
+        };
+        let unknown = (State::CheckFailed, Some("cannot_tell".to_string()), vec![]);
+        assert_eq!(state(&[&idle]), unknown, "{id}");
+        let good = line("eve", "/bin/sh", "0700 no yes");
+        assert_eq!(state(&[&good, &idle]), unknown, "{id}");
+        let no_login = line("svc", "/usr/sbin/nologin", "not-mounted no -");
+        let clean = (State::Clean, None, vec![]);
+        assert_eq!(state(&[&no_login, &good]), clean, "{id}");
+        let finding = (State::Finding, None, vec!["bob".to_string()]);
+        assert_eq!(
+            state(&[&idle, &line("bob", "/bin/sh", bad)]),
+            finding,
+            "{id}"
+        );
+    }
 }
 
 #[test]

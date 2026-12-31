@@ -1,11 +1,12 @@
-//! The mounts that this process sees, from the text of `/proc/self/mountinfo`. The SSH fix looks here for
-//! what its unit leaves open, and for the places of the server that it cannot see. The text needs no open
-//! of a folder. So it starts no automount and waits for no server.
+//! The mounts that this process sees, from the text of `/proc/self/mountinfo`. The self-check looks here for
+//! what a unit leaves open, and the reads look here for the places of the server that they cannot see. The
+//! text needs no open of a folder. So it starts no automount and waits for no server.
 
 use std::ffi::{OsStr, OsString};
+use std::os::unix::ffi::OsStrExt;
 use std::path::{Component, Path, PathBuf};
 
-use crate::fsops::{self, FsError};
+use crate::fsops::{self, FsError, matches_name};
 
 /// The most links on one path, as in the kernel.
 const MAX_LINKS: usize = 40;
@@ -126,6 +127,42 @@ impl Mounts {
         joined.map(|m| m.point.as_path()).min()
     }
 
+    /// Whether nothing is mounted on the automount that a path without links goes to. The metadata of the
+    /// automount itself is that of the automounter, so its own path counts too.
+    fn is_idle(&self, path: &Path) -> bool {
+        self.over(path).is_some_and(|m| m.kind == "autofs")
+    }
+
+    /// The first automount with nothing mounted on it, in the order of the names. One below `/proc` or
+    /// `/sys` does not count: a normal server has one there, for `binfmt_misc`.
+    pub fn idle_automount(&self) -> Option<&Path> {
+        let kernel = |m: &&Mount| ["/proc", "/sys"].iter().any(|top| m.point.starts_with(top));
+        let idle = self.0.iter().filter(|m| m.kind == "autofs");
+        let idle = idle.filter(|m| !kernel(m) && !self.is_covered(m));
+        idle.map(|m| m.point.as_path()).min()
+    }
+
+    /// Whether a look at the entry itself, with a link as its last name not followed, goes to an automount
+    /// that is not mounted. A `/` or a `/.` at the end follows the link.
+    pub fn hides_entry(&self, path: &Path) -> Result<bool, FsError> {
+        let bytes = path.as_os_str().as_bytes();
+        let follows = bytes.ends_with(b"/") || bytes.ends_with(b"/.");
+        let (Some(folder), Some(name), false) = (path.parent(), path.file_name(), follows) else {
+            return self.hides(path);
+        };
+        match self.place(folder, &[])? {
+            Place::At(folder) => Ok(self.is_idle(&folder.join(name))),
+            Place::Missing => Ok(false),
+            // An automounter can have a mount below a folder of its own.
+            Place::OutOfSight => self.hides(path),
+        }
+    }
+
+    /// Whether the path, with its links followed, goes to an automount that is not mounted.
+    pub fn hides(&self, path: &Path) -> Result<bool, FsError> {
+        Ok(self.place(path, &[])? == Place::OutOfSight)
+    }
+
     /// The folders with their links followed, as systemd follows them for a line of a unit. A folder that
     /// cannot be followed keeps its name.
     pub fn real(&self, folders: &[&str]) -> Vec<PathBuf> {
@@ -167,7 +204,7 @@ impl Mounts {
             if is_hidden(&next) {
                 return Ok(Place::OutOfSight);
             }
-            if self.over(&next).is_some_and(|m| m.kind == "autofs") {
+            if self.is_idle(&next) {
                 let point = self.mounted_below(&next, &left);
                 let Some(point) = point.filter(|point| !is_hidden(point)) else {
                     return Ok(Place::OutOfSight);
@@ -195,6 +232,68 @@ impl Mounts {
             left.extend(parts(&to));
         }
         Ok(Place::At(at))
+    }
+}
+
+/// What a look at a path or at a pattern can reach.
+pub struct Sight<'a> {
+    pub mounts: &'a Mounts,
+    /// The folders that a unit replaces, with their links followed and as they are written.
+    pub hidden: Vec<PathBuf>,
+    /// The names in a folder.
+    pub list: &'a dyn Fn(&Path) -> Result<Vec<String>, FsError>,
+}
+
+impl Sight<'_> {
+    /// Whether a path or a pattern can go to a place that is out of sight. A folder that cannot be listed
+    /// does not end the look at the other names. Its error comes back only when nothing is out of sight.
+    pub fn misses(&self, pattern: &str) -> Result<bool, FsError> {
+        let parts: Vec<&str> = pattern.split('/').filter(|part| !part.is_empty()).collect();
+        self.misses_below(Path::new("/"), &parts)
+    }
+
+    /// The same for the names that are left below the folder `at`.
+    fn misses_below(&self, at: &Path, parts: &[&str]) -> Result<bool, FsError> {
+        let is_pattern = |part: &&str| part.contains(['*', '?', '[', '\\']);
+        let known = parts.iter().position(is_pattern);
+        let (known, rest) = parts.split_at(known.unwrap_or(parts.len()));
+        // All the names at once, because an automounter can have its mount some folders further down.
+        let at = match self.mounts.place(&at.join(known.join("/")), &self.hidden)? {
+            Place::OutOfSight => return Ok(true),
+            Place::Missing => return Ok(false),
+            Place::At(path) => path,
+        };
+        let Some((first, rest)) = rest.split_first() else {
+            return Ok(false);
+        };
+        let mut result = Ok(false);
+        for name in self.names(&at, first)? {
+            match self.misses_below(&at.join(name), rest) {
+                Ok(true) => return Ok(true),
+                Ok(false) => {}
+                Err(e) => result = result.and(Err(e)),
+            }
+        }
+        result
+    }
+
+    /// The names in the folder that a part of a pattern can match. A set or a `\` counts as a match of
+    /// every name, so no other reading of it than here can hide a place. As in the C library, only a part
+    /// that starts with a dot matches a name with a leading one.
+    fn names(&self, at: &Path, part: &str) -> Result<Vec<String>, FsError> {
+        let mut names = match (self.list)(at) {
+            Ok(names) => names,
+            Err(e) if e.is_missing() => return Ok(Vec::new()),
+            Err(e) => return Err(e),
+        };
+        names.extend([".", ".."].map(str::to_string));
+        let every = part.contains(['[', '\\']);
+        let dots = part.starts_with(['.', '\\']);
+        names.retain(|name| {
+            (dots || !name.starts_with('.'))
+                && (every || matches_name(OsStr::new(part), OsStr::new(name)))
+        });
+        Ok(names)
     }
 }
 
@@ -417,5 +516,71 @@ mod tests {
         let hidden = mounts("").place(&dir.join("good/x"), &[dir.join("real")]);
         assert_eq!(hidden.unwrap(), Place::OutOfSight);
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// The fault: a folder that cannot be listed ends the look, and a place that is out of sight behind a later
+    /// name stays unseen. Or the error is lost, and the caller takes the look as complete.
+    #[test]
+    fn a_folder_that_cannot_be_listed_does_not_hide_another() {
+        let dir = std::env::temp_dir().canonicalize().unwrap();
+        let dir = dir.join(format!("seawall-walk-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        for name in ["a", "b", "c"] {
+            std::fs::create_dir_all(dir.join(name).join("d")).unwrap();
+        }
+        // The folder that cannot be listed comes first.
+        let list = |folder: &Path| match folder.ends_with("a") {
+            true => Err(rustix::io::Errno::ACCESS.into()),
+            false => fsops::list_config(folder).map(|mut names| {
+                names.sort();
+                names
+            }),
+        };
+        let misses = |text: &str, pattern: &str| {
+            let (mounts, hidden) = (&mounts(text), Vec::new());
+            let list = &list;
+            Sight {
+                mounts,
+                hidden,
+                list,
+            }
+            .misses(&format!("{}/{pattern}", dir.display()))
+        };
+        let auto = |name: &str| {
+            line(
+                2,
+                1,
+                dir.join(name).to_str().unwrap(),
+                "rw",
+                "- autofs x rw",
+            )
+        };
+        for name in ["b", "b/d", "c/d"] {
+            assert!(misses(&auto(name), "*/*/x").unwrap(), "{name}");
+        }
+        assert!(misses(&auto("a/d"), "*/*/x").unwrap_err().is_denied());
+        assert!(!misses(&auto("a/d"), "[bc]/none/x").unwrap());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// The fault: a normal server, with its automount for `binfmt_misc`, counts as one with a place that is
+    /// out of sight, or a mounted automount does.
+    #[test]
+    fn only_an_automount_with_nothing_on_it_is_idle() {
+        let auto = |id, point: &str| line(id, 1, point, "rw", "- autofs systemd-1 rw");
+        let kernel = auto(2, "/proc/sys/fs/binfmt_misc");
+        let on_it = line(4, 3, "/srv", "rw", "- tmpfs t rw");
+        for (text, want) in [
+            (String::new(), None),
+            (kernel.clone(), None),
+            (format!("{kernel}{}", auto(3, "/srv")), Some("/srv")),
+            (format!("{}{on_it}", auto(3, "/srv")), None),
+        ] {
+            assert_eq!(
+                mounts(&text).idle_automount(),
+                want.map(Path::new),
+                "{text}"
+            );
+        }
     }
 }

@@ -27,6 +27,7 @@ CapabilityBoundingSet=CAP_NET_ADMIN
 AmbientCapabilities=CAP_NET_ADMIN
 NoNewPrivileges=yes
 ProtectSystem=strict
+MountFlags=private
 RootDirectory=/etc/seawall-target/root
 BindReadOnlyPaths=/usr -/bin -/sbin -/lib -/lib64
 BindReadOnlyPaths=/usr/local/sbin/seawall-helper

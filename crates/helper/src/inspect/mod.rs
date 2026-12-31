@@ -12,7 +12,7 @@
 //! not implemented`. [`crate::parse_args`] and [`crate::parse_batch`] refuse the fact before. No fact
 //! is only declared now.
 
-use std::cell::{Cell, OnceCell};
+use std::cell::{Cell, OnceCell, RefCell};
 use std::io::{self, Read, Write};
 use std::ops::ControlFlow;
 use std::os::fd::OwnedFd;
@@ -31,12 +31,13 @@ use rustix::fs::FileType;
 use crate::family;
 use crate::files;
 use crate::fsops::{self, FsError, Kind, Loops, Meta};
-use crate::mounts::Mounts;
+use crate::mounts::{Mounts, Sight};
 use crate::rpmdb::{self, Part, Stamp};
 use crate::run::{self, Output, RunError};
 use crate::sandbox::SSH_HIDDEN;
 use crate::scan;
 use crate::signature::{self, APPROVERS_FILE};
+use crate::sshd_sight;
 use crate::tries::{self, PAUSE, RETRY_TIME, TRIES};
 use crate::{BatchEntry, PREFIX, argument_reason};
 
@@ -119,7 +120,8 @@ pub trait Host {
     }
     /// Sets how long after the start of the batch the next entry can still ask another service.
     fn set_limit(&self, _limit: Duration) {}
-    /// Why another service gave no answer during the read of this fact, for the reason of the fact.
+    /// Why another service gave no answer during the read of this fact, or which path is behind an automount
+    /// that is not mounted, for the reason of the fact.
     fn trouble(&self) -> Option<String> {
         None
     }
@@ -205,8 +207,18 @@ pub(crate) fn ssh_config_in_sight(host: &dyn Host) -> Result<(), String> {
 }
 
 /// The machine the helper runs on, for one call of the helper.
+///
+/// It looks at no path that goes to an automount with nothing mounted on it: a look starts the mount and
+/// waits for it, or on a newer kernel gives "permission denied" in a service. Neither may look like a
+/// missing or a closed file, so the read is [`FsError::NotMounted`]. The mounts are read once. An automount
+/// that somebody makes later, in a process that sees the mounts of the server, is not known.
 pub(crate) struct RealHost {
     retry_time: Cell<Duration>,
+    /// The mounts of this process, `None` on a system without `/proc/self/mountinfo`, or why they cannot be
+    /// read.
+    mounts: OnceCell<Result<Option<Mounts>, String>>,
+    /// The first path of this fact that is behind an automount.
+    refused: RefCell<Option<String>>,
     /// The answer of the first [`Host::family`].
     family: OnceCell<Option<Family>>,
     /// The longest time of a run of `sshd`, for a host with one.
@@ -217,9 +229,72 @@ impl RealHost {
     pub(crate) fn new() -> Self {
         Self {
             retry_time: Cell::new(RETRY_TIME),
+            mounts: OnceCell::new(),
+            refused: RefCell::new(None),
             family: OnceCell::new(),
             sshd_wait: None,
         }
+    }
+
+    /// The machine with these mounts.
+    #[cfg(test)]
+    pub(crate) fn with_mounts(text: &str) -> Self {
+        Self {
+            mounts: OnceCell::from(Mounts::parse(text).map(Some)),
+            ..Self::new()
+        }
+    }
+
+    fn mounts(&self) -> Result<Option<&Mounts>, FsError> {
+        let read = || match cfg!(target_os = "linux") {
+            true => Mounts::of_this_process().map(Some),
+            false => Ok(None),
+        };
+        match self.mounts.get_or_init(read) {
+            Ok(mounts) => Ok(mounts.as_ref()),
+            Err(why) => Err(io::Error::other(why.clone()).into()),
+        }
+    }
+
+    /// Refuses a path that `hides` finds behind an automount. After an error of the look, the read itself runs
+    /// and gives its own.
+    fn guard(
+        &self,
+        path: &Path,
+        hides: impl FnOnce(&Mounts) -> Result<bool, FsError>,
+    ) -> Result<(), FsError> {
+        let Some(mounts) = self.mounts()? else {
+            return Ok(());
+        };
+        if !matches!(hides(mounts), Ok(true)) {
+            return Ok(());
+        }
+        let why = || format!("{path:?} is {}", FsError::NotMounted);
+        self.refused.borrow_mut().get_or_insert_with(why);
+        Err(FsError::NotMounted)
+    }
+
+    /// The guard of a read that follows every link of the path.
+    fn seen(&self, path: &Path) -> Result<(), FsError> {
+        self.guard(path, |mounts| mounts.hides(path))
+    }
+
+    /// The guard of a read of the last name itself.
+    fn entry_seen(&self, path: &Path) -> Result<(), FsError> {
+        self.guard(path, |mounts| mounts.hides_entry(path))
+    }
+
+    /// The guard of the folders that a pattern goes through. Its matches come from their lists of names.
+    fn folders_seen(&self, pattern: &str) -> Result<(), FsError> {
+        let folder = pattern.rsplit_once('/').map_or("", |(folder, _)| folder);
+        self.guard(Path::new(pattern), |mounts| {
+            let sight = Sight {
+                mounts,
+                hidden: Vec::new(),
+                list: &fsops::list_config,
+            };
+            sight.misses(folder)
+        })
     }
 
     /// The machine as a fix service with limits or the service of its undo sees it.
@@ -236,7 +311,25 @@ impl Host for RealHost {
         *self.family.get_or_init(family::of_this_system)
     }
 
+    fn begin(&self, _fact: Fact, _arguments: &[&str]) -> Option<Result<String, Cannot>> {
+        self.refused.borrow_mut().take();
+        None
+    }
+
+    fn trouble(&self) -> Option<String> {
+        self.refused.borrow().clone()
+    }
+
     fn run(&self, program: Program, args: &[&str]) -> Result<Output, RunError> {
+        if program == Program::Sshd && args == ["-T"] {
+            let mounts = self.mounts().map_err(|e| e.to_string());
+            let seen = mounts.and_then(|m| m.map_or(Ok(()), sshd_sight::every_file));
+            // The callers give a fixed reason, so this one goes with it.
+            seen.map_err(|why| {
+                let first = self.refused.borrow_mut().get_or_insert(why).clone();
+                RunError(io::Error::other(first))
+            })?;
+        }
         match (program, self.sshd_wait) {
             (Program::Sshd, Some(limit)) => {
                 run::run_or_leave(Program::Sshd, args, self.family(), limit)
@@ -263,42 +356,52 @@ impl Host for RealHost {
     }
 
     fn read_config(&self, path: &Path) -> Result<String, FsError> {
+        self.seen(path)?;
         fsops::read_config(path)
     }
 
     fn read_config_max(&self, path: &Path, max: usize) -> Result<Vec<u8>, FsError> {
+        self.seen(path)?;
         fsops::read_config_max(path, max)
     }
 
     fn glob(&self, pattern: &str) -> Result<Vec<PathBuf>, FsError> {
+        self.folders_seen(pattern)?;
         Ok(fsops::glob(pattern))
     }
 
     fn exists_or_link(&self, path: &Path) -> Result<bool, FsError> {
+        self.entry_seen(path)?;
         Ok(fsops::lstat_meta(path)?.is_some())
     }
 
     fn lstat(&self, path: &Path) -> Result<Option<Meta>, FsError> {
+        self.entry_seen(path)?;
         fsops::lstat_meta(path)
     }
 
     fn glob_existing(&self, pattern: &str, loops: Loops) -> Result<Vec<PathBuf>, FsError> {
+        self.folders_seen(pattern)?;
         fsops::glob_existing(pattern, loops)
     }
 
     fn kind(&self, path: &Path) -> Result<Option<Kind>, FsError> {
+        self.seen(path)?;
         fsops::kind(path)
     }
 
     fn is_executable(&self, path: &Path) -> Result<bool, FsError> {
+        self.seen(path)?;
         fsops::is_executable(path)
     }
 
     fn list_config(&self, dir: &Path) -> Result<Vec<String>, FsError> {
+        self.seen(dir)?;
         fsops::list_config(dir)
     }
 
     fn read_no_follow(&self, path: &Path, sink: &mut dyn FnMut(&[u8])) -> Result<(), FsError> {
+        self.seen(path)?;
         let mut file = reader(fsops::open_no_follow(path)?);
         let mut buf = vec![0u8; 64 * 1024];
         loop {
@@ -312,14 +415,17 @@ impl Host for RealHost {
     }
 
     fn stat(&self, path: &Path) -> Result<Option<Meta>, FsError> {
+        self.seen(path)?;
         fsops::stat_meta(path)
     }
 
     fn read_link(&self, path: &Path) -> Result<Option<PathBuf>, FsError> {
+        self.entry_seen(path)?;
         fsops::read_link(path)
     }
 
     fn resolve(&self, path: &Path) -> Option<PathBuf> {
+        self.seen(path).ok()?;
         fsops::resolve(path)
     }
 
@@ -344,14 +450,17 @@ impl Host for RealHost {
     }
 
     fn list_names(&self, dir: &Path) -> Result<Vec<String>, FsError> {
+        self.seen(dir)?;
         fsops::list_names(dir)
     }
 
     fn has_entry(&self, path: &Path) -> Result<bool, FsError> {
+        self.entry_seen(path)?;
         fsops::has_entry(path)
     }
 
     fn lock_is_free(&self, path: &Path) -> Result<bool, FsError> {
+        self.seen(path)?;
         fsops::lock_is_free(path)
     }
 
@@ -1340,6 +1449,104 @@ mod tests {
 
         std::fs::remove_file(&main).unwrap();
         assert!(third().is_err(), "a missing main file");
+        std::fs::remove_dir_all(&base).unwrap();
+    }
+
+    /// The fault: an operation looks at a path behind an automount that is not mounted, so it starts the mount
+    /// and waits, or gives the metadata of the automounter, or no match.
+    #[test]
+    fn the_real_host_looks_at_nothing_behind_an_automount() {
+        type Look = fn(&RealHost, &Path) -> Result<(), FsError>;
+        let base = std::env::temp_dir().canonicalize().unwrap();
+        let base = base.join(format!("seawall-guard-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(base.join("auto/sub")).unwrap();
+        std::fs::write(base.join("auto/file"), "x").unwrap();
+        std::os::unix::fs::symlink("auto", base.join("link")).unwrap();
+        let mounts = format!(
+            "1 0 0:1 / / ro - ext4 /dev/vda rw\n2 1 0:2 / {}/auto rw - autofs systemd-1 rw\n",
+            base.display()
+        );
+        let follow: [(&str, Look); 9] = [
+            ("read_config", |h, p| h.read_config(p).map(drop)),
+            ("read_config_max", |h, p| h.read_config_max(p, 9).map(drop)),
+            ("kind", |h, p| h.kind(p).map(drop)),
+            ("is_executable", |h, p| h.is_executable(p).map(drop)),
+            ("list_config", |h, p| h.list_config(p).map(drop)),
+            ("read_no_follow", |h, p| h.read_no_follow(p, &mut |_| ())),
+            ("stat", |h, p| h.stat(p).map(drop)),
+            ("list_names", |h, p| h.list_names(p).map(drop)),
+            ("lock_is_free", |h, p| h.lock_is_free(p).map(drop)),
+        ];
+        let entry: [(&str, Look); 4] = [
+            ("exists_or_link", |h, p| h.exists_or_link(p).map(drop)),
+            ("lstat", |h, p| h.lstat(p).map(drop)),
+            ("read_link", |h, p| h.read_link(p).map(drop)),
+            ("has_entry", |h, p| h.has_entry(p).map(drop)),
+        ];
+        let glob: [(&str, Look); 2] = [
+            ("glob", |h, p| h.glob(p.to_str().unwrap()).map(drop)),
+            ("glob_existing", |h, p| {
+                h.glob_existing(p.to_str().unwrap(), Loops::Skip).map(drop)
+            }),
+        ];
+        let both = [
+            "auto",
+            "auto/",
+            "auto/file",
+            "auto/none",
+            "auto/sub/..",
+            "link/file",
+        ];
+        let refused = |looks: &[(&str, Look)], paths: &[&str]| {
+            for (name, look) in looks {
+                for path in paths {
+                    let (host, path) = (RealHost::with_mounts(&mounts), base.join(path));
+                    let result = look(&host, &path);
+                    assert!(
+                        matches!(result, Err(FsError::NotMounted)),
+                        "{name} {path:?}"
+                    );
+                    let why = format!("{path:?} is behind an automount that is not mounted");
+                    assert_eq!(host.trouble(), Some(why), "{name}");
+                    // The next fact starts with no reason.
+                    assert!(host.begin(Fact::Shells, &[]).is_none());
+                    assert_eq!(host.trouble(), None);
+                }
+            }
+        };
+        refused(&follow, &both);
+        refused(&follow, &["link"]);
+        refused(&entry, &both);
+        refused(&entry, &["link/"]);
+        refused(
+            &glob,
+            &["auto/*", "auto/file", "*/file", "li?k/*", "a*/sub/*"],
+        );
+        let host = RealHost::with_mounts(&mounts);
+        assert_eq!(host.resolve(&base.join("link/file")), None);
+        assert!(host.trouble().is_some());
+        // The link itself is in the folder above, and so are the names there.
+        let host = RealHost::with_mounts(&mounts);
+        assert!(host.lstat(&base.join("link")).unwrap().is_some());
+        assert_eq!(
+            host.read_link(&base.join("link")).unwrap(),
+            Some("auto".into())
+        );
+        let names = format!("{}/*", base.display());
+        assert_eq!(host.glob_existing(&names, Loops::Skip).unwrap().len(), 2);
+        assert_eq!(host.trouble(), None);
+        // sshd does not run when it would skip its own files.
+        let etc = "1 0 0:1 / / ro - ext4 /dev/vda rw\n2 1 0:2 / /etc rw - autofs x rw\n";
+        let host = RealHost::with_mounts(etc);
+        assert!(host.run(Program::Sshd, &["-T"]).is_err());
+        let why =
+            "sshd reads \"/etc/ssh/sshd_config\", which is behind an automount that is not mounted";
+        assert_eq!(host.trouble().as_deref(), Some(why));
+        // A list of the mounts that cannot be read is an error of the read, and never a value.
+        let host = RealHost::with_mounts("odd");
+        assert!(host.has_entry(&base.join("none")).is_err());
+        assert!(host.glob(&names).is_err());
         std::fs::remove_dir_all(&base).unwrap();
     }
 

@@ -1,6 +1,7 @@
 #!/bin/sh
-# Starts the check service, the file reader, the two fixes and the undo of the SSH fix with one right too
-# many, and each program reader without its right, one after another, and prints the answer of each. $1 is the text of call.pl.
+# Starts the check service, the file reader, the two fixes and the undo of each with one right too many, and
+# each program reader without its right, one after another, and prints the answer of each. An empty MountFlags=
+# lets in what the machine mounts later. $1 is the text of call.pl.
 # back.sh takes the drop-ins away. The agent runs it as root.
 set -eu
 # with <service> <directive>...: the service has these directives too.
@@ -25,6 +26,8 @@ check
 with check SystemCallFilter= RestrictNamespaces=no RestrictRealtime=no LockPersonality=no \
   MemoryDenyWriteExecute=no ProtectClock=no ProtectHostname=no SystemCallArchitectures=
 check
+with check MountFlags=
+check
 rm /run/systemd/system/seawall-check@.service.d/range.conf
 with files CapabilityBoundingSet=CAP_KILL AmbientCapabilities=CAP_KILL
 files "$1"
@@ -34,6 +37,8 @@ with files User=seawall-check
 files "$1"
 with files TemporaryFileSystem=
 files "$1"
+with files MountFlags=
+files "$1"
 rm /run/systemd/system/seawall-files@.service.d/range.conf
 # fact <words>: the fact through the check service, which asks the reader.
 fact() {
@@ -42,9 +47,13 @@ fact() {
 }
 with read-ssh CapabilityBoundingSet= AmbientCapabilities=
 fact sshd_option permitrootlogin
+with read-ssh MountFlags=
+fact sshd_option permitrootlogin
 with read-firewall CapabilityBoundingSet= AmbientCapabilities=
 fact firewall_input
 with read-firewall TemporaryFileSystem=
+fact firewall_input
+with read-firewall MountFlags=
 fact firewall_input
 # fix <service> <step and its words>: a call with no signed plan. The service looks at its own rights first.
 fix() {
@@ -69,6 +78,7 @@ firewall BindReadOnlyPaths=/proc
 empty=$(sed -n 's/^TemporaryFileSystem=//p' /etc/systemd/system/seawall-fix-firewall@.service)
 firewall TemporaryFileSystem= "TemporaryFileSystem=$(echo "$empty" | sed 's|/run:ro ||')" \
   BindReadOnlyPaths=/run
+firewall MountFlags=
 ssh CapabilityBoundingSet= AmbientCapabilities=
 ssh CapabilityBoundingSet=CAP_KILL AmbientCapabilities=CAP_KILL
 ssh User=nobody
@@ -82,28 +92,59 @@ ssh SystemCallFilter= RestrictNamespaces=no RestrictRealtime=no LockPersonality=
 empty=$(sed -n 's/^TemporaryFileSystem=//p' /etc/systemd/system/seawall-fix-ssh@.service)
 ssh TemporaryFileSystem= "TemporaryFileSystem=$(echo "$empty" | sed 's|/run:ro /run/sshd:ro,mode=0755 ||')" \
   BindReadOnlyPaths=/run
-# The undo of an SSH fix answers in its journal only. systemd does not wait for it. back.sh takes the
-# state away.
-state=/var/lib/seawall-target/ssh/seawall-range
-undo=seawall-undo-ssh@seawall-range.service
-# undo <directive>...: the undo of a plan that changed nothing.
+# An undo answers in its journal only. systemd does not wait for it. back.sh takes the states away.
+# state <kind>: the state of a plan of this kind.
+state() { echo "/var/lib/seawall-target/$1/seawall-range"; }
+# undo <kind> <directive>...: the undo of the plan with these directives too, or as its unit is.
 undo() {
-  install -d -m 0700 "$state"
-  printf '%s' ssh_disable_password_login >"$state/step"
-  with undo-ssh "$@"
+  kind=$1
+  shift
+  unit=seawall-undo-$kind@seawall-range.service
+  if [ "$#" -gt 0 ]; then
+    with "undo-$kind" "$@"
+  else
+    rm "/run/systemd/system/seawall-undo-$kind@.service.d/range.conf"
+    systemctl daemon-reload
+  fi
   cursor=$(journalctl -n 1 --show-cursor -o cat --no-pager | sed -n 's/^-- cursor: //p')
-  systemctl start "$undo"
+  systemctl start "$unit"
   said=""
   tries=0
-  while { [ -z "$said" ] || systemctl --quiet is-active "$undo"; } && [ "$tries" -lt 60 ]; do
+  # The undo of the real unit says nothing, and its state goes away.
+  while { { [ -z "$said" ] && [ -e "$(state "$kind")/step" ]; } || systemctl --quiet is-active "$unit"; } &&
+    [ "$tries" -lt 60 ]; do
     sleep 0.5
     tries=$((tries + 1))
-    said=$(journalctl -u "$undo" --after-cursor "$cursor" -o cat --no-pager |
+    said=$(journalctl -u "$unit" --after-cursor "$cursor" -o cat --no-pager |
       grep '^seawall-helper: ' || true)
   done
-  echo "undo-ssh: $said"
-  if [ -e "$state/step" ]; then echo "undo-ssh: the state is there"; else echo "undo-ssh: the state is gone"; fi
+  [ -z "$said" ] || echo "undo-$kind: $said"
+  if [ -e "$(state "$kind")/step" ]; then echo "undo-$kind: the state is there"; else echo "undo-$kind: the state is gone"; fi
 }
-undo BindReadOnlyPaths=/proc
+# ssh_plan: an SSH fix that changed nothing.
+ssh_plan() {
+  install -d -m 0700 "$(state ssh)"
+  printf '%s' ssh_disable_password_login >"$(state ssh)/step"
+}
+ssh_plan
+undo ssh BindReadOnlyPaths=/proc
 # As a mount that systemd cannot close. The undo names it and goes on.
-undo ReadWritePaths=/srv
+ssh_plan
+undo ssh ReadWritePaths=/srv
+# A firewall fix whose table is loaded. The undo that refuses to run changes nothing, and the next one with
+# the unit of the helper takes the table away.
+account=seawall-fix-firewall
+pending=/var/lib/seawall-pending/firewall/seawall-range
+install -d -m 0700 "$(state firewall)"
+printf '%s' 'firewall_restrict_port 8080 10.0.0.0/8' >"$(state firewall)/step"
+printf '%s\n' seawall-seawall-range >"$(state firewall)/table"
+: >"$pending"
+chown -R "$account:$account" "$(state firewall)" "$pending"
+nft add table inet seawall-seawall-range
+table() {
+  if nft list table inet seawall-seawall-range >/dev/null 2>&1; then echo "undo-firewall: the table is there"; else echo "undo-firewall: the table is gone"; fi
+}
+undo firewall MountFlags=
+table
+undo firewall
+table

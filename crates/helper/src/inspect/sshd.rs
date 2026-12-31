@@ -1,7 +1,7 @@
 //! The reads of `ssh_password_login`, `sshd_option`, `sshd_host_keys` and `sshd_match_keywords`.
 //! `sshd_option` and `sshd_host_keys` run `sshd -T`, and `sshd_match_keywords` reads `sshd_config` and its `Include` files.
 
-use std::ffi::{OsStr, OsString};
+use std::ffi::OsString;
 use std::os::unix::ffi::OsStringExt;
 use std::path::{Path, PathBuf};
 
@@ -10,11 +10,9 @@ use protocol::tables::Program;
 
 use super::file_meta::lines_of;
 use super::{Cannot, Host, run_ok, run_ok_bytes};
-use crate::fsops::{FsError, Loops, matches_name};
-use crate::mounts::{Mounts, Place};
-
-/// The main sshd configuration file.
-const SSHD_CONFIG: &str = "/etc/ssh/sshd_config";
+use crate::fsops::Loops;
+use crate::mounts::{Mounts, Sight};
+use crate::sshd_sight::SSHD_CONFIG;
 
 const SSHD_FILE: &str = "an sshd configuration file cannot be read";
 
@@ -65,10 +63,11 @@ pub(super) fn in_sight(host: &dyn Host, mounts: &Mounts, hidden: &[&str]) -> Res
     let cannot = |what: &str| format!("the Include lines of sshd cannot be followed: {what}");
     let mut folders = mounts.real(hidden);
     folders.extend(hidden.iter().map(PathBuf::from));
+    let list = |folder: &Path| host.list_config(folder);
     let sight = Sight {
-        host,
         mounts,
         hidden: folders,
+        list: &list,
     };
     let mut out_of_sight = None;
     if !matches!(sight.misses(SSHD_CONFIG), Ok(false)) {
@@ -90,63 +89,6 @@ pub(super) fn in_sight(host: &dyn Host, mounts: &Mounts, hidden: &[&str]) -> Res
         )),
         (None, Err(ParseError(what))) => Err(cannot(what)),
         (None, Ok(_)) => Ok(()),
-    }
-}
-
-/// What the service of the SSH fix can see.
-struct Sight<'a> {
-    host: &'a dyn Host,
-    mounts: &'a Mounts,
-    /// The folders that the unit replaces, with their links followed and as they are written.
-    hidden: Vec<PathBuf>,
-}
-
-impl Sight<'_> {
-    /// Whether a path or a pattern of an `Include` can go to a place that is out of sight.
-    fn misses(&self, pattern: &str) -> Result<bool, FsError> {
-        let parts: Vec<&str> = pattern.split('/').filter(|part| !part.is_empty()).collect();
-        self.misses_below(Path::new("/"), &parts)
-    }
-
-    /// The same for the names that are left below the folder `at`.
-    fn misses_below(&self, at: &Path, parts: &[&str]) -> Result<bool, FsError> {
-        let is_pattern = |part: &&str| part.contains(['*', '?', '[', '\\']);
-        let known = parts.iter().position(is_pattern);
-        let (known, rest) = parts.split_at(known.unwrap_or(parts.len()));
-        // All the names at once, because an automounter can have its mount some folders further down.
-        let at = match self.mounts.place(&at.join(known.join("/")), &self.hidden)? {
-            Place::OutOfSight => return Ok(true),
-            Place::Missing => return Ok(false),
-            Place::At(path) => path,
-        };
-        let Some((first, rest)) = rest.split_first() else {
-            return Ok(false);
-        };
-        for name in self.names(&at, first)? {
-            if self.misses_below(&at.join(name), rest)? {
-                return Ok(true);
-            }
-        }
-        Ok(false)
-    }
-
-    /// The names in the folder that a part of a pattern can match. A set or a `\` counts as a match of
-    /// every name, so no other reading of it than here can hide a place. As in the C library, only a part
-    /// that starts with a dot matches a name with a leading one.
-    fn names(&self, at: &Path, part: &str) -> Result<Vec<String>, FsError> {
-        let mut names = match self.host.list_config(at) {
-            Ok(names) => names,
-            Err(e) if e.is_missing() => return Ok(Vec::new()),
-            Err(e) => return Err(e),
-        };
-        names.extend([".", ".."].map(str::to_string));
-        let every = part.contains(['[', '\\']);
-        let dots = part.starts_with(['.', '\\']);
-        names.retain(|name| {
-            (dots || !name.starts_with('.'))
-                && (every || matches_name(OsStr::new(part), OsStr::new(name)))
-        });
-        Ok(names)
     }
 }
 

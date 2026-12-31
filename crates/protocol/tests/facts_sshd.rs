@@ -9,7 +9,7 @@ use protocol::facts::Fact;
 use protocol::parse::ParseError;
 use protocol::parse::sshd::{
     Effective, MAX_INCLUDE_DEPTH, MAX_INCLUDES, MatchFlags, effective, host_keys, match_flags,
-    match_keywords, option, password_login,
+    match_keywords, opened, option, password_login,
 };
 
 use common::{
@@ -720,4 +720,39 @@ fn no_secret_in_any_output() {
         }
         outputs
     });
+}
+
+/// The faults: a place that sshd opens is not in the list, or a line that names one in another form counts as
+/// read.
+#[test]
+fn opened_gives_every_place_that_sshd_opens() {
+    let paths = |text: &str| {
+        let opened = opened(text);
+        let all = [opened.includes, opened.keys].concat();
+        (all.join(" "), opened.whole)
+    };
+    for (text, want) in [
+        ("Include /a/*.conf b.conf\n", "/a/*.conf /etc/ssh/b.conf"),
+        ("\t include=\"/a/b\" \r\n", "/a/b"),
+        ("INCLUDE = /a\nMatch all\nInclude /b\n", "/a /b"),
+        (
+            "HostKey /k\nHostCertificate c/k\nHostKeyAgent /s\n",
+            "/k /c/k",
+        ),
+        ("HostKey none\nHostKey NONE\n#Include /a\n\nPort 22\n", ""),
+        // sshd refuses the last line in a Match block, and not what is after it.
+        ("Port\nMatch User a\nPort 22\nInclude /a\n", "/a"),
+    ] {
+        assert_eq!(paths(text), (want.to_string(), true), "{text:?}");
+    }
+    for (text, want) in [
+        ("Include \"/a b\" /c\n", "/c"),
+        ("Include '/a'\nInclude /c\n", "/c"),
+        ("Include /a\\ b\n", "/etc/ssh/b"),
+        ("Include ~/a \"\"\n", ""),
+        ("\"Include\" /a\nHostKey /k\n", "/k"),
+        ("Include\"/a\"\n", ""),
+    ] {
+        assert_eq!(paths(text), (want.to_string(), false), "{text:?}");
+    }
 }

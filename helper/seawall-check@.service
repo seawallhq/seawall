@@ -18,6 +18,11 @@
 # port. It gives a number for a path that the service can already reach. The call that opens a file by
 # that number, open_by_handle_at, stays refused and needs a capability that this service does not have.
 #
+# MountFlags=private keeps out each mount that the machine makes while the service runs. Without it, such a
+# mount is seen here, and it takes writes when everyone may write there. A file system behind an automount
+# that is not mounted at the start stays out of sight, and a fact there says that it cannot be read. When
+# a later mount can still arrive, the helper answers "sandbox_missing".
+#
 # RuntimeMaxSec= ends a run that hangs. The answer then has no last frame, and the front says that the
 # result is unknown. The value is above the 400 seconds of a batch with a scan, and below the time that
 # the front waits.
@@ -41,6 +46,7 @@ CapabilityBoundingSet=
 AmbientCapabilities=
 NoNewPrivileges=yes
 ProtectSystem=strict
+MountFlags=private
 ReadOnlyPaths=-/dev/shm -/dev/mqueue
 ReadOnlyPaths=/proc/sys /sys
 DevicePolicy=closed

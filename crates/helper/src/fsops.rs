@@ -36,6 +36,9 @@ pub enum FsError {
     Io(io::Error),
     /// The path is not a regular file.
     NotRegular,
+    /// The path goes to an automount that is not mounted here, so nobody looked at it. It is not missing and
+    /// not closed: nothing is known about it.
+    NotMounted,
 }
 
 impl fmt::Display for FsError {
@@ -43,6 +46,7 @@ impl fmt::Display for FsError {
         match self {
             Self::Io(e) => e.fmt(f),
             Self::NotRegular => f.write_str("not a regular file"),
+            Self::NotMounted => f.write_str("behind an automount that is not mounted"),
         }
     }
 }

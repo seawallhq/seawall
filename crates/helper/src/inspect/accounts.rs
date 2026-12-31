@@ -9,6 +9,7 @@ use protocol::parse::{passwd_shadow, shell_settings};
 use protocol::tables::Program;
 
 use super::{Cannot, Host, LOGIN_DEFS, exit_code, optional, required, stat};
+use crate::fsops::FsError;
 
 /// The files that `accounts`, `groups` and `root_path` read.
 pub(super) const PASSWD: &str = "/etc/passwd";
@@ -57,9 +58,10 @@ pub(super) fn accounts(host: &dyn Host) -> Result<String, Cannot> {
         &passwd(host)?,
         &context,
         |home| {
-            stat(host, home).map_err(|_| match host.in_closed_folder(Path::new(home)) {
-                true => HomeError::Closed,
-                false => HomeError::Unreadable,
+            stat(host, home).map_err(|e| match e {
+                FsError::NotMounted => HomeError::NotMounted,
+                _ if host.in_closed_folder(Path::new(home)) => HomeError::Closed,
+                _ => HomeError::Unreadable,
             })
         },
     )?)
@@ -284,6 +286,25 @@ mod tests {
                 ]
             );
         }
+    }
+
+    /// The fault: a home folder that nobody looked at counts as closed or as unreadable, or it ends the lines of
+    /// the other accounts.
+    #[test]
+    fn a_home_that_is_not_mounted_has_a_word_of_its_own() {
+        let clean = clean_machine("debian-13");
+        let clean = clean.read(Fact::Accounts, None).unwrap();
+        let fake = clean_machine("debian-13").not_mounted("/var/mail");
+        let value = fake.read(Fact::Accounts, None).unwrap();
+        let mail = "mail 8 8 /usr/sbin/nologin locked 0 99999 7 -1 -1 no yes ";
+        assert_eq!(value.lines().count(), clean.lines().count());
+        for (before, after) in clean.lines().zip(value.lines()) {
+            match after.strip_prefix(mail) {
+                Some(rest) => assert_eq!(rest, "not-mounted yes -"),
+                None => assert_eq!(after, before),
+            }
+        }
+        assert!(value.contains(mail));
     }
 
     #[test]

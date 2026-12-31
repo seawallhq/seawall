@@ -391,6 +391,58 @@ where
     Ok(())
 }
 
+/// The places that a configuration text makes sshd open.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Opened {
+    /// The patterns of the `Include` lines, each absolute.
+    pub includes: Vec<String>,
+    /// The paths of the `HostKey` and `HostCertificate` lines, each absolute.
+    pub keys: Vec<String>,
+    /// Whether every line could be read. With a line that could not, sshd may open another place too.
+    pub whole: bool,
+}
+
+/// The places that one configuration text names, also inside a `Match` block and after a line with an error.
+/// It judges no line: where [`match_flags`] stops, `sshd -T` can still go on and skip a file that it cannot
+/// see.
+pub fn opened(text: &str) -> Opened {
+    let mut opened = Opened {
+        whole: true,
+        ..Opened::default()
+    };
+    for line in lines(text) {
+        let line = line.trim_matches([' ', '\t', '\r']);
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let end = line.find(|c: char| !c.is_ascii_alphanumeric());
+        let (keyword, rest) = line.split_at(end.unwrap_or(line.len()));
+        // A keyword in quotes, or with a quote right after it.
+        if keyword.is_empty() || !rest.is_empty() && !rest.starts_with([' ', '\t', '=']) {
+            opened.whole = false;
+            continue;
+        }
+        let (places, folder) = match keyword.to_ascii_lowercase().as_str() {
+            "include" => (&mut opened.includes, "/etc/ssh/"),
+            // sshd runs in `/`.
+            "hostkey" | "hostcertificate" => (&mut opened.keys, "/"),
+            _ => continue,
+        };
+        let rest = rest.trim_start_matches([' ', '\t']);
+        for word in fields(rest.strip_prefix('=').unwrap_or(rest)) {
+            let place = unquote(word);
+            if place.is_empty() || place.contains(['"', '\'', '\\']) || place.starts_with('~') {
+                opened.whole = false;
+            } else if place.starts_with('/') {
+                places.push(place.to_string());
+            } else if folder != "/" || !place.eq_ignore_ascii_case("none") {
+                places.push(format!("{folder}{place}"));
+            }
+        }
+    }
+    opened
+}
+
 /// The fact's value: `enabled` when the global `passwordauthentication` is yes, when the global
 /// triple is no, yes, yes (keyboard-interactive login through PAM asks for the password), when a
 /// `Match` block sets `PasswordAuthentication yes`, or when one sets keyboard-interactive yes and

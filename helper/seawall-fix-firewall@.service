@@ -18,6 +18,9 @@
 # /usr/local, except for the helper. A folder of Seawall that is missing stays missing, and the helper
 # then gives a reason and changes nothing.
 #
+# MountFlags=private keeps out each mount that the machine makes later below a folder of the Bind lines, as in
+# seawall-fix-ssh@.service. When one can still arrive, the helper answers "sandbox_missing".
+#
 # /proc has only this process and the mounts of the machine. The filter closes the calls that reach
 # another process by its number, and @keyring closes those of the kernel keys, which need no file.
 #
@@ -62,6 +65,7 @@ CapabilityBoundingSet=CAP_NET_ADMIN
 AmbientCapabilities=CAP_NET_ADMIN
 NoNewPrivileges=yes
 ProtectSystem=strict
+MountFlags=private
 RootDirectory=/etc/seawall-target/root
 BindReadOnlyPaths=/usr -/bin -/sbin -/lib -/lib64
 BindReadOnlyPaths=/usr/local/sbin/seawall-helper

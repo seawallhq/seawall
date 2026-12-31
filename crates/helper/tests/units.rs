@@ -72,11 +72,12 @@ const FIREWALL_READ: [&str; 23] = [
     "/proc/1/mountinfo",
 ];
 
-const FIREWALL_LIMITS: [&str; 28] = [
+const FIREWALL_LIMITS: [&str; 29] = [
     "User=seawall-fix-firewall",
     "Group=seawall-fix-firewall",
     "NoNewPrivileges=yes",
     "ProtectSystem=strict",
+    "MountFlags=private",
     "RootDirectory=/etc/seawall-target/root",
     "PrivateTmp=yes",
     "PrivateDevices=yes",
@@ -336,6 +337,19 @@ fn each_fix_with_limits_refuses_a_call_that_systemd_does_not_know() {
         for line in [KNOWN, "SystemCallFilter=kill\n", "SystemCallFilter=\n"] {
             assert!(!knows_every_call(&format!("{text}{line}")), "{name} {line}");
         }
+    }
+}
+
+/// The fault: a mount that the server makes later arrives in a service of the reads. The lists above have the
+/// line for the fixes.
+#[test]
+fn no_later_mount_arrives_in_a_service_of_the_reads() {
+    for name in ["check", "files", "read-ssh", "read-firewall"] {
+        let settings = settings(&unit(&format!("seawall-{name}@.service")));
+        let flags = settings
+            .iter()
+            .filter(|line| line.starts_with("MountFlags="));
+        assert_eq!(flags.collect::<Vec<_>>(), ["MountFlags=private"], "{name}");
     }
 }
 

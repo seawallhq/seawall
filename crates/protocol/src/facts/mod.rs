@@ -45,6 +45,7 @@ mod testing;
 mod time_sync;
 mod units;
 
+pub use accounts::HOME_NOT_MOUNTED;
 pub use approver_keys::NAME as APPROVER_KEYS;
 pub use config_value::MAX_CONFIG_VALUE;
 pub use file_meta::FILE_TYPES;

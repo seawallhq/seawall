@@ -1,7 +1,7 @@
 #!/bin/sh
-# Takes away what plant.sh, refusals.sh, sandbox.sh, reach.sh and attack.sh made and puts back what was
+# Takes away what plant.sh, refusals.sh, sandbox.sh, mounts.sh, reach.sh and attack.sh made and puts back what was
 # there. It works after a part of each too, and does nothing when there is nothing. The agent runs it as
-# root. refusals.sh, reach.sh and attack.sh clean up themselves. The paths here are those with a name of the case, for a
+# root. refusals.sh, mounts.sh, reach.sh and attack.sh clean up themselves. The paths here are those with a name of the case, for a
 # run that was killed before that.
 set -eu
 kept=/var/lib/seawall-range-kept
@@ -10,12 +10,22 @@ for service in check files read-ssh read-firewall check-root fix-firewall undo-f
 done
 systemctl stop seawall-range-cgroup.service seawall-range-victim.service seawall-range-udev.service \
   seawall-range-root.service seawall-range-nobody.service seawall-range-fix-account.service 2>/dev/null || true
+# The slow service first, so that no stop waits for it. A path of an automount that still waits is not opened.
+systemctl stop seawall-range-slow.service 2>/dev/null || true
+for auto in srv-seawall_range_slow usr-lib-seawall_range_slow; do
+  systemctl stop "$auto.automount" "$auto.mount" 2>/dev/null || true
+  rm -f "/run/systemd/system/$auto.automount" "/run/systemd/system/$auto.mount"
+done
+rmdir /srv/seawall_range_slow /usr/lib/seawall_range_slow 2>/dev/null || true
+umount /usr/lib/seawall-range/late 2>/dev/null || true
+rm -f /run/systemd/system/seawall-range-slow.service /etc/ssh/sshd_config.d/seawall-range-slow.conf
 rm -f /run/systemd/system/seawall-range-cgroup.service /run/systemd/system/seawall-range-victim.service \
   /run/systemd/system/seawall-range-udev.service
 systemctl daemon-reload
 # The folder has two mounts, one over the other.
 while umount /srv/seawall-range/two 2>/dev/null; do :; done
 nft delete table inet seawall_range_probe 2>/dev/null || true
+nft delete table inet seawall-seawall-range 2>/dev/null || true
 ip address delete 203.0.113.77/32 dev lo 2>/dev/null || true
 # Only the copy that attack.sh planted has this text.
 for path in /etc/shadow- /var/backups/shadow.bak; do

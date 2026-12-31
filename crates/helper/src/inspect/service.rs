@@ -3,7 +3,8 @@
 //! It looks as its own account first, so links and open files work as everywhere else. Only after
 //! "permission denied" does it ask the file reader or the SSH reader, for a path of the closed list of
 //! that reader. For any other closed path, the fact cannot be read. A closed file never looks like one that is missing, and a
-//! closed folder never looks like an empty one.
+//! closed folder never looks like an empty one. A path behind an automount that is not mounted is neither:
+//! the own look refuses it, and no reader is asked for it.
 //!
 //! The entries of a closed folder come from one answer of the reader, which the host keeps for one
 //! fact. The second look at an entry, such as the one for its mode, reads the same answer.
@@ -253,6 +254,7 @@ impl Host for CheckHost<'_> {
     fn begin(&self, fact: Fact, arguments: &[&str]) -> Option<Result<String, Cannot>> {
         self.folders.borrow_mut().clear();
         self.trouble.borrow_mut().take();
+        self.own.begin(fact, arguments);
         if !needs_root(fact, arguments) {
             return None;
         }
@@ -273,7 +275,7 @@ impl Host for CheckHost<'_> {
     }
 
     fn trouble(&self) -> Option<String> {
-        self.trouble.borrow().clone()
+        self.trouble.borrow().clone().or_else(|| self.own.trouble())
     }
 
     fn run(&self, program: Program, args: &[&str]) -> Result<Output, RunError> {
@@ -489,7 +491,7 @@ mod tests {
     /// Runs `test` with a check service on `own`. `answer` gives the answer to each inner call by its
     /// words. The result is the calls.
     fn serve(
-        own: &Fake,
+        own: &dyn Host,
         answer: &dyn Fn(&str) -> Result<Vec<u8>, String>,
         test: impl FnOnce(&CheckHost),
     ) -> Vec<String> {
@@ -552,6 +554,29 @@ mod tests {
             let missing = read(host, Fact::ConfigValue, "useradd_defaults INACTIVE");
             assert_eq!(missing, Ok("unset".to_string()));
         });
+    }
+
+    /// The fault: a path behind an automount that is not mounted goes to a reader, or reads as closed, or the
+    /// reason of the fact does not name it.
+    #[test]
+    fn a_path_that_is_not_mounted_is_neither_closed_nor_missing() {
+        let root = "1 0 0:1 / / ro - ext4 /dev/vda rw\n";
+        let own = || RealHost::with_mounts(&format!("{root}2 1 0:2 / /etc rw - autofs x rw\n"));
+        let calls = serve(&own(), &|call| panic!("{call}"), |host| {
+            let why = "\"/etc/shells\" is behind an automount that is not mounted";
+            let shells = read(host, Fact::Shells, "").unwrap_err();
+            assert!(shells.ends_with(&format!(": {why}")), "{shells}");
+            // The file of the next fact, so the reason of the first one is gone.
+            let umask = read(host, Fact::ConfigValue, "login_defs UMASK").unwrap_err();
+            assert!(umask.contains("\"/etc/login.defs\" is behind"), "{umask}");
+            for path in ["/etc", "/etc/sudoers.d", "/etc/sudoers.d/a"].map(Path::new) {
+                assert!(matches!(host.stat(path), Err(FsError::NotMounted)));
+                assert!(!host.in_closed_folder(path), "{path:?}");
+            }
+            let glob = host.glob("/etc/sudoers.d/*");
+            assert!(matches!(glob, Err(FsError::NotMounted)));
+        });
+        assert!(calls.is_empty());
     }
 
     /// The fault: the reader is asked for a link, which it refuses. Debian 12 and Ubuntu have the link
