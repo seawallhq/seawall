@@ -85,6 +85,10 @@
 #   *  When every case of the list is in a leg of the table range_legs with the word planted, only the planted machines
 #      start (range/up.sh --planted).
 #
+# SEAWALL_INTEGRATION_COPY_FETCH=yes adds the release build of seawall-copy-fetch to the builds of the machine range. The
+# plan gives it to one leg of a pull request and of the merge queue. A run of every case builds the program anyway. Unset
+# or empty, the script adds nothing, and any other value is "FAIL setup".
+#
 # Step 2 first runs the tests of the helper for aarch64-unknown-linux-musl under qemu-aarch64:
 # cargo run --locked -p xtask -- helper-test --target aarch64-unknown-linux-musl, from the
 # repository root, after the setup checks below and before anything touches <dir>. A failure
@@ -99,9 +103,10 @@
 # that nothing writes helper/SHA256SUMS while the gateway build reads it. Two jobs run in the background, each in a
 # process group of its own. The first is range/up.sh --fetch, which downloads the images and starts next to the build of
 # the helper. The second is the release builds, with the lowest priority: the range test, the programs of its case build
-# (seawall-range-test --build) and seawall-record-trace. They start when the helper is there and do not wait for the
-# download. range/up.sh does, and then starts the machines next to the builds. A failed download is no failure yet:
-# range/up.sh tries again. The package lists are left to range/up.sh, so that their time limit counts once.
+# (seawall-range-test --build), seawall-copy-fetch when it is asked for, and seawall-record-trace. They start when the
+# helper is there and do not wait for the download. range/up.sh does, and then starts the machines next to the builds.
+# A failed download is no failure yet: range/up.sh tries again. The package lists are left to range/up.sh, so that their
+# time limit counts once.
 #
 # The builds write to <dir>/build.<token>/ and <dir>/build.<token>.log, and the download to
 # <dir>/build.<token>.fetch.log, where the token is that of this run. A log is printed when its job has ended. A failed
@@ -191,10 +196,13 @@ range_jq='
         else ($some | map(select(.cases == ["build"])) | .[:1]) + $own end;
     def other_legs($parts): $parts | map(select(IN("aarch64", "domain"))
       | {leg: ., part: ., distributions: "", cases: "", suffix: "-\(.)", minutes: 60});
+    # No case of a leg uses seawall-copy-fetch, so only the last leg with the case build gets the word to compile it.
+    def with_copy_fetch: (map(.cases | split(",") | any(. == "build")) | rindex(true)) as $at
+      | if $at == null then . else .[$at].copy_fetch = "yes" end;
     # The first row writes the records, and their artifacts have the names without the leg.
-    def divided_legs($parts): [$pairs[] as $pair | rows_of($parts)[]
+    def divided_legs($parts): ([$pairs[] as $pair | rows_of($parts)[]
         | {leg: "\($pair.pair)-\(.name)", part: "machines", distributions: $pair.distributions, cases: (.cases | join(",")),
-           suffix: (if .cases | any(. == "verify-chain") then $pair.suffix else "-\($pair.pair)-\(.name)" end), minutes: 60}]
+           suffix: (if .cases | any(. == "verify-chain") then $pair.suffix else "-\($pair.pair)-\(.name)" end), minutes: 60}] | with_copy_fetch)
       + other_legs($parts);
     # The undivided legs run every case one after the other, so they get more minutes.
     def undivided_legs: [$pairs[] | {leg: .pair, part: "machines", distributions, cases: "", suffix, minutes: 90}]
@@ -688,6 +696,13 @@ if [ -n "${SEAWALL_INTEGRATION_CASES+set}" ]; then
   [[ ,$SEAWALL_INTEGRATION_CASES, == *,verify-chain,* ]] || records=0
 fi
 
+copy_fetch=${SEAWALL_INTEGRATION_COPY_FETCH:-}
+if [ "${copy_fetch:-yes}" != yes ]; then
+  echo "check-integration.sh: SEAWALL_INTEGRATION_COPY_FETCH is not yes: $copy_fetch" >&2
+  echo "check-integration.sh: FAIL setup"
+  exit 1
+fi
+
 # free <folder> <script>: whether the run folder does not exist. An existing one can hold a live range.
 free() {
   [ -e "$1" ] || [ -L "$1" ] || return 0
@@ -776,6 +791,7 @@ builds_ended() {
 builds() {
   nice -n 19 cargo build --locked --release -p range-test || return 1
   [ "$programs" = 0 ] || nice -n 19 "$range_test" --build "$build_dir" ${cases[@]+"${cases[@]}"} || return 1
+  [ -z "$copy_fetch" ] || nice -n 19 cargo build --locked --release -p copy-fetch || return 1
   [ "$records" = 0 ] || nice -n 19 cargo build --locked --release -p record-trace
 }
 

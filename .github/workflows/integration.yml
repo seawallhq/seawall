@@ -331,6 +331,7 @@ jobs:
           SEAWALL_INTEGRATION_PART: ${{ matrix.part }}
           DISTRIBUTIONS: ${{ matrix.distributions }}
           CASES: ${{ matrix.cases }}
+          SEAWALL_INTEGRATION_COPY_FETCH: ${{ matrix.copy_fetch }}
           SEAWALL_CHECK_ALL: ${{ github.event_name != 'pull_request' && github.event_name != 'merge_group' }}
           SEAWALL_RANGE_PREPARED: ${{ steps.unpack.outputs.disks == 'yes' }}
         run: |

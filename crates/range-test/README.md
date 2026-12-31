@@ -98,7 +98,8 @@ The options:
     The option takes no `--case` or `--bless-expected`.
 *   `--build <folder>` builds the programs of the case `build` into `<folder>/bin/` and runs no case.
     With `--cases <list>`, it builds only the programs that these cases use.
-    `seawall-copy-fetch` is in each build, because no case of the integration check uses it.
+    `seawall-copy-fetch` is in the build when `copy-shelf` runs, or when the build makes every program.
+    No leg of a pull request runs `copy-shelf`, so `scripts/check-integration.sh` compiles the program itself in one leg.
     It takes no other option, and the folder must not exist yet.
     It needs no range, so it can run while `range/up.sh` starts the machines.
 *   `--built <folder>` makes the case `build` take the programs of an earlier `--build` and build nothing.
@@ -156,7 +157,7 @@ It writes an approvers file with no key for the check cases, and an empty revoke
 It also writes the configuration of the fix gateway: a guard delay of 120 seconds and a plan expiry of 3600 seconds.
 
 The case `build` runs `cargo build --release --locked` on the tree for each set of programs that the cases of the run use, with `CARGO_TARGET_DIR` or else `target/` of the tree.
-The sets are `copy-fetch` in every run, `setup` for the case `setup`, `fetch` and a static `gateway` for `feed-service`, and `gateway`, `executor` and `cli` for the cases with a gateway.
+The sets are `copy-fetch` for `copy-shelf`, `setup` for the case `setup`, `fetch` and a static `gateway` for `feed-service`, and `gateway`, `executor` and `cli` for the cases with a gateway.
 When no case of the run uses a program, it builds all of them.
 For the cases with a gateway, it also builds the gateway `gateway-changed` from a changed copy of the tree in the scratch folder.
 The copy leaves out `target/`, `.git` and a `CARGO_TARGET_DIR` that lies inside the tree under another name.

@@ -149,7 +149,8 @@ chmod +x "$work/range/up.sh" "$work/range/down.sh" "$work/range/domain/down.sh"
 mkdir -p "$tmp/bin"
 # The builds in the background write their calls to a log of their own, because up.sh runs at the same time. The
 # range test, which comes after them, copies that log into the main one. STUB_FAIL=helper-build and STUB_FAIL=build
-# fail the two builds, and STUB_FAIL=programs only the call --build of the range test. STUB_BUILD=runs makes the build go on until a signal ends it, STUB_BUILD=ignores until KILL
+# fail the two builds, STUB_FAIL=programs only the call --build of the range test, and STUB_FAIL=copy-fetch only that
+# of the package shelf. STUB_BUILD=runs makes the build go on until a signal ends it, STUB_BUILD=ignores until KILL
 # does, and STUB_BUILD=signals makes it send TERM to the script after up.sh has ended, and go on. STUB_FETCH=fails fails
 # up.sh --fetch, and STUB_FETCH=runs makes it go on until a signal ends it. STUB_FETCH=slow makes it wait for the start
 # of the builds, and STUB_FETCH=signals makes it then send TERM to the script and go on.
@@ -175,7 +176,7 @@ case "$*" in
       for _ in $(seq 1 300); do sleep 0.1; done
     fi
     [ "${STUB_FAIL:-}" != build ] || exit 1
-    case "${STUB_FAIL:-}:$*" in programs:"range-test --build "*) exit 1 ;; esac
+    case "${STUB_FAIL:-}:$*" in programs:"range-test --build "* | copy-fetch:*" -p copy-fetch") exit 1 ;; esac
     case "$*" in
       "range-test --build "*) mkdir -p "$3/bin" ;;
       *" -p range-test")
@@ -489,6 +490,17 @@ expect "a list without the records runs no conform" "$base_sha" 0 "check-integra
   "${helper_call}up ;${build_range_test}range-test --build $tmp/range-dir/build.TOKEN --cases build,setup in $work_root;\
 $some_run build,setup --built $tmp/range-dir/build.TOKEN in $work_root;down ;" \
   SEAWALL_INTEGRATION_PART=machines SEAWALL_INTEGRATION_CASES=build,setup STUB_FAIL=version
+# The package shelf, which one leg compiles and no case uses. Faults: the build is lost, or it fails and the run passes.
+copy_fetch_calls="${helper_call}up ;${build_range_test}range-test --build $tmp/range-dir/build.TOKEN --cases build,setup in $work_root;\
+cargo build --locked --release -p copy-fetch in $work_root;\
+$some_run build,setup --built $tmp/range-dir/build.TOKEN in $work_root;down ;"
+expect "the leg with the package shelf builds it" "$base_sha" 0 "check-integration.sh: PASS range" "$copy_fetch_calls" \
+  SEAWALL_INTEGRATION_PART=machines SEAWALL_INTEGRATION_CASES=build,setup SEAWALL_INTEGRATION_COPY_FETCH=yes
+expect "a failed build of the package shelf fails the run" "$base_sha" 1 "check-integration.sh: FAIL build" \
+  "${helper_call}up ;down ;" SEAWALL_INTEGRATION_PART=machines SEAWALL_INTEGRATION_CASES=build,setup \
+  SEAWALL_INTEGRATION_COPY_FETCH=yes STUB_FAIL=copy-fetch
+expect "another word for the package shelf fails setup and calls nothing" "$base_sha" 1 "check-integration.sh: FAIL setup" "" \
+  SEAWALL_INTEGRATION_PART=machines SEAWALL_INTEGRATION_CASES=build,setup SEAWALL_INTEGRATION_COPY_FETCH=true
 expect "a list without the case build builds the range test only" "$base_sha" 0 "check-integration.sh: PASS range" \
   "${helper_call}up ;${build_range_test}$some_run by-hand,way-in in $work_root;down ;" \
   SEAWALL_INTEGRATION_PART=machines SEAWALL_INTEGRATION_CASES=by-hand,way-in STUB_FAIL=version
@@ -680,7 +692,10 @@ needs() {
           else {part: "machines", distributions: (if $pair == "newest" then "debian-13,ubuntu-24.04" else "debian-12,ubuntu-22.04" end),
             minutes: (if $name then 60 else 90 end),
             suffix: (if $name and ($mine | any(. == "verify-chain") | not) then "-\($leg)"
-              elif $pair == "older" then "-older" else "" end)} end)) | tojson;
+              elif $pair == "older" then "-older" else "" end)} end))
+        # One leg compiles the package shelf: the last one with the case build.
+        | (map(select(.cases | test("^build(,|$)")) | .leg) | last) as $shelf
+        | map(if .leg == $shelf then .copy_fetch = "yes" else . end) | tojson;
       def pick($some; $legs; $cases): .plan.outputs += {
         parts: ($some | join(",")), cases: ([$all[] | select(.part | IN($some[])) | .cases[]] | join(",")),
         left: ([$all[] | select(.part | IN($some[]) | not) | . + {reason: "not read"}] | tojson),
@@ -718,6 +733,8 @@ result fail "a selected run in the merge queue" "$(needs "$some")" merge_group
 result fail "a list without one leg" "$(needs '.plan.outputs.legs = legs($divided | sub("older-restarts,"; "") + ",domain"; "")')"
 result fail "a selected run without a leg that it planned" "$(needs "$some | .plan.outputs.legs = legs(\"newest-services,aarch64\"; \"build,setup\")")"
 result fail "a leg that has fewer cases than the plan" "$(needs "$some | .plan.outputs.legs = legs(\"newest-services,older-services,aarch64\"; \"build\")")"
+result fail "a list in which no leg builds the package shelf" "$(needs '.plan.outputs.legs |= (fromjson | map(del(.copy_fetch)) | tojson)')"
+result fail "a list in which every leg builds the package shelf" "$(needs '.plan.outputs.legs |= (fromjson | map(.copy_fetch = "yes") | tojson)')"
 result fail "a case in two legs" "$(needs '.plan.outputs.legs |= (fromjson | map(if .leg == "newest-reload" then .cases += ",by-hand" else . end) | tojson)')"
 result fail "both pairs of legs on the same distributions" \
   "$(needs '.plan.outputs.legs |= (fromjson | map(if .part == "machines" then .distributions = "debian-13,ubuntu-24.04" else . end) | tojson)')"
@@ -874,6 +891,12 @@ plan() {
   # The legs by name. whole_range reads the rest of each entry. --result judges the lists.
   out="$(grep -vE '^(cases|left|legs)=' <<<"$text"
     printf 'legs=%s' "$(jq -r 'map(.leg) | join(",")' "$tmp/legs" 2>/dev/null)")"
+  # Fault: a plan with the case build has no leg that builds the package shelf, or two. The undivided legs name no case.
+  if ! jq -e '(map(select(.copy_fetch == "yes")) | length) as $marked | map(select(.cases | test("^build(,|$)")))
+      | (map(select(.copy_fetch == "yes")) | length) == $marked and $marked == ([length, 1] | min)' "$tmp/legs" >/dev/null; then
+    echo "FAIL: the plan of $name: not one leg builds the package shelf: $(cat "$tmp/legs")"
+    failures=$((failures + 1))
+  fi
   if [ "$rc" = 0 ] && [ "$out" = "$want" ]; then
     echo "ok: the plan of $name"
   else
@@ -1104,11 +1127,11 @@ awk '
 mkdir -p "$tmp/leg/scripts"
 cat >"$tmp/leg/scripts/check-integration.sh" <<'EOF'
 #!/usr/bin/env bash
-echo "part=${SEAWALL_INTEGRATION_PART-unset} distributions=${SEAWALL_INTEGRATION_DISTRIBUTIONS-unset} cases=${SEAWALL_INTEGRATION_CASES-unset}" >"$GOT"
+echo "part=${SEAWALL_INTEGRATION_PART-unset} distributions=${SEAWALL_INTEGRATION_DISTRIBUTIONS-unset} cases=${SEAWALL_INTEGRATION_CASES-unset} copy-fetch=${SEAWALL_INTEGRATION_COPY_FETCH-unset}" >"$GOT"
 echo "check-integration.sh: PASS range"
 EOF
 chmod +x "$tmp/leg/scripts/check-integration.sh"
-# leg <part> <distributions> <cases> <want>: the step for this entry of the matrix.
+# leg <part> <distributions> <cases> <copy_fetch> <want>: the step for this entry of the matrix.
 leg() {
   local line name value got
   local -a settings=()
@@ -1119,22 +1142,23 @@ leg() {
       '${{ matrix.part }}') settings+=("$name=$1") ;;
       '${{ matrix.distributions }}') settings+=("$name=$2") ;;
       '${{ matrix.cases }}') settings+=("$name=$3") ;;
+      '${{ matrix.copy_fetch }}') settings+=("$name=$4") ;;
     esac
   done <"$tmp/leg.env"
   rm -f "$tmp/leg.got"
   (cd "$tmp/leg" && env DISTRIBUTIONS= CASES= RUNNER_TEMP="$tmp/leg" GOT="$tmp/leg.got" ${settings[@]+"${settings[@]}"} \
     bash --noprofile --norc -eo pipefail "$tmp/leg.run") >"$tmp/leg.log" 2>&1 || cat "$tmp/leg.log"
   got="$(cat "$tmp/leg.got" 2>/dev/null)"
-  if [ "$got" = "$4" ]; then
-    echo "ok: the workflow gives the script $4"
+  if [ "$got" = "$5" ]; then
+    echo "ok: the workflow gives the script $5"
   else
-    echo "FAIL: the workflow gives the script '$got', not '$4'"
+    echo "FAIL: the workflow gives the script '$got', not '$5'"
     failures=$((failures + 1))
   fi
 }
-leg machines debian-12,debian-13 build,setup "part=machines distributions=debian-12,debian-13 cases=build,setup"
-leg machines debian-12,debian-13 "" "part=machines distributions=debian-12,debian-13 cases=unset"
-leg domain "" "" "part=domain distributions=unset cases=unset"
+leg machines debian-12,debian-13 build,setup yes "part=machines distributions=debian-12,debian-13 cases=build,setup copy-fetch=yes"
+leg machines debian-12,debian-13 "" "" "part=machines distributions=debian-12,debian-13 cases=unset copy-fetch="
+leg domain "" "" "" "part=domain distributions=unset cases=unset copy-fetch="
 
 # The names of the jobs that --whole-pass, the carry and scripts/merge.sh read, each once in its workflow. A job without
 # the key name has the name of its key.
