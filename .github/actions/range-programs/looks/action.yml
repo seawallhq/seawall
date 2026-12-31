@@ -1,0 +1,97 @@
+# Looks 6 times for the programs of a leg, about 20 seconds apart. ../action.yml calls it.
+name: range-programs, some looks
+description: Downloads the sets of programs of this run that are there by now.
+inputs:
+  sets:
+    description: The sets of programs, as a comma-separated list.
+    required: true
+  folder:
+    description: The folder for them.
+    required: true
+runs:
+  using: composite
+  steps:
+    - name: Look for the programs
+      id: look-1
+      shell: bash
+      env:
+        FOLDER: ${{ inputs.folder }}
+        SETS: ${{ inputs.sets }}
+      run: scripts/range-programs.sh look "$FOLDER" "$SETS" >>"$GITHUB_OUTPUT"
+    - name: Download those that are there
+      if: steps.look-1.outputs.pattern != ''
+      uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      with:
+        pattern: ${{ steps.look-1.outputs.pattern }}
+        path: ${{ inputs.folder }}
+        merge-multiple: true
+    - name: Look for the programs
+      id: look-2
+      shell: bash
+      env:
+        FOLDER: ${{ inputs.folder }}
+        SETS: ${{ inputs.sets }}
+      run: scripts/range-programs.sh look "$FOLDER" "$SETS" >>"$GITHUB_OUTPUT"
+    - name: Download those that are there
+      if: steps.look-2.outputs.pattern != ''
+      uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      with:
+        pattern: ${{ steps.look-2.outputs.pattern }}
+        path: ${{ inputs.folder }}
+        merge-multiple: true
+    - name: Look for the programs
+      id: look-3
+      shell: bash
+      env:
+        FOLDER: ${{ inputs.folder }}
+        SETS: ${{ inputs.sets }}
+      run: scripts/range-programs.sh look "$FOLDER" "$SETS" >>"$GITHUB_OUTPUT"
+    - name: Download those that are there
+      if: steps.look-3.outputs.pattern != ''
+      uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      with:
+        pattern: ${{ steps.look-3.outputs.pattern }}
+        path: ${{ inputs.folder }}
+        merge-multiple: true
+    - name: Look for the programs
+      id: look-4
+      shell: bash
+      env:
+        FOLDER: ${{ inputs.folder }}
+        SETS: ${{ inputs.sets }}
+      run: scripts/range-programs.sh look "$FOLDER" "$SETS" >>"$GITHUB_OUTPUT"
+    - name: Download those that are there
+      if: steps.look-4.outputs.pattern != ''
+      uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      with:
+        pattern: ${{ steps.look-4.outputs.pattern }}
+        path: ${{ inputs.folder }}
+        merge-multiple: true
+    - name: Look for the programs
+      id: look-5
+      shell: bash
+      env:
+        FOLDER: ${{ inputs.folder }}
+        SETS: ${{ inputs.sets }}
+      run: scripts/range-programs.sh look "$FOLDER" "$SETS" >>"$GITHUB_OUTPUT"
+    - name: Download those that are there
+      if: steps.look-5.outputs.pattern != ''
+      uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      with:
+        pattern: ${{ steps.look-5.outputs.pattern }}
+        path: ${{ inputs.folder }}
+        merge-multiple: true
+    - name: Look for the programs
+      id: look-6
+      shell: bash
+      env:
+        FOLDER: ${{ inputs.folder }}
+        SETS: ${{ inputs.sets }}
+      run: scripts/range-programs.sh look "$FOLDER" "$SETS" >>"$GITHUB_OUTPUT"
+    - name: Download those that are there
+      if: steps.look-6.outputs.pattern != ''
+      uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      with:
+        pattern: ${{ steps.look-6.outputs.pattern }}
+        path: ${{ inputs.folder }}
+        merge-multiple: true

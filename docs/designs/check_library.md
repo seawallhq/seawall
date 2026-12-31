@@ -2729,6 +2729,7 @@ The catalogue holds the row of each check.
     It runs `range/up.sh --drift`, which boots the newest daily build of each cloud image with the current distribution archive as the `default` machines only, and `seawall-range-test --case default-expected`.
     A daily build shows a change before a release build has it.
     The case compares every machine before it fails, so a difference on one release does not hide those of the others.
+    The case also fails when a check run does not make exactly one call of the helper with its two journal lines, or when the admin channel fails.
     A difference or another failure fails the job, and on `main` the job `issue` then opens or updates one GitHub issue titled "Distribution drift" that names the checks, so a maintainer is notified.
     The job `issue` has `contents: read` and `issues: write`, and runs only `scripts/drift.sh` of its own checkout, so the job that boots downloaded images has no write token.
     The advisory feed workflow has the same two parts ([check_library_advisories.md](check_library_advisories.md), "Testing"), and both share the issue function of `scripts/lib/issue.sh`.
@@ -2805,7 +2806,7 @@ A read is complete or failed, and partial only when the helper cuts the entry of
     It also runs every check with `retest = "always"` on every target, in the same pass.
     A re-test is a run with the action `retest`: it has a `corr`, one batch per target, a deadline per target and results in pages.
     It can go beside a run of `check`.
-*   **Time and load.** A full `strict` run of one range target without `scan` takes at most 120 seconds and makes one connection to `seawall-check.socket`, as the range case `time` checks.
+*   **Time and load.** A full `strict` run of one range target without `scan` takes at most 120 seconds and makes one connection to `seawall-check.socket`, as the range case `fix-closes` checks.
 
 ### Exit codes
 
@@ -3007,19 +3008,19 @@ The machines of Debian 12 and Ubuntu 22.04, such as `debian12-planted` and `ubun
 Each has 1 GiB [Assumption A4].
 A plant that conflicts with another, such as "no time daemon runs" and "two time daemons run", goes into a named variant.
 
-The Rust test `seawall-range-test --run <run folder> [--distribution <d>] [--case <name> | --group <checks|restarts>] [--built <folder>] [--out <folder>] [--export <folder>] [--bless-expected]` (crate `crates/range-test`) holds the range cases, so the range has one test program.
+The Rust test `seawall-range-test --run <run folder> [--distribution <d>] [--case <name> | --cases <name>[,...]] [--built <folder>] [--out <folder>] [--export <folder>] [--bless-expected]` (crate `crates/range-test`) holds the range cases, so the range has one test program.
 `seawall-range-test --build <folder>` makes only the programs of the case `build`, which a later run takes with `--built <folder>`.
 [crates/range-test/README.md](../../crates/range-test/README.md) gives each case.
 It talks to the gateway and the command line that it builds from the tree.
-The fix cases and `refused-forced` read each fact and `pending` through the helper's `inspect` as `seawall-read` over SSH, as the tool sees it, and `guard-reverse`, `firewall-persist`, `firewall-reload`, `state-kinds` and `by-hand` apply their steps as `seawall-write` over SSH.
-Only `helper-checksum`, `signed-plans`, `hardware-keys-only`, `one-call`, `time`, `firewall-persist`, `firewall-reload`, `state-kinds`, `by-hand`, `decline`, `way-in`, `way-in-cut`, `way-in-old`, `check-service`, `validation`, `setup` and `feed-service` use the admin channel of "Range formats", which exists only on range machines.
+The fix cases and `refused-forced` read each fact and `pending` through the helper's `inspect` as `seawall-read` over SSH, as the tool sees it, and `guard-reverse`, `firewall-persist`, `firewall-reads`, `firewall-reload-idle`, `firewall-reload-busy`, `firewall-load-tables`, `state-kinds` and `by-hand` apply their steps as `seawall-write` over SSH.
+Only `helper-checksum`, `signed-plans`, `hardware-keys-only`, `default-expected`, `fix-closes`, `firewall-persist`, `firewall-reads`, `firewall-reload-idle`, `firewall-reload-busy`, `firewall-load-tables`, `state-kinds`, `by-hand`, `decline`, `way-in`, `way-in-cut`, `way-in-old`, `check-service`, `validation`, `setup` and `feed-service` use the admin channel of "Range formats", which exists only on range machines.
 `helper-checksum` changes the helper of its machine through it and puts the first file back.
-The next four and `state-kinds` read machine state through it, `hardware-keys-only` also changes the approvers file through it, `firewall-persist` reboots its machines, runs `systemctl` and replaces its table through it, and `firewall-reload`, the three cases of the way in and `check-service` run their scripts through it.
+The next four and `state-kinds` read machine state through it, `hardware-keys-only` also changes the approvers file through it, `firewall-persist` reboots its machines and runs `systemctl` through it, `firewall-reads` replaces its table through it, and `firewall-reload-idle`, `firewall-reload-busy`, `firewall-load-tables`, the three cases of the way in and `check-service` run their scripts through it.
 `by-hand` runs the printed commands through it, and reads and reboots its machines through it.
 `decline` runs the printed commands through it too.
 `validation` asks about its port, reads the SSH log, reboots its planted machines and puts them back through it.
 `setup` and `feed-service` send their files and run their scripts through it.
-After a failure, `firewall-persist` and `by-hand` also read the state of their machine through it.
+After a failure, `firewall-persist`, `firewall-reads` and `by-hand` also read the state of their machine through it.
 After a failed case, the program also reads the state of the apt jobs of the `default` machines through it.
 
 | Case | What passes | Status |
@@ -3027,16 +3028,18 @@ After a failed case, the program also reads the state of the apt jobs of the `de
 | `signed-plans` | On `debian-planted`: a plan signed with the range's test approver key applies. An unsigned plan, a plan with changed arguments, a plan past its `not-after`, the same signed plan sent again after its reverse, a plan signed by a key that is not enrolled, and a plan for another target's host key are each refused with exit 64 and their reason, and the SHA-256, mode, owner and inode of the step's object are unchanged | built |
 | `hardware-keys-only` | On the machine of `signed-plans`, with the line `hardware-keys-only` and an emulated hardware key in the approvers file: a plan signed by the range's key file is refused with `key_unknown`, and with `approvers_file_invalid` when the file also lists that key. A plan signed by the emulated hardware key applies and reverses. The case puts the first approvers file back | built |
 | The cases of the former check and fix range tests | As in "Verification Plan" of [docs/designs/seawall.md](seawall.md), with signed approvals: each fix approval and each direct guarded `apply` is signed with the range's approver key. A fix approval goes through `fix export` and `fix approve --signatures`, because the range has no terminal and its key has no passphrase | built |
-| `default-expected` | Every check on each `default` machine has its expected state | built |
-| `one-call` | One check of a `default` machine makes exactly one connection to `seawall-check.socket`, and its journal gets the `call` line and the `exit` line of that call | built |
-| `detect` | Every check that does not read `scan` is `finding` on the `planted` machine and `clean` on the `clean` machine of each distribution it lists, with the expected states from `range/plants.toml`. A check that `range/plants.toml` marks `not_on_range` has one line in any state | built |
-| `detect` on the variants | Each check that a variant plants has the expected state of the variant | not built yet |
-| `time` | A full `strict` run of `debian-planted` without `scan` takes at most 120 seconds and makes exactly one connection to `seawall-check.socket`. While no check of the library reads `scan`, the case runs the whole profile | built |
+| `default-expected` | Every check on each `default` machine has its expected state. The check run makes exactly one connection to `seawall-check.socket`, and the journal of the machine gets the `call` line and the `exit` line of that call | built |
+| `full-check` | Every check that does not read `scan` is `finding` on the `planted` machine and `clean` on the `clean` machine of each distribution it lists, with the expected states from `range/plants.toml`. A check that `range/plants.toml` marks `not_on_range` has one line in any state | built |
+| `full-check` on the variants | Each check that a variant plants has the expected state of the variant | not built yet |
+| `fix-closes`, the timed check | A full `strict` run of `debian-planted` without `scan`, after the first fix of the machine, takes at most 120 seconds and makes exactly one connection to `seawall-check.socket`. While no check of the library reads `scan`, the case runs the whole profile | built |
 | `scan` | The planted setuid, world-writable, sticky, unowned and `DynamicUser` files give the right classes. 200000 planted files under `/srv` give `complete` within 240 seconds. An excluded path is not walked | not built yet |
 | `fix-<step type>` | For every step type, the base design's three included: the fix closes the finding. The reverse restores the fact and the SHA-256, mode, owner and inode of every object. A forced failure of each health type reverses it | not built yet |
 | `guard-reboot` | A signed `sysctl_set` of a `net.` key and a signed `firewall_default_drop` without the tool's port, each followed by a reboot inside the guard delay: after the boot, the change is reversed and the tool's port answers | not built yet |
-| `firewall-persist` | On each `planted` machine, a signed `firewall_restrict_port`: a reboot before `confirm` removes the rule. After `confirm`, the rule is in force after a reboot, after a start, a reload, a restart and a stop of `nftables.service`, in each of 2000 reads beside replacements of the table, and with a bad file beside its own. After `reverse` and a reboot, neither the table nor the file is left | built |
-| `firewall-reload` | On each `planted` machine, a confirmed `firewall_restrict_port`: no connection from an address outside the list gets through during 300 reloads and 40 restarts of `nftables.service`, first idle and then under load. No read of `listening` gives `allowed` beside them or beside 2,000 runs of `load-tables`. Without `00-seawall.conf`, connections must get through, so the case can see a gap. The operator's rules and the table load after each fault: a file with an error, a missing helper, a held lock, other drop-ins, a path of the operator and an `include` in a file outside `/etc`. With a table file or a table folder that its group can write, the table is missing after a reload, a restart, a stop and a start, the port is `allowed`, `seawall-firewall.service` is `failed` and the journal names the table, the port and the reason, while `nftables.service` does not fail. After the repair and a restart of the unit, the port is `restricted` with no reboot. With the drop-in from before, both services stay `active`, so the case can see the fault. When something deletes the table after a load, once or 5 times, it is loaded at the end and the unit is `active` | built |
+| `firewall-persist` | On each `planted` machine, a signed `firewall_restrict_port`: a reboot before `confirm` removes the rule. After `confirm`, the rule is in force after a reboot, after a start, a reload, a restart and a stop of `nftables.service`, and with a bad file beside its own. After `reverse` and a reboot, neither the table nor the file is left | built |
+| `firewall-reads` | On each `planted` machine, a confirmed `firewall_restrict_port`: the port is `restricted` in each of 2000 reads beside replacements of the table, and open after `reverse` | built |
+| `firewall-reload-idle` | On each `planted` machine, a confirmed `firewall_restrict_port`: no connection from an address outside the list gets through during 300 reloads and 40 restarts of `nftables.service`. No read of `listening` gives `allowed` beside them. Without `00-seawall.conf`, connections must get through, so the case can see a gap | built |
+| `firewall-reload-busy` | The same as `firewall-reload-idle`, under load | built |
+| `firewall-load-tables` | The same as `firewall-reload-idle`, with the same control, beside 2,000 runs of `load-tables` in place of the reloads and restarts. The operator's rules and the table load after each fault: a file with an error, a missing helper, a held lock, other drop-ins, a path of the operator and an `include` in a file outside `/etc`. With a table file or a table folder that its group can write, the table is missing after a reload, a restart, a stop and a start, the port is `allowed`, `seawall-firewall.service` is `failed` and the journal names the table, the port and the reason, while `nftables.service` does not fail. After the repair and a restart of the unit, the port is `restricted` with no reboot. With the drop-in from before, both services stay `active`, so the case can see the fault. When something deletes the table after a load, once or 5 times, it is loaded at the end and the unit is `active` | built |
 | `state-kinds` | On each `planted` machine: a block that is signed for one kind of fix is refused with `plan_mismatch` for the step of another kind, by `apply` and by `apply cancel`. A cancelled block of each kind is `used`. An applied plan of each kind has its state, its nonce and its name in the folders of its kind, with the owner and mode of each. `seawall-read`, `seawall-write` and `nobody` cannot open the lock. `pending` lists each plan until its reverse. The reverse of an account plan and of a firewall plan works also when the name of the plan is gone | built |
 | `by-hand` | On each `planted` machine, the three fixes of Seawall and then the commands of `seawall fix manual` for the same plans: the drop-in, the account, the rules and the facts are the same in both forms, after the change and after a reboot, and as before after each undo. The hand-made table is loaded after a start, a reload, a restart and a stop of `nftables.service`. The unconfirmed SSH and firewall commands are undone by their own timers. After the printed undo, no file of them is left | built |
 | `decline` | On each `planted` machine, for each of the three fixes of Seawall: a plan is declined, its approval with a valid signature is refused with `plan_not_pending`, and the printed commands make the change. The next check is `clean` and says that Seawall did not make the change. After a restart of the gateway, each approval is refused with `unknown_plan`, and the check still says it with the same time. The printed undo gives the facts from before | built |
@@ -3065,21 +3068,25 @@ After a failed case, the program also reads the state of the apt jobs of the `de
 `seawall-range-test` builds a second gateway with the feature.
 These two switches and the second gateway are not built yet.
 
-**CI size.** On a pull request and in the merge queue, the `integration` workflow runs the machines in up to four legs of a matrix.
-`newest-checks` and `newest-restarts` have Debian 13 and Ubuntu 24.04, and `older-checks` and `older-restarts` have Debian 12 and Ubuntu 22.04.
-The two legs of a pair divide the cases into the groups `checks` and `restarts` of `seawall-range-test --group`.
-A leg of `checks` has six machines, and a leg of `restarts` has the two planted ones.
+**CI size.** On a pull request and in the merge queue, the `integration` workflow runs the machines in up to eight legs of a matrix.
+The table `range_legs` in `scripts/check-integration.sh` divides the cases over four legs: `gateway`, `services`, `restarts` and `reload`.
+Each one runs twice: as `newest-<name>` with Debian 13 and Ubuntu 24.04, and as `older-<name>` with Debian 12 and Ubuntu 22.04.
+A leg of `gateway` or `services` has six machines, and one of `restarts` or `reload` has the two planted ones.
 The merge queue runs all of them, and a pull request only the parts of the cases that its change can affect ([seawall.md](seawall.md), "Test range").
-A leg of `checks` then gets the picked cases as `--cases`, in the order of the group.
+Each leg gets its picked cases as `--cases` of `seawall-range-test`.
+The job `programs` of the same run builds the programs of all these legs once, while they start their machines (AGENTS.md, "The integration check").
+A leg checks the commit, the run and the SHA-256 of each program, and never builds one in its place.
 The parts and their cases are a table in `scripts/check-integration.sh`.
 The daily run and the run before a release have the legs `newest` and `older` instead, with every case in one order on six machines each.
 The aarch64 tests of the helper have a leg of their own, `aarch64`, and so has the domain range, `domain`.
 Each leg with machines passes its distributions as `--distribution` to `range/up.sh` and `seawall-range-test`.
 Twelve machines of 1 GiB in one job come near the 16 GB of the runner.
 Before the split into legs, one job with six machines, the domain range and the builds took 37 minutes in all.
-Before the split of the cases into groups, a passing leg with machines took up to 49 minutes.
-The limit of a leg is 60 minutes, and 90 minutes for the undivided legs `newest` and `older`.
-The release builds of a leg run while its machines start.
+Before the split of the cases, a passing leg with machines took up to 49 minutes.
+The limit of a leg is 64 minutes, and 94 minutes for the undivided legs `newest` and `older`.
+The last 4 of them are for the record of the leg (AGENTS.md, "The record of a leg").
+The images download while the helper builds.
+In the legs `newest` and `older`, the release builds run while the machines start.
 The legs run at the same time, so the wall time stays that of the slowest leg.
 A failed leg cancels the others.
 A final job named `integration` judges every leg, so `scripts/merge.sh` still waits for one name (AGENTS.md rule 8).
@@ -3109,23 +3116,24 @@ Ubuntu 26.04 LTS adds three machines.
     The header of the expectations file lists these differences from the stock image.
     `clean` and `planted`: the base design's provisioning, then the plant script.
     The half-installed `seawall-range-broken` entry is on `debian-planted`, after its plant script, so a clean machine stays clean for the package checks.
-*   **The admin channel.** The cases `signed-plans`, `hardware-keys-only`, `one-call`, `time` and `state-kinds` of `seawall-range-test` read machine state through the QEMU guest agent, so the SSH and sudo fixes cannot cut them off and the machines carry no extra account or sudo rule.
+*   **The admin channel.** The cases `signed-plans`, `hardware-keys-only`, `default-expected`, `fix-closes` and `state-kinds` of `seawall-range-test` read machine state through the QEMU guest agent, so the SSH and sudo fixes cannot cut them off and the machines carry no extra account or sudo rule.
     `hardware-keys-only` also changes the approvers file through it.
     `helper-checksum` changes the helper of a clean machine through it and puts the first file back.
-    The cases `firewall-reload`, `way-in`, `way-in-cut`, `way-in-old` and `check-service` run their scripts through it.
-    `firewall-persist` reboots its machines, runs `systemctl` and replaces its table through it.
+    The cases `firewall-reload-idle`, `firewall-reload-busy`, `firewall-load-tables`, `way-in`, `way-in-cut`, `way-in-old` and `check-service` run their scripts through it.
+    `firewall-persist` reboots its machines and runs `systemctl` through it.
+    `firewall-reads` replaces its table through it.
     `by-hand` runs the commands of `seawall fix manual` through it, and reads and reboots its machines through it.
     `decline` runs those commands through it too.
     `validation` asks about its port, reads the SSH log, reboots its planted machines and puts them back through it.
     `setup` and `feed-service` send their files and run their scripts through it.
     The other cases read state over SSH.
     After a failed case, `seawall-range-test` also reads the state of `apt-daily-upgrade.service` and `unattended-upgrades.service` on the `default` machines through the agent, and prints it.
-    After a failure of `firewall-persist` or `by-hand`, it reads and prints the state of the machine of that case too.
+    After a failure of `firewall-persist`, `firewall-reads` or `by-hand`, it reads and prints the state of the machine of that case too.
     Its socket is `<run folder>/<machine>.qga` on the range host.
     `range/up.sh` adds a `virtio-serial` port `org.qemu.guest_agent.0`, and cloud-init installs `qemu-guest-agent` from the apt snapshot [Assumption A15].
     `crates/range-test/src/agent.rs` speaks the agent's JSON (`guest-exec`, `guest-exec-status`, `guest-file-open`, `guest-file-read`, `guest-file-write`, `guest-file-close`), after a `guest-sync` with a random id.
 *   **The QMP socket.** QEMU answers on `<run folder>/<machine>.qmp` of the range host, and `crates/range-test/src/qmp.rs` speaks its protocol.
-    After a failure, `firewall-persist` and `by-hand` read the state of their machine through it: whether the machine runs, the registers of its processors and the two values of the next point.
+    After a failure, `firewall-persist`, `firewall-reads` and `by-hand` read the state of their machine through it: whether the machine runs, the registers of its processors and the two values of the next point.
     It prints them and decides nothing from them.
     No case resets a machine or starts it again, so a machine that does not come back within 180 seconds of its restart fails the case.
 *   **The values that a reset clears.** OVMF of edk2-stable202511, which the CI runner has, reads two values in RAM at its start: the page count of a memory map at `0x812008` and the number of processors at `0x8120c0`.
@@ -3184,6 +3192,8 @@ Ubuntu 26.04 LTS adds three machines.
     `range/up.sh` runs `cargo run --locked -p library-tool -- plants <machine> [<variant>]`, or takes the script from the folder that `SEAWALL_RANGE_PLANTS` names, for a range host without `cargo`, and copies it as `plants.sh` with the helper binary onto the machine's cloud-init disk with `mcopy`.
     The disk is 64 MiB.
     `range/provision.sh` runs the script before the helper install.
+    The script installs all packages in one call, except those that depend on the order of the plants, and reloads each service once.
+    At its end, it checks that each plant took effect, and a missing plant stops the setup with the check id.
     Between the two, it checks on every machine that `/dev/log` is a socket and that a line written to it reaches the journal, and stops the setup when it does not.
     Where systemd-timesyncd runs, so on each clean and default machine, it also waits up to 120 seconds for the first answer of a time server, because `time-synchronised` is a finding until then.
     Without an answer, it stops the setup.
@@ -3200,7 +3210,7 @@ Ubuntu 26.04 LTS adds three machines.
     `apt` tries a download again up to 8 times, with pauses of about 2 minutes together, when the server is down or answers with an error such as 503.
     A machine of `up.sh --drift` has no snapshot and no lists on its seed, and reads the normal archives alone.
     `apt` checks the signature and every hash, and after a failed call `provision.sh` uses the snapshot archive alone.
-    A failed download of the plant packages does not end the script, and neither does one that lasts longer than 300 seconds: the plant script then downloads each package.
+    A failed download of the plant packages does not end the script, and neither does one that lasts longer than 300 seconds: the plant script then downloads the packages.
     On Ubuntu, all suites share one mirror list, because `apt` 2.4 of Ubuntu 22.04 sometimes mixes up the downloads of two.
     `provision.sh` marks the start of each step on the serial console, and `up.sh` prints the seconds of each step.
 *   **Arguments of `up.sh`.** `--distribution <names>`, such as `debian-13` or `debian-12,ubuntu-22.04`, starts only the machines of those distributions.
@@ -3212,6 +3222,14 @@ Ubuntu 26.04 LTS adds three machines.
     It is a full start, so its run folder is `<dir>/run`.
     A new build can replace the files between two downloads, so an image that does not match gets three tries, each with a new checksum file.
     It prints the build id of each image for the drift job's issue.
+    `--prepare` makes the prepared disks of the chosen machines, and `--prepared-key` prints the digest of everything that can change them.
+*   **Prepared disks.** A prepared disk holds a machine after its plants, without the helper, a key or a value of one run.
+    With `SEAWALL_RANGE_PREPARED=true`, a full start puts an overlay on it, and `provision.sh` sets again what a boot changes.
+    A machine whose disk is missing, damaged or of another key gets the full setup, and `up.sh` says why.
+    With `SEAWALL_CHECK_ALL=true`, as in the daily run and a release, every machine gets the full setup.
+    The workflow `range-disks` makes the disks from `main` alone, runs every case on them and saves them in the cache of GitHub Actions.
+    The checksum of the archive is in the name of an artifact of that run, and a pull request uses no archive with another checksum.
+    [range/README.md](../../range/README.md), "Prepared disks", describes the key, what a disk must not hold and what a start sets again.
 *   **Scratch scope files.** `seawall-range-test` writes a scratch scope file per case, so a case's profile or `scan_exclude` never changes another case.
 
 ### Keeping the library's size manageable
@@ -3429,7 +3447,7 @@ A part that is not in this list names its files in its section above.
     By default, it runs only the steps and the Rust tests that the change can affect.
     A pull request does the same, but runs every step when the `integration` workflow runs every part of the range for the change.
     The merge queue runs every step, unless every step passed on the pull request with the same tree.
-*   **`integration` workflow:** the aarch64 helper tests under `qemu-aarch64`, `range/up.sh` with the release builds next to it, one call of `seawall-range-test --export <dir>/fixes-record --out <dir>/signed-plans-record` for each leg with the fix cases, with `--cases` when a pull request leaves some out, and of `seawall-range-test --group restarts` for each leg with the restarts, the step `conform` on the record of the fix cases and the helper calls of `signed-plans`, and `range/down.sh`.
+*   **`integration` workflow:** the aarch64 helper tests under `qemu-aarch64`, `range/up.sh` with the release builds next to it, one call of `seawall-range-test --export <dir>/fixes-record --out <dir>/signed-plans-record` for each leg with the fix cases, and of `seawall-range-test` without these two options for each other leg, with `--cases` in every divided leg, the step `conform` on the record of the fix cases and the helper calls of `signed-plans`, and `range/down.sh`.
     [docs/runs/signed-plans/](../runs/signed-plans/README.md) holds the record and the refusals of one such run.
 *   **Owner decisions:** CIS's answer (O5), and any lowered coverage target with its reason.
 *   **Weekly:** the drift job and the advisory feed job, each opening an issue on failure.

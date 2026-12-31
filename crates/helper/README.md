@@ -733,6 +733,7 @@ So `nft -f` on the file itself replaces the table in one transaction.
 *   [tests/units.rs](tests/units.rs): fails when a unit of the SSH fix or the firewall fix gives one right more or less than the recipe.
     It reads the units of their undos too.
 *   [tests/runner_only.rs](tests/runner_only.rs): fails when a file other than the runner can start a program or change a file for a step.
+    `helper-test` leaves it out for aarch64, because it only reads source text and `scripts/check.sh` runs it.
     It reads the source of this crate and of `protocol`, and holds each file to a table of the names that the file can use.
     When it refuses a new step, describe the step in `src/recipe.rs` of [crates/protocol](../protocol/README.md).
 *   [tests/fixtures/fix-calls.txt](tests/fixtures/fix-calls.txt): the calls, syncs, reasons and files of the fixes, from the code before the recipes.

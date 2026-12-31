@@ -73,7 +73,7 @@ A new fact, step type or entry in a closed list of the helper needs a task of it
     *   The unit tests of `crates/gateway/src/check_flow.rs`. A test there holds the limits of the answers in `crates/gateway/src/limits.rs`
     *   In `crates/gateway/tests/gateway_tests.rs`: for a check that a test gives a state of its own, `check_server`, `check_batch`, `assert_check_lines` with its callers, and one of two lists. `CHECKS`, sorted by id, holds a check of `baseline`, and `STRICT_ONLY` one of `strict` only. The clean values of every other check come from `range/plants.toml`. Checks that share a read must have the same clean value there. The totals of `status` and `report` count all of them
     *   `CHECKS`, sorted by id, in `crates/range-test/src/inspect.rs`, and the line count in its unit test `a_full_check`. A check with `not_on_range` also goes into `NOT_PLANTED` of the same file, or into `VARIANT_ONLY` when a variant plants it. A check that is a finding on the clean machines too goes into `NEVER_CLEAN`
-    *   `REVERSIBLE` in `crates/range-test/src/fixes.rs`, for a reversible check that the range plants and whose step the helper performs. The fix cases then run its fix. A check with `not_on_range` or with a step that the helper does not perform yet stays out of the list. For a check that leaves out a distribution, also change the cases `check`, `fix-closes`, `reverse` and `health-fails`
+    *   `REVERSIBLE` in `crates/range-test/src/fixes.rs`, for a reversible check that the range plants and whose step the helper performs. The fix cases then run its fix. A check with `not_on_range` or with a step that the helper does not perform yet stays out of the list. For a check that leaves out a distribution, also change the cases `fix-closes`, `reverse` and `health-fails`
 8.  Update the documents that name or count the checks:
     *   [checks-library/README.md](checks-library/README.md)
     *   The table "What is planted where" of [range/README.md](range/README.md)
@@ -212,6 +212,8 @@ A reader turns text or bytes of a server, such as the output of `nft`, into a va
 
 `scripts/check.sh` compares your branch and your working tree with `origin/main`. When no named path differs, it prints `SKIP shell-tests (<test>)`. The result stays a clean PASS. A change to the test itself, `scripts/check.sh`, `scripts/lib/`, `scripts/tests/lib/` or `.github/workflows/` always runs the test.
 
+When a new shell test takes more than about 5 seconds, add its name to the list `slow_tests` in `scripts/check.sh`, at the place of its time. The longest test starts first.
+
 To run every step and every test, as the merge queue does:
 
 ```sh
@@ -255,6 +257,8 @@ The tests name each file without a rule.
 
 When you add a range case, add it to a part in the table `range_parts` of [scripts/check-integration.sh](scripts/check-integration.sh). That script is a gate file, so the owner must accept the change.
 
+The digest in the record of a leg has rules of its own ([crates/xtask/README.md](crates/xtask/README.md#range-digest)). When you add a script that no leg of the range starts, add it to the table `NEVER` in [crates/xtask/src/range_digest.rs](crates/xtask/src/range_digest.rs). A missing row hides nothing. It only gives each leg a new digest when the script changes.
+
 ## Reuse of a pass
 
 After a clean PASS, `scripts/check.sh` stores the pass in the git folder of your clone. When you run the script again on the same commit, or push it, the script reuses the pass. It prints this line:
@@ -287,13 +291,14 @@ SEAWALL_CHECK_FRESH=true scripts/check.sh
 | --- | --- | --- | --- |
 | [advisory-feeds.yml](.github/workflows/advisory-feeds.yml) | Monday, 05:23 UTC | Downloads the live security feeds of Debian and Ubuntu, converts them with `seawall-fetch`, and prints the number of entries and the file size of each release | Opens the issue "Advisory feed changed", or adds a comment to the open one |
 | [daily.yml](.github/workflows/daily.yml) | Every day, 03:41 UTC | Runs `scripts/check.sh` and the range tests in full, with the tests that a pull request leaves out. It also runs the four jobs of [copies.yml](.github/workflows/copies.yml). It builds nothing on macOS | GitHub sends a mail to the person who last changed the time of the schedule |
+| [range-disks.yml](.github/workflows/range-disks.yml) | Every day, 05:23 UTC, and each push to `main` | Makes the prepared disks of the range machines, tests them and saves them in the cache, when the cache has none for the current files | GitHub sends a mail. The range tests go on with the full setup of the machines |
 | [drift.yml](.github/workflows/drift.yml) | Wednesday, 12:17 UTC | Starts the default machines from the newest daily cloud images, and compares the state of every check with [checks-library/expected/](checks-library/expected/) | Opens the issue "Distribution drift", or adds a comment to the open one |
 
 No pull request waits for a scheduled job. `advisory-feeds.yml` and `drift.yml` never close their issues. Close an issue by hand after the fix, so that the next failure opens a new one.
 
 A failure before the conversion of the feeds, such as a failed build, opens the issue too. The issue then has no error lines and says so. The same holds for `drift.yml` and a failure before the start of the machines.
 
-The issue "Distribution drift" names the build of each image, and each check whose state differs. If a check reads the new image wrongly, fix the check. If the distribution changed a default, wait until a release build of the image has the change. Then move the pin ([range/README.md](range/README.md), "Move a pin") and write the expected files again with `--bless-expected`, in one pull request.
+The issue "Distribution drift" names the build of each image, and each check whose state differs. The job also fails, and the issue says why, when the check run of a machine does not make exactly one call of the helper with its two journal lines, or when the admin channel fails. If a check reads the new image wrongly, fix the check. If the distribution changed a default, wait until a release build of the image has the change. Then move the pin ([range/README.md](range/README.md), "Move a pin") and write the expected files again with `--bless-expected`, in one pull request.
 
 To start a job by hand, run this command:
 

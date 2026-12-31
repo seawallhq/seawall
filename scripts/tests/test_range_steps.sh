@@ -5,7 +5,7 @@
 # and memory_mib and disk_mib of the summary. It takes the functions out of the script and runs them with
 # sh on written consoles and with a stub ps and du, so it starts no virtual machine.
 #
-# check.sh runs this test when one of these changes: range/up.sh range/provision.sh
+# check.sh runs this test when one of these changes: range/up.sh range/provision.sh crates/library-tool/tests/expected/
 set -uo pipefail
 
 # Inside the pre-push hook, the GIT_* variables point at the real repository.
@@ -112,6 +112,14 @@ want="$(for i in $(seq 6 25); do echo "  Get:$i http://archive.example/ubuntu a 
 is "the output of provision.sh" "$want" provision_output "$console"
 printf 'cloud-init[7]: one\ncloud-init[7]: two\n' >"$console"
 is "a short output of provision.sh" $'  one\n  two' provision_output "$console"
+printf '[ 9.1] seawall-range[812]: one\r\nseawall-range: step runtime 1 2\r\n[ 9.2] seawall-range[812]: two\r\n' >"$console"
+is "the output of a start from a prepared disk" $'  one\n  two' provision_output "$console"
+# cloud-init 25 prints the output of its earlier stages when it ends, after the reason of a failure.
+{
+  printf 'cloud-init[7]: the reason\nseawall-range: provision failed (exit 1)\n'
+  for i in $(seq 1 25); do echo "cloud-init[7]: later $i"; done
+} >"$console"
+is "the output after a failure" $'  the reason\n  later 1\n  later 2\n  later 3\n  later 4\n  later 5' provision_output "$console"
 [ "$(call provision_output "$work/none")" = "exit 0" ] || fail "no console: the output of provision.sh"
 
 # The second boot after the step kernel. The uptime starts again, and the steps go on.
@@ -132,10 +140,25 @@ got="$(SERIAL="$work/no/serial" UPTIME="$work/uptime" sh -c "$run_step" sh "$wor
 got="$(SERIAL="$work/serial" UPTIME="$work/none" sh -c "$run_step" sh "$work/step.sh" 2>&1)"
 [ "$got" = "exit 0" ] || fail "an uptime that cannot be read: '$got'"
 
-# The steps that provision.sh marks, in their order.
+# The steps that provision.sh marks, in the order of the script. Its functions, with the steps clock to runtime, come first.
 got="$(sed -n 's/^ *step "\{0,1\}\([a-z-]*\)"\{0,1\}$/\1/p' "$root/range/provision.sh" | tr '\n' ' ')"
-want="package-lists packages kernel accounts plant-packages plants clock helper done "
+want="clock helper done seal identity settle keys runtime package-lists packages kernel accounts plant-packages plants "
 [ "$got" = "$want" ] || fail "provision.sh marks the steps '$got', not '$want'"
+
+# The parts that a plant script marks, in their order. provision.sh gives it the console.
+parts="$(sed -n 's/^step \([a-z-]*\)$/\1/p' "$root/crates/library-tool/tests/expected/debian-planted.sh" | tr '\n' ' ')"
+[ "$parts" = "plant-install plant-settings plant-check " ] || fail "a plant script marks the parts '$parts'"
+# shellcheck disable=SC2016
+grep -qx 'SEAWALL_RANGE_CONSOLE=/dev/ttyS0 sh "$seed/plants.sh"' "$root/range/provision.sh" ||
+  fail "provision.sh does not give the plant script the console"
+sed -n '/^step() {$/,/^}$/p' "$root/crates/library-tool/tests/expected/debian-planted.sh" |
+  sed -e "s|/proc/uptime|\"\$UPTIME\"|" >"$work/plant-step.sh"
+rm -f "$work/serial"
+# shellcheck disable=SC2016
+got="$(SEAWALL_RANGE_CONSOLE="$work/serial" UPTIME="$work/uptime" sh -c 'set -eu; . "$1"; step plant-install; echo "exit 0"' \
+  sh "$work/plant-step.sh" 2>&1)"
+[ "$got" = "exit 0" ] || fail "the mark of a plant script printed '$got'"
+grep -Eqx 'seawall-range: step plant-install [0-9]+ 21' "$work/serial" || fail "a plant script wrote no mark of its form"
 
 # The memory and the disk of the summary, with a stub ps and du.
 mkdir "$work/bin" "$work/run"

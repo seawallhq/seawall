@@ -2,6 +2,7 @@
 //! lists of names, and the states of a result and of a check line.
 
 use std::collections::BTreeSet;
+use std::sync::LazyLock;
 
 use checks::Library;
 use checks::outside::{
@@ -34,9 +35,12 @@ const TEXTS: [(&str, &str); 5] = [
     ("not_checked", "NOT_CHECKED"),
 ];
 
+/// The built-in library, which this program parses once. No test can change it.
+static LIBRARY: LazyLock<Library> =
+    LazyLock::new(|| Library::built_in().expect("the inside library"));
+
 fn parse_as(file_name: &str, text: &str) -> Result<OutsideCheck, OutsideError> {
-    let library = Library::built_in().expect("the inside library");
-    let inside_ids: BTreeSet<&str> = library.ids().collect();
+    let inside_ids: BTreeSet<&str> = LIBRARY.ids().collect();
     parse_outside(file_name, text, &inside_ids)
 }
 

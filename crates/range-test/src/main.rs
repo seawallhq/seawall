@@ -5,27 +5,27 @@
 //! copy of the tree, and runs the checks and the fixes through them ([`inspect`], [`fixes`],
 //! [`expected`], [`tools`]). It talks to the machines over SSH, with the keys and the pinned host
 //! keys of the run folder. The fix cases and `refused-forced` read each fact and `pending` as
-//! `seawall-read` over SSH, and `guard-reverse`, `firewall-persist`, `firewall-reload`,
+//! `seawall-read` over SSH, and `guard-reverse`, the firewall cases,
 //! `state-kinds` and `by-hand` apply their steps as `seawall-write`. Only `helper-checksum`, `signed-plans`,
-//! `hardware-keys-only`, `one-call`, `time`, `firewall-persist`, `firewall-reload`, `state-kinds`,
+//! `hardware-keys-only`, `default-expected`, `fix-closes`, the firewall cases, `state-kinds`,
 //! `by-hand`, `decline`, `check-service`, `validation`, `setup`, `feed-service` and the three cases of [`way_in`] use the admin channel,
 //! the QEMU guest agent of [`agent`].
 //! `helper-checksum` changes the helper of a clean machine through it and puts the first file back. The next
 //! four and `state-kinds` read machine state through it,
-//! and `hardware-keys-only` also changes the approvers file through it. `firewall-persist` restarts its machines through it and changes an
-//! nftables table while the helper reads the rules. After a failure, it also reads the state of its
+//! and `hardware-keys-only` also changes the approvers file through it. `firewall-persist` restarts its machines through it, and `firewall-reads` changes an
+//! nftables table while the helper reads the rules. After a failure, both also read the state of their
 //! machine through it, and then the state of the processors from QEMU ([`qmp`]) and the last console
-//! lines ([`console`]). `firewall-reload` runs its script through the admin channel. `by-hand` runs the
+//! lines ([`console`]). The three cases of [`fixes::Reloads`] run their script through the admin channel. `by-hand` runs the
 //! commands that `seawall fix manual` prints through it, and restarts and reads its machines as
 //! `firewall-persist` does. `decline` runs them through it too. After a failed case, the program also reads the state of the apt jobs of the
 //! default machines through that channel. The cases, in the order of [`CASES`]:
 //!
-//! *   `build`, then the check cases `full-check`, `clean-target`, `host-key`, `helper-checksum`,
-//!     `helper-fails` and `detect` ([`inspect`]).
-//! *   `default-expected` and `one-call` on the default machines, and `time` on the planted Debian
-//!     machine ([`expected`]).
-//! *   The fix cases `check`, `fix-closes`, `reverse`, `decline`, `health-fails`,
-//!     `guard-reverse`, `firewall-persist`, `firewall-reload`, `state-kinds` and `by-hand` ([`fixes`]).
+//! *   `build`, then the check cases `full-check`, `clean-target`, `host-key`, `helper-checksum` and
+//!     `helper-fails` ([`inspect`]).
+//! *   `default-expected` on the default machines ([`expected`]).
+//! *   The fix cases `fix-closes`, `reverse`, `decline`, `health-fails`,
+//!     `guard-reverse`, `firewall-persist`, `firewall-reads`, `firewall-reload-idle`,
+//!     `firewall-reload-busy`, `firewall-load-tables`, `state-kinds` and `by-hand` ([`fixes`]).
 //! *   `way-in`, `way-in-cut` and `way-in-old`: the sockets of the way in, a connection that breaks,
 //!     and the way in of an earlier version ([`way_in`]).
 //! *   `check-service`: the values, the refusals and the rights of the services that read the facts
@@ -56,11 +56,13 @@
 //! *   `verify-chain`: the export of both records of the run and `scripts/verify_chain.py` on
 //!     each.
 //!
-//! `--group` runs one half of the cases: `checks` or `restarts` ([`Group`]). `--cases` runs the cases of a list, for
-//! a change that cannot affect the others, and prints one line for each case that it leaves out.
-//! `--build <folder>` only makes the
-//! programs of the case `build`, and a run with `--built <folder>` takes them from there. So the integration
-//! check builds while its machines start.
+//! The cases run one after the other. Only in a run with `--cases`, the two of [`BESIDE`] run at the same time.
+//!
+//! `--cases` runs the cases of a list and prints one line for each case that it leaves out. So the integration check
+//! divides the cases over several runners, and leaves out those that a change cannot affect.
+//! `--build <folder>` only makes the programs of the case `build`, with `--cases` only those that these cases use
+//! ([`Programs`]). A run with `--built <folder>` takes them from there. So the integration check builds while
+//! its machines start.
 //!
 //! Only `--case validation` starts the case `validation`: two questions from the network before and
 //! after two fixes ([`validation`], [`question`]). It writes files, restarts its planted machines and
@@ -117,6 +119,7 @@ mod validation;
 mod way_in;
 
 use tools::{Distribution, Role};
+use xtask::programs::{GATEWAY_CASES, Programs};
 
 /// The refused cases of `crates/helper/tests/refused_input.rs` and `binary.rs`, from the same
 /// file, so the three runs cannot drift apart. The module may use only `protocol` and the
@@ -125,25 +128,24 @@ use tools::{Distribution, Role};
 mod cases;
 
 /// The cases of the program, in the order that a run without `--case` runs them.
-const CASES: [&str; 31] = [
+const CASES: [&str; 30] = [
     "build",
     "full-check",
     "clean-target",
     "host-key",
     "helper-checksum",
     "helper-fails",
-    "detect",
     "default-expected",
-    "one-call",
-    "time",
-    "check",
     "fix-closes",
     "reverse",
     "decline",
     "health-fails",
     "guard-reverse",
     "firewall-persist",
-    "firewall-reload",
+    "firewall-reads",
+    "firewall-reload-idle",
+    "firewall-reload-busy",
+    "firewall-load-tables",
     "state-kinds",
     "by-hand",
     "way-in",
@@ -158,101 +160,15 @@ const CASES: [&str; 31] = [
     "feed-service",
     "verify-chain",
 ];
-
-/// The cases of `--group restarts`: they restart a planted machine, reload its firewall or cut its way in.
-/// They need the planted machines only and no gateway.
-const RESTARTS: [&str; 5] = [
-    "firewall-persist",
-    "firewall-reload",
-    "by-hand",
-    "way-in-cut",
-    "way-in-old",
-];
-
-/// The cases of `--group checks`, which is every other case. The list is written out, so that a new case is in
-/// no group until somebody chooses one, and a test fails until then.
-const CHECKS: [&str; 26] = [
-    "build",
-    "full-check",
-    "clean-target",
-    "host-key",
-    "helper-checksum",
-    "helper-fails",
-    "detect",
-    "default-expected",
-    "one-call",
-    "time",
-    "check",
-    "fix-closes",
-    "reverse",
-    "decline",
-    "health-fails",
-    "guard-reverse",
-    "state-kinds",
-    "way-in",
-    "check-service",
-    "refused-forced",
-    "signed-plans",
-    "hardware-keys-only",
-    "copy-shelf",
-    "setup",
-    "feed-service",
-    "verify-chain",
-];
-
-/// The two halves of a run of every case, which the workflow `integration` runs on two runners.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Group {
-    Checks,
-    Restarts,
-}
-
-impl Group {
-    fn from_flag(name: &str) -> Result<Group, String> {
-        match name {
-            "checks" => Ok(Group::Checks),
-            "restarts" => Ok(Group::Restarts),
-            _ => Err(format!("--group is checks or restarts, not {name:?}")),
-        }
-    }
-
-    /// The cases of the group, in the order of [`CASES`].
-    fn cases(self) -> Vec<&'static str> {
-        let names: &[&str] = match self {
-            Group::Checks => &CHECKS,
-            Group::Restarts => &RESTARTS,
-        };
-        CASES.into_iter().filter(|c| names.contains(c)).collect()
-    }
-}
 
 /// The cases that are not in [`CASES`], so that only `--case` starts them. `validation` takes long, and
 /// a planted machine is a little different after its restart.
 const BY_NAME_ONLY: [&str; 1] = ["validation"];
 
-/// The cases that use a gateway of the build, so that `--case` runs `build` first.
-const GATEWAY_CASES: [&str; 15] = [
-    "full-check",
-    "clean-target",
-    "host-key",
-    "helper-checksum",
-    "helper-fails",
-    "detect",
-    "default-expected",
-    "one-call",
-    "time",
-    "check",
-    "fix-closes",
-    "reverse",
-    "decline",
-    "health-fails",
-    "validation",
-];
-
 /// The cases that `--case <case>` runs before the case itself, in order.
 fn needs(case: &str) -> &'static [&'static str] {
     match case {
-        "reverse" => &["build", "check", "fix-closes"],
+        "reverse" => &["build", "fix-closes"],
         "copy-shelf" | "setup" | "feed-service" => &["build"],
         c if GATEWAY_CASES.contains(&c) => &["build"],
         _ => &[],
@@ -269,16 +185,16 @@ fn follows(case: &str) -> &'static [&'static str] {
     }
 }
 
-/// The cases of the list of `--cases`, out of those of the group, in the order of [`CASES`]. The list must hold every
+/// The cases of the list of `--cases`, in the order of [`CASES`]. The list must hold every
 /// case that one of its cases needs or that must follow it. `verify-chain` checks the records of the cases with a
 /// gateway, and the step `conform` after it reads the calls of `signed-plans`.
-fn chosen(list: &str, of: &[&'static str]) -> Result<Vec<&'static str>, String> {
+fn chosen(list: &str) -> Result<Vec<&'static str>, String> {
     let names: Vec<&str> = list.split(',').collect();
     for (i, name) in names.iter().enumerate() {
         if *name == "copy-shelf" {
             return Err("--cases takes no copy-shelf: only --case copy-shelf runs it".to_string());
         }
-        if !of.contains(name) {
+        if !CASES.contains(name) {
             return Err(format!(
                 "--cases has {name:?}, which is no case of this run"
             ));
@@ -293,7 +209,7 @@ fn chosen(list: &str, of: &[&'static str]) -> Result<Vec<&'static str>, String> 
             return Err(format!("--cases has {name} without {missing}"));
         }
     }
-    Ok(of.iter().copied().filter(|c| names.contains(c)).collect())
+    Ok(CASES.into_iter().filter(|c| names.contains(c)).collect())
 }
 
 /// Why the run leaves the case out, or `None` when it runs it. `copy-shelf` depends on the speed of
@@ -303,9 +219,52 @@ fn left_out(case: &str, named: Option<&str>) -> Option<String> {
         .then(|| "a run of every case leaves it out. To run it, add --case copy-shelf".to_string())
 }
 
+/// Two cases that run at the same time in a run with `--cases` that has both. `setup` uses only the planted
+/// machines and `feed-service` only the clean ones, both through the admin channel of each machine. Neither
+/// one sends a request to the gateway of the range host, writes to a record or opens a port there.
+const BESIDE: [&str; 2] = ["setup", "feed-service"];
+
+/// The steps of a run: each case alone, in order. With `divided`, the two of [`BESIDE`] are one step. Only a run
+/// with `--cases` is divided: the integration check gives a list to the legs of a pull request and of the merge
+/// queue. The daily run and the run before a release have no list, so their cases run one at a time.
+fn steps(cases: &[&'static str], divided: bool) -> Vec<Vec<&'static str>> {
+    let mut steps: Vec<Vec<&'static str>> = Vec::new();
+    for &case in cases {
+        match steps.last_mut() {
+            Some(last) if divided && *last == BESIDE[..1] && case == BESIDE[1] => last.push(case),
+            _ => steps.push(vec![case]),
+        }
+    }
+    steps
+}
+
+/// The lines for the cases of a step, each with its own name, and the first case that failed with its error.
+/// The caller prints the `FAIL` line of that one, and the lines have those of any other failure.
+fn verdicts(
+    step: &[&'static str],
+    results: Vec<Result<tools::Outcome, String>>,
+) -> (Vec<String>, Option<(&'static str, String)>) {
+    let mut lines = Vec::new();
+    let mut failed = None;
+    let count = results.len();
+    for (&case, result) in step.iter().zip(results) {
+        match result {
+            Ok(tools::Outcome::Done) => lines.push(format!("ok {case}")),
+            Ok(tools::Outcome::Skip(why)) => lines.push(format!("skip {case}: {why}")),
+            Err(e) if failed.is_none() => failed = Some((case, e)),
+            Err(e) => lines.push(format!("FAIL {case}: {e}")),
+        }
+    }
+    // A case with no result must not pass.
+    if count != step.len() && failed.is_none() {
+        failed = Some((step[0], format!("{count} results for the cases {step:?}")));
+    }
+    (lines, failed)
+}
+
 /// The usage line of a usage error.
-const USAGE: &str = "usage: seawall-range-test --run <run folder> [--distribution <debian-13|ubuntu-24.04|debian-12|ubuntu-22.04>[,...]] [--case <name> | [--group <checks|restarts>] [--cases <name>[,...]]] [--built <folder>] [--out <folder>] [--export <folder>] [--bless-expected]
-       seawall-range-test --build <folder>";
+const USAGE: &str = "usage: seawall-range-test --run <run folder> [--distribution <debian-13|ubuntu-24.04|debian-12|ubuntu-22.04>[,...]] [--case <name> | --cases <name>[,...]] [--built <folder>] [--out <folder>] [--export <folder>] [--bless-expected]
+       seawall-range-test --build <folder> [--cases <name>[,...]]";
 
 /// The file of the case `signed-plans` in the `--out` folder: one line per helper call.
 const CALLS_FILE: &str = "signed-plans.jsonl";
@@ -328,6 +287,8 @@ struct Args {
     cases: Vec<&'static str>,
     /// The cases that `--cases` leaves out.
     left: Vec<&'static str>,
+    /// Whether `--cases` is given, see [`steps`].
+    divided: bool,
     /// The case of `--case`, when given.
     named: Option<&'static str>,
     /// The folder of the call lines of `signed-plans`, when given.
@@ -336,8 +297,6 @@ struct Args {
     export: Option<PathBuf>,
     /// The distributions of `--distribution`, when given.
     distributions: Option<Vec<Distribution>>,
-    /// The group of `--group`, when given.
-    group: Option<Group>,
     /// The folder of an earlier `--build`, whose programs the case `build` takes, when given.
     built: Option<PathBuf>,
     /// `--bless-expected`: write the expected files instead of running the cases.
@@ -352,7 +311,6 @@ fn parse_args(args: &[String]) -> Result<Args, String> {
     let mut out = None;
     let mut export = None;
     let mut distribution = None;
-    let mut group = None;
     let mut built = None;
     let mut bless = false;
     let mut rest = args.iter();
@@ -364,7 +322,6 @@ fn parse_args(args: &[String]) -> Result<Args, String> {
             "--out" => &mut out,
             "--export" => &mut export,
             "--distribution" => &mut distribution,
-            "--group" => &mut group,
             "--built" => &mut built,
             "--bless-expected" => {
                 if bless {
@@ -389,31 +346,19 @@ fn parse_args(args: &[String]) -> Result<Args, String> {
     let distributions = distribution
         .map(|list| Distribution::from_list(&list))
         .transpose()?;
-    let group = group.map(|name| Group::from_flag(&name)).transpose()?;
     if bless
         && (case.is_some()
             || list.is_some()
             || export.is_some()
             || out.is_some()
-            || group.is_some()
             || built.is_some())
     {
         return Err(
-            "--bless-expected takes no --case, --cases, --group, --built, --export or --out"
-                .to_string(),
+            "--bless-expected takes no --case, --cases, --built, --export or --out".to_string(),
         );
-    }
-    if group.is_some() && case.is_some() {
-        return Err("--group takes no --case".to_string());
     }
     if list.is_some() && case.is_some() {
         return Err("--cases takes no --case".to_string());
-    }
-    if group == Some(Group::Restarts) && (export.is_some() || out.is_some()) {
-        return Err(
-            "--group restarts takes no --export or --out: verify-chain and signed-plans are in the group checks"
-                .to_string(),
-        );
     }
     if export.is_some() && case.is_some() {
         return Err(
@@ -426,17 +371,14 @@ fn parse_args(args: &[String]) -> Result<Args, String> {
         vec!["build"]
     } else {
         match case {
-            None => {
-                let all = group.map_or_else(|| CASES.to_vec(), Group::cases);
-                match &list {
-                    None => all,
-                    Some(list) => {
-                        let some = chosen(list, &all)?;
-                        left.extend(all.iter().filter(|c| !some.contains(c)));
-                        some
-                    }
+            None => match &list {
+                None => CASES.to_vec(),
+                Some(list) => {
+                    let some = chosen(list)?;
+                    left.extend(CASES.iter().filter(|c| !some.contains(c)));
+                    some
                 }
-            }
+            },
             Some(name) if name == "verify-chain" => {
                 return Err(
                     "--case verify-chain is refused: it checks the records of a run of every case"
@@ -465,11 +407,11 @@ fn parse_args(args: &[String]) -> Result<Args, String> {
         run: PathBuf::from(run),
         cases,
         left,
+        divided: list.is_some(),
         named,
         out: out.map(PathBuf::from),
         export: export.map(PathBuf::from),
         distributions,
-        group,
         built: built.map(PathBuf::from),
         bless,
     })
@@ -1214,30 +1156,34 @@ fn lookup_socket(args: &[String]) -> Result<PathBuf, String> {
     }
 }
 
-/// The folder of `--build <folder>`, which takes no other argument. The folder must not exist.
-fn build_folder(args: &[String]) -> Result<PathBuf, String> {
-    match args {
-        [flag, folder] if flag == "--build" => {
-            let folder = PathBuf::from(folder);
-            check_absent(&folder, "build")?;
-            Ok(folder)
+/// The folder of `--build <folder>`, which must not exist, and the programs to build: those that the cases of
+/// `--cases` use, or every program without it. It takes no other argument.
+fn build_folder(args: &[String]) -> Result<(PathBuf, Programs), String> {
+    let (folder, cases) = match args {
+        [flag, folder] if flag == "--build" => (folder, Vec::new()),
+        [flag, folder, cases, list] if flag == "--build" && cases == "--cases" => {
+            (folder, chosen(list)?)
         }
-        _ => Err("--build takes a folder and no other argument".to_string()),
-    }
+        _ => return Err("--build takes a folder, and no other argument but --cases".to_string()),
+    };
+    let folder = PathBuf::from(folder);
+    check_absent(&folder, "build")?;
+    Ok((folder, Programs::of(&cases)))
 }
 
 /// `--build`: makes the programs of the case `build` in the folder, for a later run with `--built`.
 #[cfg(target_os = "linux")]
 fn build_only(args: &[String]) {
-    let folder = match build_folder(args) {
-        Ok(folder) => folder,
+    let (folder, programs) = match build_folder(args) {
+        Ok(build) => build,
         Err(e) => {
             eprintln!("seawall-range-test: {e}");
             eprintln!("{USAGE}");
             std::process::exit(2);
         }
     };
-    let built = tools::BuildPlaces::of_the_tree().and_then(|places| tools::build(&places, &folder));
+    let built = xtask::programs::BuildPlaces::of_the_tree()
+        .and_then(|places| xtask::programs::build(&places, &folder, programs));
     if let Err(e) = built {
         println!("range-test: FAIL build: {e}");
         std::process::exit(1);
@@ -1312,11 +1258,8 @@ fn machines(args: &[String]) {
         for line in ctx.log_tails() {
             println!("{line}");
         }
-        // The range of the group restarts has no default machine.
-        if args.group != Some(Group::Restarts) {
-            for line in runtime.block_on(linux::apt_jobs(&ctx)) {
-                println!("{line}");
-            }
+        for line in runtime.block_on(linux::apt_jobs(&ctx)) {
+            println!("{line}");
         }
         // Stops the services and removes the scratch folder before the exit.
         drop(ctx);
@@ -1326,15 +1269,18 @@ fn machines(args: &[String]) {
     for case in &args.left {
         println!("range-test: left out: {case}");
     }
-    for case in &args.cases {
-        if let Some(why) = left_out(case, args.named) {
-            println!("skip {case}: {why}");
+    for step in steps(&args.cases, args.divided) {
+        if let Some(why) = left_out(step[0], args.named) {
+            println!("skip {}: {why}", step[0]);
             continue;
         }
-        match runtime.block_on(linux::run_case(&mut ctx, case, &args)) {
-            Ok(tools::Outcome::Done) => println!("ok {case}"),
-            Ok(tools::Outcome::Skip(why)) => println!("skip {case}: {why}"),
-            Err(e) => fail(ctx, case, e),
+        let results = runtime.block_on(linux::run_step(&mut ctx, &step, &args));
+        let (lines, failed) = verdicts(&step, results);
+        for line in lines {
+            println!("{line}");
+        }
+        if let Some((case, e)) = failed {
+            fail(ctx, case, e);
         }
     }
     if args.bless {
@@ -1383,6 +1329,7 @@ mod linux {
 
     use super::agent::Agent;
     use super::connect::{self, Pin};
+    use super::fixes::Reloads;
     use super::tools::{Ctx, Outcome, Role};
     use super::{
         APT_UNITS, Account, Args, CallRecord, LOCKED, OBJECT, ObjectState, PlanBlock, Snapshot,
@@ -2013,10 +1960,15 @@ mod linux {
     const APT_JOBS_TIMEOUT: Duration = Duration::from_secs(15);
 
     /// One line per default machine of the chosen distributions with the state of its apt jobs,
-    /// read through the admin channel after a failed case. A failed read gives its reason.
+    /// read through the admin channel after a failed case. A failed read gives its reason. A range of
+    /// `up.sh --planted` has no such machine in its `scope.toml` and gives no line.
     pub async fn apt_jobs(ctx: &Ctx) -> Vec<String> {
+        let started = load_scope(&ctx.scope_text).unwrap_or_default();
         let mut lines = Vec::new();
         for machine in ctx.of(&[Role::Default]) {
+            if find(&started, &machine.name).is_err() {
+                continue;
+            }
             let read = tokio::time::timeout(APT_JOBS_TIMEOUT, unit_states(ctx, &machine.name))
                 .await
                 .unwrap_or_else(|_| {
@@ -2049,17 +2001,40 @@ mod linux {
         Ok(outputs)
     }
 
+    /// Runs the cases of one step of [`super::steps`], and gives one result for each of them, in order. Both
+    /// cases of a pair run to their end, also when the other one fails, so each one puts its machines back.
+    pub async fn run_step(
+        ctx: &mut Ctx,
+        step: &[&'static str],
+        args: &Args,
+    ) -> Vec<Result<Outcome, String>> {
+        if *step == super::BESIDE {
+            let ctx = &*ctx;
+            let (first, second) = tokio::join!(
+                crate::setup::linux::setup(ctx),
+                crate::feed_service::linux::feed_service(ctx, true)
+            );
+            return vec![first, second];
+        }
+        let mut results = Vec::new();
+        for case in step {
+            results.push(run_case(ctx, case, args).await);
+        }
+        results
+    }
+
     /// Runs one case of the run.
-    pub async fn run_case(ctx: &mut Ctx, case: &str, args: &Args) -> Result<Outcome, String> {
+    async fn run_case(ctx: &mut Ctx, case: &str, args: &Args) -> Result<Outcome, String> {
         use super::{
             check_service, expected as exp, feed_service, fixes, inspect, setup, shelf, validation,
             way_in,
         };
         match case {
             "build" => {
+                let programs = xtask::programs::Programs::of(&args.cases);
                 let bins = match &args.built {
-                    Some(folder) => super::tools::Bins::of(folder).checked()?,
-                    None => super::tools::build(&ctx.places, &ctx.scratch.path)?,
+                    Some(folder) => xtask::programs::Bins::of(folder).checked(programs)?,
+                    None => xtask::programs::build(&ctx.places, &ctx.scratch.path, programs)?,
                 };
                 ctx.bins = Some(bins);
                 Ok(Outcome::Done)
@@ -2069,18 +2044,17 @@ mod linux {
             "host-key" => inspect::linux::host_key(ctx),
             "helper-checksum" => inspect::linux::helper_checksum(ctx).await,
             "helper-fails" => inspect::linux::helper_fails(ctx),
-            "detect" => inspect::linux::detect(ctx),
-            "default-expected" => exp::linux::default_expected(ctx),
-            "one-call" => exp::linux::one_call(ctx).await,
-            "time" => exp::linux::time(ctx).await,
-            "check" => fixes::linux::check(ctx),
+            "default-expected" => exp::linux::default_expected(ctx).await,
             "fix-closes" => fixes::linux::fix_closes(ctx).await,
             "reverse" => fixes::linux::reverse(ctx).await,
             "decline" => fixes::linux::decline(ctx).await,
             "health-fails" => fixes::linux::health_fails(ctx).await,
             "guard-reverse" => fixes::linux::guard_reverse(ctx).await,
             "firewall-persist" => fixes::linux::firewall_persist(ctx).await,
-            "firewall-reload" => fixes::linux::firewall_reload(ctx).await,
+            "firewall-reads" => fixes::linux::firewall_reads(ctx).await,
+            "firewall-reload-idle" => fixes::linux::firewall_reload(ctx, Reloads::Idle).await,
+            "firewall-reload-busy" => fixes::linux::firewall_reload(ctx, Reloads::Busy).await,
+            "firewall-load-tables" => fixes::linux::firewall_reload(ctx, Reloads::LoadTables).await,
             "state-kinds" => fixes::linux::state_kinds(ctx).await,
             "by-hand" => fixes::linux::by_hand(ctx).await,
             "way-in" => way_in::linux::way_in(ctx).await,
@@ -2093,7 +2067,7 @@ mod linux {
             "hardware-keys-only" => hardware_keys_only(ctx).await,
             "copy-shelf" => shelf::linux::copy_shelf(ctx).await,
             "setup" => setup::linux::setup(ctx).await,
-            "feed-service" => feed_service::linux::feed_service(ctx).await,
+            "feed-service" => feed_service::linux::feed_service(ctx, false).await,
             "verify-chain" => verify_chain(ctx, args.export.as_deref()),
             other => Err(format!("no code for the case {other}")),
         }
@@ -2103,7 +2077,8 @@ mod linux {
     /// `scripts/verify_chain.py` on each export. With `export`, the checked export of the fix
     /// record is copied there.
     fn verify_chain(ctx: &mut Ctx, export: Option<&Path>) -> Result<Outcome, String> {
-        use super::tools::{Record, copy_tree, seawall};
+        use super::tools::{Record, seawall};
+        use xtask::programs::copy_tree;
         ctx.stop();
         let bin = ctx.bins()?.seawall();
         for record in [Record::Inspect, Record::Fixes] {
@@ -2316,12 +2291,13 @@ mod linux {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use xtask::programs::Set;
 
     #[test]
     fn the_form_of_a_call() {
         let form = |args: &[&str]| form(&args.iter().map(ToString::to_string).collect::<Vec<_>>());
         assert_eq!(form(&[]), Form::Machines);
-        assert_eq!(form(&["--run", "/r", "--case", "check"]), Form::Machines);
+        assert_eq!(form(&["--run", "/r", "--case", "setup"]), Form::Machines);
         assert_eq!(form(&["--run", "--suite"]), Form::Machines);
         assert_eq!(form(&["--run", "/r", "--suite", "domain"]), Form::Domain);
         assert_eq!(
@@ -2405,23 +2381,20 @@ mod tests {
         );
         let ok = parse_args(&strings(&["--run", "/r", "--distribution", "debian-13"])).unwrap();
         assert_eq!(ok.distributions, Some(vec![Distribution::Debian13]));
-        let ok = parse_args(&strings(&["--run", "/r", "--group", "restarts"])).unwrap();
-        assert_eq!(ok.cases, RESTARTS);
-        assert_eq!(ok.group, Some(Group::Restarts));
-        let all = "--run /r --group checks --built /b --export /e --out /o";
+        let all = "--run /r --built /b --export /e --out /o";
         let ok = parse_args(&strings(&all.split(' ').collect::<Vec<_>>())).unwrap();
-        assert_eq!(ok.cases, CHECKS);
+        assert_eq!(ok.cases, CASES);
         assert_eq!(ok.built, Some(PathBuf::from("/b")));
         let ok = parse_args(&strings(&[
-            "--run", "/r", "--case", "check", "--built", "/b",
+            "--run", "/r", "--case", "host-key", "--built", "/b",
         ]));
-        assert_eq!(ok.unwrap().cases, ["build", "check"]);
-        // In the order of the program, whatever the order of the list is, with every other case of the group named.
-        let some = "--run /r --group checks --built /b --cases way-in,setup,build";
+        assert_eq!(ok.unwrap().cases, ["build", "host-key"]);
+        // In the order of the program, whatever the order of the list is, with every other case named.
+        let some = "--run /r --built /b --cases way-in,setup,build";
         let ok = parse_args(&strings(&some.split(' ').collect::<Vec<_>>())).unwrap();
         assert_eq!(ok.cases, ["build", "way-in", "setup"]);
-        assert_eq!(ok.left.len(), CHECKS.len() - 3);
-        assert!(ok.left.contains(&"verify-chain") && !ok.left.contains(&"by-hand"));
+        assert_eq!(ok.left.len(), CASES.len() - 3);
+        assert!(ok.left.contains(&"verify-chain") && !ok.left.contains(&"way-in"));
         let ok = parse_args(&strings(&["--run", "/r", "--bless-expected"])).unwrap();
         assert!(ok.bless);
         assert_eq!(ok.cases, vec!["build"]);
@@ -2475,12 +2448,9 @@ mod tests {
             &["--run", "/r", "--bless-expected", "--out", "/o"][..],
             &["--run", "/r", "--case", "verify-chain"][..],
             &["--run", "/r", "--export", "/e", "--case", "build"][..],
-            &["--run", "/r", "--group", "other"][..],
-            &["--run", "/r", "--group", "checks", "--case", "build"][..],
-            &["--run", "/r", "--group", "checks", "--bless-expected"][..],
-            &["--run", "/r", "--group", "restarts", "--export", "/e"][..],
-            &["--run", "/r", "--group", "restarts", "--out", "/o"][..],
-            &["--run", "/r", "--group", "restarts", "--built", "/b"][..],
+            &["--run", "/r", "--group", "checks"][..],
+            &["--run", "/r", "--cases", "by-hand", "--export", "/e"][..],
+            &["--run", "/r", "--cases", "by-hand", "--built", "/b"][..],
             &["--run", "/r", "--built", "/b", "--bless-expected"][..],
             &["--run", "/r", "--cases", ""][..],
             &["--run", "/r", "--cases", "build,other"][..],
@@ -2489,8 +2459,7 @@ mod tests {
             &["--run", "/r", "--cases", "build", "--case", "build"][..],
             &["--run", "/r", "--cases", "build", "--bless-expected"][..],
             &["--run", "/r", "--cases", "build", "--export", "/e"][..],
-            // A case of the other group, and a list without what a case needs, what follows it or what it reads.
-            &["--run", "/r", "--group", "checks", "--cases", "by-hand"][..],
+            // A list without what a case needs, what follows it or what it reads.
             &["--run", "/r", "--cases", "setup"][..],
             &["--run", "/r", "--cases", "build,fix-closes"][..],
             &["--run", "/r", "--cases", "build,verify-chain"][..],
@@ -2500,35 +2469,226 @@ mod tests {
         }
     }
 
-    /// A new case joins one group, so that the two runners of a pull request together run every case, and a
-    /// group has what its cases need: the build, and the records that `verify-chain` checks.
-    #[test]
-    fn each_case_is_in_one_group() {
-        for case in CASES {
-            let groups = [&CHECKS[..], &RESTARTS[..]]
-                .concat()
-                .iter()
-                .filter(|c| **c == case)
-                .count();
-            assert_eq!(groups, 1, "{case}");
+    /// The rows of a table of `scripts/check-integration.sh`, each as its words.
+    fn script_table(name: &str) -> Vec<Vec<&'static str>> {
+        let script = include_str!("../../../scripts/check-integration.sh");
+        let (_, table) = script.split_once(&format!("\n{name}='")).unwrap();
+        let (table, _) = table.split_once('\'').unwrap();
+        table.lines().map(|l| l.split(' ').collect()).collect()
+    }
+
+    /// One function of the program, as its text says.
+    struct Function {
+        file: String,
+        name: String,
+        takes_ctx: bool,
+        /// The calls of its body as `<name>(`, and `Role::<name>` and `ctx.machines` where they stand there.
+        uses: Vec<String>,
+    }
+
+    /// The functions of the files of `src/`, without the tests. A function ends at the brace with its own indentation.
+    fn functions() -> Vec<Function> {
+        let mut found = Vec::new();
+        for entry in std::fs::read_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/src")).unwrap() {
+            let path = entry.unwrap().path();
+            if path.extension().is_none_or(|e| e != "rs") {
+                continue;
+            }
+            let text = std::fs::read_to_string(&path).unwrap();
+            let text = text.split("\nmod tests {").next().unwrap();
+            let lines: Vec<&str> = text.lines().collect();
+            for (i, line) in lines.iter().enumerate() {
+                let Some((before, after)) = line.split_once("fn ") else {
+                    continue;
+                };
+                let known = ["pub", "pub(crate)", "pub(super)", "async", "const"];
+                if !before.split_whitespace().all(|w| known.contains(&w)) {
+                    continue;
+                }
+                let name: String = after.chars().take_while(|c| is_word(*c)).collect();
+                let indent = &line[..line.len() - line.trim_start().len()];
+                let end = format!("{indent}}}");
+                let body: Vec<&str> = lines[i..]
+                    .iter()
+                    .take_while(|l| **l != end)
+                    .copied()
+                    .filter(|l| !l.trim_start().starts_with("//"))
+                    .collect();
+                let head = body.iter().position(|l| l.ends_with('{')).unwrap_or(0);
+                found.push(Function {
+                    file: path.file_stem().unwrap().to_str().unwrap().to_owned(),
+                    name,
+                    takes_ctx: body[..=head].iter().any(|l| l.contains("ctx: &")),
+                    uses: body
+                        .join("\n")
+                        .split_inclusive(|c: char| !is_word(c) && c != ':' && c != '.')
+                        .flat_map(uses_of)
+                        .collect(),
+                });
+            }
         }
-        assert_eq!(CHECKS.len() + RESTARTS.len(), CASES.len());
-        for group in [Group::Checks, Group::Restarts] {
-            let cases = group.cases();
-            for case in &cases {
-                for need in needs(case).iter().chain(follows(case)) {
-                    assert!(cases.contains(need), "{case} {need}");
+        found
+    }
+
+    fn is_word(c: char) -> bool {
+        c.is_ascii_alphanumeric() || c == '_'
+    }
+
+    /// What a path such as `Role::Planted`, `super::planted(` or `ctx.machines` says, with the character after it.
+    fn uses_of(path: &str) -> Vec<String> {
+        let mut uses = Vec::new();
+        let called = path.strip_suffix('(').or(path.strip_suffix("::<"));
+        if let Some(name) = called.and_then(|c| c.rsplit([':', '.']).next()) {
+            uses.push(format!("{name}("));
+        }
+        if let Some((_, role)) = path.split_once("Role::") {
+            uses.push(format!("Role::{}", role.trim_end_matches(|c| !is_word(c))));
+        }
+        if path.contains("ctx.machines") {
+            uses.push("ctx.machines".to_owned());
+        }
+        uses
+    }
+
+    /// Whether the case uses planted machines and no other, so that it can run on a range of `range/up.sh --planted`.
+    /// The answer comes from the text of its function and of those that it reaches: each one that it calls, when it
+    /// is in the same file or takes the `Ctx`, which alone knows the machines. A function that reads `ctx.machines`
+    /// counts as one that uses every machine.
+    fn planted_only(case: &str, functions: &[Function]) -> bool {
+        let arm = format!("\n            \"{case}\" => ");
+        let (_, call) = include_str!("main.rs").split_once(&arm).unwrap();
+        let (path, _) = call.split_once('(').unwrap();
+        let name = path.rsplit("::").next().unwrap();
+        let mut reached: Vec<&Function> = functions
+            .iter()
+            .filter(|f| f.name == name && f.takes_ctx)
+            .collect();
+        assert_eq!(
+            reached.len(),
+            1,
+            "{case}: the functions with the name {name}"
+        );
+        let mut next = 0;
+        while let Some(from) = reached.get(next).copied() {
+            next += 1;
+            for f in functions {
+                if (f.takes_ctx || f.file == from.file)
+                    && from.uses.contains(&format!("{}(", f.name))
+                    && !reached.iter().any(|r| std::ptr::eq(*r, f))
+                {
+                    reached.push(f);
                 }
             }
         }
-        // `verify-chain` reads the record of every case with a gateway, and `conform` the calls of `signed-plans`.
-        let of_the_records = GATEWAY_CASES
-            .iter()
-            .filter(|c| !BY_NAME_ONLY.contains(c))
-            .chain(&["signed-plans", "verify-chain"]);
-        for case in of_the_records {
-            assert!(CHECKS.contains(case), "{case}");
+        let uses = |what: &str| reached.iter().any(|f| f.uses.iter().any(|u| u == what));
+        uses("Role::Planted")
+            && !["Role::Default", "Role::Clean", "ctx.machines"]
+                .into_iter()
+                .any(uses)
+    }
+
+    /// Fault: a case loses a check that it makes beside its own. The cases are Linux only, so this reads their text.
+    #[test]
+    fn a_case_makes_the_checks_that_it_holds() {
+        let functions = functions();
+        for (file, name, call) in [
+            ("inspect", "full_check", "judge_full_check("),
+            ("expected", "default_expected", "with_calls("),
+            ("expected", "default_expected", "made_one_call("),
+            ("expected", "made_one_call", "connections("),
+            ("expected", "made_one_call", "one_call("),
+            ("expected", "made_one_call", "call_is_logged("),
+            ("fixes", "fix_closes", "takes("),
+            ("fixes", "fix_closes", "timed_check("),
+            ("fixes", "fix_closes", "is_over("),
+            ("expected", "timed_check", "count_calls("),
+            ("expected", "timed_check", "time("),
+        ] {
+            // The first line of a function has its own name, which is no call.
+            assert_ne!(call.trim_end_matches('('), name);
+            let mut of_case = functions
+                .iter()
+                .filter(|f| f.file == file && f.name == name);
+            let made = of_case.any(|f| f.uses.iter().any(|u| u == call));
+            assert!(made, "{file}: {name} makes no call of {call}");
         }
+    }
+
+    /// Every case that a run without `--case` runs, sorted.
+    fn every_case() -> Vec<&'static str> {
+        let mut cases: Vec<&str> = CASES
+            .into_iter()
+            .filter(|c| left_out(c, None).is_none())
+            .collect();
+        cases.sort_unstable();
+        cases
+    }
+
+    /// Faults: a new case is in no leg or in two, so that a run of everything leaves it out or runs it twice. A leg
+    /// lacks a case that one of its cases needs. A leg without `build` has a case that uses a program, or a leg with
+    /// it has none. A leg that starts the planted machines only has a case that uses another one. Only `build` is in
+    /// several legs, because each of these legs needs the programs.
+    #[test]
+    fn every_case_is_in_one_leg() {
+        let functions = functions();
+        for case in [
+            "full-check",
+            "default-expected",
+            "way-in",
+            "check-service",
+            "feed-service",
+            "verify-chain",
+        ] {
+            assert!(!planted_only(case, &functions), "{case}");
+        }
+        let mut seen: Vec<&str> = Vec::new();
+        for row in script_table("range_legs") {
+            let (leg, machines, cases) = (row[0], row[1], &row[2..]);
+            // The list as the leg passes it, in the order of the program.
+            assert_eq!(chosen(&cases.join(",")).as_deref(), Ok(cases), "{leg}");
+            let uses = |c: &&str| needs(c).contains(&"build");
+            assert_eq!(cases.contains(&"build"), cases.iter().any(uses), "{leg}");
+            match machines {
+                "every" => {}
+                "planted" => {
+                    for case in cases {
+                        assert!(planted_only(case, &functions), "{leg} {case}");
+                    }
+                }
+                other => panic!("{leg}: {other} is not every or planted"),
+            }
+            seen.extend(cases.iter().filter(|c| **c != "build"));
+        }
+        seen.push("build");
+        seen.sort_unstable();
+        assert_eq!(seen, every_case());
+    }
+
+    /// Faults: the job `programs` leaves out a set that a leg uses, so the leg fails, or builds one that no case uses.
+    #[test]
+    fn each_leg_takes_the_programs_of_its_cases() {
+        let table = script_table("range_programs");
+        let names: Vec<&str> = table.iter().map(|row| row[0]).collect();
+        assert_eq!(names, Set::ALL.map(Set::name));
+        let sets_of = |cases: &[&str]| -> Vec<&str> {
+            let used = |row: &&Vec<&str>| row.len() == 1 || row.iter().any(|c| cases.contains(c));
+            table.iter().filter(used).map(|row| row[0]).collect()
+        };
+        for case in every_case() {
+            let programs = Programs::of(&["build", case]);
+            let mut want = vec!["runner"];
+            if needs(case).contains(&"build") {
+                if programs.host {
+                    want.push("host");
+                }
+                if programs.setup || programs.feed {
+                    want.push("machines");
+                }
+            }
+            assert_eq!(sets_of(&[case]), want, "{case}");
+        }
+        // The leg that runs only the case build checks every program, as the plan gives it every set.
+        assert_eq!(Programs::of(&CASES), Programs::of(&[]));
     }
 
     /// Faults: a new case is in no part, so that a pull request leaves it out without a word, or the cases of a part
@@ -2536,32 +2696,123 @@ mod tests {
     /// program, so that the table reads as the run goes.
     #[test]
     fn every_case_is_in_one_part() {
-        let script = include_str!("../../../scripts/check-integration.sh");
-        let (_, table) = script.split_once("\nrange_parts='").unwrap();
-        let (table, _) = table.split_once('\'').unwrap();
-        let mut seen = Vec::new();
-        for line in table.lines() {
-            let (part, cases) = line.split_once(' ').unwrap_or((line, ""));
+        let mut seen: Vec<&str> = Vec::new();
+        for row in script_table("range_parts") {
+            let (part, cases) = (row[0], &row[1..]);
             if cases.is_empty() {
                 assert!(["aarch64", "domain"].contains(&part), "{part} has no case");
                 continue;
             }
-            seen.extend(cases.split(' '));
-            let group = match part {
-                "restarts" => Group::Restarts,
-                _ => Group::Checks,
-            };
-            let list = match part {
-                "build" | "restarts" => cases.to_string(),
-                _ => format!("build {cases}"),
-            };
-            let got = chosen(&list.replace(' ', ","), &group.cases()).unwrap();
-            assert_eq!(got.join(" "), list, "{part}");
+            seen.extend(cases);
+            let mut list = cases.to_vec();
+            if !["build", "restarts"].contains(&part) {
+                list.insert(0, "build");
+            }
+            assert_eq!(chosen(&list.join(",")), Ok(list), "{part}");
         }
-        let mut want: Vec<&str> = CASES.into_iter().filter(|c| *c != "copy-shelf").collect();
-        want.sort_unstable();
         seen.sort_unstable();
-        assert_eq!(seen, want);
+        assert_eq!(seen, every_case());
+    }
+
+    /// Faults: the steps lose a case, run one twice or in another order, or put two cases side by side that
+    /// share a machine.
+    #[test]
+    fn the_steps_run_every_case_once() {
+        let mut lists: Vec<Vec<&'static str>> = script_table("range_legs")
+            .into_iter()
+            .map(|row| row[2..].to_vec())
+            .collect();
+        let pairs = |cases: &[&'static str]| steps(cases, true).contains(&BESIDE.to_vec());
+        assert_eq!(lists.iter().filter(|cases| pairs(cases)).count(), 1);
+        lists.extend([CASES.to_vec(), vec!["setup"], vec!["feed-service"], vec![]]);
+        for cases in lists {
+            assert_eq!(steps(&cases, true).concat(), cases);
+            for step in steps(&cases, true) {
+                assert!(step.len() == 1 || step == BESIDE, "{step:?}");
+            }
+        }
+        assert!(pairs(&CASES) && pairs(&["build", "setup", "feed-service"]));
+        assert!(!pairs(&["setup", "verify-chain", "feed-service"]));
+        assert!(!pairs(&["feed-service", "setup"]));
+        // Each of the two takes its machines by one role.
+        let roles = |text: &str| {
+            let (text, _) = text.split_once("#[cfg(test)]").unwrap();
+            [
+                "Role::Default",
+                "Role::Clean",
+                "Role::Planted",
+                "planted(ctx)",
+            ]
+            .map(|role| text.contains(role))
+        };
+        assert_eq!(roles(include_str!("setup.rs")), [false, false, false, true]);
+        assert_eq!(
+            roles(include_str!("feed_service.rs")),
+            [false, true, false, false]
+        );
+    }
+
+    /// Fault: the daily run or the run before a release, which give no list of cases, run two cases at the same
+    /// time.
+    #[test]
+    fn only_a_run_with_a_list_has_two_cases_at_once() {
+        let steps_of = |words: &str| {
+            let words: Vec<&str> = words.split(' ').collect();
+            let args = parse_args(&strings(&words)).unwrap();
+            steps(&args.cases, args.divided)
+        };
+        let every = steps_of("--run /r --built /b --export /e --out /o --distribution debian-13");
+        assert_eq!(every, CASES.map(|case| vec![case]));
+        for alone in ["--run /r --case setup", "--run /r --case feed-service"] {
+            assert!(steps_of(alone).iter().all(|step| step.len() == 1));
+        }
+        let some = steps_of("--run /r --cases build,way-in,setup,feed-service");
+        assert_eq!(some, [&["build"][..], &["way-in"], &BESIDE]);
+    }
+
+    /// Faults: a failure of one of two cases side by side gets the name of the other one, hides it, or passes.
+    #[test]
+    fn a_failure_keeps_the_name_of_its_case() {
+        let done = || Ok(tools::Outcome::Done);
+        let failed = |e: &str| Err(e.to_string());
+        let named = |case, e: &str| Some((case, e.to_string()));
+        for (results, lines, want) in [
+            (
+                vec![done(), done()],
+                vec!["ok setup", "ok feed-service"],
+                None,
+            ),
+            (
+                vec![failed("a"), done()],
+                vec!["ok feed-service"],
+                named("setup", "a"),
+            ),
+            (
+                vec![done(), failed("b")],
+                vec!["ok setup"],
+                named("feed-service", "b"),
+            ),
+            (
+                vec![failed("a"), failed("b")],
+                vec!["FAIL feed-service: b"],
+                named("setup", "a"),
+            ),
+            (
+                vec![done()],
+                vec!["ok setup"],
+                named(
+                    "setup",
+                    "1 results for the cases [\"setup\", \"feed-service\"]",
+                ),
+            ),
+        ] {
+            let (got, failure) = verdicts(&BESIDE, results);
+            assert_eq!(got, lines);
+            assert_eq!(failure, want);
+        }
+        let skipped = vec![Ok(tools::Outcome::Skip("no machine".to_string()))];
+        let want = (vec!["skip helper-fails: no machine".to_string()], None);
+        assert_eq!(verdicts(&["helper-fails"], skipped), want);
     }
 
     #[test]
@@ -2571,11 +2822,17 @@ mod tests {
         let folder = dir.to_string_lossy().into_owned();
         assert_eq!(
             build_folder(&strings(&["--build", &folder])),
-            Ok(dir.clone())
+            Ok((dir.clone(), Programs::of(&[])))
+        );
+        assert_eq!(
+            build_folder(&strings(&["--build", &folder, "--cases", "build,setup"])),
+            Ok((dir.clone(), Programs::of(&["build", "setup"])))
         );
         for bad in [
             &["--build"][..],
             &["--build", &folder, "--run", "/r"],
+            &["--build", &folder, "--cases"],
+            &["--build", &folder, "--cases", "setup"],
             &["--run", "/r", "--build", &folder],
         ] {
             assert!(build_folder(&strings(bad)).is_err(), "{bad:?}");
@@ -2597,18 +2854,17 @@ mod tests {
                 "host-key",
                 "helper-checksum",
                 "helper-fails",
-                "detect",
                 "default-expected",
-                "one-call",
-                "time",
-                "check",
                 "fix-closes",
                 "reverse",
                 "decline",
                 "health-fails",
                 "guard-reverse",
                 "firewall-persist",
-                "firewall-reload",
+                "firewall-reads",
+                "firewall-reload-idle",
+                "firewall-reload-busy",
+                "firewall-load-tables",
                 "state-kinds",
                 "by-hand",
                 "way-in",
@@ -2650,14 +2906,14 @@ mod tests {
         assert_eq!(cases_of("validation"), ["build", "validation"]);
         // A passing run of `--case fix-closes` leaves no fix applied.
         assert_eq!(cases_of("fix-closes"), ["build", "fix-closes", "reverse"]);
-        assert_eq!(
-            cases_of("reverse"),
-            ["build", "check", "fix-closes", "reverse"]
-        );
+        assert_eq!(cases_of("reverse"), ["build", "fix-closes", "reverse"]);
         for case in [
             "guard-reverse",
             "firewall-persist",
-            "firewall-reload",
+            "firewall-reads",
+            "firewall-reload-idle",
+            "firewall-reload-busy",
+            "firewall-load-tables",
             "state-kinds",
             "by-hand",
             "way-in",
@@ -2683,8 +2939,8 @@ mod tests {
         // `signed-plans` needs `guest` unlocked, which the fix cases leave so.
         let at = |name: &str| CASES.iter().position(|c| *c == name).unwrap();
         assert!(at("health-fails") < at("signed-plans") && at("reverse") < at("signed-plans"));
-        // `detect` and `time` need the planted machines as provisioned, before a fix case.
-        assert!(at("detect") < at("check") && at("time") < at("check"));
+        // `full-check` and `helper-fails` need the planted machines as provisioned, before a fix case.
+        assert!(at("full-check") < at("fix-closes") && at("helper-fails") < at("fix-closes"));
     }
 
     #[test]
