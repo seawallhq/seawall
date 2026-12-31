@@ -1,6 +1,6 @@
 //! The argument of `kernel_cmdline`, and its parser.
 
-mod common;
+use crate::common;
 
 use protocol::facts::Fact;
 use protocol::parse::cmdline::parameter;

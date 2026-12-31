@@ -1,7 +1,7 @@
 //! Tests of the check library: the built-in area files of checks-library/ (their profiles and
 //! plans, what the test range plants, range/README.md and range/machines.toml) and the library API.
 
-mod common;
+use crate::common;
 
 use std::collections::BTreeMap;
 use std::fs;

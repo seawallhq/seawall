@@ -1,6 +1,6 @@
 //! The checks of `boot` but `boot-os-supported`, on values of their facts.
 
-mod common;
+use crate::common;
 
 use checks::{Class, NoPlan, ReadKey, RequirementState, State};
 

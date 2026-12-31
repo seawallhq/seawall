@@ -4,7 +4,7 @@
 //! and not from a check that refuses everything. `binary.rs` runs the same cases on the built
 //! binary on Linux.
 
-mod common;
+use crate::common;
 
 use common::facts;
 use helper::signature::REASONS;

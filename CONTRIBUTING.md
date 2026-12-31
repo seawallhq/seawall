@@ -191,10 +191,10 @@ A reader turns text or bytes of a server, such as the output of `nft`, into a va
 4.  Run the tests with more inputs and another seed:
 
     ```sh
-    PROPTEST_CASES=100000 PROPTEST_RNG_SEED=2 cargo test --release --locked -p protocol --test generated_tests
+    PROPTEST_CASES=100000 PROPTEST_RNG_SEED=2 cargo test --release --locked -p protocol --test it generated_tests::
     ```
 
-    The generated tests of the RPM database reader are in `rpmdb_tests.rs`, so run them with `--test rpmdb_tests`.
+    The generated tests of the RPM database reader are in `rpmdb_tests.rs`, so run them with `--test it rpmdb_tests::`.
 
 5.  When a run fails, it prints the smallest input that it found. When that input makes Seawall report a weak server as safe, it is a security flaw. Report it as [SECURITY.md](SECURITY.md) says, before you publish anything. For any other fault, make a small fixture from the input and a normal test beside the other tests of the reader. Then fix the reader.
 
@@ -224,6 +224,27 @@ To run some of these tests in their full size too, as the daily run does:
 SEAWALL_CHECK_ALL=true scripts/check.sh
 ```
 
+## Add a test file
+
+The files of `tests/` of a crate are modules of one test program, `tests/it/main.rs`. Cargo links each test program on its own, so one program for each file makes the build of the tests much slower. A crate with a single test file needs no `it`.
+
+1.  Write the file `crates/<crate>/tests/<name>.rs`.
+2.  Add it to `tests/it/main.rs` of the crate:
+
+    ```rust
+    #[path = "../<name>.rs"]
+    mod <name>;
+    ```
+
+    Without these lines, cargo leaves the file out and says nothing. The test `each_test_file_is_in_one_test_program` of [crates/xtask/src/test_files.rs](crates/xtask/src/test_files.rs) then fails.
+3.  Load a module that two files share, such as `tests/common/mod.rs`, once in `tests/it/main.rs`, and write `use crate::common;` in the files. A second copy has counters of its own, so two tests can get the same temporary folder.
+4.  When you add the second test file of a crate, make `tests/it/main.rs`. Set `autotests = false` in `Cargo.toml`, and add the entry `[[test]]` with the name `it` and the path, as in [crates/evidence/Cargo.toml](crates/evidence/Cargo.toml).
+5.  Run the tests of one file with `cargo test --locked -p <crate> --test it <name>::`.
+
+The tests of a program run at the same time in one process. So a test must not change what the process shares, such as its environment, its current folder, its umask or its panic hook. Start a child process for that. When that is not possible, give the file a program of its own with an entry `[[test]]`, and write the reason above the entry.
+
+Two files have a program of their own for another reason: `names_tests.rs` of `protocol` and `policy_use.rs` of `domain` read the source of every crate. So `scripts/check.sh` runs them for a change of any crate, and leaves out the other tests of the two crates.
+
 ## A file that a crate reads
 
 `scripts/check.sh` runs only the Rust tests that your change can affect. It knows which crates depend on each other. The table `READS` in [crates/xtask/src/check_plan.rs](crates/xtask/src/check_plan.rs) names the files that a crate reads outside its own folder.
@@ -233,7 +254,7 @@ A Markdown file in the folder of a crate counts only when a row names it.
 When your crate reads a new file outside its folder, add the path to a row of the table:
 
 1.  When the product code or the build script reads the file, use the kind `Shipped`. A change to the file then runs the tests of the crate and of each crate that depends on it.
-2.  When only tests read the file, use the kind `Tests` with the names of the test programs. A test program is a file of `tests/` without `.rs`. The unit tests have the name of the library or of the program, with `_` for `-`. An empty list means every test of the crate.
+2.  When only tests read the file, use the kind `Tests` with the names of the test programs. `it` is the program with the files of `tests/` ("Add a test file" below). In a crate with one test file, the program has the name of that file without `.rs`. The unit tests have the name of the library or of the program, with `_` for `-`. An empty list means every test of the crate.
 3.  End the path of a folder with `/`.
 4.  Run the test that compares the table with the code:
 

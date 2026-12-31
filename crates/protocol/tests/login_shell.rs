@@ -1,6 +1,6 @@
 //! `shell_settings` on inline login files and on the files that Debian and Ubuntu ship.
 
-mod common;
+use crate::common;
 
 use std::collections::BTreeMap;
 

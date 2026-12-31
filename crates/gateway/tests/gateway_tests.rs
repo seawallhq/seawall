@@ -4,12 +4,8 @@
 //! read of `gateway::read` directly. The fix cases answer the gateway from a
 //! fake executor on a Unix socket in the same folder, never the real executor.
 
-#[path = "support/backlog.rs"]
-mod backlog;
 #[path = "support/clock.rs"]
 mod clock;
-#[path = "support/closed_port.rs"]
-mod closed_port;
 #[path = "support/feed.rs"]
 mod feed;
 #[path = "support/full_pipe.rs"]
@@ -18,8 +14,8 @@ mod full_pipe;
 mod signing;
 #[path = "../../cli/tests/support/skip.rs"]
 mod skip;
-#[path = "support/ssh_server.rs"]
-mod ssh_server;
+
+use crate::{backlog, closed_port, ssh_server};
 
 use std::collections::{BTreeMap, HashMap};
 use std::fs;

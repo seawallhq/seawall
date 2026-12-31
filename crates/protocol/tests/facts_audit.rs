@@ -1,7 +1,7 @@
 //! The arguments of `audit_status`, `audit_ruleset` and `audit_ruleset_persisted`, and their parser on
 //! recorded outputs and on inline cases.
 
-mod common;
+use crate::common;
 
 use protocol::facts::Fact;
 use protocol::parse::ParseError;

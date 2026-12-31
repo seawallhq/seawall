@@ -5,10 +5,16 @@ publish = false
 edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
+# Cargo.toml names each test program (CONTRIBUTING.md, "Add a test file").
+autotests = false
 
 [[bin]]
 name = "seawall-library"
 path = "src/main.rs"
+
+[[test]]
+name = "it"
+path = "tests/it/main.rs"
 
 [dependencies]
 advisories = { path = "../advisories" }

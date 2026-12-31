@@ -1,6 +1,6 @@
 //! The checks that read the firewall and the listening ports, on values of their facts.
 
-mod common;
+use crate::common;
 
 use std::collections::BTreeMap;
 

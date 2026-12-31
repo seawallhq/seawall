@@ -1,10 +1,8 @@
 //! The client of the lookup service against a fake service on a Unix socket in a temporary folder.
 
 #[cfg(target_os = "linux")]
-#[path = "support/backlog.rs"]
-mod backlog;
-#[path = "support/fake_lookup.rs"]
-mod fake_lookup;
+use crate::backlog;
+use crate::fake_lookup;
 
 use std::path::PathBuf;
 use std::sync::Arc;

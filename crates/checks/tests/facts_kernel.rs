@@ -1,6 +1,6 @@
 //! The checks of `sysctl` and `kmod`, on values of their facts.
 
-mod common;
+use crate::common;
 
 use std::fs;
 

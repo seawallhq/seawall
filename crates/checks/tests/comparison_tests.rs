@@ -1,7 +1,7 @@
 //! The comparisons of `finding_when` and `clean_when`: how they read a value, and which facts each
 //! one fits. The folder `fixtures/comparisons` holds the comparisons and the facts.
 
-mod common;
+use crate::common;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;

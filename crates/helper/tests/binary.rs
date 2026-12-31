@@ -21,7 +21,7 @@
 
 #![cfg(target_os = "linux")]
 
-mod common;
+use crate::common;
 #[path = "../../cli/tests/support/skip.rs"]
 mod skip;
 

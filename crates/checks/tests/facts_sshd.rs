@@ -1,6 +1,6 @@
 //! The checks that read the settings and the files of the SSH server and of the SSH client, on values of their facts.
 
-mod common;
+use crate::common;
 
 use std::collections::BTreeSet;
 use std::fs;

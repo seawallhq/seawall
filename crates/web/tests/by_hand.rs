@@ -1,7 +1,7 @@
 //! Two checks that a person runs by hand, because one needs a quiet machine and the other a record of
 //! the test range. The README of the crate gives the commands.
 
-mod support;
+use crate::support;
 
 use std::collections::BTreeMap;
 use std::env;

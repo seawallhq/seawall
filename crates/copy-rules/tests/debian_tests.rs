@@ -1,6 +1,6 @@
 //! The package lists of dpkg.
 
-mod common;
+use crate::common;
 
 use std::fs;
 

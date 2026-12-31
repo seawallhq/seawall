@@ -366,6 +366,7 @@ The caller's rustc wrapper does not run in these builds. A shared cache such as 
 *   [src/check_plan.rs](src/check_plan.rs): `check-plan`, with the rules in tables. It is part of the library, so its test can use the reader of [src/inputs.rs](src/inputs.rs).
 *   [src/range_plan.rs](src/range_plan.rs): `range-plan`, with its rules in tables. It takes the crates and `READS` from `check_plan.rs`.
 *   [src/test_run.rs](src/test_run.rs): `test-run`.
+*   [src/test_files.rs](src/test_files.rs): only a test. It fails when a file of `tests/` of a crate is in no test program, because cargo then leaves its tests out and says nothing ([CONTRIBUTING.md](../../CONTRIBUTING.md#add-a-test-file)). It also tells the test of `check_plan.rs` which program holds a file.
 *   [src/test_lines.rs](src/test_lines.rs): `test-lines`.
 *   [src/web.rs](src/web.rs): the command `web-build`, with unit tests for the comparison, the copy and the rename.
 *   [src/cli.rs](src/cli.rs): `cli-build` and `cli-check`, the search for zig, the C compiler wrapper and the lock. Its tests use stand-ins for zig and cargo.

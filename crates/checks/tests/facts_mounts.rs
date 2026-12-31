@@ -1,6 +1,6 @@
 //! The checks of `mounts`, on values of their facts.
 
-mod common;
+use crate::common;
 
 use checks::{Check, Class, Fact, RequirementState, State};
 

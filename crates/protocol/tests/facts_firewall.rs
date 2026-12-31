@@ -1,7 +1,7 @@
 //! The arguments of `firewall_input` and `seawall_tables`, and the parsers of the facts on
 //! recorded outputs and on inline cases.
 
-mod common;
+use crate::common;
 
 use std::collections::BTreeSet;
 

@@ -9,8 +9,7 @@ use std::process::{Command, Output};
 use checks::nuclei::TemplateSet;
 use sha2::{Digest, Sha256};
 
-#[path = "../../cli/tests/support/skip.rs"]
-mod skip;
+use crate::skip;
 
 const LOGIN: &str = "http/exposed-panels/example-login.yaml";
 const DNS: &str = "dns/example-version.yaml";

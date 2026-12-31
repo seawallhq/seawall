@@ -1,6 +1,6 @@
 //! The checks of `audit`, on values of their facts.
 
-mod common;
+use crate::common;
 
 use checks::{Class, NoPlan, PlanInputs, ReadKey, ReadOutcome, RequirementState, State};
 

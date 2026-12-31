@@ -8,8 +8,7 @@ use protocol::parse::approvers::Approver;
 use protocol::plan_block::PlanError;
 use protocol::sshsig::{COPY_NAMESPACE, NAMESPACE};
 
-#[path = "common/signing.rs"]
-mod signing;
+use crate::signing;
 
 use signing::{approver, blob, ed25519_key, ed25519_signature, signed_data, sk_key};
 

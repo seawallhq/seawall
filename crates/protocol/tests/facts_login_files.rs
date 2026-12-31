@@ -1,7 +1,7 @@
 //! The arguments of `root_path`, `shell_settings` and `shells`, and the parsers of the facts on
 //! recorded outputs and on inline cases.
 
-mod common;
+use crate::common;
 
 use std::collections::BTreeMap;
 

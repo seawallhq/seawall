@@ -1,6 +1,6 @@
 //! The signature check, on a published list and on lists that the tests sign.
 
-mod support;
+use crate::support;
 
 use copy_fetch::keys::built_in;
 use copy_fetch::openpgp::{Refused, verify};

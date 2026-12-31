@@ -1,6 +1,6 @@
 //! The checks of `cron`, on values of their facts.
 
-mod common;
+use crate::common;
 
 use checks::{Fact, NoPlan, ReadOutcome, State};
 

@@ -2,7 +2,7 @@
 //! data in each state, failed and cut reads, packages without an answer, the limits, and the names of
 //! the kernels. The advisory data is synthetic.
 
-mod common;
+use crate::common;
 
 use std::collections::BTreeMap;
 

@@ -1380,7 +1380,8 @@ fn nft_a_text_at_the_limit_has_one_value() {
         *(if unsure(middle) { &mut at } else { &mut below }) = middle;
     }
     for n in [below, at] {
-        let (test, n_text) = ("child_reads_a_text_at_the_limit", n.to_string());
+        let test = "generated_tests::child_reads_a_text_at_the_limit";
+        let n_text = n.to_string();
         let out = child(test, &[(COMMENT, &n_text)], Duration::from_secs(20));
         let printed = String::from_utf8_lossy(&out.stdout);
         let value = format!("value {}\n", read_input(&shared_sources(n)));

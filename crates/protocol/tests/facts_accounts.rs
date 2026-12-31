@@ -1,7 +1,7 @@
 //! The arguments of `account_state`, `accounts` and `groups`, and the parsers of the facts on
 //! recorded outputs and on inline cases.
 
-mod common;
+use crate::common;
 
 use protocol::facts::Fact;
 use protocol::parse::passwd_shadow::{

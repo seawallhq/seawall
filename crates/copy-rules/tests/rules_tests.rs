@@ -1,6 +1,6 @@
 //! The form of `copy.toml`, its checks and its lines on the card.
 
-mod common;
+use crate::common;
 
 use common::rules;
 use copy_rules::rules::{Rule, RuleError, Rules};

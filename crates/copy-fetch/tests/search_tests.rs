@@ -1,7 +1,7 @@
 //! The search and the shelf, against a stand-in for the archives. Most tests compare every request
 //! that was sent.
 
-mod support;
+use crate::support;
 
 use std::fs;
 use std::os::unix::fs::PermissionsExt;

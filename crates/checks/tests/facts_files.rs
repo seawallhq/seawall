@@ -1,6 +1,6 @@
 //! The checks of `files`, on values of their facts.
 
-mod common;
+use crate::common;
 
 use checks::{Fact, Library, NoPlan, PlanInputs, State, library};
 

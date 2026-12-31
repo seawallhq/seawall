@@ -1,6 +1,6 @@
 //! The program `seawall-lookupd` on a socket in a temporary folder. No test makes it send a query.
 
-mod common;
+use crate::common;
 
 use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};

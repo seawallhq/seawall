@@ -3,10 +3,8 @@
 //!
 //! A test that measures time has a wide upper bound, because the machine can be busy.
 
-#[path = "support/closed_port.rs"]
-mod closed_port;
-#[path = "support/ssh_server.rs"]
-mod ssh_server;
+use crate::closed_port;
+use crate::ssh_server;
 
 use std::ops::ControlFlow;
 use std::sync::Arc;

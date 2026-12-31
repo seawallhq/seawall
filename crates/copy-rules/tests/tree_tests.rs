@@ -1,6 +1,6 @@
 //! The class of each path of a made-up server.
 
-mod common;
+use crate::common;
 
 use std::fs;
 use std::os::unix::fs::PermissionsExt;

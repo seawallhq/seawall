@@ -13,8 +13,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use data_tool::sources::{AZURE_PAGE, NAMED_ROOT, PROVIDERS, RDAP_IPV4, RDAP_IPV6};
 use data_tool::{Origin, Written, providers};
 
-#[path = "../../cli/tests/support/skip.rs"]
-mod skip;
+use crate::skip;
 
 /// The day of the saved copies.
 const DAY: &str = "2026-12-23";

@@ -1,7 +1,7 @@
 //! The arguments of `mount` and `mount_persisted`, and their parsers on recorded outputs and on
 //! inline cases.
 
-mod common;
+use crate::common;
 
 use protocol::facts::Fact;
 use protocol::parse::findmnt::{OPTION_FLAGS, mount, print_options};

@@ -4,7 +4,7 @@
 //! block, through the address map of the feature `test-ranges`.
 #![cfg(feature = "test-ranges")]
 
-mod common;
+use crate::common;
 
 use std::net::{IpAddr, SocketAddr};
 use std::sync::{Arc, Mutex};

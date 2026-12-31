@@ -5,10 +5,16 @@ publish = false
 edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
+# Cargo.toml names each test program (CONTRIBUTING.md, "Add a test file").
+autotests = false
 
 [[bin]]
 name = "seawall-stub-ct"
 path = "src/bin/seawall-stub-ct.rs"
+
+[[test]]
+name = "it"
+path = "tests/it/main.rs"
 
 [features]
 # The test hooks of domain assessment. Only a `[features]` table names it (scripts/check.sh, step

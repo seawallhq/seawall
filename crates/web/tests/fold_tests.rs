@@ -1,6 +1,6 @@
 //! Tests of the fold: the states of servers, the lanes, and the plans.
 
-mod support;
+use crate::support;
 
 use std::path::Path;
 

@@ -1,6 +1,6 @@
 //! The argument of `limits`.
 
-mod common;
+use crate::common;
 
 use protocol::args::ArgError;
 use protocol::facts::Fact;

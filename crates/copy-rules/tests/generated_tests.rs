@@ -1,7 +1,7 @@
 //! The readers of the rules and of the package lists on generated input. CONTRIBUTING.md, "Add a
 //! reader", says how to run more inputs.
 
-mod common;
+use crate::common;
 
 use std::fs;
 

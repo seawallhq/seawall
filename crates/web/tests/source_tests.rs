@@ -1,6 +1,6 @@
 //! Tests of the source: a record that changes while a program follows it, and the first load.
 
-mod support;
+use crate::support;
 
 use std::fs::{self, OpenOptions};
 use std::io::Write;

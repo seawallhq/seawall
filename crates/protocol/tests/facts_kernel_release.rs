@@ -1,6 +1,6 @@
 //! The arguments of `kernel_release`.
 
-mod common;
+use crate::common;
 
 use protocol::facts::Fact;
 

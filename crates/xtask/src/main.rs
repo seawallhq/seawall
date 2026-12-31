@@ -964,7 +964,7 @@ fn copy_mode(from: &Path, to: &Path) -> Result<(), Failure> {
 /// The inputs below `crates/xtask`, as this program was compiled from them. The build settings,
 /// such as `SCHEME`, are part of the program, and a run can wait for the lock long after cargo
 /// compiled it.
-const SOURCES: [(&str, &[u8]); 13] = [
+const SOURCES: [(&str, &[u8]); 14] = [
     ("crates/xtask/Cargo.toml", include_bytes!("../Cargo.toml")),
     (NO_COMMENT_LD, include_bytes!("../no-comment.ld")),
     (
@@ -979,6 +979,10 @@ const SOURCES: [(&str, &[u8]); 13] = [
     (
         "crates/xtask/src/range_plan.rs",
         include_bytes!("range_plan.rs"),
+    ),
+    (
+        "crates/xtask/src/test_files.rs",
+        include_bytes!("test_files.rs"),
     ),
     (
         "crates/xtask/src/test_lines.rs",

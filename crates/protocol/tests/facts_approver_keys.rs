@@ -1,7 +1,7 @@
 //! The argument of `approver_keys`, and the parsers of the facts on
 //! recorded outputs and on inline cases.
 
-mod common;
+use crate::common;
 
 use ed25519_dalek::SigningKey;
 use protocol::facts::{Fact, MAX_OUTPUT};

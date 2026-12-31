@@ -5,6 +5,17 @@ publish = false
 edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
+# Cargo.toml names each test program (CONTRIBUTING.md, "Add a test file").
+autotests = false
+
+[[test]]
+name = "it"
+path = "tests/it/main.rs"
+
+# It reads the source of every crate, so a change of any crate runs it, and only it.
+[[test]]
+name = "policy_use"
+path = "tests/policy_use.rs"
 
 [features]
 # Every test hook of domain assessment. No dependency entry of a manifest enables it

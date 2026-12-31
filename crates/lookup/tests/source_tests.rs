@@ -4,7 +4,7 @@
 //! The time limits come from `Sources::with_times`, because the HTTPS client measures real time.
 #![cfg(feature = "test-ranges")]
 
-mod common;
+use crate::common;
 #[path = "../../fetch/tests/support/server.rs"]
 mod server;
 

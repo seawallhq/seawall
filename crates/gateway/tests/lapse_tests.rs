@@ -2,8 +2,7 @@
 //! `test-ranges` can set.
 #![cfg(feature = "test-ranges")]
 
-#[path = "support/domain_gateway.rs"]
-mod domain_gateway;
+use crate::domain_gateway;
 
 use std::thread;
 use std::time::Duration;

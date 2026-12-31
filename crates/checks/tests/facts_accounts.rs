@@ -1,6 +1,6 @@
 //! The checks of `accounts`, on values of their facts.
 
-mod common;
+use crate::common;
 
 use std::collections::BTreeMap;
 use std::fs;

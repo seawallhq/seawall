@@ -1,6 +1,6 @@
 //! The check of the free support of a release, on days before and after its end.
 
-mod common;
+use crate::common;
 
 use std::collections::BTreeMap;
 

@@ -11,8 +11,7 @@ use protocol::sshsig::{
     fingerprint_of_blob, fingerprint_of_public_key_line, verify, verify_in,
 };
 
-#[path = "common/signing.rs"]
-mod signing;
+use crate::signing;
 
 use signing::{
     ALPHABET, BEGIN, Blob, END, approver, armor, blob, ed25519_key, ed25519_signature, put_string,

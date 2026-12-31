@@ -1,6 +1,6 @@
 //! The argument of `banner`, and its parser.
 
-mod common;
+use crate::common;
 
 use protocol::facts::Fact;
 use protocol::parse::banner::os_info;

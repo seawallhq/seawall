@@ -5,6 +5,12 @@ publish = false
 edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
+# Cargo.toml names each test program (CONTRIBUTING.md, "Add a test file").
+autotests = false
+
+[[test]]
+name = "it"
+path = "tests/it/main.rs"
 
 [dependencies]
 nix = { version = "0.32.0", features = ["fs"] }

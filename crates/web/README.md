@@ -205,11 +205,11 @@ Paste the address into the browser and check these points:
 The next check measures the time to read a record of 1 GB. Run it on a quiet machine, because a busy machine gives a longer time. The test prints the load before and after. The folder must be empty, and the test leaves the record in it:
 
 ```sh
-SEAWALL_WEB_RECORD_OF_1_GB=<empty folder> cargo test --release --locked -p web --test by_hand -- --ignored --nocapture one_gigabyte
+SEAWALL_WEB_RECORD_OF_1_GB=<empty folder> cargo test --release --locked -p web --test it -- --ignored --nocapture one_gigabyte
 ```
 
 The last check compares the fold with the rule of `report` on a record of the test range. The artifact `fixes-record` of an `integration` run is such a record. The test prints the targets and the exit code in the form of `seawall report --json`:
 
 ```sh
-SEAWALL_WEB_RANGE_RECORD=<record folder> cargo test --locked -p web --test by_hand -- --ignored --nocapture the_range_record
+SEAWALL_WEB_RANGE_RECORD=<record folder> cargo test --locked -p web --test it -- --ignored --nocapture the_range_record
 ```

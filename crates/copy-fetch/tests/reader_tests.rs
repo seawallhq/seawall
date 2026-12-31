@@ -1,6 +1,6 @@
 //! The readers of the request, of the lists and of the answers of the Debian archive.
 
-mod support;
+use crate::support;
 
 use std::collections::BTreeSet;
 use std::io::{self, Read};

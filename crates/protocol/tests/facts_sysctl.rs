@@ -1,6 +1,6 @@
 //! The arguments of `sysctl` and `sysctl_persisted`, and the value that the files of `sysctl.d` set.
 
-mod common;
+use crate::common;
 
 use protocol::facts::Fact;
 use protocol::parse::sysctl_d::{one_line, persisted};

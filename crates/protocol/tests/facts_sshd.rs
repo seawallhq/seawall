@@ -1,7 +1,7 @@
 //! The arguments of `ssh_password_login`, `sshd_host_keys`, `sshd_match_keywords` and `sshd_option`,
 //! and the parsers of the facts on recorded outputs and on inline cases.
 
-mod common;
+use crate::common;
 
 use std::collections::HashMap;
 

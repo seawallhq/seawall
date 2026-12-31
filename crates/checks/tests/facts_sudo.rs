@@ -1,6 +1,6 @@
 //! The checks of `sudo`, on values of their facts.
 
-mod common;
+use crate::common;
 
 use checks::{Class, Fact, NoPlan, PlanInputs, ReadKey, ReadOutcome, State};
 

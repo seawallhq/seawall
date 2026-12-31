@@ -45,12 +45,7 @@ const RANGE_CRATES: [&str; 6] = ["cli", "domain", "gateway", "https", "lookup", 
 /// The test programs of these crates that `READS` selects alone and that do not use the feature
 /// `test-ranges`, so a change that selects only them leaves the step out. A program that is missing
 /// here starts the step, which costs time and hides nothing.
-const NO_RANGE_TESTS: [&str; 4] = [
-    "domain/ct_tests",
-    "domain/generated_tests",
-    "domain/policy_use",
-    "range-stubs/stub_ct_tests",
-];
+const NO_RANGE_TESTS: [&str; 1] = ["domain/policy_use"];
 
 /// How a crate reads files outside its folder.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -70,32 +65,29 @@ const SCRIPT: &str = "crates/cli/tests/support/script.rs";
 /// a folder. `CONTRIBUTING.md`, "A file that a crate reads", says how to add a row.
 #[rustfmt::skip]
 pub(crate) const READS: &[(&str, Kind, &[&str])] = &[
-    ("advisories", Tests(&["releases_tests"]), &["docs/designs/check_library_advisories.md"]),
+    ("advisories", Tests(&["it"]), &["docs/designs/check_library_advisories.md"]),
     ("checks", Shipped, &["checks-library/"]),
     ("checks", Tests(&[]), &["crates/protocol/tests/fixtures/"]),
-    ("checks", Tests(&["facts_firewall"]), &["helper/install.md"]),
-    ("checks", Tests(&["format_tests"]), &["docs/designs/check_library.md", "docs/designs/seawall.md"]),
-    ("checks", Tests(&["library_tests"]), &["range/README.md", "range/machines.toml"]),
-    ("checks", Tests(&["mapping_tests"]), &["docs/designs/check_library_catalogue.md"]),
-    ("checks", Tests(&["nuclei_templates", "outside_library_tests"]), &["docs/designs/domain_assessment.md"]),
-    ("checks", Tests(&["osv_tests"]), &["range/machines.toml"]),
-    ("checks", Tests(&["plant_tests"]), &["range/machines.toml", "range/plants.toml"]),
-    ("cli", Tests(&["cli_tests"]), &[
+    ("checks", Tests(&["it"]), &[
+        "docs/designs/check_library.md", "docs/designs/check_library_catalogue.md",
+        "docs/designs/domain_assessment.md", "docs/designs/seawall.md", "helper/install.md", "range/README.md",
+        "range/machines.toml", "range/plants.toml",
+    ]),
+    ("cli", Tests(&["it"]), &[
         "crates/evidence/tests/sample/", "crates/gateway/tests/support/", "crates/model/tests/fixtures/",
         "scripts/verify_chain.py",
     ]),
-    ("copy-rules", Tests(&["tree_tests"]), &[SKIP]),
+    ("copy-rules", Tests(&["it"]), &[SKIP]),
     ("data-tool", Shipped, &["checks-library/nuclei/", "checks-library/providers/"]),
-    ("data-tool", Tests(&["nuclei_templates_tests", "providers_tests"]), &[SKIP]),
+    ("data-tool", Tests(&["it"]), &[SKIP]),
     ("domain", Shipped, &["checks-library/providers/"]),
     ("domain", Tests(&["domain"]), &["docs/designs/domain_assessment.md"]),
-    ("domain", Tests(&["ct_tests", "generated_tests"]), &["range/domain/fixtures/"]),
-    ("domain", Tests(&["dns_tests"]), &["crates/gateway/tests/support/clock.rs"]),
+    ("domain", Tests(&["it"]), &[
+        "crates/evidence/tests/sample/", "crates/gateway/tests/support/clock.rs", "range/domain/fixtures/",
+    ]),
     // It reads the source of every crate.
     ("domain", Tests(&["policy_use"]), &["crates/"]),
-    ("domain", Tests(&["state_tests"]), &["crates/evidence/tests/sample/"]),
-    ("evidence", Tests(&["audit_tests"]), &[SKIP]),
-    ("evidence", Tests(&["chain_tests"]), &["docs/evidence-schema.md"]),
+    ("evidence", Tests(&["it"]), &[SKIP, "docs/evidence-schema.md"]),
     ("executor", Tests(&["executor_tests"]), &[
         "crates/gateway/tests/support/backlog.rs", "crates/helper/", "helper/SHA256SUMS.previous",
     ]),
@@ -108,26 +100,25 @@ pub(crate) const READS: &[(&str, Kind, &[&str])] = &[
         SKIP, "checks-library/ssh.toml", "crates/domain/tests/fixtures/", "crates/protocol/tests/fixtures/",
         "packaging/approvers", "packaging/approvers-revoked", "packaging/config.toml",
     ]),
-    ("gateway", Tests(&["domain_tests"]), &["checks-library/"]),
-    ("gateway", Tests(&["gateway_tests"]), &[SKIP, "range/plants.toml"]),
+    ("gateway", Tests(&["it"]), &[SKIP, "checks-library/", "range/plants.toml"]),
     ("gateway", Tests(&[]), &["scripts/verify_chain.py"]),
     ("helper", Tests(&["helper", "seawall_helper"]), &[
         SKIP, "crates/protocol/tests/", "helper/seawall-fix-ssh@.service",
     ]),
-    ("helper", Tests(&["binary"]), &[SKIP]),
-    ("helper", Tests(&["refused_input"]), &["docs/designs/check_library.md"]),
-    ("helper", Tests(&["runner_only", "units"]), &["helper/"]),
+    ("helper", Tests(&["it"]), &[SKIP, "docs/designs/check_library.md", "helper/"]),
     ("https", Tests(&["client_tests"]), &["crates/fetch/tests/support/server.rs"]),
     ("library-tool", Shipped, &["range/machines.toml", "range/plants.toml"]),
-    ("lookup", Tests(&["source_tests"]), &["crates/fetch/tests/support/server.rs"]),
+    ("lookup", Tests(&["it"]), &["crates/fetch/tests/support/server.rs"]),
     ("modeld", Tests(&["modeld_tests"]), &["crates/gateway/tests/support/closed_port.rs"]),
     ("protocol", Tests(&["protocol"]), &["helper/seawall-firewall.service"]),
     // It reads the source of every crate.
     ("protocol", Tests(&["names_tests"]), &["crates/"]),
-    ("protocol", Tests(&["pam_tests", "tables_tests"]), &["docs/designs/check_library_catalogue.md"]),
-    ("protocol", Tests(&["tables_tests"]), &["crates/checks/tests/fixtures/range/", "helper/install.md"]),
-    ("range-stubs", Tests(&["range_files_tests"]), &["range/domain/config/", "range/domain/zones/"]),
-    ("range-stubs", Tests(&["stub_ct_tests"]), &["checks-library/outside/labels.txt", "range/domain/fixtures/"]),
+    ("protocol", Tests(&["it"]), &[
+        "crates/checks/tests/fixtures/range/", "docs/designs/check_library_catalogue.md", "helper/install.md",
+    ]),
+    ("range-stubs", Tests(&["it"]), &[
+        "checks-library/outside/labels.txt", "range/domain/config/", "range/domain/fixtures/", "range/domain/zones/",
+    ]),
     // No crate depends on this one, so its rule needs no names of tests.
     ("range-test", Shipped, &[
         SCRIPT, "checks-library/", "crates/advisories/tests/fixtures/", "crates/cli/src/commands/uninstall.rs",
@@ -141,7 +132,7 @@ pub(crate) const READS: &[(&str, Kind, &[&str])] = &[
     ]),
     ("setup", Shipped, &["helper/"]),
     ("web", Tests(&["web"]), &["crates/evidence/tests/sample/", "docs/evidence-schema.md", "web/test/answers/"]),
-    ("web", Tests(&["fold_tests"]), &["docs/runs/signed-plans/"]),
+    ("web", Tests(&["it"]), &["docs/runs/signed-plans/"]),
     // The digest of the helper's sources, which the build script of the gateway takes.
     ("xtask", Shipped, &["crates/helper/", "crates/protocol/", "helper/SHA256SUMS.release"]),
     ("xtask", Tests(&["cc_wrapper"]), &[SCRIPT]),
@@ -413,6 +404,7 @@ pub fn check_plan(crates: &Path, files: &Path) -> Result<String, String> {
 pub(crate) mod tests {
     use super::*;
     use crate::inputs::tests::{rust_files, shipped};
+    use crate::test_files;
     use std::path::PathBuf;
     use std::process::Command;
 
@@ -495,9 +487,10 @@ pub(crate) mod tests {
     ];
 
     /// Files that sort paths and read none of them.
-    const SORT_PATHS: [&str; 3] = [
+    const SORT_PATHS: [&str; 4] = [
         "crates/xtask/src/check_plan.rs",
         "crates/xtask/src/range_plan.rs",
+        "crates/xtask/src/test_files.rs",
         "crates/xtask/src/test_lines.rs",
     ];
 
@@ -654,16 +647,15 @@ pub(crate) mod tests {
             .flat_map(|t| &t.1)
             .map(String::as_str)
             .collect();
-        let programs: BTreeSet<String> = files
-            .iter()
-            .filter_map(|(f, _)| f.strip_prefix(&format!("{own}tests/"))?.strip_suffix(".rs"))
-            .filter(|f| !f.contains('/'))
-            .map(str::to_string)
-            .chain(in_src.iter().cloned())
-            .collect();
+        // The test program of each file of tests/. The test of `test_files` reports the faults.
+        let mut program_of = test_files::programs(&dir).unwrap_or_default();
+        if dir.join("tests/it/main.rs").is_file() {
+            program_of.insert("it/main".to_string(), "it".to_string());
+        }
+        let programs: BTreeSet<&String> = program_of.values().chain(&in_src).collect();
         for (_, kind, _) in READS.iter().filter(|r| r.0 == name) {
             if let Tests(some) = kind {
-                for program in some.iter().filter(|p| !programs.contains(**p)) {
+                for program in some.iter().filter(|p| !programs.contains(&p.to_string())) {
                     wrong.insert(format!("{name}: no test program {program} of its rule"));
                 }
             }
@@ -726,9 +718,10 @@ pub(crate) mod tests {
                                     _ if is_shipped => false,
                                     Tests([]) => true,
                                     Tests(some) => match inner.strip_prefix("tests/") {
-                                        Some(test) => some
-                                            .iter()
-                                            .any(|p| Some(*p) == test.strip_suffix(".rs")),
+                                        Some(test) => test
+                                            .strip_suffix(".rs")
+                                            .and_then(|test| program_of.get(test))
+                                            .is_some_and(|p| some.contains(&p.as_str())),
                                         None => in_src.iter().all(|p| some.contains(&p.as_str())),
                                     },
                                 }

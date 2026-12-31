@@ -121,7 +121,7 @@ case_of crates/protocol/src/names.rs "$gate" "protocol checks gateway cli range-
 case_of checks-library/ssh.toml "$gate" "checks gateway cli web"
 case_of crates/gateway/src/health.rs "$gate" "gateway cli protocol/names_tests xtask/xtask"
 case_of web/src/app.tsx "shell-tests web" ""
-case_of range/domain/zones/range.test.zone "$rust shell-tests test-ranges" range-stubs/range_files_tests
+case_of range/domain/zones/range.test.zone "$rust shell-tests test-ranges" range-stubs/it
 # A crate with no range test, the text of a crate, which no build reads, and a text that a test does read.
 case_of crates/record-trace/src/main.rs "$rust shell-tests" record-trace
 case_of crates/gateway/README.md shell-tests ""

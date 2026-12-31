@@ -1,6 +1,6 @@
 //! The arguments of `file_meta` and `glob_meta`.
 
-mod common;
+use crate::common;
 
 use protocol::facts::Fact;
 

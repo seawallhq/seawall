@@ -5,10 +5,10 @@
 // Not every test file uses every function.
 #![allow(dead_code)]
 
-#[path = "fake_lookup.rs"]
-mod fake_lookup;
 #[path = "whole_lines.rs"]
 mod whole_lines;
+
+use crate::fake_lookup;
 
 use std::collections::VecDeque;
 use std::fs;

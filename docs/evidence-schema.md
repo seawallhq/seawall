@@ -718,7 +718,7 @@ The test `audit_sample_written_by_the_crate` in [crates/evidence/tests/audit_tes
 After an intended change of the line format, rebuild the version 5 lines of `v5/` and commit them:
 
 ```sh
-EVIDENCE_BLESS=1 cargo test -p evidence --locked --test chain_tests v5_sample_written_by_the_crate
+EVIDENCE_BLESS=1 cargo test -p evidence --locked --test it chain_tests::v5_sample_written_by_the_crate
 ```
 
 Before it writes anything, the test checks that the version 4 sample is still a byte prefix of the record that it wrote. So a rebuild changes only the version 5 lines.
@@ -726,5 +726,5 @@ Before it writes anything, the test checks that the version 4 sample is still a 
 After an intended change of the audit folder, rebuild `audit/` and commit it:
 
 ```sh
-EVIDENCE_BLESS=1 cargo test -p evidence --locked --test audit_tests audit_sample_written_by_the_crate
+EVIDENCE_BLESS=1 cargo test -p evidence --locked --test it audit_tests::audit_sample_written_by_the_crate
 ```

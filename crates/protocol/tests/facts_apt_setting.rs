@@ -1,6 +1,6 @@
 //! The argument of `apt_setting`, and its parser.
 
-mod common;
+use crate::common;
 
 use protocol::facts::Fact;
 use protocol::parse::apt_config::setting;

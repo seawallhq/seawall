@@ -9,9 +9,9 @@
 //! The last recorded seeds are those that find a fault of [`close`] that the first ones do not find.
 //!
 //! ```text
-//! SEEDS=0..5000,7001 CASES=/tmp/cases.sh cargo test -p protocol --test login_shell_generated -- --ignored write_cases
+//! SEEDS=0..5000,7001 CASES=/tmp/cases.sh cargo test -p protocol --test it -- --ignored login_shell_generated::write_cases
 //! docker run --rm -i --network none debian:12 bash < /tmp/cases.sh > /tmp/results.txt
-//! RESULTS=/tmp/results.txt cargo test -p protocol --test login_shell_generated -- --ignored compare_results
+//! RESULTS=/tmp/results.txt cargo test -p protocol --test it -- --ignored login_shell_generated::compare_results
 //! ```
 
 use std::collections::BTreeMap;

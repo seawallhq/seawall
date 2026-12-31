@@ -1,8 +1,7 @@
 //! The operations `domain_add`, `domain_prove`, `discover` and `domain_daily` of a running gateway,
 //! against a fake lookup service. Each test ends with the independent verifier of the record.
 
-#[path = "support/domain_gateway.rs"]
-mod domain_gateway;
+use crate::domain_gateway;
 
 use std::fs;
 use std::io::Write;

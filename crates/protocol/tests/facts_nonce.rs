@@ -1,6 +1,6 @@
 //! The argument of `nonce`.
 
-mod common;
+use crate::common;
 
 use protocol::facts::Fact;
 

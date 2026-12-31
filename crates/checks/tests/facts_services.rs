@@ -1,6 +1,6 @@
 //! The checks of `services`, on values of their facts.
 
-mod common;
+use crate::common;
 
 use checks::{Class, Fact, NoPlan, PlanInputs, ReadKey, State};
 

@@ -1,6 +1,6 @@
 //! The argument of `kmod`, and its parsers.
 
-mod common;
+use crate::common;
 
 use protocol::facts::Fact;
 use protocol::parse::ParseError;

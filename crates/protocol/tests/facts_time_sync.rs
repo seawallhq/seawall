@@ -1,6 +1,6 @@
 //! The arguments of `time_sync`, and its parser on recorded outputs and on inline cases.
 
-mod common;
+use crate::common;
 
 use protocol::facts::Fact;
 use protocol::parse::ParseError;

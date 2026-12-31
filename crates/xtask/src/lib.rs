@@ -12,6 +12,8 @@
 pub mod check_plan;
 pub mod inputs;
 pub mod range_plan;
+#[cfg(test)]
+mod test_files;
 
 use sha2::{Digest, Sha256};
 

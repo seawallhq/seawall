@@ -1,6 +1,6 @@
 //! The argument of `helper_checksum`.
 
-mod common;
+use crate::common;
 
 use protocol::facts::Fact;
 
