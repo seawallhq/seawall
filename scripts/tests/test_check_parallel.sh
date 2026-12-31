@@ -191,6 +191,59 @@ for file in s1.sh s5.sh s8.sh scripts/check.sh lib/shared.sh; do
   run_check "FAIL shellcheck" PATH="$work/record:$work/bin:$PATH" KILL_AT="$file"
 done
 
+# A sort that loses the last file of the list and fails.
+mkdir "$work/short-sort" || exit 1
+cat >"$work/short-sort/sort" <<'EOF'
+#!/usr/bin/env bash
+[ "$*" = -rn ] || exec "$REAL_SORT" "$@"
+"$REAL_SORT" "$@" | sed '$d'
+exit 1
+EOF
+chmod +x "$work/short-sort/sort"
+name="a file that gets into no group"
+run_check "FAIL shellcheck" PATH="$work/short-sort:$work/record:$work/bin:$PATH"
+has '^shellcheck: [0-9]+ of [0-9]+ files are in a group$'
+
+# Ctrl-C goes to the whole process group. python3 starts check.sh in its own one, with SIGINT as in a terminal.
+name="Ctrl-C while shellcheck runs"
+mkdir "$work/long" "$work/tmp" || exit 1
+cat >"$work/long/shellcheck" <<'EOF'
+#!/usr/bin/env bash
+[ "$1" != --version ] || { echo 1.0; exit 0; }
+echo "$$" >>"$RAN"
+exec sleep 300
+EOF
+chmod +x "$work/long/shellcheck"
+: >"$RAN"
+PATH="$work/long:$work/bin:$PATH" TMPDIR="$work/tmp" python3 -c '
+import os, signal, sys
+os.setpgid(0, 0)
+signal.signal(signal.SIGINT, signal.SIG_DFL)
+os.execvp("bash", ["bash", "scripts/check.sh"])' >"$work/interrupted" 2>&1 &
+check=$!
+for _ in $(seq 1 600); do
+  [ "$(wc -l <"$RAN")" -lt 4 ] || break
+  sleep 0.1
+done
+kill -INT -- "-$check"
+# A group that goes on would hold check.sh, or stay behind when it ends.
+for _ in $(seq 1 300); do
+  kill -0 "$check" 2>/dev/null || break
+  sleep 0.1
+done
+left=""
+while read -r pid; do
+  ! kill -0 "$pid" 2>/dev/null || left+=" $pid"
+done <"$RAN"
+kill -9 -- "-$check" 2>/dev/null
+status=0
+wait "$check" || status=$?
+out="$(cat "$work/interrupted")"
+[ "$(wc -l <"$RAN")" -eq 4 ] || fail "$(wc -l <"$RAN") groups started"
+[ -z "$left" ] || fail "these shellcheck processes go on:$left"
+[ "$status" -ne 0 ] || fail "exit 0"
+[ -z "$(ls "$work/tmp")" ] || fail "these files stay: $(ls "$work/tmp")"
+
 # The real shellcheck, without the long check.sh in its list.
 rm "$work/bin/shellcheck"
 printf 'scripts/check.sh\n' >.git/info/exclude

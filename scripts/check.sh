@@ -498,9 +498,10 @@ fi
 # when shellcheck does not start or is killed. A finding in a file that another file reads with "." can show in each
 # group. shellcheck reports SC1091 for a file that is read and is not in the same call. So each group gets all of those
 # files. The option -x would also hide SC1091, but for a file outside the repository too. When the pattern below misses a
-# file, SC1091 fails the step.
-check_shell_files() {
-  local sourced size file group i logs count=0 bad=0
+# file, SC1091 fails the step. The body is a subshell with a trap of its own: bash starts a program in the background with
+# Ctrl-C turned off, so the trap ends the groups and removes their folder.
+check_shell_files() (
+  local sourced size file group i logs="" count=0 bad=0
   local shared=() files=() group_of=() load=(0 0 0 0) jobs=()
   sourced=" $(grep -hoE '(source=|(^|[[:space:];&|(])(\.|source)[[:space:]]+)[^[:space:];&|)]+' "${shell_files[@]}" |
     sed -E "s/[\"']//g; s|.*[/=[:space:]]||" | sort -u | tr '\n' ' ') "
@@ -524,6 +525,9 @@ check_shell_files() {
     echo "shellcheck: $count of ${#shell_files[@]} files are in a group" >&2
     return 1
   fi
+  # shellcheck disable=SC2154 # The trap expands them.
+  trap '[ "${#jobs[@]}" -eq 0 ] || kill "${jobs[@]}" 2>/dev/null; wait; [ -z "$logs" ] || rm -rf "$logs"' EXIT
+  trap 'exit 130' INT TERM HUP
   logs="$(mktemp -d "${TMPDIR:-/tmp}/check-shellcheck.XXXXXX")" || return 1
   for group in 0 1 2 3; do
     (
@@ -532,8 +536,8 @@ check_shell_files() {
         [ "${group_of[i]}" != "$group" ] || own+=("${files[i]}")
       done
       [ "${#own[@]}" -gt 0 ] || [ "$group" = 0 ] || exit 0
-      # The + form: bash before 4.4 takes an empty array for an unset variable.
-      shellcheck ${own[@]+"${own[@]}"} ${shared[@]+"${shared[@]}"}
+      # With exec, the trap ends shellcheck itself. The + form: bash before 4.4 takes an empty array for an unset variable.
+      exec shellcheck ${own[@]+"${own[@]}"} ${shared[@]+"${shared[@]}"}
     ) >"$logs/$group" 2>&1 </dev/null &
     jobs+=("$!")
   done
@@ -541,9 +545,9 @@ check_shell_files() {
     wait "${jobs[group]}" || bad=1
     cat "$logs/$group"
   done
-  rm -rf "$logs"
+  jobs=()
   return "$bad"
-}
+)
 
 if wants shellcheck; then
   step shellcheck
