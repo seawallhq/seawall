@@ -701,8 +701,8 @@ The service cannot see every file of the server. These places are out of its sig
 
 `sshd` skips an `Include` file that it does not find, and says nothing. So `apply` follows each `Include` line before it changes anything. It exits 1 in two cases:
 
-*   A line goes to a place that is out of sight, also when no file is there. For an automount, that includes a `HostKey` or `HostCertificate` line. With no `HostKey` line, it includes the default host keys. The reason starts with `sshd reads "<path>"`. Mount the folder, or move the file to `/etc/ssh`. Then make a new plan.
-*   `apply` cannot follow a line. Examples are a folder that only another account can open, and a network folder that gives no answer for 15 seconds. The reason starts with `the Include lines of sshd cannot be followed`, or with `the configuration of sshd cannot be followed to its end`. Repair or unmount the folder, or take the line out. Then make a new plan.
+*   A line goes to a place that is out of sight, also when no file is there. A link to `/dev/null` is an empty file for `sshd`, so it stops nothing. For an automount, that includes a `HostKey` or `HostCertificate` line. With no `HostKey` line, it includes the default host keys. The reason starts with `sshd reads "<path>"`. Mount the folder, or move the file to `/etc/ssh`. Then make a new plan.
+*   `apply` cannot follow a line. Examples are a folder that only another account can open, and a network folder that gives no answer for 15 seconds. The reason starts with `the Include lines of sshd cannot be followed`, or with `the configuration of sshd cannot be followed`. Repair or unmount the folder, or take the line out. Then make a new plan.
 
 An `apply` by hand as root does the same for an automount that is not mounted. Every other place is in its sight.
 

@@ -116,10 +116,9 @@ impl login_shell::LoginFiles for Login<'_> {
         match self.0.read_config(file) {
             Ok(text) => Ok(Some(text)),
             Err(e) if e.is_missing() => Ok(None),
-            Err(FsError::NotRegular) if only_regular => Ok(None),
-            Err(FsError::NotRegular)
-                if matches!(self.0.kind(file), Ok(Some(Kind::Folder | Kind::Null))) =>
-            {
+            Err(FsError::NotRegular | FsError::NullDevice) if only_regular => Ok(None),
+            Err(FsError::NullDevice) => Ok(Some(String::new())),
+            Err(FsError::NotRegular) if matches!(self.0.kind(file), Ok(Some(Kind::Folder))) => {
                 Ok(Some(String::new()))
             }
             // The test with `-f` is false for a link that loops.
@@ -633,7 +632,7 @@ fi
                 (sources().pipe(aliases), skips),
                 (sources().socket(aliases), skips),
                 (sources().looping(aliases), skips),
-                (sources().null(aliases).no_kind(aliases), skips),
+                (sources().folder(aliases, &[]).no_kind(aliases), skips),
                 (sources().socket(aliases).no_kind(aliases), false),
                 (sources().denied(aliases), false),
             ] {

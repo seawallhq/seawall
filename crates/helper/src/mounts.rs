@@ -6,7 +6,7 @@ use std::ffi::{OsStr, OsString};
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Component, Path, PathBuf};
 
-use crate::fsops::{self, FsError, matches_name};
+use crate::fsops::{self, FsError, Kind, matches_name};
 
 /// The most links on one path, as in the kernel.
 const MAX_LINKS: usize = 40;
@@ -163,6 +163,14 @@ impl Mounts {
         Ok(self.place(path, &[])? == Place::OutOfSight)
     }
 
+    /// Whether the path goes to the null device. Every unit has it, also one that replaces `/dev`.
+    fn is_null(&self, path: &Path) -> bool {
+        match self.place(path, &[]) {
+            Ok(Place::At(at)) => matches!(fsops::kind(&at), Ok(Some(Kind::Null))),
+            _ => false,
+        }
+    }
+
     /// The folders with their links followed, as systemd follows them for a line of a unit. A folder that
     /// cannot be followed keeps its name.
     pub fn real(&self, folders: &[&str]) -> Vec<PathBuf> {
@@ -258,8 +266,9 @@ impl Sight<'_> {
         let known = parts.iter().position(is_pattern);
         let (known, rest) = parts.split_at(known.unwrap_or(parts.len()));
         // All the names at once, because an automounter can have its mount some folders further down.
-        let at = match self.mounts.place(&at.join(known.join("/")), &self.hidden)? {
-            Place::OutOfSight => return Ok(true),
+        let place = at.join(known.join("/"));
+        let at = match self.mounts.place(&place, &self.hidden)? {
+            Place::OutOfSight => return Ok(!rest.is_empty() || !self.mounts.is_null(&place)),
             Place::Missing => return Ok(false),
             Place::At(path) => path,
         };
@@ -562,6 +571,21 @@ mod tests {
         };
         for name in ["b", "b/d", "c/d"] {
             assert!(misses(&auto(name), "*/*/x").unwrap(), "{name}");
+        }
+        // A unit that replaces `/dev` has the null device there, and no other file of the server.
+        let hidden = vec![PathBuf::from("/dev")];
+        for (to, want) in [("/dev/null", false), ("/dev/zero", true), ("/dev", true)] {
+            let link = dir.join("link");
+            std::os::unix::fs::symlink(to, &link).unwrap();
+            let sight = Sight {
+                mounts: &mounts(""),
+                hidden: hidden.clone(),
+                list: &fsops::list_config,
+            };
+            for pattern in [link.display().to_string(), format!("{}/li*", dir.display())] {
+                assert_eq!(sight.misses(&pattern).unwrap(), want, "{to}");
+            }
+            std::fs::remove_file(&link).unwrap();
         }
         assert!(misses(&auto("a/d"), "*/*/x").unwrap_err().is_denied());
         assert!(!misses(&auto("a/d"), "[bc]/none/x").unwrap());

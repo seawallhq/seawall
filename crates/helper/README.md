@@ -151,6 +151,8 @@ So `RealHost` in `src/inspect/mod.rs` and the readers in `src/reader.rs` ask `sr
     `READER_HIDDEN` has these places, and a test compares the list with the unit.
     So `sshd -T` does not run there when the look cannot follow every line.
     A hidden `HostKey` is no error of the look, but the reason names it when `sshd -T` fails.
+*   A link to `/dev/null` is an empty file for `sshd`, so `fsops::as_sshd` reads no line there.
+    The number of the device tells, and any other device or a pipe is an error.
 *   `fsops::glob_existing` gives `FsError::Pattern` for a pattern that `sshd` and the C library can read in two ways.
     A new read must not take that as a pattern without a match.
 *   The list of the mounts is read once for each process.

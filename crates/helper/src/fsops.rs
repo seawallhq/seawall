@@ -36,6 +36,8 @@ pub enum FsError {
     Io(io::Error),
     /// The path is not a regular file.
     NotRegular,
+    /// The null device, which is no regular file either. Some programs take a link to it as an empty file.
+    NullDevice,
     /// The path goes to an automount that is not mounted here, so nobody looked at it. It is not missing and
     /// not closed: nothing is known about it.
     NotMounted,
@@ -47,7 +49,7 @@ impl fmt::Display for FsError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Io(e) => e.fmt(f),
-            Self::NotRegular => f.write_str("not a regular file"),
+            Self::NotRegular | Self::NullDevice => f.write_str("not a regular file"),
             Self::NotMounted => f.write_str("behind an automount that is not mounted"),
             Self::Pattern => f.write_str("a pattern that the helper does not read"),
         }
@@ -255,11 +257,19 @@ pub(crate) mod first_way {
     }
 }
 
+/// Whether this is the null device. Its number tells, not its name.
+fn is_null(stat: &rustix::fs::Stat) -> bool {
+    FileType::from_raw_mode(stat.st_mode) == FileType::CharacterDevice
+        && stat.st_rdev == rustix::fs::makedev(1, 3)
+}
+
 /// Fails unless the open file is a regular file.
 fn regular(fd: &OwnedFd) -> Result<(), FsError> {
     let stat = rustix::fs::fstat(fd)?;
     if FileType::from_raw_mode(stat.st_mode) == FileType::RegularFile {
         Ok(())
+    } else if is_null(&stat) {
+        Err(FsError::NullDevice)
     } else {
         Err(FsError::NotRegular)
     }
@@ -275,6 +285,14 @@ pub fn read_config(path: &Path) -> Result<String, FsError> {
     let mut bytes = Vec::new();
     File::from(fd).read_to_end(&mut bytes)?;
     Ok(String::from_utf8_lossy(&bytes).into_owned())
+}
+
+/// What `sshd` reads of a file that [`read_config`] read: the null device is an empty file.
+pub fn as_sshd(text: Result<String, FsError>) -> Result<String, FsError> {
+    match text {
+        Err(FsError::NullDevice) => Ok(String::new()),
+        text => text,
+    }
 }
 
 /// The bytes of a configuration file, read as [`read_config`] reads it: at most `max` bytes and one
@@ -434,7 +452,7 @@ pub fn kind(path: &Path) -> Result<Option<Kind>, FsError> {
     Ok(Some(match FileType::from_raw_mode(stat.st_mode) {
         FileType::RegularFile => Kind::File,
         FileType::Directory => Kind::Folder,
-        FileType::CharacterDevice if stat.st_rdev == rustix::fs::makedev(1, 3) => Kind::Null,
+        _ if is_null(&stat) => Kind::Null,
         _ => Kind::Other,
     }))
 }
@@ -2211,6 +2229,17 @@ mod tests {
             read_config(&s.0.join("absent")),
             Err(FsError::Io(_))
         ));
+        // A link that switches a file off. Only the number of the device counts, and a pipe does not wait.
+        symlink("/dev/null", s.0.join("off")).unwrap();
+        symlink("/dev/zero", s.0.join("null")).unwrap();
+        rustix::fs::mkfifoat(CWD, s.0.join("fifo"), Mode::from_raw_mode(0o600)).unwrap();
+        let read = |name: &str| as_sshd(read_config(&s.0.join(name)));
+        assert_eq!(read("off").unwrap(), "");
+        for name in ["null", "fifo", ""] {
+            assert!(matches!(read(name), Err(FsError::NotRegular)), "{name:?}");
+        }
+        let off = read_config_max(&s.0.join("off"), 3);
+        assert!(matches!(off, Err(FsError::NullDevice)));
     }
 
     #[test]

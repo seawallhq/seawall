@@ -359,7 +359,7 @@ fn judge_look(run: Result<Output, RunError>) -> Result<(), String> {
         Err(e) => format!("the look did not start: {e}"),
     };
     Err(format!(
-        "the Include lines of sshd cannot be followed: {why}"
+        "the configuration of sshd cannot be followed: {why}"
     ))
 }
 
@@ -911,7 +911,7 @@ mod tests {
         let ended = |code, text: &str| judge_look(Ok(Output::new(code, text.into())));
         let failed = |kind: std::io::ErrorKind| judge_look(Err(RunError(kind.into())));
         let cannot = |why: &str| {
-            let start = "the Include lines of sshd cannot be followed: ";
+            let start = "the configuration of sshd cannot be followed: ";
             Err(format!("{start}{why}"))
         };
         assert_eq!(ended(Some(0), ""), Ok(()));

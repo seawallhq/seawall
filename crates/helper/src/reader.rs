@@ -159,7 +159,7 @@ fn there<T>(result: Result<T, FsError>) -> Result<Option<T>, String> {
     match result {
         Ok(found) => Ok(Some(found)),
         Err(FsError::Io(e)) if e.kind() == io::ErrorKind::NotFound => Ok(None),
-        Err(FsError::NotRegular) => Err(NOT_REGULAR.to_string()),
+        Err(FsError::NotRegular | FsError::NullDevice) => Err(NOT_REGULAR.to_string()),
         Err(e @ (FsError::NotMounted | FsError::Pattern)) => Err(format!("it is {e}")),
         Err(FsError::Io(e)) => Err(format!("it cannot be opened: {e}")),
     }

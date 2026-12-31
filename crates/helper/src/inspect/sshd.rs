@@ -10,7 +10,7 @@ use protocol::tables::Program;
 
 use super::file_meta::lines_of;
 use super::{Cannot, Host, run_ok, run_ok_bytes};
-use crate::fsops::{FsError, Loops};
+use crate::fsops::{self, FsError, Loops};
 use crate::mounts::{Mounts, Sight};
 use crate::sshd_sight::SSHD_CONFIG;
 
@@ -29,8 +29,7 @@ fn sshd_t(host: &dyn Host) -> Result<String, Cannot> {
 
 /// The text of the main sshd configuration file.
 fn sshd_config(host: &dyn Host) -> Result<String, Cannot> {
-    host.read_config(Path::new(SSHD_CONFIG))
-        .map_err(|_| Cannot::new(SSHD_FILE))
+    fsops::as_sshd(host.read_config(Path::new(SSHD_CONFIG))).map_err(|_| Cannot::new(SSHD_FILE))
 }
 
 /// The texts of the files that an `Include` pattern matches. A pattern with no file gives none, and
@@ -46,7 +45,7 @@ fn sshd_include(host: &dyn Host, pattern: &str) -> Result<Vec<String>, ParseErro
         })?
         .iter()
         .take(sshd::MAX_INCLUDES + 1)
-        .map(|path| host.read_config(path).map_err(|_| ParseError(SSHD_FILE)))
+        .map(|path| fsops::as_sshd(host.read_config(path)).map_err(|_| ParseError(SSHD_FILE)))
         .collect()
 }
 
@@ -608,6 +607,26 @@ mod tests {
             fake.read(Fact::SshdMatchKeywords, None).unwrap(),
             "banner\nkbdinteractiveauthentication"
         );
+    }
+
+    /// The fault: a drop-in that somebody switched off with a link to the null device ends both facts.
+    #[test]
+    fn a_drop_in_that_is_the_null_device_is_empty() {
+        let off = "/etc/ssh/d/off.conf";
+        let fake = || {
+            let config = "Include d/*.conf\nMatch User x\nBanner none\n";
+            let fake = Fake::new().file(SSHD_CONFIG, config);
+            let fake = fake.matching("/etc/ssh/d/*.conf", &[off]);
+            fake.program("sshd -T", 0, &effective("no no yes"))
+        };
+        for (fact, want) in [
+            (Fact::SshdMatchKeywords, "banner"),
+            (Fact::SshPasswordLogin, "disabled"),
+        ] {
+            assert_eq!(fake().null(off).read(fact, None).unwrap(), want);
+            // Another device or a pipe can have lines.
+            assert!(fake().pipe(off).read(fact, None).is_err());
+        }
     }
 
     #[test]

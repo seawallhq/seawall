@@ -111,7 +111,7 @@ pub(crate) fn every_file_from(
                 whole = false;
                 break;
             }
-            let text = fsops::read_config(&path);
+            let text = fsops::as_sshd(fsops::read_config(&path));
             seen.insert(path);
             let text = match text {
                 Ok(text) => text,
@@ -258,9 +258,15 @@ mod tests {
             assert!(why.ends_with("a place that the service hides"), "{why}");
             assert_eq!(hidden(&text, &[]), Ok(vec![]));
         }
-        // A link to nothing has no lines. A link to the hidden folder is out of sight.
+        // A link to nothing or to the null device has no lines. Another device can have some. A link to the hidden
+        // folder is out of sight.
         let link = dir.join("link.conf");
-        for (to, clean) in [("/none/a.conf", true), ("/x/a.conf", false)] {
+        for (to, clean) in [
+            ("/none/a.conf", true),
+            ("/dev/null", true),
+            ("/dev/zero", false),
+            ("/x/a.conf", false),
+        ] {
             std::os::unix::fs::symlink(to, &link).unwrap();
             let text = format!("Include {}/link*\n", dir.display());
             assert_eq!(hidden(&text, &["/x"]).is_ok(), clean, "{to}");

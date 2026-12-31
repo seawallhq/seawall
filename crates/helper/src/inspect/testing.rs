@@ -493,8 +493,10 @@ impl Host for Fake {
 
     fn read_config(&self, path: &Path) -> Result<String, FsError> {
         self.read.borrow_mut().push(path.to_path_buf());
-        if self.null.contains(path) || self.pipes.contains(path) || self.folders.contains_key(path)
-        {
+        if self.null.contains(path) {
+            return Err(FsError::NullDevice);
+        }
+        if self.pipes.contains(path) || self.folders.contains_key(path) {
             return Err(FsError::NotRegular);
         }
         if self.sockets.contains(path) {
