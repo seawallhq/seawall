@@ -196,6 +196,9 @@ while read -r name; do
   grep -qxF -- "$name" "$work/input-names" || fail "the key does not cover $name, which a prepared disk gets"
 done <"$work/given"
 grep -qF 'discard=unmap' "$work/seed-prepare/args" || fail "the disk of a prepared machine does not give free blocks back"
+# QEMU keeps the text of a freed block that is smaller than a cluster of the file.
+grep -qF -- "-o cluster_size=4k -F qcow2 -b $work/dir/images/" "$work/seed-prepare/qemu-img" ||
+  fail "the disk of a prepared machine has clusters that are larger than a block of ext4"
 grep -qF -- "-b $work/dir/prepared/m.qcow2" "$work/seed-start/qemu-img" || fail "a start does not use the prepared disk"
 grep -qF -- "-b $work/dir/prepared/m.disk2.qcow2" "$work/seed-start/qemu-img" || fail "a start does not use the second disk"
 
@@ -218,11 +221,20 @@ store() {
   rm -rf "$work/dir/run" "$work/dir/prepared"
   mkdir -p "$work/dir/run"
   cp "$work/key" "$work/dir/run/m.host_key"
-  printf 'disk one\0' >"$work/dir/run/m.qcow2"
-  printf 'disk two\0' >"$work/dir/run/m.disk2.img"
+  printf 'disk one m\0' >"$work/dir/run/m.qcow2"
+  printf 'disk two m\0' >"$work/dir/run/m.disk2.img"
   printf '%s\n' "$work/dir/run/m.console" >"$work/dir/run/m.console-file"
   printf 'boot\n\nseawall-range: machine id %s\r\n' "${CONSOLE_ID-$id}" >"$work/dir/run/m.console"
-  run 'store_prepared machine.1 "$work/plants.sh"' >"$work/out"
+  # A second machine with the same disks, for STORE="machine.1 machine.2". The words m and n name the machine in the content of a disk.
+  for file in m.host_key m.console; do cp "$work/dir/run/$file" "$work/dir/run/n${file#m}"; done
+  printf 'disk one n\0' >"$work/dir/run/n.qcow2"
+  printf 'disk two n\0' >"$work/dir/run/n.disk2.img"
+  printf '%s\n' "$work/dir/run/n.console" >"$work/dir/run/n.console-file"
+  cp "$work/plants.sh" "$work/dir/run/m.plants.sh"
+  cp "$work/plants.sh" "$work/dir/run/n.plants.sh"
+  STORE="${STORE:-machine.1}" run 'conf="$conf
+$(echo "$conf" | sed -n "s/^machine.1 /machine.2 /p" | sed "s/ name m\$/ name n/")"
+    store_all "$STORE"' >"$work/out"
 }
 fault() { run 'prepared_fault machine.1 "$work/plants.sh"'; }
 
@@ -235,6 +247,47 @@ for disk in one two; do
     [ ! -e "$work/dir/prepared/m.manifest" ] || fail "disk $disk has a manifest with $leak"
   done
 done
+# One bad disk refuses the whole set, wherever it is. Every disk is scanned and has its line.
+for leaks in 'disk one m' 'disk two m' 'disk one n' 'disk two n'; do
+  LEAK="$id" LEAKS="$leaks"
+  if STORE="machine.1 machine.2" SCAN=leak store; then fail "a set is stored with a bad disk: $leaks"; fi
+  same "$leaks: what is left of the set" "$(ls "$work/dir/prepared")" ""
+  same "$leaks: a line for each disk" "$(grep -cE 'qcow2 (holds the machine id or|has no machine id and)' "$work/out")" 4
+  ! grep -q 'is stored, [0-9]' "$work/out" || fail "$leaks: a disk counts as stored: $(cat "$work/out")"
+done
+same "the bad machine" "$(tail -n 1 "$work/out")" "up.sh: no disk of this set is stored, because of n"
+STORE="machine.1 machine.2" store || fail "a clean set is not stored: $(cat "$work/out")"
+same "the machines of a clean set" "$(grep -c 'is stored, [0-9]' "$work/out")" 2
+# The message names the kind and the place, and never the text.
+# The stubs know one partition, from byte 1024 on, with blocks of 1024 bytes: block 1 is in a file, and block 2 is free.
+stub sfdisk <<'EOS'
+printf '%s\n' 'label: gpt' "$2"'1 : start=           2, size=        2000, type=X'
+EOS
+stub debugfs <<'EOS'
+case "$2 $3" in
+  "show_super_stats -h $work/raw?offset=1024") echo 'Block size:               1024' ;;
+  "icheck 1 "*) printf 'Block\tInode number\n1\t12\n' ;;
+  "icheck 2 "*) printf 'Block\tInode number\n2\t<block not found>\n' ;;
+  "ncheck 12 "*) printf 'Inode\tPathname\n12\t%s\n' "${FOUND_IN:-/etc/a}" ;;
+esac
+EOS
+line="$(sed -n 4p "$work/key")"
+{ head -c 2100 /dev/zero; printf '%s' "$line"; head -c 1000 /dev/zero; printf '%s\0' "$id"; } >"$work/raw"
+printf '%s\n' "$(sed -n 3p "$work/key")" "$line" "$id" >"$work/patterns"
+export work
+said="$(run 'say_found m.qcow2 "$work/patterns" "$work/raw"')"
+same "what a disk holds" "$said" "up.sh: m.qcow2 has a part of the host key at byte 2100, in the file /etc/a
+up.sh: m.qcow2 has the machine id at byte $((3100 + ${#line})), in a block of no file"
+# The folder of the journal has the id as its name.
+said="$(FOUND_IN="/var/log/journal/$id/system.journal" run 'say_found m.qcow2 "$work/patterns" "$work/raw"')"
+same "a path with the id" "$(head -n 1 <<<"$said")" \
+  "up.sh: m.qcow2 has a part of the host key at byte 2100, in the file /var/log/journal/<id>/system.journal"
+! grep -qF "$id" <<<"$said" || fail "the message has the id of the machine"
+rm "$work/bin/sfdisk" "$work/bin/debugfs"
+LEAK="$line" LEAKS="disk one"
+if SCAN=leak store; then fail "a disk is stored with a line of the key"; fi
+grep -q 'has a part of the host key at byte [0-9]' "$work/out" || fail "no place of the key: $(cat "$work/out")"
+! grep -qF "$line" "$work/out" || fail "the message has the key"
 if CONSOLE_ID=0123 store; then fail "a disk is stored without the id of its machine"; fi
 if SCAN=unreadable store; then fail "a disk that cannot be scanned is stored"; fi
 [ ! -e "$work/dir/prepared/m.manifest" ] || fail "a disk that cannot be scanned has a manifest"
@@ -295,12 +348,38 @@ sealed() {
   printf '%s\n' "$1" >"$work/console"
   run "printf '%s\n' \"\$work/console\" >\"\$run/m.console-file\"; date +%s >\"\$run/m.started\"; rm -f \"\$run/m.pid\"
     (exit $2) & echo \$! >\"\$run/m.launcher.pid\"
-    wait_sealed machine.1; echo stored" | tail -n 1
+    wait_sealed machine.1; echo stored"
 }
-same "a sealed machine" "$(sealed 'seawall-range: disk sealed' 0)" stored
-case "$(sealed 'nothing' 0)" in *"stopped before its disk was sealed"*) ;; *) fail "a machine without a seal is stored" ;; esac
-case "$(sealed 'seawall-range: disk sealed' 124)" in *"QEMU ended with 124"*) ;; *) fail "a killed machine is stored" ;; esac
-case "$(sealed 'seawall-range: provision failed (exit 1)' 0)" in *"the provision script failed"*) ;; *) fail "a failed setup is stored" ;; esac
+same "a sealed machine" "$(sealed 'seawall-range: disk sealed' 0 | tail -n 1)" stored
+# not_sealed <name> <part of the reason> <console text> <exit code of QEMU>
+not_sealed() {
+  local got
+  got="$(sealed "$3" "$4")"
+  case "$got" in *"$2"*) ;; *) fail "$1: the reason is '$got'" ;; esac
+  same "$1: the end" "$(printf '%s\n' "$got" | tail -n 1)" "up.sh: no disk is stored, because these machines did not seal theirs: m"
+}
+not_sealed "a machine without a seal" "stopped before its disk was sealed" nothing 0
+not_sealed "a killed machine" "QEMU ended with 124" 'seawall-range: disk sealed' 124
+not_sealed "a failed setup" "the provision script failed" 'seawall-range: provision failed (exit 1)' 0
+# One run gives the reason of each machine. The first one still runs, as a machine does after a failed script.
+got="$(run 'conf="$conf
+machine.2 name n
+machine.3 name o"
+  for name in m n o; do
+    printf "%s\n" "$work/$name.console" >"$run/$name.console-file"
+    date +%s >"$run/$name.started"
+    rm -f "$run/$name.pid"
+    true & echo $! >"$run/$name.launcher.pid"
+  done
+  echo $$ >"$run/m.pid"
+  printf "%s\n" "cloud-init[7]: reason of m" "seawall-range: provision failed (exit 1)" >"$work/m.console"
+  printf "%s\n" "seawall-range: disk sealed" >"$work/n.console"
+  printf "%s\n" "cloud-init[7]: reason of o" "seawall-range: provision failed (exit 1)" >"$work/o.console"
+  wait_sealed "machine.1 machine.2 machine.3"; echo stored')"
+for text in "  reason of m" "up.sh: n is sealed after" "  reason of o"; do
+  case "$got" in *"$text"*) ;; *) fail "several machines: no '$text' in '$got'" ;; esac
+done
+same "several machines: the end" "$(printf '%s\n' "$got" | tail -n 1)" "up.sh: no disk is stored, because these machines did not seal theirs: m o"
 
 # --- The arguments of up.sh ----------------------------------------------------------------------------------------
 
@@ -322,7 +401,7 @@ refuses "--prepared-key with a variant" 2 "usage: up.sh" "" "" --prepared-key --
 # --- provision.sh --------------------------------------------------------------------------------------------------
 
 take "$provision" "$work/provision-functions.sh" changed_modes runtime_lines filesystems search key_files remove_ids clean_filesystem \
-  free_blocks unit seal restart_rsyslog wait_restarts after_boot
+  free_blocks zero_free unit seal restart_rsyslog wait_restarts after_boot
 printf '%s\n' '00755 0 0 /var/log' '00600 0 4 /var/log/a b' '02755 0 0 /var/log/journal' '00644 0 0 /gone' >"$work/before"
 printf '%s\n' '00775 0 104 /var/log' '00600 0 4 /var/log/a b' '02755 0 0 /var/log/journal' '00644 0 0 /new' >"$work/now"
 same "the modes that a boot changed" "$(sh -c '. "$1"; changed_modes "$2" "$3"' sh "$work/provision-functions.sh" \
@@ -356,7 +435,7 @@ grep -q '^modprobe -- ' "$expected/debian-planted.sh" || fail "the test finds no
 sed -E 's#(^|[ "=(>])/run/seawall-range-below#\1$BELOW#g; s#(^|[ "=(>])/(etc|var|home|root|run|usr|dev/ttyS0)([/ ]|$)#\1$ROOT/\2\3#g' \
   "$work/provision-functions.sh" >"$work/seal.sh"
 # The seal removes files, so it runs only when no path of this host is left in it.
-sed -E '/^ *#/d; /^    \$4 !~ /d; s#"?/dev/(stderr|null)"?##g' "$work/seal.sh" >"$work/paths" || exit 1
+sed -E '/^ *#/d; /^    \$4 !~ /d; s#"?/dev/(stderr|null|zero)"?##g' "$work/seal.sh" >"$work/paths" || exit 1
 if [ ! -s "$work/paths" ] || grep -E '(^|[ "=(>])/(etc|var|home|root|run|usr|dev|mnt)' "$work/paths"; then
   fail "the seal has a path outside the folder of the test"
   exit 1
@@ -376,6 +455,16 @@ EOS
 stub fstrim <<'EOS'
 echo "fstrim $*"
 [ "${TRIM:-}" != fails ]
+EOS
+# dd must stay a stub here: the real one would fill the disk of this host.
+stub dd <<'EOS'
+for word; do case "$word" in of=*) file="${word#of=}" ;; bs=*) size="${word#bs=}" ;; esac; done
+echo zeros >"$file"
+echo "zeros $file $size"
+exit 1
+EOS
+stub df <<'EOS'
+printf 'Filesystem 1024-blocks Used Available Capacity Mounted\n/dev/vda15 100 100 %s 100%% %s\n' "${FREE:-0}" "$2"
 EOS
 stub findmnt <<'EOS'
 case "$*" in *--target*) if [ "$5" = "$EFI" ]; then echo vfat; else echo ext4; fi; exit ;; esac
@@ -431,12 +520,16 @@ seals() {
 same "the seal" "$(ACTIVE=0 seals good)" 0
 grep -q 'disk sealed' "$work/good/root/dev/ttyS0" || fail "the seal writes no mark: $(cat "$work/out")"
 same "the last call" "$(tail -n 1 "$work/out")" 'systemctl --no-block poweroff'
-for service in smbd nmbd rsyslog systemd-random-seed; do
-  grep -qxF "systemctl stop $service.service" "$work/out" || fail "the seal does not stop $service"
+for service in syslog.socket smbd.service nmbd.service rsyslog.service systemd-random-seed.service; do
+  grep -qxF "systemctl stop $service" "$work/out" || fail "the seal does not stop $service"
 done
+# The socket would start rsyslog again.
+same "the first stop" "$(grep '^systemctl stop' "$work/out" | head -n 1)" "systemctl stop syslog.socket"
 # The journal of ext4 is cleared and the free blocks go back, on each file system and after the last file went.
 same "the free blocks" "$(sed -n '/^systemctl enable seawall-range-start/,$p' "$work/out" | sed "s|$work/good/||" |
-  grep -E '^(clear|fstrim)' | tr '\n' ';')" "clear root;fstrim -v root;clear disk2;fstrim -v disk2;fstrim -v efi;"
+  grep -E '^(clear|fstrim|zeros)' | tr '\n' ';')" \
+  "clear root;fstrim -v root;clear disk2;fstrim -v disk2;zeros efi/seawall-range-zeros 65536;zeros efi/seawall-range-rest 512;fstrim -v efi;"
+same "the files of zeros on a sealed disk" "$(ls "$work/good/efi")" ""
 rm "$work/good/root/dev/ttyS0" "$work/good/root/usr/share/example"
 left="$(grep -rlE "$id|PRIVATE KEY" "$work/good/root" "$work/good/disk2" "$work/good/efi")"
 same "keys and ids on a sealed disk" "$left" ""
@@ -466,6 +559,7 @@ unsealed key-at-boot 'cp "$work/key" "$EFI/id"' /below/id
 unsealed with-the-helper 'echo x >"$ROOT/usr/local/sbin/seawall-helper"' "must not have the helper"
 unsealed no-id ': >"$ROOT/etc/machine-id"' "has no id"
 TRIM=fails unsealed no-trim '' "fstrim -v"
+FREE=4 unsealed no-zeros '' "has free blocks without zeros"
 # A search that breaks off proves nothing. The stub fails only for the id, and then only for the private keys.
 for name in id key; do
   text="$id"
@@ -504,9 +598,19 @@ same "the runtime lines of a start" "$(grep -E '^(modprobe|sysctl)' "$work/out" 
 export ROOT="$work/start"
 mkdir -p "$ROOT/etc/rsyslog.d"
 echo plant >"$ROOT/etc/rsyslog.d/zz-seawall-range-a.conf"
-stub systemctl <<<'[ "$1" != restart ] || ls "$ROOT/etc/rsyslog.d" | sed "s/^/seen /"; [ "$1" = cat ] || echo "systemctl $*"'
-same "rsyslog" "$(PATH="$work/bin:$PATH" sh -c 'set -eu; stage=$ROOT; . "$1"; restart_rsyslog' sh "$work/seal.sh")" \
-  "systemctl restart rsyslog.service"
+stub systemctl <<'EOS'
+case "$1" in
+  cat) exit 0 ;;
+  is-enabled) echo "$ENABLED"; [ "$ENABLED" = enabled ]; exit ;;
+  restart) ls "$ROOT/etc/rsyslog.d" | sed 's/^/seen /' ;;
+esac
+echo "systemctl $*"
+EOS
+restarts() { ENABLED="$1" PATH="$work/bin:$PATH" sh -c 'set -eu; stage=$ROOT; . "$1"; restart_rsyslog' sh "$work/seal.sh"; }
+same "rsyslog" "$(restarts enabled)" "systemctl restart rsyslog.service"
+# Without its alias syslog.service, a disabled rsyslog does not start after a boot.
+same "an rsyslog that a plant disabled" "$(restarts disabled | tr '\n' ';')" \
+  "systemctl enable rsyslog.service;systemctl restart rsyslog.service;systemctl disable rsyslog.service;"
 same "the settings of rsyslog" "$(cat "$ROOT/etc/rsyslog.d/zz-seawall-range-a.conf")" plant
 
 # --- scripts/range-disks.sh ----------------------------------------------------------------------------------------

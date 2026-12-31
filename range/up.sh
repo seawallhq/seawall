@@ -1103,11 +1103,19 @@ start_machine() {
   cp "$ovmf_vars" "$run/$name.vars.fd"
   # The disk of --prepare gives freed blocks back, so that a deleted key does not stay in the file.
   discard=""
+  cluster=""
   if [ "$phase" = start ]; then
     qemu-img create -q -f qcow2 -F qcow2 -b "$dir/prepared/$name.qcow2" "$run/$name.qcow2"
   else
-    [ "$phase" = full ] || discard=",discard=unmap,detect-zeroes=unmap"
-    qemu-img create -q -f qcow2 -F qcow2 -b "$(image_file "$image")" "$run/$name.qcow2" "${disk}G"
+    # A freed block that is smaller than a cluster of the qcow2 file keeps its text. QEMU gives the cluster size to the
+    # guest as the discard granularity, so fstrim of ext4 skips the block, and QEMU ignores a smaller discard
+    # (qcow2_co_pdiscard). A cluster has 64 KiB by default, and a block of ext4 has 4 KiB.
+    [ "$phase" = full ] || {
+      discard=",discard=unmap,detect-zeroes=unmap"
+      cluster="-o cluster_size=4k"
+    }
+    # shellcheck disable=SC2086
+    qemu-img create -q -f qcow2 $cluster -F qcow2 -b "$(image_file "$image")" "$run/$name.qcow2" "${disk}G"
   fi
   qemu_log=$logs.qemu.log
   # No disk outlives the power of its machine: each start makes new ones, and --prepare stores a disk only after its
@@ -1213,11 +1221,15 @@ slowest_step() {
 }
 
 # provision_output <console>: the last 20 lines that cloud-init, and so provision.sh with its apt calls, wrote to
-# the console, without the lines of systemd around them. On a prepared disk, the units of provision.sh write there
+# the console, without the lines of systemd around them. After the mark of a failure, only 5 more lines count, because
+# cloud-init can print the output of its earlier stages when it ends. On a prepared disk, the units of provision.sh write there
 # under the name seawall-range. After a reboot into a boot_kernel, a systemd unit runs
 # the script, and its output is in the journal only.
 provision_output() {
   { cat "$1" 2>/dev/null || true; } | tr -d '\r' | LC_ALL=C awk '
+    /seawall-range: provision failed/ { failed = 1 }
+    failed && after == 5 { next }
+    failed && /(cloud-init|seawall-range)\[[0-9]+\]: / { after++ }
     /(cloud-init|seawall-range)\[[0-9]+\]: / { sub(/^.*(cloud-init|seawall-range)\[[0-9]+\]: /, ""); line[n++ % 20] = $0 }
     END { for (i = (n > 20 ? n - 20 : 0); i < n; i++) print "  " line[i % 20] }'
 }
@@ -1276,15 +1288,21 @@ late() {
 }
 
 # wait_sealed <tables>: waits until each machine of --prepare has sealed its disk and has shut down, at most
-# SEAWALL_RANGE_TIMEOUT seconds. A machine that ends in another way left a disk that nobody may use.
+# SEAWALL_RANGE_TIMEOUT seconds. A machine that ends in another way left a disk that nobody may use. The others go on
+# then, so that one run gives the reason of each failure, and the command fails at the end.
 wait_sealed() {
   deadline=$(($(date +%s) + wait_s))
+  unsealed=""
   pending=$1
   while :; do
     next=""
     for m in $pending; do
       name=$(get "$m" name)
-      check_provision "$name"
+      console=$(cat "$run/$name.console-file")
+      if ! (check_provision "$name"); then
+        unsealed="$unsealed $name"
+        continue
+      fi
       pid=$(cat "$run/$name.pid" 2>/dev/null || true)
       if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then
         next="$next $m"
@@ -1293,9 +1311,23 @@ wait_sealed() {
       # The launcher is a child of this shell, and its exit code is that of QEMU.
       ended=0
       wait "$(cat "$run/$name.launcher.pid")" || ended=$?
-      [ "$ended" = 0 ] || die "$name: QEMU ended with $ended, see the QEMU log of ${console##*/} in $dir/logs/"
-      grep -q 'seawall-range: disk sealed' "$console" ||
-        die "$name: the machine stopped before its disk was sealed, see ${console##*/} in $dir/logs/"
+      if [ "$ended" != 0 ]; then
+        echo "up.sh: $name: QEMU ended with $ended, see the QEMU log of ${console##*/} in $dir/logs/" >&2
+        unsealed="$unsealed $name"
+        continue
+      fi
+      # A script that fails right before the machine stops.
+      if ! (check_provision "$name"); then
+        unsealed="$unsealed $name"
+        continue
+      fi
+      if ! grep -q 'seawall-range: disk sealed' "$console"; then
+        echo "up.sh: $name: the machine stopped before its disk was sealed, see ${console##*/} in $dir/logs/" >&2
+        echo "up.sh: the last output of provision.sh on $name:" >&2
+        provision_output "$console" >&2
+        unsealed="$unsealed $name"
+        continue
+      fi
       took=$(elapsed "$name")
       echo "up.sh: $name is sealed after $took seconds: $(step_report "$console" "$(cat "$run/$name.started")" "$took" ready)"
     done
@@ -1304,6 +1336,7 @@ wait_sealed() {
     [ "$(date +%s)" -lt "$deadline" ] || late "$pending"
     sleep 5
   done
+  [ -z "$unsealed" ] || die "no disk is stored, because these machines did not seal theirs:$unsealed"
 }
 
 # wait_ready <tables>: waits for the machines, at most SEAWALL_RANGE_TIMEOUT seconds.
@@ -1354,9 +1387,7 @@ if [ "$prepare" = disks ]; then
     start_machine "$m" "$run/$(get "$m" name).plants.sh" "" prepare
   done
   wait_sealed "$machines"
-  for m in $machines; do
-    store_prepared "$m" "$run/$(get "$m" name).plants.sh"
-  done
+  store_all "$machines"
   SEAWALL_RANGE_DIR=$dir "$here/down.sh"
   echo "up.sh: the prepared disks are in $dir/prepared/"
   exit 0

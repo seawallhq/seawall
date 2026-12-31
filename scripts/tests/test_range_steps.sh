@@ -114,6 +114,12 @@ printf 'cloud-init[7]: one\ncloud-init[7]: two\n' >"$console"
 is "a short output of provision.sh" $'  one\n  two' provision_output "$console"
 printf '[ 9.1] seawall-range[812]: one\r\nseawall-range: step runtime 1 2\r\n[ 9.2] seawall-range[812]: two\r\n' >"$console"
 is "the output of a start from a prepared disk" $'  one\n  two' provision_output "$console"
+# cloud-init 25 prints the output of its earlier stages when it ends, after the reason of a failure.
+{
+  printf 'cloud-init[7]: the reason\nseawall-range: provision failed (exit 1)\n'
+  for i in $(seq 1 25); do echo "cloud-init[7]: later $i"; done
+} >"$console"
+is "the output after a failure" $'  the reason\n  later 1\n  later 2\n  later 3\n  later 4\n  later 5' provision_output "$console"
 [ "$(call provision_output "$work/none")" = "exit 0" ] || fail "no console: the output of provision.sh"
 
 # The second boot after the step kernel. The uptime starts again, and the steps go on.
