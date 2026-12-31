@@ -94,6 +94,8 @@ The `[defaults]` table of each area file but `boot.toml` lists the four releases
 
 The reason `cannot_tell` has two causes: a line in the login files of `root`, or a home folder that is not mounted.
 
+For a home folder, `accounts-home-exists` and `accounts-home-owner-mode` name no account. Run `seawall-helper inspect accounts` as `root` on the server, and look for the lines with `not-mounted`. The first word of such a line is the account, and `getent passwd <account>` shows its home folder. Open that folder, so that the server mounts it, and run the check again. The rest of this section is about the login files of `root`.
+
 `accounts-root-umask` and `accounts-shell-timeout` read the login files of `root` and do not run them. The helper knows a list of lines. At any other line it stops, because that line can change the umask or `TMOUT` in a way that the helper cannot see. Both checks then have the state `check_failed` and the reason `cannot_tell`. One line is enough for both, also when it can change only one of the two values. The helper also stops at some lines that Debian or Ubuntu ships. An earlier line or another file can change what these lines do.
 
 The check then has no answer: the server does not count as clean, and there is no finding.

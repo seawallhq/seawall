@@ -307,6 +307,13 @@ fn after_keyword(after: &str) -> Option<&str> {
     }
 }
 
+/// The values of a line, still with their quotes. `sshd` ends them at a word that starts with `#`.
+fn values(text: &str) -> impl Iterator<Item = &str> {
+    fields(text)
+        .into_iter()
+        .take_while(|word| !word.starts_with('#'))
+}
+
 /// Reads one line: the record it gives, with `in_match` updated, or the error of its form.
 fn record<'a>(raw: &'a str, in_match: &mut bool) -> Result<Record<'a>, ParseError> {
     let line = trimmed(raw).ok_or(LINE_FORM)?;
@@ -334,17 +341,19 @@ fn record<'a>(raw: &'a str, in_match: &mut bool) -> Result<Record<'a>, ParseErro
             if *in_match {
                 return Err(INCLUDE_IN_MATCH);
             }
-            let mut values = Vec::new();
-            for v in fields(rest) {
+            let mut patterns = Vec::new();
+            for v in values(rest) {
                 let v = unquote(v);
                 if v.is_empty() || v.contains(['"', '\'']) {
                     // The values before this one are followed first, as the shell follows the
                     // records that the awk program printed before its error.
-                    return Ok(Record::Includes(values, Some(LINE_FORM)));
+                    return Ok(Record::Includes(patterns, Some(LINE_FORM)));
                 }
-                values.push(v);
+                patterns.push(v);
             }
-            Ok(Record::Includes(values, None))
+            // sshd refuses a line with no value.
+            let error = patterns.is_empty().then_some(LINE_FORM);
+            Ok(Record::Includes(patterns, error))
         }
         _ if *in_match => Ok(Record::InMatch(kw, rest)),
         _ => Ok(Record::None),
@@ -407,8 +416,10 @@ where
 pub struct Opened {
     /// The patterns of the `Include` lines, each absolute.
     pub includes: Vec<String>,
-    /// The paths of the `HostKey` and `HostCertificate` lines, each absolute.
-    pub keys: Vec<String>,
+    /// The paths of the `HostKey` lines, each absolute.
+    pub host_keys: Vec<String>,
+    /// The paths of the `HostCertificate` lines, each absolute.
+    pub certificates: Vec<String>,
     /// Whether every line could be read. With a line that could not, sshd may open another place too.
     pub whole: bool,
 }
@@ -431,19 +442,20 @@ pub fn opened(text: &str) -> Opened {
         }
         let end = line.find(|c: char| !c.is_ascii_alphanumeric());
         let (keyword, rest) = line.split_at(end.unwrap_or(line.len()));
-        let values = after_keyword(rest);
+        let after = after_keyword(rest);
         // A keyword in quotes, or with a quote right after it.
-        if keyword.is_empty() || !rest.is_empty() && values.is_none() {
+        if keyword.is_empty() || !rest.is_empty() && after.is_none() {
             opened.whole = false;
             continue;
         }
         let (places, folder) = match keyword.to_ascii_lowercase().as_str() {
             "include" => (&mut opened.includes, "/etc/ssh/"),
             // sshd runs in `/`.
-            "hostkey" | "hostcertificate" => (&mut opened.keys, "/"),
+            "hostkey" => (&mut opened.host_keys, "/"),
+            "hostcertificate" => (&mut opened.certificates, "/"),
             _ => continue,
         };
-        for word in fields(values.unwrap_or_default()) {
+        for word in values(after.unwrap_or_default()) {
             let place = unquote(word);
             if place.is_empty() || place.contains(['"', '\'', '\\']) || place.starts_with('~') {
                 opened.whole = false;

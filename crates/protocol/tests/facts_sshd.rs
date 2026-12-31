@@ -340,6 +340,7 @@ fn sshd_match_flags_lines() {
         "Port 22\0\n",
         "\x0cPort 22\n",
         "Include \"\"\n",
+        "Include # a\n",
         "Include a\"b\n",
         "Include \"a\n",
         // sshd takes these quotes away, so the file is not the one of this name.
@@ -389,7 +390,7 @@ fn sshd_match_flags_includes() {
     // A relative pattern is under /etc/ssh/. A pattern with no file is skipped. Quotes are removed.
     let mut seen = Vec::new();
     let got = match_flags(
-        "Include rel.conf \"none/*.conf\"\n",
+        "Include rel.conf \"none/*.conf\" # don't read \"a b\"\n",
         expander(&files, &mut seen),
     );
     assert_eq!(
@@ -734,7 +735,7 @@ fn no_secret_in_any_output() {
 fn opened_gives_every_place_that_sshd_opens() {
     let paths = |text: &str| {
         let opened = opened(text);
-        let all = [opened.includes, opened.keys].concat();
+        let all = [opened.includes, opened.host_keys, opened.certificates].concat();
         (all.join(" "), opened.whole)
     };
     for (text, want) in [
@@ -752,6 +753,9 @@ fn opened_gives_every_place_that_sshd_opens() {
         ("Include /a\x0c\nHostKey /k \x0c\t\r\x0c\n", "/a /k"),
         ("\rInclude\r/a\nInclude\r=\r/b\n", "/a /b"),
         ("Include /a\r/b\nInclude /c\x0c/d\n", "/a\r/b /c\x0c/d"),
+        // A word that starts with `#` ends the values. Inside a word, it is a part of the path.
+        ("HostKey /k # don't \"a b\"\n", "/k"),
+        ("Include /a #~/b /c\nHostCertificate /c#d # /e\n", "/a /c#d"),
     ] {
         assert_eq!(paths(text), (want.to_string(), true), "{text:?}");
     }

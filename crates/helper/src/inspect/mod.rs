@@ -224,7 +224,7 @@ fn before_a_fix(
     if let Some(hidden) = hidden {
         sshd::in_sight(host, mounts, hidden)?;
     }
-    sshd_sight::every_file_from(main, mounts, &[])
+    sshd_sight::every_file_from(main, mounts, &[]).map(|_| ())
 }
 
 /// The machine the helper runs on, for one call of the helper.

@@ -546,10 +546,12 @@ seawall-read -> check.sock -> seawall-check@       user seawall-check, no capabi
     `accounts` is the exception, because one home folder must not end the read of every other account: its line has `not-mounted`.
 *   `sshd -T` skips an `Include` file that it cannot open, and still exits 0.
     So the SSH reader, and the helper as root, first follow every `Include`, `HostKey` and `HostCertificate` line.
+    With no `HostKey` line, they follow the default host keys, because each can be a link.
     When one goes behind such an automount, `sshd -T` does not run.
     The unit of the SSH reader hides `/boot` and other places, so an `Include` that goes to one has the same result in that service.
     A test compares the list in the helper with the unit.
-    A host key there does not stop `sshd -T`, because `sshd` names the key and fails when it can load none.
+    A host key there does not stop `sshd -T`, because `sshd` fails when it can load none.
+    The reason of the fact then names each hidden host key.
     The unit names the folder and no file in it.
     To hide a file there, systemd starts an automount at `/boot` and waits for the mount.
     When the look cannot follow every line, one such automount outside `/proc` and `/sys` is enough.

@@ -22,6 +22,16 @@ rm -f /run/systemd/system/seawall-range-slow.service /etc/ssh/sshd_config.d/seaw
 rm -f /run/systemd/system/seawall-range-cgroup.service /run/systemd/system/seawall-range-victim.service \
   /run/systemd/system/seawall-range-udev.service
 systemctl daemon-reload
+# The signed firewall fix of mounts.sh. The undo of the helper also stops its timer. What a killed run left without
+# a whole state goes after that.
+for path in /var/lib/seawall-target/firewall/mounts-* /var/lib/seawall-pending/firewall/mounts-*; do
+  [ -e "$path" ] || continue
+  id=${path##*/}
+  /usr/local/sbin/seawall-helper reverse "$id" || true
+  systemctl stop "seawall-undo-firewall@$id.timer" 2>/dev/null || true
+  nft delete table inet "seawall-$id" 2>/dev/null || true
+  rm -rf "/var/lib/seawall-target/firewall/$id" "/var/lib/seawall-pending/firewall/$id"
+done
 # The folder has two mounts, one over the other.
 while umount /srv/seawall-range/two 2>/dev/null; do :; done
 nft delete table inet seawall_range_probe 2>/dev/null || true

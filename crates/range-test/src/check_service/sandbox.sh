@@ -108,16 +108,15 @@ undo() {
   fi
   cursor=$(journalctl -n 1 --show-cursor -o cat --no-pager | sed -n 's/^-- cursor: //p')
   systemctl start "$unit"
-  said=""
   tries=0
-  # The undo of the real unit says nothing, and its state goes away.
-  while { { [ -z "$said" ] && [ -e "$(state "$kind")/step" ]; } || systemctl --quiet is-active "$unit"; } &&
-    [ "$tries" -lt 60 ]; do
+  while systemctl --quiet is-active "$unit" && [ "$tries" -lt 60 ]; do
     sleep 0.5
     tries=$((tries + 1))
-    said=$(journalctl -u "$unit" --after-cursor "$cursor" -o cat --no-pager |
-      grep '^seawall-helper: ' || true)
   done
+  # The undo can end before the first look above, and the journal can be behind it. The undo of the real unit
+  # says nothing, and its state goes away.
+  journalctl --sync
+  said=$(journalctl -u "$unit" --after-cursor "$cursor" -o cat --no-pager | grep '^seawall-helper: ' || true)
   [ -z "$said" ] || echo "undo-$kind: $said"
   if [ -e "$(state "$kind")/step" ]; then echo "undo-$kind: the state is there"; else echo "undo-$kind: the state is gone"; fi
 }

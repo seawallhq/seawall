@@ -34,22 +34,46 @@ const READER_HIDDEN: [&str; 14] = [
     "/var/lib/seawall-target",
 ];
 
+/// The host keys of a configuration that names none.
+const DEFAULT_HOST_KEYS: [&str; 3] = [
+    "/etc/ssh/ssh_host_rsa_key",
+    "/etc/ssh/ssh_host_ecdsa_key",
+    "/etc/ssh/ssh_host_ed25519_key",
+];
+
 /// Refuses `sshd -T` when `sshd` can open a file behind an automount that is not mounted. Every `Include`,
-/// `HostKey` and `HostCertificate` line counts, and no error ends the look early. When a file or a line cannot
-/// be read, the look does not know every place. Then an automount with nothing mounted on it is enough.
+/// `HostKey` and `HostCertificate` line counts, and the default host keys when no line names one. No error ends the
+/// look early. When a file or a line cannot be read, the look does not know every place. Then an automount with
+/// nothing mounted on it is enough.
 pub(crate) fn every_file(mounts: &Mounts) -> Result<(), String> {
-    every_file_from(SSHD_CONFIG, mounts, &[])
+    every_file_from(SSHD_CONFIG, mounts, &[]).map(|_| ())
 }
 
 /// [`every_file`] in the service of the SSH reader. An `Include` that goes to a place that its unit hides is refused
 /// too, and so is every configuration that the look cannot follow to its end. A host key there is no error of the
-/// look: `sshd -T` names it, and fails when it can load no key at all.
-pub(crate) fn every_file_of_the_reader(mounts: &Mounts) -> Result<(), String> {
+/// look. The result has these keys, because `sshd -T` fails when it can load no key at all.
+pub(crate) fn every_file_of_the_reader(mounts: &Mounts) -> Result<Vec<String>, String> {
     every_file_from(SSHD_CONFIG, mounts, &READER_HIDDEN)
 }
 
-/// [`every_file`] with another main file and the folders that a unit hides.
-pub(crate) fn every_file_from(main: &str, mounts: &Mounts, hidden: &[&str]) -> Result<(), String> {
+/// The reason for an `sshd -T` that failed, when the unit hides host keys: `sshd` writes their names only to its
+/// standard error, which the helper does not read.
+pub(crate) fn hidden_host_keys(keys: &[String]) -> Option<String> {
+    let keys: Vec<String> = keys.iter().map(|key| format!("{key:?}")).collect();
+    let (host_key, all) = match keys.len() {
+        0 => return None,
+        1 => ("host key", keys.join("")),
+        _ => ("host keys", keys.join(", ")),
+    };
+    Some(format!("the service hides the {host_key} {all}"))
+}
+
+/// [`every_file`] with another main file and the folders that a unit hides. Gives the host keys in these folders.
+pub(crate) fn every_file_from(
+    main: &str,
+    mounts: &Mounts,
+    hidden: &[&str],
+) -> Result<Vec<String>, String> {
     let mut folders = mounts.real(hidden);
     folders.extend(hidden.iter().map(PathBuf::from));
     let sight = Sight {
@@ -65,6 +89,7 @@ pub(crate) fn every_file_from(main: &str, mounts: &Mounts, hidden: &[&str]) -> R
         ),
     };
     let mut whole = true;
+    let (mut host_keys, mut certificates) = (Vec::new(), Vec::new());
     let mut patterns = VecDeque::from([main.to_string()]);
     // The same pattern or file again leads to no other place.
     let (mut known, mut seen) = (HashSet::from([main.to_string()]), HashSet::new());
@@ -99,28 +124,38 @@ pub(crate) fn every_file_from(main: &str, mounts: &Mounts, hidden: &[&str]) -> R
             };
             let opened = sshd::opened(&text);
             whole &= opened.whole;
-            for key in opened.keys {
-                // The place of a byte that is no UTF-8 is not known.
-                whole &= !key.contains(char::REPLACEMENT_CHARACTER);
-                match mounts.place(Path::new(&key), &[]) {
-                    Ok(Place::OutOfSight) => {
-                        let why = FsError::NotMounted;
-                        return Err(format!("sshd reads {key:?}, which is {why}"));
-                    }
-                    Ok(_) => {}
-                    Err(_) => whole = false,
-                }
-            }
+            host_keys.extend(opened.host_keys);
+            certificates.extend(opened.certificates);
             let new = opened.includes.into_iter();
             patterns.extend(new.filter(|pattern| known.insert(pattern.clone())));
         }
     }
+    // A default key can be a link to any place.
+    if host_keys.is_empty() {
+        host_keys.extend(DEFAULT_HOST_KEYS.map(str::to_string));
+    }
+    for key in host_keys.iter().chain(&certificates) {
+        // The place of a byte that is no UTF-8 is not known.
+        whole &= !key.contains(char::REPLACEMENT_CHARACTER);
+        match mounts.place(Path::new(key), &[]) {
+            Ok(Place::OutOfSight) => {
+                let why = FsError::NotMounted;
+                return Err(format!("sshd reads {key:?}, which is {why}"));
+            }
+            Ok(_) => {}
+            Err(_) => whole = false,
+        }
+    }
+    host_keys.retain(|key| {
+        let place = mounts.place(Path::new(key), &sight.hidden);
+        matches!(place, Ok(Place::OutOfSight))
+    });
     if whole {
-        return Ok(());
+        return Ok(host_keys);
     }
     let place = match (mounts.idle_automount(), hidden) {
         (Some(point), _) => format!("{point:?} is {}", FsError::NotMounted),
-        (None, []) => return Ok(()),
+        (None, []) => return Ok(host_keys),
         (None, _) => "a line can go to a place that the service hides".to_string(),
     };
     Err(format!(
@@ -167,13 +202,13 @@ mod tests {
         ] {
             let why = format!("sshd reads {place:?}, which {not}");
             assert_eq!(look(text, nested, "/x"), Err(why));
-            assert_eq!(look(text, nested, "/y"), Ok(()), "{place}");
+            assert_eq!(look(text, nested, "/y"), Ok(vec![]), "{place}");
         }
         // A line or a file that the look cannot read can name any place.
         for text in ["Include \"/x y/a.conf\"\n", "Include DIR/folder.conf\n"] {
             let why = look(text, "", "/x").unwrap_err();
             assert!(why.ends_with(&format!("and \"/x\" {not}")), "{why}");
-            assert_eq!(look(text, "", "/proc/sys/fs/binfmt_misc"), Ok(()));
+            assert_eq!(look(text, "", "/proc/sys/fs/binfmt_misc"), Ok(vec![]));
         }
         // Only `sshd` knows the files of these patterns, so `b.conf` can be one, and the place of this key.
         let nested = "Include /x/a.conf\n";
@@ -196,7 +231,7 @@ mod tests {
         let why = look("Include DIR/many/*\n", "", "/x").unwrap_err();
         assert!(why.ends_with(&format!("and \"/x\" {not}")), "{why}");
         std::fs::remove_file(many.join("0")).unwrap();
-        assert_eq!(look("Include DIR/many/*\n", "", "/x"), Ok(()));
+        assert_eq!(look("Include DIR/many/*\n", "", "/x"), Ok(vec![]));
         // The folder that the unit of the SSH reader hides, with nothing out of sight on the server itself.
         let hidden = |text: &str, folders: &[&str]| {
             std::fs::write(&main, text).unwrap();
@@ -206,16 +241,22 @@ mod tests {
         let text = "Include /x/*.conf\n";
         let why = hidden(text, &["/x"]).unwrap_err();
         assert!(why.ends_with("in a place that the service hides"), "{why}");
-        assert_eq!(hidden(text, &[]), Ok(()));
-        // `sshd -T` names a host key that it cannot load, so no fact is wrong without a word.
-        let keys = "HostKey /x/key\nHostCertificate /x/key.pub\n";
-        assert_eq!(hidden(keys, &["/x"]), Ok(()));
+        assert_eq!(hidden(text, &[]), Ok(vec![]));
+        // `sshd -T` fails when it can load no host key, so no fact is wrong without a word.
+        let keys = "HostKey /x/key # don't\nHostKey /y/key\nHostCertificate /x/key.pub\n";
+        assert_eq!(hidden(keys, &["/x"]), Ok(vec!["/x/key".to_string()]));
+        // With no `HostKey` line, sshd opens its default keys.
+        let key = "/etc/ssh/ssh_host_rsa_key";
+        assert_eq!(look("HostKey /y/key\n", "", "/etc/ssh"), Ok(vec![]));
+        let why = format!("sshd reads {key:?}, which {not}");
+        assert_eq!(look("Port 22\n", "", "/etc/ssh"), Err(why));
+        assert_eq!(hidden("Port 22\n", &[key]), Ok(vec![key.to_string()]));
         // Any line that the look cannot follow can go to the hidden folder.
         for text in ["Include DIR/[^x]*.conf\n", "Include \"/x y/a.conf\"\n"] {
             let text = text.replace("DIR", dir.to_str().unwrap());
             let why = hidden(&text, &["/x"]).unwrap_err();
             assert!(why.ends_with("a place that the service hides"), "{why}");
-            assert_eq!(hidden(&text, &[]), Ok(()));
+            assert_eq!(hidden(&text, &[]), Ok(vec![]));
         }
         // A link to nothing has no lines. A link to the hidden folder is out of sight.
         let link = dir.join("link.conf");
@@ -226,8 +267,22 @@ mod tests {
             std::fs::remove_file(&link).unwrap();
         }
         // A file that includes itself.
-        assert_eq!(look("Include DIR/main\n", "", "/x"), Ok(()));
+        assert_eq!(look("Include DIR/main\n", "", "/x"), Ok(vec![]));
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// The fault: `sshd -T` fails because of a hidden host key, and the reason does not name the key.
+    #[test]
+    fn the_reason_names_each_hidden_host_key() {
+        let reason = |keys: &[&str]| {
+            let keys: Vec<String> = keys.iter().map(|key| key.to_string()).collect();
+            hidden_host_keys(&keys)
+        };
+        assert_eq!(reason(&[]), None);
+        let one = "the service hides the host key \"/x/a\"";
+        assert_eq!(reason(&["/x/a"]).unwrap(), one);
+        let two = "the service hides the host keys \"/x/a\", \"/x/b\"";
+        assert_eq!(reason(&["/x/a", "/x/b"]).unwrap(), two);
     }
 
     /// The fault: the unit of the SSH reader hides one place more, and the look does not know it.
