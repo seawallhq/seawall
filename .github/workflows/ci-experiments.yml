@@ -1,0 +1,152 @@
+# ci-experiments: TEMPORARY. Three experiments that decide on the next design of the CI. Delete this file, the folder
+# scripts/experiments/ and scripts/tests/test_ci_experiments.sh when their results are read (scripts/README.md, "The
+# experiments").
+#
+# It starts only on a push to the branch trial/ci-experiments. It is no gate, no other workflow calls it, and nothing
+# waits for it. Its token can read the code, no more. It has no secret, and it writes no cache.
+#
+# The four jobs "machines" run the experiments A and B, each on one release. One job for both saves a second setup of
+# the same disk. B runs first, and starts its machine with the boot loader of the image, so a failure of A takes nothing
+# from B:
+#
+#   A: machines from a prepared disk with direct kernel boot, one, three and four at once, ten times each. The time from
+#      the start of QEMU to SSH and to the end of "systemctl is-system-running --wait", and a restart of each machine.
+#   B: "nft monitor" of the release during reloads of the firewall in one step, and during a planted reload in two steps.
+#
+# The job "build" runs experiment C: the build of all test programs after a small change of crates/protocol, with the
+# cache of ci.yml, which it only reads. ONE_PROGRAM_BRANCH names the branch in which each crate has one test program.
+# While it is empty, the job measures the checked-out commit only.
+#
+# Each job writes one table to its summary (scripts/experiments/table.py). A result over its limit is "dropped" and does
+# not fail the job. A row that was not measured does.
+name: ci-experiments
+
+on:
+  push:
+    branches: [trial/ci-experiments]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-experiments
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  # The branch of experiment C with one test program for each crate, such as trial/one-program. Empty: no comparison.
+  ONE_PROGRAM_BRANCH: ""
+
+jobs:
+  machines:
+    name: machines (${{ matrix.release }})
+    # The runner of integration.yml, with its QEMU.
+    runs-on: ubuntu-26.04
+    timeout-minutes: 55
+    strategy:
+      fail-fast: false
+      matrix:
+        release: [debian-12, debian-13, ubuntu-22.04, ubuntu-24.04]
+    env:
+      RELEASE: ${{ matrix.release }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        timeout-minutes: 3
+        with:
+          persist-credentials: false
+
+      - name: Install system packages
+        timeout-minutes: 5
+        run: |
+          sudo apt-get update
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+            qemu-system-x86 qemu-utils dosfstools mtools
+          dpkg-query -W qemu-system-x86 qemu-utils dosfstools mtools
+
+      - name: Enable KVM
+        timeout-minutes: 1
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' |
+            sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          sudo udevadm settle
+          test -w /dev/kvm
+
+      - name: Prepare the disk
+        id: prepare
+        timeout-minutes: 10
+        run: python3 -I scripts/experiments/machines.py prepare "$RELEASE" "$RUNNER_TEMP/machines"
+
+      - name: Watch the reloads of the firewall (B)
+        timeout-minutes: 10
+        run: python3 -I scripts/experiments/machines.py monitor "$RELEASE" "$RUNNER_TEMP/machines"
+
+      # The script starts no new round after 20 minutes. The limit covers a last round in which every wait runs out.
+      - name: Start and restart the machines (A)
+        if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
+        timeout-minutes: 24
+        run: python3 -I scripts/experiments/machines.py boots "$RELEASE" "$RUNNER_TEMP/machines" 10 20
+
+      # The table goes to the log too. tee must not hide the exit code, and "shell: bash" sets pipefail.
+      - name: Show the table
+        if: ${{ !cancelled() }}
+        timeout-minutes: 1
+        run: python3 -I scripts/experiments/table.py machines "$RUNNER_TEMP/machines/records.jsonl" "$RELEASE" | tee -a "$GITHUB_STEP_SUMMARY"
+
+  build:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 45
+    env:
+      # The rustup pin of the job parts of ci.yml.
+      RUSTUP_VERSION: 1.29.3
+      RUSTUP_SHA256: b1c8cb14e30889e7e2999e6b69e62d9e9b9ffc0f4df8180564d306d9680e6c55
+    steps:
+      # With the whole history come all branches, so the branch of experiment C needs no token later.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        timeout-minutes: 3
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Install Rust
+        timeout-minutes: 4
+        run: |
+          dir="${RUNNER_TEMP}/rustup"
+          mkdir -p "$dir"
+          curl -fsSL --proto '=https' --tlsv1.2 -o "$dir/rustup-init" \
+            "https://static.rust-lang.org/rustup/archive/${RUSTUP_VERSION}/x86_64-unknown-linux-gnu/rustup-init"
+          echo "${RUSTUP_SHA256}  $dir/rustup-init" | sha256sum -c -
+          chmod +x "$dir/rustup-init"
+          "$dir/rustup-init" -y --no-modify-path --default-toolchain none
+          echo "${HOME}/.cargo/bin" >> "$GITHUB_PATH"
+          "${HOME}/.cargo/bin/rustup" toolchain install
+          "${HOME}/.cargo/bin/rustc" --version
+
+      - name: Install sccache
+        timeout-minutes: 3
+        uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
+        with:
+          version: v0.21.0
+
+      # The environment of the step "Run scripts/check.sh" of ci.yml, with a cache that is only read. The script checks
+      # out another commit, so it runs from a copy.
+      - name: Build the test programs (C)
+        timeout-minutes: 32
+        env:
+          SCCACHE_GHA_RW_MODE: READ_ONLY
+          SCCACHE_GHA_ENABLED: "true"
+          RUSTC_WRAPPER: sccache
+          CARGO_INCREMENTAL: "0"
+          SCCACHE_IGNORE_SERVER_IO_ERROR: "1"
+        run: |
+          cp -R scripts/experiments "$RUNNER_TEMP/experiments"
+          python3 -I "$RUNNER_TEMP/experiments/build.py" "$RUNNER_TEMP/build" "$ONE_PROGRAM_BRANCH"
+
+      - name: Show the table
+        if: ${{ !cancelled() }}
+        timeout-minutes: 1
+        run: python3 -I "$RUNNER_TEMP/experiments/table.py" build "$RUNNER_TEMP/build/records.jsonl" "$ONE_PROGRAM_BRANCH" | tee -a "$GITHUB_STEP_SUMMARY"
