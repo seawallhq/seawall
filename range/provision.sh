@@ -283,7 +283,8 @@ prefetch() {
 
 # plant_packages <plant script>: the <name>=<version> of each package that the script installs, one a line.
 plant_packages() {
-  sed -n "s/^DEBIAN_FRONTEND=noninteractive apt-get .* install '\([^']*\)'\$/\1/p" "$1"
+  sed -n "s/^DEBIAN_FRONTEND=noninteractive apt-get .* install \('[^']*'\( '[^']*'\)*\)\$/\1/p" "$1" |
+    tr ' ' '\n' | tr -d "'"
 }
 
 # check_log <socket>: fails unless a line that a program writes to the socket of the system log is in the
@@ -805,7 +806,7 @@ else
 fi
 
 step plant-packages
-# One download of every package that the plants install. When it fails, plants.sh downloads each package.
+# One download of every package that the plants install. When it fails, plants.sh downloads the packages.
 packages=$(plant_packages "$seed/plants.sh")
 if [ -n "$packages" ]; then
   # shellcheck disable=SC2086
@@ -813,8 +814,9 @@ if [ -n "$packages" ]; then
 fi
 
 step plants
-# The plants of the machine's role, from range/plants.toml.
-sh "$seed/plants.sh"
+# The plants of the machine's role, from range/plants.toml. The script marks its parts on the console: plant-install,
+# plant-settings and plant-check. It fails when a plant did not take effect.
+SEAWALL_RANGE_CONSOLE=/dev/ttyS0 sh "$seed/plants.sh"
 
 # The fixture of the failing helper command of the case helper-fails of seawall-range-test
 # (crates/range-test), on debian-planted, the planted machine of Debian 13, only: a

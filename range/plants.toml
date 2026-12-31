@@ -6,7 +6,9 @@
 # machine as a shell script.
 #
 # A machine runs the actions of every plant that lists its distribution, in the order of this
-# file. A variant's plant replaces the base plant of its check on the planted machine. Its actions
+# file. But all packages come in one call at the place of the first one, after the files that the plants of
+# the packages write before them. "The order" in crates/library-tool/README.md has the exceptions. The
+# script checks at its end that each plant took effect. A variant's plant replaces the base plant of its check on the planted machine. Its actions
 # run before the first plant that writes an entry of /etc/passwd, /etc/shadow or /etc/group, so no
 # odd entry is there while the scripts of a package run. No plant after that point runs dpkg, apt or
 # systemctl.
