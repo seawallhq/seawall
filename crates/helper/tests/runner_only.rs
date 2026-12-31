@@ -383,7 +383,7 @@ const ALLOWED: &[(&str, &[&str], &[&str])] = &[
         "helper/src/main.rs",
         &["inspect"],
         &[
-            "use helper :: inspect :: { self , PENDING_DIR } ;",
+            "use helper :: inspect ;",
             "inspect :: run (",
             "inspect :: batch (",
             "inspect :: service :: run (",

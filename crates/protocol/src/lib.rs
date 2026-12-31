@@ -8,7 +8,8 @@
 //! that the helper's `apply` refuses a plan that comes with no signature. [`recipe`] describes each
 //! fix as a list of actions, which the helper carries out, and [`by_hand`] writes the same actions as
 //! commands for a person. [`release`] gives the family of a distribution and the release that the
-//! rules use, and [`names`] the names that differ between the families. [`batch`] holds the input
+//! rules use, and [`names`] the names that differ between the families. [`kind`] holds the kinds of fix,
+//! which a `confirm` and a `reverse` name. [`batch`] holds the input
 //! rules and the output framing of the helper's `inspect batch`. [`frames`] holds the frames between
 //! the front part that an SSH key starts and the services behind the sockets. [`setup_file`] is the file
 //! that the tool writes for the setup program of a server.
@@ -28,6 +29,7 @@ pub mod copy_block;
 pub mod debver;
 pub mod facts;
 pub mod frames;
+pub mod kind;
 pub mod names;
 pub mod parse;
 pub mod plan_block;

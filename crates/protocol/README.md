@@ -50,6 +50,8 @@ The helper runs the programs of the program table, reads the files and passes th
 *   [src/steps.rs](src/steps.rs): `STEP_TYPES`, `IMPLEMENTED_STEPS` and `StepType`, with the form of each step's words, its health types and the worst effect of the step with its words.
     `StepType::implemented` finds only a step type that the helper performs, so every part that takes a step type by its name refuses the others.
     Also `HEALTH_TYPES` and `HealthType`.
+*   [src/kind.rs](src/kind.rs): `Kind`, the three kinds of fix, with the name of each, its folder and the kind of each step type.
+    The gateway, the executor and the helper use the same names in a `confirm` and a `reverse`.
 *   [src/recipe.rs](src/recipe.rs): the `Recipe` of each step type that the helper performs.
     It has the texts of the fix card, such as the title, the effect and the rights.
     Its lists of typed actions say what the step changes and how the helper undoes it.

@@ -7130,6 +7130,7 @@ pub(crate) mod tests {
                     "op": request["op"],
                     "target": request["target"],
                     "plan_id": request["plan_id"],
+                    "kind": request["kind"],
                 });
                 send_response(&stream, &answer).unwrap();
             }

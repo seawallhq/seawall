@@ -63,8 +63,8 @@ pub fn refused() -> Vec<Refused> {
 const MODE_COUNTS: [(Option<&str>, usize); 7] = [
     (None, 17),
     (Some("apply"), 222),
-    (Some("confirm"), 25),
-    (Some("reverse"), 25),
+    (Some("confirm"), 27),
+    (Some("reverse"), 27),
     (Some("inspect"), 13),
     (Some("load-tables"), 1),
     (Some("load-ruleset"), 22),
@@ -233,10 +233,14 @@ fn mode_refused() -> Vec<Refused> {
         &["apply", FW_STEP, "22", "10.0.0.1", "p1", "300", "extra"],
         &count(FW_STEP, 2),
     );
-    add(&["confirm"], "confirm takes one plan id");
-    add(&["confirm", "p1", "extra"], "confirm takes one plan id");
-    add(&["reverse"], "reverse takes one plan id");
-    add(&["reverse", "p1", "extra"], "reverse takes one plan id");
+    for mode in ["confirm", "reverse"] {
+        let takes = format!("{mode} takes a kind of fix and one plan id");
+        add(&[mode], &takes);
+        add(&[mode, "ssh", "p1", "extra"], &takes);
+        let kind = "the kind of fix is not ssh, account or firewall";
+        add(&[mode, "check", "p1"], kind);
+        add(&[mode, "firewall", "a/b"], PLAN_ID);
+    }
 
     // Shell metacharacters in each parameter position: appended to a valid word, and a leading -.
     for meta in METAS {
@@ -365,8 +369,9 @@ pub fn accepted_write() -> Vec<Vec<String>> {
         owned(&["apply", "account_lock", "admin", "p1"]),
         owned(&["apply", "account_lock", "ubuntu", "A_1-b", "300"]),
         owned(&["apply", "account_lock", "admin", "_p1"]),
-        owned(&["confirm", "_p1"]),
-        owned(&["reverse", "z9"]),
+        owned(&["confirm", "ssh", "_p1"]),
+        // The number of the words says that this is a plan id and no kind.
+        owned(&["reverse", "ssh"]),
         owned(&["apply", FW_STEP, "1", "10.0.0.1", "p1"]),
         owned(&[
             "apply",

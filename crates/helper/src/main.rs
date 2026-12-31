@@ -28,7 +28,7 @@ mod linux {
     use std::os::unix::net::UnixStream;
     use std::path::Path;
 
-    use helper::inspect::{self, PENDING_DIR};
+    use helper::inspect;
     use helper::kind::Kind;
     use helper::reader::{self, List};
     use helper::runner;
@@ -142,8 +142,8 @@ mod linux {
                 delay,
             } => signed_input(input)
                 .and_then(|input| write::cancel(target, *step, words, plan_id, *delay, &input)),
-            Command::Confirm { plan_id } => write::confirm(target, plan_id),
-            Command::Reverse { plan_id } => write::reverse(target, plan_id),
+            Command::Confirm { kind, plan_id } => write::confirm(target, *kind, plan_id),
+            Command::Reverse { kind, plan_id } => write::reverse(target, *kind, plan_id),
             Command::Undo { kind, plan_id } => write::undo(target, *kind, plan_id),
             Command::LoadTables => write::load_tables(target),
             Command::LoadRuleset { file } => write::load_ruleset(target, file.as_deref()),
@@ -269,7 +269,6 @@ mod linux {
             Some((&"ask", words)) => {
                 let front = Front {
                     sockets: Path::new(way_in::SOCKET_DIR),
-                    pending: Path::new(PENDING_DIR),
                     hello: way_in::HELLO_WAIT,
                     answer: way_in::ANSWER_WAIT,
                 };

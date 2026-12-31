@@ -24,7 +24,10 @@
 //! executor writes both to the helper's standard input, which checks them before any change
 //! ("Approver-signed plans" of docs/designs/check_library.md). A `cancel` request carries the same
 //! fields and runs `seawall-helper apply cancel`, which uses up the block and changes nothing else.
-//! `confirm` and `reverse` send no input.
+//! `confirm` and `reverse` send no input. Their requests name the kind of the fix, which goes to the
+//! target as a word and back to the gateway in the `ok` answer. The helper sends the call only to the
+//! service of this kind. A request without a kind, from a gateway of an earlier version, is refused
+//! with `kind_missing` before any connection.
 //!
 //! On the target, the forced command of the key passes the words to a service behind a socket. When its
 //! answer was cut, the helper exits 4 (`protocol::EXIT_UNKNOWN`), and the result is `no_result`, as
@@ -44,6 +47,7 @@ use gateway::read::{self, Attempts, Output, ReadError, RunError};
 use gateway::scope::{self, Target};
 use nix::unistd::User;
 use protocol::args::valid_plan_id;
+use protocol::kind::Kind;
 use protocol::steps::StepType;
 use protocol::sums::{HelperSums, SumMatch};
 use russh::keys::PrivateKey;
@@ -73,6 +77,10 @@ const SESSION_INACTIVITY: Duration = MODE_TIMEOUT;
 /// The most bytes of the standard input of `apply` and `cancel`, the block and the signature
 /// together: the helper reads no more.
 const MAX_INPUT: usize = 8192;
+
+/// The `detail` of `kind_missing`. The change of the plan can still be on the target.
+const KIND_MISSING: &str = "the request names no kind of fix: update the gateway and the executor to \
+                            one version, then reverse the plan";
 
 /// The executor operations of the design.
 const OPERATIONS: [&str; 4] = ["apply", "cancel", "confirm", "reverse"];
@@ -201,6 +209,8 @@ struct Request {
     op: &'static str,
     target: String,
     plan_id: String,
+    /// For `confirm` and `reverse`: the kind of the fix.
+    kind: Option<Kind>,
     /// For `apply` and `cancel`: the step type and its words.
     step: Option<(StepType, Vec<String>)>,
     /// For `apply` and `cancel`: the guard delay in seconds.
@@ -222,6 +232,7 @@ impl Request {
             "cancel" => vec!["apply".to_string(), "cancel".to_string()],
             op => vec![op.to_string()],
         };
+        words.extend(self.kind.map(|kind| kind.name().to_string()));
         if let Some((step, params)) = &self.step {
             words.push(step.name().to_string());
             words.extend(params.iter().cloned());
@@ -244,7 +255,8 @@ fn string<'a>(object: &'a Map<String, Value>, name: &str) -> Result<&'a str, &'s
 
 /// Checks one request line. The reasons come in this order: `line_too_long`,
 /// `malformed_request` (not a JSON object, or `op` not a string), `unknown_operation`, then
-/// `malformed_request` for a missing field or a field of the wrong form. An `apply` and
+/// `malformed_request` for a missing field or a field of the wrong form. A `confirm` and a `reverse`
+/// without the field `kind` get `kind_missing`, after the checks of `target` and `plan_id`. An `apply` and
 /// a `cancel` need `block` and `signature`, strings that are not empty and hold at most
 /// [`MAX_INPUT`] bytes together, with the line feed that ends the signature.
 fn parse_request(line: &Line) -> Result<Request, &'static str> {
@@ -270,11 +282,15 @@ fn parse_request(line: &Line) -> Result<Request, &'static str> {
         op,
         target,
         plan_id: plan_id.to_string(),
+        kind: None,
         step: None,
         guard_delay: None,
         input: None,
     };
     if !request.carries_block() {
+        let kind = object.get("kind").ok_or("kind_missing")?;
+        let kind = kind.as_str().and_then(Kind::from_name);
+        request.kind = Some(kind.ok_or("malformed_request")?);
         return Ok(request);
     }
     let step = string(object, "step")?;
@@ -530,7 +546,7 @@ fn run(config: &Config, request: &Request) -> Result<Value, Failure> {
     // without waiting for it.
     runtime.shutdown_background();
     let installed = result?;
-    Ok(json!({
+    let mut response = json!({
         "ok": true,
         "error": null,
         "detail": null,
@@ -539,7 +555,11 @@ fn run(config: &Config, request: &Request) -> Result<Value, Failure> {
         "plan_id": request.plan_id,
         "host_key": scope::fingerprint(&target.host_key),
         "helper_checksum": installed,
-    }))
+    });
+    if let Some(kind) = request.kind {
+        response["kind"] = json!(kind.name());
+    }
+    Ok(response)
 }
 
 /// Answers one request line and logs one line for it, with no key material.
@@ -548,7 +568,8 @@ fn answer(config: &Config, line: &Line) -> Value {
         Ok(request) => request,
         Err(reason) => {
             eprintln!("seawall-executord: request refused: {reason}");
-            return Failure::new(reason, None).response();
+            let detail = (reason == "kind_missing").then(|| KIND_MISSING.to_string());
+            return Failure::new(reason, detail).response();
         }
     };
     let result = run(config, &request);
@@ -559,8 +580,10 @@ fn answer(config: &Config, line: &Line) -> Value {
             None => failure.reason.to_string(),
         },
     };
+    let kind = request.kind.map_or("", Kind::name);
+    let blank = if kind.is_empty() { "" } else { " " };
     eprintln!(
-        "seawall-executord: {} target {:?} plan {}: {outcome}",
+        "seawall-executord: {}{blank}{kind} target {:?} plan {}: {outcome}",
         request.op, request.target, request.plan_id
     );
     result.unwrap_or_else(|failure| failure.response())
@@ -851,9 +874,11 @@ mod tests {
         .unwrap();
         assert_eq!(without.input.as_deref(), Some(b"b\ns\n".as_slice()));
         assert_eq!(
-            parse(r#"{"op":"confirm","target":"w","plan_id":"p1","block":"b","signature":"s"}"#)
-                .unwrap()
-                .input,
+            parse(
+                r#"{"op":"confirm","target":"w","plan_id":"p1","kind":"ssh","block":"b","signature":"s"}"#
+            )
+            .unwrap()
+            .input,
             None
         );
         let base = r#""op":"apply","target":"w","plan_id":"p1","step":"ssh_disable_password_login","params":[],"guard_delay":null"#;
@@ -884,11 +909,13 @@ mod tests {
 
     #[test]
     fn each_operation_and_its_command() {
-        let confirm = parse(r#"{"op":"confirm","target":"web-1","plan_id":"p1"}"#).unwrap();
-        assert_eq!(confirm.command(), "confirm p1");
+        let confirm =
+            parse(r#"{"op":"confirm","target":"web-1","plan_id":"p1","kind":"ssh"}"#).unwrap();
+        assert_eq!(confirm.command(), "confirm ssh p1");
         assert_eq!(confirm.target, "web-1");
-        let reverse = parse(r#"{"op":"reverse","target":"web-1","plan_id":"p1"}"#).unwrap();
-        assert_eq!(reverse.command(), "reverse p1");
+        let reverse =
+            parse(r#"{"op":"reverse","target":"web-1","plan_id":"p1","kind":"firewall"}"#).unwrap();
+        assert_eq!(reverse.command(), "reverse firewall p1");
         let cases = [
             (
                 "ssh_disable_password_login",
@@ -958,6 +985,17 @@ mod tests {
             parse(r#"{"op":"confirm","target":1,"plan_id":"p1"}"#),
             Err("malformed_request")
         );
+        // A gateway of an earlier version names no kind.
+        for (kind, reason) in [
+            ("", "kind_missing"),
+            (r#","kind":"disk""#, "malformed_request"),
+            (r#","kind":1"#, "malformed_request"),
+        ] {
+            for op in ["confirm", "reverse"] {
+                let request = format!(r#"{{"op":"{op}","target":"a","plan_id":"p1"{kind}}}"#);
+                assert_eq!(parse(&request), Err(reason), "{request}");
+            }
+        }
         assert_eq!(
             parse_request(&Line::Complete(vec![0xff, b'{'])),
             Err("malformed_request")
@@ -1024,7 +1062,7 @@ mod tests {
     fn word_forms_at_their_edges() {
         let plan = |p: &str| {
             parse(&format!(
-                r#"{{"op":"confirm","target":"a","plan_id":"{p}"}}"#
+                r#"{{"op":"confirm","target":"a","plan_id":"{p}","kind":"ssh"}}"#
             ))
             .is_ok()
         };
@@ -1153,7 +1191,8 @@ mod tests {
         // Closes each connection as soon as it opens, so no command can run.
         thread::spawn(move || listener.incoming().for_each(drop));
         let key = PrivateKey::random(&mut rand::rng(), russh::keys::Algorithm::Ed25519).unwrap();
-        let request = parse(r#"{"op":"confirm","target":"a","plan_id":"p1"}"#).unwrap();
+        let request =
+            parse(r#"{"op":"confirm","target":"a","plan_id":"p1","kind":"ssh"}"#).unwrap();
         let limit = Duration::from_secs(1);
         let start = Instant::now();
         let failure = tokio::runtime::Builder::new_current_thread()

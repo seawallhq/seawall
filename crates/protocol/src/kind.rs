@@ -2,9 +2,12 @@
 //! in one kind cannot change what another kind puts back. The services of the SSH fix and of the
 //! firewall fix can write only the folder of their own kind. The account fix still runs with every right
 //! of root, so there this limits a fault of the code and not a helper that somebody took over.
+//!
+//! A `confirm` and a `reverse` name the kind from the gateway through the executor to the helper, so
+//! that only the service of this kind answers. Nobody looks the kind up on the target.
 
-use protocol::recipe::{PlanId, UndoTimer};
-use protocol::steps::StepType;
+use crate::recipe::{PlanId, UndoTimer};
+use crate::steps::StepType;
 
 /// A kind of fix.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -21,14 +24,24 @@ impl Kind {
     /// Every kind.
     pub const ALL: [Self; 3] = [Self::Ssh, Self::Account, Self::Firewall];
 
-    /// The name of the kind's folder, in the state folder and in the folder of the names of the
-    /// waiting plans.
-    pub const fn folder(self) -> &'static str {
+    /// The word for the kind in a call.
+    pub const fn name(self) -> &'static str {
         match self {
             Self::Ssh => "ssh",
             Self::Account => "account",
             Self::Firewall => "firewall",
         }
+    }
+
+    /// The name of the kind's folder, in the state folder and in the folder of the names of the
+    /// waiting plans.
+    pub const fn folder(self) -> &'static str {
+        self.name()
+    }
+
+    /// The kind with this name.
+    pub fn from_name(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|kind| kind.name() == name)
     }
 
     /// The undo timer of a plan of the kind.
@@ -68,9 +81,8 @@ impl Kind {
 
 #[cfg(test)]
 mod tests {
-    use protocol::steps::IMPLEMENTED_STEPS;
-
     use super::*;
+    use crate::steps::IMPLEMENTED_STEPS;
 
     /// A step type that joins `IMPLEMENTED_STEPS` needs a kind, and only then.
     #[test]
@@ -82,7 +94,7 @@ mod tests {
                 "{step:?}"
             );
         }
-        let folders = Kind::ALL.map(Kind::folder);
-        assert_eq!(folders, ["ssh", "account", "firewall"]);
+        let names = Kind::ALL.map(Kind::name);
+        assert_eq!(names, ["ssh", "account", "firewall"]);
     }
 }

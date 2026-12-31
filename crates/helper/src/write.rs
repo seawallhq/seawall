@@ -838,8 +838,8 @@ pub fn apply(
 enum Ending {
     Confirm,
     Reverse,
-    /// The [`undo`] of a fix of this kind.
-    Undo(Kind),
+    /// The [`undo`] that a timer started.
+    Undo,
 }
 
 /// What `confirm`, `reverse` and `undo` hold after their first checks.
@@ -862,15 +862,18 @@ fn no_applied_step(plan_id: &str) -> String {
 }
 
 /// The shell's `write_mode_plan` after the argument checks: tells the timer's own reverse, enters
-/// the write mode, takes the first lock and looks for the saved state in each kind.
+/// the write mode, takes the first lock and looks for the saved state in each kind, or in `only` when the
+/// call names a kind. Every call over a socket names one, and so does `undo`. Then the folders of the other
+/// kinds decide nothing, and nothing in them changes.
 ///
 /// A plan with no saved state exits 1. A `reverse` then also clears the name that a run which was
 /// cut off left for `pending`, or says why the name stays ([`Saved::clear_stale_name`]). With no
 /// state folder there is no lock, so nothing is created and every name stays. `confirm` clears
-/// nothing. `undo` is a `reverse` of one kind alone, the only one that its service can write.
+/// nothing.
 fn write_mode_plan<'a>(
     target: &'a dyn Target,
     ending: Ending,
+    only: Option<Kind>,
     plan_id: &'a str,
 ) -> Result<WriteMode<'a>, Failure> {
     if plan_id == SIGNED_DIR {
@@ -878,10 +881,10 @@ fn write_mode_plan<'a>(
     }
     let id = plan_of(plan_id)?;
     let reverse = ending != Ending::Confirm;
-    let mut timer_run = matches!(ending, Ending::Undo(_));
-    let plans = || match ending {
-        Ending::Undo(kind) => vec![Plan::new(target, kind, &id)],
-        Ending::Confirm | Ending::Reverse => Plan::of_each_kind(target, &id).into(),
+    let mut timer_run = ending == Ending::Undo;
+    let plans = || match only {
+        Some(kind) => vec![Plan::new(target, kind, &id)],
+        None => Plan::of_each_kind(target, &id).into(),
     };
     // The reverse that the timer of an account fix starts runs in the control group of its transient
     // service. The timer of the other two starts `undo`, which needs no such look. A
@@ -1016,7 +1019,7 @@ fn saved_step(plan: &Plan<'_>) -> Result<Step, String> {
     Ok(step)
 }
 
-/// `confirm <plan id>`: stops the reverse timer and its service. The saved state stays, so that
+/// `confirm [<kind>] <plan id>`: stops the reverse timer and its service. The saved state stays, so that
 /// a later reverse can restore it.
 ///
 /// For `firewall_restrict_port`, it first writes the table file ([`Recipe::keep`]), then the mark
@@ -1039,9 +1042,9 @@ fn saved_step(plan: &Plan<'_>) -> Result<Step, String> {
 /// after the key of that approver is gone from the approvers file, `confirm` exits 1, also for a plan whose
 /// `reverse` failed. A timer that is loaded then undoes the fix. Without one, such as after a `confirm` that
 /// was cut off behind the stop of the timer, only a `reverse` does. The reason names both cases.
-pub fn confirm(target: &dyn Target, plan_id: &str) -> Result<(), Failure> {
-    let mode = write_mode_plan(target, Ending::Confirm, plan_id)?;
-    // One timer guards both, and nothing tells which of the two it was made for.
+pub fn confirm(target: &dyn Target, kind: Option<Kind>, plan_id: &str) -> Result<(), Failure> {
+    let mode = write_mode_plan(target, Ending::Confirm, kind, plan_id)?;
+    // Without a kind, nothing tells which of the two the person means.
     let [plan] = mode.plans.as_slice() else {
         return quit(
             EXIT_CHANGED,
@@ -1160,24 +1163,25 @@ fn keep_and_stop_timer(plan: &Plan<'_>, step: &Step) -> Result<(), Failure> {
         .or_else(|why| quit(EXIT_CHANGED, why))
 }
 
-/// `reverse <plan id>`: restores the prior state from the saved state, stops the timer and its service,
+/// `reverse [<kind>] <plan id>`: restores the prior state from the saved state, stops the timer and its service,
 /// then removes the saved state. So a run that is cut off, by the time limit of its service or a kill,
 /// leaves the timer that the plan still had, or the restored state. A plan with no timer keeps its
 /// saved state, and a second `reverse` restores it. When the timer of an account fix runs this,
 /// the reason goes to the journal of `seawall-reverse-<plan id>.service`.
 ///
-/// When a plan id has a saved state in two kinds, each one is reversed, and a failure of one does not
+/// With a kind, only the plan of this kind is reversed. Without one, when a plan id has a saved state in
+/// two kinds, each one is reversed, and a failure of one does not
 /// stop the other. The run then gives every reason and the highest exit code, and [`EXIT_CHANGED`]
 /// when one kind was reversed, because the target is no longer as before.
-pub fn reverse(target: &dyn Target, plan_id: &str) -> Result<(), Failure> {
-    take_back(write_mode_plan(target, Ending::Reverse, plan_id)?)
+pub fn reverse(target: &dyn Target, kind: Option<Kind>, plan_id: &str) -> Result<(), Failure> {
+    take_back(write_mode_plan(target, Ending::Reverse, kind, plan_id)?)
 }
 
 /// `undo ssh <plan id>` or `undo firewall <plan id>`: the [`reverse`] of a fix of this kind that its undo
 /// timer starts, in the service `seawall-undo-<kind>@<plan id>.service`, whose journal gets the reason.
 /// Nothing starts it again, so it waits for the locks with no limit. It never stops its own service.
 pub fn undo(target: &dyn Target, kind: Kind, plan_id: &str) -> Result<(), Failure> {
-    take_back(write_mode_plan(target, Ending::Undo(kind), plan_id)?)
+    take_back(write_mode_plan(target, Ending::Undo, Some(kind), plan_id)?)
 }
 
 /// Reverses each plan of the mode.
@@ -2401,6 +2405,16 @@ mod tests {
     }
 
     const TIMER_CGROUP: &str = "0::/system.slice/seawall-reverse-p1.service\n";
+
+    /// The call without a kind, as root by hand.
+    fn confirm(target: &dyn Target, plan_id: &str) -> Result<(), Failure> {
+        super::confirm(target, None, plan_id)
+    }
+
+    /// The call without a kind, as root by hand and by the timer of an account fix.
+    fn reverse(target: &dyn Target, plan_id: &str) -> Result<(), Failure> {
+        super::reverse(target, None, plan_id)
+    }
 
     fn undo_firewall(target: &dyn Target, plan_id: &str) -> Result<(), Failure> {
         undo(target, Kind::Firewall, plan_id)
@@ -8170,6 +8184,25 @@ mod tests {
         );
         assert_eq!(result, fail(2, &reasons));
         assert_eq!(fake.listed(), [Kind::Ssh, Kind::Account]);
+    }
+
+    /// The fault: a call that names a kind confirms or reverses the plan of another one. The service of the
+    /// account fix sees the folders of every kind.
+    #[test]
+    fn a_call_that_names_a_kind_sees_no_other() {
+        for named in Kind::ALL {
+            for there in Kind::ALL.into_iter().filter(|kind| *kind != named) {
+                let fake = undo_machine(undo_name(there), true);
+                let before = machine(&fake);
+                let none = fail(1, "no applied step for p1");
+                let why = format!("{named:?} {there:?}");
+                assert_eq!(super::confirm(&fake, Some(named), P), none, "{why}");
+                assert_eq!(super::reverse(&fake, Some(named), P), none, "{why}");
+                assert_eq!(machine(&fake), before, "{why}");
+                assert!(guard_stays(&fake), "{why}");
+                assert_eq!(fake.listed(), [there], "{why}");
+            }
+        }
     }
 
     /// The account of the firewall fix can put any entry into the folders of its kind. An SSH or account

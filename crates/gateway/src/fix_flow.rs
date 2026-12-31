@@ -45,6 +45,7 @@ use gateway::approvers::Signer;
 use gateway::config::Settings;
 use gateway::limits::EXECUTOR_SECONDS;
 use protocol::args::valid_table_id;
+use protocol::kind::Kind as FixKind;
 use protocol::names;
 use protocol::plan_block::{Finding, PlanBlock, PlanError, format_utc};
 use protocol::recipe::checksum_of;
@@ -1182,9 +1183,35 @@ impl Lines<'_, '_> {
     }
 }
 
-/// The executor request `op`, `confirm` or `reverse`, for a plan.
+/// The fields that every executor request for a plan has.
 fn request(op: &str, plan: &Plan) -> Value {
     json!({ "op": op, "target": plan.target, "plan_id": plan.id })
+}
+
+/// Sends `confirm` or `reverse`, the `op`, for a plan. The request names the kind of the fix, which the
+/// step of the plan gives, and the target runs the call only in the service of this kind.
+///
+/// An `ok` counts only when it names the same kind. Every other `ok` becomes the error `kind_mismatch`,
+/// which [`effect`] counts as unknown. An executor of an earlier version ignores the kind and runs the
+/// call, and its `ok` names none.
+fn end_plan(executor: &mut dyn Executor, op: &str, plan: &Plan) -> Reply {
+    let kind = FixKind::of(plan.step).map(FixKind::name);
+    let mut request = request(op, plan);
+    request["kind"] = json!(kind);
+    let reply = executor.send(&request);
+    let answered = match &reply {
+        Reply::Response(value) if value.get("ok") == Some(&Value::Bool(true)) => value.get("kind"),
+        _ => return reply,
+    };
+    if kind.is_some() && answered.and_then(Value::as_str) == kind {
+        return reply;
+    }
+    Reply::Response(json!({
+        "ok": false,
+        "error": "kind_mismatch",
+        "detail": "the executor answered for no kind of fix or for another one: update the gateway and \
+                   the executor to one version, then reverse the plan",
+    }))
 }
 
 /// The executor's `apply` request for a plan, with its block and the approver's signature,
@@ -1464,7 +1491,7 @@ pub fn approve(
                 let health = stopped(health, &mut lines);
                 return approve_response(lines, plan, PlanState::Unknown, health, &Value::Null);
             }
-            let confirm = executor.send(&request("confirm", plan));
+            let confirm = end_plan(executor, "confirm", plan);
             if effect(&confirm) != Effect::Done {
                 // The timer on the target can still reverse the step.
                 state = State::Unknown;
@@ -1536,7 +1563,7 @@ fn run_reverse(
         outputs: plan.json(),
         state: None,
     });
-    let reply = executor.send(&request("reverse", plan));
+    let reply = end_plan(executor, "reverse", plan);
     let effect = match effect(&reply) {
         Effect::NotChanged if timer_armed => Effect::Unknown,
         effect => effect,
@@ -1650,7 +1677,7 @@ mod tests {
     }
 
     /// An executor that keeps every request and answers from a queue for each operation, or
-    /// `ok` when the queue is empty.
+    /// `ok` with the kind of the request when the queue is empty.
     #[derive(Default)]
     struct FakeExecutor {
         sent: Vec<Value>,
@@ -1678,7 +1705,10 @@ mod tests {
             self.replies
                 .get_mut(&op)
                 .and_then(VecDeque::pop_front)
-                .unwrap_or_else(ok)
+                .unwrap_or_else(|| {
+                    let kind = request.get("kind");
+                    Reply::Response(json!({ "ok": true, "error": null, "kind": kind }))
+                })
         }
     }
 
@@ -2214,7 +2244,7 @@ mod tests {
         assert_eq!(approved["block_sha256"].as_str().unwrap().len(), 64);
         assert_eq!(
             executor.sent[1],
-            json!({ "op": "confirm", "target": "web-1", "plan_id": "p1" })
+            json!({ "op": "confirm", "target": "web-1", "plan_id": "p1", "kind": "firewall" })
         );
         assert_eq!(
             health.ran,
@@ -2287,6 +2317,33 @@ mod tests {
         );
     }
 
+    /// The fault: an `ok` for a fix of another kind, or of an executor that names no kind, counts, so
+    /// the gateway shows a fix as applied or reversed that nobody confirmed or reversed.
+    #[test]
+    fn an_ok_for_another_kind_ends_no_plan() {
+        let other = Reply::Response(json!({ "ok": true, "error": null, "kind": "account" }));
+        for answer in [ok(), other] {
+            for op in ["confirm", "reverse"] {
+                let plan = password_plan("p1");
+                let mut executor = FakeExecutor::default().answer(op, answer.clone());
+                let mut record = Record::new(None);
+                let response = if op == "confirm" {
+                    let table = table_with(&plan);
+                    let mut health = FakeHealth::default();
+                    run_approve(&table, &plan, &mut executor, &mut health, &mut record)
+                } else {
+                    let table = Table::default();
+                    table.restore(plan, PlanState::Applied);
+                    run_reverse(&table, "p1", &mut executor, &mut record)
+                };
+                assert_eq!(response["state"], "unknown", "{op} {answer:?}");
+                let last = record.lines.last().unwrap();
+                assert_eq!(last.state, Some(State::Unknown), "{op}");
+                assert_eq!(last.outputs[op]["error"], "kind_mismatch", "{op}");
+            }
+        }
+    }
+
     #[test]
     fn a_failed_health_check_reverses() {
         let plan = plan_of("management-port-public", Some("8080"), "web-1", "p1");
@@ -2301,7 +2358,7 @@ mod tests {
         assert_eq!(executor.ops(), ["apply", "reverse"]);
         assert_eq!(
             executor.sent[1],
-            json!({ "op": "reverse", "target": "web-1", "plan_id": "p1" })
+            json!({ "op": "reverse", "target": "web-1", "plan_id": "p1", "kind": "firewall" })
         );
         // The first failed check stops the checks after it.
         assert_eq!(health.ran, [HealthSpec::SshReconnect]);

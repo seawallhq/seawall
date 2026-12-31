@@ -371,8 +371,8 @@ impl Case {
             let result = match phase {
                 "apply" => apply_old(&fake, self.step, &self.args, self.guard()),
                 "confirm" if self.guard().is_none() => continue,
-                "confirm" => confirm(&fake, P),
-                _ => reverse(&fake, P),
+                "confirm" => confirm(&fake, None, P),
+                _ => reverse(&fake, None, P),
             };
             assert_eq!(result, Ok(()), "{self:?}: {phase}");
             side.calls.extend(self.entries(&fake, phase));

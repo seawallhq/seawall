@@ -510,7 +510,7 @@ fn setup(replies: HashMap<String, Reply>) -> (SshServer, Executor) {
     (server, executor)
 }
 
-const CONFIRM: &str = r#"{"op":"confirm","target":"web-1","plan_id":"p1"}"#;
+const CONFIRM: &str = r#"{"op":"confirm","target":"web-1","plan_id":"p1","kind":"ssh"}"#;
 
 #[test]
 fn a_connection_from_another_user_is_refused() {
@@ -586,7 +586,8 @@ fn refusals_before_any_connection() {
         "malformed_request",
     );
     refused(&client.send(CONFIRM), "not_in_scope");
-    let response = client.send(r#"{"op":"reverse","target":"web-1","plan_id":"p1"}"#);
+    let response =
+        client.send(r#"{"op":"reverse","target":"web-1","plan_id":"p1","kind":"firewall"}"#);
     refused(&response, "not_in_scope");
     assert_eq!(response["detail"], Value::Null);
 }
@@ -682,10 +683,10 @@ fn apply_confirm_and_reverse_run_the_gate_then_the_mode() {
             cancel_of(&apply_request("p3", "account_lock", &["guest"], None)),
             "apply cancel account_lock guest p3",
         ),
-        (CONFIRM.to_string(), "confirm p1"),
+        (CONFIRM.to_string(), "confirm ssh p1"),
         (
-            r#"{"op":"reverse","target":"web-1","plan_id":"p1"}"#.to_string(),
-            "reverse p1",
+            r#"{"op":"reverse","target":"web-1","plan_id":"p1","kind":"firewall"}"#.to_string(),
+            "reverse firewall p1",
         ),
     ];
     let pin = server
@@ -702,6 +703,11 @@ fn apply_confirm_and_reverse_run_the_gate_then_the_mode() {
             _ => command.split(' ').next().unwrap(),
         };
         assert_eq!(response["op"], op);
+        let kind = match op {
+            "confirm" | "reverse" => Value::from(command.split(' ').nth(1)),
+            _ => Value::Null,
+        };
+        assert_eq!(response["kind"], kind);
         assert_eq!(response["target"], "web-1");
         assert_eq!(response["host_key"], pin.as_str());
         assert_eq!(response["helper_checksum"], helper_checksum().as_str());
@@ -724,10 +730,10 @@ fn a_connection_reset_before_the_host_key_is_tried_again_and_each_command_runs_o
     let (server, executor) = setup(HashMap::new());
     let mut client = executor.connect();
     for (request, command) in [
-        (CONFIRM, "confirm p1"),
+        (CONFIRM, "confirm ssh p1"),
         (
-            r#"{"op":"reverse","target":"web-1","plan_id":"p1"}"#,
-            "reverse p1",
+            r#"{"op":"reverse","target":"web-1","plan_id":"p1","kind":"firewall"}"#,
+            "reverse firewall p1",
         ),
     ] {
         server.reset_next(2);
@@ -772,7 +778,7 @@ fn a_mode_failure_after_resets_counts_the_attempts_to_connect() {
         stdout: String::new(),
         stderr: String::new(),
     };
-    let (server, executor) = setup(HashMap::from([("confirm p1".to_string(), reply)]));
+    let (server, executor) = setup(HashMap::from([("confirm ssh p1".to_string(), reply)]));
     server.reset_next(2);
     let response = executor.connect().send(CONFIRM);
     refused(&response, "no_result");
@@ -780,7 +786,7 @@ fn a_mode_failure_after_resets_counts_the_attempts_to_connect() {
         response["detail"], "no exit status, after 3 attempts to connect",
         "{response}"
     );
-    assert_eq!(server.take_commands(), [GATE, "confirm p1"]);
+    assert_eq!(server.take_commands(), [GATE, "confirm ssh p1"]);
 }
 
 #[test]
@@ -834,7 +840,7 @@ fn the_aarch64_line_passes_the_gate() {
     let key = random_key();
     let arm = helper_checksum_of(Arch::Aarch64);
     let mut replies = HashMap::new();
-    replies.insert("confirm p1".to_string(), Reply::value(""));
+    replies.insert("confirm ssh p1".to_string(), Reply::value(""));
     let server = SshServer::start(&key, Reply::value(&arm), replies);
     let executor = Executor::start(
         &user_name(),
@@ -844,7 +850,7 @@ fn the_aarch64_line_passes_the_gate() {
     let response = executor.connect().send(CONFIRM);
     assert_eq!(response["ok"], true, "{response}");
     assert_eq!(response["helper_checksum"], arm.as_str());
-    assert_eq!(server.take_commands(), [GATE, "confirm p1"]);
+    assert_eq!(server.take_commands(), [GATE, "confirm ssh p1"]);
 }
 
 #[test]
@@ -919,19 +925,19 @@ fn a_gate_exit_1_is_cannot_read_and_runs_no_mode() {
 fn mode_exits_map_to_reasons() {
     let replies = HashMap::from([
         (
-            "confirm p1".to_string(),
+            "confirm ssh p1".to_string(),
             Reply::exit(1, "seawall-helper: no applied step for p1\n"),
         ),
         (
-            "confirm p2".to_string(),
+            "confirm ssh p2".to_string(),
             Reply::exit(2, "seawall-helper: cannot stop the timer\n"),
         ),
         (
-            "confirm p3".to_string(),
+            "confirm ssh p3".to_string(),
             Reply::exit(64, "seawall-helper: refused\n"),
         ),
         (
-            "confirm p4".to_string(),
+            "confirm ssh p4".to_string(),
             Reply {
                 exit: None,
                 stdout: String::new(),
@@ -956,14 +962,14 @@ fn mode_exits_map_to_reasons() {
         ("p4", "no_result", "no exit status"),
     ] {
         let response = client.send(&format!(
-            r#"{{"op":"confirm","target":"web-1","plan_id":"{plan}"}}"#
+            r#"{{"op":"confirm","target":"web-1","plan_id":"{plan}","kind":"ssh"}}"#
         ));
         refused(&response, reason);
         assert_eq!(response["detail"], detail, "{response}");
         assert_eq!(response["helper_checksum"], helper_checksum().as_str());
         assert_eq!(
             server.take_commands(),
-            [GATE.to_string(), format!("confirm {plan}")]
+            [GATE.to_string(), format!("confirm ssh {plan}")]
         );
     }
 }

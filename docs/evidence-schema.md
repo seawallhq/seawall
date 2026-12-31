@@ -498,12 +498,16 @@ The readers do not check `outputs`, so they accept any reason, as in version 1. 
 
 ### Executor answers
 
-An `outcome` line of a fix holds the executor's answer in `outputs.apply`, `outputs.confirm` or `outputs.reverse`. When the gateway got no answer, it writes `{"ok":false,"error":"<error>","detail":"<text>"}` there itself, with one of the two errors below. An answer with the error `auth_refused` comes from the executor: the target refused its sign-in, so no command ran there.
+An `outcome` line of a fix holds the executor's answer in `outputs.apply`, `outputs.confirm` or `outputs.reverse`. When the gateway got no answer, it writes `{"ok":false,"error":"<error>","detail":"<text>"}` there itself, with one of the first two errors below. It writes `kind_mismatch` in the same form in place of an `ok` that does not count. An answer with the error `auth_refused` comes from the executor: the target refused its sign-in, so no command ran there.
 
 | `error` | When | What it says of the target |
 | --- | --- | --- |
 | `executor_unreachable` | The gateway got no connection to the executor. For a `confirm` or a `reverse`, it waits up to 180 seconds while the executor's queue of waiting connections is full | Nothing was sent, so this request changed nothing |
 | `executor_no_response` | The gateway had a connection, and no whole answer came within 180 seconds, the connection was lost, or the answer had another form | The executor can still finish the request. The `state` is `unknown` for a confirm or a reverse. For an apply, "Recovered outcome lines" gives it |
+| `kind_mismatch` | The executor answered `ok` to a `confirm` or a `reverse`, and the answer did not name the kind of the plan's fix. The gateway and the executor then have different versions | The call can have run: a confirmed fix stays with no timer, and a reversed one is undone. The `state` is `unknown` |
+| `kind_missing` | The executor's own answer to a `confirm` or a `reverse` that names no kind of fix. The gateway then has an earlier version | The executor did not connect to the target, so this request changed nothing. The `state` is `unknown` |
+
+After `kind_mismatch` or `kind_missing`, update the gateway and the executor to one version. Then reverse the plan.
 
 After `executor_unreachable`, the `state` is `failed` for an apply and `unknown` for a confirm. For a reverse it is `failed`, or `unknown` when the guard timer is still armed or the plan was `unknown` before.
 

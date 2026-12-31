@@ -2868,11 +2868,11 @@ The gateway maps each executor response to an outcome state:
 
 | Executor response | Outcome state | The target |
 | --- | --- | --- |
-| `ok` | `applied` for an apply, `reversed` for a reverse | Changed as asked |
+| `ok`. For a confirm and a reverse, it must also name the kind of the plan's fix | `applied` for an apply and a confirm, `reversed` for a reverse | Changed as asked |
 | No connection to the executor socket | `failed` | As before the request |
 | A refusal before the mode such as `busy`, `mode_failed` or `helper_refused` | `failed` for a reverse. For an apply, `failed` or `unknown`, as the settlement finds | As before the request, but a copy of the `apply` can still run when the state is `unknown` |
 | A lost connection, a timeout after the request, or a response of another form | `unknown` for a reverse. For an apply, `failed` or `unknown`, as the settlement finds | As before the request for `failed`, else not known |
-| `mode_failed_changed`, `plan_in_use`, `no_result` or any other reason | `unknown` | Not known |
+| `mode_failed_changed`, `plan_in_use`, `no_result`, `kind_mismatch` or any other reason | `unknown` | Not known |
 
 `plan_in_use` means that the helper's `apply` exited 3: another run of the helper held the plan id or its nonce.
 That run can apply the step, for example a copy of the same signed block that a compromised executor sent.
@@ -2884,6 +2884,11 @@ The block is used then, so the settlement gives `failed`, and the target is as b
 
 When the gateway cannot reach the executor, the response under `apply`, `confirm` or `reverse` is `{"ok":false,"error":"executor_unreachable","detail":"<text>"}`.
 When no response of the right form comes back, it is `{"ok":false,"error":"executor_no_response","detail":"<text>"}`.
+When an `ok` to a `confirm` or a `reverse` does not name the kind of the plan's fix, it is `{"ok":false,"error":"kind_mismatch","detail":"<text>"}`.
+The gateway and the executor then have different versions, and the call can have run on the target.
+Ask the person to update both to one version.
+Then send `fix_reverse`.
+When the reverse changes nothing, the plan stays `unknown`, and `fix_settle` settles it.
 One limit of 180 seconds covers the whole call, from the connect to the last byte of the response.
 For `apply`, the gateway tries the connection once.
 For `confirm` and `reverse`, it tries again every 250 milliseconds while the executor's queue of waiting connections is full, until the limit.

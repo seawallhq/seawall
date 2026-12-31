@@ -3490,6 +3490,7 @@ fn ok_answer(request: &Value) -> Value {
         "op": request["op"],
         "target": request["target"],
         "plan_id": request["plan_id"],
+        "kind": request["kind"],
     })
 }
 

@@ -1843,7 +1843,7 @@ mod linux {
             &format!("inspect account_state {LOCKED}"),
         )
         .await;
-        let reverse = format!("reverse {plan_id}");
+        let reverse = format!("reverse account {plan_id}");
         let reversed = session.call(&reverse, None).await.and_then(|out| {
             check_done(out.exit, &out.stdout, &out.stderr)
                 .map_err(|e| format!("{}: {reverse:?}: {e}", session.what))
@@ -2233,7 +2233,7 @@ mod linux {
             }
             Err(_) => Ok(()),
         };
-        let reverse = format!("reverse {plan_id}");
+        let reverse = format!("reverse account {plan_id}");
         let sent = session.call(&reverse, None).await;
         let after_reverse = match &sent {
             Ok(_) => Some(snapshot(agent, &machine.name).await),
