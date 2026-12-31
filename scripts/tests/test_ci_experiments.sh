@@ -37,6 +37,12 @@ same "checkouts without the token" "$(count 'persist-credentials: false')" "$(co
 while IFS= read -r line; do
   grep -qxF -- "$line" <<<"$ci" || fail "ci.yml does not have the action or the pin '$line'"
 done < <(grep -E '^ +(- )?(uses|version|RUSTUP_VERSION|RUSTUP_SHA256): ' <<<"$flow")
+# sccache takes these variables into the key of each Rust crate, so another set of them misses the whole cache.
+keys() { grep -E '^ +CARGO_[A-Z0-9_]+: ' | sed 's/^ *//' | sort -u; }
+same "the variables CARGO_* of ci.yml" "$(keys <<<"$flow")" "$(keys <<<"$ci")"
+# The experiments A and B have their results, so a push starts only the job build.
+same "jobs that are off" "$(grep -B2 -x '    if: false' <<<"$flow" | head -n 1)" "  machines:"
+same "the number of jobs that are off" "$(count '^    if: ')" 1
 # Each step has a limit, and a job has more time than its steps, so that the table still comes.
 awk '
   function done() { if (job != "" && (steps != limits || sum >= limit)) { print job ": " steps " steps, " limits " limits, " sum " of " limit " minutes"; bad = 1 } }

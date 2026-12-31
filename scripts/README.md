@@ -39,11 +39,11 @@ The workflow `.github/workflows/ci-experiments.yml` and the folder [experiments/
 | B | What `nft monitor` of each release shows during reloads in one step and during a planted reload in two steps | [experiments/monitor.py](experiments/monitor.py), which `machines.py` runs on a machine | No false gap, no missed gap, and no loss of lines without a sign |
 | C | The build of all test programs after a small change of `crates/protocol` | [experiments/build.py](experiments/build.py) | With one test program for each crate, at most 90 seconds and at least 25 seconds less than now |
 
-The workflow starts only on a push to the branch `trial/ci-experiments`. It is no gate. It has `contents: read` only and no secrets, and it only reads the compile cache. Four jobs run A and B, one for each release, and one job runs C.
+The workflow starts only on a push to the branch `trial/ci-experiments`. It is no gate. It has `contents: read` only and no secrets, and it only reads the compile cache. One job runs C. The four jobs of A and B, one for each release, are off, because both passed on all releases on 2026-12-31. To run them again, remove `if: false` from the job `machines`.
 
 To run the experiments:
 
-1.  For the comparison in C, set `ONE_PROGRAM_BRANCH` in the workflow to the branch with one test program for each crate. Push that branch too. While the value is empty, C measures the present programs only.
+1.  For the comparison in C, `ONE_PROGRAM_BRANCH` in the workflow names the branch with one test program for each crate. Push that branch first. When the value is empty, C measures the present programs only.
 2.  Push the commit to the branch `trial/ci-experiments`.
 3.  Read the table in the summary of each job. [experiments/table.py](experiments/table.py) writes it.
 

@@ -25,7 +25,7 @@ BURST = 2000
 BUILD_LIMIT = 90
 SAVED_LIMIT = 25
 BUILDS = 2
-# A test build asks for about 270 crates and 24 of them are of the workspace, so a cache without those is not warm.
+# A test build asks for 222 crates and about 24 of them are of the workspace, so a cache without those is not warm.
 WARM = 0.95
 
 

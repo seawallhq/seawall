@@ -17,6 +17,9 @@
 # cache of ci.yml, which it only reads. ONE_PROGRAM_BRANCH names the branch in which each crate has one test program.
 # While it is empty, the job measures the checked-out commit only.
 #
+# The jobs "machines" are off (if: false), because A and B passed on all four releases on 2026-12-31. A push runs "build"
+# only. Remove the line to run them again.
+#
 # Each job writes one table to its summary (scripts/experiments/table.py). A result over its limit is "dropped" and does
 # not fail the job. A row that was not measured does.
 name: ci-experiments
@@ -38,11 +41,13 @@ defaults:
 
 env:
   # The branch of experiment C with one test program for each crate, such as trial/one-program. Empty: no comparison.
-  ONE_PROGRAM_BRANCH: ""
+  ONE_PROGRAM_BRANCH: trial/r2-onebin
 
 jobs:
   machines:
     name: machines (${{ matrix.release }})
+    # A and B have their results, see above.
+    if: false
     # The runner of integration.yml, with its QEMU.
     runs-on: ubuntu-26.04
     timeout-minutes: 55
@@ -101,6 +106,11 @@ jobs:
     runs-on: ubuntu-26.04
     timeout-minutes: 45
     env:
+      # sccache takes each variable that starts with CARGO_ into the key of a Rust crate. So this job needs every such
+      # variable of the job parts of ci.yml with the same value, also these two, which nothing here uses. Without them,
+      # each crate misses the cache.
+      CARGO_DENY_VERSION: 0.22.3
+      CARGO_DENY_SHA256: f035cdae94653ba549241b4ef9e442b35649e9f7f5c1ee462381571763a9ff8c
       # The rustup pin of the job parts of ci.yml.
       RUSTUP_VERSION: 1.29.3
       RUSTUP_SHA256: b1c8cb14e30889e7e2999e6b69e62d9e9b9ffc0f4df8180564d306d9680e6c55
