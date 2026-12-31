@@ -1,7 +1,7 @@
 //! The case `check-service`: what the check service, its three readers and the root service of the reads
 //! give and can do on a real machine, and what the services of the firewall fix and of the SSH fix can do.
 //! Its four parts are the values, which are those of the helper as root, the refusals, the calls that
-//! the helper refuses to the programs of an SSH fix, and an attack program in the place of the helper. The
+//! the helper refuses to the programs of an SSH fix or a firewall fix, and an attack program in the place of the helper. The
 //! scripts that run on a machine are in `check_service/`. The checks of their output are portable, with unit tests. The case
 //! is Linux only, as the range is.
 
@@ -22,8 +22,8 @@ pub const CALL_SCRIPT: &str = include_str!("check_service/call.pl");
 pub const REFUSALS_SCRIPT: &str = include_str!("check_service/refusals.sh");
 /// The services with a limit that is missing or a right too many.
 pub const SANDBOX_SCRIPT: &str = include_str!("check_service/sandbox.sh");
-/// The calls that reach another process or make one wait, in the place of a program that the SSH fix or its
-/// undo starts.
+/// The calls that reach another process or make one wait, in the place of a program that the SSH fix, the
+/// firewall fix or the undo of one starts.
 pub const REACH_SCRIPT: &str = include_str!("check_service/reach.sh");
 pub const REACH_PROGRAM: &str = include_str!("check_service/reach.pl");
 /// The attack program, and the scripts that put it into each service and call it there.
@@ -305,17 +305,19 @@ undo-ssh: the state is gone
 /// What [`REACH_SCRIPT`] prints. A call that the first line refuses, or one of the others allows, has its name
 /// at the end of the line.
 pub const REACH: &str = "\
+firewall-fix refused 95 allowed 0
+firewall-undo refused 95 allowed 0
 fix /home is read-only
 fix /root is read-only
 fix /run/sshd is empty and read-only
 fix /srv/seawall_range is read-only
-fix refused 69 allowed 0
-outside refused 0 allowed 69
+fix refused 95 allowed 0
+outside refused 0 allowed 95
 undo /home is read-only
 undo /root is read-only
 undo /run/sshd is empty and read-only
 undo /srv/seawall_range is read-only
-undo refused 69 allowed 0
+undo refused 95 allowed 0
 ";
 
 /// The names of the services in the order of the columns of [`ATTACKS`].
@@ -540,15 +542,7 @@ pub const ATTACKS: [(&str, [&str; 7]); 43] = [
     ),
     (
         "Send a signal to a firewall fix that runs",
-        [
-            "no",
-            "no",
-            "no",
-            "no",
-            "yes",
-            "yes, and it has the same rights",
-            "no",
-        ],
+        ["no", "no", "no", "no", "yes", "no", "no"],
     ),
 ];
 
@@ -905,6 +899,55 @@ mod tests {
         ] {
             assert!(scan(bad).is_err(), "{bad:?}");
         }
+    }
+
+    /// The fault: a script stops a unit or removes a folder that a plant made, such as the firewall of a clean
+    /// machine or the files of the planted web server.
+    #[test]
+    fn no_script_takes_a_unit_or_a_folder_of_the_plants() {
+        let in_name = |c: char| c.is_ascii_alphanumeric() || "-_./@".contains(c);
+        // A comment can name what the script leaves alone.
+        let words = |text: &'static str| {
+            let lines = text.lines().filter(|line| !line.starts_with('#'));
+            lines.flat_map(move |line| line.split(move |c| !in_name(c)))
+        };
+        let plants = include_str!("../../../range/plants.toml");
+        for script in [REFUSALS_SCRIPT, REACH_SCRIPT, ATTACK_SCRIPT, BACK_SCRIPT] {
+            for word in words(script).filter(|word| word.contains("seawall-range")) {
+                let unit = format!("{}.service", word.trim_end_matches(".service"));
+                let below = format!("{word}/");
+                let taken = |planted: &&str| {
+                    let name = planted.rsplit('/').next();
+                    let path = word.starts_with('/') && *planted == word;
+                    path || planted.starts_with(&below) || name == Some(unit.as_str())
+                };
+                assert_eq!(words(plants).find(taken), None, "{word}");
+            }
+        }
+    }
+
+    /// The fault: `reach.sh` goes on while an undo still has its name, so the next reverse of the plan id
+    /// goes to the service of the other kind.
+    #[test]
+    fn the_wait_for_an_undo_ends_after_its_name_is_gone() {
+        let (_, rest) = REACH_SCRIPT.split_once("\ngone() {\n").unwrap();
+        let (body, _) = rest.split_once("\n}\n").unwrap();
+        let dir = std::env::temp_dir().join(format!("seawall-gone-{}", std::process::id()));
+        let name = dir.join("seawall-pending/ssh/p1");
+        std::fs::create_dir_all(name.parent().unwrap()).unwrap();
+        std::fs::write(&name, "").unwrap();
+        let body = body.replace("/var/lib", dir.to_str().unwrap());
+        let script =
+            format!("plan=p1\nsleep() {{ rm \"$0\"; }}\ngone() {{\n{body}\n}}\ngone ssh undo");
+        let out = std::process::Command::new("/bin/sh")
+            .args(["-c", &script])
+            .arg(&name)
+            .output()
+            .unwrap();
+        let left = name.exists();
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(out.status.success(), "{out:?}");
+        assert!(!left, "gone ended before the name was gone");
     }
 
     /// The fault: a fact without a comparison, or a planted file whose value nothing reads.

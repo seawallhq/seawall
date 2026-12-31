@@ -300,28 +300,51 @@ pub fn ssh_reader_gives(path: &str) -> bool {
         || name.is_some_and(|name| is_plain_name(name) && name.ends_with(".conf"))
 }
 
-/// Declares a closed table of a step type, a plain list of its entries. Each entry needs a doc
-/// comment before it, which says the worst that the entry can do on a machine that it does not fit.
-/// An entry without one does not compile. The comment is not in the table at run time.
+/// A closed table of a step type: its entries, and the worst effect of each at the same place.
+pub(crate) struct Table {
+    /// The entries, each the words of the step with one space between them.
+    pub(crate) names: &'static [&'static str],
+    effects: &'static [&'static str],
+}
+
+impl Table {
+    /// The worst that the entry can do on a machine that it does not fit. `None` for no entry.
+    pub(crate) fn worst_effect(&self, entry: &str) -> Option<&'static str> {
+        let at = self.names.iter().position(|name| *name == entry)?;
+        self.effects.get(at).copied()
+    }
+}
+
+/// Declares a closed table of a step type: the public list of its entries, and the [`Table`] that
+/// also has their worst effects. Each entry needs a doc comment before it, which says the worst that
+/// the entry can do on a machine that it does not fit. An entry without one does not compile.
+///
+/// The fix card prints the comment as it is, its lines joined. So write one sentence of plain words,
+/// at most 25, without Markdown.
 macro_rules! table {
     (
         $(#[doc = $about:literal])+
-        $name:ident:
+        $name:ident, $table:ident:
         $($(#[doc = $effect:literal])+ $entry:literal,)+
     ) => {
         $(#[doc = $about])+
         pub const $name: &[&str] = &[$($entry),+];
+
+        pub(crate) const $table: Table = Table {
+            names: $name,
+            effects: &[$(concat!($($effect),+).trim_ascii()),+],
+        };
     };
 }
 
 table! {
     /// The settings that `sshd_set` writes, table `sshd_settings`.
-    SSHD_SETTINGS:
+    SSHD_SETTINGS, SSHD_SETTINGS_TABLE:
     /// Tunnels through this server stop, so a person or program that reaches another service
     /// through SSH loses it.
     "allowtcpforwarding-no",
-    /// A program that reads the output of an SSH login gets the text of `/etc/issue.net` too, and
-    /// can fail on it.
+    /// A program that reads the output of an SSH login gets the text of /etc/issue.net too, and can
+    /// fail on it.
     "banner-issue-net",
     /// A client that has none of the FIPS-approved ciphers, such as one that offers only ChaCha20,
     /// can no longer connect.
@@ -339,7 +362,7 @@ table! {
     "gssapiauthentication-no",
     /// A program that logs in because the server trusts its machine can no longer log in.
     "hostbasedauthentication-no",
-    /// A host-based login that depends on a user's `.rhosts` or `.shosts` file stops working.
+    /// A host-based login that depends on a user's .rhosts or .shosts file stops working.
     "ignorerhosts-yes",
     /// A client that has none of the FIPS-approved key exchanges, such as one that offers only
     /// Curve25519, can no longer connect.
@@ -368,14 +391,14 @@ table! {
     "maxstartups-10-30-60",
     /// A person or program that logs in to an account with an empty password can no longer log in.
     "permitemptypasswords-no",
-    /// A person or program that logs in as root can no longer log in, and a server with no other
-    /// administrator account has no administrator over SSH.
+    /// A person or program can no longer log in as root, so a server with no other administrator
+    /// account has no administrator over SSH.
     "permitrootlogin-no",
-    /// A login that takes variables from `~/.ssh/environment` or from its key's options runs
-    /// without them, so its program can fail.
+    /// A login that takes variables from ~/.ssh/environment or from its key's options runs without
+    /// them, so its program can fail.
     "permituserenvironment-no",
-    /// On a server that refuses key logins on purpose, every key in an `authorized_keys` file can
-    /// log in again.
+    /// On a server that refuses key logins on purpose, every key in an authorized_keys file can log
+    /// in again.
     "pubkeyauthentication-yes",
     /// The PAM account and session rules apply to each SSH login, so a wrong rule there refuses
     /// every login.
@@ -390,18 +413,17 @@ table! {
 table! {
     /// The kernel settings that `sysctl_set` writes, table `sysctl_settings`: the key, then its
     /// value.
-    SYSCTL_SETTINGS:
-    /// A program that opens another user's named pipe in a sticky folder such as `/tmp` with the
+    SYSCTL_SETTINGS, SYSCTL_SETTINGS_TABLE:
+    /// A program that opens another user's named pipe in a sticky folder such as /tmp with the
     /// create flag fails.
     "fs.protected_fifos-1",
     /// A program that hard-links files that its user neither owns nor can write, such as a backup
     /// tool, fails.
     "fs.protected_hardlinks-1",
-    /// A program that opens another user's file in a sticky folder such as `/tmp` with the create
+    /// A program that opens another user's file in a sticky folder such as /tmp with the create
     /// flag fails.
     "fs.protected_regular-2",
-    /// A program that follows another user's symbolic link in a sticky folder such as `/tmp`
-    /// fails.
+    /// A program that follows another user's symbolic link in a sticky folder such as /tmp fails.
     "fs.protected_symlinks-1",
     /// A setuid program that crashes leaves no core dump, so its fault is harder to find.
     "fs.suid_dumpable-0",
@@ -411,8 +433,8 @@ table! {
     "kernel.kptr_restrict-1",
     /// An old program that needs fixed memory addresses can crash.
     "kernel.randomize_va_space-2",
-    /// At the console of a hung machine, the SysRq key only syncs, remounts read-only and reboots,
-    /// so a person cannot use it to end a process or show the kernel's state.
+    /// On a hung machine, the SysRq key only syncs, remounts read-only and reboots, so a person
+    /// cannot end a process with it.
     "kernel.sysrq-176",
     /// A program that loads BPF programs without privileges stops working.
     "kernel.unprivileged_bpf_disabled-2",
@@ -491,18 +513,18 @@ table! {
 table! {
     /// The settings that `config_set` writes, table `config_settings`. An entry is two words: the
     /// configuration file, then the key with its value.
-    CONFIG_SETTINGS:
+    CONFIG_SETTINGS, CONFIG_SETTINGS_TABLE:
     /// Each audit log file grows to 32 MB, so the kept files can fill a small log disk.
     "auditd max_log_file-32",
-    /// No audit log is ever deleted, so the logs fill the disk, and `auditd` can then stop logging
-    /// or halt the machine as its disk-full action says.
+    /// No audit log is ever deleted, so the logs fill the disk, and auditd can then stop logging or
+    /// halt the machine.
     "auditd max_log_file_action-keep_logs",
     /// A program that crashes leaves no processed core dump, so its fault is harder to find.
     "coredump ProcessSizeMax-0",
     /// No core dump is stored, so a crash that happens once cannot be examined later.
     "coredump Storage-none",
-    /// The name of an unknown user goes into the system log, so a password that a person types as
-    /// the user name can be read there.
+    /// The system log gets the name of an unknown user, so a password typed as the user name can be
+    /// read there.
     "faillock audit",
     /// A person who mistypes 5 times is locked out, and an attacker can lock an account by failing
     /// its logins on purpose.
@@ -521,7 +543,7 @@ table! {
     /// Each journal entry goes to syslog too, so the logs take about twice the space and can fill
     /// a small disk.
     "journald ForwardToSyslog-yes",
-    /// The journal is written to disk, so it takes space in `/var` and wears a small flash disk.
+    /// The journal is written to disk, so it takes space in /var and wears a small flash disk.
     "journald Storage-persistent",
     /// A program that a user runs leaves no core dump when it crashes, so its fault is harder to
     /// find.
@@ -538,16 +560,16 @@ table! {
     /// A user of an account made later cannot replace a password on the day it was set, also when
     /// it leaked.
     "login_defs PASS_MIN_DAYS-1",
-    /// An account made later prints a warning at each login in the last 7 days of its password,
-    /// which a program that reads the login's output can fail on.
+    /// An account made later prints a warning in the last 7 days of its password, and a program
+    /// that reads the login's output can fail.
     "login_defs PASS_WARN_AGE-7",
     /// New files are closed to other users, so a service that reads the files of another account,
     /// such as a web server, fails on them.
     "login_defs UMASK-027",
     /// A new password that holds a dictionary word is refused, so a script that sets one fails.
     "pwquality dictcheck-1",
-    /// A new password that shares too much with the old one is refused, so a user who changes only
-    /// a few characters cannot renew an expired password.
+    /// A new password too like the old one is refused, so a user who changes only a few characters
+    /// cannot renew an expired password.
     "pwquality difok-8",
     /// Root cannot set a weak password either, so a script that sets a simple first password
     /// fails.
@@ -558,7 +580,7 @@ table! {
     /// A new password with more than 3 equal characters in a row is refused, so a generator that
     /// allows them fails at times.
     "pwquality maxrepeat-3",
-    /// A new password with a sequence longer than 3 characters, such as `1234`, is refused, so a
+    /// A new password with a sequence longer than 3 characters, such as 1234, is refused, so a
     /// script that sets one fails.
     "pwquality maxsequence-3",
     /// A new password without all 4 character classes is refused, a long passphrase of plain words
@@ -576,44 +598,42 @@ table! {
 
 table! {
     /// The settings that `sudo_default_set` writes, table `sudo_settings`.
-    SUDO_SETTINGS:
-    /// Each `sudo` command adds to a log file of its own, which fills the disk when nothing
-    /// rotates it.
+    SUDO_SETTINGS, SUDO_SETTINGS_TABLE:
+    /// Each sudo command adds to a log file of its own, which fills the disk when nothing rotates
+    /// it.
     "logfile",
-    /// A long script that runs `sudo` again after 15 minutes waits for a password that nobody
-    /// types.
+    /// A long script that runs sudo again after 15 minutes waits for a password that nobody types.
     "timestamp_timeout-15",
-    /// A program that a script starts through `sudo` in the background can end when `sudo` ends.
+    /// A program that a script starts through sudo in the background can end when sudo ends.
     "use_pty",
 }
 
 table! {
     /// The files and folders that `file_restrict` narrows, table `paths`.
-    PATHS:
-    /// A log reader or an intrusion blocker outside the groups `adm` and `root` can no longer read
-    /// the login log.
+    PATHS, PATHS_TABLE:
+    /// A log reader or an intrusion blocker outside the groups adm and root can no longer read the
+    /// login log.
     "auth_log",
     /// A tool that reads the cloud-init log as an ordinary user, such as one that waits for the
     /// first boot, fails.
     "cloud_init_log",
     /// A program that reads the list of cron users as an ordinary user can no longer read it.
     "cron_allow",
-    /// A user or monitoring program that lists `/etc/cron.d` without root can no longer see its
-    /// jobs.
+    /// A user or monitoring program that lists /etc/cron.d without root can no longer see its jobs.
     "cron_d",
-    /// A user or monitoring program that lists `/etc/cron.daily` without root can no longer see or
+    /// A user or monitoring program that lists /etc/cron.daily without root can no longer see or
     /// start its scripts.
     "cron_daily",
-    /// A user or monitoring program that lists `/etc/cron.hourly` without root can no longer see
-    /// or start its scripts.
+    /// A user or monitoring program that lists /etc/cron.hourly without root can no longer see or
+    /// start its scripts.
     "cron_hourly",
-    /// A user or monitoring program that lists `/etc/cron.monthly` without root can no longer see
-    /// or start its scripts.
+    /// A user or monitoring program that lists /etc/cron.monthly without root can no longer see or
+    /// start its scripts.
     "cron_monthly",
-    /// A user or monitoring program that lists `/etc/cron.weekly` without root can no longer see
-    /// or start its scripts.
+    /// A user or monitoring program that lists /etc/cron.weekly without root can no longer see or
+    /// start its scripts.
     "cron_weekly",
-    /// A user or monitoring program that reads `/etc/crontab` without root can no longer read it.
+    /// A user or monitoring program that reads /etc/crontab without root can no longer read it.
     "crontab",
     /// A program that changes the group list as another user than root can no longer add or remove
     /// members.
@@ -623,9 +643,9 @@ table! {
     /// A tool that reads the boot menu without root, such as one that shows the next kernel,
     /// fails.
     "grub_cfg",
-    /// A program that reads group passwords outside the group `shadow` can no longer check them.
+    /// A program that reads group passwords outside the group shadow can no longer check them.
     "gshadow",
-    /// A backup program outside the group `shadow` can no longer copy the backup of the group
+    /// A backup program outside the group shadow can no longer copy the backup of the group
     /// passwords.
     "gshadow_backup",
     /// A program that writes the machine's address into the local login banner as another user
@@ -647,10 +667,10 @@ table! {
     "passwd",
     /// A program that writes the backup of the account list as another user than root fails.
     "passwd_backup",
-    /// A service outside the group `shadow` that checks passwords against the file itself refuses
+    /// A service outside the group shadow that checks passwords against the file itself refuses
     /// every login.
     "shadow",
-    /// A backup program outside the group `shadow` can no longer copy the backup of the password
+    /// A backup program outside the group shadow can no longer copy the backup of the password
     /// hashes.
     "shadow_backup",
     /// A program that adds a login shell to the list as another user than root fails.
@@ -661,10 +681,10 @@ table! {
     /// A tool that reads or writes the sudo rules without root fails, so it no longer keeps them
     /// up to date.
     "sudoers",
-    /// A log shipper outside the groups `adm` and `root` can no longer read the system log.
+    /// A log shipper outside the groups adm and root can no longer read the system log.
     "syslog_file",
-    /// A service that makes its log file in `/var/log` under its own account can no longer do so,
-    /// and can fail to start.
+    /// A service that makes its log file in /var/log under its own account can no longer do so, and
+    /// can fail to start.
     "var_log",
     /// A log shipper that reads the audit folder as an ordinary user no longer reaches its files.
     "var_log_audit",
@@ -672,8 +692,8 @@ table! {
 
 table! {
     /// The sets of files and folders that `glob_restrict` narrows, table `globs`.
-    GLOBS:
-    /// A program that reads `at.allow` or `at.deny` as an ordinary user can no longer read them.
+    GLOBS, GLOBS_TABLE:
+    /// A program that reads at.allow or at.deny as an ordinary user can no longer read them.
     "at_files",
     /// A tool that reads or writes the audit settings without root fails.
     "audit_conf",
@@ -681,17 +701,17 @@ table! {
     "audit_logs",
     /// A user who replaces an audit tool without root can no longer do so.
     "audit_tools",
-    /// A group that installs programs into a system program folder without root, such as `staff`
-    /// in `/usr/local/bin`, can no longer do so.
+    /// A group that installs programs into a system program folder without root, such as staff in
+    /// /usr/local/bin, can no longer do so.
     "bin_dirs",
     /// A program that writes to the journal folders as another user than root can no longer do so.
     "journal_dirs",
-    /// A log reader outside the group `systemd-journal` can no longer read the journal files.
+    /// A log reader outside the group systemd-journal can no longer read the journal files.
     "journal_files",
     /// A group that installs libraries into a system library folder without root can no longer do
     /// so.
     "lib_dirs",
-    /// A program that reads or writes the login records outside the group `utmp` can fail, so its
+    /// A program that reads or writes the login records outside the group utmp can fail, so its
     /// logins are missing from them.
     "login_records",
     /// A service that shares the SSH server's host keys and does not run as root can no longer
@@ -711,7 +731,7 @@ table! {
 
 table! {
     /// The kernel modules that `kmod_disable` blocks, table `modules`.
-    MODULES:
+    MODULES, MODULES_TABLE:
     /// Every Bluetooth device of the machine stops working.
     "bluetooth",
     /// An old device image or initial RAM disk in the cramfs format can no longer be mounted.
@@ -749,13 +769,13 @@ table! {
 table! {
     /// The services that `service_disable` stops and masks, table `units_disable`. An entry is a name
     /// of its own that stands for one or more units.
-    UNITS_DISABLE:
+    UNITS_DISABLE, UNITS_DISABLE_TABLE:
     /// A program that crashes makes no crash report, so its fault is harder to find.
     "apport",
     /// Network folders that mount on first use, such as home folders, are no longer there.
     "autofs",
-    /// Machines that find this server by its `.local` name, and printers found the same way, are
-    /// no longer found.
+    /// Machines that find this server by its .local name, and printers found the same way, are no
+    /// longer found.
     "avahi",
     /// Every Bluetooth device that is paired with the machine loses its connection.
     "bluetooth",
@@ -817,11 +837,11 @@ table! {
 table! {
     /// The services that `service_enable` turns on, table `units_enable`. An entry is a name of its own
     /// that stands for a unit.
-    UNITS_ENABLE:
+    UNITS_ENABLE, UNITS_ENABLE_TABLE:
     /// The daily check reads every watched file, so it can slow a server with slow disks.
     "aide-timer",
-    /// Audit logs take disk space, and when the disk is full, `auditd` can stop logging or halt
-    /// the machine as its settings say.
+    /// Audit logs take disk space, and when the disk is full, auditd can stop logging or halt the
+    /// machine as its settings say.
     "auditd",
     /// Jobs that a person stopped by stopping the scheduler run again, such as a backup that
     /// overwrites a newer one.
@@ -837,7 +857,7 @@ table! {
 
 table! {
     /// The rule sets that `audit_rules_add` loads, table `audit_rulesets`.
-    AUDIT_RULESETS:
+    AUDIT_RULESETS, AUDIT_RULESETS_TABLE:
     /// A program that often tries files it may not open floods the audit log, which slows it and
     /// fills the disk.
     "access",
@@ -870,14 +890,14 @@ table! {
     "perm-mod",
     /// A script that calls the ACL or label tools for many files adds a record for each call.
     "perm-tools",
-    /// A script that calls `sudo` or another privileged command in a loop adds a record for each
+    /// A script that calls sudo or another privileged command in a loop adds a record for each
     /// call.
     "priv-standard",
     /// Each session adds records of the session files, so a server with many short sessions fills
     /// the audit log faster.
     "session",
-    /// Each `sudo` command that writes the sudo log adds a record too, so a script that uses
-    /// `sudo` often fills the audit log.
+    /// Each sudo command that writes the sudo log adds a record too, so a script that uses sudo
+    /// often fills the audit log.
     "sudo-log",
     /// A configuration tool that rewrites the sudo rules at each run adds records each time.
     "sudoers",
@@ -892,49 +912,49 @@ table! {
     /// The mount options that `mount_option_add` adds, table `mounts`. An entry is two words: the mount
     /// point, then the option. A pair that is not here is refused, such as `var noexec`, which stops the
     /// scripts of package installs.
-    MOUNTS:
-    /// A program that makes a device file in `/dev/shm` can no longer use it.
+    MOUNTS, MOUNTS_TABLE:
+    /// A program that makes a device file in /dev/shm can no longer use it.
     "dev_shm nodev",
     /// A program that maps code from shared memory, such as some databases and language runtimes,
     /// fails.
     "dev_shm noexec",
-    /// A setuid program that is started from `/dev/shm` runs without its rights.
+    /// A setuid program that is started from /dev/shm runs without its rights.
     "dev_shm nosuid",
     /// A device file in a home folder, such as one in a user's chroot, no longer works.
     "home nodev",
     /// A setuid program in a home folder runs without its rights, so a tool that a user installed
     /// there can fail.
     "home nosuid",
-    /// A build tool that makes a system image with device files in `/tmp` fails.
+    /// A build tool that makes a system image with device files in /tmp fails.
     "tmp nodev",
-    /// A package install or an installer that runs a script from `/tmp` fails, sometimes weeks
-    /// later at the next upgrade.
+    /// A package install or an installer that runs a script from /tmp fails, sometimes weeks later
+    /// at the next upgrade.
     "tmp noexec",
-    /// A setuid program that is unpacked in `/tmp` and started there runs without its rights.
+    /// A setuid program that is unpacked in /tmp and started there runs without its rights.
     "tmp nosuid",
-    /// A chroot or container below `/var` that has its own device files can no longer use them.
+    /// A chroot or container below /var that has its own device files can no longer use them.
     "var nodev",
-    /// A setuid program in a chroot or container below `/var`, such as `sudo` in it, runs without
-    /// its rights.
+    /// A setuid program in a chroot or container below /var, such as sudo in it, runs without its
+    /// rights.
     "var nosuid",
-    /// A service whose chroot keeps a device file below `/var/log` can no longer use it.
+    /// A service whose chroot keeps a device file below /var/log can no longer use it.
     "var_log nodev",
-    /// A script that a person keeps and starts in `/var/log` no longer starts.
+    /// A script that a person keeps and starts in /var/log no longer starts.
     "var_log noexec",
-    /// A setuid program that is kept below `/var/log` runs without its rights.
+    /// A setuid program that is kept below /var/log runs without its rights.
     "var_log nosuid",
-    /// A device file below `/var/log/audit` no longer works.
+    /// A device file below /var/log/audit no longer works.
     "var_log_audit nodev",
-    /// A script that a person keeps and starts in `/var/log/audit` no longer starts.
+    /// A script that a person keeps and starts in /var/log/audit no longer starts.
     "var_log_audit noexec",
-    /// A setuid program that is kept below `/var/log/audit` runs without its rights.
+    /// A setuid program that is kept below /var/log/audit runs without its rights.
     "var_log_audit nosuid",
-    /// A build tool that makes a system image with device files in `/var/tmp` fails.
+    /// A build tool that makes a system image with device files in /var/tmp fails.
     "var_tmp nodev",
-    /// A build or an installer that runs a program from `/var/tmp`, such as an initial RAM disk
+    /// A build or an installer that runs a program from /var/tmp, such as an initial RAM disk
     /// builder, fails.
     "var_tmp noexec",
-    /// A setuid program that is unpacked in `/var/tmp` and started there runs without its rights.
+    /// A setuid program that is unpacked in /var/tmp and started there runs without its rights.
     "var_tmp nosuid",
 }
 

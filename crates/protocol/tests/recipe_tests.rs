@@ -788,24 +788,32 @@ fn a_recipe_reloads_the_ssh_unit_of_its_family() {
 
 #[test]
 fn the_rights_and_the_worst_effect() {
-    for (recipe, step, folders, capabilities) in [
+    for (recipe, step, words, folders, capabilities) in [
         (
             ssh(),
             StepType::SshDisablePasswordLogin,
+            &[][..],
             &["/etc/ssh/sshd_config.d"][..],
             &["CAP_BLOCK_SUSPEND"][..],
         ),
-        (account(), StepType::AccountLock, &["/etc"], &["CAP_CHOWN"]),
+        (
+            account(),
+            StepType::AccountLock,
+            &["guest"],
+            &["/etc"],
+            &["CAP_CHOWN"],
+        ),
         (
             firewall("22", "10.0.0.1"),
             StepType::FirewallRestrictPort,
+            &["22", "10.0.0.1"],
             &["/etc/seawall-target/nftables"],
             &["CAP_NET_ADMIN"],
         ),
     ] {
         assert_eq!(recipe.rights.folders, folders);
         assert_eq!(recipe.rights.capabilities, capabilities);
-        assert_eq!(recipe.worst_effect, step.worst_effect());
+        assert_eq!(Some(recipe.worst_effect), step.worst_effect(words));
     }
     // Who controls one of these two fixes has the whole machine, so the text must say so.
     for recipe in [ssh(), account()] {

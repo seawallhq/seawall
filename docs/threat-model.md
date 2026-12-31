@@ -1,6 +1,6 @@
 # Threat model
 
-This page is for the operator who installs Seawall. It says what the tool protects, from whom, where its trust boundaries are, and which limits it has. Four design sections are the source: [Threat model](designs/seawall.md#threat-model) of the tool, [Threat model](designs/domain_assessment.md#threat-model) of domain assessment, [Threat model](designs/check_library_advisories.md#threat-model) of the security data, and [Threat model](designs/copies.md#threat-model) of copies of servers. This page covers only the parts that are built, except the section [Copies of servers](#copies-of-servers). When this page and a design disagree, this page is wrong.
+This page is for the operator who installs Seawall. It says what the tool protects, from whom, where its trust boundaries are, and which limits it has. Five design sections are the source: [Threat model](designs/seawall.md#threat-model) of the tool, [Threat model](designs/check_library.md#threat-model) of the check library, [Threat model](designs/domain_assessment.md#threat-model) of domain assessment, [Threat model](designs/check_library_advisories.md#threat-model) of the security data, and [Threat model](designs/copies.md#threat-model) of copies of servers. This page covers only the parts that are built, except the section [Copies of servers](#copies-of-servers). When this page and a design disagree, this page is wrong.
 
 ## What the tool protects, and from whom
 
@@ -12,14 +12,14 @@ It does not protect a target from attackers who already have other access to it.
 
 ## If a part is compromised
 
-The table restates the first three designs.
+The table restates the first four designs.
 
 | If this is compromised | The attacker can | The attacker cannot |
 | --- | --- | --- |
 | The operator's account | View findings and create plans. Have an `unknown` plan settled, which can use up its signed plan and free the server. Add draft check files, and fill the disk with them. Hold its own 4 connections to the gateway and its own place for a `stop`. With five more operator accounts, hold all places of the operators | Take the places of the approvers. Approve a plan or a check file, or withdraw one, unless the account is also an approver. Apply or reverse a step by settling a plan |
 | A user of the machine without a role | Connect to the gateway socket and get refusals. Make the gateway write at most 5 short record lines in a minute, together with all other users without a role. Hold the 8 places of the users without a role. With many user ids, keep out an operator or an approver whom the gateway has not seen with a role | Run an operation. Take the places of operators and approvers whom the gateway has seen. Put text of a request into the record. Fill the disk with record lines faster than about 3.2 MB a day |
 | An approver's account, without the approver's key | Approve a `human-only` check file, also one that never reports a finding. Withdraw an approved one. Reverse a fix and clear a stop. Read the record and the drafts, when the account is also in `seawall-operators` | Approve a plan, which needs the key. Change a target through a check file. An approved file can only report, and it does not run yet |
-| The gateway service | Read facts from targets. Build the plan blocks that approvers sign. Send a plan that an approver signed to the executor. Stop writing the record. Write a false line, such as the approval of a check file that no approver approved | Apply a plan that no approver signed, or change a signed one, because it holds no approver key. Run anything on a target except the helper's modes. Rewrite the record before the last fingerprint stored off the machine |
+| The gateway service | Read every fact of the helper from the targets. Examples about accounts are their names, shells and password ages, the members of groups, the PAM rules, and the sudo rules without the arguments of the commands. Other examples are the installed packages, the package sources, the services, the listening ports, the values of settings, and the modes and owners of files. A scan also gives the paths of the files that it finds, such as setuid files. Leave paths out of a scan. Copy its read key and, when it is there, the probe key. With the read key, read the facts from another machine until a person removes the key on each target. Build the plan blocks that approvers sign. Send a plan that an approver signed to the executor. Stop writing the record. Write a false line, such as the approval of a check file that no approver approved | Apply a plan that no approver signed, or change a signed one, because it holds no approver key. Run anything on a target except the helper's modes. Read a password hash or a private key of a target through the helper, because no fact prints one. Rewrite the record before the last fingerprint stored off the machine |
 | The executor service | Apply a plan that an approver signed, once, before its `not-after` time. Confirm or reverse an applied plan | Apply an unsigned or altered plan, replay a signed one, or use it on another target. Run arbitrary commands on a target |
 | The lookup service `seawall-lookupd` | Return false DNS answers, false names from certificates and false owners of addresses. Send DNS queries and other traffic to public addresses | Read a key or the record, or write a record line. Send traffic to a private address itself: the systemd unit denies the reserved address blocks. Ask a daemon with a socket under `/run` to do it, such as systemd-resolved: the unit hides `/run`. "The lookup socket" below gives the limit |
 | The package shelf `seawall-copy-fetch` | Put false packages and a false report on a shelf. APT refuses them, because it checks the signed lists again. Offer an old package with a real signature, which APT accepts. Tell a public address the packages of a request. Fill the disk under `/var/lib/seawall-copy-fetch` | Read a key or the record. Change another folder. Send traffic to a private address, or ask a daemon with a socket under `/run` to do it |
@@ -152,8 +152,8 @@ The way in has these limits:
     A flaw in the helper there can still give root. The SSH fix and the account fix stay as strong as root.
 
     Only root can connect to the guard of the SSH fix. Only the firewall fix, its undo and root can connect to the other one. Each guard takes only a few calls about the undo timer of its kind. The guard of the SSH fix also reloads the SSH server.
-*   The service of the SSH fix takes the lock of the helper before it reads the request. While another run holds the lock, a cancel of a signed SSH plan waits too. So does a request that the service refuses. Each waits at most 60 seconds.
-*   A client that connects to the service of the SSH fix and sends nothing holds the lock for at most 10 seconds. Only root and `seawall-write` can connect. An undo that waits goes before the next such client, so such clients delay it by at most one of these waits.
+*   The service of the SSH fix takes the lock of the helper before it reads the request. The service of the firewall fix takes that lock and the lock of the firewall tables. While another run holds one of them, a cancel of a signed plan of that kind waits too. So does a request that the service refuses. Each waits at most 60 seconds.
+*   A client that connects to the service of the SSH fix and sends nothing holds the lock for at most 10 seconds. With the service of the firewall fix, such a client holds both locks for at most 5 seconds. Only root and `seawall-write` can connect. An undo or a load of the tables that waits goes before the next such client. So such clients delay it by at most one of these waits.
 *   Somebody who steals the write key can ask `confirm` and `reverse` for a plan id that they know. They cannot apply a step: `apply` still needs a plan that an approver signed. With the read key, they can read every fact that Seawall reads.
 *   `account_lock` has no guard from the tool, so no timer reverses it when a connection breaks. The saved state stays, and `reverse` undoes it.
 *   A connection can break after a service got the whole call. The service still runs it to its end. The tool then gets no result, and counts the call as unknown and never as done.
@@ -217,7 +217,7 @@ The paths in the table are those of Debian and Ubuntu, and the range test runs o
 | Read the environment, the root folder or the memory of an SSH fix that runs | no | no | no | no | yes | no | no |
 | Read the environment, the root folder or the memory of a firewall fix that runs | no | no | no | no | yes | no | no |
 | Send a signal to an SSH fix that runs | no | no | no | no | yes | no | no |
-| Send a signal to a firewall fix that runs | no | no | no | no | yes | yes, and it has the same rights | no |
+| Send a signal to a firewall fix that runs | no | no | no | no | yes | no | no |
 
 The kernel setting `kernel.yama.ptrace_scope` decides who can read the memory of a process of the same account. Debian 13 sets it to 0 and Ubuntu 24.04 to 1. With 3, the root service cannot read the memory either.
 
@@ -227,13 +227,15 @@ Each reader has an account of its own. The kernel lets a process open the root f
 
 The SSH fix and its undo share the user id of root with many other services. The kernel lets a process look into another one of the same user that has no more capabilities. So the unit gives the SSH fix one capability that other services lack, `CAP_BLOCK_SUSPEND`, and shows it no process but its own.
 
-The kernel also lets a process signal every process of the same user, or make it slower. The unit refuses the calls that do only that. It also refuses every call that the systemd of the server does not know. A call that only a newer kernel has is an example.
+The kernel also lets a process signal every process of the same user, or make it slower. The units of the SSH fix and of the firewall fix refuse the calls that do only that. They also refuse every call that the systemd of the server does not know. A call that only a newer kernel has is an example.
 
 A newer systemd can know that call and then lets it through.
 
-Other calls reach another process with one of their arguments, and `sshd` needs these calls for other work. The helper has a filter of its own. It allows only the arguments that this other work needs, so it also refuses a new command that a later kernel adds to `fcntl`, `ioctl` or `prctl`. The helper sets the filter before it reads the request or starts a program.
+Other calls reach another process with one of their arguments, and `sshd`, `nft` and `ss` need these calls for other work. So the helper sets a filter of its own in the services of both fixes and of their undos. It allows only the arguments that this other work needs, so it also refuses a new command that a later kernel adds to `fcntl`, `ioctl` or `prctl`. The helper sets the filter before it reads the request or starts a program.
 
-The case `check-service` tries each of these calls in the place of a program that the fix or its undo starts. A process of root and one of another account are the targets, and each call must be refused.
+The filter also refuses every new lock on a file. A service that somebody took over can then make no other process wait for a file of its choice. So the helper takes its own locks before it sets the filter.
+
+The case `check-service` tries each of these calls in both fixes and in their undos, in the place of a program that they start. The targets are a process of root, one of `seawall-fix-firewall` and one of another account. Each call must be refused.
 
 These limits stay:
 
@@ -251,10 +253,9 @@ These limits stay:
 *   A flaw in the SSH fix can stop the undo timer of each SSH fix, and reload the SSH server.
 *   A flaw in the firewall fix can change or delete the whole firewall, the network addresses and the routes. It can also read the private keys of WireGuard and change the saved states of the firewall fixes. A table that it leaves, for any port and any addresses, is loaded at the next boot. Root loads a table file only when its text is what the fix writes, so nothing else in such a file reaches `nft`. It can stop the undo timer of each firewall fix, so a rule that cuts the server off then stays.
 *   The firewall fix shares the network of the server. So a flaw there can reach a program of root that listens on an abstract socket, which has no file. The attack program does not try this.
-*   The firewall fix can open the lock files of the helper. While a flaw there holds a lock, no other fix can be confirmed or undone, and no table is loaded. A fix that waits for its `confirm` is then undone when the lock is free.
-
-    The flaw can also keep the sign of a waiting run on the first lock file. Each call of the SSH fix then waits for up to 60 seconds, as it does for the lock itself.
-*   Today, a flaw in the firewall fix can also make a late `confirm` look right. When the timer has already undone an SSH or account fix, the late `confirm` of that fix must fail. A taken-over firewall fix can make it succeed, and Seawall then shows the fix as applied. The server itself is not changed, and the next check shows the finding again.
+*   The firewall fix holds both locks of the helper while its service runs, at most 5 minutes for a fix. No other fix can be confirmed or undone in that time, and no table is loaded. A fix that waits for its `confirm` is then undone when the lock is free. A flaw there cannot take another lock, and cannot keep the sign of a waiting run.
+*   A flaw in the firewall fix can still make a late `confirm` look right in one case. When the timer has already undone an SSH or account fix, the late `confirm` of that fix must fail. A false saved state alone does not change that. `confirm` accepts a firewall fix only with the block that an approver signed for this plan. But with a name in the list of the waiting firewall plans, that `confirm` goes to the firewall fix. When the flaw controls the very process that answers it, the answer can be false. Seawall then shows the fix as applied. The server itself is not changed, and the next check shows the finding again.
+*   `confirm` of a firewall fix checks the signature of the plan again. When a person removes the key of the approver from the target after the `apply`, the `confirm` fails. The same happens after new host keys, and after the line `hardware-keys-only` when a key file signed the plan. The timer then undoes the fix. When an earlier `confirm` was cut off after it stopped the timer, the step stays until somebody runs `reverse`.
 *   A flaw in the firewall fix can add names to the list of the waiting firewall plans. The fact `pending` then lists a plan that is not there. With a false saved state, the flaw can make a firewall `apply` with that plan id fail. It can also make the facts `pending` and `nonce` fail for every kind of fix, so a plan stays open for longer. It can fill the file system that holds its folders.
 *   The firewall fix can read `/usr`, except `/usr/local`, so a secret there is open to it. It has no right on another process, and it cannot read the saved states of the other two kinds.
 *   The firewall fix sees only the host keys with the three names that `ssh-keygen -A` makes. When the scope file pins another host key of the target, the fix is refused with `host_key_mismatch`, and nothing changes.

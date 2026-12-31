@@ -1984,6 +1984,7 @@ impl Gateway {
                 (name, None) => name.to_string(),
             })
             .collect();
+        let words: Vec<&str> = plan.params.iter().map(String::as_str).collect();
         json!({
             "ok": true,
             "plan_id": plan.id,
@@ -1995,7 +1996,7 @@ impl Gateway {
                 "step": plan.step.name(),
                 "words": plan.params,
                 "health": health,
-                "worst_effect": plan.step.worst_effect(),
+                "worst_effect": plan.step.worst_effect(&words),
             },
             "not_after": rfc3339(plan.expires),
             "found_at": plan.found.map(rfc3339),

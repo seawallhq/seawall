@@ -847,7 +847,7 @@ pub struct Recipe {
     pub prepare: String,
     /// Why a person wants the fix, in one sentence.
     pub why: &'static str,
-    /// The worst that the fix can do: [`StepType::worst_effect`].
+    /// The worst that the fix can do: [`StepType::worst_effect`] of the step with its words.
     pub worst_effect: &'static str,
     /// The rights that the fix needs.
     pub rights: Rights,
@@ -878,13 +878,19 @@ impl Recipe {
             return None;
         }
         let plan = PlanId::new(plan_id)?;
+        let worst_effect = step.worst_effect(words)?;
         match (step, words) {
-            (StepType::SshDisablePasswordLogin, []) => Some(Self::ssh(names::ssh(family))),
-            (StepType::AccountLock, [name]) => Some(Self::account(Account::new(name)?)),
+            (StepType::SshDisablePasswordLogin, []) => {
+                Some(Self::ssh(names::ssh(family), worst_effect))
+            }
+            (StepType::AccountLock, [name]) => {
+                Some(Self::account(Account::new(name)?, worst_effect))
+            }
             (StepType::FirewallRestrictPort, [port, addresses]) => Some(Self::firewall(
                 Table::of_plan(&plan),
                 port.parse().ok()?,
                 addresses,
+                worst_effect,
             )),
             _ => None,
         }
@@ -902,7 +908,7 @@ impl Recipe {
             .find(|recipe| recipe.checksum(&plan, guard) == block.recipe)
     }
 
-    fn ssh(names: SshNames) -> Self {
+    fn ssh(names: SshNames, worst_effect: &'static str) -> Self {
         Self {
             title: "turn off SSH login with a password".to_string(),
             effect: vec![
@@ -911,7 +917,7 @@ impl Recipe {
             ],
             prepare: "Make sure that you can log in to this server with a key.".to_string(),
             why: "Anyone who reaches the SSH server can try passwords.",
-            worst_effect: StepType::SshDisablePasswordLogin.worst_effect(),
+            worst_effect,
             rights: Rights {
                 folders: &[DROP_IN_DIR],
                 capabilities: &["CAP_BLOCK_SUSPEND"],
@@ -938,7 +944,7 @@ impl Recipe {
     /// expiry date through PAM also for a key login, so the account takes no new login. The shadow
     /// tools sync the new `/etc/shadow`, but not its folder, so without the last action a power
     /// loss can bring the old file back.
-    fn account(account: Account) -> Self {
+    fn account(account: Account, worst_effect: &'static str) -> Self {
         Self {
             title: format!("lock the account {account}"),
             effect: vec![
@@ -952,7 +958,7 @@ impl Recipe {
             ),
             why: "An account with a well-known name that can log in is a target for guessed \
                   passwords and forgotten keys.",
-            worst_effect: StepType::AccountLock.worst_effect(),
+            worst_effect,
             rights: Rights {
                 folders: &[ACCOUNT_DIR],
                 capabilities: &["CAP_CHOWN"],
@@ -981,7 +987,7 @@ impl Recipe {
     /// A table that a restart removes is no fix, so the step needs a target on which the table
     /// lasts. An old mark of the same name would confirm the new file, and an old file would load
     /// with the new mark, so neither may be there.
-    fn firewall(table: Table, port: u16, addresses: &str) -> Self {
+    fn firewall(table: Table, port: u16, addresses: &str, worst_effect: &'static str) -> Self {
         let rules = firewall_rules(table.as_str(), port, addresses);
         let file = Place::TableFile(table.clone());
         let mark = Place::TableMark(table.clone());
@@ -1003,7 +1009,7 @@ impl Recipe {
                  backups and partners."
             ),
             why: "Addresses that do not need the port can open a connection to it.",
-            worst_effect: StepType::FirewallRestrictPort.worst_effect(),
+            worst_effect,
             rights: Rights {
                 // The folder above holds the approvers file and the login keys, so the install makes this
                 // one and the lock file beside it, and the fix makes neither.

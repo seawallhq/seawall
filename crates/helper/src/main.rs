@@ -157,20 +157,21 @@ mod linux {
     /// The machine for the write modes. `limited` is the kind of the fix when this process is in the
     /// sandbox of one ([`sandbox::check`]), where a write mode reaches systemd through the guard only.
     ///
-    /// The SSH fix has the user id of root. So it takes the first lock and then sets the filter that refuses
-    /// every other one, before it reads a request. Without the lock it still sets the filter and goes
-    /// on: a `cancel` needs no lock, and every other mode gives the reason. `timer` is for the undo, which
-    /// waits with no limit and which no service ends.
+    /// The SSH fix has the user id of root, and the firewall fix can open files of root that others wait
+    /// for. So each takes its locks and then sets the filter that refuses every other one, before it reads
+    /// a request. Without a lock it still sets the filter and goes on: a `cancel` needs no lock, and every
+    /// other mode gives the reason. `timer` is for the undo, which waits with no limit and which no
+    /// service ends.
     fn machine(limited: Option<Kind>, timer: bool) -> Result<RealTarget, String> {
         let target = if timer {
             RealTarget::new(limited)
         } else {
             RealTarget::in_a_fix(limited)
         };
-        if limited != Some(Kind::Ssh) {
+        let Some(kind @ (Kind::Ssh | Kind::Firewall)) = limited else {
             return Ok(target);
-        }
-        let lock = FirstLock::take(&target, timer);
+        };
+        let lock = FirstLock::take(&target, kind, timer);
         filter::set().map_err(|what| format!("sandbox_missing: {what}"))?;
         Ok(target.with_first_lock(lock))
     }
@@ -242,7 +243,7 @@ mod linux {
         way_in::serve(
             service,
             uid,
-            way_in::REQUEST_WAIT,
+            service.request_wait(),
             &stream,
             err,
             &mut || machine(service.limited(), false).map(|made| drop(target.set(made))),

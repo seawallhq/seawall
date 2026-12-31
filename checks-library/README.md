@@ -86,7 +86,7 @@ The `[defaults]` table of each area file but `boot.toml` lists the four releases
 *   `accounts-shadow-group-empty` finds a primary group by the group id 42, which Debian and Ubuntu reserve for `shadow`. When `shadow` has another id on your server, the check sees its members only.
 *   In a finding of `accounts-root-path`, a folder of type `absent` does not exist, and an entry of type `file` is a file. The mode and owner are those of the first folder on the way that another user owns or can write to. Without one, they are those of the entry, or of the nearest folder above an entry that is absent or a file.
 *   In a finding of `accounts-root-path`, `.` is the current folder. An `ENV_SUPATH` with no value in `/etc/login.defs` gives that line. A `PATH` in `/etc/environment` replaces the empty `PATH` for a login through `su`. The line is then about `/etc/login.defs` alone.
-*   A stock cloud image has these findings: `accounts-inactive`, `accounts-pass-max-days`, `accounts-pass-min-days`, `accounts-root-umask`, `accounts-shell-timeout` and `accounts-umask-login-defs`. The Debian 12 image also has `accounts-home-owner-mode`, because the home folder of its default account has mode 0755.
+*   A stock cloud image has these findings: `accounts-inactive`, `accounts-pass-max-days`, `accounts-pass-min-days`, `accounts-root-umask`, `accounts-shell-timeout`, `accounts-umask-login-defs` and `default-account-unlocked`. The last one is about the default account of the image, `debian` or `ubuntu`. The Debian 12 image also has `accounts-home-owner-mode`, because the home folder of its default account has mode 0755.
 *   The range plants each check except `accounts-root-gid0` and `accounts-root-locked-or-set`. [range/README.md](../range/README.md), "What is planted where", gives the reasons.
 
 #### When a check cannot tell
@@ -610,13 +610,13 @@ An explanation says what a finding means to a person without security knowledge.
 *   `means`: what is true on the server.
 *   `why`: what somebody can do because of it.
 
-The checks of [ssh.toml](ssh.toml) have their explanations. [explanation-missing.txt](explanation-missing.txt) lists the other checks, one check id per line. A new check brings its explanation and never gets a line there, so the list only gets shorter. No program shows the explanations yet.
+A check has its explanation in its area file, unless [explanation-missing.txt](explanation-missing.txt) lists the check. That file has one check id per line. A new check brings its explanation and never gets a line there, so the list only gets shorter. The page of `seawall web` shows the explanations.
 
 [CONTRIBUTING.md](../CONTRIBUTING.md), "Explain a check", gives the rules and the review of a text.
 
 ## Mapping files
 
-A mapping file lists every rule of one version of a benchmark, a DISA STIG or a CIS Benchmark, by its identifier. For each rule it gives a status, the checks that cover it and a note in Seawall's own words. It holds no text of the benchmark. The files go into the folder `checks-library/mapping/`. The library has no mapping file yet, so the folder does not exist.
+A mapping file lists every rule of one version of a benchmark, a DISA STIG or a CIS Benchmark, by its identifier. For each rule it gives a status, the checks that cover it and a note in Seawall's own words. It holds no text of the benchmark. The files are in the folder `checks-library/mapping/`. The library has one, [stig-ubuntu-24.04-v1r7.toml](mapping/stig-ubuntu-24.04-v1r7.toml), for the DISA STIG of Ubuntu 24.04. Each of its rules is still `unreviewed`.
 
 A check that no mapping lists can say why in its area file:
 
@@ -733,7 +733,7 @@ What the range plants on each machine is in [range/README.md](../range/README.md
 
 ## Test
 
-`crates/checks/tests/library_tests.rs` loads the area files of this folder and holds the checks of each profile. The files `crates/checks/tests/facts_*.rs` hold each check to its expected states. `crates/checks/tests/plant_tests.rs` evaluates each check on the values of its plant. `crates/checks/tests/mapping_tests.rs` compares the mapping files and `cis-pending.txt` with the checks. `crates/checks/tests/explanation_tests.rs` checks the wording of the explanations and the list of the missing ones. `crates/checks/tests/outside_library_tests.rs` checks the files of `outside/` against the design. `crates/checks/tests/nuclei_templates.rs` checks the nuclei template set. Run them from the repository root:
+`crates/checks/tests/library_tests.rs` loads the area files of this folder and holds the checks of each profile. The files `crates/checks/tests/facts_*.rs` hold each check to its expected states. `crates/checks/tests/plant_tests.rs` evaluates each check on the values of its plant. `crates/checks/tests/mapping_tests.rs` compares the mapping files and `cis-pending.txt` with the checks. It also compares the STIG rule numbers of the catalogue with the STIG mapping. `crates/checks/tests/explanation_tests.rs` checks the wording of the explanations and the list of the missing ones. `crates/checks/tests/outside_library_tests.rs` checks the files of `outside/` against the design. `crates/checks/tests/nuclei_templates.rs` checks the nuclei template set. Run them from the repository root:
 
 ```sh
 cargo test -p checks --locked

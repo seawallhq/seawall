@@ -6,7 +6,8 @@
 //! `signature_missing`, as [`protocol::SIGNED_PLANS_REQUIRED`] says. Anything else must pass every
 //! check, in the order of [`REASONS`] up to `plan_expired`. The checks ask the machine through the
 //! [`SigEnv`] trait, so they build and run on every host. `apply` then compares the recipe that it
-//! is about to carry out with the block and refuses another one with `recipe_mismatch`.
+//! is about to carry out with the block and refuses another one with `recipe_mismatch`. [`check_saved`]
+//! reads the input that the saved state of a firewall fix kept.
 //!
 //! On Linux, [`claim_nonce`] creates `<kind folder>/signed/<nonce>`, which refuses a block sent a
 //! second time with `plan_replayed`. `apply` claims under the lock of the write modes, as its first
@@ -148,6 +149,35 @@ pub fn check(input: &[u8], call: &Call<'_>, env: &dyn SigEnv) -> Result<Option<S
             Ok(None)
         };
     }
+    let signed = approved(input, env, |block| matches_call(block, call))?;
+    let (now, not_after) = (env.now(), signed.block.not_after);
+    if now > not_after || not_after > now.saturating_add(MAX_AHEAD) {
+        return Err(Reason::PlanExpired);
+    }
+    Ok(Some(signed))
+}
+
+/// Checks the input that a saved state kept against its plan id and its step, for `confirm`. Every check of
+/// [`check`] but two: a `confirm` can come after `not-after`, and it has no guard delay to compare.
+pub fn check_saved(
+    input: &[u8],
+    plan_id: &str,
+    step: StepType,
+    words: &[String],
+    env: &dyn SigEnv,
+) -> Result<(), Reason> {
+    let is_the_step =
+        |block: &PlanBlock| block.plan_id == plan_id && block.step == step && block.args == words;
+    approved(input, env, is_the_step).map(drop)
+}
+
+/// The checks that need no clock: the form, the plan that `matches` looks at, the host key, the enrolled key
+/// and the signature.
+fn approved(
+    input: &[u8],
+    env: &dyn SigEnv,
+    matches: impl Fn(&PlanBlock) -> bool,
+) -> Result<Signed, Reason> {
     if input.len() > MAX_INPUT {
         return Err(Reason::PlanMalformed);
     }
@@ -157,7 +187,7 @@ pub fn check(input: &[u8], call: &Call<'_>, env: &dyn SigEnv) -> Result<Option<S
         return Err(Reason::SignatureMissing);
     }
     let signature = armored(rest).ok_or(Reason::PlanMalformed)?;
-    if !matches_call(&block, call) {
+    if !matches(&block) {
         return Err(Reason::PlanMismatch);
     }
     let host_key = env
@@ -177,15 +207,11 @@ pub fn check(input: &[u8], call: &Call<'_>, env: &dyn SigEnv) -> Result<Option<S
         SigError::KeyUnknown => Reason::KeyUnknown,
         SigError::SignatureInvalid => Reason::SignatureInvalid,
     })?;
-    let now = env.now();
-    if now > block.not_after || block.not_after > now.saturating_add(MAX_AHEAD) {
-        return Err(Reason::PlanExpired);
-    }
-    Ok(Some(Signed {
+    Ok(Signed {
         block_sha256: hex(&Sha256::digest(block_bytes)),
         block,
         key_id,
-    }))
+    })
 }
 
 /// The first [`LINES`] lines of the input, and the bytes after them. `None` when the input has fewer

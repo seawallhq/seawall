@@ -15,12 +15,12 @@ The owner's target is about 280 checks. This catalogue has 342: 226 with a rever
 *   **Expected value.** The clean value on each distribution, and what the pinned cloud images of Debian 13 and Ubuntu 24.04 ship when it is a finding. "Both" means Debian 13 and Ubuntu 24.04. The built rows also hold for Debian 12 and Ubuntu 22.04, and `range/plants.toml` and `checks-library/expected/` give their values there. The values come from the distributions' published defaults. The default-machine run writes `checks-library/expected/<distribution>.toml`, and that file is binding: a row marked "[the default-machine run confirms it]" is one where the published default is not certain.
 *   **Profiles.** `baseline, strict` or `strict`, by the core document's membership rule.
 *   **Fix.** The step type and its table key, or "Advice only" and the reason that no reversible step is safe.
-*   **STIG.** The rule ids of the DISA Canonical Ubuntu 24.04 LTS STIG, V1R6, that the check serves.
+*   **STIG.** The rule ids of the DISA Canonical Ubuntu 24.04 LTS STIG, V1R7, that the check serves.
 *   **Range.** What the `planted` machines of the range plant and what the `clean` machines hold, for the range test's `detect` case. `not_on_range` names a check that the range cannot plant without breaking the image or the network.
 
 ## Sources
 
-*   The DISA STIG rule ids, from the ComplianceAsCode project's public control file `controls/stig_ubuntu2404.yml` (version V1R6, 194 rules), checked against DISA's published STIG.
+*   The rule ids of DISA's STIG for Ubuntu 24.04, V1R7, 195 rules. The mapping file [stig-ubuntu-24.04-v1r7.toml](../../checks-library/mapping/stig-ubuntu-24.04-v1r7.toml) lists them, with the address and the checksum of DISA's archive.
 *   The Debian Security Manual, Ubuntu's security documentation and the man pages of each tool, for the values and the fixes.
 *   The public rule lists of Lynis and OpenSCAP, for ideas only. Every title and every advice text is Seawall's own.
 
@@ -52,7 +52,7 @@ The owner's target is about 280 checks. This catalogue has 342: 226 with a rever
 
 These counts are upper bounds: a rule counts when at least one check names it, before the mapping review sets a status per rule, such as `detected-and-fixable`, `detected` or `not-covered` ("Mapping files" of [check_library_profiles.md](check_library_profiles.md)).
 
-*   **STIG:** 168 of 194 rules named (87%), 121 of them by a check with a fix. The target of [check_library_profiles.md](check_library_profiles.md) is 75% covered.
+*   **STIG:** 169 of 195 rules named (87%), 122 of them by a check with a fix. The target of [check_library_profiles.md](check_library_profiles.md) is 75% covered.
 *   **CIS:** CIS coverage is not published yet (O5). "The CIS mapping" of [check_library_profiles.md](check_library_profiles.md) says when it is.
 
 **Rules that no check names, and why:**
@@ -62,11 +62,11 @@ These counts are upper bounds: a rule counts when at least one check names it, b
 | STIG UBTU-24-100650, UBTU-24-100660, UBTU-24-100900, UBTU-24-100910, UBTU-24-400020, UBTU-24-400060, UBTU-24-400340, UBTU-24-400360, UBTU-24-400370, UBTU-24-400375, UBTU-24-400380, UBTU-24-600060 | Smart card, SSSD and DoD PKI login. They depend on the site's identity infrastructure and certificate authorities, which the range does not have, so the range cannot test a check |
 | STIG UBTU-24-200020, UBTU-24-200040, UBTU-24-200041, UBTU-24-200042, UBTU-24-200043, UBTU-24-200650, UBTU-24-200660, UBTU-24-300025 | The graphical desktop. Seawall's targets are servers, and `service-x-display-manager-off` finds a desktop on a server |
 | STIG UBTU-24-200250 | Emergency accounts that expire after 72 hours. Only a person knows which account is temporary |
-| STIG UBTU-24-200680 | A DoD banner acknowledgement script for SSH sessions. The text and the script are the DoD's |
 | STIG UBTU-24-100450 | Offloading audit records through the audit multiplexer. `logging-remote-host` covers remote logs, and the multiplexer target is the site's |
 | STIG UBTU-24-600090 | Encryption of data at rest. It is set at installation and has no reverse |
 | STIG UBTU-24-600230 | Wireless adapters. Servers on the range have none, so the range cannot test a check. It lands with the first range machine that has one |
 | STIG UBTU-24-700300 | The firmware's no-execute setting. The helper cannot read firmware settings |
+| STIG UBTU-24-900315 | Audit records of the use of `useradd`. The audit rules of `audit-rules-priv-standard` do not name this program |
 | Other topics | Which package signing keys to trust, whether the server uses IPv6, which outbound traffic to allow, and which users to add to the group that reads the journal. Each is a decision of the site, so no value is right on every server |
 
 ## What the catalogue adds to the core document
@@ -170,7 +170,7 @@ Accounts that let a person in without a strong secret, and the account rules for
 | `accounts-root-gid0` | 2 | root's primary group is group 0 | `accounts` any_line field 1 equals `root` and field 3 not_equals `0` | GID 0 on both | baseline, strict | Advice only: changing root's group touches every file it creates | - | Not planted: a wrong root group breaks the image (`not_on_range`) |
 | `accounts-root-path` | 2 | root's PATH has no empty, relative or writable folder | Three reads, any: `root_path` any_line field 2 equals `relative` (`.` and an empty element too), or field 2 not_equals `relative` and field 3 mode_exceeds `0755`, or field 2 not_equals `relative` and field 4 owner_not `root`. Fields 3 and 4 are those of the first folder on the way that another user can change, links included. Without one, they are those of the entry, or of the nearest folder above an entry that is no folder | none on both | baseline, strict | Advice only: PATH comes from several files that a person reviews | - | Planted: a line `PATH=` in `/etc/environment` with `/tmp` at the end. Clean: default |
 | `accounts-shadow-group-empty` | 2 | The shadow group has no members | Two reads, any: `groups` any_line field 1 equals `shadow` and field 3 not_equals `-`, or `accounts` any_line field 3 (the primary group id) equals `42`, the id that both distributions reserve for `shadow`. A primary group `shadow` with another id is not seen | no member and no account on both | baseline, strict | Advice only: a member can be a service that needs it | - | Planted: `svcplant` in `shadow`. Clean: empty |
-| `accounts-system-no-shell` | 2 | System accounts have no login shell | `accounts` any_line field 14 (`system`) equals `yes`, field 1 not_in [`root`, `sync`, `shutdown`, `halt`, `seawall-read`, `seawall-write`], field 4 not_in the nologin shells. The forced command of the two accounts of Seawall needs their shell, and `account_nologin` never changes them | none on both | strict | `account_nologin`. Strict only: a service account that a site logs into stops working | - | Planted: `daemon` with `/bin/bash`. Clean: `nologin` |
+| `accounts-system-no-shell` | 2 | System accounts have no login shell | `accounts` any_line field 14 (`system`) equals `yes`, field 1 not_in [`root`, `sync`, `shutdown`, `halt`, `seawall-read`, `seawall-write`], field 4 not_in the nologin shells. The forced command of the two accounts of Seawall needs their shell, and `account_nologin` never changes them | none on both | strict | `account_nologin`. Strict only: a service account that a site logs into stops working | UBTU-24-101100 | Planted: `daemon` with `/bin/bash`. Clean: `nologin` |
 | `accounts-uid0-only-root` | 2 | Only root has user id 0 | `accounts` any_line field 2 equals `0` and field 1 not_equals `root` | none on both | baseline, strict | Advice only: a person decides which account is wrong | - | Planted: account `toor` with UID 0. Clean: none |
 | `groups-gid0-only-root` | 2 | Only the root group has group id 0 | `groups` any_line field 2 equals `0` and field 1 not_equals `root` | none on both | baseline, strict | Advice only: a person decides which group is wrong | - | Planted: group `wheel0` with GID 0. Clean: none |
 | `accounts-existing-inactive` | 4 | Existing accounts lock after inactivity | Two reads, any: `accounts` any_line field 5 equals `set` and field 9 (inactive) equals `-1`, or field 5 equals `set` and field 9 int_above 45 | none on both | strict | Advice only: the same kind of aging change | - | Planted: `svcplant` without. Clean: no account has a password |

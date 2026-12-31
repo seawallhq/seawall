@@ -151,7 +151,7 @@ const ALLOWED: &[(&str, &[&str], &[&str])] = &[
             "rustix :: process :: fcntl_getlk",
         ],
     ),
-    // The filter of the SSH fix tries three calls on its own process, which it then may not make.
+    // The filter of the SSH fix and the firewall fix tries three calls on its own process, which it then may not make.
     (
         "helper/src/filter.rs",
         &["fs", "process", "rustix"],

@@ -102,7 +102,7 @@ The owner decided (2026-12-18) that every change must carry an approver's signat
 | CG3 Containment | A compromise of the tool's machine cannot run an arbitrary command on a target, and without an approver's private key it cannot change a target at all. | A Rust helper with closed tables, gated free arguments and no-follow file changes. Approver-signed plans checked by the helper. | An approver's key signs what its holder approves. A stolen key and an approver deceived about a plan are limits ("Approver-signed plans"). |
 | CG4 Defaults tracked | A change of default in a new pinned image or snapshot fails the `integration` job of the pull request that brings the new pin in. A weekly job reports a change in the newest image and notifies the maintainers. | Per-distribution expectations, default-machine expectations, the drift job. | A server can take an update that changes a default between two weekly runs. |
 | CG5 One helper anyone can rebuild | The helper is one static binary per architecture, and an operator can rebuild it from the source and get the checksum that the tool pins. | Reproducible builds through `cargo run -p xtask -- helper-build`, `helper/SHA256SUMS.release` for a release. | The operator trusts the pinned Rust toolchain. |
-| CG6 Traceable | Each check that serves a STIG rule is mapped to it, and the STIG coverage is published once the mapping files are built. The mapping to CIS identifiers waits for CIS's answer, and CIS coverage is not published yet. | [check_library_profiles.md](check_library_profiles.md). | Seawall never claims compliance. |
+| CG6 Traceable | Each check that serves a STIG rule is mapped to it. The STIG mapping file is there, with each item still `unreviewed`. The STIG coverage is published once the items are reviewed and the command that writes `docs/coverage.md` is built. The mapping to CIS identifiers waits for CIS's answer, and CIS coverage is not published yet. | [check_library_profiles.md](check_library_profiles.md). | Seawall never claims compliance. |
 | CG7 Packages | Every installed package below a fixed version of its distribution is a finding. | [check_library_advisories.md](check_library_advisories.md). | Human-only. |
 | CG8 A check is data | A check that uses an existing fact and step type is an entry in an area file, a plant on the range and a line in a mapping file. Table-driven tests cover it with no new test code. | Table-driven tests over every check. | A new table entry, fact or step type is root code: it always gets a review of its plan and needs a new helper on every target. |
 | CG9 Exposure first | The checks tagged `initial-access` or `privilege-escalation` come first in `seawall report`. | The `exposure` key. | Ordering only. No check is left out. |
@@ -292,7 +292,7 @@ The journeys of custom profiles, exceptions, benchmarks and packages are in the 
 | Builds on | The base design: its gateway, executor, record and fix flow | Owner |
 | Distributions | Debian 13, Debian 12, Ubuntu 24.04 LTS and Ubuntu 22.04 LTS, then Ubuntu 26.04 LTS, Debian 11 and Ubuntu 20.04 LTS. The helper runs on Debian 11 and Ubuntu 20.04 LTS too. `boot-os-supported` runs on every Debian and Ubuntu release, and on RHEL, Rocky Linux and AlmaLinux 9 and 10. Release 8, CentOS Stream, Fedora, Oracle Linux and Amazon Linux get the answer of an unknown distribution | Base design. Q7. "Decided on 2026-12-22" |
 | Helper | One static Rust binary per architecture, same modes, arguments and exit codes as the shell helper, plus exit 3 for `apply` | Q1 |
-| Helper dependencies | `std`, `rustix`, `seccompiler`, `sha2`, `ed25519-dalek` and `crates/protocol`. `#![forbid(unsafe_code)]` in its own code. `panic = "abort"` | Owner. `ed25519-dalek` follows from signed plans. `seccompiler`, on Linux only and with no optional feature, sets the filter of the SSH fix on the arguments of system calls with no unsafe code in the helper |
+| Helper dependencies | `std`, `rustix`, `seccompiler`, `sha2`, `ed25519-dalek` and `crates/protocol`. `#![forbid(unsafe_code)]` in its own code. `panic = "abort"` | Owner. `ed25519-dalek` follows from signed plans. `seccompiler`, on Linux only and with no optional feature, sets the filter of the SSH fix and the firewall fix on the arguments of system calls with no unsafe code in the helper |
 | Shared crate | `crates/protocol`: facts, argument rules, value forms, output limits, step types, tables, health types, parsers, Debian and RPM version order, the plan block and its signature check, exit codes. `std`, `sha2` and `ed25519-dalek` | Owner |
 | Where configuration is parsed | In the helper, with the parsers of `crates/protocol`. Only the normalised value leaves the target | Author: the least data leaves the target, and one parser is tested on every host |
 | Changes need a signature | Every `apply` carries an approver's SSH signature over the plan block. The helper verifies it against keys enrolled on the target | Owner |
@@ -319,13 +319,12 @@ The change that builds a part of this table deletes its row.
 | Part | Section | Status |
 | --- | --- | --- |
 | Checks other than `boot-os-supported` on Debian 11 and Ubuntu 26.04 and 20.04 LTS, with the range machines and expected states of these releases | "Non-Goals", "Decided on 2026-12-22", "Keeping checks true to the distribution" | not built yet |
-| The mapping files, the one of the CIS Debian 13 benchmark among them | "CUJ 5", "Mapping files" and "The CIS mapping" of [check_library_profiles.md](check_library_profiles.md) | not built yet |
+| The CIS mapping files, the one of the CIS Debian 13 benchmark among them, and the review of the items of the STIG mapping | "CUJ 5", "Mapping files" and "The CIS mapping" of [check_library_profiles.md](check_library_profiles.md) | not built yet |
 | The profile folder of the gateway, and custom profiles in a run | "Custom profiles" of [check_library_profiles.md](check_library_profiles.md) | not built yet |
 | `reverse --boot`, `seawall-guard.service` and the guard delay of every step type | "The Rust helper", "The lock-out guard on every step" | not built yet |
 | The target allow file | "Rules of the helper", rule 7 | not built yet |
 | The refusal `busy` for an object that another saved state holds | "Rules of the helper", rule 5 | not built yet |
 | The list form of `fix_approve`, the group run, and the plan request for more than one finding with its `advice` list | "Approver-signed plans", "Approving several plans" | not built yet |
-| The worst effect of a table entry on the fix card | "Approver-signed plans", "Step types" | not built yet |
 | The values behind the table names, except those of `paths` and `globs` that the facts read | "Step types" | not built yet |
 | A batch for the plan-time reads of the fix flow | "Batched reads" | not built yet |
 | The watch period | "Watch period" | not built yet |
@@ -471,7 +470,9 @@ Only `config_value`, `pam_stack` and `limits` share one file for their reads, `c
 The executor and `crates/checks` use the same functions and tables and keep no copy.
 
 **One recipe for each fix.** `crates/protocol/src/recipe.rs` describes each step type that the helper performs as a `Recipe`: typed actions, with no program run and no file opened.
-`Recipe::new(step, words, plan_id, family)` gives a title, the effect in plain words, what to make sure of first, the reason for the fix, its worst effect, the rights that it needs, and these lists:
+`Recipe::new(step, words, plan_id, family)` gives a title, the effect in plain words, what to make sure of first, the reason for the fix, its worst effect, the rights that it needs, and these lists.
+The worst effect of a step type with a table is that of the table entry that the words name ("Step types", "Tables").
+The lists are:
 
 *   `before`: what must hold before anything changes.
 *   `first`: what the helper makes before it saves anything, also with a guard delay.
@@ -585,7 +586,7 @@ Off Linux, `main.rs` prints `seawall-helper: Linux only` to standard error and e
 
 **The aarch64 tests.** `cargo run --locked -p xtask -- helper-test --target aarch64-unknown-linux-musl` sets the same flags in `CARGO_ENCODED_RUSTFLAGS` and the same rustc wrapper as `helper-build`, and `CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_RUNNER=qemu-aarch64`.
 So the flags live in one place, and the build needs no `.cargo/config.toml`.
-For aarch64 it leaves out the one test that sets the filter of the SSH fix, because QEMU answers `ENOSYS` to the system call `seccomp`.
+For aarch64 it leaves out the one test that sets the filter of the two fixes, because QEMU answers `ENOSYS` to the system call `seccomp`.
 The `integration` job installs `qemu-user` and `qemu-user-binfmt`, whose binfmt entry lets `tests/binary.rs` start the aarch64 binary.
 
 **The range seed.** `range/up.sh` copies the helper binary into the cloud-init seed with `mcopy`, as it copies `user-data`, and sizes the seed at 64 MiB (`mkfs.vfat -C ... 65536`), because a static helper of a few MiB does not fit a 1024 KiB seed in base64, and the package lists of an Ubuntu release take up to 26 MB ("Range formats").
@@ -785,20 +786,24 @@ It exits 1 too when it cannot create the file, and the plan is then not used.
 An existing file gives `plan_replayed`, also when its text was cut.
 It then removes the files of that kind whose `not-after` passed more than a day ago, and leaves a file it cannot read.
 The result of the claim counts only after the base design's refusal of a plan id with a saved state or a loaded timer, which exits 3.
-For `firewall_restrict_port`, `apply` then waits for the lock of the table files ("The firewall boot unit").
+For `firewall_restrict_port`, an `apply` by hand then waits for the lock of the table files ("The firewall boot unit").
 It keeps the first lock during that wait and reads the clock once more after it.
 It refuses a block whose `not-after` has passed by then with `plan_expired`.
 The plan is used by then, so a wait that ends or a lock file that cannot be opened exits 1 with no second claim.
+The service of the firewall fix has both locks before it reads the block.
+So a block that expired during the wait of the service stays unused.
+When the service cannot open the lock file of the table files, `apply` exits 1 after the claim too.
 The precondition of the step type comes after that, so a precondition that fails leaves a used plan.
 The gateway records such an `apply` as `failed` once it has read that the nonce is used, and no copy of the block can run after it.
 A refusal before the lock leaves no nonce file, so the same signed plan can come again.
 An `apply` that does not get the first lock, because the wait ended or the lock file cannot be opened, claims the nonce without the lock.
 It exits 1, or 3 when another run claimed the nonce first.
+In the service of the firewall fix, the same holds when the wait for the lock of the table files ends.
 
 **Using up a signed plan.** `apply cancel <step type> <parameters> <plan id> [<guard delay>]` takes the same standard input as `apply`, makes the checks of the table and claims the nonce.
 It leaves out the comparison of the recipe, because it carries out no recipe.
 So the gateway can also use up a plan that `apply` refused with `recipe_mismatch`, and the target does not stay busy until the plan expires.
-It takes neither lock, because a claim changes nothing and `O_EXCL` lets only one succeed.
+It needs neither lock, because a claim changes nothing and `O_EXCL` lets only one succeed.
 It runs no program and touches no setting, saved state, timer or old nonce file.
 It exits 0 when the block was unused, 64 with the reason when a check refuses it (`plan_replayed` for a used nonce), and 1 when the nonce file cannot be created or cannot reach the disk.
 The fact `nonce <nonce>` then says whether the block can still change the target:
@@ -821,9 +826,15 @@ The gateway uses both after an `apply` that failed or whose reply was lost, befo
 It also uses both at its start, and for a `fix_settle`, before it settles a plan that the record leaves open ([seawall.md](seawall.md), "Unfinished actions").
 
 The saved state of a signed `apply` holds the file `signature` with the lines `nonce <nonce>`, `key <key id>` and `block-sha256 <hex>`, which `confirm` and `reverse` do not read.
+That of a `firewall_restrict_port` also holds the file `block`, the signed input as `apply` got it.
 The plan id `signed` names the nonce folder of each kind: `apply`, `confirm` and `reverse` refuse it with exit 1 before any change, and `pending` skips it.
 
-**Confirm and reverse** need no signature.
+**Confirm and reverse** get no signature in their call.
+`confirm` of a firewall fix checks the file `block` of the saved state, because the account `seawall-fix-firewall` can write that state.
+It makes the checks of the table except the clock, the guard delay, the recipe and the nonce, and exits 1 when one fails.
+So a key that a person removed from the target cannot keep a firewall fix.
+The timer undoes the fix, or `reverse` does when an earlier `confirm` already stopped the timer.
+`reverse` and the undo of the timer check no signature, because a revoked key must not stop an undo.
 `confirm` and `reverse` act only on a saved state that a signed `apply` created, so their worst effect is to keep a change that an approver signed, or to undo it, which reopens a finding.
 The base design's threat model already gives the executor that power through the guard.
 Both build the recipe again from the saved step line, with the helper that is installed then, and compare it with nothing.
@@ -2036,6 +2047,8 @@ The area-file loader refuses it too, except `sshd_set`, `config_set` and `sudo_d
 A step type joins the list in the same change that implements it, with its recipe in `crates/protocol/src/recipe.rs` ("The Rust helper").
 
 **Tables.** `crates/protocol/src/tables.rs` holds the name of each table entry, with its worst effect as a doc comment.
+The macro `table!` turns that comment into the text that the program shows, so the source and the fix card cannot differ.
+An entry without a comment does not compile, and a test fails when a text is empty, holds Markdown or is longer than 25 words.
 An entry of `config_settings` and of `mounts` is a pair of words, so a pair that is not in the table, such as `var noexec`, is refused.
 `PATH_FILES` holds the paths of `paths` and `GLOB_PATTERNS` the patterns of `globs`, for each family, which `file_meta` and `glob_meta` read.
 `PATH_FILES` also holds `aide_db`, `at_allow`, `hosts_equiv`, `sendmail` and `shosts_equiv`, which a check reads and no step type changes.
@@ -2043,6 +2056,7 @@ For `aide_db`, the helper takes the path that `dailyaidecheck` uses: the first `
 Without such a line, it is the path of the table.
 The other values (maximum modes, owners, groups, unit names, configuration lines) come with the code that performs their step type.
 The fix card shows the worst effect of the entry that the plan names.
+`StepType::worst_effect` finds it with the words of the step, and gives one text for a step type without a table.
 The Fix column of [check_library_catalogue.md](check_library_catalogue.md) names every entry, and `crates/protocol/tests/tables_tests.rs` keeps the two equal.
 Examples:
 
@@ -2511,7 +2525,7 @@ It also refuses a line whose check has an explanation or does not exist.
 The list can only get shorter: `tests/explanation_tests.rs` refuses an id that a frozen copy of the first list does not have.
 The same tests hold every built-in explanation to the wording rules, which "Explain a check" of [CONTRIBUTING.md](../../CONTRIBUTING.md) gives.
 No test can tell whether a text says more than its check reads, so each text has a review too.
-No program shows the explanations yet.
+The page of `seawall web` shows the explanations.
 
 The comparisons are a general closed list.
 Facts arrive normalised, so no comparison parses a file:
@@ -2865,9 +2879,10 @@ The base design's table holds, with these changes:
 
 Every step type runs under the lock-out guard, with the boot-time reverse.
 The doc comments of `crates/protocol/src/tables.rs` give, per table entry, the worst effect of a signed change, such as `net.ipv4.ip_forward` to 0 stopping routing on a router.
+The approver reads the same text on the fix card, from the recipe whose checksum the block holds.
 
 The Rust helper removes shell parsing from root code.
-It adds a dependency surface: `rustix`, `sha2` and `ed25519-dalek` run as root in the fixes, and `seccompiler` in the SSH fix.
+It adds a dependency surface: `rustix`, `sha2` and `ed25519-dalek` run as root in the fixes, and `seccompiler` in the SSH fix and the firewall fix.
 `cargo deny` and AGENTS.md rule 20 apply to them, and O4's outside review covers them.
 
 ### Testing
@@ -2983,7 +2998,7 @@ After a failed case, the program also reads the state of the apt jobs of the `de
 | `way-in` | On each machine: the sockets have the state, group and mode of helper/install.md. `seawall-read`, `seawall-write` and `nobody` reach only the sockets of their own, and no account can change its key file or login folder. A killed service gives exit 4. A live one has a time limit of 5 minutes. After 300 connections in 2 seconds, `seawall-check.socket` is active and answers | built |
 | `way-in-cut` | On each `planted` machine, on all of them at the same time: the SSH connection of a signed `apply` with a guard delay breaks while the `apply` waits for the lock. The change appears, and the timer reverses it | built |
 | `way-in-old` | On one `planted` machine, with the key lines, the `sudo` rule and the home folders of an earlier version beside the new helper: every call over SSH exits 64 with the reason. The case puts the new way in back | built |
-| `check-service` | On each machine, on all of them at the same time: a batch of every built fact through `seawall-check.socket` has the statuses and values of the helper as root, with closed files, an sshd drop-in of mode 0600, a home folder in `/var/tmp` and a folder of `PATH` in `/tmp`. A service whose inner control group is named `ssh.service` keeps its own name in `listening_ports`. The three readers refuse each word and path outside their lists, and a closed path gives "cannot read". A service with one right too many or too few, another user or no filter answers `sandbox_missing`, and so do the SSH fix and the firewall fix with another capability, another user, all of `/proc` or the real `/run`. The programs that the SSH fix or its undo starts can make no call that signals, slows or looks into another process, against a process of root and one of another account. An attack program in the place of the helper, in each service of the reads and in those of the SSH fix and the firewall fix, can do exactly what the table of docs/threat-model.md says | built |
+| `check-service` | On each machine, on all of them at the same time: a batch of every built fact through `seawall-check.socket` has the statuses and values of the helper as root, with closed files, an sshd drop-in of mode 0600, a home folder in `/var/tmp` and a folder of `PATH` in `/tmp`. A service whose inner control group is named `ssh.service` keeps its own name in `listening_ports`. The three readers refuse each word and path outside their lists, and a closed path gives "cannot read". A service with one right too many or too few, another user or no filter answers `sandbox_missing`, and so do the SSH fix and the firewall fix with another capability, another user, all of `/proc` or the real `/run`. The programs that the SSH fix, the firewall fix or the undo of one starts can make no call that signals, slows or looks into another process, against a process of root, one of the account of the firewall fix and one of another account. An attack program in the place of the helper, in each service of the reads and in those of the SSH fix and the firewall fix, can do exactly what the table of docs/threat-model.md says | built |
 | `setup` | On each `planted` machine, after its install is saved and removed: `seawall-setup` and the commands that it prints leave the same paths, owners, modes, contents, accounts and socket states, for each choice of the parts. After "no" to part 1 and after each printed undo, the machine is as before. A read through a missing part fails. A start of fwupd in the middle of the case changes no result, and one changed file mode below `/etc` fails the comparison. The case puts the install back | built |
 | `feed-service` | On each `clean` machine: the packaged download of the security data runs with every limit of its unit, the gateway reads what it writes, and the case removes both. [check_library_advisories.md](check_library_advisories.md), "Fetch and conversion", describes the units | built |
 | `two-keys` | Two `config_set` plans on two keys of `login.defs`: the second gets `busy` until the first is confirmed, and each reverse restores its own bytes | not built yet |

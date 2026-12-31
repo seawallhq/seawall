@@ -8,7 +8,7 @@
 
 ## Overview
 
-This document designs how a defender builds a custom profile, how an approver accepts a finding on one target, how each check maps to DISA STIG and CIS Benchmark identifiers, and how Seawall publishes its coverage of each benchmark. It is one of the four documents of the check library of Seawall. The shared decisions are in [check_library.md](check_library.md) ("the core document" below): the check format, the built-in profiles `baseline` and `strict`, the exit codes, the record version and the range. `crates/checks` reads and resolves a custom profile ("Custom profiles"). It also has the form of a mapping file with its tests, and the marks `refs` and `refs_reason` of a check, with the list of the checks that wait for CIS ("Mapping files"). The library has no mapping file yet. `seawall-library import-stig` writes the mapping of a DISA STIG with every item `unreviewed` ("Mapping files", "From XCCDF"). The day and the clock of the gateway, with the test clock, are built as "The test clock and the test-only switches" says. The rest of this document is not built yet.
+This document designs how a defender builds a custom profile, how an approver accepts a finding on one target, how each check maps to DISA STIG and CIS Benchmark identifiers, and how Seawall publishes its coverage of each benchmark. It is one of the four documents of the check library of Seawall. The shared decisions are in [check_library.md](check_library.md) ("the core document" below): the check format, the built-in profiles `baseline` and `strict`, the exit codes, the record version and the range. `crates/checks` reads and resolves a custom profile ("Custom profiles"). It also has the form of a mapping file with its tests, and the marks `refs` and `refs_reason` of a check, with the list of the checks that wait for CIS ("Mapping files"). The library has one mapping file, `checks-library/mapping/stig-ubuntu-24.04-v1r7.toml`, which lists every rule of the DISA STIG of Ubuntu 24.04, V1R7. `seawall-library import-stig` wrote it, and every item is still `unreviewed` ("Mapping files", "From XCCDF"). The day and the clock of the gateway, with the test clock, are built as "The test clock and the test-only switches" says. The rest of this document is not built yet.
 
 ## Vocabulary
 
@@ -159,14 +159,14 @@ The gateway rebuilds the exceptions from the record at start and applies each ne
 
 ### Mapping files
 
-A mapping is `checks-library/mapping/<short>.toml`, one per benchmark version. `short` is `stig-<distribution>-<version>` or `cis-<distribution>-<version>` in lower case, with `-` for the blank of the distribution, such as `stig-ubuntu-24.04-v1r6` and `cis-ubuntu-24.04-1.0.0`. Its prefix gives the kind of the file. The library has no mapping file yet, so the folder does not exist. The STIG mapping of Ubuntu 24.04 uses DISA's newest release on the day that the file is made.
+A mapping is `checks-library/mapping/<short>.toml`, one per benchmark version. `short` is `stig-<distribution>-<version>` or `cis-<distribution>-<version>` in lower case, with `-` for the blank of the distribution, such as `stig-ubuntu-24.04-v1r7` and `cis-ubuntu-24.04-1.0.0`. Its prefix gives the kind of the file. The library has one, `checks-library/mapping/stig-ubuntu-24.04-v1r7.toml`, and every item of it is `unreviewed`. It uses DISA's newest release on the day that the file was made.
 
 `build.rs` of `crates/checks` embeds the `.toml` files of the folder, and a missing folder gives an empty list. `crates/checks/src/mapping.rs` reads them with `deny_unknown_fields`. It refuses a file whose name or `short` is not the one that the kind, `distribution` and `version` give. The gateway does not read the mappings yet. An example of a STIG:
 
 ```toml
 benchmark = "Canonical Ubuntu 24.04 LTS STIG"
-short = "stig-ubuntu-24.04-v1r6"
-version = "V1R6"
+short = "stig-ubuntu-24.04-v1r7"
+version = "V1R7"
 distribution = "ubuntu 24.04"
 source_url = "<DISA's download URL of the STIG archive>"
 source_sha256 = "<SHA-256 of that archive>"
@@ -261,7 +261,7 @@ An approver can already approve any fix, so the exception operations add no powe
 
 ### Testing
 
-*   `crates/checks/tests/mapping_tests.rs`: the form of a mapping file and each refusal, a key outside the format among them, which guards against pasted text. Every listed check exists, runs on the benchmark's distribution and has no `refs`. The status equality. No `cis-pending` on a check that runs on the release of a CIS file. The mark `cis-pending` exactly on the checks of `checks-library/cis-pending.txt` that no mapping item lists, each refusal of that list, and no line for a check that runs on the release of a CIS file. These rules run on the embedded mapping files with the built-in library and on the fixtures in `crates/checks/tests/fixtures/mapping/`. The trace rule runs on the fixtures only, until every area is mapped. No test asks whether a listed check is in a profile, because the area format refuses a check outside `strict`.
+*   `crates/checks/tests/mapping_tests.rs`: the form of a mapping file and each refusal, a key outside the format among them, which guards against pasted text. Every listed check exists, runs on the benchmark's distribution and has no `refs`. The status equality. No `cis-pending` on a check that runs on the release of a CIS file. The mark `cis-pending` exactly on the checks of `checks-library/cis-pending.txt` that no mapping item lists, each refusal of that list, and no line for a check that runs on the release of a CIS file. These rules run on the embedded mapping files with the built-in library and on the fixtures in `crates/checks/tests/fixtures/mapping/`. The trace rule runs on the fixtures only, until every area is mapped. The STIG rule numbers in [check_library_catalogue.md](check_library_catalogue.md) are exactly those of the built-in Ubuntu 24.04 mapping of the version that the catalogue names under "How to read a row", so a mapping of another version beside it changes nothing. No test asks whether a listed check is in a profile, because the area format refuses a check outside `strict`.
 *   `crates/checks/tests/format_tests.rs`: `refs` and `refs_reason`, with each refusal.
 *   `crates/checks/tests/profile_tests.rs`: custom profiles with `add` and `remove`, the size limit and the content rows of the profile refusal table. The gateway's tests, not built yet, cover the file rows: a missing file, its kind, its owner and its mode.
 *   `crates/gateway/tests/exceptions_tests.rs`: rebuild, replace, remove, expiry at the end of the date, `check_removed`, items, `covers` for full cover, partial cover, expired, removed, added after the run, and `requirement_not_met` through an excepted requirement.
@@ -331,7 +331,7 @@ An approver can already approve any fix, so the exception operations add no powe
 
 ### Target Files
 
-Not built yet, except `clock.rs` with its feature, `crates/checks/src/profile.rs`, `crates/checks/src/mapping.rs`, `checks-library/cis-pending.txt` and `crates/library-tool/src/import_stig.rs`. Paths are relative to the repository root.
+Not built yet, except `clock.rs` with its feature, `crates/checks/src/profile.rs`, `crates/checks/src/mapping.rs`, the STIG mapping of `checks-library/mapping/`, `checks-library/cis-pending.txt` and `crates/library-tool/src/import_stig.rs`. Paths are relative to the repository root.
 
 *   `crates/gateway/src/clock.rs`: `now`, `today_utc`, `Date` and `SEAWALL_TEST_NOW` under the Cargo feature `test-faults` of `crates/gateway/Cargo.toml`.
 *   `crates/xtask/src/main.rs`: `release-check`.
@@ -339,7 +339,7 @@ Not built yet, except `clock.rs` with its feature, `crates/checks/src/profile.rs
 *   `crates/gateway/src/profiles.rs`: the reading of the profile folder.
 *   `crates/gateway/src/exceptions.rs`, and `exception add|remove|list` in `crates/cli/`: exceptions.
 *   `crates/checks/src/mapping.rs`: the form of the mapping files. Built.
-*   `checks-library/mapping/`: the mapping files.
+*   `checks-library/mapping/`: the mapping files. `stig-ubuntu-24.04-v1r7.toml` is built, with every item `unreviewed`.
 *   `checks-library/cis-pending.txt`: the checks that wait for CIS. Built.
 *   `crates/library-tool/src/import_stig.rs`: `import-stig`. Built.
 *   `crates/library-tool/src/coverage.rs`: `coverage`, which writes `docs/coverage.md`.
