@@ -1,0 +1,186 @@
+# setup-compare: TEMPORARY, never merge it. It compares the range machines from prepared disks with those of a full setup.
+# A push to the branch trial/ci-setup-compare starts it, and nothing else. scripts/setup-compare.py reads and compares
+# the machines, and lists what may differ with the reason.
+#
+# Each job has one distribution. It first fills real vfat and ext4 file systems with the functions of the seal, which
+# takes a minute. Then it starts the planted, the clean and the default machine with a full setup, makes their prepared
+# disks, and starts them from these. A setup that fails does not stop the ones after it. The last step then fails,
+# because a state is missing. It stores no cache entry.
+#
+# This run starts no machine of the old scripts and no variant: the run before it compared them, and the differences
+# that were left have their rules in setup-compare.py.
+name: setup-compare
+
+on:
+  push:
+    branches: [trial/ci-setup-compare]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: setup-compare
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  compare:
+    name: compare (${{ matrix.distribution }})
+    runs-on: ubuntu-26.04
+    # More than the limits of all steps together, so that the last steps always write the report. The self-test checks it.
+    timeout-minutes: 115
+    strategy:
+      fail-fast: false
+      matrix:
+        distribution: [debian-13, debian-12, ubuntu-24.04, ubuntu-22.04]
+    env:
+      RUSTUP_VERSION: 1.29.4
+      RUSTUP_SHA256: dd881cd289f588cae10e098b675fe77e2dc66cba7246a2ef2381f33a0f363c13
+      SEAWALL_RANGE_OVMF_CODE: /usr/share/OVMF/OVMF_CODE_4M.fd
+      SEAWALL_RANGE_OVMF_VARS: /usr/share/OVMF/OVMF_VARS_4M.fd
+      DISTRIBUTION: ${{ matrix.distribution }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        timeout-minutes: 3
+        with:
+          persist-credentials: false
+
+      - name: Test the comparison
+        timeout-minutes: 1
+        run: scripts/setup-compare.py self-test
+
+      - name: Install system packages
+        timeout-minutes: 8
+        run: |
+          sudo apt-get update
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+            qemu-system-x86 qemu-utils ovmf dosfstools mtools e2fsprogs fdisk
+          # up.sh names the file on a bad disk with these two.
+          command -v debugfs
+          command -v sfdisk
+
+      # The functions of the seal, on file systems of the kernel of this runner. The clusters are those of the cloud images
+      # and all others up to 8 KiB. A failure here takes a minute, and one in the seal of a machine takes ten.
+      - name: Fill and free real file systems
+        timeout-minutes: 4
+        run: |
+          work="$RUNNER_TEMP/seal"
+          mkdir -p "$work/mount"
+          for name in zero_free free_blocks; do
+            sed -n "/^$name() {$/,/^}$/p" range/provision.sh
+          done >"$work/functions.sh"
+          [ "$(grep -c '^}$' "$work/functions.sh")" = 2 ]
+          uname -r
+          while read -r -u 3 size make; do
+            echo "--- $make, $size"
+            rm -f "$work/image"
+            truncate -s "$size" "$work/image"
+            # shellcheck disable=SC2086 # The words of the command.
+            $make "$work/image" >/dev/null
+            sudo mount -o loop "$work/image" "$work/mount"
+            sudo sh -c 'mkdir -p "$1/EFI/BOOT"; head -c 777777 /dev/urandom >"$1/EFI/BOOT/x"; head -c 3001 /dev/urandom >"$1/y"
+              yes SEAWALL-RANGE-MARKER | head -c 9000001 >"$1/SEAWALL-RANGE-MARKER"' sh "$work/mount"
+            sync
+            LC_ALL=C grep -qa SEAWALL-RANGE-MARKER "$work/image"
+            sudo rm "$work/mount/SEAWALL-RANGE-MARKER"
+            sync
+            sudo sh -euc '. "$1"; free_blocks "$2"' sh "$work/functions.sh" "$work/mount"
+            sudo umount "$work/mount"
+            if LC_ALL=C grep -a -m 1 -bo 'SEAWALL-RANGE-MARKER.SEAWALL' <(tr '\n' '.' <"$work/image"); then
+              echo "$make: the deleted file is still in the image" >&2
+              exit 1
+            fi
+            echo "no block of the deleted file is left"
+          done 3<<'EOF'
+          20M mkfs.vfat -F 16 -s 1
+          124M mkfs.vfat -F 16 -s 4
+          106M mkfs.vfat -F 32 -s 1
+          106M mkfs.vfat -F 32 -s 2
+          300M mkfs.vfat -F 32 -s 8
+          600M mkfs.vfat -F 32 -s 16
+          900M mkfs.ext4 -q -b 4096
+          EOF
+
+      - name: Enable KVM
+        timeout-minutes: 1
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' |
+            sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          ls -l /dev/kvm
+
+      - name: Install Rust
+        timeout-minutes: 4
+        run: |
+          dir="${RUNNER_TEMP}/rustup"
+          mkdir -p "$dir"
+          curl -fsSL --proto '=https' --tlsv1.2 --retry 5 --retry-all-errors --connect-timeout 20 \
+            -o "$dir/rustup-init" \
+            "https://static.rust-lang.org/rustup/archive/${RUSTUP_VERSION}/x86_64-unknown-linux-gnu/rustup-init"
+          echo "${RUSTUP_SHA256}  $dir/rustup-init" | sha256sum -c -
+          chmod +x "$dir/rustup-init"
+          "$dir/rustup-init" -y --no-modify-path --default-toolchain none
+          echo "${HOME}/.cargo/bin" >> "$GITHUB_PATH"
+          "${HOME}/.cargo/bin/rustup" toolchain install
+
+      - name: Build the helper
+        timeout-minutes: 15
+        run: |
+          cargo run --locked -p xtask -- helper-build
+          {
+            echo "SEAWALL_RANGE_HELPER=$GITHUB_WORKSPACE/target/helper/seawall-helper-x86_64"
+            echo "SEAWALL_RANGE_DIR=$RUNNER_TEMP/seawall-range"
+            echo "SEAWALL_COMPARE_DIR=$RUNNER_TEMP/compare"
+          } >> "$GITHUB_ENV"
+
+      - name: The machines of the new scripts
+        id: new
+        timeout-minutes: 25
+        run: scripts/setup-compare.py phase new "$DISTRIBUTION"
+
+      - name: Make and seal the prepared disks
+        id: prepare
+        if: ${{ !cancelled() && steps.new.outcome != 'skipped' }}
+        timeout-minutes: 25
+        env:
+          SEAWALL_RANGE_PLANTS: ${{ github.workspace }}/crates/library-tool/tests/expected
+        run: |
+          range/down.sh
+          range/up.sh --prepare --distribution "$DISTRIBUTION"
+
+      - name: The machines from the prepared disks
+        if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
+        timeout-minutes: 15
+        run: scripts/setup-compare.py phase prepared "$DISTRIBUTION" --prepared
+
+      - name: Compare
+        if: ${{ !cancelled() && steps.new.outcome != 'skipped' }}
+        timeout-minutes: 3
+        run: scripts/setup-compare.py compare "$DISTRIBUTION" --without-old
+
+      # The report holds no key and no line of a file that only root can read.
+      - name: Upload the report
+        if: ${{ !cancelled() && steps.new.outcome != 'skipped' }}
+        timeout-minutes: 2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: setup-compare-${{ matrix.distribution }}
+          path: |
+            ${{ runner.temp }}/compare/report.md
+            ${{ runner.temp }}/compare/*/up.log
+            ${{ runner.temp }}/compare/*/*.memory
+          retention-days: 7
+
+      - name: Print the consoles of the machines
+        if: failure()
+        timeout-minutes: 1
+        run: |
+          for log in "$SEAWALL_RANGE_DIR"/logs/*; do
+            [ -f "$log" ] || continue
+            echo "--- ${log##*/}, the last 50 lines"
+            tail -n 50 "$log"
+          done
