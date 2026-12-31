@@ -56,21 +56,29 @@ const MANY: [&[u8]; 3] = [b"squashfs", b"iso9660", b"overlay"];
 /// an ordinary file into the `devtmpfs` at `/dev`.
 const USUAL: [&[u8]; 3] = [b"/proc", b"/sys", b"/dev"];
 
-/// The usual places of single types on a file system that the scan reads. `*` is any name. They are the network
-/// namespaces of `ip netns` and of Docker, the mount namespaces of snaps, the pipes of the NFS programs, and the
-/// credentials of a service, which older versions of systemd put on a `ramfs`. With the first version of control
-/// groups, `/sys/fs/cgroup` is a `tmpfs`. In a container, `/dev` is one, with the devices of the host in it.
-const USUAL_ON_READ: [(&[u8], &[u8]); 21] = [
+/// The usual places of single types on a file system that the scan reads. A `*` at the end is any one name, and a
+/// `#` is a number. They are the network namespaces of `ip netns` and of Docker, the mount namespaces of snaps, the
+/// pipes of the NFS programs, and the credentials of a service, which older versions of systemd put on a `ramfs`.
+/// With the first version of control groups, `/sys/fs/cgroup` is a `tmpfs`.
+///
+/// In a container, `/dev` is a `tmpfs` too, with the devices and the terminals of the host in it. LXC, LXD and Incus
+/// can add `/dev/.lxc`, so that the container can start containers. `systemd-nspawn` makes `/sys` a `tmpfs` when the
+/// container has a network of its own.
+const USUAL_ON_READ: [(&[u8], &[u8]); 34] = [
     (b"nsfs", b"/run/netns/*"),
     (b"nsfs", b"/run/docker/netns/*"),
     (b"nsfs", b"/run/snapd/ns/*"),
     (b"rpc_pipefs", b"/run/rpc_pipefs"),
     (b"ramfs", b"/run/credentials/*"),
+    (b"cgroup", b"/sys/fs/cgroup"),
+    (b"cgroup2", b"/sys/fs/cgroup"),
     (b"cgroup", b"/sys/fs/cgroup/*"),
     (b"cgroup2", b"/sys/fs/cgroup/*"),
     (b"devpts", b"/dev/pts"),
     (b"devpts", b"/dev/ptmx"),
     (b"devpts", b"/dev/console"),
+    (b"devpts", b"/dev/lxc/*"),
+    (b"devpts", b"/dev/tty#"),
     (b"mqueue", b"/dev/mqueue"),
     (b"hugetlbfs", b"/dev/hugepages"),
     (b"devtmpfs", b"/dev/full"),
@@ -82,6 +90,15 @@ const USUAL_ON_READ: [(&[u8], &[u8]); 21] = [
     (b"devtmpfs", b"/dev/fuse"),
     (b"devtmpfs", b"/dev/net/tun"),
     (b"devtmpfs", b"/dev/zfs"),
+    (b"proc", b"/dev/.lxc/proc"),
+    (b"sysfs", b"/dev/.lxc/sys"),
+    (b"sysfs", b"/sys/block"),
+    (b"sysfs", b"/sys/bus"),
+    (b"sysfs", b"/sys/class"),
+    (b"sysfs", b"/sys/dev"),
+    (b"sysfs", b"/sys/devices"),
+    (b"sysfs", b"/sys/kernel"),
+    (b"selinuxfs", b"/sys/fs/selinux"),
 ];
 
 /// The path that stands for the mounts of process 1 when they cannot be read.
@@ -203,12 +220,12 @@ fn is_of_kernel(mount: &Mount) -> bool {
 /// Whether the mount is one of [`USUAL_ON_READ`].
 fn is_usual_on_read(mount: &Mount) -> bool {
     USUAL_ON_READ.iter().any(|(kind, place)| {
-        let is_there = match place.strip_suffix(b"*") {
-            Some(above) => {
-                let name = mount.folder.strip_prefix(above);
-                name.is_some_and(|name| !name.contains(&b'/'))
-            }
-            None => mount.folder == *place,
+        let end = |above: &[u8]| mount.folder.strip_prefix(above);
+        let is_there = match place {
+            [above @ .., b'*'] => end(above).is_some_and(|name| !name.contains(&b'/')),
+            [above @ .., b'#'] => end(above)
+                .is_some_and(|name| !name.is_empty() && name.iter().all(u8::is_ascii_digit)),
+            _ => mount.folder == *place,
         };
         mount.kind == *kind && is_there
     })

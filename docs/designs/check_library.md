@@ -1907,7 +1907,12 @@ The scan names these mounts in a section of their own after the last class:
 *   Some folders on a file system that the scan reads are usual places too, each for its own type.
     Below `/run`, they are each name directly in `/run/netns`, `/run/docker/netns` and `/run/snapd/ns` for `nsfs`, and `/run/rpc_pipefs` for `rpc_pipefs`.
     With the first version of control groups, `/sys/fs/cgroup` is a `tmpfs`, and each name directly in it is usual for `cgroup` and `cgroup2`.
-    In a container, `/dev` is a `tmpfs`, and the devices that LXC and LXD mount there are usual, such as `/dev/pts` and `/dev/null`.
+    In a container, `/dev` is a `tmpfs`.
+    The devices and the terminals that LXC, LXD and Incus mount there are usual, such as `/dev/pts`, `/dev/null`, `/dev/lxc/tty1` and `/dev/tty1`.
+    If nesting is on, `/dev/.lxc/proc` is usual for `proc`, and `/dev/.lxc/sys` for `sysfs`.
+    `systemd-nspawn` can make `/sys` a `tmpfs`.
+    It mounts parts of `sysfs`, the `selinuxfs` and the control groups there, and these places are usual.
+    If another container manager mounts a kernel file system at a place that is on no list, the scan names it.
     The lists are `KERNEL`, `USUAL` and `USUAL_ON_READ` in `crates/helper/src/scan/mounts.rs`.
 *   Another mount at or below `/proc` or `/sys` is named only on a file system that the scan reads.
     At every other place, a type that is on no list is named.

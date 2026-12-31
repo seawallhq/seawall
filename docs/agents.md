@@ -2404,6 +2404,7 @@ The scan says nothing about the files in all these paths, also when the check is
 It does not look into kernel file systems either.
 It names one only outside its usual places, which are `/proc`, `/sys`, `/dev` and a few folders below `/run`.
 A folder that the scan reads, such as `/dev/shm`, is not one of them.
+In a container of LXC, LXD, Incus or `systemd-nspawn`, other folders are usual places too, such as `/dev/pts`.
 [install.md](install.md), "5. Write the scope file", describes the setting.
 
 A failed read adds two fields.
