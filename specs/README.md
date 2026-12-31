@@ -64,7 +64,8 @@ The constants stay small, so that the whole suite finishes in a few minutes. The
 Each spec has a `View`, and every config but the conform configs uses it. It makes the compared state smaller and removes no behavior. It leaves out only a value that no later step and no invariant reads, so two states with the same view have the same next steps and the same verdicts:
 
 *   FixFlow: for example, the reason of a reverse that has ended.
-*   SignedPlans: the message of an idle helper process. Also which applies changed the target, because only `OnlyValidPlansApply` reads them, and the view has the value of that invariant.*   Record: the lines of `fix_plan` with no plan, and which operation a refusal line names. The refusal line itself stays.
+*   SignedPlans: the message of an idle helper process. Also which applies changed the target, because only `OnlyValidPlansApply` reads them, and the view has the value of that invariant.
+*   Record: the lines of `fix_plan` with no plan, and which operation a refusal line names. The refusal line itself stays.
 
 The comment of `View` in each spec names each value. When you add a step or an invariant that reads such a value, add the value to the view first. Otherwise, the check can miss a violation.
 

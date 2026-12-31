@@ -526,7 +526,7 @@ check_shell_files() (
     return 1
   fi
   # shellcheck disable=SC2154 # The trap expands them.
-  trap '[ "${#jobs[@]}" -eq 0 ] || kill "${jobs[@]}" 2>/dev/null; wait; [ -z "$logs" ] || rm -rf "$logs"' EXIT
+  trap 'trap "" INT TERM HUP; [ "${#jobs[@]}" -eq 0 ] || kill "${jobs[@]}" 2>/dev/null; wait; [ -z "$logs" ] || rm -rf "$logs"' EXIT
   trap 'exit 130' INT TERM HUP
   logs="$(mktemp -d "${TMPDIR:-/tmp}/check-shellcheck.XXXXXX")" || return 1
   for group in 0 1 2 3; do
@@ -543,9 +543,10 @@ check_shell_files() (
   done
   for group in 0 1 2 3; do
     wait "${jobs[group]}" || bad=1
+    # The system can give the number of an ended process to another one, so the trap must not see it.
+    unset "jobs[group]"
     cat "$logs/$group"
   done
-  jobs=()
   return "$bad"
 )
 
