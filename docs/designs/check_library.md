@@ -2667,6 +2667,7 @@ The catalogue holds the row of each check.
     It runs `range/up.sh --drift`, which boots the newest daily build of each cloud image with the current distribution archive as the `default` machines only, and `seawall-range-test --case default-expected`.
     A daily build shows a change before a release build has it.
     The case compares every machine before it fails, so a difference on one release does not hide those of the others.
+    The case also fails when a check run does not make exactly one call of the helper with its two journal lines, or when the admin channel fails.
     A difference or another failure fails the job, and on `main` the job `issue` then opens or updates one GitHub issue titled "Distribution drift" that names the checks, so a maintainer is notified.
     The job `issue` has `contents: read` and `issues: write`, and runs only `scripts/drift.sh` of its own checkout, so the job that boots downloaded images has no write token.
     The advisory feed workflow has the same two parts ([check_library_advisories.md](check_library_advisories.md), "Testing"), and both share the issue function of `scripts/lib/issue.sh`.

@@ -397,7 +397,7 @@ The cases, in order:
 
 The fixture of `helper-fails` is on `debian-planted`: `provision.sh` adds a `dpkg` status entry for the package `seawall-range-broken` in the state `half-installed`, after the plant script. `inspect package_version` exits 1 for that state, as [helper/install.md](../helper/install.md) says. No shipped check names the package, so the full check of `debian-planted` still gives a finding of every planted check. A clean machine has no such entry, so it stays clean for every check that reads packages.
 
-The fix cases change the planted machines and reverse each change. A run that fails in `fix-closes` can leave a fix applied, so end every run with `down.sh`. `signed-plans` runs after the fix cases, which leave `guest` unlocked, as it needs.
+The fix cases change the planted machines and reverse each change. A run that fails in `fix-closes` can leave a fix applied, so end every run with `down.sh`. When the timed check takes more than 120 seconds, `fix-closes` stops with the fix of `ssh-password-login` applied on `debian-planted`, and `reverse` does not run. If you kept the range, start a new one before the next run. `signed-plans` runs after the fix cases, which leave `guest` unlocked, as it needs.
 
 Each case writes a scope file of its own in the scratch folder, with only the targets it uses. The check cases put `SEAWALL_RANGE_TARGET_HOST` (default `127.0.0.1`) as the host of each target. A gateway in a container reaches the tunnel of "Reach the machines" on its host as `host.docker.internal`. In that case, set `SEAWALL_RANGE_TARGET_HOST=host.docker.internal`. The fix cases put each planted machine's own address as its host, so that the health check `tcp_connect` reaches its port 8080.
 

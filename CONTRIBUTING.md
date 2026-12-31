@@ -294,7 +294,7 @@ No pull request waits for a scheduled job. `advisory-feeds.yml` and `drift.yml` 
 
 A failure before the conversion of the feeds, such as a failed build, opens the issue too. The issue then has no error lines and says so. The same holds for `drift.yml` and a failure before the start of the machines.
 
-The issue "Distribution drift" names the build of each image, and each check whose state differs. If a check reads the new image wrongly, fix the check. If the distribution changed a default, wait until a release build of the image has the change. Then move the pin ([range/README.md](range/README.md), "Move a pin") and write the expected files again with `--bless-expected`, in one pull request.
+The issue "Distribution drift" names the build of each image, and each check whose state differs. The job also fails, and the issue says why, when the check run of a machine does not make exactly one call of the helper with its two journal lines, or when the admin channel fails. If a check reads the new image wrongly, fix the check. If the distribution changed a default, wait until a release build of the image has the change. Then move the pin ([range/README.md](range/README.md), "Move a pin") and write the expected files again with `--bless-expected`, in one pull request.
 
 To start a job by hand, run this command:
 

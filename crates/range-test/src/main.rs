@@ -2605,14 +2605,19 @@ mod tests {
         let functions = functions();
         for (file, name, call) in [
             ("inspect", "full_check", "judge_full_check("),
-            ("expected", "default_expected", "one_call("),
-            ("expected", "one_call", "connections("),
-            ("expected", "one_call", "one_call("),
-            ("expected", "one_call", "call_is_logged("),
+            ("expected", "default_expected", "with_calls("),
+            ("expected", "default_expected", "made_one_call("),
+            ("expected", "made_one_call", "connections("),
+            ("expected", "made_one_call", "one_call("),
+            ("expected", "made_one_call", "call_is_logged("),
+            ("fixes", "fix_closes", "takes("),
             ("fixes", "fix_closes", "timed_check("),
+            ("fixes", "fix_closes", "is_over("),
             ("expected", "timed_check", "count_calls("),
             ("expected", "timed_check", "time("),
         ] {
+            // The first line of a function has its own name, which is no call.
+            assert_ne!(call.trim_end_matches('('), name);
             let mut of_case = functions
                 .iter()
                 .filter(|f| f.file == file && f.name == name);

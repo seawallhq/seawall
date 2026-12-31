@@ -998,8 +998,9 @@ pub mod linux {
     };
     use crate::agent::{Agent, Exec};
     use crate::console;
+    use crate::expected::ToTime;
     use crate::expected::linux::timed_check;
-    use crate::inspect::{DEBIAN_PLANTED, runs_on_debian_planted};
+    use crate::inspect::runs_on_debian_planted;
     use crate::linux::{
         Output, Session, admin_socket, approver_key, inspect, load_key, read_scope,
     };
@@ -1119,14 +1120,14 @@ pub mod linux {
 
     /// `fix-closes`: for each reversible check and planted machine, `fix plan` and `fix approve`
     /// end `applied`, and `seawall check --target` gives `clean` for that check. The plans stay
-    /// applied for `reverse`. The first of these checks on [`DEBIAN_PLANTED`] is also the timed one
+    /// applied for `reverse`. The first of these checks on `debian-planted` is also the timed one
     /// ([`timed_check`]), when Debian 13 is a chosen distribution. `fix plan` refuses a check that is no
     /// finding, so the case fails when a planted machine lacks one of the three findings.
     pub async fn fix_closes(ctx: &mut Ctx) -> Result<Outcome, String> {
         let spec = fix_spec(ctx, "gateway-main")?;
         ctx.gateway(spec)?;
         let reader = Reader::new(ctx)?;
-        let mut to_time = runs_on_debian_planted(&ctx.machines, &ctx.chosen)?;
+        let mut to_time = ToTime(runs_on_debian_planted(&ctx.machines, &ctx.chosen)?);
         for (machine, _) in planted(ctx) {
             for r in &REVERSIBLE {
                 let prior = reader.fact(&machine, r.check).await?;
@@ -1135,8 +1136,7 @@ pub mod linux {
                 ended(&out, &plan_id, "applied")?;
                 ctx.applied
                     .insert((machine.clone(), r.check.to_string()), (plan_id, prior));
-                let out = if to_time && machine == DEBIAN_PLANTED {
-                    to_time = false;
+                let out = if to_time.takes(&machine) {
                     timed_check(ctx).await?
                 } else {
                     // The other checks can still give findings, so the check exits 0 or 1.
@@ -1153,12 +1153,7 @@ pub mod linux {
                 }
             }
         }
-        if to_time {
-            return Err(format!(
-                "no planted machine is {DEBIAN_PLANTED}, so no check was timed"
-            ));
-        }
-        Ok(Outcome::Done)
+        to_time.is_over().map(|()| Outcome::Done)
     }
 
     /// `reverse`: `fix reverse` of each plan of `fix-closes` ends `reversed`, the fact equals its

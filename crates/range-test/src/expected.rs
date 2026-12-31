@@ -12,6 +12,7 @@ use checks::Library;
 use serde::Deserialize;
 use serde_json::Value;
 
+use crate::inspect::DEBIAN_PLANTED;
 use crate::tools::{Distribution, toml_string};
 
 /// The states that a check line of a default machine can have.
@@ -166,6 +167,21 @@ pub fn both(
     }
 }
 
+/// The result of a check run of `default-expected`: that of the comparison, and that of the calls, which `calls` gives from
+/// what the machine said `before` the run. An admin channel that failed must not hide a state that differs, so the error
+/// has both.
+pub async fn with_calls<B>(
+    before: Result<B, String>,
+    compared: Result<(), String>,
+    calls: impl AsyncFnOnce(B) -> Result<(), String>,
+) -> Result<(), String> {
+    let called = match before {
+        Ok(before) => calls(before).await,
+        Err(e) => Err(e),
+    };
+    both(compared, called, "; ")
+}
+
 /// The socket that takes the calls of a check run.
 pub const CHECK_SOCKET: &str = "seawall-check.socket";
 
@@ -277,6 +293,28 @@ pub fn time(
     one_call(calls).map_err(|e| format!("{machine}: {e}"))
 }
 
+/// Which check of `fix-closes` is the timed one: the first one on [`DEBIAN_PLANTED`], when the run has that machine.
+pub struct ToTime(pub bool);
+
+impl ToTime {
+    /// Whether the next check, on this machine, is the timed one.
+    pub fn takes(&mut self, machine: &str) -> bool {
+        let takes = self.0 && machine == DEBIAN_PLANTED;
+        self.0 &= !takes;
+        takes
+    }
+
+    /// The end of the case: an error when a check had to be timed and none was.
+    pub fn is_over(&self) -> Result<(), String> {
+        if self.0 {
+            return Err(format!(
+                "no planted machine is {DEBIAN_PLANTED}, so no check was timed"
+            ));
+        }
+        Ok(())
+    }
+}
+
 #[cfg(target_os = "linux")]
 pub mod linux {
     //! The cases of the default machines on the range.
@@ -289,8 +327,8 @@ pub mod linux {
     use serde_json::Value;
 
     use super::{
-        CHECK_SOCKET, accepted, batch_lines, both, call_is_logged, compare, file_of, new_calls,
-        on_each, parse, states_of, strict_checks, write,
+        CHECK_SOCKET, accepted, batch_lines, call_is_logged, compare, file_of, new_calls, on_each,
+        parse, states_of, strict_checks, with_calls, write,
     };
     use crate::agent::Agent;
     use crate::inspect::DEBIAN_PLANTED;
@@ -362,14 +400,10 @@ pub mod linux {
             let text = std::fs::read_to_string(&path)
                 .map_err(|e| format!("cannot read {}: {e}", path.display()))?;
             let want = parse(&text).map_err(|e| format!("{file}: {e}"))?;
-            // An admin channel that fails must not hide a state that differs, so its error waits.
             let before = BeforeCall::read(ctx, machine).await;
             let compared = compare(&file, &want, &check_states(ctx, machine)?);
-            let called = match before {
-                Ok(before) => before.one_call(machine).await,
-                Err(e) => Err(e),
-            };
-            both(compared, called, "; ")
+            let calls = async |before: BeforeCall| before.made_one_call(machine).await;
+            with_calls(before, compared, calls).await
         })
         .await?;
         Ok(Outcome::Done)
@@ -472,7 +506,7 @@ pub mod linux {
         /// The check run since [`BeforeCall::read`] made exactly one connection to [`CHECK_SOCKET`]. Its
         /// instance wrote one `call` line with the uid of `seawall-read` and the words, and one `exit`
         /// line. The `exit` line can come after the answer, so the journal is read until both are there.
-        async fn one_call(mut self, machine: &str) -> Result<(), String> {
+        async fn made_one_call(mut self, machine: &str) -> Result<(), String> {
             let after = connections(&mut self.agent, machine).await?;
             super::one_call(after.saturating_sub(self.connections))?;
             let start = Instant::now();
@@ -688,6 +722,52 @@ mod tests {
         assert_eq!(both(error("a"), Ok(()), "; "), error("a"));
         assert_eq!(both(Ok(()), error("b"), "; "), error("b"));
         assert_eq!(both(error("a"), error("b"), "; "), error("a; b"));
+    }
+
+    /// Faults: `default-expected` passes although the calls are wrong or the admin channel failed, or one of these errors
+    /// hides a state that differs.
+    #[tokio::test]
+    async fn an_error_of_the_calls_fails_the_check_run() {
+        let error = |e: &str| Err(e.to_string());
+        for (before, compared, calls, want) in [
+            (Ok(1), Ok(()), Ok(()), Ok(())),
+            (Ok(1), Ok(()), error("calls"), error("calls")),
+            (Ok(1), error("state"), Ok(()), error("state")),
+            (Ok(1), error("state"), error("calls"), error("state; calls")),
+            (Err("agent".to_string()), Ok(()), Ok(()), error("agent")),
+            (
+                Err("agent".to_string()),
+                error("state"),
+                Ok(()),
+                error("state; agent"),
+            ),
+        ] {
+            let got = with_calls(before, compared, async |before| {
+                assert_eq!(before, 1);
+                calls
+            });
+            assert_eq!(got.await, want);
+        }
+    }
+
+    /// Faults: `fix-closes` times no check, or more than one, and passes.
+    #[test]
+    fn one_check_of_the_machine_is_timed() {
+        let mut to_time = ToTime(true);
+        assert!(!to_time.takes("ubuntu-planted"));
+        assert!(
+            to_time
+                .is_over()
+                .unwrap_err()
+                .contains("no check was timed")
+        );
+        assert!(to_time.takes(DEBIAN_PLANTED));
+        assert!(!to_time.takes(DEBIAN_PLANTED));
+        assert_eq!(to_time.is_over(), Ok(()));
+        // A run without Debian 13.
+        let mut to_time = ToTime(false);
+        assert!(!to_time.takes(DEBIAN_PLANTED));
+        assert_eq!(to_time.is_over(), Ok(()));
     }
 
     #[test]

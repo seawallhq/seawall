@@ -1982,7 +1982,8 @@ mod tests {
             "Command::new(\"",
             "helper::",
         ];
-        // The faulty sources in its strings name `Command::new(p)`, and none names a program.
+        // A faulty source in a string of the file can name a program, such as `/bin/true`. The quote mark there has a
+        // backslash before it, so the word with the plain quote mark finds only a start by the tests themselves.
         for word in words {
             assert!(!own.contains(word), "{word}");
         }
