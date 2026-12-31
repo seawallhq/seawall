@@ -34,7 +34,9 @@ part="${PART:-}"
 work="$(mktemp -d "${TMPDIR:-/tmp}/range-record.XXXXXX")" || no_record "no temporary folder"
 trap 'rm -rf "$work"' EXIT
 
-# What the leg uses beside the files of the commit. The list of all packages has QEMU, the firmware and qemu-user.
+# What the leg uses beside the files of the commit. The image is that of the leg. The image on which the job programs
+# built its programs can be another version, and the record does not name it. The list of all packages has QEMU, the
+# firmware and qemu-user.
 packages="$(dpkg-query -W | LC_ALL=C sort | sha256sum)" || no_record "the packages of the runner cannot be listed"
 printf '%s\n' "image $ImageOS $ImageVersion" "machine $(uname -m)" "packages ${packages%% *}" \
   "distributions ${DISTRIBUTIONS:-}" "disks ${DISKS:-full setup}" "full ${FULL:-}" >"$work/facts"

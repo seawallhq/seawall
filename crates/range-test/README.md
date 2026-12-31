@@ -75,7 +75,8 @@ The last line names the first failed case in the order above.
 With `SEAWALL_CHECK_ALL=true` in the environment, `refused-forced` sends its whole list to every machine ("The case refused-forced" below).
 A run of every case leaves `copy-shelf` out and prints `skip copy-shelf` with the way to run it ("The case copy-shelf" below).
 
-`scripts/check-integration.sh` builds the programs with `--build` while the machines start.
+In a daily run and by hand, `scripts/check-integration.sh` builds the programs with `--build` while the machines start.
+A leg of a pull request or of the merge queue takes them from the job `programs`, which builds them with the same code, `crates/xtask/src/programs.rs`.
 Then it starts the built program itself, with every case or with the cases of one leg as `--cases`.
 When `build` runs, it adds `--built <folder>`.
 When `verify-chain` runs, it also adds `--export <dir>/fixes-record --out <dir>/signed-plans-record`.
@@ -99,7 +100,7 @@ The options:
 *   `--build <folder>` builds the programs of the case `build` into `<folder>/bin/` and runs no case.
     With `--cases <list>`, it builds only the programs that these cases use.
     `seawall-copy-fetch` is in the build when `copy-shelf` runs, or when the build makes every program.
-    No leg of a pull request runs `copy-shelf`, so `scripts/check-integration.sh` compiles the program itself in one leg.
+    No leg of a pull request runs `copy-shelf`, so there only the job `programs` compiles the program.
     It takes no other option, and the folder must not exist yet.
     It needs no range, so it can run while `range/up.sh` starts the machines.
 *   `--built <folder>` makes the case `build` take the programs of an earlier `--build` and build nothing.

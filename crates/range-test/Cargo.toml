@@ -22,7 +22,7 @@ serde_json = { version = "1.0.157", features = ["float_roundtrip"] }
 setup = { path = "../setup" }
 tokio = { version = "1.55.0", features = ["rt", "net", "time", "io-util", "macros", "process", "signal", "sync"] }
 toml = { version = "1.2.3", default-features = false, features = ["std", "parse", "serde"] }
+xtask = { path = "../xtask" }
 
 [dev-dependencies]
 tokio = { version = "1.55.0", features = ["test-util"] }
-xtask = { path = "../xtask" }

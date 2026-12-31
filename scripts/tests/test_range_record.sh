@@ -264,8 +264,9 @@ done
 
 workflow="$(grep -vE '^ *#' "$root/.github/workflows/integration.yml")"
 range="$(awk '$0 == "  range:" { on = 1; next } on && /^  [^ ]/ { exit } on' <<<"$workflow")"
-same "the last steps of a leg" "$(grep -oE '^      - (name|uses): .*' <<<"$range" | tail -n 5)" \
+same "the last steps of a leg" "$(grep -oE '^      - (name|uses): .*' <<<"$range" | tail -n 6)" \
   "      - name: Run scripts/check-integration.sh
+      - name: End the download of the programs
       - name: Upload the fix range test record
       - name: Upload the signed-plans case record
       - name: Record what the leg used
