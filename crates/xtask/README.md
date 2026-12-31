@@ -43,10 +43,10 @@ rustup target add x86_64-unknown-linux-musl aarch64-unknown-linux-musl
 
 ### helper-build
 
-`helper-build` builds `seawall-helper` for each target: x86_64 first, then aarch64. With `--target`, it builds only that target. For each target, it runs this command from the repository root:
+`helper-build` builds `seawall-helper` for both targets in one run of cargo, which builds them side by side. With `--target`, it builds only that target. It runs this command from the repository root:
 
 ```sh
-cargo build --locked -p helper --bin seawall-helper --profile helper --target <triple> --target-dir <workspace>/target
+cargo build --locked -p helper --bin seawall-helper --profile helper --target x86_64-unknown-linux-musl --target aarch64-unknown-linux-musl --target-dir <workspace>/target
 ```
 
 `cargo` is the `cargo` on `PATH`, normally the rustup proxy, and not the `CARGO` variable that `cargo run` sets. "The toolchain" below says why. The explicit `--target-dir` keeps the outputs under `<workspace>/target`, whatever a `build.target-dir` setting says.

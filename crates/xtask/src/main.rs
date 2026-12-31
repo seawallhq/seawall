@@ -720,8 +720,9 @@ fn target_dir_args(workspace: &Path) -> [OsString; 2] {
     ]
 }
 
-/// The arguments of `cargo build` for one target.
-fn build_args(target: Target, workspace: &Path) -> Vec<OsString> {
+/// The arguments of the one `cargo build` for the targets. In one call, cargo builds them side by
+/// side. The link of each uses one processor for most of the time.
+fn build_args(targets: &[Target], workspace: &Path) -> Vec<OsString> {
     let mut args: Vec<OsString> = [
         "build",
         "--locked",
@@ -731,10 +732,9 @@ fn build_args(target: Target, workspace: &Path) -> Vec<OsString> {
         "seawall-helper",
         "--profile",
         "helper",
-        "--target",
-        target.triple(),
     ]
     .into_iter()
+    .chain(targets.iter().flat_map(|t| ["--target", t.triple()]))
     .map(OsString::from)
     .collect();
     args.extend(target_dir_args(workspace));
@@ -931,9 +931,14 @@ impl Ctx {
         run_cargo(&self.cargo, &self.workspace, &self.env, args, extra)
     }
 
-    /// Builds one target, copies its output to `target/helper/` and returns its hash.
-    fn build(&self, target: Target) -> Result<String, Failure> {
-        self.cargo(&build_args(target, &self.workspace), None)?;
+    /// Builds the targets and returns the hash of each, in the same order.
+    fn build(&self, targets: &[Target]) -> Result<Vec<(Target, String)>, Failure> {
+        self.cargo(&build_args(targets, &self.workspace), None)?;
+        targets.iter().map(|t| Ok((*t, self.copy(*t)?))).collect()
+    }
+
+    /// Copies the output of one target to `target/helper/` and returns its hash.
+    fn copy(&self, target: Target) -> Result<String, Failure> {
         let built = self
             .workspace
             .join("target")
@@ -1108,12 +1113,8 @@ fn helper_build(target: Option<Target>, check_release: bool) -> Result<(), Failu
     let (_lock, before) = start_build(&root)?;
     let ctx = Ctx::new()?;
     let targets: Vec<Target> = target.map_or_else(|| Target::ALL.to_vec(), |t| vec![t]);
-    let mut built = Vec::new();
-    for t in targets {
-        let hex = ctx.build(t)?;
-        print!("{}", sums_line(t, &hex));
-        built.push((t, hex));
-    }
+    let built = ctx.build(&targets)?;
+    print!("{}", sums_text(&built));
     if check_release {
         let file = fs::read_to_string(root.join(RELEASE_PATH))
             .map_err(|err| fail(format!("cannot read {RELEASE_PATH}: {err}")))?;
@@ -1881,24 +1882,29 @@ mod tests {
     #[test]
     fn builds_the_cargo_argument_lists() {
         let ws = Path::new("/w s");
-        let build: Vec<OsString> = [
-            "build",
-            "--locked",
-            "-p",
-            "helper",
-            "--bin",
-            "seawall-helper",
-            "--profile",
-            "helper",
-            "--target",
-            A,
-            "--target-dir",
-            "/w s/target",
-        ]
-        .iter()
-        .map(|a| os(a))
-        .collect();
-        assert_eq!(build_args(Target::Aarch64, ws), build);
+        let build = |targets: &[&str]| -> Vec<OsString> {
+            let start = [
+                "build",
+                "--locked",
+                "-p",
+                "helper",
+                "--bin",
+                "seawall-helper",
+                "--profile",
+                "helper",
+            ];
+            let words = start.iter().chain(targets);
+            words
+                .chain(&["--target-dir", "/w s/target"])
+                .map(|a| os(a))
+                .collect()
+        };
+        assert_eq!(build_args(&[Target::Aarch64], ws), build(&["--target", A]));
+        // One call for both. A target that is missing here would leave the program of an older build in its place.
+        assert_eq!(
+            build_args(&Target::ALL, ws),
+            build(&["--target", X, "--target", A])
+        );
         let test: Vec<OsString> = [
             "test",
             "--locked",
