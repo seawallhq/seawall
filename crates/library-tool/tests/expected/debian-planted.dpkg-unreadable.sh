@@ -191,6 +191,26 @@ must_module() {
   missing "$1" "the kernel does not have the module $2"
 }
 
+must_no_failed_unit() {
+  # $@: the units that a plant names, without .service or .timer.
+  # A package can install well while one of its services fails. One plant wants a failed unit, and no other may be there.
+  # A oneshot program that a timer starts, such as apt-daily, can fail for a reason of the network. It only gives a
+  # line when no plant names it. A systemctl without an answer ends the script.
+  units=$(systemctl list-units --failed --plain --no-legend)
+  for unit in $(echo "$units" | awk '$1 != "seawall-range-failed.service" { print $1 }'); do
+    kind=$(systemctl show -p Type -p TriggeredBy -- "$unit")
+    named=
+    case " $* " in *" ${unit%.service} "*) named=1 ;; esac
+    if [ -z "$named" ] && echo "$kind" | grep -qx 'Type=oneshot' &&
+      echo "$kind" | grep -Eq '^TriggeredBy=.*\.timer( |$)'; then
+      echo "plants.sh: the unit $unit failed. A timer starts it and no plant names it, so the script goes on" >&2
+      continue
+    fi
+    echo "plants.sh: the unit $unit failed, and no plant wants that" >&2
+    lost=1
+  done
+}
+
 check_plants() {
   # Runs the checks on standard input. A line has the name of a function must_*, the check id and the words, with a
   # tab after each.
@@ -500,8 +520,8 @@ start-default-seat=false
 ' >'/etc/lightdm/lightdm.conf.d/90-seawall-range.conf'
 rm -f -- '/etc/audit/rules.d/zz-seawall-range.rules'
 step plant-install
-DEBIAN_FRONTEND=noninteractive apt-get -y -q --no-install-recommends -o DPkg::Lock::Timeout=300 -o Acquire::Check-Valid-Until=false install 'libpam-pwquality=1.4.5-5' 'systemd-coredump=257.13-1~deb13u1' 'ftp=20230507-2' 'nis=4.5' 'telnet=0.17+2.6-3+deb13u3' 'avahi-daemon=0.8-16' 'bluez=5.82-1.1' 'cups-daemon=2.4.10-3+deb13u2' 'kea-dhcp4-server=2.6.3-1+deb13u1' 'bind9=1:9.20.30-1~deb13u1' 'dnsmasq=2.91-1+deb13u2' 'vsftpd=3.0.5-0.2' 'inetutils-inetd=2:2.6-3+deb13u3' 'slapd=2.6.10+dfsg-1' 'dovecot-imapd=1:2.4.1+dfsg1-6+deb13u7' 'postfix=3.10.13-0+deb13u1' 'nfs-kernel-server=1:2.8.3-1' 'rpcbind=1.2.7-1' 'rsync=3.5.0+ds1-0+deb13u2' 'samba=2:4.22.11+dfsg-0+deb13u2' 'snmpd=5.9.4+dfsg-2+deb13u1' 'tftpd-hpa=5.2+20240610-3' 'squid=6.13-2+deb13u4' 'nginx=1.26.3-3+deb13u12' 'lightdm=1.32.0-6+deb13u1' 'ldap-utils=2.6.10+dfsg-1' 'talk=0.17-19' 'autofs=5.1.9-1.2+b1' 'kdump-tools=1:1.10.7' 'rsyslog=8.2504.0-1+deb13u2' 'logrotate=3.22.0-1' 'auditd=1:4.0.2-2+deb13u1' 'aide=0.19.1-2+deb13u6' 'aide-common=0.19.1-2+deb13u6' 'cron=3.0pl1-197' 'at=3.2.5-2.2' 'libde265-0=1.0.15-1+deb13u2'
-apt-mark hold 'libpam-pwquality' 'systemd-coredump' 'ftp' 'nis' 'telnet' 'avahi-daemon' 'bluez' 'cups-daemon' 'kea-dhcp4-server' 'bind9' 'dnsmasq' 'vsftpd' 'inetutils-inetd' 'slapd' 'dovecot-imapd' 'postfix' 'nfs-kernel-server' 'rpcbind' 'rsync' 'samba' 'snmpd' 'tftpd-hpa' 'squid' 'nginx' 'lightdm' 'ldap-utils' 'talk' 'autofs' 'kdump-tools' 'rsyslog' 'logrotate' 'auditd' 'aide' 'aide-common' 'cron' 'at' 'libde265-0'
+DEBIAN_FRONTEND=noninteractive apt-get -y -q --no-install-recommends -o DPkg::Lock::Timeout=300 -o Acquire::Check-Valid-Until=false install 'libpam-pwquality=1.4.5-5' 'systemd-coredump=257.13-1~deb13u1' 'ftp=20230507-2' 'nis=4.5' 'telnet=0.17+2.6-3+deb13u3' 'avahi-daemon=0.8-16' 'bluez=5.82-1.1' 'cups-daemon=2.4.10-3+deb13u2' 'kea-dhcp4-server=2.6.3-1+deb13u1' 'bind9=1:9.20.30-1~deb13u1' 'dnsmasq=2.91-1+deb13u2' 'vsftpd=3.0.5-0.2' 'inetutils-inetd=2:2.6-3+deb13u3' 'slapd=2.6.10+dfsg-1' 'dovecot-imapd=1:2.4.1+dfsg1-6+deb13u7' 'postfix=3.10.13-0+deb13u1' 'nfs-kernel-server=1:2.8.3-1' 'rpcbind=1.2.7-1' 'rsync=3.5.0+ds1-0+deb13u2' 'samba=2:4.22.11+dfsg-0+deb13u2' 'snmpd=5.9.4+dfsg-2+deb13u1' 'tftpd-hpa=5.2+20240610-3' 'squid=6.13-2+deb13u4' 'nginx=1.26.3-3+deb13u12' 'lightdm=1.32.0-6+deb13u1' 'ldap-utils=2.6.10+dfsg-1' 'talk=0.17-19' 'kdump-tools=1:1.10.7' 'rsyslog=8.2504.0-1+deb13u2' 'logrotate=3.22.0-1' 'auditd=1:4.0.2-2+deb13u1' 'aide=0.19.1-2+deb13u6' 'aide-common=0.19.1-2+deb13u6' 'cron=3.0pl1-197' 'at=3.2.5-2.2' 'libde265-0=1.0.15-1+deb13u2'
+apt-mark hold 'libpam-pwquality' 'systemd-coredump' 'ftp' 'nis' 'telnet' 'avahi-daemon' 'bluez' 'cups-daemon' 'kea-dhcp4-server' 'bind9' 'dnsmasq' 'vsftpd' 'inetutils-inetd' 'slapd' 'dovecot-imapd' 'postfix' 'nfs-kernel-server' 'rpcbind' 'rsync' 'samba' 'snmpd' 'tftpd-hpa' 'squid' 'nginx' 'lightdm' 'ldap-utils' 'talk' 'kdump-tools' 'rsyslog' 'logrotate' 'auditd' 'aide' 'aide-common' 'cron' 'at' 'libde265-0'
 read_packages
 must_package 'pam-pwquality-minlen' 'libpam-pwquality=1.4.5-5' 'hold ok installed'
 must_package 'boot-coredump-storage-off' 'systemd-coredump=257.13-1~deb13u1' 'hold ok installed'
@@ -530,7 +550,6 @@ must_package 'service-web-server-off' 'nginx=1.26.3-3+deb13u12' 'hold ok install
 must_package 'service-x-display-manager-off' 'lightdm=1.32.0-6+deb13u1' 'hold ok installed'
 must_package 'package-ldap-client-absent' 'ldap-utils=2.6.10+dfsg-1' 'hold ok installed'
 must_package 'package-talk-absent' 'talk=0.17-19' 'hold ok installed'
-must_package 'service-autofs-off' 'autofs=5.1.9-1.2+b1' 'hold ok installed'
 must_package 'service-kdump-off' 'kdump-tools=1:1.10.7' 'hold ok installed'
 must_package 'logging-rsyslog-active' 'rsyslog=8.2504.0-1+deb13u2' 'hold ok installed'
 must_package 'logging-logrotate-present' 'logrotate=3.22.0-1' 'hold ok installed'
@@ -924,7 +943,14 @@ WantedBy=multi-user.target
 systemctl daemon-reload
 systemctl enable --now -- 'apport.service'
 
+# service-autofs-off
+DEBIAN_FRONTEND=noninteractive apt-get -y -q --no-install-recommends -o DPkg::Lock::Timeout=300 -o Acquire::Check-Valid-Until=false install 'autofs=5.1.9-1.2+b1'
+apt-mark hold 'autofs'
+read_packages
+must_package 'service-autofs-off' 'autofs=5.1.9-1.2+b1' 'hold ok installed'
+
 # service-ctrl-alt-del-off
+systemctl daemon-reload
 systemctl unmask -- 'ctrl-alt-del.target'
 
 # logging-rsyslog-active
@@ -2404,4 +2430,5 @@ line	boot-banner-motd	/etc/motd	Debian GNU/Linux 13
 file	boot-max-logins	/etc/security/limits.d/zz-seawall-range-maxlogins.conf	root	root	d3afaed3126a67e97375d204664ad0a3227cd936e07a3c1585f0548889ebc3ea
 mode	boot-max-logins	/etc/security/limits.d/zz-seawall-range-maxlogins.conf	0644
 PLANTS
+must_no_failed_unit 'apache2' 'apport' 'autofs' 'avahi-daemon' 'bluetooth' 'chrony' 'cron' 'cups' 'dailyaidecheck' 'dnsmasq' 'dovecot' 'gdm' 'gdm3' 'inetd' 'inetutils-inetd' 'isc-dhcp-server' 'isc-dhcp-server6' 'kdump-tools' 'kea-dhcp4-server' 'kea-dhcp6-server' 'lightdm' 'logrotate' 'named' 'nfs-server' 'nftables' 'nginx' 'nmbd' 'proftpd' 'pure-ftpd' 'rpcbind' 'rsync' 'rsyslog' 'samba-ad-dc' 'sddm' 'seawall-range-8081' 'seawall-range-9999' 'seawall-range-failed' 'seawall-range-restart' 'seawall-range-unconfined' 'seawall-range-www' 'slapd' 'smbd' 'snmpd' 'squid' 'ssh' 'systemd-remount-fs' 'systemd-timesyncd' 'tftpd-hpa' 'vsftpd' 'xinetd' 'ypserv'
 must_end

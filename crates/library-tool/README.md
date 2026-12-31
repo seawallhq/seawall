@@ -58,7 +58,7 @@ Each value from `range/plants.toml` is one single-quoted word, with each quote i
 A package call and a reload of a service take seconds on a range machine. So the script leaves the order of `range/plants.toml` in these cases:
 
 *   All packages come in one `apt-get purge` and one `apt-get install`, at the place of the first plant with a package. The files that a plant writes or removes before its package come right before these calls, because the package reads them at its first start. So do the files in `/etc/audit/rules.d/`, which auditd loads at its first start.
-*   `ypserv` and `inetutils-telnetd` have a call of their own at the place of their plant. The list `OWN_CALL` in [src/script.rs](src/script.rs) gives the reasons.
+*   `ypserv`, `inetutils-telnetd` and `autofs` have a call of their own at the place of their plant. The list `OWN_CALL` in [src/script.rs](src/script.rs) gives the reasons.
 *   Of several `try-reload-or-restart` of one unit, only the last stays. It comes after the last file that a plant writes for the unit.
 
 A plant can depend on the order of two packages, for example when the second one changes the first start of the first one. Then add the second package to `OWN_CALL`.
@@ -77,6 +77,7 @@ Right after a package call, the script reads the version and the state of each o
 *   The lines of `append_line`, which must be in one paragraph of the file, and each field of `set_field`, `useradd` and `groupadd`.
 *   Whether a unit is enabled, disabled or masked, and that a unit of `disable-now` is not active.
 *   The value of a kernel setting, the kernel module, and the mount with its line in `/etc/fstab`.
+*   That no unit failed, except `seawall-range-failed.service`, which a plant wants. The line is then `plants.sh: the unit <name> failed, and no plant wants that`. A `oneshot` service that a timer starts, such as `apt-daily`, can fail for a reason of the network. When no plant names it, the script prints a line with its name and goes on.
 
 When a later plant changes the same thing, only the later one has a check. The one reload of a service has none, but a unit test fails when it is missing or too early.
 
