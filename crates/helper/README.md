@@ -326,6 +326,7 @@ It finds the other paths of a file too.
 `time.rs` runs a program within the time of the scan, through `run_within` of `src/run.rs`.
 That function kills a program that takes too long.
 The walk takes the root folder, the mounts, the clock and the programs as arguments, so the unit tests in `src/scan/tests.rs` need no root.
+`mounts.rs` also gives the mounts that the walk leaves out, and `answer.rs` names them in the section `left_out`.
 [helper/install.md](../../helper/install.md), "The scan of the file systems", gives the lines and the limits.
 `ScanClass` in `crates/protocol/src/facts/scan.rs` reads the lines of one class back from the value, for the checks.
 
@@ -371,9 +372,10 @@ So does a line with an id that has the form of the fact's table and is not in it
 `inspect::batch_on` reads the entries in order, through the same `Host` as a single `inspect`.
 It writes each entry as soon as the fact is read: the header line `#seawall <index> <status> <length>`, the bytes and a line feed.
 It takes the clock as a function, so the unit tests reach its deadlines with a fake clock.
-An entry must start within 400 seconds, and one with a `scan` after it within 120 seconds.
+An entry must start within 120 seconds, and a `scan` or an entry after it within 400 seconds.
 So slow facts leave the scan its time.
 `Host::set_limit` gives the same limit to the calls that the check service makes to the other services.
+A program that the check service runs itself, such as `ss`, has no limit: when it hangs, no later entry starts.
 `batch_on` flushes each entry, because systemd can end the service in a later one.
 The binary uses the real clock.
 A failed write, such as a closed pipe, stops the batch with exit 1 and the line `seawall-helper: cannot write batch`.

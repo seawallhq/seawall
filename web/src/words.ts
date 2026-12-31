@@ -1,4 +1,4 @@
-import type { Entry, KnownServer, Looks, Others, Source, Standing } from "./detail";
+import type { Area, Entry, KnownServer, Looks, Others, Source, Standing } from "./detail";
 import { type LaneOptions, RANGES, type Word } from "./lane";
 import { now, type Known, type Part, type Row, shared, type Trouble } from "./state";
 
@@ -83,6 +83,21 @@ export const LEFT = {
   leaving: "The undo of a fix did not finish. Not checked since.",
 };
 
+/** A text about a clean result, with what its scan left out: "Clean, without /srv/data". The program gives the
+ * words, and a clean result with left-out folders never reads like one without. */
+export const cleanText = (text: string, { without }: { readonly without?: string }) =>
+  without === undefined ? text : `${text}, ${without}`;
+
+/** The same for a full sentence, in which "without" would belong to the words before it: "It left out /srv/data". */
+const leftOut = ({ without }: { readonly without?: string }) => without?.replace(/^without /, "left out ");
+
+/** A sentence about what a check did, with what its scan left out. */
+function didText(text: string, of: { readonly without?: string }): string {
+  const left = leftOut(of);
+  return left === undefined ? `${text}.` : `${text} and ${left}.`;
+}
+
+/** The row shows one line and cuts its end. So the age and the text about a fix come before the names of folders. */
 function main(row: Known): string {
   const { count: n, parts, whole } = row;
   const [first] = parts;
@@ -91,7 +106,10 @@ function main(row: Known): string {
   // The text about a fix stands alone only when it hides nothing: the fix is the one of the only problem, or
   // the last check found none. `says` puts it after every other text.
   const only = !whole && n.problem + n.check_failed === 1 && first?.fix === row.fix;
-  if (row.fix && (only || row.word === "clean" || row.clean_but_old)) return FIX[row.fix];
+  if (row.fix && only) return FIX[row.fix];
+  if (row.fix && (row.word === "clean" || row.clean_but_old)) {
+    return row.without === undefined ? FIX[row.fix] : `${FIX[row.fix]}. ${cleanText("Clean at the last check", row)}`;
+  }
   switch (row.word) {
     case "problem":
       return first ? `${title(first)}${more(n.problem - 1)}` : "A check found a problem";
@@ -100,16 +118,31 @@ function main(row: Known): string {
       return first ? `${title(first)}${more(n.check_failed - 1)}` : "The check did not finish";
     case "not_checked":
       if (row.clean_but_old) {
-        if (row.clean_until !== null) return `Clean on ${day(row.clean_until)}. Not checked since.`;
+        if (row.clean_until !== null) {
+          const left = leftOut(row);
+          return `Clean on ${day(row.clean_until)}. Not checked since.${left === undefined ? "" : ` The scan ${left}.`}`;
+        }
         return row.checked === null ? "Nobody knows when it was checked" : `Not checked since ${day(row.checked)}`;
       }
       if (whole) return reasonOf(whole.reason);
       return `${count(n.not_checked, "check")} not done on this server`;
     case "clean":
-      return n.clean === n.all
-        ? `All ${count(n.all, "check")} passed`
-        : `${count(n.clean, "check")} passed, ${n.all - n.clean} not needed here`;
+      return cleanText(
+        n.clean === n.all
+          ? `All ${count(n.all, "check")} passed`
+          : `${count(n.clean, "check")} passed, ${n.all - n.clean} not needed here`,
+        row,
+      );
   }
+}
+
+/** The top of the list when every server is clean. */
+export function allCleanText(rows: readonly (Row | undefined)[]): string {
+  const known = rows.map((row) => row as Partial<Known> | undefined);
+  const today = midnight(now());
+  const checks = known.every((row) => row?.checked! >= today) ? "checks of today" : "last checks";
+  const some = known.some((row) => row?.without !== undefined);
+  return `No problem found in the ${checks}${some ? ", some folders were left out" : ""}`;
 }
 
 /** Why peek or a screen has no answer. */
@@ -136,7 +169,7 @@ export function says(row: Row | undefined): string {
   if (row.not_read_yet) return "Older lines are still being read. No state yet.";
   if (row.never) return "Never checked. Nobody knows.";
   const text = main(row);
-  return row.fix && !row.left && text !== FIX[row.fix] ? `${text}. ${FIX[row.fix]}` : text;
+  return row.fix && !row.left && !text.startsWith(FIX[row.fix]) ? `${text}. ${FIX[row.fix]}` : text;
 }
 
 function hiddenText(trouble: Trouble | undefined): string {
@@ -297,10 +330,13 @@ export function standingText(of: Standing): string {
       return of.left?.undone ? LEFT.undone : LEFT.leaving;
     case "old":
       return time === null
-        ? `The last check did not find this problem. ${OLD_TIME}`
-        : `The check of ${moment(time)} did not find this problem. Not checked since.`;
-    case "clean":
-      return `The last check did not find this problem${time === null ? "" : `, ${moment(time)}`}.`;
+        ? `${didText("The last check did not find this problem", of)} ${OLD_TIME}`
+        : `${didText(`The check of ${moment(time)} did not find this problem`, of)} Not checked since.`;
+    case "clean": {
+      const left = leftOut(of);
+      if (left === undefined) return `The last check did not find this problem${time === null ? "" : `, ${moment(time)}`}.`;
+      return `The last check${time === null ? "" : `, ${moment(time)},`} did not find this problem. It ${left}.`;
+    }
   }
 }
 
@@ -312,11 +348,11 @@ export function standingSource(of: Standing): string {
 }
 
 /** What is said when no other server is known to have the problem, or nothing when one has it. Only a clean check
- * of every other server says that none has it. */
+ * of every other server says that none has it, and only when no scan left out a folder. */
 export function othersText({ all, problem, clean }: Others): string | undefined {
   if (all === 0) return "Seawall knows no other server.";
   if (problem.count > 0) return undefined;
-  return clean.count === all ? "No other server has this problem." : "Seawall knows no other server with this problem.";
+  return clean.count === all && clean.with_left_out === 0 ? "No other server has this problem." : "Seawall knows no other server with this problem.";
 }
 
 /** The first words about a server: a title, a sentence, and where they come from. */
@@ -329,17 +365,21 @@ export function head(of: KnownServer): readonly [string, string, Source | null] 
   if (of.left) return ["Not known", of.left.undone ? LEFT.undone : LEFT.leaving, of.left];
   if (of.clean_but_old) {
     const time = of.last_run?.time ?? null;
-    return [time === null ? "Not known" : `Not checked since ${moment(time)}`, "The last check found no problem. It says nothing about now.", of.last_run];
+    const found = didText("The last check found no problem", of);
+    return [time === null ? "Not known" : `Not checked since ${moment(time)}`, `${found} It says nothing about now.`, of.last_run];
   }
+  const others = didText("Seawall found no problem in the others", of);
   switch (of.word) {
     case "problem":
       return [`${count(problems.length, "problem")} on ${name}`, "", of.count];
     case "check_failed":
-      return [`${count(n.check_failed, "check")} failed on ${name}`, "Seawall found no problem in the others.", of.count];
+      return [`${count(n.check_failed, "check")} failed on ${name}`, others, of.count];
     case "not_checked":
-      return [`${count(n.not_checked, "check")} not done on ${name}`, "Seawall found no problem in the others.", of.count];
-    case "clean":
-      return ["No problem found", n.clean === n.all ? `All ${count(n.all, "check")} passed.` : `${n.clean} of ${count(n.all, "check")} passed.`, of.count];
+      return [`${count(n.not_checked, "check")} not done on ${name}`, others, of.count];
+    case "clean": {
+      const passed = n.clean === n.all ? `All ${count(n.all, "check")} passed` : `${n.clean} of ${count(n.all, "check")} passed`;
+      return ["No problem found", `${cleanText(passed, of)}.`, of.count];
+    }
   }
 }
 
@@ -348,8 +388,9 @@ export function standingWord(of: Standing): { readonly sign: Word | "hidden"; re
   switch (of.case) {
     case "problem":
     case "check_failed":
-    case "clean":
       return { sign: of.case, word: WORD[of.case] };
+    case "clean":
+      return { sign: "clean", word: cleanText(WORD.clean, of) };
     case "whole":
       return of.state === "not_checked"
         ? { sign: "not_checked", word: WORD.not_checked }
@@ -366,10 +407,31 @@ export function standingWord(of: Standing): { readonly sign: Word | "hidden"; re
   }
 }
 
+/** The words on the big lane for a state since this time. A phone has no room for the names of the folders, so the text
+ * below the lane has them. */
+export function sinceText(word: Word, { without }: { readonly without?: string }, time: number): string {
+  const folders = word === "clean" && without !== undefined ? ", folders left out" : "";
+  return `${WORD[word]}${folders}, since ${moment(time)}`;
+}
+
 /** Looks in a row that said the same. */
-export function looksText({ word, clean_but_old, checks }: Looks): string {
-  const what = clean_but_old ? "No problem found, but the last complete check was old" : WORD[word];
+export function looksText(of: Looks): string {
+  const { word, clean_but_old, checks } = of;
+  const old = of.without === undefined ? "No problem found" : WORD.clean;
+  const found = cleanText(clean_but_old ? old : WORD[word], of);
+  const what = clean_but_old ? `${found}, but the last complete check was old` : found;
   return checks > 1 ? `${what}, ${number(checks)} checks in a row` : what;
+}
+
+/** The counts of an area. `now`: they hold now, and not only at the time of the last check. */
+export function areaText(area: Area, now: boolean): string {
+  const parts = [
+    area.problem > 0 ? count(area.problem, "problem") : "",
+    area.check_failed > 0 ? `${area.check_failed} failed` : "",
+    area.not_checked > 0 ? `${area.not_checked} not checked` : "",
+    area.clean > 0 ? cleanText(`${area.clean} passed${now ? "" : " then"}`, area) : "",
+  ];
+  return parts.filter((part) => part !== "").join(", ");
 }
 
 const AREAS: Record<string, string> = {

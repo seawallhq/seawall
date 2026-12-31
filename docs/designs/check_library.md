@@ -980,10 +980,13 @@ The helper then reads the facts in the given order and prints, for each, a heade
 The index counts from 1, as the line numbers do.
 The length is a decimal with no leading zero.
 The status is the single call's exit code (`0`, `1` or `64`), or `skipped` for an entry not started before its deadline.
-The deadline of the batch is 400 seconds, and that of an entry with a `scan` after it 120 seconds.
+The deadline is 400 seconds for a `scan` and the entries after it, and 120 seconds for every other entry, also in a batch without a `scan`.
 So slow facts before a scan leave it the 240 seconds that it can take.
+A single `inspect` has the same limits: 400 seconds for `scan` and 120 for any other fact.
 The deadline counts from the moment the input passed its checks.
 An entry that has started runs to its end, but its calls to the other services of the reads end at the same deadline.
+A program that the check service runs itself, such as `ss`, has no limit.
+When it hangs, no later entry starts, and systemd ends the service at `RuntimeMaxSec=`.
 The helper sends each entry before it starts the next one, so a finished entry is not lost when systemd ends the service in a later one.
 For status 0, the bytes are the value of a single `inspect` without its final line feed.
 For status 1 and 64, they are the single call's stderr line without its line feed.
@@ -1011,6 +1014,7 @@ The three readers and the root service of the reads leave two lines for each inn
 A value over the limit of its fact cannot be read: exit 1 alone, status 1 in a batch, with the reason `the value has an unexpected form`.
 `scan` never reaches its limit: it leaves out lines for the room of each class and ends with `incomplete output_limit` ("The scan").
 `crates/gateway/src/read.rs` replaces the base design's fixed 64 KiB limit and one-line rule with the batch's sum of limits, at most 24 MiB, accepts the multi-line forms of `crates/protocol`, and uses a channel timeout of 420 seconds for a batch with `scan` and 120 seconds for one without.
+In a batch without a `scan`, the helper starts no entry after 120 seconds.
 The limits of a batch with `scan` end in this order: the helper at 400 seconds, the gateway at 420, the check service at 440 (`RuntimeMaxSec=`), and the front, which waits for the answer, at 450.
 A single `inspect` call has 30 seconds, and one of `scan` 270.
 The 120 seconds are the limit of a full `strict` run without `scan` ("Changes to the gateway's check flow").
@@ -1049,7 +1053,7 @@ When the family is not known, `unit` answers only the names that both families s
 | `shell_settings` | None | Always three lines: `umask_system <value> -`, `umask_root <value> -` and `tmout <value> <readonly or not-readonly>`. The value is `unset` when no file sets it. A static read of the files of root's login bash. It evaluates no shell code and knows a closed list of lines: a plain `umask` or `TMOUT`, a plain source command, an assignment to a variable of a fixed list, a few commands that change neither value, and the commands of the files that Debian and Ubuntu ship, word for word. The variables are a list of what a line can set, because bash gives a meaning of its own to more names than a list of refused ones can hold: an assignment to `RANDOM` runs its text as arithmetic. The read also ends where a known line depends on something that it does not read: an alias before a file of `bash-completion` or `byobu` (in `/etc/profile.d` in either order, because the language of the login decides it), `/etc/byobu/autolaunch`, a folder before those of `PATH` when a shipped line then runs `run-parts`, `dircolors` or `lesspipe`, and an environment that can be too large for `run-parts`. A folder and the null device count as an empty file, because bash goes on after them, and any other path that is no regular file is skipped only after a test with `-f`. When a shipped line sources `bash-completion` and the package is there, the read goes on to the regular files of `/etc/bash_completion.d` and `/usr/etc/bash_completion.d`, without the names that every supported version of `bash-completion` skips. The SHA-256 of the whole file decides whether it is one that a package ships, from the list `completion_files.txt` of `crates/protocol`, and those change neither value. Any other file with a command ends the fact at its first command, also a plain `umask`, because the language of the login decides the order of the files. At any other line the fact exits 1 with `cannot tell: <file> line <number>`, and the check is `check_failed` with `cannot_tell`. The fact ends as a whole, so one unknown line ends both `accounts-root-umask` and `accounts-shell-timeout`. The helper of the previous release prints `other` for a value that it cannot tell. A generated test compares the read with bash 5.0 to 5.3, and it must never give a value that bash does not end with. Nothing is run |
 | `file_meta` | Table `paths` | `absent`, or `<type> <mode> <owner> <group>`, mode in four octal digits, from `lstat` ("File metadata") |
 | `glob_meta` | Table `globs` | `absent` when nothing matches, or one line `<path> <type> <mode> <owner> <group>` per match of the entry's patterns, sorted by the path, no path twice ("File metadata") |
-| `scan` | 0 to 16 excluded paths, each `^/[A-Za-z0-9._/-]{1,200}$` without `..` | Per class: the lines, the count and the SHA-256, then `complete` or `incomplete <reason>`: `deadline`, `unreadable` or `output_limit` ("The scan") |
+| `scan` | 0 to 16 excluded paths, each `^/[A-Za-z0-9._/-]{1,200}$` without `..` | Per class: the lines, the count and the SHA-256, then the left-out mounts with their count, then `complete` or `incomplete <reason>`: `deadline`, `unreadable` or `output_limit` ("The scan") |
 | `mount` | Table `mounts` | `not-separate`, or `<fstype> <options>` of the mount at that exact point, the last one when several cover it ("Mount options") |
 | `mount_persisted` | Table `mounts` | The options of the next boot, or `none`: from the mount unit with its drop-ins, and for `/dev/shm` from `/etc/fstab` ("Mount options") |
 | `unit` | Free: `^[A-Za-z0-9@._:-]{1,128}\.(service\|socket\|timer\|mount\|path\|target)$`, with no `@` right before the suffix: `systemctl show` refuses a template with no instance, such as `getty@.service` | `not-found` for an inactive unit that systemd does not find, or `<unit file state> <active state>`, with `-` for a unit with no unit file. A unit whose file was deleted while it runs is `- active`, never `not-found`. An alias gives the state of its target |
@@ -1889,7 +1893,38 @@ It finds them from the device and the root folder of each mount, also in an excl
 *   An id of a dynamic user is not reported when another path of the file is in a folder of these users.
     This does not hold when one of the two mounts is idmapped, because such a mount shows other ids.
 
-Network, kernel and image file systems are left out and have no line, so a `complete` scan says nothing about them.
+Network, kernel and image file systems are left out, so a `complete` scan says nothing about their files.
+The scan names these mounts in a section of their own after the last class:
+
+*   `left_out <path>` for each named mount, then `count left_out <n>`, the number of all of them.
+    The section is always there.
+    `left_out` is no class, so no check can read it with `scan_class`.
+*   A mount in an excluded path, and one below a named mount, is not named.
+*   A kernel file system, such as `proc`, `sysfs`, `devtmpfs` or `cgroup2`, has no name at its usual place.
+    At any other place it is named, because root can hide an ordinary folder below it.
+    The usual places are `/proc`, `/sys` and `/dev`, and the folders below them that the scan does not read.
+    The scan reads a `tmpfs` there, such as `/dev/shm`, so it names a kernel file system in one.
+*   Some folders on a file system that the scan reads are usual places too, each for its own type.
+    Below `/run`, they are each name directly in `/run/netns`, `/run/docker/netns` and `/run/snapd/ns` for `nsfs`, and `/run/rpc_pipefs` for `rpc_pipefs`.
+    With the first version of control groups, `/sys/fs/cgroup` is a `tmpfs`, and each name directly in it is usual for `cgroup` and `cgroup2`.
+    In a container, `/dev` is a `tmpfs`.
+    The devices and the terminals that LXC, LXD and Incus mount there are usual, such as `/dev/pts`, `/dev/null`, `/dev/lxc/tty1` and `/dev/tty1`.
+    If nesting is on, `/dev/.lxc/proc` is usual for `proc`, and `/dev/.lxc/sys` for `sysfs`.
+    `systemd-nspawn` can make `/sys` a `tmpfs`.
+    It mounts parts of `sysfs`, the `selinuxfs` and the control groups there, and these places are usual.
+    If another container manager mounts a kernel file system at a place that is on no list, the scan names it.
+    The lists are `KERNEL`, `USUAL` and `USUAL_ON_READ` in `crates/helper/src/scan/mounts.rs`.
+*   Another mount at or below `/proc` or `/sys` is named only on a file system that the scan reads.
+    At every other place, a type that is on no list is named.
+*   A `ramfs` can hold ordinary files, so it is named, except directly in `/run/credentials`, where systemd puts credentials.
+*   `/dev` is a `devtmpfs`: the scan does not look into it and does not name it.
+    So nobody hears of an ordinary file there.
+*   `squashfs`, `iso9660` and `overlay` come last, because snaps and containers bring many of them, and the first few names are the ones that a person reads.
+*   At most 64 paths and 8 KiB of these lines print, and the count shows the rest.
+    `valid_scan` refuses more, so a server that somebody took over cannot fill the record or an answer.
+
+A value without the section has the reason `unexpected_value`, and is never `clean`.
+
 These mounts are `unread`:
 
 *   A mount of a listed type that cannot be opened, that another mount covers, or that lies below a mount where a look can hang.
@@ -1975,14 +2010,24 @@ The gateway passes the paths as the `scan` argument, in the batch of a run and i
 The `read` line and the entry of the read in the `check` line record them as `argument`.
 The helper opens nothing in an excluded path, and a mount there has no line.
 `dpkg --verify` is the exception: it opens the files of a package with a setuid file wherever they are, also in an excluded path.
-When an excluded path is the link to a home folder in another place, the helper does not follow it.
-The files of that folder then get no `home_file` line.
+An excluded path that is a link leaves out nothing below its target, except the lines of the class `home_file`.
+When the link leads to a home folder in another place, or to the folder that holds it, the helper does not follow it.
+The files of that home folder then get no `home_file` line.
+A clean result still names the link, because its words come from `argument`.
+So the documents ask for the real path.
 
 A file that a run left out is not a solved finding.
-So a declined item gets no `not_changed_by_seawall` entry when its path is an excluded path of that run or below one.
+So a declined item gets no `not_changed_by_seawall` entry when its path is an excluded path of that run or a mount in `left_out` of the line, or below one.
+When the line has `left_out_more`, no missing item gets one.
 In a check of the class `home_file`, no declined item gets one while the target excludes a path, because the line does not say where a link leads.
+That rule does not hold for `left_out`, because with it, a server with a snap never gets an entry for a home file.
+So a file whose folder moved to a network mount, with a link at its old path, still gets the entry.
 The other readers of the record, which are `report`, `status`, `retest` and the page, compare no items of two runs.
-They take the state of the check, and `clean` covers only the files outside the excluded paths.
+They take the state of the check, and `clean` covers only the files outside the excluded paths and the mounts in `left_out`.
+So each of them names these folders beside `clean`, such as `clean, without /srv/data`.
+`LeftOut` in `crates/checks/src/left_out.rs` makes these words for the command line, the gateway and the page.
+It shows at most three folders and the number of the others, and it never shows a path that is not in the form of the helper.
+The state and the exit code stay the same.
 A check that `retest` runs because of an earlier finding stays in the re-test after such a `clean` line.
 
 **States.** A check reads one class of the scan, which `scan_class` of its area file names ("Check format").
@@ -1991,7 +2036,8 @@ The first case that holds gives the state:
 
 1.  A printed line meets the comparison: `finding`, whether the scan was complete or not.
 2.  The class is `unowned`, and the class `unresolved` has a line: `check_failed` with `owner_lookup_failed`.
-3.  The scan is `incomplete`, or `count` of the class is larger than the number of its printed lines: `not_checked` with `scan_incomplete`.
+3.  `count` of the class is larger than the number of its printed lines, or the scan is `incomplete` with `deadline` or `unreadable`: `not_checked` with `scan_incomplete`.
+    With `output_limit`, the scan read everything, and only a class without all its lines is not whole.
 4.  The comparison reads the state field of `setuid`, and a printed line has `unknown`: `not_checked` with `scan_incomplete`, because nobody compared that file with its package.
 5.  In every other case: `clean`.
 
@@ -2007,6 +2053,8 @@ So the entry of the scan in `results` of a `check` line has the object `scan`:
 *   `lines` and `count`: the number of printed lines of the class, and of all its lines.
 *   `unknown`, for `setuid` only: the number of printed lines with the state `unknown`.
 *   `unresolved`, for `unowned` only: the number of all lines of the class `unresolved`.
+*   `left_out`: the paths of the mounts that the scan did not look into, or `[]`.
+*   `left_out_more`: the number of the mounts that the scan counts and does not name, only above 0.
 
 A failed read has no such object.
 
@@ -2722,7 +2770,7 @@ A read is complete or failed, and partial only when the helper cuts the entry of
 *   **One read per fact and argument**, shared by every check that needs it, written once as a read line.
 *   **A deadline per target.** `check_deadline_seconds` (default 900) bounds one target, connection included.
     When it passes, the gateway closes the channel, and every check whose reads did not all arrive is `check_failed` with `deadline`.
-    The batch's own deadline (400 seconds) and the channel timeout (420 seconds with `scan`, 120 without) keep a normal batch well inside it.
+    The batch's own deadline (400 seconds with `scan`, 120 without) and the channel timeout (420 seconds with `scan`, 120 without) keep a normal batch well inside it.
     A `check_deadline_seconds` below 420 can end the batch before the scan does.
     The scan is then a read that did not arrive, and the entries before it count.
 *   **Evidence rule.** A check is `clean` only when every read it needs arrived complete and, for a check that compares with advisory data, the data is fresh and has an answer for every installed package.

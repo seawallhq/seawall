@@ -84,7 +84,9 @@ fn has_item(outputs: &Value, keys: &[String]) -> bool {
 }
 
 /// Whether the scan of the line with these `outputs` left out the file with this key, so that nobody
-/// looked at it. That holds for a path that the target excludes and for each path below it.
+/// looked at it. That holds for a path that the target excludes, for a mount that the scan did not look
+/// into, and for each path below one. When the line does not name every such mount, no missing file is
+/// known to be gone.
 ///
 /// An excluded path can also be the link to a home folder in another place. The scan does not follow it,
 /// so it does not know that folder as a home folder, and the line does not name the folder. After a scan
@@ -95,15 +97,18 @@ fn left_out(outputs: &Value, key: &str) -> bool {
         if read["fact"] != Fact::Scan.name() || !key.starts_with('/') {
             return false;
         }
-        let Some(excluded) = read["argument"].as_str() else {
-            return false;
-        };
-        let of_homes = read.pointer("/scan/class").and_then(Value::as_str) == Some(HOME_FILE);
+        let excluded = read["argument"].as_str();
+        let scan = &read["scan"];
+        let of_homes = excluded.is_some() && scan["class"] == HOME_FILE;
         let within = |folder: &str| {
             let rest = key.strip_prefix(folder);
             rest.is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
         };
-        of_homes || excluded.split(' ').any(within)
+        let mounts = scan["left_out"].as_array().into_iter().flatten();
+        of_homes
+            || scan["left_out_more"].as_u64().is_some_and(|more| more > 0)
+            || excluded.is_some_and(|paths| paths.split(' ').any(within))
+            || mounts.filter_map(Value::as_str).any(within)
     })
 }
 
@@ -402,11 +407,22 @@ mod tests {
     fn scanned(mut line: Event, class: &str, excluded: &str) -> Event {
         line.outputs["results"] = json!([{
             "fact": "scan",
-            "argument": excluded,
+            "argument": Some(excluded).filter(|paths| !paths.is_empty()),
             "value": "",
-            "scan": { "class": class, "end": "complete", "lines": 0, "count": 0 },
+            "scan": { "class": class, "end": "complete", "lines": 0, "count": 0, "left_out": [] },
         }]);
         line
+    }
+
+    /// The same line, whose scan also left out this mount and `more` others.
+    fn beside(line: &(Event, bool), mount: &str, more: u64) -> (Event, bool) {
+        let (mut line, failed) = line.clone();
+        let scan = &mut line.outputs["results"][0]["scan"];
+        scan["left_out"] = json!([mount]);
+        if more > 0 {
+            scan["left_out_more"] = json!(more);
+        }
+        (line, failed)
     }
 
     /// What the gateway does with a check line of the machine and its `read_failed`: the marks, then the
@@ -463,6 +479,7 @@ mod tests {
             let line = check_line(ACCOUNT, state, T1, items);
             (scanned(line, class, excluded), false)
         };
+        let whole = scan(Clean, &[], "log_file", "");
         // A decline line of a shorter form gives no text and no error.
         let mut short = declined.to_vec();
         short[0].outputs.as_object_mut().unwrap().remove("block");
@@ -569,6 +586,34 @@ mod tests {
                 file.clone(),
                 &host_a,
                 scan(Clean, &[], "log_file", "/srv/dat /srv/data/a/f/g"),
+                &[FILE],
+            ),
+            (
+                "a scan that did not look into the mount of the file",
+                file.clone(),
+                &host_a,
+                beside(&whole, "/srv/data", 0),
+                &[],
+            ),
+            (
+                "a scan that did not look into another mount",
+                file.clone(),
+                &host_a,
+                beside(&whole, "/srv/dat", 0),
+                &[FILE],
+            ),
+            (
+                "a scan that does not name every mount",
+                file.clone(),
+                &host_a,
+                beside(&whole, "/srv/dat", 1),
+                &[],
+            ),
+            (
+                "a scan of the home folders that left out nothing",
+                file.clone(),
+                &host_a,
+                scan(Clean, &[], "home_file", ""),
                 &[FILE],
             ),
             // The path can be the link to the home folder that holds the file.

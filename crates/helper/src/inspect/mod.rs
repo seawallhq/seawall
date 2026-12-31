@@ -20,7 +20,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime};
 
 use protocol::args::ArgError;
-use protocol::batch::{self, BEFORE_SCAN_SECONDS, DEADLINE_SECONDS, EntryStatus, UNKNOWN_FACT};
+use protocol::batch::{self, DEADLINE_SECONDS, EntryStatus, FACTS_SECONDS, UNKNOWN_FACT};
 use protocol::facts::Fact;
 use protocol::parse::approvers::ApproversError;
 use protocol::parse::{FileMeta, ParseError, nft_clear};
@@ -517,8 +517,8 @@ pub fn batch(entries: &[BatchEntry], out: &mut dyn Write) -> io::Result<()> {
 /// soon as it is read: the header line `#seawall <index> <status> <length>`, then the bytes and
 /// a line feed. The bytes are the value of a single `inspect` for status 0, and its stderr line
 /// for status 1 and for an unknown fact or an unknown id, status 64. All without their line feed.
-/// The deadline is [`DEADLINE_SECONDS`] after the first reading of `now`, and for an entry with a
-/// `scan` after it [`BEFORE_SCAN_SECONDS`]. An entry not started by then is `skipped`, whatever its
+/// The deadline is [`FACTS_SECONDS`] after the first reading of `now`, and for the last `scan` and the
+/// entries after it [`DEADLINE_SECONDS`]. An entry not started by then is `skipped`, whatever its
 /// fact. An entry that has started runs to its end, but its calls to other services end at the
 /// deadline. A failed write stops the batch. Each entry is flushed, because systemd can end the helper
 /// in a later one.
@@ -541,8 +541,8 @@ pub fn batch_on(
     let last_scan = entries.iter().rposition(is_scan);
     for (i, entry) in entries.iter().enumerate() {
         let limit = Duration::from_secs(match last_scan {
-            Some(scan) if i < scan => BEFORE_SCAN_SECONDS,
-            _ => DEADLINE_SECONDS,
+            Some(scan) if i >= scan => DEADLINE_SECONDS,
+            _ => FACTS_SECONDS,
         });
         host.set_limit(limit);
         let (status, bytes) = if now().saturating_duration_since(start) >= limit {
@@ -1625,7 +1625,7 @@ mod tests {
         let out = run_batch(
             &batch_host(),
             &entries,
-            clock(2, Duration::from_secs(DEADLINE_SECONDS)),
+            clock(2, Duration::from_secs(FACTS_SECONDS)),
         );
         assert_eq!(
             out,
@@ -1635,7 +1635,7 @@ mod tests {
         let out = run_batch(
             &batch_host(),
             &entries,
-            clock(1, Duration::from_secs(DEADLINE_SECONDS - 1)),
+            clock(1, Duration::from_secs(FACTS_SECONDS - 1)),
         );
         let parsed = batch::parse_output(out.as_bytes()).unwrap();
         assert_eq!(parsed.len(), 4);
@@ -1644,7 +1644,7 @@ mod tests {
         let out = run_batch(
             &batch_host(),
             &[BatchEntry::Unknown],
-            clock(1, Duration::from_secs(DEADLINE_SECONDS + 1)),
+            clock(1, Duration::from_secs(FACTS_SECONDS + 1)),
         );
         assert_eq!(out, "#seawall 1 skipped 0\n\n");
     }

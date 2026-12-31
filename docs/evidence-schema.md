@@ -368,7 +368,7 @@ The chain covers the digests and not the files. To check a file, compare its SHA
 
 ## Fields of the version 5 lines
 
-Version 5 adds no key to a line. It brings the kind `decline` and two fields in the `outputs` of `check` lines, which "Declined findings in check lines" describes. A later gateway adds a third field, `checks_without_rule`, and still writes version 5, because the readers do not check `outputs`.
+Version 5 adds no key to a line. It brings the kind `decline` and two fields in the `outputs` of `check` lines, which "Declined findings in check lines" describes. A later gateway adds a third field, `checks_without_rule`, and two fields in the object `scan` of a result, `left_out` and `left_out_more`. It still writes version 5, because the readers do not check `outputs`.
 
 ### Lines of a declined plan
 
@@ -405,7 +405,7 @@ Only the `check` lines of the runs `check` and `retest` have these entries. The 
 
 In a run, the gateway adds an entry to a `clean` line. It also adds one to a `finding` line that does not have the item, when no read of the check failed. A read whose value the check cannot use counts as failed too. Its result then has a `value` and no `read_reason`.
 
-A file that the scan left out gets no entry, because nobody looked at it. Its path is in `argument` of the scan's result, or below a path there. For a check of the class `home_file`, no file gets an entry when `argument` names a path. That path can be the link to a home folder in another place. The scan does not follow the link, so it does not know that folder as a home folder.
+A file that the scan left out gets no entry, because nobody looked at it. Its path is in `argument` or in `scan.left_out` of the scan's result, or below a path there. With `left_out_more`, the line does not name every mount that the scan left out, so no missing file gets an entry. For a check of the class `home_file`, no file gets an entry when `argument` names a path. That path can be the link to a home folder in another place. The scan does not follow the link, so it does not know that folder as a home folder. The rule for home folders does not cover `scan.left_out`. When a home folder moved to a network mount and a link stands at its old path, a file in it can still get an entry.
 
 The host key of the target must be the one in the block of the declined plan. An `intent` line with action `apply` or `reverse` means that Seawall can have changed a setting. It ends the entries of that step on the target, for the same account or port.
 
@@ -428,7 +428,7 @@ A line has no such field in three cases:
 A check can read one class of the scan of the file systems, such as `setuid`. The entry of that read in `results` then has the object `scan`. It says whether the scan was whole, because the line keeps only the first 16 KiB of the value:
 
 ```json
-{"class":"setuid","end":"complete","lines":2000,"count":2140,"unknown":3}
+{"class":"setuid","end":"complete","lines":2000,"count":2140,"unknown":3,"left_out":["/mnt/share"]}
 ```
 
 | Field | Meaning |
@@ -439,8 +439,12 @@ A check can read one class of the scan of the file systems, such as `setuid`. Th
 | `count` | The number of all lines of the class. When it is larger than `lines`, the finding can lack files |
 | `unknown` | Only for `setuid`: the number of printed files that the scan did not compare with their packages |
 | `unresolved` | Only for `unowned`: the number of files whose owner or group got no answer |
+| `left_out` | The mounts that the scan did not look into, such as those of a network file system or of a snap. The list has at most 64 paths. It is `[]` when there is none. A kernel file system is in it only outside its usual places, which are `/proc`, `/sys`, `/dev` and a few folders below `/run`. A folder that the scan reads, such as `/dev/shm`, is not one of them. In a container of LXC, LXD, Incus or `systemd-nspawn`, other folders are usual places too, such as `/dev/pts` |
+| `left_out_more` | The number of the other mounts that the scan left out, only when it did not name all of them |
 
-`argument` of the entry holds the paths that the scope file excludes, separated by spaces, or `null`. The `read` line of the scan has the same text. A failed read has no `scan`, and a line of an earlier gateway has none either. The format version stays 5, because the readers do not check `outputs`.
+`argument` of the entry holds the paths that the scope file excludes, separated by spaces, or `null`. The `read` line of the scan has the same text. A failed read has no `scan`, and a line of an earlier gateway has none either, or one without `left_out`. The format version stays 5, because the readers do not check `outputs`.
+
+A `clean` line covers only the files outside the paths of `argument` and `left_out`. `seawall status`, `seawall report` and the page name these paths beside the state, such as `clean, without /srv/data`.
 
 [helper/install.md](../helper/install.md), "The scan of the file systems", explains the classes and the reasons.
 
@@ -452,7 +456,7 @@ A line that gives a reason has it in `outputs.reason`. Version 2 brings the reas
 | --- | --- | --- |
 | `requirement_not_met` | `check` | `not_checked`: a check that this check requires is not `clean` on the target |
 | `no_checks_for_distribution` | `check` | `not_checked`: the target line. No check of the request ran on the target, or only checks that read nothing but the release did, such as `boot-os-supported` |
-| `scan_incomplete` | `check` | `not_checked`: the scan shows no finding, and it is not whole. It ended early, a class has more lines than the scan printed, or a setuid file was not compared with its package. The object `scan` of the result shows the cause |
+| `scan_incomplete` | `check` | `not_checked`: the scan shows no finding, and it is not whole. It ended early or missed files, the class of the check has more lines than the scan printed, or a setuid file was not compared with its package. The object `scan` of the result shows the cause |
 | `owner_lookup_failed` | `check` | `check_failed`: the scan shows no file without an owner. For at least one file, `getent` gave no answer for the owner or the group |
 | `deadline` | `check` | `check_failed`: the time for the target ran out before every read arrived |
 | `helper_too_old` | `check`, `refusal` | `not_checked` when the previous helper does not know a fact that the check reads, or an id in its argument, and no read failed for another reason. The refusal of `fix_plan` on a target with the previous helper |

@@ -1373,13 +1373,22 @@ fn few() -> Record {
     record
 }
 
-/// A line of a check in [`Record::look`]: the check, its state, its items, and the value of its read.
-type Looked<'a> = (&'a str, &'a str, &'a [&'a str], &'a str);
+/// The results of a line whose scan left out these folders: the excluded paths, and after ` mounts ` those that
+/// the scan named by itself.
+pub(crate) fn scan_without(folders: &str) -> Value {
+    let (excluded, mounts) = folders.split_once(" mounts ").unwrap_or((folders, ""));
+    let mounts: Vec<&str> = mounts.split_whitespace().collect();
+    json!([{"fact": "scan", "argument": excluded, "scan": {"left_out": mounts}}])
+}
+
+/// A line of a check in [`Record::look`]: the check, its state, its items, and the value of its read, or
+/// `scan ` and the folders that its scan left out.
+pub(crate) type Looked<'a> = (&'a str, &'a str, &'a [&'a str], &'a str);
 
 impl Record {
     /// A complete run on one server, with the `read` lines of its checks. The newest run has every other
     /// check of the profile too, as clean.
-    fn look(&mut self, hours: u64, server: &str, newest: bool, checks: &[Looked]) {
+    pub(crate) fn look(&mut self, hours: u64, server: &str, newest: bool, checks: &[Looked]) {
         let library = Library::built_in().unwrap();
         let profile = self.scope.get(server).unwrap().profile.clone();
         let (at, id) = (ago(hours), format!("run-{}", self.seq));
@@ -1416,6 +1425,8 @@ impl Record {
                     "detail": "permission denied",
                 }]);
                 line.outputs["reads"] = json!([]);
+            } else if let Some(folders) = value.strip_prefix("scan ") {
+                line.outputs["results"] = scan_without(folders);
             } else if !value.is_empty() {
                 let fact = check.split('-').next().unwrap();
                 self.add([read(&format!("{fact}_settings"), value)]);
@@ -1533,6 +1544,29 @@ fn cases() -> Record {
         json!({}),
         State::from_name("reversed"),
     )]);
+    record
+}
+
+/// The check of [`left_out`] whose scan left out folders.
+pub(crate) const SCANNED: &str = "files-journalctl";
+
+/// Servers whose scans left out folders: a clean one whose folders changed, one with a problem, and one
+/// whose last check is old. The scans of `web-01` left out nothing.
+pub(crate) fn left_out() -> Record {
+    const OLD: Looked = (SCANNED, "clean", &[], "scan /srv/data");
+    const NEW: Looked = (SCANNED, "clean", &[], "scan /srv/data /srv/old");
+    let mut record = Record::new(&["app-01", "db-01", "old-01", "web-01"]);
+    for hours in [61, 49, 25, 1] {
+        let newest = hours == 1;
+        let scan = if hours > 30 { OLD } else { NEW };
+        record.look(hours, "app-01", newest, &[scan]);
+        let password: Looked = (LOGIN, "finding", &["password"], "port 22");
+        record.look(hours, "db-01", newest, &[password, OLD]);
+        if hours > 30 {
+            record.look(hours, "old-01", hours == 49, &[OLD]);
+        }
+        record.look(hours, "web-01", newest, &[]);
+    }
     record
 }
 
@@ -1945,6 +1979,7 @@ fn answers() -> BTreeMap<&'static str, Value> {
 
     let cases = cases();
     let reach = reach();
+    let left_out = left_out();
     let hostile_record = hostile();
     let details = |record: &Record, asked: &[&str]| -> Value {
         let details = asked.iter().map(|asked| {
@@ -1993,6 +2028,20 @@ fn answers() -> BTreeMap<&'static str, Value> {
         ("fixes", answer(fixes.list(&fixes_live))),
         ("fixes-details", fixes_details),
         ("reach", answer(reach.list(&normal))),
+        ("left-out", answer(left_out.list(&normal))),
+        (
+            "left-out-details",
+            details(
+                &left_out,
+                &[
+                    "app-01",
+                    "db-01",
+                    "old-01",
+                    "app-01?check=files-journalctl",
+                    "web-01?check=files-journalctl",
+                ],
+            ),
+        ),
         (
             "older-details",
             details(&older, &["db-01", "db-01?check=ssh-password-login"]),

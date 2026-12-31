@@ -871,7 +871,7 @@ The limits are:
 *   systemd ends a call after 5 minutes, and a call of the check service after 440 seconds. A timer that guards a fix is not part of the call, so it still reverses the fix. A call of `seawall-guard-ssh@.service` or `seawall-guard-firewall@.service` ends after 25 seconds.
 *   The SSH fix and the firewall fix wait at most 30 seconds for each answer of their guard. With no answer about the timer, `apply` exits 1 and changes neither the SSH server nor the firewall.
 *   `ask` waits at most 10 seconds for a service to answer the connection, and 450 seconds for the result.
-*   The check service waits at most 10 seconds for each file or folder from the file reader and the SSH reader. It waits for `sshd -T`, for `nft` and for `seawall-check-root@.service` until 400 seconds after the start of the call. When a `scan` follows in the batch, it waits only until 120 seconds after the start.
+*   The check service waits at most 10 seconds for each file or folder from the file reader and the SSH reader. It waits for `sshd -T`, for `nft` and for `seawall-check-root@.service` until 120 seconds after the start of the call. For a `scan`, and for the facts after it in a batch, it waits until 400 seconds after the start.
 *   An answer of the firewall reader has at most 64 MiB, and one of the other services 4 MiB. With a larger answer, the fact exits 1. When only the JSON of the ruleset is larger, the ruleset counts as unclear, and the fact gives the values for an unclear ruleset.
 *   Each service waits at most 10 seconds for the whole request. The service of the firewall fix waits at most 5 seconds. Each service takes at most 64 words, 8,192 bytes of words and 65,537 bytes of input.
 
@@ -960,7 +960,7 @@ A shell of each account cannot write to the key file, rename `.ssh` or make a fi
 | `package_versions` | None | `<name> <architecture> <version> <source> <source version> <state>` for each installed or partly installed package, one per line, sorted by name and then architecture. "The package facts" gives the fields |
 | `apt_sources` | None | `<type> <URI> <suite> <components>` for each enabled package source, one per line in the order in which apt reads them, or `none` |
 | `apt_sources_unsigned` | None | `<option> <type> <URI> <suite> <components>` for each enabled package source with the option `trusted` or `allow-insecure` set to yes, one per line in the same order, or `none` |
-| `scan` | 0 to 16 paths to leave out, each matching `^/[A-Za-z0-9._/-]{1,200}$`, without `..` and without a `/` at the end | One line for each file or folder that belongs to a class, such as `setuid`, then a count and a checksum for each class, then `complete` or `incomplete <reason>`. "The scan of the file systems" gives the lines |
+| `scan` | 0 to 16 paths to leave out, each matching `^/[A-Za-z0-9._/-]{1,200}$`, without `..` and without a `/` at the end | One line for each file or folder that belongs to a class, such as `setuid`, then a count and a checksum for each class, then the left-out mounts with their count, then `complete` or `incomplete <reason>`. "The scan of the file systems" gives the lines |
 | `sysctl` | A kernel setting that matches `^[a-z0-9_]+(\.[a-z0-9_-]+){1,6}$`, such as `net.ipv4.ip_forward`. A key that ends in `.tcp_fastopen_key` or `.stable_secret` is refused, because its value is a secret | The running value on one line, `empty` for a value with no text, or `absent` when the kernel has no such setting |
 | `sysctl_persisted` | The same | The value that `systemd-sysctl` sets at boot, `empty` for a value with no text, or `unset` when no file sets the key |
 | `kernel_release` | None | The release of the running kernel, such as `6.8.0-155-generic` |
@@ -1376,11 +1376,13 @@ A check for changed files that finds none is `not_checked` while a setuid file h
 
 The checksums come from the server itself. A person who is root there can change a file and its checksum, so `verified` does not prove that nobody broke in.
 
+After the classes, `left_out <path>` names each mount that the scan did not look into, and `count left_out <number>` counts all of them. At most 64 of these lines print, with at most 8 KiB together. A check that finds nothing is still `clean`, and Seawall names these folders beside the result.
+
 The last line is `complete`, or `incomplete` with a reason:
 
 *   `deadline`: the scan did not end within 240 seconds. Leave out a large folder, such as `scan /srv/data`. For the checks, add it to `scan_exclude` of the target in the scope file, as [docs/install.md](../docs/install.md) says in "5. Write the scope file".
 *   `unreadable`: there is an `unread` line.
-*   `output_limit`: a class had too many bytes, so some of its lines did not print.
+*   `output_limit`: a class had too many bytes, so some of its lines did not print. A check of another class is not affected.
 
 A class prints at most 2,000 lines. When it has more, the last line can still be `complete`, so compare the count with the lines. A check is never `clean` when a line of its class is missing.
 
@@ -1395,7 +1397,7 @@ A path is `unread` in cases such as these:
 *   `/proc/1/mountinfo` cannot be read.
 *   The path has more than 4,095 bytes, or a folder has too many names for the memory of the scan.
 
-The scan reads mounts of the types `ext2`, `ext3`, `ext4`, `xfs`, `btrfs`, `f2fs`, `zfs`, `tmpfs` and `vfat`, and the root file system whatever its type is. It leaves out network file systems, such as NFS, and images, such as those of snap. They have no `unread` line. A FUSE mount outside `/proc` and `/sys`, such as a folder that `sshfs` mounts, has an `unread` line, because a user can hide local files below it.
+The scan reads mounts of the types `ext2`, `ext3`, `ext4`, `xfs`, `btrfs`, `f2fs`, `zfs`, `tmpfs` and `vfat`, and the root file system whatever its type is. It leaves out network file systems, such as NFS, and images, such as those of snap. They have no `unread` line, and the section `left_out` names them. It does not name a mount in a path that you leave out, or one below a mount that it names. The scan does not look into kernel file systems either, such as `/proc`, `/sys` and `/dev`. It does not name them at these places, at `/run/rpc_pipefs`, or in the folders `/run/netns`, `/run/docker/netns` and `/run/snapd/ns`. At any other place it names them, because they can hide a folder. This includes a folder that the scan reads below `/dev`, `/proc` or `/sys`, such as one in `/dev/shm`. LXC, LXD, Incus and `systemd-nspawn` mount kernel file systems in a container, such as `/dev/pts` and `/dev/.lxc/proc`. The scan does not name these. It can name those of another container manager. The scan does not report an ordinary file in `/dev`. A FUSE mount outside `/proc` and `/sys`, such as a folder that `sshfs` mounts, has an `unread` line, because a user can hide local files below it.
 
 Each line is about a path. A file can have two paths, for example when `/tmp` is a bind mount of a folder on another disk. A file with two hard links has two paths too. The scan prints a line for each path, and the count of the class counts both. When you leave out one path, the scan still prints the other. A program of a package shows that package under each path that a mount gives it. A second hard link shows `none`, unless a package lists it too.
 
@@ -1403,7 +1405,7 @@ A mount can show other owners than the disk has. The option `idmapped` in `/proc
 
 Debian 13 has a `tmpfs` at `/tmp`. When you mount a disk over it, you cannot reach the files in the `tmpfs` by a path of the server. The scan does not name these files, also when it is `complete`. A container or a service with its own mounts can still use them. So can a program that had one of them open. The files come back when you unmount the disk. A restart removes them.
 
-The scan opens nothing in a path that you leave out. But `dpkg --verify` opens the files of each package with a setuid file, also in such a path.
+The scan opens nothing in a path that you leave out. But `dpkg --verify` opens the files of each package with a setuid file, also in such a path. Use the real path of a folder, and not a link to it. With a link, the scan still reads the files at the real path. A clean result names the link all the same. If the link leads to a home folder in another place, the files of that folder get no `home_file` line. The same is true for a link to the folder above it, such as `/home`. `readlink -f <path>` prints the real path.
 
 The scan runs with the lowest priority for the processor and the disk. It does not look at a path below a network mount or an automount, because a server that is gone can hold it for ever. In two cases it can still hang: such a mount appears during the scan, or holds the programs or `/etc`. systemd then ends the call after 5 minutes, and the fact exits 1.
 
@@ -1666,7 +1668,7 @@ Then the helper reads the facts in the order of the lines. For each fact, it pri
 *   `<length>` is the number of bytes of the entry, before its closing line feed.
 *   For status `0`, the bytes are the value of the fact. For status `1` and `64`, they are the stderr line of a single `inspect`. Neither keeps its own line feed. For an unknown fact, they are `seawall-helper: unknown fact`. For an unknown id, they are `seawall-helper: <reason>`. The reason is `the path id is not valid`, `the glob id is not valid`, `the PAM service is not valid`, `the file id with its key is not valid`, `the boot parameter is not valid`, `the banner id is not valid`, `the APT key is not valid`, `the audit ruleset is not valid` or `the mount id is not valid`. A `skipped` entry has no bytes.
 
-A batch has 400 seconds, from the end of the input checks. The entries before a `scan` have only 120 seconds of them, so the scan keeps its time. An entry that has not started by then is `skipped`. An entry that has started runs to its end. The helper sends each entry before it starts the next one.
+A batch has 120 seconds, from the end of the input checks. With a `scan`, the `scan` and the entries after it have 400 seconds, so slow entries before the scan do not take its time. An entry that has not started by then is `skipped`. An entry that has started runs to its end. The helper sends each entry before it starts the next one.
 
 The batch exits 0 when it printed every header. When stdout cannot be written, it stops, prints `seawall-helper: cannot write batch` on stderr and exits 1. Like `inspect`, it changes nothing on the target.
 

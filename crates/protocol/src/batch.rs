@@ -15,13 +15,16 @@ pub const MAX_LINES: usize = 512;
 /// The most bytes of a batch.
 pub const MAX_BYTES: usize = 65_536;
 
-/// The seconds from the moment the input passed its checks after which the helper starts no
-/// further entry: each entry not started by then gets [`EntryStatus::Skipped`].
+/// The seconds from the moment the input passed its checks after which the helper starts no `scan` and
+/// no entry after it: each entry not started by then gets [`EntryStatus::Skipped`].
 pub const DEADLINE_SECONDS: u64 = 400;
 
-/// The same limit for an entry with a `scan` after it. It leaves the scan the 240 seconds that it can
-/// take, however slow the facts before it are.
-pub const BEFORE_SCAN_SECONDS: u64 = 120;
+/// The same limit for every other entry. An entry that has started runs to its end. Only its calls to the
+/// other services of the reads end at the limit. So slow facts leave a `scan` that follows the 240 seconds
+/// that it can take. A program that the check service runs itself has no limit: when it hangs, no later entry
+/// starts, also not the `scan`, and systemd ends the service. In a batch without a `scan`, the gateway waits
+/// no longer than this.
+pub const FACTS_SECONDS: u64 = 120;
 
 /// The fact word that starts a batch: `inspect batch`. A line of a batch cannot use it.
 pub const BATCH: &str = "batch";

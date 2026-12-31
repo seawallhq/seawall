@@ -20,6 +20,87 @@ const SAFE: [&[u8]; 5] = [b"proc", b"sysfs", b"devtmpfs", b"overlay", b"squashfs
 /// File systems of a block device that hold an image and no files of the target.
 const IMAGES: [&[u8]; 2] = [b"squashfs", b"iso9660"];
 
+/// File systems of the kernel. At its usual place, the scan does not name one. At any other place, it can hide
+/// an ordinary folder, and the scan names it. A `ramfs` is not here, because it can hold any file.
+const KERNEL: [&[u8]; 22] = [
+    b"proc",
+    b"sysfs",
+    b"devtmpfs",
+    b"devpts",
+    b"mqueue",
+    b"hugetlbfs",
+    b"cgroup",
+    b"cgroup2",
+    b"securityfs",
+    b"debugfs",
+    b"tracefs",
+    b"configfs",
+    b"fusectl",
+    b"pstore",
+    b"bpf",
+    b"efivarfs",
+    b"binfmt_misc",
+    b"selinuxfs",
+    b"rpc_pipefs",
+    b"nfsd",
+    b"nsfs",
+    b"autofs",
+];
+
+/// File systems of which snaps and containers bring many. The scan names them last, so that a network
+/// folder is among the first.
+const MANY: [&[u8]; 3] = [b"squashfs", b"iso9660", b"overlay"];
+
+/// Where systemd mounts the file systems of [`KERNEL`] on every server. The scan names none of them there or
+/// below, unless one stands on a file system that the scan reads, such as the `tmpfs` at `/dev/shm`. Root can put
+/// an ordinary file into the `devtmpfs` at `/dev`.
+const USUAL: [&[u8]; 3] = [b"/proc", b"/sys", b"/dev"];
+
+/// The usual places of single types on a file system that the scan reads. A `*` at the end is any one name, and a
+/// `#` is a number. They are the network namespaces of `ip netns` and of Docker, the mount namespaces of snaps, the
+/// pipes of the NFS programs, and the credentials of a service, which older versions of systemd put on a `ramfs`.
+/// With the first version of control groups, `/sys/fs/cgroup` is a `tmpfs`.
+///
+/// In a container, `/dev` is a `tmpfs` too, with the devices and the terminals of the host in it. LXC, LXD and Incus
+/// can add `/dev/.lxc`, so that the container can start containers. `systemd-nspawn` makes `/sys` a `tmpfs` when the
+/// container has a network of its own.
+const USUAL_ON_READ: [(&[u8], &[u8]); 34] = [
+    (b"nsfs", b"/run/netns/*"),
+    (b"nsfs", b"/run/docker/netns/*"),
+    (b"nsfs", b"/run/snapd/ns/*"),
+    (b"rpc_pipefs", b"/run/rpc_pipefs"),
+    (b"ramfs", b"/run/credentials/*"),
+    (b"cgroup2", b"/sys/fs/cgroup"),
+    (b"cgroup", b"/sys/fs/cgroup/*"),
+    (b"cgroup2", b"/sys/fs/cgroup/*"),
+    (b"devpts", b"/dev/pts"),
+    (b"devpts", b"/dev/ptmx"),
+    (b"devpts", b"/dev/console"),
+    (b"devpts", b"/dev/lxc/console"),
+    (b"devpts", b"/dev/lxc/tty#"),
+    (b"devpts", b"/dev/tty#"),
+    (b"mqueue", b"/dev/mqueue"),
+    (b"hugetlbfs", b"/dev/hugepages"),
+    (b"devtmpfs", b"/dev/full"),
+    (b"devtmpfs", b"/dev/null"),
+    (b"devtmpfs", b"/dev/random"),
+    (b"devtmpfs", b"/dev/tty"),
+    (b"devtmpfs", b"/dev/urandom"),
+    (b"devtmpfs", b"/dev/zero"),
+    (b"devtmpfs", b"/dev/fuse"),
+    (b"devtmpfs", b"/dev/net/tun"),
+    (b"devtmpfs", b"/dev/zfs"),
+    (b"proc", b"/dev/.lxc/proc"),
+    (b"sysfs", b"/dev/.lxc/sys"),
+    (b"sysfs", b"/sys/block"),
+    (b"sysfs", b"/sys/bus"),
+    (b"sysfs", b"/sys/class"),
+    (b"sysfs", b"/sys/dev"),
+    (b"sysfs", b"/sys/devices"),
+    (b"sysfs", b"/sys/kernel"),
+    (b"selinuxfs", b"/sys/fs/selinux"),
+];
+
 /// The path that stands for the mounts of process 1 when they cannot be read.
 const TARGET_LIST: &[u8] = b"/proc/1/mountinfo";
 
@@ -107,6 +188,13 @@ impl List {
         &self.mounts[way[way.len() - 1]]
     }
 
+    /// The mount of the folder that the top mount of the path covers. Mounts of one folder on each other count as
+    /// one. For the mount of `/`, it is that mount.
+    fn below(&self, path: &[u8]) -> &Mount {
+        let way = self.way(path);
+        &self.mounts[way[way.len().saturating_sub(2)]]
+    }
+
     /// The place of the path, which says what the path shows. The ids of the mounts say nothing: a mount
     /// of a path on itself shows the same files.
     fn shown(&self, path: &[u8]) -> Place {
@@ -121,6 +209,42 @@ impl List {
             idmapped: top.idmapped,
         }
     }
+}
+
+/// Whether the mount is below a folder that holds only file systems of the kernel.
+fn is_of_kernel(mount: &Mount) -> bool {
+    let of_kernel = [&b"/proc"[..], b"/sys"];
+    of_kernel.iter().any(|f| is_within(&mount.folder, f))
+}
+
+/// Whether the mount is one of [`USUAL_ON_READ`].
+fn is_usual_on_read(mount: &Mount) -> bool {
+    USUAL_ON_READ.iter().any(|(kind, place)| {
+        let end = |above: &[u8]| mount.folder.strip_prefix(above);
+        let is_there = match place {
+            [above @ .., b'*'] => end(above).is_some_and(|name| !name.contains(&b'/')),
+            [above @ .., b'#'] => end(above)
+                .is_some_and(|name| !name.is_empty() && name.iter().all(u8::is_ascii_digit)),
+            _ => mount.folder == *place,
+        };
+        mount.kind == *kind && is_there
+    })
+}
+
+/// Whether the mount can hide nothing that the scan reads: it is at one of [`USUAL`], or below one and on another
+/// file system that the scan does not read. `on` is the mount of the folder that it covers.
+fn is_usual(mount: &Mount, on: &Mount) -> bool {
+    let is_read = sort(on) == Sort::Walked || on.folder == b"/";
+    (KERNEL.contains(&&mount.kind[..]) || is_of_kernel(mount))
+        && USUAL
+            .iter()
+            .any(|place| mount.folder == *place || is_within(&mount.folder, place) && !is_read)
+}
+
+/// Whether the scan names the mount when it leaves it out, because it can hold files of the target or hide a
+/// folder of it. A file system that nobody listed here is named. `on` is the mount of the folder that it covers.
+fn is_named(mount: &Mount, on: &Mount) -> bool {
+    sort(mount) == Sort::LeftOut && !is_usual(mount, on) && !is_usual_on_read(mount)
 }
 
 /// What the rules say about a mount, from its type, its device and its folder.
@@ -138,8 +262,7 @@ enum Sort {
 
 fn sort(mount: &Mount) -> Sort {
     let kind = &mount.kind[..];
-    let of_kernel = [&b"/proc"[..], b"/sys"];
-    let of_kernel = of_kernel.iter().any(|f| is_within(&mount.folder, f));
+    let of_kernel = is_of_kernel(mount);
     if WALKED.contains(&kind) {
         Sort::Walked
     } else if kind == b"autofs" && !of_kernel
@@ -160,6 +283,8 @@ pub(super) struct Mounts {
     pub(super) walked: Vec<Vec<u8>>,
     /// The mount points that nobody read, each once.
     pub(super) unread: Vec<Vec<u8>>,
+    /// The mount points that are left out and that the scan names, each once. One below another is not here.
+    pub(super) left_out: Vec<Vec<u8>>,
     /// The paths that the walk of the folder above never looks up.
     pub(super) apart: HashSet<Vec<u8>>,
 }
@@ -185,6 +310,7 @@ impl Mounts {
             own,
             walked: vec![b"/".to_vec()],
             unread: Vec::new(),
+            left_out: Vec::new(),
             apart: HashSet::new(),
         };
         if target.is_none() {
@@ -201,9 +327,15 @@ impl Mounts {
             .filter(|folder| seen.insert(folder.clone()))
             .filter(|folder| !excluded.iter().any(|e| is_within(folder, e)))
             .collect();
+        let mut named: Vec<(bool, Vec<u8>)> = Vec::new();
         for point in points {
-            found.add(point, target.as_ref());
+            named.extend(found.add(&point, target.as_ref()).map(|many| (many, point)));
         }
+        let folders: HashSet<&[u8]> = named.iter().map(|(_, point)| &point[..]).collect();
+        let is_below = |point: &[u8]| steps(point).any(|f| f != point && folders.contains(f));
+        let mut first: Vec<_> = named.iter().filter(|(_, p)| !is_below(p)).collect();
+        first.sort_by_key(|(many, _)| *many);
+        found.left_out = first.into_iter().map(|(_, point)| point.clone()).collect();
         // The two processes can have another root too.
         if let Some(target) = &target
             && target.shown(b"/") != found.own.shown(b"/")
@@ -282,20 +414,28 @@ impl Mounts {
         points.filter(|point| !is_same(point)).collect()
     }
 
-    fn add(&mut self, point: Vec<u8>, target: Option<&List>) {
-        let shown = self.own.shown(&point);
+    /// Puts the mount point on its list. For one that the scan names as left out, the answer says whether its
+    /// file system is one of [`MANY`].
+    fn add(&mut self, point: &[u8], target: Option<&List>) -> Option<bool> {
+        let named = |list: &List| {
+            let mount = list.top(point);
+            (mount.folder == point && is_named(mount, list.below(point)))
+                .then(|| MANY.contains(&&mount.kind[..]))
+        };
+        let shown = self.own.shown(point);
         if let Some(target) = target
-            && target.shown(&point) != shown
+            && target.shown(point) != shown
         {
-            let there = target.top(&point);
+            let there = target.top(point);
             // The walk opens `/` whatever its type.
             if sort(there) != Sort::LeftOut || there.folder == b"/" {
-                self.unread.push(point.clone());
+                self.unread.push(point.to_vec());
             }
-            self.apart.insert(point);
-            return;
+            self.apart.insert(point.to_vec());
+            return named(target);
         }
-        let top = self.own.top(&point);
+        let top = self.own.top(point);
+        let named = named(&self.own);
         let visible = top.folder == point;
         // The files of a mount below another one, unless both show the same ones. The files of a covered
         // `tmpfs` do not count when the walk reads what the path shows: they have no path in the mounts of
@@ -313,18 +453,19 @@ impl Mounts {
                 && !(reads && mount.kind == b"tmpfs")
                 && !(visible && is_same(mount, top))
         });
-        let passes = self.passes(&point);
+        let passes = self.passes(point);
         match sort(top) {
-            Sort::Walked if visible && passes => self.walked.push(point.clone()),
-            Sort::Walked | Sort::Unread if visible => self.unread.push(point.clone()),
+            Sort::Walked if visible && passes => self.walked.push(point.to_vec()),
+            Sort::Walked | Sort::Unread if visible => self.unread.push(point.to_vec()),
             _ => {}
         }
-        if covered && self.unread.last() != Some(&point) {
-            self.unread.push(point.clone());
+        if covered && self.unread.last().is_none_or(|last| last != point) {
+            self.unread.push(point.to_vec());
         }
         if visible {
-            self.apart.insert(point);
+            self.apart.insert(point.to_vec());
         }
+        named
     }
 
     /// The path guard: whether a look at the path cannot start an automount or wait for a server. Each

@@ -5,8 +5,9 @@
 //! leaves nothing here but the names.
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
-use checks::{CheckLine, Library, State};
+use checks::{CheckLine, LeftOut, Library, State};
 use gateway::report::rank;
 use gateway::scope::{Scope, Target};
 use protocol::plan_block::parse_utc;
@@ -229,6 +230,7 @@ impl<'a> Own<'a> {
                     run_time: time,
                     only: Some(check.to_string()),
                     run_end,
+                    left_out: Arc::clone(&span.left_out),
                 });
             };
             let at = |at: &At| (at.seq, seconds(&at.time));
@@ -386,6 +388,15 @@ impl<'a> Own<'a> {
         })
     }
 
+    /// What the scans of the checks left out that [`Own::count`] counts as clean and `of` takes.
+    pub(crate) fn left_out(&self, server: &Server, of: impl Fn(&str) -> bool) -> LeftOut {
+        let lines = server.lines.of_profile();
+        let clean = lines.filter(|(check, line)| {
+            !line.left_out.is_empty() && of(check) && self.left(check).is_none()
+        });
+        LeftOut::together(clean.map(|(_, line)| &line.left_out))
+    }
+
     /// The title of a check line, and its items. With `plain`, the title is the one of the
     /// explanation, and `{item}` in it stands for the only item. Otherwise it is the title of the check,
     /// which says the good state.
@@ -459,7 +470,7 @@ fn row(own: &Own) -> Value {
         Some(_) => Word::NotChecked,
         None => server.word,
     };
-    json!({
+    let row = json!({
         "name": name,
         "line": own.newest_line(),
         "word": lane::name(word),
@@ -482,7 +493,16 @@ fn row(own: &Own) -> Value {
         "parts": parts,
         "lane": pieces,
         "marks": marks,
-    })
+    });
+    without(row, &own.left_out(server, |_| true))
+}
+
+/// The value with the words for what the scans behind a clean result left out, when there is something.
+pub(crate) fn without(mut value: Value, left_out: &LeftOut) -> Value {
+    if let Some(words) = left_out.words() {
+        value["without"] = json!(words);
+    }
+    value
 }
 
 pub(crate) fn fix(lane: &Lane) -> Option<&'static str> {
@@ -501,6 +521,7 @@ fn point(moment: &Moment) -> Point {
         run_time: moment.run_time,
         only: moment.only.clone(),
         run_end: moment.complete,
+        left_out: Arc::clone(&moment.left_out),
     }
 }
 

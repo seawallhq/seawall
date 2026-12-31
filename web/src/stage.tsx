@@ -69,9 +69,13 @@ export function Stage(props: { big: LaneData; began?: Began; thin: readonly Thin
     if (began) {
       const at = Math.max(((began.at - now.t0) / (now.t1 - now.t0)) * now.w, 0);
       const from = at + (at > 0 ? 2 : 20);
-      const y = began.high ? 88 : 138;
-      const over = from + began.text.length * 7 > x - 6;
-      shapes.push(over ? text("began at-end", x - 8, y, began.text) : text("began", from, y, began.text));
+      const wide = began.text.length * 7;
+      const over = from + wide > x - 6;
+      // On a phone, words that begin before their state would stand on the words of the time before it.
+      const y = began.high && !(over && at > 0 && narrow()) ? 88 : 138;
+      // Words that are too long for the place before now begin at the edge.
+      const start = over ? 4 : from;
+      shapes.push(over && wide <= x - 12 ? text("began at-end", x - 8, y, began.text) : text("began", start, y, began.text));
     }
     return [
       ...shapes,

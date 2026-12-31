@@ -1,6 +1,6 @@
 import { For, Show } from "@solidjs/web";
 import { createEffect } from "solid-js";
-import type { Area, Entry, KnownServer, ServerDetail } from "./detail";
+import type { Entry, KnownServer, ServerDetail } from "./detail";
 import { AdviceText, Fact, FixText, From, History, Term, TimeTerm } from "./facts";
 import { nextFix } from "./fixwords";
 import { Icon, Sign, type SignName } from "./icon";
@@ -9,7 +9,7 @@ import { fixHash, placeBefore, problemHash } from "./places";
 import { Title } from "./servers";
 import { type Began, Stage, type ThinLane } from "./stage";
 import { fixes } from "./state";
-import { areaName, count, head, LEFT, moment, momentOr, OLD_TIME, reasonOf, sinceSource, title, when, whyNot, WORD } from "./words";
+import { areaName, areaText, cleanText, count, head, LEFT, moment, momentOr, OLD_TIME, reasonOf, sinceSource, sinceText, title, when, whyNot, WORD } from "./words";
 
 const known = (of: ServerDetail) => (of.never || of.not_read_yet ? undefined : of);
 
@@ -25,8 +25,8 @@ function began(of: KnownServer): Began | undefined {
   const at = of.since?.time;
   if (at === null || at === undefined || of.left || of.clean_but_old) return undefined;
   const n = of.problems.length;
-  const what = of.word === "problem" && n > 0 ? count(n, "problem") : WORD[of.word];
-  return { text: `${what}, since ${moment(at)}`, at, high: of.word === "clean" };
+  const text = of.word === "problem" && n > 0 ? `${count(n, "problem")}, since ${moment(at)}` : sinceText(of.word, of, at);
+  return { text, at, high: of.word === "clean" };
 }
 
 function thin(of: KnownServer): readonly ThinLane[] {
@@ -112,16 +112,6 @@ function NotKnown(props: { of: KnownServer }) {
 
 /** The counts hold now, and not only at the time of the last check. */
 const sure = (of: KnownServer) => !of.old && of.whole_line === null;
-
-function areaText(area: Area, now: boolean): string {
-  const parts = [
-    area.problem > 0 ? count(area.problem, "problem") : "",
-    area.check_failed > 0 ? `${area.check_failed} failed` : "",
-    area.not_checked > 0 ? `${area.not_checked} not checked` : "",
-    area.clean > 0 ? `${area.clean} passed${now ? "" : " then"}` : "",
-  ];
-  return parts.filter((part) => part !== "").join(", ");
-}
 
 function Areas(props: { of: KnownServer }) {
   return (
@@ -298,8 +288,10 @@ function Side(props: { of: ServerDetail }) {
               </Show>
               <Show when={of().count.all > 0}>
                 <Term name="Passed" of={of().count}>
-                  {of().count.clean.toLocaleString("en")} of {count(of().count.all, "check")}
-                  {sure(of()) ? "" : " then"}
+                  {cleanText(
+                    `${of().count.clean.toLocaleString("en")} of ${count(of().count.all, "check")}${sure(of()) ? "" : " then"}`,
+                    of(),
+                  )}
                 </Term>
               </Show>
             </>

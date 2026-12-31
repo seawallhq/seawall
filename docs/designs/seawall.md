@@ -238,7 +238,7 @@ The helper has six modes:
     `accounts`, `groups`, `shells`, `root_path` and `shell_settings` print one account, group, shell, folder or setting per line, and only `shells` can be `none`.
     `sudo_defaults` and `sudo_rules` print one setting or one command of a rule per line, or `none`.
     `package_versions` prints one package per line, and `apt_sources` and `apt_sources_unsigned` one package source per line, or `none`.
-    `scan` prints the lines of ten classes of files, each with a count and a checksum, and ends with `complete` or `incomplete <reason>`.
+    `scan` prints the lines of ten classes of files, each with a count and a checksum, then the left-out mounts with their count, and ends with `complete` or `incomplete <reason>`.
     `config_value` takes two argument words, a file id and a key.
     `approver_keys` prints `invalid <reason>` for an approvers file it refuses.
     Changes nothing: it writes no file, creates no temporary file and starts no long-running process.
@@ -250,7 +250,7 @@ The helper has six modes:
     A fact's argument forms never change, and a new form needs a new fact name, so a previous helper that has `inspect batch` never refuses a whole batch for an argument that a later helper accepts.
     A helper from before `inspect batch` refuses the whole call with exit 64 and `seawall-helper: unknown fact`, and the caller then reads each fact with its own `inspect` call.
     The helper then reads the facts in order and prints, for each, a header line `#seawall <index> <status> <length>`, that many bytes and a line feed.
-    The status is `0`, `1` or `64`, as for a single `inspect`, or `skipped` for an entry not started within 400 seconds of the checks, or within 120 seconds when a `scan` comes after it.
+    The status is `0`, `1` or `64`, as for a single `inspect`, or `skipped` for an entry not started within 120 seconds of the checks, or within 400 seconds for a `scan` and what comes after it.
     The helper sends each entry before it starts the next one.
     The bytes are the value or the stderr line of a single `inspect`, without its line feed.
     It changes nothing, as `inspect` does.
@@ -530,7 +530,7 @@ seawall-read -> check.sock -> seawall-check@       user seawall-check, no capabi
     A difference gives `sandbox_missing: <what>` and exit 1.
 *   An inner call uses the frames of the way in.
     An answer with no last frame makes the fact unreadable.
-    A call that reads a file or a folder gets at most 10 seconds, and every inner call ends with the 400 seconds of the batch, or with 120 seconds when a `scan` comes after its fact.
+    A call that reads a file or a folder gets at most 10 seconds, and every inner call ends 120 seconds after the start, or after 400 seconds for a `scan` and the facts after it.
     So an `sshd` or an `nft` that hangs can use up that time: its fact is then unreadable, and the facts after it are skipped, except the `scan`.
     An answer has at most 4 MiB, and one of the firewall reader at most 64 MiB.
 *   `seawall-helper inspect` as root uses none of these services.
@@ -1249,6 +1249,7 @@ The other built-in checks are in [check_library_catalogue.md](check_library_cata
     `gate` is `{"state","reason"}` of the target's gate line, or null.
     `no_checks` is `{"state","reason"}` of its target line, or null.
     A target whose lines have `checks_without_rule` has the same key, and another target has none.
+    `clean_with_left_out` is the number of its clean checks whose scan left out folders, only above 0 ([check_library.md](check_library.md), "The scan").
     `exit` is 0 when every check line so far counts as accepted by `counts_as_accepted` with no exception ([check_library.md](check_library.md), "Exit codes").
     A gate line or a target line is not accepted, and a `stopped` or `interrupted` run gives 1.
     In a run of `retest`, `profile` is null, and `exit` is 0 only when every line is `clean`.
@@ -1273,6 +1274,7 @@ The other built-in checks are in [check_library_catalogue.md](check_library_cata
     `no_checks` is null, or `{"state","reason"}` of the gate line or the target line, or `not_checked` with `no_complete_run`.
     When no complete run counts for the target, `profile`, `corr` and `time` are null.
     `checks_without_rule` is there as in `status`.
+    `left_out` holds `{"check","folders","more"}` for each clean check of the profile whose scan left out folders, and is missing when there is none.
     `by_area` and `by_exposure` hold, for each area and exposure with a line, the counts `clean`, `finding`, `check_failed` and `not_checked`.
     A line with the profile `requirement` is in no count and not in `findings`.
     `findings` holds `{"check","rank","items"}` for each finding, with `items` the number of its items, by rank and then check id.
@@ -2258,7 +2260,8 @@ Crate order, each depending only on those before it: `evidence`.
 *   `crates/gateway/src/report.rs` (Create): the current state of each target for `report`, from its latest complete run with the profile of the scope file, as a pure scan of the record lines, with the counts by area and exposure, the ranked findings and the exit code.
     `crates/web` uses the same rule, so a page and `seawall report` give the same states.
     `Step` is the small part of a line that the rule needs, so a reader can make the steps of several files side by side.
-*   `crates/gateway/src/run_line.rs` (Create): one record line of a run as `status`, `report` and `crates/web` read it, without the values that were read on the target.
+*   `crates/gateway/src/run_line.rs` (Create): one record line of a run as `status`, `report` and `crates/web` read it.
+    Of the values that were read on the target, it keeps only the keys of the items and the left-out folders of a scan.
 *   `crates/gateway/src/domain_flow.rs`, `crates/gateway/src/runs.rs` and `crates/gateway/src/passive.rs` (Create): the ownership proof of a domain, the runs of domains, and the mail and DNS checks of a passive run, with their tests in `crates/gateway/tests/domain_tests.rs` and `crates/gateway/tests/lapse_tests.rs` ([domain_assessment.md](domain_assessment.md), "Runs").
 *   `crates/gateway/src/recover.rs` (Create): unfinished actions at start, the settlement of one plan after a failed apply, and that of the claimed plans of a `fix_settle`.
     The scan of the record into the open runs of domains, the unsettled plans, the plans to keep and the stop state, and the map from a read of `pending` to an outcome state, against a trait for the read, so its unit tests fake it.
@@ -2389,7 +2392,9 @@ Crate order, each depending only on those before it: `evidence`.
         The gateway answers at once, within a read timeout of 60 seconds and a response line of at most 1 MiB, and the command prints `run: <corr>`.
         It then sends `{"op":"status","corr"}` at once and every 2 seconds, each on its own connection with a read timeout of 600 seconds and a response line of at most 1 MiB, and prints each target's line when the target is done: `<target> <profile> clean=<n> finding=<n> check_failed=<n> not_checked=<n>`, with the reason of `no_checks` after the counts when it is not null, `<target> <profile> <gate state> <reason>` for a target that the gate stopped, `<target> <profile> partial clean=<n> ...` with the four counts for a target that is `partial`, or `<target> <profile> <progress>`.
         After the line of a target with `checks_without_rule`, it prints `<target> <n> checks of the library have no rule for this release`.
+        For a target with `clean_with_left_out`, `<target> <n> of the clean checks left out folders` follows.
         When the run has ended, it reads the pages of `status` with `results` for each target that is done or `partial`, with a response line of at most 25 MiB, and prints `<target> <check> <state> [<reason>]` for each entry, with `-` for the null `check` of a gate entry or a target line, then the last fingerprint.
+        A clean check whose scan left out folders names them after the state: `<target> <check> clean, without /srv/data`.
         An answer to `status` has a string `corr` and `state`, `exit` 0 or 1, `targets` objects with a string `target` and `progress`, and entries with a string `target`, a string or null `check`, a string `state` and a string or null `reason`.
         `results` is passed through.
         The number of lines of a target is fixed before the second page, from its `counts`, and is at most 10,000.
@@ -2429,6 +2434,7 @@ Crate order, each depending only on those before it: `evidence`.
         It prints `<target> <check> <state> [<reason>]` for each pair, sorted by target and then check id, with `outputs.reason` as the reason, and the last fingerprint of the record read (JSON `checks`, each with `target`, `check`, `state`, `reason`, `seq` and `time`, with `check` null for a target line, for `no_complete_run` and for `not_in_scope`, and `scope_error`).
         Before the first line of a target, it prints `<target> <n> checks of the library have no rule for this release` when the newest kept line with a known release has `checks_without_rule` (JSON `checks_without_rule`, target to number, only when a target has one).
         A target that is not in the scope file has no number.
+        A clean check whose scan left out folders names them as in `check`, and its JSON entry has `left_out` with `folders` and `more`.
         A record that does not verify gives a reason of the record and no state.
         The exit code is 0 when every pair that counts is `clean`, also with no pair, and 1 otherwise, so also for `no_complete_run`.
         `status --run <corr> [--results --target <name>] [--socket <path>]` sends one `status` request to the gateway instead and prints `run <corr> <state>`, the target lines of `check`, the result lines of the target with `--results`, and the fingerprint.
@@ -2439,7 +2445,7 @@ Crate order, each depending only on those before it: `evidence`.
     *   `report [--target <name>] [--socket <path>]`, in `crates/cli/src/commands/report.rs`, sends `{"op":"report"}`, with `target` when given, with a read timeout of 60 seconds and a response line of at most 16 MiB.
         For each target it prints `<target> <profile> clean=<n> finding=<n> check_failed=<n> not_checked=<n> time=<time>`, or `<target> <profile> <state> <reason> time=<time>` for a target with `no_checks`, with `-` for a null profile and time.
         For a target with `checks_without_rule`, the line of `check` with the number follows.
-        Then it prints `<target> <check> rank=<n> items=<n>` for each finding, `<target> exposure <exposure>` with the four counts for each exposure by rank, and `<target> area <area>` with the four counts for each area by name, and last the fingerprint.
+        Then it prints `<target> <check> rank=<n> items=<n>` for each finding, `<target> <check> clean, without <folders>` for each entry of `left_out`, `<target> exposure <exposure>` with the four counts for each exposure by rank, and `<target> area <area>` with the four counts for each area by name, and last the fingerprint.
         Only a run with the profile that the scope file gives the target counts, so a `check --profile` with another profile changes nothing here.
         A finding that was fixed after the run still shows until the next `check`, and a weakness that `retest` found again after the run does not show until then.
         `status` without `--run` shows it, because it also counts the lines of `retest`.
@@ -2839,7 +2845,7 @@ The data is a library that reads the record itself, checks every line and folds 
         From then on, only `check_again` ends the trouble.
         An I/O error or a folder that was moved away removes only the lines, because a person who follows the steps for a broken record moves that folder.
     *   Values.
-        The fold holds no value that was read on a server.
+        Of what was read on a server, the fold holds only the keys of the items and the left-out folders of a scan.
         `Source::lines` reads the lines of a part again and checks that they are the lines that the states come from.
         A line that does not match hides every state, and the source begins again.
         An I/O error gives `Unreadable` to the caller and changes nothing, because the states come from lines that were checked.
@@ -2925,7 +2931,7 @@ The data is a library that reads the record itself, checks every line and folds 
         Looks in a row that said the same are one part, by the rule of the lanes.
         The first line of the reverse of a kept fix ends a clean part, and only a line with `reversed` says that the fix is undone.
     *   Values.
-        The fold holds no value, so the answer names the lines to read again, and the thread that owns the `Source` reads them.
+        The fold holds no value beside the keys of the items and the left-out folders, so the answer names the lines to read again, and the thread that owns the `Source` reads them.
         A value counts only when its `read` line is of the same run and the same server.
         A line without `reads`, such as one of a re-test, gives the values of its own `results`.
         An answer has at most 20 values, each with at most 40 lines and 2,000 characters.

@@ -42,6 +42,8 @@ export interface Known {
   readonly fix: "kept" | "undone" | null;
   readonly whole: { readonly state: string; readonly reason: string | null } | null;
   readonly count: Readonly<Record<Word | "all", number>>;
+  /** What the scans of its clean checks left out: "without /srv/data". */
+  readonly without?: string;
   readonly parts: readonly Part[];
   readonly lane: readonly Piece[];
   readonly marks: readonly Mark[];

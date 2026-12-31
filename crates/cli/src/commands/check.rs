@@ -15,6 +15,7 @@ use std::path::Path;
 use std::thread;
 use std::time::{Duration, Instant};
 
+use checks::LeftOut;
 use gateway::limits::valid_reason;
 use protocol::args::valid_plan_id;
 use protocol::plan_block::parse_utc;
@@ -248,7 +249,11 @@ pub(crate) fn check_line(item: &Value) -> String {
     // A gate entry has no check id. `-` keeps four columns and is never a check id.
     let check = item.get("check").and_then(Value::as_str).unwrap_or("-");
     let state = str_of(item.get("state"));
-    let text = with_reason(format!("{name} {check} {state}"), item);
+    let left_out = match state {
+        "clean" => LeftOut::of(&item["results"]).after_clean(),
+        _ => String::new(),
+    };
+    let text = with_reason(format!("{name} {check} {state}{left_out}"), item);
     let reason = item.get("reason").and_then(Value::as_str);
     let mut text = match cannot_tell_place(reason, item.get("results")) {
         Some(place) => format!("{text} {place}"),
@@ -401,6 +406,20 @@ mod tests {
         assert_eq!(o.json["state"], "complete");
         assert_eq!(o.json["exit"], 1);
         assert_eq!(o.json["targets"][1]["gate"]["reason"], "host_key_mismatch");
+    }
+
+    #[test]
+    fn a_clean_line_says_what_its_scan_left_out() {
+        for (state, text) in [
+            ("clean", "web-1 c clean, without /srv/data"),
+            ("finding", "web-1 c finding"),
+        ] {
+            let entry = serde_json::json!({
+                "target": "web-1", "check": "c", "state": state, "reason": null,
+                "results": [{"fact": "scan", "argument": "/srv/data", "scan": {"left_out": []}}],
+            });
+            assert_eq!(check_line(&entry), text);
+        }
     }
 
     #[test]

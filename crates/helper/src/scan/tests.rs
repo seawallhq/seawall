@@ -185,12 +185,23 @@ impl Drop for Tree {
     }
 }
 
-/// The lines without the counts and the checksums.
+/// The lines of the classes without the counts and the checksums, and the last line.
 fn lines(value: &str) -> Vec<String> {
     let lines = value.lines().map(str::to_string);
     lines
-        .filter(|l| !l.starts_with("count ") && !l.starts_with("sha256 "))
+        .filter(|l| {
+            !["count ", "sha256 ", "left_out "]
+                .iter()
+                .any(|w| l.starts_with(w))
+        })
         .collect()
+}
+
+/// The mounts that the value names as left out, and the number of all of them.
+fn left_out(value: &str) -> (Vec<&str>, usize) {
+    let of = |start| value.lines().filter_map(move |l| l.strip_prefix(start));
+    let count = of("count left_out ").next().unwrap().parse().unwrap();
+    (of("left_out ").collect(), count)
 }
 
 #[test]
@@ -317,7 +328,8 @@ fn a_link_to_a_folder_is_not_followed() {
 }
 
 /// The fault: a mount that nobody looked into, or that hides files from the helper, gives `complete`, or a
-/// harmless mount makes every scan incomplete.
+/// harmless mount makes every scan incomplete. Or the scan does not name a mount that it left out, or
+/// names one of the kernel.
 #[test]
 fn a_mount_that_nobody_read_is_unread() {
     let list = |lines: &[&str]| {
@@ -326,19 +338,21 @@ fn a_mount_that_nobody_read_is_unread() {
     };
     let nothing: &[&str] = &[];
     let disk = "2 1 8:2 / /m rw - ext4";
-    for (name, own, target, unread) in [
-        ("listed", vec![disk], None, nothing),
+    for (name, own, target, unread, named) in [
+        ("listed", vec![disk], None, nothing, nothing),
         (
             "missing",
             vec!["2 1 8:2 / /none rw - xfs"],
             None,
             &["/none"],
+            nothing,
         ),
         (
             "covered",
             vec![disk, "3 2 0:9 / /m rw - tmpfs"],
             None,
             &["/m"],
+            nothing,
         ),
         // The `tmpfs` of Debian 13 at `/tmp` below a disk.
         (
@@ -346,11 +360,13 @@ fn a_mount_that_nobody_read_is_unread() {
             vec!["2 1 0:9 / /m rw - tmpfs", "3 2 8:2 / /m rw - ext4"],
             None,
             nothing,
+            nothing,
         ),
         (
             "tmpfs below a covered folder",
             vec!["2 1 0:9 / /m/n rw - tmpfs", "3 1 8:2 / /m rw - ext4"],
             None,
+            nothing,
             nothing,
         ),
         (
@@ -358,11 +374,13 @@ fn a_mount_that_nobody_read_is_unread() {
             vec!["2 1 8:3 / /m/n rw - ext4", "3 1 8:2 / /m rw - ext4"],
             None,
             &["/m/n"],
+            nothing,
         ),
         (
             "tmpfs covered by a server",
             vec!["2 1 0:9 / /m rw - tmpfs", "3 2 0:8 / /m rw - nfs4"],
             None,
+            &["/m"],
             &["/m"],
         ),
         (
@@ -370,23 +388,27 @@ fn a_mount_that_nobody_read_is_unread() {
             vec![disk, "3 2 8:2 / /m rw - ext4"],
             None,
             nothing,
+            nothing,
         ),
         (
             "covered by itself with other owners",
             vec![disk, "3 2 8:2 / /m rw,idmapped - ext4"],
             None,
             &["/m"],
+            nothing,
         ),
         (
             "other owners",
             vec![disk],
             Some(vec!["2 1 8:2 / /m rw,idmapped - ext4"]),
             &["/m"],
+            nothing,
         ),
         (
             "on itself",
             vec!["2 1 8:1 /m /m rw - ext4"],
             Some(vec![]),
+            nothing,
             nothing,
         ),
         (
@@ -394,61 +416,255 @@ fn a_mount_that_nobody_read_is_unread() {
             vec!["2 1 0:9 / /m rw - tmpfs"],
             Some(vec![]),
             &["/m"],
+            nothing,
         ),
-        ("only target", vec![], Some(vec![disk]), &["/m"]),
+        ("only target", vec![], Some(vec![disk]), &["/m"], nothing),
         (
             "a server of the target",
             vec![],
             Some(vec!["2 1 0:9 / /m rw - nfs4"]),
             nothing,
+            &["/m"],
         ),
         (
             "other device",
             vec![disk],
             Some(vec!["2 1 8:3 / /m rw - ext4"]),
             &["/m"],
-        ),
-        ("server", vec!["2 1 0:9 / /m rw - nfs4"], None, nothing),
-        // An account that is not root can put one on a folder of its own.
-        ("fuse", vec!["2 1 0:9 / /m rw - fuse.a"], None, &["/m"]),
-        ("no name", vec!["2 1 0:9 / /m rw - fuse"], None, &["/m"]),
-        (
-            "fuse of a container",
-            vec!["2 1 0:9 /proc/cpuinfo /proc/cpuinfo rw - fuse.lxcfs"],
-            None,
             nothing,
         ),
-        ("fusectl", vec!["2 1 0:9 / /m rw - fusectl"], None, nothing),
-        ("autofs", vec!["2 1 0:9 / /m rw - autofs"], None, &["/m"]),
+        (
+            "server",
+            vec!["2 1 0:9 / /m rw - nfs4"],
+            None,
+            nothing,
+            &["/m"],
+        ),
+        // An account that is not root can put one on a folder of its own.
+        (
+            "fuse",
+            vec!["2 1 0:9 / /m rw - fuse.a"],
+            None,
+            &["/m"],
+            nothing,
+        ),
+        (
+            "no name",
+            vec!["2 1 0:9 / /m rw - fuse"],
+            None,
+            &["/m"],
+            nothing,
+        ),
+        (
+            "fuse of a container",
+            vec![
+                "2 1 0:8 / /proc rw - proc",
+                "3 2 0:9 /proc/cpuinfo /proc/cpuinfo rw - fuse.lxcfs",
+            ],
+            None,
+            nothing,
+            nothing,
+        ),
+        // It is no FUSE mount, so nobody but root put it there.
+        (
+            "fusectl",
+            vec!["2 1 0:9 / /m rw - fusectl"],
+            None,
+            nothing,
+            &["/m"],
+        ),
+        (
+            "autofs",
+            vec!["2 1 0:9 / /m rw - autofs"],
+            None,
+            &["/m"],
+            nothing,
+        ),
         (
             "used autofs",
             vec!["2 1 0:9 / /m rw - autofs", "3 2 8:2 / /m rw - ext4"],
             None,
             nothing,
+            nothing,
         ),
         (
             "autofs of the kernel",
-            vec!["2 1 0:9 / /proc/sys/fs/binfmt_misc rw - autofs"],
+            vec![
+                "2 1 0:8 / /proc rw - proc",
+                "3 2 0:9 / /proc/sys/fs/binfmt_misc rw - autofs",
+                "4 3 0:7 / /proc/sys/fs/binfmt_misc rw - binfmt_misc",
+            ],
             None,
             nothing,
+            nothing,
         ),
-        ("local disk", vec!["2 1 8:2 / /m rw - ntfs3"], None, &["/m"]),
+        (
+            "local disk",
+            vec!["2 1 8:2 / /m rw - ntfs3"],
+            None,
+            &["/m"],
+            nothing,
+        ),
         (
             "bcachefs",
             vec!["2 1 0:9 / /m rw - bcachefs"],
             None,
             &["/m"],
+            nothing,
         ),
-        ("image", vec!["2 1 7:1 / /m rw - squashfs"], None, nothing),
+        (
+            "image",
+            vec!["2 1 7:1 / /m rw - squashfs"],
+            None,
+            nothing,
+            &["/m"],
+        ),
         (
             "below a server",
             vec!["2 1 0:9 / /m rw - nfs4", "3 2 8:2 / /m/n rw - ext4"],
             None,
             &["/m/n"],
+            &["/m"],
+        ),
+        // A mount below a named one has no name of its own, and a snap comes after a network folder.
+        (
+            "the order",
+            vec![
+                "2 1 7:1 / /snap/a rw - squashfs",
+                "3 1 0:7 / /c rw - overlay",
+                "4 1 0:9 / /m rw - cifs",
+                "5 4 0:8 / /m/n rw - nfs4",
+            ],
+            None,
+            nothing,
+            &["/m", "/snap/a", "/c"],
+        ),
+        (
+            "unknown",
+            vec!["2 1 0:9 / /m rw - newfs"],
+            None,
+            nothing,
+            &["/m"],
+        ),
+        (
+            "new type of the kernel",
+            vec!["2 1 0:8 / /proc rw - proc", "3 2 0:9 / /proc/x rw - newfs"],
+            None,
+            nothing,
+            nothing,
+        ),
+        // Root can hide the files of a folder below one.
+        (
+            "kernel over an ordinary folder",
+            vec![
+                "2 1 0:9 / /m rw - proc",
+                "3 1 0:8 / /run/x rw - nsfs",
+                "4 1 0:7 / /run/netns/x rw - sysfs",
+                "5 1 0:8 / /run/netns/a/b rw - nsfs",
+            ],
+            None,
+            nothing,
+            &["/m", "/run/x", "/run/netns/x", "/run/netns/a/b"],
+        ),
+        // The scan reads the `tmpfs`, so a mount in it hides files, also with a second one on it.
+        (
+            "kernel over a folder that is read below a usual place",
+            vec![
+                "2 1 0:9 / /dev rw - devtmpfs",
+                "3 2 0:8 / /dev/shm rw - tmpfs",
+                "4 3 0:7 / /dev/shm/x rw - proc",
+                "5 4 0:7 / /dev/shm/x rw - proc",
+                "6 1 0:6 / /sys rw - sysfs",
+                "7 6 0:5 / /sys/fs/cgroup rw - tmpfs",
+                "8 7 0:4 / /sys/fs/cgroup/x rw - nfs4",
+            ],
+            None,
+            nothing,
+            &["/dev/shm/x", "/sys/fs/cgroup/x"],
+        ),
+        (
+            "kernel at the usual places",
+            vec![
+                "2 1 0:9 / /dev rw - devtmpfs",
+                "3 2 0:8 / /dev/hugepages rw - hugetlbfs",
+                "4 1 0:7 net:[1] /run/netns/x rw - nsfs",
+                "5 1 0:7 net:[2] /run/docker/netns/x rw - nsfs",
+                "6 1 0:7 mnt:[3] /run/snapd/ns/x.mnt rw - nsfs",
+                "7 1 0:6 / /run/rpc_pipefs rw - rpc_pipefs",
+                "8 1 0:5 / /sys rw - sysfs",
+                "9 8 0:4 / /sys/fs/cgroup rw - tmpfs",
+                "10 9 0:3 / /sys/fs/cgroup/pids rw - cgroup",
+                "11 9 0:2 / /sys/fs/cgroup/unified rw - cgroup2",
+            ],
+            None,
+            nothing,
+            nothing,
+        ),
+        (
+            "kernel at the usual places of a container",
+            vec![
+                "2 1 0:9 / /dev rw - tmpfs",
+                "3 2 0:8 / /dev/pts rw - devpts",
+                "4 2 0:8 /0 /dev/console rw - devpts",
+                "5 2 0:7 / /dev/mqueue rw - mqueue",
+                "6 2 0:6 /null /dev/null rw - devtmpfs",
+                "7 2 0:6 /net/tun /dev/net/tun rw - devtmpfs",
+                "8 2 0:5 / /dev/.lxc/proc rw - proc",
+                "9 2 0:4 / /dev/.lxc/sys rw - sysfs",
+                "10 2 0:3 /1 /dev/lxc/tty1 rw - devpts",
+                "11 2 0:3 /2 /dev/tty12 rw - devpts",
+                "12 2 0:3 /3 /dev/lxc/console rw - devpts",
+            ],
+            None,
+            nothing,
+            nothing,
+        ),
+        // A terminal is `tty` with a number.
+        (
+            "other names beside the terminals of a container",
+            vec![
+                "2 1 0:9 / /dev rw - tmpfs",
+                "3 2 0:8 /1 /dev/tty rw - devpts",
+                "4 2 0:8 /2 /dev/tty1x rw - devpts",
+                "5 2 0:8 /3 /dev/lxc/other rw - devpts",
+            ],
+            None,
+            nothing,
+            &["/dev/tty", "/dev/tty1x", "/dev/lxc/other"],
+        ),
+        // The container of `systemd-nspawn` with a network of its own.
+        (
+            "kernel at the usual places on a tmpfs at /sys",
+            vec![
+                "2 1 0:9 / /sys rw - tmpfs",
+                "3 2 0:8 /block /sys/block rw - sysfs",
+                "4 2 0:8 /bus /sys/bus rw - sysfs",
+                "5 2 0:8 /class /sys/class rw - sysfs",
+                "6 2 0:8 /dev /sys/dev rw - sysfs",
+                "7 2 0:8 /devices /sys/devices rw - sysfs",
+                "8 2 0:8 /kernel /sys/kernel rw - sysfs",
+                "9 2 0:7 / /sys/fs/selinux rw - selinuxfs",
+                "10 2 0:6 / /sys/fs/cgroup rw - cgroup2",
+            ],
+            None,
+            nothing,
+            nothing,
+        ),
+        (
+            "credentials",
+            vec![
+                "2 1 0:9 / /run/credentials/a.service rw - ramfs",
+                "3 1 0:8 / /srv/cache rw - ramfs",
+            ],
+            None,
+            nothing,
+            &["/srv/cache"],
         ),
     ] {
         let mut tree = Tree::new();
-        tree.folder("/m/n", 0o755);
+        for folder in ["/m/n", "/dev/shm", "/sys/fs/cgroup"] {
+            tree.folder(folder, 0o755);
+        }
         tree.own = list(&own);
         tree.target = Some(list(&target.unwrap_or(own)));
         let mut want: Vec<String> = unread.iter().map(|path| format!("unread {path}")).collect();
@@ -460,10 +676,13 @@ fn a_mount_that_nobody_read_is_unread() {
             }
             .to_string(),
         );
-        assert_eq!(tree.lines(&[]), want, "{name}");
-        // An excluded path has no line.
-        let excluded = tree.lines(&["/m", "/none"]);
-        assert_eq!(excluded, ["complete"], "{name}");
+        let value = tree.scan(&[]);
+        assert_eq!(lines(&value), want, "{name}");
+        assert_eq!(left_out(&value), (named.to_vec(), named.len()), "{name}");
+        // An excluded path has no line and no name.
+        let value = tree.scan(&["/m", "/none"]);
+        assert_eq!(lines(&value), ["complete"], "{name}");
+        assert!(!left_out(&value).0.contains(&"/m"), "{name}");
     }
     for target in [None, Some("x".to_string())] {
         let mut tree = Tree::new();
@@ -475,6 +694,38 @@ fn a_mount_that_nobody_read_is_unread() {
     let mut tree = Tree::new();
     tree.target = Some(ROOT_MOUNT.replace("8:1", "8:9"));
     assert_eq!(tree.lines(&[]), ["unread /", "incomplete unreadable"]);
+}
+
+/// The fault: the names of many mounts pass their limits, or the count hides the others. Or they take no
+/// room from the classes, and the answer is too long to be read.
+#[test]
+fn the_names_of_many_mounts_stay_within_their_limits() {
+    // 64 lines, or 8,192 bytes: 18 lines of 443 and the short one.
+    for (length, printed) in [(1, 64), (430, 18)] {
+        let mut tree = Tree::new();
+        for i in 10..90 {
+            let name = "a".repeat(length);
+            tree.mount(&format!("{i} 1 0:{i} / /{name}{i} rw - nfs4"));
+        }
+        tree.mount("90 1 0:90 / /b rw - nfs4");
+        // Classes that are full. `with` compares the length of the answer with its limit.
+        tree.limits.answer = 12_000;
+        let value = tree.with(&[], |walk| {
+            for i in 0..100 {
+                for folder in ["/usr/bin", "/usr/lib", "/var/log"] {
+                    let path = format!("{folder}/{i}");
+                    walk.classify(path.as_bytes(), &Meta::from_raw(0o100_666, 7, 0));
+                }
+            }
+        });
+        assert!(value.ends_with("\nincomplete output_limit"), "{value}");
+        let (paths, count) = left_out(&value);
+        assert_eq!(count, 81);
+        // A short path still prints after a long one that finds no room.
+        let short = usize::from(length > 1);
+        assert_eq!(paths.len(), printed + short, "{length}");
+        assert_eq!(paths.contains(&"/b"), length > 1);
+    }
 }
 
 /// The fault: a mount that ends during the walk makes the scan incomplete.

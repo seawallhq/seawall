@@ -618,6 +618,7 @@ fn an_item_of_sudo_rules_has_the_whole_line_as_its_key() {
         items: items.to_vec(),
         requirement: None,
         outside_profile: false,
+        left_out: checks::LeftOut::default(),
     };
     let mut covers = Covers::default();
     covers.insert(

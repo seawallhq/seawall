@@ -1,7 +1,7 @@
 //! The arguments and the value form of `scan`, and its readers on inline cases.
 
 use protocol::args::ArgError;
-use protocol::facts::{Fact, MAX_CLASS_LINES, SCAN_CLASSES};
+use protocol::facts::{Fact, MAX_CLASS_LINES, MAX_LEFT_OUT, MAX_LEFT_OUT_BYTES, SCAN_CLASSES};
 use protocol::parse::ParseError;
 use protocol::parse::dpkg_info::{
     Difference, Diversion, diversions, list_paths, listed_package, summed_paths, verified,
@@ -42,7 +42,7 @@ fn scan(class: &str, lines: &[&str], last: &str) -> String {
         value += &format!("count {name} {}\n", own.len());
         value += &format!("sha256 {name} {}\n", "0a".repeat(32));
     }
-    value + last
+    value + "count left_out 0\n" + last
 }
 
 #[test]
@@ -118,6 +118,39 @@ fn value_form() {
     let most = vec!["/a"; MAX_CLASS_LINES + 1];
     assert!(prints(&scan("unread", &most[1..], "complete")));
     assert!(!prints(&scan("unread", &most, "complete")));
+
+    // The section with the left-out mounts.
+    let section = |lines: &str| scan("", &[], "complete").replace("count left_out 0\n", lines);
+    let path = |bytes: usize| format!("left_out /{}\n", "a".repeat(bytes - 11));
+    let whole = path(MAX_LEFT_OUT_BYTES / 8).repeat(8);
+    let many = "left_out /a\n".repeat(MAX_LEFT_OUT);
+    let count = format!("count left_out {MAX_LEFT_OUT}\n");
+    for (lines, good) in [
+        ("left_out /a\\040b\ncount left_out 9\n".to_string(), true),
+        (format!("{many}{count}"), true),
+        (format!("{whole}{count}"), true),
+        // A scan that does not say what it left out.
+        (String::new(), false),
+        ("left_out /a\n".to_string(), false),
+        (
+            "left_out /a\nleft_out /b\ncount left_out 1\n".to_string(),
+            false,
+        ),
+        ("left_out /a b\ncount left_out 1\n".to_string(), false),
+        ("left_out a\ncount left_out 1\n".to_string(), false),
+        // One path, and one byte, over the limit.
+        (format!("{many}left_out /a\ncount left_out 65\n"), false),
+        (
+            format!(
+                "{}{}{count}",
+                path(MAX_LEFT_OUT_BYTES / 8).repeat(7),
+                path(MAX_LEFT_OUT_BYTES / 8 + 1)
+            ),
+            false,
+        ),
+    ] {
+        assert_eq!(prints(&section(&lines)), good, "{lines}");
+    }
 }
 
 #[test]
