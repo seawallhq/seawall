@@ -26,16 +26,20 @@ for cfg in *.cfg; do
   [ "$(jq --arg cfg "$cfg" '[.checks[] | select(.cfg == $cfg)] | length' suite.json)" = "$want" ] ||
     fail "$cfg is not $want time(s) in suite.json"
   grep -q '^SYMMETRY' "$cfg" || continue
+  spec="${cfg%%.*}.tla"
+  # CHOOSE takes the same plan each time, so a step with it can treat one plan in another way. A config names the plans,
+  # and the spec cannot. This removes the comments, but not one that has a * inside or that goes over several lines.
+  ! sed -E 's/\\\*.*//; s/\(\*[^*]*\*+\)//g' "$spec" | grep -n CHOOSE || fail "$cfg has a symmetry, and $spec has a CHOOSE"
   grep -qE '^ *Replayed = \{\}$' "$cfg" || fail "$cfg has a symmetry, and its plans differ in Replayed"
   ! grep -qE '^ *(PROPERTY|PROPERTIES|CHECK_LIVENESS)' "$cfg" || fail "$cfg has a symmetry and a temporal property"
 done
 
-# verdict <config> <spec>: the exit status of the check, and the states that it compared.
+# verdict <config> <spec>: the exit status of the check, the invariant that it violates, and the states that it compared.
 verdict() {
   local rc=0
   everystate -deadlock -config "$1" "$2" >"$1.log" 2>&1 || rc=$?
   states="$(sed -n 's/.* states generated, \([0-9]*\) distinct states found.*/\1/p' "$1.log" | tail -n 1)"
-  got="$rc"
+  got="$rc$(sed -n 's/^Error: Invariant \([A-Za-z]*\) is violated.*/ \1/p' "$1.log" | head -n 1)"
 }
 
 # same <main config> <line of the reduction> <sed script for a smaller model> <guard>...
@@ -49,7 +53,7 @@ same() {
     verdict with.cfg "${main%%.*}.tla"
     with=$got with_states=$states
     verdict without.cfg "${main%%.*}.tla"
-    if [ "$with" != "$got" ] || [[ ! $got =~ ^(0|12)$ ]]; then
+    if [ "$with" != "$got" ] || [[ ! $got =~ ^12\ [A-Za-z]+$ ]]; then
       fail "$main, $guard off: exit $with with '$line', exit $got without it"
       tail -n 15 with.cfg.log
     fi
@@ -94,6 +98,18 @@ exact SignedPlans "$plans" none $(guards SignedPlans | grep -vx CheckSignature)
 exact SignedPlans "$plans; s/^( *Enrolled = ).*/\1{k1}/" CheckSignature
 # shellcheck disable=SC2046
 exact Record "$lines" none $(guards Record)
+
+# A fault that reads the list of revoked keys from the last approval, although the guard is on. Approve comes before Revoke,
+# so the check goes on from a state with an old list. The view must keep gwRevoked, or it hides this fault.
+cp SignedPlans.tla right.tla
+sed 's/IF ReadRevokedEachApprove THEN revoked ELSE gwRevoked IN/IF gwRevoked = {} THEN revoked ELSE gwRevoked IN/' right.tla |
+  awk '/: Revoke\(k\)$/ { revoke = $0; next } { print } /: Approve\(b, k\)$/ { print revoke }' >SignedPlans.tla
+[ "$(diff right.tla SignedPlans.tla | grep -c '^>')" = 2 ] || fail "SignedPlans.tla has no place for the old list"
+exact SignedPlans "$plans" none
+sed -E "$plans" SignedPlans.cfg >with.cfg
+verdict with.cfg SignedPlans.tla
+[ "$got" = "12 RevokedKeyStops" ] || fail "SignedPlans with an old list: exit $got"
+mv right.tla SignedPlans.tla
 # The guards of FixFlow.Settle whose bug this config can find. With another one, or with none, it goes through millions of
 # states. The suite does that once.
 same FixFlow.Settle "SYMMETRY Sym" '' SaveBeforeStep MapUnknown RefuseUsed Exclusive StopTimersFirst SettleAlone
