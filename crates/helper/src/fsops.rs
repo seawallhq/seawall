@@ -39,6 +39,8 @@ pub enum FsError {
     /// The path goes to an automount that is not mounted here, so nobody looked at it. It is not missing and
     /// not closed: nothing is known about it.
     NotMounted,
+    /// The programs can read this pattern in more than one way, so nobody looked for its files.
+    Pattern,
 }
 
 impl fmt::Display for FsError {
@@ -47,6 +49,7 @@ impl fmt::Display for FsError {
             Self::Io(e) => e.fmt(f),
             Self::NotRegular => f.write_str("not a regular file"),
             Self::NotMounted => f.write_str("behind an automount that is not mounted"),
+            Self::Pattern => f.write_str("a pattern that the helper does not read"),
         }
     }
 }
@@ -1597,11 +1600,11 @@ pub fn has_entry(path: &Path) -> Result<bool, FsError> {
 }
 
 /// The pathname expansion of `for ssh_file in $ssh_pattern` under `LC_ALL=C`. Per path
-/// component: `*`, `?` and bracket expressions (`[...]`, `[!...]`, ranges), a leading `.`
-/// matched only by a literal `.`, the matches in byte order. A `[` with no closing `]` matches
-/// itself, as in dash. A backslash and a `[[:class:]]` form match only literally, where dash reads
-/// them as an escape and a class. A pattern that matches nothing gives the pattern itself, as the
-/// shell does, and the caller skips a path that does not exist.
+/// component: `*`, `?` and bracket expressions (`[...]`, `[!...]`, ranges and classes such as
+/// `[[:alpha:]]`), a leading `.` matched only by a literal `.`, the matches in byte order. A `[` with no
+/// closing `]` matches itself. A pattern that matches nothing gives the pattern itself, as the shell does,
+/// and the caller skips a path that does not exist. The callers have fixed patterns. One without
+/// [`one_reading`] matches nothing here.
 pub fn glob(pattern: &str) -> Vec<PathBuf> {
     if !has_meta(pattern.as_bytes()) {
         return vec![PathBuf::from(pattern)];
@@ -1618,7 +1621,7 @@ pub fn glob(pattern: &str) -> Vec<PathBuf> {
 /// pattern that matches nothing gives an empty list, also when it has no metacharacter. A folder
 /// or a path that cannot be read is an error, so it never looks like one with no match. A path
 /// that does not exist, or goes through a file, has no match. `loops` says what a path is that goes
-/// through a link to itself.
+/// through a link to itself. A pattern without [`one_reading`] is an error.
 pub fn glob_existing(pattern: &str, loops: Loops) -> Result<Vec<PathBuf>, FsError> {
     match expand_pattern(pattern, loops) {
         (_, Some(error)) => Err(error),
@@ -1639,6 +1642,9 @@ pub enum Loops {
 /// The paths that match the pattern, sorted and with no path twice, and the first error of a
 /// folder, a folder entry or a path that cannot be read.
 fn expand_pattern(pattern: &str, loops: Loops) -> (Vec<PathBuf>, Option<FsError>) {
+    if !one_reading(pattern) {
+        return (Vec::new(), Some(FsError::Pattern));
+    }
     let bytes = pattern.as_bytes();
     let (start, rest): (Vec<u8>, &[u8]) = match bytes.strip_prefix(b"/") {
         Some(rest) => (b"/".to_vec(), rest),
@@ -1655,6 +1661,34 @@ fn expand_pattern(pattern: &str, loops: Loops) -> (Vec<PathBuf>, Option<FsError>
         .map(|p| PathBuf::from(OsStr::from_bytes(&p)))
         .collect();
     (paths, error)
+}
+
+/// Whether `sshd` and the C library find the same files for the pattern, and this code too. `sshd` has a
+/// `glob` of its own, and only for the C library does a `^` at the start of a set turn it around. The two also
+/// differ in `[.` and `[=`, in a class with an unknown name or the name `alnum`, in a range to a class, and in
+/// a set that does not close where a later `]` is left. A `\` is an escape for both and not here. A U+FFFD
+/// stands for a byte that is no UTF-8, so the real name is not known.
+pub fn one_reading(pattern: &str) -> bool {
+    if pattern.contains(['\\', char::REPLACEMENT_CHARACTER]) {
+        return false;
+    }
+    let mut rest = pattern.as_bytes();
+    while let Some(at) = rest.iter().position(|&c| c == b'[') {
+        rest = &rest[at + 1..];
+        let part = rest.split(|&c| c == b'/').next().unwrap_or_default();
+        match bracket(part) {
+            Bracket::Set(_, after) => rest = &rest[part.len() - after.len()..],
+            Bracket::Literal => {
+                // The first character is a member, so a `]` there closes nothing.
+                let set = rest.strip_prefix(b"!").unwrap_or(rest);
+                if set.iter().skip(1).any(|&c| c == b']') {
+                    return false;
+                }
+            }
+            Bracket::Unknown => return false,
+        }
+    }
+    true
 }
 
 /// Whether a pattern holds `*`, `?` or `[`.
@@ -1756,52 +1790,99 @@ fn matches(p: &[u8], name: &[u8]) -> bool {
         Some((b'*', rest)) => (0..=name.len()).any(|i| matches(rest, &name[i..])),
         Some((b'?', rest)) => !name.is_empty() && matches(rest, &name[1..]),
         Some((b'[', rest)) => match bracket(rest) {
-            Some((set, after)) => name
+            Bracket::Set(set, after) => name
                 .split_first()
                 .is_some_and(|(&c, tail)| set.contains(c) && matches(after, tail)),
-            // An unterminated [ matches itself.
-            None => name.first() == Some(&b'[') && matches(rest, &name[1..]),
+            Bracket::Literal => name.first() == Some(&b'[') && matches(rest, &name[1..]),
+            Bracket::Unknown => false,
         },
         Some((&c, rest)) => name.first() == Some(&c) && matches(rest, &name[1..]),
     }
 }
 
-/// A bracket expression: its set and the pattern after its `]`.
+/// The set of a bracket expression.
 struct Set {
     invert: bool,
     items: Vec<(u8, u8)>,
+    classes: Vec<fn(&u8) -> bool>,
 }
 
 impl Set {
     fn contains(&self, c: u8) -> bool {
-        self.items.iter().any(|&(lo, hi)| lo <= c && c <= hi) != self.invert
+        let found = self.items.iter().any(|&(lo, hi)| lo <= c && c <= hi)
+            || self.classes.iter().any(|has| has(&c));
+        found != self.invert
     }
 }
 
-/// Reads a bracket expression after its `[`. A `]` right after `[` or `[!` is a member. `None`
-/// when no `]` closes it.
-fn bracket(p: &[u8]) -> Option<(Set, &[u8])> {
-    let (invert, mut i) = if p.first() == Some(&b'!') {
-        (true, 1)
-    } else {
-        (false, 0)
-    };
-    let mut items = Vec::new();
-    let mut first = true;
-    loop {
-        let c = *p.get(i)?;
-        if c == b']' && !first {
-            return Some((Set { invert, items }, &p[i + 1..]));
-        }
-        first = false;
-        if p.get(i + 1) == Some(&b'-') && p.get(i + 2).is_some_and(|&e| e != b']') {
-            items.push((c, p[i + 2]));
-            i += 3;
-        } else {
-            items.push((c, c));
-            i += 1;
-        }
+/// What a `[` starts.
+enum Bracket<'a> {
+    /// A set, and the pattern after its `]`.
+    Set(Set, &'a [u8]),
+    /// No `]` closes it, so the `[` matches itself.
+    Literal,
+    /// Not every program reads it in the same way ([`one_reading`]).
+    Unknown,
+}
+
+/// The characters of a class, in the C locale. `alnum` is not here, because `sshd` drops the rest of the pattern
+/// after it.
+fn class(name: &[u8]) -> Option<fn(&u8) -> bool> {
+    Some(match name {
+        b"alpha" => u8::is_ascii_alphabetic,
+        b"blank" => |c| matches!(c, b' ' | b'\t'),
+        b"cntrl" => u8::is_ascii_control,
+        b"digit" => u8::is_ascii_digit,
+        b"graph" => u8::is_ascii_graphic,
+        b"lower" => u8::is_ascii_lowercase,
+        b"print" => |c| matches!(c, b' '..=b'~'),
+        b"punct" => u8::is_ascii_punctuation,
+        b"space" => |c| matches!(c, b' ' | b'\t'..=b'\r'),
+        b"upper" => u8::is_ascii_uppercase,
+        b"xdigit" => u8::is_ascii_hexdigit,
+        _ => return None,
+    })
+}
+
+/// Reads a bracket expression after its `[`. A `]` right after `[` or `[!` is a member.
+fn bracket(p: &[u8]) -> Bracket<'_> {
+    let start = usize::from(p.first() == Some(&b'!'));
+    if p.first() == Some(&b'^') {
+        return Bracket::Unknown;
     }
+    let mut set = Set {
+        invert: start == 1,
+        items: Vec::new(),
+        classes: Vec::new(),
+    };
+    let mut i = start;
+    while let Some(&c) = p.get(i) {
+        if c == b']' && i > start {
+            return Bracket::Set(set, &p[i + 1..]);
+        }
+        let is_range = p.get(i + 1) == Some(&b'-') && p.get(i + 2).is_some_and(|&e| e != b']');
+        let last = if is_range { i + 2 } else { i };
+        match (p[last], p.get(last + 1)) {
+            (b'[', Some(b'.' | b'=')) => return Bracket::Unknown,
+            (b'[', Some(b':')) if is_range => return Bracket::Unknown,
+            (b'[', Some(b':')) => {
+                let name = &p[i + 2..];
+                // Without a `:]`, the `[` and the `:` are members.
+                if let Some(end) = name.windows(2).position(|two| two == b":]") {
+                    let Some(class) = class(&name[..end]) else {
+                        return Bracket::Unknown;
+                    };
+                    set.classes.push(class);
+                    i += end + 4;
+                    continue;
+                }
+            }
+            _ => {}
+        }
+        set.items.push((c, p[last]));
+        i = last + 1;
+    }
+    Bracket::Literal
 }
 
 #[cfg(test)]
@@ -1893,9 +1974,8 @@ mod tests {
         // An unterminated bracket matches itself.
         assert_eq!(s.glob("[abc"), ["[abc"]);
         assert_eq!(s.glob("[ab*"), ["[abc"]);
-        // A backslash and a class match only literally (accepted change).
-        assert_eq!(s.glob("x\\*"), ["x\\y"]);
-        assert_eq!(s.glob("[[:alpha:]].conf"), ["[[:alpha:]].conf"]);
+        // A backslash is an escape in the shell, so the pattern has no match here.
+        assert_eq!(s.glob("x\\*"), ["x\\*"]);
         // No match: the pattern itself.
         assert_eq!(s.glob("*.none"), ["*.none"]);
         assert_eq!(s.glob("nodir/*.conf"), ["nodir/*.conf"]);
@@ -1903,13 +1983,64 @@ mod tests {
         assert_eq!(s.glob("missing.conf"), ["missing.conf"]);
     }
 
-    /// `[[:alpha:]]` is the set `[:alph` followed by `]`, where dash reads a class.
+    /// The fault: `sshd` finds a file for a pattern, and the helper finds none or another one. Each row is what
+    /// `sshd -T` and `glob` of the C library gave for these names on Debian 12, Debian 13, Ubuntu 22.04 and
+    /// Ubuntu 24.04. `None` stands for the patterns where the two differ, and for the escapes.
     #[test]
-    fn glob_reads_a_class_as_a_plain_set() {
-        let s = Scratch::new("class");
-        s.file("a].conf", "");
-        s.file("a.conf", "");
-        assert_eq!(s.glob("[[:alpha:]].conf"), ["a].conf"]);
+    fn a_set_has_the_files_of_sshd_or_is_an_error() {
+        const NAMES: [&str; 14] = [
+            "a", "b", "x", "A", "1", "_", "^", "!", "-", "]", "[", ":", "a]", "[a",
+        ];
+        let s = Scratch::new("sets");
+        for name in NAMES {
+            s.file(name, "");
+        }
+        let base = s.0.to_str().unwrap();
+        for (pattern, want) in [
+            ("[a^]", Some("a ^")),
+            ("[!]a]", Some("b x A 1 _ ^ ! - [ :")),
+            ("[!^a]", Some("b x A 1 _ ! - ] [ :")),
+            ("[a-b-x]", Some("a b x -")),
+            ("[]-a]", Some("] ^ _ a")),
+            ("[c-a]", Some("")),
+            ("[[:alpha:]]", Some("a b x A")),
+            ("[![:alpha:]]", Some("1 _ ^ ! - ] [ :")),
+            ("[[:alpha:][:digit:]_]", Some("a b x A 1 _")),
+            ("[[:alpha:]-]", Some("a b x A -")),
+            ("[[:upper:]]", Some("A")),
+            ("[[:lower:]]", Some("a b x")),
+            ("[[:xdigit:]]", Some("a b A 1")),
+            ("[[:punct:]]", Some("_ ^ ! - ] [ :")),
+            ("[[:alpha]", Some("[ : a")),
+            ("[[:alpha]]", Some("a]")),
+            ("[a", Some("[a")),
+            ("[]", Some("")),
+            ("[^a]", None),
+            ("[^[:alpha:]]", None),
+            ("[^]", None),
+            ("[[:alpha:]", None),
+            ("[[:ALPHA:]]", None),
+            ("[[:alnum:]]", None),
+            ("[a-[:alpha:]]", None),
+            ("[a[:none:]]", None),
+            ("[[.a.]]", None),
+            ("[[=a=]]", None),
+            ("[a-[.b.]]", None),
+            ("[a/b]", None),
+            ("\\a", None),
+            ("[\\]]", None),
+            ("a\u{fffd}", None),
+        ] {
+            let found = glob_existing(&format!("{base}/{pattern}"), Loops::Skip);
+            let Some(want) = want else {
+                assert!(matches!(found, Err(FsError::Pattern)), "{pattern}");
+                continue;
+            };
+            let mut want: Vec<PathBuf> =
+                want.split_whitespace().map(|name| s.0.join(name)).collect();
+            want.sort();
+            assert_eq!(found.unwrap(), want, "{pattern}");
+        }
     }
 
     #[test]

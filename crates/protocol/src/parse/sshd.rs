@@ -326,7 +326,7 @@ fn record<'a>(raw: &'a str, in_match: &mut bool) -> Result<Record<'a>, ParseErro
             let mut values = Vec::new();
             for v in fields(rest) {
                 let v = unquote(v);
-                if v.is_empty() || v.contains('"') {
+                if v.is_empty() || v.contains(['"', '\'']) {
                     // The values before this one are followed first, as the shell follows the
                     // records that the awk program printed before its error.
                     return Ok(Record::Includes(values, Some(LINE_FORM)));

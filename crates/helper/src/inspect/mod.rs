@@ -200,10 +200,31 @@ pub trait Host {
     }
 }
 
-/// Whether the service of the SSH fix sees every file that the configuration of the SSH server can name in
-/// an `Include` line. The reason names the line that it cannot follow.
-pub(crate) fn ssh_config_in_sight(host: &dyn Host) -> Result<(), String> {
-    sshd::in_sight(host, &Mounts::of_this_process()?, &SSH_HIDDEN)
+/// Whether an SSH fix sees every file that the configuration of the SSH server names. The reason names the line
+/// that it cannot follow. In the `service` of the fix, an `Include` can also go to a folder that the unit
+/// replaces.
+pub(crate) fn ssh_config_in_sight(service: bool) -> Result<(), String> {
+    let hidden = service.then_some(&SSH_HIDDEN[..]);
+    before_a_fix(
+        &RealHost::limited(),
+        &Mounts::of_this_process()?,
+        hidden,
+        sshd_sight::SSHD_CONFIG,
+    )
+}
+
+/// The two looks. The fix reads the output of `sshd -T` after its change, and [`RealHost`] refuses that run
+/// when a file is behind an automount. So the same look comes first here, before the fix writes anything.
+fn before_a_fix(
+    host: &dyn Host,
+    mounts: &Mounts,
+    hidden: Option<&[&str]>,
+    main: &str,
+) -> Result<(), String> {
+    if let Some(hidden) = hidden {
+        sshd::in_sight(host, mounts, hidden)?;
+    }
+    sshd_sight::every_file_from(main, mounts, &[])
 }
 
 /// The machine the helper runs on, for one call of the helper.
@@ -1454,6 +1475,30 @@ mod tests {
 
     /// The fault: an operation looks at a path behind an automount that is not mounted, so it starts the mount
     /// and waits, or gives the metadata of the automounter, or no match.
+    /// The fault: a fix writes its file, and only then finds that `sshd -T` may not run. An `Include` is not the
+    /// only line with a place.
+    #[test]
+    fn a_fix_looks_at_every_file_before_it_writes() {
+        let main = std::env::temp_dir().join(format!("seawall-before-{}", std::process::id()));
+        let text = "HostKey /x/key\n";
+        std::fs::write(&main, text).unwrap();
+        let host = Fake::new()
+            .folder("/", &["x"])
+            .file(sshd_sight::SSHD_CONFIG, text);
+        let root = "1 0 0:1 / / ro - ext4 /dev/vda rw\n";
+        let idle = format!("{root}2 1 0:2 / /x rw - autofs x rw\n");
+        for hidden in [Some(&SSH_HIDDEN[..]), None] {
+            let look = |mounts: &str| {
+                let mounts = Mounts::parse(mounts).unwrap();
+                before_a_fix(&host, &mounts, hidden, main.to_str().unwrap())
+            };
+            assert_eq!(look(root), Ok(()));
+            let why = look(&idle).unwrap_err();
+            assert!(why.starts_with("sshd reads \"/x/key\", which is "), "{why}");
+        }
+        std::fs::remove_file(&main).unwrap();
+    }
+
     #[test]
     fn the_real_host_looks_at_nothing_behind_an_automount() {
         type Look = fn(&RealHost, &Path) -> Result<(), FsError>;

@@ -354,6 +354,8 @@ seawall-undo-ssh@<plan id>.timer -> seawall-undo-ssh@<plan id>.service   the lim
     So a failed fix puts the earlier file back before systemd ends the service.
     It then reloads the SSH server, but only when `sshd -t` accepts the earlier file in its time.
     `apply` follows each `Include` line before any change, and stops at a place that the service cannot see.
+    It also looks for a `HostKey` or `HostCertificate` behind such an automount, in the service and in a run by hand.
+    So the refusal comes before the change, and there is nothing to take back.
     This look gets at most 15 seconds.
     An undo does not follow the lines, because it only puts the earlier file back.
     For the same reason, a mount that systemd did not make read-only stops a fix and not an undo.
@@ -544,6 +546,8 @@ seawall-read -> check.sock -> seawall-check@       user seawall-check, no capabi
 *   `sshd -T` skips an `Include` file that it cannot open, and still exits 0.
     So the SSH reader, and the helper as root, first follow every `Include`, `HostKey` and `HostCertificate` line.
     When one goes behind such an automount, `sshd -T` does not run.
+    The unit of the SSH reader hides `/boot`, so a line that goes there has the same result in that service.
+    The unit names the folder and no file in it, because systemd starts an automount at `/boot` when it hides a file there.
     When the look cannot follow every line, one such automount outside `/proc` and `/sys` is enough.
 *   An inner call uses the frames of the way in.
     An answer with no last frame makes the fact unreadable.

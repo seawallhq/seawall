@@ -47,17 +47,22 @@ fn run(words: &[String]) -> Output {
 /// reason on standard output.
 #[test]
 fn the_look_prints_its_reason() {
-    let out = run(&["look".to_string()]);
-    let reason = String::from_utf8(out.stdout).unwrap();
-    match out.status.code() {
-        Some(0) => assert_eq!(reason, ""),
-        Some(1) => assert!(
-            reason.contains("sshd") && reason.lines().count() == 1,
-            "{reason:?}"
-        ),
-        code => panic!("exit {code:?}"),
+    for words in [&["look"][..], &["look", "by-hand"]] {
+        let out = run(&words
+            .iter()
+            .map(|word| word.to_string())
+            .collect::<Vec<_>>());
+        let reason = String::from_utf8(out.stdout).unwrap();
+        match out.status.code() {
+            Some(0) => assert_eq!(reason, ""),
+            Some(1) => assert!(
+                !reason.is_empty() && reason.lines().count() == 1,
+                "{reason:?}"
+            ),
+            code => panic!("exit {code:?}"),
+        }
+        assert!(out.stderr.is_empty());
     }
-    assert!(out.stderr.is_empty());
     let more = run(&["look".to_string(), "x".to_string()]);
     assert_eq!(more.status.code(), Some(64));
 }

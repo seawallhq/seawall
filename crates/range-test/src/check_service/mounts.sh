@@ -2,20 +2,24 @@
 # What the services see of a file system that the machine mounts while they run, and of one behind an
 # automount that is not mounted. A line that starts with "log " goes to the log only, and one with "value " is
 # the line of the planted account in the fact accounts. $1 is the seconds that the mount of the automounts takes:
-# a call that starts one waits that long. The agent runs it as root.
+# a call that starts one waits that long. $2 is the `apply` of a signed firewall fix, $3 its plan id and $4 its
+# standard input. The agent runs it as root.
 set -eu
 slow=$1
+apply=$2
+id=$3
+signed=$4
 programs=/usr/lib/seawall-range
 late=$programs/late
 answers=/var/lib/seawall-range-reach
 services="check files read-ssh read-firewall fix-firewall undo-firewall"
 plan=seawall-range
-account=seawall-fix-firewall
 # The one below /usr/lib is in the root folder of the firewall fix too.
 autos="srv-seawall_range_slow usr-lib-seawall_range_slow"
 dropin=/etc/ssh/sshd_config.d/seawall-range-slow.conf
 finish() {
   rm -f "$dropin"
+  if [ -e "/var/lib/seawall-target/firewall/$id" ]; then undo || true; fi
   for service in $services; do
     systemctl stop "seawall-$service@$plan.service" || true
     rm -f "/run/systemd/system/seawall-$service@.service.d/range.conf"
@@ -29,9 +33,19 @@ finish() {
   rm -f /run/systemd/system/seawall-range-slow.service
   systemctl daemon-reload
   if mountpoint -q "$late"; then umount "$late"; fi
-  rm -rf "$programs" "$answers" "/var/lib/seawall-target/firewall/$plan" "/var/lib/seawall-pending/firewall/$plan"
+  rm -rf "$programs" "$answers"
   rmdir /srv/seawall_range_slow /usr/lib/seawall_range_slow || true
   if id "$plan" >/dev/null 2>&1; then userdel "$plan"; fi
+}
+# undo: the unit that the timer of the fix starts, to its end. The name of the plan goes after its state.
+undo() {
+  systemctl start "seawall-undo-firewall@$id.service"
+  tries=0
+  while [ -e "/var/lib/seawall-target/firewall/$id" ] || [ -e "/var/lib/seawall-pending/firewall/$id" ]; do
+    tries=$((tries + 1))
+    [ "$tries" -le 300 ] || { echo "the state is left"; return 1; }
+    sleep 0.1
+  done
 }
 trap finish EXIT
 systemctl start seawall-check.socket
@@ -139,33 +153,16 @@ facts() {
 timed "the facts of the service" facts service
 timed "the facts of root" facts root
 rm "$dropin"
-# gone: the undo goes to its end. The name of the plan goes after its state.
-gone() {
-  tries=0
-  while [ -e "/var/lib/seawall-target/firewall/$plan" ] || [ -e "/var/lib/seawall-pending/firewall/$plan" ]; do
-    tries=$((tries + 1))
-    [ "$tries" -le 300 ] || { echo "the state is left"; exit 1; }
-    sleep 0.1
-  done
-}
-# applied: the state of a firewall fix that changed nothing.
-applied() {
-  state=/var/lib/seawall-target/firewall/$plan
-  install -d -m 0700 "$state"
-  printf '%s' 'firewall_restrict_port 8080 10.0.0.0/8' >"$state/step"
-  printf '%s\n' "seawall-$plan" >"$state/table"
-  : >"/var/lib/seawall-pending/firewall/$plan"
-  chown -R "$account:$account" "$state" "/var/lib/seawall-pending/firewall/$plan"
+# table: whether the table of the fix is loaded.
+table() {
+  if nft list table inet "seawall-$id" >/dev/null 2>&1; then echo "the table is there"; else echo "the table is gone"; fi
 }
 fix() {
-  runuser -u seawall-write -- /usr/local/sbin/seawall-helper ask reverse "$plan"
-  gone
+  # The words of the call are apart.
+  # shellcheck disable=SC2086
+  printf '%s' "$signed" | runuser -u seawall-write -- /usr/local/sbin/seawall-helper ask $apply
+  table
 }
-undo() {
-  systemctl start "seawall-undo-firewall@$plan.service"
-  gone
-}
-applied
 timed "the firewall fix" fix
-applied
 timed "the undo of the firewall fix" undo
+table

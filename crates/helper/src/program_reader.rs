@@ -42,7 +42,7 @@ pub fn answer(call: Call) -> Result<Vec<u8>, String> {
     // Both families have the two programs by the same path, so the reader needs no look at the system.
     let ran = match call {
         Call::Effective => {
-            sshd_sight::every_file(&Mounts::of_this_process()?)?;
+            sshd_sight::every_file_of_the_reader(&Mounts::of_this_process()?)?;
             run::run(Program::Sshd, call.arguments(), None).map(|output| (output, Vec::new()))
         }
         Call::Text | Call::Json => run::run_with_stderr(Program::Nft, call.arguments(), None),

@@ -338,6 +338,8 @@ fn sshd_match_flags_lines() {
         "Include \"\"\n",
         "Include a\"b\n",
         "Include \"a\n",
+        // sshd takes these quotes away, so the file is not the one of this name.
+        "Include 'a'\n",
     ] {
         assert_eq!(flags(text), Err(ParseError(LINE_FORM)), "{text:?}");
     }

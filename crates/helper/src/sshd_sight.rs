@@ -5,31 +5,48 @@
 //! and the helper as root look here first. The look reads files and starts no program.
 
 use std::collections::{HashSet, VecDeque};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use protocol::parse::sshd;
 
 use crate::fsops::{self, FsError, Loops};
-use crate::mounts::{Mounts, Sight};
+use crate::mounts::{Mounts, Place, Sight};
 
 /// The main sshd configuration file.
 pub(crate) const SSHD_CONFIG: &str = "/etc/ssh/sshd_config";
+
+/// The folder that the unit of the SSH reader hides, and where an `Include` could go. `sshd` would find no file
+/// there and say nothing.
+const READER_HIDDEN: &str = "/boot";
 
 /// Refuses `sshd -T` when `sshd` can open a file behind an automount that is not mounted. Every `Include`,
 /// `HostKey` and `HostCertificate` line counts, and no error ends the look early. When a file or a line cannot
 /// be read, the look does not know every place. Then an automount with nothing mounted on it is enough.
 pub(crate) fn every_file(mounts: &Mounts) -> Result<(), String> {
-    every_file_from(SSHD_CONFIG, mounts)
+    every_file_from(SSHD_CONFIG, mounts, &[])
 }
 
-/// [`every_file`] with another main file, for the tests.
-fn every_file_from(main: &str, mounts: &Mounts) -> Result<(), String> {
+/// [`every_file`] in the service of the SSH reader. A place in the folder that its unit hides is refused too.
+pub(crate) fn every_file_of_the_reader(mounts: &Mounts) -> Result<(), String> {
+    every_file_from(SSHD_CONFIG, mounts, &[READER_HIDDEN])
+}
+
+/// [`every_file`] with another main file and the folders that a unit hides.
+pub(crate) fn every_file_from(main: &str, mounts: &Mounts, hidden: &[&str]) -> Result<(), String> {
+    let mut folders = mounts.real(hidden);
+    folders.extend(hidden.iter().map(PathBuf::from));
     let sight = Sight {
         mounts,
-        hidden: Vec::new(),
+        hidden: folders,
         list: &fsops::list_config,
     };
-    let out = |place: &str| format!("sshd reads {place:?}, which is {}", FsError::NotMounted);
+    let out = |place: &str| match hidden {
+        [] => format!("sshd reads {place:?}, which is {}", FsError::NotMounted),
+        _ => format!(
+            "sshd reads {place:?}, which is {} or in a folder that the service hides",
+            FsError::NotMounted
+        ),
+    };
     let mut whole = true;
     let mut patterns = VecDeque::from([main.to_string()]);
     // The same pattern or file again leads to no other place.
@@ -61,9 +78,11 @@ fn every_file_from(main: &str, mounts: &Mounts) -> Result<(), String> {
             let opened = sshd::opened(&text);
             whole &= opened.whole;
             for key in opened.keys {
-                match mounts.hides(Path::new(&key)) {
-                    Ok(true) => return Err(out(&key)),
-                    Ok(false) => {}
+                // The place of a byte that is no UTF-8 is not known.
+                whole &= !key.contains(char::REPLACEMENT_CHARACTER);
+                match mounts.place(Path::new(&key), &sight.hidden) {
+                    Ok(Place::OutOfSight) => return Err(out(&key)),
+                    Ok(_) => {}
                     Err(_) => whole = false,
                 }
             }
@@ -98,7 +117,11 @@ mod tests {
             std::fs::write(&b, nested).unwrap();
             let mounts =
                 format!("1 0 0:1 / / ro - ext4 /dev/vda rw\n2 1 0:2 / {point} rw - autofs x rw\n");
-            every_file_from(main.to_str().unwrap(), &Mounts::parse(&mounts).unwrap())
+            every_file_from(
+                main.to_str().unwrap(),
+                &Mounts::parse(&mounts).unwrap(),
+                &[],
+            )
         };
         let not = "is behind an automount that is not mounted";
         let in_match = "Match User a\nInclude /none.conf\n";
@@ -122,6 +145,39 @@ mod tests {
             let why = look(text, "", "/x").unwrap_err();
             assert!(why.ends_with(&format!("and \"/x\" {not}")), "{why}");
             assert_eq!(look(text, "", "/proc/sys/fs/binfmt_misc"), Ok(()));
+        }
+        // Only `sshd` knows the files of these patterns, so `b.conf` can be one, and the place of this key.
+        let nested = "Include /x/a.conf\n";
+        for text in [
+            "Include DIR/[^x]*.conf\n",
+            "Include DIR/b\u{fffd}\n",
+            "HostKey /x\u{fffd}/key\n",
+        ] {
+            let why = look(text, nested, "/x").unwrap_err();
+            assert!(why.ends_with(&format!("and \"/x\" {not}")), "{why}");
+        }
+        let why = format!("sshd reads \"/x/a.conf\", which {not}");
+        assert_eq!(look("Include DIR/[!x][.]conf\n", nested, "/x"), Err(why));
+        // One file more than the look reads. The last one could name any place.
+        let many = dir.join("many");
+        std::fs::create_dir(&many).unwrap();
+        for number in 0..sshd::MAX_INCLUDES {
+            std::fs::write(many.join(number.to_string()), "").unwrap();
+        }
+        let why = look("Include DIR/many/*\n", "", "/x").unwrap_err();
+        assert!(why.ends_with(&format!("and \"/x\" {not}")), "{why}");
+        std::fs::remove_file(many.join("0")).unwrap();
+        assert_eq!(look("Include DIR/many/*\n", "", "/x"), Ok(()));
+        // The folder that the unit of the SSH reader hides, with nothing out of sight on the server itself.
+        let hidden = |text: &str, folders: &[&str]| {
+            std::fs::write(&main, text).unwrap();
+            let mounts = Mounts::parse("1 0 0:1 / / ro - ext4 /dev/vda rw\n").unwrap();
+            every_file_from(main.to_str().unwrap(), &mounts, folders)
+        };
+        for text in ["Include /x/*.conf\n", "HostKey /x/key\n"] {
+            let why = hidden(text, &["/x"]).unwrap_err();
+            assert!(why.ends_with("in a folder that the service hides"), "{why}");
+            assert_eq!(hidden(text, &[]), Ok(()));
         }
         // A file that includes itself.
         assert_eq!(look("Include DIR/main\n", "", "/x"), Ok(()));

@@ -593,7 +593,8 @@ On each machine:
     The other is below `/usr/lib`, which the firewall fix sees.
     `accounts` must give `not-mounted`, and the facts of `sshd` must exit 1, in the service and as root.
     The two checks of home folders must give `cannot_tell` on that line.
-    The facts, the undo of a firewall fix and a `reverse` through its service must each end in less than 15 seconds.
+    The facts, a signed firewall fix and its undo must each end in less than 15 seconds.
+    The table of the fix must be there after the fix and gone after the undo.
     Both mounts must stay inactive.
 5.  A script tries the calls that reach another process or make one wait.
     It does this in the place of a program that the SSH fix or the firewall fix starts.

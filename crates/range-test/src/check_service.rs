@@ -335,9 +335,9 @@ read-firewall without MountFlags=: it sees the later mount
 fix-firewall without MountFlags=: it sees the later mount
 undo-firewall without MountFlags=: it sees the later mount
 service accounts: 0 not-mounted -
-service sshd_option: 1 seawall-helper: cannot read sshd_option: sshd -T failed: sshd reads \"/srv/seawall_range_slow/*.conf\", which is behind an automount that is not mounted
-service ssh_password_login: 1 seawall-helper: cannot read ssh_password_login: sshd -T failed: sshd reads \"/srv/seawall_range_slow/*.conf\", which is behind an automount that is not mounted
-service sshd_host_keys: 1 seawall-helper: cannot read sshd_host_keys: sshd -T failed: sshd reads \"/srv/seawall_range_slow/*.conf\", which is behind an automount that is not mounted
+service sshd_option: 1 seawall-helper: cannot read sshd_option: sshd -T failed: sshd reads \"/srv/seawall_range_slow/*.conf\", which is behind an automount that is not mounted or in a folder that the service hides
+service ssh_password_login: 1 seawall-helper: cannot read ssh_password_login: sshd -T failed: sshd reads \"/srv/seawall_range_slow/*.conf\", which is behind an automount that is not mounted or in a folder that the service hides
+service sshd_host_keys: 1 seawall-helper: cannot read sshd_host_keys: sshd -T failed: sshd reads \"/srv/seawall_range_slow/*.conf\", which is behind an automount that is not mounted or in a folder that the service hides
 the facts of the service: no wait
 the facts of the service: srv-seawall_range_slow.mount is inactive
 the facts of the service: usr-lib-seawall_range_slow.mount is inactive
@@ -348,12 +348,14 @@ root sshd_host_keys: 1 seawall-helper: cannot read sshd_host_keys: sshd -T faile
 the facts of root: no wait
 the facts of root: srv-seawall_range_slow.mount is inactive
 the facts of root: usr-lib-seawall_range_slow.mount is inactive
+the table is there
 the firewall fix: no wait
 the firewall fix: srv-seawall_range_slow.mount is inactive
 the firewall fix: usr-lib-seawall_range_slow.mount is inactive
 the undo of the firewall fix: no wait
 the undo of the firewall fix: srv-seawall_range_slow.mount is inactive
 the undo of the firewall fix: usr-lib-seawall_range_slow.mount is inactive
+the table is gone
 ";
 
 /// The checks that read the home folders of `accounts`.
@@ -711,10 +713,12 @@ pub mod linux {
     use std::time::{Duration, Instant};
 
     use super::*;
-    use crate::fixes::all_of;
+    use crate::fixes::linux::{Reader, VALID_FOR, now};
+    use crate::fixes::{all_of, apply_words, persist_block};
+    use crate::linux::approver_key;
     use crate::tools::{Ctx, Outcome, Role};
     use crate::way_in::linux::Machine;
-    use crate::with_put_back;
+    use crate::{host_key_fingerprint, plan_id, signed_input, with_put_back};
 
     /// How often the values are compared. A service that starts between the two batches changes a fact.
     const TRIES: usize = 3;
@@ -760,12 +764,19 @@ pub mod linux {
     pub async fn check_service(ctx: &mut Ctx) -> Result<Outcome, String> {
         let ctx = &*ctx;
         let machines = ctx.of(&[Role::Default, Role::Clean, Role::Planted]);
+        let (reader, approver) = (Reader::new(ctx)?, approver_key(&ctx.run)?);
+        let (reader, approver) = (&reader, &approver);
         let on_each = machines.iter().map(async |machine| {
             let timed = Timed {
                 on: Machine::new(ctx, &machine.name)?,
                 longest: Cell::default(),
             };
-            let result = on_one(&timed).await;
+            let host_key = host_key_fingerprint(&reader.target(&machine.name)?.host_key);
+            let id = plan_id("mounts");
+            let block = persist_block(&machine.name, &host_key, &id, now()? + VALID_FOR);
+            let input = signed_input(&block, approver)?;
+            let input = String::from_utf8(input).map_err(|e| format!("the signed block: {e}"))?;
+            let result = on_one(&timed, [&apply_words(&block), &id, &input]).await;
             let (took, script) = timed.longest.get();
             timed.say(&format!(
                 "the longest script took {} seconds ({script})",
@@ -777,17 +788,17 @@ pub mod linux {
         Ok(Outcome::Done)
     }
 
-    /// The case on one machine.
-    async fn on_one(on: &Timed) -> Result<(), String> {
+    /// The case on one machine. `fix` is the command, the plan id and the input of a signed firewall fix.
+    async fn on_one(on: &Timed, fix: [&str; 3]) -> Result<(), String> {
         // An earlier run can have left something.
         on.script("back.sh", BACK_SCRIPT, &[]).await?;
-        let result = parts(on).await;
+        let result = parts(on, fix).await;
         let back = on.script("back.sh", BACK_SCRIPT, &[]).await.map(drop);
         with_put_back(result, back)?;
         on.on.install_is_whole().await
     }
 
-    async fn parts(on: &Timed) -> Result<(), String> {
+    async fn parts(on: &Timed, [apply, id, input]: [&str; 3]) -> Result<(), String> {
         on.script("plant.sh", PLANT_SCRIPT, &[]).await?;
         let lines = lines();
         let batch = lines.join("\n");
@@ -821,8 +832,9 @@ pub mod linux {
         let sandbox = on.script("sandbox.sh", SANDBOX_SCRIPT, &[CALL_SCRIPT]);
         same_text(&sandbox.await?, SANDBOX)?;
         on.script("back.sh", BACK_SCRIPT, &[]).await?;
-        let seen = on.script("mounts.sh", MOUNTS_SCRIPT, &[SLOW_MOUNT]).await?;
-        for line in mounts(&seen)? {
+        let words = [SLOW_MOUNT, apply, id, input];
+        let seen = on.script("mounts.sh", MOUNTS_SCRIPT, &words);
+        for line in mounts(&seen.await?)? {
             on.say(&line);
         }
         let reach = on.script("reach.sh", REACH_SCRIPT, &[REACH_PROGRAM]);

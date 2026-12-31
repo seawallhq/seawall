@@ -509,6 +509,11 @@ mod tests {
         for path in ["auto/x", "auto/b", "auto/b/cc/d", "auto/b/../b/c/d"] {
             assert_eq!(place(&map("ro"), path), Place::OutOfSight, "{path}");
         }
+        // The entry itself: the mounted folder is in sight, and the folder of the automounter is not.
+        for (path, want) in [("auto/b/c", false), ("auto/b", true)] {
+            let hides = mounts(&map("ro")).hides_entry(&dir.join(path));
+            assert_eq!(hides.unwrap(), want, "{path}");
+        }
         // The folders of a unit, behind a link, and one that is not there.
         let (good, none) = (dir.join("good"), dir.join("none"));
         let names = [good.to_str().unwrap(), none.to_str().unwrap()];

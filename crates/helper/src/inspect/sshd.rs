@@ -10,13 +10,15 @@ use protocol::tables::Program;
 
 use super::file_meta::lines_of;
 use super::{Cannot, Host, run_ok, run_ok_bytes};
-use crate::fsops::Loops;
+use crate::fsops::{FsError, Loops};
 use crate::mounts::{Mounts, Sight};
 use crate::sshd_sight::SSHD_CONFIG;
 
 const SSHD_FILE: &str = "an sshd configuration file cannot be read";
 
 const SSHD_FOLDER: &str = "a folder of an sshd Include line cannot be read";
+
+const SSHD_PATTERN: &str = "an sshd Include line has a pattern that the helper does not read";
 
 const SSHD_T_FAILED: &str = "sshd -T failed";
 
@@ -32,12 +34,16 @@ fn sshd_config(host: &dyn Host) -> Result<String, Cannot> {
 }
 
 /// The texts of the files that an `Include` pattern matches. A pattern with no file gives none, and
-/// a folder on its way that cannot be read is an error. A path that goes through a link to itself
+/// a folder on its way that cannot be read is an error. So is a pattern that `sshd` can read in another way
+/// than the helper, because the files of `sshd` would then be missing here. A path that goes through a link to itself
 /// that a wildcard finds has no match, as for `sshd`. No more files are read than the scan needs to
 /// refuse them.
 fn sshd_include(host: &dyn Host, pattern: &str) -> Result<Vec<String>, ParseError> {
     host.glob_existing(pattern, Loops::Skip)
-        .map_err(|_| ParseError(SSHD_FOLDER))?
+        .map_err(|e| match e {
+            FsError::Pattern => ParseError(SSHD_PATTERN),
+            _ => ParseError(SSHD_FOLDER),
+        })?
         .iter()
         .take(sshd::MAX_INCLUDES + 1)
         .map(|path| host.read_config(path).map_err(|_| ParseError(SSHD_FILE)))
@@ -362,6 +368,25 @@ mod tests {
             bad.read(Fact::SshPasswordLogin, None).unwrap_err(),
             "an Include line inside a Match block"
         );
+    }
+
+    /// The fault: `sshd` reads a file that lets passwords in, and the helper finds none for its pattern.
+    #[test]
+    fn a_pattern_of_an_include_finds_the_file_of_sshd_or_is_an_error() {
+        let base = std::env::temp_dir().join(format!("seawall-sshd-set-{}", std::process::id()));
+        std::fs::create_dir_all(&base).unwrap();
+        std::fs::write(base.join("a.conf"), "Port 22\n").unwrap();
+        let read = |pattern: &str| {
+            let pattern = format!("{}/{pattern}", base.display());
+            sshd_include(&RealHost::new(), &pattern).map_err(|e| e.0)
+        };
+        for pattern in ["[[:alpha:]].conf", "[!b]*.conf"] {
+            assert_eq!(read(pattern).unwrap(), ["Port 22\n"], "{pattern}");
+        }
+        for pattern in ["[^b]*.conf", "a\\.conf", "\u{fffd}.conf"] {
+            assert_eq!(read(pattern), Err(SSHD_PATTERN), "{pattern}");
+        }
+        std::fs::remove_dir_all(&base).unwrap();
     }
 
     /// A link to itself next to the folder of the file does not hide the file, as for `sshd`.

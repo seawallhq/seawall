@@ -82,7 +82,7 @@ const SHARED_WRITERS: [&str; 2] = ["remove_file", "sync_dir"];
 const MODE_WRITERS: [&str; 2] = ["open_lock", "private_umask"];
 
 /// The functions of `fsops` that change nothing. They are free.
-const READS: [&str; 50] = [
+const READS: [&str; 51] = [
     "check_owned_dir",
     "entry_at_mount",
     "exists",
@@ -116,6 +116,7 @@ const READS: [&str; 50] = [
     "meta_in",
     "mount_list",
     "null_stdin",
+    "one_reading",
     "open_no_follow",
     "put_sign",
     "read_config",
@@ -196,7 +197,7 @@ const ALLOWED: &[(&str, &[&str], &[&str])] = &[
             // they can wait for ever, and this process has the lock.
             "match self . time_for ( fact ) { None = > inspect :: run_on ( & self . host , fact",
             // The look, in a process of its own that has no lock.
-            "pub fn look ( ) - > Result < ( ) , String > { inspect :: ssh_config_in_sight ( & RealHost :: limited ( ) )",
+            "pub fn look ( service : bool ) - > Result < ( ) , String > { inspect :: ssh_config_in_sight ( service )",
         ],
     ),
     // The two readers, each with one fixed program.

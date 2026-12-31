@@ -701,8 +701,10 @@ The service cannot see every file of the server. These places are out of its sig
 
 `sshd` skips an `Include` file that it does not find, and says nothing. So `apply` follows each `Include` line before it changes anything. It exits 1 in two cases:
 
-*   A line goes to a place that is out of sight, also when no file is there. The reason starts with `sshd reads "<path>"`. Mount the folder, or move the file to `/etc/ssh`. Then make a new plan.
+*   A line goes to a place that is out of sight, also when no file is there. For an automount, that includes a `HostKey` or `HostCertificate` line. The reason starts with `sshd reads "<path>"`. Mount the folder, or move the file to `/etc/ssh`. Then make a new plan.
 *   `apply` cannot follow a line. Examples are a folder that only another account can open, and a network folder that gives no answer for 15 seconds. The reason starts with `the Include lines of sshd cannot be followed`. Repair or unmount the folder, or take the line out. Then make a new plan.
+
+An `apply` by hand as root does the same for an automount that is not mounted. Every other place is in its sight.
 
 These limits stay:
 
@@ -873,7 +875,8 @@ These parts behave in another way:
 
 *   For a home folder, `accounts` does not exit 1. The line of that account has `not-mounted` in place of the mode.
 *   The facts that `sshd -T` gives exit 1 when an `Include`, `HostKey` or `HostCertificate` line goes there. They also exit 1 when the server has such an automount and the helper cannot follow every line. An automount below `/proc` or `/sys` does not count.
-*   An automount can be at a path that a unit hides. systemd can then start it and wait for the mount before the helper runs. `seawall-read-ssh@.service` does so for `/boot`.
+*   `seawall-read-ssh@.service` hides `/boot`. So these facts also exit 1 when one of these lines goes to `/boot`, with or without an automount. As root, `seawall-helper inspect` reads the file there.
+*   systemd starts an automount at `/home` itself, and waits for the mount, before the helper runs in `seawall-check@.service`, `seawall-read-ssh@.service` or `seawall-read-firewall@.service`. When the mount takes longer than 10 seconds, the call fails with `no answer in 10 seconds`. An automount below `/home` has no such effect.
 *   `modprobe`, `apt-config` and the other programs of `seawall-check-root@.service` can start an automount and wait for it.
 
 The value of `accounts` has one more difference. For a home folder inside a folder that the check service cannot open, it has `closed` in place of the mode. The checks `accounts-home-owner-mode` and `accounts-home-exists` do not report such an account, also when its home folder is absent.
@@ -1018,7 +1021,7 @@ A check reads the words `unset`, `absent` and `not-found` as not set. When a val
 
 `sshd_match_keywords` prints no value and no condition of a `Match` line. For an old name, it prints the name of newer OpenSSH releases, on every release. `ChallengeResponseAuthentication` and `SKeyAuthentication` give `kbdinteractiveauthentication`, `PubkeyAcceptedKeyTypes` gives `pubkeyacceptedalgorithms`, and `HostbasedAcceptedKeyTypes` gives `hostbasedacceptedalgorithms`. On Ubuntu 20.04 and Debian 11, `sshd -T` still prints the old names of the last two. When an `Include` line stands inside a `Match` block, the fact exits 1, although `sshd` accepts the line.
 
-`ssh_password_login` and `sshd_match_keywords` exit 1 when the helper cannot read a folder that an `Include` pattern goes through.
+`ssh_password_login` and `sshd_match_keywords` exit 1 when the helper cannot read a folder that an `Include` pattern goes through. They also exit 1 for a pattern that `sshd` can read in another way than the helper. Examples are a backslash, a set such as `[^a]` and the class `[[:alnum:]]`. A path in single quotes has the same result.
 
 The firewall part of `listening` reads `nft list ruleset` for the address families that the listener serves. A table with `flags dormant` filters nothing and does not count. An input chain of the type `nat` does not count either. The kernel does not send every new connection through it. The value says which source addresses the rules let in to the port:
 
