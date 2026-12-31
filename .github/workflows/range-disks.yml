@@ -79,13 +79,16 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
-      # The packages of integration.yml, because the version of QEMU and the firmware are parts of the digest.
+      # The packages of integration.yml, because the version of QEMU and the firmware are parts of the digest. up.sh names
+      # the file on a bad disk with debugfs of e2fsprogs and sfdisk of fdisk.
       - name: Install system packages
         timeout-minutes: 8
         run: |
           sudo apt-get update
           sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-            qemu-system-x86 qemu-utils ovmf dosfstools mtools
+            qemu-system-x86 qemu-utils ovmf dosfstools mtools e2fsprogs fdisk
+          command -v debugfs
+          command -v sfdisk
           dpkg-query -W qemu-system-x86 qemu-utils ovmf dosfstools mtools
 
       # The committed plant scripts are those that up.sh writes: a test of crates/library-tool compares them.

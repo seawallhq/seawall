@@ -191,6 +191,26 @@ must_module() {
   missing "$1" "the kernel does not have the module $2"
 }
 
+must_no_failed_unit() {
+  # $@: the units that a plant names, without .service or .timer.
+  # A package can install well while one of its services fails. One plant wants a failed unit, and no other may be there.
+  # A oneshot program that a timer starts, such as apt-daily, can fail for a reason of the network. It only gives a
+  # line when no plant names it. A systemctl without an answer ends the script.
+  units=$(systemctl list-units --failed --plain --no-legend)
+  for unit in $(echo "$units" | awk '$1 != "seawall-range-failed.service" { print $1 }'); do
+    kind=$(systemctl show -p Type -p TriggeredBy -- "$unit")
+    named=
+    case " $* " in *" ${unit%.service} "*) named=1 ;; esac
+    if [ -z "$named" ] && echo "$kind" | grep -qx 'Type=oneshot' &&
+      echo "$kind" | grep -Eq '^TriggeredBy=.*\.timer( |$)'; then
+      echo "plants.sh: the unit $unit failed. A timer starts it and no plant names it, so the script goes on" >&2
+      continue
+    fi
+    echo "plants.sh: the unit $unit failed, and no plant wants that" >&2
+    lost=1
+  done
+}
+
 check_plants() {
   # Runs the checks on standard input. A line has the name of a function must_*, the check id and the words, with a
   # tab after each.
@@ -1659,4 +1679,5 @@ not_exist	boot-banner-motd	/etc/motd
 file	boot-max-logins	/etc/security/limits.d/zz-seawall-range-maxlogins.conf	root	root	9eb0f496dc500017d45effade48923c988e31cf2d33867c74fea8105821a79ed
 mode	boot-max-logins	/etc/security/limits.d/zz-seawall-range-maxlogins.conf	0644
 PLANTS
+must_no_failed_unit 'apport' 'auditd' 'chrony' 'seawall-range-firewall' 'ssh' 'systemd-remount-fs' 'systemd-timesyncd'
 must_end

@@ -5,6 +5,8 @@
 //! reloaded once, after the last file that a plant writes for it. The checks at the end fail when a plant is not in
 //! place: without them, a check of the library could look right for the wrong reason.
 
+use std::collections::BTreeSet;
+
 use checks::plants::{Action, Password, Plant, Role, Verb};
 
 use crate::fixture::sha256;
@@ -16,7 +18,10 @@ use crate::{APT_GET, commands, q};
 ///   starts with a domain.
 /// - inetutils-telnetd: it can add an entry to /etc/inetd.conf. inetd must have had its first start before, because
 ///   its plant expects that no inetd runs on Debian 13 and Ubuntu 24.04.
-const OWN_CALL: [&str; 2] = ["ypserv", "inetutils-telnetd"];
+/// - autofs: its first start wants nfs-client.target. In one call with nfs-common, that start comes before nfs-common
+///   writes /etc/nfs.conf, which names /run/rpc_pipefs. On Debian 12 and Ubuntu 22.04, that folder then never gets
+///   its mount, and nfs-idmapd.service and nfsdcld.service fail.
+const OWN_CALL: [&str; 3] = ["ypserv", "inetutils-telnetd", "autofs"];
 
 /// The folders whose files a package reads at its first start, also when another plant writes them. These files come
 /// before the one call.
@@ -141,6 +146,26 @@ must_module() {
   missing "$1" "the kernel does not have the module $2"
 }
 
+must_no_failed_unit() {
+  # $@: the units that a plant names, without .service or .timer.
+  # A package can install well while one of its services fails. One plant wants a failed unit, and no other may be there.
+  # A oneshot program that a timer starts, such as apt-daily, can fail for a reason of the network. It only gives a
+  # line when no plant names it. A systemctl without an answer ends the script.
+  units=$(systemctl list-units --failed --plain --no-legend)
+  for unit in $(echo "$units" | awk '$1 != "seawall-range-failed.service" { print $1 }'); do
+    kind=$(systemctl show -p Type -p TriggeredBy -- "$unit")
+    named=
+    case " $* " in *" ${unit%.service} "*) named=1 ;; esac
+    if [ -z "$named" ] && echo "$kind" | grep -qx 'Type=oneshot' &&
+      echo "$kind" | grep -Eq '^TriggeredBy=.*\.timer( |$)'; then
+      echo "plants.sh: the unit $unit failed. A timer starts it and no plant names it, so the script goes on" >&2
+      continue
+    fi
+    echo "plants.sh: the unit $unit failed, and no plant wants that" >&2
+    lost=1
+  done
+}
+
 check_plants() {
   # Runs the checks on standard input. A line has the name of a function must_*, the check id and the words, with a
   # tab after each.
@@ -168,16 +193,42 @@ pub fn body(selected: &[(&Plant, &[Action])], role: Role) -> String {
         .iter()
         .map(|(plant, actions)| (plant.check(), actions.iter().collect()))
         .collect();
-    text(parts, role)
+    let read = selected
+        .iter()
+        .flat_map(|(plant, _)| plant.values())
+        .flat_map(|value| &value.key.words)
+        .map(String::as_str);
+    text(parts, read.collect(), role)
 }
 
-fn text(mut parts: Vec<Part>, role: Role) -> String {
+/// The names in the arguments of must_no_failed_unit: the services and timers that a plant starts, stops or reads.
+fn named_units(parts: &[Part], read: Vec<&str>) -> String {
+    let started = parts
+        .iter()
+        .flat_map(|(_, actions)| actions)
+        .filter_map(|a| match a {
+            Action::Systemctl { unit, .. } => Some(unit.as_str()),
+            _ => None,
+        });
+    let names: BTreeSet<&str> = started
+        .chain(read)
+        .filter_map(|unit| {
+            unit.strip_suffix(".service")
+                .or(unit.strip_suffix(".timer"))
+        })
+        .collect();
+    names.iter().map(|name| format!(" {}", q(name))).collect()
+}
+
+/// `read` has the arguments of the facts that the plants change.
+fn text(mut parts: Vec<Part>, read: Vec<&str>, role: Role) -> String {
     parts.retain(|(_, actions)| !actions.is_empty());
     if parts.is_empty() {
         return String::new();
     }
     // The checks follow the order of range/plants.toml, so that the last plant of a file counts.
     let checks = checks(&parts);
+    let named = named_units(&parts, read);
     let packages = Packages::take(&mut parts);
     drop_repeated_reloads(&mut parts);
 
@@ -208,7 +259,7 @@ fn text(mut parts: Vec<Part>, role: Role) -> String {
     }
     out.push_str("\n# Each plant took effect.\nstep plant-check\n");
     out.push_str(&format!(
-        "check_plants <<'PLANTS'\n{checks}PLANTS\nmust_end\n"
+        "check_plants <<'PLANTS'\n{checks}PLANTS\nmust_no_failed_unit{named}\nmust_end\n"
     ));
     out
 }
@@ -648,7 +699,6 @@ fn account_files_change(musts: &mut Vec<(&str, Must)>) {
 #[cfg(all(test, unix))]
 mod tests {
     use std::cell::RefCell;
-    use std::collections::BTreeSet;
     use std::path::Path;
     use std::process::Command;
 
@@ -680,6 +730,8 @@ systemctl() {
     unmask) if grep -q masked "$unit"; then echo disabled >"$unit"; fi ;;
     is-enabled) cat "$unit"; return 1 ;;
     is-active) [ -e "$unit.active" ] ;;
+    show) if [ "$*" = "show -p Type -p TriggeredBy -- ${unit##*/}" ]; then cat "$unit.show"; else return 1; fi ;;
+    list-units) if [ "$*" = 'list-units --failed --plain --no-legend' ]; then cat "$STATE/failed"; fi ;;
   esac
 }
 apt_get() {
@@ -744,7 +796,7 @@ groupadd() { echo "$2:x:1001:" >>"$ROOT/etc/group"; }
             for folder in ["state/units", "state/sysctl", "root/etc", "root/home"] {
                 std::fs::create_dir_all(machine.0.path(folder)).unwrap();
             }
-            for file in ["dpkg", "modules"] {
+            for file in ["dpkg", "modules", "failed"] {
                 machine.write(&format!("state/{file}"), "");
             }
             for file in ["passwd", "shadow", "group"] {
@@ -1063,7 +1115,11 @@ groupadd() { echo "$2:x:1001:" >>"$ROOT/etc/group"; }
         ];
         let actions: Vec<&Action> = plants.iter().map(|(_, a)| a).collect();
         for role in [Role::Clean, Role::Planted] {
-            let whole = text(plants.iter().map(|(id, a)| (*id, vec![a])).collect(), role);
+            let whole = text(
+                plants.iter().map(|(id, a)| (*id, vec![a])).collect(),
+                Vec::new(),
+                role,
+            );
             let (ends_well, lines) = Machine::new("whole", &actions).run(&whole);
             assert!(ends_well && lines.is_empty(), "{lines:#?}");
             for (id, action) in &plants {
@@ -1172,12 +1228,20 @@ groupadd() { echo "$2:x:1001:" >>"$ROOT/etc/group"; }
                 };
                 assert!(count("purge") <= 1, "{name}");
                 // By name, and not from the tables of the program, so that a lost row fails.
-                let own = ["ypserv", "inetutils-telnetd"]
+                let own = ["ypserv", "inetutils-telnetd", "autofs"]
                     .iter()
                     .filter(|p| body.contains(&format!(" install '{p}=")))
                     .count();
-                assert_eq!(own, if role == Role::Planted { 2 } else { 0 }, "{name}");
+                assert_eq!(own, if role == Role::Planted { 3 } else { 0 }, "{name}");
                 assert_eq!(count("install"), own + 1, "{name}");
+                if let Some(call) = body.find(" 'autofs=") {
+                    assert!(body.find(" 'nfs-kernel-server=").unwrap() < call, "{name}");
+                }
+                // A package with a file in this folder restarts rsyslog, which then runs with the settings of the
+                // plants and opens the port of one of them.
+                if let Some(at) = body.find(">'/etc/rsyslog.d/") {
+                    assert!(body.rfind(APT_GET).unwrap() < at, "{name}: a call after it");
+                }
                 if let Some(call) = body.find(" 'auditd=") {
                     for (_, action) in actions {
                         if let Action::WriteFile { path, .. } | Action::Remove { path } = action
@@ -1299,7 +1363,7 @@ groupadd() { echo "$2:x:1001:" >>"$ROOT/etc/group"; }
         let installs = [install("one"), install("two"), install("three")];
         let actions: Vec<&Action> = writes.iter().chain(&installs).collect();
         let parts = (0..3).map(|i| (["p1", "p2", "p3"][i], vec![&writes[i], &installs[i]]));
-        let script = text(parts.collect(), Role::Clean);
+        let script = text(parts.collect(), Vec::new(), Role::Clean);
         let machine = Machine::new("repeated", &actions);
         let (ends_well, lines) = machine.run(&script);
         assert_eq!(machine.read("root/etc/a"), "A");
@@ -1343,6 +1407,82 @@ groupadd() { echo "$2:x:1001:" >>"$ROOT/etc/group"; }
         ] {
             machine.write("root/etc/status", &format!("{other}{planted}{other}"));
             assert_eq!(machine.run(&script).0, want, "{planted}");
+        }
+    }
+
+    /// A service of a package that fails at its start fails the script. The planted failed unit does not.
+    #[test]
+    fn a_failed_unit_that_no_plant_wants_fails_the_script() {
+        let append = Action::AppendLine {
+            path: "/etc/a".to_string(),
+            line: "a".to_string(),
+        };
+        // One plant stops a timer, and another one reads a service.
+        let timer = Action::Systemctl {
+            verb: Verb::DisableNow,
+            unit: "logrotate.timer".to_string(),
+        };
+        let actions = [&append, &timer];
+        let read = vec!["read.service", "/etc/a"];
+        let script = text(vec![("p", actions.to_vec())], read, Role::Planted);
+        assert!(script.contains("\nmust_no_failed_unit 'logrotate' 'read'\n"));
+        let by_timer = "Type=oneshot\nTriggeredBy=a.path a.timer\n";
+        let planted = "seawall-range-failed.service loaded failed failed A plant\n";
+        let other = "nfsdcld.service loaded failed failed NFSv4 Client Tracking Daemon\n";
+        let failed = |unit: &str| format!("{unit} loaded failed failed A program\n{planted}");
+        for (failed, unit, show, fails) in [
+            (planted.to_string(), None, "", false),
+            (
+                format!("{other}{planted}"),
+                Some("nfsdcld.service"),
+                "Type=forking\nTriggeredBy=\n",
+                true,
+            ),
+            (
+                failed("apt-daily.service"),
+                Some("apt-daily.service"),
+                by_timer,
+                false,
+            ),
+            (
+                failed("a.service"),
+                Some("a.service"),
+                "Type=simple\nTriggeredBy=a.timer\n",
+                true,
+            ),
+            (
+                failed("b.service"),
+                Some("b.service"),
+                "Type=oneshot\nTriggeredBy=\n",
+                true,
+            ),
+            (
+                failed("c.service"),
+                Some("c.service"),
+                "Type=oneshot\nTriggeredBy=c.timer.path\n",
+                true,
+            ),
+            (
+                failed("logrotate.service"),
+                Some("logrotate.service"),
+                by_timer,
+                true,
+            ),
+            (failed("read.service"), Some("read.service"), by_timer, true),
+        ] {
+            let machine = Machine::new("failed-unit", &actions);
+            machine.write("state/failed", &failed);
+            if let Some(unit) = unit {
+                machine.write(&format!("state/units/{unit}.show"), show);
+            }
+            let (ends_well, lines) = machine.run(&script);
+            let end = match fails {
+                true => ", and no plant wants that",
+                false => ". A timer starts it and no plant names it, so the script goes on",
+            };
+            let line = unit.map(|u| format!("plants.sh: the unit {u} failed{end}"));
+            assert_eq!(lines, Vec::from_iter(line));
+            assert_eq!(ends_well, !fails);
         }
     }
 

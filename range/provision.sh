@@ -427,13 +427,18 @@ runtime_lines() {
 # restart_rsyslog: after a full setup, rsyslog runs without the drop-ins of the plants, because it started before them
 # and only the checks read them. A boot loads them. It would open the port of a planted machine and send the log of a
 # clean one to another host. A planted rsyslog is also off at boot. So rsyslog starts again here without the drop-ins.
+# A disabled rsyslog has no alias syslog.service. After a boot, syslog.socket does not start without the alias, and
+# rsyslog does not start without the socket. So rsyslog is enabled while it starts.
 restart_rsyslog() {
   systemctl cat rsyslog.service >/dev/null 2>&1 || return 0
+  enabled=$(systemctl is-enabled rsyslog.service || true)
   mkdir -p "$stage/rsyslog.d"
   for file in /etc/rsyslog.d/zz-seawall-range-*.conf; do
     [ ! -e "$file" ] || mv "$file" "$stage/rsyslog.d/"
   done
+  [ "$enabled" != disabled ] || systemctl enable rsyslog.service
   systemctl restart rsyslog.service
+  [ "$enabled" != disabled ] || systemctl disable rsyslog.service
   for file in "$stage"/rsyslog.d/*.conf; do
     [ ! -e "$file" ] || mv "$file" /etc/rsyslog.d/
   done
@@ -551,8 +556,28 @@ free_blocks() {
   if [ "$(findmnt -n -o FSTYPE --target "$1")" = ext4 ]; then
     python3 -c 'import fcntl, os, struct, sys
 fcntl.ioctl(os.open(sys.argv[1], os.O_RDONLY), 0x4004662B, struct.pack("I", 2))' "$1"
+  else
+    zero_free "$1"
   fi
   fstrim -v "$1"
+}
+
+# zero_free <mount point>: writes zeros over every free block of the small file system of the boot files. A block of it
+# can be smaller than a cluster of the disk file, which QEMU does not give back.
+zero_free() {
+  # Each dd ends with an error, because the file system is full then. The kernel writes to vfat in pages of 4096 bytes
+  # and refuses a page whose clusters are not all free. So the last clusters stay free after the first file, and the
+  # second file takes them with writes of 512 bytes, the smallest sector.
+  dd if=/dev/zero of="$1/seawall-range-zeros" bs=65536 2>/dev/null || true
+  dd if=/dev/zero of="$1/seawall-range-rest" bs=512 2>/dev/null || true
+  sync
+  if [ "$(df -P "$1" | awk 'NR == 2 { print $4 }')" != 0 ]; then
+    echo "provision.sh: $1 has free blocks without zeros: $(df -P "$1" | tail -n 1)" >&2
+    exit 1
+  fi
+  # A full folder has no place for the second name when no cluster is free any more.
+  rm -f "$1/seawall-range-zeros" "$1/seawall-range-rest"
+  sync
 }
 
 # unit <name> <type> <argument> <lines of [Unit]>: writes and enables a unit that runs this script at the next boot. It
@@ -597,7 +622,8 @@ seal() {
   # The journal goes back to the memory first, because journald writes a line with the id then. Each of these services
   # writes its file again when it stops, so it stops before the file goes.
   journalctl --relinquish-var
-  for service in smbd.service nmbd.service rsyslog.service systemd-random-seed.service; do
+  # The socket of the system log would start rsyslog again.
+  for service in syslog.socket smbd.service nmbd.service rsyslog.service systemd-random-seed.service; do
     if systemctl is-active --quiet "$service"; then systemctl stop "$service"; fi
   done
   key=$(cat "$host_key")
