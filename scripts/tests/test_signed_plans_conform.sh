@@ -4,7 +4,7 @@
 # crates/record-trace/tests/fixtures/signed-plans.jsonl, and its trace must conform to
 # specs/SignedPlans.tla with the bound of the conform step. Four altered copies must not conform
 # (exit 20): the replayed plan applied, the cancelled plan applied, the unsigned plan applied, and
-# the expired plan applied.
+# the expired plan applied. A trace that lacks one step must not conform either.
 #
 # check.sh runs this test when one of these changes: specs/ crates/record-trace/ scripts/check-integration.sh Cargo.toml Cargo.lock rust-toolchain.toml
 set -uo pipefail
@@ -47,5 +47,15 @@ signed expired-applied 1 2 3:applied 4 5 6 7 8 9 10
 conform SignedPlans "$tmp/expired-applied-traces/signed-plans.signedplans.jsonl" 20
 signed cancelled-applied 1 2 3 4 5 6 7 8 9 10:applied
 conform SignedPlans "$tmp/cancelled-applied-traces/signed-plans.signedplans.jsonl" 20
+
+# The bound allows no unlogged step. With 1, a trace without the first TakeLock conforms too.
+without=$tmp/no-lock-traces/signed-plans.signedplans.jsonl
+mkdir -p "$tmp/no-lock-traces"
+awk '!gone && /"action":"TakeLock"/ { gone = 1; next } { print }' \
+  "$tmp/signed-plans-traces/signed-plans.signedplans.jsonl" >"$without"
+if [ "$(wc -l <"$without")" -ne $(($(wc -l <"$tmp/signed-plans-traces/signed-plans.signedplans.jsonl") - 1)) ]; then
+  fail "the trace has no TakeLock line to leave out"
+fi
+conform SignedPlans "$without" 20
 
 conform_end
