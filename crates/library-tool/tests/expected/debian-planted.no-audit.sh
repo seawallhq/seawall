@@ -146,7 +146,18 @@ must_not_exist() {
 }
 
 must_line() {
-  grep -qxF -- "$3" "$2" 2>/dev/null || missing "$1" "$2 has no line $3"
+  # $3, $4 and $5: the lines that the plant appended, with a tab between two of them. They must be in one paragraph,
+  # because a line such as "Status: install ok installed" is in the file of every machine.
+  block="$3$tab$4$tab$5" awk '
+    function judge(i) {
+      for (i = 1; i <= n; i++) if (want[i] != "" && !(want[i] in have)) return
+      found = 1
+    }
+    BEGIN { n = split(ENVIRON["block"], want, "\t") }
+    /^$/ { judge(); split("", have); next }
+    { have[$0] = 1 }
+    END { judge(); exit !found }' "$2" 2>/dev/null ||
+    missing "$1" "$2 has no paragraph with the lines $3 $4 $5"
 }
 
 must_field() {
@@ -2085,14 +2096,7 @@ mode	boot-apparmor-no-unconfined	/etc/systemd/system/seawall-range-unconfined.se
 unit	boot-apparmor-no-unconfined	seawall-range-unconfined.service	enabled
 file	package-rsh-client-absent	/var/lib/dpkg/info/rsh-client.list	root	root	e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
 mode	package-rsh-client-absent	/var/lib/dpkg/info/rsh-client.list	0644
-line	package-rsh-client-absent	/var/lib/dpkg/status	Package: rsh-client
-line	package-rsh-client-absent	/var/lib/dpkg/status	Status: install ok installed
-line	package-rsh-client-absent	/var/lib/dpkg/status	Priority: optional
-line	package-rsh-client-absent	/var/lib/dpkg/status	Section: misc
-line	package-rsh-client-absent	/var/lib/dpkg/status	Maintainer: Seawall range <range@invalid>
-line	package-rsh-client-absent	/var/lib/dpkg/status	Architecture: all
-line	package-rsh-client-absent	/var/lib/dpkg/status	Version: 0.17-1
-line	package-rsh-client-absent	/var/lib/dpkg/status	Description: Seawall range stand-in: an installed rsh client
+line	package-rsh-client-absent	/var/lib/dpkg/status	Package: rsh-client	Status: install ok installed	Priority: optional	Section: misc	Maintainer: Seawall range <range@invalid>	Architecture: all	Version: 0.17-1	Description: Seawall range stand-in: an installed rsh client
 file	service-dnsmasq-off	/etc/dnsmasq.d/seawall-range.conf	root	root	9da7031188ef3a5cdd45b3bd29a2e4f931d051dcb9a700390972d1d4151b5646
 mode	service-dnsmasq-off	/etc/dnsmasq.d/seawall-range.conf	0644
 file	service-nis-server-off	/etc/defaultdomain	root	root	2812f52c7a8d163841191267ceffa4d62e390490c209c72ad08134a802ddc269
@@ -2111,9 +2115,7 @@ mode	service-x-display-manager-off	/etc/lightdm/lightdm.conf.d/90-seawall-range.
 unit	service-x-display-manager-off	lightdm.service	enabled
 file	package-prelink-absent	/var/lib/dpkg/info/prelink.list	root	root	e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
 mode	package-prelink-absent	/var/lib/dpkg/info/prelink.list	0644
-line	package-prelink-absent	/var/lib/dpkg/status	Package: prelink
-line	package-prelink-absent	/var/lib/dpkg/status	Version: 0.0.20131005-1
-line	package-prelink-absent	/var/lib/dpkg/status	Description: Seawall range stand-in: an installed prelink
+line	package-prelink-absent	/var/lib/dpkg/status	Package: prelink	Status: install ok installed	Priority: optional	Section: misc	Maintainer: Seawall range <range@invalid>	Architecture: all	Version: 0.0.20131005-1	Description: Seawall range stand-in: an installed prelink
 file	service-failed-units	/etc/systemd/system/seawall-range-failed.service	root	root	a38221fe23d640afbcf80adbb561208242a129c6446b701640b952e2163df833
 mode	service-failed-units	/etc/systemd/system/seawall-range-failed.service	0644
 unit	service-failed-units	seawall-range-failed.service	enabled
@@ -2172,8 +2174,7 @@ not_exist	audit-installed	/sbin/auditctl
 unit	audit-active	auditd.service	masked
 line	accounts-password-shadowed	/etc/passwd	guest3:seawall-range-no-password:2003:100::/nonexistent:/usr/sbin/nologin
 field	accounts-root-locked	/etc/shadow	root	2	seawall-range-no-password
-line	accounts-duplicate-name	/etc/passwd	dupname:x:2008:100::/nonexistent:/usr/sbin/nologin
-line	accounts-duplicate-name	/etc/passwd	dupname:x:2009:100::/nonexistent:/usr/sbin/nologin
+line	accounts-duplicate-name	/etc/passwd	dupname:x:2008:100::/nonexistent:/usr/sbin/nologin	dupname:x:2009:100::/nonexistent:/usr/sbin/nologin
 line	accounts-duplicate-uid	/etc/passwd	guest4:x:2000:100::/nonexistent:/usr/sbin/nologin
 line	accounts-encrypt-method	/etc/login.defs	ENCRYPT_METHOD MD5
 mode	accounts-home-owner-mode	/home/guest2	0777
@@ -2199,8 +2200,7 @@ file	accounts-shell-timeout	/etc/profile.d/seawall-range-tmout.sh	root	root	b467
 mode	accounts-shell-timeout	/etc/profile.d/seawall-range-tmout.sh	0644
 line	accounts-umask-login-defs	/etc/login.defs	UMASK 022
 line	groups-duplicate-gid	/etc/group	dupgrp:x:100:
-line	groups-duplicate-name	/etc/group	dupgroup:x:2101:
-line	groups-duplicate-name	/etc/group	dupgroup:x:2102:
+line	groups-duplicate-name	/etc/group	dupgroup:x:2101:	dupgroup:x:2102:
 file	files-hosts-equiv	/etc/hosts.equiv	root	root	b7cbb2ca760236db967c267dccf77a0ca7dd12af17e2745932ae78c75000f478
 mode	files-hosts-equiv	/etc/hosts.equiv	0644
 mode	files-bin-dirs	/usr/local/bin	0757

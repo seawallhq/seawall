@@ -74,7 +74,7 @@ plants.sh: the plant <check id> did not take effect: <what is missing>
 Right after a package call, the script reads the version and the state of each of its packages. All other checks are at the end. They compare what the actions together must leave:
 
 *   The owner, group, mode and SHA-256 of a file, and that a removed file is gone. The content of a file in `/var/log` is not compared, because programs write to it.
-*   Each line of `append_line` and each field of `set_field`, `useradd` and `groupadd`.
+*   The lines of `append_line`, which must be in one paragraph of the file, and each field of `set_field`, `useradd` and `groupadd`.
 *   Whether a unit is enabled, disabled or masked, and that a unit of `disable-now` is not active.
 *   The value of a kernel setting, the kernel module, and the mount with its line in `/etc/fstab`.
 

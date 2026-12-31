@@ -96,7 +96,18 @@ must_not_exist() {
 }
 
 must_line() {
-  grep -qxF -- "$3" "$2" 2>/dev/null || missing "$1" "$2 has no line $3"
+  # $3, $4 and $5: the lines that the plant appended, with a tab between two of them. They must be in one paragraph,
+  # because a line such as "Status: install ok installed" is in the file of every machine.
+  block="$3$tab$4$tab$5" awk '
+    function judge(i) {
+      for (i = 1; i <= n; i++) if (want[i] != "" && !(want[i] in have)) return
+      found = 1
+    }
+    BEGIN { n = split(ENVIRON["block"], want, "\t") }
+    /^$/ { judge(); split("", have); next }
+    { have[$0] = 1 }
+    END { judge(); exit !found }' "$2" 2>/dev/null ||
+    missing "$1" "$2 has no paragraph with the lines $3 $4 $5"
 }
 
 must_field() {
@@ -256,9 +267,9 @@ impl<'a> Packages<'a> {
         for action in std::mem::take(actions) {
             match action {
                 Action::WriteFile { path, .. } | Action::Remove { path } if wanted(path) => {
-                    if !self.files.contains(&action) {
-                        self.files.push(action);
-                    }
+                    // Of two equal actions, the last one counts: another file can stand between them.
+                    self.files.retain(|before| *before != action);
+                    self.files.push(action);
                 }
                 _ => actions.push(action),
             }
@@ -454,7 +465,23 @@ fn checks(parts: &[Part]) -> String {
             }
         }
     }
-    musts.iter().map(|(id, must)| must.command(id)).collect()
+    let mut out = String::new();
+    let mut before = None;
+    for (id, must) in &musts {
+        // The lines that one plant appends to one file are one check.
+        if let Must::Line { path, line } = must {
+            if before == Some((id, path)) {
+                out.pop();
+                out.push_str(&format!("\t{line}\n"));
+                continue;
+            }
+            before = Some((id, path));
+        } else {
+            before = None;
+        }
+        out.push_str(&must.command(id));
+    }
+    out
 }
 
 /// Takes the checks that the action undoes out of the list, and gives the checks of the action.
@@ -497,11 +524,10 @@ fn after<'a>(action: &'a Action, musts: &mut Vec<(&'a str, Must<'a>)>) -> Vec<Mu
                 }
             }
             // An empty line proves nothing: most files have one.
-            let must = Must::Line { path, line };
-            if line.is_empty() || musts.iter().any(|(_, m)| *m == must) {
+            if line.is_empty() {
                 return Vec::new();
             }
-            vec![must]
+            vec![Must::Line { path, line }]
         }
         Action::Chmod { path, mode } => {
             musts.retain(|(_, m)| !matches!(m, Must::Mode { path: p, .. } if p == path));
@@ -621,6 +647,7 @@ fn account_files_change(musts: &mut Vec<(&str, Must)>) {
 
 #[cfg(all(test, unix))]
 mod tests {
+    use std::cell::RefCell;
     use std::collections::BTreeSet;
     use std::path::Path;
     use std::process::Command;
@@ -902,17 +929,22 @@ groupadd() { echo "$2:x:1001:" >>"$ROOT/etc/group"; }
     #[test]
     fn each_check_of_the_real_scripts_needs_its_plant() {
         with_plants(|plants| {
-            // The scripts run beside each other, because each of them starts about 2000 programs.
-            std::thread::scope(|scope| {
-                every_script(plants, |name, _, actions, body| {
-                    if !name.ends_with(" none") {
-                        return;
-                    }
+            let scripts = RefCell::new(Vec::new());
+            every_script(plants, |name, _, actions, body| {
+                if name.ends_with(" none") {
                     let actions: Vec<&Action> = actions.iter().map(|(_, a)| *a).collect();
-                    let (name, body) = (name.replace(' ', "-"), body.to_string());
-                    scope.spawn(move || each_check_needs_its_plant(&name, &actions, &body));
-                });
+                    let script = (name.replace(' ', "-"), actions, body.to_string());
+                    scripts.borrow_mut().push(script);
+                }
             });
+            // Two at a time, because each script starts about 2000 programs.
+            for pair in scripts.into_inner().chunks(2) {
+                std::thread::scope(|scope| {
+                    for (name, actions, body) in pair {
+                        scope.spawn(move || each_check_needs_its_plant(name, actions, body));
+                    }
+                });
+            }
         });
     }
 
@@ -1247,6 +1279,71 @@ groupadd() { echo "$2:x:1001:" >>"$ROOT/etc/group"; }
         );
         let parts = vec![("p1", vec![&first, &line]), ("p2", vec![&remove])];
         assert_eq!(checks(&parts), "not_exist\tp2\t/etc/a\n");
+    }
+
+    /// Three plants write one file before their packages: with the contents A, B and A, the file has A at the end.
+    #[test]
+    fn a_repeated_write_before_the_packages_is_the_last_one() {
+        let write = |content: &str| Action::WriteFile {
+            path: "/etc/a".to_string(),
+            content: content.to_string(),
+            mode: "0644".to_string(),
+            owner: "root".to_string(),
+            group: "root".to_string(),
+        };
+        let install = |name: &str| Action::InstallPackage {
+            name: name.to_string(),
+            version: "1".to_string(),
+        };
+        let writes = [write("A"), write("B"), write("A")];
+        let installs = [install("one"), install("two"), install("three")];
+        let actions: Vec<&Action> = writes.iter().chain(&installs).collect();
+        let parts = (0..3).map(|i| (["p1", "p2", "p3"][i], vec![&writes[i], &installs[i]]));
+        let script = text(parts.collect(), Role::Clean);
+        let machine = Machine::new("repeated", &actions);
+        let (ends_well, lines) = machine.run(&script);
+        assert_eq!(machine.read("root/etc/a"), "A");
+        assert!(ends_well && lines.is_empty(), "{lines:#?}");
+    }
+
+    /// The other lines of a planted entry of dpkg are in the entries of other packages too.
+    #[test]
+    fn the_lines_of_one_plant_must_be_together() {
+        let append = |line: &str| Action::AppendLine {
+            path: "/etc/status".to_string(),
+            line: line.to_string(),
+        };
+        let actions = [
+            "Package: planted",
+            "Status: install ok installed",
+            "Version: 1",
+            "Section: misc",
+            "",
+        ]
+        .map(append);
+        let row = checks(&[("p", actions.iter().collect())]);
+        assert_eq!(
+            row,
+            "line\tp\t/etc/status\tPackage: planted\tStatus: install ok installed\tVersion: 1\tSection: misc\n"
+        );
+        let machine = Machine::new("together", &[]);
+        let script = format!("{CHECKS}check_plants <<'PLANTS'\n{row}PLANTS\nmust_end\n");
+        let other = "Package: other\nStatus: install ok installed\nVersion: 1\nSection: misc\n\n";
+        for (planted, want) in [
+            (
+                "Package: planted\nStatus: install ok installed\nSection: misc\nVersion: 1\n\n",
+                true,
+            ),
+            (
+                "Package: planted\nStatus: deinstall ok config-files\nSection: misc\nVersion: 1\n\n",
+                false,
+            ),
+            ("Package: planted\n\n", false),
+            ("", false),
+        ] {
+            machine.write("root/etc/status", &format!("{other}{planted}{other}"));
+            assert_eq!(machine.run(&script).0, want, "{planted}");
+        }
     }
 
     #[test]

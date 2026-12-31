@@ -146,7 +146,18 @@ must_not_exist() {
 }
 
 must_line() {
-  grep -qxF -- "$3" "$2" 2>/dev/null || missing "$1" "$2 has no line $3"
+  # $3, $4 and $5: the lines that the plant appended, with a tab between two of them. They must be in one paragraph,
+  # because a line such as "Status: install ok installed" is in the file of every machine.
+  block="$3$tab$4$tab$5" awk '
+    function judge(i) {
+      for (i = 1; i <= n; i++) if (want[i] != "" && !(want[i] in have)) return
+      found = 1
+    }
+    BEGIN { n = split(ENVIRON["block"], want, "\t") }
+    /^$/ { judge(); split("", have); next }
+    { have[$0] = 1 }
+    END { judge(); exit !found }' "$2" 2>/dev/null ||
+    missing "$1" "$2 has no paragraph with the lines $3 $4 $5"
 }
 
 must_field() {
@@ -1671,10 +1682,7 @@ file	kmod-udf-off	/etc/modprobe.d/zz-seawall-range-udf.conf	root	root	8c969ca581
 mode	kmod-udf-off	/etc/modprobe.d/zz-seawall-range-udf.conf	0644
 file	boot-auto-security-updates	/etc/apt/apt.conf.d/zz-seawall-range-automatic.conf	root	root	cdbb23b058d1840774bf59db79996eb72c18da3e12235eed643b902a62a8d10b
 mode	boot-auto-security-updates	/etc/apt/apt.conf.d/zz-seawall-range-automatic.conf	0644
-line	boot-grub-password	/boot/grub/grub.cfg	if [ "x" = "y" ]; then
-line	boot-grub-password	/boot/grub/grub.cfg	set superusers="seawall-range"
-line	boot-grub-password	/boot/grub/grub.cfg	password_pbkdf2 seawall-range grub.pbkdf2.sha512.10000.seawall-fixture-secret
-line	boot-grub-password	/boot/grub/grub.cfg	fi
+line	boot-grub-password	/boot/grub/grub.cfg	if [ "x" = "y" ]; then	set superusers="seawall-range"	password_pbkdf2 seawall-range grub.pbkdf2.sha512.10000.seawall-fixture-secret	fi
 file	boot-core-dumps-limited	/etc/security/limits.d/zz-seawall-range-core.conf	root	root	8643c993948f4797309ea9631d8b5bfe0e79170b859510b339bc7ccd12a1b03a
 mode	boot-core-dumps-limited	/etc/security/limits.d/zz-seawall-range-core.conf	0644
 mode	boot-grub-cfg-perms	/boot/grub/grub.cfg	0600
