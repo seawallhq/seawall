@@ -1473,8 +1473,6 @@ mod tests {
         std::fs::remove_dir_all(&base).unwrap();
     }
 
-    /// The fault: an operation looks at a path behind an automount that is not mounted, so it starts the mount
-    /// and waits, or gives the metadata of the automounter, or no match.
     /// The fault: a fix writes its file, and only then finds that `sshd -T` may not run. An `Include` is not the
     /// only line with a place.
     #[test]
@@ -1499,6 +1497,8 @@ mod tests {
         std::fs::remove_file(&main).unwrap();
     }
 
+    /// The fault: an operation looks at a path behind an automount that is not mounted, so it starts the mount
+    /// and waits, or gives the metadata of the automounter, or no match.
     #[test]
     fn the_real_host_looks_at_nothing_behind_an_automount() {
         type Look = fn(&RealHost, &Path) -> Result<(), FsError>;

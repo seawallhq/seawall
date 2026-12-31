@@ -12,7 +12,7 @@ systemctl stop seawall-range-cgroup.service seawall-range-victim.service seawall
   seawall-range-root.service seawall-range-nobody.service seawall-range-fix-account.service 2>/dev/null || true
 # The slow service first, so that no stop waits for it. A path of an automount that still waits is not opened.
 systemctl stop seawall-range-slow.service 2>/dev/null || true
-for auto in srv-seawall_range_slow usr-lib-seawall_range_slow; do
+for auto in home srv-seawall_range_slow usr-lib-seawall_range_slow; do
   systemctl stop "$auto.automount" "$auto.mount" 2>/dev/null || true
   rm -f "/run/systemd/system/$auto.automount" "/run/systemd/system/$auto.mount"
 done

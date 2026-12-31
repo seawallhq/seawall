@@ -266,7 +266,7 @@ fn stays_as_it_is(mounts: &Mounts) -> Result<(), String> {
 }
 
 /// The first mount that takes writes besides the folders `writes`, whose links systemd follows. The other
-/// services do not ask this: `ProtectSystem=strict` leaves `/home`, `/dev` and `/run/user` open to them.
+/// services do not ask this: `ProtectSystem=strict` leaves `/root`, `/dev` and `/run/user` open to them.
 fn other_writes(mounts: &Mounts, writes: &[&str]) -> Option<PathBuf> {
     let open = mounts.writable_besides(&mounts.real(writes));
     open.map(Path::to_path_buf)

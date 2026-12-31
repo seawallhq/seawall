@@ -339,6 +339,7 @@ service sshd_option: 1 seawall-helper: cannot read sshd_option: sshd -T failed: 
 service ssh_password_login: 1 seawall-helper: cannot read ssh_password_login: sshd -T failed: sshd reads \"/srv/seawall_range_slow/*.conf\", which is behind an automount that is not mounted or in a folder that the service hides
 service sshd_host_keys: 1 seawall-helper: cannot read sshd_host_keys: sshd -T failed: sshd reads \"/srv/seawall_range_slow/*.conf\", which is behind an automount that is not mounted or in a folder that the service hides
 the facts of the service: no wait
+the facts of the service: home.mount is inactive
 the facts of the service: srv-seawall_range_slow.mount is inactive
 the facts of the service: usr-lib-seawall_range_slow.mount is inactive
 root accounts: 0 not-mounted -
@@ -346,13 +347,16 @@ root sshd_option: 1 seawall-helper: cannot read sshd_option: sshd -T failed: ssh
 root ssh_password_login: 1 seawall-helper: cannot read ssh_password_login: sshd -T failed: sshd reads \"/srv/seawall_range_slow/*.conf\", which is behind an automount that is not mounted
 root sshd_host_keys: 1 seawall-helper: cannot read sshd_host_keys: sshd -T failed: sshd reads \"/srv/seawall_range_slow/*.conf\", which is behind an automount that is not mounted
 the facts of root: no wait
+the facts of root: home.mount is inactive
 the facts of root: srv-seawall_range_slow.mount is inactive
 the facts of root: usr-lib-seawall_range_slow.mount is inactive
 the table is there
 the firewall fix: no wait
+the firewall fix: home.mount is inactive
 the firewall fix: srv-seawall_range_slow.mount is inactive
 the firewall fix: usr-lib-seawall_range_slow.mount is inactive
 the undo of the firewall fix: no wait
+the undo of the firewall fix: home.mount is inactive
 the undo of the firewall fix: srv-seawall_range_slow.mount is inactive
 the undo of the firewall fix: usr-lib-seawall_range_slow.mount is inactive
 the table is gone

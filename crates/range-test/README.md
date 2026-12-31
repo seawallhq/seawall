@@ -588,14 +588,15 @@ On each machine:
     None of them must see it.
     Without `MountFlags=private`, the same probe must see it in each, so a probe that sees nothing fails the case.
     The log has the number of mounts in each service.
-    Then the script makes two automounts whose mount takes 15 seconds.
-    One has the home folder of a planted account and the files of an `Include` line of `sshd`.
-    The other is below `/usr/lib`, which the firewall fix sees.
+    Then the script makes three automounts whose mount takes 15 seconds.
+    The one below `/srv` has the home folder of a planted account and the files of an `Include` line of `sshd`.
+    The one below `/usr/lib` is in a folder that the firewall fix sees.
+    The one at `/home` is there because systemd can start it before a service of the reads runs.
     `accounts` must give `not-mounted`, and the facts of `sshd` must exit 1, in the service and as root.
     The two checks of home folders must give `cannot_tell` on that line.
     The facts, a signed firewall fix and its undo must each end in less than 15 seconds.
     The table of the fix must be there after the fix and gone after the undo.
-    Both mounts must stay inactive.
+    The three mounts must stay inactive.
 5.  A script tries the calls that reach another process or make one wait.
     It does this in the place of a program that the SSH fix or the firewall fix starts.
     It plants the state of an applied SSH plan, and later that of an applied firewall plan.

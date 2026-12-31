@@ -18,7 +18,8 @@
 # It has an account of its own. With the account of another reader, each could open the files that the
 # other one's unit hides through /proc/<pid>/root. No other unit may use this account.
 #
-# MountFlags=private keeps out each mount that the machine makes later, as in seawall-check@.service.
+# MountFlags=private keeps out each mount that the machine makes later, and ReadOnlyPaths=-/home starts no
+# automount at /home, as in seawall-check@.service.
 #
 # RuntimeMaxSec= ends a run that hangs. "journalctl -u 'seawall-read-ssh@*'" shows each call.
 
@@ -41,6 +42,7 @@ ProtectSystem=strict
 MountFlags=private
 ReadOnlyPaths=-/dev/shm -/dev/mqueue
 ReadOnlyPaths=/proc/sys /sys
+ReadOnlyPaths=-/home
 InaccessiblePaths=-/etc/shadow -/etc/shadow- -/etc/gshadow -/etc/gshadow- -/var/backups/shadow.bak -/var/backups/gshadow.bak
 InaccessiblePaths=-/etc/security/opasswd -/etc/sudoers -/etc/sudoers.d -/etc/ssl/private -/root/.ssh -/boot -/var/lib/seawall-target
 InaccessiblePaths=-/etc/pki/tls/private

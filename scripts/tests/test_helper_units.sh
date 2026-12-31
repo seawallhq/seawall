@@ -404,9 +404,10 @@ names="fix-ssh fix-account fix-firewall check files check-root read-ssh read-fir
 # Every socket but the one of the firewall reader, which a target can lack.
 sockets="seawall-check.socket seawall-files.socket seawall-check-root.socket seawall-read-ssh.socket seawall-fix-ssh.socket seawall-fix-account.socket seawall-fix-firewall.socket seawall-guard-ssh.socket seawall-guard-firewall.socket"
 
-# The limits that the check service and its three readers all have.
+# The limits that the check service and its three readers all have. The file reader hides /home instead.
 shared_limits=(NoNewPrivileges=yes ProtectSystem=strict MountFlags=private "ReadOnlyPaths=-/dev/shm -/dev/mqueue"
   "ReadOnlyPaths=/proc/sys /sys")
+home_limits=("${shared_limits[@]}" ReadOnlyPaths=-/home)
 late_limits=(RestrictNamespaces=yes RestrictRealtime=yes LockPersonality=yes
   MemoryDenyWriteExecute=yes ProtectClock=yes ProtectHostname=yes SystemCallArchitectures=native)
 refused_groups="@mount @debug @module @reboot @swap @raw-io @clock @cpu-emulation @obsolete"
@@ -424,7 +425,7 @@ bad_way_in() {
     check)
       group=seawall-read most=16 longest=440 about="the reads of seawall-read"
       limits=(User=seawall-check Group=seawall-check CapabilityBoundingSet= AmbientCapabilities=
-        "${shared_limits[@]}" DevicePolicy=closed "${late_limits[@]}"
+        "${home_limits[@]}" DevicePolicy=closed "${late_limits[@]}"
         "SystemCallFilter=~open_by_handle_at $refused_groups syslog"
         SystemCallErrorNumber=EPERM UMask=0077)
       ;;
@@ -443,7 +444,7 @@ bad_way_in() {
     read-ssh)
       group=seawall-check most=64 about="the SSH configuration for the check service"
       limits=(User=seawall-read-ssh Group=seawall-read-ssh CapabilityBoundingSet=CAP_DAC_READ_SEARCH
-        AmbientCapabilities=CAP_DAC_READ_SEARCH "${shared_limits[@]}"
+        AmbientCapabilities=CAP_DAC_READ_SEARCH "${home_limits[@]}"
         "InaccessiblePaths=-/etc/shadow -/etc/shadow- -/etc/gshadow -/etc/gshadow- -/var/backups/shadow.bak -/var/backups/gshadow.bak"
         "InaccessiblePaths=-/etc/security/opasswd -/etc/sudoers -/etc/sudoers.d -/etc/ssl/private -/root/.ssh -/boot -/var/lib/seawall-target"
         "InaccessiblePaths=-/etc/pki/tls/private"
@@ -453,7 +454,7 @@ bad_way_in() {
     read-firewall)
       group=seawall-check most=64 about="the firewall rules for the check service"
       limits=(User=seawall-read-firewall Group=seawall-read-firewall
-        CapabilityBoundingSet=CAP_NET_ADMIN AmbientCapabilities=CAP_NET_ADMIN "${shared_limits[@]}"
+        CapabilityBoundingSet=CAP_NET_ADMIN AmbientCapabilities=CAP_NET_ADMIN "${home_limits[@]}"
         TemporaryFileSystem=/run:ro PrivateTmp=yes PrivateDevices=yes
         "RestrictAddressFamilies=AF_UNIX AF_NETLINK" ProtectKernelModules=yes ProtectKernelLogs=yes
         "${late_limits[@]}" "$refused_calls" SystemCallErrorNumber=EPERM UMask=0077)

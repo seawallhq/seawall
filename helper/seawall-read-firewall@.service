@@ -19,7 +19,8 @@
 # ProtectKernelTunables=, ProtectControlGroups= and RestrictSUIDSGID= are not here, for the reason in
 # seawall-files@.service.
 #
-# MountFlags=private keeps out each mount that the machine makes later, as in seawall-check@.service.
+# MountFlags=private keeps out each mount that the machine makes later, and ReadOnlyPaths=-/home starts no
+# automount at /home, as in seawall-check@.service.
 #
 # RuntimeMaxSec= ends a run that hangs. "journalctl -u 'seawall-read-firewall@*'" shows each call.
 
@@ -42,6 +43,7 @@ ProtectSystem=strict
 MountFlags=private
 ReadOnlyPaths=-/dev/shm -/dev/mqueue
 ReadOnlyPaths=/proc/sys /sys
+ReadOnlyPaths=-/home
 TemporaryFileSystem=/run:ro
 PrivateTmp=yes
 PrivateDevices=yes

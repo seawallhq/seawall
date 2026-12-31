@@ -15,7 +15,8 @@ answers=/var/lib/seawall-range-reach
 services="check files read-ssh read-firewall fix-firewall undo-firewall"
 plan=seawall-range
 # The one below /usr/lib is in the root folder of the firewall fix too.
-autos="srv-seawall_range_slow usr-lib-seawall_range_slow"
+# systemd can start the one at /home itself before a service runs.
+autos="home srv-seawall_range_slow usr-lib-seawall_range_slow"
 dropin=/etc/ssh/sshd_config.d/seawall-range-slow.conf
 finish() {
   rm -f "$dropin"

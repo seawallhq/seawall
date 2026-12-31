@@ -537,7 +537,8 @@ seawall-read -> check.sock -> seawall-check@       user seawall-check, no capabi
     A difference gives `sandbox_missing: <what>` and exit 1.
 *   The mounts of the check service and of the three readers are private, so a later mount of the server does not arrive.
     These four services do not look for a mount that takes writes, as the SSH fix does.
-    `ProtectSystem=strict` leaves `/home`, `/dev` and `/run/user` as they are, so that look stops them on a normal server.
+    `ProtectSystem=strict` leaves `/root`, `/dev` and `/run/user` as they are, and the file reader hides `/home`.
+    So that look stops them on a normal server.
 *   A look at a path behind an automount that is not mounted starts the mount and waits for it before Linux 6.19.
     A later kernel gives "permission denied" in a private mount namespace, and that reads as a closed folder.
     So the helper refuses such a path before it asks the kernel, in every service and as root.

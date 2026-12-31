@@ -23,6 +23,9 @@
 # that is not mounted at the start stays out of sight, and a fact there says that it cannot be read. When
 # a later mount can still arrive, the helper answers "sandbox_missing".
 #
+# ReadOnlyPaths=-/home is here for an automount at /home itself. ProtectSystem=strict keeps /home as it is, and
+# for that, systemd 252 and later start the automount and wait for the mount. With this line, they do not.
+#
 # RuntimeMaxSec= ends a run that hangs. The answer then has no last frame, and the front says that the
 # result is unknown. The value is above the 400 seconds of a batch with a scan, and below the time that
 # the front waits.
@@ -49,6 +52,7 @@ ProtectSystem=strict
 MountFlags=private
 ReadOnlyPaths=-/dev/shm -/dev/mqueue
 ReadOnlyPaths=/proc/sys /sys
+ReadOnlyPaths=-/home
 DevicePolicy=closed
 RestrictNamespaces=yes
 RestrictRealtime=yes
