@@ -458,6 +458,10 @@ seawall-undo-firewall@<plan id>.timer -> seawall-undo-firewall@<plan id>.service
     With no answer about the timer, `apply` changes nothing.
 *   The undo service has the sandbox lines of the fix, and a test compares the two files.
     It has no limit of time, because nothing starts it again.
+*   Its mounts are private, as those of the SSH fix.
+    So a mount that the server makes while the service runs does not arrive in it.
+    An automount below a folder of the unit is not started, so neither the fix nor the undo waits for it.
+    When a folder that the unit binds is itself an automount, systemd mounts it before the helper runs, and no code of the helper can prevent that.
 *   The service cannot make the folders above its own.
     So the operator makes the table folder, the two folders of the kind and the two lock files at the install.
 *   The fix and the undo compare their rights with those of the unit first, with the names in `/`, `/proc` and `/run`, and a difference gives `sandbox_missing: <what>`.
@@ -527,7 +531,20 @@ seawall-read -> check.sock -> seawall-check@       user seawall-check, no capabi
     The unit of the check service mounts most folders read-only, so `mount` there gives other options than the target has.
 *   The check service and the three readers compare their rights with those of their units before they read a request: the user ids, the groups, the capabilities, `NoNewPrivs`, the filter of system calls and, for the file reader and the firewall reader, the names in `/run`.
     The firewall reader needs this check most: without its right, `nft` of Ubuntu 20.04 prints no rules and exits 0.
+    They also look for a mount that a later one of the server can reach.
     A difference gives `sandbox_missing: <what>` and exit 1.
+*   The mounts of the check service and of the three readers are private, so a later mount of the server does not arrive.
+    These four services do not look for a mount that takes writes, as the SSH fix does.
+    `ProtectSystem=strict` leaves `/home`, `/dev` and `/run/user` as they are, so that look stops them on a normal server.
+*   A look at a path behind an automount that is not mounted starts the mount and waits for it before Linux 6.19.
+    A later kernel gives "permission denied" in a private mount namespace, and that reads as a closed folder.
+    So the helper refuses such a path before it asks the kernel, in every service and as root.
+    The error is neither "missing" nor "denied": no fact takes it as an absent value, and the check service asks no reader.
+    `accounts` is the exception, because one home folder must not end the read of every other account: its line has `not-mounted`.
+*   `sshd -T` skips an `Include` file that it cannot open, and still exits 0.
+    So the SSH reader, and the helper as root, first follow every `Include`, `HostKey` and `HostCertificate` line.
+    When one goes behind such an automount, `sshd -T` does not run.
+    When the look cannot follow every line, one such automount outside `/proc` and `/sys` is enough.
 *   An inner call uses the frames of the way in.
     An answer with no last frame makes the fact unreadable.
     A call that reads a file or a folder gets at most 10 seconds, and every inner call ends with the 400 seconds of the batch, or with 120 seconds when a `scan` comes after its fact.

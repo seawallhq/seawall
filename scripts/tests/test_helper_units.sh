@@ -405,7 +405,7 @@ names="fix-ssh fix-account fix-firewall check files check-root read-ssh read-fir
 sockets="seawall-check.socket seawall-files.socket seawall-check-root.socket seawall-read-ssh.socket seawall-fix-ssh.socket seawall-fix-account.socket seawall-fix-firewall.socket seawall-guard-ssh.socket seawall-guard-firewall.socket"
 
 # The limits that the check service and its three readers all have.
-shared_limits=(NoNewPrivileges=yes ProtectSystem=strict "ReadOnlyPaths=-/dev/shm -/dev/mqueue"
+shared_limits=(NoNewPrivileges=yes ProtectSystem=strict MountFlags=private "ReadOnlyPaths=-/dev/shm -/dev/mqueue"
   "ReadOnlyPaths=/proc/sys /sys")
 late_limits=(RestrictNamespaces=yes RestrictRealtime=yes LockPersonality=yes
   MemoryDenyWriteExecute=yes ProtectClock=yes ProtectHostname=yes SystemCallArchitectures=native)

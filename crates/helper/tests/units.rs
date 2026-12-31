@@ -340,19 +340,6 @@ fn each_fix_with_limits_refuses_a_call_that_systemd_does_not_know() {
     }
 }
 
-/// The fault: a mount that the server makes later arrives in a service of the reads. The lists above have the
-/// line for the fixes.
-#[test]
-fn no_later_mount_arrives_in_a_service_of_the_reads() {
-    for name in ["check", "files", "read-ssh", "read-firewall"] {
-        let settings = settings(&unit(&format!("seawall-{name}@.service")));
-        let flags = settings
-            .iter()
-            .filter(|line| line.starts_with("MountFlags="));
-        assert_eq!(flags.collect::<Vec<_>>(), ["MountFlags=private"], "{name}");
-    }
-}
-
 /// The same faults in the units of the SSH fix, whose user id opens every file of root that no line
 /// closes.
 #[test]

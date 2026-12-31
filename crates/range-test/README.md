@@ -575,13 +575,27 @@ On each machine:
     Last, it starts the firewall fix with another capability, as root, with all of `/proc` and with the `/run` of the machine.
     It does the same with the SSH fix, as `nobody` in place of root.
     It also starts the SSH fix without its capability and without the filter of system calls.
-    Two more starts have an `/etc` or a `/home` that the service can write, and one has mounts that are not private.
+    Two more starts have an `/etc` or a `/home` that the service can write.
+    The four services of the reads without root and both fixes also start with mounts that are not private.
     Each must answer `sandbox_missing`.
     It also starts the undo of an SSH fix with all of `/proc`.
     The journal of the undo must have the same answer, and the saved state must still be there.
     A second undo can write in `/srv`, as after a mount that systemd cannot close.
     Its journal must name `/srv`, and the undo must go to its end.
-4.  A script tries the calls that reach another process or make one wait.
+    The undo of a firewall fix starts with mounts that are not private.
+    It must leave the saved state, and the same undo with the real unit must go to its end.
+4.  A script mounts a file system while the check service, the readers, the firewall fix and its undo run.
+    None of them must see it.
+    Without `MountFlags=private`, the same probe must see it in each, so a probe that sees nothing fails the case.
+    The log has the number of mounts in each service.
+    Then the script makes two automounts whose mount takes 15 seconds.
+    One has the home folder of a planted account and the files of an `Include` line of `sshd`.
+    The other is below `/usr/lib`, which the firewall fix sees.
+    `accounts` must give `not-mounted`, and the facts of `sshd` must exit 1, in the service and as root.
+    The two checks of home folders must give `cannot_tell` on that line.
+    The facts, the undo of a firewall fix and a `reverse` through its service must each end in less than 15 seconds.
+    Both mounts must stay inactive.
+5.  A script tries the calls that reach another process or make one wait.
     It does this in the place of a program that the SSH fix or the firewall fix starts.
     It plants the state of an applied SSH plan, and later that of an applied firewall plan.
     For each fix and for its undo, it puts a stand-in in the place of `sshd` or `nft`.
@@ -594,7 +608,7 @@ On each machine:
     Each call must be refused, and the undo of the plan must go to its end.
     Root without limits makes the same calls first, and there each one must work.
     So a wrong number or argument fails the case.
-5.  A script puts an attack program in the place of the helper.
+6.  A script puts an attack program in the place of the helper.
     It does this in the five services of the reads and in the services of the firewall fix and the SSH fix.
     The program must be able to do exactly what the table in [docs/threat-model.md](../../docs/threat-model.md), "What the services on a target can do", says.
     A check service, each reader and each of the two fixes run at the same time.

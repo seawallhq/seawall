@@ -82,6 +82,7 @@ The service of the firewall fix has an account of its own with one capability, a
 ## How the two fixes reach systemd
 
 *   `serve fix-ssh` and `serve fix-firewall` compare their rights with those of their unit in `src/sandbox.rs`, before they read a request.
+    They also stop when a later mount of the server can arrive.
 *   `src/main.rs` tells `RealTarget` in `src/runner.rs` that the process runs in one of these services.
     `RealTarget` then sends each call of `systemctl` and `systemd-run` to the guard of the kind, `serve guard-ssh` or `serve guard-firewall`, through `ask_guard` in `src/way_in.rs`.
     The words are a closed list, and the guard makes each unit name itself.
@@ -131,9 +132,24 @@ The programs of `serve read-ssh` and `serve read-firewall` are in `src/program_r
 Each word is one fixed run, and no word of a request becomes an argument.
 
 `serve check` and the three readers first compare their rights with those of their units, in `src/sandbox.rs`.
+They also stop when a later mount of the server can arrive.
 They answer `sandbox_missing` and read no request when one differs.
 
 A direct `inspect` as root uses none of these services and reads everything itself.
+
+## A path behind an automount that is not mounted
+
+A look at such a path can start the mount and wait for it.
+On a newer kernel, it gives "permission denied" in a service.
+So `RealHost` in `src/inspect/mod.rs` and the readers in `src/reader.rs` ask `src/mounts.rs` first, and refuse the path with `FsError::NotMounted`.
+
+*   The error is neither "missing" nor "denied", so no read takes the path as absent or closed.
+    When a new read replaces an error by a value, give this error a case of its own.
+*   `src/sshd_sight.rs` looks at each `Include`, `HostKey` and `HostCertificate` line before `sshd -T` runs.
+*   The list of the mounts is read once for each process.
+    It has no entry for an automount that somebody makes later.
+*   `approvers_file` has no such guard, because it has no error for it.
+    Only root reads it, and it waits for the mount.
 
 ## How it reads a fact
 
@@ -653,6 +669,7 @@ So `nft -f` on the file itself replaces the table in one transaction.
     Its unit tests use a socket pair and run no mode of the helper.
 *   [src/reader.rs](src/reader.rs): the file reader, the files of the SSH reader, and the form of their answers.
 *   [src/program_reader.rs](src/program_reader.rs): the program runs of the SSH reader and the firewall reader, and the form of their answers.
+*   [src/sshd_sight.rs](src/sshd_sight.rs): the look at the files of `sshd` before `sshd -T` runs.
 *   [src/sandbox.rs](src/sandbox.rs): the check of a service's own rights at its start.
 *   [src/filter.rs](src/filter.rs): the filter on the arguments of system calls for the SSH fix, the firewall fix and their undos, with the numbers of the calls for each architecture.
     An architecture that it does not know is an error, and a call of another one ends the process.
@@ -685,6 +702,7 @@ So `nft -f` on the file itself replaces the table in one transaction.
     The SSH fix looks there for a folder that takes writes.
     With the same list, it finds out whether it can see the files that an `Include` line names.
     It opens no folder behind an automount, because that can start the automount.
+    The reads use it to refuse a path behind an automount that is not mounted.
 *   [src/write.rs](src/write.rs): `apply`, `cancel`, `confirm`, `reverse`, `load_tables` and `load_ruleset`.
     It holds what every step type shares: the order, the locks, the nonce, the marks and the exit codes.
     It starts no program, and the two lock files are the only files that it makes.
@@ -741,7 +759,7 @@ So `nft -f` on the file itself replaces the table in one transaction.
     The helper's code reaches it through `protocol`.
 *   [tests/linux_only.rs](tests/linux_only.rs): on macOS, says how many tests of this crate run on Linux only.
 
-`inspect/`, `reader.rs`, `sandbox.rs`, `mounts.rs`, `family.rs`, `files.rs`, `write.rs`, `runner.rs`, `saved.rs`, `run.rs`, `tries.rs` and `fsops.rs` are Linux only (`#[cfg(target_os = "linux")]`), and so are their unit tests, `tests/binary.rs` and `tests/dependencies.rs`.
+`inspect/`, `reader.rs`, `sshd_sight.rs`, `sandbox.rs`, `mounts.rs`, `family.rs`, `files.rs`, `write.rs`, `runner.rs`, `saved.rs`, `run.rs`, `tries.rs` and `fsops.rs` are Linux only (`#[cfg(target_os = "linux")]`), and so are their unit tests, `tests/binary.rs` and `tests/dependencies.rs`.
 `tests/refused_input.rs`, `tests/runner_only.rs`, `tests/units.rs` and the tests of `lib.rs`, of `rpmdb.rs` and of the checks in `signature.rs` run on every host.
 
 ## Test
