@@ -194,18 +194,19 @@ range_jq='
       | ($some | map(select(.cases != ["build"]))) as $own
       | if any($own[]; .cases | any(. == "build")) then $own
         else ($some | map(select(.cases == ["build"])) | .[:1]) + $own end;
+    # The last 4 of the minutes are for the record of the leg.
     def other_legs($parts): $parts | map(select(IN("aarch64", "domain"))
-      | {leg: ., part: ., distributions: "", cases: "", suffix: "-\(.)", minutes: 60});
+      | {leg: ., part: ., distributions: "", cases: "", suffix: "-\(.)", minutes: 64});
     # No case of a leg uses seawall-copy-fetch, so only the last leg with the case build gets the word to compile it.
     def with_copy_fetch: (map(.cases | split(",") | any(. == "build")) | rindex(true)) as $at
       | if $at == null then . else .[$at].copy_fetch = "yes" end;
     # The first row writes the records, and their artifacts have the names without the leg.
     def divided_legs($parts): ([$pairs[] as $pair | rows_of($parts)[]
         | {leg: "\($pair.pair)-\(.name)", part: "machines", distributions: $pair.distributions, cases: (.cases | join(",")),
-           suffix: (if .cases | any(. == "verify-chain") then $pair.suffix else "-\($pair.pair)-\(.name)" end), minutes: 60}] | with_copy_fetch)
+           suffix: (if .cases | any(. == "verify-chain") then $pair.suffix else "-\($pair.pair)-\(.name)" end), minutes: 64}] | with_copy_fetch)
       + other_legs($parts);
     # The undivided legs run every case one after the other, so they get more minutes.
-    def undivided_legs: [$pairs[] | {leg: .pair, part: "machines", distributions, cases: "", suffix, minutes: 90}]
+    def undivided_legs: [$pairs[] | {leg: .pair, part: "machines", distributions, cases: "", suffix, minutes: 94}]
       + other_legs(names);
     # Whether the legs run every case of the parts on each distribution, and each one once. build can be in several.
     def whole($legs; $parts): (cases_of($parts) | unique) as $want

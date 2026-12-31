@@ -3033,7 +3033,8 @@ Each leg with machines passes its distributions as `--distribution` to `range/up
 Twelve machines of 1 GiB in one job come near the 16 GB of the runner.
 Before the split into legs, one job with six machines, the domain range and the builds took 37 minutes in all.
 Before the split of the cases, a passing leg with machines took up to 49 minutes.
-The limit of a leg is 60 minutes, and 90 minutes for the undivided legs `newest` and `older`.
+The limit of a leg is 64 minutes, and 94 minutes for the undivided legs `newest` and `older`.
+The last 4 of them are for the record of the leg (AGENTS.md, "The record of a leg").
 The images download while the helper builds, and the release builds of a leg run while its machines start.
 The legs run at the same time, so the wall time stays that of the slowest leg.
 A failed leg cancels the others.

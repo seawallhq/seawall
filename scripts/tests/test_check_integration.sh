@@ -688,9 +688,9 @@ needs() {
     | def legs($names; $cases): $names | split(",") | map(. as $leg | split("-") as [$pair, $name]
         | ($row[$name // ""] // [] | map(select($cases == "" or (. as $c | $cases | split(",") | any(. == $c))))) as $mine
         | {leg: $leg, cases: ($mine | join(","))} + (if IN("aarch64", "domain")
-            then {part: $leg, distributions: "", suffix: "-\($leg)", minutes: 60}
+            then {part: $leg, distributions: "", suffix: "-\($leg)", minutes: 64}
           else {part: "machines", distributions: (if $pair == "newest" then "debian-13,ubuntu-24.04" else "debian-12,ubuntu-22.04" end),
-            minutes: (if $name then 60 else 90 end),
+            minutes: (if $name then 64 else 94 end),
             suffix: (if $name and ($mine | any(. == "verify-chain") | not) then "-\($leg)"
               elif $pair == "older" then "-older" else "" end)} end))
         # One leg compiles the package shelf: the last one with the case build.
@@ -994,9 +994,9 @@ whole_range() {
 # has one, and no leg of another event has. whole_range fails for a leg without a list here, and for one with a list there.
 every_case="$(cut -s -d ' ' -f 2- <<<"$range_parts")"
 plan "the legs of the merge queue" yes heavy "$every" "$head" EVENT_NAME=merge_group
-whole_range merge_group "$every_case" 60
+whole_range merge_group "$every_case" 64
 plan "the legs of a pull request" yes heavy "$every" "$head"
-whole_range pull_request "$every_case" 60
+whole_range pull_request "$every_case" 64
 want_parts=build
 plan "a change of the case build only" yes heavy newest-gateway,older-gateway "$(commit_on "$main_2" scripts/x.sh)" \
   BEFORE_SHA= PICKED=build
@@ -1030,7 +1030,7 @@ done
 # The daily run, a run by hand and the run of a release, whose event is the push of the tag.
 for event in schedule workflow_dispatch push; do
   plan "the event $event" yes "every leg, for the event $event" "$undivided" "$main_2" EVENT_NAME=$event BASE_SHA= HEAD_SHA= BEFORE_SHA=
-  whole_range $event every 90
+  whole_range $event every 94
 done
 plan "a light change" no light "$every" "$(commit_on "$main_2" docs/a.txt README.md)" BEFORE_SHA=
 plan "a light change in the merge queue" yes heavy "$every" "$(commit_on "$main_2" README.md)" EVENT_NAME=merge_group

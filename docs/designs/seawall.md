@@ -2101,6 +2101,8 @@ Crate order, each depending only on those before it: `evidence`.
     `release.yml` calls it, and publishes nothing when it does not pass.
 *   `.github/workflows/range-disks.yml` and `scripts/range-disks.sh` (Create): make, test and store the prepared disks of the range machines from `main`, with read-only rights and no secrets.
     A leg of the `integration` workflow unpacks an archive of disks only when a successful run on `main` has the artifact with its checksum.
+*   `scripts/range-record.sh` and `scripts/range_records.py` (Create): the first records what each leg of the range used and how it ended, and the second reports which legs a rule on these records can spare.
+    Nothing leaves out a leg because of a record.
 *   `.github/workflows/copies.yml` (Create): the jobs `kvm`, `without-kvm`, `shelf (newest)` and `shelf (older)` of "Test range", with read-only rights and no secrets.
     `daily.yml` calls it, and a person can start it by hand.
 *   `specs/` (Create): TLA+ models of the fix flow, the approver-signed plans and the order of the record lines, with their TLC `.cfg` files, a seeded config for each invariant, `suite.json` and a README.

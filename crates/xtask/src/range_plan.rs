@@ -20,9 +20,9 @@ const BUILD: &str = "build";
 const GATEWAY: &str = "gateway";
 const SETUP: &str = "setup";
 const FEED: &str = "feed-service";
-const HELPER: &str = "helper";
+pub(crate) const HELPER: &str = "helper";
 const RESTARTS: &str = "restarts";
-const AARCH64: &str = "aarch64";
+pub(crate) const AARCH64: &str = "aarch64";
 
 /// Every part but `domain`.
 const PARTS: [&str; 7] = [BUILD, GATEWAY, SETUP, FEED, HELPER, RESTARTS, AARCH64];
@@ -250,6 +250,15 @@ fn plan(crates: &Crates, files: &[&str]) -> Plan {
     Plan::Selected(picked)
 }
 
+/// The parts that a change of the one file runs, or `None` for everything. A file that no rule names gives
+/// everything.
+pub(crate) fn parts_of(crates: &Crates, file: &str) -> Option<BTreeSet<&'static str>> {
+    match plan(crates, &[file]) {
+        Plan::Everything(_) => None,
+        Plan::Selected(picked) => Some(picked.into_keys().collect()),
+    }
+}
+
 /// The text that `scripts/check-integration.sh` reads.
 fn text(plan: &Plan) -> String {
     let mut out = String::new();
@@ -277,7 +286,7 @@ pub fn range_plan(crates: &Path, files: &Path) -> Result<String, String> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::check_plan::parse_crates;
     use crate::check_plan::tests::{named, product, root, strings, tracked};
@@ -286,7 +295,7 @@ mod tests {
     use std::process::Command;
 
     /// The crates of this repository, from the query that both scripts use.
-    fn crates() -> Crates {
+    pub(crate) fn crates() -> Crates {
         let out = Command::new("bash")
             .args([
                 "-c",
