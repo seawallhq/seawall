@@ -171,6 +171,7 @@ The step `feature-leak` of [scripts/check.sh](../../scripts/check.sh) fails when
     `Table::start_approve` and `Table::start_decline` check and move a pending plan under one lock, so only one of the two gets it.
     `call` sends every request to the executor, with one deadline for the connect, the write and the read together.
     A `confirm` or `reverse` waits inside that deadline while the backlog of the executor's socket is full.
+    It names the kind of the fix, and an `ok` without the same kind leaves the plan `unknown` with `kind_mismatch`.
     An `apply` does not wait.
     `Table::start_settle` gives a `fix_settle` the `unknown` plans of its target, and keeps the wait before the next attempt.
     `approve` settles a plan whose `apply` failed or gave no answer, through the steps of `src/recover.rs`, before it writes the outcome.

@@ -279,10 +279,15 @@ The helper has six modes:
     The services of the SSH fix and the firewall fix still wait for their locks before they read it, at most 60 seconds.
     The gateway asks for it after an `apply` that failed or gave no answer ("Processes on the tool's machine", `fix_approve`), and at its start ("Record", "Unfinished actions").
     It is a form of `apply`, not a mode of its own, so the socket of its step type takes it too.
-*   `confirm <plan id>`: cancels the scheduled reverse.
+*   `confirm [<kind>] <plan id>`: cancels the scheduled reverse.
+    `<kind>` is `ssh`, `account` or `firewall`, the kind of the fix.
+    The number of words decides, because a plan id can also be `ssh`.
+    A direct call of root can leave the kind out, and the helper then looks in each kind.
+    A call through the way in must have it.
     The saved state stays, so that a later `reverse` can restore it.
     For the firewall step, it first writes the table file that a boot loads, as the paragraphs on that step below say.
-*   `reverse <plan id>`: restores the saved state for that plan and removes it.
+*   `reverse [<kind>] <plan id>`: restores the saved state for that plan and removes it.
+    The kind has the rule of `confirm`.
 *   `load-tables`: loads the table files of the confirmed firewall steps, with a few new tries when `nft` does not load one.
     It exits 1 when a table is not loaded, with one line that names each such table, its port and the reason.
     Only root runs it, through `seawall-firewall.service` and the drop-in `seawall.conf` of `nftables.service`.
@@ -303,9 +308,12 @@ systemd starts `seawall-helper serve <service>` for each connection, which check
 The service of the account fix runs as root, the one of the SSH fix as root with fewer rights, the one of the firewall fix as `seawall-fix-firewall`, and the check service as `seawall-check`.
 
 *   `inspect` goes to `check.sock`, and `apply` and `apply cancel` to the socket of the kind of their step.
-    `confirm` and `reverse` go to the kind that has the name of the plan, and to `fix-account.sock` for a plan with no name, because only that service sees the saved states of every kind.
-    Each fix service accepts these two words, but only the service of the account fix finds the plans of every kind.
-    The other two answer `no applied step` for a plan of another kind.
+    `confirm <kind> <plan id>` and `reverse <kind> <plan id>` go to the socket of the kind that they name.
+    The gateway takes this kind from the step of its plan, and nothing on the target chooses the service.
+    So a service that somebody took over gets no call of another kind, whatever names it leaves in `/var/lib/seawall-pending`.
+    Each fix service runs these two words for its own kind only.
+    `ask` and the service refuse a call that names no kind, with exit 64 and `<mode> needs the kind of the fix: update every part of Seawall to one version`.
+    They check this last, so each other refusal has the reason of a direct call.
 *   `ask` answers `inspect helper_checksum` itself, because the executor reads it as `seawall-write`, which cannot open `check.sock`.
 *   The service greets first.
     With no greeting, `ask` sends nothing and exits 1.
@@ -464,10 +472,8 @@ seawall-undo-firewall@<plan id>.timer -> seawall-undo-firewall@<plan id>.service
 *   `CAP_NET_ADMIN` also covers the addresses, the routes and the keys of WireGuard.
     The service shares the network, so an abstract socket of root stays in reach.
     The service holds the two locks while it runs, at most 5 minutes for a fix, and no other fix is confirmed or undone in that time.
-    `confirm`, `reverse` and the fact `nonce` do not name the kind of the plan.
-    A name in the folder of the firewall names sends the late `confirm` of an SSH or account fix that the timer has undone to this service.
-    When the process that answers this call is taken over itself, the answer can be false.
-    Only a `confirm` that names its kind can close that.
+    The service gets only the `confirm` and the `reverse` of firewall fixes ("The way in").
+    So it cannot give a false answer for a fix of another kind.
     [docs/threat-model.md](../threat-model.md) lists what stays.
 
 **The services of the reads.** The part that parses the files of a target has no right of root.
@@ -590,13 +596,15 @@ Each kind also has its own folder `signed/` of nonces, and no step touches the f
 So a fault in the code of one kind cannot change what another kind puts back.
 The split alone does not limit a helper that somebody took over.
 The units of the SSH fix and the firewall fix do ("The service of the SSH fix", "The service of the firewall fix"), and the SSH fix and the account fix stay as strong as root.
-`confirm` and `reverse` find a plan by its id alone, so `apply` exits 3 for a plan id that has a saved state in another kind.
+A direct `confirm` or `reverse` of root can find a plan by its id alone, so `apply` exits 3 for a plan id that has a saved state in another kind.
 The services of the SSH fix and the firewall fix do not see the saved states of the other kinds, so they look at their names.
 `apply` of an SSH or account fix does not look at the kind `firewall`, whose folders belong to another account.
-`confirm` and `reverse` get no kind and look in each folder.
-They refuse a saved state whose step has another kind than its folder, with exit 2.
-Beside a saved state of the kind `ssh` or `account`, one of the kind `firewall` with the same plan id does not count, and it stays.
-Alone, it counts for `confirm` only when its file `block` passes the checks of a signed plan, without the clock and the guard delay.
+`confirm` and `reverse` with a kind look only in the folder of that kind, also in the service of the account fix, which sees every folder.
+They stop only the timer of that kind, and a saved state of another kind with the same plan id keeps its state and its timer.
+With no kind, they look in each folder.
+Both forms refuse a saved state whose step has another kind than its folder, with exit 2.
+With no kind, beside a saved state of the kind `ssh` or `account`, one of the kind `firewall` with the same plan id does not count, and it stays.
+Alone, or in a call that names the kind `firewall`, it counts for `confirm` only when its file `block` passes the checks of a signed plan, without the clock and the guard delay.
 Otherwise `confirm` exits 1 with `no applied step for <plan id>` and the reason, and changes nothing.
 So `confirm` of a firewall fix fails after a person removed the approver's key from the target, added the line `hardware-keys-only` for a plan that a key file signed, or made new host keys.
 A timer that is loaded then undoes the fix.
@@ -605,7 +613,7 @@ The reason says when systemd shows no loaded timer, and when the plan has the ma
 The exit code stays 1 with that marker, because the account of the firewall fix can make it up.
 `reverse` and `undo` need no block, because a revoked key must not stop an undo.
 Only a fault or a person can put one plan id in the other two kinds.
-`confirm` then exits 2 and leaves the timer armed, and `reverse` handles each kind on its own and gives every reason.
+With no kind, `confirm` then exits 2 and leaves the timer armed, and `reverse` handles each kind on its own and gives every reason.
 Its exit code is then the highest one, and 2 when it reversed one kind and failed in another, because the target is no longer as before.
 
 The folder `/var/lib/seawall-pending/<kind>/` holds an empty file for each saved state, with the plan id as its name.
@@ -613,7 +621,7 @@ The fact `pending` merges these names with the timers, so it needs no access to 
 The folders have mode 0755 and hold no secret, because the timers show the plan ids to every account.
 `apply` puts the name on the disk before the saved state gets its place, and `reverse` removes the name after the saved state.
 So a run that is cut off can leave a name with no saved state, and never a saved state with no name.
-Such a name only keeps the plan open: `reverse` clears it and still exits 1 with `no applied step for <plan id>`, and an `apply` of the plan id accepts it.
+Such a name only keeps the plan open: `reverse` clears it, in the named kind only when the call names one, and still exits 1 with `no applied step for <plan id>`, and an `apply` of the plan id accepts it.
 
 The target never says that nothing is applied while a change can still be applied.
 A missing folder can mean a file system that is not mounted, so no mode takes it as a proof that a saved state is gone:
@@ -726,7 +734,7 @@ With a guard delay, `confirm` writes both, and without one, `apply` writes them 
     A timer that still runs then removes both in its reverse.
     A mark with another text, or one that cannot be read, counts the same for `confirm`.
     `load-tables` and `load-ruleset` load a table whose mark is `confirmed` or `stopping-timer`.
-    They leave the table out when the mark is missing, has another text, is a link, can be written by another account than root or cannot be read.
+    They leave the table out when the mark is missing, has another text, is a link, can be written by an account other than root and `seawall-fix-firewall`, or cannot be read.
     The mark is beside the file and not in the saved state, because `/var` can be mounted after the network starts, or not at all.
     A target whose saved state is gone keeps its confirmed rules, and `reverse` exits 1 there.
     When a file cannot be removed, or the table folder does not open as a real folder, the reason names the file or the folder, and a later `confirm` or `reverse` clears both.
@@ -990,8 +998,9 @@ The other built-in checks are in [check_library_catalogue.md](check_library_cata
         A request line must arrive within 60 seconds of the connect or of the previous response, and a response must be taken within 60 seconds.
         It serves at most 8 connections at once.
         A connection over the limit gets `{"ok":false,"error":"busy","detail":null}`, and the connection closes before a request is read.
-    *   Requests: `{"op":"apply","target":<name>,"plan_id":<id>,"step":<step type>,"params":[<word>...],"guard_delay":<seconds or null>,"block":<plan block>,"signature":<armored SSHSIG>}`, `{"op":"confirm","target":<name>,"plan_id":<id>}` and `{"op":"reverse","target":<name>,"plan_id":<id>}`.
-        They become the helper commands `apply <step> <params...> <plan id> [<guard delay>]`, `confirm <plan id>` and `reverse <plan id>`.
+    *   Requests: `{"op":"apply","target":<name>,"plan_id":<id>,"step":<step type>,"params":[<word>...],"guard_delay":<seconds or null>,"block":<plan block>,"signature":<armored SSHSIG>}`, `{"op":"confirm","target":<name>,"plan_id":<id>,"kind":<kind>}` and `{"op":"reverse","target":<name>,"plan_id":<id>,"kind":<kind>}`.
+        `<kind>` is `ssh`, `account` or `firewall`, the kind of the plan's step.
+        They become the helper commands `apply <step> <params...> <plan id> [<guard delay>]`, `confirm <kind> <plan id>` and `reverse <kind> <plan id>`.
         `cancel` has the fields of `apply` and becomes `apply cancel <step> <params...> <plan id> [<guard delay>]`.
         The executor writes the block and the signature of `apply` and `cancel` to the helper's standard input, which checks them, and refuses either without them, or with more than 8192 bytes of them, as `malformed_request`.
         Before it connects, the executor checks the words with the forms of `crates/protocol`, the ones the helper uses, so no word can split or carry a shell character: the plan id `^[A-Za-z_][A-Za-z0-9_-]{0,63}$`, a guard delay a JSON integer from 30 to 3600, and for `params` the words of each step type: none for `ssh_disable_password_login`, for `account_lock` an account of the helper's account list that is not `root`, `seawall-read` or `seawall-write`, and for `firewall_restrict_port` a port from 1 to 65535 and the full allowed-address form of "Check files".
@@ -1008,7 +1017,7 @@ The other built-in checks are in [check_library_catalogue.md](check_library_cata
         A gate that fails runs no mode.
         The mode command then has 90 seconds: the helper's 60-second lock wait plus the 30 seconds of a call.
         The session's inactivity timeout covers those 90 seconds.
-    *   Reasons, in this order: `line_too_long`, `malformed_request` (not a JSON object or `op` not a string), `unknown_operation`, `malformed_request` (a missing field or a field of the wrong form), `scope_file_invalid`, `not_in_scope`, then the gate's `write_key_invalid`, `unreachable`, `host_key_mismatch`, `auth_refused`, `helper_checksum_mismatch`, `cannot_read`, `helper_refused` and `helper_failed`, then the mode's.
+    *   Reasons, in this order: `line_too_long`, `malformed_request` (not a JSON object or `op` not a string), `unknown_operation`, `malformed_request` (a missing field or a field of the wrong form), `kind_missing` (a `confirm` or a `reverse` with no field `kind`), `scope_file_invalid`, `not_in_scope`, then the gate's `write_key_invalid`, `unreachable`, `host_key_mismatch`, `auth_refused`, `helper_checksum_mismatch`, `cannot_read`, `helper_refused` and `helper_failed`, then the mode's.
         A mode exit 1 is `mode_failed` (the target is as before), 2 is `mode_failed_changed` (the target can be changed and the saved state stays), 3 is `plan_in_use` (another run of the helper holds the plan id or its nonce, so that run can change the target) and 64 is `helper_refused`.
         A failure before the mode command starts is `unreachable`, or `auth_refused` when the target refuses the sign-in.
         A target that refuses, resets or closes each connection before it shows its host key gives it at once for `apply` and `cancel`, and when the 30 seconds of the gate end for `confirm` and `reverse`.
@@ -1016,6 +1025,7 @@ The other built-in checks are in [check_library_catalogue.md](check_library_cata
         Once the mode command has started, every other result is `no_result`: another exit status, no exit status, output over 64 KiB, a lost channel or connection, or the timeout.
         The target can then have changed.
     *   Responses: `{"ok":true,"error":null,"detail":null,"op":<op>,"target":<name>,"plan_id":<id>,"host_key":<SHA-256 fingerprint>,"helper_checksum":<sum>}`, or `{"ok":false,"error":<reason>,"detail":<text or null>}` with `host_key` and `helper_checksum` when the gate learned them.
+        The `ok` of a `confirm` and of a `reverse` also has `"kind":<kind>`, the kind of the command that ran.
         For `host_key_mismatch`, `detail` holds the pinned and the offered fingerprints.
     *   The executor writes no record line: the gateway is the only writer of the record.
         It logs one line for each request to standard error, with no key material.
@@ -1377,6 +1387,17 @@ The other built-in checks are in [check_library_catalogue.md](check_library_cata
         The connect is tried once, and the gateway does not settle the plan again by itself: `fix_reverse`, `fix_settle` or a later start does.
         The plan stays running and its target busy meanwhile, with no lock of the plan table held.
     *   State map of an executor response: `ok` gives `applied` or `reversed`.
+        An `ok` to a `confirm` or a `reverse` counts only when its `kind` is the kind of the plan.
+        In place of any other `ok`, the gateway writes `{"ok":false,"error":"kind_mismatch","detail":"<text>"}`, and the plan is `unknown`.
+        So a `confirm` or a `reverse` ends as `applied` or `reversed` only when the gateway, the executor and the helper are of one version:
+        *   An executor of a version without `kind` runs the call, and its `ok` names no kind.
+            The gateway writes `kind_mismatch`.
+            After a `confirm`, the fix stays and its timer is stopped, and after a `reverse`, the fix is undone.
+        *   A gateway of a version without `kind` gets `kind_missing` from the executor, which does not connect to the target.
+            An armed timer still undoes the fix, and a fix with no timer stays.
+        *   A helper of another version gives `helper_checksum_mismatch`, and no mode runs.
+        *   After `kind_mismatch` and `kind_missing`, the person updates the parts to one version and then runs `fix_reverse`.
+            When it changes nothing, the plan stays `unknown`, and `fix_settle` or a start of the gateway ends it.
         No connection to the executor socket, a refusal before the mode (`busy` included), `mode_failed` and `helper_refused` mean that the target is as before the request.
         They give `failed`, except that an apply that the executor answered so is `failed` or `unknown` as its settlement finds.
         A lost connection or a timeout after the request was sent, and a response of another form give `unknown` for `confirm` and `reverse`, and the result of the settlement for `apply`.
@@ -2319,6 +2340,7 @@ Crate order, each depending only on those before it: `evidence`.
 *   `crates/executor/tests/executor_tests.rs` (Create): runs `seawall-executord` in a temporary folder with a test SSH server on `127.0.0.1` that accepts only `seawall-write`.
     Cases: connection from another user refused, the socket mode 0666, unknown operation refused, a malformed request, a line over 64 KiB, a target not in scope, a missing scope file, a missing write key and an unknown `--gateway-user`.
     `apply` (each step type, with and without a guard delay), `confirm` and `reverse` run the gate command and then the exact mode command.
+    The mode command and the `ok` of `confirm` and `reverse` name the kind of the request.
     After two reset connections, `confirm` and `reverse` still answer `ok` and run each command once.
     An `apply` whose connection is reset connects once, gives `unreachable` and runs no command.
     A `confirm` with no exit status after two resets names the attempts to connect in its `detail`.

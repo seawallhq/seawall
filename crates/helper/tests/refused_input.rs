@@ -10,6 +10,7 @@ use common::facts;
 use helper::signature::REASONS;
 use helper::{BatchEntry, Command, Refusal, check_step, parse_args, parse_batch, read_batch};
 use protocol::facts::Fact;
+use protocol::kind::Kind;
 use protocol::steps::{IMPLEMENTED_STEPS, StepType};
 
 #[test]
@@ -150,15 +151,17 @@ fn an_accepted_write_call_keeps_its_words() {
         })
     );
     assert_eq!(
-        parse_args(&["confirm", "_p1"]),
+        parse_args(&["confirm", "ssh", "_p1"]),
         Ok(Command::Confirm {
+            kind: Some(Kind::Ssh),
             plan_id: "_p1".to_string()
         })
     );
     assert_eq!(
-        parse_args(&["reverse", "z9"]),
+        parse_args(&["reverse", "ssh"]),
         Ok(Command::Reverse {
-            plan_id: "z9".to_string()
+            kind: None,
+            plan_id: "ssh".to_string()
         })
     );
 }

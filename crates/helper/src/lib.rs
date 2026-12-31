@@ -24,6 +24,8 @@ use protocol::facts::Fact;
 use protocol::steps::StepType;
 use protocol::tables::{ACCOUNTS, NEVER_LOCKED};
 
+pub use protocol::kind;
+
 use crate::kind::Kind;
 
 #[cfg(target_os = "linux")]
@@ -36,7 +38,6 @@ pub mod filter;
 pub mod fsops;
 #[cfg(target_os = "linux")]
 pub mod inspect;
-pub mod kind;
 #[cfg(target_os = "linux")]
 mod mounts;
 #[cfg(target_os = "linux")]
@@ -117,13 +118,17 @@ pub enum Command {
     /// `inspect batch`: the facts come on standard input, read by [`read_batch`] and checked by
     /// [`parse_batch`].
     InspectBatch,
-    /// `confirm <plan id>`
+    /// `confirm [<kind>] <plan id>`
     Confirm {
+        /// The kind of the fix. `None` is a direct call that looks in every kind.
+        kind: Option<Kind>,
         /// The plan id.
         plan_id: String,
     },
-    /// `reverse <plan id>`
+    /// `reverse [<kind>] <plan id>`
     Reverse {
+        /// The kind of the fix. `None` is a direct call that looks in every kind.
+        kind: Option<Kind>,
         /// The plan id.
         plan_id: String,
     },
@@ -185,12 +190,14 @@ pub fn parse_args(words: &[&str]) -> Result<Command, Refusal> {
     match mode {
         "inspect" => parse_inspect(rest),
         "apply" => parse_apply(rest),
-        "confirm" => Ok(Command::Confirm {
-            plan_id: one_plan_id(mode, rest)?,
-        }),
-        "reverse" => Ok(Command::Reverse {
-            plan_id: one_plan_id(mode, rest)?,
-        }),
+        "confirm" => {
+            let (kind, plan_id) = kind_and_plan_id(mode, rest)?;
+            Ok(Command::Confirm { kind, plan_id })
+        }
+        "reverse" => {
+            let (kind, plan_id) = kind_and_plan_id(mode, rest)?;
+            Ok(Command::Reverse { kind, plan_id })
+        }
         "undo" => match rest {
             ["ssh", rest @ ..] => Ok(Command::Undo {
                 kind: Kind::Ssh,
@@ -399,6 +406,25 @@ fn apply_words(words: &[&str]) -> Result<ApplyWords, Refusal> {
         plan_id.to_string(),
         delay,
     ))
+}
+
+/// The words of `confirm` and `reverse`. A plan id can be the word `ssh`, so the number of the words says
+/// whether the first one is a kind.
+fn kind_and_plan_id(mode: &str, words: &[&str]) -> Result<(Option<Kind>, String), Refusal> {
+    let (kind, plan_id) = match words {
+        [_] => (None, words),
+        [name, plan_id @ ..] if plan_id.len() == 1 => {
+            let kind = Kind::from_name(name)
+                .ok_or_else(|| Refusal::new("the kind of fix is not ssh, account or firewall"))?;
+            (Some(kind), plan_id)
+        }
+        _ => {
+            return Err(Refusal(format!(
+                "{mode} takes a kind of fix and one plan id"
+            )));
+        }
+    };
+    Ok((kind, one_plan_id(mode, plan_id)?))
 }
 
 /// The one plan id of `confirm`, `reverse` and `undo`: the shell's `write_mode_plan` checks.

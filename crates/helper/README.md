@@ -451,7 +451,7 @@ The plan id `signed` names the nonce folder of each kind, so the write modes ref
 
 What each step type changes and how the helper undoes it is a recipe in [crates/protocol](../protocol/README.md), and `src/runner.rs` carries it out.
 The state of each kind of fix is separate.
-`<kind>` below is `ssh`, `account` or `firewall`, from `Kind` in `src/kind.rs`:
+`<kind>` below is `ssh`, `account` or `firewall`, from `Kind` in [crates/protocol](../protocol/README.md):
 
 | Path | Mode | Holds |
 | --- | --- | --- |
@@ -483,13 +483,14 @@ The helper does not read, move or report the state that an earlier version left 
     A folder or a file that root makes in a folder of the account `seawall-fix-firewall` gets this owner.
     It repairs the mode of a folder with the right owner: this account for the kind `firewall`, root for the others.
     It refuses a folder of another owner, a link and a path that is not a folder.
-*   `confirm` and `reverse` look for the plan id in each kind.
+*   `confirm` and `reverse` with a kind look for the plan id in that kind only.
     A saved state whose step has another kind than its folder gives exit 2.
-    A saved state of the kind `firewall` does not count beside one of another kind with the same plan id.
+*   Only a direct call can leave the kind out, and `confirm` and `reverse` then look in each kind.
+    A saved state of the kind `firewall` does not count there beside one of another kind with the same plan id.
     With a plan id in the other two kinds, `confirm` exits 2 and leaves the timer armed.
     `reverse` then handles each kind on its own, and gives the highest exit code and every reason.
     When it reversed one kind and failed in another, it exits 2, because the target is no longer as before.
-    For each kind, it restores the state first, then stops the timer and the service, and removes the saved state last.
+*   For each kind, `reverse` restores the state first, then stops the timer and the service, and removes the saved state last.
     So a run that is cut in the restore still has the timer of its plan.
 *   Both lock files are opened for reading, so that a run with fewer rights can take them.
     That open also works on a read-only file system, so `is_read_only` of `src/fsops.rs` asks `fstatvfs` about the folder that a mode must change.
@@ -679,8 +680,6 @@ So `nft -f` on the file itself replaces the table in one transaction.
     Its unit tests use the same fake machine.
 *   [src/signature.rs](src/signature.rs): the checks of a signed plan behind the `SigEnv` trait, which build on every host, and on Linux the nonce store.
     Its unit tests sign blocks with keys made from a fixed seed.
-*   [src/kind.rs](src/kind.rs): the three kinds of fix, the folder name of each and the kind of each step type.
-    It builds on every host.
 *   [src/mounts.rs](src/mounts.rs): the mounts that the helper sees, from the text of `/proc/self/mountinfo`.
     The SSH fix looks there for a folder that takes writes.
     With the same list, it finds out whether it can see the files that an `Include` line names.

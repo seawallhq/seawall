@@ -1,6 +1,6 @@
 #!/bin/sh
 # Kills the service of a call that runs. It holds the lock of the helper, so that the call of the plan
-# id $1 waits. A plan that no folder names goes to the service of the account fixes. It prints the time limit of the service, the exit code of the front and what the front
+# id $1 waits. The call names the account kind. It prints the time limit of the service, the exit code of the front and what the front
 # said. The agent runs it as root, and its end frees the lock.
 set -eu
 plan=$1
@@ -10,9 +10,9 @@ exec 9>>/var/lib/seawall-target/.lock
 flock -w 20 9
 said=$(mktemp)
 trap 'rm -f "$said"' EXIT
-runuser -u seawall-write -- /usr/local/sbin/seawall-helper ask reverse "$plan" >"$said" 2>&1 9>&- &
+runuser -u seawall-write -- /usr/local/sbin/seawall-helper ask reverse account "$plan" >"$said" 2>&1 9>&- &
 front=$!
-line="call fix-account uid=$(id -u seawall-write) reverse $plan"
+line="call fix-account uid=$(id -u seawall-write) reverse account $plan"
 i=0
 until journalctl -q -o cat -u 'seawall-fix-account@*' 2>/dev/null | grep -xF "$line" >/dev/null; do
   i=$((i + 1))

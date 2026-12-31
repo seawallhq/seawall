@@ -224,9 +224,8 @@ impl Service {
         })
     }
 
-    /// Whether the service runs the command. A fix service applies only its own kind. It confirms and
-    /// reverses each plan whose saved state it sees. The service of the account fix sees every kind, and
-    /// the other two only their own.
+    /// Whether the service runs the command. A fix service runs only the calls of its own kind, also the
+    /// one of the account fix, which can read the folders of every kind.
     fn serves(self, command: &Command) -> bool {
         match (self, command) {
             (Self::Check, Command::Inspect { .. } | Command::InspectBatch) => true,
@@ -234,26 +233,27 @@ impl Service {
             (Self::Fix(kind), Command::Apply { step, .. } | Command::Cancel { step, .. }) => {
                 Kind::of(*step) == Some(kind)
             }
-            (Self::Fix(_), Command::Confirm { .. } | Command::Reverse { .. }) => true,
+            (Self::Fix(own), Command::Confirm { kind, .. } | Command::Reverse { kind, .. }) => {
+                *kind == Some(own)
+            }
             _ => false,
         }
     }
 
-    /// The service that a front asks. For `confirm` and `reverse`, the names of the waiting plans in
-    /// `pending` tell the kind. A plan with no name goes to the service of the account fix, the only one
-    /// that sees the saved states of every kind, so a plan whose name is lost is still undone.
-    fn of(command: &Command, pending: &Path) -> Self {
+    /// The service that a front asks. For `confirm` and `reverse`, the call names the kind, and
+    /// [`parse_call`] refused one that does not. Nothing on the target decides it: the accounts of the fix
+    /// services can write the names of the waiting plans.
+    fn of(command: &Command) -> Self {
         match command {
             Command::Apply { step, .. } | Command::Cancel { step, .. } => {
                 Self::Fix(Kind::of(*step).unwrap_or(Kind::Ssh))
             }
-            Command::Confirm { plan_id } | Command::Reverse { plan_id } => {
-                let named = |kind: &Kind| {
-                    let name = pending.join(kind.folder()).join(plan_id);
-                    name.symlink_metadata().is_ok()
-                };
-                Self::Fix(Kind::ALL.into_iter().find(named).unwrap_or(Kind::Account))
+            Command::Confirm {
+                kind: Some(kind), ..
             }
+            | Command::Reverse {
+                kind: Some(kind), ..
+            } => Self::Fix(*kind),
             _ => Self::Check,
         }
     }
@@ -369,11 +369,21 @@ fn guard_call(kind: Kind, words: &[&str]) -> Option<Guarded> {
     Some(Guarded::Call(call))
 }
 
-/// The checks of [`parse_args`], without the modes that only the units of a target call.
+/// The checks of [`parse_args`], without the modes that only the units of a target call. A `confirm` or a
+/// `reverse` needs its kind here. That check is the last one, so every other reason is the one of a
+/// direct call.
 fn parse_call(words: &[&str]) -> Result<Command, Refusal> {
-    match words.first() {
-        Some(&("load-tables" | "load-ruleset" | "undo")) => Err(Refusal::new("unknown mode")),
-        _ => parse_args(words),
+    let mode = words.first().copied().unwrap_or_default();
+    if matches!(mode, "load-tables" | "load-ruleset" | "undo") {
+        return Err(Refusal::new("unknown mode"));
+    }
+    match parse_args(words)? {
+        Command::Confirm { kind: None, .. } | Command::Reverse { kind: None, .. } => {
+            Err(Refusal(format!(
+                "{mode} needs the kind of the fix: update every part of Seawall to one version"
+            )))
+        }
+        command => Ok(command),
     }
 }
 
@@ -410,8 +420,6 @@ impl Read for Until<'_> {
 pub struct Front<'a> {
     /// The folder of the sockets, [`SOCKET_DIR`].
     pub sockets: &'a Path,
-    /// The folder of the names of the waiting plans.
-    pub pending: &'a Path,
     /// [`HELLO_WAIT`].
     pub hello: Duration,
     /// [`ANSWER_WAIT`].
@@ -462,7 +470,7 @@ pub fn ask(
         Ok(input) => input,
         Err(Refusal(reason)) => return fail(err, EXIT_REFUSED, &reason),
     };
-    let service = Service::of(&command, front.pending);
+    let service = Service::of(&command);
     let socket = front.sockets.join(format!("{}.sock", service.name()));
     let stream = match greeted(&socket, front.hello) {
         Ok(stream) => stream,
@@ -829,7 +837,7 @@ mod tests {
     const LONG: Duration = Duration::from_secs(60);
     const PLAN: [&str; 4] = ["apply", "ssh_disable_password_login", "p1", "300"];
 
-    /// A target in a temporary folder: its sockets and the names of its waiting plans.
+    /// The sockets of a target in a temporary folder.
     struct Place(PathBuf);
 
     impl Place {
@@ -845,7 +853,6 @@ mod tests {
         fn ask(&self, words: &[&str], input: &[u8], hello: Duration) -> (i32, String, String) {
             let front = Front {
                 sockets: &self.0,
-                pending: &self.0.join("pending"),
                 hello,
                 answer: LONG,
             };
@@ -908,7 +915,7 @@ mod tests {
         for (bytes, code) in [(whole, 0), (out, EXIT_UNKNOWN), (Vec::new(), EXIT_UNKNOWN)] {
             for words in [&["inspect", "pending"][..], &PLAN] {
                 let place = Place::new();
-                let service = Service::of(&parse_args(words).unwrap(), &place.0);
+                let service = Service::of(&parse_args(words).unwrap());
                 let end = place.listen(service, answering(bytes.clone()));
                 let (got, _, err) = place.ask(words, b"plan", LONG);
                 end.join().unwrap();
@@ -938,17 +945,13 @@ mod tests {
         assert!(err.contains("check.sock: no answer in"), "{err}");
     }
 
-    /// The fault: a call goes to the socket of another kind, or the gate of the executor needs a
-    /// socket that its account cannot open. No socket is there, so the reason names the one tried.
+    /// The fault: a call goes to the socket of another kind, such as a late `confirm` of an SSH fix that a
+    /// name on the target sends to the firewall fix. Or the gate of the executor needs a socket that its
+    /// account cannot open. No socket is there, so the reason names the one tried.
     #[test]
     fn each_call_has_its_socket() {
         let place = Place::new();
-        for (kind, plan) in [("account", "p2"), ("firewall", "p3")] {
-            let dir = place.0.join("pending").join(kind);
-            std::fs::create_dir_all(&dir).unwrap();
-            std::fs::write(dir.join(plan), "").unwrap();
-        }
-        let cases: [(&str, Result<&str, &str>); 23] = [
+        let cases: [(&str, Result<&str, &str>); 24] = [
             ("inspect pending", Ok("check")),
             ("inspect batch", Ok("check")),
             ("inspect approver_keys", Ok("check")),
@@ -958,11 +961,22 @@ mod tests {
                 "apply cancel firewall_restrict_port 22 10.0.0.1 p3",
                 Ok("fix-firewall"),
             ),
-            ("confirm p2", Ok("fix-account")),
-            ("reverse p3", Ok("fix-firewall")),
-            // No kind has this name. The other two services see their own kind only.
-            ("reverse p4", Ok("fix-account")),
-            ("confirm p4", Ok("fix-account")),
+            ("confirm ssh p2", Ok("fix-ssh")),
+            ("reverse account p3", Ok("fix-account")),
+            ("confirm firewall p4", Ok("fix-firewall")),
+            // An executor of an earlier version.
+            (
+                "confirm p3",
+                Err(
+                    "confirm needs the kind of the fix: update every part of Seawall to one version",
+                ),
+            ),
+            (
+                "reverse p3",
+                Err(
+                    "reverse needs the kind of the fix: update every part of Seawall to one version",
+                ),
+            ),
             (
                 "inspect helper_checksum extra",
                 Err("helper_checksum takes no argument"),
@@ -1162,9 +1176,8 @@ mod tests {
             ssh_guard,
             guard,
         ] = Service::ALL;
-        let fixes = [ssh, account, firewall];
         let guards = [ssh_guard, guard];
-        let cases: [(&str, &[Service]); 45] = [
+        let cases: [(&str, &[Service]); 49] = [
             ("inspect pending", &[check, root]),
             ("inspect listening 22", &[check]),
             ("inspect batch", &[check]),
@@ -1185,8 +1198,13 @@ mod tests {
             ("apply ssh_disable_password_login p1", &[ssh]),
             ("apply cancel account_lock admin p1", &[account]),
             ("apply firewall_restrict_port 22 10.0.0.1 p1", &[firewall]),
-            ("confirm p1", &fixes),
-            ("reverse p1", &fixes),
+            ("confirm ssh p1", &[ssh]),
+            ("confirm account p1", &[account]),
+            ("reverse account p1", &[account]),
+            ("reverse firewall p1", &[firewall]),
+            // A client that leaves out the front and the kind.
+            ("confirm p1", &[]),
+            ("reverse p1", &[]),
             ("load-tables", &[]),
             ("load-ruleset none", &[]),
             ("undo firewall p1", &[]),

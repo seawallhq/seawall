@@ -650,7 +650,7 @@ An SSH key of Seawall reaches the sockets of its account and nothing else. The f
 | `guard-ssh.sock` | Root | `seawall-guard-ssh@.service` | The calls of systemd for the undo timer of an SSH fix, and a reload of the SSH server |
 | `guard-firewall.sock` | `seawall-fix-firewall` and root | `seawall-guard-firewall@.service` | The calls of systemd that a firewall fix and its undo need |
 
-Each of the three fix sockets also takes `confirm` and `reverse`. `ask` picks the socket of the kind that has the name of the plan in `/var/lib/seawall-pending`. For a plan with no name, it picks `fix-account.sock`. Only that service sees the saved states of every kind.
+Each of the three fix sockets also takes `confirm` and `reverse`. The call names the kind of the fix, `ssh`, `account` or `firewall`, and `ask` picks the socket of that kind. Each service runs only the calls of its own kind.
 
 `ask inspect helper_checksum` uses no socket, because every account can read the helper file. So `seawall-write` gets this fact too, which the executor reads before each mode.
 
@@ -794,7 +794,6 @@ These rights stay:
 *   They can hold the two locks of the helper while the service runs, at most 5 minutes for a fix. No other fix can then be confirmed or undone, and no table is loaded. A fix that waits for its `confirm` is undone when the lock is free.
 *   They can put names into `/var/lib/seawall-pending/firewall`, so `pending` can list a plan that is not there. With a false saved state, they can make a firewall `apply` with that plan id fail.
 *   They can make the facts `pending` and `nonce` fail for every kind of fix. A plan whose `apply` got no answer then stays open until you repair the folder.
-*   They can make a late `confirm` look right in one case. This needs an SSH or account fix that its timer has already undone, and the name of its plan in `/var/lib/seawall-pending/firewall`. The `confirm` then goes to the service of the firewall fix. When they control the process that answers it, it can exit 0, and Seawall shows the fix as applied. The server itself is not changed, and the next check shows the finding again. A false saved state alone gives exit 1.
 *   They can fill the file system that holds the three folders.
 *   It can read `/usr`, except `/usr/local`. Do not put a secret there.
 
@@ -893,7 +892,7 @@ journalctl -u 'seawall-check@*' -u 'seawall-files@*' -u 'seawall-check-root@*' -
 ```
 
 ```text
-call fix-ssh uid=997 confirm p1
+call fix-ssh uid=997 confirm ssh p1
 exit fix-ssh uid=997 0
 ```
 
@@ -910,7 +909,10 @@ We made these calls over SSH with the key of each account, on Debian 13 in a con
 | Call | Result |
 | --- | --- |
 | `inspect pending` as `seawall-write` | `seawall-helper: cannot reach /run/seawall-target/check.sock: Permission denied (os error 13)`, exit 1 |
-| `confirm` or `reverse` and `id` as `seawall-read` | The same for `fix-account.sock`, exit 1 |
+| `confirm ssh id`, `confirm account id` or `reverse firewall id` as `seawall-read` | The same for `fix-ssh.sock`, `fix-account.sock` and `fix-firewall.sock`, exit 1 |
+| `confirm ssh p1` or `reverse account p1` as `seawall-write`, with no such plan | `seawall-helper: no applied step for p1`, exit 1 |
+| `confirm id` as either account | `seawall-helper: confirm needs the kind of the fix: update every part of Seawall to one version`, exit 64. `reverse id` as `seawall-write` gives the same with `reverse` |
+| `confirm disk id` as `seawall-write` | `seawall-helper: the kind of fix is not ssh, account or firewall`, exit 64 |
 | `apply id` as `seawall-read` | `seawall-helper: unknown step type`, exit 64 |
 | `inspect pending; id` as `seawall-read` | `seawall-helper: unknown fact`, exit 64: the forced command splits it into the words `pending;` and `id` |
 | `$(id)` and `*` as `seawall-read` | `seawall-helper: unknown mode`, exit 64: they arrive as literal words, because of `set -f` |
@@ -1679,9 +1681,11 @@ seawall-helper apply ssh_disable_password_login <plan id> [<guard delay>]
 seawall-helper apply account_lock <name> <plan id> [<guard delay>]
 seawall-helper apply firewall_restrict_port <port> <allowed addresses> <plan id> [<guard delay>]
 seawall-helper apply cancel <step type> <the words of its apply> <plan id> [<guard delay>]
-seawall-helper confirm <plan id>
-seawall-helper reverse <plan id>
+seawall-helper confirm <kind> <plan id>
+seawall-helper reverse <kind> <plan id>
 ```
+
+`<kind>` is the kind of the fix: `ssh`, `account` or `firewall`. When root runs `confirm` or `reverse` directly, the kind can be left out. The helper then looks for the plan in each kind.
 
 The helper checks every word before it runs any command:
 
@@ -1782,7 +1786,7 @@ The mark `seawall-<plan id>.mark` in the same folder shows whether a plan is con
 | `confirmed` | Loads |
 | `stopping-timer` | Loads. A `confirm` had passed every check, and no timer guards the step after a reboot |
 | Is missing | Does not load, because no `confirm` passed its checks |
-| Holds another text, cannot be read, is a link, or can be changed by another account than root | Does not load, because it proves nothing |
+| Holds another text, cannot be read, is a link, or can be changed by an account other than root and `seawall-fix-firewall` | Does not load, because it proves nothing |
 
 `load-tables` needs nothing in `/var`. The tables also load when `/var` is not mounted yet or when `/var/lib/seawall-target` is gone.
 

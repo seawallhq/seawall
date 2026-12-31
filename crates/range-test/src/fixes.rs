@@ -9,6 +9,7 @@ use std::task::Poll;
 use std::time::Duration;
 
 use protocol::by_hand::{Kind, Part};
+use protocol::kind::Kind as FixKind;
 use protocol::plan_block::{Finding, PlanBlock};
 use protocol::recipe::checksum_of;
 use protocol::release::Family;
@@ -837,6 +838,15 @@ pub fn apply_words(block: &PlanBlock) -> String {
     words.join(" ")
 }
 
+/// The `confirm` or `reverse` command, the `mode`, of a block: the kind of its step and the plan id.
+pub fn end_words(mode: &str, block: &PlanBlock) -> String {
+    let kind = FixKind::of(block.step).map_or("none", FixKind::name);
+    format!("{mode} {kind} {}", block.plan_id)
+}
+
+/// Shows on a machine which service got the `confirm` of a kind and a plan id. Its text says how.
+pub const WHO_CONFIRMED: &str = include_str!("who_confirmed.sh");
+
 /// The script of `firewall-reload`, which runs on the machine. Its text says what it does.
 pub const RELOAD_SCRIPT: &str = include_str!("reload.py");
 
@@ -900,12 +910,12 @@ pub mod linux {
     use super::{
         BY_HAND_FILES, BY_HAND_LEFT, GUARD_DELAY, KIND_FOLDERS, LOCK, NETWORK_SERVICES,
         PERSIST_DELAY, READ_LIMIT, READ_RUNS, READ_SCRIPT, READS_PER_RUN, RELOAD_SCRIPT,
-        REVERSIBLE, ReadCounts, STAND_IN, STAND_IN_UNIT, all_of, apply_words, boot_id,
-        by_hand_answer, by_hand_blocks, calls_of_another_kind, came_before_the_network, cancel_of,
-        diagnose, ended, fact_of, first_start_drop_in, first_start_file, guard_blocks, guard_ids,
-        health_timeout, kind_blocks, line_state, lists, not_changed_since, persist_block,
-        plan_id_of, refused_with, reload_result, restricted, shown, sign_exported, so_far,
-        sorted_tables, state_paths, wait_for_timers,
+        REVERSIBLE, ReadCounts, STAND_IN, STAND_IN_UNIT, WHO_CONFIRMED, all_of, apply_words,
+        boot_id, by_hand_answer, by_hand_blocks, calls_of_another_kind, came_before_the_network,
+        cancel_of, diagnose, end_words, ended, fact_of, first_start_drop_in, first_start_file,
+        guard_blocks, guard_ids, health_timeout, kind_blocks, line_state, lists, not_changed_since,
+        persist_block, plan_id_of, refused_with, reload_result, restricted, shown, sign_exported,
+        so_far, sorted_tables, state_paths, wait_for_timers,
     };
     use crate::agent::{Agent, Exec};
     use crate::console;
@@ -916,6 +926,7 @@ pub mod linux {
     use crate::tools::{Ctx, GatewaySpec, Outcome, Record, Role, program_output};
     use crate::{
         Account, Target, check_done, check_refusal, host_key_fingerprint, plan_id, signed_input,
+        with_put_back,
     };
 
     /// How long the targets have to reverse the guarded plans by themselves.
@@ -1973,7 +1984,7 @@ pub mod linux {
             self.is_open("after a restart before the confirm").await?;
             self.no_table_file("after a restart before the confirm")
                 .await?;
-            let command = format!("confirm {plan_id}");
+            let command = format!("confirm firewall {plan_id}");
             self.at("the confirm of a table that is gone");
             let out = self.call(&command, None).await?;
             if out.exit != Some(1) {
@@ -1986,7 +1997,8 @@ pub mod linux {
             }
             self.no_table_file("after the refused confirm").await?;
             self.at("the reverse of the unconfirmed plan");
-            self.done(&format!("reverse {plan_id}"), None).await?;
+            self.done(&format!("reverse firewall {plan_id}"), None)
+                .await?;
             self.at("after the reverse of the unconfirmed plan");
             self.reader.not_pending(self.machine, &plan_id).await
         }
@@ -1998,7 +2010,7 @@ pub mod linux {
             let id = plan_id.as_str();
             self.apply(approver, id).await?;
             self.at("the confirm");
-            self.done(&format!("confirm {id}"), None).await?;
+            self.done(&format!("confirm firewall {id}"), None).await?;
             self.is_restricted(id, "after the confirm").await?;
             // So the boot unit alone loads the first table of a fresh kernel.
             let run = self
@@ -2057,7 +2069,7 @@ pub mod linux {
                 .map_err(|e| format!("{}: load-tables as seawall-write: {e}", self.machine))?;
 
             self.at("the reverse");
-            self.done(&format!("reverse {id}"), None).await?;
+            self.done(&format!("reverse firewall {id}"), None).await?;
             for when in ["after the reverse", "after the reverse and a restart"] {
                 self.is_open(when).await?;
                 self.no_table_file(when).await?;
@@ -2081,7 +2093,7 @@ pub mod linux {
         /// A confirmed rule, then the start of [`RELOAD_SCRIPT`] with its table.
         async fn start_reloads(&self, approver: &PrivateKey, id: &str) -> Result<(), String> {
             self.apply(approver, id).await?;
-            self.done(&format!("confirm {id}"), None).await?;
+            self.done(&format!("confirm firewall {id}"), None).await?;
             self.is_restricted(id, "after the confirm").await?;
             self.write(RELOAD_FILE, RELOAD_SCRIPT.as_bytes()).await?;
             let unit = format!("--unit={RELOAD_UNIT}");
@@ -2130,7 +2142,7 @@ pub mod linux {
             self.systemctl("stop", RELOAD_UNIT).await?;
             self.root("/usr/bin/rm", &[RELOAD_FILE, RELOAD_RESULT])
                 .await?;
-            self.done(&format!("reverse {id}"), None).await?;
+            self.done(&format!("reverse firewall {id}"), None).await?;
             self.is_open("after the reverse").await?;
             self.no_table_file("after the reverse").await?;
             self.reader.not_pending(self.machine, id).await
@@ -2246,18 +2258,21 @@ pub mod linux {
                     }
                 }
                 if KIND_FOLDERS[at] != "ssh" {
-                    // With no name, the call must reach the one service that sees every kind.
+                    // The call names its kind, so a lost name keeps no plan from its undo.
                     let name = format!(
                         "/var/lib/seawall-pending/{}/{}",
                         KIND_FOLDERS[at], block.plan_id
                     );
                     self.root("/usr/bin/rm", &[&name]).await?;
                 }
-                self.done(&format!("reverse {}", block.plan_id), None)
-                    .await?;
+                self.done(&end_words("reverse", block), None).await?;
                 self.reader
                     .not_pending(self.machine, &block.plan_id)
                     .await?;
+                if KIND_FOLDERS[at] != "firewall" {
+                    self.a_false_name_moves_no_call(KIND_FOLDERS[at], block)
+                        .await?;
+                }
             }
             for (r, before) in REVERSIBLE.iter().zip(&before) {
                 let now = self.reader.fact(self.machine, r.check).await?;
@@ -2272,6 +2287,40 @@ pub mod linux {
                 }
             }
             Ok(())
+        }
+
+        /// The timer has undone an SSH fix or an account fix, and a flaw in the firewall fix lists its plan
+        /// as one of its own. A late `confirm` still goes to the service of its kind, which finds nothing
+        /// to confirm. The other service would exit 1 too, so the journal shows who answered.
+        async fn a_false_name_moves_no_call(
+            &self,
+            kind: &str,
+            block: &PlanBlock,
+        ) -> Result<(), String> {
+            let plan_id = &block.plan_id;
+            let name = format!("/var/lib/seawall-pending/firewall/{plan_id}");
+            let owner = "seawall-fix-firewall";
+            let args = ["-o", owner, "-g", owner, "-m", "0600", "/dev/null", &name];
+            self.root("/usr/bin/install", &args).await?;
+            let result = async {
+                let command = end_words("confirm", block);
+                let out = self.call(&command, None).await?;
+                let said = shown(&out.stderr);
+                if out.exit != Some(1)
+                    || said != format!("seawall-helper: no applied step for {plan_id}")
+                {
+                    return Err(format!(
+                        "{}: {command:?} after the undo exited {:?}: {said:?}",
+                        self.machine, out.exit
+                    ));
+                }
+                let args = ["-c", WHO_CONFIRMED, "sh", kind, plan_id];
+                self.root("/bin/sh", &args).await.map(|_| ())
+            }
+            .await;
+            // Also after a failure, so that no later case sees the name in `pending`.
+            let removed = self.root("/usr/bin/rm", &[&name]).await.map(|_| ());
+            with_put_back(result, removed)
         }
 
         /// The files, the rules and the facts of the three fixes, each with its name. The table of the
@@ -2375,8 +2424,7 @@ pub mod linux {
                 let input = signed_input(block, approver)?;
                 self.done(&apply_words(block), Some(&input)).await?;
                 if block.guard.is_some() {
-                    self.done(&format!("confirm {}", block.plan_id), None)
-                        .await?;
+                    self.done(&end_words("confirm", block), None).await?;
                 }
             }
             let applied = self.fixed_state(id).await?;
@@ -2391,8 +2439,7 @@ pub mod linux {
             let restarted = self.fixed_state(id).await?;
             self.at("the reverse of Seawall");
             for block in &blocks {
-                self.done(&format!("reverse {}", block.plan_id), None)
-                    .await?;
+                self.done(&end_words("reverse", block), None).await?;
             }
             self.state_is(id, &before, "after the reverse of Seawall")
                 .await?;
@@ -2502,7 +2549,9 @@ pub mod linux {
     /// cancel` then uses up a block of each kind. One applied plan of each kind has its state, its
     /// nonce and its name in the folders of its kind, with the owner and mode of each. `seawall-read`,
     /// `seawall-write` and `nobody` cannot open the lock. `pending` lists each plan until its reverse,
-    /// and each fact is then as before. The record holds no line of this case.
+    /// and each fact is then as before. After the reverse of the SSH plan and of the account plan, a name
+    /// of the plan in the folder of the firewall fix changes nothing: a late `confirm` still goes to the
+    /// service of its own kind. The record holds no line of this case.
     pub async fn state_kinds(ctx: &mut Ctx) -> Result<Outcome, String> {
         let reader = Reader::new(ctx)?;
         let write_key = load_key(&ctx.run, Account::Write)?;
