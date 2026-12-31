@@ -16,7 +16,7 @@
 (* recover.rs. specs/README.md says what each part stands for and where    *)
 (* the model is coarser than the code.                                     *)
 (***************************************************************************)
-EXTENDS Naturals, FiniteSets
+EXTENDS Naturals, FiniteSets, TLC
 
 CONSTANTS
     Plans,          \* the plan ids, all of them on the one target
@@ -817,6 +817,14 @@ View == <<fact, saved, marker, timer, pc, lock, gw,
           [p \in Plans |-> IF gw[p] \in {"rev_wait", "reversing"} THEN revFrom[p] ELSE "person"],
           toolUp, uninstalled, revOk, nonce, faults, replays, rec, expired, restarts,
           [p \in Plans |-> p \in Replayed /\ given[p]]>>
+\* The plans can change places (SYMMETRY in FixFlow.Settle.cfg), so the model
+\* checker compares one state for each pair. This is right only while
+\*  - Replayed is {} or Plans. FixFlow.cfg replays p1 alone, so it has no
+\*    symmetry,
+\*  - no step and no invariant names a plan, chooses one or puts them in order,
+\*  - the config checks invariants only. A symmetry can hide the violation of a
+\*    temporal property.
+Sym == Permutations(Plans)
 
 -----------------------------------------------------------------------------
 (* Invariants *)

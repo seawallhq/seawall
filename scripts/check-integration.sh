@@ -946,7 +946,7 @@ range_args=(--run "$dir/run")
 # scripts/tests/test_check_integration.sh tests this step with a stub everystate.
 conform_hidden_record=3
 conform_hidden_fixflow=12
-conform_hidden_signedplans=1
+conform_hidden_signedplans=0
 conform() {
   local traces=$dir/traces trace plans=0 signed
   rm -rf "$traces"

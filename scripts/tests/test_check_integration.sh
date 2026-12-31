@@ -338,7 +338,7 @@ conform_calls="cargo run --locked --release -p record-trace -- $tmp/range-dir/fi
 everystate conform -config specs/Record.conform.cfg -hidden 3 -trace $traces/pa.record.jsonl specs/Record.tla in $work_root;\
 everystate conform -config specs/FixFlow.conform.cfg -hidden 12 -trace $traces/pa.fixflow.jsonl specs/FixFlow.tla in $work_root;"
 signed_convert="cargo run --locked --release -p record-trace -- --signed-plans $tmp/range-dir/signed-plans-record/signed-plans.jsonl $traces in $work_root;"
-signed_conform="everystate conform -config specs/SignedPlans.conform.cfg -hidden 1 -trace $traces/signed-plans.signedplans.jsonl specs/SignedPlans.tla in $work_root;"
+signed_conform="everystate conform -config specs/SignedPlans.conform.cfg -hidden 0 -trace $traces/signed-plans.signedplans.jsonl specs/SignedPlans.tla in $work_root;"
 after_up="$range_test_call;${conform_calls}${signed_convert}${signed_conform}down ;"
 range_calls="${cargo_call}${domain_call}${helper_call}up ;$after_up"
 
