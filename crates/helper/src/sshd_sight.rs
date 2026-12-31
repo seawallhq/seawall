@@ -15,9 +15,24 @@ use crate::mounts::{Mounts, Place, Sight};
 /// The main sshd configuration file.
 pub(crate) const SSHD_CONFIG: &str = "/etc/ssh/sshd_config";
 
-/// The folder that the unit of the SSH reader hides, and where an `Include` could go. `sshd` would find no file
-/// there and say nothing.
-const READER_HIDDEN: &str = "/boot";
+/// What the unit of the SSH reader hides: its `InaccessiblePaths=`. `sshd` would find no `Include` file there and say
+/// nothing. A test compares the list with the unit.
+const READER_HIDDEN: [&str; 14] = [
+    "/boot",
+    "/etc/gshadow",
+    "/etc/gshadow-",
+    "/etc/pki/tls/private",
+    "/etc/security/opasswd",
+    "/etc/shadow",
+    "/etc/shadow-",
+    "/etc/ssl/private",
+    "/etc/sudoers",
+    "/etc/sudoers.d",
+    "/root/.ssh",
+    "/var/backups/gshadow.bak",
+    "/var/backups/shadow.bak",
+    "/var/lib/seawall-target",
+];
 
 /// Refuses `sshd -T` when `sshd` can open a file behind an automount that is not mounted. Every `Include`,
 /// `HostKey` and `HostCertificate` line counts, and no error ends the look early. When a file or a line cannot
@@ -26,10 +41,11 @@ pub(crate) fn every_file(mounts: &Mounts) -> Result<(), String> {
     every_file_from(SSHD_CONFIG, mounts, &[])
 }
 
-/// [`every_file`] in the service of the SSH reader. A place in the folder that its unit hides is refused too, and
-/// so is every configuration that the look cannot follow to its end.
+/// [`every_file`] in the service of the SSH reader. An `Include` that goes to a place that its unit hides is refused
+/// too, and so is every configuration that the look cannot follow to its end. A host key there is no error of the
+/// look: `sshd -T` names it, and fails when it can load no key at all.
 pub(crate) fn every_file_of_the_reader(mounts: &Mounts) -> Result<(), String> {
-    every_file_from(SSHD_CONFIG, mounts, &[READER_HIDDEN])
+    every_file_from(SSHD_CONFIG, mounts, &READER_HIDDEN)
 }
 
 /// [`every_file`] with another main file and the folders that a unit hides.
@@ -44,7 +60,7 @@ pub(crate) fn every_file_from(main: &str, mounts: &Mounts, hidden: &[&str]) -> R
     let out = |place: &str| match hidden {
         [] => format!("sshd reads {place:?}, which is {}", FsError::NotMounted),
         _ => format!(
-            "sshd reads {place:?}, which is {} or in a folder that the service hides",
+            "sshd reads {place:?}, which is {} or in a place that the service hides",
             FsError::NotMounted
         ),
     };
@@ -86,8 +102,11 @@ pub(crate) fn every_file_from(main: &str, mounts: &Mounts, hidden: &[&str]) -> R
             for key in opened.keys {
                 // The place of a byte that is no UTF-8 is not known.
                 whole &= !key.contains(char::REPLACEMENT_CHARACTER);
-                match mounts.place(Path::new(&key), &sight.hidden) {
-                    Ok(Place::OutOfSight) => return Err(out(&key)),
+                match mounts.place(Path::new(&key), &[]) {
+                    Ok(Place::OutOfSight) => {
+                        let why = FsError::NotMounted;
+                        return Err(format!("sshd reads {key:?}, which is {why}"));
+                    }
                     Ok(_) => {}
                     Err(_) => whole = false,
                 }
@@ -101,8 +120,8 @@ pub(crate) fn every_file_from(main: &str, mounts: &Mounts, hidden: &[&str]) -> R
     }
     let place = match (mounts.idle_automount(), hidden) {
         (Some(point), _) => format!("{point:?} is {}", FsError::NotMounted),
-        (None, [folder, ..]) => format!("the service hides {folder:?}"),
         (None, []) => return Ok(()),
+        (None, _) => "a line can go to a place that the service hides".to_string(),
     };
     Err(format!(
         "the configuration of sshd cannot be followed to its end, and {place}"
@@ -184,16 +203,18 @@ mod tests {
             let mounts = Mounts::parse("1 0 0:1 / / ro - ext4 /dev/vda rw\n").unwrap();
             every_file_from(main.to_str().unwrap(), &mounts, folders)
         };
-        for text in ["Include /x/*.conf\n", "HostKey /x/key\n"] {
-            let why = hidden(text, &["/x"]).unwrap_err();
-            assert!(why.ends_with("in a folder that the service hides"), "{why}");
-            assert_eq!(hidden(text, &[]), Ok(()));
-        }
+        let text = "Include /x/*.conf\n";
+        let why = hidden(text, &["/x"]).unwrap_err();
+        assert!(why.ends_with("in a place that the service hides"), "{why}");
+        assert_eq!(hidden(text, &[]), Ok(()));
+        // `sshd -T` names a host key that it cannot load, so no fact is wrong without a word.
+        let keys = "HostKey /x/key\nHostCertificate /x/key.pub\n";
+        assert_eq!(hidden(keys, &["/x"]), Ok(()));
         // Any line that the look cannot follow can go to the hidden folder.
         for text in ["Include DIR/[^x]*.conf\n", "Include \"/x y/a.conf\"\n"] {
             let text = text.replace("DIR", dir.to_str().unwrap());
             let why = hidden(&text, &["/x"]).unwrap_err();
-            assert!(why.ends_with("and the service hides \"/x\""), "{why}");
+            assert!(why.ends_with("a place that the service hides"), "{why}");
             assert_eq!(hidden(&text, &[]), Ok(()));
         }
         // A link to nothing has no lines. A link to the hidden folder is out of sight.
@@ -207,5 +228,35 @@ mod tests {
         // A file that includes itself.
         assert_eq!(look("Include DIR/main\n", "", "/x"), Ok(()));
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// The fault: the unit of the SSH reader hides one place more, and the look does not know it.
+    #[test]
+    fn the_look_knows_every_place_that_the_unit_hides() {
+        let unit = include_str!("../../../helper/seawall-read-ssh@.service");
+        let hidden = |unit: &str| {
+            let lines = unit.lines();
+            let lines = lines.filter_map(|line| line.strip_prefix("InaccessiblePaths="));
+            let mut paths: Vec<String> = lines
+                .flat_map(str::split_whitespace)
+                .map(|path| path.trim_start_matches(['-', '+']).to_string())
+                .collect();
+            paths.sort();
+            paths
+        };
+        assert_eq!(hidden(unit), READER_HIDDEN);
+        assert_ne!(
+            hidden(&format!("{unit}InaccessiblePaths=-/x\n")),
+            READER_HIDDEN
+        );
+        // Each of these gives the service another folder in the place of one of the server.
+        for word in [
+            "TemporaryFileSystem=",
+            "PrivateTmp=",
+            "PrivateDevices=",
+            "ProtectHome=",
+        ] {
+            assert!(!unit.lines().any(|line| line.starts_with(word)), "{word}");
+        }
     }
 }

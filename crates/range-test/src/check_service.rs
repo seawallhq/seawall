@@ -335,9 +335,9 @@ read-firewall without MountFlags=: it sees the later mount
 fix-firewall without MountFlags=: it sees the later mount
 undo-firewall without MountFlags=: it sees the later mount
 service accounts: 0 not-mounted -
-service sshd_option: 1 seawall-helper: cannot read sshd_option: sshd -T failed: sshd reads \"/srv/seawall_range_slow/*.conf\", which is behind an automount that is not mounted or in a folder that the service hides
-service ssh_password_login: 1 seawall-helper: cannot read ssh_password_login: sshd -T failed: sshd reads \"/srv/seawall_range_slow/*.conf\", which is behind an automount that is not mounted or in a folder that the service hides
-service sshd_host_keys: 1 seawall-helper: cannot read sshd_host_keys: sshd -T failed: sshd reads \"/srv/seawall_range_slow/*.conf\", which is behind an automount that is not mounted or in a folder that the service hides
+service sshd_option: 1 seawall-helper: cannot read sshd_option: sshd -T failed: sshd reads \"/srv/seawall_range_slow/*.conf\", which is behind an automount that is not mounted or in a place that the service hides
+service ssh_password_login: 1 seawall-helper: cannot read ssh_password_login: sshd -T failed: sshd reads \"/srv/seawall_range_slow/*.conf\", which is behind an automount that is not mounted or in a place that the service hides
+service sshd_host_keys: 1 seawall-helper: cannot read sshd_host_keys: sshd -T failed: sshd reads \"/srv/seawall_range_slow/*.conf\", which is behind an automount that is not mounted or in a place that the service hides
 the facts of the service: no wait
 the facts of the service: home.mount is inactive
 the facts of the service: srv-seawall_range_slow.mount is inactive

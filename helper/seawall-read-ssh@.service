@@ -13,7 +13,7 @@
 # one without a word. So InaccessiblePaths= names only what sshd never needs, and the four directives
 # that seawall-check@.service leaves out are not here either. It names /boot and not the closed files in it:
 # to hide a file there, systemd would start an automount at /boot and wait for it. When an Include goes to
-# /boot, the helper answers with an error.
+# a place of these lines, the helper answers with an error. It has the list too, and a test compares them.
 #
 # It has an account of its own. With the account of another reader, each could open the files that the
 # other one's unit hides through /proc/<pid>/root. No other unit may use this account.

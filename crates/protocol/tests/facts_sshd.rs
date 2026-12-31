@@ -317,6 +317,8 @@ fn sshd_match_flags_lines() {
         ("Match User x\nPasswordAuthentication no\n", none),
         ("Match User x\nKbdInteractiveAuthentication yes\n", k),
         ("Match User x\nChallengeResponseAuthentication yes\r\n", k),
+        ("Match User x\nPasswordAuthentication yes\x0c\n", p),
+        ("Match User x\n\rPasswordAuthentication\r=\ryes\n", p),
         (
             "Match=all\nchallengeresponseauthentication \"yes\" extra\n",
             k,
@@ -335,6 +337,8 @@ fn sshd_match_flags_lines() {
         "Port=\n",
         "Port   \n",
         "Port\"22\"\n",
+        "Port 22\0\n",
+        "\x0cPort 22\n",
         "Include \"\"\n",
         "Include a\"b\n",
         "Include \"a\n",
@@ -744,6 +748,10 @@ fn opened_gives_every_place_that_sshd_opens() {
         ("HostKey none\nHostKey NONE\n#Include /a\n\nPort 22\n", ""),
         // sshd refuses the last line in a Match block, and not what is after it.
         ("Port\nMatch User a\nPort 22\nInclude /a\n", "/a"),
+        // The blanks of sshd. A form feed is one only at the end, and no `\r` stands between two values.
+        ("Include /a\x0c\nHostKey /k \x0c\t\r\x0c\n", "/a /k"),
+        ("\rInclude\r/a\nInclude\r=\r/b\n", "/a /b"),
+        ("Include /a\r/b\nInclude /c\x0c/d\n", "/a\r/b /c\x0c/d"),
     ] {
         assert_eq!(paths(text), (want.to_string(), true), "{text:?}");
     }
@@ -754,6 +762,9 @@ fn opened_gives_every_place_that_sshd_opens() {
         ("Include ~/a \"\"\n", ""),
         ("\"Include\" /a\nHostKey /k\n", "/k"),
         ("Include\"/a\"\n", ""),
+        ("Include\x0c/a\n\x0cInclude /b\n", ""),
+        // sshd ends a line at a NUL and joins the next one to it.
+        ("Include /a\0\nInclude /c\n", "/c"),
     ] {
         assert_eq!(paths(text), (want.to_string(), false), "{text:?}");
     }
