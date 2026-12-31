@@ -11,6 +11,7 @@
 
 pub mod check_plan;
 pub mod inputs;
+pub mod programs;
 pub mod range_digest;
 pub mod range_plan;
 

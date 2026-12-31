@@ -61,7 +61,7 @@
 //! `--cases` runs the cases of a list and prints one line for each case that it leaves out. So the integration check
 //! divides the cases over several runners, and leaves out those that a change cannot affect.
 //! `--build <folder>` only makes the programs of the case `build`, with `--cases` only those that these cases use
-//! ([`tools::Programs`]). A run with `--built <folder>` takes them from there. So the integration check builds while
+//! ([`Programs`]). A run with `--built <folder>` takes them from there. So the integration check builds while
 //! its machines start.
 //!
 //! Only `--case validation` starts the case `validation`: two questions from the network before and
@@ -119,6 +119,7 @@ mod validation;
 mod way_in;
 
 use tools::{Distribution, Role};
+use xtask::programs::{GATEWAY_CASES, Programs};
 
 /// The refused cases of `crates/helper/tests/refused_input.rs` and `binary.rs`, from the same
 /// file, so the three runs cannot drift apart. The module may use only `protocol` and the
@@ -163,21 +164,6 @@ const CASES: [&str; 30] = [
 /// The cases that are not in [`CASES`], so that only `--case` starts them. `validation` takes long, and
 /// a planted machine is a little different after its restart.
 const BY_NAME_ONLY: [&str; 1] = ["validation"];
-
-/// The cases that use a gateway of the build, so that `--case` runs `build` first.
-const GATEWAY_CASES: [&str; 11] = [
-    "full-check",
-    "clean-target",
-    "host-key",
-    "helper-checksum",
-    "helper-fails",
-    "default-expected",
-    "fix-closes",
-    "reverse",
-    "decline",
-    "health-fails",
-    "validation",
-];
 
 /// The cases that `--case <case>` runs before the case itself, in order.
 fn needs(case: &str) -> &'static [&'static str] {
@@ -1172,7 +1158,7 @@ fn lookup_socket(args: &[String]) -> Result<PathBuf, String> {
 
 /// The folder of `--build <folder>`, which must not exist, and the programs to build: those that the cases of
 /// `--cases` use, or every program without it. It takes no other argument.
-fn build_folder(args: &[String]) -> Result<(PathBuf, tools::Programs), String> {
+fn build_folder(args: &[String]) -> Result<(PathBuf, Programs), String> {
     let (folder, cases) = match args {
         [flag, folder] if flag == "--build" => (folder, Vec::new()),
         [flag, folder, cases, list] if flag == "--build" && cases == "--cases" => {
@@ -1182,7 +1168,7 @@ fn build_folder(args: &[String]) -> Result<(PathBuf, tools::Programs), String> {
     };
     let folder = PathBuf::from(folder);
     check_absent(&folder, "build")?;
-    Ok((folder, tools::Programs::of(&cases)))
+    Ok((folder, Programs::of(&cases)))
 }
 
 /// `--build`: makes the programs of the case `build` in the folder, for a later run with `--built`.
@@ -1196,8 +1182,8 @@ fn build_only(args: &[String]) {
             std::process::exit(2);
         }
     };
-    let built = tools::BuildPlaces::of_the_tree()
-        .and_then(|places| tools::build(&places, &folder, programs));
+    let built = xtask::programs::BuildPlaces::of_the_tree()
+        .and_then(|places| xtask::programs::build(&places, &folder, programs));
     if let Err(e) = built {
         println!("range-test: FAIL build: {e}");
         std::process::exit(1);
@@ -2045,10 +2031,10 @@ mod linux {
         };
         match case {
             "build" => {
-                let programs = super::tools::Programs::of(&args.cases);
+                let programs = xtask::programs::Programs::of(&args.cases);
                 let bins = match &args.built {
-                    Some(folder) => super::tools::Bins::of(folder).checked(programs)?,
-                    None => super::tools::build(&ctx.places, &ctx.scratch.path, programs)?,
+                    Some(folder) => xtask::programs::Bins::of(folder).checked(programs)?,
+                    None => xtask::programs::build(&ctx.places, &ctx.scratch.path, programs)?,
                 };
                 ctx.bins = Some(bins);
                 Ok(Outcome::Done)
@@ -2091,7 +2077,8 @@ mod linux {
     /// `scripts/verify_chain.py` on each export. With `export`, the checked export of the fix
     /// record is copied there.
     fn verify_chain(ctx: &mut Ctx, export: Option<&Path>) -> Result<Outcome, String> {
-        use super::tools::{Record, copy_tree, seawall};
+        use super::tools::{Record, seawall};
+        use xtask::programs::copy_tree;
         ctx.stop();
         let bin = ctx.bins()?.seawall();
         for record in [Record::Inspect, Record::Fixes] {
@@ -2304,6 +2291,7 @@ mod linux {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use xtask::programs::Set;
 
     #[test]
     fn the_form_of_a_call() {
@@ -2676,6 +2664,33 @@ mod tests {
         assert_eq!(seen, every_case());
     }
 
+    /// Faults: the job `programs` leaves out a set that a leg uses, so the leg fails, or builds one that no case uses.
+    #[test]
+    fn each_leg_takes_the_programs_of_its_cases() {
+        let table = script_table("range_programs");
+        let names: Vec<&str> = table.iter().map(|row| row[0]).collect();
+        assert_eq!(names, Set::ALL.map(Set::name));
+        let sets_of = |cases: &[&str]| -> Vec<&str> {
+            let used = |row: &&Vec<&str>| row.len() == 1 || row.iter().any(|c| cases.contains(c));
+            table.iter().filter(used).map(|row| row[0]).collect()
+        };
+        for case in every_case() {
+            let programs = Programs::of(&["build", case]);
+            let mut want = vec!["runner"];
+            if needs(case).contains(&"build") {
+                if programs.host {
+                    want.push("host");
+                }
+                if programs.setup || programs.feed {
+                    want.push("machines");
+                }
+            }
+            assert_eq!(sets_of(&[case]), want, "{case}");
+        }
+        // The leg that runs only the case build checks every program, as the plan gives it every set.
+        assert_eq!(Programs::of(&CASES), Programs::of(&[]));
+    }
+
     /// Faults: a new case is in no part, so that a pull request leaves it out without a word, or the cases of a part
     /// need one that the part, or the case `build`, does not have. The cases of a part stand in the order of the
     /// program, so that the table reads as the run goes.
@@ -2807,11 +2822,11 @@ mod tests {
         let folder = dir.to_string_lossy().into_owned();
         assert_eq!(
             build_folder(&strings(&["--build", &folder])),
-            Ok((dir.clone(), tools::Programs::of(&[])))
+            Ok((dir.clone(), Programs::of(&[])))
         );
         assert_eq!(
             build_folder(&strings(&["--build", &folder, "--cases", "build,setup"])),
-            Ok((dir.clone(), tools::Programs::of(&["build", "setup"])))
+            Ok((dir.clone(), Programs::of(&["build", "setup"])))
         );
         for bad in [
             &["--build"][..],

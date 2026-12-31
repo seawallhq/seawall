@@ -1,0 +1,61 @@
+# Downloads the programs of a leg of integration.yml, which the job programs of the same run builds at the same time.
+# The leg runs this action in the background, next to scripts/check-integration.sh, and that script waits for the
+# result (scripts/range-programs.sh).
+#
+# No event tells a job that an artifact of another job is there, and asking the API needs a right that the legs do not
+# have. A download by a pattern needs none, and it passes when nothing matches. So the action looks 48 times, in about
+# 16 minutes, and leaves out the rest once every set is there. It gives no token, no run and no repository, so
+# only artifacts of this run can come. Those of an earlier attempt of the run count, so a rerun of only the failed legs
+# finds the programs at once.
+name: range-programs
+description: Downloads the programs that the job programs of this run builds for a leg.
+inputs:
+  sets:
+    description: The sets of programs, as a comma-separated list.
+    required: true
+  folder:
+    description: The folder for them.
+    required: true
+runs:
+  using: composite
+  steps:
+    - uses: ./.github/actions/range-programs/looks
+      with:
+        sets: ${{ inputs.sets }}
+        folder: ${{ inputs.folder }}
+    - uses: ./.github/actions/range-programs/looks
+      with:
+        sets: ${{ inputs.sets }}
+        folder: ${{ inputs.folder }}
+    - uses: ./.github/actions/range-programs/looks
+      with:
+        sets: ${{ inputs.sets }}
+        folder: ${{ inputs.folder }}
+    - uses: ./.github/actions/range-programs/looks
+      with:
+        sets: ${{ inputs.sets }}
+        folder: ${{ inputs.folder }}
+    - uses: ./.github/actions/range-programs/looks
+      with:
+        sets: ${{ inputs.sets }}
+        folder: ${{ inputs.folder }}
+    - uses: ./.github/actions/range-programs/looks
+      with:
+        sets: ${{ inputs.sets }}
+        folder: ${{ inputs.folder }}
+    - uses: ./.github/actions/range-programs/looks
+      with:
+        sets: ${{ inputs.sets }}
+        folder: ${{ inputs.folder }}
+    - uses: ./.github/actions/range-programs/looks
+      with:
+        sets: ${{ inputs.sets }}
+        folder: ${{ inputs.folder }}
+    # Also after a failed download, so that the leg does not wait for nothing.
+    - name: Say that no program comes any more
+      if: always()
+      shell: bash
+      env:
+        FOLDER: ${{ inputs.folder }}
+        SETS: ${{ inputs.sets }}
+      run: scripts/range-programs.sh end "$FOLDER" "$SETS"

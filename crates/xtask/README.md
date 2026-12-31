@@ -4,7 +4,7 @@ This crate is the build tool of the workspace. The program `xtask` builds the st
 
 The command `web-build` builds the page of [web/](../../web/README.md).
 
-Five more commands serve the tests. `check-plan` says which steps and tests a change can affect, and `range-plan` says which parts of the test range. `range-digest` makes the digest of what a leg of the range uses. `test-run` finds a test that runs twice, and `test-lines` counts the lines of tests and of the product.
+Six more commands serve the tests. `check-plan` says which steps and tests a change can affect, and `range-plan` says which parts of the test range. `range-digest` makes the digest of what a leg of the range uses, and `range-programs` builds the programs of the legs and checks them. `test-run` finds a test that runs twice, and `test-lines` counts the lines of tests and of the product.
 
 For a release, `xtask` builds the command line `seawall` for Linux and macOS. It also writes the checksum file of a folder and compares two files.
 
@@ -27,12 +27,14 @@ cargo run --locked -p xtask -- compare <file> <file>
 cargo run --locked -p xtask -- test-lines <base>
 ```
 
-Only `scripts/check.sh` calls `check-plan`, and `test-run` as the runner of cargo. Only `scripts/check-integration.sh` calls `range-plan`, and only `scripts/range-record.sh` calls `range-digest`:
+Only `scripts/check.sh` calls `check-plan`, and `test-run` as the runner of cargo. Only `scripts/check-integration.sh` calls `range-plan`, and only `scripts/range-record.sh` calls `range-digest`. The job `programs` of `integration.yml` calls `range-programs make`, and `scripts/check-integration.sh` calls `range-programs take`:
 
 ```text
 xtask check-plan <file of the crates> <file of the changed files>
 xtask range-plan <file of the crates> <file of the changed files>
 xtask range-digest <part> <cases> <file of the crates> <file of the tree> <file of the facts>
+xtask range-programs make <set> <folder> <commit> <run>
+xtask range-programs take <from> <folder> <commit> <run> <set>...
 xtask test-run <ledger> <refuse|skip> [--only <file>] [--part <part>] <test binary> [<argument of the test binary>...]
 ```
 
@@ -165,6 +167,12 @@ Each file of the tree counts, unless a rule leaves it out:
 *   The leg `aarch64` leaves out `range/`, `checks-library/` and the crates that the helper and `xtask` do not depend on. The manifest of every crate counts.
 
 The test `no_leg_uses_what_the_rules_leave_out` fails when a script of the range names a file of `NEVER`. The test `every_file_of_the_range_test_counts` takes the compiled files from the sources, and fails when one does not count for a leg with machines.
+
+### range-programs
+
+`make` builds a set of programs of the test range into `bin/` of a new folder, with a list: the set, the commit, the run, the digest of `helper/SHA256SUMS`, and the SHA-256 of each program. The sets are `runner`, `host` and `machines` ([AGENTS.md](../../AGENTS.md), "The integration check"). `host` and `machines` need the output of `helper-build`, because the gateway holds the checksums of the helper.
+
+`take` copies sets from the folder `<from>` into `bin/` of a new folder. It first makes each list again, from the bytes of the programs and from its own arguments and helper. When a list is not exactly the same, or a program is missing or is a symbolic link, it copies nothing and exits 1. It gives each copy the mode 0755, because an artifact keeps no mode.
 
 ### test-run
 
@@ -388,6 +396,7 @@ The caller's rustc wrapper does not run in these builds. A shared cache such as 
 *   [src/main.rs](src/main.rs): the arguments, the build of the helper, what both builds share, and the rustc wrapper of the child `cargo`. The pure parts have unit tests in the same file, and the parts that run `cargo` and rustc stay thin.
 *   [src/check_plan.rs](src/check_plan.rs): `check-plan`, with the rules in tables. It is part of the library, so its test can use the reader of [src/inputs.rs](src/inputs.rs).
 *   [src/range_plan.rs](src/range_plan.rs): `range-plan`, with its rules in tables. It takes the crates and `READS` from `check_plan.rs`.
+*   [src/programs.rs](src/programs.rs): `range-programs`, and the builds of `seawall-range-test --build`.
 *   [src/range_digest.rs](src/range_digest.rs): `range-digest`, with the rules for the files that no leg reads.
 *   [src/test_run.rs](src/test_run.rs): `test-run`.
 *   [src/test_lines.rs](src/test_lines.rs): `test-lines`.

@@ -12,6 +12,7 @@ use std::fmt::Write as _;
 use std::path::Path;
 
 use crate::check_plan::{Crates, Kind, READS, covers, is_manifest, read_input};
+use crate::programs::EDITS;
 
 /// The last line of a plan. `scripts/check-integration.sh` runs everything when it is missing.
 const LAST_LINE: &str = "range plan complete";
@@ -31,7 +32,8 @@ const PARTS: [&str; 7] = [BUILD, GATEWAY, SETUP, FEED, HELPER, RESTARTS, AARCH64
 const NEED_BUILD: [&str; 3] = [GATEWAY, SETUP, FEED];
 
 /// A change of one of these runs everything. A path that ends in `/` is a folder.
-const EVERYTHING: [&str; 12] = [
+const EVERYTHING: [&str; 14] = [
+    ".github/actions/range-programs/",
     ".github/workflows/integration.yml",
     "Cargo.lock",
     "checks-library/",
@@ -44,6 +46,7 @@ const EVERYTHING: [&str; 12] = [
     "scripts/check-integration.sh",
     "scripts/lib/",
     "scripts/range-disks.sh",
+    "scripts/range-programs.sh",
 ];
 
 /// The crates that the machines, the helper or every case are built from: the program of the helper, the
@@ -57,8 +60,8 @@ const ONE_PART: [(&str, &str); 2] = [("range-test", "domain"), ("range-test", "s
 
 /// The programs of each part. The part runs for a change of one of them, or of a crate that one ships.
 const PROGRAMS: [(&str, &[&str]); 5] = [
-    // No case of a leg uses it. `scripts/check-integration.sh` compiles it in one leg with the case, which every part
-    // with a program picks.
+    // No case of a leg uses it. The set `runner` of `programs.rs` has it, so every run with a leg of the machine
+    // range compiles it.
     (BUILD, &["copy-fetch"]),
     (GATEWAY, &["gateway", "executor", "cli", "record-trace"]),
     (SETUP, &["setup"]),
@@ -192,6 +195,8 @@ fn reach<'a>(crates: &'a Crates, file: &'a str) -> Reach<'a> {
             // The row of `range-test` has its own table above.
             if *kind == Kind::Shipped
                 && *name != "range-test"
+                // The build of the changed gateway edits these. The crate that holds the file says what it runs.
+                && !(*name == "xtask" && EDITS.iter().any(|edit| edit.file == file))
                 && paths.iter().any(|rule| names(rule))
             {
                 changed.insert(name);
@@ -291,6 +296,7 @@ pub(crate) mod tests {
     use crate::check_plan::parse_crates;
     use crate::check_plan::tests::{named, product, root, strings, tracked};
     use crate::inputs::tests::rust_files;
+    use crate::programs::Set;
     use std::fs;
     use std::process::Command;
 
@@ -378,6 +384,11 @@ pub(crate) mod tests {
             (&["checks-library/ssh.toml"], "everything"),
             (&["range/up.sh"], "everything"),
             (&["scripts/range-disks.sh"], "everything"),
+            (&["scripts/range-programs.sh"], "everything"),
+            (
+                &[".github/actions/range-programs/looks/action.yml"],
+                "everything",
+            ),
             (&["web/src/app.tsx", "new-folder/file"], "everything"),
             (&["crates/new/src/lib.rs"], "everything"),
             (&[], "everything"),
@@ -420,7 +431,7 @@ pub(crate) mod tests {
 
         // The programs of the build, by the function that gives the path of one.
         let source = |name: &str| format!("crates/{name}/src/main.rs");
-        let tools = read("crates/range-test/src/tools.rs");
+        let tools = read("crates/xtask/src/programs.rs");
         let (tools, _) = product(&tools);
         let mut built = BTreeSet::new();
         for call in tools.split("cargo_build(").skip(1) {
@@ -432,6 +443,11 @@ pub(crate) mod tests {
             built.extend(strings(list).into_iter().map(|(_, name)| name));
         }
         assert!(built.contains("copy-fetch"), "{built:?}");
+        // The programs that the script itself starts.
+        for name in ["range-test", "record-trace"] {
+            assert!(built.remove(name), "{name} is in no set");
+            needs("the set runner", GATEWAY, &source(name));
+        }
         for name in &built {
             needs("the case build", BUILD, &source(name));
         }
@@ -497,16 +513,13 @@ pub(crate) mod tests {
                 // What builds a machine serves every part.
                 let part = match (script, name) {
                     ("range/up.sh", _) => RESTARTS,
-                    // Built in a leg that has the case build.
-                    (_, "copy-fetch") => BUILD,
                     _ => GATEWAY,
                 };
                 needs(script, part, &source(name));
             }
         }
-        // Fault: no leg of a pull request compiles the package shelf for a release any more.
-        let script = read("scripts/check-integration.sh");
-        assert!(script.contains("cargo build --locked --release -p copy-fetch"));
+        // Fault: no job of a pull request compiles the package shelf for a release any more.
+        assert!(Set::Runner.files().contains(&"seawall-copy-fetch"));
 
         // The rows of `READS`, which its own test keeps right.
         let mut unruled = Vec::new();

@@ -25,6 +25,7 @@ use std::path::{Component, Path, PathBuf};
 use std::process::{Command, ExitCode};
 
 use xtask::inputs::{self, INPUTS_PATH, RELEASE_PATH, SUMS_PATH};
+use xtask::programs::{self, Origin, Set};
 use xtask::sha256_hex;
 
 use test_run::TestRun;
@@ -35,6 +36,8 @@ const USAGE: &str = "usage: xtask helper-build [--target <triple>] [--check-rele
        xtask check-plan <file of the crates> <file of the changed files>
        xtask range-plan <file of the crates> <file of the changed files>
        xtask range-digest <part> <cases> <file of the crates> <file of the tree> <file of the facts>
+       xtask range-programs make <set> <folder> <commit> <run>
+       xtask range-programs take <from> <folder> <commit> <run> <set>...
        xtask test-run <ledger> <refuse|skip> [--only <file>] [--part <part>] <test binary> [<argument of the test binary>...]
        xtask test-lines <base>
        xtask cli-build --target <triple> [--release <name>]
@@ -42,7 +45,8 @@ const USAGE: &str = "usage: xtask helper-build [--target <triple>] [--check-rele
        xtask sums <folder>
        xtask compare <file> <file>
 <triple> is x86_64-unknown-linux-musl or aarch64-unknown-linux-musl, and for cli-build and
-cli-check also aarch64-apple-darwin or x86_64-apple-darwin. <name> has the form v1.2.3";
+cli-check also aarch64-apple-darwin or x86_64-apple-darwin. <name> has the form v1.2.3.
+<set> is runner, host or machines";
 
 /// The lock that one `helper-build` holds for its whole run, relative to the workspace root.
 const LOCK_PATH: &str = "target/xtask/helper-build.lock";
@@ -99,6 +103,19 @@ enum Cmd {
         cases: String,
         /// The files of the crates, the tree and the facts.
         files: [PathBuf; 3],
+    },
+    /// `range-programs make`.
+    MakePrograms {
+        set: Set,
+        folder: PathBuf,
+        origin: Origin,
+    },
+    /// `range-programs take`.
+    TakePrograms {
+        from: PathBuf,
+        folder: PathBuf,
+        origin: Origin,
+        sets: Vec<Set>,
     },
     TestRun(TestRun),
     TestLines {
@@ -164,6 +181,7 @@ fn parse_args(args: &[String]) -> Result<Cmd, String> {
                 files: [crates, tree, facts].map(PathBuf::from),
             });
         }
+        "range-programs" => return parse_range_programs(rest),
         "sums" => {
             let [dir] = paths_only(rest)?[..] else {
                 return Err("sums needs one folder".to_string());
@@ -216,6 +234,42 @@ fn parse_args(args: &[String]) -> Result<Cmd, String> {
     match target {
         Some(target) => Ok(Cmd::HelperTest { target }),
         None => Err("helper-test needs --target <triple>".to_string()),
+    }
+}
+
+/// Parses the arguments of `range-programs`.
+fn parse_range_programs(rest: &[String]) -> Result<Cmd, String> {
+    let set_of = |name: &str| Set::from_name(name).ok_or(format!("unknown set: {name:?}"));
+    let origin = |commit: &str, run: &str| {
+        if commit.is_empty() || run.is_empty() {
+            return Err("range-programs needs a commit and a run".to_string());
+        }
+        Ok(Origin {
+            commit: commit.to_string(),
+            run: run.to_string(),
+        })
+    };
+    match paths_only(rest)?[..] {
+        ["make", set, folder, commit, run] => Ok(Cmd::MakePrograms {
+            set: set_of(set)?,
+            folder: folder.into(),
+            origin: origin(commit, run)?,
+        }),
+        ["take", from, folder, commit, run, ref sets @ ..] if !sets.is_empty() => {
+            Ok(Cmd::TakePrograms {
+                from: from.into(),
+                folder: folder.into(),
+                origin: origin(commit, run)?,
+                sets: sets
+                    .iter()
+                    .map(|name| set_of(name))
+                    .collect::<Result<_, _>>()?,
+            })
+        }
+        _ => Err(
+            "range-programs needs make or take, with its folders, a commit, a run and the sets"
+                .to_string(),
+        ),
     }
 }
 
@@ -1010,7 +1064,7 @@ fn copy_mode(from: &Path, to: &Path) -> Result<(), Failure> {
 /// The inputs below `crates/xtask`, as this program was compiled from them. The build settings,
 /// such as `SCHEME`, are part of the program, and a run can wait for the lock long after cargo
 /// compiled it.
-const SOURCES: [(&str, &[u8]); 14] = [
+const SOURCES: [(&str, &[u8]); 15] = [
     ("crates/xtask/Cargo.toml", include_bytes!("../Cargo.toml")),
     (NO_COMMENT_LD, include_bytes!("../no-comment.ld")),
     (
@@ -1022,6 +1076,10 @@ const SOURCES: [(&str, &[u8]); 14] = [
     ("crates/xtask/src/inputs.rs", include_bytes!("inputs.rs")),
     ("crates/xtask/src/lib.rs", include_bytes!("lib.rs")),
     ("crates/xtask/src/main.rs", include_bytes!("main.rs")),
+    (
+        "crates/xtask/src/programs.rs",
+        include_bytes!("programs.rs"),
+    ),
     (
         "crates/xtask/src/range_digest.rs",
         include_bytes!("range_digest.rs"),
@@ -1262,6 +1320,21 @@ fn main() -> ExitCode {
                 Err(reason) => Err(fail(reason)),
             }
         }
+        Ok(Cmd::MakePrograms {
+            set,
+            folder,
+            origin,
+        }) => programs::BuildPlaces::of_the_tree()
+            .and_then(|places| programs::make(&places, &folder, set, &origin))
+            .map_err(fail),
+        Ok(Cmd::TakePrograms {
+            from,
+            folder,
+            origin,
+            sets,
+        }) => programs::BuildPlaces::of_the_tree()
+            .and_then(|places| programs::take(&places.tree, &from, &folder, &sets, &origin))
+            .map_err(fail),
         Ok(Cmd::TestRun(run)) => run.run(),
         Ok(Cmd::TestLines { base }) => match test_lines::table(&base) {
             Ok(table) => {
@@ -1466,6 +1539,36 @@ mod tests {
             (
                 &["range-digest", "machines", "", "crates", "tree"],
                 "range-digest needs a part, its cases and three files",
+            ),
+            (
+                &["range-programs", "make", "every", "out", "c1", "7"],
+                "unknown set: \"every\"",
+            ),
+            // Faults: a leg without its run, or without a set, passes the check of nothing.
+            (
+                &["range-programs", "make", "host", "out", "c1", ""],
+                "range-programs needs a commit and a run",
+            ),
+            (
+                &["range-programs", "take", "in", "out", "", "7", "host"],
+                "range-programs needs a commit and a run",
+            ),
+            (
+                &["range-programs", "take", "in", "out", "c1", "7"],
+                "range-programs needs make or take, with its folders, a commit, a run and the sets",
+            ),
+            (
+                &[
+                    "range-programs",
+                    "take",
+                    "in",
+                    "out",
+                    "c1",
+                    "7",
+                    "host",
+                    "x",
+                ],
+                "unknown set: \"x\"",
             ),
         ];
         for (words, reason) in cases {
