@@ -1110,6 +1110,10 @@ start_machine() {
     qemu-img create -q -f qcow2 -F qcow2 -b "$(image_file "$image")" "$run/$name.qcow2" "${disk}G"
   fi
   qemu_log=$logs.qemu.log
+  # No disk outlives the power of its machine: each start makes new ones, and --prepare stores a disk only after its
+  # machine powered off and QEMU ended. So QEMU need not wait for the disk of the host at each sync of the machine. A
+  # reboot in the machine keeps what it wrote, because QEMU goes on.
+  cache=",cache=unsafe"
   # The positional parameters become the extra QEMU arguments: the loader devices and the second disk.
   set --
   # At each reset, the two devices write zero to two values in RAM that OVMF of edk2-stable202511 reads at its
@@ -1129,7 +1133,7 @@ start_machine() {
     else
       qemu-img create -q -f raw "$run/$name.disk2.img" 4G
     fi
-    set -- "$@" -drive "if=none,id=disk2,format=$disk2_format,file=$run/$name.disk2.img$discard" \
+    set -- "$@" -drive "if=none,id=disk2,format=$disk2_format,file=$run/$name.disk2.img$cache$discard" \
       -device "virtio-blk-pci,drive=disk2,serial=seawall-disk2"
   fi
   printf '%s\n' "$console" >"$run/$name.console-file"
@@ -1145,7 +1149,7 @@ start_machine() {
     -pidfile "$run/$name.pid" \
     -drive "if=pflash,format=raw,unit=0,readonly=on,file=$ovmf_code" \
     -drive "if=pflash,format=raw,unit=1,file=$run/$name.vars.fd" \
-    -drive "if=virtio,format=qcow2,file=$run/$name.qcow2$discard" \
+    -drive "if=virtio,format=qcow2,file=$run/$name.qcow2$cache$discard" \
     -drive "if=virtio,format=raw,file=$run/$name.seed.img" \
     "$@" \
     -netdev "user,id=net0,$forwards" \

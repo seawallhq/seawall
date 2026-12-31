@@ -280,7 +280,9 @@ for script in "$root"/crates/library-tool/tests/expected/*.sh; do
   export SCRIPT=$script
   run 'plant_packages "$SCRIPT"'
   same "${script##*/}: exit code" "$rc" 0
-  same "${script##*/}: packages" "$(wc -l <"$work/out" | tr -d ' ')" "$(grep -c 'apt-get .* install ' "$script")"
+  same "${script##*/}: packages" "$(sort "$work/out")" \
+    "$(grep 'apt-get .* install ' "$script" | grep -oE "'[^' ]+=[^' ]+'" | tr -d "'" | sort)"
+  [ "$(grep -c 'apt-get .* install ' "$script")" -le 3 ] || fail "${script##*/}: a call for each package"
   ! grep -Eq 'APT_CONFIG|Acquire::Retries' "$script" || fail "${script##*/}: apt settings of its own"
   ! grep -Eqv "^[a-z0-9][a-z0-9.+-]*=[A-Za-z0-9.+:~-]+$" "$work/out" || fail "${script##*/}: not <name>=<version>"
   case "$script" in
