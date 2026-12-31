@@ -18,8 +18,8 @@ const LAST_LINE: &str = "range plan complete";
 
 const BUILD: &str = "build";
 const GATEWAY: &str = "gateway";
-pub(crate) const SETUP: &str = "setup";
-pub(crate) const FEED: &str = "feed-service";
+const SETUP: &str = "setup";
+const FEED: &str = "feed-service";
 pub(crate) const HELPER: &str = "helper";
 const RESTARTS: &str = "restarts";
 pub(crate) const AARCH64: &str = "aarch64";

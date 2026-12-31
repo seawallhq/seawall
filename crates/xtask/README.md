@@ -153,18 +153,18 @@ The output has no line for the part `domain`, and none for the cases. `scripts/c
 | `<part>` | `machines`, `aarch64` or `domain` |
 | `<cases>` | The cases of a leg with machines, with a comma between them. Empty for every case, and for the other two parts |
 | `<file of the crates>` | The same file as for `range-plan` |
-| `<file of the tree>` | The output of `git ls-tree -r HEAD`. For `domain`, `scripts/range-record.sh` first removes the files that the domain range cannot read |
+| `<file of the tree>` | The output of `git ls-tree -r HEAD`. For `domain`, `scripts/range-record.sh` first removes the files that the domain range cannot read. A manifest stays, and so does a file that the build context of its containers names, such as `docs/install.md` |
 | `<file of the facts>` | What is not in the commit, such as the version of the runner image. The lines go into the output as they are |
 
 Each file of the tree counts, unless a rule leaves it out:
 
 *   The rules of `range-plan` leave out the files that none of the parts of the leg reads. A file that no rule names counts for every leg.
 *   The table `NEVER` in [src/range_digest.rs](src/range_digest.rs) names the scripts and the workflows that no leg starts. A new script or workflow counts until you add it there.
-*   The table `MODULES` names the modules of the range test that serve one part, or no leg with machines. Every other module counts for each leg with machines.
+*   Each leg with machines builds the whole range test. So every file of its crates counts there, except their tests, and so does each file outside them that the build reads (`READS`), also when `range-plan` gives the file to one part.
 *   In a leg with machines, the bytes of the two built helpers stand for `crates/helper/src/`. `range-digest` fails when `helper/SHA256SUMS` is missing or old.
 *   The leg `aarch64` leaves out `range/`, `checks-library/` and the crates that the helper and `xtask` do not depend on. The manifest of every crate counts.
 
-The test `no_leg_uses_what_the_rules_leave_out` fails when a script of the range names a file of `NEVER`, or when another module of the range test uses one of `MODULES`.
+The test `no_leg_uses_what_the_rules_leave_out` fails when a script of the range names a file of `NEVER`. The test `every_file_of_the_range_test_counts` takes the compiled files from the sources, and fails when one does not count for a leg with machines.
 
 ### test-run
 

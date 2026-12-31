@@ -14,9 +14,9 @@ use std::fmt::Write as _;
 use std::fs;
 use std::path::Path;
 
-use crate::check_plan::{Crates, covers, is_manifest, parse_crates};
+use crate::check_plan::{Crate, Crates, Kind, READS, covers, is_manifest, parse_crates};
 use crate::inputs::{self, Verdict};
-use crate::range_plan::{AARCH64, FEED, HELPER, SETUP, parts_of};
+use crate::range_plan::{AARCH64, HELPER, parts_of};
 use crate::sha256_hex;
 
 /// The script with the table of the parts.
@@ -52,17 +52,6 @@ const HELPER_SOURCES: &str = "crates/helper/src/";
 const HELPER_FILES: [&str; 2] = [
     "target/helper/seawall-helper-x86_64",
     "target/helper/seawall-helper-aarch64",
-];
-
-/// The modules of `range-test` that serve one part, or no leg with machines. Every other one serves
-/// every case.
-const MODULES: [(&str, &[&str]); 6] = [
-    ("crates/range-test/src/copies.rs", &[]),
-    ("crates/range-test/src/domain/", &[]),
-    ("crates/range-test/src/feed_service.rs", &[FEED]),
-    ("crates/range-test/src/setup.rs", &[SETUP]),
-    ("crates/range-test/src/shelf.rs", &[]),
-    ("crates/range-test/src/validation.rs", &[]),
 ];
 
 /// The folders without a crate that run everything and that no test of the helper reads.
@@ -104,14 +93,18 @@ fn parts_of_cases<'a>(script: &'a str, cases: &str) -> Result<BTreeSet<&'a str>,
     cases.split(',').map(find).collect()
 }
 
-/// The crates that the build and the tests of the helper compile, with the build tool.
-fn helper_crates(crates: &Crates) -> BTreeSet<&str> {
-    let mut found = BTreeSet::from([HELPER, "xtask"]);
+/// The crates of `start` and all that they depend on, by the dependencies that `next` picks.
+fn closure<'a>(
+    crates: &'a Crates,
+    start: &[&'a str],
+    next: fn(&Crate) -> &Vec<String>,
+) -> BTreeSet<&'a str> {
+    let mut found: BTreeSet<&str> = start.iter().copied().collect();
     loop {
         let more: Vec<&str> = found
             .iter()
             .filter_map(|name| crates.get(*name))
-            .flat_map(|c| c.dependencies.iter().map(String::as_str))
+            .flat_map(|c| next(c).iter().map(String::as_str))
             .filter(|name| !found.contains(name))
             .collect();
         if more.is_empty() {
@@ -119,6 +112,30 @@ fn helper_crates(crates: &Crates) -> BTreeSet<&str> {
         }
         found.extend(more);
     }
+}
+
+/// The crates that the build and the tests of the helper compile, with the build tool.
+fn helper_crates(crates: &Crates) -> BTreeSet<&str> {
+    closure(crates, &[HELPER, "xtask"], |c| &c.dependencies)
+}
+
+/// Whether the build of the range test can read the file. Each leg with machines starts that program, and it
+/// holds the code of every case, so a file counts there also when `range-plan` gives it to one part. The files
+/// outside the crates are those of `READS`, without the ones that `range-plan` gives to no part: only unit
+/// tests or the leg `domain` read them.
+fn in_range_test(crates: &Crates, file: &str) -> bool {
+    let built = closure(crates, &["range-test"], |c| &c.shipped);
+    let own = |name: &&str| {
+        let path = crates
+            .get(*name)
+            .and_then(|c| file.strip_prefix(&*c.folder));
+        path.is_some_and(|path| !path.starts_with("tests/"))
+    };
+    built.iter().any(own)
+        || (READS.iter())
+            .filter(|(name, kind, _)| built.contains(name) && *kind == Kind::Shipped)
+            .any(|(_, _, paths)| paths.iter().any(|path| covers(path, file)))
+            && parts_of(crates, file).is_none_or(|parts| !parts.is_empty())
 }
 
 /// Whether the leg can read the file. Only a rule makes the answer no.
@@ -129,12 +146,8 @@ fn reads(crates: &Crates, leg: &Leg, file: &str) -> bool {
     let parts = match leg {
         Leg::Domain => return true,
         Leg::Machines(_) if file.starts_with(HELPER_SOURCES) => return false,
-        Leg::Machines(parts) => {
-            if let Some((_, some)) = MODULES.iter().find(|(rule, _)| covers(rule, file)) {
-                return some.iter().any(|part| parts.contains(part));
-            }
-            parts
-        }
+        Leg::Machines(_) if in_range_test(crates, file) => return true,
+        Leg::Machines(parts) => parts,
         Leg::Aarch64 => &BTreeSet::from([AARCH64]),
     };
     match parts_of(crates, file) {
@@ -234,8 +247,7 @@ pub fn range_digest(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::check_plan::tests::{product, root};
-    use crate::inputs::tests::rust_files;
+    use crate::check_plan::tests::{named, product, root, strings, tracked};
     use crate::range_plan::tests::crates;
 
     const GATEWAY_LEG: &str = "build,full-check,verify-chain";
@@ -303,26 +315,30 @@ mod tests {
             ("crates/library-tool/src/main.rs", MACHINES),
             ("checks-library/ssh.toml", MACHINES),
             ("helper/seawall-firewall.service", ALL),
-            // The range test: the shared modules, and those of one part.
-            ("crates/range-test/src/main.rs", MACHINES),
+            // The range test, which every leg with machines builds whole: also a module, a crate or a
+            // file that serves the cases of another leg.
             ("crates/range-test/src/fixes.rs", MACHINES),
-            ("crates/range-test/src/setup.rs", "services domain"),
-            ("crates/range-test/src/feed_service.rs", "services domain"),
-            ("crates/range-test/src/domain/mod.rs", "domain"),
+            ("crates/range-test/src/setup.rs", MACHINES),
+            ("crates/range-test/src/domain/mod.rs", MACHINES),
+            ("crates/setup/src/main.rs", MACHINES),
+            ("crates/domain/src/lib.rs", MACHINES),
+            ("crates/cli/src/commands/uninstall.rs", MACHINES),
+            ("docs/install.md", MACHINES),
+            ("packaging/seawall-fetch.service", MACHINES),
             // The programs that the cases start, by their sources.
-            ("crates/gateway/src/health.rs", "gateway services domain"),
-            ("crates/setup/src/main.rs", "gateway services domain"),
+            ("crates/gateway/src/main.rs", "gateway services domain"),
             ("crates/fetch/src/main.rs", "gateway services domain"),
             ("crates/record-trace/src/main.rs", "gateway services domain"),
             ("crates/protocol/src/lib.rs", ALL),
             ("specs/Record.tla", "gateway services domain"),
-            ("scripts/verify_chain.py", "gateway services domain"),
-            ("packaging/config.toml", "gateway services domain"),
             // The bytes stand for the sources of the helper, but not where its tests run.
             ("crates/helper/src/lib.rs", "aarch64 domain"),
             ("crates/helper/tests/common/mod.rs", ALL),
             // Files that a rule keeps from every leg with machines.
             ("crates/gateway/tests/gateway_tests.rs", "domain"),
+            ("crates/setup/tests/setup.rs", "domain"),
+            ("range/domain/up.sh", "domain"),
+            ("docs/threat-model.md", "domain"),
             ("deny.toml", "domain"),
             ("web/package.json", "domain"),
             // Files that no leg starts.
@@ -370,8 +386,7 @@ mod tests {
         }
     }
 
-    /// Fault: a file that a leg starts is on the list of those that no leg starts, or a module of the
-    /// range test that a rule gives to one part serves another one.
+    /// Fault: a file that a leg starts is on the list of those that no leg starts.
     #[test]
     fn no_leg_uses_what_the_rules_leave_out() {
         let root = root();
@@ -405,28 +420,69 @@ mod tests {
                 assert_eq!(found, None, "{runner} names {rule}");
             }
         }
+    }
 
-        let mut files = Vec::new();
-        let source = root.join("crates/range-test/src");
-        rust_files(&source, &mut files);
-        let files = files.iter().map(|f| f.strip_prefix(&root).unwrap());
-        let files: Vec<&str> = files.map(|f| f.to_str().unwrap()).collect();
-        for (rule, _) in MODULES {
-            assert!(files.iter().any(|f| covers(rule, f)), "{rule} is gone");
-            let name = rule.trim_end_matches('/').rsplit('/').next().unwrap();
-            let name = name.trim_end_matches(".rs");
-            for file in &files {
-                // main.rs starts each case by its name. A module that serves no leg can use another one.
-                let free = MODULES
-                    .iter()
-                    .any(|(r, some)| covers(r, file) && (*r == rule || some.is_empty()));
-                if free || *file == "crates/range-test/src/main.rs" {
+    /// Fault: a file that is compiled into the range test leaves the digest of a leg with machines as it was.
+    /// The files come from the sources, not from a rule.
+    #[test]
+    fn every_file_of_the_range_test_counts() {
+        let (root, crates, script) = (root(), crates(), script());
+        let tracked = tracked(&root);
+        let mut files = BTreeSet::new();
+        for name in closure(&crates, &["range-test"], |c| &c.shipped) {
+            let source = format!("{}src/", crates[name].folder);
+            let own = tracked.iter().filter(|file| file.starts_with(&source));
+            let own: Vec<&String> = own.collect();
+            let texts = own.iter().filter(|file| file.ends_with(".rs"));
+            let texts = texts.map(|file| {
+                (
+                    *file,
+                    product(&fs::read_to_string(root.join(file)).unwrap()),
+                )
+            });
+            let texts: Vec<(&String, (String, Vec<String>))> = texts.collect();
+            let tests: Vec<String> = (texts.iter())
+                .flat_map(|(file, (_, modules))| {
+                    let folder = file.rsplit_once('/').unwrap().0;
+                    modules
+                        .iter()
+                        .map(move |module| format!("{folder}/{module}.rs"))
+                })
+                .collect();
+            for (file, (text, _)) in &texts {
+                if tests.contains(file) {
                     continue;
                 }
-                let (text, _) = product(&read(file));
-                for path in [format!("super::{name}"), format!("crate::{name}")] {
-                    assert!(!text.contains(&path), "{file} uses {path}");
+                let folder = file.rsplit_once('/').unwrap().0;
+                for start in ["include_str!(", "include_bytes!(", "include!(", "#[path = "] {
+                    for (at, _) in text.match_indices(start) {
+                        let (_, path) = strings(&text[at..]).swap_remove(0);
+                        for path in named(&path, &[folder], &tracked) {
+                            let some = tracked.iter().filter(|file| file.starts_with(&path));
+                            files.extend(some.cloned());
+                        }
+                    }
                 }
+            }
+            files.extend(own.into_iter().cloned());
+        }
+        for file in [
+            "crates/domain/src/lib.rs",
+            "crates/range-test/src/domain/mod.rs",
+            "crates/setup/src/parts.rs",
+            "docs/install.md",
+            "helper/seawall-firewall.service",
+            "packaging/seawall-fetch.service",
+        ] {
+            assert!(files.contains(file), "{file} is not found");
+        }
+        for (name, leg) in legs(&script) {
+            if matches!(leg, Leg::Machines(_)) {
+                let missing: Vec<&String> = files
+                    .iter()
+                    .filter(|file| !reads(&crates, &leg, file))
+                    .collect();
+                assert!(missing.is_empty(), "{name} leaves out {missing:?}");
             }
         }
     }

@@ -4,10 +4,11 @@
 #
 #   range-record.sh <folder>
 #
-# The last steps of a leg run it, also after a failure. It writes <folder>/record.json, one line for the summary of the
-# job, and the name of the artifact to the output "name": range-record-<leg>-<attempt>-<digest>. It reads LEG, PART,
-# DISTRIBUTIONS, CASES, DISKS (the SHA-256 of the prepared disks, or empty for the full setup), FULL (whether the
-# cases run in full size) and RESULT, and the variables that GitHub sets.
+# The last steps of a leg run it, also after a failure, but not when GitHub cancelled the leg. It writes
+# <folder>/record.json, one line for the summary of the job, and the name of the artifact to the output "name":
+# range-record-<leg>-<attempt>-<digest>. It reads LEG, PART, DISTRIBUTIONS, CASES, DISKS (the SHA-256 of the prepared
+# disks, or empty for the full setup), FULL (whether the cases run in full size) and RESULT, and the variables that
+# GitHub sets.
 #
 # It decides nothing. The leg has ended when it starts, no job reads what it writes, and it always exits 0. A record that
 # cannot be made is a warning. It gets no token, because it runs the xtask of the commit.
@@ -24,7 +25,7 @@ cd "$root" || no_record "the repository cannot be read"
 folder="${1:-}"
 { [ -n "$folder" ] && mkdir -p "$folder"; } || no_record "no folder"
 [[ "${LEG:-}" =~ ^[a-z0-9-]+$ ]] || no_record "the name of the leg has another form"
-[[ "${RESULT:-}" =~ ^(success|failure|cancelled)$ ]] || no_record "the result is '${RESULT:-}'"
+[[ "${RESULT:-}" =~ ^(success|failure)$ ]] || no_record "the result is '${RESULT:-}'"
 [[ "${GITHUB_RUN_ID:-} ${GITHUB_RUN_ATTEMPT:-}" =~ ^[0-9]+\ [0-9]+$ ]] || no_record "no number of the run"
 # An input that is not known must not look like one that stayed the same.
 [ -n "${ImageOS:-}" ] && [ -n "${ImageVersion:-}" ] || no_record "the version of the runner image is not known"
@@ -44,12 +45,17 @@ crate_graph >"$work/crates" || no_record "the crates cannot be listed"
 git ls-tree -r HEAD >"$work/all" && [ -s "$work/all" ] || no_record "the files of the commit cannot be listed"
 if [ "$part" = domain ]; then
   # The rule of scripts/check-integration.sh for the files that the domain range cannot read, from the script itself.
-  # The scripts have a rule of their own in xtask, so that a new one counts.
+  # The scripts have a rule of their own in xtask, so that a new one counts. A manifest counts, and so does a file that
+  # the build context of the containers names: the range test takes in docs/install.md.
+  context="$(cat range/domain/images/builder/Dockerfile.dockerignore)" || no_record "the build context of the domain range is not found"
   rule="$(sed -n '/^is_prose() {$/,/^}$/p; /^spares_domain() {$/,/^}$/p' scripts/check-integration.sh)"
   [ "$(grep -cE '^(is_prose|spares_domain)\(\) \{$' <<<"$rule")" = 2 ] || no_record "the rule of the domain range is not found"
   eval "$rule"
   while IFS=$'\t' read -r object file; do
-    [[ $file == scripts/* && $file != *.md ]] || ! spares_domain "$file" || continue
+    if spares_domain "$file" && [[ $file != scripts/* || $file == *.md ]] && [[ $file != */Cargo.toml ]] &&
+      [[ $'\n'"$context"$'\n' != *$'\n'"!$file"$'\n'* ]]; then
+      continue
+    fi
     printf '%s\t%s\n' "$object" "$file"
   done <"$work/all" >"$work/tree"
 else

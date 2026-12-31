@@ -35,10 +35,13 @@ $3"
 
 repo="$tmp/repo"
 git init -q -b main "$repo" || exit 1
-mkdir -p "$repo/scripts/lib" "$repo/range/domain" "$repo/docs" "$repo/specs" "$repo/target/helper" "$repo/helper" "$tmp/bin"
+mkdir -p "$repo/scripts/lib" "$repo/range/domain/images/builder" "$repo/crates/fetch/src" "$repo/docs" "$repo/specs" "$repo/target/helper" "$repo/helper" "$tmp/bin"
 cp "$root/scripts/range-record.sh" "$root/scripts/check-integration.sh" "$repo/scripts/"
 cp "$root/scripts/lib/crates.sh" "$repo/scripts/lib/"
-for file in new-file scripts/new.sh scripts/new.md range/up.sh range/domain/up.sh docs/install.md specs/Record.tla; do
+context=range/domain/images/builder/Dockerfile.dockerignore
+cp "$root/$context" "$repo/$context"
+for file in new-file scripts/new.sh scripts/new.md range/up.sh range/domain/up.sh docs/install.md docs/other.md specs/Record.tla \
+  crates/fetch/Cargo.toml crates/fetch/src/main.rs; do
   echo x >"$repo/$file"
 done
 printf '/target\n/helper/SHA256SUMS\n' >"$repo/.gitignore"
@@ -96,10 +99,8 @@ same "the lines of the summary" "$(grep -c "newest-reload.*success.*$first" "$tm
 same "the calls" "$(cut -d ' ' -f 1-6 "$tmp/seen/calls")" "run --locked -q -p xtask --"
 record
 same "the digest of the same leg" "$(digest_of)" "$first"
-for result in failure cancelled; do
-  record RESULT="$result"
-  same "the result $result" "$(jq -r .result "$tmp/out/record.json") $(digest_of)" "$result $first"
-done
+record RESULT=failure
+same "the result of a leg that failed" "$(jq -r .result "$tmp/out/record.json") $(digest_of)" "failure $first"
 # Each fact is a part of the digest.
 for change in ImageOS=ubuntu28 ImageVersion=2 QEMU=2 DISTRIBUTIONS=debian-12,ubuntu-22.04 DISKS=abc FULL=true \
   CASES=firewall-reload-busy PART=aarch64; do
@@ -112,15 +113,16 @@ rm "$repo/helper/SHA256SUMS"
 record RESULT=failure
 same "the digest of a leg that failed early" "$(digest_of)" "$first"
 grep -q -- '-- helper-build$' "$tmp/seen/calls" || fail "the helper is not built"
-# The files of each part. The leg domain leaves out what the rule of check-integration.sh spares, but no new script.
+# The files of each part. The leg domain leaves out what the rule of check-integration.sh spares, but no new
+# script, no manifest and no file that the build of its containers takes in.
 files() { cut -f 2 "$tmp/seen/tree" | tr '\n' ' '; }
 same "the files of a leg with machines" "$(files)" "$(git -C "$repo" ls-tree -r --name-only HEAD | tr '\n' ' ')"
 record PART=domain CASES="" DISTRIBUTIONS=""
 same "the files of the leg domain" "$(files)" \
-  ".gitignore new-file range/domain/up.sh scripts/check-integration.sh scripts/lib/crates.sh scripts/new.sh scripts/range-record.sh "
+  ".gitignore crates/fetch/Cargo.toml docs/install.md new-file $context range/domain/up.sh scripts/check-integration.sh scripts/lib/crates.sh scripts/new.sh scripts/range-record.sh "
 
 # What cannot be recorded is a warning. The script ends well and names no artifact.
-for change in RESULT= RESULT=skipped LEG= "LEG=a b" ImageOS= ImageVersion= GITHUB_RUN_ID= GITHUB_RUN_ATTEMPT=x STUB=fails \
+for change in RESULT= RESULT=skipped RESULT=cancelled LEG= "LEG=a b" ImageOS= ImageVersion= GITHUB_RUN_ID= GITHUB_RUN_ATTEMPT=x STUB=fails \
   STUB=empty STUB=cut STUB=packages STUB=metadata; do
   record "$change"
   grep -q '^::warning::no record of the leg ' "$tmp/log" || fail "$change gives no warning: $(cat "$tmp/log")"
@@ -129,6 +131,9 @@ done
 sed 's/^spares_domain() {$/spares() {/' "$root/scripts/check-integration.sh" >"$repo/scripts/check-integration.sh"
 record PART=domain
 grep -q '^::warning::.*the rule of the domain range is not found' "$tmp/log" || fail "a lost rule of domain gives no warning"
+git -C "$repo" checkout -q -- . && rm "$repo/$context" || exit 1
+record PART=domain
+grep -q '^::warning::.*the build context of the domain range is not found' "$tmp/log" || fail "a lost build context gives no warning"
 [ ! -e "$tmp/seen/token" ] || fail "xtask of the commit gets a token"
 
 # --- The report ------------------------------------------------------------------------------------------------------
@@ -201,13 +206,14 @@ RECORDS="1 a 1 a
 2 a 2 a
 2 b 1 b"
 ask || fail "the report failed: $(cat "$tmp/report")"
-same "the failed leg with a proof" "$(section "WOULD HAVE BEEN SKIPPED, BUT FAILED" | sed -n '1p;3,4p' | sed 's/, [0-9.]* hours older//')" \
+same "the failed leg with a proof" "$(section "WOULD HAVE BEEN SKIPPED, BUT FAILED" | sed -n '1p;3,5p' | sed 's/, [0-9.]* hours older//')" \
   "WOULD HAVE BEEN SKIPPED, BUT FAILED: 1
     proof: merge_group run 1 on $on_main
-    the same digest in all runs: 2 passed, 1 failed"
-grep -q ' pull_request run 2 attempt 1 a: failure after 20 min$' <<<"$(section "WOULD HAVE BEEN SKIPPED, BUT FAILED")" ||
+    the same digest on main: 1 passed, 0 failed
+    record: gh run download 2 -n range-record-a-1-$(printf 'a%.0s' {1..64}) -D \"\$(mktemp -d)\""
+grep -q ' pull_request run 2 attempt 1 a: failure after 20 min, unverified$' <<<"$(section "WOULD HAVE BEEN SKIPPED, BUT FAILED")" ||
   fail "the failed leg is not named: $(cat "$tmp/report")"
-grep -q ' run 2 attempt 2 c: failure after 5 min, no record$' <<<"$(section "FAILED, AND NOT JUDGED")" ||
+grep -q ' run 2 attempt 2 c: failure after 5 min, unverified, no record$' <<<"$(section "FAILED, AND NOT JUDGED")" ||
   fail "a failed leg without a record is not named: $(cat "$tmp/report")"
 # The leg b runs until minute 30 in the first attempt, so nobody waits less there. In the second one, c ends at minute 5.
 same "the savings" "$(sed -n 's/^  pull_request: //p' "$tmp/report")" \
@@ -246,9 +252,9 @@ judged "two digests of the proof" "0 0" "" "" "1 a 1 a
 1 a 1 b
 2 a 1 a"
 end=timed_out judged "a leg that timed out" "1 0"
-end=cancelled long=60 judged "a leg that was cancelled at its time limit" "1 0"
-end=cancelled judged "a leg that was cancelled early" "0 0"
-grep -q 'nobody knows how they would have ended: 1$' "$tmp/report" || fail "a cancelled leg is not counted"
+end=cancelled long=64 judged "a leg that was cancelled at its time limit" "0 1" "" "" "1 a 1 a"
+end=cancelled judged "a leg that was cancelled early" "0 0" "" "" "1 a 1 a"
+grep -q '^Legs that GitHub cancelled, which leave no record: 1$' "$tmp/report" || fail "a cancelled leg is not counted"
 # An answer that is missing or cut is no report.
 for broken in BROKEN=workflows BROKEN=runs SHORT=workflows SHORT=runs; do
   if ask "$broken"; then fail "a report without an answer of GitHub, $broken: $(cat "$tmp/report")"; fi
@@ -270,7 +276,17 @@ cases="$(awk '/^      - / { on = 0 } /^      - name: Run scripts\/check-integrat
 ! grep -qE '^        (if|continue-on-error):' <<<"$cases" || fail "the step of the cases has a condition"
 steps="$(sed -n '/^      - name: Record what the leg used$/,$p' <<<"$range")"
 same "the steps that cannot fail a leg" "$(grep -c '^        continue-on-error: true$' <<<"$steps")" 2
-same "the steps that run after a failure" "$(grep -cE '^        if: always\(\)( && |$)' <<<"$steps")" 2
+# A leg that failed leaves a record, and a cancelled one does not.
+same "when the two steps run" "$(sed -n 's/^        if: //p' <<<"$steps")" "success() || failure()
+(success() || failure()) && steps.record.outputs.name != ''"
+# The two steps end inside the minutes that each leg has more than its cases need.
+limits="$(sed -n 's/^        timeout-minutes: //p' <<<"$steps" | paste -sd+ -)"
+[[ $limits =~ ^[0-9]+\+[0-9]+$ ]] || fail "a step of the record has no limit: $limits"
+record_minutes=$((${limits:-0}))
+same "the limit of a leg" "$(grep -E '^    timeout-minutes:' <<<"$range")" '    timeout-minutes: ${{ matrix.minutes }}'
+same "the rights of a leg" "$(grep -E '^    permissions:' <<<"$range")" ""
+same "the rights of the workflow" "$(sed -n '/^permissions:/,/^[^ ]*$/p' <<<"$workflow")" "permissions:
+  contents: read"
 ! grep -qE 'token|secrets' <<<"$steps" || fail "the record gets a token"
 # Nothing but the two steps names a record, and no job of the workflow reads an artifact.
 same "the lines of the workflow with a record" "$(grep -cE 'range-record|range_records|steps\.record' <<<"$workflow")" \
@@ -317,6 +333,8 @@ for event in pull_request merge_group schedule; do
   [ "$event" != schedule ] || want=$'newest\nolder\naarch64\ndomain'
   same "whether a leg runs on $event" "$(sed -n 's/^run=//p' <<<"$out")" yes
   same "the legs of $event" "$(sed -n 's/^legs=//p' <<<"$out" | jq -r '.[].leg' | sort)" "$(sort <<<"$want")"
+  same "the legs of $event with too few minutes" "$(sed -n 's/^legs=//p' <<<"$out" | jq -r --argjson record "$record_minutes" \
+    '.[] | select(.minutes - $record < (if .leg | IN("newest", "older") then 90 else 60 end)) | .leg')" ""
   ! grep -q artifacts "$tmp/gh.log" || fail "the plan of $event asks for records"
 done
 

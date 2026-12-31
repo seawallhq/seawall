@@ -9,14 +9,14 @@ script asks what a rule would have done that leaves out a leg when a leg with th
 It prints, in this order:
 
 *   Each leg that such a rule would have left out and that failed. A flaky failure is there as well as a real one: the
-    line says how often the same digest passed and failed in all runs.
+    line says how often the same digest passed and failed on main.
 *   Each leg that failed and that the script cannot judge, because it has no digest or more than one.
 *   What the rule would have saved, and the legs that it would have left out in each run.
 
 It reads GitHub with gh, in the repository of the current clone, and changes nothing. The result and the times of a leg
 come from the jobs of GitHub, not from the record. A proof is a leg that passed in a run of the merge queue, or in a
 daily run, on a commit that is on origin/main, so run "git fetch origin main" first. A pull request can write any
-record, so its legs are never a proof.
+record, so its legs are never a proof. The report calls the digest of each leg that is not from main "unverified".
 
 The exit code is 0 when the report is whole, also when it lists failures, and 1 when GitHub or git gave no answer.
 """
@@ -39,7 +39,7 @@ JOB = re.compile(r"(?:integration / )?range \(([a-z0-9-]+)\)")
 ARTIFACT = re.compile(r"range-record-([a-z0-9-]+)-([0-9]+)-([0-9a-f]{64})")
 QUEUE = re.compile(r"gh-readonly-queue/main/pr-[0-9]+-[0-9a-f]{40}")
 FAILED = ("failure", "timed_out", "startup_failure")
-# GitHub shows a job at its time limit as cancelled. The shortest limit of a leg is 60 minutes.
+# GitHub shows a job at its time limit as cancelled. The shortest limit of a leg is 64 minutes.
 LIMIT_MINUTES = 55
 NOT_MAIN = "not a run on main"
 
@@ -173,7 +173,7 @@ def line_of(leg: Leg) -> str:
     end = leg.result if leg.result != "cancelled" else "cancelled, perhaps at its time limit"
     return (
         f"{leg.started:%Y-%m-%d %H:%M} {leg.event} run {leg.run} attempt {leg.attempt} "
-        f"{leg.name}: {end} after {leg.minutes:.0f} min"
+        f"{leg.name}: {end} after {leg.minutes:.0f} min{'' if leg.trusted else ', unverified'}"
     )
 
 
@@ -182,7 +182,8 @@ def report(legs: list[Leg], notes: Counter[str]) -> list[str]:
     out = []
     ends: dict[str, Counter[str]] = defaultdict(Counter)
     for leg in legs:
-        if leg.digest:
+        # Anyone can give a leg of a pull request any digest, so it does not count.
+        if leg.trusted and leg.digest:
             ends[leg.digest]["failed" if leg.failed else leg.result] += 1
 
     wrong = [leg for leg in legs if leg.proof and leg.failed]
@@ -193,16 +194,18 @@ def report(legs: list[Leg], notes: Counter[str]) -> list[str]:
         out += [
             f"  {line_of(leg)}",
             f"    proof: {proof.event} run {proof.run} on {proof.commit}, {age:.1f} hours older",
-            f"    the same digest in all runs: {count['success']} passed, {count['failed']} failed",
-            f"    record: gh run download {leg.run} -n range-record-{leg.name}-{leg.attempt}-{leg.digest}",
+            f"    the same digest on main: {count['success']} passed, {count['failed']} failed",
+            # A pull request writes what is in the artifact, so it goes to a new folder outside the clone.
+            f"    record: gh run download {leg.run} -n range-record-{leg.name}-{leg.attempt}-{leg.digest}"
+            ' -D "$(mktemp -d)"',
             f"    log: gh run view {leg.run} --attempt {leg.attempt} --log-failed",
         ]
     unknown = [leg for leg in legs if leg.failed and not leg.digest]
     out.append(f"FAILED, AND NOT JUDGED: {len(unknown)}")
     for leg in unknown:
         out.append(f"  {line_of(leg)}, {'more than one digest' if leg.digests else 'no record'}")
-    cut = sum(1 for leg in legs if leg.proof and leg.result == "cancelled" and not leg.failed)
-    out.append(f"Skipped legs that GitHub cancelled, so nobody knows how they would have ended: {cut}")
+    cut = sum(1 for leg in legs if leg.result == "cancelled" and not leg.failed)
+    out.append(f"Legs that GitHub cancelled, which leave no record: {cut}")
 
     out += ["", "WHAT IT WOULD HAVE SAVED"]
     runs = defaultdict(list)

@@ -174,8 +174,8 @@ jobs:
         include: ${{ fromJSON(needs.plan.outputs.legs) }}
     # A leg with machines: two image downloads of about 1 GB, the release build of seawall-range-test with the
     # programs that its cases use, and the range run. The undivided legs run every case, so they get 90 minutes, and
-    # every other leg gets 60. The merge queue waits 90 minutes for a check, and no undivided leg runs there. The
-    # leg domain: the image build and the cases. There the value is at least 45 minutes, so that a Docker that hangs still ends with a FAIL line and the logs: 30 minutes
+    # every other leg gets 60. Each limit has 4 minutes more, for the two steps that record the leg.
+    # The merge queue waits 90 minutes for a check, and no undivided leg runs there. The leg domain: the image build and the cases. There the value is at least 45 minutes, so that a Docker that hangs still ends with a FAIL line and the logs: 30 minutes
     # for up.sh, 5 for its cleanup and 4.5 for a last down.sh.
     timeout-minutes: ${{ matrix.minutes }}
     env:
@@ -379,12 +379,13 @@ jobs:
           overwrite: true
 
       # What the leg used and how it ended (AGENTS.md, "The record of a leg"). The two steps only record: every case has
-      # run before them, nothing reads the record, and no failure here changes the result of the leg.
+      # run before them, nothing reads the record, and no failure here changes the result of the leg. The limits of the two
+      # are the 4 minutes that scripts/check-integration.sh adds to the limit of each leg. A cancelled leg leaves no record.
       - name: Record what the leg used
         id: record
-        if: always()
+        if: success() || failure()
         continue-on-error: true
-        timeout-minutes: 4
+        timeout-minutes: 3
         env:
           LEG: ${{ matrix.leg }}
           PART: ${{ matrix.part }}
@@ -396,9 +397,9 @@ jobs:
         run: scripts/range-record.sh "$RUNNER_TEMP/range-record"
 
       - name: Upload the record of the leg
-        if: always() && steps.record.outputs.name != ''
+        if: (success() || failure()) && steps.record.outputs.name != ''
         continue-on-error: true
-        timeout-minutes: 2
+        timeout-minutes: 1
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ${{ steps.record.outputs.name }}
