@@ -1823,16 +1823,16 @@ Each needs its own address because all of them forward port 8080.
 QEMU holds the forwarded socket on the host, so the host completes the TCP handshake whatever the guest's firewall does: the range never sees a real `tcp_connect` failure, and the unit tests of the health checks cover `connect_failed` and `timeout`.
 The machines boot official cloud images and are provisioned with cloud-init.
 The range host gets the package lists of the dated snapshot once for all machines of a release, and each machine gets the packages that they name from the distribution's normal archive first, so a slow snapshot archive holds up a start less ([check_library.md](check_library.md), "Range formats").
-Each machine also has an admin channel: the QEMU guest agent, on a Unix socket of the range host, through which the cases `signed-plans`, `hardware-keys-only`, `one-call`, `time` and `state-kinds` of the Rust range test read machine state without SSH, so that no SSH or sudo fix cuts them off.
+Each machine also has an admin channel: the QEMU guest agent, on a Unix socket of the range host, through which the cases `signed-plans`, `hardware-keys-only`, `default-expected`, `fix-closes` and `state-kinds` of the Rust range test read machine state without SSH, so that no SSH or sudo fix cuts them off.
 `hardware-keys-only` also changes the approvers file through it.
 `helper-checksum` changes the helper of a clean machine through it and puts the first file back.
-The cases `firewall-reload`, `way-in`, `way-in-cut`, `way-in-old` and `check-service` run their scripts through it.
-`firewall-persist` restarts its machines, runs `systemctl` and changes a table through it.
+The cases `firewall-reload-idle`, `firewall-reload-busy`, `firewall-load-tables`, `way-in`, `way-in-cut`, `way-in-old` and `check-service` run their scripts through it.
+`firewall-persist` restarts its machines and runs `systemctl` through it, and `firewall-reads` changes a table through it.
 `by-hand` runs the commands of `seawall fix manual` through it, and reads and reboots its machines through it.
 `decline` runs those commands through it too.
 `validation` asks about its port, reads the SSH log, reboots its planted machines and puts them back through it.
 `setup` and `feed-service` send their files and run their scripts through it.
-After a failure, `firewall-persist` and `by-hand` also read the state of their machine through it.
+After a failure, `firewall-persist`, `firewall-reads` and `by-hand` also read the state of their machine through it.
 After a failed case, the range test also reads the state of the apt jobs of the `default` machines through it.
 The other cases read state over SSH, as the tool does.
 [range/README.md](../../range/README.md) describes the range host, the scripts and what is planted where.
@@ -1843,9 +1843,9 @@ The `integration` workflow, `.github/workflows/integration.yml`, adds that rule 
 A pull request runs only the parts of the range that its change can affect, and none for a change of the light paths of AGENTS.md.
 `xtask range-plan` picks the parts, and a file that no rule names picks every part but the domain range, which has a rule of its own.
 It runs on every pull request and in the merge queue, and not on `main`, because the merge queue tests the commit that `main` moves to.
-Four legs with virtual machines run at the same time, two with Debian 13 and Ubuntu 24.04 and two with Debian 12 and Ubuntu 22.04.
-Of each two, one runs the cases that restart a machine, reload its firewall or cut its way in, on the planted machines only, and the other runs every other case.
-So no case of one leg runs after a case of the other, and a fault that needs such an order shows only in the workflow `daily`.
+Eight legs with virtual machines run at the same time, four with Debian 13 and Ubuntu 24.04 and four with Debian 12 and Ubuntu 22.04.
+Each four divide the cases, and a leg whose cases need only the planted machines starts no other.
+So no case of one leg runs after a case of another, and a fault that needs such an order shows only in the workflow `daily`.
 Another leg runs the aarch64 tests of the helper, which need no virtual machine.
 One more leg runs the domain range, a set of containers that needs no virtual machine ([domain_assessment.md](domain_assessment.md), "Test range for domain assessment"), when a file changed that the domain range can read.
 A clean rebase of a pull request whose legs passed does not run them again.

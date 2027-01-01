@@ -137,7 +137,7 @@ pub mod linux {
     /// `setup`: on each planted machine of the chosen distributions, all at the same time. It saves the
     /// install, removes it with the commands of `seawall uninstall`, and compares the program with the
     /// commands that it prints. At its end, also after a failure, it puts the install back.
-    pub async fn setup(ctx: &mut Ctx) -> Result<Outcome, String> {
+    pub async fn setup(ctx: &Ctx) -> Result<Outcome, String> {
         let program = std::fs::read(ctx.bins()?.setup())
             .map_err(|e| format!("cannot read the setup program: {e}"))?;
         let sums = ctx.places.tree.join("helper/SHA256SUMS");

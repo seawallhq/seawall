@@ -73,7 +73,7 @@ A new fact, step type or entry in a closed list of the helper needs a task of it
     *   The unit tests of `crates/gateway/src/check_flow.rs`. A test there holds the limits of the answers in `crates/gateway/src/limits.rs`
     *   In `crates/gateway/tests/gateway_tests.rs`: for a check that a test gives a state of its own, `check_server`, `check_batch`, `assert_check_lines` with its callers, and one of two lists. `CHECKS`, sorted by id, holds a check of `baseline`, and `STRICT_ONLY` one of `strict` only. The clean values of every other check come from `range/plants.toml`. Checks that share a read must have the same clean value there. The totals of `status` and `report` count all of them
     *   `CHECKS`, sorted by id, in `crates/range-test/src/inspect.rs`, and the line count in its unit test `a_full_check`. A check with `not_on_range` also goes into `NOT_PLANTED` of the same file, or into `VARIANT_ONLY` when a variant plants it. A check that is a finding on the clean machines too goes into `NEVER_CLEAN`
-    *   `REVERSIBLE` in `crates/range-test/src/fixes.rs`, for a reversible check that the range plants and whose step the helper performs. The fix cases then run its fix. A check with `not_on_range` or with a step that the helper does not perform yet stays out of the list. For a check that leaves out a distribution, also change the cases `check`, `fix-closes`, `reverse` and `health-fails`
+    *   `REVERSIBLE` in `crates/range-test/src/fixes.rs`, for a reversible check that the range plants and whose step the helper performs. The fix cases then run its fix. A check with `not_on_range` or with a step that the helper does not perform yet stays out of the list. For a check that leaves out a distribution, also change the cases `fix-closes`, `reverse` and `health-fails`
 8.  Update the documents that name or count the checks:
     *   [checks-library/README.md](checks-library/README.md)
     *   The table "What is planted where" of [range/README.md](range/README.md)
@@ -295,7 +295,7 @@ No pull request waits for a scheduled job. `advisory-feeds.yml` and `drift.yml` 
 
 A failure before the conversion of the feeds, such as a failed build, opens the issue too. The issue then has no error lines and says so. The same holds for `drift.yml` and a failure before the start of the machines.
 
-The issue "Distribution drift" names the build of each image, and each check whose state differs. If a check reads the new image wrongly, fix the check. If the distribution changed a default, wait until a release build of the image has the change. Then move the pin ([range/README.md](range/README.md), "Move a pin") and write the expected files again with `--bless-expected`, in one pull request.
+The issue "Distribution drift" names the build of each image, and each check whose state differs. The job also fails, and the issue says why, when the check run of a machine does not make exactly one call of the helper with its two journal lines, or when the admin channel fails. If a check reads the new image wrongly, fix the check. If the distribution changed a default, wait until a release build of the image has the change. Then move the pin ([range/README.md](range/README.md), "Move a pin") and write the expected files again with `--bless-expected`, in one pull request.
 
 To start a job by hand, run this command:
 

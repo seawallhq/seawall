@@ -3,6 +3,8 @@
 //! file. The scripts and the probe are in `feed_service/`. The comparisons are portable, with unit tests.
 //! The case is Linux only, as the range is.
 
+use std::time::Duration;
+
 use serde_json::Value;
 
 /// The unit file, whose values the machine must show.
@@ -24,6 +26,21 @@ pub const SEEN_SCRIPT: &str = include_str!("feed_service/seen.sh");
 /// The server of the case, and the program in the place of `seawall-fetch`.
 pub const SERVER_PROGRAM: &str = include_str!("feed_service/server.py");
 pub const PROBE_PROGRAM: &str = include_str!("feed_service/probe.py");
+
+/// The time of the case on a machine, and the least of it that the real feeds get.
+const BUDGET: Duration = Duration::from_secs(6 * 60);
+const LEAST: Duration = Duration::from_secs(90);
+
+/// How long the run with the real feeds may take after the other parts took `before`, or `None` when it is
+/// left out. Beside another case, the machine can be slower, and that must not leave it out. So it then gets
+/// at least [`LEAST`].
+pub fn time_for_real_feeds(before: Duration, beside: bool) -> Option<Duration> {
+    let left = BUDGET.saturating_sub(before);
+    if beside {
+        return Some(left.max(LEAST));
+    }
+    (left >= LEAST).then_some(left)
+}
 
 /// What the probe tries, in the order of `ROWS` in `probe.py`, and what it must print.
 pub const ROWS: [(&str, &str); 32] = [
@@ -230,7 +247,7 @@ pub mod linux {
 
     use std::path::PathBuf;
     use std::process::Command;
-    use std::time::{Duration, Instant};
+    use std::time::Instant;
 
     use tokio::task::JoinSet;
     use tokio::time::sleep;
@@ -244,9 +261,6 @@ pub mod linux {
 
     /// The folder of the case on the machine.
     const FOLDER: &str = "/var/lib/seawall-range-feed";
-    /// The time of the case on a machine, and the least of it that the real feeds get.
-    const BUDGET: Duration = Duration::from_secs(6 * 60);
-    const LEAST: Duration = Duration::from_secs(90);
     const POLL: Duration = Duration::from_secs(3);
     /// The files of `packaging/` that the case installs.
     const PACKAGED: [&str; 7] = [
@@ -269,8 +283,8 @@ pub mod linux {
     ];
 
     /// `feed-service`: on the clean machine of each chosen distribution, all at the same time. At its end,
-    /// also after a failure, it removes what it made.
-    pub async fn feed_service(ctx: &mut Ctx) -> Result<Outcome, String> {
+    /// also after a failure, it removes what it made. `beside` says that another case runs at the same time.
+    pub async fn feed_service(ctx: &Ctx, beside: bool) -> Result<Outcome, String> {
         let files = files(ctx)?;
         let mut set = JoinSet::new();
         for machine in ctx.of(&[Role::Clean]) {
@@ -279,6 +293,7 @@ pub mod linux {
                 socket: admin_socket(&ctx.run, &machine.name)?,
                 name: machine.name.clone(),
                 start: Instant::now(),
+                beside,
             };
             let files = files.clone();
             set.spawn(async move { on.whole(files).await });
@@ -325,6 +340,7 @@ pub mod linux {
         socket: PathBuf,
         machine: Machine,
         start: Instant,
+        beside: bool,
     }
 
     impl On {
@@ -452,17 +468,17 @@ pub mod linux {
             self.real_feeds().await
         }
 
-        /// The first run of the guide with the real feeds, in what is left of [`BUDGET`]. A public server
+        /// The first run of the guide with the real feeds, in the time of [`time_for_real_feeds`]. A public server
         /// decides how it ends, so its result is only printed.
         async fn real_feeds(&self) -> Result<(), String> {
-            let left = BUDGET.saturating_sub(self.start.elapsed());
-            if left < LEAST {
+            let before = self.start.elapsed();
+            let Some(time) = time_for_real_feeds(before, self.beside) else {
                 self.say(&format!(
                     "{} seconds are left, too few for the real feeds",
-                    left.as_secs()
+                    BUDGET.saturating_sub(before).as_secs()
                 ));
                 return Ok(());
-            }
+            };
             let began = self
                 .script("the real feeds", REAL_SCRIPT, &[FOLDER])
                 .await?;
@@ -473,7 +489,7 @@ pub mod linux {
                 if state.trim() != "activating" {
                     break;
                 }
-                if self.start.elapsed() >= BUDGET {
+                if self.start.elapsed() >= before + time {
                     self.say("the run with the real feeds takes too long, so the case stops it");
                     let stop = "systemctl stop seawall-fetch.service";
                     self.script("the real feeds", stop, &[]).await?;
@@ -536,6 +552,25 @@ mod tests {
         let ignored = "/etc/systemd/system/seawall-fetch.service:50: Failed to parse\n";
         assert!(compared(&format!("{right}{ignored}")).is_err());
         assert!(compared(&right.replace(control, "")).is_err());
+    }
+
+    /// Fault: the case beside it makes this one slow, and the run with the real feeds is left out with only a
+    /// line in the log.
+    #[test]
+    fn the_real_feeds_run_beside_another_case() {
+        let time = |before, beside| {
+            let time = time_for_real_feeds(Duration::from_secs(before), beside);
+            time.map(|time| time.as_secs())
+        };
+        for (before, alone, beside) in [
+            (60, Some(300), Some(300)),
+            (270, Some(90), Some(90)),
+            (271, None, Some(90)),
+            (1000, None, Some(90)),
+        ] {
+            assert_eq!(time(before, false), alone, "{before}");
+            assert_eq!(time(before, true), beside, "{before}");
+        }
     }
 
     /// Without it, the case would only find out on the range.
