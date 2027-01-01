@@ -234,6 +234,13 @@ has "ci.yml, pass" "$pass" "    if: github.event_name == 'merge_group'"
   fail "ci.yml, pass has no step pass"
 # step_of <job text> <step name>: the lines of one step.
 step_of() { printf '%s\n' "$1" | awk -v name="      - name: $2" '/^      - / { on = ($0 == name) } on'; }
+# A search that fails or hangs must not fail the job, because the parts then run everything. So the step ends before the
+# job does.
+search="$(step_of "$pass" "Look for the pass of the pull request")"
+has "ci.yml, the search for the pass" "$search" "        continue-on-error: true"
+limit="$(sed -n 's/^        timeout-minutes: \([0-9]*\)$/\1/p' <<<"$search")"
+[ "${limit:-999}" -lt "$(sed -n 's/^    timeout-minutes: \([0-9]*\)$/\1/p' <<<"$pass")" ] ||
+  fail "ci.yml, the search for the pass can take as long as its job"
 # variables <step text>: its variables, without those of sccache, which change no result.
 variables() {
   sed -n '/^        env:$/,/^        run:/p' <<<"$1" | grep '^          ' |

@@ -19,8 +19,8 @@
 # features. The steps tools, helper-sums-untracked, gitleaks, docs and fmt always run, before every long step.
 #
 # SEAWALL_CHECK_COMPILE_ONLY=true runs those steps, builds what helper-build, clippy, test, test-faults and test-ranges
-# build, and starts no test. The last line is then "check.sh: COMPILED <sha>", which is no pass. ci.yml sets it on
-# main, to fill the compile cache.
+# build, and starts no test. Its step shell-tests only builds record-trace, a program that two shell tests run. The last
+# line is then "check.sh: COMPILED <sha>", which is no pass. ci.yml sets it on main, to fill the compile cache.
 #
 # A run of everything that passes prints "check.sh: every step ran" before the last line. A selected run, a reused pass,
 # a run that only compiles and a part never do.

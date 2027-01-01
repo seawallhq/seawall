@@ -101,8 +101,12 @@ jobs:
         with:
           persist-credentials: false
 
+      # After an error or at the time limit, the output stays empty and the parts run everything. The limit is below the
+      # one of the job, because "check" fails when this job does.
       - name: Look for the pass of the pull request
         id: pass
+        continue-on-error: true
+        timeout-minutes: 3
         env:
           QUEUE_REF: ${{ github.ref }}
           GH_REPO: ${{ github.repository }}
