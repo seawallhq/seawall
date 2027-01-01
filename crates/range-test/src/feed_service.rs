@@ -255,9 +255,10 @@ pub mod linux {
     use super::*;
     use crate::agent::Agent;
     use crate::linux::admin_socket;
-    use crate::tools::{Ctx, Outcome, Role, run_program};
+    use crate::tools::{Ctx, Outcome, Role};
     use crate::way_in::linux::Machine;
     use crate::with_put_back;
+    use xtask::programs::run_program;
 
     /// The folder of the case on the machine.
     const FOLDER: &str = "/var/lib/seawall-range-feed";

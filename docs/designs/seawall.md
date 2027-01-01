@@ -2099,6 +2099,8 @@ Crate order, each depending only on those before it: `evidence`.
 *   `.github/workflows/integration.yml` and `scripts/check-integration.sh` (Create): the `integration` workflow and its script.
     They run the range tests on a GitHub-hosted Linux runner, as "Test range" says, and the domain range of [domain_assessment.md](domain_assessment.md).
     They are gate files of AGENTS.md.
+*   `.github/actions/range-programs/` and `scripts/range-programs.sh` (Create): download the programs that one job of an `integration` run builds for its legs, with no rights and no secrets.
+    `crates/xtask/src/programs.rs` builds and checks them.
 *   `.github/workflows/daily.yml` (Create): runs `ci.yml`, `integration.yml` and `copies.yml` once a day on `main`, with the tests that a pull request leaves out.
     `release.yml` calls it, and publishes nothing when it does not pass.
 *   `.github/workflows/copies.yml` (Create): the jobs `kvm`, `without-kvm`, `shelf (newest)` and `shelf (older)` of "Test range", with read-only rights and no secrets.

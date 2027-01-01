@@ -6,9 +6,9 @@
 # This file is a gate file (AGENTS.md rule 8): scripts/merge.sh requires a passing run of this workflow on
 # the head commit, and a change to this file needs the owner's approval.
 #
-# There are four jobs. The job plan decides with scripts/check-integration.sh --plan which legs run, and which cases. The
-# matrix job range runs them. The job passed does nothing but carry a name that says what passed, on which tree. Later
-# runs, the merge queue and scripts/merge.sh read it. The job integration always runs and judges the results of both with
+# There are five jobs. The job plan decides with scripts/check-integration.sh --plan which legs run, and which cases. The
+# matrix job programs builds the programs that the legs use, and the matrix job range runs the legs. The job passed does
+# nothing but carry a name that says what passed, on which tree. Later runs, the merge queue and scripts/merge.sh read it. The job integration always runs and judges the results of all with
 # scripts/check-integration.sh --result, so that it reports for every pull request and every entry of the queue.
 # scripts/merge.sh and the required check read the names "integration", "range (<leg>)" and that of the job passed.
 #
@@ -20,8 +20,8 @@
 #
 # *   newest-<name> and older-<name>: the cases of one row of the table range_legs in scripts/check-integration.sh, on
 #     Debian 13 and Ubuntu 24.04, and on Debian 12 and Ubuntu 22.04. To move a case to another leg, change that table
-#     and nothing here. A run has at most ten legs, because the account has 20 jobs at the same time and ci.yml needs
-#     some of them.
+#     and nothing here. A run has at most ten legs and three jobs with programs, because the account has 20 jobs
+#     at the same time and ci.yml needs some of them.
 # *   newest and older: every case of the machine range in one order on the same machines. They run in the place of
 #     the legs above in a daily run and for a release.
 # *   aarch64: the tests of the helper for aarch64-unknown-linux-musl under qemu-aarch64, from the packages
@@ -43,7 +43,13 @@
 # with everystate conform (step label conform), so the leg with these cases installs the pinned everystate. The
 # others write no such record and leave the step out.
 #
-# Each leg builds the programs that its own cases use, while its machines start.
+# For a pull request and in the merge queue, the job programs builds each set of programs once, on a runner of its own,
+# from the same commit. It starts together with the legs, so that a leg starts its machines in that time, on four cores
+# without a build. Each set is an artifact of this run with a list: the commit, the run, the helper and the SHA-256 of
+# each program. A leg downloads its sets in the background, compares them with the list, and fails when one is missing
+# or is another one. It never builds a program instead. A rerun of the failed jobs takes the sets of the earlier attempt
+# for the same commit, as long as they are kept, 7 days. After that, rerun all jobs. The legs of a daily run and of a
+# release build their programs themselves.
 #
 # Only a leg whose cases include verify-chain writes and uploads two records. After a passing range run, the leg
 # newest-gateway or newest uploads the checked export of the fix cases' record as the artifact fixes-record
@@ -72,7 +78,7 @@ defaults:
   run:
     shell: bash
 
-# The rustup of the jobs plan and range.
+# The rustup of the jobs plan, programs and range.
 env:
   RUSTUP_VERSION: 1.29.4
   RUSTUP_SHA256: dd881cd289f588cae10e098b675fe77e2dc66cba7246a2ef2381f33a0f363c13
@@ -95,6 +101,8 @@ jobs:
       tree: ${{ steps.plan.outputs.tree }}
       whole: ${{ steps.plan.outputs.whole }}
       legs: ${{ steps.plan.outputs.legs }}
+      builds: ${{ steps.plan.outputs.builds }}
+      programs: ${{ steps.plan.outputs.programs }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -137,6 +145,61 @@ jobs:
           cat "$plan"
           cat "$plan" >> "$GITHUB_OUTPUT"
 
+  # The programs of the legs, each set in a job of its own. No leg needs this job, because a leg starts its machines in
+  # the same time. The job integration judges it, so a failed build fails the run also when a leg found the programs of
+  # an earlier attempt.
+  programs:
+    name: programs (${{ matrix.set }})
+    needs: plan
+    if: needs.plan.outputs.builds == 'yes'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: true
+      matrix:
+        set: ${{ fromJSON(needs.plan.outputs.programs) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Rust
+        run: |
+          dir="${RUNNER_TEMP}/rustup"
+          mkdir -p "$dir"
+          curl -fsSL --proto '=https' --tlsv1.2 -o "$dir/rustup-init" \
+            "https://static.rust-lang.org/rustup/archive/${RUSTUP_VERSION}/x86_64-unknown-linux-gnu/rustup-init"
+          echo "${RUSTUP_SHA256}  $dir/rustup-init" | sha256sum -c -
+          chmod +x "$dir/rustup-init"
+          "$dir/rustup-init" -y --no-modify-path --default-toolchain none
+          echo "${HOME}/.cargo/bin" >> "$GITHUB_PATH"
+          # Installs the channel, components and targets of rust-toolchain.toml.
+          "${HOME}/.cargo/bin/rustup" toolchain install
+          "${HOME}/.cargo/bin/rustc" --version
+
+      # The gateway holds the checksums of the helper. The programs of the set runner do not.
+      - name: Build the helper
+        if: matrix.set != 'runner'
+        run: cargo run --locked -p xtask -- helper-build
+
+      - name: Build the programs
+        env:
+          SET: ${{ matrix.set }}
+        run: |
+          cargo run --locked -p xtask -- range-programs make "$SET" "$RUNNER_TEMP/range-programs" \
+            "$(git rev-parse HEAD)" "$GITHUB_RUN_ID"
+          cat "$RUNNER_TEMP/range-programs/bin/$SET.list"
+
+      # A rerun uploads under the same name again. The legs find an artifact by this name.
+      - name: Upload the programs
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: range-programs-${{ matrix.set }}
+          path: ${{ runner.temp }}/range-programs/bin/
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 7
+
   range:
     name: range (${{ matrix.leg }})
     needs: plan
@@ -149,8 +212,8 @@ jobs:
         # Each entry has the leg, its part, distributions and cases for scripts/check-integration.sh, the suffix of its
         # artifacts and its time limit in minutes.
         include: ${{ fromJSON(needs.plan.outputs.legs) }}
-    # A leg with machines: two image downloads of about 1 GB, the release build of seawall-range-test with the
-    # programs that its cases use, and the range run. The undivided legs run every case, so they get 90 minutes, and
+    # A leg with machines: two image downloads of about 1 GB, the wait for its programs, or in an undivided leg their
+    # release build, and the range run. The undivided legs run every case, so they get 90 minutes, and
     # every other leg gets 60. The merge queue waits 90 minutes for a check, and no undivided leg runs there. The
     # leg domain: the image build and the cases. There the value is at least 45 minutes, so that a Docker that hangs still ends with a FAIL line and the logs: 30 minutes
     # for up.sh, 5 for its cleanup and 4.5 for a last down.sh.
@@ -256,6 +319,17 @@ jobs:
           echo "$dir" >> "$GITHUB_PATH"
           "$dir/everystate" --version
 
+      # Next to the script below, which starts the machines meanwhile and then waits for the programs. The job programs
+      # builds them now. The undivided legs have no such set and build their programs themselves.
+      - name: Download the programs of the leg
+        id: programs
+        if: matrix.programs != ''
+        background: true
+        uses: ./.github/actions/range-programs
+        with:
+          sets: ${{ matrix.programs }}
+          folder: ${{ runner.temp }}/range-programs
+
       # With an empty base the script never takes the change for a light one: the job plan has decided that.
       # The daily run and a release also run what a pull request leaves out (SEAWALL_CHECK_ALL).
       - name: Run scripts/check-integration.sh
@@ -263,6 +337,8 @@ jobs:
           SEAWALL_INTEGRATION_PART: ${{ matrix.part }}
           DISTRIBUTIONS: ${{ matrix.distributions }}
           CASES: ${{ matrix.cases }}
+          SEAWALL_INTEGRATION_PROGRAMS: ${{ matrix.programs }}
+          SEAWALL_INTEGRATION_PROGRAMS_DIR: ${{ runner.temp }}/range-programs
           SEAWALL_CHECK_ALL: ${{ github.event_name != 'pull_request' && github.event_name != 'merge_group' }}
         run: |
           # The legs aarch64 and domain have neither, and the undivided legs no cases. The script refuses an empty one.
@@ -272,6 +348,9 @@ jobs:
           log="${RUNNER_TEMP}/check-integration.log"
           status=0
           scripts/check-integration.sh "" 2>&1 | tee "$log" || status=$?
+          # Ends the downloads of a leg that failed before its programs came.
+          mkdir -p "$SEAWALL_INTEGRATION_PROGRAMS_DIR"
+          : > "$SEAWALL_INTEGRATION_PROGRAMS_DIR/stop"
           last="$(tail -n 1 "$log")"
           case "$last" in
             "check-integration.sh: PASS range") ;;
@@ -281,6 +360,11 @@ jobs:
               ;;
           esac
           exit "$status"
+
+      # A download that hangs would hold the leg until its time limit. This step always runs. It changes nothing when the
+      # download has ended or was left out.
+      - name: End the download of the programs
+        cancel: programs
 
       # The record of the fix cases of seawall-range-test, which its case verify-chain copies to
       # <dir>/fixes-record. A rerun of a failed leg uploads under the same name again, here and below.
@@ -307,8 +391,8 @@ jobs:
           overwrite: true
 
   # Its name says what passed. "every case passed on <tree>" is what the merge queue and scripts/merge.sh look for, and
-  # "parts <list> passed on <tree>" what the carry reads. It has no result of its own: it runs only when the legs
-  # passed, or when the plan skipped them.
+  # "parts <list> passed on <tree>" what the carry reads. It has no result of its own: it runs only when the programs
+  # were built and the legs passed, or when the plan skipped them.
   passed:
     name: >-
       ${{ needs.plan.outputs.run == 'no' && format('no range: {0}', needs.plan.outputs.reason)
@@ -316,8 +400,9 @@ jobs:
       || format('parts {0} passed on {1}', needs.plan.outputs.parts, needs.plan.outputs.tree) }}
     if: >-
       always() && needs.plan.result == 'success' && (needs.range.result == 'success'
+      && needs.programs.result == (needs.plan.outputs.builds == 'yes' && 'success' || 'skipped')
       || needs.range.result == 'skipped' && needs.plan.outputs.run == 'no')
-    needs: [plan, range]
+    needs: [plan, programs, range]
     runs-on: ubuntu-26.04
     timeout-minutes: 5
     steps:
@@ -330,7 +415,7 @@ jobs:
   # takes a skipped required check as passed.
   integration:
     if: always()
-    needs: [plan, range, passed]
+    needs: [plan, programs, range, passed]
     runs-on: ubuntu-26.04
     timeout-minutes: 5
     steps:

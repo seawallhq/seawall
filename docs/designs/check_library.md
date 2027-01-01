@@ -3073,7 +3073,9 @@ The table `range_legs` in `scripts/check-integration.sh` divides the cases over 
 Each one runs twice: as `newest-<name>` with Debian 13 and Ubuntu 24.04, and as `older-<name>` with Debian 12 and Ubuntu 22.04.
 A leg of `gateway` or `services` has six machines, and one of `restarts` or `reload` has the two planted ones.
 The merge queue runs all of them, and a pull request only the parts of the cases that its change can affect ([seawall.md](seawall.md), "Test range").
-Each leg gets its picked cases as `--cases` of `seawall-range-test`, and builds only the programs that they use.
+Each leg gets its picked cases as `--cases` of `seawall-range-test`.
+The job `programs` of the same run builds the programs of all these legs once, while they start their machines (AGENTS.md, "The integration check").
+A leg checks the commit, the run and the SHA-256 of each program, and never builds one in its place.
 The parts and their cases are a table in `scripts/check-integration.sh`.
 The daily run and the run before a release have the legs `newest` and `older` instead, with every case in one order on six machines each.
 The aarch64 tests of the helper have a leg of their own, `aarch64`, and so has the domain range, `domain`.
@@ -3082,7 +3084,8 @@ Twelve machines of 1 GiB in one job come near the 16 GB of the runner.
 Before the split into legs, one job with six machines, the domain range and the builds took 37 minutes in all.
 Before the split of the cases, a passing leg with machines took up to 49 minutes.
 The limit of a leg is 60 minutes, and 90 minutes for the undivided legs `newest` and `older`.
-The images download while the helper builds, and the release builds of a leg run while its machines start.
+The images download while the helper builds.
+In the legs `newest` and `older`, the release builds run while the machines start.
 The legs run at the same time, so the wall time stays that of the slowest leg.
 A failed leg cancels the others.
 A final job named `integration` judges every leg, so `scripts/merge.sh` still waits for one name (AGENTS.md rule 8).

@@ -217,13 +217,14 @@ has "integration.yml" "$integration" \
   "  cancel-in-progress: \${{ github.event_name == 'pull_request' || github.event_name == 'merge_group' }}"
 judge="$(job "$integration" integration)"
 has "integration.yml, integration" "$judge" "    if: always()"
-has "integration.yml, integration" "$judge" "    needs: [plan, range, passed]"
-# The name of the job passed is what the merge queue and scripts/merge.sh take for a pass, so it needs the legs.
+has "integration.yml, integration" "$judge" "    needs: [plan, programs, range, passed]"
+# The name of the job passed is what the merge queue and scripts/merge.sh take for a pass, so it needs the legs
+# and the job with their programs.
 passed="$(job "$integration" passed)"
-has "integration.yml, passed" "$passed" "    needs: [plan, range]"
+has "integration.yml, passed" "$passed" "    needs: [plan, programs, range]"
 [ "$(sed -n '/^    if: >-$/,/^    needs:/p' <<<"$passed" | sed '1d;$d' | tr -s ' ' | tr -d '\n')" = \
-  " always() && needs.plan.result == 'success' && (needs.range.result == 'success' || needs.range.result == 'skipped' && needs.plan.outputs.run == 'no')" ] ||
-  fail "integration.yml, passed: it can run without the legs"
+  " always() && needs.plan.result == 'success' && (needs.range.result == 'success' && needs.programs.result == (needs.plan.outputs.builds == 'yes' && 'success' || 'skipped') || needs.range.result == 'skipped' && needs.plan.outputs.run == 'no')" ] ||
+  fail "integration.yml, passed: it can run without the legs or their programs"
 want="$(printf 'permissions: %s\n' "contents: read" "contents: read actions: read")"
 [ "$(permissions "$integration")" = "$want" ] || fail "integration.yml has other permissions: $(permissions "$integration")"
 # Only the merge queue takes a pass, and only a whole run of a pull request offers one.
