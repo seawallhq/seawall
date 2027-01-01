@@ -303,7 +303,7 @@ After the run, it reads the count again.
 The count must have grown by exactly 1.
 The journal of `seawall-check@*` must then have exactly two new lines of the way in: the `call` line with the uid of `seawall-read` and `inspect batch`, and the `exit` line with 0.
 The `exit` line can come after the answer, so the case reads the journal again for up to 10 seconds.
-An error of this part never hides a state that differs: the line of the machine has both, with `; ` between them.
+When a state differs too, the line of the machine has both errors, with `; ` between them.
 
 ## The timed check
 
@@ -479,27 +479,27 @@ A failure names the machine, the state of the unit and the lines so far.
 The script makes a network namespace with an address of `198.51.100.0/24`, and opens connections from there without a pause.
 It tries no step a second time.
 It fails when a connection gets through, when a read beside the reloads gives `allowed` or when a command fails.
-Each part starts with the control:
-
-*   20 reloads without `00-seawall.conf`.
-    At least one connection must get through, or the script cannot see a gap.
-    These connections come from an address of their own, because the table accepts packets of a connection that the kernel still knows.
-    Each part has other addresses, for the same reason.
+Each part starts with the control, 20 reloads without `00-seawall.conf`.
+At least one connection must get through, or the script cannot see a gap.
+These connections come from an address of their own, because the table accepts packets of a connection that the kernel still knows.
+Each part has other addresses, for the same reason.
 
 Then comes the part itself:
 
 *   `idle`: 300 reloads and 40 restarts, with a reader of `listening 8080` beside them.
 *   `busy`: the same with more busy loops than processors.
 *   `load-tables`: 2,000 runs of `load-tables` with four readers beside them, and then the faults.
-    The script first restarts `seawall-firewall.service`, which must be `active`.
-    After each one, the script flushes the ruleset and reloads, then flushes it and restarts.
+    Before the faults, the script restarts `seawall-firewall.service`, which must be `active`.
+    After each fault, the script flushes the ruleset and reloads, then flushes it and restarts.
     The operator's table and the table of the plan must be there after both, and `seawall-firewall.service` must be `active`.
 
 For each phase, the script reports what it counted: the commands that ended well and their verb, the processes that ran beside them until the end, and the address of the connections.
 `Reloads::plan` in [src/fixes.rs](src/fixes.rs) lists these values for each phase, and each fault.
 A case fails when its script reports another list.
-Unit tests compare the lists with those of the script and with the full set, so that no round and no fault can get lost between the cases.
-One of them runs each part with [src/reload_fake.py](src/reload_fake.py), which takes the place of the commands and processes and compares what the script reports with what it does.
+Unit tests compare the lists with those of the script and with the full set.
+So no round and no fault can get lost between the cases.
+One of them runs each part with [src/reload_fake.py](src/reload_fake.py), which takes the place of the commands and processes.
+The test compares what the script reports with what the script does.
 
 On Ubuntu 22.04, `nft` sometimes cannot list a ruleset that changes, and `inspect` then exits 1.
 The script counts such a read as `no_value`, and it does not fail the case.
