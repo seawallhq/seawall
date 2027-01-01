@@ -32,7 +32,7 @@ Only `scripts/check.sh` calls `check-plan`, and `test-run` as the runner of carg
 ```text
 xtask check-plan <file of the crates> <file of the changed files>
 xtask range-plan <file of the crates> <file of the changed files>
-xtask test-run <ledger> <refuse|skip> [--only <file>] <test binary> [<argument of the test binary>...]
+xtask test-run <ledger> <refuse|skip> [--only <file>] [--part <part>] <test binary> [<argument of the test binary>...]
 ```
 
 `<triple>` is `x86_64-unknown-linux-musl` or `aarch64-unknown-linux-musl`. `cli-build` and `cli-check` also take `aarch64-apple-darwin` and `x86_64-apple-darwin`, on macOS only. `rust-toolchain.toml` lists both Linux targets, so rustup installs them with the toolchain. When rustup has not added them yet, add them by hand:
@@ -43,17 +43,17 @@ rustup target add x86_64-unknown-linux-musl aarch64-unknown-linux-musl
 
 ### helper-build
 
-`helper-build` builds `seawall-helper` for each target: x86_64 first, then aarch64. With `--target`, it builds only that target. For each target, it runs this command from the repository root:
+`helper-build` builds `seawall-helper` for both targets in one run of cargo, which builds them side by side. With `--target`, it builds only that target. It runs this command from the repository root:
 
 ```sh
-cargo build --locked -p helper --bin seawall-helper --profile helper --target <triple> --target-dir <workspace>/target
+cargo build --locked -p helper --bin seawall-helper --profile helper --target x86_64-unknown-linux-musl --target aarch64-unknown-linux-musl --target-dir <workspace>/target
 ```
 
 `cargo` is the `cargo` on `PATH`, normally the rustup proxy, and not the `CARGO` variable that `cargo run` sets. "The toolchain" below says why. The explicit `--target-dir` keeps the outputs under `<workspace>/target`, whatever a `build.target-dir` setting says.
 
 The profile `helper` of the root `Cargo.toml` inherits `release` and sets `opt-level = "z"`, `lto = true`, `codegen-units = 1`, `panic = "abort"`, `strip = true` and `debug = false`.
 
-`helper-build` copies each output to `target/helper/seawall-helper-x86_64` or `target/helper/seawall-helper-aarch64`. Cargo also uses `target/helper/` for the helper profile's build scripts, so that folder holds other files too. For each built target, `helper-build` prints its line on standard output, in `sha256sum` form:
+`helper-build` first removes the program that an older build left in the output folder of each target. So a target that cargo did not build is an error. Then it copies each output to `target/helper/seawall-helper-x86_64` or `target/helper/seawall-helper-aarch64`. Cargo also uses `target/helper/` for the helper profile's build scripts, so that folder holds other files too. For each built target, `helper-build` prints its line on standard output, in `sha256sum` form:
 
 ```text example
 <64 lower-case hex>  seawall-helper-x86_64
@@ -98,7 +98,7 @@ One `helper-build` runs at a time in a folder. It holds a lock on `target/xtask/
 cargo test --locked -p helper --profile helper --target <triple> --target-dir <workspace>/target
 ```
 
-For `aarch64-unknown-linux-musl`, `helper-test` also sets `CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_RUNNER=qemu-aarch64`, so the host needs `qemu-aarch64`. It leaves out one test, `filter::tests::a_program_inherits_the_filter`. That test sets a filter with the system call `seccomp`, which QEMU does not know. For `x86_64-unknown-linux-musl`, it sets no runner and leaves out no test.
+For `aarch64-unknown-linux-musl`, `helper-test` also sets `CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_RUNNER=qemu-aarch64`, so the host needs `qemu-aarch64`. It leaves out the test `filter::tests::a_program_inherits_the_filter`, which sets a filter with the system call `seccomp`, because QEMU does not know that call. It also leaves out the tests of `crates/helper/tests/runner_only.rs`. They only read source text, so their result is the same on each target, and `scripts/check.sh` runs them. For `x86_64-unknown-linux-musl`, it sets no runner and leaves out no test.
 
 On an `x86_64` Linux host, the packages `qemu-user` and `qemu-user-binfmt` give `qemu-aarch64` and the binfmt entry `/proc/sys/fs/binfmt_misc/qemu-aarch64`. Cargo starts the test binaries through the runner variable. `tests/binary.rs` of the helper starts the built aarch64 binary as a child process, and only the binfmt entry runs that one through `qemu-aarch64`.
 
@@ -155,6 +155,8 @@ The mode says what happens to a test that the ledger already has:
 *   `skip`: the binary starts without these tests. It runs every test that the ledger does not have. In this mode, an argument for the test binary is a usage error.
 
 With `--only <file>`, `test-run` starts only the test programs that the file lists. Each line is a `<crate>` or a `<crate>/<program>`. For another program, it prints `left out: <package> <binary>, the change cannot affect it` and exits 0. It then adds no test to the ledger, but it creates a missing ledger.
+
+With `--part <part>`, `test-run` starts only the test programs of one part of a divided run: `tests-1`, `tests-2` or `tests-3`. The table `PARTS` in [src/test_run.rs](src/test_run.rs) names the crates of a part, and every other crate is in `tests-2`. `test-run` also lists the tests of a program that it does not start. It writes each one into the ledger with a fourth field, which is the part that runs the test, or `left-out` when `--only` leaves the program out. A test with a fourth field counts as known in both modes. So the steps `test-faults` and `test-ranges` leave out a test that another part runs. `scripts/check-parts.sh` compares the ledgers of the three parts.
 
 `test-run` refuses a doc test, because cargo gives its program no name to count by. Write a `#[test]` instead.
 
@@ -230,7 +232,7 @@ After a pass, it prints the same line as `cli-build`. It never writes `target/se
 | --- | --- |
 | 0 | The command succeeded. |
 | 1 | A `cargo` run failed, an output is missing, a source changed during the build, the running `xtask` was built from other sources, a file cannot be read, written or locked, a `--check-release` line differs, or `helper-test` runs off Linux. In `cli-build` and `cli-check`: zig is missing or has another version, a macOS target is built off macOS or without an SDK, a Linux program is not static, or a check of `cli-check` fails. `sums` refused the folder, or the files of `compare` differ. In `web-build`: `npm` or `node` is missing or failed, the two builds differ, or a file cannot be read, written or renamed. In `test-run`: a test runs twice, the program is a doc test, or the test list, the ledger or the binary cannot be used. In `check-plan`: a file cannot be read, or a line of the crates has another form. In `test-lines`: `git` failed. |
-| 2 | A usage error: no subcommand, an unknown subcommand or option, a repeated option, a missing or unknown triple, a missing `--target`, a release name of another form, or a missing or extra path. In `test-run`: a missing argument, an unknown mode, `--only` without a file, or an argument for the test binary in the mode `skip`. In `test-lines`: no base, or more than one. |
+| 2 | A usage error: no subcommand, an unknown subcommand or option, a repeated option, a missing or unknown triple, a missing `--target`, a release name of another form, or a missing or extra path. In `test-run`: a missing argument, an unknown mode, an unknown part, `--only` without a file, or an argument for the test binary in the mode `skip`. In `test-lines`: no base, or more than one. |
 
 After `test-run` starts the test binary, the exit code is that of the binary.
 
@@ -378,4 +380,4 @@ Run the tests of this crate from the repository root:
 cargo test -p xtask --locked
 ```
 
-`scripts/tests/test_check_twice.sh` checks that `scripts/check.sh` uses `test-run`, and `scripts/tests/test_check_select.sh` checks that it follows `check-plan`. `scripts/tests/test_check_integration.sh` checks what `scripts/check-integration.sh` does with a `range-plan`.
+`scripts/tests/test_check_twice.sh` checks that `scripts/check.sh` uses `test-run`, and `scripts/tests/test_check_select.sh` checks that it follows `check-plan`. `scripts/tests/test_check_parts.sh` checks a divided run. `scripts/tests/test_check_integration.sh` checks what `scripts/check-integration.sh` does with a `range-plan`.

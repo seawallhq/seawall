@@ -735,6 +735,7 @@ So `nft -f` on the file itself replaces the table in one transaction.
 *   [tests/runner_only.rs](tests/runner_only.rs): fails when a file other than the runner can start a program or change a file for a step.
     It reads the source of this crate and of `protocol`, and holds each file to a table of the names that the file can use.
     When it refuses a new step, describe the step in `src/recipe.rs` of [crates/protocol](../protocol/README.md).
+    `helper-test` leaves this test out for aarch64, because the test only reads source text and `scripts/check.sh` runs it.
 *   [tests/fixtures/fix-calls.txt](tests/fixtures/fix-calls.txt): the calls, syncs, reasons and files of the fixes, from the code before the recipes.
     The runs of `reverse` have a later order, with the restore before the stop of the timer.
     The undo of the firewall step tries its delete again, and has reasons of its own.

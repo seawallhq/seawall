@@ -24,28 +24,37 @@
 # here. The result can come after the merge, so this job never holds one. release.yml enforces the
 # comparison: it publishes nothing without an equal macOS build.
 #
-# The rest of this comment is about the job "check".
+# The rest of this comment is about the jobs "pass", "parts", "check" and "whole".
 #
-# The job runs on a GitHub-hosted runner. In a public repository, a pull request from a fork runs this
-# job too, and on a self-hosted runner its code would run on the owner's network. This repository
+# On a pull request and in the merge queue, the matrix job "parts" runs the steps of scripts/check.sh in five jobs side
+# by side, one for each part of scripts/lib/parts.sh. In a daily run, for a release and on a push to main, it is one job
+# that runs every step in one order. The job "check" is the required check. It always runs, because GitHub takes a
+# skipped required check as passed, and scripts/check-parts.sh judges the parts there: each part has to pass and leave a
+# record of its steps and its Rust tests, no step can be missing, and each Rust test has to run in exactly one part.
+#
+# The job "pass" runs in the merge queue only and looks for the pass of the pull request. With one, no part starts, and
+# "check" still succeeds, because it is a required check and scripts/merge.sh reads it on the merge commit.
+#
+# The jobs run on a GitHub-hosted runner. In a public repository, a pull request from a fork runs these
+# jobs too, and on a self-hosted runner its code would run on the owner's network. This repository
 # therefore never uses self-hosted runners. On a GitHub-hosted runner, fork code runs in a GitHub virtual
-# machine with a read-only token and no secrets. The job installs each tool that scripts/check.sh needs
-# at a pinned version first, so that CI uses the same versions as a laptop whatever the image ships. One
-# step then checks that the npm registry signed the packages of the page. Then the job calls the script, so
+# machine with a read-only token and no secrets. A part installs each tool that its steps need at a pinned
+# version first, so that CI uses the same versions as a laptop whatever the image ships. In the part that builds
+# the page, one step then checks that the npm registry signed its packages. Then the job calls the script, so
 # every check of the script also runs on a laptop.
 #
 # The job "whole" does nothing but carry a name, "every step passed on <tree>". It runs after a pull request run in which
-# the script left nothing out, and the merge queue looks for it.
+# no part left anything out, and the merge queue looks for it.
 #
-# On a pull request, a last step shows the lines of tests and of the product before and after the change,
-# as a job summary and a notice. It is information only and never fails the job.
+# On a pull request, a last step of the part "lint" shows the lines of tests and of the product before and after the
+# change, as a job summary and a notice. It is information only and never fails the job.
 #
-# The job caches Rust compile output in the GitHub Actions cache through sccache (the GHA backend). A run
+# The parts cache Rust compile output in the GitHub Actions cache through sccache (the GHA backend). A run
 # can restore the caches of its own ref and of main, so the job also runs on each push to main: that run
-# writes the cache that every later pull request starts from. It builds the workspace and the two builds with test
-# features, and starts no test (SEAWALL_CHECK_COMPILE_ONLY), because the merge queue tested the same commit. It
-# leaves out the small builds of the shell tests, such as record-trace, so a pull request compiles those itself. A
-# cache miss or a cache failure changes the time of the job only, never its result. sccache is the one tool here
+# writes the cache that every part of a later pull request starts from. It builds the workspace, the two builds with
+# test features and the program record-trace of the shell tests, and starts no test (SEAWALL_CHECK_COMPILE_ONLY),
+# because the merge queue tested the same commit. A run in the merge queue only reads the cache, because no later run
+# can restore the cache of its branch. A cache miss or a cache failure changes the time of the job only, never its result. sccache is the one tool here
 # that is not checked against a SHA-256 pin in this file: mozilla-actions/sccache-action checks the download against
 # the .sha256 file of the same sccache release.
 #
@@ -81,15 +90,49 @@ defaults:
     shell: bash
 
 jobs:
-  check:
+  pass:
+    if: github.event_name == 'merge_group'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    outputs:
+      run: ${{ steps.pass.outputs.run }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # After an error or at the time limit, the output stays empty and the parts run everything. The limit is below the
+      # one of the job, because "check" fails when this job does.
+      - name: Look for the pass of the pull request
+        id: pass
+        continue-on-error: true
+        timeout-minutes: 3
+        env:
+          QUEUE_REF: ${{ github.ref }}
+          GH_REPO: ${{ github.repository }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if run="$(scripts/check-integration.sh --whole-pass ci.yml)"; then
+            echo "scripts/check.sh does not run, its pass is the $run" | tee -a "$GITHUB_STEP_SUMMARY"
+            echo "run=$run" >> "$GITHUB_OUTPUT"
+          fi
+
+  # The name of a part is never "check" alone, because scripts/merge.sh and the required check look for that name.
+  # When one part fails, GitHub cancels the others.
+  parts:
+    name: check (${{ matrix.part }})
+    needs: pass
+    # The job pass is skipped outside the merge queue, and this job runs all the same.
+    if: ${{ !cancelled() && !failure() && needs.pass.outputs.run == '' }}
+    strategy:
+      matrix:
+        # The parts of scripts/lib/parts.sh, or one job for every step.
+        part: ${{ fromJSON((github.event_name == 'pull_request' || github.event_name == 'merge_group') && '["tests-1", "tests-2", "tests-3", "shell", "lint"]' || '["all"]') }}
     runs-on: ubuntu-26.04
     # A cold Rust build with no cache, plus the tool installs. A cold sccache cache only adds its writes.
     timeout-minutes: 45
-    outputs:
-      # yes when scripts/check.sh ran every step and passed, and the tree that it checked.
-      every: ${{ steps.check.outputs.every }}
-      tree: ${{ steps.check.outputs.tree }}
     env:
+      SCCACHE_GHA_RW_MODE: ${{ github.event_name == 'merge_group' && 'READ_ONLY' || 'READ_WRITE' }}
       RUSTUP_VERSION: 1.29.3
       RUSTUP_SHA256: b1c8cb14e30889e7e2999e6b69e62d9e9b9ffc0f4df8180564d306d9680e6c55
       CARGO_DENY_VERSION: 0.22.3
@@ -118,26 +161,10 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
-      # The later steps run only without a pass. The job itself then still succeeds, because it is a required check, and
-      # scripts/merge.sh reads it on the merge commit.
-      - name: Look for the pass of the pull request
-        id: pass
-        if: github.event_name == 'merge_group'
-        env:
-          QUEUE_REF: ${{ github.ref }}
-          GH_REPO: ${{ github.repository }}
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          if run="$(scripts/check-integration.sh --whole-pass ci.yml)"; then
-            echo "scripts/check.sh does not run, its pass is the $run" | tee -a "$GITHUB_STEP_SUMMARY"
-            echo "run=$run" >> "$GITHUB_OUTPUT"
-          fi
-
       # cc and libc6-dev link the Rust build.
       # These are packages of the image's distribution, not version pins. When the image has them, the
       # step installs nothing.
       - name: Install system packages
-        if: steps.pass.outputs.run == ''
         run: |
           packages=()
           command -v cc >/dev/null 2>&1 || packages+=(build-essential)
@@ -149,12 +176,10 @@ jobs:
           fi
 
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-        if: steps.pass.outputs.run == ''
         with:
           python-version: 3.15.3
 
       - name: Install Rust
-        if: steps.pass.outputs.run == ''
         run: |
           dir="${RUNNER_TEMP}/rustup"
           mkdir -p "$dir"
@@ -169,7 +194,7 @@ jobs:
           "${HOME}/.cargo/bin/rustc" --version
 
       - name: Install cargo-deny
-        if: steps.pass.outputs.run == ''
+        if: matrix.part == 'all' || matrix.part == 'lint'
         run: |
           dir="${RUNNER_TEMP}/cargo-deny"
           name="cargo-deny-${CARGO_DENY_VERSION}-x86_64-unknown-linux-musl"
@@ -182,7 +207,7 @@ jobs:
           "$dir/$name/cargo-deny" --version
 
       - name: Install gitleaks
-        if: steps.pass.outputs.run == ''
+        if: matrix.part == 'all' || matrix.part == 'shell' || matrix.part == 'lint'
         run: |
           dir="${RUNNER_TEMP}/gitleaks"
           archive="gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
@@ -195,7 +220,7 @@ jobs:
           "$dir/gitleaks" version
 
       - name: Install shellcheck
-        if: steps.pass.outputs.run == ''
+        if: matrix.part == 'all' || matrix.part == 'shell' || matrix.part == 'lint'
         run: |
           dir="${RUNNER_TEMP}/shellcheck"
           archive="shellcheck-v${SHELLCHECK_VERSION}.linux.x86_64.tar.gz"
@@ -208,7 +233,6 @@ jobs:
           "$dir/shellcheck-v${SHELLCHECK_VERSION}/shellcheck" --version
 
       - name: Install jq
-        if: steps.pass.outputs.run == ''
         run: |
           dir="${RUNNER_TEMP}/jq"
           mkdir -p "$dir"
@@ -224,7 +248,7 @@ jobs:
       # publishes: gh api repos/mattzcarey/everystate/releases/tags/v0.4.14
       #   --jq '.assets[] | select(.name=="everystate-linux-x64.tar.gz") | .digest'
       - name: Install everystate
-        if: steps.pass.outputs.run == ''
+        if: matrix.part == 'all' || matrix.part == 'shell'
         run: |
           dir="${RUNNER_TEMP}/everystate"
           archive="everystate-linux-x64.tar.gz"
@@ -238,7 +262,7 @@ jobs:
 
       # Builds and tests the page of web/ in the step web of scripts/check.sh.
       - name: Install Node.js
-        if: steps.pass.outputs.run == ''
+        if: matrix.part == 'all' || matrix.part == 'shell'
         run: |
           dir="${RUNNER_TEMP}/node"
           name="node-v${NODE_VERSION}-linux-x64"
@@ -253,7 +277,7 @@ jobs:
       # https://ziglang.org/download/community-mirrors/. That page asks for a random order, which spreads the
       # load, and for the parameter "source". Every source must deliver the bytes of ZIG_SHA256.
       - name: Install zig
-        if: steps.pass.outputs.run == ''
+        if: matrix.part == 'all' || matrix.part == 'lint'
         run: |
           dir="${RUNNER_TEMP}/zig"
           name="zig-x86_64-linux-${ZIG_VERSION}"
@@ -277,7 +301,6 @@ jobs:
       # Puts sccache on PATH and exports ACTIONS_RESULTS_URL and ACTIONS_RUNTIME_TOKEN, which the GHA
       # backend of sccache needs and which a run: step does not get by itself.
       - name: Install sccache
-        if: steps.pass.outputs.run == ''
         uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
         with:
           version: v0.21.0
@@ -285,7 +308,7 @@ jobs:
       # The lock file already pins the SHA-512 of each package. This checks that the registry signed each
       # one, before scripts/check.sh runs any of them. The install runs no script of a package.
       - name: Check the signatures of the npm packages
-        if: steps.pass.outputs.run == ''
+        if: matrix.part == 'all' || matrix.part == 'shell'
         working-directory: web
         run: |
           npm ci --ignore-scripts --no-audit --no-fund
@@ -293,7 +316,8 @@ jobs:
 
       # Asks the script that the job plan of integration.yml asks, with the same variables, so that both workflows follow
       # one set of rules and neither waits for the other. Only a clear "whole=no" gives a selected run: after a failure,
-      # at the time limit or without that line, the output stays empty and the next step runs everything.
+      # at the time limit or without that line, the output stays empty and the next step runs everything. Each part asks for
+      # itself, which saves a job before them. When two parts get different answers, the record of each says what it ran.
       # Only this step and the next two use sccache, so the install steps never call it.
       # SCCACHE_IGNORE_SERVER_IO_ERROR=1 compiles locally when the sccache server cannot start or answer.
       - name: Choose the size of the check
@@ -321,11 +345,9 @@ jobs:
           fi
 
       # Only a clean PASS counts: a result with -dirty or tool-skips= fails the job, so a tool that failed
-      # to install cannot pass as a tool skip. A push to main ends with COMPILED in place of PASS, and no other run
-      # may. A tag is a push too, so the condition names the branch.
+      # to install cannot pass as a tool skip. A part ends with a PASS that names the part. A push to main ends with
+      # COMPILED in place of PASS, and no other run may. A tag is a push too, so the condition names the branch.
       - name: Run scripts/check.sh
-        id: check
-        if: steps.pass.outputs.run == ''
         env:
           SCCACHE_GHA_ENABLED: "true"
           RUSTC_WRAPPER: sccache
@@ -334,6 +356,8 @@ jobs:
           SEAWALL_CHECK_ALL: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/') }}
           SEAWALL_CHECK_SELECT: ${{ steps.size.outputs.select == 'true' }}
           SEAWALL_CHECK_COMPILE_ONLY: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+          SEAWALL_CHECK_PART: ${{ matrix.part != 'all' && matrix.part || '' }}
+          SEAWALL_CHECK_RECORD: ${{ runner.temp }}/check-part
         run: |
           python3 --version
           log="${RUNNER_TEMP}/check.log"
@@ -346,6 +370,7 @@ jobs:
           fi
           want=PASS
           [ "$SEAWALL_CHECK_COMPILE_ONLY" != true ] || want=COMPILED
+          [ -z "$SEAWALL_CHECK_PART" ] || want="PART $SEAWALL_CHECK_PART PASS"
           last="$(tail -n 1 "$log")"
           case "$last" in
             *-dirty* | *tool-skips=*)
@@ -358,14 +383,23 @@ jobs:
               exit 1
               ;;
           esac
-          if [ "$(tail -n 2 "$log" | head -n 1)" = "check.sh: every step ran" ]; then
-            printf 'every=yes\ntree=%s\n' "$(git rev-parse 'HEAD^{tree}')" >> "$GITHUB_OUTPUT"
-          fi
+
+      # A rerun of the failed jobs, perhaps days later, still needs the records of the parts that passed. After their
+      # 7 days, only a rerun of all jobs helps. A rerun of this job uploads under the same name again.
+      - name: Upload the record of the part
+        if: matrix.part != 'all'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: check-part-${{ matrix.part }}
+          path: ${{ runner.temp }}/check-part/
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 7
 
       # Information only. The checkout of a pull request is its merge commit, so HEAD^1 is the base. The
       # environment is the one of the check step, so cargo builds nothing again.
       - name: Show the lines of tests and of the product
-        if: ${{ !cancelled() && github.event_name == 'pull_request' }}
+        if: ${{ !cancelled() && github.event_name == 'pull_request' && matrix.part == 'lint' }}
         continue-on-error: true
         timeout-minutes: 5
         env:
@@ -379,11 +413,50 @@ jobs:
           notice="$(printf '%s\n' "$table" | awk -F ' *[|] *' 'NR > 2 { printf "%s%s: %s to %s (%s)", sep, $2, $3, $4, $5; sep = ", " }')"
           echo "::notice title=Lines of tests and of the product::$notice"
 
+  # The required check. It runs whatever the other jobs ended with, because GitHub takes a skipped required check as
+  # passed.
+  check:
+    needs: [pass, parts]
+    if: always()
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    outputs:
+      # yes when the parts left no step and no test out, and the tree that they checked.
+      every: ${{ steps.judge.outputs.every }}
+      tree: ${{ steps.judge.outputs.tree }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # Each record gets a folder with the name of its artifact.
+      - name: Download the records of the parts
+        if: needs.parts.result == 'success' && (github.event_name == 'pull_request' || github.event_name == 'merge_group')
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: check-part-*
+          path: ${{ runner.temp }}/parts
+
+      # The parts ran code of the pull request, so the records can hold any text. The script prints only names of the
+      # exact form.
+      - name: Judge the parts
+        id: judge
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          NEEDS: ${{ toJSON(needs) }}
+        run: |
+          log="${RUNNER_TEMP}/judge.log"
+          scripts/check-parts.sh "${RUNNER_TEMP}/parts" | tee "$log"
+          if [ "$(tail -n 2 "$log" | head -n 1)" = "check-parts.sh: every step ran" ]; then
+            printf 'every=yes\ntree=%s\n' "$(git rev-parse 'HEAD^{tree}')" >> "$GITHUB_OUTPUT"
+          fi
+
   # Its name tells the merge queue that every step of scripts/check.sh passed on this tree.
   whole:
     name: every step passed on ${{ needs.check.outputs.tree }}
     needs: check
-    if: github.event_name == 'pull_request' && needs.check.outputs.every == 'yes'
+    # Without !cancelled(), GitHub skips this job, because the job pass before the parts was skipped.
+    if: ${{ !cancelled() && github.event_name == 'pull_request' && needs.check.result == 'success' && needs.check.outputs.every == 'yes' }}
     runs-on: ubuntu-26.04
     timeout-minutes: 5
     steps:

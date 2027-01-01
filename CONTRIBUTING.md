@@ -212,6 +212,8 @@ A reader turns text or bytes of a server, such as the output of `nft`, into a va
 
 `scripts/check.sh` compares your branch and your working tree with `origin/main`. When no named path differs, it prints `SKIP shell-tests (<test>)`. The result stays a clean PASS. A change to the test itself, `scripts/check.sh`, `scripts/lib/`, `scripts/tests/lib/` or `.github/workflows/` always runs the test.
 
+If a new shell test takes more than about 5 seconds, add it to the list `slow_tests` in `scripts/check.sh`. The list is sorted by time, the longest first.
+
 To run every step and every test, as the merge queue does:
 
 ```sh

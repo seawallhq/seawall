@@ -4,6 +4,16 @@
       "spec": "FixFlow.tla",
       "cfg": "FixFlow.cfg",
       "args": [
+        "-deadlock",
+        "-workers",
+        "4"
+      ],
+      "expect": "ok"
+    },
+    {
+      "spec": "FixFlow.tla",
+      "cfg": "FixFlow.Settle.cfg",
+      "args": [
         "-deadlock"
       ],
       "expect": "ok"
@@ -199,14 +209,6 @@
         "-deadlock"
       ],
       "expect": "safety"
-    },
-    {
-      "spec": "FixFlow.tla",
-      "cfg": "FixFlow.Settle.cfg",
-      "args": [
-        "-deadlock"
-      ],
-      "expect": "ok"
     },
     {
       "spec": "FixFlow.tla",

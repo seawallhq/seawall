@@ -19,11 +19,19 @@
 # features. The steps tools, helper-sums-untracked, gitleaks, docs and fmt always run, before every long step.
 #
 # SEAWALL_CHECK_COMPILE_ONLY=true runs those steps, builds what helper-build, clippy, test, test-faults and test-ranges
-# build, and starts no test. The last line is then "check.sh: COMPILED <sha>", which is no pass. ci.yml sets it on
-# main, to fill the compile cache.
+# build, and starts no test. Its step shell-tests only builds record-trace, a program that two shell tests run. The last
+# line is then "check.sh: COMPILED <sha>", which is no pass. ci.yml sets it on main, to fill the compile cache.
 #
-# A run of everything that passes prints "check.sh: every step ran" before the last line. A selected run, a reused pass
-# and a run that only compiles never do.
+# A run of everything that passes prints "check.sh: every step ran" before the last line. A selected run, a reused pass,
+# a run that only compiles and a part never do.
+#
+# SEAWALL_CHECK_PART=<part> runs one part of the steps, for the parallel jobs of ci.yml. scripts/lib/parts.sh has the
+# parts. The steps keep their order. The last line of a part that passed is "check.sh: PART <part> PASS <sha>", which is
+# no pass, and a part neither reuses nor stores a pass. With SEAWALL_CHECK_RECORD=<folder>, a part that passed writes
+# what it ran there, and scripts/check-parts.sh judges the records of all parts together. The folder gets two files:
+#   steps  the line "check.sh part <part>", the lines "commit <sha>" and "size everything" or "size selected", one line
+#          "ran <step>" or "left-out <step>" for each step, and the last line "complete"
+#   tests  the ledger of the Rust tests (crates/xtask/README.md, "test-run"), when the step test ran
 #
 # A reused pass: a commit that passed on this machine is not checked in full again. The script then runs only the
 # steps that keep a secret or a private detail on the machine: helper-sums-untracked, gitleaks and docs. A result of
@@ -52,6 +60,11 @@ result_sha="${sha}-dirty"
 if tree_is_clean; then
   result_sha="$sha"
 fi
+
+# The programs that this script starts do not see these two, because some shell tests run this script again.
+part="${SEAWALL_CHECK_PART:-}"
+record="${SEAWALL_CHECK_RECORD:-}"
+unset SEAWALL_CHECK_PART SEAWALL_CHECK_RECORD
 
 # Read once, because a fetch in another worktree can move origin/main during the run.
 merge_base="$(git merge-base origin/main HEAD 2>/dev/null)" || merge_base=""
@@ -109,7 +122,17 @@ fail() {
   exit 1
 }
 
+# The lines of the steps for the record of a part. Every part has the steps tools and plan, so they are not in it.
+step_lines=""
+note_step() {
+  case "$2" in
+    tools | plan) ;;
+    *) step_lines+="$1 $2"$'\n' ;;
+  esac
+}
+
 step() {
+  note_step ran "$1"
   echo "==> $1"
 }
 
@@ -118,12 +141,35 @@ skip() {
   echo "SKIP $1: $2"
 }
 
+part_steps=""
+if [ -n "$part" ]; then
+  # shellcheck source=scripts/lib/parts.sh
+  . "$root/scripts/lib/parts.sh" || fail parts
+  part_steps="$(steps_of "$part")" || fail "parts (there is no part $part)"
+  [ "$compile_only" != true ] || fail "parts (a run that only compiles has no parts)"
+fi
+
+# has_step <step>...: whether this run, or its part, has one of the steps.
+has_step() {
+  local one
+  [ -n "$part" ] || return 0
+  for one in "$@"; do
+    [[ " $part_steps " != *" $one "* ]] || return 0
+  done
+  return 1
+}
+
 # The output of xtask check-plan, empty when there is none.
 plan=""
 
 # wants <step>: whether this run has the step. Otherwise it prints why not. A step without a line in the plan runs.
 wants() {
   local reason
+  if ! has_step "$1"; then
+    in_a_part "$1" || fail "parts (no part has the step $1)"
+    skip "$1" "the part $part does not have it"
+    return 1
+  fi
   if [ "$compile_only" = true ]; then
     case "$1" in
       helper-build | clippy | test | test-faults | test-ranges) return 0 ;;
@@ -134,12 +180,13 @@ wants() {
   [ "$everything" != true ] || return 0
   reason="$(sed -n "s/^skip $1: //p" <<<"$plan")"
   [ -n "$reason" ] || return 0
+  note_step left-out "$1"
   skip "$1" "$reason"
   return 1
 }
 
-# The tools of every step of this tree, all checked before the first step. A version is needed only where the
-# repository asks for one, and it comes from the file that holds the pin.
+# The tools of every step of this tree, or of the part, all checked before the first step. A version is needed only
+# where the repository asks for one, and it comes from the file that holds the pin.
 everystate_version="everystate 0.4.14"
 wrong_tools=""
 tool_versions="bash $BASH_VERSION"
@@ -175,8 +222,11 @@ tool() {
 check_tools() {
   local any="any version" rust="" min="" needed engines zig path
   tool git "$any" "" git --version
-  tool gitleaks "$any" "" gitleaks version
-  tool shellcheck "$any" "" shellcheck --version
+  # The shell tests run these two and node, too.
+  if has_step gitleaks shellcheck shell-tests; then
+    tool gitleaks "$any" "" gitleaks version
+    tool shellcheck "$any" "" shellcheck --version
+  fi
   if tool python3 "3.11 or later" "" python3 --version; then
     python3 -c 'import sys; sys.exit(sys.version_info < (3, 11))' ||
       wrong_tool python3 "3.11 or later" "${printed:-no version}"
@@ -191,14 +241,14 @@ check_tools() {
     tool rustc "${rust:-$any}" "${rust:+rustc $rust}" rustc --version
     tool openssl "$any" "" openssl version
     tool jq "$any" "" jq --version
-    if [ -f deny.toml ]; then
+    if [ -f deny.toml ] && has_step deny; then
       tool cargo-deny "$any" "" cargo-deny --version
     fi
   fi
-  if [ -f specs/suite.json ]; then
+  if [ -f specs/suite.json ] && has_step specs shell-tests; then
     tool everystate "$everystate_version" "$everystate_version" everystate --version
   fi
-  if [ -f crates/xtask/src/cli.rs ]; then
+  if [ -f crates/xtask/src/cli.rs ] && has_step cli-check; then
     needed="$(sed -n 's/^const ZIG_VERSION: &str = "\([^"]*\)";.*/\1/p' crates/xtask/src/cli.rs)"
     needed="${needed:-the version of crates/xtask/src/cli.rs, which cannot be read}"
     # As in xtask, a relative path counts from the root of the repository.
@@ -209,7 +259,7 @@ check_tools() {
     esac
     tool zig "$needed" "$needed" "$zig" version
   fi
-  if [ -f web/package.json ]; then
+  if [ -f web/package.json ] && has_step web shell-tests; then
     needed="$any"
     engines="$(sed -n '/"engines"/,/}/p' web/package.json)"
     if [ -n "$engines" ]; then
@@ -244,8 +294,11 @@ check_tools || fail tools
 # without the test. In a selected run, the runner leaves out the programs that are not on the list of the plan. In a
 # run that only compiles, no program starts. The function sees only the calls of this script, so do not write
 # "command cargo test" here, and do not call cargo test in a script that this one starts. It stands after the tool
-# check, which looks for the real cargo. The step test sets xtask, ledger and host.
+# check, which looks for the real cargo. The step test sets xtask, ledger and host. In a part, it also sets tests_of, and
+# the runner then leaves out the programs of the other parts, but writes their tests into the ledger.
+ledger=""
 only=()
+tests_of=()
 test_mode=refuse
 cargo() {
   local word words=() is_test="" runner
@@ -262,17 +315,18 @@ cargo() {
   if [ "$is_test" = yes ]; then
     runner="'$xtask','test-run','$ledger','$test_mode'"
     [ "${#only[@]}" -eq 0 ] || runner+=",'${only[0]}','${only[1]}'"
+    [ "${#tests_of[@]}" -eq 0 ] || runner+=",'${tests_of[0]}','${tests_of[1]}'"
     command cargo --config "target.$host.runner=[$runner]" "${words[@]}"
   else
     command cargo "$@"
   fi
 }
 
-# find_key: sets the key of this run and its file in the store. It fails when a part of the key is unknown, in CI and
-# for a run that only compiles. Then the run neither reads, removes nor stores a pass.
+# find_key: sets the key of this run and its file in the store. It fails when a part of the key is unknown, in CI, for
+# a run that only compiles and for one part of the steps. Then the run neither reads, removes nor stores a pass.
 find_key() {
   local common system key one own="" files=()
-  [ "$compile_only" != true ] && [ -z "${CI+set}" ] && [ "$result_sha" = "$sha" ] && [ -n "$merge_base" ] && [ "$versions_known" = true ] || return 1
+  [ "$compile_only" != true ] && [ -z "$part" ] && [ -z "${CI+set}" ] && [ "$result_sha" = "$sha" ] && [ -n "$merge_base" ] && [ "$versions_known" = true ] || return 1
   system="$(uname -srm 2>/dev/null)" && [ -n "$system" ] || return 1
   common="$(git rev-parse --path-format=absolute --git-common-dir)" && [ -n "$common" ] || return 1
   for one in selected everything full; do
@@ -358,13 +412,15 @@ if find_key; then
   drop_passes "$pass_file" || fail pass-store
 fi
 
-check_helper_sums
-check_gitleaks
-check_docs
+! has_step helper-sums-untracked || check_helper_sums
+! has_step gitleaks || check_gitleaks
+! has_step docs || check_docs
 
 if [ -f Cargo.toml ]; then
-  step fmt
-  cargo fmt --all --check || fail fmt
+  if has_step fmt; then
+    step fmt
+    cargo fmt --all --check || fail fmt
+  fi
   work_dir="$(mktemp -d "${TMPDIR:-/tmp}/check-run.XXXXXX")" || fail plan
   trap 'rm -rf "$work_dir"' EXIT
 fi
@@ -418,7 +474,9 @@ if [ -f Cargo.toml ]; then
     xtask="$(cargo build --locked -p xtask --message-format=json-render-diagnostics |
       sed -n 's/.*"executable":"\([^"]*\)".*/\1/p')" || fail test
     [ -x "$xtask" ] || fail test
+    [ -z "$part" ] || tests_of=(--part "$part")
     cargo test --workspace --locked || fail test
+    tests_of=()
     # A selected program can have no test without its feature, so only a run of everything needs a line.
     if [ "$compile_only" != true ] &&
       { [ ! -e "$ledger" ] || { [ "$everything" = true ] && [ ! -s "$ledger" ]; }; }; then
@@ -436,28 +494,90 @@ else
   skip rust "no Cargo.toml yet"
 fi
 
+# check_shell_files: runs shellcheck on shell_files, in four groups at a time. It fails when a group has a finding, and
+# when shellcheck does not start or is killed. A finding in a file that another file reads with "." can show in each
+# group. shellcheck reports SC1091 for a file that is read and is not in the same call. So each group gets all of those
+# files. The option -x would also hide SC1091, but for a file outside the repository too. When the pattern below misses a
+# file, SC1091 fails the step. The body is a subshell with a trap of its own: bash starts a program in the background with
+# Ctrl-C turned off, so the trap ends the groups and removes their folder.
+check_shell_files() (
+  local sourced size file group i logs="" count=0 bad=0
+  local shared=() files=() group_of=() load=(0 0 0 0) jobs=()
+  sourced=" $(grep -hoE '(source=|(^|[[:space:];&|(])(\.|source)[[:space:]]+)[^[:space:];&|)]+' "${shell_files[@]}" |
+    sed -E "s/[\"']//g; s|.*[/=[:space:]]||" | sort -u | tr '\n' ' ') "
+  # The largest file first, each to the group with the fewest bytes.
+  while read -r size file; do
+    [ "$file" != total ] || continue
+    count=$((count + 1))
+    if [[ "$sourced" == *" ${file##*/} "* ]]; then
+      shared+=("$file")
+      continue
+    fi
+    group=0
+    for i in 1 2 3; do
+      [ "${load[i]}" -ge "${load[group]}" ] || group=$i
+    done
+    load[group]=$((load[group] + size))
+    files+=("$file")
+    group_of+=("$group")
+  done < <(wc -c "${shell_files[@]}" | sort -rn)
+  if [ "$count" -ne "${#shell_files[@]}" ]; then
+    echo "shellcheck: $count of ${#shell_files[@]} files are in a group" >&2
+    return 1
+  fi
+  # shellcheck disable=SC2154 # The trap expands them.
+  trap 'trap "" INT TERM HUP; [ "${#jobs[@]}" -eq 0 ] || kill "${jobs[@]}" 2>/dev/null; wait; [ -z "$logs" ] || rm -rf "$logs"' EXIT
+  trap 'exit 130' INT TERM HUP
+  logs="$(mktemp -d "${TMPDIR:-/tmp}/check-shellcheck.XXXXXX")" || return 1
+  for group in 0 1 2 3; do
+    (
+      own=()
+      for ((i = 0; i < ${#files[@]}; i++)); do
+        [ "${group_of[i]}" != "$group" ] || own+=("${files[i]}")
+      done
+      [ "${#own[@]}" -gt 0 ] || [ "$group" = 0 ] || exit 0
+      # With exec, the trap ends shellcheck itself. The + form: bash before 4.4 takes an empty array for an unset variable.
+      exec shellcheck ${own[@]+"${own[@]}"} ${shared[@]+"${shared[@]}"}
+    ) >"$logs/$group" 2>&1 </dev/null &
+    jobs+=("$!")
+  done
+  for group in 0 1 2 3; do
+    wait "${jobs[group]}" || bad=1
+    # The system can give the number of an ended process to another one, so the trap must not see it.
+    unset "jobs[group]"
+    cat "$logs/$group"
+  done
+  return "$bad"
+)
+
 if wants shellcheck; then
   step shellcheck
   shell_files=()
   while IFS= read -r f; do
     [ -f "$f" ] && shell_files+=("$f")
   done < <(git ls-files --cached --others --exclude-standard '*.sh' '.githooks/*')
-  if [ "${#shell_files[@]}" -gt 0 ]; then
-    shellcheck "${shell_files[@]}" || fail shellcheck
-  fi
+  [ "${#shell_files[@]}" -eq 0 ] || check_shell_files || fail shellcheck
 fi
 
 # The TLA+ specs of specs/, with the pinned everystate (docs/dependencies.md): each main config
 # must check clean and each seeded config must find its violation, as specs/suite.json lists. A tree
 # without specs/suite.json, such as the temporary repositories of the shell tests, has no specs to check.
+# They run in the pool below, beside the shell tests. pool has the order of the starts, and results that of the output.
+pool=()
+results=()
+pool_slots=4
 if [ -f specs/suite.json ] && wants specs; then
   step specs
-  specs_logs="$(mktemp -d "${TMPDIR:-/tmp}/check-specs.XXXXXX")" || fail specs
-  everystate test --no-history --format human --out "$specs_logs" specs/suite.json
-  specs_rc=$?
-  rm -rf "$specs_logs"
-  [ "$specs_rc" -eq 0 ] || fail specs
+  pool+=(specs)
+  results+=(specs)
+  pool_slots=5
 fi
+
+# The shell tests that take longest, the longest first. They start first, so that none of them runs alone at the end. A
+# test that is not in this list starts after them. scripts/tests/test_check_parallel.sh checks that each name exists.
+slow_tests="test_record_conform test_specs_reductions test_merge_carry test_check_integration test_range_domain test_range_start"
+slow_tests+=" test_check_parallel test_gateway_sums test_merge_queue test_check_gitleaks test_merge_integration test_merge_private"
+slow_tests+=" test_rebase_clean test_merge_gate test_merge_records"
 
 # is_left_out <test>: whether the test has the line with its paths and none of them changed. A path that ends in /
 # is a folder. The test itself, this script, the shared shell files and the workflows always count. A path that does
@@ -485,16 +605,80 @@ is_left_out() {
     done
   done <<<"$changed_files"
 }
-if wants shell-tests; then
+if [ "$compile_only" = true ] && [ -d crates/record-trace ]; then
+  # The program that two shell tests build. A part of a divided run has no other build to take it from.
   step shell-tests
+  cargo build --locked -p record-trace || fail shell-tests
+elif wants shell-tests; then
+  step shell-tests
+  # test_gateway_sums.sh runs cargo without the network. In a run of every step, the steps before got the packages.
+  if [ -n "$part" ] && [ -f Cargo.toml ]; then
+    cargo fetch --locked || fail shell-tests
+  fi
+  shell_tests=()
   for test in scripts/tests/*.sh; do
     [ -e "$test" ] || continue
     if is_left_out "$test"; then
       skip "shell-tests ($test)" "nothing that it tests changed"
       continue
     fi
-    bash "$test" || fail "shell-tests ($test)"
+    shell_tests+=("$test")
   done
+  results+=(${shell_tests[@]+"${shell_tests[@]}"})
+  # The place of a name in slow_tests is its rank. Every other test has the length of the whole list, so it comes last.
+  while read -r _ test; do
+    pool+=("$test")
+  done < <(for test in ${shell_tests[@]+"${shell_tests[@]}"}; do
+    name="${test##*/}"
+    before=" $slow_tests "
+    before="${before%% "${name%.sh}" *}"
+    printf '%d %s\n' "${#before}" "$test"
+  done | sort -k1,1n -k2)
+fi
+
+# The pool: the specs and four shell tests at a time. Each one writes its output and its exit code to files, so that no
+# two outputs mix. When one ends, a line gives its seconds. After a failure, or after the end of this script, such as by a
+# time limit, the running ones go on to their end and no other one starts.
+# The specs use every core, so they run at a lower priority, because some shell tests have time limits.
+if [ "${#results[@]}" -gt 0 ]; then
+  pool_logs="$(mktemp -d "${TMPDIR:-/tmp}/check-pool.XXXXXX")" || fail shell-tests
+  # shellcheck disable=SC2016 # The inner bash expands these variables.
+  printf '%s\0' ${pool[@]+"${pool[@]}"} | xargs -0 -n 1 -P "$pool_slots" bash -c '
+    [ ! -e "$1/failed" ] && kill -0 "$2" 2>/dev/null || exit 0
+    log="$1/$(basename "$3")"
+    if [ "$3" = specs ]; then
+      nice -n 5 everystate test --no-history --format human --out "$1/specs" specs/suite.json
+    else
+      bash "$3"
+    fi >"$log.log" 2>&1 </dev/null
+    status=$?
+    echo "$status" >"$log.status"
+    [ "$status" -eq 0 ] || : >"$1/failed"
+    echo "check.sh: $SECONDS s, exit $status: $3"' check-pool "$pool_logs" "$$"
+  failed_test=""
+  unfinished_test=""
+  # Each step that this run has must have a result here, also one that never got into the pool.
+  for test in "${results[@]}"; do
+    log="$pool_logs/$(basename "$test")"
+    if [ -f "$log.log" ]; then
+      echo "--- $test"
+      cat "$log.log"
+    fi
+    # A test without a status did not end, or never started after a failure of another one.
+    status="$(cat "$log.status" 2>/dev/null)" || status=""
+    case "$status" in
+      0) ;;
+      "") unfinished_test="${unfinished_test:-$test}" ;;
+      *) failed_test="${failed_test:-$test}" ;;
+    esac
+  done
+  rm -rf "$pool_logs"
+  failed_test="${failed_test:-$unfinished_test}"
+  case "$failed_test" in
+    "") ;;
+    specs) fail specs ;;
+    *) fail "shell-tests ($failed_test)" ;;
+  esac
 fi
 
 # The test-only switches of the gateway sit behind the Cargo feature test-faults
@@ -571,6 +755,20 @@ if [ "$compile_only" = true ]; then
   exit 0
 fi
 
+if [ -n "$part" ]; then
+  if [ -n "$record" ]; then
+    size_line="size selected"
+    [ "$everything" != true ] || size_line="size everything"
+    mkdir -p "$record" || fail parts
+    rm -f "$record/steps" "$record/tests" || fail parts
+    [ -z "$ledger" ] || cp "$ledger" "$record/tests" || fail parts
+    printf 'check.sh part %s\ncommit %s\n%s\n%scomplete\n' "$part" "$result_sha" "$size_line" "$step_lines" \
+      >"$record/steps" || fail parts
+  fi
+  echo "check.sh: PART $part PASS $result_sha"
+  exit 0
+fi
+
 # A pass counts only for the commit and the tree that every step read.
 if [ -n "$pass_file" ]; then
   if [ "$(git rev-parse HEAD 2>/dev/null)" != "$sha" ] || ! tree_is_clean; then
@@ -579,6 +777,5 @@ if [ -n "$pass_file" ]; then
     echo "check.sh: the pass is not stored, because the common git folder cannot be written"
   fi
 fi
-# ci.yml reads this line: the merge queue can take the pass of a run that left nothing out.
 [ "$everything" != true ] || echo "check.sh: every step ran"
 echo "check.sh: PASS $result_sha"
