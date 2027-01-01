@@ -132,7 +132,7 @@ $first
 -device
 $second"
 drive='-drive
-if=none,id=disk2,format=raw,file=<case>/run/m.disk2.img
+if=none,id=disk2,format=raw,file=<case>/run/m.disk2.img,cache=unsafe
 -device
 virtio-blk-pci,drive=disk2,serial=seawall-disk2'
 
@@ -155,6 +155,8 @@ for disk in "" false true; do
     *"$drive"*) ;;
     *) fail "the second disk has no drive with a device: $got" ;;
   esac
+  grep -qxF 'if=virtio,format=qcow2,file=<case>/run/m.qcow2,cache=unsafe' <<<"$got" ||
+    fail "second_disk '$disk': the first disk has no cache=unsafe: $got"
   [ "$(cat "$work/$has/asked")" = asked ] || fail "up.sh does not ask QEMU for its devices once"
   [ "$(cat "$work/$has/limits")" = 10 ] || fail "the question for the devices has no limit of 10 seconds"
 

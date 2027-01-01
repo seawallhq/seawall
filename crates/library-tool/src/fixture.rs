@@ -232,7 +232,7 @@ fn checked(release: &Release, entries: Vec<Entry>) -> Result<ReleaseFile, String
     ReleaseFile::parse(&bytes).map_err(|e| e.to_string())
 }
 
-fn sha256(bytes: &[u8]) -> String {
+pub fn sha256(bytes: &[u8]) -> String {
     Sha256::digest(bytes)
         .iter()
         .map(|byte| format!("{byte:02x}"))

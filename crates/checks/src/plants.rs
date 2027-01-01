@@ -211,7 +211,9 @@ pub enum Action {
         /// The module, such as `usb-storage`.
         module: String,
     },
-    /// Runs `systemctl daemon-reload`, then the verb on the unit.
+    /// Runs the verb on the unit, after `systemctl daemon-reload` when anything changed since the last
+    /// one. Of several `try-reload-or-restart` of one unit, only the last runs ("The order" in
+    /// `crates/library-tool/README.md`).
     Systemctl {
         /// The verb.
         verb: Verb,
