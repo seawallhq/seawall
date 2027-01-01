@@ -3186,7 +3186,7 @@ Ubuntu 26.04 LTS adds three machines.
     `range/provision.sh` runs the script before the helper install.
     The script installs all packages in one call, except those that depend on the order of the plants, and reloads each service once.
     At its end, it checks that each plant took effect, and a missing plant stops the setup with the check id.
-    Between the two, it checks on every machine that `/dev/log` is a socket and that a line written to it reaches the journal, and stops the setup when it does not.
+    Between the plant script and the helper install, `provision.sh` checks on every machine that `/dev/log` is a socket and that a line written to it reaches the journal, and stops the setup when it does not.
     Where systemd-timesyncd runs, so on each clean and default machine, it also waits up to 120 seconds for the first answer of a time server, because `time-synchronised` is a finding until then.
     Without an answer, it stops the setup.
     `second_disk = true` makes `up.sh` attach an empty raw disk image of 4 GiB from the run folder, a sparse file, with the serial `seawall-disk2`.
