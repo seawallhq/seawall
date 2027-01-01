@@ -49,17 +49,29 @@ The invariant holds with a replayed apply too. `Replay` requires `toolUp`, becau
 
 ## The model sizes
 
-The constants stay small, so that the whole suite finishes in about two minutes:
+The constants stay small, so that the whole suite finishes in a few minutes. The numbers count the states after the views and the symmetry that "What the model checker compares" explains:
 
 *   FixFlow: two plans on one target, the first of which can be replayed, one crash or reboot. About 2,002,000 distinct states.
 *   FixFlow with a restart (`FixFlow.Recovery.cfg`): one plan that can be replayed, `fix_settle`, one restart of the gateway, one crash or reboot. About 585,000 distinct states. With two plans, a check did not end in 4 minutes.
-*   FixFlow with `fix_settle` beside a second plan (`FixFlow.Settle.cfg`): two plans on one target, with no replay, crash, reboot or restart. About 2,201,000 distinct states.
-*   SignedPlans: two blocks, two enrolled keys and a rogue key, and two helper processes at once. The clock runs from 0 to 4, with a day of 1. Each helper process has the signed recipe or another one. About 511,000 distinct states.
-*   Record: one plan, one restart of the gateway, and plan logs of at most 7 lines. Every record write can fail. An approver can decline the plan, and three operations can be refused in any state. About 1,725,000 distinct states.
+*   FixFlow with `fix_settle` beside a second plan (`FixFlow.Settle.cfg`): two plans on one target, with no replay, crash, reboot or restart. About 1,102,000 distinct states, and 2,201,000 without the symmetry.
+*   SignedPlans: two blocks, two enrolled keys and a rogue key, and two helper processes at once. The clock runs from 0 to 4, with a day of 1. Each helper process has the signed recipe or another one. About 18,700 distinct states, and 511,000 without the view.
+*   Record: one plan, one restart of the gateway, and plan logs of at most 7 lines. Every record write can fail. An approver can decline the plan, and three operations can be refused in any state. About 97,000 distinct states, and 1,725,000 without the view.
 
-On a busy laptop with 10 cores, `everystate test specs/suite.json` checks the 29 configs in about 95 seconds. The two slowest configs, `FixFlow.cfg` and `FixFlow.Settle.cfg`, each take all of that time, and the others run beside them. `SignedPlans.cfg` takes about 44 seconds.
+`everystate test specs/suite.json` checks the 29 configs in about 250 seconds of processor time on a laptop with 10 cores. The two slowest configs are `FixFlow.cfg` and `FixFlow.Settle.cfg`. The suite gives `FixFlow.cfg` 4 workers. `FixFlow.Settle.cfg` takes about 70 seconds of processor time. The other configs run beside them.
 
-`View` of FixFlow makes the compared state smaller and removes no behavior. It leaves out of the compared state a value that no later step and no invariant reads, such as the reason of a reverse that has ended. The comment of `View` in [FixFlow.tla](FixFlow.tla) names each value.
+### What the model checker compares
+
+Each spec has a `View`, and every config but the conform configs uses it. It makes the compared state smaller and removes no behavior. It leaves out only a value that no later step and no invariant reads, so two states with the same view have the same next steps and the same verdicts:
+
+*   FixFlow: for example, the reason of a reverse that has ended.
+*   SignedPlans: the message of an idle helper process. Also which applies changed the target, because only `OnlyValidPlansApply` reads them, and the view has the value of that invariant.
+*   Record: the lines of `fix_plan` with no plan, and which operation a refusal line names. The refusal line itself stays.
+
+The comment of `View` in each spec names each value. When you add a step or an invariant that reads such a value, add the value to the view first. Otherwise, the check can miss a violation.
+
+`FixFlow.Settle.cfg` also has a symmetry: a state and the same state with the two plans exchanged count once. This is right because no plan is replayed there, no step names or orders the plans, and the config checks invariants only. The other configs of FixFlow with two plans replay `p1` alone or need no symmetry, so they have none.
+
+[scripts/tests/test_specs_reductions.sh](../scripts/tests/test_specs_reductions.sh) tests the views of SignedPlans and Record and the symmetry on smaller models. For the views, it turns each guard of the two specs off in turn. A run with a view must reach every state that differs in the view or in the value of an invariant. For the symmetry, it turns off `SaveBeforeStep`, `MapUnknown`, `RefuseUsed`, `Exclusive`, `StopTimersFirst` and `SettleAlone`. Each run must find the violation of the same invariant with and without the symmetry. FixFlow.tla must have no `CHOOSE`, because it can treat one plan in another way.
 
 ## Run the checks
 

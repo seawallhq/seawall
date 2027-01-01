@@ -31,7 +31,7 @@
 # Then come a table for --result, one row for each way in which the legs or the plan can end, and one for --plan,
 # in a repository of its own with an origin, a stand-in gh and a stand-in xtask. The rules of the real xtask have their
 # tests in crates/xtask/src/range_plan.rs. Together, the legs of a plan have every machine and every group. A small table
-# runs the step of ci.yml that asks --plan for the size of the job check. Last comes a table for --whole-pass, one row for
+# runs the step of ci.yml that asks --plan for the size of a job of parts. Last comes a table for --whole-pass, one row for
 # each condition of the pass that the merge queue takes.
 # shellcheck disable=SC2016 # The variables in single quotes are those of jq and of the stand-ins.
 set -uo pipefail

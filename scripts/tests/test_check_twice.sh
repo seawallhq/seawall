@@ -163,11 +163,14 @@ fi
 unset IGNORE_RUNNER
 
 # Run 4: a run that only compiles. It starts no test and keeps the steps that always run.
+# It builds record-trace for the shell tests, in the step shell-tests.
 export SEAWALL_CHECK_COMPILE_ONLY=true
+mkdir -p "$repo/crates/record-trace"
 run_check
+rm -r "$repo/crates"
 unset SEAWALL_CHECK_COMPILE_ONLY
 want="check.sh: COMPILED $(git -C "$repo" rev-parse HEAD)"
-want_steps="tools helper-sums-untracked gitleaks docs fmt helper-build clippy test test-faults test-ranges"
+want_steps="tools helper-sums-untracked gitleaks docs fmt helper-build clippy test shell-tests test-faults test-ranges"
 steps="$(sed -n 's/^==> //p' <<<"$output" | paste -sd ' ' -)"
 if [ "$status" -ne 0 ] || [ "$last" != "$want" ] || [ -n "$ran" ] || [ "$steps" != "$want_steps" ]; then
   report "a run that only compiles" "exit $status, last line '$last', want '$want', the steps: $steps, and these tests ran: $ran"

@@ -362,4 +362,17 @@ DeclinedNeverRuns ==
               /\ j < i => log[p][j].kind # "intent"
               /\ j > i => log[p][j].kind = "refusal"
 
+-----------------------------------------------------------------------------
+\* The state that the model checker compares (VIEW in the configs, but not in
+\* the conform config). It leaves out only what no step and no invariant reads:
+\*  - run. NoPlan only adds to it,
+\*  - the action of a refusal line. The line stays in its place with its kind.
+\*    Every step and invariant that reads the action or the state of a line
+\*    first asks for the kind check, intent, outcome, approval or decline. The
+\*    state of a refusal line is always "none".
+\* A step or an invariant that reads one of these needs it here first.
+View == <<[p \in Plans |-> [i \in 1..Len(log[p]) |->
+              IF log[p][i].kind = "refusal" THEN Line("refusal", "none", "none") ELSE log[p][i]]],
+          gw, sent, applyOk, stopped, restarts, settles>>
+
 =============================================================================

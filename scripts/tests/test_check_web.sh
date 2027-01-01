@@ -2,7 +2,7 @@
 # Tests the step web and the tool check of scripts/check.sh in temporary repositories that hold
 # web/package.json. A missing or wrong tool ends the run before the first step, and the output names each
 # one. With node and npm, a failing `xtask web-build --check` fails check.sh. PATH holds only the real bash,
-# git and sed, and stand-ins for the other commands. The repositories have no Cargo.toml,
+# git, sed and the commands of the step shellcheck, and stand-ins for the other commands. The repositories have no Cargo.toml,
 # specs/suite.json or scripts/tests/*.sh, so the other steps skip or run nothing.
 set -uo pipefail
 
@@ -19,12 +19,15 @@ bash_path="$(command -v bash)" || exit 1
 git_path="$(command -v git)" || exit 1
 sed_path="$(command -v sed)" || exit 1
 
-# new_tools <dir>: a PATH folder with the real bash, git and sed, and stand-ins that return at once.
+# new_tools <dir>: a PATH folder with the real commands, and stand-ins that return at once.
 new_tools() {
   mkdir -p "$1"
   ln -s "$bash_path" "$1/bash"
   ln -s "$git_path" "$1/git"
   ln -s "$sed_path" "$1/sed"
+  for cmd in cat grep mktemp rm sort tr wc; do
+    ln -s "$(command -v "$cmd")" "$1/$cmd"
+  done
   for cmd in gitleaks shellcheck python3; do
     stand_in "$1/$cmd" "exit 0"
   done

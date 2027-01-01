@@ -300,7 +300,7 @@ refuses_selected() {
   fi
 }
 runs="$run_1"
-jobs="$(legs 1 "$ok")"
+jobs="$(legs 1 "$ok" "$ok" "$ok")"
 whole="no range: light"
 expect "no queue, a light change" "$success" PASS
 for whole in "" "passed" "every case passed on main" "x $every" "$every x" "no range: carried"; do
