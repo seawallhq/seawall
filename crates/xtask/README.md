@@ -156,7 +156,7 @@ The mode says what happens to a test that the ledger already has:
 
 With `--only <file>`, `test-run` starts only the test programs that the file lists. Each line is a `<crate>` or a `<crate>/<program>`. For another program, it prints `left out: <package> <binary>, the change cannot affect it` and exits 0. It then adds no test to the ledger, but it creates a missing ledger.
 
-With `--part <part>`, `test-run` starts only the test programs of one part of a divided run: `tests-1`, `tests-2` or `tests-3`. The table `PARTS` in [src/test_run.rs](src/test_run.rs) names the crates of a part, and every other crate is in `tests-2`. For a program that it does not start, `test-run` lists the tests all the same, and writes each into the ledger with a fourth field. The field is the part that runs the test, or `left-out` when `--only` leaves the program out. A test with a fourth field counts as known in both modes. So the steps `test-faults` and `test-ranges` leave out a test that another part runs. `scripts/check-parts.sh` compares the ledgers of the three parts.
+With `--part <part>`, `test-run` starts only the test programs of one part of a divided run: `tests-1`, `tests-2` or `tests-3`. The table `PARTS` in [src/test_run.rs](src/test_run.rs) names the crates of a part, and every other crate is in `tests-2`. `test-run` also lists the tests of a program that it does not start. It writes each one into the ledger with a fourth field, which is the part that runs the test, or `left-out` when `--only` leaves the program out. A test with a fourth field counts as known in both modes. So the steps `test-faults` and `test-ranges` leave out a test that another part runs. `scripts/check-parts.sh` compares the ledgers of the three parts.
 
 `test-run` refuses a doc test, because cargo gives its program no name to count by. Write a `#[test]` instead.
 
@@ -380,4 +380,4 @@ Run the tests of this crate from the repository root:
 cargo test -p xtask --locked
 ```
 
-`scripts/tests/test_check_twice.sh` checks that `scripts/check.sh` uses `test-run`, `scripts/tests/test_check_parts.sh` checks a divided run, and `scripts/tests/test_check_select.sh` checks that it follows `check-plan`. `scripts/tests/test_check_integration.sh` checks what `scripts/check-integration.sh` does with a `range-plan`.
+`scripts/tests/test_check_twice.sh` checks that `scripts/check.sh` uses `test-run`, and `scripts/tests/test_check_select.sh` checks that it follows `check-plan`. `scripts/tests/test_check_parts.sh` checks a divided run. `scripts/tests/test_check_integration.sh` checks what `scripts/check-integration.sh` does with a `range-plan`.

@@ -637,23 +637,24 @@ elif wants shell-tests; then
 fi
 
 # The pool: the specs and four shell tests at a time. Each one writes its output and its exit code to files, so that no
-# two outputs mix. When one ends, a line gives its seconds. After a failure, the running ones end and no other one starts.
+# two outputs mix. When one ends, a line gives its seconds. After a failure, or after the end of this script, such as by a
+# time limit, the running ones go on to their end and no other one starts.
 # The specs use every core, so they run at a lower priority, because some shell tests have time limits.
 if [ "${#results[@]}" -gt 0 ]; then
   pool_logs="$(mktemp -d "${TMPDIR:-/tmp}/check-pool.XXXXXX")" || fail shell-tests
   # shellcheck disable=SC2016 # The inner bash expands these variables.
   printf '%s\0' ${pool[@]+"${pool[@]}"} | xargs -0 -n 1 -P "$pool_slots" bash -c '
-    [ ! -e "$1/failed" ] || exit 0
-    log="$1/$(basename "$2")"
-    if [ "$2" = specs ]; then
+    [ ! -e "$1/failed" ] && kill -0 "$2" 2>/dev/null || exit 0
+    log="$1/$(basename "$3")"
+    if [ "$3" = specs ]; then
       nice -n 5 everystate test --no-history --format human --out "$1/specs" specs/suite.json
     else
-      bash "$2"
+      bash "$3"
     fi >"$log.log" 2>&1 </dev/null
     status=$?
     echo "$status" >"$log.status"
     [ "$status" -eq 0 ] || : >"$1/failed"
-    echo "check.sh: $SECONDS s, exit $status: $2"' check-pool "$pool_logs"
+    echo "check.sh: $SECONDS s, exit $status: $3"' check-pool "$pool_logs" "$$"
   failed_test=""
   unfinished_test=""
   # Each step that this run has must have a result here, also one that never got into the pool.

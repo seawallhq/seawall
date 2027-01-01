@@ -316,6 +316,30 @@ has parts "          overwrite: true"
 # A rerun of the failed jobs needs the records of the parts that passed before.
 has parts "          retention-days: 7"
 has parts "      SCCACHE_GHA_RW_MODE: \${{ github.event_name == 'merge_group' && 'READ_ONLY' || 'READ_WRITE' }}"
+# The steps that not every part has, each with its condition. A step that is left out by mistake can leave no other trace.
+name="the steps of ci.yml with a condition"
+conditions="$(job parts | awk '
+  /^      - / { step = $0; sub(/^ *- (name: )?/, "", step) }
+  /^        if: / { print step ": " substr($0, 13) }')"
+want="$(
+  cat <<'EOF'
+Install cargo-deny: matrix.part == 'all' || matrix.part == 'lint'
+Install gitleaks: matrix.part == 'all' || matrix.part == 'shell' || matrix.part == 'lint'
+Install shellcheck: matrix.part == 'all' || matrix.part == 'shell' || matrix.part == 'lint'
+Install everystate: matrix.part == 'all' || matrix.part == 'shell'
+Install Node.js: matrix.part == 'all' || matrix.part == 'shell'
+Install zig: matrix.part == 'all' || matrix.part == 'lint'
+Check the signatures of the npm packages: matrix.part == 'all' || matrix.part == 'shell'
+Choose the size of the check: github.event_name == 'pull_request'
+Upload the record of the part: matrix.part != 'all'
+Show the lines of tests and of the product: ${{ !cancelled() && github.event_name == 'pull_request' && matrix.part == 'lint' }}
+EOF
+)"
+[ "$conditions" = "$want" ] || fail "they are:
+$conditions"
+# The signatures are checked in the part that runs the packages.
+[ "$(for part in $check_parts; do [[ " $(steps_of "$part") " != *" web "* ]] || echo "$part"; done)" = shell ] ||
+  fail "the step web is not in the part shell alone"
 # GitHub takes a skipped required check as passed.
 has check "    if: always()"
 has check "    needs: [pass, parts]"

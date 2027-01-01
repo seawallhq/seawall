@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Tests what scripts/check.sh runs at the same time: the pool of the TLA+ specs and the shell tests, and the groups of
 # the step shellcheck. The faults it finds: a test or a file that is left out or runs twice, a failure or a killed
-# program that the step does not see, a finding that only one call for all files gives, and a slow test that starts last.
+# program that the step does not see, a finding that only one call for all files gives, a slow test that starts last, and a
+# test that starts after the end of check.sh.
 # The real check.sh runs in a temporary repository without Rust code, with stand-ins for the other tools.
 #
 # check.sh runs this test when one of these changes: scripts/check.sh scripts/tests/
@@ -159,6 +160,36 @@ has "^output of the specs$"
 name="specs that are killed"
 # shellcheck disable=SC2016
 run_check "FAIL specs" SPECS='kill -9 $$'
+
+# A time limit can end check.sh alone. Its own process group shows when the last program of the pool has ended.
+name="check.sh is ended while the pool runs"
+# shellcheck disable=SC2016 # The test expands it.
+hold='for _ in $(seq 1 600); do [ ! -e "$RAN.go" ] || exit 0; sleep 0.1; done; exit 1'
+rm -f "$RAN"*
+: >"$RAN"
+mkdir "$work/ended" || exit 1
+env PATH="$work/bin:$PATH" TMPDIR="$work/ended" SPECS="$hold" DO_test_a="$hold" "DO_${slow[0]}=$hold" \
+  "DO_${slow[1]}=$hold" "DO_${slow[last]}=$hold" python3 -c '
+import os
+os.setpgid(0, 0)
+os.execvp("bash", ["bash", "scripts/check.sh"])' >"$work/terminated" 2>&1 &
+check=$!
+for _ in $(seq 1 600); do
+  [ "$(wc -l <"$RAN")" -lt 5 ] || break
+  sleep 0.1
+done
+kill -TERM "$check"
+status=0
+wait "$check" 2>/dev/null || status=$?
+: >"$RAN.go"
+for _ in $(seq 1 300); do
+  kill -0 -- "-$check" 2>/dev/null || break
+  sleep 0.1
+done
+out="$(cat "$work/terminated")"
+[ "$status" -eq 143 ] || fail "exit $status"
+! kill -9 -- "-$check" 2>/dev/null || fail "a program of the pool goes on"
+[ "$(wc -l <"$RAN")" -eq 5 ] || fail "these ran: $(tr '\n' ' ' <"$RAN")"
 
 # ---------------------------------------------------------------------------------------
 # The groups of shellcheck.
