@@ -719,6 +719,10 @@ if [ "${#owner}" != 32 ]; then
 fi
 export SEAWALL_DOMAIN_OWNER=$owner SEAWALL_RANGE_OWNER=$owner
 
+# One build folder for every cargo below. This variable wins over CARGO_BUILD_TARGET_DIR and over build.target-dir of a
+# cargo configuration, so the range test that the script starts is the one that it built.
+export CARGO_TARGET_DIR=${CARGO_TARGET_DIR:-$root/target}
+
 if [ "$aarch64_part" = 1 ]; then
   # The aarch64 tests of the helper. No range runs yet, so a failure needs no range/down.sh.
   cargo run --locked -p xtask -- helper-test --target aarch64-unknown-linux-musl || {
@@ -741,7 +745,7 @@ fetch_log=$build_dir.fetch.log
 fetch_job=""
 job_state=none
 # The range test that builds makes. The script starts it without cargo, as the head of this file says.
-range_test=${CARGO_TARGET_DIR:-$root/target}/release/seawall-range-test
+range_test=$CARGO_TARGET_DIR/release/seawall-range-test
 
 # in_background <log> <command> [<argument>...]: starts a job.
 in_background() {

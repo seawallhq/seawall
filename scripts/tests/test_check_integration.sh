@@ -154,6 +154,7 @@ mkdir -p "$tmp/bin"
 # up.sh --fetch, and STUB_FETCH=runs makes it go on until a signal ends it. STUB_FETCH=slow makes it wait for the start
 # of the builds, and STUB_FETCH=signals makes it then send TERM to the script and go on.
 # The build of the range test makes a stand-in of it, which calls this one with the word range-test.
+# As with the real cargo, CARGO_TARGET_DIR names the build folder, else CARGO_BUILD_TARGET_DIR, else it is target/.
 cat >"$tmp/bin/cargo" <<'EOF'
 #!/usr/bin/env bash
 call="cargo $*"
@@ -179,9 +180,10 @@ case "$*" in
     case "$*" in
       "range-test --build "*) mkdir -p "$3/bin" ;;
       *" -p range-test")
-        mkdir -p "$PWD/target/release"
-        printf '#!/usr/bin/env bash\nexec cargo range-test "$@"\n' >"$PWD/target/release/seawall-range-test"
-        chmod +x "$PWD/target/release/seawall-range-test"
+        release=${CARGO_TARGET_DIR:-${CARGO_BUILD_TARGET_DIR:-$PWD/target}}/release
+        mkdir -p "$release"
+        printf '#!/usr/bin/env bash\nexec cargo range-test "$@"\n' >"$release/seawall-range-test"
+        chmod +x "$release/seawall-range-test"
         ;;
     esac
     exit 0
@@ -438,6 +440,8 @@ rm -rf "$tmp/range-dir/domain/run"
 
 expect "the part machines runs no domain suite and no aarch64 tests" "$base_sha" 0 "check-integration.sh: PASS range" \
   "${helper_call}up ;$after_up" SEAWALL_INTEGRATION_PART=machines
+expect "another build folder of cargo does not hide the range test" "$base_sha" 0 "check-integration.sh: PASS range" \
+  "${helper_call}up ;$after_up" SEAWALL_INTEGRATION_PART=machines CARGO_BUILD_TARGET_DIR="$tmp/other-target"
 expect "the parts aarch64 and machines run no domain suite" "$base_sha" 0 "check-integration.sh: PASS range" \
   "${cargo_call}${helper_call}up ;$after_up" SEAWALL_INTEGRATION_PART=aarch64,machines
 expect "the part machines prints no domain log" "$base_sha" 1 "check-integration.sh: FAIL up" "${helper_call}up ;" \
