@@ -257,6 +257,8 @@ The tests name each file without a rule.
 
 When you add a range case, add it to a part in the table `range_parts` of [scripts/check-integration.sh](scripts/check-integration.sh). That script is a gate file, so the owner must accept the change.
 
+The digest in the record of a leg has rules of its own ([crates/xtask/README.md](crates/xtask/README.md#range-digest)). When you add a script that no leg of the range starts, add it to the table `NEVER` in [crates/xtask/src/range_digest.rs](crates/xtask/src/range_digest.rs). A missing row hides nothing. It only gives each leg a new digest when the script changes.
+
 ## Reuse of a pass
 
 After a clean PASS, `scripts/check.sh` stores the pass in the git folder of your clone. When you run the script again on the same commit, or push it, the script reuses the pass. It prints this line:
