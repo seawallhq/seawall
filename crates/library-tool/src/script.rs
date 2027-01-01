@@ -731,7 +731,10 @@ systemctl() {
     is-enabled) cat "$unit"; return 1 ;;
     is-active) [ -e "$unit.active" ] ;;
     show) if [ "$*" = "show -p Type -p TriggeredBy -- ${unit##*/}" ]; then cat "$unit.show"; else return 1; fi ;;
-    list-units) if [ "$*" = 'list-units --failed --plain --no-legend' ]; then cat "$STATE/failed"; fi ;;
+    list-units)
+      if grep -qx 'no answer' "$STATE/failed"; then return 1; fi
+      if [ "$*" = 'list-units --failed --plain --no-legend' ]; then cat "$STATE/failed"; fi
+      ;;
   esac
 }
 apt_get() {
@@ -793,6 +796,13 @@ groupadd() { echo "$2:x:1001:" >>"$ROOT/etc/group"; }
     impl Machine {
         fn new(name: &str, actions: &[&Action]) -> Machine {
             let machine = Machine(Temp::new(name));
+            // On macOS, a new file gets the group of its folder, and chmod drops the setgid bit of a file whose group the
+            // user is not in.
+            let status = Command::new("sh")
+                .args(["-c", r#"chgrp "$(id -g)" "$1""#, "sh", &machine.0.path("")])
+                .status()
+                .unwrap();
+            assert!(status.success());
             for folder in ["state/units", "state/sysctl", "root/etc", "root/home"] {
                 std::fs::create_dir_all(machine.0.path(folder)).unwrap();
             }
@@ -1432,6 +1442,8 @@ groupadd() { echo "$2:x:1001:" >>"$ROOT/etc/group"; }
         let failed = |unit: &str| format!("{unit} loaded failed failed A program\n{planted}");
         for (failed, unit, show, fails) in [
             (planted.to_string(), None, "", false),
+            // systemctl fails.
+            ("no answer\n".to_string(), None, "", true),
             (
                 format!("{other}{planted}"),
                 Some("nfsdcld.service"),

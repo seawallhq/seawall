@@ -55,7 +55,7 @@ Each value from `range/plants.toml` is one single-quoted word, with each quote i
 
 ### The order
 
-A package call and a reload of a service take seconds on a range machine. So the script leaves the order of `range/plants.toml` in these cases:
+A package call and a reload of a service take seconds on a range machine. So the script does not follow the order of `range/plants.toml` in these cases:
 
 *   All packages come in one `apt-get purge` and one `apt-get install`, at the place of the first plant with a package. The files that a plant writes or removes before its package come right before these calls, because the package reads them at its first start. So do the files in `/etc/audit/rules.d/`, which auditd loads at its first start.
 *   `ypserv`, `inetutils-telnetd` and `autofs` have a call of their own at the place of their plant. The list `OWN_CALL` in [src/script.rs](src/script.rs) gives the reasons.
@@ -65,7 +65,7 @@ A plant can depend on the order of two packages, for example when the second one
 
 ### The checks
 
-The script fails when a plant did not take effect, because a check of the library then looks right for the wrong reason. Each check prints one line on standard error and the next check runs. The last line of the script ends it with exit code 1:
+The script fails when a plant did not take effect, because a check of the library then looks right for the wrong reason. Each check that fails prints one line on standard error, and the next check runs. The last line of the script then ends it with exit code 1:
 
 ```text
 plants.sh: the plant <check id> did not take effect: <what is missing>
