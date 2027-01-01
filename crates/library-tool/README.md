@@ -33,7 +33,7 @@ A variant needs a `planted` machine, and a plant of the machine's distribution m
 
 ## The script
 
-The script starts with `#!/bin/sh` and a comment that names the machine, its role, its distribution and the variant. Then come the line `# shellcheck disable=SC2016` and `set -eu`. When it has actions, `umask 022` follows, so a missing folder gets mode 0755. A plant with no action on the role adds nothing to the script. Each other plant has a comment with its check id and the commands of its actions:
+The script starts with `#!/bin/sh` and a comment that names the machine, its role, its distribution and the variant. Then come the line `# shellcheck disable=SC2016` and `set -eu`. When it has actions, `umask 022` follows, so a missing folder gets mode 0755. Then come the shell functions of the script. A plant with no action on the role adds nothing to the script. Each other plant has a comment with its check id and the commands of its actions, in the order of `range/plants.toml`. "The order" below gives the exceptions:
 
 | Action | Commands |
 | --- | --- |
@@ -45,13 +45,43 @@ The script starts with `#!/bin/sh` and a comment that names the machine, its rol
 | `modprobe` | `modprobe -- <module>`. A module that the kernel does not have fails |
 | `set_field` | `awk` writes the entries to a temporary file with the new field in each entry of the name. Then `cat` writes that file over the first one, which keeps its owner and mode. A name with no entry fails before the file changes |
 | `groupadd` | `groupadd -- <name>` |
-| `systemctl` | `systemctl daemon-reload`, then `systemctl enable --now -- <unit>`, `systemctl disable -- <unit>`, `systemctl disable --now -- <unit>`, `systemctl try-reload-or-restart -- <unit>`, `systemctl mask --now -- <unit>` or `systemctl unmask -- <unit>`, by the verb. With `--`, `systemctl` never reads a unit name that starts with `-` as an option |
+| `systemctl` | `systemctl enable --now -- <unit>`, `systemctl disable -- <unit>`, `systemctl disable --now -- <unit>`, `systemctl try-reload-or-restart -- <unit>`, `systemctl mask --now -- <unit>` or `systemctl unmask -- <unit>`, by the verb. `systemctl daemon-reload` comes before it when anything changed since the last one. With `--`, `systemctl` never reads a unit name that starts with `-` as an option |
 | `second_disk` | One call `second_disk <folder> bind[,<option>...]` of a shell function that the script holds once, before the first plant. The function finds the second disk by its serial `seawall-disk2`. It formats the disk only when the disk is empty. Then it copies the folder there, adds a bind line to `/etc/fstab`, and mounts the copy over the folder. For `/var` and `/var/log`, it stops the running units of syslog and snapd before the copy and starts them after the mount. A repeat with the same options changes nothing. A missing disk, or another line for the folder in `/etc/fstab`, ends the script with a message. So does a copy that fails three times |
 | `useradd` | `useradd --create-home` with the uid and the shell, then `passwd -d` for the password `empty` |
-| `install_package` | `apt-get install <name>=<version>` with the options of `range/provision.sh` and `--no-install-recommends`, then `apt-mark hold` on a `planted` machine only. With the recommended packages, a planted machine installs up to 3.6 times as many, and one of them changes how the machine looks up names |
-| `remove_package` | `apt-get purge <name>` with the same options. A name that no apt list has fails, and a package that is not installed does not |
+| `install_package` | `<name>=<version>` in the one `apt-get install`, with the options of `range/provision.sh` and `--no-install-recommends`, then `apt-mark hold` on a `planted` machine only. With the recommended packages, a planted machine installs up to 3.6 times as many, and one of them changes how the machine looks up names |
+| `remove_package` | `<name>` in the one `apt-get purge`, with the same options. A name that no apt list has fails, and a package that is not installed does not |
 
 Each value from `range/plants.toml` is one single-quoted word, with each quote in it written as `'\''`. The shell never expands it, and `printf '%s'` never reads it as a format. shellcheck reports a `$` in single quotes as SC2016, so the script turns that check off. The script holds no time and no path of the host, so the same input gives the same script.
+
+### The order
+
+A package call and a reload of a service take seconds on a range machine. So the script leaves the order of `range/plants.toml` in these cases:
+
+*   All packages come in one `apt-get purge` and one `apt-get install`, at the place of the first plant with a package. The files that a plant writes or removes before its package come right before these calls, because the package reads them at its first start. So do the files in `/etc/audit/rules.d/`, which auditd loads at its first start.
+*   `ypserv`, `inetutils-telnetd` and `autofs` have a call of their own at the place of their plant. The list `OWN_CALL` in [src/script.rs](src/script.rs) gives the reasons.
+*   Of several `try-reload-or-restart` of one unit, only the last stays. It comes after the last file that a plant writes for the unit.
+
+A plant can depend on the order of two packages, for example when the second one changes the first start of the first one. Then add the second package to `OWN_CALL`.
+
+### The checks
+
+The script fails when a plant did not take effect, because a check of the library then looks right for the wrong reason. Each check prints one line on standard error and the next check runs. The last line of the script ends it with exit code 1:
+
+```text
+plants.sh: the plant <check id> did not take effect: <what is missing>
+```
+
+Right after a package call, the script reads the version and the state of each of its packages. All other checks are at the end. They compare what the actions together must leave:
+
+*   The owner, group, mode and SHA-256 of a file, and that a removed file is gone. The content of a file in `/var/log` is not compared, because programs write to it.
+*   The lines of `append_line`, which must be in one paragraph of the file, and each field of `set_field`, `useradd` and `groupadd`.
+*   Whether a unit is enabled, disabled or masked, and that a unit of `disable-now` is not active.
+*   The value of a kernel setting, the kernel module, and the mount with its line in `/etc/fstab`.
+*   That no unit failed, except `seawall-range-failed.service`, which a plant wants. The line is then `plants.sh: the unit <name> failed, and no plant wants that`. A `oneshot` service that a timer starts, such as `apt-daily`, can fail for a reason of the network. When no plant names it, the script prints a line with its name and goes on.
+
+When a later plant changes the same thing, only the later one has a check. The one reload of a service has none, but a unit test fails when it is missing or too early.
+
+When `SEAWALL_RANGE_CONSOLE` names a file, the script writes the marks `plant-install`, `plant-settings` and `plant-check` to it at the start of these parts. `range/provision.sh` sets the variable to the serial console.
 
 ## The command `advisories-fixture`
 
@@ -127,6 +157,7 @@ So that no rule is left out, the command refuses the file in these cases:
 ## Files
 
 *   [src/main.rs](src/main.rs): the arguments, and the command `plants` with the shell commands of each action. Its unit tests run the commands that change files with `sh` in a temporary folder. They run those of `sysctl`, `modprobe` and `second_disk` with stand-in programs, and only compare the text of the unit and package commands.
+*   [src/script.rs](src/script.rs): the order of the commands and the checks of a plant script. Its unit tests run the script of each clean and planted machine in a temporary folder, with stand-ins for `apt-get`, `systemctl` and the like. They also run the checks alone, where each of them must fail, and a script without one plant of each kind, which must fail and name the plant.
 *   [src/fixture.rs](src/fixture.rs): the command `advisories-fixture`.
 *   [src/import_stig.rs](src/import_stig.rs): the command `import-stig`.
 *   [tests/advisories_fixture_tests.rs](tests/advisories_fixture_tests.rs): reads the data of `advisories-fixture` with the checks of `crates/advisories`, and checks the refusals. Its table of kernel versions moves with the pins of the images.

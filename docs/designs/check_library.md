@@ -3184,6 +3184,8 @@ Ubuntu 26.04 LTS adds three machines.
     `range/up.sh` runs `cargo run --locked -p library-tool -- plants <machine> [<variant>]`, or takes the script from the folder that `SEAWALL_RANGE_PLANTS` names, for a range host without `cargo`, and copies it as `plants.sh` with the helper binary onto the machine's cloud-init disk with `mcopy`.
     The disk is 64 MiB.
     `range/provision.sh` runs the script before the helper install.
+    The script installs all packages in one call, except those that depend on the order of the plants, and reloads each service once.
+    At its end, it checks that each plant took effect, and a missing plant stops the setup with the check id.
     Between the two, it checks on every machine that `/dev/log` is a socket and that a line written to it reaches the journal, and stops the setup when it does not.
     Where systemd-timesyncd runs, so on each clean and default machine, it also waits up to 120 seconds for the first answer of a time server, because `time-synchronised` is a finding until then.
     Without an answer, it stops the setup.
@@ -3200,7 +3202,7 @@ Ubuntu 26.04 LTS adds three machines.
     `apt` tries a download again up to 8 times, with pauses of about 2 minutes together, when the server is down or answers with an error such as 503.
     A machine of `up.sh --drift` has no snapshot and no lists on its seed, and reads the normal archives alone.
     `apt` checks the signature and every hash, and after a failed call `provision.sh` uses the snapshot archive alone.
-    A failed download of the plant packages does not end the script, and neither does one that lasts longer than 300 seconds: the plant script then downloads each package.
+    A failed download of the plant packages does not end the script, and neither does one that lasts longer than 300 seconds: the plant script then downloads the packages.
     On Ubuntu, all suites share one mirror list, because `apt` 2.4 of Ubuntu 22.04 sometimes mixes up the downloads of two.
     `provision.sh` marks the start of each step on the serial console, and `up.sh` prints the seconds of each step.
 *   **Arguments of `up.sh`.** `--distribution <names>`, such as `debian-13` or `debian-12,ubuntu-22.04`, starts only the machines of those distributions.

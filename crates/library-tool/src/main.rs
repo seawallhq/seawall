@@ -14,6 +14,7 @@
 
 mod fixture;
 mod import_stig;
+mod script;
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -204,12 +205,7 @@ fn plants(machine: &str, variant: Option<&str>) -> Result<String, String> {
     if actions.any(|a| matches!(a, Action::SecondDisk { .. })) {
         script.push_str(SECOND_DISK);
     }
-    for (plant, actions) in selected {
-        script.push_str(&format!("\n# {}\n", plant.check()));
-        for action in actions {
-            script.push_str(&commands(action, role));
-        }
-    }
+    script.push_str(&script::body(&selected, role));
     Ok(script)
 }
 
@@ -370,10 +366,7 @@ fn commands(action: &Action, role: Role) -> String {
                 Verb::MaskNow => "mask --now",
                 Verb::Unmask => "unmask",
             };
-            format!(
-                "systemctl daemon-reload\nsystemctl {command} -- {}\n",
-                q(unit)
-            )
+            format!("systemctl {command} -- {}\n", q(unit))
         }
         Action::SecondDisk { folder, options } => {
             let options: String = options.iter().map(|o| format!(",{o}")).collect();
@@ -418,10 +411,10 @@ mod tests {
     use std::process::Command;
 
     /// A fresh temporary folder, removed when dropped.
-    struct Temp(PathBuf);
+    pub(super) struct Temp(pub(super) PathBuf);
 
     impl Temp {
-        fn new(name: &str) -> Temp {
+        pub(super) fn new(name: &str) -> Temp {
             let dir = std::env::temp_dir().join(format!(
                 "seawall-library-unit-{name}-{}",
                 std::process::id()
@@ -431,7 +424,7 @@ mod tests {
             Temp(dir)
         }
 
-        fn path(&self, name: &str) -> String {
+        pub(super) fn path(&self, name: &str) -> String {
             self.0.join(name).to_str().unwrap().to_string()
         }
     }
@@ -480,10 +473,7 @@ mod tests {
             (Verb::MaskNow, "mask --now"),
             (Verb::Unmask, "unmask"),
         ] {
-            assert_eq!(
-                unit(verb),
-                format!("systemctl daemon-reload\nsystemctl {command} -- 'a.target'\n")
-            );
+            assert_eq!(unit(verb), format!("systemctl {command} -- 'a.target'\n"));
         }
         let install = Action::InstallPackage {
             name: "ftp".to_string(),

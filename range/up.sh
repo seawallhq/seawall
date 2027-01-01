@@ -947,6 +947,9 @@ start_machine() {
   lists=$(lists_name "$m")
   [ -z "$lists" ] || copy_lists "$run/$name.seed.img" "$dir/package-lists/$lists"
   cp "$ovmf_vars" "$run/$name.vars.fd"
+  # No disk outlives the power of its machine, because each start makes new ones. So the two disks have cache=unsafe:
+  # QEMU need not wait for the disk of the host at each sync of the machine. A reboot in the machine keeps what it
+  # wrote, because QEMU goes on.
   qemu-img create -q -f qcow2 -F qcow2 -b "$(image_file "$image")" "$run/$name.qcow2" "${disk}G"
   qemu_log=$logs.qemu.log
   # The positional parameters become the extra QEMU arguments: the loader devices and the second disk.
@@ -962,7 +965,7 @@ start_machine() {
   if [ "$(get_optional "$m" second_disk)" = true ]; then
     # A sparse file. The action second_disk of the plant script finds the disk by its serial.
     qemu-img create -q -f raw "$run/$name.disk2.img" 4G
-    set -- "$@" -drive "if=none,id=disk2,format=raw,file=$run/$name.disk2.img" \
+    set -- "$@" -drive "if=none,id=disk2,format=raw,file=$run/$name.disk2.img,cache=unsafe" \
       -device "virtio-blk-pci,drive=disk2,serial=seawall-disk2"
   fi
   printf '%s\n' "$console" >"$run/$name.console-file"
@@ -977,7 +980,7 @@ start_machine() {
     -pidfile "$run/$name.pid" \
     -drive "if=pflash,format=raw,unit=0,readonly=on,file=$ovmf_code" \
     -drive "if=pflash,format=raw,unit=1,file=$run/$name.vars.fd" \
-    -drive "if=virtio,format=qcow2,file=$run/$name.qcow2" \
+    -drive "if=virtio,format=qcow2,file=$run/$name.qcow2,cache=unsafe" \
     -drive "if=virtio,format=raw,file=$run/$name.seed.img" \
     "$@" \
     -netdev "user,id=net0,$forwards" \
@@ -1041,10 +1044,14 @@ slowest_step() {
 }
 
 # provision_output <console>: the last 20 lines that cloud-init, and so provision.sh with its apt calls, wrote to
-# the console, without the lines of systemd around them. After a reboot into a boot_kernel, a systemd unit runs
+# the console, without the lines of systemd around them. After the mark of a failure, only 5 more lines count, because
+# cloud-init can print the output of its earlier stages when it ends. After a reboot into a boot_kernel, a systemd unit runs
 # the script, and its output is in the journal only.
 provision_output() {
   { cat "$1" 2>/dev/null || true; } | tr -d '\r' | LC_ALL=C awk '
+    /seawall-range: provision failed/ { failed = 1 }
+    failed && after == 5 { next }
+    failed && /cloud-init\[[0-9]+\]: / { after++ }
     /cloud-init\[[0-9]+\]: / { sub(/^.*cloud-init\[[0-9]+\]: /, ""); line[n++ % 20] = $0 }
     END { for (i = (n > 20 ? n - 20 : 0); i < n; i++) print "  " line[i % 20] }'
 }
