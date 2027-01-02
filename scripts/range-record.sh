@@ -7,7 +7,7 @@
 # The last steps of a leg run it, also after a failure, but not when GitHub cancelled the leg. It writes
 # <folder>/record.json, one line for the summary of the job, and the name of the artifact to the output "name":
 # range-record-<leg>-<attempt>-<digest>. It reads LEG, PART, DISTRIBUTIONS, CASES, FULL (whether the cases
-# run in full size) and RESULT, and the variables that GitHub sets.
+# run in full size), RAN (how the step of the cases ended) and RESULT, and the variables that GitHub sets.
 #
 # It decides nothing. The leg has ended when it starts, no job reads what it writes, and it always exits 0. A record that
 # cannot be made is a warning. It gets no token, because it runs the xtask of the commit.
@@ -25,6 +25,9 @@ folder="${1:-}"
 { [ -n "$folder" ] && mkdir -p "$folder"; } || no_record "no folder"
 [[ "${LEG:-}" =~ ^[a-z0-9-]+$ ]] || no_record "the name of the leg has another form"
 [[ "${RESULT:-}" =~ ^(success|failure)$ ]] || no_record "the result is '${RESULT:-}'"
+# A leg that failed before its cases, such as while it installed its packages, can lack packages that every other leg
+# has. No other leg would have its digest, and the report would not name the failure.
+[[ "${RAN:-}" =~ ^(success|failure)$ ]] || no_record "its cases did not start"
 [[ "${GITHUB_RUN_ID:-} ${GITHUB_RUN_ATTEMPT:-}" =~ ^[0-9]+\ [0-9]+$ ]] || no_record "no number of the run"
 # An input that is not known must not look like one that stayed the same.
 [ -n "${ImageOS:-}" ] && [ -n "${ImageVersion:-}" ] || no_record "the version of the runner image is not known"

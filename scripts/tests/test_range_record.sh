@@ -82,7 +82,7 @@ record() {
   : >"$tmp/output"
   (cd "$tmp" && env PATH="$tmp/bin:$PATH" SEEN="$tmp/seen" GITHUB_OUTPUT="$tmp/output" GITHUB_STEP_SUMMARY="$tmp/summary" \
     GITHUB_RUN_ID=7 GITHUB_RUN_ATTEMPT=2 GITHUB_EVENT_NAME=pull_request ImageOS=ubuntu26 ImageVersion=1 LEG=newest-reload \
-    PART=machines DISTRIBUTIONS=debian-13,ubuntu-24.04 CASES=firewall-reads FULL=false RESULT=success GH_TOKEN=x "$@" \
+    PART=machines DISTRIBUTIONS=debian-13,ubuntu-24.04 CASES=firewall-reads FULL=false RAN=success RESULT=success GH_TOKEN=x "$@" \
     bash "$repo/scripts/range-record.sh" "$tmp/out") >"$tmp/log" 2>&1 || fail "the script failed: $* $(cat "$tmp/log")"
 }
 digest_of() { jq -r .digest "$tmp/out/record.json" 2>&1; }
@@ -123,7 +123,7 @@ same "the files of the leg domain" "$(files)" \
   ".gitignore crates/fetch/Cargo.toml docs/install.md new-file $context range/domain/up.sh scripts/check-integration.sh scripts/lib/crates.sh scripts/new.sh scripts/range-record.sh "
 
 # What cannot be recorded is a warning. The script ends well and names no artifact.
-for change in RESULT= RESULT=skipped RESULT=cancelled LEG= "LEG=a b" ImageOS= ImageVersion= GITHUB_RUN_ID= GITHUB_RUN_ATTEMPT=x STUB=fails \
+for change in RAN=skipped RESULT= RESULT=skipped RESULT=cancelled LEG= "LEG=a b" ImageOS= ImageVersion= GITHUB_RUN_ID= GITHUB_RUN_ATTEMPT=x STUB=fails \
   STUB=empty STUB=cut STUB=packages STUB=metadata; do
   record "$change"
   grep -q '^::warning::no record of the leg ' "$tmp/log" || fail "$change gives no warning: $(cat "$tmp/log")"
@@ -242,10 +242,15 @@ judged "a fork is no proof" "0 0" "1 push main $on_main o/fork completed"
 judged "another branch is no proof" "0 0" "1 workflow_dispatch task $on_main o/real completed"
 judged "a branch that only looks like the queue is no proof" "0 0" "1 merge_group x/$queue $on_main o/real completed"
 judged "a commit that is not on main is no proof" "0 0" "1 merge_group $queue $dropped o/real completed"
+judged "a commit that the clone does not have" "0 0" "1 merge_group $queue ${on_main//?/0} o/real completed"
+grep -q '^  runs, their legs are no proof: the commit is not in this clone: 1$' "$tmp/report" ||
+  fail "the reason of a commit that the clone does not have: $(cat "$tmp/report")"
 judged "a leg that failed on main is no proof" "0 0" "" '1|1|range (a)|cancelled|1|10'
 judged "a pass that came later is no proof" "0 0" "" '1|1|range (a)|success|2.9|10'
 judged "another digest" "0 0" "" "" "1 a 1 b
 2 a 1 a"
+grep -q '^Failed legs with a digest that had not passed on main before, in the days that were read: 1$' "$tmp/report" ||
+  fail "a failed leg with a digest and no proof is not counted: $(cat "$tmp/report")"
 judged "two digests of one leg" "0 1" "" "" "1 a 1 a
 2 a 1 a
 2 a 1 b"
@@ -256,7 +261,10 @@ end=timed_out judged "a leg that timed out" "1 0"
 end=cancelled long=64 judged "a leg that was cancelled at its time limit" "0 1" "" "" "1 a 1 a"
 end=cancelled judged "a leg that was cancelled early" "0 0" "" "" "1 a 1 a"
 grep -q '^Legs that GitHub cancelled, which leave no record: 1$' "$tmp/report" || fail "a cancelled leg is not counted"
-# An answer that is missing or cut is no report.
+# An answer that is missing or cut is no report. Without origin/main, git cannot say what is a proof.
+git -C "$repo" update-ref -d refs/remotes/origin/main || exit 1
+if ask; then fail "a report without origin/main: $(cat "$tmp/report")"; fi
+git -C "$repo" update-ref refs/remotes/origin/main "$on_main" || exit 1
 for broken in BROKEN=workflows BROKEN=runs SHORT=workflows SHORT=runs; do
   if ask "$broken"; then fail "a report without an answer of GitHub, $broken: $(cat "$tmp/report")"; fi
 done
@@ -277,6 +285,10 @@ cases="$(awk '/^      - / { on = 0 } /^      - name: Run scripts\/check-integrat
 [ -n "$cases" ] || fail "no step runs the cases"
 ! grep -qE '^        (if|continue-on-error):' <<<"$cases" || fail "the step of the cases has a condition"
 steps="$(sed -n '/^      - name: Record what the leg used$/,$p' <<<"$range")"
+# The record knows whether the cases started.
+same "how the step of the cases ended" "$(grep -E '^        id:' <<<"$cases"; grep -E '^          RAN:' <<<"$steps")" \
+  '        id: cases
+          RAN: ${{ steps.cases.outcome }}'
 same "the steps that cannot fail a leg" "$(grep -c '^        continue-on-error: true$' <<<"$steps")" 2
 # A leg that failed leaves a record, and a cancelled one does not.
 same "when the two steps run" "$(sed -n 's/^        if: //p' <<<"$steps")" "success() || failure()

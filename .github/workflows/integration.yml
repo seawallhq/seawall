@@ -336,6 +336,7 @@ jobs:
       # With an empty base the script never takes the change for a light one: the job plan has decided that.
       # The daily run and a release also run what a pull request leaves out (SEAWALL_CHECK_ALL).
       - name: Run scripts/check-integration.sh
+        id: cases
         env:
           SEAWALL_INTEGRATION_PART: ${{ matrix.part }}
           DISTRIBUTIONS: ${{ matrix.distributions }}
@@ -395,7 +396,8 @@ jobs:
 
       # What the leg used and how it ended (AGENTS.md, "The record of a leg"). The two steps only record: every case has
       # run before them, nothing reads the record, and no failure here changes the result of the leg. The limits of the two
-      # are the 4 minutes that scripts/check-integration.sh adds to the limit of each leg. A cancelled leg leaves no record.
+      # are the 4 minutes that scripts/check-integration.sh adds to the limit of each leg. A cancelled leg leaves no record,
+      # and neither does one that failed before its cases started.
       - name: Record what the leg used
         id: record
         if: success() || failure()
@@ -407,6 +409,7 @@ jobs:
           DISTRIBUTIONS: ${{ matrix.distributions }}
           CASES: ${{ matrix.cases }}
           FULL: ${{ github.event_name != 'pull_request' && github.event_name != 'merge_group' }}
+          RAN: ${{ steps.cases.outcome }}
           RESULT: ${{ job.status }}
         run: scripts/range-record.sh "$RUNNER_TEMP/range-record"
 

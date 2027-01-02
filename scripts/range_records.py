@@ -11,6 +11,8 @@ It prints, in this order:
 *   Each leg that such a rule would have left out and that failed. A flaky failure is there as well as a real one: the
     line says how often the same digest passed and failed on main.
 *   Each leg that failed and that the script cannot judge, because it has no digest or more than one.
+*   How many other legs failed. Their digest had not passed on main before, in the days that the script read. An older
+    pass does not show, so ask for more days to look further back.
 *   What the rule would have saved, and the legs that it would have left out in each run.
 
 It reads GitHub with gh, in the repository of the current clone, and changes nothing. The result and the times of a leg
@@ -98,6 +100,15 @@ def gh(path: str, key: str) -> list[dict]:
     return found
 
 
+def check_main() -> None:
+    """Without origin/main, git cannot say which commit is on main, and no leg would be a proof."""
+    done = subprocess.run(
+        ["git", "rev-parse", "--verify", "--quiet", "origin/main^{commit}"], capture_output=True, text=True
+    )
+    if done.returncode != 0:
+        raise Stop(f"git finds no origin/main, run: git fetch origin main {done.stderr.strip()}".rstrip())
+
+
 def why_no_proof(run: dict, workflow: str) -> str | None:
     """Why the legs of the run prove nothing, or None when they can."""
     if run["path"] != f".github/workflows/{workflow}":
@@ -114,7 +125,12 @@ def why_no_proof(run: dict, workflow: str) -> str | None:
     )
     if done.returncode == 0:
         return None
-    return "the commit is not on origin/main"
+    if done.returncode == 1:
+        return "the commit is not on origin/main"
+    # An entry of the queue that did not merge is normally not in the clone. Neither is a merge after the last fetch.
+    if done.returncode == 128:
+        return "the commit is not in this clone"
+    raise Stop(f"git merge-base: exit code {done.returncode}: {done.stderr.strip()}")
 
 
 def legs_of(run: dict, workflow: str) -> tuple[list[Leg], str | None]:
@@ -204,6 +220,8 @@ def report(legs: list[Leg], notes: Counter[str]) -> list[str]:
     out.append(f"FAILED, AND NOT JUDGED: {len(unknown)}")
     for leg in unknown:
         out.append(f"  {line_of(leg)}, {'more than one digest' if leg.digests else 'no record'}")
+    others = sum(1 for leg in legs if leg.failed and leg.digest and not leg.proof)
+    out.append(f"Failed legs with a digest that had not passed on main before, in the days that were read: {others}")
     cut = sum(1 for leg in legs if leg.result == "cancelled" and not leg.failed)
     out.append(f"Legs that GitHub cancelled, which leave no record: {cut}")
 
@@ -248,6 +266,7 @@ def main() -> int:
     days = parser.parse_args().days
     if days < 1:
         parser.error("--days needs a number above 0")
+    check_main()
     today = dt.datetime.now(dt.timezone.utc).date()
     notes: Counter[str] = Counter()
     legs: list[Leg] = []
