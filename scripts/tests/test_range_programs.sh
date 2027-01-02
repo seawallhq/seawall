@@ -63,17 +63,28 @@ rm -rf "$tmp/in"
 steps_in_looks="$(grep -c '^      run: scripts/range-programs.sh look "$FOLDER" "$SETS" >>"$GITHUB_OUTPUT"$' "$looks")"
 calls="$(grep -c '^    - uses: ./.github/actions/range-programs/looks$' "$action")"
 total=$((steps_in_looks * calls))
+# step <text>: the step of a look with this line.
+step() {
+  awk -v text="      $1" 'function end() { if (on) printf "%s", step; step = ""; on = 0 }
+    /^    - / { end() } $0 == text { on = 1 } { step = step $0 "\n" } END { end() }' "$looks"
+}
 downloads="$(grep -c '^      uses: actions/download-artifact@' "$looks")"
 check "a download after each look" "$downloads" "$steps_in_looks"
-check "no other step" "$(grep -c '^    - ' "$looks")" "$((2 * steps_in_looks))"
+check "no other step" "$(grep -c '^    - ' "$looks")" "$((3 * steps_in_looks))"
 for number in $(seq 1 "$steps_in_looks"); do
   check "the download $number has the pattern of its look" "$(grep -cF "look-$number.outputs.pattern" "$looks")" 2
+  check "the download $number can fail" \
+    "$(step "id: download-$number" | grep -cxE "      (if: steps.look-$number.outputs.pattern != ''|continue-on-error: true|uses: actions/download-artifact@.*)")" 3
+  check "what the failed download left goes, $number" \
+    "$(step "if: steps.download-$number.outcome == 'failure'" | sed -n 's/^      run: //p')" 'scripts/range-programs.sh drop "$FOLDER" "$SETS"'
 done
 # upload <set>: what the job programs leaves. The name of the artifact comes from the workflow.
 name="$(sed -n 's/^          name: \(range-programs-.*\)$/\1/p' "$workflow")"
-# follow <sets> <first look with the artifacts, or never> <the sets that are uploaded>: the looks until none is needed.
+# follow <sets> <first look with the artifacts, or never> <the sets that are uploaded> [<look>]: the looks until none is
+# needed. The download of the last argument is cut off after the list of its first set, and the steps of the action
+# say what follows.
 follow() {
-  local at=0 pattern set artifact
+  local at=0 pattern set artifact number came
   rm -rf "$tmp/in"
   while [ "$at" -lt "$total" ]; do
     at=$((at + 1))
@@ -84,8 +95,18 @@ follow() {
     for set in $3; do
       artifact=${name/'${{ matrix.set }}'/$set}
       # shellcheck disable=SC2053 # The right side is a pattern.
-      if [[ $artifact == $pattern ]]; then : >"$tmp/in/$set.list"; fi
+      [[ $artifact == $pattern ]] || continue
+      came=whole
+      [ "$at" != "${4:-}" ] || came="cut"
+      echo "$came" >"$tmp/in/$set.list"
+      [ "$came" = whole ] || break
     done
+    if [ "$at" = "${4:-}" ]; then
+      number=$(((at - 1) % steps_in_looks + 1))
+      grep -qx '      continue-on-error: true' <<<"$(step "if: steps.look-$number.outputs.pattern != ''")" || break
+      (cd "$root" && FOLDER="$tmp/in" SETS="$1" bash -c \
+        "$(step "if: steps.download-$number.outcome == 'failure'" | sed -n 's/^      run: //p')") || break
+    fi
   done
   "$script" end "$tmp/in" "$1" 2>/dev/null
   echo "$at$(state)"
@@ -94,6 +115,15 @@ check "programs of an earlier attempt come at once" "$(follow runner,host 1 "run
 check "a leg gets no set of another leg" "$([ ! -e "$tmp/in/machines.list" ] && echo none)" none
 check "programs that come late" "$(follow runner,machines 20 "runner host machines")" "21 arrived ended"
 check "programs that come after the last but one look" "$(follow runner "$total" runner)" "$total arrived ended"
+# Fault: one failed download ends the looks, or a later look takes what it left for a set.
+check "a look whose download failed, then a good one" "$(follow runner,host 3 "runner host" 3)" "5 arrived ended"
+check "no list of the failed download is left" "$(cat "$tmp/in/runner.list" "$tmp/in/host.list" 2>&1 | tr '\n' ' ')" "whole whole "
+# Fault: the leg has ended, and the downloads go on after a failed one.
+rm -rf "$tmp/in"
+look runner >/dev/null
+: >"$tmp/in/stop"
+"$script" drop "$tmp/in" runner
+check "a failed download keeps the end of the leg" "$(look runner)" "pattern="
 check "a set that is never built" "$(follow runner,host 3 runner)" "$total ended"
 
 # The waits. Faults: the download ends while the job programs can still pass, although that job waited 10 minutes for a
@@ -118,7 +148,8 @@ fi
 
 # What keeps an artifact of another run, or another right, out.
 code="$(cat "$action" "$looks" | grep -v '^ *#')"
-check "no token, run or repository for the download" "$(grep -cE 'github-token|run-id|repository|artifact-ids|digest-mismatch|secrets|continue-on-error' <<<"$code")" 0
+check "no token, run or repository for the download" "$(grep -cE 'github-token|run-id|repository|artifact-ids|digest-mismatch|secrets' <<<"$code")" 0
+check "only a download can fail" "$(grep -c continue-on-error <<<"$code")" "$downloads"
 pins="$(cat "$looks" "$root/.github/workflows/ci.yml" | sed -n 's/^ *uses: \(actions\/download-artifact@.*\)$/\1/p' | sort -u | wc -l | tr -d ' ')"
 check "one version of the download everywhere" "$pins" 1
 check "no rights of its own for the job programs or a leg" "$({ job programs; job range; } | grep -cE '^ *(permissions|actions|contents|id-token):')" 0
@@ -127,8 +158,8 @@ check "the job programs is not allowed to fail" "$(job programs | grep -c contin
 for line in '        background: true' '        uses: ./.github/actions/range-programs' '          sets: ${{ matrix.programs }}'; do
   check "a leg has the line '$line'" "$(job range | grep -cxF -- "$line")" 1
 done
-# Fault: a download that failed never says so, and the leg waits for its whole limit.
-check "the action says the end also after a failed download" \
+# Fault: a step that failed ends the action without a word, and the leg waits for its whole limit.
+check "the action says the end also after a failed step" \
   "$(grep -A1 -xF '    - name: Say that no program comes any more' "$action" | tail -n 1)" "      if: always()"
 check "the end is the last step of the action" "$(grep -E '^    - ' "$action" | tail -n 1)" "    - name: Say that no program comes any more"
 # Fault: a download that hangs holds the leg until its time limit. The step after the script ends it, by its id.

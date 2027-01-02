@@ -4,6 +4,7 @@
 # build the programs start with the legs, so the first downloads find nothing.
 #
 # Usage: scripts/range-programs.sh look <folder> <sets>
+#        scripts/range-programs.sh drop <folder> <sets>
 #        scripts/range-programs.sh end <folder> <sets>
 #
 # <folder> is where the downloads go, and <sets> the comma-separated list of the sets. look prints one line for
@@ -11,20 +12,23 @@
 # more: every set is there, or the leg has ended and wrote <folder>/stop. Each call after the first one waits
 # SEAWALL_PROGRAMS_PAUSE seconds first, 20 without it.
 #
+# drop follows a download that failed. It removes everything that came, also a whole set, so that no part of a set
+# counts as one. The next look asks for all sets again. The files looked and stop stay.
+#
 # The files in <folder> tell the leg the result: arrived when the list of every set is there, and ended after the last
 # download. This script checks no program. "xtask range-programs take" does that in the leg.
 set -euo pipefail
 
 usage() {
-  echo "usage: scripts/range-programs.sh look|end <folder> <sets>" >&2
+  echo "usage: scripts/range-programs.sh look|drop|end <folder> <sets>" >&2
   exit 2
 }
 [ "$#" = 3 ] || usage
 folder=$2
 [[ $3 =~ ^[a-z]+(,[a-z]+)*$ ]] || usage
 
-# missing: the sets without a list, with | between them. The list is the last file that counts: a download that
-# was cut off ends the action before the next call of this script.
+# missing: the sets without a list, with | between them. A list counts for its whole set,
+# because drop removes the lists after a download that was cut off.
 missing() {
   local set out=""
   for set in ${1//,/ }; do
@@ -53,6 +57,10 @@ case "$1" in
     else
       echo "pattern=range-programs-@($left)"
     fi
+    ;;
+  drop)
+    find "$folder" -mindepth 1 ! -name looked ! -name stop -delete
+    echo "range-programs.sh: a download failed. The next look asks for all sets again" >&2
     ;;
   end)
     left=$(missing "$3")

@@ -807,7 +807,8 @@ job_state=none
 # The range test that builds makes. The script starts it without cargo, as the head of this file says.
 range_test=$CARGO_TARGET_DIR/release/seawall-range-test
 # The seconds that a leg with ready machines waits for its programs. The download gives up earlier, after about 30
-# minutes, so this limit is for a download that hangs. It ends before the time limit of the leg does.
+# minutes, so this limit is for a download that hangs, or for many that fail slowly. It ends before the time limit of
+# the leg does.
 programs_wait=2400
 record_trace=(cargo run --locked --release -p record-trace --)
 if [ -n "$program_sets" ]; then
