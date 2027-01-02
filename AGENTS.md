@@ -216,13 +216,13 @@ The job `range` is a matrix of legs that run at the same time. When one leg fail
 
 | Leg | `PART` | `CASES` | What it runs | When | Minutes |
 | --- | --- | --- | --- | --- | --- |
-| `newest-gateway`, `older-gateway` | `machines` | Its cases | `build`, the check cases, the fix cases with a gateway, `signed-plans` and `verify-chain`, on six machines | In the merge queue, and on a pull request when the plan picks one of their cases | 60 |
-| `newest-services`, `older-services` | `machines` | Its cases | `build`, `guard-reverse`, `way-in`, `check-service`, `refused-forced`, `hardware-keys-only`, `setup` and `feed-service`, on six machines | The same | 60 |
-| `newest-restarts`, `older-restarts` | `machines` | Its cases | `firewall-persist`, `firewall-reload-idle`, `state-kinds`, `by-hand`, `way-in-cut` and `way-in-old`, on the two planted machines | The same | 60 |
-| `newest-reload`, `older-reload` | `machines` | Its cases | `firewall-reads`, `firewall-reload-busy` and `firewall-load-tables`, on the two planted machines | The same | 60 |
-| `newest`, `older` | `machines` | Unset | Every case in one order, on six machines | Every other event: the daily run and a release | 90 |
-| `aarch64` | `aarch64` | Unset | The aarch64 tests of the helper | When the plan picks the part `aarch64`, and for every other event | 60 |
-| `domain` | `domain` | Unset | The domain range | When the plan picks the part `domain`, and for every other event | 60 |
+| `newest-gateway`, `older-gateway` | `machines` | Its cases | `build`, the check cases, the fix cases with a gateway, `signed-plans` and `verify-chain`, on six machines | In the merge queue, and on a pull request when the plan picks one of their cases | 64 |
+| `newest-services`, `older-services` | `machines` | Its cases | `build`, `guard-reverse`, `way-in`, `check-service`, `refused-forced`, `hardware-keys-only`, `setup` and `feed-service`, on six machines | The same | 64 |
+| `newest-restarts`, `older-restarts` | `machines` | Its cases | `firewall-persist`, `firewall-reload-idle`, `state-kinds`, `by-hand`, `way-in-cut` and `way-in-old`, on the two planted machines | The same | 64 |
+| `newest-reload`, `older-reload` | `machines` | Its cases | `firewall-reads`, `firewall-reload-busy` and `firewall-load-tables`, on the two planted machines | The same | 64 |
+| `newest`, `older` | `machines` | Unset | Every case in one order, on six machines | Every other event: the daily run and a release | 94 |
+| `aarch64` | `aarch64` | Unset | The aarch64 tests of the helper | When the plan picks the part `aarch64`, and for every other event | 64 |
+| `domain` | `domain` | Unset | The domain range | When the plan picks the part `domain`, and for every other event | 64 |
 
 A leg `newest-...` or `newest` has Debian 13 and Ubuntu 24.04, and a leg `older-...` or `older` has Debian 12 and Ubuntu 22.04.
 
@@ -314,13 +314,14 @@ A leg fails unless the last line is `check-integration.sh: PASS range`. Only a l
 
 The record of a leg:
 
-For two weeks from the merge of this record, CI writes down which legs a digest of their inputs can spare. Every leg still runs every one of its cases. At the end of the two weeks, the owner reads the report and decides whether a later change turns the skipping on. Until that decision, no script, workflow, input or variable leaves out, shortens or passes a leg because of a record. `scripts/tests/test_range_record.sh` fails when the plan or a script of the range reads one.
+For two weeks from the merge of this record, CI writes down which legs a digest of their inputs can spare. Every leg still runs every one of its cases. At the end of the two weeks, the owner reads the report and decides whether a later change turns the skipping on. Until that decision, no script, workflow, input or variable leaves out, shortens or passes a leg because of a record. `scripts/tests/test_range_record.sh` fails when the plan, a script of the range or an action of the legs reads one.
 
 *   The last two steps of each leg run `scripts/range-record.sh` and upload `record.json`, also after a failure. A leg that GitHub cancels, also at its time limit, leaves none. The file has the leg, its cases, the digest with the inputs behind it, the result, the event, the commit, the tree and the processor of the runner. The artifact is `range-record-<leg>-<attempt>-<digest>`, and GitHub keeps it for 30 days. The summary of the job has one line with the same values.
 *   A record that cannot be made is a warning. It never fails a leg and never passes one. The two steps end after 4 minutes at most, and the time limit of each leg has 4 minutes for them. The steps need no right beyond `contents: read`, and they get no token.
 *   The digest starts from every file of the commit. A file is left out only when a rule says that the leg cannot read it, so a new file that no rule names changes the digest of every leg. Each leg with machines builds the whole range test, so every file that is compiled into it counts there, also the code and the files of cases that run in another leg. The other rules are those of `xtask range-plan`, the function `spares_domain` with the build context of the domain range, and the tables of `xtask range-digest` ([crates/xtask/README.md](crates/xtask/README.md#range-digest)).
-*   The digest also has the part, the cases and the distributions of the leg, the version of the runner image and all packages of the runner with their versions. In a leg with machines, the bytes of the built helper stand for its sources, because `helper-compare` shows that its build is reproducible. Nothing shows that for the other programs, so their sources count.
-*   Some inputs are not in the digest: the version of the runner image on which the job `programs` built the programs, the packages that a machine or a container gets from the archives of its distribution, the processor of the runner, the network and the time. A failure that they cause shows in the report as a leg with a proof that failed.
+*   The digest also has the part, the cases and the distributions of the leg, whether the cases run in full size, the version of the runner image and all packages of the runner with their versions. In a leg with machines, the bytes of the built helper stand for its sources, because `helper-compare` shows that its build is reproducible. Nothing shows that for the other programs, so their sources count.
+*   The sources of `seawall-record-trace` and `seawall-copy-fetch` do not count for the legs `restarts` and `reload`. These legs take the set `runner`, which has both programs, and start neither. When one of the two does not build, such a leg ends with `FAIL build`, and the report can list it as a leg with a proof that failed. Read this case as a failed job `programs`, not as a missing input.
+*   Some other inputs are not in the digest: the version of the runner image on which the job `programs` built the programs, the packages that a machine or a container gets from the archives of its distribution, the processor of the runner, the network and the time. A failure that they cause shows in the report as a leg with a proof that failed.
 
 `scripts/range_records.py` reads the records of the last 14 days with `gh` and prints the report. A person runs it, and it changes nothing:
 
@@ -333,7 +334,7 @@ scripts/range_records.py --days 14
 *   The first list of the report is the purpose of the two weeks: each leg that has a proof and failed all the same. A flaky failure is in it as well as a real one. For each, the report says how often the same digest passed and failed on `main`. The digest of a leg that is not from `main` has the mark `unverified`, and it never counts there. A real failure in this list means that the digest misses an input.
 *   The second list has the failed legs without a digest. A leg at its time limit is one of them. Read their logs by hand.
 *   The rest says which legs have a proof, and their runner minutes and wall time.
-*   When the merge queue takes the pass of a pull request, no leg runs there, so that commit gives no proof. The undivided legs of the daily run have other cases in one leg, so they are a proof for each other only.
+*   When the merge queue takes the pass of a pull request, no leg runs there, so that commit gives no proof. Every leg of a daily run, also `aarch64` and `domain`, runs in full size. So it is a proof only for the legs of another daily run, and not for a pull request. The report does not read the runs of a release.
 
 ## Tests
 

@@ -396,6 +396,9 @@ mod tests {
             ".github/workflows/integration.yml".to_string(),
             SCRIPT.to_string(),
             "scripts/range-programs.sh".to_string(),
+            "scripts/range-record.sh".to_string(),
+            ".github/actions/range-programs/action.yml".to_string(),
+            ".github/actions/range-programs/looks/action.yml".to_string(),
         ];
         for folder in ["range", "range/domain", "scripts/lib"] {
             let files = fs::read_dir(root.join(folder)).unwrap();

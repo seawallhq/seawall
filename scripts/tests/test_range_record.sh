@@ -4,7 +4,8 @@
 # and no failure. The rules for the files have their tests in crates/xtask/src/range_digest.rs. Then
 # scripts/range_records.py with a stand-in gh: what is a proof and what is none, and that each failed leg shows. Last,
 # that nothing leaves out a leg because of a record: the steps of integration.yml come after the cases and change no
-# result, no script of the range names a record, and a plan has every leg although GitHub offers a proof for each.
+# result, no script of the range and no action of the legs names a record, and a plan has every leg although GitHub
+# offers a proof for each.
 # shellcheck disable=SC2016 # The variables in single quotes are those of jq, of a workflow and of the stand-ins.
 set -uo pipefail
 
@@ -293,7 +294,7 @@ same "the rights of the workflow" "$(sed -n '/^permissions:/,/^[^ ]*$/p' <<<"$wo
 same "the lines of the workflow with a record" "$(grep -cE 'range-record|range_records|steps\.record' <<<"$workflow")" \
   "$(grep -cE 'range-record|range_records|steps\.record' <<<"$steps")"
 ! grep -q 'download-artifact' <<<"$workflow" || fail "the workflow integration reads an artifact"
-readers="$(grep -rlE 'range-record|range_records|range-digest' "$root/.github/workflows" "$root/range" "$root/crates/range-test" \
+readers="$(grep -rlE 'range-record|range_records|range-digest' "$root/.github/workflows" "$root/.github/actions" "$root/range" "$root/crates/range-test" \
   "$root"/scripts/*.sh "$root/scripts/lib" "$root/scripts/verify_chain.py" | sed "s|^$root/||" | sort | tr '\n' ' ')"
 same "the files that name a record" "$readers" ".github/workflows/integration.yml scripts/range-record.sh "
 

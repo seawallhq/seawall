@@ -148,7 +148,7 @@ The output has no line for the part `domain`, and none for the cases. `scripts/c
 
 ### range-digest
 
-`range-digest` prints the inputs of one leg of the workflow `integration`, one on each line, and last `digest <SHA-256 of the lines before>`. It serves the record of a leg, and nothing decides with it whether a leg runs ([AGENTS.md](../../AGENTS.md), "The record of a leg").
+`range-digest` prints the inputs of one leg of the workflow `integration`, one on each line, and last `digest <SHA-256 of the lines before>`. It serves the record of a leg. Nothing uses it to decide whether a leg runs ([AGENTS.md](../../AGENTS.md), "The record of a leg").
 
 | Argument | Meaning |
 | --- | --- |
@@ -162,11 +162,11 @@ Each file of the tree counts, unless a rule leaves it out:
 
 *   The rules of `range-plan` leave out the files that none of the parts of the leg reads. A file that no rule names counts for every leg.
 *   The table `NEVER` in [src/range_digest.rs](src/range_digest.rs) names the scripts and the workflows that no leg starts. A new script or workflow counts until you add it there.
-*   Each leg with machines builds the whole range test. So every file of its crates counts there, except their tests, and so does each file outside them that the build reads (`READS`), also when `range-plan` gives the file to one part.
+*   Each leg with machines builds the whole range test. So every file of its crates counts there, except their tests. A file outside them that the build reads (`READS`) counts too, also when `range-plan` gives it to one part.
 *   In a leg with machines, the bytes of the two built helpers stand for `crates/helper/src/`. `range-digest` fails when `helper/SHA256SUMS` is missing or old.
 *   The leg `aarch64` leaves out `range/`, `checks-library/` and the crates that the helper and `xtask` do not depend on. The manifest of every crate counts.
 
-The test `no_leg_uses_what_the_rules_leave_out` fails when a script of the range names a file of `NEVER`. The test `every_file_of_the_range_test_counts` takes the compiled files from the sources, and fails when one does not count for a leg with machines.
+The test `no_leg_uses_what_the_rules_leave_out` fails when a script of the range or an action of the legs names a file of `NEVER`. The test `every_file_of_the_range_test_counts` takes the compiled files from the sources, and fails when one does not count for a leg with machines.
 
 ### range-programs
 
