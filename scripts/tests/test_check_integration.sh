@@ -92,7 +92,13 @@ echo "up $*" >>"$STUB_CALLS"
 [ "${SEAWALL_RANGE_HELPER:-}" = "$PWD/target/helper/seawall-helper-x86_64" ] || { echo "up.sh would build the helper" >&2; exit 1; }
 : >"$STUB_CALLS.up-began"
 . "$STUB_WAIT"
-wait_for "$STUB_CALLS.builds-began"
+# With the programs of other jobs, no build runs. STUB_PROGRAMS says how their download ends, after up.sh: arrives, or
+# ends without them, STUB_PROGRAMS_AFTER seconds later, 1 without it.
+if [ -z "${SEAWALL_INTEGRATION_PROGRAMS:-}" ]; then
+  wait_for "$STUB_CALLS.builds-began"
+elif [ -n "${STUB_PROGRAMS:-}" ]; then
+  (sleep "${STUB_PROGRAMS_AFTER:-1}"; [ "$STUB_PROGRAMS" != arrives ] || : >"$SEAWALL_INTEGRATION_PROGRAMS_DIR/arrived"; : >"$SEAWALL_INTEGRATION_PROGRAMS_DIR/ended") >/dev/null 2>&1 &
+fi
 run=$SEAWALL_RANGE_DIR/run
 if [ "${STUB_OTHER:-}" = up-machines ]; then
   mkdir -p "$run"
@@ -149,7 +155,8 @@ chmod +x "$work/range/up.sh" "$work/range/down.sh" "$work/range/domain/down.sh"
 mkdir -p "$tmp/bin"
 # The builds in the background write their calls to a log of their own, because up.sh runs at the same time. The
 # range test, which comes after them, copies that log into the main one. STUB_FAIL=helper-build and STUB_FAIL=build
-# fail the two builds, and STUB_FAIL=programs only the call --build of the range test. STUB_BUILD=runs makes the build go on until a signal ends it, STUB_BUILD=ignores until KILL
+# fail the two builds, STUB_FAIL=programs only the call --build of the range test, and STUB_FAIL=take the check of the
+# programs of other jobs. STUB_BUILD=runs makes the build go on until a signal ends it, STUB_BUILD=ignores until KILL
 # does, and STUB_BUILD=signals makes it send TERM to the script after up.sh has ended, and go on. STUB_FETCH=fails fails
 # up.sh --fetch, and STUB_FETCH=runs makes it go on until a signal ends it. STUB_FETCH=slow makes it wait for the start
 # of the builds, and STUB_FETCH=signals makes it then send TERM to the script and go on.
@@ -188,7 +195,16 @@ case "$*" in
     esac
     exit 0
     ;;
-  "range-test --run "*) cat "$STUB_CALLS.builds" >>"$STUB_CALLS" ;;
+  "range-test --run "*) [ ! -e "$STUB_CALLS.builds" ] || cat "$STUB_CALLS.builds" >>"$STUB_CALLS" ;;
+  *"-- range-programs take "*)
+    [ -e "$8/arrived" ] || { echo "stub: the programs are taken before they came" >&2; exit 1; }
+    if [ "${STUB_FAIL:-}" != take ]; then
+      mkdir -p "$9/bin"
+      printf '#!/usr/bin/env bash\nexec cargo range-test "$@"\n' >"$9/bin/seawall-range-test"
+      printf '#!/usr/bin/env bash\nexec cargo record-trace "$@"\n' >"$9/bin/seawall-record-trace"
+      chmod +x "$9/bin/seawall-range-test" "$9/bin/seawall-record-trace"
+    fi
+    ;;
   *"-- helper-build")
     . "$STUB_WAIT"
     wait_for "$STUB_CALLS.fetch-began"
@@ -235,7 +251,7 @@ case "$*" in
     ;;
 esac
 case "${STUB_FAIL:-}:$*" in
-  cargo:*helper-test* | helper-build:*"-- helper-build" | range-test:"range-test --run "*) exit 1 ;;
+  cargo:*helper-test* | helper-build:*"-- helper-build" | take:*"range-programs take"* | range-test:"range-test --run "*) exit 1 ;;
 esac
 # The record-trace runs of the conform step write the traces of one plan, or the signed-plans trace,
 # into their last argument. STUB_FAIL=signed-trace writes no signed-plans trace.
@@ -493,6 +509,58 @@ expect "a list without the records runs no conform" "$base_sha" 0 "check-integra
   "${helper_call}up ;${build_range_test}range-test --build $tmp/range-dir/build.TOKEN --cases build,setup in $work_root;\
 $some_run build,setup --built $tmp/range-dir/build.TOKEN in $work_root;down ;" \
   SEAWALL_INTEGRATION_PART=machines SEAWALL_INTEGRATION_CASES=build,setup STUB_FAIL=version
+# The programs of the job programs. The run builds nothing itself, waits until they are there, has them checked, and
+# starts the copies that were checked. Faults: a leg that builds after all, that takes them too early, that goes on
+# without them, or that starts the program of its own target folder.
+head_sha="$(git -C "$work" rev-parse HEAD)"
+got="$tmp/got"
+# take_call <sets>: the call that checks them.
+take_call() { echo "cargo run --locked -p xtask -- range-programs take $got $tmp/range-dir/build.TOKEN $head_sha 77 $1 in $work_root;"; }
+taken_run="$some_run build,verify-chain --export $tmp/range-dir/fixes-record --out $tmp/range-dir/signed-plans-record --built $tmp/range-dir/build.TOKEN in $work_root;"
+taken_after=${only_after//cargo run --locked --release -p record-trace -- /cargo record-trace }
+for how in there arrives; do
+  rm -rf "$got" && mkdir -p "$got" || exit 1
+  [ "$how" != there ] || : >"$got/arrived"
+  expect "a leg takes the programs of other jobs and builds none, $how" "$base_sha" 0 "check-integration.sh: PASS range" \
+    "${helper_call}up ;$(take_call "runner host")${taken_run}$taken_after" \
+    SEAWALL_INTEGRATION_PART=machines SEAWALL_INTEGRATION_CASES=build,verify-chain SEAWALL_INTEGRATION_PROGRAMS=runner,host \
+    SEAWALL_INTEGRATION_PROGRAMS_DIR="$got" GITHUB_RUN_ID=77 STUB_PROGRAMS="${how#there}"
+done
+rm -rf "$got" && mkdir -p "$got" && : >"$got/arrived" || exit 1
+expect "a leg without the case build takes the range test" "$base_sha" 0 "check-integration.sh: PASS range" \
+  "${helper_call}up ;$(take_call runner)$some_run by-hand,way-in in $work_root;down ;" \
+  SEAWALL_INTEGRATION_PART=machines SEAWALL_INTEGRATION_CASES=by-hand,way-in SEAWALL_INTEGRATION_PROGRAMS=runner \
+  SEAWALL_INTEGRATION_PROGRAMS_DIR="$got" GITHUB_RUN_ID=77 STUB_FAIL=version
+expect "programs that the check refuses fail the run" "$base_sha" 1 "check-integration.sh: FAIL build" \
+  "${helper_call}up ;$(take_call runner)down ;" \
+  SEAWALL_INTEGRATION_PART=machines SEAWALL_INTEGRATION_CASES=by-hand,way-in SEAWALL_INTEGRATION_PROGRAMS=runner \
+  SEAWALL_INTEGRATION_PROGRAMS_DIR="$got" GITHUB_RUN_ID=77 STUB_FAIL=take
+rm -rf "$got" && mkdir -p "$got" || exit 1
+expect "programs that never come fail the run" "$base_sha" 1 "check-integration.sh: FAIL build" "${helper_call}up ;down ;" \
+  SEAWALL_INTEGRATION_PART=machines SEAWALL_INTEGRATION_CASES=by-hand,way-in SEAWALL_INTEGRATION_PROGRAMS=runner \
+  SEAWALL_INTEGRATION_PROGRAMS_DIR="$got" GITHUB_RUN_ID=77 STUB_PROGRAMS=ends
+if ! grep -q "the programs runner of this run did not come to $got" "$tmp/out"; then
+  echo "FAIL: a leg does not say which programs did not come"
+  failures=$((failures + 1))
+fi
+# Fault: a download that hangs, so that neither file comes, holds the leg for ever. The script has a limit of 2 seconds
+# here. The stand-in ends the download after 30, so that this test ends without a limit too.
+rm -rf "$tmp/hangs" && mkdir -p "$tmp/hangs" || exit 1
+sed 's/^programs_wait=[0-9]*$/programs_wait=2/' "$root/scripts/check-integration.sh" >"$work/scripts/check-integration.sh"
+expect "a download that hangs fails the run" "$base_sha" 1 "check-integration.sh: FAIL build" "${helper_call}up ;down ;" \
+  SEAWALL_INTEGRATION_PART=machines SEAWALL_INTEGRATION_CASES=by-hand,way-in SEAWALL_INTEGRATION_PROGRAMS=runner \
+  SEAWALL_INTEGRATION_PROGRAMS_DIR="$tmp/hangs" GITHUB_RUN_ID=77 STUB_PROGRAMS=ends STUB_PROGRAMS_AFTER=30
+if [ -e "$tmp/hangs/ended" ]; then
+  echo "FAIL: a leg waits for a download that hangs, longer than its limit"
+  failures=$((failures + 1))
+fi
+cp "$root/scripts/check-integration.sh" "$work/scripts/check-integration.sh"
+for bad in host 'runner,' runner,runner runner,machines,host 'runner host' yes; do
+  expect "the sets of programs '$bad' fail setup and call nothing" "$base_sha" 1 "check-integration.sh: FAIL setup" "" \
+    SEAWALL_INTEGRATION_PART=machines SEAWALL_INTEGRATION_PROGRAMS="$bad" SEAWALL_INTEGRATION_PROGRAMS_DIR="$got"
+done
+expect "programs without their folder fail setup and call nothing" "$base_sha" 1 "check-integration.sh: FAIL setup" "" \
+  SEAWALL_INTEGRATION_PART=machines SEAWALL_INTEGRATION_PROGRAMS=runner
 expect "a list without the case build builds the range test only" "$base_sha" 0 "check-integration.sh: PASS range" \
   "${helper_call}up ;${build_range_test}$some_run by-hand,way-in in $work_root;down ;" \
   SEAWALL_INTEGRATION_PART=machines SEAWALL_INTEGRATION_CASES=by-hand,way-in STUB_FAIL=version
@@ -509,19 +577,24 @@ for bad in '' 'build,' 'build setup' other build,other domain; do
     SEAWALL_INTEGRATION_CASES="$bad"
 done
 
-# A leg of a pull request or of the queue has both lists, because the plan of these events gives them. An undivided leg
-# is of another event.
+# A leg of a pull request or of the queue has both lists and its programs, because the plan of these events gives them. An
+# undivided leg is of another event. Fault: a leg that lost its programs on the way builds them without a word.
 for event in pull_request merge_group; do
   for lost in SEAWALL_INTEGRATION_CASES=way-in SEAWALL_INTEGRATION_DISTRIBUTIONS=$pair; do
     expect "a leg of $event with $lost only fails setup and calls nothing" "$base_sha" 1 "check-integration.sh: FAIL setup" "" \
-      SEAWALL_INTEGRATION_PART=machines GITHUB_EVENT_NAME=$event "$lost"
+      SEAWALL_INTEGRATION_PART=machines SEAWALL_INTEGRATION_PROGRAMS=runner SEAWALL_INTEGRATION_PROGRAMS_DIR="$got" \
+      GITHUB_EVENT_NAME=$event "$lost"
   done
+  expect "a leg of $event without its programs fails setup and calls nothing" "$base_sha" 1 "check-integration.sh: FAIL setup" "" \
+    SEAWALL_INTEGRATION_PART=machines SEAWALL_INTEGRATION_DISTRIBUTIONS=$pair SEAWALL_INTEGRATION_CASES=way-in \
+    SEAWALL_INTEGRATION_PROGRAMS= SEAWALL_INTEGRATION_PROGRAMS_DIR="$got" GITHUB_EVENT_NAME=$event
   expect "the leg domain of $event has no list" "$base_sha" 0 "check-integration.sh: PASS range" "$domain_call" \
     SEAWALL_INTEGRATION_PART=domain GITHUB_EVENT_NAME=$event
-  expect "a leg of $event with both lists runs" "$base_sha" 0 "check-integration.sh: PASS range" \
-    "${helper_call}up --distribution $pair;${build_range_test}$some_run way-in --distribution $pair in $work_root;down ;" \
+  rm -rf "$got" && mkdir -p "$got" && : >"$got/arrived" || exit 1
+  expect "a leg of $event with both lists and its programs runs" "$base_sha" 0 "check-integration.sh: PASS range" \
+    "${helper_call}up --distribution $pair;$(take_call runner)$some_run way-in --distribution $pair in $work_root;down ;" \
     SEAWALL_INTEGRATION_PART=machines SEAWALL_INTEGRATION_DISTRIBUTIONS=$pair SEAWALL_INTEGRATION_CASES=way-in \
-    GITHUB_EVENT_NAME=$event
+    SEAWALL_INTEGRATION_PROGRAMS=runner SEAWALL_INTEGRATION_PROGRAMS_DIR="$got" GITHUB_RUN_ID=77 GITHUB_EVENT_NAME=$event
 done
 expect "an undivided leg of a daily run has no cases" "$base_sha" 0 "check-integration.sh: PASS range" "$only_calls$only_after" \
   SEAWALL_INTEGRATION_PART=machines SEAWALL_INTEGRATION_DISTRIBUTIONS=$pair GITHUB_EVENT_NAME=schedule
@@ -679,16 +752,26 @@ needs() {
     # The entries of the matrix, with those of the cases that the leg has, or with all that it has.
     | def legs($names; $cases): $names | split(",") | map(. as $leg | split("-") as [$pair, $name]
         | ($row[$name // ""] // [] | map(select($cases == "" or (. as $c | $cases | split(",") | any(. == $c))))) as $mine
-        | {leg: $leg, cases: ($mine | join(","))} + (if IN("aarch64", "domain")
+        | (if $mine == ["build"] then "runner,host,machines" elif $name == "gateway" then "runner,host"
+            elif $mine | any(. == "setup" or . == "feed-service") then "runner,machines" else "runner" end) as $sets
+        | {leg: $leg, cases: ($mine | join(","))} + (if $name then {programs: $sets} else {} end) + (if IN("aarch64", "domain")
             then {part: $leg, distributions: "", suffix: "-\($leg)", minutes: 60}
           else {part: "machines", distributions: (if $pair == "newest" then "debian-13,ubuntu-24.04" else "debian-12,ubuntu-22.04" end),
             minutes: (if $name then 60 else 90 end),
             suffix: (if $name and ($mine | any(. == "verify-chain") | not) then "-\($leg)"
-              elif $pair == "older" then "-older" else "" end)} end)) | tojson;
+              elif $pair == "older" then "-older" else "" end)} end))
+        | tojson;
       def pick($some; $legs; $cases): .plan.outputs += {
         parts: ($some | join(",")), cases: ([$all[] | select(.part | IN($some[])) | .cases[]] | join(",")),
         left: ([$all[] | select(.part | IN($some[]) | not) | . + {reason: "not read"}] | tojson),
-        domain: (if $some | any(. == "domain") then "yes" else "no" end), whole: "no", legs: legs($legs; $cases)};
+        domain: (if $some | any(. == "domain") then "yes" else "no" end), whole: "no", legs: legs($legs; $cases)}
+        | [.plan.outputs.legs | fromjson | .[].programs // empty | split(",")[]] as $used
+        | (["runner", "host", "machines"] | map(select(IN($used[])))) as $sets
+        | (if $run == "yes" and $sets != [] then "yes" else "no" end) as $builds
+        | .plan.outputs.builds = $builds | .programs.result = (if $builds == "yes" then "success" else "skipped" end)
+        | .plan.outputs.programs = ((if $sets == [] then ["runner", "host", "machines"] else $sets end) | tojson);
+      # The legs of an event whose legs build their programs themselves.
+      def undivided_run: .plan.outputs.legs = legs($undivided; "") | .plan.outputs.builds = "no" | .programs.result = "skipped";
       def left(f): .plan.outputs.left |= (fromjson | f | tojson);
     {plan: {result: "success", outputs: {run: $run, reason: $reason, tree: $tree}}, range: {result: $r, outputs: {}},
       passed: {result: "success", outputs: {}}}
@@ -715,13 +798,27 @@ no_domain='pick($all | map(.part) - ["domain"]; $divided; "")'
 nothing='pick([]; $divided + ",domain"; "")'
 result pass "legs that passed" "$(needs .)"
 result pass "every leg in the merge queue" "$(needs .)" merge_group
-result pass "the undivided legs of a schedule" "$(needs '.plan.outputs.legs = legs($undivided; "")' yes "every leg")" schedule
+result pass "the undivided legs of a schedule" "$(needs undivided_run yes "every leg")" schedule
 result pass "a selected run" "$(needs "$some")"
 result pass "every part but the domain range" "$(needs "$no_domain")"
 result fail "a selected run in the merge queue" "$(needs "$some")" merge_group
 result fail "a list without one leg" "$(needs '.plan.outputs.legs = legs($divided | sub("older-restarts,"; "") + ",domain"; "")')"
 result fail "a selected run without a leg that it planned" "$(needs "$some | .plan.outputs.legs = legs(\"newest-services,aarch64\"; \"build,setup\")")"
 result fail "a leg that has fewer cases than the plan" "$(needs "$some | .plan.outputs.legs = legs(\"newest-services,older-services,aarch64\"; \"build\")")"
+# The job programs. Faults: the legs pass with the programs of an earlier attempt, although their build failed or did not
+# run in this one, or a leg builds its programs itself, or a set is not built.
+for end in failure cancelled skipped abandoned; do
+  result fail "a job programs that ended with $end" "$(needs ".programs.result = \"$end\"")"
+done
+result fail "no job programs" "$(needs 'del(.programs)')"
+result fail "a plan that builds no programs" "$(needs '.plan.outputs.builds = "no" | .programs.result = "skipped"')"
+result fail "a plan that does not say whether it builds programs" "$(needs 'del(.plan.outputs.builds)')"
+result fail "a set of programs that is not built" "$(needs '.plan.outputs.programs = "[\"runner\",\"host\"]"')"
+result fail "a leg without its sets of programs" "$(needs '.plan.outputs.legs |= (fromjson | del(.[0].programs) | tojson)')"
+result fail "a leg with fewer sets of programs than its cases use" "$(needs '.plan.outputs.legs |= (fromjson | .[0].programs = "runner" | tojson)')"
+result fail "programs that were built for a schedule" "$(needs 'undivided_run | .plan.outputs.builds = "yes" | .programs.result = "success"' yes "every leg")" schedule
+result fail "programs that were built without a leg" "$(needs '.programs.result = "success"' no light skipped)"
+result pass "a run of the leg aarch64 only, which needs no programs" "$(needs 'pick(["aarch64"]; "aarch64"; "")')"
 result fail "a case in two legs" "$(needs '.plan.outputs.legs |= (fromjson | map(if .leg == "newest-reload" then .cases += ",by-hand" else . end) | tojson)')"
 result fail "both pairs of legs on the same distributions" \
   "$(needs '.plan.outputs.legs |= (fromjson | map(if .part == "machines" then .distributions = "debian-13,ubuntu-24.04" else . end) | tojson)')"
@@ -876,8 +973,16 @@ plan() {
   sed -n 's/^legs=//p' <<<"$out" >"$tmp/legs"
   text=$out
   # The legs by name. whole_range reads the rest of each entry. --result judges the lists.
-  out="$(grep -vE '^(cases|left|legs)=' <<<"$text"
+  out="$(grep -vE '^(cases|left|legs|builds|programs)=' <<<"$text"
     printf 'legs=%s' "$(jq -r 'map(.leg) | join(",")' "$tmp/legs" 2>/dev/null)")"
+  # Faults: a set of programs that a leg names is not built, or the matrix of the job programs is empty, which GitHub
+  # refuses also for a job that is skipped.
+  if ! jq -e --slurpfile legs "$tmp/legs" '[$legs[0][].programs // empty | split(",")[]] as $used | length > 0
+      and (if $used == [] then . == ["runner", "host", "machines"] else sort == ($used | unique) end)' \
+    <<<"$(sed -n 's/^programs=//p' <<<"$text")" >/dev/null; then
+    echo "FAIL: the plan of $name: the programs are not those of the legs: $text"
+    failures=$((failures + 1))
+  fi
   if [ "$rc" = 0 ] && [ "$out" = "$want" ]; then
     echo "ok: the plan of $name"
   else
@@ -890,7 +995,7 @@ plan() {
   result pass "the plan of $name" "$(jq -nR --arg text "$text" '($text | split("\n")
       | map(capture("^(?<key>[a-z]+)=(?<value>.*)$")) | from_entries) as $out
     | {plan: {result: "success", outputs: $out}, range: {result: (if $out.run == "yes" then "success" else "skipped" end)},
-       passed: {result: "success"}}')" "$(printf '%s\n' "$@" | sed -n 's/^EVENT_NAME=//p' | grep . || echo pull_request)" >"$tmp/result"
+       programs: {result: (if $out.builds == "yes" then "success" else "skipped" end)}, passed: {result: "success"}}')" "$(printf '%s\n' "$@" | sed -n 's/^EVENT_NAME=//p' | grep . || echo pull_request)" >"$tmp/result"
   grep -v '^ok: ' "$tmp/result"
 }
 every=$divided,domain
@@ -1108,11 +1213,11 @@ awk '
 mkdir -p "$tmp/leg/scripts"
 cat >"$tmp/leg/scripts/check-integration.sh" <<'EOF'
 #!/usr/bin/env bash
-echo "part=${SEAWALL_INTEGRATION_PART-unset} distributions=${SEAWALL_INTEGRATION_DISTRIBUTIONS-unset} cases=${SEAWALL_INTEGRATION_CASES-unset}" >"$GOT"
+echo "part=${SEAWALL_INTEGRATION_PART-unset} distributions=${SEAWALL_INTEGRATION_DISTRIBUTIONS-unset} cases=${SEAWALL_INTEGRATION_CASES-unset} programs=${SEAWALL_INTEGRATION_PROGRAMS-unset} in ${SEAWALL_INTEGRATION_PROGRAMS_DIR-unset}" >"$GOT"
 echo "check-integration.sh: PASS range"
 EOF
 chmod +x "$tmp/leg/scripts/check-integration.sh"
-# leg <part> <distributions> <cases> <want>: the step for this entry of the matrix.
+# leg <part> <distributions> <cases> <programs> <want>: the step for this entry of the matrix.
 leg() {
   local line name value got
   local -a settings=()
@@ -1123,22 +1228,25 @@ leg() {
       '${{ matrix.part }}') settings+=("$name=$1") ;;
       '${{ matrix.distributions }}') settings+=("$name=$2") ;;
       '${{ matrix.cases }}') settings+=("$name=$3") ;;
+      '${{ matrix.programs }}') settings+=("$name=$4") ;;
+      '${{ runner.temp }}/range-programs') settings+=("$name=$tmp/leg/programs") ;;
     esac
   done <"$tmp/leg.env"
-  rm -f "$tmp/leg.got"
+  rm -rf "$tmp/leg.got" "$tmp/leg/programs"
   (cd "$tmp/leg" && env DISTRIBUTIONS= CASES= RUNNER_TEMP="$tmp/leg" GOT="$tmp/leg.got" ${settings[@]+"${settings[@]}"} \
     bash --noprofile --norc -eo pipefail "$tmp/leg.run") >"$tmp/leg.log" 2>&1 || cat "$tmp/leg.log"
   got="$(cat "$tmp/leg.got" 2>/dev/null)"
-  if [ "$got" = "$4" ]; then
-    echo "ok: the workflow gives the script $4"
+  # The file stop ends the downloads of a leg that failed early.
+  if [ "$got" = "$5 in $tmp/leg/programs" ] && [ -e "$tmp/leg/programs/stop" ]; then
+    echo "ok: the workflow gives the script $5"
   else
-    echo "FAIL: the workflow gives the script '$got', not '$4'"
+    echo "FAIL: the workflow gives the script '$got', not '$5'"
     failures=$((failures + 1))
   fi
 }
-leg machines debian-12,debian-13 build,setup "part=machines distributions=debian-12,debian-13 cases=build,setup"
-leg machines debian-12,debian-13 "" "part=machines distributions=debian-12,debian-13 cases=unset"
-leg domain "" "" "part=domain distributions=unset cases=unset"
+leg machines debian-12,debian-13 build,setup runner,machines "part=machines distributions=debian-12,debian-13 cases=build,setup programs=runner,machines"
+leg machines debian-12,debian-13 "" "" "part=machines distributions=debian-12,debian-13 cases=unset programs="
+leg domain "" "" "" "part=domain distributions=unset cases=unset programs="
 
 # The names of the jobs that --whole-pass, the carry and scripts/merge.sh read, each once in its workflow. A job without
 # the key name has the name of its key.
@@ -1151,6 +1259,7 @@ done <<'EOF'
 ci.yml|  check:
 ci.yml|    name: every step passed on ${{ needs.check.outputs.tree }}
 integration.yml|  plan:
+integration.yml|    name: programs (${{ matrix.set }})
 integration.yml|    name: range (${{ matrix.leg }})
 integration.yml|  integration:
 integration.yml|      ${{ needs.plan.outputs.run == 'no' && format('no range: {0}', needs.plan.outputs.reason)

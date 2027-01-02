@@ -11,6 +11,7 @@
 
 pub mod check_plan;
 pub mod inputs;
+pub mod programs;
 pub mod range_plan;
 
 use sha2::{Digest, Sha256};

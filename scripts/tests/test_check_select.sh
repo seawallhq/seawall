@@ -119,7 +119,7 @@ gate="$rust shell-tests test-faults cli-check test-ranges"
 # The lowest shared crate, a check file and one file of a crate, whose source the tests of xtask read.
 case_of crates/protocol/src/names.rs "$gate" "protocol checks gateway cli range-test xtask"
 case_of checks-library/ssh.toml "$gate" "checks gateway cli web"
-case_of crates/gateway/src/health.rs "$gate" "gateway cli protocol/names_tests xtask/xtask"
+case_of crates/gateway/src/health.rs "$gate" "gateway cli protocol/names_tests xtask"
 case_of web/src/app.tsx "shell-tests web" ""
 case_of range/domain/zones/range.test.zone "$rust shell-tests test-ranges" range-stubs/range_files_tests
 # A crate with no range test, the text of a crate, which no build reads, and a text that a test does read.

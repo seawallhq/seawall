@@ -142,12 +142,18 @@ pub(crate) const READS: &[(&str, Kind, &[&str])] = &[
     ("setup", Shipped, &["helper/"]),
     ("web", Tests(&["web"]), &["crates/evidence/tests/sample/", "docs/evidence-schema.md", "web/test/answers/"]),
     ("web", Tests(&["fold_tests"]), &["docs/runs/signed-plans/"]),
-    // The digest of the helper's sources, which the build script of the gateway takes.
-    ("xtask", Shipped, &["crates/helper/", "crates/protocol/", "helper/SHA256SUMS.release"]),
+    // The digest of the helper's sources, which the build script of the gateway takes, and the edits of the changed
+    // gateway in programs.rs.
+    ("xtask", Shipped, &[
+        "checks-library/packages.toml", "crates/gateway/src/health.rs", "crates/helper/", "crates/protocol/",
+        "helper/SHA256SUMS.release",
+    ]),
     ("xtask", Tests(&["cc_wrapper"]), &[SCRIPT]),
-    // The tests of inputs.rs, of range_plan.rs and of this file read the source of every crate.
+    // The tests of programs.rs apply its edits. The tests of inputs.rs, of range_plan.rs and of this file read the
+    // source of every crate.
     ("xtask", Tests(&["xtask"]), &[
-        "crates/", "range/domain/images/builder/", "range/up.sh", "scripts/check-integration.sh",
+        "checks-library/packages.toml", "crates/", "range/domain/images/builder/", "range/up.sh",
+        "scripts/check-integration.sh",
     ]),
 ];
 
