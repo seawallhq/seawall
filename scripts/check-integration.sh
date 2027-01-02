@@ -210,8 +210,9 @@ range_jq='
       | ($some | map(select(.cases != ["build"]))) as $own
       | if any($own[]; .cases | any(. == "build")) then $own
         else ($some | map(select(.cases == ["build"])) | .[:1]) + $own end;
+    # The last 4 of the minutes are for the record of the leg.
     def other_legs($parts): $parts | map(select(IN("aarch64", "domain"))
-      | {leg: ., part: ., distributions: "", cases: "", suffix: "-\(.)", minutes: 60});
+      | {leg: ., part: ., distributions: "", cases: "", suffix: "-\(.)", minutes: 64});
     # The sets of programs that a leg with these cases takes.
     def sets_of($cases): [$set_rows[] | select(.cases == [] or $cases == ["build"] or any(.cases[]; IN($cases[]))) | .set];
     # The sets that the legs need, each once.
@@ -220,10 +221,10 @@ range_jq='
     def divided_legs($parts): [$pairs[] as $pair | rows_of($parts)[]
         | {leg: "\($pair.pair)-\(.name)", part: "machines", distributions: $pair.distributions, cases: (.cases | join(",")),
            programs: (sets_of(.cases) | join(",")),
-           suffix: (if .cases | any(. == "verify-chain") then $pair.suffix else "-\($pair.pair)-\(.name)" end), minutes: 60}]
+           suffix: (if .cases | any(. == "verify-chain") then $pair.suffix else "-\($pair.pair)-\(.name)" end), minutes: 64}]
       + other_legs($parts);
     # The undivided legs run every case one after the other, so they get more minutes.
-    def undivided_legs: [$pairs[] | {leg: .pair, part: "machines", distributions, cases: "", suffix, minutes: 90}]
+    def undivided_legs: [$pairs[] | {leg: .pair, part: "machines", distributions, cases: "", suffix, minutes: 94}]
       + other_legs(names);
     # Whether the legs run every case of the parts on each distribution, and each one once. build can be in several.
     def whole($legs; $parts): (cases_of($parts) | unique) as $want

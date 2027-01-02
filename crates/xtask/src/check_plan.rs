@@ -149,12 +149,9 @@ pub(crate) const READS: &[(&str, Kind, &[&str])] = &[
         "helper/SHA256SUMS.release",
     ]),
     ("xtask", Tests(&["cc_wrapper"]), &[SCRIPT]),
-    // The tests of programs.rs apply its edits. The tests of inputs.rs, of range_plan.rs and of this file read the
-    // source of every crate.
-    ("xtask", Tests(&["xtask"]), &[
-        "checks-library/packages.toml", "crates/", "range/domain/images/builder/", "range/up.sh",
-        "scripts/check-integration.sh",
-    ]),
+    // The tests of programs.rs apply its edits. The tests of inputs.rs, of range_plan.rs and of this file read the source of every crate, and those of
+    // range_digest.rs the scripts of the range.
+    ("xtask", Tests(&["xtask"]), &["checks-library/packages.toml", "crates/", "range/", "scripts/"]),
 ];
 
 /// A crate of the workspace.
@@ -501,8 +498,9 @@ pub(crate) mod tests {
     ];
 
     /// Files that sort paths and read none of them.
-    const SORT_PATHS: [&str; 3] = [
+    const SORT_PATHS: [&str; 4] = [
         "crates/xtask/src/check_plan.rs",
+        "crates/xtask/src/range_digest.rs",
         "crates/xtask/src/range_plan.rs",
         "crates/xtask/src/test_lines.rs",
     ];

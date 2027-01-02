@@ -57,6 +57,9 @@
 # signed-plans case as the artifact signed-plans-record (crates/range-test/README.md), so that a failed run's lines up
 # to the failure can be read. The leg older-gateway or older uploads the same two as fixes-record-older and
 # signed-plans-record-older. A leg without verify-chain uploads neither.
+#
+# Each leg also uploads a record of what it used and how it ended, for the report of scripts/range_records.py. No job
+# reads it, and no leg is left out because of one (AGENTS.md, "The record of a leg").
 name: integration
 
 on:
@@ -214,8 +217,8 @@ jobs:
         include: ${{ fromJSON(needs.plan.outputs.legs) }}
     # A leg with machines: two image downloads of about 1 GB, the wait for its programs, or in an undivided leg their
     # release build, and the range run. The undivided legs run every case, so they get 90 minutes, and
-    # every other leg gets 60. The merge queue waits 90 minutes for a check, and no undivided leg runs there. The
-    # leg domain: the image build and the cases. There the value is at least 45 minutes, so that a Docker that hangs still ends with a FAIL line and the logs: 30 minutes
+    # every other leg gets 60. Each limit has 4 minutes more, for the two steps that record the leg.
+    # The merge queue waits 90 minutes for a check, and no undivided leg runs there. The leg domain: the image build and the cases. There the value is at least 45 minutes, so that a Docker that hangs still ends with a FAIL line and the logs: 30 minutes
     # for up.sh, 5 for its cleanup and 4.5 for a last down.sh.
     timeout-minutes: ${{ matrix.minutes }}
     env:
@@ -333,6 +336,7 @@ jobs:
       # With an empty base the script never takes the change for a light one: the job plan has decided that.
       # The daily run and a release also run what a pull request leaves out (SEAWALL_CHECK_ALL).
       - name: Run scripts/check-integration.sh
+        id: cases
         env:
           SEAWALL_INTEGRATION_PART: ${{ matrix.part }}
           DISTRIBUTIONS: ${{ matrix.distributions }}
@@ -386,6 +390,37 @@ jobs:
         with:
           name: signed-plans-record${{ matrix.suffix }}
           path: ${{ runner.temp }}/seawall-range/signed-plans-record
+          if-no-files-found: ignore
+          retention-days: 30
+          overwrite: true
+
+      # What the leg used and how it ended (AGENTS.md, "The record of a leg"). The two steps only record: every case has
+      # run before them, nothing reads the record, and no failure here changes the result of the leg. The limits of the two
+      # are the 4 minutes that scripts/check-integration.sh adds to the limit of each leg. A cancelled leg leaves no record,
+      # and neither does one that failed before its cases started.
+      - name: Record what the leg used
+        id: record
+        if: success() || failure()
+        continue-on-error: true
+        timeout-minutes: 3
+        env:
+          LEG: ${{ matrix.leg }}
+          PART: ${{ matrix.part }}
+          DISTRIBUTIONS: ${{ matrix.distributions }}
+          CASES: ${{ matrix.cases }}
+          FULL: ${{ github.event_name != 'pull_request' && github.event_name != 'merge_group' }}
+          RAN: ${{ steps.cases.outcome }}
+          RESULT: ${{ job.status }}
+        run: scripts/range-record.sh "$RUNNER_TEMP/range-record"
+
+      - name: Upload the record of the leg
+        if: (success() || failure()) && steps.record.outputs.name != ''
+        continue-on-error: true
+        timeout-minutes: 1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ steps.record.outputs.name }}
+          path: ${{ runner.temp }}/range-record/record.json
           if-no-files-found: ignore
           retention-days: 30
           overwrite: true

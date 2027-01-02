@@ -1,6 +1,6 @@
 # shellcheck shell=bash
-# The graph of the crates, for the two plans of xtask: check-plan of scripts/check.sh and range-plan of
-# scripts/check-integration.sh.
+# The graph of the crates, for three commands of xtask: check-plan of scripts/check.sh, range-plan of
+# scripts/check-integration.sh, and the digest in the record of a leg of the range.
 
 # crate_graph prints one line for each crate of the workspace, with a tab between its four fields: the name, the
 # folder, the crates of the workspace that it depends on in any way, and those of them that are no dev dependency. It
